@@ -236,6 +236,8 @@ void ReimsGraphics::displayPlaces(RgfxGlobalRect *rects, bool *placed)
 		placed[display] = true;
 	}
 	releaseDisplays(fbs, n);
+	// A HiDPI display's rectangle is in points at its corner and pixels across: in points both.
+	rgfxBoundsToPoints(rects, placed, RGFX_DISPLAYS_MAX);
 }
 #endif
 

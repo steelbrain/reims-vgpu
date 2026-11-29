@@ -61,4 +61,51 @@ inline void rgfxBoundsWereTold(RgfxBoundsTold *told, uint32_t display, const Rgf
 	told->told[display] = true;
 }
 
+// The narrowest mode x86-64 macOS runs HiDPI on (design.md, "The display's density").
+constexpr int32_t kRgfxHiDpiLeastWidth = 2048;
+
+// Whether rectangles `a` and `b` share an area.
+inline bool rgfxRectsOverlap(const RgfxGlobalRect &a, const RgfxGlobalRect &b)
+{
+	return a.minx < b.maxx && b.minx < a.maxx && a.miny < b.maxy && b.miny < a.maxy;
+}
+
+// The displays' rectangles as WindowServer placed them, brought to points where they are not.
+// On x86-64, a display WindowServer runs HiDPI holds a rectangle (getBoundingRect) whose corner
+// is in points and whose far corner is that corner plus the mode's pixels, so its rectangle is
+// twice its size in points (measured on macOS 26 HiDPI at 1440 x 900 points, two 2880 x 1800
+// pixel displays, the second placed at 1440,900: the rectangles came to the host as 0,0 to
+// 2880,1800 and 1440,900 to 4320,2700, overlapping). WindowServer never
+// overlaps two displays it does not mirror (a mirror's rectangle is the same rectangle), so
+// where two placed rectangles overlap and are not one, each rectangle a HiDPI mode can have
+// (at least kRgfxHiDpiLeastWidth wide, even on both sides) is halved from its corner. Where no
+// two overlap the rectangles are kept: at 1x they are in points already.
+inline void rgfxBoundsToPoints(RgfxGlobalRect *rects, const bool *placed, uint32_t count)
+{
+	bool overlapping = false;
+	for (uint32_t i = 0; i < count && !overlapping; i++) {
+		for (uint32_t j = i + 1; j < count && !overlapping; j++) {
+			if (!placed[i] || !placed[j])
+				continue;
+			const RgfxGlobalRect &a = rects[i], &b = rects[j];
+			const bool same = a.minx == b.minx && a.miny == b.miny && a.maxx == b.maxx &&
+			                  a.maxy == b.maxy;
+			overlapping = !same && rgfxRectsOverlap(a, b);
+		}
+	}
+	if (!overlapping)
+		return;
+	for (uint32_t i = 0; i < count; i++) {
+		if (!placed[i])
+			continue;
+		RgfxGlobalRect &rect = rects[i];
+		const int64_t width = static_cast<int64_t>(rect.maxx) - rect.minx;
+		const int64_t height = static_cast<int64_t>(rect.maxy) - rect.miny;
+		if (width < kRgfxHiDpiLeastWidth || width % 2 != 0 || height % 2 != 0)
+			continue;
+		rect.maxx = static_cast<int32_t>(rect.minx + width / 2);
+		rect.maxy = static_cast<int32_t>(rect.miny + height / 2);
+	}
+}
+
 #endif // RGFX_DISPLAY_BOUNDS_HPP_

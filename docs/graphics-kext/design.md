@@ -4160,6 +4160,18 @@ pixels of its mode, and the buttons held):
     each move where one changed ("The arm64e kext", above). The device
     keeps the latest of each display until a reset; it drops a rectangle of
     no area or of a display the guest does not see.
+  - **HiDPI rectangles.** A display x86-64 WindowServer runs HiDPI holds a
+    `getBoundingRect` whose corner is in points and whose far corner is that
+    corner plus the mode's pixels: two 2880 x 1800 displays at 1440 x 900
+    points came to the host as 0, 0 to 2880, 1800 and 1440, 900 to 4320,
+    2700, overlapping, so the host's captured pointer landed back on the
+    display it left, and `POINTER_OVER`'s pixel, scaled 1:1 onto a rectangle
+    twice its size, put the cursor off its display. WindowServer overlaps
+    no two displays it does not mirror, so where two placed rectangles
+    overlap and are not one, the kext halves each rectangle a HiDPI mode can
+    have (at least 2048 wide, even on both sides) from its corner
+    (`rgfxBoundsToPoints`) before it tells them and before it places a
+    `POINTER_OVER`. At 1x no two overlap and the rectangles are kept.
   - **Leaving the image.** The window, captured, with its pointer moving
     toward an image edge and within 32 points of it (`beyond::REACH`), asks
     the device whether a display meets the display's edge there: a point
