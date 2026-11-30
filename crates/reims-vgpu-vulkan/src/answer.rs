@@ -88,9 +88,8 @@ fn dies(sel: &'static str, line: &str) -> ! {
     )
 }
 
-/// The death of a send at which Metal reads `what` at a NULL or near-NULL address, in the zero
-/// region every arm64 macOS executable maps (`__PAGEZERO`, below core's `ZERO_REGION_END`), where
-/// the read ends the process with a segmentation fault.
+/// The death of a send at which Metal reads `what` at a NULL or near-NULL address, below the
+/// host's `ZERO_REGION_END`, where the read ends the process with a segmentation fault.
 pub fn metal_reads_near_null(sel: &'static str, what: &str) -> ! {
     fatal_with_detail(
         DeathId::Platform {

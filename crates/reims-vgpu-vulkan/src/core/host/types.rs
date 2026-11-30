@@ -70,7 +70,13 @@ const _: () = assert!(size_of::<PhysicalMemoryRange>() == 16);
 /// Where the zero region ends: every arm64 macOS executable, QEMU included, maps
 /// `__PAGEZERO` over `[0, 4 GiB)` (ld64's default `-pagezero_size`, `otool -l`), so an access below
 /// it faults. Name is ours: the "NULL or near-NULL" access.
+#[cfg(not(windows))]
 pub const ZERO_REGION_END: usize = 0x1_0000_0000;
+
+/// Where the zero region ends on Windows. Win64 leaves the first 64 KiB unmapped, but readable
+/// host memory backing a guest upload can be mapped below 4 GiB.
+#[cfg(windows)]
+pub const ZERO_REGION_END: usize = 0x1_0000;
 
 #[cfg(test)]
 mod tests {
