@@ -363,6 +363,17 @@ Data out and has the first boot make it, by EACS:
   guest wrote (the ean storage's keys among it), then removes the copies. It refuses while the
   ean storage holds only `aptk`. The next boot unwraps the D-key, unlocks Data (boot mode
   `_autounlock`) and goes to Setup Assistant **[measured]**.
+- `mobile_obliterator` clears `/<G>/` in Preboot item by item, the request's `var` among them,
+  and stops at the first item it can't delete. A 27.2.1 (26B131) first boot under TCG on an
+  x86-64 Linux host failed to delete `PreLoginData`, which that boot had made ("Operation not
+  permitted"), left `var/db/.com.apple.eacs`, `Library` and `System`, and still made Data and
+  reset ("EACS completed with warnings"); the next boot ran EACS again from the request and
+  deleted the LocalPolicy `finish_eacs` had put back. That second run's deletion of
+  `PreLoginData` succeeded and it removed the request **[measured, 2026-12-02]**. So
+  `finish_eacs` first reads Preboot for the request (`pipeline::eacs_request_left`): where it is
+  left, it puts the partition and the nonces back as usual but keeps the copies, counts the boot
+  in `eacs-again` and asks for one more first boot, then finishes after it; after 3 boots that
+  leave it, it asks for a new restore.
 - Its template migration (`templateMigrator`, in the BaseSystem) depends on how the restore left
   the Update volume. With every volume recording 26A434's OS version and no
   `Update/Hardware/Battery`, 9 of 16 fresh 14.6.1 restores failed it ("MobileObliteration
