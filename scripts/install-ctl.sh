@@ -132,10 +132,12 @@ case "$OS/$ARCH" in
     [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
     PLATFORM=windows-x86_64
     # x86-64 VMs on WHPX, the Windows Hypervisor Platform, in place of KVM, and
-    # arm64 VMs under TCG, QEMU's emulation, as on x86-64 Linux; the binaries
-    # in the prefix's bin, as reims-ctl runs them (qemu/current/bin); and no
-    # guest agent, which reims-ctl does not use and whose Windows build needs
-    # windmc, which none of the packages below provides.
+    # arm64 VMs under TCG, QEMU's emulation, as on x86-64 Linux; usbredir for
+    # QEMU's usb-redir device, which connects a guest USB port to a usbredir
+    # chardev, and which reims-ctl attaches no VM's device through yet; the
+    # binaries in the prefix's bin, as reims-ctl runs them (qemu/current/bin);
+    # and no guest agent, which reims-ctl does not use and whose Windows build
+    # needs windmc, which none of the packages below provides.
     QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-whpx --disable-sdl --enable-gtk --enable-slirp
       --enable-libusb --enable-usb-redir --enable-gnutls --disable-guest-agent --bindir=bin)
@@ -397,7 +399,8 @@ dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 n
 # Windows: MSYS2's own git and curl, make (the cmake crate, building SDL3, looks
 # for it to choose CMake's generator, and stops without it), and CLANG64's clang
 # and lld, which build the library (x86_64-pc-windows-gnullvm) and QEMU, QEMU's
-# build tools and the libraries it links (gnutls and dtc for the arm64 VMs'
+# build tools and the libraries it links (usbredir for its usb-redir device, which
+# reims-ctl attaches nothing through yet; gnutls and dtc for the arm64 VMs'
 # target); and libva and Mesa, whose VA-API driver on Direct3D 12 (vaon12)
 # decodes the reims-graphics device's video.
 msys2_pkgs=(git curl diffutils make

@@ -1286,8 +1286,14 @@ where it is missing, leaving the user's default as it was: with Windows'
 usual default host, `x86_64-pc-windows-msvc`, xtask, the build scripts,
 reims-ctl and reims-util would build for MSVC, which links only with Visual
 Studio's `link.exe`. QEMU's `usb-redir` device connects a guest USB port
-to a chardev speaking the usbredir protocol. The Windows build gets the
-parser from MSYS2's `mingw-w64-clang-x86_64-usbredir` package.
+to a chardev speaking the usbredir protocol. It is in the Windows build so
+that a program on the host speaking that protocol can give a VM a USB
+device of the host's, where reims-ctl passes none through (its USB
+passthrough is for VMs on Linux hosts, `crates/reims-ctl/src/usb.rs`).
+reims-ctl attaches nothing through it yet: no VM it starts has a
+`usb-redir` device. The build gets the parser from MSYS2's
+`mingw-w64-clang-x86_64-usbredir` package, and the install stops where the
+QEMU it staged lists no `usb-redir` device.
 
 With `REIMS_INSTALL_SKIP_HOST_CHECKS=1` in its environment, install.ps1
 skips the hypervisor platform's step, its check and its turning on, and
