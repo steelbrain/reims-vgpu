@@ -1270,6 +1270,10 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// opens once on a Mac it has not run on (`create`'s note, `new_mac_note`), so that stop ends in
 /// the power-off, saying why it may have come; where neither reached the guest, it says that
 /// instead ([`UNASKED`]), since no question in the guest held anything up.
+///
+/// An arm64 VM in its first boot ([`first_boot_left`]) gets neither: that boot ends with no guest
+/// running to shut down, so the stop powers the VM off at once, saying why, and with no
+/// `timeout`, which powers nothing off, ends at once with an error saying the same.
 pub fn stop(
     vm: &Vm,
     force: bool,
@@ -1281,9 +1285,16 @@ pub fn stop(
         return Ok(());
     };
     let sock = vm.qmp_socket();
+    let first_boot = !force && first_boot_left(vm);
+    if first_boot && timeout.is_none() {
+        bail!(
+            "{}. A forced stop powers it off; the finish then says whether the boot got that far",
+            first_boot_stop(vm)
+        );
+    }
     // Whether neither the keys nor the button reached the guest.
     let mut unasked = false;
-    if !force {
+    if !force && !first_boot {
         let chord: Vec<_> = ["ctrl", "alt", "meta_l", "power"]
             .iter()
             .map(|k| json!({ "type": "qcode", "data": k }))
@@ -1328,11 +1339,41 @@ pub fn stop(
     // A VM QEMU paused does not shut down: its guest does not run.
     match disk_full(vm, PAUSE_WAIT) {
         Ok(Some(f)) => progress(&f.lost(vm)),
+        _ if first_boot => progress(&format!(
+            "{}. Powering off; the finish then says whether the boot got that far",
+            first_boot_stop(vm)
+        )),
         _ if unasked => progress(UNASKED),
         _ if !force => progress(NO_SHUTDOWN),
         _ => {}
     }
     power_off(vm, p, &mut progress)
+}
+
+/// Whether `vm` is an arm64 VM whose first boot is left to finish: the restore keeps its copies
+/// of the iBoot system container's partition and of the auxiliary storage in the VM's directory
+/// until `reims-restore finish-eacs` readies the VM after that boot (reims-restore's
+/// `pipeline::finish_eacs`, which looks for the same two files), so until then each boot of it
+/// is a first boot. That boot makes macOS's Data volume by EACS, which deletes the macOS
+/// LocalPolicy, and resets the VM, which then stops in Ambrosia, its firmware, until the finish
+/// puts the policy back (crates/reims-restore/docs/design.md): no guest runs there to shut down.
+fn first_boot_left(vm: &Vm) -> bool {
+    use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
+    [EACS_ISC, EACS_AUX]
+        .iter()
+        .all(|f| vm.dir.join(f).is_file())
+}
+
+/// What a stop says of an arm64 VM in its first boot ([`first_boot_left`]): what that boot does,
+/// and the step that readies the VM after it.
+fn first_boot_stop(vm: &Vm) -> String {
+    format!(
+        "{} is in its first boot: macOS makes its Data volume and then resets the VM, which stops \
+         in its firmware with no guest running to shut down until `reims-restore finish-eacs {}` \
+         readies it",
+        vm.name(),
+        crate::paths::tilde(&vm.dir)
+    )
 }
 
 /// What a stop says where its keys did not reach the guest: that, and why, `e` with its causes.
@@ -2699,6 +2740,62 @@ mod tests {
             f.commands(),
             ["send-key", "system_powerdown", "query-status", "quit"]
         );
+    }
+
+    /// A stop of an arm64 VM in its first boot, which reims-restore's finish has not readied yet
+    /// (its copies `isc.pre-eacs` and `aux.pre-eacs` in the VM's directory), sends the guest
+    /// nothing and powers the VM off at once, saying why: that boot makes macOS's Data volume
+    /// and resets the VM, which then stops in Ambrosia with no guest to shut down, and a stop
+    /// there waited out its timeout and blamed a question in the guest ([`NO_SHUTDOWN`]). With
+    /// no timeout, which powers nothing off, it ends at once with an error saying the same.
+    #[test]
+    fn a_stop_in_an_arm64_vms_first_boot_says_so_and_waits_for_no_guest() {
+        use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
+        let first_boot = |tag: &str| {
+            let f = FakeQemu::new(tag, "running", false);
+            for c in [EACS_ISC, EACS_AUX] {
+                std::fs::write(f.vm.dir.join(c), "").unwrap();
+            }
+            let said = format!(
+                "{} is in its first boot: macOS makes its Data volume and then resets the VM, \
+                 which stops in its firmware with no guest running to shut down until \
+                 `reims-restore finish-eacs {}` readies it",
+                f.vm.name(),
+                crate::paths::tilde(&f.vm.dir)
+            );
+            (f, said)
+        };
+
+        let (f, said) = first_boot("firstboot");
+        let mut steps = Vec::new();
+        let t = Instant::now();
+        stop(&f.vm, false, Some(Duration::from_secs(20)), |s| {
+            steps.push(s.to_string())
+        })
+        .unwrap();
+        let took = t.elapsed();
+        assert_eq!(
+            steps,
+            [
+                format!("{said}. Powering off; the finish then says whether the boot got that far"),
+                "powered off".to_string(),
+            ]
+        );
+        assert_eq!(f.commands(), ["query-status", "quit"]);
+        assert!(took < Duration::from_secs(10), "{took:?}");
+
+        let (f, said) = first_boot("firstboot0");
+        let e = format!("{:#}", stop(&f.vm, false, None, |_| {}).unwrap_err());
+        let runs = pid(&f.vm).is_some();
+        assert_eq!(
+            e,
+            format!(
+                "{said}. A forced stop powers it off; the finish then says whether the boot got \
+                 that far"
+            )
+        );
+        assert!(f.commands().is_empty(), "{:?}", f.commands());
+        assert!(runs);
     }
 
     /// A stop timeout of 0 is no limit, as an SSH port of 0 is no forward: stop asks the guest
