@@ -20,7 +20,7 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_vulkan::core::platform::caps::{
     COUNTER_SAMPLING_POINTS, DeviceCaps, FAMILIES, FEATURE_SETS, Flags, FormatAnswers,
-    IdentityCaps, SDK_FAMILIES, SDK_PIXEL_FORMATS, SPARSE_PAGE_SIZES, SPARSE_SAMPLE_COUNTS,
+    IdentityCaps, Limits, SDK_FAMILIES, SDK_PIXEL_FORMATS, SPARSE_PAGE_SIZES, SPARSE_SAMPLE_COUNTS,
     feature_set_family,
 };
 use reims_vgpu_vulkan::core::raise::RaiseResult;
@@ -353,6 +353,7 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// | `recommendedMaxWorkingSetSize` | on a GPU that shares the CPU's memory, three quarters of the guest's RAM rounded down to 16 KiB, or the platform's where that is less or the host maps no RAM; on a GPU of its own memory the platform's ([`lane_working_set`]) | nothing: a choice |
 /// | `maxBufferLength` | the platform's, but at most three quarters of `recommendedMaxWorkingSetSize`, rounded down to 16 KiB, and at most 2 GiB ([`lane_max_buffer_length`], [`BUFFER_LENGTH_CAP`]) | nothing: a choice, under the most the platform's shaders address in a buffer |
 /// | `isFramebufferReadSupported` (SPI) | no for an x86-64 guest; the platform's for an arm64 guest ([`lane_flags`]) | nothing: a choice |
+/// | `maxComputeThreadgroupMemory` (SPI) | for an x86-64 guest the device's `maxThreadgroupMemoryLength`; for an arm64 guest the platform's ([`lane_limits`]) | nothing: what the device takes |
 /// | `supportsTileShaders`, `supportsNonSquareTileShaders`, `supportsImageBlocks` (SPI) | no ([`lane_flags`]) | tile pipelines, their non-square dispatch and imageblocks, Apple4's and Apple5's pieces |
 ///
 /// The rows marked "a choice" are answers real Macs give, picked from those the lane can keep for
@@ -510,6 +511,24 @@ fn lane_max_buffer_length(platform: Option<u64>, working_set: Option<u64>) -> Op
     length.map(|length| length.min(BUFFER_LENGTH_CAP))
 }
 
+/// The device's `NSUInteger` SPI answers where the lane's differ from the platform's, for a guest
+/// of `guest`'s architecture: `maxComputeThreadgroupMemory`, for an x86-64 guest the device's
+/// `maxThreadgroupMemoryLength` where the platform answers more, as the AMD Radeon Pro 5300M and
+/// the Intel UHD 630 answer the two alike, 65536 bytes each (macOS 26.7.1, `oracle_caps`). The
+/// Vulkan platform answers Metal's 65536 on the M3 Max, but its runtime refuses a kernel's
+/// threadgroup memory past `maxThreadgroupMemoryLength` (32,752 or 32,768 bytes), so a guest
+/// framework that sized a kernel by the x86 Macs' rule, by either answer, would have its pipeline
+/// refused. For an arm64 guest the platform's, the M3 Max's 65536 against its 32768, the pair
+/// Apple's frameworks meet on that Mac, whose Metal refuses a kernel past 32768 too.
+fn lane_limits(mut limits: Limits, guest: GuestArch) -> Limits {
+    if guest == GuestArch::X86_64 {
+        limits.max_compute_threadgroup_memory = limits
+            .max_compute_threadgroup_memory
+            .min(limits.max_threadgroup_memory_length);
+    }
+    limits
+}
+
 /// The device's `BOOL` SPI answers where the lane's differ from the platform's, for a guest of
 /// `guest`'s architecture:
 /// - `isFramebufferReadSupported`, for an x86-64 guest no, as an AMD Radeon Pro 5300M answers,
@@ -574,7 +593,7 @@ pub fn device_info(
     let t = caps.max_threads_per_threadgroup;
     info.max_threads_per_threadgroup = [t.width, t.height, t.depth];
 
-    let l = &caps.limits;
+    let l = &lane_limits(caps.limits, guest);
     // In the host `Limits` field order; the bundle reads them in this order.
     info.limits = [
         l.device_linear_texture_alignment_bytes,
@@ -1291,6 +1310,30 @@ mod tests {
             let info = device_info(&caps, p.device().identity_caps(), 4, guest, None);
             assert_eq!(info.write_rounding_modes, [0, 0], "{guest:?}");
         }
+    }
+
+    /// `maxComputeThreadgroupMemory` (SPI) is, for an x86-64 guest, the device's
+    /// `maxThreadgroupMemoryLength`, as the AMD Radeon Pro 5300M and the Intel UHD 630 answer the
+    /// two alike; for an arm64 guest it is the platform's, the M3 Max's 65536 against its 32768
+    #[test]
+    fn compute_threadgroup_memory_follows_the_guest() {
+        // max_compute_threadgroup_memory, ninth of the limits; max_threadgroup_memory_length,
+        // 19th.
+        const COMPUTE: usize = 8;
+        const LENGTH: usize = 18;
+        let p = Arc::new(FakePlatform::new());
+        let mut caps = (*p.device().caps()).clone();
+        // rt's answer on a device of 32,768 bytes of shared memory.
+        caps.limits.max_compute_threadgroup_memory = 65536;
+        caps.limits.max_threadgroup_memory_length = 32752;
+        let identity = p.device().identity_caps();
+        let x86 = device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None);
+        assert_eq!((x86.limits[COMPUTE], x86.limits[LENGTH]), (32752, 32752));
+        let arm64 = device_info(&caps, identity, 4, GuestArch::Arm64, None);
+        assert_eq!(
+            (arm64.limits[COMPUTE], arm64.limits[LENGTH]),
+            (65536, 32752)
+        );
     }
 
     /// An arm64 guest's device makes the Shared heaps its guest asks, as the M3 Max does; an
