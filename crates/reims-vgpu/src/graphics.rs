@@ -260,11 +260,12 @@ fn offers_doorbell_asks(callbacks: &GraphicsCallbacks) -> bool {
 /// its presents and a block's pages and downloads, each on its lane, a display's refresh thread, a
 /// command queue's service thread (`reims-vgpu.graphics-queue-<id>`) or one of its lane's threads
 /// (`reims-vgpu.graphics-lane-<id>`), a pipeline compile's thread
-/// (`reims-vgpu.graphics-compile-<n>`), the surface worker (`reims-vgpu.graphics-surfaces-<i>`),
-/// the indirect command buffers' worker (`reims-vgpu.icb-create-<i>`), the worker that lets go of
-/// a closed process's objects and answers its close (`reims-vgpu.graphics-closes-<i>`), or the
-/// platform's thread that runs a command buffer's scheduled or completed handler; or the host's
-/// own, inside [`GraphicsDevice::mmio_write_taking`].
+/// (`reims-vgpu.graphics-compile-<n>`), the surface worker (`reims-vgpu.graphics-surfaces-<i>`)
+/// and the views worker (`reims-vgpu.graphics-views-<i>`), the indirect command buffers' worker
+/// (`reims-vgpu.icb-create-<i>`), the worker that lets go of a closed process's objects and
+/// answers its close (`reims-vgpu.graphics-closes-<i>`), or the platform's thread that runs a
+/// command buffer's scheduled or completed handler; or the host's own, inside
+/// [`GraphicsDevice::mmio_write_taking`].
 /// It is called never inside another call of the host's into the device, and with no lock held
 /// that a function of the device's waits for, directly or through a thread of the library's, so
 /// it may call it at once. It may run under these: a command queue's claim on its next message,
@@ -2971,8 +2972,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// message that names the block and waited for it is answered after it. A pages block of a
     /// guest that took `IMPORT_ADDRESSES_LATER` is answered as soon as its runs are carried out,
     /// with no address ([`CompleteAnswer::answers_later`]), and its view is made and given its
-    /// address after the answer, on the same job, before the block settles: the messages that
-    /// name the block wait for that on the host's side, and the guest's call for none of it.
+    /// address after the answer, on the views worker, off the surface worker's threads
+    /// ([`GraphicsDecoder::hand_off_surface_pages`]), before the block settles: the messages that
+    /// name the block wait for that on the host's side, and the guest's call for none of it, nor
+    /// another block's `SURFACE_PAGES` for a thread behind it.
     fn start_surface_pages(
         self: &Arc<Self>,
         pages: RgfxSurfacePages,
@@ -2989,14 +2992,15 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         // land over what the new block's buffers write.
         (self.decoder()).wait_copies_into(pages.block_offset, &runs);
         let me = Arc::clone(self);
-        let job = move |settle| {
+        let block = pages.block_offset;
+        let job = move |settle: Settle| -> Option<Job> {
             let wants_address = answer.wants_address();
             let (status, at, answer) = {
                 let _carried = me.reset_gate.read_recursive();
                 let status = (me.decoder())
                     .carry_out_surface_pages(&me.device, &pages, &runs, flags, layout, &settle);
                 // Where the guest took IMPORT_ADDRESSES_LATER, answered now, with no address,
-                // before the view is made and given one below.
+                // before the view is made and given one after it.
                 let answer = match status {
                     Some(status) if answer.answers_later() => {
                         me.decoder().surface_pages_answered(begun);
@@ -3005,25 +3009,40 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     }
                     _ => Some(answer),
                 };
-                // A pages block's view's address, where the guest took IMPORT_ADDRESSES.
-                let at = match status {
-                    Some(RGFX_STATUS_OK) if wants_address => {
-                        (me.decoder()).pages_address(&me.device, pages.block_offset)
+                // A pages block's view's address, where the guest took IMPORT_ADDRESSES and its
+                // answer carries it.
+                let at = match (status, &answer) {
+                    (Some(RGFX_STATUS_OK), Some(_)) if wants_address => {
+                        (me.decoder()).pages_address(&me.device, block)
                     }
                     _ => 0,
                 };
                 (status, at, answer)
             };
-            // Nothing is owed where the device was reset since, nor where it was answered above.
-            if let (Some(status), Some(answer)) = (status, answer) {
-                me.decoder().surface_pages_answered(begun);
-                answer.answer_at(status, at);
+            match (status, answer) {
+                (Some(status), Some(answer)) => {
+                    me.decoder().surface_pages_answered(begun);
+                    answer.answer_at(status, at);
+                }
+                // Answered above: the view is made after it, on the views worker, holding the
+                // settle until it is.
+                (Some(RGFX_STATUS_OK), None) if wants_address => {
+                    return Some(Box::new(move || {
+                        {
+                            let _carried = me.reset_gate.read_recursive();
+                            (me.decoder()).pages_view_after_answer(&me.device, block, &settle);
+                        }
+                        drop(settle);
+                    }));
+                }
+                // Nothing is owed where the device was reset since.
+                _ => {}
             }
             drop(settle);
+            None
         };
         entry::run(|_| {
-            self.decoder()
-                .hand_off_surface_pages(pages.block_offset, job);
+            self.decoder().hand_off_surface_pages(block, job);
         });
     }
 
@@ -4285,17 +4304,18 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// A `BUFFER_OVER_PAGES` or `HEAP_OVER_PAGES` from ring 0 that makes its pages block's view
     /// (the block's first; a heap over a block of one run makes none), follows its block's
     /// `SURFACE_PAGES` still on the surface worker, or follows another of its context's still
-    /// being made: begun here, in ring order, and carried out on the surface
-    /// worker behind its block's jobs handed to it before (another block's may be made first:
-    /// `decode::worker`), so the view's mapping and import hold neither ring 0 nor the views'
-    /// lock (`decode::surface_pages`). Until it is made its context and its block are unsettled
-    /// ([`Self::pages_buffers`]): every later message of the context waits for it
-    /// ([`Self::handle_stage3`]), none of its command buffers is answered at a doorbell
-    /// ([`Self::answer_command_buffer`]), and its block's release, a new `SURFACE_PAGES` of its
-    /// block and its context's close wait for it, so each sees the buffer as right after its
-    /// create. Made under the reset gate, held shared recursively, as the surface
-    /// worker's other jobs are; where the device was reset since, nothing is made. Whether it was
-    /// handed over; else it is carried out here.
+    /// being made: begun here, in ring order, and carried out on the surface worker behind its
+    /// block's jobs handed to it before (another block's may be made first: `decode::worker`), or
+    /// on the views worker behind its block's view still being made there after its
+    /// `SURFACE_PAGES`' answer ([`GraphicsDecoder::on_surface_worker`]), so the view's mapping and
+    /// import hold neither ring 0 nor the views' lock (`decode::surface_pages`). Until it is made
+    /// its context and its block are unsettled ([`Self::pages_buffers`]): every later message of
+    /// the context waits for it ([`Self::handle_stage3`]), none of its command buffers is
+    /// answered at a doorbell ([`Self::answer_command_buffer`]), and its block's release, a new
+    /// `SURFACE_PAGES` of its block and its context's close wait for it, so each sees the buffer
+    /// as right after its create. Made under the reset gate, held shared recursively, as the
+    /// surface worker's other jobs are; where the device was reset since, nothing is made.
+    /// Whether it was handed over; else it is carried out here.
     fn start_over_pages(self: &Arc<Self>, poster: &CompletionPoster, message: &[u8]) -> bool {
         let Some((name, block)) = over_pages_block(message) else {
             return false;
@@ -5281,9 +5301,9 @@ const RT_HANDLER_THREADS: [&str; 2] = ["m2v-submit", "m2v-complete"];
 /// The names, or their prefixes, of the library's threads `RvgGraphicsRaiseFn` names: the
 /// control thread, ring 0's threads, which carry out the contexts', the presents' and the blocks'
 /// lanes (`reims_vgpu_graphics`' lanes name them), the refresh thread, a queue's service thread
-/// and its lane's, a compile's thread, the surfaces', ICB makes' and closes' workers' threads, and
-/// the threads that move a staged copy of a cache into its pages.
-const RAISE_THREADS: [&str; 10] = [
+/// and its lane's, a compile's thread, the surfaces', views', ICB makes' and closes' workers'
+/// threads, and the threads that move a staged copy of a cache into its pages.
+const RAISE_THREADS: [&str; 11] = [
     "reims-vgpu.graphics-control",
     "reims-vgpu.graphics-ring0-",
     "reims-vgpu.graphics-refresh",
@@ -5291,6 +5311,7 @@ const RAISE_THREADS: [&str; 10] = [
     "reims-vgpu.graphics-lane-",
     "reims-vgpu.graphics-compile-",
     "reims-vgpu.graphics-surfaces-",
+    "reims-vgpu.graphics-views-",
     "reims-vgpu.icb-create-",
     "reims-vgpu.graphics-closes-",
     "reims-vgpu.graphics-into-pages-",

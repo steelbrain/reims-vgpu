@@ -12769,6 +12769,7 @@ pub(super) mod tests {
         r.dec.hand_off_surface_pages(BLOCK + 0x8000, move |settle| {
             let _ = tx.send(());
             drop(settle);
+            None
         });
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .expect("the SURFACE_PAGES is carried out while the cache's drop waits");

@@ -12438,6 +12438,237 @@ fn a_pages_block_is_answered_before_its_view_s_import_where_the_guest_took_impor
     );
 }
 
+/// View imports, as metal2vulkan-runtime's make a pages block's view's
+/// (`ApiPlatform::view_imports`), each at an address of its own, that wait while held: what a
+/// test gives [`surface_device_importing`]. Its drop lets them go on.
+struct HeldImports {
+    /// Shut while it holds true.
+    gate: Arc<(parking_lot::Mutex<bool>, parking_lot::Condvar)>,
+    /// How many imports began.
+    begun: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl HeldImports {
+    /// Imports that wait until [`Self::open`], and what makes them.
+    fn held() -> (HeldImports, crate::platform::ViewImports<FakePlatform>) {
+        const IMPORTS: u64 = 0x6_0000_0000;
+        let gate = Arc::new((parking_lot::Mutex::new(true), parking_lot::Condvar::new()));
+        let begun = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (held, counted) = (Arc::clone(&gate), Arc::clone(&begun));
+        let imports: crate::platform::ViewImports<FakePlatform> =
+            Arc::new(move |_, _, _, _, then| {
+                let n = counted.fetch_add(1, Ordering::SeqCst) as u64;
+                let (shut, opened) = &*held;
+                let mut shut = shut.lock();
+                while *shut {
+                    opened.wait(&mut shut);
+                }
+                Some((IMPORTS + (n << 24), then))
+            });
+        (HeldImports { gate, begun }, imports)
+    }
+
+    /// The imports go on, those waiting and those to come.
+    fn open(&self) {
+        *self.gate.0.lock() = false;
+        self.gate.1.notify_all();
+    }
+
+    /// How many imports began.
+    fn begun(&self) -> usize {
+        self.begun.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for HeldImports {
+    fn drop(&mut self) {
+        self.open();
+    }
+}
+
+/// A device on a platform that imports pages blocks' views through `imports`, started by a
+/// driver that took `IMPORT_ADDRESSES_LATER` beside `IMPORT_ADDRESSES`, with 16 pages of guest
+/// RAM and `blocks` of [`SURFACE_BLOCK_SIZE`] bytes from [`SURFACE_BLOCK`] granted to context 1.
+fn later_device(
+    imports: crate::platform::ViewImports<FakePlatform>,
+    blocks: usize,
+) -> (
+    GraphicsDevice<FakePlatform>,
+    reims_vgpu_vulkan::core::testkit::GuestRam,
+    Guest,
+    Vec<u64>,
+    u64,
+) {
+    let later = u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER);
+    let features = RGFX_FEATURE_IMPORT_ADDRESSES | later | pages_16k_here();
+    let (device, _platform, ram, page) = surface_device_importing(16, features, Some(imports));
+    let mut guest = Guest::new(&device);
+    let blocks: Vec<u64> = (0..blocks as u64)
+        .map(|i| SURFACE_BLOCK + i * SURFACE_BLOCK_SIZE)
+        .collect();
+    for &block in &blocks {
+        guest.send(&device, block_grant(1, block, SURFACE_BLOCK_SIZE));
+    }
+    (device, ram, guest, blocks, page)
+}
+
+/// Context 1's `SURFACE_PAGES` of its pages block at `block`, of two pages of guest RAM from
+/// page `at`, sent, and its answer's seqno, status and address.
+fn pages_answered(
+    device: &GraphicsDevice<FakePlatform>,
+    guest: &mut Guest,
+    block: u64,
+    page: u64,
+    at: u64,
+) -> (u64, u32, u64) {
+    let mut pages = surface_pages_of(device, 1, block, page, &[(at, 2)]);
+    pages.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_PRIVATE,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    guest.send(device, pages);
+    let answer = guest.event().expect("the SURFACE_PAGES' answer");
+    let answer = RgfxPagesAnswer::read_from_bytes(&answer).unwrap();
+    assert_eq!(answer.header.seqno, guest.seqno);
+    (answer.header.seqno, answer.status, answer.gpu_address)
+}
+
+/// A `BUFFER_OVER_PAGES` of a page over the pages block at `block`.
+fn buffer_over_block(obj_id: u64, block: u64, page: u64) -> Vec<u8> {
+    let mut over = RgfxBufferOverPages::read_from_bytes(&buffer_over_pages(obj_id, page)).unwrap();
+    over.block_offset = block;
+    over.as_bytes().to_vec()
+}
+
+/// Where the guest took `IMPORT_ADDRESSES_LATER`, a pages block's view, made after its
+/// `SURFACE_PAGES`' answer, is made on the views worker, off the surface worker's threads: while
+/// the views of as many blocks as the surface worker has threads are being made, their imports
+/// held, another block's `SURFACE_PAGES` is answered at once, waiting for no thread. Its view
+/// waits for a thread of the views worker's, which runs no more than that. A
+/// `BUFFER_OVER_PAGES` over a block whose view is being made is made after the view, the block's
+/// jobs in their order. On an RTX 3090 an OpenCL benchmark's boot had such answers wait up to
+/// 133 ms for a surface worker's thread behind other blocks' views (12-02)
+#[test]
+fn a_pages_block_s_answer_waits_for_no_other_block_s_view() {
+    use crate::graphics::decode::worker::POOL_THREADS;
+    let (imports, importing) = HeldImports::held();
+    let (device, _ram, mut guest, blocks, page) = later_device(importing, POOL_THREADS + 1);
+    let decoder = device.control.decoder();
+    let (busy, other) = blocks.split_at(POOL_THREADS);
+    for (i, &block) in busy.iter().enumerate() {
+        let at = 1 + 2 * i as u64;
+        let (_, status, address) = pages_answered(&device, &mut guest, block, page, at);
+        assert_eq!((status, address), (RGFX_STATUS_OK, 0), "a busy block");
+    }
+    assert!(
+        eventually(|| imports.begun() == POOL_THREADS),
+        "each busy block's view's import is held"
+    );
+    let at = 1 + 2 * POOL_THREADS as u64;
+    let (_, status, address) = pages_answered(&device, &mut guest, other[0], page, at);
+    assert_eq!((status, address), (RGFX_STATUS_OK, 0), "the other block");
+    assert_eq!(
+        decoder.surface_worker().cap_hits(),
+        0,
+        "no SURFACE_PAGES waited for a thread"
+    );
+    assert_eq!(decoder.view_worker().threads(), POOL_THREADS);
+    assert_eq!(imports.begun(), POOL_THREADS, "the other view waits");
+
+    guest.send(&device, buffer_over_block(obj(1, 11), busy[0], page));
+    guest.send(&device, event_create(obj(2, 12)));
+    assert!(objects_become(&device, 1), "ring 0 went on past the buffer");
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        device.decoder_object_count(),
+        1,
+        "the buffer waits for its block's view"
+    );
+    imports.open();
+    assert!(objects_become(&device, 2), "the buffer, after its view");
+    decoder.view_worker().flush();
+    assert_eq!(imports.begun(), POOL_THREADS + 1, "each block's view, once");
+    for &block in &blocks {
+        assert!(!decoder.surface_unsettled(block), "{block:#x} settled");
+    }
+}
+
+/// A device's reset while a pages block's view, made after its answer, is being made waits for
+/// it, as it holds the reset gate shared; another block's view that waits on the views worker for
+/// its turn, and a `BUFFER_OVER_PAGES` over that block behind it, make nothing once their turn
+/// comes after the reset. Both blocks settle, and the views go with the reset
+#[test]
+fn a_reset_ends_pages_views_made_after_their_answers_cleanly() {
+    let (imports, importing) = HeldImports::held();
+    let (device, _ram, mut guest, blocks, page) = later_device(importing, 2);
+    let decoder = device.control.decoder();
+    let (made, waiting) = (blocks[0], blocks[1]);
+    let (_, status, _) = pages_answered(&device, &mut guest, made, page, 1);
+    assert_eq!(status, RGFX_STATUS_OK);
+    assert!(eventually(|| imports.begun() == 1), "its import is held");
+    decoder.view_worker().hold();
+    let (_, status, _) = pages_answered(&device, &mut guest, waiting, page, 3);
+    assert_eq!(status, RGFX_STATUS_OK);
+    guest.send(&device, buffer_over_block(obj(1, 11), waiting, page));
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(device.decoder_object_count(), 0, "the buffer waits");
+
+    device.reset();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        decoder.views_of_surfaces().resets(),
+        0,
+        "the reset waits for the view being made"
+    );
+    imports.open();
+    assert!(
+        eventually(|| decoder.views_of_surfaces().resets() == 1),
+        "the reset, once the view was made"
+    );
+    decoder.view_worker().release();
+    decoder.view_worker().flush();
+    decoder.surface_worker().flush();
+    assert_eq!(imports.begun(), 1, "no view made after the reset");
+    assert_eq!(device.decoder_object_count(), 0, "nor the buffer");
+    assert_eq!(decoder.views_of_surfaces().len(), (0, 0));
+    assert!(!decoder.surface_unsettled(made) && !decoder.surface_unsettled(waiting));
+}
+
+/// A device released while a pages block's view, made after its answer, is being made, and
+/// another block's waits on the views worker for its turn, ends clean: the release waits for
+/// neither, both views' jobs end once the import goes on, and the last hold of the device's
+/// control goes with them
+#[test]
+fn a_device_released_while_pages_views_are_made_after_their_answers_ends_clean() {
+    let (imports, importing) = HeldImports::held();
+    let (device, _ram, mut guest, blocks, page) = later_device(importing, 2);
+    let decoder = device.control.decoder();
+    let (_, status, _) = pages_answered(&device, &mut guest, blocks[0], page, 1);
+    assert_eq!(status, RGFX_STATUS_OK);
+    assert!(eventually(|| imports.begun() == 1), "its import is held");
+    decoder.view_worker().hold();
+    let (_, status, _) = pages_answered(&device, &mut guest, blocks[1], page, 3);
+    assert_eq!(status, RGFX_STATUS_OK);
+    let control = Arc::downgrade(&device.control);
+    drop(guest);
+    drop(device);
+    assert!(
+        control.upgrade().is_some(),
+        "the views' jobs hold the control"
+    );
+    imports.open();
+    decoder.view_worker().release();
+    decoder.view_worker().flush();
+    assert!(
+        eventually(|| control.strong_count() == 0),
+        "the control outlived the views' jobs"
+    );
+    assert!(!decoder.surface_unsettled(blocks[0]) && !decoder.surface_unsettled(blocks[1]));
+}
+
 /// A pages block's view, which its first `BUFFER_OVER_PAGES` makes, is made off ring 0's threads:
 /// while it is being made, ring 0 goes on with another context's messages, before and after the
 /// buffer's context's next messages, an object's create and the buffer's destroy, and the block's

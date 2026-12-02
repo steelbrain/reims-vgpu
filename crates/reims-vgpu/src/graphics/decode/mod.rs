@@ -66,7 +66,8 @@
 //!   it. A view's mapping and import are made with
 //!   neither held ([`surface_pages::SurfaceViews::surface_pages`]).
 //! - `unsettled` ([`worker::Unsettled`]), the blocks whose `SURFACE_PAGES` the surface
-//!   worker has yet to carry out, taken alone; a message that names one waits for it holding no
+//!   worker has yet to carry out, or whose view, made after its answer, the views worker has yet
+//!   to make, taken alone; a message that names one waits for it holding no
 //!   lock here, nor the reset gate alone (the worker takes the gate shared, recursively).
 //! - the commit order ([`sequencer`]), and the contexts closed ([`ClosedContexts`]).
 //! - `surface_order` ([`surface_order::SurfaceOrder`]), the queues' surface timelines: a leaf,
@@ -784,6 +785,13 @@ const VIEWS_LOGGED_AFTER: std::time::Duration = std::time::Duration::from_secs(6
 /// only where that wait ended first, at the asking thread's abort or the device's stop.
 const PAGES_COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The most jobs that wait at once on the views worker
+/// ([`GraphicsDecoder::hand_off_surface_pages`]), a pages block's view made after its
+/// `SURFACE_PAGES`' answer and its block's later jobs: a `SURFACE_PAGES` that finds that many
+/// waits for room on its surface worker's thread. The busiest 100 ms of an OpenCL benchmark's
+/// boot on an RTX 3090 carried out 140 `SURFACE_PAGES` (12-02).
+const VIEWS_WAITING: usize = 256;
+
 /// How long after it was asked a `SURFACE_DOWNLOAD` or a `BLOCK_RELEASE` of a cached block is
 /// answered for the answer to be counted and logged as slow ([`GraphicsDecoder::timed`]): a CPU
 /// lock of the surface in the guest waits for it.
@@ -1106,6 +1114,10 @@ pub(crate) struct Shared<P: Platform> {
     /// The threads the views are made and let go of on, a block's jobs in their order
     /// ([`worker::Worker`]).
     surface_worker: Arc<worker::Worker>,
+    /// The threads a pages block's view is made on after its `SURFACE_PAGES`' answer, and its
+    /// block's jobs behind it, off the surface worker's
+    /// ([`GraphicsDecoder::hand_off_surface_pages`]), at most [`VIEWS_WAITING`] of them waiting.
+    view_worker: Arc<worker::Worker>,
     /// The threads a block's device cache is let go of on, at its release
     /// ([`Caches::release`]) or once its block is named again without one, each block's in
     /// their order: off the surface worker's, so that no `SURFACE_PAGES` waits for a thread
@@ -1673,6 +1685,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             last_slow_copy: Arc::default(),
             unsettled: Arc::default(),
             surface_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-surfaces")),
+            view_worker: Arc::new(worker::Worker::bounded(
+                "reims-vgpu.graphics-views",
+                VIEWS_WAITING,
+            )),
             let_go_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-let-go")),
             close_worker: worker::Worker::new("reims-vgpu.graphics-closes"),
             video_worker: Arc::new(worker::Worker::new("reims-vgpu.graphics-video")),
@@ -2156,18 +2172,38 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// Hands the `SURFACE_PAGES` of the block at `block` to the surface worker, behind the
     /// block's jobs handed to it before ([`worker::Worker`]), begun here
-    /// ([`Self::begin_surface_pages`]): `job` runs there, with its settle, which it lets go of once
-    /// it has answered, and waits for nothing.
+    /// ([`Self::begin_surface_pages`]): `job` runs there, with its settle, and waits for nothing.
+    /// It lets go of the settle once it has answered, or returns the block's view's make, which
+    /// holds it, where the view is made after the answer (`IMPORT_ADDRESSES_LATER`): that runs on
+    /// the views worker, under the block's key, so the surface worker's thread goes on to other
+    /// blocks' `SURFACE_PAGES` while the view is mapped and imported. Each of the block's jobs on
+    /// the surface worker that finds one of the block's on the views worker, this one or a
+    /// `BUFFER_OVER_PAGES` ([`Self::on_surface_worker`]), runs behind it there, so the block's
+    /// jobs keep their order; this one then makes the view itself.
     pub(crate) fn hand_off_surface_pages(
         &self,
         block: u64,
-        job: impl FnOnce(worker::Settle) + Send + 'static,
+        job: impl FnOnce(worker::Settle) -> Option<worker::Job> + Send + 'static,
     ) {
         let settle = self.begin_surface_pages(block);
         let begun = settle.begun;
+        let views = Arc::clone(&self.shared.view_worker);
+        let carried = move || {
+            let on = Arc::clone(&views);
+            views.behind(block, move |on_views| {
+                let Some(view) = worker::waitless(block, || job(settle)) else {
+                    return;
+                };
+                if on_views {
+                    worker::waitless(block, view);
+                } else {
+                    on.submit_waitless(block, view);
+                }
+            });
+        };
         self.shared
             .surface_worker
-            .submit_waitless(block, Box::new(move || job(settle)));
+            .submit_waitless(block, Box::new(carried));
         log::debug!(
             target: "reims_vgpu::graphics::surface_pages",
             "SURFACE_PAGES of the block at {block:#x} handed to the worker in {} us",
@@ -3737,15 +3773,58 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// Hands `job`, of the block at `block`, to the surface worker, behind the block's jobs handed
-    /// to it before.
+    /// to it before, and behind those on the views worker, where it runs where the views worker
+    /// holds one ([`Self::hand_off_surface_pages`]).
     pub(crate) fn on_surface_worker(&self, block: u64, job: worker::Job) {
-        self.shared.surface_worker.submit(block, job);
+        let views = Arc::clone(&self.shared.view_worker);
+        self.shared
+            .surface_worker
+            .submit(block, Box::new(move || views.behind(block, |_| job())));
+    }
+
+    /// Makes the view of the pages block at `block` after its `SURFACE_PAGES`' answer, which
+    /// gave no address (`IMPORT_ADDRESSES_LATER`): on the views worker, with the reset gate held
+    /// shared, and `settle` the `SURFACE_PAGES`' settle, which the caller lets go of after it.
+    /// Where the device was reset since its begin, nothing is made. Its debug line says how long
+    /// after the `SURFACE_PAGES`' begin it was made.
+    pub(crate) fn pages_view_after_answer(
+        &self,
+        device: &P::Device,
+        block: u64,
+        settle: &worker::Settle,
+    ) {
+        if self.shared.surface_views.lock().resets() != settle.resets {
+            return;
+        }
+        self.pages_address(device, block);
+        log::debug!(
+            target: "reims_vgpu::graphics::surface_pages",
+            "the view of the pages block at {block:#x} made after its answer, {} us after its \
+             SURFACE_PAGES' begin",
+            self.platform
+                .clock()
+                .now_mono()
+                .saturating_duration_since(settle.begun)
+                .as_micros()
+        );
     }
 
     /// The surface worker (for the tests).
     #[cfg(test)]
     pub(crate) fn surface_worker(&self) -> &worker::Worker {
         &self.shared.surface_worker
+    }
+
+    /// The views worker (for the tests).
+    #[cfg(test)]
+    pub(crate) fn view_worker(&self) -> &worker::Worker {
+        &self.shared.view_worker
+    }
+
+    /// Whether the block at `block` is unsettled ([`worker::Unsettled`], for the tests).
+    #[cfg(test)]
+    pub(crate) fn surface_unsettled(&self, block: u64) -> bool {
+        self.shared.unsettled.any(std::iter::once(block))
     }
 
     /// The let-go worker, which lets go of the device caches (for the tests).

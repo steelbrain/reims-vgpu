@@ -3194,24 +3194,37 @@ once, on at most four threads (`reims-vgpu.graphics-surfaces-<i>`,
 after 10 s with none; a job wakes the thread that went idle last, so a steady
 load's jobs stay on the threads it runs at once. The surface worker's key is the block, the ICB
 worker's the process. So a block's slow view holds up only that block's later
-jobs, and a key that finds every thread busy waits for the next free one. No
-job waits for a job of another key, so jobs waiting for a thread never wait
-for each other: a `BUFFER_OVER_PAGES` waits only for its own block's
-`SURFACE_PAGES`, done before it, and a `SURFACE_PAGES` for nothing, as a debug
-build checks. What the guest can tell apart from one thread: two
+jobs, and a key that finds every thread busy waits for the next free one. A
+pages block's view made after its answer (`IMPORT_ADDRESSES_LATER`) is made
+on a worker of its own, the views worker (`reims-vgpu.graphics-views-<i>`,
+four threads, at most 256 jobs waiting), under its block's key, and the
+block's later jobs from the surface worker run behind it there: an OpenCL
+benchmark's boot on an RTX 3090 made views in up to 351 ms each, and other
+blocks' `SURFACE_PAGES` waited for a surface worker's thread behind them,
+their answers up to 133 ms. No job waits for a job of another key, so jobs
+waiting for a thread never wait for each other: a `BUFFER_OVER_PAGES` waits
+only for its own block's `SURFACE_PAGES`, done before it, and a
+`SURFACE_PAGES` for nothing, as a debug build checks; a surface worker's job
+may wait for room on the views worker, whose jobs wait for nothing of the
+surface worker's. What the guest can tell apart from one thread: two
 `BUFFER_OVER_PAGES` of one process on different blocks are made in either
 order, which no answer orders, and the process's later messages wait for
 both. Tested by
 `a_key_whose_job_hangs_holds_no_other_keys_jobs`,
 `a_key_waits_for_a_free_thread_once_every_thread_is_busy`,
 `each_keys_jobs_run_one_at_a_time_in_handed_order`,
-`an_idle_thread_ends_after_keep` and
-`jobs_after_a_burst_go_to_the_thread_that_went_idle_last`. Beside K blocks that each run 25 ms
-jobs back to back, another block's job starts after its hand-off in 0.015 ms at
-the median for K of 1 or 2, 5 to 6 ms for 4, 22 to 23 ms for 6 and 35 to 38 ms
-for 8, where one thread took 24, 54 to 56, 115 to 117, 179 to 182 and 241 ms
-(`another_blocks_job_beside_busy_blocks`, two runs of each, release build, M3
-Max at load averages of 28 to 52).
+`an_idle_thread_ends_after_keep`,
+`jobs_after_a_burst_go_to_the_thread_that_went_idle_last`,
+`a_bounded_worker_s_hand_over_waits_for_room`,
+`a_job_behind_a_key_runs_after_its_jobs_or_here_where_it_has_none`,
+`a_pages_block_s_answer_waits_for_no_other_block_s_view`,
+`a_reset_ends_pages_views_made_after_their_answers_cleanly` and
+`a_device_released_while_pages_views_are_made_after_their_answers_ends_clean`.
+Beside K blocks that each run 25 ms jobs back to back, another block's job
+starts after its hand-off in 0.015 ms at the median for K of 1 or 2, 5 to 6 ms
+for 4, 22 to 23 ms for 6 and 35 to 38 ms for 8, where one thread took 24, 54
+to 56, 115 to 117, 179 to 182 and 241 ms (`another_blocks_job_beside_busy_blocks`,
+two runs of each, release build, M3 Max at load averages of 28 to 52).
 
 **WindowServer's reserve.** The blocks have no per-process cap: Metal on a Mac
 refuses an allocation only when memory runs out, never because another process

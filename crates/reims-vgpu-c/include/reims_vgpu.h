@@ -196,7 +196,8 @@ typedef void (*RvgDestroyFn)(void *ctx);
 // (`reims-vgpu.graphics-queue-<id>`) or one of its lane's threads, which walk and commit its
 // command buffers (`reims-vgpu.graphics-lane-<id>`), a pipeline compile's thread
 // (`reims-vgpu.graphics-compile-<n>`), a thread that makes IOSurfaces' and pages blocks' views
-// (`reims-vgpu.graphics-surfaces-<i>`), a thread that makes indirect command buffers
+// (`reims-vgpu.graphics-surfaces-<i>`, and `reims-vgpu.graphics-views-<i>` for a pages block's
+// view made after its answer), a thread that makes indirect command buffers
 // (`reims-vgpu.icb-create-<i>`), a thread that lets go of a closed process's objects and answers
 // its close (`reims-vgpu.graphics-closes-<i>`), a thread that moves a staged copy of a surface's
 // device cache into its pages and answers what waited for it
