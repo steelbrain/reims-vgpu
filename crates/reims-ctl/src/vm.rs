@@ -759,7 +759,8 @@ impl VmConfig {
     /// How long `stop` waits for the guest to shut down before it powers the VM off: `None`
     /// for a timeout of 0, no limit, as an SSH port of 0 is no forward. A stop then waits until
     /// the guest shuts down, which may ask about unsaved documents for as long as they stay
-    /// open; only a forced stop powers the VM off.
+    /// open, or until QEMU pauses the VM for a full disk, which ends it with an error; only a
+    /// forced stop powers the VM off.
     pub fn stop_timeout(&self) -> Option<std::time::Duration> {
         stop_timeout(self.stop_timeout_secs)
     }

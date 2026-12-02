@@ -126,6 +126,21 @@ impl DiskFull {
         )
     }
 
+    /// What a stop with no timeout says as it ends with an error on a VM QEMU paused so
+    /// ([`stop`]): its guest cannot shut down, and such a stop powers nothing off; then the ways
+    /// out.
+    fn unstopped(&self, vm: &Vm) -> String {
+        let (what, free) = self.what();
+        format!(
+            "{} is paused because the host's disk is full (QEMU could not write {what}): its \
+             guest cannot shut down while it is paused, and a stop with no timeout powers \
+             nothing off. To go on, {free}, then reims-ctl resume {} and stop it again; or a \
+             forced stop powers it off, which loses the writes QEMU holds for its guest",
+            vm.name(),
+            vm.name()
+        )
+    }
+
     /// What a resume says where the VM paused again at once ([`resume`]).
     fn again(&self, vm: &Vm) -> String {
         let (what, free) = self.what();
@@ -140,6 +155,10 @@ impl DiskFull {
 /// How long reims-ctl waits for a running VM's QMP socket to say whether QEMU paused it
 /// ([`disk_full`]).
 pub const PAUSE_WAIT: Duration = Duration::from_secs(2);
+
+/// How often a stop with no timeout asks whether QEMU paused the VM while it waits for the
+/// guest to shut down ([`stop`]).
+const PAUSE_LOOK: Duration = Duration::from_secs(2);
 
 /// Whether QEMU has paused the running `vm` because the host's disk is full ([`DiskFull`]), as
 /// its QMP socket answers within `wait`: an error where it does not answer, as while another
@@ -1631,6 +1650,13 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// An arm64 VM in its first boot ([`first_boot_left`]) gets neither: that boot ends with no guest
 /// running to shut down, so the stop powers the VM off at once, saying why, and with no
 /// `timeout`, which powers nothing off, ends at once with an error saying the same.
+///
+/// So does a stop with no `timeout` of a VM QEMU paused because the host's disk is full
+/// ([`DiskFull`]), whose guest does not run to shut down: it asks QMP first, sending no keys,
+/// which the guest would read once resumed, and every [`PAUSE_LOOK`] while it waits, and ends
+/// with an error naming the disk and the ways out where QEMU paused it. A stop with a `timeout`
+/// waits it out as for any guest that does not shut down, then powers the VM off, saying what
+/// that loses.
 pub fn stop(
     vm: &Vm,
     force: bool,
@@ -1651,6 +1677,16 @@ pub fn stop(
     }
     // Whether neither the keys nor the button reached the guest.
     let mut unasked = false;
+    // A stop with no timeout ends where QEMU paused the VM for a full disk, as it would wait
+    // for good: no guest runs to shut down, and it powers nothing off. A QMP socket that does
+    // not answer says nothing of a pause.
+    let unpaused = || match disk_full(vm, PAUSE_WAIT) {
+        Ok(Some(f)) if timeout.is_none() => Err(anyhow::Error::msg(f.unstopped(vm))),
+        _ => Ok(()),
+    };
+    if !force && !first_boot && timeout.is_none() {
+        unpaused()?;
+    }
     if !force && !first_boot {
         let chord: Vec<_> = ["ctrl", "alt", "meta_l", "power"]
             .iter()
@@ -1670,10 +1706,15 @@ pub fn stop(
         let start = Instant::now();
         let button_at = timeout.unwrap_or(DEFAULT_STOP_TIMEOUT) / 3;
         let mut button = false;
+        let mut looked = start;
         while timeout.is_none_or(|t| start.elapsed() < t) {
             if !alive(p) {
                 progress("shut down");
                 return Ok(());
+            }
+            if timeout.is_none() && looked.elapsed() >= PAUSE_LOOK {
+                unpaused()?;
+                looked = Instant::now();
             }
             if !button && (!asked || start.elapsed() >= button_at) {
                 button = true;
@@ -3508,9 +3549,9 @@ mod tests {
         assert!(not_dir.is_err(), "{not_dir:?}");
     }
 
-    /// A stop timeout of 0 is no limit, as an SSH port of 0 is no forward: stop asks the guest
-    /// to shut down, waits for it and powers nothing off. Where nothing reaches the guest, it
-    /// ends with an error rather than wait for good.
+    /// A stop timeout of 0 is no limit, as an SSH port of 0 is no forward: stop asks QMP whether
+    /// QEMU paused the VM, then asks the guest to shut down, waits for it and powers nothing off.
+    /// Where nothing reaches the guest, it ends with an error rather than wait for good.
     #[test]
     fn a_stop_timeout_of_0_waits_for_the_guest() {
         let d = std::env::temp_dir().join(format!("reims-ctl-stop-{}", std::process::id()));
@@ -3565,7 +3606,7 @@ mod tests {
         let _ = running.wait();
         std::fs::remove_dir_all(&d).unwrap();
 
-        assert_eq!(commands, ["send-key"]);
+        assert_eq!(commands, ["query-status", "send-key"]);
         assert!(waited);
         stopped.unwrap();
         assert_eq!(
