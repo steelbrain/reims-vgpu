@@ -1594,6 +1594,83 @@ mod tests {
         }
     }
 
+    /// A window's swapchain over a headless surface, on the GPU the test holds, waiting for the
+    /// presenting queue to idle (as at a window's end, or past [`RETIRED`] retired swapchains,
+    /// without present fences) while rt's work runs there, holds the queue's lock only to enqueue
+    /// its wait, not for the work's drain: another thread's call inside the lock (rt's own
+    /// submissions, where the device's family has one queue and that queue is rt's) goes on
+    /// meanwhile. The work: fills of a Private buffer, scheduled before the wait. A device whose
+    /// presenting queue holds none of rt's work (a queue of its own, NVIDIA's) idles at once,
+    /// and the test then says so and shows nothing.
+    #[test]
+    fn a_wait_for_the_presenting_queue_to_idle_holds_its_lock_for_no_drain_on_vulkan() {
+        const PRIVATE: u64 = 2 << 4;
+        const FILL: u64 = 64 << 20;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let Some(surface) = headless_surface(&device) else {
+            return;
+        };
+        // SAFETY: the surface is live, of the device's instance, and the swapchain's alone.
+        let made = unsafe { RtSwapchain::new(&device, surface) };
+        let mut swapchain = made.expect("a swapchain over the headless surface");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let buffer = device.new_buffer_of_length(on, FILL, PRIVATE);
+        let buffer = buffer.expect("never a raise").expect("a Private buffer");
+        // `count` fills of the buffer in a command buffer, committed.
+        let fills = |count: u64| {
+            let work = queue.command_buffer(on).expect("never a raise");
+            let work = work.expect("a command buffer");
+            let mut blit = work.rt().blit_command_encoder().expect("a blit encoder");
+            for n in 0..count {
+                let value = u8::try_from(n % 251).unwrap();
+                blit.fill_buffer(buffer.rt(), 0..FILL, value).expect("a fill");
+            }
+            blit.end_encoding();
+            assert_eq!(work.commit(on), Ok(()));
+            work
+        };
+        // Work for about 200 ms on the GPU at hand, sized from 16 fills timed first.
+        let t0 = std::time::Instant::now();
+        let timed = fills(16);
+        assert_eq!(timed.wait_until_completed(on), Ok(()));
+        let per_fill = t0.elapsed().as_secs_f64() / 16.0;
+        let count = (0.2 / per_fill.max(1e-6)).clamp(64.0, 16384.0) as u64;
+        let work = fills(count);
+        assert_eq!(work.wait_until_scheduled(), Ok(()));
+        let (idle, held) = std::thread::scope(|scope| {
+            let (started, start) = std::sync::mpsc::channel::<()>();
+            let rt = device.rt();
+            // Another thread's call inside the presenting queue's lock, 10 ms into the wait.
+            let probe = scope.spawn(move || {
+                start.recv().expect("the wait started");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                let t0 = std::time::Instant::now();
+                rt.with_present_queue(|_| ());
+                t0.elapsed()
+            });
+            let t0 = std::time::Instant::now();
+            started.send(()).expect("the probe waits");
+            swapchain.wait_idle("the test's wait");
+            let idle = t0.elapsed();
+            (idle, probe.join().expect("the probe ended"))
+        });
+        drop(swapchain);
+        assert_eq!(work.wait_until_completed(on), Ok(()));
+        assert_eq!(work.status(), CommandBufferStatus::COMPLETED);
+        if idle < std::time::Duration::from_millis(40) {
+            eprintln!(
+                "the presenting queue idled in {idle:?}: it held none of rt's work, nothing shown"
+            );
+            return;
+        }
+        assert!(
+            held < idle / 4,
+            "the lock was held {held:?} into a wait for the queue to idle of {idle:?}"
+        );
+    }
+
     /// A clear of `frame`'s drawable on `queue`, `swapchain`'s present of it encoded and the
     /// command buffer committed and waited for: the command buffer.
     fn clear_and_commit(
