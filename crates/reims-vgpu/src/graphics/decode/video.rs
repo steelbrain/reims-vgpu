@@ -1292,7 +1292,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// Waits on the calling thread, before the video op `tag` reads or writes the device cache of
-    /// the block at `block`, for the host's own work on it: the cache's last fill, then a copy of
+    /// the block at `block`, for the host's own work on it: the cache's last fill asked before the
+    /// begin of the command buffer walked ended (a fill asked since follows the buffer, made at
+    /// its finish, after this wait: [`super::surface_cache::Caches::wait_filled`]), then a copy of
     /// its last picture into its pages still in flight; and then for the command buffers
     /// committed before it that used the cache with no video op, of every queue, its own buffer's
     /// queue among them ([`super::surface_cache::Caches::wait_users_ended`]): where `decode`, a
@@ -1333,7 +1335,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         let now = || clock.now_mono();
         let own = self.walk_queue.get();
-        let done = self.surface_caches.wait_filled(block, &mut over, &now)
+        let below = self.walk_counted.get();
+        let done = self
+            .surface_caches
+            .wait_filled(block, below, &mut over, &now)
             && self.surface_caches.wait_copied_out(block, &mut over)
             && (self.surface_caches).wait_users_ended(block, !decode, own, &mut over, &now);
         if named {

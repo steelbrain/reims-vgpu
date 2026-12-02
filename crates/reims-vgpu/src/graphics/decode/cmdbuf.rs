@@ -902,6 +902,9 @@ pub(crate) struct Begun<P: Platform> {
     in_flight: InFlight,
     /// Its count among the users of the device caches it uses, until its commit.
     uses: Option<Uses<P>>,
+    /// The uses of device caches counted when its begin ended
+    /// ([`super::surface_cache::Begin::counted`]), for its walk's video waits.
+    counted: u64,
     /// How a fill or a copy of a device cache its begin made fails it
     /// ([`super::surface_cache::Begin::failure`], [`GraphicsDecoder::failed`]).
     failure: Failure,
@@ -2279,6 +2282,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             follows,
             failure,
             mut uses,
+            counted,
         } = (self.surface_caches).before_answering(
             device,
             &cb,
@@ -2336,6 +2340,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             cb,
             in_flight,
             uses,
+            counted,
             failure,
             order: take.order.is_some(),
             marks: Arc::clone(&counts.order),
@@ -2391,6 +2396,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             cb,
             in_flight,
             uses,
+            counted,
             failure,
             order,
             marks,
@@ -2412,6 +2418,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         // Its walk notes the first pipeline states its encoders set in its names
         // ([`Self::pipeline_set`]).
         *self.work_names.borrow_mut() = Some(work_names);
+        // Its video ops' waits on the CPU wait for no copy of a cache asked after its begin
+        // ([`Self::wait_for_cache`]).
+        self.walk_counted.set(counted);
         let Some(ops) = read::<RgfxCommandBuffer>(message).and_then(|m| ops_of(message, &m)) else {
             return Ok(Err(DecodeError::Malformed));
         };
@@ -7337,6 +7346,121 @@ mod tests {
         });
         decoders.reset_done();
         assert!(seen.decodes.lock().is_empty());
+        p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// [`cached_video`]'s rig with command queue 3 made too, and queue 1's first buffer, which
+    /// fills the cache at the CPU's generation 0, committed and done; then queue 1's decode into
+    /// the block at that generation, which asks no fill, begun, and queue 3's reader of the block
+    /// at the CPU's generation 1 begun after it, whose fill is asked behind the decode, which
+    /// uses the cache: the rig, the decoders that began them, their messages and the begun
+    /// buffers, the decode's first.
+    #[allow(clippy::type_complexity)]
+    fn reader_behind_decode() -> (
+        super::super::surface_pages::tests::Rig,
+        Arc<VideoSeen>,
+        [GraphicsDecoder<FakePlatform>; 2],
+        [Vec<u8>; 2],
+        [Begun<FakePlatform>; 2],
+    ) {
+        use super::super::surface_pages::tests::BLOCK;
+        use reims_vgpu_graphics::ops::{RGFX_OP_SURFACE_USE, RgfxOpSurfaceUse};
+
+        let (mut r, seen) = cached_video();
+        let queue = RgfxQueueCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_QUEUE_CREATE,
+                size: size_of::<RgfxQueueCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 3,
+            ..RgfxQueueCreate::default()
+        };
+        assert_eq!(r.dec.decode(&r.device, queue.as_bytes()).unwrap(), Ok(()));
+        let device = r.p.device();
+        let mut first = r.dec.sender(None, super::super::Sinks::default());
+        let mut second = r.dec.sender(None, super::super::Sinks::default());
+        let message = writes_cached_video(100, 1, false);
+        let begun = first
+            .begin_taken(&device, &message, Some(1), false)
+            .unwrap();
+        let done = first.finish_command_buffer(&device, &message, begun.unwrap());
+        assert_eq!(done.unwrap(), Ok(()));
+        first.end_message();
+        r.p.world().complete_all(CompleteOn::Caller);
+        let decoding = writes_cached_video(101, 2, true);
+        let decode = (first
+            .begin_taken(&device, &decoding, Some(1), false)
+            .unwrap())
+        .expect("the decode is begun");
+        let surface_use = RgfxOpSurfaceUse {
+            block_offset: BLOCK,
+            cpu_gen: 1,
+            flags: 0,
+            reserved_14: 0,
+        };
+        let mut reader =
+            command_buffer_message(300, 1, &op(RGFX_OP_SURFACE_USE, surface_use.as_bytes()));
+        let (mut m, _) = RgfxCommandBuffer::read_from_prefix(&reader).unwrap();
+        m.queue_obj_id = 3;
+        reader[..size_of::<RgfxCommandBuffer>()].copy_from_slice(m.as_bytes());
+        let read = (second
+            .begin_taken(&device, &reader, Some(3), false)
+            .unwrap())
+        .expect("the reader is begun");
+        let counts = r.dec.caches().counts();
+        assert_eq!(
+            (counts.fills, counts.fills_deferred),
+            (1, 1),
+            "the reader's fill is asked behind the decode"
+        );
+        (r, seen, [first, second], [decoding, reader], [decode, read])
+    }
+
+    /// A decode's wait for its output's fill waits for no fill asked after its command buffer's
+    /// begin: such a fill follows the buffer, made at its finish, after the walk, so a wait for it
+    /// would last until a reset of the device. Here queue 3's reader of the block at a newer
+    /// generation is begun between the decode's begin and its walk ([`reader_behind_decode`]):
+    /// the decode's walk goes on, its picture is handed over, and the reader's fill is made at
+    /// the decode's finish
+    #[test]
+    fn a_decode_waits_for_no_fill_asked_after_its_begin() {
+        let (r, seen, [mut first, mut second], [decoding, reader], [decode, read]) =
+            reader_behind_decode();
+        let p = Arc::clone(&r.p);
+        let device = p.device();
+        let decoders = r.dec.decoders();
+        std::thread::scope(|scope| {
+            let (device, first, decoding) = (&device, &mut first, &decoding);
+            let walk = scope.spawn(move || {
+                let done = first
+                    .finish_command_buffer(device, decoding, decode)
+                    .unwrap();
+                first.end_message();
+                done
+            });
+            let walked = crate::graphics::tests::eventually(|| walk.is_finished());
+            if !walked {
+                // A reset ends the wait, so the test ends.
+                decoders.resetting();
+            }
+            let done = walk.join().unwrap();
+            assert!(
+                walked,
+                "the decode's walk waited for the fill its reader asked after its begin: {done:?}"
+            );
+            assert_eq!(done, Ok(()));
+        });
+        assert_eq!(seen.decodes.lock().len(), 1, "the decode is handed over");
+        assert_eq!(
+            r.dec.caches().counts().fills,
+            2,
+            "the reader's fill, made at its finish"
+        );
+        p.world().complete_all(CompleteOn::Caller);
+        let done = second.finish_command_buffer(&device, &reader, read);
+        assert_eq!(done.unwrap(), Ok(()));
+        second.end_message();
         p.world().complete_all(CompleteOn::Caller);
     }
 

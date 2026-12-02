@@ -1455,6 +1455,11 @@ pub struct GraphicsDecoder<P: Platform> {
     /// the host's video's waits on the CPU tell apart from the other queues
     /// ([`Self::wait_for_cache`]).
     walk_queue: Cell<u64>,
+    /// The uses of device caches counted when the command buffer being walked was begun
+    /// ([`surface_cache::Begin::counted`]), from its walk's start; `u64::MAX` between messages:
+    /// the host's video's waits on the CPU wait for no copy of a cache asked after it
+    /// ([`Self::wait_for_cache`]).
+    walk_counted: Cell<u64>,
     /// Its `CB_SCHEDULED` was posted there too.
     scheduled_at_doorbell: Cell<bool>,
     /// The drain of the message's context, taken at its command buffer's begin
@@ -1724,6 +1729,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             turn: RefCell::new(None),
             posted_at_doorbell: Cell::new(false),
             walk_queue: Cell::new(0),
+            walk_counted: Cell::new(u64::MAX),
             scheduled_at_doorbell: Cell::new(false),
             drain: RefCell::new(None),
             order_waits: RefCell::new(Vec::new()),
@@ -1784,6 +1790,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.turn.get_mut().take();
         self.posted_at_doorbell.set(false);
         self.walk_queue.set(0);
+        self.walk_counted.set(u64::MAX);
         self.scheduled_at_doorbell.set(false);
         self.drain.get_mut().take();
         self.order_waits.get_mut().clear();

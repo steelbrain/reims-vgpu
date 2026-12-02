@@ -4222,6 +4222,29 @@ impl<P: Platform> SurfaceCaches<P> {
             .is_some_and(|q| q.iter().any(|d| matches!(d.copy, Asked::Fill { .. })))
     }
 
+    /// The wait for the block at `block`'s last fill asked before the uses counted from `below`
+    /// on ([`Begin::counted`]): [`Self::last_fill`], but of the deferred fills only one asked
+    /// while fewer than `below` uses were counted. A fill asked since follows the buffer whose
+    /// begin counted up to `below`, or buffers begun after it, and is made at their finish: that
+    /// buffer's walk waiting for it would wait for itself. The last fill made, if no deferred
+    /// one is, was made before it or follows only buffers it follows.
+    fn last_fill_below(&self, block: u64, below: u64) -> Option<FillWait> {
+        let deferred = (self.deferred.get(&block).into_iter().flatten().rev())
+            .filter(|d| d.upto < below)
+            .find_map(|d| match &d.copy {
+                Asked::Fill { filled, .. } => Some(Arc::clone(filled)),
+                Asked::Out(_) => None,
+            });
+        if let Some(filled) = deferred {
+            return Some(FillWait::Deferred(filled));
+        }
+        let (cache, t) = (self.by_block.get(&block)?, self.transfer.as_ref()?);
+        (cache.filled_at != 0).then(|| FillWait::At {
+            fills: Arc::clone(&t.fills),
+            value: cache.filled_at,
+        })
+    }
+
     /// The last fill of the block at `block`'s cache asked and not yet made.
     fn last_deferred_fill(&self, block: u64) -> Option<Arc<DeferredFill>> {
         (self.deferred.get(&block)?.iter().rev()).find_map(|d| match &d.copy {
@@ -5156,6 +5179,7 @@ impl<P: Platform> SurfaceCaches<P> {
     fn hold(&mut self, block: u64, writes: bool) -> Count {
         let number = self.next_user;
         self.next_user += 1;
+        (self.unlocked.counted).store(self.next_user, Ordering::Release);
         let users = self.pending.entry(block).or_default();
         users.all.insert(number);
         if writes {
@@ -7001,6 +7025,9 @@ impl Owed {
 struct Unlocked {
     /// Some cache owes its first fill ([`SurfaceCaches::owed`]).
     owed: AtomicBool,
+    /// The uses of caches counted so far ([`SurfaceCaches::next_user`]): a begin that counts
+    /// none takes it as its [`Begin::counted`].
+    counted: AtomicU64,
     /// The device's recoveries the caches were last looked at for.
     recoveries: AtomicU64,
 }
@@ -7423,6 +7450,11 @@ pub(crate) struct Begin<P: Platform> {
     pub(crate) failure: Failure,
     /// Its count among the users of the blocks it uses.
     pub(crate) uses: Option<Uses<P>>,
+    /// The uses of caches counted when its begin ended, its own among them
+    /// ([`SurfaceCaches::next_user`]): a copy of a cache asked from then on follows it, or
+    /// buffers begun after it, so its walk's waits on the CPU wait for none
+    /// ([`Caches::wait_filled`]).
+    pub(crate) counted: u64,
 }
 
 /// A command buffer's count among the users of the blocks it uses ([`Caches`]), until its finish
@@ -8447,6 +8479,7 @@ impl<P: Platform> Caches<P> {
                 follows,
                 failure,
                 uses: None,
+                counted: self.unlocked.counted.load(Ordering::Acquire),
             });
         }
         let mut state = self.lock();
@@ -8471,19 +8504,21 @@ impl<P: Platform> Caches<P> {
         }
         let before = self.before_locked(state, device, cb, uses, (reach, asker));
         drop(answered);
-        let (waits, failure, uses) = before?;
+        let (waits, failure, uses, counted) = before?;
         let follows = uses.as_ref().is_some_and(|u| !u.follows.is_empty());
         Ok(Begin {
             waits,
             follows,
             failure,
             uses,
+            counted,
         })
     }
 
     /// [`Self::before_answering`] from its lock on, `state`, which it lets go of: whether `cb`
     /// waits on the GPU for a copy of a cache, how a fill or a copy it made fails `cb`
-    /// ([`Begin::failure`]), and its uses.
+    /// ([`Begin::failure`]), its uses, and the uses counted as it lets go of the lock
+    /// ([`Begin::counted`]).
     fn before_locked<'a>(
         self: &'a Arc<Self>,
         mut state: Locked<'a, P>,
@@ -8491,7 +8526,7 @@ impl<P: Platform> Caches<P> {
         cb: &P::CommandBuffer,
         uses: &[RgfxOpSurfaceUse],
         (reach, asker): (&Reach, Option<&Asker>),
-    ) -> RaiseResult<(bool, Failure, Option<Uses<P>>)> {
+    ) -> RaiseResult<(bool, Failure, Option<Uses<P>>, u64)> {
         // The pieces the first fills the buffer's work reaches, and a recovery's refills, would
         // make for want of a spare are made with the lock let go of, and reserved for their
         // blocks (the module doc, "Staged copies").
@@ -8511,7 +8546,7 @@ impl<P: Platform> Caches<P> {
         };
         let mut failure = std::mem::take(&mut state.failed);
         if uses.is_empty() {
-            return Ok((reached, failure, None));
+            return Ok((reached, failure, None, state.next_user));
         }
         let picked: Vec<RgfxOpSurfaceUse> = by_block(&state, uses).into_iter().copied().collect();
         let decoded_of = |block: u64| {
@@ -8630,6 +8665,7 @@ impl<P: Platform> Caches<P> {
             }
         }
         failure = failure.max(std::mem::take(&mut state.failed));
+        let counted = state.next_user;
         drop(state);
         if !spare.is_empty()
             && let Err(refusal) = refusals::refusing(move || drop(spare))
@@ -8643,7 +8679,12 @@ impl<P: Platform> Caches<P> {
         if let Some(raise) = raised {
             return Err(raise);
         }
-        Ok((waits, failure, (!held.blocks.is_empty()).then_some(held)))
+        Ok((
+            waits,
+            failure,
+            (!held.blocks.is_empty()).then_some(held),
+            counted,
+        ))
     }
 
     /// Whether a command buffer whose `SURFACE_USE` ops are `uses` waits for no copy of a cache
@@ -9400,18 +9441,23 @@ impl<P: Platform> Caches<P> {
     /// outside a command buffer that writes the cache, which a command buffer's wait does not
     /// order. A deferred fill is waited for until it is made, as a begin waited for the command
     /// buffers before it (counted, [`CacheCounts::cpu_waits`]), and then as a fill made is; each
-    /// until `over` answers true ([`Over`]). True where it is done, or the block has no cache or
-    /// no fill. A wait that finds the fill not done is counted, with the longest, timed on `now`,
-    /// the platform's monotonic clock ([`shapes::ShapeCounts::video_fill_waits`]): a video op's.
+    /// until `over` answers true ([`Over`]). Of the deferred fills, only one asked before the
+    /// uses counted from `below` on ([`SurfaceCaches::last_fill_below`]): a video op of a command
+    /// buffer's walk passes its buffer's [`Begin::counted`], and a fill asked since follows the
+    /// buffer, made at its finish; `u64::MAX` waits for the last fill asked. True where it is
+    /// done, or the block has no cache or no such fill. A wait that finds the fill not done is
+    /// counted, with the longest, timed on `now`, the platform's monotonic clock
+    /// ([`shapes::ShapeCounts::video_fill_waits`]): a video op's.
     pub(crate) fn wait_filled(
         &self,
         block: u64,
+        below: u64,
         over: Over<'_>,
         now: &dyn Fn() -> MonoTime,
     ) -> bool {
         let fill = {
             let mut state = self.lock();
-            let fill = state.last_fill(block);
+            let fill = state.last_fill_below(block, below);
             if let Some(FillWait::Deferred(filled)) = &fill
                 && !filled.done()
             {
@@ -12306,23 +12352,29 @@ pub(super) mod tests {
         let mut short = || true;
         let now = || MonoTime::from_nanos(0);
         assert!(
-            r.dec.surface_caches.wait_filled(BLOCK, &mut short, &now),
+            r.dec
+                .surface_caches
+                .wait_filled(BLOCK, u64::MAX, &mut short, &now),
             "a new cache: no fill of the make's"
         );
         assert!(
             r.dec
                 .surface_caches
-                .wait_filled(BLOCK + 0x8000, &mut short, &now),
+                .wait_filled(BLOCK + 0x8000, u64::MAX, &mut short, &now),
             "no cache"
         );
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
         assert!(
-            !r.dec.surface_caches.wait_filled(BLOCK, &mut short, &now),
+            !r.dec
+                .surface_caches
+                .wait_filled(BLOCK, u64::MAX, &mut short, &now),
             "the fill runs"
         );
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(
-            r.dec.surface_caches.wait_filled(BLOCK, &mut short, &now),
+            r.dec
+                .surface_caches
+                .wait_filled(BLOCK, u64::MAX, &mut short, &now),
             "the fill is done"
         );
     }
@@ -14940,7 +14992,10 @@ pub(super) mod tests {
             assert_eq!(buffers.len(), 1, "one buffer made");
             let mut short = || true;
             let now = || MonoTime::from_nanos(0);
-            let waited = r.dec.surface_caches.wait_filled(BLOCK, &mut short, &now);
+            let waited = r
+                .dec
+                .surface_caches
+                .wait_filled(BLOCK, u64::MAX, &mut short, &now);
             let given = r.dec.caches().identity(BLOCK).is_some();
             (buffers, zeroed(&calls).len(), given, waited)
         };

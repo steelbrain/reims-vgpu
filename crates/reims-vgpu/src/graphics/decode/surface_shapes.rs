@@ -2850,7 +2850,9 @@ mod tests {
         let mut short = || true;
         let now = || MonoTime::from_nanos(0);
         assert!(
-            r.dec.surface_caches.wait_filled(BLOCK, &mut short, &now),
+            r.dec
+                .surface_caches
+                .wait_filled(BLOCK, u64::MAX, &mut short, &now),
             "no fill to wait for"
         );
         assert_eq!(r.dec.caches().counts().shapes.video_fill_waits, 0);
@@ -2961,7 +2963,9 @@ mod tests {
         let mut short = || true;
         let now = || reims_vgpu_vulkan::core::platform::os::clock::MonoTime::from_nanos(0);
         assert!(
-            r.dec.surface_caches.wait_filled(BLOCK, &mut short, &now),
+            r.dec
+                .surface_caches
+                .wait_filled(BLOCK, u64::MAX, &mut short, &now),
             "no fill of the planes: the wait ends at once"
         );
         assert_eq!(r.dec.caches().counts().shapes.video_fill_waits, 0);
@@ -3415,7 +3419,9 @@ mod tests {
                 let mut short = || true;
                 let now = || reims_vgpu_vulkan::core::platform::os::clock::MonoTime::from_nanos(0);
                 assert!(
-                    !r.dec.surface_caches.wait_filled(BLOCK, &mut short, &now),
+                    !r.dec
+                        .surface_caches
+                        .wait_filled(BLOCK, u64::MAX, &mut short, &now),
                     "the zeros not done: the decode's op waits"
                 );
                 assert_eq!(r.dec.caches().counts().shapes.video_fill_waits, 1);
