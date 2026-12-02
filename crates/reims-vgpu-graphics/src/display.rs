@@ -119,7 +119,8 @@ const SMALLER_MODE_FLOOR: (u32, u32) = (800, 600);
 /// The most modes a display offers, its first among them.
 pub const MODES_MAX: usize = 8;
 
-const _: () = assert!(1 + SMALLER_MODE_STEPS.len() <= MODES_MAX);
+// The first mode and one for each step fit.
+const _: () = assert!(SMALLER_MODE_STEPS.len() < MODES_MAX);
 
 /// The modes a display whose screen offers `mode` offers its guest on a device of `count`
 /// displays, at most [`MODES_MAX`]: first the mode [`offered_in_room`] gives, which the guest
