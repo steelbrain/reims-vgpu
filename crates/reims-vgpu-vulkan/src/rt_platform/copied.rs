@@ -1276,19 +1276,17 @@ mod tests {
         Ok(())
     }
 
+    /// A sync of a 4 KiB blit's range goes through the chunks the range reaches alone: one where
+    /// it starts at a chunk, two where it straddles one, where a whole sync goes through all of
+    /// the copy's, in the copy in and in the merge back.
     #[test]
-    fn a_64_mib_copy_scans_only_the_chunks_of_a_4_kib_blit() -> Result<(), &'static str> {
-        let len = 64 * 1024 * 1024;
+    fn a_4_kib_blit_s_sync_goes_through_only_the_chunks_it_reaches() -> Result<(), &'static str> {
+        let len = 64 * CHUNK;
         let mut pages = chunks(len / CHUNK);
-        let mut memory = chunks(len / CHUNK);
         let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
-        let copy = NonNull::new(memory.as_mut_ptr().cast::<u8>()).ok_or("copy memory")?;
-        // SAFETY: both allocations are disjoint, aligned and outlive the copy.
-        let copied = Arc::new(
-            unsafe { Copied::new(home, len, Kind::Merges, (copy, len, None)) }.ok_or("copy")?,
-        );
-        let clock = crate::os::OsClock::new();
-        for (offset, expected) in [(len / 2, 1), (len / 2 + 4, 2)] {
+        // SAFETY: the pages outlive the copy.
+        let copied = Arc::new(unsafe { copy_of(home, len, Kind::Merges) }.ok_or("copy")?);
+        for (offset, reached) in [(len / 2, 1), (len / 2 + 4, 2)] {
             let used = Used::default();
             used.add_ranges(
                 &copied,
@@ -1297,22 +1295,11 @@ mod tests {
                 std::iter::once(0..CHUNK.to_u64()),
             );
             let uses = used.take();
-            for (label, ranges, want) in [
-                ("whole", &Ranges::All, 16_384),
-                ("local", &uses[0].writes, expected),
-            ] {
-                let began = clock.now_mono();
-                let (_, in_bytes) = copied.copy_in(ranges.chunks(&Ranges::EMPTY, len));
-                let incoming = clock.now_mono().saturating_duration_since(began);
-                let began = clock.now_mono();
-                let (_, back_bytes) = copied.merge_back(ranges.chunks(&Ranges::EMPTY, len));
-                let outgoing = clock.now_mono().saturating_duration_since(began);
-                let segments = (in_bytes / CHUNK.to_u64(), back_bytes / CHUNK.to_u64());
-                assert_eq!(segments, (want, want));
-                eprintln!(
-                    "64 MiB / 4 KiB, offset {offset}, {label}: copy_in {} chunks {incoming:?}, merge_back {} chunks {outgoing:?}",
-                    segments.0, segments.1
-                );
+            for (ranges, chunks) in [(&Ranges::All, len / CHUNK), (&uses[0].writes, reached)] {
+                let gone_through = |(_, bytes): (u64, u64)| bytes / CHUNK.to_u64();
+                let copy_in = gone_through(copied.copy_in(ranges.chunks(&Ranges::EMPTY, len)));
+                let back = gone_through(copied.merge_back(ranges.chunks(&Ranges::EMPTY, len)));
+                assert_eq!((copy_in, back), (chunks.to_u64(), chunks.to_u64()));
             }
         }
         Ok(())
