@@ -32,6 +32,12 @@
 //!   pipeline states make function handles and visible function tables
 //!   (`super::function_table`), and `supportsFunctionPointersFromRender` no: rt makes no render
 //!   stage's tables;
+//! - `areRasterOrderGroupsSupported` is rt's: yes where its device creation enabled the fragment
+//!   shader interlock (`VK_EXT_fragment_shader_interlock`'s `fragmentShaderPixelInterlock`), in
+//!   which its translator orders a fragment function's raster order groups, and no elsewhere,
+//!   where it refuses a pipeline of them, as Metal answers for a GPU without them (an RX 550 on
+//!   RADV, Mesa 26.2.6, reports no pixel interlock). The AMD Radeon Pro 5300M, the Intel UHD 630
+//!   (macOS 26.7.1, `oracle_caps`) and the M3 Max answer yes;
 //! - `programmableSamplePositionsSupported` is rt's (its
 //!   `Device::programmable_sample_positions_supported`): yes where the device lists
 //!   `VK_EXT_sample_locations` with Metal's grid of positions at every sample count it renders,
@@ -212,6 +218,12 @@ pub struct Facts {
     /// rt's `programmableSamplePositionsSupported` (its
     /// `Device::programmable_sample_positions_supported`).
     pub programmable_sample_positions: bool,
+    /// Whether rt's device creation enabled `fragmentShaderPixelInterlock`, of
+    /// `VK_EXT_fragment_shader_interlock`, which it enables where the device lists the extension
+    /// and reports the feature (its floor's `features`): its translator orders a fragment
+    /// function's raster order groups inside that interlock, and refuses them on a device without
+    /// it (`RasterOrderGroups`).
+    pub raster_order_groups: bool,
 }
 
 /// The registry ID the rt platform gives the device of `uuid`, its `deviceUUID`: its two halves'
@@ -270,8 +282,8 @@ fn bgra8_refused() -> Raise {
 ///   linear texture out by the device's alignment lays it as the device rounds rows.
 /// - rt's: no rasterization rate map layer (`max_rasterization_rate_layer_count` 0), as rt makes
 ///   no rate map (the module docs).
-/// - rt's: `supportsPrimitiveType:` yes for the public types alone, which rt draws (the module
-///   docs).
+/// - rt's: `supportsPrimitiveType:` yes for the public types alone, which rt draws, and
+///   `areRasterOrderGroupsSupported` yes where rt enabled the pixel interlock (the module docs).
 /// - rt's: the heap buffer query of a page of Private storage
 ///   ([`Facts::heap_buffer_page_private`]), Metal's answer on every device: the length unrounded,
 ///   at a multiple of 256 bytes.
@@ -302,6 +314,7 @@ pub fn caps(facts: &Facts) -> Arc<DeviceCaps> {
         ..metal::LIMITS
     };
     let flags = Flags {
+        are_raster_order_groups_supported: facts.raster_order_groups,
         is_rgb10a2_gamma_supported: stand_in::RGB10A2_GAMMA,
         supports_buffer_with_address_ranges: false,
         supports_extended_xr10_formats: stand_in::EXTENDED_XR10_FORMATS,
@@ -470,6 +483,7 @@ pub(crate) mod tests {
             function_pointers: true,
             max_threadgroup_memory_length: 32768,
             programmable_sample_positions: true,
+            raster_order_groups: true,
         }
     }
 
@@ -565,6 +579,7 @@ pub(crate) mod tests {
         facts.function_pointers = false;
         facts.max_threadgroup_memory_length = 16368;
         facts.programmable_sample_positions = false;
+        facts.raster_order_groups = false;
         facts
     }
 
@@ -773,6 +788,21 @@ pub(crate) mod tests {
             );
         }
         assert!(!caps(&tight()).flags.supports_programmable_sample_positions);
+    }
+
+    /// `areRasterOrderGroupsSupported` is rt's answer: yes where its device creation enabled the
+    /// pixel interlock, and no on a device without it (an RX 550 on RADV), where rt refuses a
+    /// pipeline of raster order groups.
+    #[test]
+    fn raster_order_groups_are_rt_s_answer() {
+        for answer in [true, false] {
+            let facts = Facts {
+                raster_order_groups: answer,
+                ..roomy()
+            };
+            assert_eq!(caps(&facts).flags.are_raster_order_groups_supported, answer);
+        }
+        assert!(!caps(&tight()).flags.are_raster_order_groups_supported);
     }
 
     /// On the GPU the test holds, `programmableSamplePositionsSupported` is what rt's device
