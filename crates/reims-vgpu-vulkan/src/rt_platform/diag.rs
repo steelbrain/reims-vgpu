@@ -1054,20 +1054,17 @@ pub fn refusal(error: &rt::Error) {
 }
 
 /// The kind [`refusal`] counts rt's `error` under: a gap's kind, a kernel's past the stage bound
-/// that no helper has compiled `StageUnfilled`, a draw's `Draw-<kind>`, a linear plane pass's
-/// `LinearPlanePass-<kind>`, an indirect command buffer's `IndirectCommandBuffers-<kind>`, a
-/// kernel's stage input's `StageIn-<kind>` (its form: a stage-in region read from a buffer, a
-/// dynamic stride, or an indexed step's rate), a refusal of Metal's `Refused-<variant>`, a limit
-/// `Limit-<variant>`, and the translator's `Translation-<feature>`, the variant of the feature it
-/// refused, or of its error where it refused no feature (`Translation-InvalidInput`); `None` for
-/// any other error. Each is a variant's name alone, no name of the guest's.
+/// that no helper has compiled `StageUnfilled`, a draw's `Draw-<kind>`, an indirect command
+/// buffer's `IndirectCommandBuffers-<kind>`, a kernel's stage input's `StageIn-<kind>` (its form:
+/// a stage-in region read from a buffer, a dynamic stride, or an indexed step's rate), a refusal
+/// of Metal's `Refused-<variant>`, a limit `Limit-<variant>`, and the translator's
+/// `Translation-<feature>`, the variant of the feature it refused, or of its error where it
+/// refused no feature (`Translation-InvalidInput`); `None` for any other error. Each is a
+/// variant's name alone, no name of the guest's.
 pub fn refusal_name(error: &rt::Error) -> Option<String> {
     use metal2vulkan::error::Error as Translator;
     Some(match error {
         rt::Error::Unsupported(rt::Gap::Draw { kind }) => format!("Draw-{kind:?}"),
-        rt::Error::Unsupported(rt::Gap::LinearPlanePass { kind }) => {
-            format!("LinearPlanePass-{kind:?}")
-        }
         rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers { kind }) => {
             format!("IndirectCommandBuffers-{kind:?}")
         }
@@ -3016,11 +3013,10 @@ mod tests {
         assert!(line.contains(shown), "{line}");
     }
 
-    /// A gap is counted by its kind, a draw's by its draw kind, a linear plane pass's by its
-    /// shape, an indirect command buffer's by its kind and a stage input's by its form, each form
-    /// apart, a refusal of Metal's and a limit by their variant, and the translator's by the
-    /// feature it refused, else its error's variant, with no name of the guest's; another error is
-    /// not.
+    /// A gap is counted by its kind, a draw's by its draw kind, an indirect command buffer's by
+    /// its kind and a stage input's by its form, each form apart, a refusal of Metal's and a limit
+    /// by their variant, and the translator's by the feature it refused, else its error's variant,
+    /// with no name of the guest's; another error is not.
     #[test]
     fn refusals_count_by_kind() {
         use metal2vulkan::error::{
@@ -3030,9 +3026,6 @@ mod tests {
             kind: rt::DrawKind::AttachmentRead,
         }));
         refusal(&rt::Error::Unsupported(rt::Gap::CubicSampler));
-        refusal(&rt::Error::Unsupported(rt::Gap::LinearPlanePass {
-            kind: rt::LinearPlanePassKind::DepthStencil,
-        }));
         refusal(&rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
             kind: rt::IndirectCommandsKind::Tokens,
         }));
@@ -3079,10 +3072,6 @@ mod tests {
         let gaps = GAPS.lock();
         assert!(gaps.get("Draw-AttachmentRead").is_some_and(|&n| n >= 1));
         assert!(gaps.get("CubicSampler").is_some_and(|&n| n >= 1));
-        assert!(
-            gaps.get("LinearPlanePass-DepthStencil")
-                .is_some_and(|&n| n >= 1)
-        );
         assert!(
             gaps.get("IndirectCommandBuffers-Tokens")
                 .is_some_and(|&n| n >= 1)
