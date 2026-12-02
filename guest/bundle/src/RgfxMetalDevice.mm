@@ -71,6 +71,9 @@ struct RgfxKextLink {
 	// The control ring, whose held destroys (RgfxRingWriter::postLater) go before any other call
 	// of the process's into the kext (rgfxKextConn); null until it is made.
 	RgfxRingWriter *control = nullptr;
+	// The serializer, whose writes waiting go nowhere once the device stopped
+	// (rgfxKextWaitCompletions); null until it is made.
+	RgfxSerializer *serializer = nullptr;
 };
 
 // The connection of the link at `context`, for a call into the kext, once the destroys the
@@ -422,9 +425,12 @@ RgfxCompletionThread::WaitResult rgfxKextWaitCompletions(void *context, uint64_t
 	// The kext closed the process's completions (the device's stop, or the context's release):
 	// the thread stops its readers, failing the command buffers in flight (RgfxCompletionThread).
 	// A resource's wait has no ring to take: it waits no more. No library chunk's ack comes
-	// either: the streams' waits for them end (RgfxLibraryStream.hpp).
+	// either: the streams' waits for them end (RgfxLibraryStream.hpp). The writes waiting are
+	// never posted, and their timer ends (RgfxSerializer::stopWaitingWrites).
 	RgfxResourceWaitsStop();
 	rgfxStreamsStop();
+	if (RgfxSerializer *serializer = static_cast<RgfxKextLink *>(context)->serializer)
+		serializer->stopWaitingWrites();
 	return RgfxCompletionThread::kStop;
 }
 
@@ -1238,6 +1244,7 @@ RGFX_LOG_UNRECOGNIZED
 			_controlRing->setShared(&rgfxKextSubmitShared);
 	}
 	_serializer = new RgfxSerializer(*_controlRing, _ids);
+	_link.serializer = _serializer;
 	_serializer->setQueueOpener(&rgfxKextQueueOpener, connContext);
 	_serializer->setQueueCloser(&rgfxKextQueueCloser, connContext);
 	_serializer->setAsker(&rgfxKextAsk, connContext);

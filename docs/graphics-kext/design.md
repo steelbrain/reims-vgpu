@@ -3448,24 +3448,52 @@ Tested by `serializer_tests`' `test_held_destroys` and
 `test_commit_behind_an_untaken_buffer_fails`, and the kext's by
 `submit_gate_test`, `spans_test` and `user_client_words_test`.
 
-**A Managed write the kext did not take waits.** A Managed texture's region
-(`replaceRegion:`, `TEXTURE_REPLACE_REGION`) and a texture's `didModifyData`
-(`TEXTURE_DID_MODIFY_DATA`) are posted at once, never held, and a Managed
-buffer's range (`didModifyRange:`) is held as above, or posted at once where
-the kext has no `SubmitBatch`. Where the kext refuses one (its control ring
-stayed full 5 s, or the device stopped), or a range the held would not fit
-with, the write waits in the bundle (`RgfxSerializer::postWaitingNotes`),
-behind those waiting, which go first at the next such write; each commit
-posts them before its command buffer, which fails, unposted, with
-`MTLCommandBufferErrorInternal` while one still waits, as a buffer behind a
-held range does: every command buffer committed after the write sees the
-CPU's bytes, or fails. Each write has the host copy the CPU copy's bytes as
-they are when it takes the message, so their order among themselves changes
-nothing; a destroy of the object drops its writes waiting, as no command
-buffer committed after it reads the object. At most 4096 wait at once (each
-is an app's call that waited 5 s in the kext behind them on a stalled host);
-the next is lost, and every command buffer committed after it fails. Tested
-by `protocol_tests`' `test_commit_behind_an_untaken_managed_write_fails`.
+**A write the kext did not take waits.** The writes into objects the device
+has are a Managed texture's region (`replaceRegion:`, `TEXTURE_REPLACE_REGION`),
+a texture's `didModifyData` (`TEXTURE_DID_MODIFY_DATA`), an indirect command
+buffer's records and slots (`ICB_WRITE`, `ICB_SLOTS`, `ICB_SLOTS_IN_PAGES`), a
+visible function table's entries (`FUNCTION_TABLE_SET`) and a shared event's
+value (`setSignaledValue:`, `SHARED_EVENT_SET_VALUE`). They are posted at once,
+never held. A Managed buffer's range (`didModifyRange:`) is also such a write;
+it is held as above, or posted at once where the kext has no `SubmitBatch`.
+
+The kext refuses a post once its control ring has stayed full for 5 s, or once
+the device has stopped. A write it refuses, or a range the held messages would
+not fit with, waits in the bundle (`RgfxSerializer::postWaitingWrites`). The
+writes wait in one queue, in the order they were made. They are posted before
+the next write, before a destroy, at each commit, and from a timer once a
+second (`kWriteRetryNs`) while any waits. The timer means a shared event's
+value still reaches the host once its ring is read again, even if the process
+posts nothing more, so GPU work already posted that waits for the value is
+released. While a write waits, a commit fails its command buffer, unposted,
+with `MTLCommandBufferErrorInternal`, as for a buffer behind a held range. So
+every command buffer committed after a write sees it, or fails. That includes a
+command buffer that signals the event after a CPU set of its value.
+
+A destroy waits behind the waiting writes and is never held, because a record
+or a table entry may name its object. It drops the waiting writes into its own
+object, since no command buffer committed after it reads that object. A refused
+`ICB_SLOTS` covering several buffers waits as one message for each buffer, so a
+buffer's destroy drops only its own runs; the slots' block goes back after the
+destroy. A note (a range, a region or a `didModifyData`) has the host copy the
+CPU copy's bytes as they are when it takes the message, so a note equal to one
+already waiting is not queued again.
+
+At most 4096 writes and 16 MiB wait at once (`kMaxWaitingWrites`,
+`kMaxWaitingWriteBytes`). On a stalled host each is an app's call that spent
+5 s in the kext behind the ones before it, and an `ICB_WRITE` is up to half the
+control ring. A write past either cap is lost, and every command buffer
+committed after it fails with `MTLCommandBufferErrorInternal`; destroys still
+go. At the device's stop, which ends the completion wait, the waiting writes
+are dropped, the timer ends and nothing more is posted, and every command
+buffer committed after the stop fails the same way (as all do then, "The
+device's stop"). A write is never dropped while later work runs. Tested by
+`protocol_tests`' `test_commit_behind_an_untaken_write_fails`, and by
+`serializer_tests`' `test_refused_writes_wait_in_order`,
+`test_refused_writes_go_from_the_timer`,
+`test_refused_slots_wait_for_each_buffer`,
+`test_waiting_writes_past_the_caps_are_lost` and
+`test_the_stop_ends_the_waiting_writes`.
 
 **A commit behind held messages is one call.** A command buffer committed
 while the control ring holds messages (above) made two kext calls: the held

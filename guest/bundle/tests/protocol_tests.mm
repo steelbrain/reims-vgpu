@@ -975,15 +975,18 @@ void test_commit_behind_an_untaken_buffer_fails()
 	}
 }
 
-// A Managed write the kext did not take when it was made waits (RgfxSerializer::postWaitingNotes):
-// a Managed texture's region (replaceRegion:) and a texture's didModifyData, which no route
-// holds, and a Managed buffer's range (didModifyRange:) the held would not fit with (a call takes
-// at most 4096 bytes, the ranges past it refused with the held). The next command buffer
-// committed fails, unposted, with MTLCommandBufferErrorInternal, as it may read the GPU's copy the
-// write brings the CPU's bytes to; once the kext takes them again, the writes go before the next
-// command buffer, every one, in the order they were made, and it goes on its ring. A write of a
-// texture let go while it waits goes nowhere: its destroy goes alone.
-void test_commit_behind_an_untaken_managed_write_fails()
+// A write into an object the kext did not take when it was made waits
+// (RgfxSerializer::postWaitingWrites): a Managed texture's region (replaceRegion:) and a texture's
+// didModifyData, which no route holds, a Managed buffer's range (didModifyRange:) the held would
+// not fit with (a call takes at most 4096 bytes, the ranges past it refused with the held), a
+// shared event's value, a visible function table's entries and an indirect command buffer's
+// records (posted at the commit). The next command buffer committed fails, unposted, with
+// MTLCommandBufferErrorInternal, as it may read what the write changes; once the kext takes them
+// again, the writes go before the next command buffer, every one, in the order they were made,
+// and it goes on its ring. A write of a texture let go while it waits goes nowhere: its destroy
+// goes alone. A write waiting at the device's stop goes nowhere, and the command buffer committed
+// after the stop fails the same way: never dropped while later work runs.
+void test_commit_behind_an_untaken_write_fails()
 {
 	TestRing control(0x10000);
 	RgfxRingWriter direct(control.base(), control.dataSize, RGFX_CONTROL_RING_ID,
@@ -994,6 +997,7 @@ void test_commit_behind_an_untaken_managed_write_fails()
 	RgfxIdSpace ids;
 	RgfxSerializer ser(writer, ids);
 	ser.setCarriesTextureDidModifyData(true);
+	ser.setCarriesFunctionPointers(true);
 	TestRing submit(0x8000);
 	RgfxRingWriter submitWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
 	TestRing completion(0x8000);
@@ -1140,6 +1144,33 @@ void test_commit_behind_an_untaken_managed_write_fails()
 		}
 		CHECK(destroys > 0);
 		completes(next);
+
+		// A shared event's value, a table's entries and an indirect command buffer's records the
+		// commit flushes, refused: the commit fails, and the next one posts them first, in order.
+		kext.refuse = true;
+		CHECK(!ser.setSharedEventValue(0x5e, 7));
+		const RgfxObjId handles[1] = {0x6d};
+		CHECK(ser.setFunctionTable(0x6e, 0, handles, 1));
+		ser.icbRecord(0x6f, RGFX_ICB_OP_RENDER_SET_BARRIER, 0, nullptr, 0);
+		fails(commit(6));
+		kext.refuse = false;
+		next = commit(7);
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_SHARED_EVENT_SET_VALUE);
+		CHECK(objOf() == 0x5e);
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_FUNCTION_TABLE_SET);
+		CHECK(objOf() == 0x6e);
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_ICB_WRITE);
+		CHECK(objOf() == 0x6f);
+		completes(next);
+		drainRing(control);
+
+		// The device stops while a value waits: it goes nowhere, though the kext takes posts
+		// again, and the command buffer committed after fails, unposted.
+		kext.refuse = true;
+		CHECK(!ser.setSharedEventValue(0x5e, 8));
+		ser.stopWaitingWrites();
+		kext.refuse = false;
+		fails(commit(8));
 	}
 }
 
@@ -3925,7 +3956,7 @@ void rgfxProtocolTests(const char *self)
 	test_inline_bytes_managed_parallel();
 	test_inline_bytes_without_region();
 	test_commit_behind_an_untaken_buffer_fails();
-	test_commit_behind_an_untaken_managed_write_fails();
+	test_commit_behind_an_untaken_write_fails();
 	test_commit_hands_its_publish_to_the_held();
 	rgfxRunFairShare(self, "--protocol-fair-share", "commit-counts-only-the-held-it-posted");
 	test_doorbell_page_rings_at_its_first_byte();
