@@ -441,25 +441,33 @@ pub(crate) fn write_packed(
     )
 }
 
-/// A frame's write by video processing (`write_planes`), in its order: `sync`, the wait for the
-/// frame's decode, comes first, and `run` issues the runs only once it has answered, calling the
-/// closure it is given between their issue and their wait, which tells `decoded_now` where the
-/// decode is done (from then on the write is the GPU's work alone); the decode's answer, and the
-/// runs'. Nothing in `va.h` or `va_vpp.h` says that a driver orders a run on another context
-/// after a pending decode of the surface it reads, and `va.h`'s own example of a surface handed
-/// to another thread waits for the decode first: a run issued before the wait, as the GPU
-/// finishes the decode rather than once the CPU has heard of it, rested on the driver alone. A
-/// decode that failed is still copied, as it was, and its error is the frame's.
-fn runs_after_the_decode<T>(
+/// A frame's write by video processing (`write_planes`), in its order: `run` issues the runs
+/// right behind the frame's decode, before the decode is waited for, so that the GPU starts them
+/// as it finishes the decode rather than once the CPU has heard of it, and calls the closure it
+/// is given between their issue and their wait: `sync`, the wait for the decode, which tells
+/// `decoded_now` where the decode is done (from then on the write is the GPU's work alone). The
+/// runs' own wait, before the planes are read, is the one wait `va.h` asks for
+/// (`vaExportSurfaceHandle`: "If the contents of the surface will be read, vaSyncSurface() must
+/// be called before doing so"); it says nothing of a run on another context that reads a surface
+/// whose decode is pending, and the drivers order such a run after the decode. radeonsi's winsys
+/// schedules a submission after the earlier flushed ones on other rings that use a buffer of it
+/// (`RADEON_USAGE_SYNCHRONIZED`, read from Mesa's code), and iHD's runs and radeonsi's read what
+/// the decode wrote (`runs_issued_right_behind_a_decode_write_what_it_decoded`, on an Iris Xe and
+/// a Radeon 780M). The decode's answer, and the runs': a decode that failed is still copied, and
+/// its error is the frame's; where no run is issued, the decode is not waited for here.
+fn runs_behind_the_decode<T>(
     sync: impl FnOnce() -> Result<(), Error>,
     run: impl FnOnce(&mut dyn FnMut()) -> T,
     decoded_now: &mut dyn FnMut(),
 ) -> (Result<(), Error>, T) {
-    let decoded = sync();
-    let ok = decoded.is_ok();
+    let mut sync = Some(sync);
+    let mut decoded = Ok(());
     let ran = run(&mut || {
-        if ok {
-            decoded_now();
+        if let Some(sync) = sync.take() {
+            decoded = sync();
+            if decoded.is_ok() {
+                decoded_now();
+            }
         }
     });
     (decoded, ran)
@@ -544,10 +552,11 @@ fn write_planes(
         Ok(import) => import,
         Err(why) => return Ok(declined(why)),
     };
-    // The decode is waited for before the runs are issued
-    // ([`runs_after_the_decode`]), so each run reads what the decode wrote.
+    // The runs go to the driver right behind the decode, and the decode is
+    // waited for between their issue and their wait
+    // ([`runs_behind_the_decode`]).
     let deadline = wait::current(display);
-    let (decoded, ran) = runs_after_the_decode(
+    let (decoded, ran) = runs_behind_the_decode(
         || frame.surface.sync_by(deadline),
         |issued: &mut dyn FnMut()| import.run(frame.surface.id(), x, y, w, deadline, issued),
         decoded_now,
@@ -1113,12 +1122,12 @@ mod tests {
         assert_eq!(gcd(1344, PAGE), 64);
     }
 
-    /// A frame's runs are issued only once its decode is done ([`runs_after_the_decode`]): the
-    /// wait for the decode, then the runs' issue, then the word that the decode is done, then the
-    /// runs' wait. A decode that failed is copied all the same, with no word, and its error is
-    /// the frame's.
+    /// A frame's runs are issued right behind its decode ([`runs_behind_the_decode`]): the runs'
+    /// issue, then the wait for the decode, then the word that the decode is done, then the runs'
+    /// wait. A decode that failed is copied all the same, with no word, and its error is the
+    /// frame's; where no run is issued, the decode is not waited for.
     #[test]
-    fn a_frames_runs_are_issued_once_its_decode_is_done() {
+    fn a_frames_runs_are_issued_before_its_decode_is_waited_for() {
         use std::cell::RefCell;
 
         let calls = RefCell::new(Vec::new());
@@ -1130,7 +1139,7 @@ mod tests {
             7
         };
         let mut told = || note("decoded now");
-        let (decoded, ran) = runs_after_the_decode(
+        let (decoded, ran) = runs_behind_the_decode(
             || {
                 note("decode waited for");
                 Ok(())
@@ -1143,14 +1152,14 @@ mod tests {
         assert_eq!(
             *calls.borrow(),
             [
-                "decode waited for",
                 "runs issued",
+                "decode waited for",
                 "decoded now",
                 "runs waited for"
             ]
         );
         calls.borrow_mut().clear();
-        let (decoded, ran) = runs_after_the_decode(
+        let (decoded, ran) = runs_behind_the_decode(
             || {
                 note("decode waited for");
                 Err(Error::Unsupported("the decode failed".into()))
@@ -1162,20 +1171,37 @@ mod tests {
         assert_eq!(ran, 7);
         assert_eq!(
             *calls.borrow(),
-            ["decode waited for", "runs issued", "runs waited for"]
+            ["runs issued", "decode waited for", "runs waited for"]
         );
+        calls.borrow_mut().clear();
+        let (decoded, ran) = runs_behind_the_decode(
+            || {
+                note("decode waited for");
+                Ok(())
+            },
+            |_: &mut dyn FnMut()| {
+                note("no run issued");
+                8
+            },
+            &mut told,
+        );
+        assert!(decoded.is_ok());
+        assert_eq!(ran, 8);
+        assert_eq!(*calls.borrow(), ["no run issued"]);
     }
 
-    /// A frame's write asked as soon as its decode is issued ([`write`]), whose
-    /// runs wait for the decode, writes what the read back of the same frame
-    /// copies once its decode is done. Each picture of a 4K H.264 stream with no
+    /// A frame's runs, issued right behind its decode with no wait between them
+    /// ([`write`]), write what the read back of the same frame copies once its
+    /// decode is done: the driver orders a run that reads a surface after the
+    /// decode that writes it. Each picture of a 4K H.264 stream with no
     /// reordering, written as soon as its decode is issued, into one target the
-    /// earlier pictures' import is kept for; at least one decode must still be
-    /// running as its write is asked, or the wait went untested.
+    /// earlier pictures' import is kept for, so that nothing comes between the
+    /// two but the run's issue; at least one decode must still be running as its
+    /// runs are issued, or the order went untested.
     #[test]
     #[cfg(unix)]
     #[ignore = "needs a VA-API driver that decodes H.264 at 4K, on its GPU: run on a VA-API host"]
-    fn a_write_asked_as_its_decode_is_issued_writes_what_it_decoded() {
+    fn runs_issued_right_behind_a_decode_write_what_it_decoded() {
         use super::super::frame::{GuestWrites, PlaneRows};
         use super::super::import_check::TrialMemory;
         use super::super::teardown::{SIZE, Stream, display};
@@ -1269,11 +1295,9 @@ mod tests {
         assert_eq!(written, stream.samples.len(), "every picture written");
         assert!(
             running > 0,
-            "no decode was still running as its write was asked"
+            "no decode was still running as its runs were issued"
         );
-        eprintln!(
-            "{written} pictures written, {running} of them asked while their decode was running"
-        );
+        eprintln!("{written} pictures written, {running} of them behind a decode still running");
     }
 
     /// The imports of one frame size run on one context, made on no surface,
