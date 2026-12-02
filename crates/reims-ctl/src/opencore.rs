@@ -359,7 +359,7 @@ pub fn missing_guest_kexts(vm: &Vm) -> Option<String> {
 /// Whether a VM on reims-vgpu's own GPU device has an OpenCore image that does not hold the
 /// guest's kexts this reims-ctl carries as it carries them, lacking them or holding other builds,
 /// or reims-ctl carries none; false where the image cannot be read.
-fn guest_kexts_differ(vm: &Vm) -> bool {
+pub fn guest_kexts_differ(vm: &Vm) -> bool {
     vm.config.graphics() == Graphics::ReimsVgpu
         && matches!(
             image_guest_kexts(vm),

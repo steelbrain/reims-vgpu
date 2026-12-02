@@ -597,11 +597,174 @@ pub fn warnings(vm: &Vm, host: Host) -> Vec<String> {
     }
     if graphics == Graphics::ReimsVgpu {
         w.extend(crate::opencore::missing_guest_kexts(vm));
+        w.extend(guest_drivers_warning(vm));
     }
     if host.os == Os::Linux
         && let Some(problem) = udmabuf_problem()
     {
         w.push(problem);
+    }
+    w
+}
+
+/// How the library's lines start that say the guest's graphics drivers are of another build than
+/// the host, so its desktop runs without Metal (docs/api.md, "The guest drivers' lines"): its
+/// graphics driver left the device; its Metal bundle was not used; it was used again on a later
+/// boot.
+const DRIVERS_LEFT: &str = "reims-vgpu: guest drivers left: ";
+const BUNDLE_NOT_USED: &str = "reims-vgpu: guest bundle not used: ";
+const BUNDLE_USED: &str = "reims-vgpu: guest bundle used: ";
+
+/// What the library's guest drivers' lines in QEMU's log say of a run ([`guest_drivers_said`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GuestDrivers {
+    /// The guest's graphics driver left the device: its kexts are of another build.
+    pub left: bool,
+    /// The library's words where its last bundle line said the guest's bundle was not used.
+    pub bundle: Option<String>,
+}
+
+impl GuestDrivers {
+    /// Takes one line of QEMU's log: a start's `----` begins a new run.
+    fn take(&mut self, line: &str) {
+        if line.trim() == "----" {
+            *self = GuestDrivers::default();
+        } else if line.contains(DRIVERS_LEFT) {
+            self.left = true;
+        } else if let Some(i) = line.find(BUNDLE_NOT_USED) {
+            self.bundle = Some(line[i + BUNDLE_NOT_USED.len()..].trim_end().to_string());
+        } else if line.contains(BUNDLE_USED) {
+            self.bundle = None;
+        }
+    }
+}
+
+/// What the library's guest drivers' lines in `log`, QEMU's log, say since the start's `----`.
+pub fn guest_drivers_said(log: &str) -> GuestDrivers {
+    let mut said = GuestDrivers::default();
+    for line in log.lines() {
+        said.take(line);
+    }
+    said
+}
+
+/// What a read of a QEMU log has found so far ([`guest_drivers_in`]).
+struct LogRead {
+    /// The log's first line, which names its start's time: another means the log was rotated.
+    head: Vec<u8>,
+    /// How far it has been read: to the end of its last whole line.
+    at: u64,
+    said: GuestDrivers,
+}
+
+static LOG_READS: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, LogRead>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// [`guest_drivers_said`] of the QEMU log at `path`, read whole once and then from where the last
+/// read ended, as QEMU writes on: the lines come early in a boot, and the log may grow long
+/// after them. A log rotated since (another first line, or shorter) is read again from its start.
+fn guest_drivers_in(path: &Path) -> GuestDrivers {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return GuestDrivers::default();
+    };
+    let mut head = vec![0u8; 256];
+    let n = f.read(&mut head).unwrap_or(0);
+    head.truncate(head[..n].iter().position(|&b| b == b'\n').unwrap_or(n));
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut reads = LOG_READS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let read = reads
+        .entry(path.to_path_buf())
+        .or_insert_with(|| LogRead {
+            head: head.clone(),
+            at: 0,
+            said: GuestDrivers::default(),
+        });
+    if read.head != head || read.at > len {
+        *read = LogRead {
+            head,
+            at: 0,
+            said: GuestDrivers::default(),
+        };
+    }
+    if read.at < len && f.seek(SeekFrom::Start(read.at)).is_ok() {
+        let mut buf = Vec::new();
+        let _ = (&mut f).take(len - read.at).read_to_end(&mut buf);
+        let whole = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        for line in String::from_utf8_lossy(&buf[..whole]).lines() {
+            read.said.take(line);
+        }
+        read.at += whole as u64;
+    }
+    read.said.clone()
+}
+
+/// What to tell of a VM on reims-vgpu's own device whose QEMU log says its guest's graphics
+/// drivers are of another build ([`guest_drivers_in`]): of the run going on, or of the last one.
+pub fn guest_drivers_warning(vm: &Vm) -> Vec<String> {
+    let said = guest_drivers_in(&vm.qemu_log());
+    if said == GuestDrivers::default() {
+        return Vec::new();
+    }
+    let running = pid(vm).is_some();
+    guest_drivers_advice(
+        vm.name(),
+        &said,
+        running,
+        running || crate::opencore::guest_kexts_differ(vm),
+    )
+}
+
+/// What to tell where `said` is what the library said of `name`'s current run (`running`) or its
+/// last: its kexts of another build, where its OpenCore image still holds them (`kexts_old`, as
+/// it does until reims-ctl makes it again), and how to give it this reims-ctl's; or its Metal
+/// bundle not used, and what lets RgfxGate replace it.
+fn guest_drivers_advice(
+    name: &str,
+    said: &GuestDrivers,
+    running: bool,
+    kexts_old: bool,
+) -> Vec<String> {
+    let mut w = Vec::new();
+    if said.left && kexts_old {
+        let (ran, draws, stop) = if running {
+            ("runs", "draws", "stop it, then ")
+        } else {
+            ("last boot ran", "drew", "")
+        };
+        w.push(format!(
+            "{name}'s macOS {ran} reims-vgpu's drivers of another build than this reims-ctl's, so \
+             it {draws} its desktop in software, without Metal. To give it this reims-ctl's, \
+             {stop}press U in reims-ctl or run reims-ctl update-opencore {name}."
+        ));
+    }
+    if let Some(words) = &said.bundle {
+        let boot = if running { "macOS" } else { "last boot" };
+        let fix = if words.contains("older than the graphics driver") {
+            format!(
+                "To give it this reims-ctl's drivers, {}press U in reims-ctl or run reims-ctl \
+                 update-opencore {name}.",
+                if running { "stop it, then " } else { "" }
+            )
+        } else {
+            let room = if words.contains("ENOSPC") {
+                "Free some space on macOS's disk, then "
+            } else {
+                ""
+            };
+            let again = if running {
+                "restart macOS in it"
+            } else {
+                "start it"
+            };
+            if room.is_empty() {
+                format!("To let RgfxGate replace the bundle, {again}.")
+            } else {
+                format!("{room}{again}, to let RgfxGate replace the bundle.")
+            }
+        };
+        w.push(format!("{name}'s {boot}: {words}. {fix}"));
     }
     w
 }
@@ -1767,6 +1930,149 @@ mod tests {
         );
         let earlier = format!("reims-vgpu: window shown: display 0\n{head}");
         assert_eq!(window_said(&earlier, 1), None, "an earlier start's");
+    }
+
+    /// The library's guest drivers' lines, as it writes them (docs/api.md, "The guest drivers'
+    /// lines").
+    const LEFT_LINE: &str = "reims-vgpu: guest drivers left: macOS's graphics driver read the \
+                             device's wire version, 3, and left the device: the guest's \
+                             reims-vgpu kexts are of another build than this host's, so macOS \
+                             draws its desktop in software, without Metal\n";
+    const FULL_WORDS: &str = "the guest's Metal bundle is of wire version 2, and its graphics \
+                              driver and this host speak 3, so macOS draws its desktop in \
+                              software, without Metal; RgfxGate, which replaces the bundle as \
+                              macOS boots: its write of the bundle failed (error 28, ENOSPC, no \
+                              space left on macOS's disk)";
+    const LATE_WORDS: &str = "the guest's Metal bundle is of wire version 2, and its graphics \
+                              driver and this host speak 3, so macOS draws its desktop in \
+                              software, without Metal; RgfxGate, which replaces the bundle as \
+                              macOS boots: gave up waiting for the Data volume, which had not \
+                              mounted about 60 s into the boot";
+    const USED_LINE: &str = "reims-vgpu: guest bundle used: the guest's Metal bundle is of this \
+                             host's wire version, 3, on this boot, so macOS draws its desktop \
+                             with Metal again\n";
+
+    /// The guest drivers' lines of a run count from its start's `----`: kexts that left, and the
+    /// last bundle line, where it said the bundle was not used; a later boot's line that it was
+    /// used again clears that. A healthy run's log says nothing.
+    #[test]
+    fn a_run_s_guest_drivers_are_what_the_library_said() {
+        let head = "reims-ctl 0.1.0 started t at now\nqemu-system-x86_64 -display none\n----\n";
+        let at = |lines: &str| format!("{head}{lines}");
+        assert_eq!(guest_drivers_said(&at("")), GuestDrivers::default());
+        assert_eq!(
+            guest_drivers_said(&at("reims-vgpu: window shown: display 0\n")),
+            GuestDrivers::default()
+        );
+        let left = guest_drivers_said(&at(LEFT_LINE));
+        assert!(left.left && left.bundle.is_none());
+        let late = format!("reims-vgpu: guest bundle not used: {LATE_WORDS}\n");
+        assert_eq!(
+            guest_drivers_said(&at(&late)).bundle.as_deref(),
+            Some(LATE_WORDS)
+        );
+        assert_eq!(
+            guest_drivers_said(&at(&format!("{late}{USED_LINE}"))),
+            GuestDrivers::default(),
+            "restarted, and used again"
+        );
+        assert_eq!(
+            guest_drivers_said(&format!("{LEFT_LINE}{late}{head}")),
+            GuestDrivers::default(),
+            "an earlier start's"
+        );
+    }
+
+    /// Kexts of another build: the command that gives the VM this reims-ctl's, while its image
+    /// still holds the old ones, after a stop where it runs; nothing once its image holds these.
+    /// A bundle not used: the library's words, and what lets RgfxGate replace it, after freeing
+    /// space where its write found the disk full; this reims-ctl's drivers where an older
+    /// RgfxGate ran. A healthy run: nothing.
+    #[test]
+    fn guest_drivers_of_another_build_are_told_with_what_to_do() {
+        let left = GuestDrivers {
+            left: true,
+            bundle: None,
+        };
+        let running = guest_drivers_advice("t", &left, true, true);
+        assert_eq!(
+            running,
+            ["t's macOS runs reims-vgpu's drivers of another build than this reims-ctl's, so it \
+              draws its desktop in software, without Metal. To give it this reims-ctl's, stop it, \
+              then press U in reims-ctl or run reims-ctl update-opencore t."]
+        );
+        let stopped = guest_drivers_advice("t", &left, false, true);
+        assert!(
+            stopped[0].starts_with("t's macOS last boot ran")
+                && stopped[0].ends_with("press U in reims-ctl or run reims-ctl update-opencore t."),
+            "{stopped:?}"
+        );
+        assert!(guest_drivers_advice("t", &left, false, false).is_empty());
+        let full = GuestDrivers {
+            left: false,
+            bundle: Some(FULL_WORDS.into()),
+        };
+        assert_eq!(
+            guest_drivers_advice("t", &full, true, true),
+            [format!(
+                "t's macOS: {FULL_WORDS}. Free some space on macOS's disk, then restart macOS in \
+                 it, to let RgfxGate replace the bundle."
+            )]
+        );
+        let late = GuestDrivers {
+            left: false,
+            bundle: Some(LATE_WORDS.into()),
+        };
+        assert_eq!(
+            guest_drivers_advice("t", &late, false, false),
+            [format!(
+                "t's last boot: {LATE_WORDS}. To let RgfxGate replace the bundle, start it."
+            )]
+        );
+        let untold = GuestDrivers {
+            left: false,
+            bundle: Some(
+                "the guest's Metal bundle is of wire version 2, and its graphics driver and this \
+                 host speak 3, so macOS draws its desktop in software, without Metal; RgfxGate, \
+                 which replaces the bundle as macOS boots: an RgfxGate older than the graphics \
+                 driver ran, which installs its own bundle"
+                    .into(),
+            ),
+        };
+        assert!(
+            guest_drivers_advice("t", &untold, false, false)[0]
+                .ends_with("press U in reims-ctl or run reims-ctl update-opencore t."),
+        );
+        assert!(guest_drivers_advice("t", &GuestDrivers::default(), true, true).is_empty());
+    }
+
+    /// The log is read from where the last read ended, a line QEMU is still writing left for the
+    /// next, and from its start again once it was rotated: a start's new log.
+    #[test]
+    fn a_qemu_log_is_read_on_as_it_grows() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-drivers-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let log = d.join("qemu.log");
+        let head = "reims-ctl 0.1.0 started t at 2026-12-02 08:00:00 -0800\n----\n";
+        std::fs::write(&log, format!("{head}reims-vgpu INFO x: a boot\n")).unwrap();
+        assert_eq!(guest_drivers_in(&log), GuestDrivers::default());
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        let (first, rest) = LEFT_LINE.split_at(20);
+        f.write_all(first.as_bytes()).unwrap();
+        assert_eq!(guest_drivers_in(&log), GuestDrivers::default(), "half a line");
+        f.write_all(rest.as_bytes()).unwrap();
+        assert!(guest_drivers_in(&log).left);
+        f.write_all(b"reims-vgpu INFO x: on\n").unwrap();
+        assert!(guest_drivers_in(&log).left, "kept");
+        drop(f);
+        // The next start rotates the log: its first line names another time.
+        std::fs::write(
+            &log,
+            head.replace("08:00:00", "08:05:00") + "reims-vgpu INFO x: a boot, and a longer one\n",
+        )
+        .unwrap();
+        assert_eq!(guest_drivers_in(&log), GuestDrivers::default());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A start on reims-vgpu's GPU asks for Linux 7.2 or later: 7.1 is refused with the reason

@@ -196,7 +196,11 @@ On Linux, the VM's QEMU runs in a systemd user unit of its own, reims-ctl-NAME.s
 a share of the CPU of its own beside other work, a build in the terminal that started it among \
 it; systemctl --user status reims-ctl-NAME.scope shows it. Where no systemd user manager \
 answers, or from an SSH login whose manager does not linger (loginctl enable-linger), QEMU runs \
-as part of the terminal's work instead, and the start warns so.";
+as part of the terminal's work instead, and the start warns so.
+
+Where a VM's last boot ran reims-vgpu's macOS drivers of another build than this reims-ctl's, or \
+an older build's Metal bundle, so macOS drew its desktop without Metal, the start says so with \
+what to do, and so do reims-ctl show and the VM's pane in reims-ctl.";
 
 const VIEW_HELP: &str = "\
 For a VM on a host with no screen, to set macOS up before it has screen sharing or remote \
@@ -1346,6 +1350,11 @@ fn show(vm: &Vm, host: Host) {
     let full = runtime::running(vm).then(|| disk_full(vm)).flatten();
     for (k, v) in describe(vm, host, full.as_ref()) {
         println!("  {k:<13} {v}");
+    }
+    if vm.config.graphics() == vm::Graphics::ReimsVgpu {
+        for w in runtime::guest_drivers_warning(vm) {
+            println!("  warning: {w}");
+        }
     }
 }
 

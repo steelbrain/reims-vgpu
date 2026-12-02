@@ -3160,7 +3160,9 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
   U           make it a new OpenCore image with the installed reims-util, presenting the
               same Mac, for its graphics: on reims-vgpu with the macOS drivers of its GPU
               device that this reims-ctl carries, which an image of your own lacks (a start
-              makes one an older reims-ctl made again by itself)
+              makes one an older reims-ctl made again by itself). Where its macOS ran drivers
+              of another build, or an older build's Metal bundle, and so drew without Metal,
+              its details say so with what to do
   D           downloads: the macOS installers and IPSWs kept for new VMs, and the space
               each takes; d deletes the selected one (a later VM of its macOS downloads it
               again). Also reims-ctl downloads
