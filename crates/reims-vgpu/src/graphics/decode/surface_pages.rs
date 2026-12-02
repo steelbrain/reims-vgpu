@@ -2225,20 +2225,59 @@ impl<P: Platform> SurfaceViews<P> {
     /// memory map names, as runs ([`crate::device_writes::sorted`]): what the host's devices'
     /// writes of them name. A page the map does not hold is left out.
     pub(crate) fn host_runs(&self, runs: &[RgfxPageRun]) -> Vec<Range<u64>> {
+        crate::device_writes::page_runs(&self.host_pages(runs), GUEST_PAGE)
+    }
+
+    /// [`Self::host_runs`]'s pages, one host address each, run by run: each run's pages from its
+    /// first, a page apart, those the map holds. A run is walked only where it meets the map's
+    /// ranges, and the walk ends once it has walked as many pages as the map holds, so runs the
+    /// guest wrote wrong (one past its RAM, or the same RAM named again and again), which a
+    /// `SURFACE_PAGES`'s begin takes before its runs are checked, cost no more than the guest's
+    /// RAM.
+    fn host_pages(&self, runs: &[RgfxPageRun]) -> Vec<u64> {
         let Some((memory, _)) = &self.memory else {
             return Vec::new();
         };
+        let ranges = memory.ranges();
+        let mut left = (ranges.iter()).fold(0u64, |sum, r| {
+            sum.saturating_add(r.physical_length.div_ceil(GUEST_PAGE))
+        });
         let mut pages = Vec::new();
         for r in runs {
-            for at in (r.address..r.address.saturating_add(r.length)).step_by(GUEST_PAGE.to_usize())
-            {
-                let host = memory.virtual_address_for_physical(at, GUEST_PAGE);
-                if !host.is_null() {
-                    pages.push(host.addr().to_u64());
+            let end = r.address.saturating_add(r.length);
+            // The run's first page not walked yet: the ranges are in address order, and a page
+            // two of them hold is walked once.
+            let mut next = r.address;
+            for range in ranges {
+                let from = next.max(range.physical_address);
+                let to = end.min(range.physical_end);
+                if from >= to {
+                    continue;
                 }
+                let skip = (from - r.address).div_ceil(GUEST_PAGE);
+                let Some(mut at) =
+                    (skip.checked_mul(GUEST_PAGE)).and_then(|s| r.address.checked_add(s))
+                else {
+                    continue;
+                };
+                while at < to {
+                    if left == 0 {
+                        return pages;
+                    }
+                    left -= 1;
+                    let host = memory.virtual_address_for_physical(at, GUEST_PAGE);
+                    if !host.is_null() {
+                        pages.push(host.addr().to_u64());
+                    }
+                    let Some(after) = at.checked_add(GUEST_PAGE) else {
+                        break;
+                    };
+                    at = after;
+                }
+                next = next.max(at);
             }
         }
-        crate::device_writes::page_runs(&pages, GUEST_PAGE)
+        pages
     }
 
     /// A view of the guest RAM runs `runs`, `(address, length)` in order, that hold a surface of
@@ -6452,5 +6491,55 @@ pub(super) mod tests {
             None,
             "the RAM 64 times"
         );
+    }
+
+    /// The host's pages of a `SURFACE_PAGES`'s runs (`host_runs`), which its begin takes before
+    /// the runs are checked, cost no more than the guest's RAM: runs that name the RAM again and
+    /// again walk no more pages than the memory map holds, and name the RAM once
+    #[test]
+    fn runs_that_name_the_ram_again_walk_it_once() {
+        let r = rig(4);
+        let ram = 4 * r.page;
+        let host = r.ram.host_addr(RAM).unwrap().addr().to_u64();
+        let again = vec![
+            RgfxPageRun {
+                address: RAM,
+                length: ram,
+            };
+            1024
+        ];
+        let views = r.dec.shared.surface_views.lock();
+        assert_eq!(
+            views.host_pages(&again).len(),
+            usize::try_from(ram / GUEST_PAGE).unwrap()
+        );
+        assert_eq!(views.host_runs(&again), [host..host + ram]);
+    }
+
+    /// A run of a `SURFACE_PAGES` near 2^63 bytes long from the RAM's first page is walked only
+    /// over the RAM: its host pages are the RAM's, at once
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: a thread and real time bound the walk
+    fn a_run_past_the_ram_is_walked_only_over_it() {
+        let r = rig(4);
+        let ram = 4 * r.page;
+        let host = r.ram.host_addr(RAM).unwrap().addr().to_u64();
+        let shared = Arc::clone(&r.dec.shared);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .spawn(move || {
+                let far = RgfxPageRun {
+                    address: RAM,
+                    length: 1 << 63,
+                };
+                let _ = tx.send(shared.surface_views.lock().host_runs(&[far]));
+            })
+            .unwrap();
+        let Ok(walked) = rx.recv_timeout(std::time::Duration::from_secs(10)) else {
+            // The walk holds the views' lock: the rig is not dropped, which would wait for it.
+            std::mem::forget(r);
+            panic!("the walk of a run near 2^63 bytes did not end in 10 s");
+        };
+        assert_eq!(walked, [host..host + ram]);
     }
 }
