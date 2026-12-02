@@ -752,8 +752,9 @@ allocation `tbpa`, a scratch probe, jobs m3-max-30900 to 30902, the M3 under mac
 tiled SPI answers nil for every type but 2D,
 logged once, as it does for more than one level: the host does not carry the others. The linear
 SPI makes a 2D array as the M3 does *(class 2)*, its slices where the M3 lays them
-(`rgfxBufferSlicePitch`), and a view of more than one of its slices answers nil, which Metal
-asserts at on the M3 Max and an M4 (`sliceRange.length == 1`, measured by metal2vulkan).
+(`rgfxBufferSlicePitch`); a view of a range of more than one of its slices ends the process, as
+Metal asserts at it on the M3 Max and an M4 (`sliceRange.length == 1`, measured by metal2vulkan),
+and one of every slice, named by its pixel format alone, answers nil (not measured).
 
 
 **Texels past the buffer's length.** Probe: `oracle_pastlen DEVICE paths` and `oracle_pastlen

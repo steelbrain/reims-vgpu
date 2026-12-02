@@ -1686,9 +1686,12 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 // Intel 630 measurably do, and on an Apple GPU where the M3 Max does (rgfxEndAtViewMetalEnds),
 // and answers nil, sending nothing, for the
 // others it can tell from the texture (rgfxView...); the host refuses any other its platform does
-// not make. It answers nil too for a view of more than one slice of a 2D array over a buffer,
-// which Metal asserts at on the M3 Max and an M4 (`sliceRange.length == 1`: read from
-// metal2vulkan's REFUSALS.md, measured there) and the host's platform ends the host's process at.
+// not make. A view of a range of more than one slice of a 2D array over a buffer (the linear
+// form's) ends the process too, as Metal asserts at it on the M3 Max and an M4, plain and
+// validated (`sliceRange.length == 1`: read from metal2vulkan's REFUSALS.md at 1366be1718,
+// measured there), where neither x86 Mac makes such an array; one of every slice, named by its
+// pixel format alone, is answered nil (not measured), which the host's platform would end the
+// host's process at.
 
 - (nullable id<MTLTexture>)rgfxViewInFormat:(MTLPixelFormat)format
                                        type:(MTLTextureType)type
@@ -1707,6 +1710,8 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	const uint64_t parentSlices = rgfxSlicesOf(parentType, self.arrayLength);
 	rgfxEndAtViewMetalEnds(self.pixelFormat, parentType, parentLevels, parentSlices, format, type,
 	                       levels, slices, subrange, self.device);
+	if (subrange && slices.length > 1 && self.buffer != nil)
+		RgfxMetalAssertionFailed("newTextureView", @"sliceRange.length == 1");
 	RgfxViewRefusal refusal = kViews;
 	if (format == MTLPixelFormatInvalid) {
 		refusal = kNoFormat;
