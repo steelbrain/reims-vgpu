@@ -36,7 +36,11 @@ fn decoded_md5s(
             .unwrap_or_else(|| panic!("sample {n} shows no frame"));
         let (x, y, width, height) = picture.crop();
         let (want_width, want_height) = size(n);
-        assert_eq!((x, y, width, height), (0, 0, want_width, want_height), "sample {n}");
+        assert_eq!(
+            (x, y, width, height),
+            (0, 0, want_width, want_height),
+            "sample {n}"
+        );
         let read = picture.read_back((width, height)).expect("a read back");
         let mut md5 = Md5::new();
         for plane in read.planes() {

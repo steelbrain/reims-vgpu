@@ -108,7 +108,8 @@ enum Codec {
     Hevc(HevcDecoder<NvdecHevc>),
     /// Boxed: its eight slots' state is far larger than the other decoders.
     Av1(Box<Av1Decoder<NvdecAv1>>),
-    Vp9(Vp9Decoder<NvdecVp9>),
+    /// Boxed, as AV1's.
+    Vp9(Box<Vp9Decoder<NvdecVp9>>),
 }
 
 /// How an [`AnnexBDecoder`]'s pictures reached NVDEC: as a run of their
@@ -147,7 +148,10 @@ impl AnnexBDecoder {
                 NvdecAv1::new(Arc::clone(gpu)),
                 limits,
             ))),
-            AnnexBCodec::Vp9 => Codec::Vp9(Vp9Decoder::new(NvdecVp9::new(Arc::clone(gpu)))),
+            AnnexBCodec::Vp9 => {
+                let decoder = Vp9Decoder::new(NvdecVp9::new(Arc::clone(gpu)));
+                Codec::Vp9(Box::new(decoder))
+            }
         };
         Self {
             codec,

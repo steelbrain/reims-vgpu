@@ -57,6 +57,17 @@ fn each_profile_decodes_into_the_surfaces_of_its_chroma_format_and_depth() -> Re
     Ok(())
 }
 
+/// A context takes the frames of its format no larger than it on either side;
+/// a larger one makes one as large as both on each side, and the first frame
+/// of a format one of its own size.
+#[test]
+fn a_context_takes_the_frames_up_to_its_size_and_grows_past_it() {
+    assert_eq!(next_size(None, (352, 288)), Some((352, 288)));
+    assert_eq!(next_size(Some((352, 288)), (176, 144)), None);
+    assert_eq!(next_size(Some((352, 288)), (352, 288)), None);
+    assert_eq!(next_size(Some((352, 288)), (400, 200)), Some((400, 288)));
+}
+
 #[test]
 fn a_segment_carries_its_reference_and_skip_features_where_segmentation_is_on() {
     let mut features = [[None; 4]; 8];
