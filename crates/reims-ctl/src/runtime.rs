@@ -17,6 +17,12 @@
 //!
 //! QEMU's stdout and stderr go to `logs/qemu.log`, kept for the last five starts
 //! (`qemu.1.log`, ...), the serial console's likewise.
+//!
+//! A start whose VM shows its screen in reims-vgpu's own window waits, once QMP answers, for the
+//! library's line saying whether the window shows ([`start_window`]): its first frame presented,
+//! or why none shows (docs/api.md, "The window's lines"). So the start says the window is open
+//! only once it is, never for a window that opened and stays empty: on Wayland such a window
+//! never appears, its entry in the task bar alone showing.
 
 use crate::host::{Host, Os, Profile};
 use crate::qemu::{self, Ctx, Invocation};
@@ -880,6 +886,31 @@ fn unit_active(unit: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// What a start's window did ([`Started::window`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartWindow {
+    /// It shows the VM's screen: QEMU's own window opened, or the library's presented its first
+    /// frame.
+    Open,
+    /// None shows the screen: the start opens none here (`None`: no window system, or kept
+    /// headless), or the library said why (`Some`, its words).
+    None(Option<String>),
+    /// The library's window had not shown within [`WINDOW_WAIT`].
+    NotShown,
+}
+
+/// How long a start waits for the library to say whether its window shows ([`start_window`]):
+/// the window opens as the device starts, and presents its first frame within about a second.
+const WINDOW_WAIT: Duration = Duration::from_secs(20);
+
+/// How the library's line starts that a display's window presented its first frame (docs/api.md,
+/// "The window's lines").
+const WINDOW_SHOWN: &str = "reims-vgpu: window shown: ";
+
+/// How the library's line starts that no window shows, or that a display's window stays empty,
+/// before its reason.
+const NO_WINDOW: &str = "reims-vgpu: no window: ";
+
 /// What [`start`] started.
 #[derive(Debug)]
 pub struct Started {
@@ -887,8 +918,8 @@ pub struct Started {
     pub pid: i32,
     /// A warning about how QEMU runs ([`launch_note`]), for the start's output.
     pub note: Option<String>,
-    /// Whether the start opened a window on the host ([`qemu::opens_window`]).
-    pub window: bool,
+    /// Whether a window shows the VM's screen on the host ([`start_window`]).
+    pub window: StartWindow,
 }
 
 /// Where `vm`'s GPU is named by its driver's manifest alone, and QEMU's loader is limited to it
@@ -991,10 +1022,10 @@ pub fn start(vm: &Vm, host: Host, progress: &mut dyn FnMut(&str)) -> Result<Star
     }
     let note = launch_note(vm.name(), &launch);
     let sock = prepare_run(vm)?;
-    let started = |pid| Started {
+    let started = |pid, progress: &mut dyn FnMut(&str)| Started {
         pid,
         note: note.clone(),
-        window: qemu::opens_window(vm, &ctx),
+        window: start_window(vm, &ctx, progress),
     };
 
     let mut tries = 0;
@@ -1031,7 +1062,7 @@ pub fn start(vm: &Vm, host: Host, progress: &mut dyn FnMut(&str)) -> Result<Star
             if let Some(p) = pid(vm) {
                 seen = true;
                 if qmp::Qmp::connect(&sock, Duration::from_secs(2)).is_ok() {
-                    return Ok(started(p));
+                    return Ok(started(p, progress));
                 }
             } else if seen || Instant::now() > deadline - Duration::from_secs(50) {
                 // QEMU wrote its pid file and exited, or never wrote it.
@@ -1072,7 +1103,7 @@ pub fn start(vm: &Vm, host: Host, progress: &mut dyn FnMut(&str)) -> Result<Star
             }
             if Instant::now() > deadline {
                 match pid(vm) {
-                    Some(p) => return Ok(started(p)),
+                    Some(p) => return Ok(started(p, progress)),
                     None => bail!("QEMU did not start:\n{}", tail(&vm.qemu_log(), 15)),
                 }
             }
@@ -1303,6 +1334,64 @@ pub fn tail(path: &Path, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
+/// The window of a start whose QEMU answers QMP: none where the start opens none
+/// ([`qemu::opens_window`]); QEMU's own, open, where the VM's graphics are QEMU's; and reims-vgpu's
+/// as the library's lines in QEMU's log since the start say ([`window_said`]), waited for up to
+/// [`WINDOW_WAIT`] while QEMU runs, telling `progress` once that it waits.
+fn start_window(vm: &Vm, ctx: &Ctx, progress: &mut dyn FnMut(&str)) -> StartWindow {
+    if !qemu::opens_window(vm, ctx) {
+        return StartWindow::None(None);
+    }
+    if !vm.config.graphics().library() {
+        return StartWindow::Open;
+    }
+    let until = Instant::now() + WINDOW_WAIT;
+    let mut told = false;
+    loop {
+        let said = window_said(&tail(&vm.qemu_log(), usize::MAX), vm.config.display.count);
+        if let Some(window) = said {
+            return window;
+        }
+        if Instant::now() >= until || pid(vm).is_none() {
+            return StartWindow::NotShown;
+        }
+        if !told {
+            progress("waiting for its window to show");
+            told = true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// What the library's lines in `log`, QEMU's log, say since the start's `----` of the windows of a
+/// VM of `displays` displays (docs/api.md, "The window's lines"): open once any window presented
+/// its first frame; none, with the reason, where no window opens at all, or once every display's
+/// window stays empty; `None` until one of those.
+pub fn window_said(log: &str, displays: u32) -> Option<StartWindow> {
+    let lines: Vec<&str> = log.lines().collect();
+    let run = match lines.iter().rposition(|l| l.trim() == "----") {
+        Some(i) => &lines[i + 1..],
+        None => &lines[..],
+    };
+    let mut empty = Vec::new();
+    for line in run {
+        if line.contains(WINDOW_SHOWN) {
+            return Some(StartWindow::Open);
+        }
+        if let Some(i) = line.find(NO_WINDOW) {
+            let why = line[i + NO_WINDOW.len()..].trim_end().to_string();
+            if !why.starts_with("display ") {
+                return Some(StartWindow::None(Some(why)));
+            }
+            empty.push(why);
+        }
+    }
+    if !empty.is_empty() && empty.len() >= displays.max(1) as usize {
+        return Some(StartWindow::None(empty.into_iter().next()));
+    }
+    None
+}
+
 /// A QEMU for tests: a process whose command line names `pidfile` and which writes its pid
 /// there once it runs, as QEMU's `-pidfile` does, running `secs` seconds. It returns once the
 /// pid file names it. A pid file the test wrote itself after `spawn` could name a process
@@ -1406,6 +1495,55 @@ impl Drop for TestQemu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window shows once the library's line says a window presented its first frame, since
+    /// the start's `----`; none shows where no window opens at all, with the library's reason, or
+    /// once every display's window stays empty; until then nothing is said yet. A line of an
+    /// earlier start counts for nothing
+    #[test]
+    fn a_start_s_window_is_what_the_library_said_of_it() {
+        let head = "reims-ctl 0.1.0 started t at now\nqemu-system-x86_64 -display none\n----\n";
+        let at = |lines: &str| format!("{head}{lines}");
+        assert_eq!(window_said(&at(""), 1), None);
+        assert_eq!(
+            window_said(&at("reims-vgpu INFO x: the window opens\n"), 1),
+            None
+        );
+        assert_eq!(
+            window_said(&at("reims-vgpu: window shown: display 0\n"), 1),
+            Some(StartWindow::Open)
+        );
+        // The user's report: the GPU presents to neither window system.
+        let neither = "this GPU cannot show a window on this desktop: it presents to neither \
+                       its Wayland compositor nor its X server";
+        assert_eq!(
+            window_said(&at(&format!("reims-vgpu: no window: {neither}\n")), 1),
+            Some(StartWindow::None(Some(neither.into())))
+        );
+        let empty = "reims-vgpu: no window: display 1's window stays empty: the GPU makes no \
+                     swapchain for it\n";
+        assert_eq!(
+            window_said(&at(empty), 2),
+            None,
+            "display 0's may still show"
+        );
+        assert_eq!(
+            window_said(
+                &at(&format!("{empty}reims-vgpu: window shown: display 0\n")),
+                2
+            ),
+            Some(StartWindow::Open)
+        );
+        let both = format!("{empty}{}", empty.replace("display 1", "display 0"));
+        assert_eq!(
+            window_said(&at(&both), 2),
+            Some(StartWindow::None(Some(
+                "display 1's window stays empty: the GPU makes no swapchain for it".into()
+            )))
+        );
+        let earlier = format!("reims-vgpu: window shown: display 0\n{head}");
+        assert_eq!(window_said(&earlier, 1), None, "an earlier start's");
+    }
 
     /// A start on reims-vgpu's GPU asks for Linux 7.2 or later: 7.1 is refused with the reason
     /// and what to do, as are Debian 13's 6.12 and the 6.18 line, and 7.2 and every later release

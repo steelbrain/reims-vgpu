@@ -656,6 +656,9 @@ pub fn main(cli: Cli) -> Result<i32> {
                 eprintln!("warning: {n}");
             }
             println!("{name}: running, pid {}", started.pid);
+            if let Some(w) = window_line(&name, &started.window) {
+                println!("{w}");
+            }
         }
         Cmd::Stop {
             name,
@@ -986,8 +989,27 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
             eprintln!("warning: {n}");
         }
         println!("{name}: running, pid {}", started.pid);
+        if let Some(w) = window_line(&name, &started.window) {
+            println!("{w}");
+        }
     }
     Ok(())
+}
+
+/// What a start from the command line says of the VM's window after its pid
+/// ([`runtime::Started::window`]): nothing where it shows the screen or where none opens here, as
+/// on a host where no window can open; else why it shows none, as reims-vgpu said (a GPU that
+/// presents to no window system of the desktop), or that it has not shown yet, and the command
+/// that shows the screen in the terminal.
+fn window_line(name: &str, window: &runtime::StartWindow) -> Option<String> {
+    let view = format!("`reims-ctl view {name}` shows its screen in the terminal");
+    match window {
+        runtime::StartWindow::Open | runtime::StartWindow::None(None) => None,
+        runtime::StartWindow::None(Some(why)) => Some(format!("{name}: no window: {why}; {view}")),
+        runtime::StartWindow::NotShown => {
+            Some(format!("{name}: its window has not shown yet; {view}"))
+        }
+    }
 }
 
 fn confirm(question: &str) -> bool {
@@ -2203,6 +2225,25 @@ fn plural(n: usize, what: &str) -> String {
 mod tests {
     use super::*;
     use crate::testenv::Env;
+
+    /// A start from the command line says nothing more of a window that shows, or of one no
+    /// window system lets open; it says why none shows where reims-vgpu said, and that it has not
+    /// shown yet, each with the command that shows the screen in the terminal
+    #[test]
+    fn a_start_says_why_its_window_shows_nothing() {
+        use runtime::StartWindow;
+        assert_eq!(window_line("t", &StartWindow::Open), None);
+        assert_eq!(window_line("t", &StartWindow::None(None)), None);
+        let view = "`reims-ctl view t` shows its screen in the terminal";
+        assert_eq!(
+            window_line("t", &StartWindow::None(Some("this GPU cannot".into()))),
+            Some(format!("t: no window: this GPU cannot; {view}"))
+        );
+        assert_eq!(
+            window_line("t", &StartWindow::NotShown),
+            Some(format!("t: its window has not shown yet; {view}"))
+        );
+    }
 
     /// doctor's kernel line fails on Linux 7.1, naming the 7.2 a VM on reims-vgpu's GPU needs,
     /// and is ok on 7.3: on arm64 Linux, where doctor probes no GPU.
