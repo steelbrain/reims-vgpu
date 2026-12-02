@@ -572,9 +572,10 @@ pub struct CreateArgs {
     #[arg(long, value_name = "N")]
     pub displays: Option<u32>,
     /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points,
-    /// which its display follows; the guest starts a HiDPI desktop by itself on a display whose
-    /// window is at least 3840 pixels wide, and offers one in its Displays settings from 2880;
-    /// on a headless start (start --headless), each display's mode
+    /// which its display follows: one size for every display, or one for each display,
+    /// comma-separated (2560x1440,1920x1080); the guest starts a HiDPI desktop by itself on a
+    /// display whose window is at least 3840 pixels wide, and offers one in its Displays settings
+    /// from 2880; on a headless start (start --headless), each display's mode
     #[arg(long)]
     pub resolution: Option<String>,
     /// Borderless windows that fill their screens, one for each display
@@ -626,8 +627,9 @@ pub struct SetArgs {
     /// OpenCore may start it
     #[arg(long)]
     pub disk_controller: Option<String>,
-    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points;
-    /// on a headless start (start --headless), each display's mode
+    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points:
+    /// one size for every display, or one for each display, comma-separated
+    /// (2560x1440,1920x1080); on a headless start (start --headless), each display's mode
     #[arg(long)]
     pub resolution: Option<String>,
     /// Borderless windows that fill their screens, one for each display
@@ -1216,6 +1218,20 @@ fn delete(name: &str, keep_files: bool, yes: bool) -> Result<()> {
     Ok(())
 }
 
+/// The sizes a VM's windows open at, as [`describe`] says them: one size where every window has
+/// it, else each window's in the displays' order, "2560x1440 and 1920x1080"; the device's own
+/// 1920x1080 for a resolution reims-ctl does not take.
+fn window_sizes_named(d: &vm::Display) -> String {
+    let sizes = d.window_sizes().unwrap_or_else(|_| vec![(1920, 1080)]);
+    let named: Vec<String> = sizes.iter().map(|(w, h)| format!("{w}x{h}")).collect();
+    match named.split_last() {
+        Some((last, rest)) if named.iter().any(|s| s != last) => {
+            format!("{} and {last}", rest.join(", "))
+        }
+        _ => named[0].clone(),
+    }
+}
+
 /// Lines describing a VM, for `show` and the interface's details: its state as QEMU's pid has
 /// it, paused where `full` says the host's disk is full ([`runtime::DiskFull`]).
 pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(String, String)> {
@@ -1257,15 +1273,15 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
         g => add("graphics", g.describe().into()),
     }
     // reims-vgpu's displays follow their windows: of the settings, only their count, the
-    // windows' first size and borderless reach them.
+    // windows' first sizes and borderless reach them.
     if graphics == vm::Graphics::ReimsVgpu {
         let n = c.display.count;
-        let (w, h) = c.display.window_size().unwrap_or((1920, 1080));
+        let at = window_sizes_named(&c.display);
         match (n, c.display.borderless) {
             (1, true) => add("display", "one, filling its screen, borderless".into()),
             (1, false) => add(
                 "display",
-                format!("one, in a window opening at {w}x{h}, whose size the guest follows"),
+                format!("one, in a window opening at {at}, whose size the guest follows"),
             ),
             (n, true) => add(
                 "displays",
@@ -1273,7 +1289,7 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
             ),
             (n, false) => add(
                 "displays",
-                format!("{n}, in {n} windows opening at {w}x{h}, whose sizes the guest follows"),
+                format!("{n}, in {n} windows opening at {at}, whose sizes the guest follows"),
             ),
         }
         if !c.display.capture {
@@ -2660,6 +2676,12 @@ mod tests {
                 .contains("\nIts 2 windows, one for each display, open under -display none;"),
             "{}",
             script_comment(&vm)
+        );
+        vm.config.display.resolution = "2560x1440,1920x1080".into();
+        let each = line(&vm).1;
+        assert!(
+            each.starts_with("2, in 2 windows opening at 2560x1440 and 1920x1080, "),
+            "{each}"
         );
         vm.config.display.borderless = true;
         assert_eq!(

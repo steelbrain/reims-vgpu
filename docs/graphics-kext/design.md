@@ -4186,8 +4186,9 @@ the display. Which threads run the displays' refreshes is free (AGENTS.md,
 (`qemu_graphic_console_create` with head i), fills console i with
 `rvg_graphics_device_read_display_at` and gives it display i's cursor, and
 under `-display none` has the library open a window per display whose input
-goes to console i. `resolution` is every window's first size, and QMP's
-`screendump` with head i saves display i. With `displays` 1 nothing of QEMU's
+goes to console i. `resolution` is every window's first size, or a
+comma-separated list of each display's (`2560x1440,,1920x1080` on QEMU's
+line), and QMP's `screendump` with head i saves display i. With `displays` 1 nothing of QEMU's
 changes.
 
 **The pointer across displays.** Each window's pointer goes to its display's
@@ -4589,7 +4590,9 @@ dropped (`crates/reims-ctl/src/vm.rs`, `apple_gfx_s_settings_are_read_past`):
 such a VM's count comes back, one above 4 read as 4. The QEMU command gives
 `reims-graphics-pci` `displays=N` only above 1, as it gives `resolution` only
 where it is not the device's own, since a QEMU built before the property
-refuses it. `resolution` and `borderless` are every window's. The VM form of
+refuses it. `borderless` is every window's, and `resolution` one size for
+every window or one for each, comma-separated, which reims-ctl refuses for
+another count of sizes than the displays. The VM form of
 the terminal UI has a Displays field beside Resolution, shown on reims-vgpu and
 hidden on VMware SVGA, which has one display; `create` and `set` take
 `--displays N`; a VM's summary says how many windows it opens. The terminal

@@ -144,6 +144,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | a screendump waits for the console's read of the display at most 3 s from the read's start, then is answered with what the console shows, so QMP goes on while the GPU never answers the read | `fa600694` |
 | the device's realize warns where BAR 2 would get no address: on a PC machine with RAM at 1 GiB ("The reims-graphics device", below) | `b7d7fdaf` |
 | the window opens at the `resolution` property's size, 1920x1080 without it | `9bf62d84` |
+| `resolution` takes one size for every display or a comma-separated list of one per display (`2560x1440,,1920x1080` on QEMU's line), each window's first size or, without a window, each display's mode (the config's `headless_modes`); another count of sizes than `displays` is refused at realize | `1d614106` |
 | the `displays` property, 1 to 4 (1 by default, others refused at realize): display i is head i, with a console, a window under `-display none` and a cursor of its own; console i reads display i (`rvg_graphics_device_read_display_at`), so QMP's `screendump` of head i saves it ("The reims-graphics device", below) | `010bf827` |
 | the device's `x-write-counts` property: a set to true over QMP (`qom-set`, on `/machine/peripheral/gfx` as reims-ctl names the device) has the library write its degradation counts into QEMU's log then (`rvg_write_counts`), where they changed since it last wrote them; `reims-ctl report` sets it on a running VM before it zips the VM's logs | `b057a987` |
 | file-backed guest RAM (the memfd of `reims-ctl`'s VMs) mapped 2 MiB-aligned on Linux, as anonymous RAM is | `5e83e90dc2` |
@@ -505,8 +506,12 @@ is its transport:
   is still open. With `displays=1` QEMU makes the same console, window,
   reads and callbacks as before.
 - Under `-display none` the library opens a window for each display, unless
-  `REIMS_VGPU_WINDOW` is `0`. Each opens at the `resolution` property's size,
-  `<width>x<height>` (1920x1080 without it), a guest pixel per host point,
+  `REIMS_VGPU_WINDOW` is `0`. Each opens at its size of the `resolution`
+  property, `<width>x<height>` for every display or a comma-separated list
+  of one size per display in the displays' order, each comma written `,,` on
+  QEMU's command line (`resolution=2560x1440,,1920x1080`; another count of
+  sizes than `displays` is refused at realize; 1920x1080 without it), a guest
+  pixel per host point,
   shrunk to fit the screen; then the window keeps the size the person gives
   it, and the display offers the guest that size in pixels at the host
   screen's rate. On a KDE Wayland desktop of 3840x2160 at 2.1x, 1829x1029
@@ -517,10 +522,10 @@ is its transport:
   through its display's console. Closing any window asks first, and its
   Turn Off powers the VM off. With no window (`REIMS_VGPU_WINDOW=0`, which
   `reims-ctl start NAME --headless` gives QEMU for that start, or another
-  display of QEMU's), each display offers the guest the
-  `resolution` property's size as its mode, its width rounded down to a
-  multiple of 16 and its height to even, at 60 Hz (the config's
-  `headless_mode_width` and `_height`).
+  display of QEMU's), each display offers the guest its size of the
+  `resolution` property as its mode, its width rounded down to a multiple of
+  16 and its height to even, at 60 Hz (the config's `headless_mode_width`
+  and `_height`, or with several sizes `headless_modes`).
 - **The console** of each display shows what the display shows, with a
   window or without one: at each of its updates (a display change listener's
   refresh, or a screendump of its head) a thread of the device's pool reads

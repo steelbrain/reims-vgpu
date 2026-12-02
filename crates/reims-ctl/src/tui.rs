@@ -2830,10 +2830,11 @@ fn capture_field(on: bool) -> Field {
 }
 
 const RESOLUTION_HELP: &str = "The size each window opens at, WIDTHxHEIGHT in the desktop's \
-     points, shrunk to fit the screen; the guest takes the window's size in pixels, and follows \
-     it as you resize it. It starts a HiDPI desktop by itself on a display whose window is at \
-     least 3840 pixels wide. On a headless start (reims-ctl start NAME --headless) it is each \
-     display's mode.";
+     points, shrunk to fit the screen: one size for every display, or one for each display, \
+     comma-separated (2560x1440,1920x1080). The guest takes the window's size in pixels, and \
+     follows it as you resize it. It starts a HiDPI desktop by itself on a display whose window \
+     is at least 3840 pixels wide. On a headless start (reims-ctl start NAME --headless) it is \
+     each display's mode.";
 
 /// The choice of a VM's displays on reims-vgpu, at `current`.
 fn displays_field(current: u32) -> Field {

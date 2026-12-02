@@ -211,9 +211,10 @@ reads them once per process, and an unset or unparsable value is the default.
 | `REIMS_VGPU_WINDOW_BORDERLESS=1` | a borderless window that fills its screen |
 | `REIMS_VGPU_STRICT=1` | end the process when the host runs out of memory, instead of answering the guest the way Metal does then |
 
-The window opens at the size of QEMU's `reims-graphics-pci` property `resolution=` (1920x1080 by
-default), which `reims-ctl`'s resolution setting sets, and the guest follows the window as you
-resize it. The guest's Displays settings also list a few smaller sizes of the window's shape: pick
+Each window opens at its size of QEMU's `reims-graphics-pci` property `resolution=` (1920x1080 by
+default), which `reims-ctl`'s resolution setting sets: one size for every display, or one for each
+display, comma-separated, so `reims-ctl set mac --resolution 2560x1440,1920x1080` gives a VM's two
+displays a size each. The guest follows each window as you resize it. The guest's Displays settings also list a few smaller sizes of the window's shape: pick
 one and the window keeps its size, showing the guest's picture scaled up to fill it.
 [docs/api.md](docs/api.md) section 2 lists every setting and variable.
 

@@ -77,8 +77,9 @@
 //!   (`max-ram-below-4g=1G`): with more, the guest's kext finds no region. It has as many
 //!   displays as the VM's settings give, its `displays`, named only above one, the device's own
 //!   count, since a QEMU built before the property refuses it. Each display opens in a window of
-//!   the library's at the resolution's size ([`crate::vm::Display::window_size`], the device's
-//!   `resolution`, every window's; 1920x1080 by default) and follows its window's size at the
+//!   the library's at its size of the resolution ([`crate::vm::Display::qemu_resolution`], the
+//!   device's `resolution`: one size for every window, or one for each, comma-separated, each
+//!   comma doubled on QEMU's line; 1920x1080 by default) and follows its window's size at the
 //!   rate of the host screen the window is on; borderless reaches every window as
 //!   `REIMS_VGPU_WINDOW_BORDERLESS`, and capture turned off as `REIMS_VGPU_WINDOW_CAPTURE=0`.
 //! - QEMU's `vmware-svga` (`graphics = "vmware-svga"`). The library then draws nothing, so the
@@ -485,7 +486,7 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     }
     push(&["-vga", "none"]);
     let gfx = match graphics {
-        // The displays only above one, and the windows' first size only where it is not the
+        // The displays only above one, and the windows' first sizes only where they are not the
         // device's own, 1920x1080: a QEMU built before either property refuses it.
         Graphics::ReimsVgpu => format!(
             "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={}{}{}",
@@ -494,8 +495,8 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
                 .qemu_displays()
                 .map_or(String::new(), |n| format!(",displays={n}")),
             c.display
-                .window_size()
-                .map_or(String::new(), |(w, h)| format!(",resolution={w}x{h}"))
+                .qemu_resolution()
+                .map_or(String::new(), |r| format!(",resolution={}", opt(&r)))
         ),
         Graphics::VmwareSvga => "vmware-svga,id=gfx,bus=pcie.0,addr=0x4".into(),
     };
@@ -643,8 +644,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
                 .qemu_displays()
                 .map_or(String::new(), |n| format!(",displays={n}")),
             c.display
-                .window_size()
-                .map_or(String::new(), |(w, h)| format!(",resolution={w}x{h}"))
+                .qemu_resolution()
+                .map_or(String::new(), |r| format!(",resolution={}", opt(&r)))
         ),
     ]);
     // Sound only under KVM, the one accelerator an arm64 guest has booted with it on
@@ -2354,6 +2355,40 @@ pub(crate) mod tests {
         vm.config.graphics = Some(Graphics::VmwareSvga);
         let a = invocation(&vm, &ctx(linux())).unwrap().args;
         assert!(!a.iter().any(|x| x.contains("max-ram-below-4g")), "{a:?}");
+    }
+
+    /// A resolution of one size per display reaches the device as its `resolution`, the sizes in
+    /// the displays' order with each comma doubled, x86-64 and arm64 alike; one size for every
+    /// display gives the device string reims-ctl gave before a resolution could name several,
+    /// byte for byte, and so do sizes that are all that one size.
+    #[test]
+    fn each_display_s_size_reaches_the_device() {
+        let gfx = |vm: &Vm, c: &Ctx| {
+            let a = invocation(vm, c).unwrap().args;
+            let i = a.iter().position(|x| x.starts_with("reims-graphics-pci,")).unwrap();
+            a[i].clone()
+        };
+        let mut vm = q35_vm();
+        vm.config.display.count = 2;
+        let rom = "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
+                   romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=2";
+        vm.config.display.resolution = "2560x1440".into();
+        let one = format!("{rom},resolution=2560x1440");
+        assert_eq!(gfx(&vm, &ctx(linux())), one);
+        vm.config.display.resolution = "2560x1440,2560x1440".into();
+        assert_eq!(gfx(&vm, &ctx(linux())), one);
+        vm.config.display.resolution = "2560x1440,1920x1080".into();
+        assert_eq!(
+            gfx(&vm, &ctx(linux())),
+            format!("{rom},resolution=2560x1440,,1920x1080")
+        );
+        let mut arm = arm64_vm();
+        arm.config.display.count = 2;
+        arm.config.display.resolution = "1920x1080,1280x800".into();
+        assert_eq!(
+            gfx(&arm, &arm64_ctx(mac())),
+            "reims-graphics-pci,id=gfx,displays=2,resolution=1920x1080,,1280x800"
+        );
     }
 
     /// A VM whose capture setting is off gives the library's windows
