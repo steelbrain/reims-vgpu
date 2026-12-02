@@ -5,15 +5,16 @@
 //! - Linux and Windows on x86-64: [`Profile::Q35X86_64`], `q35` booted through OpenCore, with
 //!   reims-vgpu's own GPU device, on KVM on Linux and on the Windows Hypervisor Platform (WHPX)
 //!   on Windows;
-//! - an arm64 Mac, arm64 Linux and Linux on x86-64: [`Profile::VmappleArm64`], QEMU's `vmapple`
-//!   booted by Ambrosia (ambrosia.rs), with reims-vgpu's own GPU device, whose VMs reims-ctl
-//!   makes by restoring macOS from an IPSW (restore.rs): on Hypervisor.framework (HVF) on a Mac,
-//!   on KVM on arm64 Linux, and emulated by QEMU's TCG on x86-64, where an arm64 guest runs
-//!   several times slower than on an arm64 host. On Linux on x86-64 it is the second profile, an
-//!   IPSW's, and q35 the default.
+//! - an arm64 Mac, arm64 Linux, and Linux and Windows on x86-64: [`Profile::VmappleArm64`],
+//!   QEMU's `vmapple` booted by Ambrosia (ambrosia.rs), with reims-vgpu's own GPU device, whose
+//!   VMs reims-ctl makes by restoring macOS from an IPSW (restore.rs): on Hypervisor.framework
+//!   (HVF) on a Mac, on KVM on arm64 Linux, and emulated by QEMU's TCG on x86-64, where an arm64
+//!   guest runs several times slower than on an arm64 host. On x86-64 it is the second profile,
+//!   an IPSW's, and q35 the default. Of Windows we have only a contributor's report (PR 203):
+//!   macOS 27.2.1 booted to its desktop on Windows 11, on an Intel Core i7-12700H with an RTX
+//!   3060 Laptop GPU; the lab has run none there (docs/qemu.md, "arm64 guests").
 //!
-//! Any other host runs none ([`UNSUPPORTED`]). Windows on x86-64 runs no arm64 VM: its QEMU is
-//! built for x86-64 guests alone (scripts/install-ctl.sh).
+//! Any other host runs none ([`UNSUPPORTED`]).
 //!
 //! Another host or guest architecture is another profile (x86-64 guests on an Intel Mac would be
 //! `q35` on HVF, without the memfd RAM only Linux has): add it here and in `qemu.rs`.
@@ -230,8 +231,8 @@ impl Profile {
 
     /// Whether QEMU takes all of the guest's RAM from the host as it starts, so a host short of
     /// memory ends a start: the x86-64 machine's memfd is allocated whole on Linux (`prealloc`,
-    /// [`crate::qemu`]'s module doc), and its section committed whole on Windows. The arm64
-    /// machine's memfd is allocated as the guest touches it.
+    /// [`crate::qemu`]'s module doc), and either machine's section committed whole on Windows.
+    /// The arm64 machine's memfd is allocated as the guest touches it.
     pub fn ram_whole_at_start(self, host: Host) -> bool {
         self.section_ram(host) || (self == Profile::Q35X86_64 && self.memfd_ram(host))
     }
@@ -324,8 +325,8 @@ mod tests {
         }
     }
 
-    /// Windows on x86-64 runs x86-64 guests on WHPX, in RAM of a shared section rather than a
-    /// memfd, with a Vulkan GPU to choose.
+    /// Windows on x86-64 runs x86-64 guests on WHPX and arm64 guests under TCG, each in RAM of a
+    /// shared section rather than a memfd, with a Vulkan GPU to choose.
     #[test]
     fn windows_on_x86_64_runs_vms_on_whpx() {
         let windows = Host {

@@ -95,7 +95,9 @@
 //! x86-64 VM's below by `-global` (the machine makes the controller itself), and its `uuid` is the
 //! VM's ECID, which the tickets of its macOS are bound to. It runs on HVF on a Mac, with the GIC in the kernel, on
 //! KVM on arm64 Linux, and on TCG, a thread for each vCPU, on x86-64 ([`Profile::accel_arg`]). On
-//! Linux its RAM is a shared memfd, as the library there needs, not allocated as QEMU starts.
+//! Linux its RAM is a shared memfd, as the library there needs, not allocated as QEMU starts,
+//! and on Windows a pagefile-backed section, as the x86-64 machine's, committed whole as QEMU
+//! starts.
 //! On a Linux host it takes the host's USB devices as an x86-64 VM does, on that controller's
 //! bus ([`crate::usb::bus`]); it takes no host disk and no VMware SVGA. With audio on, under KVM,
 //! it has the same two virtio sound devices as an x86-64 VM, after the GPU, where QEMU puts them,
@@ -551,6 +553,7 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     if c.profile.memfd_ram(ctx.host) {
         machine.push_str(",memory-backend=ram,dump-guest-core=off");
     } else if c.profile.section_ram(ctx.host) {
+        // QEMU on Windows leaves no memory out of a core and refuses `dump-guest-core=off`.
         machine.push_str(",memory-backend=ram");
     }
     push(&["-machine", &machine, "-m", &mem]);
@@ -560,6 +563,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             &format!("memory-backend-memfd,id=ram,size={mem},share=on"),
         ]);
     } else if c.profile.section_ram(ctx.host) {
+        // A pagefile-backed section in reims-vgpu's QEMU on Windows (the profile's section_ram),
+        // as q35's: the library maps its views of guest pages from it.
         push(&[
             "-object",
             &format!("memory-backend-ram,id=ram,size={mem},share=on"),

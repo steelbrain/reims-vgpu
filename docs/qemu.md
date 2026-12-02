@@ -16,14 +16,14 @@ without the Apple paravirtualized GPU it once had, builds again in an
 firmware ("arm64 guests", below). `reims-ctl` makes an arm64 VM by
 restoring macOS from an IPSW onto its disk (`crates/reims-restore`), and
 starts it on `vmapple`: under HVF on an arm64 Mac, under KVM on arm64
-Linux, and under TCG on x86-64 Linux. `scripts/install-ctl.sh` builds the
-`qemu-system-aarch64` it runs on each of those hosts, beside
-`qemu-system-x86_64` on x86-64 Linux. Each VM needs one boot before it is
-ready: macOS makes its Data volume at its first boot and resets the VM, and
-`reims-restore finish-eacs DIR` then makes it bootable for Setup Assistant,
-or, where that boot failed or left its request for the Data volume behind,
-readies it for one more first boot (`crates/reims-restore/docs/design.md`,
-"The Data volume, by EACS").
+Linux, and under TCG on x86-64 Linux and Windows. `scripts/install-ctl.sh`
+builds the `qemu-system-aarch64` it runs on each of those hosts, beside
+`qemu-system-x86_64` on x86-64 Linux and Windows. Each VM needs one boot
+before it is ready: macOS makes its Data volume at its first boot and
+resets the VM, and `reims-restore finish-eacs DIR` then makes it bootable
+for Setup Assistant, or, where that boot failed or left its request for the
+Data volume behind, readies it for one more first boot
+(`crates/reims-restore/docs/design.md`, "The Data volume, by EACS").
 
 No test runs QEMU, so a VM boot is the only check of QEMU's side of the
 API ([lessons.md](lessons.md)). Each measurement below names its host and
@@ -1273,9 +1273,11 @@ where it runs from no checkout, brings MSYS2's packages up to date
 CLANG64 shell. That installs its MSYS2 packages with pacman and, where
 there is no rustup, rustup with the `x86_64-pc-windows-gnullvm` host, whose
 builds link with CLANG64's clang and lld; it builds the library's dist tree
-and QEMU (WHPX, GTK, slirp, libusb and usbredir, no guest agent), copies the
-CLANG64 DLLs QEMU and qemu-img load beside them, and installs reims-ctl and
-reims-util into `%USERPROFILE%\.cargo\bin`. `install.toml` records the
+and QEMU, `qemu-system-x86_64` for x86-64 VMs and `qemu-system-aarch64` for
+arm64 VMs under TCG (WHPX, GTK, slirp, gnutls, libusb and usbredir, no guest
+agent), copies the CLANG64 DLLs QEMU and qemu-img load beside them, and
+installs reims-ctl, reims-restore and reims-util into
+`%USERPROFILE%\.cargo\bin`. `install.toml` records the
 MSYS2 bash the install ran in, and `reims-ctl update` runs the script there,
 with `MSYSTEM=CLANG64`. Whatever rustup's default host, the script builds
 with `rust-toolchain.toml`'s channel for the `x86_64-pc-windows-gnullvm` host
@@ -2622,14 +2624,19 @@ one ("arm64 guests: the boot check of our configuration", below), with:
   beside its disks.
 
 Its accelerator is the host's: `hvf,kernel-irqchip=on` on an arm64 Mac,
-`kvm` on arm64 Linux, and `tcg,thread=multi` on x86-64 Linux. On Linux the
-guest's RAM is a shared memfd. Under HVF the machine asks for 40 bits of
-guest physical address, which macOS's kernel maps (its `TCR_EL1.IPS` is 40
+`kvm` on arm64 Linux, and `tcg,thread=multi` on x86-64 Linux and Windows.
+On Linux the guest's RAM is a shared memfd, and on Windows shared memory of
+QEMU's RAM backend (`memory-backend-ram,share=on`), which reims-vgpu's QEMU
+makes a pagefile-backed section, as an x86-64 VM's. Under HVF the machine
+asks for 40 bits of guest physical address, which macOS's kernel maps (its `TCR_EL1.IPS` is 40
 bits, read from xnu's source), or for the host's most where that is fewer; HVF's default is 36, and
 the guest reads the size as its `ID_AA64MMFR0_EL1.PARange`. Under KVM the
 VM has KVM's largest IPA size, and under TCG the `max` CPU's `PARange` is 52
-bits. Windows runs no arm64 VM: its QEMU is built
-for x86-64 guests alone. `scripts/install-ctl.sh` builds that
+bits. On Windows an arm64 VM runs emulated as on x86-64 Linux, much slower
+than on an arm64 host. **Unmeasured** by us there: the one run so far is a
+contributor's report (PR 203), macOS 27.2.1 (26B131) restored, finished and
+booted to its desktop with 4 vCPUs on Windows 11, on an Intel Core
+i7-12700H with an RTX 3060 Laptop GPU. `scripts/install-ctl.sh` builds that
 `qemu-system-aarch64` with `--enable-gnutls`, since vmapple's AES engine
 needs a crypto library, and on a Mac with `--enable-hvf`, signing it with
 HVF's entitlement.

@@ -1479,10 +1479,10 @@ mod tests {
         crate::runtime::preflight(&saved, mac).unwrap();
     }
 
-    /// On Linux on x86-64, whose default is an x86-64 VM, an IPSW makes an arm64 one, which
-    /// runs there on TCG.
+    /// On Linux and Windows on x86-64, whose default is an x86-64 VM, an IPSW makes an arm64 one,
+    /// which runs there on TCG.
     #[test]
-    fn an_ipsw_makes_an_arm64_vm_on_x86_64_linux() {
+    fn an_ipsw_makes_an_arm64_vm_on_x86_64_linux_and_windows() {
         let env = crate::testenv::Env::new("create-arm64-x86");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let linux = Host {
@@ -1675,7 +1675,7 @@ mod tests {
             ..arm64_spec(&env)
         });
         assert!(e.contains("not an existing one"), "{e}");
-        // An IPSW makes no x86-64 VM, and a Windows host runs no arm64 one.
+        // An IPSW makes no x86-64 VM, and an Intel Mac runs no arm64 one.
         let x86 = Host {
             os: crate::host::Os::Linux,
             arch: crate::host::Arch::X86_64,

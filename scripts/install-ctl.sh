@@ -110,48 +110,56 @@ ask() {
 }
 
 OS="$(uname -s)" ARCH="$(uname -m)"
-# QEMU_BINARIES: the QEMU binaries this host's VMs run on, x86-64 VMs on
-# qemu-system-x86_64 and arm64 VMs on qemu-system-aarch64, with QEMU_BINARY the
-# first. gnutls, where arm64 VMs run, gives QEMU its ciphers: without a crypto
-# library QEMU has no AES, which vmapple's AES engine needs (a macOS guest uses
-# it as it mounts its root volume), and refuses to start an arm64 VM. It is
-# enabled by name, so that configure stops where it is missing, as are libusb
-# (usb-host, USB passthrough) and SPICE (-spice, a display a SPICE client
-# connects to): configure leaves out an optional feature whose library it does
-# not find, saying nothing.
+# QEMU_TARGETS: QEMU's targets for this host's VMs, x86_64-softmmu for x86-64
+# VMs and aarch64-softmmu for arm64 VMs, each built into a binary of its own,
+# QEMU_BINARIES (qemu-system-x86_64 and qemu-system-aarch64, .exe on Windows),
+# with QEMU_BINARY the first. A target is one entry here, so a host can build
+# one without the other. gnutls, where arm64 VMs run, gives QEMU its ciphers:
+# without a crypto library QEMU has no AES, which vmapple's AES engine needs (a
+# macOS guest uses it as it mounts its root volume), and refuses to start an
+# arm64 VM. It is enabled by name, so that configure stops where it is
+# missing, as are libusb (usb-host, USB passthrough) and SPICE (-spice, a
+# display a SPICE client connects to): configure leaves out an optional
+# feature whose library it does not find, saying nothing.
 case "$OS/$ARCH" in
   Linux/x86_64)
     PLATFORM=linux-x86_64
-    QEMU_CONFIGURE=(--target-list=x86_64-softmmu,aarch64-softmmu --enable-kvm --disable-sdl --enable-gtk
+    QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
+    QEMU_CONFIGURE=(--enable-kvm --disable-sdl --enable-gtk
       --enable-slirp --enable-libusb --enable-spice --enable-gnutls)
-    QEMU_BINARIES=(qemu-system-x86_64 qemu-system-aarch64)
     ;;
   MINGW*/x86_64 | MSYS*/x86_64)
     [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
     PLATFORM=windows-x86_64
-    # WHPX, the Windows Hypervisor Platform, in place of KVM; the binaries in
-    # the prefix's bin, as reims-ctl runs them (qemu/current/bin); and no
+    # x86-64 VMs on WHPX, the Windows Hypervisor Platform, in place of KVM, and
+    # arm64 VMs under TCG, QEMU's emulation, as on x86-64 Linux; the binaries
+    # in the prefix's bin, as reims-ctl runs them (qemu/current/bin); and no
     # guest agent, which reims-ctl does not use and whose Windows build needs
     # windmc, which none of the packages below provides.
-    QEMU_CONFIGURE=(--target-list=x86_64-softmmu,aarch64-softmmu --enable-whpx --disable-sdl --enable-gtk --enable-slirp
+    QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
+    QEMU_CONFIGURE=(--enable-whpx --disable-sdl --enable-gtk --enable-slirp
       --enable-libusb --enable-usb-redir --enable-gnutls --disable-guest-agent --bindir=bin)
-    QEMU_BINARIES=(qemu-system-x86_64.exe qemu-system-aarch64.exe)
     ;;
   Darwin/arm64)
     PLATFORM=macos-arm64
     # HVF, and no window of QEMU's own: the display's window is the library's.
-    QEMU_CONFIGURE=(--target-list=aarch64-softmmu --enable-hvf --disable-sdl --disable-gtk --enable-slirp
+    QEMU_TARGETS=(aarch64-softmmu)
+    QEMU_CONFIGURE=(--enable-hvf --disable-sdl --disable-gtk --enable-slirp
       --enable-gnutls)
-    QEMU_BINARIES=(qemu-system-aarch64)
     ;;
   Linux/aarch64)
     PLATFORM=linux-arm64
-    QEMU_CONFIGURE=(--target-list=aarch64-softmmu --enable-kvm --disable-sdl --disable-gtk --enable-slirp
+    QEMU_TARGETS=(aarch64-softmmu)
+    QEMU_CONFIGURE=(--enable-kvm --disable-sdl --disable-gtk --enable-slirp
       --enable-libusb --enable-gnutls)
-    QEMU_BINARIES=(qemu-system-aarch64)
     ;;
-  *) die "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, and arm64 VMs on arm64 Macs, arm64 Linux and Linux on x86-64; this is $OS on $ARCH" ;;
+  *) die "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, and arm64 VMs on arm64 Macs, arm64 Linux, and Linux and Windows on x86-64; this is $OS on $ARCH" ;;
 esac
+EXE=""
+[[ $PLATFORM != windows-* ]] || EXE=.exe
+QEMU_BINARIES=()
+for t in "${QEMU_TARGETS[@]}"; do QEMU_BINARIES+=("qemu-system-${t%-softmmu}$EXE"); done
+QEMU_CONFIGURE=(--target-list="$(IFS=,; echo "${QEMU_TARGETS[*]}")" "${QEMU_CONFIGURE[@]}")
 QEMU_BINARY=${QEMU_BINARIES[0]}
 # WINDOWS: in MSYS2 on Windows, whose own HOME is not the user's profile, where
 # reims-ctl keeps its files (%USERPROFILE%, as rustup and cargo do).
@@ -389,8 +397,9 @@ dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 n
 # Windows: MSYS2's own git and curl, make (the cmake crate, building SDL3, looks
 # for it to choose CMake's generator, and stops without it), and CLANG64's clang
 # and lld, which build the library (x86_64-pc-windows-gnullvm) and QEMU, QEMU's
-# build tools and the libraries it links; and libva and Mesa, whose VA-API driver
-# on Direct3D 12 (vaon12) decodes the reims-graphics device's video.
+# build tools and the libraries it links (gnutls and dtc for the arm64 VMs'
+# target); and libva and Mesa, whose VA-API driver on Direct3D 12 (vaon12)
+# decodes the reims-graphics device's video.
 msys2_pkgs=(git curl diffutils make
   mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,usbredir,gnutls,dtc,zstd,libva,mesa})
 case "$OS $distro_id $distro_like " in
@@ -897,7 +906,8 @@ fi
 [[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"
 # reims-restore beside it, where arm64 VMs run: an arm64 VM's first boot
 # makes macOS's Data volume and resets the VM, and its finish-eacs makes the VM start again, as
-# reims-ctl create says.
+# reims-ctl create says. A step of its own, as QEMU's aarch64-softmmu target is one entry of
+# QEMU_TARGETS: neither needs the other, nor anything of an x86-64 VM's.
 say "Installing reims-restore (cargo install)"
 RESTORE_BIN="$(dirname "$BIN")/reims-restore"
 OLD_RESTORE=""

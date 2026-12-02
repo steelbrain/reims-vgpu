@@ -36,9 +36,12 @@ GPU the wrong pages of the guest's memory, which can overwrite it. `reims-ctl` w
 an older kernel, and `reims-ctl doctor` shows the kernel it found.
 
 arm64 macOS 14 to 27 runs on QEMU too, with Ambrosia, our own arm64 firmware, and the same virtual
-GPU. On an Apple silicon Mac it runs under HVF, macOS's hypervisor, and on arm64 Linux under KVM.
-An x86-64 Linux host runs arm64 VMs as well, with QEMU emulating the CPU (TCG), which is much
-slower; we've checked macOS 14, 15 and 26 that way. `reims-ctl` makes an arm64 VM by restoring
+GPU. On an Apple silicon Mac it runs under HVF, macOS's hypervisor, and on arm64 Linux under KVM. An
+x86-64 Linux host runs arm64 VMs as well, with QEMU emulating the CPU (TCG), which is much slower;
+we've checked macOS 14, 15 and 26 that way. An x86-64 Windows PC runs them emulated the same way,
+also much slower. On Windows we have only a contributor's report so far: macOS 27.2.1 restored and
+booted to its desktop on Windows 11, on a laptop with a 12th-generation Intel Core i7 and an RTX
+3060 Laptop GPU; we haven't run one there ourselves yet. `reims-ctl` makes an arm64 VM by restoring
 macOS from an IPSW, Apple's restore image, onto a new disk, and boots it with Ambrosia, which adds
 our drivers to the guest as it starts. [docs/qemu.md](docs/qemu.md), "arm64 guests", has the
 details.
@@ -78,7 +81,8 @@ restart once before your first VM), clones the repository into your user folder 
 clang, with the Rust toolchain that goes with it: it installs Rust if you don't have it, and adds
 that toolchain beside yours if your Rust is set up for Visual Studio, so you don't need Visual
 Studio. It installs `reims-ctl` into `%USERPROFILE%\.cargo\bin`. On an Intel Core i7-8700B a
-first install took about 20 minutes, and running it again about a minute. From a clone,
+first install took about 20 minutes, and running it again about a minute, measured before the
+install also built QEMU for arm64 VMs and `reims-restore`. From a clone,
 `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` does the same. Windows support is
 newer than Linux's. The guest's H.264 and HEVC video decodes on your GPU there through Mesa's VA-API
 driver for Direct3D 12, which the install adds from MSYS2. Encoding doesn't use your GPU on Windows
@@ -130,7 +134,7 @@ yet, whichever GPU you have, so the guest encodes video in software there.
    `--installer` takes an installer of your own.
 
    An arm64 VM comes from an IPSW instead. On a Mac or arm64 Linux that's what `create` makes; on
-   x86-64 Linux, `--ipsw` asks for one:
+   x86-64 Linux and Windows, `--ipsw` asks for one:
 
    ```sh
    reims-ctl create mac --ipsw latest --start   # downloads the current macOS's IPSW, about 25 GB
@@ -239,7 +243,7 @@ library, which runs it on Vulkan through [`metal2vulkan`](https://github.com/ste
 and draws the guest's display into a window of its own. On a Mac the library runs on Vulkan too,
 on Mesa's KosmicKrisp driver rather than on Metal, and the guest's side is built there. x86-64 VMs
 run on Linux and Windows hosts, and arm64 VMs under HVF on Apple silicon Macs, under KVM on arm64
-Linux and under TCG on x86-64 Linux ([docs/qemu.md](docs/qemu.md), "arm64 guests").
+Linux and under TCG on x86-64 Linux and Windows ([docs/qemu.md](docs/qemu.md), "arm64 guests").
 
 The library's C API (`crates/reims-vgpu-c/include/reims_vgpu.h`, specified in
 [docs/api.md](docs/api.md)) is its interface to QEMU: `cargo xtask dist` writes the library, the
@@ -253,7 +257,9 @@ it needs itself; working on the code needs the following.
   TCG; on arm64, arm64 VMs under KVM; VMs on our GPU need Linux 7.2 or later), and an Apple silicon Mac for the metallibs and the guest's
   kexts, where arm64 VMs run under HVF. Every Rust binary built on the Mac is arm64
   (`aarch64-apple-darwin`): rustc's arm64e target has no pointer authentication, and its binaries
-  crash before `main` (`rust-toolchain.toml`).
+  crash before `main` (`rust-toolchain.toml`). An x86-64 Windows PC runs x86-64 VMs under WHPX
+  and arm64 VMs under TCG, with the library and QEMU built in MSYS2's CLANG64 shell
+  (`scripts/install.ps1`).
 - The toolchain `rust-toolchain.toml` pins: nightly-2026-11-03 with rustfmt and clippy, for rustc's
   parallel front end (`-Zthreads`, in `.cargo/config.toml`). rustup installs it on first use.
 - `cargo-nextest`, which runs the tests in `cargo xtask check`
