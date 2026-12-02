@@ -7464,6 +7464,61 @@ mod tests {
         p.world().complete_all(CompleteOn::Caller);
     }
 
+    /// A decode's wait for the uses of its output waits for no command buffer begun after its
+    /// own: such a buffer may wait on the GPU for a copy that follows the decode's buffer, made at
+    /// its finish, after the walk, so a wait for its end would last until a reset of the device.
+    /// Here queue 3's reader, begun between the decode's begin and its walk, asks its fill behind
+    /// the decode ([`reader_behind_decode`]) and is committed before the walk and not done, as
+    /// its end waits on the GPU for that fill: the decode's walk goes on, and the reader's fill is
+    /// made at the decode's finish
+    #[test]
+    fn a_decode_waits_for_no_use_begun_after_its_own_buffer() {
+        use super::super::surface_pages::tests::BLOCK;
+
+        let (r, seen, [mut first, mut second], [decoding, reader], [decode, read]) =
+            reader_behind_decode();
+        let p = Arc::clone(&r.p);
+        let device = p.device();
+        let done = second.finish_command_buffer(&device, &reader, read);
+        assert_eq!(done.unwrap(), Ok(()));
+        second.end_message();
+        let marks = r.dec.caches().end_marks(BLOCK);
+        assert!(
+            marks.iter().any(|&(queue, _)| queue == 3),
+            "the reader's end is marked: {marks:?}"
+        );
+        std::thread::scope(|scope| {
+            let (device, first, decoding) = (&device, &mut first, &decoding);
+            let walk = scope.spawn(move || {
+                let done = first
+                    .finish_command_buffer(device, decoding, decode)
+                    .unwrap();
+                first.end_message();
+                done
+            });
+            let walked = crate::graphics::tests::eventually(|| walk.is_finished());
+            if !walked {
+                // The reader's end, which the GPU reaches only after the fill, ends the wait, so
+                // the test ends.
+                p.world().complete_all(CompleteOn::Caller);
+            }
+            let done = walk.join().unwrap();
+            assert!(
+                walked,
+                "the decode's walk waited for the end of the reader begun after its buffer: \
+                 {done:?}"
+            );
+            assert_eq!(done, Ok(()));
+        });
+        assert_eq!(seen.decodes.lock().len(), 1, "the decode is handed over");
+        assert_eq!(
+            r.dec.caches().counts().fills,
+            2,
+            "the reader's fill, made at the decode's finish"
+        );
+        p.world().complete_all(CompleteOn::Caller);
+    }
+
     /// [`cached_video`]'s rig with command queue 3 made too, and two buffers: queue 3's reader of
     /// the block at seqno 1, which names in its `SURFACE_ORDER` queue 1's buffer at seqno 2; and
     /// that buffer, a decode into the block at the CPU's generation 1, past the generation 0 queue

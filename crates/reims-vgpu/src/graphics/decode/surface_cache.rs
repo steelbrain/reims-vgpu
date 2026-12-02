@@ -707,13 +707,13 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// queue's end event the latest of them signals.
     users: HashMap<u64, u64>,
     /// The ends the CPU waits for before the host's video writes or reads the cache off the
-    /// queues ([`Caches::wait_users_ended`]): for each queue, the end values its latest committed
-    /// command buffer that used the cache and held no video op signals, and its latest such
-    /// writer's ([`EndMarks`]). One entry a queue: a queue's later buffer replaces its marks, as
-    /// its end event reaches the later value only after the earlier, and an entry whose values
-    /// the event has reached goes at the queue's next marks and at each wait. Kept past the
-    /// cache's copies, which `users` is emptied at.
-    ended: HashMap<u64, EndMarks>,
+    /// queues ([`Caches::wait_users_ended`]): for each queue, the end values of its committed
+    /// command buffers that used the cache and held no video op, each with the number its use
+    /// was counted under ([`QueueEnds`]), so a wait takes only those of buffers counted before its
+    /// own. One entry a queue; the marks its end event has reached go at the queue's next marks
+    /// and at each wait, and an entry with none left goes. Kept past the cache's copies, which
+    /// `users` is emptied at.
+    ended: HashMap<u64, QueueEnds>,
     /// What its last fill waited for on the GPU, for the log of a wait for it
     /// ([`Caches::waits_named`]).
     fill_waited: FillWaited,
@@ -2837,19 +2837,63 @@ struct Users {
     writers: BTreeSet<u64>,
 }
 
-/// A queue's marks in a cache's [`SurfaceCache::ended`]: the values of the queue's end event at
-/// which its latest committed command buffer that used the cache and held no video op has ended,
-/// and its latest such writer; 0 for none.
+/// A queue's latest marks in a cache's [`SurfaceCache::ended`] (for the tests): the values of the
+/// queue's end event at which its latest committed command buffer that used the cache and held
+/// no video op ends, and its latest such writer; 0 for none.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct EndMarks {
     pub(crate) any: u64,
     pub(crate) writes: u64,
 }
 
-impl EndMarks {
-    /// The value a wait looks for: the latest use's, or where `writers` the latest writer's.
-    fn of(self, writers: bool) -> u64 {
-        if writers { self.writes } else { self.any }
+/// A queue's marks in a cache's [`SurfaceCache::ended`]: one for each of its committed command
+/// buffers that used the cache and held no video op whose end its end event had not reached when
+/// last looked at, in their commit order, which is the order of their end values.
+#[derive(Debug, Clone, Default)]
+struct QueueEnds(Vec<EndMark>);
+
+/// A committed command buffer's mark in [`QueueEnds`].
+#[derive(Debug, Clone, Copy)]
+struct EndMark {
+    /// The number its use of the cache was counted under ([`Count`]).
+    number: u64,
+    /// The value of its queue's end event at which it has ended.
+    value: u64,
+    /// It may write the cache.
+    writes: bool,
+}
+
+impl QueueEnds {
+    /// Lets go of the marks the queue's end event reached at `reached`: whether any is left.
+    fn reached(&mut self, reached: u64) -> bool {
+        self.0.retain(|m| m.value > reached);
+        !self.0.is_empty()
+    }
+
+    /// The value a wait of a use counted under `below` looks for: the latest mark of a use
+    /// counted before it, or where `writers` of such a writer; 0 for none. A buffer counted from
+    /// `below` on was begun after the waiting buffer, and may wait on the GPU for what follows
+    /// it ([`Caches::wait_users_ended`]).
+    fn of(&self, writers: bool, below: u64) -> u64 {
+        (self.0.iter().rev())
+            .find(|m| m.number < below && (m.writes || !writers))
+            .map_or(0, |m| m.value)
+    }
+
+    /// The latest end value it marks; 0 for none.
+    fn last(&self) -> u64 {
+        self.0.last().map_or(0, |m| m.value)
+    }
+
+    /// Its latest marks (for the tests).
+    #[cfg(test)]
+    fn latest(&self) -> EndMarks {
+        let writes = (self.0.iter().rev()).find(|m| m.writes);
+        EndMarks {
+            any: self.last(),
+            writes: writes.map_or(0, |m| m.value),
+        }
     }
 }
 
@@ -5585,27 +5629,27 @@ impl<P: Platform> SurfaceCaches<P> {
         let reached = event.signaled_value();
         for c in counts {
             if let Some(cache) = self.by_block.get_mut(&c.block) {
-                let marks = cache.ended.entry(queue).or_default();
-                if marks.writes <= reached {
-                    marks.writes = 0;
-                }
-                marks.any = value;
-                if c.writes {
-                    marks.writes = value;
-                }
+                let ends = cache.ended.entry(queue).or_default();
+                ends.reached(reached);
+                ends.0.push(EndMark {
+                    number: c.number,
+                    value,
+                    writes: c.writes,
+                });
             }
         }
     }
 
     /// The first mark of the block's cache ([`SurfaceCache::ended`]) the end events have not
-    /// reached, of any use or where `writers` of a writer's: its queue, that queue's end event
-    /// and the value, and how many such marks the other queues than `own` hold; marks reached
-    /// go, and an entry with none left.
+    /// reached, of a use counted before `below`, or where `writers` of such a writer's
+    /// ([`QueueEnds::of`]): its queue, that queue's end event and the value, and how many such
+    /// marks the other queues than `own` hold; marks reached go, and an entry with none left.
     fn unended(
         &mut self,
         block: u64,
         writers: bool,
         own: u64,
+        below: u64,
     ) -> Option<(u64, P::SharedEvent, u64, u64)> {
         let ends = &self.ends;
         let cache = self.by_block.get_mut(&block)?;
@@ -5613,16 +5657,12 @@ impl<P: Platform> SurfaceCaches<P> {
             let Some((event, _)) = ends.get(queue) else {
                 return false;
             };
-            let reached = event.signaled_value();
-            if marks.writes <= reached {
-                marks.writes = 0;
-            }
-            marks.any > reached
+            marks.reached(event.signaled_value())
         });
         let mut first = None;
         let mut others = 0;
         for (&queue, marks) in &cache.ended {
-            let value = marks.of(writers);
+            let value = marks.of(writers, below);
             if value == 0 {
                 continue;
             }
@@ -6894,7 +6934,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 if cache
                     .ended
                     .get(&queue)
-                    .is_some_and(|marks| marks.any <= value)
+                    .is_some_and(|marks| marks.last() <= value)
                 {
                     cache.ended.remove(&queue);
                 }
@@ -6956,7 +6996,7 @@ impl<P: Platform> SurfaceCaches<P> {
     #[cfg(test)]
     pub(crate) fn end_marks(&self, block: u64) -> Vec<(u64, EndMarks)> {
         let mut marks: Vec<(u64, EndMarks)> = (self.by_block.get(&block))
-            .map(|cache| cache.ended.iter().map(|(&q, &m)| (q, m)).collect())
+            .map(|cache| cache.ended.iter().map(|(&q, m)| (q, m.latest())).collect())
             .unwrap_or_default();
         marks.sort_unstable_by_key(|&(queue, _)| queue);
         marks
@@ -9494,7 +9534,10 @@ impl<P: Platform> Caches<P> {
     /// Waits, on the calling thread, for the command buffers committed before it that used the
     /// block at `block`'s cache with no video op to end ([`SurfaceCache::ended`]): each queue's
     /// latest, or where `writers` each queue's latest that may write the cache, by the value of
-    /// the queue's end event, until `over` answers true ([`Over`]), with no lock held. For the
+    /// the queue's end event, until `over` answers true ([`Over`]), with no lock held. Only
+    /// buffers whose use was counted before `below`, the waiting buffer's [`Begin::counted`]
+    /// (`u64::MAX`: every one): a buffer begun after it may wait on the GPU for a copy that
+    /// follows it, made at its finish, after this wait ([`QueueEnds::of`]). For the
     /// host's video, whose work runs off the queues: a decode waits so for every use of its
     /// output, its own queue's among them, which the queue's order of GPU work does not hold for
     /// it, as a Mac's queue runs its buffers' work on a surface in their order; an encode, which
@@ -9507,13 +9550,15 @@ impl<P: Platform> Caches<P> {
         block: u64,
         writers: bool,
         own: u64,
+        below: u64,
         over: Over<'_>,
         now: &dyn Fn() -> MonoTime,
     ) -> bool {
         let mut start = None;
         let mut others = 0;
         let done = loop {
-            let Some((_, event, value, other)) = self.lock().unended(block, writers, own) else {
+            let Some((_, event, value, other)) = self.lock().unended(block, writers, own, below)
+            else {
                 break true;
             };
             if start.is_none() {

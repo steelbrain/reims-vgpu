@@ -1340,7 +1340,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             .surface_caches
             .wait_filled(block, below, &mut over, &now)
             && self.surface_caches.wait_copied_out(block, &mut over)
-            && (self.surface_caches).wait_users_ended(block, !decode, own, &mut over, &now);
+            && (self.surface_caches).wait_users_ended(block, !decode, own, below, &mut over, &now);
         if named {
             log::info!(
                 target: "reims_vgpu::graphics",
