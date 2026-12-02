@@ -10,6 +10,7 @@
 //! - `vaapi` is VA-API through libva, and `nvidia` NVDEC and NVENC over the CUDA driver API, each
 //!   with its libraries loaded at run time: Linux's, and `vaapi` Windows's too, over Mesa's
 //!   VA-on-D3D12 driver.
+//! - `videotoolbox` is VideoToolbox's hardware decoders on a Mac host, through its public C API.
 
 pub mod codec;
 pub mod core;
@@ -20,3 +21,5 @@ pub mod paravirt;
 mod probes;
 #[cfg(any(target_os = "linux", windows))]
 pub mod vaapi;
+#[cfg(target_os = "macos")]
+pub mod videotoolbox;
