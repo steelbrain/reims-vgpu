@@ -38,8 +38,11 @@ Direct3D 12 texture, which an encoder's input would be written through. So on a 
 device lists no encoder, and the guest encodes in software, on every GPU.
 
 On a Mac host the device's video is VideoToolbox's arm (`graphics/videotoolbox.rs`), and it is
-an arm64 guest's alone: no x86-64 guest runs on a Mac host, so the arm writes no video caps and
-lists no encoder, and serves the guest's paravirtual decoders (`graphics/vt.rs`). VideoToolbox
+an arm64 guest's alone, as no x86-64 guest runs on a Mac host: it serves the guest's paravirtual
+decoders (`graphics/vt.rs`) and lists no encoder. Its video caps hold a decode entry of H.264 and
+of HEVC where the host answers a profile the caps name, with no sizes, as VideoToolbox answers
+none: the arm64 kext serves its paravirtual decoders only where the caps list one of H.264 or
+HEVC (`rgfxVtServesDecoders`), and no x86-64 video driver reads the rest. VideoToolbox
 lists no profiles of its decoders, so the arm asks the host: for each stream it would list
 (H.264 Baseline, Main and High at 8 bits and High 10; HEVC Main, Main 10 and Main 4:2:2 10), it
 makes a session that requires the hardware decoder from parameter sets of its own
