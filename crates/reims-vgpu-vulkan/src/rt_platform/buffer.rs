@@ -75,7 +75,9 @@
 //! the 5300M and the UHD 630 answer; the M3 Max faults it: counted at the pass
 //! ([`super::copied::STORE_OUTS_CODE`]). A buffer or heap of option bit 24 pinned in a known block
 //! that is no such copy stays there, at the guest's address, where the GPU's writes reach the
-//! bytes: counted ([`READ_ONLY_CODE`]), the process's first with a line.
+//! bytes, as the 5300M's and the UHD 630's reach a bit-24 buffer's writable pages (bit 24 does
+//! nothing on the x86 Macs, Q38), where the M3 Max drops them: counted ([`READ_ONLY_CODE`]), the
+//! process's first with a line.
 //!
 //! **Dma-bufs of the pages** (Linux). A GPU may take no pointer to some pages: RADV refuses the
 //! pages of a shared mapping of a memfd at the import, as the guest's RAM, the views of its pages
@@ -377,8 +379,9 @@ pub const DEFERRED_FOR_CODES: [(&str, &str); 10] = [
 
 /// The code of a no-copy buffer or a heap of option bit 24 pinned in a known block that is no copy
 /// whose writes are dropped (the module's docs, "Read-only memory"): the GPU's writes reach its
-/// bytes, where Metal's GPU drops a kernel's and a blit's writes and faults a render pass's store.
-/// Counted per buffer or heap.
+/// bytes, as the x86 Macs' GPUs write a bit-24 buffer's writable pages, where the M3 Max drops a
+/// kernel's and a blit's writes and faults a render pass's store (docs/graphics-kext/
+/// dgpu-oracle.md, Q38). Counted per buffer or heap.
 pub const READ_ONLY_CODE: &str = "rt-no-copy-read-only";
 
 /// The code of an import of the host's memory made as a copy whose GPU writes are dropped, of
@@ -2624,9 +2627,10 @@ pub(super) fn read_only(sel: &'static str) {
     if !READ_ONLY_SAID.swap(true, Ordering::Relaxed) {
         log::warn!(
             target: TARGET,
-            "{sel}: option bit 24 (read-only) is taken and answered without, but the GPU's writes \
-             reach a no-copy buffer's bytes, where Metal's GPU drops a kernel's and a blit's \
-             writes and faults a render pass's store ({READ_ONLY_CODE}), counted from here"
+            "{sel}: option bit 24 (read-only) is taken and answered without, and the GPU's \
+             writes reach a no-copy buffer's bytes in a known block, as the x86 Macs' GPUs write \
+             them, where the M3 Max drops a kernel's and a blit's writes and faults a render \
+             pass's store ({READ_ONLY_CODE}), counted from here"
         );
     }
 }
