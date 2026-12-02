@@ -69,6 +69,11 @@ xcrun clang -arch "$arch" -mmacosx-version-min=26.0 -fobjc-arc -Wall -framework 
 	-framework Foundation "$here/oracle_depth.m" -o "$out/oracle_depth"
 xcrun clang -arch "$arch" -mmacosx-version-min=26.0 -fobjc-arc -Wall -framework Metal \
 	-framework Foundation "$here/oracle_aliasbuf.m" -o "$out/oracle_aliasbuf"
+xcrun clang -arch "$arch" -mmacosx-version-min=26.0 -fobjc-arc -Wall -framework Metal \
+	-framework Foundation "$here/oracle_aborts.m" -o "$out/oracle_aborts"
+for m in oracle_aborts oracle_aborts_callee; do
+	xcrun -sdk macosx metal -std=metal3.0 -mmacosx-version-min=26.0 "$here/$m.metal" -o "$out/$m.metallib"
+done
 # oracle_gldepth measures Apple's GL renderer over Metal: it runs where GL is over Metal (an
 # Apple-silicon Mac), and sees no Metal on an Intel Mac's own GL drivers.
 xcrun clang -arch "$arch" -mmacosx-version-min=26.0 -fobjc-arc -Wall -framework Metal \

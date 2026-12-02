@@ -733,15 +733,15 @@ Validation".
 | public: a texture buffer, its texels past the buffer's 4096 bytes (offset 4064) | made | the same | made (metal2vulkan's `probes/texture_buffer_past_length.m`: 64 RGBA8Unorm texels from 3968, 3976 and 4096) |
 | public: a texture buffer of 4 RGBA32Float texels, rows 64, past a buffer of 16 KiB or more: from 16352 and 16576 of 16384 bytes (ending at 16416 and 16640), from 32736 of 20000 bytes (ending at 32800) | made | the same | nil; made ending at the length (from 16320 of 16384), from 19968 of 20000 and from 12288 of 4096 |
 | public: a 2D texture 64 RGBA8Unorm texels wide, rows 256, from 0, past a buffer of 16 KiB or more: 64 x 65 over 16384 bytes (ending at 16640), 64 x 129 over 20000 (ending at 33024); a buffer of 20000 bytes answers `allocatedSize` 20480 | made | the same | nil, a buffer of 20000 bytes answering `allocatedSize` 32768; made 64 x 64 over 16384, 64 x 80 over 20000 and 64 x 17 over 4096 |
-| public: a texture buffer, rows fewer than its texels' 64 bytes | nil at 1; asserts at 0 "Linear texture: bytesPerRow (0) must be greater or equal to (64) bytes" | asserts at 1 and at 0, at 0 with the AMD's words | not measured |
+| public: a texture buffer, rows fewer than its texels' 64 bytes | nil at 1; asserts at 0 "Linear texture: bytesPerRow (0) must be greater or equal to (64) bytes" (and at 512 of 1024, Q52) | asserts at 1 and at 0, at 0 with the AMD's words | asserts at 512 and 0 of 1024 (Q52) |
 
 *(class 3 for the type lines the three share; class 2 for the rest.)* Our stack: the public form
 and the linear SPI end the process at each type above they do not make, with the words the three
 share or, at a 3D or multisample type, the M3's, sending nothing, since the host's platform ends
 the host's process at a texture over a buffer it does not make. A texture buffer by the public
-form is made, at any offset, which the host's platform makes by that form; rows of 0 bytes end the
-process with the words the two say, and fewer than its texels' bytes answer nil, the AMD's answer
-*(class 2)*. One whose texels lie past the buffer's bytes is made, as the three make it *(class
+form is made, at any offset, which the host's platform makes by that form; rows of fewer bytes
+than its texels', 0 among them, end the process with the words the three say (Q52). One whose
+texels lie past the buffer's bytes is made, as the three make it *(class
 3)*, and the host's platform makes it, its texels past the length in a tail of the texture's own.
 One past the M3's allocation of a buffer of 16 KiB or more, its length rounded up to 16 KiB,
 answers nil, as the M3's and as the host's platform answers it on every device, where the two x86
@@ -754,7 +754,7 @@ logged once, as it does for more than one level: the host does not carry the oth
 SPI makes a 2D array as the M3 does *(class 2)*, its slices where the M3 lays them
 (`rgfxBufferSlicePitch`); a view of a range of more than one of its slices ends the process, as
 Metal asserts at it on the M3 Max and an M4 (`sliceRange.length == 1`, measured by metal2vulkan),
-and one of every slice, named by its pixel format alone, answers nil (not measured).
+and so does one of every slice, named by its pixel format alone, as the M3 asserts there (Q52).
 
 
 **Texels past the buffer's length.** Probe: `oracle_pastlen DEVICE paths` and `oracle_pastlen
@@ -2865,15 +2865,6 @@ What our stack does:
   the 630 that is because its queue's priority value is below theirs; on the 5300M it happens
   whatever the marks.
 
-## Not measured
-
-- Cross-process lock waits for pending GPU work: rgk-lock's `lock_probe` (x86 matches the M3,
-  except that a read-write lock does not wait for a buffer that only reads the surface).
-- Page faults: no probe made a GPU address fault, on a Mac whose Intel GPU drives the display.
-- Surfaces whose rows miss the host's alignment.
-- A no-copy buffer past the M3's `maxBufferLength`, 41.7 GB there: the M3 is used little, and
-  the x86 Macs' answers bound the lane's.
-
 ## Q51: a write through one no-copy buffer and a read through another over the same pages
 
 Probe: `oracle_aliasbuf DEVICE 16`, 12-02: the AMD Radeon Pro 5300M (m3-max-80200) and the Intel
@@ -2906,3 +2897,55 @@ What our stack does *(class 2: the M3's answer)*: the rt platform's hazard track
 imports', and two pages blocks over some of the same guest pages are two imports, which it does
 not tie together, so a read through one in flight with a write through the other is not ordered
 after it, as on the M3 (`decode::surface_pages::overlaps`, counted `pages-block-overlaps`).
+## Q52: where the bundle answered nil or refused and Metal may end the process
+
+Probe: `oracle_aborts DEVICE`, 12-02, every case in a child process of its own, Metal's validation
+layer unset as apps run: the AMD 5300M and the Intel 630 under macOS 26.7.1 (m3-max-80283/80284,
+80292/80293, 80305/80306) and the M3 Max under macOS 27.0.1 (m3-max-80282, 80291, 80304). "Ends"
+means a failed assertion of Metal's, SIGABRT, with the words given. Each case's control (one
+level, rows of the texels' bytes, a function made with constant values, minLOD 0, a view of one
+slice) is made on all three, but where a row says otherwise.
+
+| case | AMD | Intel 630 | M3 |
+|---|---|---|---|
+| the buffer's linear SPI, a 64 x 64 RGBA8Unorm 2D texture of 2 or 7 levels | ends: `_mtlValidateStrideTextureParameters`, "Linear texture: cannot be mipmapped, mipmapLevelCount (N) disallowed" | the same | the same |
+| a 256 x 4 RGBA8Unorm 2D texture, rows 512 or 0 bytes, by the public form or the linear SPI | nil | ends: "Linear texture: bytesPerRow (R) must be greater or equal to (1024) bytes" | the same as the Intel |
+| the linear SPI's 256 x 4 x 2 linear 2D array, rows 512 | nil | ends, listing the rows' line and "2D linear texture array is not supported." | ends at the rows' line; made at rows 1024 |
+| a texture buffer of 256 RGBA8Unorm texels by the public form, rows 512 or 0 | ends at the rows' line | the same | the same |
+| a compute pipeline of a kernel made by name that declares a constant, required or optional, by the function or a descriptor, and a binary archive's `addComputePipelineFunctionsWithDescriptor:` of it | ends: `validateWithDevice:1530`, "Compute Pipeline Descriptor Validation", "function NAME cannot be used to build a pipeline state. Use newFunctionWithName:constantValues:... to get the specialized function" | the same | the same, at `validateWithDevice:1623` |
+| a render pipeline whose vertex or fragment function is made so | ends: `validateWithDevice:5044`, "Render Pipeline Descriptor Validation", "vertexFunction NAME" (or "fragmentFunction NAME") and the same sentence | the same | the same, at `validateWithDevice:5101` |
+| a mesh render pipeline whose mesh function is made so | ends: `validateWithDevice:1884`, "Mesh Render Pipeline Descriptor Validation", "meshFunction NAME" and the same sentence | the same | the same, at `validateWithDevice:1956` |
+| a compute pipeline linking a visible function made so (`MTLLinkedFunctions.functions`), required or optional | nil, CompilerError 2, "error: cannot lower module with unresolved function constants" | the same | nil, AGXMetalG15X_M1 3, the same words |
+| the same made with constant values (the required one 3, the optional one none) | made: it computes 3, and 7 where the optional constant is not defined | the same | the same |
+| `newTextureViewWithDescriptor:` of a 7-level texture with `minLOD` 1 | the descriptor has no `minLOD` (macOS 26) | the same | made, answering `minLOD` 1 |
+| a linear 2D array of 4 RGBA8Unorm slices by the linear SPI, then `newTextureViewWithPixelFormat:` in its own format, its sRGB twin or R32Uint | the array's create ends ("2D linear texture array is not supported.") | the same | ends: IOGPUMetalTexture's `Assertion failed: (sliceRange.length == 1)`; a view of slice 1 alone, as a 2D texture, is made |
+
+So the three end the process at a linear texture of more than one level, at a texture buffer's
+short rows and at a pipeline of an unspecialised function *(class 3)*, and the Intel and the M3 at
+a 2D texture's or a linear array's short rows, where the AMD answers nil *(class 2)*. The AMD's
+nil for a texture buffer of rows of 1 byte (Q11) is not its answer to short rows as such: at rows
+of 512 it ends the process with the other two, its nil at 1 likely its alignment refusal. A
+linked function made so is refused by Metal's compiler on the three, never its validation. The
+M3 makes a view with a lowest level of detail, which the x86 Macs' macOS has no member for, and
+ends the process at a format view of a linear array's every slice.
+
+What our stack does: it ends the process at each of the class 3 and class 2 ends above, in the
+words given, sending nothing: the linear SPI's levels (`rgfxEndAtLinearLevels`), every form's
+short rows, the AMD's nil left for the others' end, inside the envelope on either guest
+(`rgfxEndAtShortRows`), every pipeline kind's unspecialised function and a binary archive's adds
+of one (`rgfxEndAtUnspecialised:role:pipeline:device:`, at the line its validation names on an
+x86 Mac or on the M3), and a linear array's format view (`rgfxViewInFormat:...`). A pipeline
+linking an unspecialised function is refused with the compiler's error, the x86 Macs' or, on a
+device answering as an Apple GPU, the M3's (`RgfxUnspecialisedLinkedError`). A view with a
+`minLOD` other than 0 is still answered nil *(class 4)*: the wire carries no lowest level of
+detail, and the host's runtime makes no view with one.
+
+## Not measured
+
+- Cross-process lock waits for pending GPU work: rgk-lock's `lock_probe` (x86 matches the M3,
+  except that a read-write lock does not wait for a buffer that only reads the surface).
+- Page faults: no probe made a GPU address fault, on a Mac whose Intel GPU drives the display.
+- Surfaces whose rows miss the host's alignment.
+- A no-copy buffer past the M3's `maxBufferLength`, 41.7 GB there: the M3 is used little, and
+  the x86 Macs' answers bound the lane's.
+
