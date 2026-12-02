@@ -357,7 +357,12 @@ fn check_settings(settings: &EncoderSettings) -> Result<(), Unsupported> {
     check(s.width > 0 && s.height > 0, || "an empty picture".into())?;
     check(
         s.width.is_multiple_of(2) && s.height.is_multiple_of(2),
-        || format!("{}x{}: 4:2:0 needs an even size", s.width, s.height),
+        || {
+            format!(
+                "{}x{}: the encoder takes even sizes alone",
+                s.width, s.height
+            )
+        },
     )?;
     check(
         s.frame_rate.numerator > 0 && s.frame_rate.denominator > 0,
@@ -580,6 +585,7 @@ impl<A: Accelerator> Encoder<A> {
                     .ok_or_else(|| Unsupported::overflow("the least coding block"))?;
                 let ((coded_width, crop_right), (coded_height, crop_bottom)) = coded(min_cb)?;
                 let needs = hevc::LevelNeeds {
+                    profile: s.profile,
                     width: coded_width,
                     height: coded_height,
                     frames_per_second: fps,

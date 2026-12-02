@@ -80,6 +80,8 @@ struct Session {
     uploader: Uploader,
     /// The input surfaces' sizes, the coded size.
     coded_size: (u32, u32),
+    /// The input surfaces' planes ([`super::surfaces::surface_planes`]).
+    input_planes: usize,
     /// The input surfaces exported for another device to write a frame into, each once, at its
     /// first lend so ([`VaAccelerator::lend_input`]).
     exports: Vec<(ffi::VASurfaceID, Arc<SurfaceExport>)>,
@@ -215,7 +217,12 @@ impl VaAccelerator {
         if let Some((_, export)) = session.exports.iter().find(|(s, _)| *s == id) {
             return Ok((surface, Arc::clone(export)));
         }
-        let export = Arc::new(export_for_write(&self.display, id, session.coded_size)?);
+        let export = Arc::new(export_for_write(
+            &self.display,
+            id,
+            session.coded_size,
+            session.input_planes,
+        )?);
         session.exports.push((id, Arc::clone(&export)));
         Ok((surface, export))
     }
@@ -319,8 +326,9 @@ impl Accelerator for VaAccelerator {
         let context = Context::new(&self.display, config, width, height, &mut targets)?;
         // Room for the raw picture and a megabyte: a picture larger than
         // its samples is an overflow the coded buffer reports.
-        let raw = usize::try_from(u64::from(width) * u64::from(height) * 3 / 2).unwrap_or(0)
-            * format.bytes_per_sample();
+        let samples = u64::from(width) * u64::from(height)
+            + u64::from(width) * u64::from(format.chroma_rows(height));
+        let raw = usize::try_from(samples).unwrap_or(0) * format.bytes_per_sample();
         let coded_buffer_size = raw + (1 << 20);
         let coded_buffer = create_coded_buffer(&self.display, context.id, coded_buffer_size)?;
         let mut uploader = Uploader::new(
@@ -342,6 +350,7 @@ impl Accelerator for VaAccelerator {
             references: Vec::new(),
             uploader,
             coded_size: (width, height),
+            input_planes: super::surfaces::surface_planes(format),
             exports: Vec::new(),
             b_frames: stream.b_frames,
             intra_period: stream.intra_period,

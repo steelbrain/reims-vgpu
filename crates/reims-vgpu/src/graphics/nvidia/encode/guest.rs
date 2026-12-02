@@ -57,15 +57,17 @@ use super::{Filler, Fills, speed_of};
 /// video driver asks of each of its encodes.
 const DEFAULT_QUALITY: u32 = 50;
 
-/// The encoder profile of a profile the guest names.
-fn nvenc_profile(profile: Profile) -> EncodeProfile {
-    match profile {
+/// The encoder profile of a profile the guest names; `None` for HEVC Main 4:2:2 10, which no
+/// NVENC profile here is, and which the guest's encoders of NVENC therefore never list.
+fn nvenc_profile(profile: Profile) -> Option<EncodeProfile> {
+    Some(match profile {
         Profile::H264ConstrainedBaseline => EncodeProfile::H264Baseline,
         Profile::H264Main => EncodeProfile::H264Main,
         Profile::H264High => EncodeProfile::H264High,
         Profile::HevcMain => EncodeProfile::HevcMain,
         Profile::HevcMain10 => EncodeProfile::HevcMain10,
-    }
+        Profile::HevcMain42210 => return None,
+    })
 }
 
 /// The profile the guest names of an encoder profile.
@@ -122,13 +124,16 @@ fn rate_of(rate: RateControl) -> EncodeRateControl {
     }
 }
 
-/// The NVIDIA crate's settings of `config` (module doc).
-fn params_of(config: &EncoderConfig) -> EncodeParams {
+/// The NVIDIA crate's settings of `config` (module doc); `Unsupported` for a profile NVENC is not
+/// asked to encode ([`nvenc_profile`]).
+fn params_of(config: &EncoderConfig) -> Result<EncodeParams, VideoError> {
     let s = &config.settings;
     let quality = config.quality.map_or(DEFAULT_QUALITY, quality_percent);
     let (preset, tuning) = speed_of(quality);
-    EncodeParams {
-        profile: nvenc_profile(s.profile),
+    let profile = nvenc_profile(s.profile)
+        .ok_or_else(|| VideoError::Unsupported(format!("a stream of {:?} on NVENC", s.profile)))?;
+    Ok(EncodeParams {
+        profile,
         width: s.width,
         height: s.height,
         frame_rate: (s.frame_rate.numerator, s.frame_rate.denominator),
@@ -148,7 +153,7 @@ fn params_of(config: &EncoderConfig) -> EncodeParams {
         }),
         preset,
         tuning,
-    }
+    })
 }
 
 /// An encoder's samples of the access units NVENC writes (module doc), and the frames it took
@@ -269,7 +274,7 @@ impl<P: Platform> NvGuestEncoder<P> {
     /// NVENC's encoder of `config` on `gpu`, and the record of the parameter sets it gives.
     fn made(gpu: &Arc<Gpu>, config: &EncoderConfig) -> Result<(NvencEncoder, Record), VideoError> {
         let encoder =
-            NvencEncoder::new(Arc::clone(gpu), &params_of(config)).map_err(video_error)?;
+            NvencEncoder::new(Arc::clone(gpu), &params_of(config)?).map_err(video_error)?;
         let codec = config.settings.profile.codec();
         let record = Record::of_annex_b(codec, encoder.sequence_parameters()).ok_or_else(|| {
             VideoError::Malfunction("NVENC's parameter sets make no configuration record".into())
@@ -290,9 +295,7 @@ impl<P: Platform> NvGuestEncoder<P> {
         let planes = source_planes(source, settings)?;
         let size = (settings.width, settings.height);
         if let Some(buffer) = source.buffer {
-            let sample = settings.input_format().bytes_per_sample();
-            let sample = u32::try_from(sample).unwrap_or(0);
-            let [luma, chroma] = buffer_planes(buffer, &planes, size, sample);
+            let [luma, chroma] = buffer_planes(buffer, &planes, size, settings.input_format());
             let filled = (self.fills)
                 .encode_filled(
                     &mut self.encoder,
@@ -362,7 +365,7 @@ impl<P: Platform> GuestEncoder<P> for NvGuestEncoder<P> {
             config.settings.rate_control =
                 rate_past_first_frame(running, config.settings.rate_control);
         }
-        let mut new = params_of(&config);
+        let mut new = params_of(&config)?;
         let old = self.encoder.params();
         let same_sequence = EncodeParams {
             rate_control: old.rate_control,
@@ -377,7 +380,7 @@ impl<P: Platform> GuestEncoder<P> for NvGuestEncoder<P> {
             config.settings.frame_rate = settings.frame_rate;
             config.settings.key_frame_interval = settings.key_frame_interval;
             config.settings.key_frame_interval_duration = settings.key_frame_interval_duration;
-            new = params_of(&config);
+            new = params_of(&config)?;
         }
         if !same_sequence && !self.encoded {
             let (encoder, record) = Self::made(&self.gpu, &config)?;

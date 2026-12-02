@@ -114,11 +114,14 @@ fn header(unit_type: u8) -> [u8; 2] {
 
 impl Sps {
     /// `general_profile_compatibility_flag[j]` as hvcC's 32 bits, flag 0
-    /// first: Main streams are Main 10 streams too (A.3.2, A.3.3).
+    /// first: Main streams are Main 10 streams too (A.3.2, A.3.3), and a
+    /// Main 4:2:2 10 stream is of the format range extensions, profile 4
+    /// (A.3.5).
     pub(crate) fn compatibility_flags(&self) -> u32 {
         let flag = |j: u32| 0x8000_0000u32 >> j;
         match self.profile {
             Profile::HevcMain => flag(1) | flag(2),
+            Profile::HevcMain42210 => flag(4),
             _ => flag(2),
         }
     }
@@ -132,9 +135,21 @@ impl Sps {
         w.flag(false); // general_interlaced_source_flag
         w.flag(false); // general_non_packed_constraint_flag
         w.flag(true); // general_frame_only_constraint_flag
-        // general_reserved_zero_43bits (or Main 10's reserved and
-        // one_picture_only bits, all 0), then general_inbld_flag.
-        w.bits(44, 0);
+        if self.profile.profile_idc() == 4 {
+            // Main 4:2:2 10's constraint flags (Table A.2):
+            // general_max_12bit, _10bit, _8bit, _422chroma, _420chroma,
+            // _monochrome, general_intra, general_one_picture_only and
+            // general_lower_bit_rate_constraint_flag.
+            for flag in [true, true, false, true, false, false, false, false, true] {
+                w.flag(flag);
+            }
+            // general_reserved_zero_34bits, then general_inbld_flag.
+            w.bits(35, 0);
+        } else {
+            // general_reserved_zero_43bits (or Main 10's reserved and
+            // one_picture_only bits, all 0), then general_inbld_flag.
+            w.bits(44, 0);
+        }
         w.u(8, u32::from(self.level_idc));
     }
 
@@ -184,17 +199,21 @@ impl Sps {
         w.flag(true); // sps_temporal_id_nesting_flag
         self.write_profile_tier_level(&mut w);
         w.ue(0); // sps_seq_parameter_set_id
-        w.ue(1); // chroma_format_idc: 4:2:0
+        w.ue(u32::from(self.profile.chroma_format_idc()));
         w.ue(self.width);
         w.ue(self.height);
         let cropped = self.crop_right > 0 || self.crop_bottom > 0;
         w.flag(cropped); // conformance_window_flag
         if cropped {
-            // In chroma samples: SubWidthC and SubHeightC are 2 (6-1).
+            // In chroma samples: SubWidthC is 2, and SubHeightC 2 in 4:2:0
+            // and 1 in 4:2:2 (Table 6-1).
             w.ue(0);
             w.ue(self.crop_right / 2);
             w.ue(0);
-            w.ue(self.crop_bottom / 2);
+            w.ue(match self.profile.chroma_format_idc() {
+                2 => self.crop_bottom,
+                _ => self.crop_bottom / 2,
+            });
         }
         let depth = u32::from(self.profile.bit_depth())
             .checked_sub(8)
@@ -554,7 +573,8 @@ struct Level {
     max_luma_ps: u64,
     /// MaxLumaSr: luma samples a second.
     max_luma_sr: u64,
-    /// MaxBR, in units of 1000 bit/s (CpbVclFactor, Table A.11).
+    /// MaxBR, in units of CpbVclFactor bit/s (Table A.9; Main's and Main
+    /// 10's CpbVclFactor is 1000).
     max_br: u64,
 }
 
@@ -583,9 +603,20 @@ const fn level(level_idc: u8, max_luma_ps: u64, max_luma_sr: u64, max_br: u64) -
     }
 }
 
+/// `CpbVclFactor` (Table A.8): what the levels' MaxBR is in units of, in
+/// bit/s: 1000 for Main and Main 10, 1667 for Main 4:2:2 10.
+const fn cpb_vcl_factor(profile: Profile) -> u64 {
+    match profile {
+        Profile::HevcMain42210 => 1667,
+        _ => 1000,
+    }
+}
+
 /// What a stream needs of its level.
 #[derive(Clone, Copy, Debug)]
 pub struct LevelNeeds {
+    /// The profile, whose CpbVclFactor scales the levels' bitrates.
+    pub profile: Profile,
     /// The width in luma samples.
     pub width: u32,
     /// The height in luma samples.
@@ -633,11 +664,13 @@ impl LevelNeeds {
             && side(h)
             && (size as f64) * self.frames_per_second <= level.max_luma_sr as f64
             && u64::from(self.dpb_pictures) <= max_dpb
-            // At most MaxBR thousand, so in thousands, rounded up, at most
-            // MaxBR.
+            // At most MaxBR units of the profile's CpbVclFactor.
             && self
                 .bits_per_second
-                .is_none_or(|bps| u64::from(bps).div_ceil(1000) <= level.max_br)
+                .is_none_or(|bps| {
+                    (level.max_br.checked_mul(cpb_vcl_factor(self.profile)))
+                        .is_some_and(|max| u64::from(bps) <= max)
+                })
     }
 }
 
@@ -756,6 +789,46 @@ mod tests {
         Ok(())
     }
 
+    /// A Main 4:2:2 10 SPS says profile 4 with Main 4:2:2 10's constraint flags (Table A.2), 4:2:2
+    /// at 10 bits, and its conformance window in rows of luma (SubHeightC 1), as a decoder's
+    /// parser reads it.
+    #[test]
+    fn a_main_422_10_sps_says_its_profile_and_chroma_format()
+    -> Result<(), crate::codec::hevc::Error> {
+        let sps = Sps {
+            profile: Profile::HevcMain42210,
+            level_idc: 120,
+            height: 1088,
+            crop_right: 8,
+            crop_bottom: 8,
+            ..sps()
+        };
+        let unit = sps.sps_nal().unwrap();
+        let mut r = BitReader::new(&unit);
+        r.skip(16 + 8)?;
+        assert_eq!(r.bits(8)?, 4); // space, tier, profile 4
+        assert_eq!(r.bits(32)?, 0x0800_0000); // compatible with profile 4 alone
+        assert_eq!(r.bits(4)?, 0b1001);
+        // max_12bit, max_10bit, max_8bit, max_422chroma, max_420chroma, max_monochrome, intra,
+        // one_picture_only, lower_bit_rate; 34 reserved bits and general_inbld_flag.
+        assert_eq!(r.bits(9)?, 0b1_1010_0001);
+        assert_eq!(r.bits(32)?, 0);
+        assert_eq!(r.bits(3)?, 0);
+        assert_eq!(r.bits(8)?, 120);
+        let parsed = crate::codec::hevc::sps::Sps::parse(&unit)?;
+        let ptl = &parsed.profile_tier_level;
+        assert_eq!(ptl.general_profile_idc, 4);
+        assert!(ptl.compatible_with(4) && !ptl.compatible_with(2));
+        assert_eq!(parsed.chroma_format_idc, 2);
+        assert_eq!(
+            (parsed.bit_depth_luma_minus8, parsed.bit_depth_chroma_minus8),
+            (2, 2)
+        );
+        assert_eq!(parsed.conformance_window, [0, 4, 0, 8]);
+        assert_eq!(parsed.crop_rect(), (0, 0, 1912, 1080));
+        Ok(())
+    }
+
     #[test]
     fn slice_headers_carry_their_reference_sets() -> Result<(), crate::codec::hevc::Error> {
         let sps = sps();
@@ -834,6 +907,7 @@ mod tests {
     #[test]
     fn levels_come_from_tables_a_8_and_a_9() -> Result<(), Unsupported> {
         let needs = |width, height, fps, bps| LevelNeeds {
+            profile: Profile::HevcMain,
             width,
             height,
             frames_per_second: fps,
@@ -856,6 +930,14 @@ mod tests {
         assert_eq!(choose_level(&needs(3840, 2160, 60.0, None))?, 153);
         assert_eq!(choose_level(&needs(136, 128, 30.0, None))?, 30);
         assert!(choose_level(&needs(8192, 8192, 60.0, None)).is_err());
+        // Main 4:2:2 10's bitrates are 1667 bit/s a unit of MaxBR: level 4's 20 Mbit/s.
+        let main_422_10 = |bps| LevelNeeds {
+            profile: Profile::HevcMain42210,
+            ..needs(1920, 1080, 30.0, Some(bps))
+        };
+        assert_eq!(choose_level(&main_422_10(15_000_000))?, 120);
+        assert_eq!(choose_level(&main_422_10(20_004_000))?, 120);
+        assert_eq!(choose_level(&main_422_10(20_004_001))?, 123);
         Ok(())
     }
 }

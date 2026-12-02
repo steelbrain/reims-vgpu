@@ -106,7 +106,10 @@
 //!   guest's encoder reads each source frame from the IOSurface its kext lent: written by the
 //!   runtime device's GPU from a buffer over its pages into an input of the encoder's, as an x86
 //!   guest's frames are (`encode`'s module doc), else through the host's view of its pages, which
-//!   the VA crate's encoder uploads.
+//!   the VA crate's encoder uploads. HEVC Main 4:2:2 10, an `x422` or `xf22` source, is listed
+//!   where the driver encodes it and the runtime device's GPU repacks a frame
+//!   (`repacked_profiles`): each frame is repacked into the encoder's input of one Y210 plane
+//!   (`fill`'s `videoEncodeFillY210`), and none is uploaded, so a frame the repack declines fails.
 //! - **The layout** ([`layout`]) is granularity [2, 2], so that each plane holds the crop's
 //!   even rows and columns, and the alignment the import check found for the codec's formats;
 //!   all zero where it found none.
@@ -126,6 +129,7 @@ use reims_vgpu_graphics::wire::{
 };
 #[cfg(unix)]
 use reims_vgpu_video::codec::PictureRole;
+use reims_vgpu_video::codec::encode::InputFormat;
 use reims_vgpu_video::codec::{PictureStart, vp9};
 use reims_vgpu_video::core::backend::{
     BackendError as VideoError, Chroma, DeviceWrite, PixelFormat,
@@ -434,6 +438,7 @@ impl<P: Platform> VaapiVideo<P> {
             );
             Arc::new([])
         };
+        let encoders = repacked_profiles(encoders, copies.as_deref(), at);
         let mut caps = caps_of(&capabilities);
         caps.extend(encode::encode_caps_of(&encoders, &capabilities));
         let decoders = [
@@ -2052,6 +2057,30 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
         back.copy_into(rows(&planes.luma)?, rows(&planes.chroma)?)?;
         Ok(())
     }
+}
+
+/// `encoders` with HEVC Main 4:2:2 10 kept where `copies` makes an encode session's filler, and
+/// left out, said once, where not: its frames reach the encoder repacked by the GPU into the
+/// encoder's Y210 input alone (`fill`), and never by the CPU.
+fn repacked_profiles<P: Platform>(
+    encoders: Arc<[EncoderSupport]>,
+    copies: Option<&dyn GpuCopies<P>>,
+    at: &DisplayAt<'_>,
+) -> Arc<[EncoderSupport]> {
+    let repacked = |s: &EncoderSupport| s.profile.input_format() == InputFormat::P210;
+    if !encoders.iter().any(repacked) {
+        return encoders;
+    }
+    let why = match copies.map(|c| c.filler()) {
+        Some(Ok(_)) => return encoders,
+        Some(Err(why)) => why,
+        None => "the platform writes no encoder's inputs".to_owned(),
+    };
+    log::info!(
+        "hardware video: {NAME} at {at}: HEVC Main 4:2:2 10 encode not answered: its frames reach \
+         the encoder repacked by the GPU alone, and {why}"
+    );
+    encoders.iter().filter(|s| !repacked(s)).cloned().collect()
 }
 
 /// What makes the GPU copies of a video's sessions (the module doc's second way): one copier a

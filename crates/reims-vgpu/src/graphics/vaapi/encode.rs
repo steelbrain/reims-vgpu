@@ -95,15 +95,17 @@ const DEFAULT_FRAME_RATE: FrameRate = FrameRate::new(30, 1);
 /// The four-byte start code each NAL unit of an Annex-B access unit follows.
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
-/// The wire's profile bit and codec of an encode profile.
-fn wire_profile(profile: EncodeProfile) -> (u32, u32) {
-    match profile {
+/// The wire's profile bit and codec of an encode profile; `None` for HEVC Main 4:2:2 10, which the
+/// wire names no bit for: it is VideoToolbox's paravirtual encoders' alone.
+fn wire_profile(profile: EncodeProfile) -> Option<(u32, u32)> {
+    Some(match profile {
         EncodeProfile::H264ConstrainedBaseline => (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_BASELINE),
         EncodeProfile::H264Main => (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_MAIN),
         EncodeProfile::H264High => (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH),
         EncodeProfile::HevcMain => (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN),
         EncodeProfile::HevcMain10 => (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN_10),
-    }
+        EncodeProfile::HevcMain42210 => return None,
+    })
 }
 
 /// The encode profile of the wire's `profile` bit of `codec`.
@@ -126,7 +128,9 @@ pub(super) fn encode_caps_of(
 ) -> Vec<RgfxVideoCodecCaps> {
     let mut entries: Vec<RgfxVideoCodecCaps> = Vec::new();
     for support in supports {
-        let (codec, bit) = wire_profile(support.profile);
+        let Some((codec, bit)) = wire_profile(support.profile) else {
+            continue;
+        };
         let index = match entries.iter().position(|e| e.codec == codec) {
             Some(index) => index,
             None => {
@@ -188,7 +192,7 @@ pub(super) fn encode_caps(
         return RgfxVideoEncodeCaps::default();
     }
     let rate = (supports.iter())
-        .filter(|s| wire_profile(s.profile).0 == codec.codec)
+        .filter(|s| wire_profile(s.profile).is_some_and(|(c, _)| c == codec.codec))
         .fold(0, |rate, s| rate | s.capabilities.rate_control.unwrap_or(0));
     let mut rate_controls = 0;
     for (va, wire) in [
@@ -467,7 +471,7 @@ impl<P: Platform> VaEncoder<P> {
         filler: Result<Box<dyn GpuFiller<P>>, String>,
     ) -> Self {
         let ranges = (supports.iter())
-            .map(|s| (wire_profile(s.profile), s.capabilities.quality_range))
+            .filter_map(|s| Some((wire_profile(s.profile)?, s.capabilities.quality_range)))
             .filter(|((c, _), _)| *c == codec)
             .map(|((_, bit), range)| (bit, range))
             .collect();
@@ -843,9 +847,8 @@ impl<P: Platform> VaGuestEncoder<P> {
         times: &InputFrame<'_>,
     ) -> Result<Option<Vec<Coded<reims_vgpu_video::vaapi::Error>>>, VideoError> {
         let (width, height) = (self.settings.width, self.settings.height);
-        let sample = self.settings.input_format().bytes_per_sample();
-        let sample = u32::try_from(sample).unwrap_or(0);
-        let [luma, chroma] = buffer_planes(buffer, planes, (width, height), sample);
+        let format = self.settings.input_format();
+        let [luma, chroma] = buffer_planes(buffer, planes, (width, height), format);
         let filled = self.fills.fill(&self.encoder, &luma, &chroma);
         let Some(target) = filled.map_err(|error| VideoError::Malfunction(error.to_string()))?
         else {

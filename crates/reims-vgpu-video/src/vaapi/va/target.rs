@@ -37,7 +37,9 @@
 //! - **An encoder's input** is imported the same way (`VideoEncoder::import_input`, of the
 //!   encoder's input shape): another device writes a frame into its memory, its margin to the
 //!   coded size filled, and the encoder codes the picture from it (`VideoEncoder::encode_target`).
-//!   It may be laid out in Intel's Y tiles instead (`Target::import_as`).
+//!   It may be laid out in Intel's Y tiles instead (`Target::import_as`). A 4:2:2 encoder's input
+//!   is of one plane ([`TargetFormat::Y210`]): its rows at the luma plane's offset and pitch, and
+//!   no chroma plane.
 //! - **Intel's Y tiles** ([`TargetTiling::IntelY`]): both planes at one pitch, a multiple of 128
 //!   bytes, the luma plane from a tile's first byte and the chroma plane a whole number of rows
 //!   of tiles after it, the surface declared as tall as the luma plane's rows to the chroma
@@ -55,13 +57,18 @@ use super::surface::SurfaceFormat;
 use crate::codec::PictureRole;
 
 /// The format of a decode's picture, which its target is imported as: 8-bit 4:2:0 in NV12, 10-bit
-/// in P010 (the samples in the high bits of each 16-bit word).
+/// in P010 (the samples in the high bits of each 16-bit word); and of a 4:2:2 encoder's input,
+/// 10-bit in Y210.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetFormat {
     /// NV12: H.264's pictures and HEVC Main's.
     Nv12,
     /// P010: HEVC Main 10's.
     P010,
+    /// Y210, HEVC Main 4:2:2 10's encoder input: one plane, a pixel's luma sample then its Cb
+    /// sample, or its Cr sample at an odd pixel (Y0 Cb Y1 Cr), each in the high 10 bits of a
+    /// little-endian 16-bit word.
+    Y210,
 }
 
 impl TargetFormat {
@@ -69,7 +76,24 @@ impl TargetFormat {
     pub fn bytes_per_sample(self) -> u64 {
         match self {
             TargetFormat::Nv12 => 1,
-            TargetFormat::P010 => 2,
+            TargetFormat::P010 | TargetFormat::Y210 => 2,
+        }
+    }
+
+    /// The bytes of a pixel in the first plane: its luma sample in NV12 and P010, its luma
+    /// sample and a chroma sample in Y210.
+    pub fn bytes_per_pixel(self) -> u64 {
+        match self {
+            TargetFormat::Nv12 | TargetFormat::P010 => self.bytes_per_sample(),
+            TargetFormat::Y210 => 2 * self.bytes_per_sample(),
+        }
+    }
+
+    /// Its planes: a luma plane and an interleaved chroma plane, or Y210's one.
+    pub fn planes(self) -> usize {
+        match self {
+            TargetFormat::Nv12 | TargetFormat::P010 => 2,
+            TargetFormat::Y210 => 1,
         }
     }
 
@@ -86,6 +110,7 @@ impl TargetFormat {
         match self {
             TargetFormat::Nv12 => SurfaceFormat::Nv12,
             TargetFormat::P010 => SurfaceFormat::P010,
+            TargetFormat::Y210 => SurfaceFormat::Y210,
         }
     }
 }
@@ -223,7 +248,8 @@ impl Target {
     /// planes lie at `luma` and `chroma`, keeping `keep` while the surface lives. `Err` where the
     /// driver refuses the import, or the layout does not fit the dma-buf: a plane whose rows do not
     /// hold the coded picture's samples, whose rows run past the dma-buf, or which overlaps the
-    /// other. Unix's alone: Windows makes no dma-buf.
+    /// other. A format of one plane ([`TargetFormat::planes`]) takes `luma` alone, and `chroma` is
+    /// not read. Unix's alone: Windows makes no dma-buf.
     #[cfg(unix)]
     pub fn import(
         display: &Display,
@@ -234,7 +260,7 @@ impl Target {
         keep: Box<dyn Send + Sync>,
     ) -> Result<Target, Error> {
         let (width, height) = shape.coded;
-        let row = u64::from(width).saturating_mul(shape.format.bytes_per_sample());
+        let row = u64::from(width).saturating_mul(shape.format.bytes_per_pixel());
         let end = |plane: TargetPlane, rows: u64| {
             (plane.bytes_per_row >= row)
                 .then(|| {
@@ -246,9 +272,13 @@ impl Target {
                 })
                 .flatten()
         };
+        let one_plane = shape.format.planes() == 1;
+        // A format of one plane: its chroma plane as its luma's, which overlaps nothing else.
+        let chroma = if one_plane { luma } else { chroma };
         let luma_end = end(luma, u64::from(height));
         let chroma_end = end(chroma, u64::from(height.div_ceil(2)));
         let fits = match (luma_end, chroma_end) {
+            (Some(luma_end), _) if one_plane => luma_end <= size,
             (Some(luma_end), Some(chroma_end)) => {
                 luma_end <= size
                     && chroma_end <= size
@@ -275,7 +305,11 @@ impl Target {
                 shape.format
             )));
         }
-        let rows = declared_rows(height, luma, chroma);
+        let rows = if one_plane {
+            u64::from(height)
+        } else {
+            declared_rows(height, luma, chroma)
+        };
         let declared_end = (luma.offset + luma.bytes_per_row * rows)
             .max(chroma.offset + chroma.bytes_per_row * (rows / 2));
         let (Ok(rows), true) = (u32::try_from(rows), declared_end <= size) else {
@@ -356,11 +390,31 @@ impl Target {
 /// the chroma plane's. `None` where the planes do not fit the tiles or the dma-buf: pitches that
 /// differ or are not a whole number of tiles wide, narrower than the coded row, a luma plane not
 /// at a tile's first byte, a chroma plane not a whole number of rows of tiles after it or fewer
-/// rows than the coded height, or a chroma plane whose rows of tiles end past `size`.
+/// rows than the coded height, or a chroma plane whose rows of tiles end past `size`. A format of
+/// one plane is declared as tall as the coded height, its plane's rows of tiles within `size`, and
+/// `chroma` is not read.
 #[cfg(unix)]
 fn y_tiled(size: u64, shape: TargetShape, luma: TargetPlane, chroma: TargetPlane) -> Option<Laid> {
     let (width, height) = shape.coded;
-    let row = u64::from(width).checked_mul(shape.format.bytes_per_sample())?;
+    let row = u64::from(width).checked_mul(shape.format.bytes_per_pixel())?;
+    if shape.format.planes() == 1 {
+        let pitch = luma.bytes_per_row;
+        let rows = u64::from(height).next_multiple_of(Y_TILE_ROWS);
+        let end = luma.offset.checked_add(pitch.checked_mul(rows)?)?;
+        let fits = width != 0
+            && height != 0
+            && pitch >= row
+            && pitch.is_multiple_of(Y_TILE_WIDTH)
+            && luma.offset.is_multiple_of(Y_TILE_BYTES)
+            && end <= size;
+        return fits.then_some(Laid {
+            object_size: u32::try_from(size).ok()?,
+            offsets: [u32::try_from(luma.offset).ok()?, 0],
+            pitches: [u32::try_from(pitch).ok()?, 0],
+            rows: height,
+            modifier: ffi::I915_FORMAT_MOD_Y_TILED,
+        });
+    }
     let pitch = luma.bytes_per_row;
     let span = chroma.offset.checked_sub(luma.offset)?;
     let fits = width != 0
@@ -432,8 +486,9 @@ fn create(
         drm_format: match shape.format {
             TargetFormat::Nv12 => ffi::DRM_FORMAT_NV12,
             TargetFormat::P010 => ffi::DRM_FORMAT_P010,
+            TargetFormat::Y210 => ffi::DRM_FORMAT_Y210,
         },
-        num_planes: 2,
+        num_planes: u32::try_from(shape.format.planes()).unwrap_or(2),
         object_index: [0, 0, 0, 0],
         offset: [laid.offsets[0], laid.offsets[1], 0, 0],
         pitch: [laid.pitches[0], laid.pitches[1], 0, 0],
@@ -537,6 +592,32 @@ mod tests {
                 "{format:?} {width}x{height}"
             );
         }
+    }
+
+    /// A Y210 input in Y tiles is one plane, declared as tall as its coded height, its rows of
+    /// tiles within the dma-buf; its pitch a whole number of tiles wide and at least the coded
+    /// row's 4 bytes a pixel.
+    #[cfg(unix)]
+    #[test]
+    fn a_y_tiled_y210_import_is_one_plane_of_its_coded_rows() {
+        let y210 = shape(TargetFormat::Y210, 1920, 1080);
+        // 1088 rows of tiles of 7680 bytes.
+        let laid = y_tiled(8_355_840, y210, plane(0, 7680), plane(0, 0));
+        assert_eq!(
+            laid,
+            Some(Laid {
+                object_size: 8_355_840,
+                offsets: [0, 0],
+                pitches: [7680, 0],
+                rows: 1080,
+                modifier: ffi::I915_FORMAT_MOD_Y_TILED,
+            })
+        );
+        assert_eq!(y_tiled(8_355_839, y210, plane(0, 7680), plane(0, 0)), None);
+        // Narrower than the row, not whole tiles wide, or not from a tile's first byte.
+        assert_eq!(y_tiled(1 << 24, y210, plane(0, 7552), plane(0, 0)), None);
+        assert_eq!(y_tiled(1 << 24, y210, plane(0, 7700), plane(0, 0)), None);
+        assert_eq!(y_tiled(1 << 24, y210, plane(128, 7680), plane(0, 0)), None);
     }
 
     #[cfg(unix)]

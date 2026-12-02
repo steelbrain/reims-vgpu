@@ -58,8 +58,9 @@ pub(super) fn quality_percent(quality: f32) -> u32 {
 
 /// The luma and chroma planes of `source`, where it holds a frame of a stream of `settings`: a
 /// surface in the input format the stream's profile takes (`420v` or `420f` for 8 bits, `x420`
-/// or `xf20` for 10), of two planes, luma's bytes running to chroma's first and chroma's to the
-/// memory's end, each holding the stream's rows at its pitch. `Unsupported` says what does not.
+/// or `xf20` for 10, `x422` or `xf22` for 4:2:2 at 10), of two planes, luma's bytes running to
+/// chroma's first and chroma's to the memory's end, each holding the stream's rows at its pitch
+/// (chroma's half of them in 4:2:0). `Unsupported` says what does not.
 pub(super) fn source_planes<P: Platform>(
     source: &GuestSource<'_, P>,
     settings: &EncoderSettings,
@@ -68,6 +69,7 @@ pub(super) fn source_planes<P: Platform>(
     let format = match &layout.pixel_format.to_be_bytes() {
         b"420v" | b"420f" => InputFormat::Nv12,
         b"x420" | b"xf20" => InputFormat::P010,
+        b"x422" | b"xf22" => InputFormat::P210,
         _ => {
             return Err(VideoError::Unsupported(format!(
                 "a source frame in '{}'",
@@ -102,7 +104,12 @@ pub(super) fn source_planes<P: Platform>(
     let length = source.memory.length();
     if !(luma.offset < chroma.offset && chroma.offset < length)
         || !holds(&luma, chroma.offset - luma.offset, height, width * sample)
-        || !holds(&chroma, length - chroma.offset, height / 2, width * sample)
+        || !holds(
+            &chroma,
+            length - chroma.offset,
+            format.chroma_rows(height),
+            width * sample,
+        )
     {
         return Err(VideoError::Unsupported(
             "a source whose planes do not hold the stream's picture".to_owned(),
@@ -137,14 +144,15 @@ pub(super) fn host_planes<'v>(
 
 /// `planes`, a source's as [`source_planes`] gave them, as the device's GPU reads them in
 /// `buffer`, a Shared buffer over the surface's pages from its first byte: luma's rows of a
-/// picture of `width` by `height` samples of `sample` bytes, and chroma's, half as many, each
-/// of `width / 2` pairs of samples.
+/// picture of `width` by `height` samples of `format`'s bytes, and chroma's, half as many in
+/// 4:2:0 and as many in 4:2:2, each of `width / 2` pairs of samples.
 pub(super) fn buffer_planes<P: Platform>(
     buffer: &P::Buffer,
     planes: &[PlaneLayout; 2],
     (width, height): (u32, u32),
-    sample: u32,
+    format: InputFormat,
 ) -> [OutputPlane<P>; 2] {
+    let sample = u32::try_from(format.bytes_per_sample()).unwrap_or(0);
     // A plane of `w` samples (a chroma plane's of two each) by `h` rows.
     let plane = |plane: &PlaneLayout, w: u32, h: u32, samples: u32| OutputPlane {
         buffer: buffer.clone_ref(),
@@ -165,6 +173,6 @@ pub(super) fn buffer_planes<P: Platform>(
     };
     [
         plane(&planes[0], width, height, 1),
-        plane(&planes[1], width / 2, height / 2, 2),
+        plane(&planes[1], width / 2, format.chroma_rows(height), 2),
     ]
 }

@@ -262,7 +262,7 @@ pub(crate) fn hevc_sequence(
     p.bits_per_second = target_bits_per_second(settings);
     p.pic_width_in_luma_samples = u16::try_from(sps.width).unwrap_or(u16::MAX);
     p.pic_height_in_luma_samples = u16::try_from(sps.height).unwrap_or(u16::MAX);
-    p.seq_fields = es::CHROMA_FORMAT_IDC.put(1)
+    p.seq_fields = es::CHROMA_FORMAT_IDC.put(u32::from(sps.profile.chroma_format_idc()))
         | es::BIT_DEPTH_LUMA_MINUS8.put(depth)
         | es::BIT_DEPTH_CHROMA_MINUS8.put(depth)
         | es::STRONG_INTRA_SMOOTHING_ENABLED_FLAG.put(u32::from(t.strong_intra_smoothing))

@@ -19,7 +19,9 @@
 //!   rounded down to even ([`encoded_size`]), and a side of 1 is `kVTParameterErr`. An open
 //!   encoder asks for its source buffers before the reply (`Epba`, which a guest of protocol 3
 //!   or later answers within [`ATTRIBUTES_REPLY_WAIT`]): the video-range format of the profile
-//!   it writes (`420v`, or `x420` for 10 bits), the frames' size, IOSurface backing, and rows and planes aligned to 64 bytes. A second
+//!   it writes (`420v`, `x420` for 10 bits, or `x422` for 4:2:2 at 10 bits, as an M3 Max's
+//!   encoder asks for each, macOS 27.0.1, measured), the frames' size, IOSurface backing, and rows
+//!   and planes aligned to 64 bytes. A second
 //!   `esta` first completes the frames the encoder before it holds.
 //! - **`efrm`** encodes one frame: its one lent surface (with any other number there is no
 //!   reply), its times and its frame properties (`EncoderForceKeyframe`). The frame waits until
@@ -458,6 +460,7 @@ impl Worker {
         let format = match format {
             InputFormat::Nv12 => *b"420v",
             InputFormat::P010 => *b"x420",
+            InputFormat::P210 => *b"x422",
         };
         let formats = vec![Value::Integer(i64::from(u32::from_be_bytes(format)))];
         let attributes = Value::dictionary([
