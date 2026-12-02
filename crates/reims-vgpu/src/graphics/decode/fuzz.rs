@@ -59,13 +59,14 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
     RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SURFACE_PAGES, RGFX_CMD_TEXTURE_CREATE,
     RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION,
-    RGFX_CMD_TEXTURE_VIEW, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
+    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
     RGFX_EVT_CB_SCHEDULED, RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS,
     RGFX_MANAGED_TEXTURE_LINEAR, RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA,
     RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE, RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN,
     RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK, RGFX_SURFACE_NO_WRITERS,
     RGFX_SURFACE_PAGES_PRIVATE, RGFX_TEXTURE_VIEW_SUBRANGE, RGFX_TEXTURE_VIEW_SWIZZLE,
-    RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor, RgfxArgumentLayoutQuery, RgfxBufferAtOffset,
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
+    RGFX_VIDEO_ENCODE, RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor, RgfxArgumentLayoutQuery, RgfxBufferAtOffset,
     RgfxBufferCreate, RgfxBufferDidModifyRange, RgfxBufferEscaped, RgfxBufferManagedAtOffset,
     RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxBufferOverSurfacePages, RgfxCbScheduled,
     RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDynamicLibraryCreate,
@@ -77,11 +78,13 @@ use reims_vgpu_graphics::wire::{
     RgfxRateMapLayer, RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSharedEventCreate,
     RgfxSharedEventImport, RgfxSharedEventName, RgfxSurfaceFacts, RgfxSurfacePages,
     RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureFromBuffer, RgfxTextureFromIOSurface,
-    RgfxTextureReplaceRegion, RgfxTextureView,
+    RgfxTextureReplaceRegion, RgfxTextureView, RgfxVideoCodecCaps, RgfxVideoSessionCreate,
 };
 use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
 use reims_vgpu_vulkan::core::memory::map::MemoryMap;
 use reims_vgpu_vulkan::core::platform::Platform;
+use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::event::EventRef;
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::Mutex;
@@ -90,7 +93,10 @@ use reims_vgpu_vulkan::core::testkit::{FakePlatform, GuestRam};
 use zerocopy::{FromBytes, IntoBytes};
 
 use super::shares::ListenSink;
-use super::{DecodeError, GraphicsDecoder, ObjHandle, Sinks, refusing};
+use super::{
+    DecodeError, Decoded, GraphicsDecoder, GraphicsVideo, GraphicsVideoSession, ObjHandle, Sinks,
+    VideoDecode, VideoEncode, refusing,
+};
 use crate::pool::{BlockSource, HostBlocks, Pool as SharedPool, PoolConfig, PoolHost, PoolLedger};
 
 /// SplitMix64 (Steele, Lea and Flood, 2014): small, fast and seedable.
@@ -293,6 +299,7 @@ fn setup_over(
     let s = Arc::clone(&seen);
     dec.set_submitted_sink(Arc::new(move |r| s.lock().push(("submitted", r.cb_obj_id))));
     dec.set_signal_sink(Arc::new(|_| {}));
+    dec.set_video(Arc::new(FuzzVideo(p.device())));
     dec.set_context(Some(CONTEXT));
     dec.hold_resource_ids(CONTEXT, 0);
     // The guest's RAM, which the views of its pages keep while they live.
@@ -679,6 +686,77 @@ fn keyed_library() -> &'static (Vec<u8>, [u8; 32]) {
     })
 }
 
+/// The codecs and directions [`FuzzVideo`] makes sessions of: every codec the wire names, decode
+/// and encode.
+const VIDEO_CODECS: [u32; 3] = [
+    RGFX_VIDEO_CODEC_H264,
+    RGFX_VIDEO_CODEC_HEVC,
+    RGFX_VIDEO_CODEC_VP9,
+];
+const VIDEO_DIRECTIONS: [u32; 2] = [RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE];
+
+/// The host's video of the fuzz's decoder (`setup`): a session of each of [`VIDEO_CODECS`] in each
+/// of [`VIDEO_DIRECTIONS`], so a `VIDEO_SESSION_CREATE` of one is carried out, and the command
+/// buffers' video encoders that name its object reach the decoder's video work.
+struct FuzzVideo(<FakePlatform as Platform>::Device);
+
+/// A session of [`FuzzVideo`]'s: each decode and encode lands nothing and answers the next value
+/// of the session's event, from 1.
+struct FuzzSession {
+    codec: u32,
+    event: <FakePlatform as Platform>::SharedEvent,
+    values: std::sync::atomic::AtomicU64,
+}
+
+impl FuzzSession {
+    fn next(&self) -> u64 {
+        self.values.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+}
+
+impl GraphicsVideo<FakePlatform> for FuzzVideo {
+    fn caps(&self) -> Vec<RgfxVideoCodecCaps> {
+        Vec::new()
+    }
+
+    fn session(
+        &self,
+        codec: u32,
+        direction: u32,
+    ) -> Option<Arc<dyn GraphicsVideoSession<FakePlatform>>> {
+        if !VIDEO_CODECS.contains(&codec) || !VIDEO_DIRECTIONS.contains(&direction) {
+            return None;
+        }
+        Some(Arc::new(FuzzSession {
+            codec,
+            event: self.0.new_shared_event()?,
+            values: std::sync::atomic::AtomicU64::new(0),
+        }))
+    }
+}
+
+impl GraphicsVideoSession<FakePlatform> for FuzzSession {
+    fn event(&self) -> EventRef<'_, FakePlatform> {
+        EventRef::Shared(&self.event)
+    }
+
+    fn codec(&self) -> u32 {
+        self.codec
+    }
+
+    fn decode(&self, _decode: &VideoDecode<'_, FakePlatform>) -> RaiseResult<Decoded> {
+        Ok(Decoded {
+            value: self.next(),
+            skipped: false,
+            landed: None,
+        })
+    }
+
+    fn encode(&self, _encode: &VideoEncode<'_, FakePlatform>) -> RaiseResult<u64> {
+        Ok(self.next())
+    }
+}
+
 /// `m` padded to whole words, its header's size its length.
 fn sized(mut m: Vec<u8>) -> Vec<u8> {
     m.resize(m.len().next_multiple_of(8), 0);
@@ -690,10 +768,11 @@ fn sized(mut m: Vec<u8>) -> Vec<u8> {
 /// The messages whose fuzzed bytes the decoder refuses before they carry anything out: a
 /// texture's resource id and pixel format, a heap's placement, a pipeline's functions and their
 /// names, a library's bytes and key, a shared event's name, the block an answer is written into,
-/// and the objects, guest pages, surface and pool a message names are rarely right at random. The
-/// fuzz seeds its messages with them well-formed ([`seeded`]), over `setup`'s objects, so each is
-/// carried out, and later messages are mutated from them.
-const SEEDED: [u32; 31] = [
+/// a video session's codec and direction, and the objects, guest pages, surface and pool a
+/// message names are rarely right at random. The fuzz seeds its messages with them well-formed
+/// ([`seeded`]), over `setup`'s objects and video, so each is carried out, and later messages are
+/// mutated from them.
+const SEEDED: [u32; 32] = [
     RGFX_CMD_TEXTURE_CREATE,
     RGFX_CMD_BUFFER_AT_OFFSET,
     RGFX_CMD_TEXTURE_FROM_BUFFER,
@@ -726,6 +805,7 @@ const SEEDED: [u32; 31] = [
     RGFX_CMD_BUFFER_ESCAPED,
     RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
     RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
+    RGFX_CMD_VIDEO_SESSION_CREATE,
 ];
 
 /// A well-formed message of one of [`SEEDED`], its create of an object after `setup`'s:
@@ -751,7 +831,8 @@ const SEEDED: [u32; 31] = [
 ///   size, a coordinate either way or a copy of its parameters into buffer 2; the buffer over
 ///   host memory or over pages noted as escaped by one of the acts; a range of the `Managed`
 ///   buffer's CPU copy brought over, of none of its bytes to all of them; and a dynamic library of
-///   the library or of the keyed one.
+///   the library or of the keyed one;
+/// - a video session of one of the codecs and directions `setup`'s video makes ([`FuzzVideo`]).
 fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
     let obj_id = OBJECTS + 1 + rng.below(6);
     let page = made.page;
@@ -827,6 +908,14 @@ fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
             m.extend_from_slice(&names);
             m
         }
+        RGFX_CMD_VIDEO_SESSION_CREATE => RgfxVideoSessionCreate {
+            header: header(r#type, 0),
+            obj_id,
+            codec: VIDEO_CODECS[rng.below(VIDEO_CODECS.len() as u64) as usize],
+            direction: VIDEO_DIRECTIONS[rng.below(VIDEO_DIRECTIONS.len() as u64) as usize],
+        }
+        .as_bytes()
+        .to_vec(),
         RGFX_CMD_COMPUTE_PIPELINE_CREATE => compute_pipeline(obj_id),
         RGFX_CMD_MESH_RENDER_PIPELINE_CREATE => {
             let head = size_of::<RgfxMeshRenderPipelineCreate>();
