@@ -24,7 +24,6 @@ The key, for each cell:
 - **none listed**: the card's driver lists no decoder or encoder for the format.
 - **F*n***: a finding, a reason no route carries the format, with its evidence below.
 - **N*n***: not built, with its reason below.
-- **G1**: a gap, a format the code could offer and does not.
 - **Q*n***: not studied.
 
 ## x86-64 guests
@@ -62,7 +61,7 @@ The key, for each cell:
 | HEVC range extensions, SCC | encode | none listed | Q2 | Q2 (4:4:4) | none listed | N2 |
 | VP9 profile 0 (4:2:0, 8 bits) | decode | offered | offered | offered | Q3 | N2 |
 | VP9 profile 2 at 10 bits | decode | offered | offered | offered | Q3 | N2 |
-| VP9 profile 2 at 12 bits | decode | none listed | offered | G1 | Q3 | N2 |
+| VP9 profile 2 at 12 bits | decode | none listed | offered | offered (listed, not run) | Q3 | N2 |
 | VP9 profiles 1 and 3, 4:4:4 | decode | none listed | offered | none listed | Q3 | N2 |
 | VP9 profiles 1 and 3, 4:2:2 | decode | none listed | F8 | none listed | Q3 | N2 |
 | VP9 | encode | none listed | F5 | none listed | none listed | N2 |
@@ -119,12 +118,8 @@ The key, for each cell:
   lists P012 and P016 alone, so these streams have no 8- or 10-bit surface. They need a
   conversion path of their own. Ordered as part 4's V12, not yet built.
 
-## Gaps and open cells
+## Open cells
 
-- **G1. VP9 profile 2 at 12 bits on NVDEC.** The RTX 3090 lists it (m3-max-77186), but NVDEC's
-  `vp9_caps` and `declines_vp9` take profile 0 and profile 2 at 10 bits alone. iHD's 12-bit VP9
-  lands as P012 into `tv20`, and NVDEC's 12-bit HEVC as P016 into `tv20`, so the same route would
-  carry it.
 - **Q1. JPEG on x86-64 guests.** AppleGVA's strings mention a JPEG hardware decoder, and no
   registry key for one was seen. The JPEG lane studied only arm64 guests.
 - **Q2. HEVC range extensions and SCC encode.** The Iris Xe encodes them, and the RTX 3090

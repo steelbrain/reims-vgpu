@@ -249,9 +249,10 @@ the model.
   segment's features as coded with the skip feature's data 0, and `frameTagSize` and
   `offsetToDctParts` the two headers' sizes. The frame goes whole, where it lies in the sample,
   as one slice at its start; NVDEC reads its compressed header and tiles. Profile 0 decodes into
-  NV12 and profile 2 at 10 bits into P016, on a decoder made at the frame's size
-  (`cudaVideoCodec_VP9`, 10); the caps' entry lists each profile where NVDEC answers VP9 at its
-  depth.
+  NV12 and profile 2 at 10 and 12 bits into P016, the samples at the top of their words, on a
+  decoder made at the frame's size (`cudaVideoCodec_VP9`, 10); the caps' entry lists each
+  profile where NVDEC answers VP9 at 8 or 10 bits, and a 12-bit stream's session is taken where
+  NVDEC's caps of VP9 at 12 bits list it at its size (reims-vgpu's `declines_vp9`).
 - **HEVC.** The references by surface index with their order counts and
   long-term flags; `RefPicSetStCurrBefore`, `StCurrAfter` and `LtCurr` as
   indices into them, in the order 8.3.2 derives them, which the codec
@@ -338,7 +339,7 @@ DPB names it follows NVIDIA's parser, measured on 2026-10-24:
   size than the frames it predicts from (a resize between key frames,
   which VP9 allows) does not decode, nor do the frames after it until an
   intra frame fills the slots ([bugs.md](bugs.md), B96). VP9 past profile 0
-  and profile 2 at 10 bits, 4:2:0 (profiles 1 and 3, and 12 bits), as
+  and profile 2 at 10 and 12 bits, 4:2:0 (profiles 1 and 3), as
   unsupported, at the decoder's configure, before NVDEC sees a frame; the
   arm's `dsta` refuses such a stream at its start
   ([devices.md](devices.md), "VP9's profiles 1 and 3 on arm64 guests").
@@ -460,6 +461,8 @@ unmapped, freed or destroyed until it has.
     (`src/nvidia/annex_b/vp9_tests.rs`): the codec module's two libvpx
     streams, every frame equal to vpxdec's MD5, each frame sent in place,
     the hidden ones too (an RTX 3090, potluck job m3-max-77353, 2026-11-27);
+    and `a_12_bit_profile_2_stream_decodes_to_libvpx_frames`, its stream of
+    profile 2 at 12 bits likewise, into P016;
   - `what_each_lock_returns` and
     `a_lock_past_its_deadline_stalls_the_session_until_nvenc_is_done`
     (`src/nvidia/nvenc/encoder.rs`): NVENC's locks ([bugs.md](bugs.md), U19).

@@ -74,16 +74,18 @@ impl Accelerator for NvdecVp9 {
     type Picture = Picture;
     type Error = Error;
 
-    /// Profile 0 and profile 2 at 10 bits, 4:2:0, which the codec module
-    /// lets through beside VP9's other formats: this decoder lands no other,
-    /// and the device's caps list no other of NVDEC's.
+    /// Profile 0, and profile 2 at 10 and 12 bits, 4:2:0, which the codec
+    /// module lets through beside VP9's other formats: this decoder lands no
+    /// other, into NV12 at 8 bits and P016 past them, and the device takes no
+    /// other of NVDEC's.
     fn configure(&mut self, format: &Format) -> Result<(), Error> {
         self.decoder = None;
         if format.chroma != Chroma::Yuv420
-            || !matches!((format.profile, format.bit_depth), (0, 8) | (2, 10))
+            || !matches!((format.profile, format.bit_depth), (0, 8) | (2, 10 | 12))
         {
             return Err(Error::Unsupported(format!(
-                "VP9 profile {} in {:?} at {} bits: NVDEC decodes profile 0, and 2 at 10 bits, here",
+                "VP9 profile {} in {:?} at {} bits: NVDEC decodes profile 0, and 2 at 10 and 12 \
+                 bits, here",
                 format.profile, format.chroma, format.bit_depth
             )));
         }

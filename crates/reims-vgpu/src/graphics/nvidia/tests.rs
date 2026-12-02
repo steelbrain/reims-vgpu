@@ -1132,7 +1132,8 @@ fn vp9_answer(bit_depth: u32, max: (u32, u32), min: (u32, u32)) -> DecodeCapabil
 
 /// VP9's entry is profile 0 where NVDEC decodes VP9 at 8 bits and profile 2 where it does at 10,
 /// each into its format, at the least of their sizes, VP9's top level, and the eight slots and
-/// the frame; a stream is declined by the profile and depth it lacks and by its size.
+/// the frame; a stream is declined by the profile and depth it lacks and by its size, and a
+/// profile 2 stream at 12 bits by NVDEC's caps of VP9 at 12 bits, asked at its start
 #[test]
 fn vp9_s_caps_are_nvdec_s_answers_and_decline_what_they_lack() {
     assert_eq!(vp9_caps(None, None), None);
@@ -1162,6 +1163,10 @@ fn vp9_s_caps_are_nvdec_s_answers_and_decline_what_they_lack() {
     assert_eq!(eight.profiles, RGFX_VIDEO_VP9_PROFILE_0);
     assert_eq!(eight.max_size, [16384, 16384], "the codec crate's bound");
 
+    // NVDEC's caps at a session's start: asked only of a 12-bit stream.
+    let unasked = |_: NvdecCodec, _: ChromaFormat, _: u32| -> Result<DecodeCapabilities, String> {
+        Err("not asked".to_owned())
+    };
     let stream = |profile: u8, luma_bits: u8, width: u32, height: u32| Stream {
         codec: reims_vgpu_video::paravirt::Codec::Vp9,
         profile,
@@ -1172,22 +1177,66 @@ fn vp9_s_caps_are_nvdec_s_answers_and_decline_what_they_lack() {
         height,
         range_extensions: false,
     };
-    assert_eq!(declines_vp9(Some(&both), &stream(0, 8, 1920, 1080)), None);
-    assert_eq!(declines_vp9(Some(&both), &stream(2, 10, 3840, 2160)), None);
-    assert!(declines_vp9(Some(&eight), &stream(2, 10, 640, 360)).is_some());
-    assert!(declines_vp9(Some(&both), &stream(2, 12, 640, 360)).is_some());
-    assert!(declines_vp9(Some(&both), &stream(0, 8, 64, 64)).is_some());
-    assert!(declines_vp9(Some(&both), &stream(0, 8, 8192, 8192)).is_some());
-    assert!(declines_vp9(None, &stream(0, 8, 640, 360)).is_some());
-    // Profiles 1 and 3, which NVDEC's caps here never list (the RTX 3090 answers profile 0 and
-    // profile 2 at 10 bits), are refused by those answers at every size and depth.
+    let declines =
+        |caps: Option<&RgfxVideoCodecCaps>, stream: &Stream| declines_vp9(caps, &unasked, stream);
+    assert_eq!(declines(Some(&both), &stream(0, 8, 1920, 1080)), None);
+    assert_eq!(declines(Some(&both), &stream(2, 10, 3840, 2160)), None);
+    assert!(declines(Some(&eight), &stream(2, 10, 640, 360)).is_some());
+    assert!(declines(Some(&both), &stream(0, 8, 64, 64)).is_some());
+    assert!(declines(Some(&both), &stream(0, 8, 8192, 8192)).is_some());
+    assert!(declines(None, &stream(0, 8, 640, 360)).is_some());
+    // Profile 2 at 12 bits, 4:2:0: where NVDEC's caps of VP9 at 12 bits say it decodes it into
+    // P016, at its size (the RTX 3090 lists it: m3-max-77186).
+    let twelve = |codec: NvdecCodec,
+                  chroma: ChromaFormat,
+                  bits: u32|
+     -> Result<DecodeCapabilities, String> {
+        assert_eq!(
+            (codec, chroma, bits),
+            (NvdecCodec::Vp9, ChromaFormat::Yuv420, 12)
+        );
+        Ok(vp9_answer(bits, (8192, 8192), (128, 128)))
+    };
+    assert_eq!(
+        declines_vp9(Some(&both), &twelve, &stream(2, 12, 640, 360)),
+        None
+    );
+    assert_eq!(
+        declines_vp9(Some(&both), &twelve, &stream(2, 12, 8192, 8704)).as_deref(),
+        Some("NVDEC decodes VP9 profile 2 up to 8192x8192 (262144 macroblocks), not 8192x8704")
+    );
+    let unlisted =
+        |_: NvdecCodec, _: ChromaFormat, bits: u32| -> Result<DecodeCapabilities, String> {
+            Ok(DecodeCapabilities {
+                supported: false,
+                ..vp9_answer(bits, (0, 0), (0, 0))
+            })
+        };
+    assert_eq!(
+        declines_vp9(Some(&both), &unlisted, &stream(2, 12, 640, 360)).as_deref(),
+        Some("NVDEC does not decode VP9 profile 2 at 12 bits")
+    );
+    let nv12_only =
+        |_: NvdecCodec, _: ChromaFormat, bits: u32| -> Result<DecodeCapabilities, String> {
+            Ok(DecodeCapabilities {
+                output_formats: vec![SurfaceFormat::Nv12],
+                ..vp9_answer(bits, (8192, 8192), (128, 128))
+            })
+        };
+    assert!(declines_vp9(Some(&both), &nv12_only, &stream(2, 12, 640, 360)).is_some());
+    assert_eq!(
+        declines_vp9(None, &twelve, &stream(2, 12, 640, 360)).as_deref(),
+        Some("NVDEC does not decode VP9")
+    );
+    // Profiles 1 and 3, which NVDEC's caps here never list (the RTX 3090 answers profiles 0 and
+    // 2), are refused by those answers at every size and depth.
     for (profile, chroma, bits) in [(1, 3, 8), (1, 2, 8), (3, 3, 10), (3, 2, 12)] {
         let odd = Stream {
             chroma_format_idc: chroma,
             ..stream(profile, bits, 640, 360)
         };
         assert_eq!(
-            declines_vp9(Some(&both), &odd).as_deref(),
+            declines(Some(&both), &odd).as_deref(),
             Some(
                 format!(
                     "NVDEC does not decode VP9 profile {profile} at {bits} bits, \

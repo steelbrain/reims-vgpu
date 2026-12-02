@@ -682,15 +682,17 @@ lists the surfaces of its chroma format and depth, the ones HEVC's range extensi
 P012 for 4:2:0 at 12 bits, YUY2, Y210 and Y212 for 4:2:2, XYUV, Y410 and Y412 for 4:4:4
 ([vaapi.md](vaapi.md), "The VP9 decoder"). Its pictures land as the range extensions' pictures
 of the same chroma format and depth do (the table in "HEVC's range extensions on arm64 guests",
-above): `tv20`, `422v`, `x422`, `tv22`, `444v`, `x444` and `tv44`. NVDEC takes profile 0 and
-profile 2 at 10 bits alone ([nvidia.md](nvidia.md)). 4:4:0 and VP9's RGB colour space are the
-codec's own refusals on every host.
+above): `tv20`, `422v`, `x422`, `tv22`, `444v`, `x444` and `tv44`. NVDEC takes profile 2 at 12
+bits, 4:2:0, where its caps of VP9 at 12 bits list it at the stream's size, decoded into P016
+and landed into `tv20` as HEVC's 12-bit 4:2:0 pictures are, and none of profiles 1 and 3
+([nvidia.md](nvidia.md)). 4:4:0 and VP9's RGB colour space are the codec's own refusals on every
+host.
 
 | host | taken | refused |
 |---|---|---|
 | Iris Xe, iHD 26.3.5 | profile 1 at 4:4:4; profile 2 at 12 bits; profile 3 at 4:4:4, 10 and 12 bits | 4:2:2 at every depth: the decoders of profiles 1 and 3 make 4:2:2 render targets but list no 4:2:2 surfaces, as `VA-API's VP9Profile1 decoder writes [AYUV, XYUV], not YUY2`, and fail a 4:2:2 frame's decode into any surface (vaapi.md) |
 | RX 7900 XTX and Radeon 780M, radeonsi | none | profiles 1 and 3: `VA-API: the driver has no VP9Profile1 decoder`; profile 2 at 12 bits: no YUV420_12 render targets |
-| RTX 3090, NVDEC | none | `NVDEC does not decode VP9 profile 1 at 8 bits, chroma_format_idc 3`, and so on |
+| RTX 3090, NVDEC | profile 2 at 12 bits, which its caps of VP9 at 12 bits list (m3-max-77186; listed, not run) | profiles 1 and 3: `NVDEC does not decode VP9 profile 1 at 8 bits, chroma_format_idc 3`, and so on |
 
 The guest's pictures of our libvpx streams of the formats past profile 0 and profile 2 at 10 bits
 (`src/codec/vp9/tests` of the video crate: 352x288, 20 frames, two superframes each) equal
