@@ -382,7 +382,7 @@ fn restore(child: &mut Child) -> Result<()> {
         if let Some(status) = child.try_wait()? {
             ensure!(
                 status.success(),
-                "the iPad helper exited with {status}. Check its driver restoration report above"
+                "the iPad helper exited with {status}. If Windows does not regain the iPad, reconnect it and run driver-session.ps1 -Recover"
             );
             return Ok(());
         }
