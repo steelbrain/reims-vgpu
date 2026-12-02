@@ -304,12 +304,21 @@ inline uint64_t rgfxToPageEnd(uint64_t length, uint64_t page)
 // (a power of two): the last run taken to the end of its page. A span whose first byte is a
 // page's then covers rgfxToPageEnd(its length) bytes. The bytes past the span's own in its last
 // page are the same allocation's, which the kernel gives and wires in whole pages, so they are no
-// other allocation's to read or write.
+// other allocation's to read or write. A last run of RGFX_PAGE_RUN_ZEROS, a carrying deferral's
+// (RgfxDeferCarry.hpp), names no guest RAM: it is taken to its page's end by where it lies in the
+// span, after the runs before it, as its address is no page's.
 inline void rgfxRunsToPageEnd(RgfxPageRun *runs, uint32_t count, uint64_t page)
 {
 	if (count == 0)
 		return;
 	RgfxPageRun &last = runs[count - 1];
+	if (last.address == RGFX_PAGE_RUN_ZEROS) {
+		uint64_t before = 0;
+		for (uint32_t i = 0; i + 1 < count; i++)
+			before += runs[i].length;
+		last.length = rgfxToPageEnd(before + last.length, page) - before;
+		return;
+	}
 	last.length = rgfxToPageEnd(last.address + last.length, page) - last.address;
 }
 

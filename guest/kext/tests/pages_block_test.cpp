@@ -1,9 +1,10 @@
 // The native test of RgfxPagesBlock.hpp: a pages block's range rounded out to whole pages with
 // the call's offset in the first, its runs counted and then written as one per stretch of
 // contiguous segments, and its size in whole pages; and a span's runs and length taken to the
-// end of its last 16 KiB page, as PAGES_16K names them; and how a block's pages are wired, and
-// marked, for memory the process maps writable or read-only; and the physical alignment of the
-// kext's chunks; and what a pages block's SURFACE_PAGES answer gives.
+// end of its last 16 KiB page, as PAGES_16K names them, a carrying deferral's zeros among them;
+// and how a block's pages are wired, and marked, for memory the process maps writable or
+// read-only; and the physical alignment of the kext's chunks; and what a pages block's
+// SURFACE_PAGES answer gives.
 #include "RgfxPagesBlock.hpp"
 
 #include <cstdio>
@@ -108,6 +109,33 @@ int main()
 	rgfxRunsToPageEnd(&whole, 1, kRgfxPage16K);
 	check(whole.length == 0x4000, "a whole page stays whole");
 	rgfxRunsToPageEnd(nullptr, 0, kRgfxPage16K);
+	// A carrying deferral's runs (RgfxDeferCarry.hpp): a resident page at its guest address, the
+	// rest zeros to the surface's end in whole 4 KiB pages. The zeros are taken to the 16 KiB
+	// page's end by where they lie, so the runs, each whole 4 KiB pages, sum to the length
+	// postPages sends: of a surface of whole 16 KiB pages (0x300000), and of one that is not
+	// (0x2fd000, 1920 x 1088 at 1.5 bytes a pixel). Page 0 resident, then page 1 after zeros.
+	for (uint64_t length : {0x300000ull, 0x2fd000ull}) {
+		for (uint64_t resident : {0ull, kRgfxPage16K}) {
+			RgfxPageRun carry[3] = {};
+			uint32_t n = 0;
+			if (resident)
+				carry[n++] = {RGFX_PAGE_RUN_ZEROS, resident};
+			carry[n++] = {0x8000'4000, kRgfxPage16K};
+			carry[n++] = {RGFX_PAGE_RUN_ZEROS, length - resident - kRgfxPage16K};
+			rgfxRunsToPageEnd(carry, n, kRgfxPage16K);
+			check(carry[n - 2].address == 0x8000'4000 && carry[n - 2].length == kRgfxPage16K,
+			      "a carry's resident page stays as it is");
+			uint64_t sum = 0;
+			for (uint32_t i = 0; i < n; i++) {
+				check(carry[i].length % kPage == 0, "a carry's runs are whole 4 KiB pages");
+				sum += carry[i].length;
+			}
+			check(carry[n - 1].address == RGFX_PAGE_RUN_ZEROS,
+			      "a carry's last run stays zeros");
+			check(sum == rgfxToPageEnd(length, kRgfxPage16K),
+			      "a carry's runs cover the surface taken to its 16 KiB page's end");
+		}
+	}
 
 	// Writable memory: wired for reading and writing, a block of the process's, whatever the
 	// word.
