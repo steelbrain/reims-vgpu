@@ -286,7 +286,11 @@ fn lands_in_an_imported_device_cache<P: Platform>(
                 // crop's 1080, its coding blocks' 8.
                 let read_rows: Vec<u32> = read.planes().iter().map(|plane| plane.rows).collect();
                 if codec == AnnexBCodec::H264 {
-                    assert_eq!(read_rows, [1088, 544], "{codec:?} picture {n}: the coded rows");
+                    assert_eq!(
+                        read_rows,
+                        [1088, 544],
+                        "{codec:?} picture {n}: the coded rows"
+                    );
                 } else {
                     assert!(
                         read_rows == [1088, 544] || read_rows == [1080, 540],
