@@ -1037,8 +1037,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             info.integrated = u8::from(gpu_device.is_integrated());
             region.write(RGFX_DEVICE_INFO_OFFSET, info.as_bytes());
             // The host's hardware video, whose codecs the video caps after the device info list
-            // for the guest's video driver, and whose decoders VideoToolbox's paravirtual path
-            // lists for an arm64 guest's.
+            // for the guest's video driver, and whose decoders and encoders VideoToolbox's
+            // paravirtual path lists, as `vt_lists` keeps them for the guest's architecture.
             let mut vt = paravirt::Host::default();
             let video_runtime = crate::video::runtime::PlatformRuntime::of(&platform);
             if let Some(video) = platform.graphics_video(&gpu_device, video_runtime) {
@@ -1057,12 +1057,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     );
                     let mut decoders = vt_decoders(&caps);
                     decoders.extend(video.guest_av1().map(|_| av1::vt_decoder()));
+                    let (decoders, encoders) =
+                        vt_lists(config.guest_arch, decoders, video.guest_encoders());
                     vt = paravirt::Host::with_backend(
                         decoders,
                         Arc::new(backend),
                         crate::video::runtime::PlatformRuntime::of(&platform),
                     );
-                    let encoders = video.guest_encoders();
                     if !encoders.is_empty() {
                         let backend = vt::VtEncoderBackend::new(
                             Arc::clone(&video),
@@ -4814,6 +4815,31 @@ fn vt_features(vt: &paravirt::Host) -> u64 {
         0
     } else {
         RGFX_FEATURE_VT_MESSAGES
+    }
+}
+
+/// The decoders and encoders VideoToolbox's paravirtual path lists to a guest of `arch`, of the
+/// host's `decoders` and `encoders`: an arm64 guest's every one, as its hardware video takes this
+/// route alone. An x86-64 guest's AV1 and VP9 decoders alone, and no encoder: x86-64 macOS 26's
+/// VideoToolbox, where the kext publishes the service, picks the paravirtual decoder or encoder of
+/// a codec over AppleGVA's, which the device's caps serve on the vendor driver's route (H.264 and
+/// HEVC sessions, their encodes and HEIC's tiles all reached the paravirtual host on an RTX 3090
+/// and a Radeon 780M, **measured** 2026-12-02, potluck jobs m3-max-77800 and m3-max-77801), while
+/// AppleGVA decodes no AV1 and lands no VP9 picture (docs/video/devices.md, "VideoToolbox's
+/// paravirtual path on x86-64 guests").
+fn vt_lists(
+    arch: GuestArch,
+    decoders: Vec<paravirt::Decoder>,
+    encoders: Vec<paravirt::Encoder>,
+) -> (Vec<paravirt::Decoder>, Vec<paravirt::Encoder>) {
+    match arch {
+        GuestArch::Arm64 => (decoders, encoders),
+        GuestArch::X86_64 => (
+            (decoders.into_iter())
+                .filter(|d| matches!(d.codec, paravirt::Codec::Av1 | paravirt::Codec::Vp9))
+                .collect(),
+            Vec::new(),
+        ),
     }
 }
 
