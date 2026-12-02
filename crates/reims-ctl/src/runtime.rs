@@ -3307,6 +3307,62 @@ mod tests {
         assert_eq!(f.commands(), ["query-status", "query-block", "quit"]);
     }
 
+    /// A stop with no timeout of a VM QEMU paused because the host's disk is full ends at once
+    /// with an error naming the disk and the ways out, as its guest cannot shut down while it is
+    /// paused and such a stop powers nothing off: it sends no keys, which the guest would read
+    /// once resumed, and powers nothing off. A VM QEMU pauses so while the stop waits for its
+    /// guest ends the stop the same way within [`PAUSE_LOOK`] and QMP's answer.
+    #[test]
+    fn a_stop_with_no_timeout_of_a_vm_paused_on_a_full_disk_ends_with_an_error() {
+        let said = |vm: &Vm| {
+            format!(
+                "{} is paused because the host's disk is full (QEMU could not write {}): its \
+                 guest cannot shut down while it is paused, and a stop with no timeout powers \
+                 nothing off. To go on, free space on the disk that holds it, then reims-ctl \
+                 resume {} and stop it again; or a forced stop powers it off, which loses the \
+                 writes QEMU holds for its guest",
+                vm.name(),
+                crate::paths::tilde(Path::new(FULL_FILE)),
+                vm.name()
+            )
+        };
+        // The stop, on a thread of its own, within 10 s: a stop that waits for good would hold
+        // the test (its test QEMU, a child not reaped, never leaves the process table).
+        let bounded = |vm: &Vm| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let vm = vm.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(stop(&vm, false, None, |_| {}).map_err(|e| format!("{e:#}")));
+            });
+            let ended = rx.recv_timeout(Duration::from_secs(10));
+            ended.expect("the stop ended within 10 s")
+        };
+
+        let f = FakeQemu::new("pausednolimit", "io-error", false);
+        let paused = bounded(&f.vm);
+        assert_eq!(paused, Err(said(&f.vm)));
+        assert_eq!(f.commands(), ["query-status", "query-block"]);
+        assert!(pid(&f.vm).is_some(), "the VM is not powered off");
+
+        let f = FakeQemu::new("pausesnolimit", "running", false);
+        let status = f.status.clone();
+        let pauses = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            *status.lock().unwrap() = "io-error";
+        });
+        let paused = bounded(&f.vm);
+        pauses.join().unwrap();
+        assert_eq!(paused, Err(said(&f.vm)));
+        let commands = f.commands();
+        assert_eq!(commands[..2], ["query-status", "send-key"], "{commands:?}");
+        assert_eq!(
+            commands[commands.len() - 2..],
+            ["query-status", "query-block"],
+            "{commands:?}"
+        );
+        assert!(!commands.contains(&"quit".to_string()), "{commands:?}");
+    }
+
     /// A stop says of each request to shut down that did not reach the guest what QMP answered,
     /// and where neither the keys nor the power button reached it, says at its timeout that
     /// nothing asked the guest to shut down: not [`NO_SHUTDOWN`], which blames a question in the
