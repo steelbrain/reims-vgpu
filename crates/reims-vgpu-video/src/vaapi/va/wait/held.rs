@@ -7,7 +7,9 @@
 //! again. On a GPU with no uncached memory the spin is timed
 //! (`crate::vaapi::va::spin`): it holds the ring for its bound, inside which each
 //! test's calls are made, and is let go by waiting for it to end. Where no
-//! spin holds the GPU, as its answer says, each test says so and ends.
+//! spin holds the GPU, as its answer says, each test says so and ends, as it
+//! does where the driver lists no H.264 High encoder, which makes the tests'
+//! streams (`super::gpu::encoder`).
 //!
 //! A timed call counts only where the first spin was holding the GPU through it: it begins with
 //! more of the hold left than its deadline and slack ([`Spin::left`]), and the spin has not ended
@@ -211,7 +213,9 @@ impl Drop for Restore {
 fn a_get_image_read_back_on_a_held_gpu_fails_by_its_deadline() {
     on_a_held_gpu("a get image read back", || {
         let display = display();
-        let (avcc, samples) = h264(&display, 1);
+        let Some((avcc, samples)) = h264(&display, 1) else {
+            return Ok(());
+        };
         let _restore = Restore;
         read_back_by(Some(ReadbackWay::GetImage));
         let mut decoder = H264Decoder::new(&display, &avcc).expect("a decoder");
@@ -319,7 +323,9 @@ fn a_wait_in_sync_surface_on_a_held_gpu_fails_by_its_deadline() {
 fn an_encode_on_a_held_gpu_fails_by_its_deadline() {
     on_a_held_gpu("an encode", || {
         let display = display();
-        let mut encoder = encoder(&display);
+        let Some(mut encoder) = encoder(&display) else {
+            return Ok(());
+        };
         let first = noise(0);
         let second = noise(1);
         let coded = encoder.encode(&input(&first, 0)).expect("a frame taken");
@@ -368,7 +374,9 @@ fn an_encode_on_a_held_gpu_fails_by_its_deadline() {
 fn a_new_decoders_first_picture_after_a_free_on_a_held_gpu_fails_by_its_deadline() {
     on_a_held_gpu("a new decoder's first picture after a free", || {
         let display = display();
-        let (avcc, samples) = h264_of(&display, 1, flat);
+        let Some((avcc, samples)) = h264_of(&display, 1, flat) else {
+            return Ok(());
+        };
         let mut before = H264Decoder::new(&display, &avcc).expect("a decoder");
         let frames = decoded(&mut before, &samples);
         frames

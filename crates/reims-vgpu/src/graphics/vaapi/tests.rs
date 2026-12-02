@@ -719,7 +719,8 @@ fn caches_are_dma_bufs_where_either_of_the_drivers_checks_passed() {
 /// GPU (`fill`); and it writes into the device's caches where the driver's check of decodes into
 /// targets passed a codec, or its import check a format: rt's exported blocks, as dma-bufs, take
 /// the pictures no later one predicts from, decoded there, or the pictures the driver's video
-/// processing writes there. The VA-API hosts' drivers encode.
+/// processing writes there. A driver that lists no encode entrypoint for H.264 or HEVC, one that
+/// decodes alone, is answered no encoder, which it says on stderr.
 /// The rt device must be of a GPU the arm runs on (`video_choice::tested_gpu::check_rt`).
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
@@ -733,26 +734,35 @@ fn the_rt_platforms_va_api_arm_answers_the_drivers_decoders_and_encoders() {
         assert!(video.guest_decodes());
         assert!(video.lands_in_device_caches());
         let gpu = device.host_gpu();
-        let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
-        let display = Display::open(
-            node.expect("a render node"),
-            crate::video::runtime::PlatformRuntime::of(&platform),
-        )
-        .expect("a VA display");
+        let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci)
+            .expect("a render node");
+        let display = Display::open(&node, crate::video::runtime::PlatformRuntime::of(&platform))
+            .expect("a VA display");
         let capabilities = display.capabilities().expect("the driver's capabilities");
         let supports = encoder_support(&display);
-        assert!(!supports.is_empty(), "the VA-API host's driver encodes");
+        let encodes = !supports.is_empty();
+        if !encodes {
+            eprintln!(
+                "{}: the driver lists no encode entrypoint for H.264 or HEVC: no encoder is \
+                 answered",
+                node.display()
+            );
+        }
         let mut answered = caps_of(&capabilities);
         answered.extend(encode::encode_caps_of(&supports, &capabilities));
         let caps = video.caps();
         assert_eq!(caps, answered);
         assert!(
-            caps.iter().any(|c| c.direction == RGFX_VIDEO_DECODE)
-                && caps.iter().any(|c| c.direction == RGFX_VIDEO_ENCODE),
+            caps.iter().any(|c| c.direction == RGFX_VIDEO_DECODE),
+            "{caps:?}"
+        );
+        assert_eq!(
+            caps.iter().any(|c| c.direction == RGFX_VIDEO_ENCODE),
+            encodes,
             "{caps:?}"
         );
         let encoders = video.guest_encoders();
-        assert!(!encoders.is_empty());
+        assert_eq!(!encoders.is_empty(), encodes);
         assert_eq!(encoders, encode::guest_encoders(&supports));
         let checks = TargetChecks::of(&display, None);
         let passed = [

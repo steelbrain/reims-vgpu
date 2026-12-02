@@ -1209,7 +1209,9 @@ mod tests {
         use crate::core::surfaces::{PlaneLayout, SurfaceLayout};
 
         let display = display();
-        let stream = Stream::new(&display);
+        let Some(stream) = Stream::new(&display) else {
+            return;
+        };
         let mut decoder = stream.decoder(&display);
         let writes = GuestWrites::new(&display);
         let (width, height) = (SIZE.0 as usize, SIZE.1 as usize);
@@ -1315,7 +1317,9 @@ mod tests {
         use crate::core::surfaces::{PlaneLayout, SurfaceLayout};
 
         let display = display();
-        let stream = Stream::new(&display);
+        let Some(stream) = Stream::new(&display) else {
+            return;
+        };
         let mut decoder = stream.decoder(&display);
         let mut frames = Vec::new();
         for (id, sample) in stream.samples.iter().enumerate() {

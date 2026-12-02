@@ -946,7 +946,9 @@ fn a_video_let_go_leaves_no_reference_on_the_adapters_device() {
         "the adapter's Direct3D 12 device, made alone, has no reference but ours"
     );
     let display = Display::open_adapter(None, StdRuntime::shared()).expect("a VA display");
-    let stream = Stream::new(&display);
+    let Some(stream) = Stream::new(&display) else {
+        return;
+    };
     let draw = PlaneDraw::new(None).expect("the plane draws");
     let mut decoder = stream.decoder(&display);
     let mut frames = Vec::new();
