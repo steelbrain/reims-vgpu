@@ -2323,7 +2323,10 @@ Metal:
   (`RGFX_GATE_UNTOLD` where it published `RgfxGateInstallDone` and no result,
   as an RgfxGate built before it does); in bits 24 to 31 the `errno` of
   RgfxGate's failed write or rename, 0 for none. The host says so once a
-  boot where the bundle is not ours (`Host::guest_bundle`).
+  boot where the bundle is not ours, but in the installer and Recovery,
+  where RgfxGate installs nothing (`RGFX_GATE_SKIPPED`); and where a later
+  boot of the same run finds its own again (`Host::guest_bundle`; the lines
+  are [api.md](../api.md), "The guest drivers' lines").
 
 `GUEST_BUNDLE` leaves the version where it is. No register of an earlier
 version sat at 0x054, a guest acts on nothing of it, and every host so far

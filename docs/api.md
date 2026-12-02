@@ -261,6 +261,25 @@ where it does not, the windows open through X11. These lines are written
 whatever `REIMS_VGPU_LOG` says. reims-ctl's start reads them from QEMU's log, and says a VM's
 window is open only after the first.
 
+### The guest drivers' lines
+
+The library writes a line on stderr, in one write and whatever `REIMS_VGPU_LOG` says, where the
+guest's graphics drivers are of another build than the host, so the desktop runs without Metal
+(`crates/reims-vgpu/src/graphics/guest_drivers.rs`; how the device tells is
+[graphics-kext/design.md](graphics-kext/design.md), "The guest's bundle, told to the host"):
+- `reims-vgpu: guest drivers left: <why>` where the guest's graphics driver read the device's wire
+  version and left the device: the guest's kexts are of another build. Once a reset of the
+  device, 60 s after the read.
+- `reims-vgpu: guest bundle not used: <why>` where the guest's accelerator, of the host's build,
+  found a Metal bundle of another build, or none, as WindowServer opened the display, with what
+  RgfxGate's install pass did (its failed write's errno by name). Once a boot; none in the
+  installer or Recovery, which draw without Metal on every host.
+- `reims-vgpu: guest bundle used: <why>` where a later boot of the same run found the host's
+  bundle after a `guest bundle not used` line: the guest's restart let RgfxGate replace it.
+
+A guest whose kexts and bundle are the host's build gets none of them. reims-ctl reads them from
+QEMU's log, and says what to do in its start's output, its `show` and its pane.
+
 ### The guest's Shared pool
 
 A host names the guest physical addresses it can give the guest's Shared pool

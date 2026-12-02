@@ -1148,6 +1148,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 control: Arc::clone(&control),
                 vt,
                 vt_seen: Arc::default(),
+                bundle_told: guest_drivers::Told::default(),
             });
             // Display 0's window, then those of displays 1 and up, or none.
             let window_configs: Vec<Option<WindowConfig>> = match config.window {
@@ -4457,6 +4458,8 @@ struct CallbackHost<P: ApiPlatform> {
     vt: paravirt::Host,
     /// The kinds of VideoToolbox message each way the log named (diagnostics, [`vt_first`]).
     vt_seen: VtSeen,
+    /// What the guest drivers' lines told of the guest's bundle ([`guest_drivers`]).
+    bundle_told: guest_drivers::Told,
 }
 
 impl<P: ApiPlatform> Host for CallbackHost<P> {
@@ -4472,7 +4475,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
 
     fn guest_bundle(&self, bundle: reims_vgpu_graphics::GuestBundle) {
         log::info!(target: "reims_vgpu::graphics", "the guest's accelerator found {bundle:?}");
-        if let Some(line) = guest_drivers::bundle_line(bundle) {
+        if let Some(line) = self.bundle_told.line(bundle) {
             guest_drivers::write(&line);
         }
     }

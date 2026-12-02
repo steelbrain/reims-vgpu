@@ -1,14 +1,18 @@
 //! The line the library writes on stderr where the guest's graphics drivers are of another build
-//! than the host (docs/api.md, "The guest drivers' line"; docs/graphics-kext/design.md, "The
+//! than the host (docs/api.md, "The guest drivers' lines"; docs/graphics-kext/design.md, "The
 //! guest's bundle, told to the host"), once a boot, in one write, whatever `REIMS_VGPU_LOG` says,
 //! so what starts the VM can tell its user why the guest's desktop runs without Metal (reims-ctl
 //! reads it from QEMU's log):
 //! - [`LEFT`], where the guest's graphics driver left the device at its read of `VERSION`
 //!   (`Host::guest_driver_left`): its kexts are of another wire version;
 //! - [`BUNDLE`], where the guest's accelerator found a Metal bundle of another version, or none,
-//!   as WindowServer opened the display (`Host::guest_bundle`), with RgfxGate's install pass.
+//!   as WindowServer opened the display (`Host::guest_bundle`), with RgfxGate's install pass;
+//! - [`BUNDLE_USED`], where it found its own bundle on a later boot of the same run, after a
+//!   [`BUNDLE`] line: the guest's restart let RgfxGate replace the bundle.
 //!
-//! A guest whose drivers and bundle are the host's version gets no line.
+//! A guest whose drivers and bundle are the host's version gets no line, and so does the
+//! installer's or Recovery's, which RgfxGate installs nothing into: they draw without Metal on
+//! every host.
 
 use reims_vgpu_graphics::GuestBundle;
 use reims_vgpu_graphics::wire::{
@@ -18,12 +22,45 @@ use reims_vgpu_graphics::wire::{
     RGFX_GUEST_BUNDLE_OTHER_VERSION, RGFX_GUEST_BUNDLE_OURS, RGFX_VERSION,
 };
 use std::io::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How the line starts where the guest's graphics driver left the device at `VERSION`.
 pub(crate) const LEFT: &str = "reims-vgpu: guest drivers left: ";
 
 /// How the line starts where the guest's accelerator found no Metal bundle of its version.
 pub(crate) const BUNDLE: &str = "reims-vgpu: guest bundle not used: ";
+
+/// How the line starts where the guest's accelerator found its own bundle after a [`BUNDLE`] line.
+pub(crate) const BUNDLE_USED: &str = "reims-vgpu: guest bundle used: ";
+
+/// What this process told of the guest's bundle: whether its last line was a [`BUNDLE`] line.
+#[derive(Default)]
+pub(crate) struct Told {
+    not_used: AtomicBool,
+}
+
+impl Told {
+    /// The line for `bundle`, what the guest's accelerator found on this boot: [`bundle_line`]'s,
+    /// or the [`BUNDLE_USED`] line where it found its own after a [`BUNDLE`] line; none where it
+    /// found its own and no line said otherwise.
+    pub(crate) fn line(&self, bundle: GuestBundle) -> Option<String> {
+        match bundle_line(bundle) {
+            Some(line) => {
+                self.not_used.store(true, Ordering::Relaxed);
+                Some(line)
+            }
+            None if bundle.found == RGFX_GUEST_BUNDLE_OURS
+                && self.not_used.swap(false, Ordering::Relaxed) =>
+            {
+                Some(format!(
+                    "{BUNDLE_USED}the guest's Metal bundle is of this host's wire version, \
+                     {RGFX_VERSION}, on this boot, so macOS draws its desktop with Metal again\n"
+                ))
+            }
+            None => None,
+        }
+    }
+}
 
 /// The line where the guest's graphics driver left the device at its read of `VERSION`.
 pub(crate) fn left_line() -> String {
@@ -34,8 +71,12 @@ pub(crate) fn left_line() -> String {
     )
 }
 
-/// The line for `bundle`, what the guest's accelerator found; none where it found its own.
-pub(crate) fn bundle_line(bundle: GuestBundle) -> Option<String> {
+/// The line for `bundle`, what the guest's accelerator found; none where it found its own, or in
+/// the installer or Recovery, where RgfxGate skips its install (`RGFX_GATE_SKIPPED`).
+fn bundle_line(bundle: GuestBundle) -> Option<String> {
+    if bundle.gate == RGFX_GATE_SKIPPED {
+        return None;
+    }
     let found = match bundle.found {
         RGFX_GUEST_BUNDLE_OURS => return None,
         RGFX_GUEST_BUNDLE_OTHER_VERSION if bundle.version != 0 => format!(
@@ -180,5 +221,36 @@ mod tests {
         let busy = bundle_line(bundle(RGFX_GUEST_BUNDLE_GATE_BUSY, 0, RGFX_GATE_RUNNING, 0))
             .unwrap();
         assert!(busy.contains("had not ended"), "{busy}");
+        // The installer and Recovery: no line, whatever was found.
+        assert_eq!(
+            bundle_line(bundle(RGFX_GUEST_BUNDLE_ABSENT, 0, RGFX_GATE_SKIPPED, 0)),
+            None
+        );
+    }
+
+    /// A boot that finds the host's bundle after one that did not says so once; one that finds it
+    /// with no line before says nothing.
+    #[test]
+    fn a_later_boot_with_the_bundle_says_it_is_used_again() {
+        let told = Told::default();
+        let ours = bundle(RGFX_GUEST_BUNDLE_OURS, 0, RGFX_GATE_PRESENT, 0);
+        assert_eq!(told.line(ours), None);
+        let old = told
+            .line(bundle(
+                RGFX_GUEST_BUNDLE_OTHER_VERSION,
+                2,
+                RGFX_GATE_NO_DATA_VOLUME,
+                0,
+            ))
+            .unwrap();
+        assert!(old.starts_with(BUNDLE), "{old}");
+        let again = told
+            .line(bundle(RGFX_GUEST_BUNDLE_OURS, 0, RGFX_GATE_INSTALLED, 0))
+            .unwrap();
+        assert!(
+            again.starts_with(BUNDLE_USED) && again.ends_with('\n') && again.contains("with Metal"),
+            "{again}"
+        );
+        assert_eq!(told.line(ours), None);
     }
 }
