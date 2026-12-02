@@ -464,18 +464,17 @@ pub(crate) fn frame_rate(
     }
 }
 
-/// The quality level, when the settings ask for one.
+/// The misc buffer of quality level `quality_level`.
 pub(crate) fn quality_level(
-    settings: &EncoderSettings,
-) -> Option<VAEncMiscParameterBuffer<VAEncMiscParameterBufferQualityLevel>> {
-    let quality_level = settings.quality_level?;
-    Some(VAEncMiscParameterBuffer {
+    quality_level: u32,
+) -> VAEncMiscParameterBuffer<VAEncMiscParameterBufferQualityLevel> {
+    VAEncMiscParameterBuffer {
         type_: enc::VAEncMiscParameterTypeQualityLevel,
         data: VAEncMiscParameterBufferQualityLevel {
             quality_level,
             ..VAEncMiscParameterBufferQualityLevel::default()
         },
-    })
+    }
 }
 
 #[cfg(test)]

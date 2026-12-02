@@ -214,7 +214,10 @@ repeats the ones code cites.
     `video-pictures-handed-landed`, one that landed in its output,
     `video-pictures-handed-failed`, one that failed to land or whose
     decode was refused at its take, and `video-pictures-handed-undecoded`,
-    one that no decode ran for), the rt
+    one that no decode ran for), its VA-API encodes'
+    (`video-encode-quality-level-adjusted`, a session whose driver refused
+    the quality level asked and coded at the nearest it takes, or at its
+    own: one a session), the rt
     platform's on Windows (`rt-d3d11-surfaces`, the surfaces over Direct3D
     11 textures it made, and `rt-refused-d3d11-surface`, those it refused),
     and the contexts' Private

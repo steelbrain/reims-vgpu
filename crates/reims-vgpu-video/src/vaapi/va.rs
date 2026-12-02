@@ -76,7 +76,7 @@ pub use display::DecoderCache;
 pub use display::{Display, Error};
 pub use encoder::{
     EncoderCapabilities, EncoderSupport, Feature, HevcBlockSizes, HevcFeatures, InputLayout,
-    InputSurface, UploadMethod, VideoEncoder, encoder_support,
+    InputSurface, QualityLevel, UploadMethod, VideoEncoder, encoder_support,
 };
 pub use export::{ExportedPlane, SurfaceExport};
 pub use frame::{Frame, FrameHold, GuestWrites, PlaneRows, ReadBack};

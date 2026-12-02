@@ -77,6 +77,7 @@ use crate::codec::encode::{
     self, Codec, Coded, EncoderSettings, FrameRate, InputFormat, InputFrame, RateControl,
     Unsupported, hevc,
 };
+pub use accelerator::QualityLevel;
 use accelerator::{Input, VaAccelerator};
 
 impl From<Unsupported> for Error {
@@ -271,7 +272,13 @@ impl VideoEncoder {
         })?;
         let limits = limits(display, &caps, settings.profile.codec())?;
         let packed = caps.packed_headers.unwrap_or(0) & PACKED_HEADERS;
-        let accelerator = VaAccelerator::new(display, caps.profile, caps.entrypoint, packed);
+        let accelerator = VaAccelerator::new(
+            display,
+            caps.profile,
+            caps.entrypoint,
+            packed,
+            caps.quality_range,
+        );
         Ok(Self {
             inner: Encoder::new(accelerator, settings, &limits)?,
         })
@@ -359,6 +366,13 @@ impl VideoEncoder {
     /// The `VA_ENC_PACKED_HEADER_*` bits the driver takes from us.
     pub fn packed_headers(&self) -> u32 {
         self.inner.accelerator().packed_headers()
+    }
+
+    /// The quality level the stream asked of the driver and the one it took, once its settings
+    /// asked for one and a picture sent it: a level the driver refuses gives way to the nearest
+    /// it takes (`accelerator`'s docs, "The quality level").
+    pub fn quality_level(&self) -> Option<QualityLevel> {
+        self.inner.accelerator().quality_level()
     }
 
     /// How frames reach the driver, once the first has.
@@ -1034,6 +1048,139 @@ mod tests {
                 luma_db > 40.0 && chroma_db > 40.0,
                 "frame {id}: {luma_db} {chroma_db}"
             );
+        }
+    }
+
+    /// The quality levels tried for an ask: the asked one, then the config's others by their
+    /// distance from it, the better quality (the lower level) first at each distance; the asked
+    /// one alone where the driver lists no range or the range does not hold it.
+    #[test]
+    fn a_quality_levels_choices_are_the_nearest_first_the_better_first_at_a_tie() {
+        use super::accelerator::quality_choices;
+        assert_eq!(quality_choices(2, Some(7)), [2, 1, 3, 4, 5, 6, 7]);
+        assert_eq!(quality_choices(3, Some(7)), [3, 2, 4, 1, 5, 6, 7]);
+        assert_eq!(quality_choices(6, Some(7)), [6, 5, 7, 4, 3, 2, 1]);
+        assert_eq!(quality_choices(1, Some(1)), [1]);
+        assert_eq!(quality_choices(2, None), [2]);
+        assert_eq!(quality_choices(9, Some(7)), [9]);
+    }
+
+    /// On the driver, an HEVC Main stream asked at quality level 2, the level a guest's Quality
+    /// of 0.9 maps to among 7: the level is rendered alone, first, and gives way to the nearest
+    /// the driver takes where it refuses it (`accelerator`'s docs, "The quality level"). 6 frames
+    /// of a moving 330x202 picture, uploaded, at a constant QP with no B pictures, code at the
+    /// level taken into a stream the driver's own decoder gives back within 40 dB of luma. Passes
+    /// with a note where the driver encodes no HEVC Main.
+    #[test]
+    #[ignore = "needs a VA-API GPU: run on the VA-API host"]
+    fn an_hevc_stream_asked_at_a_refused_quality_level_codes_at_the_nearest_taken() {
+        use super::super::{HevcDecoder, PlaneRows};
+
+        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
+        let profile = encode::Profile::HevcMain;
+        if !(encoder_support(&display).iter()).any(|s| s.profile == profile) {
+            eprintln!("{node}: the driver encodes no HEVC Main");
+            return;
+        }
+        let (width, height) = (330usize, 202usize);
+        let mut settings = EncoderSettings::new(profile, width as u32, height as u32);
+        settings.rate_control = RateControl::ConstantQp {
+            intra: 18,
+            predicted: 20,
+            bidirectional: 22,
+        };
+        settings.allow_frame_reordering = false;
+        settings.quality_level = Some(2);
+        let mut encoder =
+            VideoEncoder::new(&display, settings).unwrap_or_else(|e| panic!("an encoder: {e}"));
+        let luma = |id: usize, x: usize, y: usize| ((x * 3 + y * 2 + id * 8) % 200 + 16) as u8;
+        let chroma = |id: usize, c: usize, x: usize, y: usize| {
+            ((x * 5 + y + id * 4 + c * 60) % 160 + 48) as u8
+        };
+        let mut coded = Vec::new();
+        for id in 0..6usize {
+            let y: Vec<u8> = (0..width * height)
+                .map(|i| luma(id, i % width, i / width))
+                .collect();
+            let uv: Vec<u8> = (0..width * (height / 2))
+                .map(|i| chroma(id, i % 2, (i % width) / 2, i / width))
+                .collect();
+            let frame = InputFrame {
+                planes: [
+                    Plane {
+                        data: &y,
+                        bytes_per_row: width,
+                    },
+                    Plane {
+                        data: &uv,
+                        bytes_per_row: width,
+                    },
+                ],
+                pts: 3000 * id as i64,
+                duration: 3000,
+                force_key_frame: false,
+                id: id as u64,
+            };
+            coded.extend((encoder.encode(&frame)).unwrap_or_else(|e| panic!("frame {id}: {e}")));
+        }
+        coded.extend(encoder.flush());
+        let samples: Vec<_> = (coded.into_iter())
+            .map(|c| c.unwrap_or_else(|f| panic!("frame {}: {:?}", f.id, f.error)))
+            .collect();
+        assert_eq!(samples.len(), 6, "samples");
+        let quality = encoder.quality_level().expect("the quality level sent");
+        eprintln!(
+            "{node}: quality level asked {}, taken {:?}",
+            quality.asked, quality.taken
+        );
+        assert_eq!(quality.asked, 2);
+        assert!(quality.taken.is_some(), "the driver took no level");
+        let record = encoder.configuration();
+        let mut decoder = HevcDecoder::new(&display, &record[..])
+            .unwrap_or_else(|e| panic!("the driver's decoder of the stream: {e}"));
+        let mut frames = Vec::new();
+        for sample in &samples {
+            frames.extend(
+                (decoder.decode(&sample.data, sample.id))
+                    .unwrap_or_else(|e| panic!("the decode of frame {}: {e}", sample.id)),
+            );
+        }
+        frames.extend(
+            decoder
+                .flush()
+                .unwrap_or_else(|e| panic!("the decode's flush: {e}")),
+        );
+        assert_eq!(frames.len(), 6, "frames decoded");
+        for (id, frame) in frames.iter().enumerate() {
+            let (mut y, mut uv) = (vec![0u8; width * height], vec![0u8; width * height / 2]);
+            (frame.read_back())
+                .and_then(|read| {
+                    read.copy_into(
+                        PlaneRows {
+                            bytes: &mut y,
+                            bytes_per_row: width,
+                            rows: height,
+                            row_bytes: width,
+                        },
+                        PlaneRows {
+                            bytes: &mut uv,
+                            bytes_per_row: width,
+                            rows: height / 2,
+                            row_bytes: width,
+                        },
+                    )
+                })
+                .unwrap_or_else(|e| panic!("frame {id}'s read: {e}"));
+            let (mut sum, mut n) = (0f64, 0f64);
+            for (i, &sample) in y.iter().enumerate() {
+                let source = luma(id, i % width, i / width);
+                sum += (f64::from(sample) - f64::from(source)).powi(2);
+                n += 1.0;
+            }
+            let luma_db = 10.0 * (255f64.powi(2) / (sum / n).max(1e-9)).log10();
+            eprintln!("frame {id}: luma {luma_db:.1} dB");
+            assert!(luma_db > 40.0, "frame {id}: {luma_db}");
         }
     }
 

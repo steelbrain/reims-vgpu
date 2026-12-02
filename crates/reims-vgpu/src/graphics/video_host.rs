@@ -174,6 +174,13 @@ pub(crate) const CARRIED_CODE: &str = "video-landing-failure-carried";
 /// logged once per boot, then counted").
 pub(crate) const CONVERTED_CODE: &str = "video-pictures-cpu-converted";
 
+/// The code of a VA-API encode session whose driver refused the quality level its settings ask
+/// for and coded at another, the nearest it takes, or at its own (the VA crate's encoder docs,
+/// "The quality level"): one a session, its first said on a line of its own, as a session's
+/// answer to its quality is (`vaapi::encode`'s `said_quality`). A quality is a hint of speed
+/// against quality, so the guest's stream is coded as asked in every other way.
+pub(crate) const QUALITY_ADJUSTED_CODE: &str = "video-encode-quality-level-adjusted";
+
 /// The code of a decode's picture handed to the guest that landed in its output (the module
 /// docs, "What each decode hands the guest"), counted per process.
 pub(crate) const HANDED_LANDED_CODE: &str = "video-pictures-handed-landed";

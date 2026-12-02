@@ -1487,6 +1487,20 @@ picture: the first sample carries the record it belongs with, and
   buffer of one second at the peak. The bitrate, the frame rate and the
   key-frame interval change mid-stream from the next picture; the mode
   does not.
+- **The quality level**, 1 the best of the range `VAConfigAttribEncQualityRange`
+  lists, is rendered alone, first, where a picture sends its misc
+  buffers (IDR pictures and a rate control change). Where the driver
+  refuses it, the nearest level it takes is rendered in its place, the
+  better quality first at a tie, before the picture's other buffers, and
+  the session keeps the level taken (`src/vaapi/va/encoder/accelerator.rs`'s
+  docs, "The quality level"). iHD 26.3.5's HEVC encoder takes 1, 4 and 7
+  alone and, sent the level with the picture's other buffers, answers
+  success for a level it refused and codes at it (bugs.md, U37): so there
+  2 codes at 1, 3 and 5 at 4, and 6 at 7. radeonsi takes every level of
+  its range (a Radeon 780M took level 2, m3-max-79256). reims-vgpu counts a
+  session whose level the driver refused as
+  `video-encode-quality-level-adjusted`, and logs it once a session; the
+  guest's stream is coded as it asked in every other way.
 - **Small and odd sizes.** Below the driver's minimum (128x128, HEVC
   130x128) the picture is padded up to it. Every size is padded to the
   coded size (16 for H.264, the minimum CB for HEVC) by repeating the last

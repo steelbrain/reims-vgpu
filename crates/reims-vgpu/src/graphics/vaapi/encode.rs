@@ -65,14 +65,16 @@ use reims_vgpu_video::codec::encode::{
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::core::surfaces::PlaneLayout;
 use reims_vgpu_video::paravirt::{Encoder, EncoderConfig, SourceFrame};
-use reims_vgpu_video::vaapi::{Capabilities, Display, EncoderSupport, Target, VideoEncoder};
+use reims_vgpu_video::vaapi::{
+    Capabilities, Display, EncoderSupport, QualityLevel, Target, VideoEncoder,
+};
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::super::decode::{GuestEncoder, GuestSource, rate_past_first_frame, same_rate_mode};
 use super::super::video_host::{
     BackendError, EncodeFrame, EncodeSource, Encoded, FrameSource, HostEncodedFrame, HostEncoder,
-    OutputPlane, SourcePlane,
+    OutputPlane, QUALITY_ADJUSTED_CODE, SourcePlane,
 };
 use super::super::vt_encode::{
     buffer_planes, encoders_of, host_planes, quality_percent, source_planes,
@@ -329,6 +331,8 @@ struct State {
     settings: Option<RgfxVideoEncodeSettings>,
     /// Whether the next frame is made a keyframe: the last one did not fit.
     key_next: bool,
+    /// Whether the session said the driver took another quality level ([`said_quality`]).
+    quality_said: bool,
 }
 
 impl State {
@@ -483,6 +487,7 @@ impl<P: Platform> VaEncoder<P> {
                 encoder: None,
                 settings: None,
                 key_next: false,
+                quality_said: false,
             })),
             fills: Arc::new(Mutex::new(Fills::new(filler))),
             supports,
@@ -687,6 +692,9 @@ fn finish_coded(
     mut coded: Vec<Coded<reims_vgpu_video::vaapi::Error>>,
     out: &mut [u8],
 ) -> Result<Encoded, BackendError> {
+    if let Some(encoder) = &state.encoder {
+        said_quality(encoder, &mut state.quality_said);
+    }
     let codec = state.codec;
     let encoder = state.encoder.as_mut().ok_or("an encode with no settings")?;
     let sample = match (coded.pop(), coded.len()) {
@@ -806,6 +814,8 @@ pub(super) struct VaGuestEncoder<P: Platform> {
     encoded: bool,
     /// What writes its source frames into the encoder's inputs on the GPU (module doc).
     fills: Fills<P>,
+    /// Whether the session said the driver took another quality level ([`said_quality`]).
+    quality_said: bool,
 }
 
 impl<P: Platform> VaGuestEncoder<P> {
@@ -833,6 +843,7 @@ impl<P: Platform> VaGuestEncoder<P> {
             settings,
             encoded: false,
             fills: Fills::new(filler),
+            quality_said: false,
         })
     }
 
@@ -855,7 +866,32 @@ impl<P: Platform> VaGuestEncoder<P> {
             return Ok(None);
         };
         let coded = (self.encoder.encode_target(&target, times)).map_err(super::video_error)?;
+        said_quality(&self.encoder, &mut self.quality_said);
         Ok(Some(coded))
+    }
+}
+
+/// Says once a session, where `said` is false, that `encoder`'s driver refused the quality level
+/// its settings ask for and took another or none (the VA crate's encoder docs, "The quality
+/// level"), and counts the session ([`QUALITY_ADJUSTED_CODE`]).
+fn said_quality(encoder: &VideoEncoder, said: &mut bool) {
+    let Some(QualityLevel { asked, taken }) = encoder.quality_level() else {
+        return;
+    };
+    if *said || taken == Some(asked) {
+        return;
+    }
+    *said = true;
+    reims_vgpu_vulkan::answer::count_kind(QUALITY_ADJUSTED_CODE);
+    match taken {
+        Some(taken) => log::info!(
+            "hardware video: VA-API: an encode session's driver refused quality level {asked}; \
+             the session codes at {taken}, the nearest level it takes"
+        ),
+        None => log::info!(
+            "hardware video: VA-API: an encode session's driver refused quality level {asked} and \
+             every other level of its range; the session codes at the driver's own"
+        ),
     }
 }
 
@@ -941,6 +977,7 @@ impl<P: Platform> GuestEncoder<P> for VaGuestEncoder<P> {
             ..times
         };
         let coded = self.encoder.encode(&input).map_err(super::video_error)?;
+        said_quality(&self.encoder, &mut self.quality_said);
         drop(view);
         self.encoded = true;
         Ok(guest_coded(coded))
