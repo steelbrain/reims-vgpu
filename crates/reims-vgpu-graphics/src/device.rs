@@ -1501,10 +1501,22 @@ impl PointerLink {
     /// for a position whose buttons differ from the last that went on. True wherever nothing is
     /// told.
     pub fn pointer_at(&self, display: u32, x: i32, y: i32, buttons: u32) -> bool {
-        self.shared.upgrade().is_none_or(|shared| {
+        self.shared
+            .upgrade()
+            .is_none_or(|shared| shared.pointer_at(display, x, y, buttons))
+    }
+
+    /// The host's pointer over display `display`'s window moved the guest's tablet: where the
+    /// guest reports where its hidden cursor goes (`HIDDEN_PLACES`) and hides its cursor, in a
+    /// hide that has yet to show its hidden cursor following the tablet, it is sent
+    /// `POINTER_LOOK` ([`RgfxPointerLook`]), one at most every 50 ms, so that it reads where that
+    /// cursor goes. Call it for each event of a window's pointer that goes on to the guest's
+    /// tablet, on a device of any number of displays. Waits for no other thread, and does nothing
+    /// once the device has ended.
+    pub fn tablet_moved(&self, display: u32) {
+        if let Some(shared) = self.shared.upgrade() {
             shared.look_at_hidden(display);
-            shared.pointer_at(display, x, y, buttons)
-        })
+        }
     }
 
     /// Whether the guest's desktop puts another display past display `display`'s edge toward
@@ -3128,7 +3140,7 @@ impl Shared {
         self.pointer.lock().at(epoch).hidden_places = reports;
     }
 
-    /// [`PointerLink::pointer_at`]: the host's pointer over display `id`'s window moved the
+    /// [`PointerLink::tablet_moved`]: the host's pointer over display `id`'s window moved the
     /// guest's tablet. Where the guest reports its hidden cursor's places and hides its cursor, in
     /// a hide that has not shown its hidden cursor following the tablet, it is sent
     /// `POINTER_LOOK` ([`RgfxPointerLook`]), one at most every [`LOOK_EVERY_NS`]: it reads where

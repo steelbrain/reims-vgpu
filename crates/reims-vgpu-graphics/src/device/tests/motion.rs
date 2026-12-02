@@ -241,13 +241,13 @@ fn a_hide_whose_cursor_follows_the_tablet_is_a_games() {
     take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
     let link = rig.device.pointer_link();
     hidden_places(&mut rig, true);
-    assert!(link.pointer_at(0, 5, 5, 0));
+    link.tablet_moved(0);
     assert!(
         rig.quiet_for(20),
         "no look before the guest moved its cursor"
     );
     moved(&mut rig, cursor_of(0, 100, 100, true));
-    assert!(link.pointer_at(0, 6, 6, 0));
+    link.tablet_moved(0);
     assert!(rig.quiet_for(20), "no look while it shows");
     moved(&mut rig, cursor_of(0, 100, 100, false));
     assert_eq!(
@@ -255,9 +255,9 @@ fn a_hide_whose_cursor_follows_the_tablet_is_a_games() {
         None,
         "a hide the tablet has not moved"
     );
-    assert!(link.pointer_at(0, 120, 110, 0));
+    link.tablet_moved(0);
     assert_eq!(look(&mut rig), 0);
-    assert!(link.pointer_at(0, 130, 115, 0));
+    link.tablet_moved(0);
     assert!(rig.quiet_for(20), "one look every 50 ms at most");
     moved(&mut rig, cursor_of(0, 100, 100, false));
     assert_eq!(
@@ -271,13 +271,13 @@ fn a_hide_whose_cursor_follows_the_tablet_is_a_games() {
         "reported where the tablet put it: a game's"
     );
     std::thread::sleep(Duration::from_millis(60));
-    assert!(link.pointer_at(0, 140, 120, 0));
+    link.tablet_moved(0);
     assert!(rig.quiet_for(20), "no look once it followed");
     moved(&mut rig, cursor_of(0, 140, 120, true));
     assert_eq!(link.cursor_hidden_for(), None, "shown");
     moved(&mut rig, cursor_of(0, 140, 120, false));
     assert_eq!(link.cursor_hidden_for(), None, "a new hide counts afresh");
-    assert!(link.pointer_at(0, 150, 125, 3));
+    link.tablet_moved(0);
     assert_eq!(look(&mut rig), 0, "and looks at its first move");
 }
 
@@ -295,7 +295,7 @@ fn a_hide_whose_cursor_stays_put_under_the_tablet_is_no_games() {
     moved(&mut rig, cursor_of(0, 2922, 1952, true));
     moved(&mut rig, cursor_of(0, 2922, 1952, false));
     for at in [(2500, 1500), (2600, 1550), (2700, 1600)] {
-        assert!(link.pointer_at(0, at.0, at.1, 0));
+        link.tablet_moved(0);
         assert_eq!(look(&mut rig), 0);
         assert_eq!(link.cursor_hidden_for(), None, "never a game's");
         std::thread::sleep(Duration::from_millis(60));
@@ -313,13 +313,13 @@ fn a_guest_that_reports_no_hidden_places_hides_as_before() {
     moved(&mut rig, cursor_of(0, 100, 100, true));
     moved(&mut rig, cursor_of(0, 100, 100, false));
     assert!(link.cursor_hidden_for().is_some(), "no HIDDEN_PLACES");
-    assert!(link.pointer_at(0, 120, 110, 0));
+    link.tablet_moved(0);
     assert!(rig.quiet_for(20), "no look");
     hidden_places(&mut rig, false);
     moved(&mut rig, cursor_of(0, 120, 110, true));
     moved(&mut rig, cursor_of(0, 120, 110, false));
     assert!(link.cursor_hidden_for().is_some(), "HIDDEN_PLACES of 0");
-    assert!(link.pointer_at(0, 130, 115, 0));
+    link.tablet_moved(0);
     assert!(rig.quiet_for(20), "no look");
     hidden_places(&mut rig, true);
     rig.device
@@ -332,7 +332,7 @@ fn a_guest_that_reports_no_hidden_places_hides_as_before() {
         link.cursor_hidden_for().is_some(),
         "the reset forgot the report"
     );
-    assert!(link.pointer_at(0, 140, 120, 0));
+    link.tablet_moved(0);
     assert!(rig.quiet_for(20), "no look");
 }
 

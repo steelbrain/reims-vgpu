@@ -1173,9 +1173,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 None => (0..count).map(|_| None).collect(),
             };
             let displays = u32::try_from(count).unwrap_or(u32::MAX);
-            // Where several displays' windows tell the guest which one the pointer is over, and
-            // carry a captured pointer past their edges, and where each window's captured pointer
-            // drives the guest's mouse: the device's link, once it is made.
+            // Where each window's pointer tells the guest it moved the tablet, several displays'
+            // windows tell the guest which one the pointer is over and carry a captured pointer
+            // past their edges, and each window's captured pointer drives the guest's mouse: the
+            // device's link, once it is made.
             let pointer = Arc::new(OnceLock::new());
             let desktop = crate::window::Desktop::new(Arc::clone(&pointer));
             let mut by_display = Vec::with_capacity(count);
@@ -1187,8 +1188,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 let (screen, shown): (Arc<dyn Screen>, Arc<Shown>) = match window_config {
                     Some(mut window_config) => {
                         crate::window::give_motion(&mut window_config, &pointer);
+                        let id = u32::try_from(display).unwrap_or(u32::MAX);
+                        crate::window::tell_tablet(&mut window_config, id, &pointer);
                         if displays > 1 {
-                            let id = u32::try_from(display).unwrap_or(u32::MAX);
                             crate::window::tell_pointer(&mut window_config, id, &pointer);
                             desktop.give(&mut window_config, id);
                         }

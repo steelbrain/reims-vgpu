@@ -4847,15 +4847,17 @@ tablet. So the guest gets a mouse of its own, whose motion has no edge:
     shows, and nothing outside those looks.
   - **The device.** For a guest whose last `HIDDEN_PLACES` since its start
     said it reports them, each move of a window's pointer over the window (the
-    tablet's) while the guest hides its cursor on every display sends
-    `POINTER_LOOK`, one every 50 ms at most, until the guest reports its hidden
-    cursor at a new place: a `MOVE_CURSOR` that leaves a hidden cursor hidden,
-    at another place than the last `MOVE_CURSOR` of that display. Until then
-    the hide reads as none (`cursor_hidden_for` is `None`), so the window's
-    pointer stays the tablet's; from then to the guest's next show it counts
-    from the hide, as before, and the window's next move begins the settle. A
-    show and each new hide start over. A `MOVE_CURSOR` that leaves a hidden
-    cursor hidden reaches no screen (nothing of it shows).
+    tablet's), on a device of any number of displays
+    (`PointerLink::tablet_moved`), while the guest hides its cursor on every
+    display sends `POINTER_LOOK`, one every 50 ms at most, until the guest
+    reports its hidden cursor at a new place: a `MOVE_CURSOR` that leaves a
+    hidden cursor hidden, at another place than the last `MOVE_CURSOR` of that
+    display. Until then the hide reads as none (`cursor_hidden_for` is
+    `None`), so the window's pointer stays the tablet's; from then to the
+    guest's next show it counts from the hide, as before, and the window's
+    next move begins the settle. A show and each new hide start over. A
+    `MOVE_CURSOR` that leaves a hidden cursor hidden reaches no screen
+    (nothing of it shows).
   - **What it costs.** A game's hide drives the guest's mouse a move later
     than before: the first move goes to the tablet, the guest reports the
     hidden cursor where the tablet put it, and the settle counts from the next
