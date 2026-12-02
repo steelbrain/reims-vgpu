@@ -4570,6 +4570,151 @@ mod tests {
         (platform, device)
     }
 
+    /// A draw batch records the original Metal calls in order, including each new buffer offset.
+    #[test]
+    fn on_vulkan_draw_batches_record_each_bind_and_draw() {
+        use crate::core::platform::Platform as _;
+        use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _, WorkNames};
+        use crate::core::platform::descriptor::RenderPassDescriptor as _;
+        use crate::core::platform::device::GpuDevice as _;
+        use crate::core::platform::render::{RenderCmd, RenderEncoder as _, VertexDraw};
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::values::{
+            ColorAttachmentDesc, ColorAttachmentSet, FullRenderPipelineDesc, TextureDesc,
+        };
+        use crate::core::raise::OnFault;
+
+        in_recording_child(
+            "recorder::tests::on_vulkan_draw_batches_record_each_bind_and_draw",
+            |streams| {
+                let run = || -> Result<(), &'static str> {
+                    let (platform, device) = recording_device();
+                    let on = OnFault::Return;
+                    let function = |bytes: &[u8], name| {
+                        let Ok(Ok(Some(library))) = device.new_library(bytes) else {
+                            return Err("no library");
+                        };
+                        library
+                            .new_function(on, name)
+                            .ok()
+                            .flatten()
+                            .ok_or("no function")
+                    };
+                    let vertex = function(
+                        include_bytes!("../../../tests/shaders/vert.metallib"),
+                        "tri_vert",
+                    )?;
+                    let fragment = function(
+                        include_bytes!("../../../tests/shaders/frag.metallib"),
+                        "tri_frag",
+                    )?;
+                    let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
+                    desc.colors = vec![(
+                        0,
+                        ColorAttachmentDesc {
+                            pixel_format: 80,
+                            ..ColorAttachmentDesc::default()
+                        },
+                    )];
+                    let Ok(Some(pipeline)) = device.new_render_pipeline_state_full(&desc) else {
+                        return Err("no pipeline");
+                    };
+                    let Ok(Some(buffer)) = device.new_buffer_of_length(on, 256, 0) else {
+                        return Err("no vertex buffer");
+                    };
+                    let Ok(Some(target)) = device.new_texture(
+                        on,
+                        &platform.texture_descriptor(&TextureDesc {
+                            pixel_format: 80,
+                            width: 4,
+                            height: 4,
+                            usage: 4,
+                            ..TextureDesc::default()
+                        }),
+                    ) else {
+                        return Err("no render target");
+                    };
+                    let queue = device.new_command_queue().ok_or("no queue")?;
+                    let Ok(Some(cb)) = queue.command_buffer(on) else {
+                        return Err("no command buffer");
+                    };
+                    cb.names_work(&std::sync::Arc::new(WorkNames::new(1)));
+                    let pass = platform.render_pass_descriptor();
+                    assert_eq!(
+                        pass.set_color_attachment(
+                            on,
+                            0,
+                            &ColorAttachmentSet {
+                                texture: Some(Some(&target)),
+                                load_action: Some(2),
+                                store_action: Some(1),
+                                ..ColorAttachmentSet::default()
+                            }
+                        ),
+                        Ok(())
+                    );
+                    let Ok(Some(encoder)) = cb.render_encoder(on, &pass) else {
+                        return Err("no render encoder");
+                    };
+                    assert_eq!(
+                        encoder.encode(
+                            on,
+                            RenderCmd::SetRenderPipelineState {
+                                pipeline_state: Some(&pipeline),
+                            }
+                        ),
+                        Ok(())
+                    );
+                    let draw = VertexDraw {
+                        buffer: Some(&buffer),
+                        offset: 0,
+                        index: 0,
+                        primitive_type: 3,
+                        vertex_start: 0,
+                        vertex_count: 3,
+                    };
+                    let draws = [draw, VertexDraw { offset: 16, ..draw }];
+                    assert_eq!(encoder.encode_draws(on, &draws), Ok(()));
+                    assert_eq!(encoder.encode(on, RenderCmd::EndEncoding), Ok(()));
+
+                    let receiver = id_at(encoder.rec_ptr()).ok_or("no encoder stream id")?;
+                    let buffer = id_at(buffer.rec_ptr()).ok_or("no buffer stream id")?;
+                    let (calls, _) = recorded(streams, |calls| {
+                        calls
+                            .iter()
+                            .any(|c| c.receiver == receiver && c.selector == "endEncoding")
+                    });
+                    let selectors_and_args: Vec<_> = calls
+                        .iter()
+                        .filter(|c| c.receiver == receiver)
+                        .map(|c| (c.selector.as_str(), c.args.as_slice()))
+                        .collect();
+                    assert_eq!(selectors_and_args.len(), 6, "{calls:?}");
+                    let bind =
+                        |offset| [Value::Object(buffer), Value::Uint(offset), Value::Uint(0)];
+                    let primitives = [Value::Uint(3), Value::Uint(0), Value::Uint(3)];
+                    assert_eq!(
+                        selectors_and_args[1..5],
+                        [
+                            ("setVertexBuffer:offset:atIndex:", bind(0).as_slice()),
+                            (
+                                "drawPrimitives:vertexStart:vertexCount:",
+                                primitives.as_slice()
+                            ),
+                            ("setVertexBuffer:offset:atIndex:", bind(16).as_slice()),
+                            (
+                                "drawPrimitives:vertexStart:vertexCount:",
+                                primitives.as_slice()
+                            ),
+                        ]
+                    );
+                    Ok(())
+                };
+                assert_eq!(run(), Ok(()));
+            },
+        );
+    }
+
     /// A stream starts with the device's making and then its identity, rt's `deviceName` and
     /// `hasUnifiedMemory`, before any call on the device.
     #[test]
