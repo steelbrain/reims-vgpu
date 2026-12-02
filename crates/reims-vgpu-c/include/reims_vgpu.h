@@ -341,7 +341,9 @@ typedef void (*RvgCursorMoveAtFn)(void *ctx, uint32_t display);
 // Thread: the device's pool thread (`reims-vgpu.graphics-pool`), never inside a call of the
 // host's, with no lock of the library's held. It must not wait for a lock the host holds while
 // it calls the device (QEMU's BQL): QEMU queues the add for its main loop. One piece at a time,
-// in the order the device places them, each before its pool_remove. May call: nothing of the
+// in the order the device places them, each before its pool_remove. Not called once
+// rvg_graphics_device_release has closed the pool, at its start; a call the pool thread began
+// before that may still be running, and the release waits for it. May call: nothing of the
 // library's. Needed with a pool.
 typedef void (*RvgGraphicsPoolAddFn)(void *ctx,
                                      uint64_t physical_address,
@@ -359,8 +361,9 @@ typedef void (*RvgGraphicsPoolAddFn)(void *ctx,
 // block back, never inside a call of the host's, with no lock of the library's held. It must not
 // wait for a lock the host holds while it calls the device (QEMU queues the remove for its main
 // loop). Once a piece, after its pool_add. Not called once rvg_graphics_device_release has
-// begun: the host removes every piece it added before it releases the device. May call: nothing
-// of the library's. Needed with a pool.
+// closed the pool, at its start; a call the pool thread began before that may still be running,
+// and the release waits for it. The host removes every piece it added before it releases the
+// device. May call: nothing of the library's. Needed with a pool.
 typedef void (*RvgGraphicsPoolRemoveFn)(void *ctx, uint64_t physical_address, uint64_t length);
 
 // The graphics device's callbacks.
@@ -752,17 +755,18 @@ RvgStatus rvg_graphics_device_pool_grow(RvgGraphicsDevice *device, uint64_t leng
 // `device` is a live graphics device handle; `length` is NULL or writable.
 uint64_t rvg_graphics_device_pool_range(const RvgGraphicsDevice *device, uint64_t *length);
 
-// Drops the host's reference; the last one closes the window, waiting for nothing, and ends the
-// device's threads without waiting for them: the callbacks' destroy runs once both have ended,
-// possibly after this returns, and the region stays mapped until then and until the window's
-// GPU work has let it go. The release of the process's last graphics device then waits, at most
-// 5 s, for its threads, its objects and their GPU work to let go of the GPU device, and lets go
-// of every GPU device the library keeps for the process, so that none is live as the process
-// exits: on NVIDIA's driver an exit with one live can end in SIGSEGV inside the driver's exit
-// handler. A device callback still running holds the wait up, one that waits for a lock the host
-// holds around this call for the whole 5 s; past them the library keeps the GPU device for the
-// process, and logs a warning saying what held it. A device created after it runs on a new GPU
-// device. The host unmaps BAR 2 from the guest first. Calls back: never.
+// Drops the host's reference; the last one closes the device's pool first, waiting for a pool_add
+// or pool_remove the pool's thread began, then closes the window, waiting for nothing, and ends
+// the device's threads without waiting for them: the callbacks' destroy runs once both have ended,
+// possibly after this returns, and the region stays mapped until then and until the window's GPU
+// work has let it go. The release of the process's last graphics device then waits, at most 5 s,
+// for its threads, its objects and their GPU work to let go of the GPU device, and lets go of
+// every GPU device the library keeps for the process, so that none is live as the process exits:
+// on NVIDIA's driver an exit with one live can end in SIGSEGV inside the driver's exit handler. A
+// device callback still running holds the wait up, one that waits for a lock the host holds around
+// this call for the whole 5 s; past them the library keeps the GPU device for the process, and
+// logs a warning saying what held it. A device created after it runs on a new GPU device. The host
+// unmaps BAR 2 from the guest first. Calls back: never.
 //
 // # Safety
 // `device` is NULL or a live graphics device handle, not used again.
