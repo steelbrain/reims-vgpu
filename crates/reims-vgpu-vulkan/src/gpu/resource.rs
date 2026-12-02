@@ -41,6 +41,50 @@ pub(crate) fn first_bytes(sel: &'static str, range: HostRange<'_>, most: usize) 
     copy
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::core::host::{HostPtr, ZERO_REGION_END};
+
+    /// A texture upload reads a host mapping below 4 GiB on Linux, at the zero region's end where
+    /// the host maps a page there (its `vm.mmap_min_addr` at most 64 KiB), else at the lowest of
+    /// a few addresses below 4 GiB it maps.
+    #[test]
+    #[allow(unsafe_code)]
+    fn copies_bytes_from_below_four_gib() {
+        let page = 4096;
+        let at = [ZERO_REGION_END, 0x10_0000, 0x1000_0000, 0x8000_0000]
+            .into_iter()
+            .find_map(|want| {
+                // SAFETY: a fresh anonymous mapping at an address nothing maps (the kernel
+                // refuses one that would replace a mapping: MAP_FIXED_NOREPLACE).
+                let at = unsafe {
+                    libc::mmap(
+                        std::ptr::without_provenance_mut(want),
+                        page,
+                        libc::PROT_READ | libc::PROT_WRITE,
+                        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
+                        -1,
+                        0,
+                    )
+                };
+                (at != libc::MAP_FAILED && at.addr() == want).then_some(at)
+            })
+            .expect("a page mapped below 4 GiB");
+        println!("mapped at {:#x}", at.addr());
+        assert!(at.addr() < 0x1_0000_0000);
+        let data = [0x13_u8, 0x57, 0x9b, 0xdf];
+        // SAFETY: the test's own page, mapped and writable until the unmap below.
+        let bytes = unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), at.cast::<u8>(), data.len());
+            HostRange::new(HostPtr::from_ptr(at), 4)
+        };
+        assert_eq!(first_bytes("replaceRegion:", bytes, data.len()), data);
+        // SAFETY: the test's own page, which nothing reads from here.
+        assert_eq!(unsafe { libc::munmap(at, page) }, 0);
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
