@@ -3486,10 +3486,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     }
 
     /// A pipeline create from ring 0: prepared here, on its context's lane, with the decoder's
-    /// table (a malformed create or one naming no library is refused here, unanswered, as the
-    /// decoder refuses it), marked pending, and compiled on the compile pool, so ring 0 goes on
-    /// meanwhile; its reply goes through `poster` when the compile has made its answers, before
-    /// its store ([`Self::compile`], [`Self::settle`]).
+    /// table (a malformed create or one naming no library is refused here, as the decoder refuses
+    /// it, and answered refused at once), marked pending, and compiled on the compile pool, so
+    /// ring 0 goes on meanwhile; its reply goes through `poster` when the compile has made its
+    /// answers, before its store ([`Self::compile`], [`Self::settle`]).
     fn start_pipeline(self: &Arc<Self>, poster: &CompletionPoster, message: &[u8]) {
         let prepared = entry::run(|_| {
             let decoder = self

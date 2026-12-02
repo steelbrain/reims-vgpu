@@ -5721,10 +5721,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// guest protocol error, as the other creates treat one ([`DecodeError::BadReference`]); a
     /// span the message does not cover, a name that is not UTF-8, more than eight colour
     /// attachments, a vertex or stage-input buffer or attribute index past Metal's last (30), or a
-    /// linked function in no list Metal has, is [`DecodeError::Malformed`]. Neither is answered. A
-    /// render create naming library 0 and no name for its fragment function has none (a pipeline
-    /// that does not rasterize); one naming so no vertex function, and a compute create naming so
-    /// no kernel, is [`DecodeError::NoFunction`], the bundle's create of a nil function.
+    /// linked function in no list Metal has, is [`DecodeError::Malformed`]. A render create naming
+    /// library 0 and no name for its fragment function has none (a pipeline that does not
+    /// rasterize); one naming so no vertex function, and a compute create naming so no kernel, is
+    /// [`DecodeError::NoFunction`], the bundle's create of a nil function. The caller answers each
+    /// of these refused at once, as its process waits for the reply ([`refused_reply`]).
     ///
     /// Every field the wire carries reaches the platform's creator: the render form's functions,
     /// vertex descriptor, colour attachments (format, blending, factors, operations, write mask),
