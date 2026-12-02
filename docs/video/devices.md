@@ -108,6 +108,28 @@ VA-API host answered `VTIsHardwareDecodeSupported` true for HEVC, while a sessio
 hardware HEVC decoder failed −17692, one requiring H.264 −12906, and no session reached the
 host (measured 2026-11-16).
 
+### VideoToolbox's paravirtual path on x86-64 guests
+
+x86-64 macOS 26's VideoToolbox carries the same paravirtual support as arm64's
+(`VideoToolboxParavirtualizationSupport` in its dyld shared cache, which looks for
+`AppleVideoToolboxParavirtualizationDriver`), though its kernel collections carry no code of
+Apple's kext of that class. So the x86-64 kext publishes the service too, as the arm64e kext
+does, above: it takes `RGFX_FEATURE_VT_MESSAGES` and `RGFX_FEATURE_VT_RING`, and a VT_MESSAGE's
+VT_STATUS answers its waiter. The guest's VideoToolbox then takes the host's decoder list
+(`decs`) as an arm64 guest's does. **Measured** on an x86-64 macOS 26.7.1 guest
+(iMac20,1, under WHPX on an Intel Core Ultra 5 225H, `vaon12` on Mesa 26.3.1, 2026-12-02):
+VTDecoderXPCService, WallpaperAerials, avconferenced, Music and WebKit's GPU processes open the
+user client; `VTIsHardwareDecodeSupported` answers true for `avc1`, `hvc1` and `av01`, AV1 that
+AppleGVA has no decoder for; and Safari plays YouTube's 1920x1080 AV1 on the host
+(`CodecType: av01 (HW decoder), DecodedPixelBuffer: 420v` in its GPU process's log), where it had
+decoded VP9 in software (libvpx). Safari's GPU process may open the service only on a virtual
+device: its sandbox profile allows `AppleVideoToolboxParavirtualizationDriver` under
+`(system-attribute virtual-device)`, which the Sandbox kext reads through `kern.hv_vmm_present`, so
+a guest whose OpenCore image hides the VM from that sysctl is denied it
+(`deny(1) iokit-open-service AppleVideoToolboxParavirtualizationDriver`) and decodes in software.
+At a session's end the guest's `ParavirtualizedVideoDecoder` logs `FinishDelayedFrames failed`,
+and plays on.
+
 ### AV1 on arm64 guests
 
 An arm64 guest's VideoToolbox gets an AV1 decoder where the arm's own capability query lists

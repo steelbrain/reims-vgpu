@@ -1225,7 +1225,6 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		pointerScroll(payload, size);
 		return;
 #endif
-#if defined(__arm64e__)
 	case RGFX_EVT_VT_MESSAGE:
 		// The host's side's message, for the guest's VideoToolbox (RgfxVtService.hpp).
 		vtMessage(payload, size);
@@ -1235,7 +1234,6 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// carries, at the event's place among the others (RgfxVtRing.hpp).
 		vtRing(payload, size);
 		return;
-#endif
 	case RGFX_EVT_POINTER_OVER:
 		// The host's pointer is over another display: the cursor goes there
 		// (ReimsGraphicsPointer.cpp).
@@ -1243,7 +1241,7 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		return;
 	default:
 		// The creates' and queries' answers, a POOL_TAKE's POOL_BLOCK, a PRIVATE_TAKE's
-		// PRIVATE_BLOCK, and on arm64e a VT_MESSAGE's VT_STATUS (RgfxVtService.hpp): each for the
+		// PRIVATE_BLOCK, and a VT_MESSAGE's VT_STATUS (RgfxVtService.hpp): each for the
 		// thread that waits for it (RgfxLifecycleAnswers.hpp).
 		if (rgfxLifecycleAnswer(type))
 			answerLifecycle(type, seqno, payload, size);
@@ -1838,10 +1836,10 @@ bool ReimsGraphics::start(IOService *provider)
 	pointerMotionTaken = false;
 #if defined(__arm64e__)
 	cursorColorTaken = false;
+#endif
 	vtMessagesTaken = false;
 	vtService = nullptr;
 	vtConsumed = 0;
-#endif
 	displayBoundsTaken = false;
 	boundsTold = {};
 	displayCount = 0;
@@ -2028,8 +2026,8 @@ bool ReimsGraphics::start(IOService *provider)
 		    (RGFX_FEATURE_PIPELINE_KEYS | RGFX_FEATURE_PIPELINE_ANSWERS);
 		multiDisplayTaken = (took & RGFX_FEATURE_MULTI_DISPLAY) != 0;
 		pointerMotionTaken = (took & RGFX_FEATURE_POINTER_MOTION) != 0;
-#if defined(__arm64e__)
 		vtMessagesTaken = (took & RGFX_FEATURE_VT_MESSAGES) != 0;
+#if defined(__arm64e__)
 		cursorColorTaken = (took & RGFX_FEATURE_CURSOR_COLOR) != 0;
 #endif
 		constexpr uint64_t kCarriesPast = RGFX_FEATURE_MULTI_DISPLAY | RGFX_FEATURE_POINTER_OVER |
@@ -2038,13 +2036,11 @@ bool ReimsGraphics::start(IOService *provider)
 	}
 	produced = load64(ring(RGFX_CONTROL_SUBMIT_OFFSET) + kRingProducer);
 	consumed = load64(ring(RGFX_CONTROL_COMPLETE_OFFSET) + kRingConsumer);
-#if defined(__arm64e__)
 	// The VideoToolbox ring lies in the rings' mapping, before the guest's allocations.
 	static_assert(RGFX_VT_RING_OFFSET + RGFX_RING_HEADER_SIZE + RGFX_VT_RING_DATA_SIZE <=
 	                  RGFX_ALLOCATIONS_OFFSET,
 	              "the VideoToolbox ring lies in the rings' mapping");
 	vtConsumed = load64(ring(RGFX_VT_RING_OFFSET) + kRingConsumer);
-#endif
 	armedAt = kRgfxNotArmed;
 	writeRegister(RGFX_REG_STATUS, RGFX_STATUS_DRIVER_READY);
 	ready = true;
@@ -2115,9 +2111,7 @@ bool ReimsGraphics::start(IOService *provider)
 		releaseRegistrations();
 #endif
 		startPointerDevice();
-#if defined(__arm64e__)
 		startVtService();
-#endif
 		return true;
 	}
 fail:
@@ -2166,8 +2160,8 @@ void ReimsGraphics::stop(IOService *provider)
 #endif
 	quiesce();
 	stopPointerDevice();
-#if defined(__arm64e__)
 	stopVtService();
+#if defined(__arm64e__)
 	freeMobileChanges();
 #endif
 	freePointer();

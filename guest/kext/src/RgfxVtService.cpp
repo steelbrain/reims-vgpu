@@ -1,5 +1,5 @@
 /*
- * RgfxVtService: see RgfxVtService.hpp. The arm64e kext's VideoToolbox service, its user client,
+ * RgfxVtService: see RgfxVtService.hpp. The kext's VideoToolbox service, its user client,
  * and display 0's framebuffer's side of it: the service's start and stop, and the VT_MESSAGE
  * events it routes.
  */
