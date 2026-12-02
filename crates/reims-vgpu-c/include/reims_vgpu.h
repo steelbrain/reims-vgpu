@@ -200,7 +200,11 @@ typedef void (*RvgDestroyFn)(void *ctx);
 // (`reims-vgpu.icb-create-<i>`), a thread that lets go of a closed process's objects and answers
 // its close (`reims-vgpu.graphics-closes-<i>`), a thread that moves a staged copy of a surface's
 // device cache into its pages and answers what waited for it
-// (`reims-vgpu.graphics-into-pages-<i>`), a take worker of the guest's Shared pool or of its
+// (`reims-vgpu.graphics-into-pages-<i>`), the thread that paces releases' copies of their
+// surfaces' device caches into their pages, which answers a BLOCK_RELEASE as its turn comes
+// (`reims-vgpu.graphics-release-pace`), the thread that tries again the EVENT_SIGNALLED to a
+// shared event's other holders that their rings had no room for
+// (`reims-vgpu.graphics-shared-events`), a take worker of the guest's Shared pool or of its
 // Private blocks, which answers a POOL_TAKE or a PRIVATE_TAKE
 // (`reims-vgpu.graphics-pool-take`, `reims-vgpu.graphics-private-take`), the windows' UI thread,
 // which tells the guest of the host's pointer and scrolling (POINTER_OVER, POINTER_MOTION and
