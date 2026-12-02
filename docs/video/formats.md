@@ -46,14 +46,14 @@ Each offered cell says how it was shown:
 | H.264 High 4:4:4, Stereo | encode | none listed | none listed | F5 | none listed | N2 |
 | HEVC Main, Main 10, Main Still Picture | decode | offered (780M: 78304, Main alone) | offered (no run on file) | offered (78305, Main alone) | offered (no run on file) | N2 |
 | HEVC Main, Main 10 | encode | offered (XTX: 77475) | offered (77476) | offered where NVENC codes a frame in place (77477) | N1 | N2 |
-| HEVC Main 12, 4:2:2, 4:4:4 (range extensions) | decode | none listed | F2 | F2 | Q3 | N2 |
+| HEVC Main 12, 4:2:2, 4:4:4 (range extensions) | decode | none listed | F2 | F2 | none listed | N2 |
 | HEVC range extensions, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | N2 |
-| VP9, every profile | decode | F3 | F3 | F3 | Q3 | N2 |
+| VP9, every profile | decode | F3 | F3 | F3 | F3 | N2 |
 | VP9 | encode | none listed | F5 | none listed | none listed | N2 |
-| AV1 | decode | F4 | F4 | F4 | Q3 | N2 |
+| AV1 | decode | F4 | F4 | F4 | none listed | N2 |
 | AV1 | encode | F5 | none listed | none listed | none listed | N2 |
 | JPEG | decode, encode | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) | N2 |
-| MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | Q3 | N2 |
+| MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | none listed | N2 |
 | ProRes | decode, encode | none listed | none listed | none listed | none listed | N2 |
 
 The x86-64 guest's two encoders reach the device by different paths in AppleGVA. H.264 takes its
@@ -72,23 +72,23 @@ in software.
 | H.264 High 10, 4:2:2 | decode | none listed | none listed | none listed | none listed | N2 |
 | HEVC Main, Main 10, Main Still Picture | decode | offered (780M: 77412; XTX: 77361) | offered (77302, 77386) | offered (77315, 77410) | offered (no run on file) | N2 |
 | HEVC Main, Main 10 | encode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | N1 | N2 |
-| HEVC range extensions, 4:2:0 at 8 and 10 bits | decode | none listed | N3 | offered (listed, not run) | Q3 | N2 |
-| HEVC Main 12 (4:2:0, 12 bits) | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | Q3 | N2 |
-| HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | none listed | Q3 | N2 |
-| HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | Q3 | N2 |
+| HEVC range extensions, 4:2:0 at 8 and 10 bits | decode | none listed | N3 | offered (listed, not run) | none listed | N2 |
+| HEVC Main 12 (4:2:0, 12 bits) | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | N2 |
+| HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | none listed | none listed | N2 |
+| HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | N2 |
 | HEVC Main 4:2:2 10 | encode | none listed | N4 | none listed | none listed | N2 |
 | HEVC 4:4:4, 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | N2 |
-| VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | Q3 | N2 |
-| VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | Q3 | N2 |
-| VP9 profile 2 at 12 bits | decode | none listed | offered (77567, 77606) | offered (card test 78301) | Q3 | N2 |
-| VP9 profiles 1 and 3, 4:4:4 | decode | none listed | offered (77567, 77606) | none listed | Q3 | N2 |
-| VP9 profiles 1 and 3, 4:2:2 | decode | none listed | F8 | none listed | Q3 | N2 |
+| VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
+| VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
+| VP9 profile 2 at 12 bits | decode | none listed | offered (77567, 77606) | offered (card test 78301) | none listed | N2 |
+| VP9 profiles 1 and 3, 4:4:4 | decode | none listed | offered (77567, 77606) | none listed | none listed | N2 |
+| VP9 profiles 1 and 3, 4:2:2 | decode | none listed | F8 | none listed | none listed | N2 |
 | VP9 | encode | none listed | F5 | none listed | none listed | N2 |
-| AV1 Main (4:2:0, 8 and 10 bits) | decode | offered (780M: 77412; XTX: 77361) | offered (77386) | offered (77410, 77531; F9) | Q3 | N2 |
-| AV1 Professional, 4:2:0 at 12 bits (the XTX) | decode | F7 | none listed | none listed | Q3 | N2 |
+| AV1 Main (4:2:0, 8 and 10 bits) | decode | offered (780M: 77412; XTX: 77361) | offered (77386) | offered (77410, 77531; F9) | none listed | N2 |
+| AV1 Professional, 4:2:0 at 12 bits (the XTX) | decode | F7 | none listed | none listed | none listed | N2 |
 | AV1 | encode | F5 | none listed | none listed | none listed | N2 |
 | JPEG | decode, encode | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) |
-| MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | Q3 | N2 |
+| MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | none listed | N2 |
 | ProRes | decode, encode | none listed | none listed | none listed | none listed | N2 |
 
 ## Findings
@@ -157,7 +157,8 @@ in software.
 - **N1. Encode on Windows hosts.** The Windows arm opens with no encoder (`open_on_rt`, `encodes:
   false`), because the runtime imports no shared Direct3D 12 texture to write an encoder's input
   through. On the lab's Windows GPU there is also nothing to encode with: the UHD 630's `vaon12`
-  lists no encoder ([devices.md](devices.md), "Which hardware").
+  lists no encoder entrypoint ([devices.md](devices.md), "Which hardware"; potluck job
+  m3-max-78560). Its decoders, and so the Windows column's cells, are the same paragraph's.
 - **N2. Mac hosts.** A Mac has no video arm. A VideoToolbox arm waits on the owner's word for a
   guest disk on the M3.
 - **N3. HEVC's range extensions profiles at 4:2:0, 8 and 10 bits, on iHD.** iHD's Main 12 decoder
@@ -172,8 +173,3 @@ in software.
     `420f`, `x420` and `xf20`);
   - those frames landed into a surface that iHD's `VAProfileHEVCMain422_10` encoder takes;
   - tests and a proof run of an arm64 guest on the Iris Xe.
-
-## Open cells
-
-- **Q3. The UHD 630's other formats.** On file is only that `vaon12` decodes H.264 and HEVC Main
-  and Main 10 there. Its VP9, AV1 and range extensions answers are not.

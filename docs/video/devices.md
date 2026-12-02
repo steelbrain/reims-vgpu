@@ -27,7 +27,11 @@ the runtime device's GPU (the LUID Vulkan answers for it) and Mesa's VA-API driv
 dma-buf: its pictures decode into shared Direct3D 12 textures, which the runtime device's GPU
 copies into the guest's planes, or their device caches; where the device imports none, they come
 back through `vaGetImage` and the CPU's copy ([vaapi.md](vaapi.md), "Loading libva"). On Intel's UHD 630 (driver 31.0.101.2145)
-`vaon12` decodes H.264 and HEVC Main and Main 10 and encodes nothing. The Windows arm answers no
+`vaon12` decodes H.264 Constrained Baseline, Main and High, HEVC Main and Main 10, and VP9 profile
+0 and profile 2 at 10 bits, all 4:2:0 and up to 8192x4352, and encodes nothing: it lists no AV1,
+no HEVC range extensions, no VP9 at 12 bits or other than 4:2:0, and no encoder entrypoint
+(**measured** with libva-utils' `vainfo -a`, Mesa 26.3.1, 2026-12-02, potluck job m3-max-78560).
+The Windows arm answers no
 encoder on any GPU, whatever `vaon12` encodes (`open_on_rt` in
 `crates/reims-vgpu/src/graphics/vaapi.rs` opens with `encodes: false`): rt imports no shared
 Direct3D 12 texture, which an encoder's input would be written through. So on a Windows host the
