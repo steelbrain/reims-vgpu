@@ -2919,6 +2919,28 @@ static int dies_case(const char *name)
 		desc.mipmapLevelCount = 2;
 		(void)[buf newTextureWithDescriptor:desc offset:0 bytesPerRow:64];
 	}
+	// linear-texture-levels: the same descriptor of 7 levels by the linear SPI.
+	if (std::strcmp(name, "linear-texture-levels") == 0) {
+		std::vector<uint8_t> memory(4096, 0);
+		RgfxBuffer *buf =
+		    [RgfxBuffer bufferOverHostMemoryWithContents:memory.data()
+		                                    regionOffset:0x10000
+		                                          length:memory.size()
+		                                         options:MTLResourceStorageModeShared
+		                                     deallocator:nil
+		                                          device:nil
+		                                      serializer:&fx.ser];
+		MTLTextureDescriptor *desc =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+		                                                       width:16
+		                                                      height:16
+		                                                   mipmapped:NO];
+		desc.mipmapLevelCount = 7;
+		(void)[(id<RgfxMetalBufferInternals>)buf newLinearTextureWithDescriptor:desc
+		                                                                 offset:0
+		                                                            bytesPerRow:64
+		                                                          bytesPerImage:0];
+	}
 	// buffer-texture-buffer-rows-0: a texture buffer of 4 RGBA32Float texels over a buffer, by the
 	// public form, with rows of 0 bytes.
 	if (std::strcmp(name, "buffer-texture-buffer-rows-0") == 0) {
@@ -3401,14 +3423,18 @@ void test_memoryless_icb_ends_the_process()
 	checkDies("icb-memoryless", "an indirect command buffer cannot be Memoryless (storageMode 3)");
 }
 
-// A texture of more than one level over a buffer's bytes (the public
-// newTextureWithDescriptor:offset:bytesPerRow:) ends the process with Metal's words, as Metal
-// does on the AMD, the Intel and the M3 GPU (docs/graphics-kext/dgpu-oracle.md, Q11).
+// A texture of more than one level over a buffer's bytes, by the public
+// newTextureWithDescriptor:offset:bytesPerRow: and by the linear SPI, ends the process with
+// Metal's words, as Metal does on the AMD, the Intel and the M3 GPU
+// (docs/graphics-kext/dgpu-oracle.md, Q11 and Q52), sending nothing.
 void test_mipmapped_buffer_texture_ends_the_process()
 {
 	checkDies("buffer-texture-levels",
 	          "_mtlValidateStrideTextureParameters: failed assertion `Texture Descriptor "
 	          "Validation\nLinear texture: cannot be mipmapped, mipmapLevelCount (2) disallowed\n'");
+	checkDies("linear-texture-levels",
+	          "_mtlValidateStrideTextureParameters: failed assertion `Texture Descriptor "
+	          "Validation\nLinear texture: cannot be mipmapped, mipmapLevelCount (7) disallowed\n'");
 }
 
 // A texture over a buffer's bytes of a type the form does not make ends the process with
