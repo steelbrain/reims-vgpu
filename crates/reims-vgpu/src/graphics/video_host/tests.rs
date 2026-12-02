@@ -817,12 +817,12 @@ fn a_stalled_landing_whose_kept_work_is_not_let_go_ends_the_process() {
     }
 }
 
-/// A copy into the output's caches that the platform makes no blit encoder for is skipped, as
-/// the decoder skips whole a pass the platform makes no encoder of: the caches keep their bytes,
-/// and the picture lands with them, its value signalled and its command buffer completing as any
-/// landed picture's, not counted as a failure to land; the next picture's copy runs as any.
+/// A copy into the output's caches that the platform makes no blit encoder for fails the
+/// picture's landing: the caches never held the picture, so its value is signalled with its
+/// command buffer failing, counted as a failure to land, and no reader is handed the caches'
+/// earlier bytes as the picture; the next picture's copy runs as any.
 #[test]
-fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_is_skipped() {
+fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_fails_the_landing() {
     use reims_vgpu_vulkan::core::testkit::Step;
     let p = FakePlatform::new();
     p.world().set_auto_complete(Some(CompleteOn::Caller));
@@ -831,18 +831,18 @@ fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_is_skipped() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     p.script().push("blitCommandEncoder", Step::Nil);
-    let skipped = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
-    assert_eq!(skipped.value, 1);
+    let unmade = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    assert_eq!(unmade.value, 1);
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
     assert!(
         p.call_log().calls_to(COPY).is_empty(),
         "no copy into the caches"
     );
     assert!(
-        skipped.landed.as_deref().is_some_and(|l| !l.failed()),
-        "its command buffer completes as any landed picture's"
+        unmade.landed.as_deref().is_some_and(Landed::failed),
+        "its command buffer completes as a picture's that did not land"
     );
-    assert_eq!(s.counts.lock().failed, 0);
+    assert_eq!(s.counts.lock().failed, 1);
 
     let next = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
     assert_eq!(next.value, 2);
@@ -853,7 +853,7 @@ fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_is_skipped() {
         "the next picture's copy"
     );
     assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
-    assert_eq!(s.counts.lock().failed, 0);
+    assert_eq!(s.counts.lock().failed, 1, "the first picture's alone");
     drop(s);
 }
 

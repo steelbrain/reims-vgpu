@@ -806,14 +806,16 @@ impl<P: Platform> Stage<P> {
     /// cache, into the cache where `into`, else out of it, on the session's queue, and waits for
     /// the copy.
     ///
-    /// **A copy into the caches the platform makes no blit encoder for** (on the rt platform, an
-    /// encoder metal2vulkan-runtime refuses, which it counts under `rt-refused-<kind>`) is
-    /// skipped, as the decoder skips whole a pass the platform makes no encoder of
-    /// (`decode::cmdbuf`'s `unmade`): the caches keep their bytes, and the picture lands with
-    /// them, its value signalled and its command buffer completing as any landed picture's. The
-    /// process's first is logged. A copy out of the caches, an encode's source, answers the
-    /// refusal as an error, which fails the frame: skipped, it would hand the encoder the staging
-    /// buffer's earlier bytes, another frame's or what the buffer held when it was made.
+    /// **A copy the platform makes no blit encoder for** (on the rt platform, an encoder
+    /// metal2vulkan-runtime refuses, which it counts under `rt-refused-<kind>`) answers an error
+    /// either way. Into the caches, the picture fails to land: the caches never held it, so a
+    /// reader would get their earlier bytes, a new output's zeros, as a picture; the landing's
+    /// failure clears the planes owed zeros, fails the command buffer that waits for the picture
+    /// and is counted as a failure to land. The process's first such copy into the caches is
+    /// logged at warn, and the rest at debug, counted (docs/conventions.md, "Each degradation is
+    /// logged once per boot, then counted"). Out of the caches, an encode's source, the frame
+    /// fails: skipped, it would hand the encoder the staging buffer's earlier bytes, another
+    /// frame's or what the buffer held when it was made.
     fn copy_with_caches(
         &mut self,
         luma: &OutputPlane<P>,
@@ -839,9 +841,8 @@ impl<P: Platform> Stage<P> {
             if into {
                 log::warn!(
                     "hardware video: the platform made no blit encoder for a picture's copy into \
-                     its device caches: the copy is skipped, and the caches keep their bytes"
+                     its device caches: the picture does not land"
                 );
-                return Ok(());
             }
             return Err(format!("the copy {way} a device cache: no blit encoder").into());
         };
