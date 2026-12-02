@@ -3611,7 +3611,7 @@ mod tests {
         };
         assert_eq!(
             encoder.encode(on, execution),
-            Ok(crate::core::platform::Encoded::RECORDED)
+            Ok(crate::core::platform::Encoded::REFUSED)
         );
         assert_eq!(
             encoder.encode(on, ComputeCmd::EndEncoding),
