@@ -225,6 +225,9 @@ fn start_video(sink: Option<&dyn FrameSink>) -> bool {
         );
         return false;
     }
+    // A modal loop of Windows' over a window lifts what its input holds as it starts.
+    #[cfg(target_os = "windows")]
+    super::super::windows::hook_messages();
     // SAFETY: SDL's video runs.
     let kind = unsafe { SDL_RegisterEvents(1) };
     WAKE.store(kind, Ordering::Release);

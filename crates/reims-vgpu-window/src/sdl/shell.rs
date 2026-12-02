@@ -128,6 +128,18 @@ pub(crate) fn each_open<R>(mut f: impl FnMut(&Shell) -> Option<R>) -> Vec<R> {
     OPEN.with(|open| open.borrow().iter().filter_map(&mut f).collect())
 }
 
+/// Runs `f` on each open window's shell, unless the shells are in use on this thread: a hook
+/// SDL calls inside a window message may run while a shell's work pumps SDL's messages
+/// (`native/windows.rs`).
+#[cfg(target_os = "windows")]
+pub(crate) fn try_each_open_mut(mut f: impl FnMut(&mut Shell)) {
+    OPEN.with(|open| {
+        if let Ok(mut open) = open.try_borrow_mut() {
+            open.iter_mut().for_each(&mut f);
+        }
+    });
+}
+
 /// The id of the window SDL calls `sdl_id`.
 fn window_of(sdl_id: u32) -> Option<u64> {
     each_open(|s| (s.sdl_id == sdl_id).then(|| s.window.id()))

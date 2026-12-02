@@ -117,6 +117,13 @@ impl Input {
         self.0.focus_lost().capture_changed
     }
 
+    /// A modal loop of Windows' started over the window ([`modal_loop_started`]): every key and
+    /// button held is lifted.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn modal_loop_started(&mut self) {
+        self.0.modal_loop_started();
+    }
+
     /// Whether input, the keyboard and the pointer, is captured.
     pub(crate) fn is_captured(&self) -> bool {
         self.0.is_captured()
@@ -143,6 +150,21 @@ impl Input {
             input::send(callbacks, event);
         });
     }
+}
+
+/// Windows started a modal loop over the window whose handle is `hwnd` (moving or sizing it, its
+/// system menu: `super::super::windows`, "Modal loops"): its input lifts every key and button
+/// held and sends their ups at once. Nothing where the windows are in use on this thread, as
+/// while a close's question shows, which lifted them as it opened.
+#[cfg(target_os = "windows")]
+pub(crate) fn modal_loop_started(hwnd: *mut std::ffi::c_void) {
+    shell::try_each_open_mut(|shell| {
+        // SAFETY: SDL's window, open, on the UI thread, which made it.
+        if !shell.closed && unsafe { super::super::windows::handle_of(shell.sdl) } == hwnd {
+            shell.input.modal_loop_started();
+            shell.flush();
+        }
+    });
 }
 
 /// SDL's sizes on screen `display` (`crate::sdl::units`).

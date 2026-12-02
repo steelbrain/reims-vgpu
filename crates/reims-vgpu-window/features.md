@@ -774,6 +774,14 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::input::closing_leaves_nothing_stuck`,
   `test: native::sdl_thread::sdl::a_close_the_person_asks_for_lifts_every_key_and_ends_capture`,
   `test: sdl::shell::a_close_sends_the_key_ups_and_ends_capture_before_it_asks`
+- On a Windows host, moving or sizing the window or opening its system menu
+  lifts every key and button held in the guest as it starts, capture kept,
+  rather than once the person lets go of the window or the menu.
+  `test: native::sdl_thread::input::a_modal_loop_s_start_leaves_nothing_stuck`,
+  `test: native::windows::moving_sizing_and_the_system_menu_start_modal_loops`,
+  `test: native::windows::the_hook_lets_sdl_handle_every_message`,
+  `manual` (on a Windows host's guest boot: hold a key in the guest, then drag
+  the title bar; the key's up reaches the guest as the drag starts)
 - Capture: a click in the image captures the keyboard and the pointer, and
   the window then grabs the keyboard, so the compositor's own shortcuts
   (Super, Alt+Tab) reach the guest, and holds the pointer over the image, as
