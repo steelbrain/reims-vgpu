@@ -6093,7 +6093,7 @@ fn a_driver_that_leaves_at_version_is_told_once_a_reset() {
 
 /// A driver of the host's version goes on after `VERSION`, its framebuffer reading
 /// `REGION_SIZE_HI` and its accelerator `REGION_SIZE_HI` too, as each one's start does
-/// (`start_order_test.sh`), and is never told as one that left, however long the refreshes run;
+/// (`start_order_test.cpp`), and is never told as one that left, however long the refreshes run;
 /// nor is a read of `VERSION` while the device is not started, as the option ROM's and Ambrosia's
 /// module's are, before their reset, nor one the host's reset of the device ends.
 #[test]

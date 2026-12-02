@@ -4,7 +4,7 @@
 //! - A kext of another wire version leaves the device at `VERSION`. Every kext since the version
 //!   check reads `MAGIC` and `VERSION` first, and on another version reads `VERSION` once more for
 //!   its log line and writes nothing; a kext of the host's version reads `REGION_SIZE_HI` right
-//!   after (`guest/kext/tests/start_order_test.sh` holds that order). The option ROM and
+//!   after (`guest/kext/tests/start_order_test.cpp` holds that order). The option ROM and
 //!   Ambrosia's module read `VERSION` before they reset the device. So a read of `VERSION` while
 //!   the device is started, which no other register access follows in [`LEFT_AFTER`], is a driver
 //!   that left at its version check ([`VersionWatch`]).
@@ -20,10 +20,9 @@ use std::time::Duration;
 /// How long after a read of `VERSION` while the device is started no other register access must
 /// come for the reader to count as a driver that left the device at its version check. A kext of
 /// the host's version touches `REGION_SIZE_HI` next, with no wait between in its start
-/// (`start_order_test.sh`): the boots measured the gap at microseconds (the `VERSION` line at
-/// info, [`VersionWatch::other_access`]). The margin is wide on purpose: a driver called old on a
-/// healthy guest is worse than none called, and the line comes a minute into a boot whose
-/// desktop takes longer to show.
+/// (`start_order_test.cpp`); each boot logs the gap at info ([`VersionWatch::other_access`]). The
+/// margin is wide on purpose: a driver called old on a healthy guest is worse than none called,
+/// and the line comes a minute into a boot whose desktop takes longer to show.
 pub(crate) const LEFT_AFTER: Duration = Duration::from_secs(60);
 
 /// The watch for a driver that leaves at `VERSION` (the module doc).
