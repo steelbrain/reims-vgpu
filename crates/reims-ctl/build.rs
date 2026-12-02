@@ -11,13 +11,18 @@
 //!   here as its Makefile builds `build/ReimsGraphics.elf`: with clang and the Makefile's
 //!   `CFLAGS`, and linked with the `LDFLAGS` by the toolchain's own lld (rust-lld, as GNU's
 //!   `ld.lld`), so the build needs clang and no lld of the host's. Where clang can't build it,
-//!   reims-ctl carries no module, says so as it builds, and refuses to start an arm64 VM.
+//!   reims-ctl carries no module, says so as it builds, and refuses to start an arm64 VM;
+//! - reims-ctl's build stamp, the commit its checkout is at (`src/build_stamp.rs`).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "src/build_stamp.rs"]
+mod build_stamp;
+
 fn main() {
+    stamp();
     let crate_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
     let out = out_dir.join("set.rs");
@@ -245,5 +250,26 @@ fn walk(root: &Path, dir: &Path, files: &mut Vec<(String, PathBuf)>) {
         } else {
             panic!("{} is neither a file nor a directory", path.display());
         }
+    }
+}
+
+/// Stamps reims-ctl with the commit its checkout is at (`src/build_stamp.rs`), as
+/// `REIMS_CTL_STAMP`, read again where the checkout's HEAD or index moves or reims-ctl's sources
+/// change.
+fn stamp() {
+    let crate_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let root = crate_dir.join("../..");
+    println!(
+        "cargo::rustc-env=REIMS_CTL_STAMP={}",
+        build_stamp::read(&root)
+    );
+    for file in build_stamp::git_files(&root) {
+        println!("cargo::rerun-if-changed={}", file.display());
+    }
+    for source in ["src", "Cargo.toml", "build.rs"] {
+        println!(
+            "cargo::rerun-if-changed={}",
+            crate_dir.join(source).display()
+        );
     }
 }

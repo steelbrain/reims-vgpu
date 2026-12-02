@@ -276,9 +276,10 @@ repeats the ones code cites.
     repeated since the last count: <n> more of <file>:<line>[ [<kind>]]
     (<target>: <the first line's message>); …` is how many lines of each
     kind the logger wrote at debug since its last such line.
-  - **The pacing line.** At a host's ask for the counts, after them, where
-    the ask before it was 2 to 60 s earlier (`reims-ctl report` asks
-    twice, 10 s apart), the library writes one line over the span
+  - **The pacing line.** At a host's ask for the counts, after them, the
+    library writes its build, `reims-vgpu: build <commit> on metal2vulkan
+    <commit>`, and, where the ask before it was 2 to 60 s earlier
+    (`reims-ctl report` asks twice, 10 s apart), one line over the span
     between the two asks (`reims_vgpu_vulkan::pacing`, whose doc says what
     each field counts and how each OS's thread times are read):
     `reims-vgpu: pacing over 10.0 s: presents 59.9/s, interval p50 16.7 ms

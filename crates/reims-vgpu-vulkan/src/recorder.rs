@@ -133,7 +133,7 @@
 //!   `<pid>.stats.txt` says what was written, every few seconds, and what the process counted by
 //!   code (a `counted <code> <n>` line for each kind, [`crate::answer::counted_kinds`]).
 //! - **Its build.** `<pid>.stats.txt` names the commit the library was built from
-//!   (`recorder_commit`, [`COMMIT`]), the device's own display library by the hex of its SHA-256
+//!   (`recorder_commit`, `crate::stamp::commit`), the device's own display library by the hex of its SHA-256
 //!   and its length (`display_library`, [`METALLIB`]), and each change to what a stream holds
 //!   that the recorder carries (a `recorder_fix` line for each of [`FIXES`]), so a recording says
 //!   which recorder made it. The stream records the display library's make as
@@ -184,14 +184,6 @@ const BUSY: Duration = Duration::from_micros(50);
 /// How often the counts are written.
 const STATS: Duration = Duration::from_secs(5);
 
-/// The commit the library was built from, which `cargo xtask dist` names for its Cargo steps in
-/// `RVG_BUILD_COMMIT` (`git rev-parse HEAD`, with `-dirty` where the tree differs from it), else
-/// `unknown`. The stats file writes it as `recorder_commit`.
-pub const COMMIT: &str = match option_env!("RVG_BUILD_COMMIT") {
-    Some(commit) => commit,
-    None => "unknown",
-};
-
 /// Each change to what a stream holds since format version 2, by name, in the order they
 /// landed, with the commit that made it. The stats file writes a `recorder_fix <name>` line for
 /// each.
@@ -236,11 +228,11 @@ pub const FIXES: &[&str] = &[
     "rt-memory",
 ];
 
-/// The stats file's lines that name the recorder's build: its commit ([`COMMIT`]), the display
+/// The stats file's lines that name the recorder's build: its commit ([`crate::stamp::commit`]), the display
 /// library the device makes ([`METALLIB`], by the hex of its SHA-256, as the `blobs` directory
 /// names a library, and its length), then one for each of [`FIXES`].
 fn write_build(out: &mut String) {
-    let _ = writeln!(out, "recorder_commit {COMMIT}");
+    let _ = writeln!(out, "recorder_commit {}", crate::stamp::commit());
     let _ = writeln!(
         out,
         "display_library {} {}",
@@ -3493,7 +3485,7 @@ mod tests {
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(
             lines.first().copied(),
-            Some(format!("recorder_commit {COMMIT}").as_str())
+            Some(format!("recorder_commit {}", crate::stamp::commit()).as_str())
         );
         let display: Vec<&str> = lines[1]
             .strip_prefix("display_library ")
@@ -3520,7 +3512,7 @@ mod tests {
         assert!(
             FIXES
                 .iter()
-                .chain([&COMMIT])
+                .chain([&crate::stamp::commit()])
                 .all(|n| !n.is_empty() && !n.contains(char::is_whitespace)),
             "{out}"
         );

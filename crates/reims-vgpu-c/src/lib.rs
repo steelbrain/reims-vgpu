@@ -30,6 +30,8 @@ pub mod window;
 
 pub mod graphics;
 
+#[cfg(test)]
+mod build_stamp;
 mod ffi;
 mod handle;
 mod sized;

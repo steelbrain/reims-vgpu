@@ -18,10 +18,19 @@ const AFTER_HELP: &str = if cfg!(windows) {
      `reims-ctl command NAME` prints the QEMU command a VM runs, for scripts of your own."
 };
 
+/// What `reims-ctl --version` says: the package's version and the build's stamp, the commit its
+/// checkout was at, `-dirty` where it had local changes (`build_stamp.rs`).
+pub const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("REIMS_CTL_STAMP"),
+    ")"
+);
+
 #[derive(Parser)]
 #[command(
     name = "reims-ctl",
-    version,
+    version = VERSION,
     about = "Create, boot and manage macOS VMs on QEMU with reims-vgpu",
     long_about = "Create, boot and manage macOS VMs on QEMU with reims-vgpu.\n\n\
         Run with no command for the interactive interface. Every option takes its value as \
@@ -202,14 +211,16 @@ buttons on the top row hold that key for the next key or click.";
 /// What `reims-ctl report --help` ends with: what the zip holds.
 fn report_help() -> String {
     format!(
-        "The zip holds system.txt, what this host is and the warnings the VM gets; \
-         vulkaninfo.txt, all vulkaninfo says about this host's Vulkan drivers and GPUs, below a \
-         line that says how it ended: its exit status, that it was stopped after {} s, or that \
-         vulkaninfo isn't installed (on Linux and on a Mac, the vulkan-tools package has it); \
-         vm.toml, the VM's settings; launch.sh, the QEMU command reims-ctl runs; state.txt, \
-         whether the VM runs and, if it does, whether its GPU wrote what it counted so far into \
-         qemu.log for the report; and logs/, the end of each of its logs, where qemu.log says \
-         which commits of reims-vgpu and metal2vulkan the VM's GPU ran on.\n\n\
+        "The zip holds system.txt, what this host is and the warnings the VM gets, starting with \
+         the commits reims-ctl, the VM's GPU library and the install were built from, and a line \
+         saying so where they differ; vulkaninfo.txt, all vulkaninfo says about this host's \
+         Vulkan drivers and GPUs, below a line that says how it ended: its exit status, that it \
+         was stopped after {} s, or that vulkaninfo isn't installed (on Linux and on a Mac, the \
+         vulkan-tools package has it); vm.toml, the VM's settings; launch.sh, the QEMU command \
+         reims-ctl runs; state.txt, whether the VM runs and, if it does, whether its GPU wrote \
+         what it counted so far into qemu.log for the report; and logs/, the end of each of its \
+         logs, where qemu.log says which commits of reims-vgpu and metal2vulkan the VM's GPU ran \
+         on.\n\n\
          For a running VM the report first watches it for {} s, so keep the slow app going \
          meanwhile. qemu.log then ends with a `reims-vgpu: pacing` line about those seconds: \
          how many frames a second the display showed and how far apart, how long the GPU worked \

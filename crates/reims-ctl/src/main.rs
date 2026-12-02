@@ -4,6 +4,8 @@
 //! command it opens its interactive interface.
 
 mod ambrosia;
+#[cfg(test)]
+mod build_stamp;
 mod cli;
 mod copy;
 mod create;

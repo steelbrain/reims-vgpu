@@ -733,9 +733,9 @@ fn a_quiesce_ahead_of_the_exit_with_nothing_to_stop_answers_true() {
 }
 
 /// The write of the counts takes no handle and writes the process's degradation counts on stderr
-/// before it returns, again only where they changed since; and the pacing line at a write from 2
-/// to 60 s after the one before it, over the span between the two, none sooner: in a child, since
-/// the counts are the process's
+/// before it returns, again only where they changed since, and the library's build line at each
+/// write; and the pacing line at a write from 2 to 60 s after the one before it, over the span
+/// between the two, none sooner: in a child, since the counts are the process's
 #[test]
 fn a_write_of_the_counts_writes_their_line_before_it_returns() {
     const CODE: &str = "test-c-api-write-counts";
@@ -775,6 +775,10 @@ fn a_write_of_the_counts_writes_their_line_before_it_returns() {
         ),
         "{stderr}"
     );
+    let builds = (stderr.lines())
+        .filter(|l| l.starts_with("reims-vgpu: build "))
+        .count();
+    assert_eq!(builds, 4, "{stderr}");
     let pacing: Vec<&str> = (stderr.lines())
         .filter(|l| l.starts_with("reims-vgpu: pacing") || l.ends_with("returned"))
         .collect();

@@ -1402,7 +1402,7 @@ pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
         target: TARGET,
         "{}",
         BuildLine {
-            commit: crate::recorder::COMMIT,
+            commit: crate::stamp::commit(),
             pin: metal2vulkan_pin(),
             shared,
             shared_flags,
@@ -1508,7 +1508,7 @@ const MANIFEST: &str = include_str!("../../../../Cargo.toml");
 
 /// The metal2vulkan commit the library is built on: the `rev` the workspace's `Cargo.toml` names
 /// for `metal2vulkan-runtime`, or `unknown` where it names none.
-fn metal2vulkan_pin() -> &'static str {
+pub(crate) fn metal2vulkan_pin() -> &'static str {
     pin_in(MANIFEST).unwrap_or("unknown")
 }
 
@@ -1522,7 +1522,7 @@ fn pin_in(manifest: &str) -> Option<&str> {
 /// The line [`open`] logs at warn once its device is made, so that a user's log at the level
 /// reims-ctl writes by default, warn, says what ran: `reims-vgpu <commit> on metal2vulkan <pin>;
 /// rt's Shared memory: type <index>, <its property flags>` ([`memory_flags`]). The commit is
-/// `crate::recorder::COMMIT` (`unknown` but in `cargo xtask dist`'s builds), the pin
+/// `crate::stamp::commit` (`unknown` but where the C API stamped it), the pin
 /// [`metal2vulkan_pin`]'s, and the type rt's `Device::memory_types().shared`, with the flags
 /// Vulkan's memory properties give it (`unlisted` where they list no such type). The log writes a
 /// warn line once per kind (`crate::core::logging`), so a later device in the same process, one
