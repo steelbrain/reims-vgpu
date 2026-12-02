@@ -41,6 +41,8 @@ mod host_memory;
 mod image;
 mod import_check;
 mod libva;
+#[cfg(any(windows, test))]
+mod lifecycle;
 mod readback;
 #[cfg(test)]
 #[cfg(unix)]
@@ -69,6 +71,8 @@ pub use caps::{
 pub use d3d11::{PlaneDraw, PlaneTargets};
 #[cfg(windows)]
 pub use d3d12::SharedTexture;
+#[cfg(windows)]
+pub use display::DecoderCache;
 pub use display::{Display, Error};
 pub use encoder::{
     EncoderCapabilities, EncoderSupport, Feature, HevcBlockSizes, HevcFeatures, InputLayout,

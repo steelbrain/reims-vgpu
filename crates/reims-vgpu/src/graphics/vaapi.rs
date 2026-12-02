@@ -382,6 +382,9 @@ pub(crate) fn open<P: Platform>(
 
 /// A GPU's VA-API video, as the graphics device sees it.
 struct VaapiVideo<P: Platform> {
+    /// Flush cached decoder cycles before the display and device are let go.
+    #[cfg(windows)]
+    _decoder_cache: reims_vgpu_video::vaapi::DecoderCache,
     display: Display,
     /// The device the sessions' events are made on.
     device: P::Device,
@@ -500,6 +503,8 @@ impl<P: Platform> VaapiVideo<P> {
         )
         .map(Arc::new);
         Ok(Self {
+            #[cfg(windows)]
+            _decoder_cache: display.cache_decoders(),
             display,
             device: device.clone_ref(),
             caps,

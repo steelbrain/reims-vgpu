@@ -822,6 +822,26 @@ test passed on the Radeon 780M (radeonsi, Mesa 26.2.6) with every
 teardown made at once, so there a teardown is a release as any other and
 no context is kept.
 
+The Windows device's video owner also keeps an idle epoch through
+`Display::cache_decoders`: at most 16 decoder contexts and a combined
+64 MiB pixel charge (16 bytes per coded pixel per pool surface, at least
+one surface per context). This charge excludes driver-internal heaps;
+it is not a VRAM limit. Deferred teardown closures have no pixel charge,
+so an epoch containing any of them is drained when no context lives.
+Exceeding either idle bound drains the whole epoch in retirement order,
+as does dropping the last cache owner once no context lives. Partial
+eviction would violate the teardown rule above. The cache guard drops
+before the device owner's display, breaking the retained config/pool
+references to that display; it has no background keepalive thread.
+
+Context creation reserves a live count before entering the driver and
+cancels it on failure. Reservation and teardown dispatch share a
+reentrant gate, including recursive config/pool releases. The accounting
+mutex is released before dispatch, and the gate before creation calls
+the driver. Earlier queued releases complete before `Display::call`
+enters `vaCreateContext`, so a new context cannot appear between an
+epoch's zero-live decision and its teardown being dispatched.
+
 **What the gate costs** is the driver's lock's: a call that waits holds
 the gate as long as the driver held its lock for it, and every other call
 on the display waits for the gate meanwhile. So the crate makes such a

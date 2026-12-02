@@ -8,6 +8,9 @@
 
 mod va;
 
+#[cfg(windows)]
+pub use va::DecoderCache;
+
 pub use va::{AV1_PROFILE0, Av1Decoder, av1_decodes_ten_bit, av1_limits};
 
 pub use va::{
