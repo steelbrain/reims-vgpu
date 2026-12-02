@@ -1077,6 +1077,9 @@ pub(crate) struct Shared<P: Platform> {
     /// the decoder counts each pin it did not keep by the kind of object ([`unkept`],
     /// [`GraphicsDecoder::set_pins_in_blocks`]).
     pins_in_blocks: AtomicBool,
+    /// Whether the Mac the device imitates for its guest makes no Shared heap, where a
+    /// `HEAP_CREATE` of one is refused unmade ([`GraphicsDecoder::set_refuses_shared_heaps`]).
+    refuses_shared_heaps: AtomicBool,
     /// Whether the guest's driver took `MANAGED_AT_COPY`, where a `Managed` buffer's pin is its
     /// CPU copy's address, which the platform keeps, or the buffer is kept where it made it
     /// ([`GraphicsDecoder::set_managed_at_copy`]).
@@ -1657,6 +1660,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             unified_memory: AtomicBool::new(false),
             max_buffer_length: AtomicU64::new(0),
             pins_in_blocks: AtomicBool::new(false),
+            refuses_shared_heaps: AtomicBool::new(false),
             managed_at_copy: AtomicBool::new(false),
             surface_views: Mutex::new(surface_pages::SurfaceViews::new(None, None)),
             views_age: OnceLock::new(),
@@ -1933,6 +1937,22 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// device places at the guest's own pick ([`unkept`]).
     pub(crate) fn set_pins_in_blocks(&self) {
         (self.shared.pins_in_blocks).store(true, Ordering::Release);
+    }
+
+    /// Tells the decoder that the Mac its device imitates for the guest makes no Shared heap (an
+    /// x86-64 guest's: `device_info::makes_shared_heaps`): set once, at the device's make. From
+    /// then a `HEAP_CREATE` of a Shared heap is refused, the platform not asked for it
+    /// ([`Self::refuses_shared_heap`]). Heaps over the guest's own memory (`HEAP_OVER_POOL`,
+    /// `HEAP_OVER_HOST_MEMORY`, `HEAP_OVER_PAGES`) are not the guest's heaps and stay made.
+    pub(crate) fn set_refuses_shared_heaps(&self) {
+        (self.shared.refuses_shared_heaps).store(true, Ordering::Release);
+    }
+
+    /// Whether a `HEAP_CREATE` of resource `options` asks a Shared heap where the device's Mac
+    /// makes none ([`Self::set_refuses_shared_heaps`]).
+    fn refuses_shared_heap(&self, options: u64) -> bool {
+        unkept::Kind::of_heap(options) == unkept::Kind::Heap
+            && (self.shared.refuses_shared_heaps).load(Ordering::Acquire)
     }
 
     /// Tells the decoder whether the guest's driver took `MANAGED_AT_COPY`
@@ -4731,6 +4751,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let Some(m) = read::<RgfxHeapCreate>(message) else {
                     return Ok(Err(DecodeError::Malformed));
                 };
+                // A Shared heap where the device's Mac makes none (an x86-64 guest's): refused
+                // unmade, as the x86 Macs' Metal ends the process at its descriptor, and the
+                // guest's bundle there before sending it (`guest/bundle/src/RgfxHeap.mm`).
+                if self.refuses_shared_heap(m.options.into()) {
+                    shared_heap_refused(m.obj_id, m.size_bytes, m.heap_type, m.options);
+                    return Ok(Err(DecodeError::Refused));
+                }
                 // A device-placed heap at a guest-picked GPU address (0 lets the
                 // host choose). Heaps over host memory land with that region's decode.
                 let pin = (m.gpu_address != 0).then_some(m.gpu_address);
@@ -7933,6 +7960,19 @@ fn heap_refused(obj_id: u64, size: u64, heap_type: i32, options: u32, gpu_addres
         target: "reims_vgpu::graphics",
         "heap {obj_id:#x} not made: the platform answered nil for {size:#x} bytes of type \
          {heap_type}, options {options:#x}, at GPU address {gpu_address:#x}"
+    );
+}
+
+/// Logs a `HEAP_CREATE` of a Shared heap refused unmade, where the Mac the device imitates for
+/// its guest makes none ([`GraphicsDecoder::set_refuses_shared_heaps`]).
+#[cold]
+#[inline(never)]
+fn shared_heap_refused(obj_id: u64, size: u64, heap_type: i32, options: u32) {
+    log::warn!(
+        target: "reims_vgpu::graphics",
+        "heap {obj_id:#x} not made: a Shared heap ({size:#x} bytes of type {heap_type}, options \
+         {options:#x}), which an x86-64 guest's Mac makes none of: its Metal ends the process at \
+         the heap's descriptor (\"Shared storage mode disallowed\"), and the platform is not asked"
     );
 }
 

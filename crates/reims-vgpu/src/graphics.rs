@@ -824,6 +824,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // among their live objects (`fault_walk`).
             fault_walk::watch::<P>(&gpu_device, decoder.table_walk());
             decoder.set_unified_memory(unified_memory);
+            // An x86-64 guest's Mac makes no Shared heap: the decoder refuses one unmade.
+            if !device_info::makes_shared_heaps(config.guest_arch) {
+                decoder.set_refuses_shared_heaps();
+            }
             if let Some(ledger) = &pool_ledger {
                 decoder.set_pool(ledger.clone());
             }

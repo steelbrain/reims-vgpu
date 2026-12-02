@@ -4972,7 +4972,13 @@ bundle's serialiser is the mirror of that decoder.
 which the host does not trust, and no guest input ends QEMU. A message the host
 cannot carry out (one shorter than its record, a span it does not cover, an
 object it does not hold or of the wrong kind, the platform refusing the create)
-is refused at its op, and nothing of it is made. A create the guest waits on (a
+is refused at its op, and nothing of it is made. So is a `HEAP_CREATE` of a
+Shared heap from an x86-64 guest, before the platform is asked for it: the x86
+Macs make none (their Metal ends the process at the heap's descriptor, "Shared
+storage mode disallowed", where the guest's bundle ends it too, sending
+nothing), and the heaps the bundle lays over its own Shared memory
+(`HEAP_OVER_POOL`, `HEAP_OVER_HOST_MEMORY`, `HEAP_OVER_PAGES`) are no such
+create. A create the guest waits on (a
 pipeline's reflection, a library create or lookup, a queue's create, a
 context's close) is answered at that op: a refused `PIPELINE_REFLECTION`, or a
 `COMPLETE` with the refusal's status, so no guest thread waits out the kext's

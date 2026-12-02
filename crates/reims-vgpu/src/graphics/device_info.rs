@@ -53,6 +53,22 @@ pub(crate) fn makes_rate_maps(identity: &IdentityCaps) -> bool {
         .is_some_and(|layers| layers >= 1)
 }
 
+/// Whether the device makes a Shared heap the guest's `newHeapWithDescriptor:` asks of it
+/// (`HEAP_CREATE` of storage mode Shared), for a guest of `guest`'s architecture: an arm64
+/// guest's yes, as an Apple silicon Mac's Metal makes one, of either heap type, with textures in
+/// it (the M3 Max, macOS 27.0.1); an x86-64 guest's no, as the x86 Macs' Metal ends the process at
+/// its descriptor, "Heap Descriptor Validation / Shared storage mode disallowed", for either heap
+/// type and with or without its validation layer (measured: the AMD Radeon Pro 5300M and the
+/// Intel UHD Graphics 630, macOS 26.7.1, potluck jobs m3-max-79571 and 79572). The guest's bundle
+/// ends an x86-64 guest's process there itself and sends nothing (`guest/bundle/src/RgfxHeap.mm`),
+/// so a `HEAP_CREATE` of a Shared heap from one is refused unmade
+/// (`GraphicsDecoder::set_refuses_shared_heaps`). The heaps the bundle lays over its own Shared
+/// memory (`HEAP_OVER_POOL`, `HEAP_OVER_HOST_MEMORY`, `HEAP_OVER_PAGES`), which hold its Shared
+/// buffers and the textures over them, are not the guest's heaps, and are made for either guest.
+pub(crate) fn makes_shared_heaps(guest: GuestArch) -> bool {
+    guest == GuestArch::Arm64
+}
+
 /// 1 when the query answered a present `true`; 0 for a present `false` or a host
 /// gap (an `Err`). A gap is never reported as support.
 fn bit(answer: &RaiseResult<bool>) -> u8 {
@@ -1255,6 +1271,14 @@ mod tests {
         assert_eq!(arm64.flags[FRAMEBUFFER_READ], 0);
 
         assert_eq!(GuestArch::default(), GuestArch::X86_64);
+    }
+
+    /// An arm64 guest's device makes the Shared heaps its guest asks, as the M3 Max does; an
+    /// x86-64 guest's none, as the AMD 5300M and the Intel 630 make none
+    #[test]
+    fn only_an_arm64_guest_s_device_makes_shared_heaps() {
+        assert!(makes_shared_heaps(GuestArch::Arm64));
+        assert!(!makes_shared_heaps(GuestArch::X86_64));
     }
 
     /// A present no reads 0, a present yes reads 1, and a platform gap (an `Err` or `None`)

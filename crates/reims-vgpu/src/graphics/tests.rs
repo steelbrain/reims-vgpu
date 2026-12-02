@@ -8723,8 +8723,18 @@ fn a_create_naming_no_function_is_counted_apart_from_a_bad_reference() {
     assert_eq!(logged("a compute pipeline create", "BadReference"), 1);
 }
 
-/// A `HEAP_CREATE` of an Automatic heap `obj_id` of 1 MiB.
+/// A `HEAP_CREATE` of a Private Automatic heap `obj_id` of 1 MiB.
 fn heap_create(obj_id: u64) -> Vec<u8> {
+    heap_create_of(obj_id, HEAP_PRIVATE)
+}
+
+/// `MTLResourceStorageModePrivate`, as a heap's resource options carry it.
+const HEAP_PRIVATE: u32 = 0x20;
+/// `MTLResourceStorageModeShared`, as a heap's resource options carry it.
+const HEAP_SHARED: u32 = 0;
+
+/// A `HEAP_CREATE` of an Automatic heap `obj_id` of 1 MiB, of resource `options`.
+fn heap_create_of(obj_id: u64, options: u32) -> Vec<u8> {
     RgfxHeapCreate {
         header: RgfxMsgHeader {
             r#type: RGFX_CMD_HEAP_CREATE,
@@ -8734,7 +8744,7 @@ fn heap_create(obj_id: u64) -> Vec<u8> {
         obj_id,
         gpu_address: 0x6_0000,
         size_bytes: 1 << 20,
-        options: 0,
+        options,
         heap_type: 0,
     }
     .as_bytes()
@@ -8795,6 +8805,37 @@ fn a_create_the_platform_refuses_makes_nothing() {
         4,
         "the heap, and the next texture, buffer and placed texture"
     );
+}
+
+/// An x86-64 guest's device makes no Shared heap a `HEAP_CREATE` asks, as the x86 Macs' Metal
+/// makes none (the AMD 5300M and the Intel 630 end the process at its descriptor): the create
+/// stands refused, and the platform is never asked for it; its Private heap is made. An arm64
+/// guest's device makes both, as the M3 Max's Metal does
+#[test]
+fn an_x86_64_guest_s_device_makes_no_shared_heap() {
+    let heaps = |guest_arch: GuestArch| {
+        let platform = Arc::new(FakePlatform::new());
+        let config = GraphicsConfig {
+            guest_arch,
+            ..GraphicsConfig::default()
+        };
+        let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+        device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+        let mut guest = Guest::new(&device);
+        guest.send(&device, heap_create_of(obj(3, 9), HEAP_SHARED));
+        guest.send(&device, heap_create_of(obj(3, 8), HEAP_PRIVATE));
+        carried_out_of(&device, &mut guest, 3);
+        let asked = (platform.call_log().calls().iter())
+            .filter(|c| c.sel == "newHeapWithDescriptor:")
+            .count();
+        (device.decoder_object_count(), asked)
+    };
+    assert_eq!(
+        heaps(GuestArch::X86_64),
+        (1, 1),
+        "the Private heap alone, the Shared one never asked"
+    );
+    assert_eq!(heaps(GuestArch::Arm64), (2, 2), "both heaps");
 }
 
 /// A `TEXTURE_VIEW` in `pixel_format` of levels `levels` and slices `slices` of texture `parent`,
