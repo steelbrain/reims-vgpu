@@ -710,7 +710,9 @@ struct FuzzSession {
 
 impl FuzzSession {
     fn next(&self) -> u64 {
-        self.values.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+        self.values
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1
     }
 }
 
