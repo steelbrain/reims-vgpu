@@ -1146,6 +1146,12 @@ struct ReadBack {
     /// The last early copy, which a download or a release of the cache nothing wrote since waits
     /// for, and a use that writes the cache waits for, until it lands.
     copy: Option<EarlyCopy>,
+    /// The early copies made since the cache's last other copy into its pages, oldest first,
+    /// those landed let go of as one is added: each with the number its writer's use was counted
+    /// under ([`Count`]), and its landing. A video op's wait takes the last behind a writer
+    /// counted before its own command buffer ([`Caches::wait_copied_out`]); each copy waits on
+    /// the GPU for the one before it, so its landing holds theirs.
+    copies: Vec<(u64, Arc<Landing>)>,
 }
 
 /// An early copy of a cache into its pages: a command buffer of the host's on the queue of the
@@ -5830,6 +5836,8 @@ impl<P: Platform> SurfaceCaches<P> {
                 let read_back = &mut cache.read_back;
                 read_back.writes = 0;
                 read_back.unread = true;
+                read_back.copies.retain(|(_, landing)| !landing.landed());
+                read_back.copies.push((c.number, Arc::clone(&landing)));
                 read_back.copy = Some(EarlyCopy {
                     queue: signals,
                     value: next,
@@ -6864,6 +6872,7 @@ impl<P: Platform> SurfaceCaches<P> {
             }
             // This copy is the cache's last: an early copy before it is waited for on the GPU.
             cache.read_back.copy = None;
+            cache.read_back.copies.clear();
             cache.out = Some(OutCopy {
                 value,
                 landing: Arc::clone(&landing),
@@ -9586,12 +9595,17 @@ impl<P: Platform> Caches<P> {
     /// pages still in flight to land ([`SurfaceCaches::early_copies`]), until `over` answers true
     /// ([`Over`]), with no lock held, woken as it lands: for work the host starts outside a
     /// command buffer that writes the cache, which a command buffer's wait does not order, so the
-    /// copy never reads what it writes. True where it landed, or the block has no cache or no
-    /// copy in flight.
-    pub(crate) fn wait_copied_out(&self, block: u64, over: Over<'_>) -> bool {
-        let landing = (self.lock().by_block.get(&block))
-            .and_then(|cache| cache.read_back.copy.as_ref())
-            .map(|copy| Arc::clone(&copy.landing));
+    /// copy never reads what it writes. The last copy behind a writer whose use was counted
+    /// before `below`, the waiting buffer's [`Begin::counted`] (`u64::MAX`: the last copy): a
+    /// writer begun after the waiting buffer may wait on the GPU for that buffer, and its copy
+    /// with it, which would land only after this wait ([`ReadBack::copies`]). True where it
+    /// landed, or the block has no cache or no such copy in flight.
+    pub(crate) fn wait_copied_out(&self, block: u64, below: u64, over: Over<'_>) -> bool {
+        let landing = (self.lock().by_block.get(&block)).and_then(|cache| {
+            (cache.read_back.copies.iter().rev())
+                .find(|&&(writer, _)| writer < below)
+                .map(|(_, landing)| Arc::clone(landing))
+        });
         landing.is_none_or(|landing| landing.wait(over))
     }
 
@@ -20209,7 +20223,9 @@ pub(super) mod tests {
         let early = events(&r.p.call_log().since(mark), SIGNAL)[1];
         let mut wait = after(std::time::Duration::from_millis(20));
         assert!(
-            !r.dec.surface_caches.wait_copied_out(BLOCK, &mut wait),
+            !r.dec
+                .surface_caches
+                .wait_copied_out(BLOCK, u64::MAX, &mut wait),
             "in flight"
         );
 
@@ -20220,7 +20236,9 @@ pub(super) mod tests {
         assert!(copies(&calls).is_empty());
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(
-            r.dec.surface_caches.wait_copied_out(BLOCK, &mut || true),
+            r.dec
+                .surface_caches
+                .wait_copied_out(BLOCK, u64::MAX, &mut || true),
             "landed"
         );
 
