@@ -13632,10 +13632,10 @@ fn vt_decoders_list_vp9_beside_the_others_where_the_caps_decode_it() {
 }
 
 /// VideoToolbox's paravirtual path lists an arm64 guest every decoder and encoder of the host's,
-/// and an x86-64 guest its AV1 and VP9 decoders alone and no encoder, so the x86-64 guest's H.264
-/// and HEVC sessions, its encodes and HEIC's tiles stay on AppleGVA's route.
+/// and an x86-64 guest none, so the x86-64 guest's kext publishes no service (`vt_features`) and
+/// its hardware video stays AppleGVA's.
 #[test]
-fn an_x86_64_guest_is_listed_the_av1_and_vp9_decoders_alone() {
+fn an_x86_64_guest_is_listed_no_paravirtual_decoder_or_encoder() {
     let decoder = |codec| paravirt::Decoder {
         codec,
         profiles: vec![0],
@@ -13658,19 +13658,8 @@ fn an_x86_64_guest_is_listed_the_av1_and_vp9_decoders_alone() {
         (decoders.clone(), encoders.clone())
     );
     let (x86_decoders, x86_encoders) = vt_lists(GuestArch::X86_64, decoders, encoders);
-    assert_eq!(
-        x86_decoders,
-        vec![decoder(paravirt::Codec::Vp9), decoder(paravirt::Codec::Av1)]
-    );
-    assert!(x86_encoders.is_empty());
-    // A host that decodes neither lists an x86-64 guest nothing, so its kext publishes no
-    // service (`vt_features`).
-    let (none, _) = vt_lists(
-        GuestArch::X86_64,
-        vec![decoder(paravirt::Codec::H264)],
-        Vec::new(),
-    );
-    assert_eq!(vt_features(&paravirt::Host::new(none)), 0);
+    assert!(x86_decoders.is_empty() && x86_encoders.is_empty());
+    assert_eq!(vt_features(&paravirt::Host::new(x86_decoders)), 0);
 }
 
 /// The pool takes as many of the addresses its config gives as the GPU's memory heaps hold,

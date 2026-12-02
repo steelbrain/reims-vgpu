@@ -4820,13 +4820,16 @@ fn vt_features(vt: &paravirt::Host) -> u64 {
 
 /// The decoders and encoders VideoToolbox's paravirtual path lists to a guest of `arch`, of the
 /// host's `decoders` and `encoders`: an arm64 guest's every one, as its hardware video takes this
-/// route alone. An x86-64 guest's AV1 and VP9 decoders alone, and no encoder: x86-64 macOS 26's
-/// VideoToolbox, where the kext publishes the service, picks the paravirtual decoder or encoder of
-/// a codec over AppleGVA's, which the device's caps serve on the vendor driver's route (H.264 and
-/// HEVC sessions, their encodes and HEIC's tiles all reached the paravirtual host on an RTX 3090
-/// and a Radeon 780M, **measured** 2026-12-02, potluck jobs m3-max-77800 and m3-max-77801), while
-/// AppleGVA decodes no AV1 and lands no VP9 picture (docs/video/devices.md, "VideoToolbox's
-/// paravirtual path on x86-64 guests").
+/// route alone. An x86-64 guest's none, so its kext publishes no service (`vt_features`) and its
+/// hardware video stays AppleGVA's. Where the service is open, x86-64 macOS 26.7.2's VideoToolbox
+/// picks a listed paravirtual decoder or encoder of a codec over AppleGVA's (H.264 and HEVC
+/// sessions, their encodes and HEIC's tiles all went to it), drops AppleGVA's H.264 decoder and
+/// encoder whatever the host lists (with AV1 and VP9 alone listed, a session requiring a hardware
+/// H.264 decoder or encoder fails −12906 or −12908), and fails every sample of a paravirtual
+/// decode or encode −19092 (a decode's first emitted frame fails the guest's
+/// `VTDecoderSessionEmitDecodedFrame`) (**measured** on an RTX 3090 and a Radeon 780M,
+/// 2026-12-02, potluck jobs m3-max-77800, m3-max-77801 and m3-max-77828; docs/video/devices.md,
+/// "VideoToolbox's paravirtual path on x86-64 guests").
 fn vt_lists(
     arch: GuestArch,
     decoders: Vec<paravirt::Decoder>,
@@ -4834,12 +4837,7 @@ fn vt_lists(
 ) -> (Vec<paravirt::Decoder>, Vec<paravirt::Encoder>) {
     match arch {
         GuestArch::Arm64 => (decoders, encoders),
-        GuestArch::X86_64 => (
-            (decoders.into_iter())
-                .filter(|d| matches!(d.codec, paravirt::Codec::Av1 | paravirt::Codec::Vp9))
-                .collect(),
-            Vec::new(),
-        ),
+        GuestArch::X86_64 => (Vec::new(), Vec::new()),
     }
 }
 
