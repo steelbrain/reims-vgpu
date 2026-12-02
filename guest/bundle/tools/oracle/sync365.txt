@@ -1,0 +1,33 @@
+# row 365: a GPU write, then the texture's synchronizeResource:, then CPU reads without a lock
+A lw A
+A gr
+A gw B
+A cr
+A sy
+A cr
+A sl 200
+A cr
+A lr
+A cr
+# a GPU write and its synchronizeResource: in one command buffer
+A lw C
+A gws D
+A cr
+A sl 200
+A cr
+A lr
+# a render pass's clear and its synchronizeResource: in one command buffer
+A lw E
+A gcs F
+A cr
+A sl 200
+A cr
+A lr
+# control: a GPU write with no synchronize, CPU reads without a lock, then a lock
+A lw G
+A gw H
+A cr
+A sl 200
+A cr
+A lr
+A cr
