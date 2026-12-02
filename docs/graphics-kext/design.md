@@ -4422,8 +4422,11 @@ it.
     (2125, 819) moved the cursor to (1062, 409) of the desktop and over
     display 1's (544, 819) to (1632, 819), and the cursor was on the
     display under the host's pointer at each of six reads, two rounds
-    across and back (**measured** 2026-12-02 on a Radeon 780M, KWin at a
-    scale of 2.1, potluck job m3-max-77828).
+    across and back; 15.8.2 moved it to the same points, and 11.7.11 to
+    the points under its own reads, (2130, 620) of display 0 to (1065,
+    310), six reads of six on each (**measured** 2026-12-02 on a Radeon
+    780M, KWin at a scale of 2.1, potluck jobs m3-max-77828, m3-max-77845
+    and m3-max-77851).
     IOHIDSystem's class lives in IOHIDFamily on those releases: a kext naming
     `com.apple.iokit.IOHIDSystem` as a library is not injected
     (m3-max-34528), one naming `com.apple.iokit.IOHIDFamily` is.
