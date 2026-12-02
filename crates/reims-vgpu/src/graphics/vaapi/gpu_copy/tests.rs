@@ -1,4 +1,6 @@
 use reims_vgpu_video::core::fourcc::FourCc;
+use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+use reims_vgpu_vulkan::core::platform::types::NsRange;
 
 use super::*;
 

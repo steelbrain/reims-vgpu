@@ -231,6 +231,83 @@ fn a_gatherer_makes_nothing_before_its_first_gather() {
     assert!(gatherer.queue.is_none() && gatherer.arguments.is_none());
 }
 
+/// A buffer of `length` bytes on `platform`'s device.
+fn fake_buffer(platform: &FakePlatform, length: u64) -> <FakePlatform as Platform>::Buffer {
+    (platform
+        .device()
+        .new_buffer_of_length(OnFault::Return, length, 0))
+    .ok()
+    .flatten()
+    .expect("the fake makes buffers")
+}
+
+/// A command of the pass that the platform refuses, recording nothing (on the rt platform,
+/// metal2vulkan-runtime's refusal, counted under its kind), gathers nothing: the gather says why,
+/// its command buffer never committed, for the picture to go the CPU's way; the next picture's
+/// pass is encoded as any.
+#[test]
+fn a_command_of_the_pass_the_platform_refuses_gathers_nothing() {
+    use reims_vgpu_vulkan::core::testkit::{CompleteOn, Step};
+    const DISPATCH: &str = "dispatchThreadgroups:threadsPerThreadgroup:";
+    let platform = FakePlatform::new();
+    platform.world().set_auto_complete(Some(CompleteOn::Caller));
+    let (source, destination) = (
+        fake_buffer(&platform, 0x10000),
+        fake_buffer(&platform, 0x3000),
+    );
+    let good = [target(0, 64, 64, 48), target(0x1000, 128, 128, 48)];
+    let planes = gathers(planar(256, 48), (64, 48), &good, 0x3000).expect("the planes");
+    let pipeline = GatherPipeline::<FakePlatform>::new(&platform.device());
+    let mut gatherer = Gatherer::new(Arc::new(pipeline));
+    platform.script().push(DISPATCH, Step::Nil);
+    assert_eq!(
+        gatherer.gather(&source, &destination, &planes),
+        Err("a plane's dispatch: refused by the platform".to_owned())
+    );
+    assert_eq!(
+        platform.call_log().count(DISPATCH),
+        1,
+        "the refused dispatch alone"
+    );
+    assert_eq!(platform.call_log().count("commit"), 0, "nothing submitted");
+
+    assert_eq!(gatherer.gather(&source, &destination, &planes), Ok(()));
+    assert_eq!(
+        platform.call_log().count(DISPATCH),
+        3,
+        "the next picture's two"
+    );
+    assert_eq!(platform.call_log().count("commit"), 1);
+}
+
+/// A new scratch's zero fill whose fill or end the platform refuses, recording nothing, commits
+/// nothing and answers refused ([`Unzeroed::Refused`]), so that its caller keeps no unzeroed
+/// scratch and asks again at the next picture; the next fill is made as any.
+#[test]
+fn a_zero_fill_the_platform_refuses_answers_refused_and_commits_nothing() {
+    use reims_vgpu_vulkan::core::testkit::{CompleteOn, Step};
+    let platform = FakePlatform::new();
+    platform.world().set_auto_complete(Some(CompleteOn::Caller));
+    let queue = platform.device().new_command_queue().expect("a queue");
+    let scratch = fake_buffer(&platform, 4096);
+    for (selector, what) in [
+        ("fillBuffer:range:value:", "the fill"),
+        ("endEncoding", "its end"),
+    ] {
+        platform.script().push(selector, Step::Nil);
+        assert_eq!(
+            zero_fill::<FakePlatform>(&queue, &scratch, 4096),
+            Err(Unzeroed::Refused(format!(
+                "the zeros: {what}: refused by the platform"
+            )))
+        );
+    }
+    assert_eq!(platform.call_log().count("commit"), 0, "nothing submitted");
+
+    assert_eq!(zero_fill::<FakePlatform>(&queue, &scratch, 4096), Ok(()));
+    assert_eq!(platform.call_log().count("commit"), 1);
+}
+
 /// `length` bytes, each a pattern of its index and `seed` that no two nearby bytes share.
 fn pattern(length: usize, seed: usize) -> Vec<u8> {
     (0..length)

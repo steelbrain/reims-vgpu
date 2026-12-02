@@ -34,7 +34,9 @@
 //!   row whose last word ends past the buffer, the driver's video processing's decline of the
 //!   scratch, a submission refused.
 //!   The device's or the driver's refusal to make the scratch, and the device's of the kernel's
-//!   pipeline, are not tried again in the session. A copy that failed once submitted is an error,
+//!   pipeline, are not tried again in the session. The platform's refusal of a command of the
+//!   scratch's zero fill (`gather::zero_fill`) declines that picture alone: no scratch is kept,
+//!   and the next picture's copy makes one again. A copy that failed once submitted is an error,
 //!   and its scratch is kept out of use while the session lives, as the GPU may read it still.
 //!
 //! Each picture copied is counted ([`COPIED_CODE`]), with the KiB of its planes' crop
@@ -52,14 +54,14 @@ use reims_vgpu_video::core::surfaces::SurfaceLayout;
 use reims_vgpu_video::vaapi::{Frame, GuestWrites, TARGET_ALIGNMENT};
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsRange};
-use reims_vgpu_vulkan::core::raise::{OnFault, Raise};
+use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
+use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
+use super::super::gather::{Unzeroed, zero_fill};
 use super::super::video_host::{BackendError, OutputPlane};
 use super::fill::{
     ARGUMENTS_APART, FillPlane, Pipeline, PlaneFill, Planes, Source, TILING_LINEAR, encode_planes,
@@ -309,8 +311,10 @@ impl<P: Platform> GpuCopier<P> for ScratchCopier<P> {
             Ok(pipeline) => pipeline,
             Err(why) => return declined(self.refused.insert(why)),
         };
-        if let Err(why) = self.scratch_for(layout) {
-            return declined(self.refused.insert(why));
+        match self.scratch_for(layout) {
+            Ok(None) => {}
+            Ok(Some(refused)) => return declined(&refused),
+            Err(why) => return declined(self.refused.insert(why)),
         }
         let Some(scratch) = self.scratch.as_ref() else {
             return declined("no scratch");
@@ -351,10 +355,11 @@ impl<P: Platform> GpuCopier<P> for ScratchCopier<P> {
 
 impl<P: Platform> ScratchCopier<P> {
     /// Makes the session's scratch for a picture laid out as `layout`, where it has none of that
-    /// layout (module doc): `Err` says why none is made.
-    fn scratch_for(&mut self, layout: ScratchLayout) -> Result<(), String> {
+    /// layout (module doc): `Ok(Some)` says why the platform refused its zeros, none kept, for the
+    /// next picture's ask to make one again; `Err` says why none is made.
+    fn scratch_for(&mut self, layout: ScratchLayout) -> Result<Option<String>, String> {
         if self.scratch.as_ref().is_some_and(|s| s.layout == layout) {
-            return Ok(());
+            return Ok(None);
         }
         self.scratch = None;
         let device = &self.pipeline.device;
@@ -376,7 +381,11 @@ impl<P: Platform> ScratchCopier<P> {
                 exported.offset
             ));
         }
-        self.zero(&buffer, layout.length)?;
+        match self.zero(&buffer, layout.length) {
+            Ok(()) => {}
+            Err(Unzeroed::Refused(why)) => return Ok(Some(format!("the scratch's {why}"))),
+            Err(Unzeroed::Failed(why)) => return Err(format!("the scratch's {why}")),
+        }
         let life = MemoryLife::new();
         let bytes = CacheBytes {
             memory: Arc::new(CacheMemory {
@@ -394,7 +403,7 @@ impl<P: Platform> ScratchCopier<P> {
             bytes,
             _life: life,
         });
-        Ok(())
+        Ok(None)
     }
 
     /// The copier's queue, made at its first use; `None` where the device makes none.
@@ -408,38 +417,11 @@ impl<P: Platform> ScratchCopier<P> {
     }
 
     /// Fills `length` bytes of a new scratch, `buffer`, with zeros and waits for it (module doc):
-    /// `Err` says why not.
-    fn zero(&mut self, buffer: &P::Buffer, length: u64) -> Result<(), String> {
-        let queue = self.queue().ok_or("no command queue")?;
-        let cb = (queue.command_buffer(OnFault::Return))
-            .map_err(|raise| format!("the scratch's zeros' command buffer: {raise}"))?
-            .ok_or("no command buffer for the scratch's zeros")?;
-        let blit = (cb.blit_encoder(OnFault::Return))
-            .map_err(|raise| format!("the scratch's zeros' blit encoder: {raise}"))?
-            .ok_or("no blit encoder for the scratch's zeros")?;
-        let fill = BlitCmd::FillBuffer {
-            buffer,
-            range: NsRange {
-                location: 0,
-                length,
-            },
-            value: 0,
-        };
-        let fault = |what: &str, raise: Raise| format!("the scratch's zeros: {what}: {raise}");
-        blit.encode(OnFault::Return, fill)
-            .map_err(|r| fault("the fill", r))?
-            .go_on();
-        (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
-            .map_err(|r| fault("its end", r))?
-            .go_on();
-        cb.commit(OnFault::Return)
-            .map_err(|r| fault("the commit", r))?;
-        (cb.wait_until_completed(OnFault::Return)).map_err(|r| fault("the wait", r))?;
-        if cb.status() != CommandBufferStatus::COMPLETED {
-            let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-            return Err(format!("the scratch's zeros failed {error}"));
-        }
-        Ok(())
+    /// `Err` says why not ([`zero_fill`]).
+    fn zero(&mut self, buffer: &P::Buffer, length: u64) -> Result<(), Unzeroed> {
+        let queue =
+            (self.queue()).ok_or_else(|| Unzeroed::Failed("no command queue".to_owned()))?;
+        zero_fill::<P>(queue, buffer, length)
     }
 
     /// Copies `fills` from `source`, the scratch, into `destinations`, the luma plane's buffer and

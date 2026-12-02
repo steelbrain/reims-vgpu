@@ -22,8 +22,10 @@
 //!   back and split by the CPU, the reason logged once a decoder: no buffer over the surface, a
 //!   crop the kernel does not write (`gather::gathers`), the driver's decline of the scratch
 //!   (rows of a width whose bytes are not whole alignments, where it writes those alone; an odd
-//!   size past the decoded picture), and a pass that failed. The device's refusal to make the
-//!   scratch, or to acquire it, ends the route for the decoder ([`Gathered::Ended`],
+//!   size past the decoded picture), a pass that failed or whose command the platform refused,
+//!   and the platform's refusal of a command of a new scratch's zero fill (`gather::zero_fill`),
+//!   which keeps no scratch, for the next picture to make one again. The device's refusal to make
+//!   the scratch, or to acquire it, ends the route for the decoder ([`Gathered::Ended`],
 //!   [`XyuvGathers::takes_pictures`]), whose later 4:4:4 surfaces are then handed with no buffer
 //!   over them.
 //!
@@ -47,7 +49,7 @@ use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
-use super::super::gather::{GatherPipeline, Gatherer, Planar, gathers};
+use super::super::gather::{GatherPipeline, Gatherer, Planar, Unzeroed, gathers};
 use super::{CacheBytes, CacheMemory, CacheOf, NAME, STORAGE_PRIVATE};
 
 /// A decoder's route for its 4:4:4 pictures by the GPU, where the display's import check passed
@@ -168,8 +170,10 @@ impl<P: Platform> XyuvGathers<P> {
         }
         let crop = (frame.width(), frame.height());
         let even = (crop.0.next_multiple_of(2), crop.1.next_multiple_of(2));
-        if let Err(why) = self.scratch_for(even) {
-            return Ok(self.end(why));
+        match self.scratch_for(even) {
+            Ok(None) => {}
+            Ok(Some(refused)) => return Ok(Gathered::Declined(refused)),
+            Err(why) => return Ok(self.end(why)),
         }
         let Some(scratch) = self.scratch.as_ref() else {
             return declined("no scratch");
@@ -225,11 +229,12 @@ impl<P: Platform> XyuvGathers<P> {
     }
 
     /// Makes the decoder's scratch for a picture of an even `size`, where it has none as large
-    /// (module doc): `Err` says why none is made.
-    fn scratch_for(&mut self, size: (u32, u32)) -> Result<(), String> {
+    /// (module doc): `Ok(Some)` says why the platform refused its zeros, none kept, for the next
+    /// picture's ask to make one again; `Err` says why none is made.
+    fn scratch_for(&mut self, size: (u32, u32)) -> Result<Option<String>, String> {
         let (pitch, rows) = scratch_shape(size);
         if (self.scratch.as_ref()).is_some_and(|s| s.pitch >= pitch && s.rows >= rows) {
-            return Ok(());
+            return Ok(None);
         }
         let (pitch, rows) = match self.scratch.take() {
             Some(kept) => (kept.pitch.max(pitch), kept.rows.max(rows)),
@@ -257,7 +262,11 @@ impl<P: Platform> XyuvGathers<P> {
                 exported.offset
             ));
         }
-        self.gatherer.zero(&buffer, length)?;
+        match self.gatherer.zero(&buffer, length) {
+            Ok(()) => {}
+            Err(Unzeroed::Refused(why)) => return Ok(Some(format!("the scratch's {why}"))),
+            Err(Unzeroed::Failed(why)) => return Err(format!("the scratch's {why}")),
+        }
         let life = MemoryLife::new();
         let bytes = CacheBytes {
             memory: Arc::new(CacheMemory {
@@ -276,7 +285,7 @@ impl<P: Platform> XyuvGathers<P> {
             bytes,
             _life: life,
         });
-        Ok(())
+        Ok(None)
     }
 }
 

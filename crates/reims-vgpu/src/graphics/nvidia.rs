@@ -85,7 +85,9 @@
 //!     past 8 bits, which the kernel does not take, the picture is read back and interleaved by
 //!     the CPU (counted as `video-pictures-cpu-converted`), the reason logged once a decoder: a
 //!     scratch the device or CUDA does not make, which the decoder does not ask again, no buffer
-//!     over the surface, a plane off a 32-bit word, the kernel's pipeline refused.
+//!     over the surface, a plane off a 32-bit word, the kernel's pipeline refused, a command of
+//!     the pass or of a new scratch's zero fill that the platform refused (`gather::zero_fill`),
+//!     which keeps no scratch, for the next picture to make one again.
 //! - **VideoToolbox's paravirtual encoders** (`encode`'s `guest`): an arm64 guest's encode, of
 //!   each codec NVENC encodes a profile of, on an NVENC encoder of its own, each source frame read
 //!   from the IOSurface its kext lent: copied by the GPU into memory NVENC reads, as an x86
@@ -126,7 +128,7 @@ use super::decode::{
     GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput, PlanePages,
 };
 use super::decode_sizes::DecodeSizes;
-use super::gather::{GatherPipeline, Gatherer, Planar, gathers};
+use super::gather::{GatherPipeline, Gatherer, Planar, Unzeroed, gathers};
 use super::video_host::{
     BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, HostDecoder, HostEncodeSession,
     HostPicture, HostVideoSession, Landing, OutputPlane, SourcePlane, picture_error,
@@ -1130,14 +1132,15 @@ impl<P: Platform> Scratch<P> {
 
 impl<P: Platform> Gathers<P> {
     /// Makes the decoder's scratch for a picture of `width` by `height`, where it has none as
-    /// large (module doc): `Err` says why none is made.
-    fn scratch_for(&mut self, (width, height): (u32, u32)) -> Result<(), String> {
+    /// large (module doc): `Ok(Some)` says why the platform refused its zeros, none kept, for the
+    /// next picture's ask to make one again; `Err` says why none is made.
+    fn scratch_for(&mut self, (width, height): (u32, u32)) -> Result<Option<String>, String> {
         let (pitch, rows) = (
             u64::from(width).next_multiple_of(SCRATCH_PITCH),
             u64::from(height),
         );
         if (self.scratch.as_ref()).is_some_and(|s| s.pitch >= pitch && s.rows >= rows) {
-            return Ok(());
+            return Ok(None);
         }
         let (pitch, rows) = match self.scratch.take() {
             Some(kept) => (kept.pitch.max(pitch), kept.rows.max(rows)),
@@ -1157,9 +1160,11 @@ impl<P: Platform> Gathers<P> {
             Ok(None) => return Err("the device makes no exportable scratch".to_owned()),
             Err(raise) => return Err(format!("an exportable scratch's make: {raise}")),
         };
-        self.gatherer
-            .zero(&buffer, length)
-            .map_err(|why| format!("the scratch's {why}"))?;
+        match self.gatherer.zero(&buffer, length) {
+            Ok(()) => {}
+            Err(Unzeroed::Refused(why)) => return Ok(Some(format!("the scratch's {why}"))),
+            Err(Unzeroed::Failed(why)) => return Err(format!("the scratch's {why}")),
+        }
         let import = Arc::new(import::<P>(&buffer, &self.gpu)?);
         self.scratch = Some(Scratch {
             buffer,
@@ -1167,7 +1172,7 @@ impl<P: Platform> Gathers<P> {
             pitch,
             rows,
         });
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -1329,9 +1334,13 @@ impl<P: Platform> NvGuestDecoder<P> {
         // What the write takes of the crop, as its read back does.
         let (_, _, crop_width, crop_height) = picture.crop();
         let crop = (size.0.min(crop_width), size.1.min(crop_height));
-        if let Err(why) = route.scratch_for(crop) {
-            self.gathers = Err(why.clone());
-            return Ok(Err(why));
+        match route.scratch_for(crop) {
+            Ok(None) => {}
+            Ok(Some(refused)) => return Ok(Err(refused)),
+            Err(why) => {
+                self.gathers = Err(why.clone());
+                return Ok(Err(why));
+            }
         }
         let Some(scratch) = &route.scratch else {
             return Ok(Err("no scratch".to_owned()));
