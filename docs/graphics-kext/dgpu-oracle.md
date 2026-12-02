@@ -2940,6 +2940,35 @@ device answering as an Apple GPU, the M3's (`RgfxUnspecialisedLinkedError`). A v
 `minLOD` other than 0 is still answered nil *(class 4)*: the wire carries no lowest level of
 detail, and the host's runtime makes no view with one.
 
+## Q53: what Metal does with an encoder of a command buffer open
+
+Probe: `oracle_cmdbuf DEVICE`, 12-02, its `evsig_open_*`, `evwait_open_*`, `schedsig_open` and
+`open_*` cases, each in a child process of its own, Metal's validation layer unset as apps run:
+the M3 Max under macOS 27.0.1 (m3-max-80519, 80630, 80653) and the AMD 5300M and the Intel 630
+under macOS 26.7.1 (m3-max-80607, 80632, 80651, each one job holding both GPUs). An encoder is
+"open" from its making to its `endEncoding`. "Ends" means a failed assertion of Metal's, SIGABRT,
+with the words given.
+
+| with an encoder open | AMD | Intel 630 | M3 |
+|---|---|---|---|
+| `encodeSignalEvent:value:`, a shared event or a plain one, with a blit, compute, render or parallel render encoder open | ends: "-[MTLIOAccelCommandBuffer encodeSignalEvent:value:]:414: failed assertion \`encodeSignalEvent:value: with uncommitted encoder'" | the same | the same, from `IOGPUMetalCommandBuffer` at :427 |
+| `encodeWaitForEvent:value:`, the same encoders | ends: "-[MTLIOAccelCommandBuffer encodeWaitForEvent:value:]:437: failed assertion \`encodeWaitForEvent:value: with uncommitted encoder'" | the same | the same, from `IOGPUMetalCommandBuffer` at :490 |
+| `encodeSignalEventScheduled:value:` (Q45), a blit encoder open | the member is not answered | the same | ends: "-[IOGPUMetalCommandBuffer encodeSignalEventScheduled:value:]:468: failed assertion \`encodeSignalEventScheduled:value: with uncommitted encoder'" |
+| `commit`, with each of the four kinds open | ends: "-[MTLIOAccelCommandBuffer validate]:208: failed assertion \`commit command buffer with uncommitted encoder'" | the same | the same, from `IOGPUMetalCommandBuffer` at :215 |
+| a blit encoder made with a blit encoder open; a compute encoder with a render encoder open | made: the buffer of two blits completes; the buffer of the compute encoder fails, `MTLCommandBufferErrorDomain` 9, "Invalid Resource (00000009:kIOAccelCommandBufferCallbackErrorInvalidResource)" | ends: "-[MTLIGAccelCommandBuffer blitCommandEncoder]:409: failed assertion \`Already have uncommitted encoder'" (`computeCommandEncoder` at :458) | ends: "-[AGXG15XFamilyCommandBuffer blitCommandEncoderCommon:]:891: failed assertion \`A command encoder is already encoding to this command buffer'" (`tryCoalescingPreviousComputeCommandEncoderWithConfig:nextEncoderClass:` at :1168) |
+| a blit, compute or render encoder let go without its end | ends: "-[_MTLCommandEncoder dealloc]:134: failed assertion \`Command encoder released without endEncoding'" | the same | the same |
+| a parallel render encoder let go without its end, then the commit | the release returns; the commit ends, in its words above | the same | the same |
+| a parallel render encoder's sub-encoder let go without its end, then the parallel encoder's end | ends at the release, in the dealloc's words | the same | ends at the parallel encoder's end, in the same words |
+| `enqueue`, `addCompletedHandler:`, `addScheduledHandler:`, `pushDebugGroup:` | return; the buffer completes once the encoder ends | the same | the same |
+
+So the three end the process at an event call, a commit and an encoder let go without its end
+with an encoder open *(class 3)*. The M3 and the Intel end it at an encoder made with another
+open, where the AMD makes it *(class 2)*.
+
+What our stack does: the bundle keeps no record of an open encoder. Each call above returns, and
+the buffer's stream reaches the host with the encoder open, or with an event's op or a second
+encoder begun inside it, which the host faults as a malformed stream (`rgfx.decode.op`).
+
 ## Not measured
 
 - Cross-process lock waits for pending GPU work: rgk-lock's `lock_probe` (x86 matches the M3,
