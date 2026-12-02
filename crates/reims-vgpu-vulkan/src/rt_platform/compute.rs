@@ -589,13 +589,13 @@ impl RtObj<RtComputeEncoder> {
 }
 
 impl ComputeEncoder<RtPlatform> for RtObj<RtComputeEncoder> {
-    /// rt's command ([`Self::send`]), whose refusal it answers nothing of.
-    fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, RtPlatform>) -> RaiseResult<()> {
+    /// rt's command ([`Self::send`]), answering whether rt recorded it: refused where it stopped,
+    /// at Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
+    fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
         let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
             let _ = on;
-            self.send(cmd).go_on();
-            Ok(())
+            Ok(self.send(cmd))
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
@@ -724,9 +724,12 @@ mod tests {
         };
         let encoder = encoder.expect("never a raise").expect("a compute encoder");
         for cmd in cmds {
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
+            assert_eq!(encoder.encode(on, cmd).map(Encoded::go_on), Ok(()));
         }
-        assert_eq!(encoder.encode(on, ComputeCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, ComputeCmd::EndEncoding),
+            Ok(Encoded::RECORDED)
+        );
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         made.status()
@@ -754,7 +757,8 @@ mod tests {
     /// hazards need and concurrent ones at their barriers, over buffers, threadgroup memory,
     /// textures and sampler states; their command buffers keep the pipeline states they set
     /// until they complete. What rt has no form of is counted as its piece, what rt refuses as
-    /// its gap by its kind, what Metal's validation stops as Metal's refusal, and the command
+    /// its gap by its kind, what Metal's validation stops as Metal's refusal, each such command
+    /// answering that it was refused and every other that it was recorded, and the command
     /// buffer still completes.
     #[test]
     fn compute_encoders_on_vulkan() {
@@ -919,8 +923,11 @@ mod tests {
         let set = ComputeCmd::SetComputePipelineState {
             state: Some(&numbered),
         };
-        assert_eq!(encoder.encode(on, set), Ok(()));
-        assert_eq!(encoder.encode(on, ComputeCmd::EndEncoding), Ok(()));
+        assert_eq!(encoder.encode(on, set), Ok(Encoded::RECORDED));
+        assert_eq!(
+            encoder.encode(on, ComputeCmd::EndEncoding),
+            Ok(Encoded::RECORDED)
+        );
         drop(numbered);
         assert_eq!(device.numbering().held(), held + 1);
         assert_eq!(made.commit(on), Ok(()));
@@ -1007,18 +1014,31 @@ mod tests {
                 },
             },
         ];
-        for cmd in cmds {
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
-        }
+        let answers: Vec<Encoded> = (cmds.into_iter())
+            .map(|cmd| encoder.encode(on, cmd).expect("never a raise"))
+            .collect();
+        // Each command answers whether rt recorded it: refused where it stopped, each stop
+        // counted below (the indirect dispatchThreads, the indirect stage-in region, the two
+        // predication starts, six of Metal's refusals and rt's own), recorded otherwise.
+        let refused = answers.iter().filter(|a| !a.recorded()).count();
+        assert_eq!(refused, 1 + 1 + 2 + 6 + 1, "{answers:?}");
+        assert_eq!(
+            (answers[0], answers[5], answers[answers.len() - 1]),
+            (Encoded::REFUSED, Encoded::RECORDED, Encoded::RECORDED),
+            "the indirect dispatchThreads, a pipeline state, the stage-in region"
+        );
         assert_eq!(encoder.encode_end_if(), Ok(false));
         assert_eq!(encoder.encode_end_while(), Ok(false));
         assert_eq!(encoder.encode_end_do_while(None, 0, 0, 0), Ok(false));
-        assert_eq!(encoder.encode(on, ComputeCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, ComputeCmd::EndEncoding),
+            Ok(Encoded::RECORDED)
+        );
         let after = ComputeCmd::SetBufferOffset {
             offset: 0,
             index: 0,
         };
-        assert_eq!(encoder.encode(on, after), Ok(()));
+        assert_eq!(encoder.encode(on, after), Ok(Encoded::REFUSED));
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         assert_eq!(made.status(), done);

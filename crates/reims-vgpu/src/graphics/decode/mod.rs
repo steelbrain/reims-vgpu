@@ -12278,7 +12278,7 @@ lacks {part}"
                 },
                 ComputeCmd::EndEncoding,
             ] {
-                enc.encode(OnFault::Return, cmd).unwrap();
+                assert!(enc.encode(OnFault::Return, cmd).unwrap().recorded());
             }
             cb.commit(OnFault::Return).unwrap();
             cb.wait_until_completed(OnFault::Return).unwrap();
@@ -12483,7 +12483,7 @@ lacks {part}"
                 },
                 ComputeCmd::EndEncoding,
             ] {
-                enc.encode(OnFault::Return, cmd).unwrap();
+                assert!(enc.encode(OnFault::Return, cmd).unwrap().recorded());
             }
             cb.commit(OnFault::Return).unwrap();
             cb.wait_until_completed(OnFault::Return).unwrap();
@@ -12600,7 +12600,7 @@ lacks {part}"
         });
         cmds.push(ComputeCmd::EndEncoding);
         for cmd in cmds {
-            e.encode(OnFault::Die, cmd).unwrap();
+            assert!(e.encode(OnFault::Die, cmd).unwrap().recorded());
         }
         cb.commit(OnFault::Die).unwrap();
         cb.wait_until_completed(OnFault::Die).unwrap();

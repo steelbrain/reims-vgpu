@@ -3119,7 +3119,12 @@ mod tests {
                 ComputeCmd::EndEncoding,
             ];
             for cmd in cmds {
-                assert_eq!(encoder.encode(on, cmd), Ok(()));
+                assert_eq!(
+                    encoder
+                        .encode(on, cmd)
+                        .map(crate::core::platform::Encoded::go_on),
+                    Ok(())
+                );
             }
             assert_eq!(commands.commit(on), Ok(()));
             assert_eq!(commands.wait_until_completed(on), Ok(()));
@@ -3370,7 +3375,12 @@ mod tests {
                 ComputeCmd::EndEncoding,
             ];
             for cmd in cmds {
-                assert_eq!(encoder.encode(on, cmd), Ok(()));
+                assert_eq!(
+                    encoder
+                        .encode(on, cmd)
+                        .map(crate::core::platform::Encoded::go_on),
+                    Ok(())
+                );
             }
             assert_eq!(made.commit(on), Ok(()));
             assert_eq!(made.wait_until_completed(on), Ok(()));
@@ -3599,8 +3609,14 @@ mod tests {
             indirect_command_buffer: &icb,
             execution_range: NsRange::new(0, 2),
         };
-        assert_eq!(encoder.encode(on, execution), Ok(()));
-        assert_eq!(encoder.encode(on, ComputeCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, execution),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(
+            encoder.encode(on, ComputeCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(commands.commit(on), Ok(()));
         assert_eq!(commands.wait_until_completed(on), Ok(()));
         assert_eq!(commands.status(), done);

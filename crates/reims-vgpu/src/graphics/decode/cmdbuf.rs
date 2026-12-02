@@ -4296,7 +4296,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         if let Some(fence) = fence {
                             self.fence_updated(enc.update_fence(ON, fence)?);
                         }
-                        enc.encode(ON, ComputeCmd::EndEncoding)?;
+                        enc.encode(ON, ComputeCmd::EndEncoding)?.go_on();
                     }
                     Some(OpenEncoder::Blit(enc)) => {
                         if let Some(fence) = fence {
@@ -4570,7 +4570,7 @@ fn event_signalled(obj_id: u64, value: u64) -> RgfxEventSignalled {
 fn end_abandoned<P: Platform>(open: OpenEncoder<P>) {
     let _ = refusing(|| match open {
         OpenEncoder::Render(enc, _) => enc.encode(ON, RenderCmd::EndEncoding).map(Encoded::go_on),
-        OpenEncoder::Compute(enc, _) => enc.encode(ON, ComputeCmd::EndEncoding),
+        OpenEncoder::Compute(enc, _) => enc.encode(ON, ComputeCmd::EndEncoding).map(Encoded::go_on),
         OpenEncoder::Blit(enc) => enc.encode(ON, BlitCmd::EndEncoding).map(Encoded::go_on),
         OpenEncoder::Video(_) | OpenEncoder::Skipped(_) => Ok(()),
     });

@@ -2081,8 +2081,14 @@ mod tests {
             offsets: &[0, 0],
             range: NsRange::new(0, 2),
         };
-        assert_eq!(compute.encode(on, bind), Ok(()));
-        assert_eq!(compute.encode(on, ComputeCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            compute.encode(on, bind),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(
+            compute.encode(on, ComputeCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(made.commit(on), Ok(()));
 
         let flights = &device.loss().flights;

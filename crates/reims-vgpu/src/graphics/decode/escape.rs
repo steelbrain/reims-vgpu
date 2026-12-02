@@ -760,7 +760,7 @@ mod tests {
                     ComputeCmd::EndEncoding,
                 ];
                 for cmd in cmds {
-                    e.encode(OnFault::Die, cmd).unwrap();
+                    e.encode(OnFault::Die, cmd).unwrap().go_on();
                 }
                 cb.commit(OnFault::Die).unwrap();
                 cb.wait_until_completed(OnFault::Die).unwrap();

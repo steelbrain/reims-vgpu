@@ -447,7 +447,8 @@ pub(crate) fn decode_op<P: Platform>(
                 objs.pipeline_bound(0);
                 return Ok(true);
             }
-            enc.encode(on, ComputeCmd::SetComputePipelineState { state })?;
+            enc.encode(on, ComputeCmd::SetComputePipelineState { state })?
+                .go_on();
             objs.pipeline_bound(m.pipeline_obj_id);
             objs.pipeline_set(false, m.pipeline_obj_id);
         }
@@ -463,7 +464,8 @@ pub(crate) fn decode_op<P: Platform>(
                     offset: m.offset,
                     index: m.index,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE => {
             let m: RgfxComputeOpSetBufferOffsetAttributeStride = body(tag, payload)?;
@@ -478,7 +480,8 @@ pub(crate) fn decode_op<P: Platform>(
                     stride: m.stride,
                     index: m.index,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_BUFFERS => {
             let m: RgfxComputeOpSetBuffers = body(tag, payload)?;
@@ -503,7 +506,8 @@ pub(crate) fn decode_op<P: Platform>(
                     offsets: offsets.as_slice(),
                     range: NsRange::new(m.location, m.length),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES => {
             let m: RgfxComputeOpSetBuffersAttributeStrides = body(tag, payload)?;
@@ -530,7 +534,8 @@ pub(crate) fn decode_op<P: Platform>(
                     strides: strides.as_slice(),
                     range: NsRange::new(m.location, m.length),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_TEXTURE => {
             let m: RgfxComputeOpSetTexture = body(tag, payload)?;
@@ -545,7 +550,8 @@ pub(crate) fn decode_op<P: Platform>(
                     texture,
                     index: m.index,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE => {
             let m: RgfxComputeOpSetVisibleFunctionTable = body(tag, payload)?;
@@ -560,7 +566,8 @@ pub(crate) fn decode_op<P: Platform>(
                     function_table,
                     buffer_index: m.index,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES => {
             let m: RgfxComputeOpSetVisibleFunctionTables = body(tag, payload)?;
@@ -584,7 +591,8 @@ pub(crate) fn decode_op<P: Platform>(
                     function_tables: function_tables.as_slice(),
                     range: NsRange::new(m.location, m.length),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_TEXTURES => {
             let m: RgfxComputeOpSetTextures = body(tag, payload)?;
@@ -607,7 +615,8 @@ pub(crate) fn decode_op<P: Platform>(
                     textures: textures.as_slice(),
                     range: NsRange::new(m.location, m.length),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_SAMPLER_STATES => {
             let m: RgfxComputeOpSetSamplerStates = body(tag, payload)?;
@@ -630,7 +639,8 @@ pub(crate) fn decode_op<P: Platform>(
                     samplers: samplers.as_slice(),
                     range: NsRange::new(m.location, m.length),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS => {
             let m: RgfxComputeOpSetSamplerStatesLodClamps = body(tag, payload)?;
@@ -663,7 +673,8 @@ pub(crate) fn decode_op<P: Platform>(
                     lod_max_clamps: lod_max.as_slice(),
                     range: NsRange::new(m.location, m.length),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH => {
             let m: RgfxComputeOpSetThreadgroupMemoryLength = body(tag, payload)?;
@@ -673,7 +684,8 @@ pub(crate) fn decode_op<P: Platform>(
                     length: m.length,
                     index: m.index,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_STAGE_IN_REGION => {
             let m: RgfxComputeOpSetStageInRegion = body(tag, payload)?;
@@ -685,7 +697,8 @@ pub(crate) fn decode_op<P: Platform>(
                         MtlSize::new(m.width, m.height, m.depth),
                     ),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_STAGE_IN_REGION_INDIRECT => {
             let m: RgfxComputeOpSetStageInRegionIndirect = body(tag, payload)?;
@@ -697,7 +710,8 @@ pub(crate) fn decode_op<P: Platform>(
                     indirect_buffer,
                     indirect_buffer_offset: m.indirect_buffer_offset,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH => {
             let m: RgfxComputeOpSetImageblockWidth = body(tag, payload)?;
@@ -707,7 +721,8 @@ pub(crate) fn decode_op<P: Platform>(
                     width: m.width,
                     height: m.height,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS => {
             let m: RgfxComputeOpDispatchThreadgroups = body(tag, payload)?;
@@ -725,7 +740,8 @@ pub(crate) fn decode_op<P: Platform>(
                         m.threads_depth,
                     ),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS_INDIRECT => {
             let m: RgfxComputeOpDispatchThreadgroupsIndirect = body(tag, payload)?;
@@ -741,7 +757,8 @@ pub(crate) fn decode_op<P: Platform>(
                         m.threads_depth,
                     ),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_DISPATCH_THREADS => {
             let m: RgfxComputeOpDispatchThreads = body(tag, payload)?;
@@ -755,7 +772,8 @@ pub(crate) fn decode_op<P: Platform>(
                         m.threads_depth,
                     ),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_DISPATCH_THREADS_INDIRECT => {
             let m: RgfxComputeOpDispatchThreadsIndirect = body(tag, payload)?;
@@ -766,7 +784,8 @@ pub(crate) fn decode_op<P: Platform>(
                     indirect_buffer,
                     indirect_buffer_offset: m.indirect_buffer_offset,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_USE_RESOURCES => {
             let m: RgfxComputeOpUseResources = body(tag, payload)?;
@@ -783,7 +802,8 @@ pub(crate) fn decode_op<P: Platform>(
                     resources: &resources,
                     usage: m.usage,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_USE_HEAPS => {
             let m: RgfxComputeOpUseHeaps = body(tag, payload)?;
@@ -797,7 +817,8 @@ pub(crate) fn decode_op<P: Platform>(
                 .iter()
                 .map(|r| refused::or_nil(objs.get_heap(r.heap_obj_id)))
                 .collect::<RaiseResult<_>>()?;
-            enc.encode(on, ComputeCmd::UseHeaps { heaps: &heaps })?;
+            enc.encode(on, ComputeCmd::UseHeaps { heaps: &heaps })?
+                .go_on();
         }
         RGFX_OP_COMPUTE_MEMORY_BARRIER_RESOURCES => {
             let m: RgfxComputeOpMemoryBarrierResources = body(tag, payload)?;
@@ -813,23 +834,25 @@ pub(crate) fn decode_op<P: Platform>(
                 ComputeCmd::MemoryBarrierWithResources {
                     resources: &resources,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE => {
             let m: RgfxComputeOpMemoryBarrierScope = body(tag, payload)?;
-            enc.encode(on, ComputeCmd::MemoryBarrierWithScope { scope: m.scope })?;
+            enc.encode(on, ComputeCmd::MemoryBarrierWithScope { scope: m.scope })?
+                .go_on();
         }
         RGFX_OP_COMPUTE_UPDATE_FENCE => {
             let m: RgfxComputeOpUpdateFence = body(tag, payload)?;
             // The fence must name an object (nil faults the stream).
             let fence = objs.require_fence(m.fence_obj_id)?;
-            enc.encode(on, ComputeCmd::UpdateFence { fence })?;
+            enc.encode(on, ComputeCmd::UpdateFence { fence })?.go_on();
         }
         RGFX_OP_COMPUTE_WAIT_FOR_FENCE => {
             let m: RgfxComputeOpWaitForFence = body(tag, payload)?;
             // The fence must name an object (nil faults the stream).
             let fence = objs.require_fence(m.fence_obj_id)?;
-            enc.encode(on, ComputeCmd::WaitForFence { fence })?;
+            enc.encode(on, ComputeCmd::WaitForFence { fence })?.go_on();
         }
         RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT => {
             let m: RgfxComputeOpExecuteCommandsIndirect = body(tag, payload)?;
@@ -843,7 +866,8 @@ pub(crate) fn decode_op<P: Platform>(
                     indirect_range_buffer: range_buffer,
                     indirect_buffer_offset: m.indirect_buffer_offset,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER => {
             let m: RgfxComputeOpExecuteCommandsInBuffer = body(tag, payload)?;
@@ -855,7 +879,8 @@ pub(crate) fn decode_op<P: Platform>(
                     indirect_command_buffer: icb,
                     execution_range: NsRange::new(m.location, m.length),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_ENCODE_START_IF => {
             let m: RgfxComputeOpEncodeStartIf = body(tag, payload)?;
@@ -876,7 +901,8 @@ pub(crate) fn decode_op<P: Platform>(
                     comparison: m.comparison,
                     reference_value: m.reference_value,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_ENCODE_START_WHILE => {
             let m: RgfxComputeOpEncodeStartWhile = body(tag, payload)?;
@@ -897,16 +923,18 @@ pub(crate) fn decode_op<P: Platform>(
                     comparison: m.comparison,
                     reference_value: m.reference_value,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_ENCODE_START_ELSE => {
-            enc.encode(on, ComputeCmd::EncodeStartElse)?;
+            enc.encode(on, ComputeCmd::EncodeStartElse)?.go_on();
         }
         RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE => {
-            enc.encode(on, ComputeCmd::EncodeStartDoWhile)?;
+            enc.encode(on, ComputeCmd::EncodeStartDoWhile)?.go_on();
         }
         RGFX_OP_COMPUTE_COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH => {
-            enc.encode(on, ComputeCmd::CompressedTextureReinterpretationFlush)?;
+            enc.encode(on, ComputeCmd::CompressedTextureReinterpretationFlush)?
+                .go_on();
         }
         _ => return Ok(false),
     }

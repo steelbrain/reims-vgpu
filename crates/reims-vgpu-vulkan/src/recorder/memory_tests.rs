@@ -208,7 +208,7 @@ fn count_on<P: Platform>(q: &P::CommandQueue, inc: &P::ComputePipeline, c: &P::B
         },
         ComputeCmd::EndEncoding,
     ] {
-        e.encode(OnFault::Return, cmd).unwrap();
+        assert!(e.encode(OnFault::Return, cmd).unwrap().recorded());
     }
     cb.commit(OnFault::Return).unwrap();
     cb.wait_until_completed(OnFault::Return).unwrap();

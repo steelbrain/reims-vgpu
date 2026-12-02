@@ -658,7 +658,7 @@ mod tests {
             },
             ComputeCmd::EndEncoding,
         ] {
-            enc.encode(OnFault::Return, cmd).unwrap();
+            enc.encode(OnFault::Return, cmd).unwrap().go_on();
         }
         cb.commit(OnFault::Return).unwrap();
         cb.wait_until_completed(OnFault::Return).unwrap();

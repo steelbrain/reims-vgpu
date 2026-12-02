@@ -381,7 +381,8 @@ impl<P: Platform> Gatherer<P> {
         };
         compute
             .encode(OnFault::Return, state)
-            .map_err(|raise| format!("its pipeline: {raise}"))?;
+            .map_err(|raise| format!("its pipeline: {raise}"))?
+            .go_on();
         for (n, plane) in planes.iter().enumerate() {
             let commands = [
                 ComputeCmd::SetBuffers {
@@ -400,11 +401,13 @@ impl<P: Platform> Gatherer<P> {
             for command in commands {
                 compute
                     .encode(OnFault::Return, command)
-                    .map_err(|raise| format!("a plane's dispatch: {raise}"))?;
+                    .map_err(|raise| format!("a plane's dispatch: {raise}"))?
+                    .go_on();
             }
         }
         (compute.encode(OnFault::Return, ComputeCmd::EndEncoding))
-            .map_err(|raise| format!("its compute end: {raise}"))?;
+            .map_err(|raise| format!("its compute end: {raise}"))?
+            .go_on();
         cb.commit(OnFault::Return)
             .map_err(|raise| format!("its commit: {raise}"))?;
         (cb.wait_until_completed(OnFault::Return)).map_err(|raise| format!("its wait: {raise}"))?;

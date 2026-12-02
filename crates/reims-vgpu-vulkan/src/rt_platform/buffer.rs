@@ -5531,9 +5531,17 @@ mod tests {
         let encoder = commands.compute_encoder(on).expect("never a raise");
         let encoder = encoder.expect("a compute encoder");
         for cmd in cmds {
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
+            assert_eq!(
+                encoder
+                    .encode(on, cmd)
+                    .map(crate::core::platform::Encoded::go_on),
+                Ok(())
+            );
         }
-        assert_eq!(encoder.encode(on, ComputeCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, ComputeCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(commands.commit(on), Ok(()));
         assert_eq!(commands.wait_until_completed(on), Ok(()));
     }

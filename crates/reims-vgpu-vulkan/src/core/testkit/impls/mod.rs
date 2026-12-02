@@ -532,6 +532,35 @@ mod tests {
         assert!(e.wait_until_signaled_value(5, 0));
     }
 
+    /// A compute command is refused, recording nothing, where the script answers nil for it, and
+    /// recorded otherwise: a dispatch and any other command alike.
+    #[test]
+    fn a_compute_command_the_script_answers_nil_is_refused() {
+        use crate::core::platform::Encoded;
+        use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
+        const DISPATCH: &str = "dispatchThreadgroups:threadsPerThreadgroup:";
+        const BARRIER: &str = "memoryBarrierWithScope:";
+        let p = FakePlatform::new();
+        let q = p.device().new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let e = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
+        let dispatch = || ComputeCmd::DispatchThreadgroups {
+            threadgroups_per_grid: MtlSize::new(1, 1, 1),
+            threads_per_threadgroup: MtlSize::new(1, 1, 1),
+        };
+        p.script().push(DISPATCH, Step::Nil);
+        assert_eq!(e.encode(OnFault::Die, dispatch()), Ok(Encoded::REFUSED));
+        assert_eq!(e.encode(OnFault::Die, dispatch()), Ok(Encoded::RECORDED));
+        p.script().push(BARRIER, Step::Nil);
+        let barrier = ComputeCmd::MemoryBarrierWithScope { scope: 1 };
+        assert_eq!(e.encode(OnFault::Die, barrier), Ok(Encoded::REFUSED));
+        assert_eq!(p.call_log().count(DISPATCH), 2, "every dispatch sent");
+        assert_eq!(
+            e.encode(OnFault::Die, ComputeCmd::EndEncoding),
+            Ok(Encoded::RECORDED)
+        );
+    }
+
     /// A no-copy buffer the device refuses, by either maker, nil or raised, drops its deallocator
     /// unrun before the make returns, on the caller's thread, as the Vulkan platform does (core's
     /// `NoCopyDeallocator`).
