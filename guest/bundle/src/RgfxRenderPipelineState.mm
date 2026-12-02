@@ -325,15 +325,14 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		return nil;
 	}
 
-	NSError *unspecialised =
-	    [RgfxFunction rgfxUnspecialisedError:descriptor.vertexFunction role:@"vertexFunction"]
-	        ?: [RgfxFunction rgfxUnspecialisedError:descriptor.fragmentFunction
-	                                           role:@"fragmentFunction"];
-	if (unspecialised != nil) {
-		if (error)
-			*error = unspecialised;
-		return nil;
-	}
+	[RgfxFunction rgfxEndAtUnspecialised:descriptor.vertexFunction
+	                                 role:@"vertexFunction"
+	                             pipeline:@"Render"
+	                               device:device];
+	[RgfxFunction rgfxEndAtUnspecialised:descriptor.fragmentFunction
+	                                 role:@"fragmentFunction"
+	                             pipeline:@"Render"
+	                               device:device];
 
 	RgfxRenderPipelineParams p = {};
 	if (!fillFunctionRef(p.vertex, descriptor.vertexFunction) ||
@@ -551,16 +550,18 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		return nil;
 	}
 
-	NSError *unspecialised =
-	    [RgfxFunction rgfxUnspecialisedError:descriptor.objectFunction role:@"objectFunction"]
-	        ?: [RgfxFunction rgfxUnspecialisedError:descriptor.meshFunction role:@"meshFunction"]
-	        ?: [RgfxFunction rgfxUnspecialisedError:descriptor.fragmentFunction
-	                                           role:@"fragmentFunction"];
-	if (unspecialised != nil) {
-		if (error)
-			*error = unspecialised;
-		return nil;
-	}
+	[RgfxFunction rgfxEndAtUnspecialised:descriptor.objectFunction
+	                                 role:@"objectFunction"
+	                             pipeline:@"Mesh Render"
+	                               device:device];
+	[RgfxFunction rgfxEndAtUnspecialised:descriptor.meshFunction
+	                                 role:@"meshFunction"
+	                             pipeline:@"Mesh Render"
+	                               device:device];
+	[RgfxFunction rgfxEndAtUnspecialised:descriptor.fragmentFunction
+	                                 role:@"fragmentFunction"
+	                             pipeline:@"Mesh Render"
+	                               device:device];
 
 	RgfxMeshRenderPipelineParams p = {};
 	id<MTLFunction> foreign = nil;

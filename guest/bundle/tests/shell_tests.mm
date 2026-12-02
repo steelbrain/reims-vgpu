@@ -2783,11 +2783,15 @@ static void rateMapDiesCase(Fixture &fx, const char *name);
 
 // The cases checkDies runs, each in a process of its own: each ends the process where it should,
 // else it answers 0, which its check fails.
+static void unspecialisedPipelineDies(Fixture &fx, const char *name); // below
+
 static int dies_case(const char *name)
 {
 	signal(SIGABRT, [](int) { _exit(kAborted); });
 	Fixture fx;
 	@autoreleasepool {
+	if (std::strncmp(name, "pipeline-unspecialised-", 23) == 0)
+		unspecialisedPipelineDies(fx, name + 23);
 	for (const SurfaceCase &c : kSurfaceCases) {
 		if (std::strcmp(name, c.name) != 0)
 			continue;
@@ -10694,12 +10698,65 @@ void test_async_creates_keep_what_they_use()
 	CHECK(weak == nil);
 }
 
+// pipeline-unspecialised-KIND: a pipeline of a function made by name that declares a required
+// constant: compute (KIND compute), render (vertex, fragment), mesh (mesh, its mesh function
+// marked so), and a binary archive's add of the compute one (archive).
+static void unspecialisedPipelineDies(Fixture &fx, const char *kind)
+{
+	const std::vector<uint8_t> bytes = metallibOf({
+	    { "vtx", 0, { { "k", 29, 0, true } } },
+	    { "frg", 1, { { "k", 29, 0, true } } },
+	    { "knl", 2, { { "k", 29, 0, true } } },
+	    { "plain_vtx", 0, {} },
+	    { "plain_frg", 1, {} },
+	});
+	uint32_t status = 0;
+	RgfxLibrary *lib = [RgfxLibrary libraryWithData:bytes.data()
+	                                        length:bytes.size()
+	                                           key:nullptr
+	                                        device:nil
+	                                    serializer:&fx.ser
+	                                        status:&status];
+	(void)nextMessage(fx.ring, RGFX_CMD_LIBRARY_CREATE);
+	NSError *err = nil;
+	if (std::strcmp(kind, "compute") == 0) {
+		(void)[RgfxComputePipelineState computePipelineStateWithFunction:[lib newFunctionWithName:@"knl"]
+		                                                          device:nil
+		                                                      serializer:&fx.ser
+		                                                           error:&err];
+	} else if (std::strcmp(kind, "vertex") == 0 || std::strcmp(kind, "fragment") == 0) {
+		const bool vertex = std::strcmp(kind, "vertex") == 0;
+		MTLRenderPipelineDescriptor *rd = [MTLRenderPipelineDescriptor new];
+		rd.vertexFunction = [lib newFunctionWithName:vertex ? @"vtx" : @"plain_vtx"];
+		rd.fragmentFunction = [lib newFunctionWithName:vertex ? @"plain_frg" : @"frg"];
+		rd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+		(void)[RgfxRenderPipelineState renderPipelineStateWithDescriptor:rd
+		                                                          device:nil
+		                                                      serializer:&fx.ser
+		                                                           error:&err];
+	} else if (std::strcmp(kind, "mesh") == 0) {
+		MTLMeshRenderPipelineDescriptor *m = meshDescriptor(meshLibrary(fx));
+		[(RgfxFunction *)m.meshFunction
+		    rgfxSetUnspecialisedConstants:[lib newFunctionWithName:@"knl"].functionConstantsDictionary];
+		(void)meshState(fx, m, &err);
+	} else if (std::strcmp(kind, "archive") == 0) {
+		RgfxBinaryArchive *archive = [RgfxBinaryArchive archiveWithDescriptor:[MTLBinaryArchiveDescriptor new]
+		                                                                device:nil
+		                                                          architecture:@"arch_a"
+		                                                                 error:&err];
+		MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
+		cd.computeFunction = [lib newFunctionWithName:@"knl"];
+		(void)[archive addComputePipelineFunctionsWithDescriptor:cd error:&err];
+	}
+}
+
 // A library's functions are specialised as Metal specialises them: a value set by name or by
 // range reaches its constant's index, an indexed value wins over a named one, values for
 // constants the function does not declare are ignored, a required constant left unset reads 0
 // and an optional one is not defined, and a value of another type than its constant's fails the
-// function with Metal's error. A function made with no values answers its constants and builds
-// no pipeline. (Metal's answers measured on macOS 27.0.1, M3 Max.)
+// function with Metal's error. A function made with no values answers its constants, and a
+// pipeline of it ends the process. (Metal's answers measured on macOS 27.0.1, M3 Max, and the
+// ends on the x86 Macs too.)
 void test_function_constants_resolve_as_metal()
 {
 	Fixture fx;
@@ -10835,25 +10892,38 @@ void test_function_constants_resolve_as_metal()
 	CHECK(table[@"tint"].index == 11 && table[@"tint"].type == MTLDataTypeFloat4 && table[@"tint"].required);
 	id<MTLFunction> plain = [lib newFunctionWithName:@"plain"];
 	CHECK(![(RgfxFunction *)plain rgfxUnspecialised] && plain.functionConstantsDictionary.count == 0);
+	// A pipeline of such a function, a binary archive's add of one among them, ends the process
+	// with Metal's words, as on the AMD 5300M, the Intel 630 and the M3 Max (oracle_aborts
+	// kernel.*, render.*, mesh.mesh and archive.kernel, dgpu-oracle.md Q52).
+	const std::string kUnspecialised =
+	    " cannot be used to build a pipeline state. Use newFunctionWithName:constantValues:... to "
+	    "get the specialized function\n'";
+	checkDies("pipeline-unspecialised-compute",
+	          ("validateWithDevice:1530: failed assertion `Compute Pipeline Descriptor "
+	           "Validation\nfunction knl" + kUnspecialised)
+	              .c_str());
+	checkDies("pipeline-unspecialised-archive",
+	          ("validateWithDevice:1530: failed assertion `Compute Pipeline Descriptor "
+	           "Validation\nfunction knl" + kUnspecialised)
+	              .c_str());
+	checkDies("pipeline-unspecialised-vertex",
+	          ("validateWithDevice:5044: failed assertion `Render Pipeline Descriptor "
+	           "Validation\nvertexFunction vtx" + kUnspecialised)
+	              .c_str());
+	checkDies("pipeline-unspecialised-fragment",
+	          ("validateWithDevice:5044: failed assertion `Render Pipeline Descriptor "
+	           "Validation\nfragmentFunction frg" + kUnspecialised)
+	              .c_str());
+	checkDies("pipeline-unspecialised-mesh",
+	          ("validateWithDevice:1884: failed assertion `Mesh Render Pipeline Descriptor "
+	           "Validation\nmeshFunction m_payload" + kUnspecialised)
+	              .c_str());
 	MTLRenderPipelineDescriptor *rd = [[MTLRenderPipelineDescriptor alloc] init];
 	rd.vertexFunction = knl;
-	rd.fragmentFunction = unspecialised;
 	rd.colorAttachments[0].pixelFormat = MTLPixelFormatR16Float;
-	err = nil;
-	CHECK([RgfxRenderPipelineState renderPipelineStateWithDescriptor:rd
-	                                                          device:nil
-	                                                      serializer:&fx.ser
-	                                                           error:&err] == nil);
-	CHECK([err.localizedDescription hasPrefix:@"fragmentFunction frg cannot be used to build a pipeline state."]);
-	err = nil;
-	CHECK([RgfxComputePipelineState computePipelineStateWithFunction:[lib newFunctionWithName:@"knl"]
-	                                                          device:nil
-	                                                      serializer:&fx.ser
-	                                                           error:&err] == nil);
-	CHECK([err.localizedDescription hasPrefix:@"function knl cannot be used to build a pipeline state."]);
 	RgfxMsgHeader h = {};
 	std::vector<uint8_t> posted;
-	CHECK(!fx.ring.next(&h, &posted)); // neither refusal posted a create
+	CHECK(!fx.ring.next(&h, &posted));
 
 	// A specialised pipeline carries its functions' records in its create's tail.
 	rd.fragmentFunction = frg;

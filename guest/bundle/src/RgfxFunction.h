@@ -198,13 +198,17 @@ typedef struct {
 - (void)rgfxSetUnspecialisedConstants:(NSDictionary<NSString *, MTLFunctionConstant *> *)declared;
 
 /// Whether the function declares constants and was made with no values for them: a pipeline of
-/// it is refused.
+/// it ends the process (rgfxEndAtUnspecialised:role:pipeline:device:).
 - (BOOL)rgfxUnspecialised;
 
-/// The refusal of a pipeline of `function` in the descriptor's `role` ("vertexFunction",
-/// "fragmentFunction", "function"), where it is an unspecialised RgfxFunction: Metal's own
-/// words at its assertion, as an NSError; nil for any other function.
-+ (nullable NSError *)rgfxUnspecialisedError:(nullable id<MTLFunction>)function role:(NSString *)role;
+/// Ends the process where `function` is an unspecialised RgfxFunction (rgfxUnspecialised), as
+/// Metal's validation of a pipeline descriptor naming it does, with its words: `pipeline` the
+/// descriptor's kind ("Compute", "Render", "Mesh Render", "Tile Render") and `role` the
+/// function's place in it ("function", "vertexFunction", ...). Any other function goes on.
++ (void)rgfxEndAtUnspecialised:(nullable id<MTLFunction>)function
+                          role:(NSString *)role
+                      pipeline:(NSString *)pipeline
+                        device:(nullable id<MTLDevice>)device;
 
 @end
 

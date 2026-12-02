@@ -529,11 +529,7 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 		                                          error:error];
 	}
 	id<MTLFunction> function = descriptor.computeFunction;
-	if (NSError *unspecialised = [RgfxFunction rgfxUnspecialisedError:function role:@"function"]) {
-		if (error)
-			*error = unspecialised;
-		return nil;
-	}
+	[RgfxFunction rgfxEndAtUnspecialised:function role:@"function" pipeline:@"Compute" device:device];
 	if (function == nil) {
 		if (error)
 			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor,

@@ -13,6 +13,7 @@
 #import "RgfxMetalError.h"
 #import "RgfxPipelineReflection.h"
 #import "RgfxReflection.h"
+#import "RgfxTexture.h"
 #include "RgfxLog.hpp"
 
 #import <objc/message.h>
@@ -256,18 +257,34 @@ bool isRendererPluginData(NSData *data)
 	return _unspecialised != nil;
 }
 
-+ (NSError *)rgfxUnspecialisedError:(id<MTLFunction>)function role:(NSString *)role
+// Metal's validation ends the process at a pipeline of such a function, a required constant's
+// or an optional one's, with these words, on the AMD 5300M, the Intel 630 and the M3 Max alike:
+// compute (by a function, by a descriptor and at a binary archive's add of one), render (its
+// vertex and its fragment function) and mesh, in validateWithDevice: at the line each names
+// (oracle_aborts kernel.*, render.*, mesh.mesh and archive.kernel, dgpu-oracle.md Q52). A tile
+// pipeline's is not measured, and ends the process in its descriptor's words.
++ (void)rgfxEndAtUnspecialised:(id<MTLFunction>)function
+                          role:(NSString *)role
+                      pipeline:(NSString *)pipeline
+                        device:(id<MTLDevice>)device
 {
 	if (![(id)function isKindOfClass:[RgfxFunction class]] ||
 	    ![(RgfxFunction *)function rgfxUnspecialised])
-		return nil;
-	// Metal asserts here (measured: macOS 27 Metal, compute and render, with or without its
-	// validation layer); the lane ends no process on its input, so the pipeline is refused.
-	NSString *what = [NSString
-	    stringWithFormat:@"%@ %@ cannot be used to build a pipeline state. Use "
-	                     @"newFunctionWithName:constantValues:... to get the specialized function",
-	                     role, function.name];
-	return RgfxMakeError(RgfxMetalErrorInvalidDescriptor, what);
+		return;
+	const bool apple = rgfxAppleGPU(device);
+	const char *where = "validateWithDevice";
+	if ([pipeline isEqualToString:@"Compute"])
+		where = apple ? "validateWithDevice:1623" : "validateWithDevice:1530";
+	else if ([pipeline isEqualToString:@"Render"])
+		where = apple ? "validateWithDevice:5101" : "validateWithDevice:5044";
+	else if ([pipeline isEqualToString:@"Mesh Render"])
+		where = apple ? "validateWithDevice:1956" : "validateWithDevice:1884";
+	RgfxMetalAssertionFailed(
+	    where, [NSString stringWithFormat:@"%@ Pipeline Descriptor Validation\n%@ %@ cannot be used "
+	                                      @"to build a pipeline state. Use "
+	                                      @"newFunctionWithName:constantValues:... to get the "
+	                                      @"specialized function\n",
+	                                      pipeline, role, function.name]);
 }
 
 // --- MTLFunction -------------------------------------------------------------
@@ -819,16 +836,23 @@ id<MTLFunction> RgfxCollectLinkedFunctions(MTLLinkedFunctions *linked, RgfxLinke
 }
 
 // Metal's answer for a linked function made with no values for the constants it declares is not
-// measured: the pipeline is refused as one of such a stage function is (rgfxUnspecialisedError),
-// which the host's platform refused before the host made each linked function with its values.
+// measured: the pipeline is refused in the words of a stage function's end
+// (rgfxEndAtUnspecialised:role:pipeline:device:), which the host's platform refused before the
+// host made each linked function with its values.
 NSError *RgfxUnspecialisedLinkedError(MTLLinkedFunctions *linked)
 {
 	if (linked == nil)
 		return nil;
 	auto first = [](NSArray<id<MTLFunction>> *functions) -> NSError * {
 		for (id<MTLFunction> fn in functions) {
-			if (NSError *refusal = [RgfxFunction rgfxUnspecialisedError:fn role:@"linked function"])
-				return refusal;
+			if ([(id)fn isKindOfClass:[RgfxFunction class]] && [(RgfxFunction *)fn rgfxUnspecialised])
+				return RgfxMakeError(
+				    RgfxMetalErrorInvalidDescriptor,
+				    [NSString stringWithFormat:@"linked function %@ cannot be used to build a "
+				                               @"pipeline state. Use "
+				                               @"newFunctionWithName:constantValues:... to get the "
+				                               @"specialized function",
+				                               fn.name]);
 		}
 		return nil;
 	};

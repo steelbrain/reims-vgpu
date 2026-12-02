@@ -313,12 +313,14 @@ bool ours(id<MTLFunction> fn)
 }
 
 // The refusal of `fn` in `role` that a pipeline create would answer too: another device's
-// function, or one made with no values for its constants.
-NSError *refusalOf(id<MTLFunction> fn, NSString *role)
+// function. One made with no values for the constants it declares ends the process, as Metal's
+// validation of the descriptor does at the add (`pipeline` its kind), as at the create.
+NSError *refusalOf(id<MTLFunction> fn, NSString *role, NSString *pipeline, id<MTLDevice> device)
 {
 	if (!ours(fn))
 		return foreignFunction(fn);
-	return [RgfxFunction rgfxUnspecialisedError:fn role:role];
+	[RgfxFunction rgfxEndAtUnspecialised:fn role:role pipeline:pipeline device:device];
+	return nil;
 }
 
 NSString *hex(const RgfxArchiveEntry &e)
@@ -509,7 +511,7 @@ RGFX_LOG_UNRECOGNIZED
 		refusal = validation(@"Compute Pipeline Descriptor Validation\ncomputeFunction must not be "
 		                     @"nil.\n");
 	else
-		refusal = refusalOf(descriptor.computeFunction, @"computeFunction");
+		refusal = refusalOf(descriptor.computeFunction, @"function", @"Compute", _device);
 	if (refusal != nil) {
 		if (error)
 			*error = refusal;
@@ -527,8 +529,8 @@ RGFX_LOG_UNRECOGNIZED
 		refusal = validation(@"Render Pipeline Descriptor Validation\nvertexFunction must not be "
 		                     @"nil.\n");
 	else
-		refusal = refusalOf(descriptor.vertexFunction, @"vertexFunction")
-		              ?: refusalOf(descriptor.fragmentFunction, @"fragmentFunction");
+		refusal = refusalOf(descriptor.vertexFunction, @"vertexFunction", @"Render", _device)
+		              ?: refusalOf(descriptor.fragmentFunction, @"fragmentFunction", @"Render", _device);
 	if (refusal != nil) {
 		if (error)
 			*error = refusal;
@@ -548,7 +550,7 @@ RGFX_LOG_UNRECOGNIZED
 		refusal = validation(@"Tile Render Pipeline Descriptor Validation\ntileFunction must not "
 		                     @"be nil\ntileFunction is associated with a different device\n");
 	else
-		refusal = refusalOf(descriptor.tileFunction, @"tileFunction");
+		refusal = refusalOf(descriptor.tileFunction, @"tileFunction", @"Tile Render", _device);
 	if (refusal != nil) {
 		if (error)
 			*error = refusal;
