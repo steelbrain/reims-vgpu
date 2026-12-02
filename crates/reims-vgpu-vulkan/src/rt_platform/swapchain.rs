@@ -1691,7 +1691,8 @@ mod tests {
             let mut blit = work.rt().blit_command_encoder().expect("a blit encoder");
             for n in 0..count {
                 let value = u8::try_from(n % 251).unwrap();
-                blit.fill_buffer(buffer.rt(), 0..FILL, value).expect("a fill");
+                blit.fill_buffer(buffer.rt(), 0..FILL, value)
+                    .expect("a fill");
             }
             blit.end_encoding();
             assert_eq!(work.commit(on), Ok(()));
