@@ -7,5 +7,6 @@
 //! wait on a [`Condvar`] goes through the runtime's clock ([`crate::core::runtime::Bell`]).
 
 pub use parking_lot::{
-    Condvar, MappedMutexGuard, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+    Condvar, MappedMutexGuard, Mutex, MutexGuard, ReentrantMutex, RwLock, RwLockReadGuard,
+    RwLockWriteGuard,
 };

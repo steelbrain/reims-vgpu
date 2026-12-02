@@ -713,7 +713,7 @@ pub(crate) struct Context {
     ended: AtomicBool,
     /// On Windows, a decoder's context's shape and the pool its decoder decodes into
     /// ([`Context::new_decoder`]): on drop the context is kept with them for a decoder of its
-    /// shape while another context lives on the display.
+    /// shape while another context lives or an owned bounded idle epoch holds it.
     #[cfg(windows)]
     decoder: Option<(ContextShape, SurfacePool)>,
 }
@@ -739,6 +739,8 @@ pub(crate) struct ContextShape {
 #[cfg(windows)]
 pub(crate) struct KeptContext {
     pub(super) shape: ContextShape,
+    /// Pixel charge at retirement, computed without the display's teardown lock.
+    pub(super) idle_bytes: u64,
     id: ffi::VAContextID,
     config: Arc<Config>,
     pub(super) pool: SurfacePool,
@@ -778,23 +780,25 @@ impl Context {
         let mut id = ffi::VA_INVALID_ID;
         let size = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
         let count = i32::try_from(render_targets.len()).unwrap_or(0);
-        check(
-            "vaCreateContext",
-            // SAFETY: `render_targets` is a valid array of its length.
-            display.call(|raw| unsafe {
-                ffi::vaCreateContext(
-                    raw,
-                    config.id,
-                    size(width),
-                    size(height),
-                    ffi::VA_PROGRESSIVE,
-                    render_targets.as_mut_ptr(),
-                    count,
-                    &mut id,
-                )
-            })?,
-        )?;
-        display.context_made();
+        display.create_context(|| {
+            check(
+                "vaCreateContext",
+                // SAFETY: `render_targets` is a valid array of its length.
+                display.call(|raw| unsafe {
+                    ffi::vaCreateContext(
+                        raw,
+                        config.id,
+                        size(width),
+                        size(height),
+                        ffi::VA_PROGRESSIVE,
+                        render_targets.as_mut_ptr(),
+                        count,
+                        &mut id,
+                    )
+                })?,
+            )?;
+            Ok(())
+        })?;
         Ok(Self {
             display: display.clone_ref(),
             id,
@@ -810,7 +814,8 @@ impl Context {
     /// pool makes no surface until a picture needs one (`SurfacePool::get`), so the context has
     /// no render targets, and a decoder whose every picture is decoded into a target over the
     /// caller's memory makes no surface at all. On Windows the context is kept on drop, with its
-    /// config and its pool, while another context lives on the display, and taken back, with
+    /// config and its pool, while another context lives or an owned bounded idle epoch holds it,
+    /// and taken back, with
     /// them, by a decoder of its shape (`ContextShape`): the same profile and attributes, the
     /// same format and size, and the same `references`, the count the picture parameters carry
     /// that the driver sizes its decoder by (H.264's `num_ref_frames`, HEVC's
@@ -887,8 +892,11 @@ impl Drop for Context {
         #[cfg(windows)]
         let pool = match self.decoder.take() {
             Some((shape, pool)) if pool.ready_to_keep() => {
+                let idle_bytes =
+                    super::held::idle_frame_bytes(shape.width, shape.height, pool.ids().len());
                 self.display.context_let_go(KeptContext {
                     shape,
+                    idle_bytes,
                     id,
                     config: Arc::clone(&self.config),
                     pool,
