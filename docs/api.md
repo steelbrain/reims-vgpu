@@ -121,7 +121,9 @@ hot-unplug, and their RAM is a shared mapping, which KSM does not merge.
   `rvg_graphics_device_mmio_write_taking` calls `route_doorbell_page` there to drop the routes
   on a doorbell page of its old context's queues, where a `DOORBELL_PAGE_BIND` write binds it to
   another context (section 5). A refused create runs its
-  tables' destroys; no other function calls back.
+  tables' destroys, and the release runs the window table's and, where it drops the last of its
+  closures, the device table's ("Callback tables and their destroys"); no other function calls
+  back.
 - **Waiting.** No function waits for the display thread or the main thread, and none but the
   release of the process's last graphics device and `rvg_quiesce_for_exit` waits for the device's
   threads: the release waits for them at most 5 s, and the quiesce at most its bound ("The
@@ -420,7 +422,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 |---|---|---|
 | `rvg_status_message` | never | nothing |
 | `rvg_graphics_device_create` | a refusal's destroys | nothing of the host's |
-| `rvg_graphics_device_release` | never | a `pool_add` or `pool_remove` the pool's thread began before the release closed the pool, at its start; the other threads end and the destroy runs afterwards |
+| `rvg_graphics_device_release` | the window table's `destroy`, on the calling thread unless a window callback runs then; the device table's where it drops the last of its closures, as for a table with no functions | a `pool_add` or `pool_remove` the pool's thread began before the release closed the pool, at its start; the other threads end and the destroy runs afterwards, but the release of the process's last device waits at most 5 s for its threads, its objects and their GPU work ("The process's exit") |
 | `rvg_quiesce_for_exit` | never | the library's calls in progress on other threads, and the GPU's work, until its bound |
 | `rvg_write_counts` | never | nothing |
 | `rvg_graphics_device_region` | never | nothing |

@@ -775,7 +775,9 @@ uint64_t rvg_graphics_device_pool_range(const RvgGraphicsDevice *device, uint64_
 // device callback still running holds the wait up, one that waits for a lock the host holds around
 // this call for the whole 5 s; past them the library keeps the GPU device for the process, and
 // logs a warning saying what held it. A device created after it runs on a new GPU device. The host
-// unmaps BAR 2 from the guest first. Calls back: never.
+// unmaps BAR 2 from the guest first. Calls back: the window table's destroy, on the calling
+// thread unless a window callback is running then, and the device table's where this call drops
+// the last of its closures, as it does for a table with no functions; no other callback.
 //
 // # Safety
 // `device` is NULL or a live graphics device handle, not used again.
