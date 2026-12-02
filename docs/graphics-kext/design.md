@@ -2305,7 +2305,7 @@ Metal:
   the version check (2026-11-01) reads `MAGIC` and `VERSION` first, and on a
   version of another build reads `VERSION` once more for its log line and
   writes nothing; a kext of the host's version reads `REGION_SIZE_HI` right
-  after (`guest/kext/tests/start_order_test.sh` holds that order in
+  after (`guest/kext/tests/start_order_test.cpp` holds that order in
   `ReimsGraphics::start` and `RgfxAccelerator::start`). The option ROM reads
   `VERSION` before it resets the device. So a read of `VERSION` while the
   device is started (`STATUS` 1, which the option ROM or Ambrosia's module
