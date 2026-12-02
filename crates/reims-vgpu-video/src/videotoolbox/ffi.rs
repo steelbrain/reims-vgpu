@@ -37,8 +37,6 @@ pub(super) type VTDecompressionSessionRef = *const c_void;
 
 /// `kCFNumberSInt32Type`.
 pub(super) const kCFNumberSInt32Type: CFIndex = 3;
-/// `kCVPixelBufferLock_ReadOnly`.
-pub(super) const kCVPixelBufferLock_ReadOnly: u64 = 1;
 /// `kCMBlockBufferAssureMemoryNowFlag`.
 pub(super) const kCMBlockBufferAssureMemoryNowFlag: u32 = 1;
 /// `kIOSurfaceLockReadOnly`.
@@ -93,7 +91,6 @@ unsafe extern "C" {
     pub(super) static kCFTypeDictionaryKeyCallBacks: CFDictionaryKeyCallBacks;
     pub(super) static kCFTypeDictionaryValueCallBacks: CFDictionaryValueCallBacks;
     pub(super) static kCFBooleanTrue: CFBooleanRef;
-    pub(super) static kCFAllocatorNull: CFAllocatorRef;
 
     pub(super) fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     pub(super) fn CFRelease(cf: CFTypeRef);
