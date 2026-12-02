@@ -217,9 +217,10 @@ std::string rgfxVendorNameOf(const char *name);
 /// "AMD - " and the host's name with the vendor words "Intel" and "NVIDIA" taken out, in any
 /// case, each with a mark directly after it ("(R)", "(TM)", "®", "™") and then one space, on
 /// every type of GPU (integrated, discrete, virtual, CPU, other): "AMD - Iris(R) Xe Graphics
-/// (RPL-P)", "AMD - GeForce RTX 3090", "AMD - AMD Radeon 780M Graphics (RADV PHOENIX)". Every
-/// other byte of the host's name is kept, its spaces too. Where the host gave no name (an empty
-/// one, or no caps), or its name holds nothing else, "AMD - reims-graphics".
+/// (RPL-P)", "AMD - GeForce RTX 3090". Where what is left begins with the word AMD, in any case
+/// and as a whole word, it is the host's name with no prefix: "AMD Radeon 780M Graphics (RADV
+/// PHOENIX)". Every other byte of the host's name is kept, its spaces too. Where the host gave no
+/// name (an empty one, or no caps), or its name holds nothing else, "AMD - reims-graphics".
 ///
 /// Apps' rules for a GPU's vendor read the name: a 3D modelling app's (read from its source)
 /// looks for "Intel", then "AMD", then "Apple" anywhere in it, and with none of them found takes

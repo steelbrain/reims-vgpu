@@ -1521,7 +1521,8 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
 
 // On an x86-64 guest the x86-64 name, the kext's `model` there (rgfxMetalNameOf): "AMD - " and the
 // host's name without "Intel" and "NVIDIA", on every type of GPU: "AMD - GeForce RTX 3090",
-// "AMD - Iris(R) Xe Graphics (RPL-P)". On an arm64 guest the host's name.
+// "AMD - Iris(R) Xe Graphics (RPL-P)", and no prefix on a name that begins with the word AMD:
+// "AMD Radeon 780M Graphics (RADV PHOENIX)". On an arm64 guest the host's name.
 - (NSString *)name
 {
 #if defined(__x86_64__)

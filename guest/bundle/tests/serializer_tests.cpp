@@ -1062,7 +1062,9 @@ void test_vendor_names()
 // every type of host GPU, integrated ones (the 780M, the Iris) among them (the owner's examples
 // first, then the hosts' names on Linux and Windows): each word in any case, with a mark directly
 // after it and one space; one taken out that leaves another, that one too; every other byte kept,
-// spaces too; "reims-graphics" after the prefix where nothing is left.
+// spaces too; "reims-graphics" after the prefix where nothing is left; no prefix where what is
+// left begins with the word AMD, in any case, as a whole word (an AMD host's name, not doubled),
+// and the prefix where AMD comes later or begins a longer word.
 const struct {
 	const char *host;
 	const char *metal;
@@ -1073,8 +1075,18 @@ const struct {
     {"Intel(R) Arc(tm) A770 Graphics (DG2)", "AMD - Arc(tm) A770 Graphics (DG2)"},
     {"Intel(R) Arc(TM) A770 Graphics", "AMD - Arc(TM) A770 Graphics"},
     {"NVIDIA GeForce RTX 3090", "AMD - GeForce RTX 3090"},
-    {"AMD Radeon 780M Graphics (RADV PHOENIX)", "AMD - AMD Radeon 780M Graphics (RADV PHOENIX)"},
-    {"AMD Radeon RX 7900 XTX (RADV NAVI31)", "AMD - AMD Radeon RX 7900 XTX (RADV NAVI31)"},
+    {"AMD Radeon 780M Graphics (RADV PHOENIX)", "AMD Radeon 780M Graphics (RADV PHOENIX)"},
+    {"AMD Radeon RX 7900 XTX (RADV NAVI31)", "AMD Radeon RX 7900 XTX (RADV NAVI31)"},
+    {"AMD Radeon RX 550 / 550 Series (RADV POLARIS12)", "AMD Radeon RX 550 / 550 Series (RADV POLARIS12)"},
+    {"AMD Radeon(TM) Graphics", "AMD Radeon(TM) Graphics"},
+    {"amd radeon", "amd radeon"},
+    {"AMD(R) X", "AMD(R) X"},
+    {"AMD", "AMD"},
+    {"NVIDIA AMD X", "AMD X"},
+    {"Radeon (AMD) Graphics", "AMD - Radeon (AMD) Graphics"},
+    {"AMDGPU X", "AMD - AMDGPU X"},
+    {"AMD2 X", "AMD - AMD2 X"},
+    {" AMD Radeon", "AMD -  AMD Radeon"},
     {"NVIDIA GeForce RTX 5080 Laptop GPU", "AMD - GeForce RTX 5080 Laptop GPU"},
     {"llvmpipe (LLVM 20.1.8, 256 bits)", "AMD - llvmpipe (LLVM 20.1.8, 256 bits)"},
     {"Apple M3 Max", "AMD - Apple M3 Max"},
