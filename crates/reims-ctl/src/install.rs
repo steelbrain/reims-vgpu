@@ -892,17 +892,22 @@ mod tests {
         // WINDOWS; what it writes to its standard output and error. Its cygpath writes /c/x/y as
         // Windows writes it, C:\x\y.
         let note = |windows: bool, env: &[(&str, &str)], bin: &str, start: &str| {
+            // The script goes to bash on its standard input, not as a `-c` argument: on Windows
+            // an argument passes through the command line's quoting, which MSYS2's bash reads
+            // back otherwise for the quotes in the installer's text.
+            let script = format!(
+                "set -euo pipefail\nwarn() {{ printf 'warning: %s\\n' \"$*\" >&2; }}\n\
+                 cygpath() {{ local p=\"${{2#/c}}\"; printf 'C:%s' \"${{p//\\//\\\\}}\"; }}\n\
+                 {functions}WINDOWS={} START_PATH=\"$1\"\ncheck_note \"$2\"\n",
+                u8::from(windows)
+            );
             let mut bash = std::process::Command::new("bash");
-            bash.arg("-c")
-                .arg(format!(
-                    "set -euo pipefail\nwarn() {{ printf 'warning: %s\\n' \"$*\" >&2; }}\n\
-                     cygpath() {{ local p=\"${{2#/c}}\"; printf 'C:%s' \"${{p//\\//\\\\}}\"; }}\n\
-                     {functions}WINDOWS={} START_PATH=\"$1\"\ncheck_note \"$2\"\n",
-                    u8::from(windows)
-                ))
-                .arg("check_note")
+            bash.arg("-s")
                 .arg(start)
                 .arg(bin)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
                 .env("HOME", "/home/u")
                 .env_remove("CARGO_HOME")
                 .env_remove("CARGO_INSTALL_ROOT")
@@ -912,7 +917,9 @@ mod tests {
             for (k, v) in env {
                 bash.env(k, v);
             }
-            let out = bash.output().unwrap();
+            let mut child = bash.spawn().unwrap();
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), script.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
             let err = String::from_utf8(out.stderr).unwrap();
             assert!(out.status.success(), "{err}");
             (String::from_utf8(out.stdout).unwrap(), err)
