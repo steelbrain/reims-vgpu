@@ -1,8 +1,10 @@
 //! VideoToolbox's paravirtual decoders on the host's hardware video ([`VtBackend`]): the backend
-//! of the decoder sessions of [`Host`](reims_vgpu_video::paravirt::Host), which an arm64 guest's
-//! VideoToolbox runs over the device's `VT_MESSAGE`s. Each session's decoder is one of the video
-//! arm's [`GuestDecoder`]s, and each of its pictures lands in the IOSurface the guest's kext lent
-//! for it ([`GuestSurface`]), through a view of the surface's guest RAM pages
+//! of the decoder sessions of [`Host`](reims_vgpu_video::paravirt::Host), which a guest's
+//! VideoToolbox runs over the device's `VT_MESSAGE`s, an arm64 guest's for each codec the host
+//! decodes and an x86-64 guest's for AV1 and VP9 alone (`vt_lists` in `graphics.rs`). Each
+//! session's decoder is one of the video arm's [`GuestDecoder`]s, and each of its pictures lands
+//! in the IOSurface the guest's kext lent for it ([`GuestSurface`]), through a view of the
+//! surface's guest RAM pages
 //! ([`LentViews::view`]), laid out as the kext read the surface ([`layout_of`]). The arm's decoder
 //! answers once the picture is there; the session then emits the frame, and lets go of the
 //! surface with a `rels`. A decoder whose 4:4:4 pictures the device's GPU writes
