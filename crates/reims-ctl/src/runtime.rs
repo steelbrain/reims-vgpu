@@ -76,12 +76,13 @@ pub fn running(vm: &Vm) -> bool {
 }
 
 /// A running VM that QEMU has paused because the host's disk is full. Each disk of a VM is
-/// QEMU's `-drive` (or `-blockdev`) on its AHCI or virtio device, whose write errors take
+/// QEMU's `-drive` (or `-blockdev`) on its AHCI, NVMe or virtio device, whose write errors take
 /// QEMU's default, `werror=enospc`: a write that fails with ENOSPC stops the VM, and any other
-/// failure goes to the guest (`blk_error_action`; QEMU's NVMe device gives the guest every
-/// failure). QEMU's file driver reports a full file system as ENOSPC on every host: file-posix
-/// on Linux and macOS, and on Windows vendor/qemu's file-win32 and its native AIO, which map
-/// `ERROR_DISK_FULL` and `ERROR_HANDLE_DISK_FULL` to it. While the VM is paused, QMP's
+/// failure goes to the guest (`blk_error_action`; vendor/qemu's NVMe device follows it for its
+/// reads, writes, write zeroes, flushes and deallocations). QEMU's file driver reports a full
+/// file system as ENOSPC on every host: file-posix on Linux and macOS, and on Windows
+/// vendor/qemu's file-win32 and its native AIO, which map `ERROR_DISK_FULL` and
+/// `ERROR_HANDLE_DISK_FULL` to it. While the VM is paused, QMP's
 /// `query-status` answers `io-error`, and `query-block` gives the disk with `io-status`
 /// `nospace` and the file QEMU writes for it. QMP's `cont` resumes the VM, and QEMU runs the
 /// failed writes again, which the guest never saw fail. Read from QEMU's code.
@@ -183,8 +184,9 @@ fn full_disk(blocks: &serde_json::Value) -> Option<DiskFull> {
 }
 
 /// How long a resume watches the VM after QMP's `cont` for QEMU to pause it again: QEMU runs
-/// the writes that failed again as the VM resumes (virtio-blk's and IDE's restart of their
-/// failed requests on the VM's state change), and pauses it again where the disk is still full.
+/// the writes that failed again as the VM resumes (virtio-blk's, IDE's and NVMe's restart of
+/// their failed requests on the VM's state change), and pauses it again where the disk is still
+/// full.
 const RESUME_WATCH: Duration = Duration::from_secs(2);
 
 /// Resumes `vm`, whatever paused it, with QMP's `cont`: where the host's disk was full
