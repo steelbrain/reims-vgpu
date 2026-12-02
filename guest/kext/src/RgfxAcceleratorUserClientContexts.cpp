@@ -80,6 +80,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 			firstUnit = openedFirst;
 			units = openedUnits;
 			hasContext = true;
+			numberHeld = true;
 			IOLockUnlock(listLock);
 			// Bound to the context before the process learns of either; a context with none
 			// rings through the doorbell call.

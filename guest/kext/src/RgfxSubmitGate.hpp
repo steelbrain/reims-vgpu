@@ -159,9 +159,11 @@ inline bool rgfxSubmitMakes(uint32_t type)
 // submitting thread was aborted, its process ending, and the client takes the create as failed),
 // or the client's context closed between the submit's check and now (`closedSince`): a create
 // posted after its context's CONTEXT_CLOSE is one the device's close never dropped. The destroy
-// follows the create on the ring, which the device carries out in order, and context ids are
-// never reused, so it drops that object alone, cancelling a compile still under way; where the
-// create came before the close after all, it finds nothing, which is no error.
+// follows the create on the ring, which the device carries out in order, and a context's number
+// is given out again only once its client is freed (RgfxContextNumbers.hpp), so no call of the
+// client's is in flight and no later context's object has the id: it drops that object alone,
+// cancelling a compile still under way; where the create came before the close after all, it
+// finds nothing, which is no error.
 inline bool rgfxSubmitDestroysBehind(uint32_t type, bool posted, bool unanswered, bool closedSince)
 {
 	return posted && rgfxSubmitMakes(type) && (unanswered || closedSince);

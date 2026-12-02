@@ -205,6 +205,9 @@ private:
 	RgfxAskGate asks;
 	bool hasContext;
 	UInt32 context;
+	// Whether the client holds its context's number (RgfxContextNumbers.hpp), from the open to
+	// its free (RgfxAccelerator::dropContextNumber).
+	bool numberHeld;
 	// The context's run of units of GPU addresses (RgfxContextSlots.hpp): its first unit and
 	// how many.
 	UInt32 firstUnit;

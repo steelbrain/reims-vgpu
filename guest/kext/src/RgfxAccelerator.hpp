@@ -469,14 +469,22 @@ public:
 	// next boot.
 	void settleBundle();
 
-	// The processes' contexts (RgfxAcceleratorContexts.cpp). A context number is handed out once
-	// (from 1); a run of units of the GPU-address space (RgfxContextSlots.hpp), `*units` from
+	// The processes' contexts (RgfxAcceleratorContexts.cpp). A context number below 2^24, in turn
+	// from 1 (RgfxContextNumbers.hpp), held until both its close is answered OK (closeContext,
+	// or a late close's answer) and its client is freed (dropContextNumber); a run of units of
+	// the GPU-address space (RgfxContextSlots.hpp), `*units` from
 	// `*first`, is held until the close: the units a context holds, or RGFX_CONTEXT_VA_SPAN's
 	// for a bundle that takes no span from the kext (`oldSpan`). WindowServer's
 	// (`windowServer`) may take the last units free. kIOReturnNoResources where no run is free,
 	// kIOReturnNotReady where the framebuffer has not started (framebufferStarted), taking none.
+	// kIOReturnNoResources too where every number is held, taking none.
 	IOReturn openContext(UInt32 *context, bool oldSpan, bool windowServer, UInt32 *first,
 	                     UInt32 *units);
+	// Drops the hold of context number `context` its client had, at the client's free: no call
+	// of the client's is in flight from then on, so none posts a message of the context, and
+	// the number is given out again once its close's hold is dropped too. Static, as the
+	// contexts' state is the kernel's, and a client is freed after the accelerator's stop too.
+	static void dropContextNumber(UInt32 context);
 	// How a context's close ended (closeContext).
 	enum CloseAnswer {
 		// Answered OK in time: the device holds nothing of the context, and every command

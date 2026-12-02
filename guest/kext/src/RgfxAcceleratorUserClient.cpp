@@ -53,6 +53,7 @@ bool RgfxAcceleratorUserClient::initWithTask(task_t owningTask, void *securityID
 	asks = {};
 	hasContext = false;
 	context = 0;
+	numberHeld = false;
 	firstUnit = 0;
 	units = 0;
 	queueCount = 0;
@@ -95,6 +96,11 @@ void RgfxAcceleratorUserClient::free()
 {
 	// Every pool block went with the release (releaseContext); any left goes out of the process.
 	closePoolBlocks();
+	// No call of the client's is in flight from here: its number may go to another process once
+	// its close is answered too.
+	if (numberHeld)
+		RgfxAccelerator::dropContextNumber(context);
+	numberHeld = false;
 	if (queueLock)
 		IOLockFree(queueLock);
 	queueLock = nullptr;

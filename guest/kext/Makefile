@@ -149,7 +149,8 @@ TESTS = $(BUILD)/tests/spans_test $(BUILD)/tests/blocks_test $(BUILD)/tests/surf
 	$(BUILD)/tests/answer_look_test $(BUILD)/tests/answer_wait_test \
 	$(BUILD)/tests/deferred_answers_test $(BUILD)/tests/shared_pipelines_test \
 	$(BUILD)/tests/video_codecs_test $(BUILD)/tests/video_codecs_arm64_test \
-	$(BUILD)/tests/ring_room_test $(BUILD)/tests/context_slots_test $(BUILD)/tests/pages_block_test \
+	$(BUILD)/tests/ring_room_test $(BUILD)/tests/context_slots_test $(BUILD)/tests/context_numbers_test \
+	$(BUILD)/tests/pages_block_test \
 	$(BUILD)/tests/close_table_test $(BUILD)/tests/ask_gate_test \
 	$(BUILD)/tests/pipe_color_test $(BUILD)/tests/id_chunks_test $(BUILD)/tests/boot_console_test \
 	$(BUILD)/tests/gamma_capability_test \

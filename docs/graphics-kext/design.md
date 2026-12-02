@@ -2946,8 +2946,13 @@ queues and nothing else, never reset or reconfigure the device.
   each, as a storm of `Doorbell` calls does.
 
 **Contexts.** Each process that opens the accelerator's user client gets a
-context from the kext: a number `c`, handed out once from 1 (its object ids are
-`c << 40` and up), and a range of GPU addresses, held until its close, from
+context from the kext: a number `c` below 2^24, in turn from 1 and round again
+(its object ids are `c << 40` and up; `guest/kext/src/RgfxContextNumbers.hpp`),
+given to another process only once its `CONTEXT_CLOSE` is answered OK and its
+user client freed, so nothing of the old context reaches the device after the
+new one's first message (a close never answered keeps it for good; every number
+held refuses the open as no free units do), and a range of GPU addresses, held
+until its close, from
 which its bundle picks every buffer's, heap's and texture's address
 (`guest/kext/src/RgfxContextSlots.hpp`). The guest's addresses are
 `[2^46, 2^47)` (`RGFX_CONTEXT_VA_BASE` to `RGFX_CONTEXT_VA_END`), which the
