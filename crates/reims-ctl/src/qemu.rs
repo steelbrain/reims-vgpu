@@ -195,33 +195,6 @@ pub fn opt(s: &str) -> String {
     s.replace(',', ",,")
 }
 
-/// Compute the qcow2 L2 cache size in MiB needed to cover the full virtual disk
-/// (`virtual_size / cluster_size * 8` bytes), clamped to `..=32 MiB`, returning `Some(mib)` only
-/// when the image needs more than QEMU's 8 MiB non-Linux default.
-fn qcow2_l2_cache_mib(path: &Path) -> Option<u64> {
-    use std::io::Read;
-    let mut hdr = [0u8; 32];
-    let mut f = std::fs::File::open(path).ok()?;
-    f.read_exact(&mut hdr).ok()?;
-    if &hdr[0..4] != b"QFI\xfb" {
-        return None;
-    }
-    let version = u32::from_be_bytes(hdr[4..8].try_into().ok()?);
-    if version < 2 || version > 3 {
-        return None;
-    }
-    let cluster_bits = u32::from_be_bytes(hdr[20..24].try_into().ok()?);
-    if !(9..=21).contains(&cluster_bits) {
-        return None;
-    }
-    let virtual_size = u64::from_be_bytes(hdr[24..32].try_into().ok()?);
-    let cluster_size = 1u64 << cluster_bits;
-    let clusters = virtual_size.div_ceil(cluster_size);
-    let l2_bytes = clusters.saturating_mul(8);
-    let mib = l2_bytes.div_ceil(1024 * 1024).min(32);
-    (mib > 8).then_some(mib)
-}
-
 fn optp(p: &Path) -> String {
     opt(&p.to_string_lossy())
 }
@@ -405,12 +378,14 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         c.disk_format.as_str(),
         optp(&vm.disk())
     );
-    // QEMU caps default qcow2 L2 cache at 8 MiB on non-Linux hosts (covering only 64 GiB at 64 KiB
-    // clusters). Size l2-cache-size to cover the image's virtual capacity (capped at 32 MiB).
-    if matches!(c.disk_format, crate::vm::ImageFormat::Qcow2) {
-        if let Some(mib) = qcow2_l2_cache_mib(&vm.disk()) {
-            disk.push_str(&format!(",l2-cache-size={mib}M"));
-        }
+    // The qcow2 image's L2 cache, its table of where each cluster is, up to 32 MiB, which maps
+    // 256 GiB of a disk of 64 KiB clusters (qemu-img's default, which a new disk has). QEMU's own
+    // limit is 32 MiB on Linux and 8 MiB elsewhere, which maps 64 GiB, half a new 128 GiB disk:
+    // on Windows a guest access whose table has left the cache reads it from the image again.
+    // QEMU takes the smaller of this and what the image's size needs (block/qcow2.c,
+    // `read_cache_sizes`), so a smaller disk keeps a smaller cache.
+    if c.disk_format == crate::vm::ImageFormat::Qcow2 {
+        disk.push_str(",l2-cache-size=32M");
     }
     // An install's flushes, which the module's doc measures, are dropped while the installer is
     // attached.
@@ -432,8 +407,9 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             "-device",
             &format!("ide-hd,bus=sata.{},drive=disk,rotation_rate=1", q.disk_port),
         ]),
-        // Pass guest TRIMs (`discard=unmap`) like NVMe and offload block handling to a dedicated
-        // iothread so disk completions do not contend with QEMU's main event loop.
+        // At the first slot no other device takes, with NVMe's `discard=unmap`, and an iothread
+        // of its own (`io0`), which runs the disk's requests and their completions outside QEMU's
+        // main loop.
         DiskController::Virtio => push(&[
             "-object",
             "iothread,id=io0",
@@ -1276,7 +1252,7 @@ pub(crate) mod tests {
             "-device",
             "ide-hd,bus=sata.2,drive=opencore,bootindex=1",
             "-drive",
-            "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2",
+            "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M",
             "-device",
             "ide-hd,bus=sata.3,drive=disk,rotation_rate=1",
             "-netdev",
@@ -1365,7 +1341,7 @@ pub(crate) mod tests {
             &["-device", "ide-hd,bus=sata.2,drive=opencore,bootindex=1"],
             &[
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2",
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M",
                 "-device",
                 "ide-hd,bus=sata.3,drive=disk,rotation_rate=1",
             ],
@@ -1807,7 +1783,7 @@ pub(crate) mod tests {
             &a,
             &[
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,discard=unmap",
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,discard=unmap",
                 "-device",
                 "nvme,drive=disk,serial=reims-ctl,addr=0xa",
             ]
@@ -1835,7 +1811,7 @@ pub(crate) mod tests {
                 "-object",
                 "iothread,id=io0",
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,discard=unmap",
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,discard=unmap",
                 "-device",
                 "virtio-blk-pci,drive=disk,iothread=io0,addr=0x6",
             ]
@@ -1865,11 +1841,43 @@ pub(crate) mod tests {
                 "-object",
                 "iothread,id=io0",
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,cache.no-flush=on,discard=unmap",
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,cache.no-flush=on,discard=unmap",
                 "-device",
                 "virtio-blk-pci,drive=disk,iothread=io0,addr=0x6",
             ]
         ));
+    }
+
+    /// A qcow2 system disk's L2 cache may grow to 32 MiB on every host and controller, the image
+    /// read by no one but QEMU; a raw disk, which has no L2 tables, takes no such option, which
+    /// QEMU's raw driver would refuse.
+    #[test]
+    fn a_qcow2_disk_has_an_l2_cache_of_up_to_32_mib() {
+        let windows = Host {
+            os: Os::Windows,
+            arch: crate::host::Arch::X86_64,
+        };
+        for controller in [
+            DiskController::Ahci,
+            DiskController::Nvme,
+            DiskController::Virtio,
+        ] {
+            for host in [linux(), windows] {
+                let mut vm = q35_vm();
+                vm.config.q35.as_mut().unwrap().disk_controller = controller;
+                let a = invocation(&vm, &ctx(host)).unwrap().args;
+                let disk: Vec<&String> = a.iter().filter(|x| x.starts_with("id=disk,")).collect();
+                assert_eq!(disk.len(), 1, "{a:?}");
+                assert!(
+                    disk[0].contains(",format=qcow2,") && disk[0].contains(",l2-cache-size=32M"),
+                    "{a:?}"
+                );
+                vm.config.disk = "disk.img".into();
+                vm.config.disk_format = ImageFormat::Raw;
+                let a = invocation(&vm, &ctx(host)).unwrap().args;
+                assert!(!a.iter().any(|x| x.contains("l2-cache-size")), "{a:?}");
+            }
+        }
     }
 
     /// The system disk drops the guest's flushes while the installer is attached, on SATA and on
@@ -1882,7 +1890,7 @@ pub(crate) mod tests {
             &a,
             &[
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2"
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M"
             ]
         ));
         assert!(!a.iter().any(|x| x.contains("no-flush")), "{a:?}");
@@ -1892,7 +1900,7 @@ pub(crate) mod tests {
             &a,
             &[
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,cache.no-flush=on"
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,cache.no-flush=on"
             ]
         ));
         // Only the system disk: the installer's overlay and OpenCore's image keep theirs.
@@ -1907,7 +1915,7 @@ pub(crate) mod tests {
             &a,
             &[
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,cache.no-flush=on,\
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,cache.no-flush=on,\
                  discard=unmap"
             ]
         ));

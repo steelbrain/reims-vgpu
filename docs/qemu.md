@@ -1027,8 +1027,12 @@ without one and wrote 14 MiB.
 
 `reims-ctl` gives a VM its system disk as an image file in the VM's
 directory (qcow2 for a new disk), on QEMU's defaults (`cache=writeback`,
-`aio=threads`), on AHCI unless the VM's settings choose NVMe, which adds
-`discard=unmap`, or virtio. On AHCI
+`aio=threads`) but for a qcow2 image's L2 cache, which may grow to 32 MiB
+(`l2-cache-size=32M`: QEMU's own limit on Linux, and 8 MiB on Windows,
+which maps 64 GiB of a disk of 64 KiB clusters, half a new disk; QEMU
+keeps it to what the image's size needs). It is on AHCI unless the VM's
+settings choose NVMe or virtio, each of which adds `discard=unmap`, virtio
+with an iothread of its own. On AHCI
 the guest's flush (FLUSH CACHE EXT) is not queued: an x86-64 macOS 26.7.2
 guest started no other disk command while one ran, over 1,069 to 1,368
 flushes a boot. On NVMe it went on reading and writing during its flushes
@@ -2319,7 +2323,7 @@ device of its own at slot 10, with `discard=unmap` on its drive; a VM on
 SATA has it on ICH9's AHCI controller (`crates/reims-ctl/src/qemu.rs`):
 
 ```sh
--drive id=disk,if=none,format=qcow2,file=disk.qcow2,discard=unmap \
+-drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M,discard=unmap \
 -device nvme,drive=disk,serial=reims-ctl,addr=0xa
 ```
 
@@ -2389,13 +2393,15 @@ there, and how NVMe and AHCI compare on a host whose SSD shows no waits
 
 A VM whose settings choose virtio has its system disk on QEMU's
 `virtio-blk-pci` device of its own at slot 6, the first slot no other device
-of the machine takes, with SATA's drive options: no `discard=unmap`, which
-the NVMe waits above follow, and no iothread. OpenCore's image and the
-installer stay on AHCI (`crates/reims-ctl/src/qemu.rs`):
+of the machine takes, with NVMe's `discard=unmap`, which the NVMe waits
+above follow, and an iothread of its own (`io0`), which runs the disk's
+requests and their completions outside QEMU's main loop. OpenCore's image
+and the installer stay on AHCI (`crates/reims-ctl/src/qemu.rs`):
 
 ```sh
--drive id=disk,if=none,format=qcow2,file=disk.qcow2 \
--device virtio-blk-pci,drive=disk,addr=0x6
+-object iothread,id=io0 \
+-drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M,discard=unmap \
+-device virtio-blk-pci,drive=disk,iothread=io0,addr=0x6
 ```
 
 macOS's AppleVirtIO (`com.apple.driver.AppleVirtIO`) drives it as an
@@ -2407,8 +2413,9 @@ to come from.
 **Measured** on 2026-11-23, with the guest set, option ROM, library and QEMU
 of `aed8655a6`, on the RTX 3090 of `homelab-um870-1` and 8 GiB of guest RAM:
 installed macOS 26.7.2 (25G332), booted from a `snapshot=on` overlay of its
-disk with the disk moved from SATA to virtio, answered SSH 15 s after QEMU
-started, as the same boot on SATA did (job m3-max-70320; neither a timing
+disk with the disk moved from SATA to virtio, on the drive options of then
+(SATA's: no `discard=unmap`, no iothread and QEMU's own L2 cache), answered
+SSH 15 s after QEMU started, as the same boot on SATA did (job m3-max-70320; neither a timing
 run), and presented its desktop on Metal 3 with ReimsGraphics loaded. It
 shut down from inside with QEMU exiting 0 and no fatal line (job
 m3-max-70333). Its `disk0` was the virtio disk (137.4 GB, internal, solid
@@ -2419,7 +2426,9 @@ installer attached OpenCore started macOS from the virtio disk.
 
 **Unknown**: whether macOS 11 to 15 start from a disk on virtio, whether
 macOS's Recovery and installers find a new disk there, and how virtio's disk
-waits on btrfs compare with AHCI's and NVMe's.
+waits on btrfs compare with AHCI's and NVMe's, now that the guest's TRIMs
+reach the image there too (`discard=unmap`, which the NVMe waits above
+follow) and its requests run on an iothread.
 
 ### x86-64 macOS guests: VMware SVGA
 
