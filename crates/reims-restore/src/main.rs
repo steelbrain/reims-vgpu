@@ -168,7 +168,15 @@ fn default_cache() -> Result<PathBuf> {
     if let Some(x) = std::env::var_os("XDG_CACHE_HOME").filter(|x| !x.is_empty()) {
         return Ok(PathBuf::from(x).join("reims-restore"));
     }
-    let home = std::env::var_os("HOME").context("HOME is not set: pass --cache")?;
+    let home = std::env::var_os("HOME")
+        .or_else(|| {
+            if cfg!(windows) {
+                std::env::var_os("USERPROFILE")
+            } else {
+                None
+            }
+        })
+        .context("HOME is not set: pass --cache")?;
     Ok(PathBuf::from(home).join(".cache/reims-restore"))
 }
 
@@ -327,6 +335,7 @@ fn extract(
         .create_new(true)
         .open(out)
         .with_context(|| format!("create {}", out.display()))?;
+    let _ = reims_restore::sys::set_sparse(&f);
     f.set_len(src.len())?;
     let mut buf = vec![0u8; 8 << 20];
     let mut off = 0u64;

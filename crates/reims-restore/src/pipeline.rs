@@ -475,6 +475,7 @@ impl Files {
         for (name, size) in [(DISK, disk_size), (AUX_TRIMMED, AUX_SIZE)] {
             let p = self.part(name);
             let f = File::create(&p).with_context(|| format!("make {}", p.display()))?;
+            let _ = crate::sys::set_sparse(&f);
             f.set_len(size)
                 .with_context(|| format!("size {} to {size} bytes", p.display()))?;
         }
@@ -501,7 +502,7 @@ impl Files {
         }
         let f = File::open(&from).context("open the disk")?;
         let m = f.metadata()?;
-        let used = crate::sys::allocated(&m);
+        let used = crate::sys::allocated_at(&from, &m);
         check_space(&self.dir, free_space(&self.dir)?, used)?;
         copy_sparse(&f, 0, m.len(), &to, 0)?;
         Ok(Some(used))
@@ -530,7 +531,9 @@ impl Files {
             if name == EACS_DISK && !p.exists() {
                 continue;
             }
-            File::open(&p)
+            OpenOptions::new()
+                .write(true)
+                .open(&p)
                 .and_then(|f| f.sync_all())
                 .with_context(|| format!("flush {}", p.display()))?;
         }
@@ -625,6 +628,7 @@ fn clone_file(from: &Path, to: &Path) -> bool {
 fn copy_sparse(from: &File, at: u64, len: u64, to: &Path, to_at: u64) -> Result<()> {
     use reims_apfs::file_at::FileAt as _;
     let out = File::create(to).with_context(|| format!("make {}", to.display()))?;
+    let _ = crate::sys::set_sparse(&out);
     out.set_len(to_at + len)?;
     let mut buf = vec![0u8; 1 << 20];
     let mut done = 0;
@@ -759,7 +763,9 @@ fn start_again(dir: &Path) -> Result<()> {
         let f = File::open(&pre).with_context(|| format!("open {}", pre.display()))?;
         copy_sparse(&f, 0, f.metadata()?.len(), &part, 0)?;
     }
-    File::open(&part)
+    OpenOptions::new()
+        .write(true)
+        .open(&part)
         .and_then(|f| f.sync_all())
         .with_context(|| format!("flush {}", part.display()))?;
     std::fs::rename(&part, dir.join(DISK)).context("move the restored disk back into place")?;
@@ -784,7 +790,7 @@ fn put_aux(dir: &Path, trimmed: &[u8]) -> Result<()> {
         let p = dir.join(name);
         let tmp = dir.join(format!("{name}.part"));
         std::fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
-        File::open(&tmp)?.sync_all()?;
+        OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
         std::fs::rename(&tmp, &p).with_context(|| format!("move {} into place", p.display()))?;
     }
     Ok(())
