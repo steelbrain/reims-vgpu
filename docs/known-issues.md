@@ -61,9 +61,12 @@ Your GPU may decode or encode video formats that the guest doesn't get from it. 
 we found no way in macOS to hand the work to our virtual GPU, so the guest uses its own software,
 or has no player for them at all:
 
-- **VP9 decoding on Intel Mac guests.** macOS 26.7.2 sends VP9 to a GPU driver like ours, but
-  never tells it where to put each decoded picture.
-- **AV1 decoding on Intel Mac guests.** Intel macOS has no AV1 decoding that a GPU can provide.
+- **VP9 and AV1 decoding on Intel Mac guests through AppleGVA.** macOS 26.7.2 sends VP9 to a GPU
+  driver like ours, but never tells it where to put each decoded picture, and AppleGVA decodes no
+  AV1. Intel macOS 26 takes both from your GPU through VideoToolbox's paravirtual path instead,
+  as arm64 guests do ([video/devices.md](video/devices.md), "VideoToolbox's paravirtual path on
+  x86-64 guests"). Safari uses that path only where macOS knows it runs in a virtual machine:
+  its GPU process's sandbox allows the decoder only on a virtual device.
 - **AV1 at 4:4:4, 4:2:2 or 12 bits on arm64 guests.** Arm64 guests decode AV1 on your GPU in its
   common form: 4:2:0 colour at 8 or 10 bits. Other AV1 videos have no player in the guest. Your
   GPU's AV1 decoder doesn't decode 4:4:4 or 4:2:2, its 12-bit pictures would lose two bits on

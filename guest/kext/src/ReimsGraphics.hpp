@@ -802,8 +802,7 @@ private:
 	RgfxPointerDevice *scrollerDevice;
 	void pointerScroll(const volatile UInt8 *payload, UInt32 size);
 #endif
-#if defined(__arm64e__)
-	// The arm64e kext's VideoToolbox service (RgfxVtService.hpp), display 0's alone: whether the
+	// The kext's VideoToolbox service (RgfxVtService.hpp), display 0's alone: whether the
 	// host took VT_MESSAGES, set at the start's features; the service, published once the
 	// framebuffer has started where it took it and the caps list a decoder (startVtService), and
 	// stopped in the stop once the work loop hands it nothing more (stopVtService); and
@@ -820,7 +819,6 @@ private:
 	// each message to vtMessage as a VT_MESSAGE event's.
 	UInt64 vtConsumed;
 	void vtRing(const volatile UInt8 *payload, UInt32 size);
-#endif
 
 	// The boot screen the scanout holds until clearBootScreen: the boot framebuffer the OS had at
 	// the start (publishBootConsole); the largest span a mode's scanout has had (setScanout, under

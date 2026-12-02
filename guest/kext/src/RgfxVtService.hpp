@@ -1,5 +1,5 @@
 /*
- * RgfxVtService: the arm64e kext's VideoToolbox service (design.md, "Decided", 17), of the class
+ * RgfxVtService: the kext's VideoToolbox service (design.md, "Decided", 17), of the class
  * an arm64 guest's VideoToolboxParavirtualizationSupport looks for,
  * AppleVideoToolboxParavirtualizationDriver: where it finds one and opens it, the guest's
  * VideoToolbox counts itself as running in a guest and sends its host side `vtpv` messages, which

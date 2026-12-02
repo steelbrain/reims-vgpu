@@ -4713,8 +4713,8 @@ fn vt_first(seen: &VtSeen, to_guest: bool, bytes: &[u8], answered: Option<(i32, 
 }
 
 /// The features VideoToolbox's paravirtual path adds: `VT_MESSAGES` where `vt` lists a decoder,
-/// whose sessions decode on the host's video arm; an arm64 guest's kext then serves the guest's
-/// VideoToolbox. None where it lists none.
+/// whose sessions decode on the host's video arm; the guest's kext, x86-64's and arm64e's alike,
+/// then serves the guest's VideoToolbox. None where it lists none.
 fn vt_features(vt: &paravirt::Host) -> u64 {
     if vt.decoders().is_empty() {
         0

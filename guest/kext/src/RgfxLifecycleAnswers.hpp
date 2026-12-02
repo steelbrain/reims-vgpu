@@ -23,8 +23,8 @@
 #endif
 
 // Whether an event of `type` answers a lifecycle waiter: COMPLETE, the creates' and queries'
-// answers, POOL_TAKE's POOL_BLOCK, PRIVATE_TAKE's PRIVATE_BLOCK, and on an arm64 guest a
-// VT_MESSAGE's VT_STATUS.
+// answers, POOL_TAKE's POOL_BLOCK, PRIVATE_TAKE's PRIVATE_BLOCK, and a VT_MESSAGE's
+// VT_STATUS.
 constexpr bool rgfxLifecycleAnswer(uint32_t type)
 {
 	switch (type) {
@@ -41,7 +41,7 @@ constexpr bool rgfxLifecycleAnswer(uint32_t type)
 	case RGFX_EVT_PRIVATE_BLOCK:
 		return true;
 	case RGFX_EVT_VT_STATUS:
-		return RGFX_GUEST_ARM64 != 0;
+		return true;
 	default:
 		return false;
 	}

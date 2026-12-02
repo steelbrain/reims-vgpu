@@ -1,5 +1,5 @@
 /*
- * RgfxVtRing.hpp — the arm64e kext's take of the VideoToolbox ring (RGFX_FEATURE_VT_RING,
+ * RgfxVtRing.hpp — the kext's take of the VideoToolbox ring (RGFX_FEATURE_VT_RING,
  * design.md, "Decided", 17): the host's messages to the guest's VideoToolbox, each a VT_MESSAGE
  * record as the event of that name is, which display 0's framebuffer takes through the count each
  * VT_RING event carries, as it takes that event from the control completion ring

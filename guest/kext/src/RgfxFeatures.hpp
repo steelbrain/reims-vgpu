@@ -181,15 +181,17 @@
 //    (RgfxPointerMotion.hpp), and on x86-64 publishes a precise scroller beside it, names both
 //    to the host for scrolling (SCROLL_DEVICES) and hands them each SCROLL's notches and
 //    distance, which needs nothing of the bundle;
-//  - VT_MESSAGES (bit 52), the arm64e kext alone: the framebuffer publishes the VideoToolbox
-//    service where the host's caps list a decoder, carries its clients' messages to the host as
-//    VT_MESSAGEs and hands them the host's VT_MESSAGE events (RgfxVtService.hpp), which needs
-//    nothing of the bundle; an x86-64 guest's hardware video is AppleGVA's (RgfxVideoCodecs.hpp);
+//  - VT_MESSAGES (bit 52), both kexts: the framebuffer publishes the VideoToolbox service where
+//    the host's caps list a decoder, carries its clients' messages to the host as VT_MESSAGEs and
+//    hands them the host's VT_MESSAGE events (RgfxVtService.hpp), which needs nothing of the
+//    bundle. x86-64 macOS 26's VideoToolbox carries the same paravirtual support as arm64's
+//    and takes the host's decoders through it, AV1's among them, which AppleGVA has none of
+//    (RgfxVideoCodecs.hpp);
 //  - UPLOADS_WRITTEN (bit 53), both kexts: where the bundle's upload chunks are Managed (its
 //    device answers hasUnifiedMemory NO), each command buffer names the bytes its encoders wrote
 //    in them in its own stream (RGFX_OP_UPLOADS_WRITTEN, RgfxUploads.h), in place of a
 //    BUFFER_DID_MODIFY_RANGE of each on ring 0, which needs nothing of the kext;
-//  - VT_RING (bit 54), the arm64e kext alone, with VT_MESSAGES: the framebuffer takes the host's
+//  - VT_RING (bit 54), both kexts, with VT_MESSAGES: the framebuffer takes the host's
 //    messages from the VideoToolbox ring through each VT_RING event's count (RgfxVtRing.hpp) and
 //    hands them on as VT_MESSAGE events', which needs nothing of the bundle;
 //  - CURSOR_COLOR (bit 55), the arm64e kext alone: set_block takes the cursor layer's ICC chain
@@ -270,8 +272,8 @@ constexpr uint64_t kRgfxCarriedFeatures =
     RGFX_FEATURE_POINTER_MOTION | RGFX_FEATURE_MULTI_DISPLAY |
     RGFX_FEATURE_POINTER_OVER | RGFX_FEATURE_DISPLAY_BOUNDS | RGFX_FEATURE_UPLOADS_WRITTEN |
     RGFX_FEATURE_BUFFER_ESCAPED | RGFX_FEATURE_SURFACE_REFILL |
-    (RGFX_GUEST_ARM64 ? RGFX_FEATURE_PAGES_16K | RGFX_FEATURE_VT_MESSAGES | RGFX_FEATURE_VT_RING |
-                            RGFX_FEATURE_CURSOR_COLOR
+    RGFX_FEATURE_VT_MESSAGES | RGFX_FEATURE_VT_RING |
+    (RGFX_GUEST_ARM64 ? RGFX_FEATURE_PAGES_16K | RGFX_FEATURE_CURSOR_COLOR
                       : RGFX_FEATURE_DISPLAY_POWER) |
     RGFX_FEATURE_POOL | RGFX_FEATURE_POOL_ADDRESSES | RGFX_FEATURE_PRIVATE_BLOCKS |
     RGFX_FEATURE_IMPORT_ADDRESSES | RGFX_FEATURE_IMPORT_ADDRESSES_LATER |
