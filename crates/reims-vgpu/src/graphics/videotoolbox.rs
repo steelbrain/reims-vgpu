@@ -138,6 +138,7 @@ impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
             device: self.device.clone_ref(),
             session: None,
             imports: Imports::default(),
+            queue: None,
             said: Vec::new(),
         }))
     }
@@ -173,6 +174,8 @@ struct VtGuestDecoder<P: Platform> {
     device: P::Device,
     session: Option<Session>,
     imports: Imports<P>,
+    /// The queue of its pictures' copies, made at the first.
+    queue: Option<P::CommandQueue>,
     /// The reasons a picture was copied by the CPU, each logged once.
     said: Vec<String>,
 }
@@ -323,11 +326,15 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
         let _lock = surface.lock_read().map_err(video_error)?;
         let by_gpu = match output.buffer {
             None => Err("the session handed no buffer over the guest's surface".to_owned()),
-            Some(buffer) => {
-                (self.imports.of(&self.device, &surface, length)).and_then(|source| {
-                    gpu_copy::<P>(&self.device, &source, buffer, &copies)
-                })
-            }
+            Some(buffer) => (self.imports.of(&self.device, &surface, length)).and_then(|source| {
+                let queue = match &self.queue {
+                    Some(queue) => queue,
+                    None => (self.queue.insert(self.device.new_command_queue().ok_or(
+                        "the pictures' copies: no command queue",
+                    )?)),
+                };
+                gpu_copy::<P>(queue, &source, buffer, &copies)
+            }),
         };
         match by_gpu {
             Ok(()) => Ok(true),
@@ -434,15 +441,14 @@ impl<P: Platform> Imports<P> {
     }
 }
 
-/// Copies `copies` from `source` into `destination` on `device`'s GPU, and waits for the copy.
+/// Copies `copies` from `source` into `destination` on `queue`, and waits for the copy.
 fn gpu_copy<P: Platform>(
-    device: &P::Device,
+    queue: &P::CommandQueue,
     source: &P::Buffer,
     destination: &P::Buffer,
     copies: &[PlaneCopy],
 ) -> Result<(), String> {
     let fault = |what: &str, raise| format!("the picture's copy: {what}: {raise:?}");
-    let queue = device.new_command_queue().ok_or("the picture's copy: no command queue")?;
     let cb = (queue.command_buffer(OnFault::Return))
         .map_err(|r| fault("its command buffer", r))?
         .ok_or("the picture's copy: no command buffer")?;
