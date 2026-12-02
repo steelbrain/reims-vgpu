@@ -1404,6 +1404,19 @@ void test_an_encoder_made_with_another_open_ends_the_process()
 	checkDies("blit-in-parallel", words("blitCommandEncoder").c_str());
 }
 
+// An encoder let go without its end ends the process with Metal's words, as Metal does on all
+// three GPUs for a blit, compute and render encoder (oracle_cmdbuf open_release_*), before the
+// buffer's stream reaches the host. A parallel render encoder's sub-encoder let go so ends it at
+// its parallel encoder's end, as on the M3 Max (open_release_sub; the x86 Macs end it at its
+// release). (The buffer used to go to the host with the encoder open, which the host faulted.)
+void test_an_encoder_let_go_without_its_end_ends_the_process()
+{
+	const char *words = "-[_MTLCommandEncoder dealloc]: failed assertion `Command encoder released "
+	                    "without endEncoding'";
+	for (const char *kind : {"blit", "compute", "render", "sub"})
+		checkDies((std::string("release-open-") + kind).c_str(), words);
+}
+
 // The region's blocks, placed one after another past the floor up to `limit`, and those live.
 struct Blocks {
 	uint64_t next = RGFX_ALLOCATIONS_OFFSET;
@@ -3290,6 +3303,7 @@ void rgfxQueueTests(const char *self)
 	test_an_event_call_with_an_encoder_open_ends_the_process();
 	test_a_commit_with_an_encoder_open_ends_the_process();
 	test_an_encoder_made_with_another_open_ends_the_process();
+	test_an_encoder_let_go_without_its_end_ends_the_process();
 	test_buffers_let_go_give_their_blocks_back();
 	test_in_place_writes_retire_at_the_take();
 	test_no_copy_write_backs_land_at_the_take();

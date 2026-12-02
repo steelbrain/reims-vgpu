@@ -4168,6 +4168,19 @@ static NSError *rgfxInvalidInputError()
 	_commandBufferHold = commandBuffer;
 }
 
+// An encoder let go without its end ends the process with Metal's words, as Metal does on the M3
+// Max, the AMD 5300M and the Intel 630 for a blit, compute and render encoder (measured:
+// oracle_cmdbuf open_release_*; docs/graphics-kext/dgpu-oracle.md, Q53): the hold of its command
+// buffer, taken as the buffer makes it, goes only at its end. A parallel pass's sub-encoder is held
+// by its pass to the pass's end, so one let go without its end ends the process there, as on the
+// M3 (open_release_sub; the x86 Macs end it at its release).
+- (void)dealloc
+{
+	if (_commandBufferHold != nil)
+		RgfxMetalAssertionFailed("-[_MTLCommandEncoder dealloc]",
+		                         @"Command encoder released without endEncoding");
+}
+
 - (void)rgfxAdoptSegment:(std::unique_ptr<RgfxEncoder>)segment
 {
 	_segment = std::move(segment);
@@ -5800,6 +5813,15 @@ RGFX_LOG_UNRECOGNIZED
 	_commandBufferHold = commandBuffer;
 }
 
+// An encoder let go without its end ends the process with Metal's words, as the render encoder's
+// dealloc says.
+- (void)dealloc
+{
+	if (_commandBufferHold != nil)
+		RgfxMetalAssertionFailed("-[_MTLCommandEncoder dealloc]",
+		                         @"Command encoder released without endEncoding");
+}
+
 // The command buffer that made the encoder, as Metal's encoders answer it (SPI, sent by MPS and
 // SkyLight). A parallel pass's sub-encoder answers its pass's buffer: Metal's answers a buffer of
 // its own on the same queue (measured on the M3 Max), which the bundle does not make.
@@ -6367,6 +6389,15 @@ struct RgfxTensorSlice {
 {
 	_commandBuffer = commandBuffer;
 	_commandBufferHold = commandBuffer;
+}
+
+// An encoder let go without its end ends the process with Metal's words, as the render encoder's
+// dealloc says.
+- (void)dealloc
+{
+	if (_commandBufferHold != nil)
+		RgfxMetalAssertionFailed("-[_MTLCommandEncoder dealloc]",
+		                         @"Command encoder released without endEncoding");
 }
 
 // The command buffer that made the encoder, as Metal's encoders answer it (SPI, sent by MPS and

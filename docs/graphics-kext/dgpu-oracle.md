@@ -2972,8 +2972,11 @@ event calls and the commit with one open, in the words of the reference GPU's cl
 the x86 Macs' (`rgfxEndAtOpenEncoder:`, `commit`), before the buffer's stream reaches the host;
 a parallel render encoder let go without its end so ends it at the commit. An encoder made with
 another open ends it too, in the M3's words on every guest (`rgfxEndAtSecondEncoder:`), as the
-M3 and the Intel end it; the AMD's second encoder is given to no guest *(class 2)*. An encoder let
-go without its end returns, and the commit after it ends the process.
+M3 and the Intel end it; the AMD's second encoder is given to no guest *(class 2)*. A blit,
+compute or render encoder let go without its end ends it at its `dealloc`, in Metal's words. A
+parallel encoder's sub-encoder let go so ends it at the parallel encoder's end, which holds its
+sub-encoders to then, as the M3 does, where the x86 Macs end it at its release *(class 2)*. The
+calls each Mac lets through with an encoder open are carried as before.
 
 ## Not measured
 
