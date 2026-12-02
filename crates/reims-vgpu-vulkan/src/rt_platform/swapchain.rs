@@ -1669,6 +1669,7 @@ mod tests {
     /// presenting queue holds none of rt's work (a queue of its own, NVIDIA's) idles at once,
     /// and the test then says so and shows nothing.
     #[test]
+    #[allow(clippy::disallowed_methods)] // a measurement, and real-time waits for the GPU's work
     fn a_wait_for_the_presenting_queue_to_idle_holds_its_lock_for_no_drain_on_vulkan() {
         const PRIVATE: u64 = 2 << 4;
         const FILL: u64 = 64 << 20;
