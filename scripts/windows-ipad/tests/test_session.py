@@ -4,12 +4,35 @@ import socket
 import sys
 import threading
 import unittest
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_usb_redir import Tablet, HELLO, exact, packet
 
 
 class SessionTest(unittest.TestCase):
+    def test_pre_switch_probes_cannot_inherit_the_owners_stdin(self):
+        import subprocess
+        import forward
+        directory = Path("driver")
+        worker = MagicMock()
+        worker.expect.return_value = {"hub_instance": "hub", "hub_port": 1}
+        hub = MagicMock()
+        hub.connection.return_value.ids = forward.IPAD
+        # Stop immediately after both child probes, before opening a USB endpoint.
+        stop = MagicMock()
+        stop.is_set.side_effect = [False, False, True]
+        with patch.object(forward, "driver_session") as session, patch.object(forward, "Hub", return_value=hub), \
+                patch.object(forward, "backend_from"), patch.object(forward, "wait_for_ncm"), \
+                patch.object(subprocess, "run") as launch:
+            session.return_value.__enter__.return_value = worker
+            forward.run(directory, 1, stop)
+        self.assertEqual(launch.call_count, 2)
+        self.assertFalse("--switch" in launch.call_args_list[0].args[0])
+        self.assertIn("--switch", launch.call_args_list[1].args[0])
+        for call in launch.call_args_list:
+            self.assertEqual(call.kwargs["stdin"], subprocess.DEVNULL)
+
     def test_closed_parent_releases_a_waiting_listener(self):
         from forward import export_device
         stop = threading.Event()

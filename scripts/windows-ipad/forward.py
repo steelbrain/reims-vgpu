@@ -65,12 +65,14 @@ def run(directory, qemu_pid, stop):
             # keep that name when it reconnects with a different set of interfaces.
             # Keep pre-switch enumeration out of the forwarding process's cache.
             probe = [sys.executable, str(Path(__file__).with_name("usb_device.py")), str(directory)]
-            subprocess.run(probe, check=True, timeout=25)
+            # Only watch_parent may read the CLI's pipe. A Windows Python launcher
+            # can block at startup if it inherits a pipe with an outstanding read.
+            subprocess.run(probe, stdin=subprocess.DEVNULL, check=True, timeout=25)
             if stop.is_set():
                 return
             driver.stream.write(b"P")
             driver.expect("switch")
-            subprocess.run([*probe, "--switch"], check=True, timeout=25)
+            subprocess.run([*probe, "--switch"], stdin=subprocess.DEVNULL, check=True, timeout=25)
             info = wait_for_ncm(hub)
             if stop.is_set():
                 return
