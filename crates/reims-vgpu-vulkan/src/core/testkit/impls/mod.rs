@@ -359,6 +359,52 @@ mod tests {
         assert_eq!(cb2.status(), CommandBufferStatus::COMPLETED);
     }
 
+    /// A render command is refused, recording nothing, where the script answers nil for it, and
+    /// recorded otherwise; so is a run of draws, refused where any of its commands is
+    #[test]
+    fn a_render_command_the_script_answers_nil_is_refused() {
+        use crate::core::platform::Encoded;
+        use crate::core::platform::render::{RenderCmd, RenderEncoder, VertexDraw};
+        const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:";
+        let p = FakePlatform::new();
+        let q = p.device().new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let pass = p.new_render_pass_descriptor();
+        let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
+        let draw = VertexDraw {
+            buffer: None,
+            offset: 0,
+            index: 0,
+            primitive_type: 3,
+            vertex_start: 0,
+            vertex_count: 3,
+        };
+        p.script().push(DRAW, Step::Nil);
+        assert_eq!(
+            e.encode(OnFault::Die, draw.primitives()),
+            Ok(Encoded::REFUSED)
+        );
+        assert_eq!(
+            e.encode(OnFault::Die, draw.primitives()),
+            Ok(Encoded::RECORDED)
+        );
+        p.script().push(DRAW, Step::Default);
+        p.script().push(DRAW, Step::Nil);
+        assert_eq!(
+            e.encode_draws(OnFault::Die, &[draw, draw, draw]),
+            Ok(Encoded::REFUSED)
+        );
+        assert_eq!(p.call_log().count(DRAW), 5, "every draw sent");
+        assert_eq!(
+            e.encode_draws(OnFault::Die, &[draw, draw]),
+            Ok(Encoded::RECORDED)
+        );
+        assert_eq!(
+            e.encode(OnFault::Die, RenderCmd::EndEncoding),
+            Ok(Encoded::RECORDED)
+        );
+    }
+
     /// A device answers the fake's default caps until a test sets its own
     #[test]
     fn device_caps() {

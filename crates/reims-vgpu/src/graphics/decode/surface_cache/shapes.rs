@@ -1148,7 +1148,7 @@ pub(crate) fn fill_clears<P: Platform>(
         let Some(encoder) = cb.render_encoder(ON, &pass)? else {
             continue;
         };
-        encoder.encode(ON, RenderCmd::EndEncoding)?;
+        encoder.encode(ON, RenderCmd::EndEncoding)?.go_on();
         counts.zero_cleared += 1;
         counts.zero_cleared_bytes += shape.bytes;
         filled(shape, counts);

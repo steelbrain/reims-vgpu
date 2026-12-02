@@ -2185,9 +2185,15 @@ mod tests {
                 texture: Some(&surface),
                 index,
             };
-            assert_eq!(render.encode(on, bind), Ok(()));
+            assert_eq!(
+                render.encode(on, bind),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
         }
-        assert_eq!(render.encode(on, RenderCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            render.encode(on, RenderCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(made.commit(on), Ok(()));
 
         let flights = &device.loss().flights;

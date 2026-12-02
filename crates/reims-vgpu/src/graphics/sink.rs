@@ -322,7 +322,7 @@ impl<E> Drop for Open<E> {
 
 /// A render encoder's end.
 fn end_render<P: Platform>(encoder: &P::RenderEncoder) -> RaiseResult<()> {
-    encoder.encode(OnFault::Die, RenderCmd::EndEncoding)
+    (encoder.encode(OnFault::Die, RenderCmd::EndEncoding)).map(Encoded::go_on)
 }
 
 /// A blit encoder's end.
@@ -950,7 +950,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 vertex_count: 4,
             },
         ] {
-            no_catch(encoder.get().encode(OnFault::Die, cmd));
+            no_catch(encoder.get().encode(OnFault::Die, cmd)).go_on();
         }
         encoder.end();
     }
@@ -1582,7 +1582,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 vertex_count: 4,
             });
             for cmd in cmds {
-                no_catch(encoder.get().encode(OnFault::Die, cmd));
+                no_catch(encoder.get().encode(OnFault::Die, cmd)).go_on();
             }
         }
         encoder.end();
@@ -1787,7 +1787,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     vertex_count: 4,
                 },
             ] {
-                no_catch(encoder.get().encode(OnFault::Die, cmd));
+                no_catch(encoder.get().encode(OnFault::Die, cmd)).go_on();
             }
         }
         encoder.end();
@@ -1815,7 +1815,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             },
         ));
         if let Some(encoder) = no_catch(command_buffer.render_encoder(OnFault::Die, &pass)) {
-            no_catch(encoder.encode(OnFault::Die, RenderCmd::EndEncoding));
+            no_catch(encoder.encode(OnFault::Die, RenderCmd::EndEncoding)).go_on();
         }
     }
 }

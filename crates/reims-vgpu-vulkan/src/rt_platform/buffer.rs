@@ -5407,7 +5407,10 @@ mod tests {
         let encoder = commands.render_encoder(on, &pass).expect("never a raise");
         let encoder = encoder.expect("a render encoder");
         assert_eq!(counted(STORE_OUTS_CODE), store_outs + 1);
-        assert_eq!(encoder.encode(on, RenderCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, RenderCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(commands.commit(on), Ok(()));
         assert_eq!(commands.wait_until_completed(on), Ok(()));
         assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);

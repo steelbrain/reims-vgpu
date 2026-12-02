@@ -1363,7 +1363,10 @@ mod tests {
         let made = made.expect("a command buffer");
         let encoder = made.render_encoder(on, &pass).expect("never a raise");
         let encoder = encoder.expect("a render encoder");
-        assert_eq!(encoder.encode(on, RenderCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, RenderCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         assert_eq!(made.status(), done);

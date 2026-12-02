@@ -4275,9 +4275,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                                     fence,
                                     stages: RENDER_STAGE_FRAGMENT,
                                 },
-                            )?;
+                            )?
+                            .go_on();
                         }
-                        enc.encode(ON, RenderCmd::EndEncoding)?;
+                        enc.encode(ON, RenderCmd::EndEncoding)?.go_on();
                     }
                     Some(OpenEncoder::Compute(enc, _)) => {
                         if let Some(fence) = fence {
@@ -4556,7 +4557,7 @@ fn event_signalled(obj_id: u64, value: u64) -> RgfxEventSignalled {
 
 fn end_abandoned<P: Platform>(open: OpenEncoder<P>) {
     let _ = refusing(|| match open {
-        OpenEncoder::Render(enc, _) => enc.encode(ON, RenderCmd::EndEncoding),
+        OpenEncoder::Render(enc, _) => enc.encode(ON, RenderCmd::EndEncoding).map(Encoded::go_on),
         OpenEncoder::Compute(enc, _) => enc.encode(ON, ComputeCmd::EndEncoding),
         OpenEncoder::Blit(enc) => enc.encode(ON, BlitCmd::EndEncoding).map(Encoded::go_on),
         OpenEncoder::Video(_) | OpenEncoder::Skipped(_) => Ok(()),
@@ -4884,7 +4885,7 @@ impl<'a, P: Platform> Draws<'a, P> {
         // SAFETY: the first `len` of `held` were written ([`Self::push`]), and `VertexDraw` is
         // `Copy`, so they need no drop.
         let draws = unsafe { std::slice::from_raw_parts(self.held.as_ptr().cast(), len) };
-        enc.encode_draws(ON, draws)
+        enc.encode_draws(ON, draws).map(Encoded::go_on)
     }
 }
 

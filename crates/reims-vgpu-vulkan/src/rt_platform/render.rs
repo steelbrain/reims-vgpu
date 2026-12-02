@@ -116,7 +116,7 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::platform::render::{RenderCmd, RenderEncoder, VertexDraw, encode_each};
 use crate::core::platform::types::{MtlScissorRect, MtlViewport};
-use crate::core::platform::{Handle, ObjId};
+use crate::core::platform::{Encoded, Handle, ObjId};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::ReentrantMutex;
 
@@ -1219,10 +1219,12 @@ impl RtObj<RtRenderEncoder> {
 }
 
 impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
-    /// rt's command (the module's docs); `endEncoding` ends rt's encoder.
-    fn encode(&self, on: OnFault, cmd: RenderCmd<'_, RtPlatform>) -> RaiseResult<()> {
+    /// rt's command (the module's docs); `endEncoding` ends rt's encoder. A command after it is
+    /// Metal's refusal, counted. Answers whether rt recorded it: refused where it stopped, at
+    /// Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
+    fn encode(&self, on: OnFault, cmd: RenderCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
         let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
             let _ = on;
             let sel = cmd.selector();
             let ending = matches!(cmd, RenderCmd::EndEncoding);
@@ -1258,8 +1260,12 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
             }
             drop(open);
             drop(held);
+            let encoded = match stopped {
+                None => Encoded::RECORDED,
+                Some(_) => Encoded::REFUSED,
+            };
             naming_functions(functions, || report(sel, stopped));
-            Ok(())
+            Ok(encoded)
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
@@ -1540,9 +1546,12 @@ mod tests {
         let encoder = made.render_encoder(on, pass).expect("never a raise");
         let encoder = encoder.expect("a render encoder");
         for cmd in cmds {
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
+            assert_eq!(encoder.encode(on, cmd).map(Encoded::go_on), Ok(()));
         }
-        assert_eq!(encoder.encode(on, RenderCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, RenderCmd::EndEncoding),
+            Ok(Encoded::RECORDED)
+        );
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         made.status()
@@ -2085,16 +2094,22 @@ mod tests {
                     },
                 ];
                 for cmd in draw {
-                    assert_eq!(encoder.encode(on, cmd), Ok(()));
+                    assert_eq!(encoder.encode(on, cmd), Ok(Encoded::RECORDED));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 assert!(!sent.load(std::sync::atomic::Ordering::SeqCst));
                 other
             });
-            assert_eq!(other.join().expect("the other thread's command"), Ok(()));
+            assert_eq!(
+                other.join().expect("the other thread's command"),
+                Ok(Encoded::RECORDED)
+            );
         });
         assert!(sent.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(encoder.encode(on, RenderCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, RenderCmd::EndEncoding),
+            Ok(Encoded::RECORDED)
+        );
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
@@ -2106,7 +2121,8 @@ mod tests {
     /// Render encoders clear, load and store their pass's attachment, draw through a pipeline
     /// state and a vertex buffer bound to them, and write their draws' visibility results; what
     /// rt has no form of is counted as its piece, what Metal's validation stops as Metal's
-    /// refusal, and the command buffer still completes.
+    /// refusal, each such command answering that it was refused and every other that it was
+    /// recorded, and the command buffer still completes.
     #[test]
     fn render_encoders_on_vulkan() {
         let platform = RtPlatform::new();
@@ -2372,14 +2388,29 @@ mod tests {
                 alpha: 0.0,
             },
         ];
-        for cmd in cmds {
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
-        }
+        let answers: Vec<Encoded> = (cmds.into_iter())
+            .map(|cmd| encoder.encode(on, cmd).expect("never a raise"))
+            .collect();
         assert_eq!(counted(metal), before + 9);
         assert_eq!(counted(unbuilt), unbuilt_before + 1);
         assert_eq!(counted(gap), gap_before);
         assert_eq!(counted(pass_unbuilt), pass_before + 2);
         assert_eq!(counted(scale), scale_before + 1);
+        // Each command answers whether rt recorded it: refused where it stopped, each stop
+        // counted above (the tile size's two are no commands'), recorded otherwise.
+        let refused = answers.iter().filter(|a| !a.recorded()).count();
+        assert_eq!(refused, 9 + 1 + 1, "{answers:?}");
+        let last = answers.len() - 1;
+        assert_eq!(
+            (answers[0], answers[1], answers[last - 1], answers[last]),
+            (
+                Encoded::REFUSED,
+                Encoded::RECORDED,
+                Encoded::RECORDED,
+                Encoded::REFUSED
+            ),
+            "a draw with no pipeline state, the state, endEncoding, a command after it"
+        );
         assert_eq!(commands.commit(on), Ok(()));
         assert_eq!(commands.wait_until_completed(on), Ok(()));
         assert_eq!(commands.status(), done);
@@ -2502,7 +2533,7 @@ mod tests {
             RenderCmd::UseHeaps { heaps: &heaps },
             RenderCmd::EndEncoding,
         ] {
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
+            assert_eq!(encoder.encode(on, cmd).map(Encoded::go_on), Ok(()));
         }
         drop(encoder);
         assert_eq!(held.commit(on), Ok(()));

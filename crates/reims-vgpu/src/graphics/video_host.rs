@@ -749,7 +749,8 @@ impl<P: Platform> Stage<P> {
                     .map_err(|r| fault("its render encoder", r))?
                     .ok_or("a plane's clear: no render encoder")?;
                 (encoder.encode(OnFault::Return, RenderCmd::EndEncoding))
-                    .map_err(|r| fault("its end", r))?;
+                    .map_err(|r| fault("its end", r))?
+                    .go_on();
                 continue;
             }
             #[cfg(windows)]
