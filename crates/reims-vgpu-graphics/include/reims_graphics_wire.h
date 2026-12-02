@@ -1902,6 +1902,7 @@
 // RgfxGate's install pass: it could not start one (no thread, no VFS context, or on arm64 a
 // kernel whose vnode layout it does not know).
 #define RGFX_GATE_REFUSED 9
+
 // What `MAGIC` reads: "RGFX", little-endian.
 #define RGFX_MAGIC 1481000786
 
