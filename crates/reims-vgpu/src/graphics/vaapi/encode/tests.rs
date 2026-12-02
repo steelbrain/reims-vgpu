@@ -1465,9 +1465,8 @@ fn hevc_main_422_10_is_listed_where_the_gpu_repacks_its_frames() {
     ]
     .into();
     let at = DisplayAt::Node(std::path::Path::new("/dev/dri/renderD128"));
-    let profiles = |listed: Arc<[EncoderSupport]>| -> Vec<_> {
-        listed.iter().map(|s| s.profile).collect()
-    };
+    let profiles =
+        |listed: Arc<[EncoderSupport]>| -> Vec<_> { listed.iter().map(|s| s.profile).collect() };
     let copies: &dyn GpuCopies<FakePlatform> = &fills;
     assert_eq!(
         profiles(repacked_profiles(Arc::clone(&encoders), Some(copies), &at)),
