@@ -912,7 +912,8 @@ RvgStatus rvg_graphics_device_set_doorbell(RvgGraphicsDevice *device, void *even
 // no cursor image or VBLANK, its panel is on, and the device drops every object the guest's
 // processes made, on its control thread before it takes the guest's next command. Waits for the
 // command the device is taking, and for a take of a queue's ring or a post onto one under way.
-// Calls back: never.
+// Calls back: route_doorbell and route_doorbell_page, on the calling thread, dropping the
+// routes of the queues it ends (docs/api.md section 5); no other callback.
 //
 // # Safety
 // `device` is a live graphics device handle.
