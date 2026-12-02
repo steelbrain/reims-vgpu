@@ -13875,6 +13875,70 @@ fn a_device_with_no_pool_warns_once_at_its_start_with_why() {
     assert_eq!(no_pool_lines(logs.take()), []);
 }
 
+/// The release closes the pool at its start, before the windows close: a `pool_add` the pool's
+/// thread began before it runs to its end, and the release waits for it before it goes on; no
+/// `pool_add` or `pool_remove` begins once the release has begun
+#[test]
+fn the_release_closes_the_pool_before_its_windows() {
+    /// Says, as it drops, that the window let go of its callbacks: at its close.
+    struct WindowCloses(Arc<Mutex<Vec<&'static str>>>);
+    impl Drop for WindowCloses {
+        fn drop(&mut self) {
+            self.0.lock().push("the window closes");
+        }
+    }
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let (began, adds) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let (began, gone) = (Mutex::new(began), Mutex::new(gone));
+    let (added, removed) = (Arc::clone(&steps), Arc::clone(&steps));
+    let closes = WindowCloses(Arc::clone(&steps));
+    let config = GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            pool_add: Some(Arc::new(move |_, _, _| {
+                added.lock().push("pool_add begins");
+                let _ = began.lock().send(());
+                let _ = gone.lock().recv();
+                added.lock().push("pool_add ends");
+            })),
+            pool_remove: Some(Arc::new(move |_, _| {
+                removed.lock().push("pool_remove");
+            })),
+            ..GraphicsCallbacks::default()
+        },
+        pool: Some(PoolConfig {
+            physical_address: 52 << 30,
+            physical_length: 4 << 30,
+        }),
+        window: Some(WindowConfig {
+            callbacks: reims_vgpu_window::WindowCallbacks {
+                close: Some(Arc::new(move || {
+                    let _ = &closes;
+                })),
+                ..reims_vgpu_window::WindowCallbacks::default()
+            },
+            ..WindowConfig::default()
+        }),
+        guest_arch: GuestArch::X86_64,
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
+    device.pool_grow(1).unwrap();
+    adds.recv_timeout(Duration::from_secs(10)).unwrap();
+    // The pool's thread is inside the host's pool_add as the release begins. The add returns
+    // 200 ms later: a window that closed first would have closed by then.
+    let returns = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = go.send(());
+    });
+    drop(device);
+    returns.join().unwrap();
+    assert_eq!(
+        *steps.lock(),
+        ["pool_add begins", "pool_add ends", "the window closes"]
+    );
+}
+
 /// The pool's blocks are the platform's, the GPU's own memory, unless the host says its
 /// hypervisor takes no cacheable mapping of the GPU's own memory as guest memory, and a host that
 /// says nothing, as every host built before the word and every host but QEMU under Linux's KVM on

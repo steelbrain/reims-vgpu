@@ -1450,18 +1450,20 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 }
 
 impl<P: ApiPlatform> Drop for GraphicsDevice<P> {
-    /// The windows close, display 0's first, then the device ends; neither waits
-    /// (`reims-vgpu-graphics`'s `device`). The device no longer counts among those alive
-    /// ([`GraphicsDevice::let_go_of_gpu`]).
+    /// The pool closes first, waiting for a `pool_add` or `pool_remove` its thread began, so that
+    /// none begins once the release has begun; then the windows close, display 0's first, then the
+    /// device ends, neither waiting (`reims-vgpu-graphics`'s `device`). The device no longer counts
+    /// among those alive ([`GraphicsDevice::let_go_of_gpu`]).
     fn drop(&mut self) {
+        // The host removed every piece of the pool before the release: the pool's thread ends,
+        // past a host call it began before (the release waits for it), each block goes back to
+        // the source once no thread of the device's holds it and the platform freed every import
+        // of its bytes (`pool`'s keeps), and the source frees them; past the release's 5 s, one
+        // still held stays out, and the source is kept to the exit.
+        drop(self.pool.take());
         entry::run(|_| {
             drop(std::mem::take(&mut self.windows));
         });
-        // The host removed every piece of the pool before the release: the pool's thread ends,
-        // each block goes back to the source once no thread of the device's holds it and the
-        // platform freed every import of its bytes (`pool`'s keeps), and the source frees them;
-        // past the release's 5 s, one still held stays out, and the source is kept to the exit.
-        drop(self.pool.take());
         // The contexts' Private takes in flight end unanswered, and their workers go, each
         // giving back the block it was taking: none calls the source past the release.
         if let Some(control) = self.ending.upgrade() {
