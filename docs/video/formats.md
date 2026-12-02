@@ -16,8 +16,9 @@ What each card lists comes from the drivers' own answers:
   of the streams the arm would list (`hardware_offers`, potluck job m3-max-79934).
 
 What the device offers comes from the code:
-- Each arm's caps: `caps_of` and `guest_encoders` in `graphics/vaapi.rs`, and `vp9_caps`,
-  `decode_caps` and `guest_encoders` in `graphics/nvidia.rs`.
+- Each arm's caps: `caps_of` and `guest_encoders` in `graphics/vaapi.rs`, `vp9_caps`,
+  `decode_caps` and `guest_encoders` in `graphics/nvidia.rs`, and `caps_of` in
+  `graphics/videotoolbox.rs`.
 - The x86-64 kext's keys: `guest/kext/src/RgfxVideoCodecs.hpp`.
 - The paravirtual decoders and their `dsta` refusals: `graphics.rs` and `graphics/vt.rs`, and
   on a Mac host `decoder_list` and `declines` in `graphics/videotoolbox.rs`.
@@ -70,10 +71,10 @@ in software.
 
 | format | dir | 780M, XTX (radeonsi) | Iris Xe (iHD) | RTX 3090 (NVDEC, NVENC) | UHD 630, Windows (vaon12) | M3 Max, Mac host (VideoToolbox) |
 |---|---|---|---|---|---|---|
-| H.264 Constrained Baseline, Main, High, 4:2:0 8-bit | decode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | offered (no run on file) | offered (card test 80028) |
+| H.264 Constrained Baseline, Main, High, 4:2:0 8-bit | decode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | offered (no run on file) | offered (80121; card test 80028) |
 | H.264 Constrained Baseline, Main, High | encode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | N1 | N2 |
 | H.264 High 10, 4:2:2 | decode | none listed | none listed | none listed | none listed | High 10 offered (card test 80028); 4:2:2 not listed by the arm |
-| HEVC Main, Main 10, Main Still Picture | decode | offered (780M: 77412; XTX: 77361) | offered (77302, 77386) | offered (77315, 77410) | offered (no run on file) | Main, Main 10 offered (card test 80028); Main Still Picture not listed by the arm |
+| HEVC Main, Main 10, Main Still Picture | decode | offered (780M: 77412; XTX: 77361) | offered (77302, 77386) | offered (77315, 77410) | offered (no run on file) | Main, Main 10 offered (80121; card test 80028); Main Still Picture not listed by the arm |
 | HEVC Main, Main 10 | encode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | N1 | N2 |
 | HEVC range extensions, 4:2:0 at 8 and 10 bits | decode | none listed | offered (79059, 79060) | offered (listed, not run) | none listed | not listed by the arm |
 | HEVC Main 12 (4:2:0, 12 bits) | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | not listed by the arm |
