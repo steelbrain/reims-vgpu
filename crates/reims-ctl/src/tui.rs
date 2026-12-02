@@ -3122,7 +3122,9 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               reims-ctl downloads from Apple (about 25 GB) and keeps for the next, or an IPSW
               you have, restored onto its new disk. On x86-64 Linux, which runs both, it asks
               which first; there an arm64 VM is emulated by TCG, several times slower
-  s           start it
+  s           start it. An x86-64 VM's About This Mac names this host's processor family,
+              Core i3 to i9 or Xeon (a Core Ultra 7 or a Ryzen 7 as Core i7), its cores
+              the VM's CPUs (reims-ctl start --help says more)
   x           stop it: the guest is asked to shut down, and powered off if it has not
               when its shutdown timeout ends (edit e to change it)
   R           resume it, where QEMU paused it because this host's disk is full (its state

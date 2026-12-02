@@ -110,6 +110,10 @@ pub fn avx512_xstate_offsets() -> Option<[u32; 3]> {
 /// spaces and NULs around it: "13th Gen Intel(R) Core(TM) i9-13900H", "AMD Ryzen 7 7840HS w/
 /// Radeon 780M Graphics". None on a host other than x86-64, or a CPU without the leaves.
 pub fn cpu_brand() -> Option<String> {
+    #[cfg(test)]
+    if let Some(brand) = tests::BRAND.with(|b| b.borrow().clone()) {
+        return brand;
+    }
     cpuid_brand()
 }
 
@@ -282,8 +286,22 @@ impl fmt::Display for Profile {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// What [`cpu_brand`] answers on this test's thread, where set: [`with_cpu_brand`].
+        pub(crate) static BRAND: std::cell::RefCell<Option<Option<String>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `f` with [`cpu_brand`] answering `brand` on this thread.
+    pub(crate) fn with_cpu_brand<T>(brand: Option<&str>, f: impl FnOnce() -> T) -> T {
+        let old = BRAND.with(|b| b.replace(Some(brand.map(String::from))));
+        let out = f();
+        BRAND.with(|b| *b.borrow_mut() = old);
+        out
+    }
 
     /// The brand string is CPUID's, with the padding Intel's older CPUs put before it gone; a
     /// host other than x86-64 has none.

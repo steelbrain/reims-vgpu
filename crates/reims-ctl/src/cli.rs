@@ -200,7 +200,15 @@ as part of the terminal's work instead, and the start warns so.
 
 Where a VM's last boot ran reims-vgpu's macOS drivers of another build than this reims-ctl's, or \
 an older build's Metal bundle, so macOS drew its desktop without Metal, the start says so with \
-what to do, and so do reims-ctl show and the VM's pane in reims-ctl.";
+what to do, and so do reims-ctl show and the VM's pane in reims-ctl.
+
+An x86-64 VM's macOS sees this host's processor: sysctl machdep.cpu.brand_string reads its name \
+as the host gives it, and About This Mac shows the Intel family Apple has a name for: Core i3, \
+i5, i7 or i9 by the host's own (a Core Ultra 7 or a Ryzen 7 shows as Core i7), and Xeon for a \
+Xeon, Threadripper or EPYC. The start writes it into the VM's OpenCore image where the image \
+holds another, as after the VM moves to another host; a processor of no such family keeps \
+OpenCore's own pick. The cores shown are the VM's CPUs. Where Apple has no name for that many \
+cores in the family, such as 3 or 5, or an i9 with 4, About This Mac says Unknown.";
 
 const VIEW_HELP: &str = "\
 For a VM on a host with no screen, to set macOS up before it has screen sharing or remote \

@@ -139,6 +139,170 @@ impl Config {
             .and_then(plist::Value::as_boolean)
             == Some(true)
     }
+
+    /// PlatformInfo > Generic > ProcessorType, Apple's processor type OpenCore writes into the
+    /// guest's SMBIOS (processor.rs), 0 for OpenCore's own pick; None where the key is absent.
+    pub fn processor_type(&self) -> Option<u64> {
+        self.0
+            .get("PlatformInfo")
+            .and_then(plist::Value::as_dictionary)
+            .and_then(|p| p.get("Generic"))
+            .and_then(plist::Value::as_dictionary)
+            .and_then(|g| g.get("ProcessorType"))
+            .and_then(plist::Value::as_unsigned_integer)
+    }
+}
+
+/// The config.plist `bytes` with PlatformInfo > Generic > ProcessorType `value`, of the same
+/// length, so a write of it changes no cluster of the volume's but its own: the integer's digits
+/// replaced, and the whitespace before and after its element shortened or lengthened by as many
+/// characters as they add or take away, which a property list's reader ignores. It is read back
+/// whole and must hold what `bytes` holds with that one value changed.
+fn with_processor_type(bytes: &[u8], value: u16) -> Result<Vec<u8>> {
+    let find = |from: usize, what: &[u8]| {
+        bytes[from..]
+            .windows(what.len())
+            .position(|w| w == what)
+            .map(|i| from + i)
+    };
+    let is_space = |b: &u8| b.is_ascii_whitespace();
+    let absent =
+        || anyhow::anyhow!("its config.plist has no PlatformInfo > Generic > ProcessorType");
+    let platform = find(0, b"<key>PlatformInfo</key>").ok_or_else(absent)?;
+    let generic = find(platform, b"<key>Generic</key>").ok_or_else(absent)?;
+    let end = find(generic, b"</dict>").ok_or_else(absent)?;
+    let key = find(generic, b"<key>ProcessorType</key>")
+        .filter(|&k| k < end)
+        .ok_or_else(absent)?;
+    let after_key = key + b"<key>ProcessorType</key>".len();
+    let open = after_key
+        + bytes[after_key..]
+            .iter()
+            .take_while(|b| is_space(b))
+            .count();
+    ensure!(
+        bytes[open..].starts_with(b"<integer>"),
+        "its config.plist's ProcessorType is not an integer"
+    );
+    let digits = open + b"<integer>".len();
+    let close =
+        find(digits, b"</integer>").context("its config.plist's ProcessorType is cut short")?;
+    let after = close + b"</integer>".len();
+    let next = after + bytes[after..].iter().take_while(|b| is_space(b)).count();
+    let number = value.to_string();
+    let (mut before_ws, mut after_ws) = (&bytes[after_key..open], &bytes[after..next]);
+    let longer = number.len() as isize - (close - digits) as isize;
+    let mut pad = Vec::new();
+    if longer > 0 {
+        let n = longer as usize;
+        ensure!(
+            before_ws.len() + after_ws.len() >= n,
+            "its config.plist's ProcessorType has too little room around it"
+        );
+        let from_before = n.min(before_ws.len());
+        before_ws = &before_ws[from_before..];
+        after_ws = &after_ws[n - from_before..];
+    } else {
+        pad = vec![b' '; longer.unsigned_abs()];
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..after_key]);
+    out.extend_from_slice(&pad);
+    out.extend_from_slice(before_ws);
+    out.extend_from_slice(b"<integer>");
+    out.extend_from_slice(number.as_bytes());
+    out.extend_from_slice(b"</integer>");
+    out.extend_from_slice(after_ws);
+    out.extend_from_slice(&bytes[next..]);
+    ensure!(
+        out.len() == bytes.len(),
+        "the new config.plist is of another length"
+    );
+    let mut wanted = Config::parse(bytes)?;
+    if let Some(g) = wanted
+        .0
+        .get_mut("PlatformInfo")
+        .and_then(plist::Value::as_dictionary_mut)
+        .and_then(|p| p.get_mut("Generic"))
+        .and_then(plist::Value::as_dictionary_mut)
+    {
+        g.insert("ProcessorType".into(), plist::Value::Integer(value.into()));
+    }
+    ensure!(
+        Config::parse(&out)?.0 == wanted.0,
+        "the new config.plist does not read as the old one with ProcessorType {value}"
+    );
+    Ok(out)
+}
+
+/// What [`match_processor_type`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProcessorTypeChange {
+    /// The image already had the value, or has no ProcessorType to change, or is not OpenCore's.
+    Kept,
+    /// It had another, and now has this one.
+    Written { from: u64, to: u16 },
+}
+
+/// Gives a stopped x86-64 VM's OpenCore image PlatformInfo > Generic > ProcessorType `value`
+/// where it has another (processor.rs), so the guest's About This Mac names the processor as
+/// `value` does from its next boot; refused while the VM, or another VM on the same image, runs.
+/// The value goes into a copy of the image beside it, `<image>.part`, which is read back and then
+/// renamed over the image, so a write stopped at any point leaves the image as it was, byte for
+/// byte, or the whole new one at the VM's path, and either boots. Only config.plist's own
+/// clusters change, its length kept ([`with_processor_type`]): the image's other files, its
+/// volume's tables and the qcow2's are the same.
+pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> {
+    let Some(q) = vm.config.q35.as_ref() else {
+        return Ok(ProcessorTypeChange::Kept);
+    };
+    let name = vm.name();
+    let image = vm.path(&q.opencore);
+    let format = q.opencore_format;
+    let Some(from) = Config::read(&image, format)?.processor_type() else {
+        return Ok(ProcessorTypeChange::Kept);
+    };
+    if from == u64::from(value) {
+        return Ok(ProcessorTypeChange::Kept);
+    }
+    if runtime::running(vm) {
+        bail!("{name} is running: stop it first");
+    }
+    if let Some(other) = runtime::running_on_image(vm) {
+        bail!("{other} is running on {name}'s OpenCore image: stop it first");
+    }
+    let config = read_file(&image, format, CONFIG_PLIST)?
+        .context("its EFI system partition has no EFI/OC/config.plist")?;
+    let edited = with_processor_type(&config, value)?;
+    let mut part = image.clone().into_os_string();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let written = (|| -> Result<()> {
+        std::fs::copy(&image, &part).with_context(|| format!("copy {}", image.display()))?;
+        let disk = Disk::open_rw(&part, format)?;
+        Fat32::open(&disk, esp_start(&disk)?)?.overwrite(CONFIG_PLIST, &edited)?;
+        disk.sync()?;
+        ensure!(
+            Config::read(&part, format)?.processor_type() == Some(u64::from(value)),
+            "the copy does not read back with ProcessorType {value}"
+        );
+        #[cfg(test)]
+        tests::STOP_BEFORE_RENAME.with(|s| {
+            if s.get() {
+                bail!("stopped before the rename");
+            }
+            Ok(())
+        })?;
+        std::fs::rename(&part, &image).with_context(|| format!("replace {}", image.display()))
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    KEPT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&image);
+    Ok(ProcessorTypeChange::Written { from, to: value })
 }
 
 /// Whether a VM's OpenCore image shows its boot picker; `None` for an image reims-ctl cannot
@@ -548,6 +712,9 @@ fn entry(p: &Path) -> Option<std::path::PathBuf> {
     Some(std::fs::canonicalize(p.parent()?).ok()?.join(name))
 }
 
+/// OpenCore's configuration, on the image's EFI system partition.
+const CONFIG_PLIST: &str = "EFI/OC/config.plist";
+
 /// The file at `path` (as [`Fat32::read_file`] takes it) on the EFI system partition of the
 /// image at `image`; None where there is none.
 fn read_file(image: &Path, format: ImageFormat, path: &str) -> Result<Option<Vec<u8>>> {
@@ -603,6 +770,25 @@ pub(crate) enum Disk {
 impl Disk {
     pub(crate) fn open(path: &Path, format: ImageFormat) -> Result<Disk> {
         let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+        Disk::of(file, format)
+    }
+
+    /// The image at `path`, open for [`Disk::write`] too. A qcow2 image with internal snapshots
+    /// is refused: a cluster a snapshot shares would change in the snapshot as well.
+    fn open_rw(path: &Path, format: ImageFormat) -> Result<Disk> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .with_context(|| format!("open {}", path.display()))?;
+        let disk = Disk::of(file, format)?;
+        if let Disk::Qcow2(q) = &disk {
+            ensure!(q.snapshots == 0, "a qcow2 image with snapshots");
+        }
+        Ok(disk)
+    }
+
+    fn of(file: File, format: ImageFormat) -> Result<Disk> {
         Ok(match format {
             ImageFormat::Raw => Disk::Raw {
                 size: file.metadata()?.len(),
@@ -632,6 +818,32 @@ impl Disk {
         }
         Ok(())
     }
+    /// Writes `buf` at `offset` of what the guest sees, in place: on a qcow2 image only into
+    /// clusters it has, which keeps its tables as they are.
+    fn write(&self, offset: u64, buf: &[u8]) -> Result<()> {
+        let size = match self {
+            Disk::Raw { size, .. } => *size,
+            Disk::Qcow2(q) => q.size,
+        };
+        ensure!(
+            offset.saturating_add(buf.len() as u64) <= size,
+            "a write at {offset:#x}, past the image's end"
+        );
+        match self {
+            Disk::Raw { file, .. } => file.write_all_at(buf, offset)?,
+            Disk::Qcow2(q) => q.write(offset, buf)?,
+        }
+        Ok(())
+    }
+
+    /// Waits for what was written to reach the disk.
+    fn sync(&self) -> Result<()> {
+        match self {
+            Disk::Raw { file, .. } => file.sync_all()?,
+            Disk::Qcow2(q) => q.file.sync_all()?,
+        }
+        Ok(())
+    }
 }
 
 /// Bits 9 to 55 of a qcow2 L1 or L2 entry: where the L2 table or the cluster is in the file.
@@ -644,6 +856,8 @@ pub(crate) struct Qcow2 {
     cluster_bits: u32,
     size: u64,
     l1: Vec<u64>,
+    /// How many internal snapshots it has.
+    snapshots: u32,
 }
 
 impl Qcow2 {
@@ -669,11 +883,15 @@ impl Qcow2 {
         );
         let mut l1 = vec![0u8; be32(&h, 36).min(1 << 20) as usize * 8];
         file.read_exact_at(&mut l1, be64(&h, 40))?;
+        // nb_snapshots, in version 2's header and 3's.
+        let mut snapshots = [0u8; 4];
+        file.read_exact_at(&mut snapshots, 60)?;
         Ok(Qcow2 {
             file,
             cluster_bits,
             size: be64(&h, 24),
             l1: l1.as_chunks::<8>().0.iter().map(|e| be64(e, 0)).collect(),
+            snapshots: u32::from_be_bytes(snapshots),
         })
     }
 
@@ -695,6 +913,24 @@ impl Qcow2 {
         ensure!(e & 1 << 62 == 0, "a qcow2 image with compressed clusters");
         // Bit 0: a zero cluster.
         Ok((e & 1 == 0 && e & QCOW2_OFFSET != 0).then_some(e & QCOW2_OFFSET))
+    }
+
+    /// Writes `buf` at `offset` of what the guest sees into the clusters the image has there;
+    /// refused where it has none, as a write there would need new ones.
+    fn write(&self, offset: u64, buf: &[u8]) -> Result<()> {
+        let cluster = 1u64 << self.cluster_bits;
+        let mut done = 0;
+        while done < buf.len() {
+            let at = offset + done as u64;
+            let within = at & (cluster - 1);
+            let n = ((cluster - within) as usize).min(buf.len() - done);
+            let c = self.cluster(at >> self.cluster_bits)?.with_context(|| {
+                format!("a write at {at:#x}, where the qcow2 image has no cluster")
+            })?;
+            self.file.write_all_at(&buf[done..done + n], c + within)?;
+            done += n;
+        }
+        Ok(())
     }
 
     fn read(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
@@ -788,6 +1024,37 @@ impl<'a> Fat32<'a> {
         let bytes = self.read_chain(e.cluster, size)?;
         ensure!(bytes.len() as u64 == size, "{path} is cut short");
         Ok(Some(bytes))
+    }
+
+    /// Writes `bytes` over the file at `path` (as [`Fat32::find`] takes it), which holds as many,
+    /// into its own clusters: its entry, the FAT and every other cluster stay as they are.
+    fn overwrite(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        let e = self
+            .find(path)?
+            .with_context(|| format!("there is no {path}"))?;
+        ensure!(
+            u64::from(e.size) == bytes.len() as u64,
+            "{path} is of {} bytes, not {}",
+            e.size,
+            bytes.len()
+        );
+        let mut spans = Vec::new();
+        let mut c = e.cluster;
+        let mut given = 0;
+        while (2..0x0fff_fff8).contains(&c) && given < bytes.len() as u64 {
+            let n = (bytes.len() as u64 - given).min(self.cluster_size);
+            spans.push((self.data + u64::from(c - 2) * self.cluster_size, given, n));
+            given += n;
+            let mut next = [0u8; 4];
+            self.disk.read(self.fat + u64::from(c) * 4, &mut next)?;
+            c = u32::from_le_bytes(next) & 0x0fff_ffff;
+        }
+        ensure!(given == bytes.len() as u64, "{path} is cut short");
+        for (at, from, n) in spans {
+            self.disk
+                .write(at, &bytes[from as usize..(from + n) as usize])?;
+        }
+        Ok(())
     }
 
     /// Whether the file at `path` (as [`Fat32::find`] takes it) holds `bytes`, however many: its
@@ -937,6 +1204,9 @@ pub(crate) mod tests {
     thread_local! {
         /// The reads of images this thread made ([`Disk::read`]), and the bytes they read.
         pub(crate) static READS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+        /// Whether [`match_processor_type`] stops before its rename on this thread, as a write
+        /// killed there does.
+        pub(crate) static STOP_BEFORE_RENAME: Cell<bool> = const { Cell::new(false) };
     }
 
     /// A directory entry of `name`, an 8.3 name, with no long name before it.
@@ -1763,7 +2033,11 @@ pub(crate) mod tests {
 
     /// [`image_with_set`]'s files, its config.plist's Kernel > Add holding `kexts`.
     pub(crate) fn image_loading(kexts: &str, a: &[u8], more: &[(&str, &[u8])]) -> Vec<u8> {
-        let config = plist(kexts);
+        image_of_config(&plist(kexts), a, more)
+    }
+
+    /// [`image_loading`]'s files, its config.plist `config`.
+    fn image_of_config(config: &str, a: &[u8], more: &[(&str, &[u8])]) -> Vec<u8> {
         let mut files: Vec<(&str, &[u8])> = vec![
             ("EFI/OC/config.plist", config.as_bytes()),
             (
@@ -2023,5 +2297,259 @@ pub(crate) mod tests {
         assert!(!with("").shows_picker());
         assert!(!with("<key>ShowPicker</key><false/>").shows_picker());
         assert!(with("<key>ShowPicker</key><true/>").shows_picker());
+    }
+
+    /// [`plist`]'s config.plist with PlatformInfo > Generic > ProcessorType `value`, laid out as
+    /// reims-util writes it: an element a line, tabs before it.
+    fn with_processor_type_key(plist: &str, value: u64) -> String {
+        let at = "      <key>ROM</key>";
+        assert!(plist.contains(at));
+        plist.replacen(
+            at,
+            &format!("\t\t\t<key>ProcessorType</key>\n\t\t\t<integer>{value}</integer>\n{at}"),
+            1,
+        )
+    }
+
+    /// A new ProcessorType keeps config.plist's length, whatever its digits, and changes
+    /// nothing else it holds; one whose element has too little whitespace around it for the
+    /// digits it gains, and one without the key, are refused.
+    #[test]
+    fn a_processor_type_keeps_config_plists_length() {
+        let zero = with_processor_type_key(&plist(&enabled("A.kext")), 0);
+        let mut last = zero.clone().into_bytes();
+        for value in [0x0709, 0x0F01, 7, 0x1009, 65535, 0, 0x0609] {
+            let out = with_processor_type(&last, value).unwrap();
+            assert_eq!(out.len(), zero.len(), "{value:#x}");
+            let c = Config::parse(&out).unwrap();
+            assert_eq!(c.processor_type(), Some(u64::from(value)));
+            assert_eq!(
+                c.identity().unwrap(),
+                Config::parse(zero.as_bytes()).unwrap().identity().unwrap()
+            );
+            assert_eq!(c.loaded_kexts(), ["A.kext"]);
+            last = out;
+        }
+        let tight = plist("").replacen(
+            "      <key>ROM</key>",
+            "<key>ProcessorType</key><integer>0</integer><key>ROM</key>",
+            1,
+        );
+        let refused = with_processor_type(tight.as_bytes(), 0x0709).unwrap_err();
+        assert!(refused.to_string().contains("too little room"), "{refused}");
+        // One digit for one keeps the length with no room.
+        assert!(with_processor_type(tight.as_bytes(), 7).is_ok());
+        let refused = with_processor_type(plist("").as_bytes(), 0x0709).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("no PlatformInfo > Generic > ProcessorType")
+        );
+    }
+
+    /// The value goes into the image, raw or qcow2, through a copy renamed over it: the image
+    /// keeps its length, every other file it holds and its identity, and no copy stays beside
+    /// it. The same value again writes nothing; 0 gives the name back to OpenCore's own pick.
+    #[test]
+    fn the_image_takes_the_processor_type() {
+        let env = crate::testenv::Env::new("processor-type");
+        for format in [ImageFormat::Raw, ImageFormat::Qcow2] {
+            let dir = env.root.join(format!("{format:?}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let config = with_processor_type_key(&plist(&enabled("A.kext")), 0);
+            let raw = image_of_config(&config, carried_a(), &[]);
+            let image = match format {
+                ImageFormat::Raw => raw,
+                ImageFormat::Qcow2 => qcow2(&raw),
+            };
+            let v = on_reims_vgpu(&dir, &image, format);
+            let path = v.path(&v.config.q35.as_ref().unwrap().opencore);
+            let id = Config::read(&path, format).unwrap().identity().unwrap();
+            let changed = match_processor_type(&v, 0x0709).unwrap();
+            assert_eq!(
+                changed,
+                ProcessorTypeChange::Written {
+                    from: 0,
+                    to: 0x0709
+                }
+            );
+            let after = std::fs::read(&path).unwrap();
+            assert_eq!(after.len(), image.len(), "{format:?}");
+            let c = Config::read(&path, format).unwrap();
+            assert_eq!(c.processor_type(), Some(0x0709));
+            assert_eq!(c.identity().unwrap(), id);
+            let disk = Disk::open(&path, format).unwrap();
+            let fat = Fat32::open(&disk, esp_start(&disk).unwrap()).unwrap();
+            assert_eq!(
+                fat.read_file("EFI/OC/Kexts/A.kext/Contents/MacOS/A")
+                    .unwrap()
+                    .unwrap(),
+                carried_a()
+            );
+            let part = dir.join(format!(
+                "{}.part",
+                path.file_name().unwrap().to_string_lossy()
+            ));
+            assert!(!part.exists());
+            assert_eq!(
+                match_processor_type(&v, 0x0709).unwrap(),
+                ProcessorTypeChange::Kept
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), after);
+            assert_eq!(
+                match_processor_type(&v, 0).unwrap(),
+                ProcessorTypeChange::Written {
+                    from: 0x0709,
+                    to: 0
+                }
+            );
+            assert_eq!(
+                Config::read(&path, format).unwrap().processor_type(),
+                Some(0)
+            );
+        }
+        // An image without the key is left as it is.
+        let dir = env.root.join("nokey");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = image_loading(&enabled("A.kext"), carried_a(), &[]);
+        let v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        assert_eq!(
+            match_processor_type(&v, 0x0709).unwrap(),
+            ProcessorTypeChange::Kept
+        );
+        assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
+    }
+
+    /// A write stopped part way, killed after the copy took the value and before the rename,
+    /// leaves the image as it was, byte for byte, and the VM's settings naming it; a copy an
+    /// earlier write left beside it is no matter to the next, which writes the value.
+    #[test]
+    fn a_processor_type_write_stopped_part_way_leaves_the_image() {
+        let env = crate::testenv::Env::new("processor-type-killed");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = with_processor_type_key(&plist(&enabled("A.kext")), 0);
+        let image = qcow2(&image_of_config(&config, carried_a(), &[]));
+        let v = on_reims_vgpu(&dir, &image, ImageFormat::Qcow2);
+        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        let part = dir.join("opencore.qcow2.part");
+        std::fs::write(&part, b"left by a write killed before").unwrap();
+        STOP_BEFORE_RENAME.set(true);
+        let stopped = match_processor_type(&v, 0x0709);
+        STOP_BEFORE_RENAME.set(false);
+        assert!(stopped.is_err());
+        assert_eq!(std::fs::read(dir.join("opencore.qcow2")).unwrap(), image);
+        assert_eq!(
+            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            settings
+        );
+        std::fs::write(&part, b"left by a write killed before").unwrap();
+        assert_eq!(
+            match_processor_type(&v, 0x0709).unwrap(),
+            ProcessorTypeChange::Written {
+                from: 0,
+                to: 0x0709
+            }
+        );
+        let c = Config::read(&dir.join("opencore.qcow2"), ImageFormat::Qcow2).unwrap();
+        assert_eq!(c.processor_type(), Some(0x0709));
+        assert!(!part.exists());
+    }
+
+    /// The write is refused before any copy while another VM runs on the same image, which its
+    /// settings name by hand: the rename would replace the file it boots from.
+    #[test]
+    fn a_processor_type_waits_for_another_vm_on_its_image() {
+        let env = crate::testenv::Env::new("processor-type-shared");
+        let dir = env.root.join("vms/t");
+        let other = env.root.join("vms/o");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let config = with_processor_type_key(&plist(&enabled("A.kext")), 0);
+        let image = image_of_config(&config, carried_a(), &[]);
+        let v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        let shared = dir.join("opencore.img");
+        let settings = format!(
+            r#"
+            name = "o"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.img"
+            disk_format = "raw"
+            graphics = "reims-vgpu"
+            [q35]
+            opencore = "{}"
+            opencore_format = "raw"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+            "#,
+            shared.display()
+        );
+        std::fs::write(other.join(crate::vm::CONFIG_FILE), settings).unwrap();
+        let mut reg = crate::vm::Registry::default();
+        reg.add("t", &dir).unwrap();
+        reg.add("o", &other).unwrap();
+        reg.save().unwrap();
+        let o = Vm::load(&other).unwrap();
+        let mut qemu = crate::runtime::test_qemu(&o.pidfile(), 60);
+        let refused = match_processor_type(&v, 0x0709).unwrap_err().to_string();
+        assert!(
+            refused.contains("o is running on t's OpenCore image"),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read(&shared).unwrap(), image);
+        assert!(!dir.join("opencore.img.part").exists());
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+    }
+
+    /// A start writes the host's processor type after it makes an image of an older set again,
+    /// whose reims-util writes OpenCore's own pick, 0: the new image boots with the host's. A host
+    /// whose CPU states no family gives the name back to OpenCore.
+    #[test]
+    fn a_start_names_the_hosts_processor_after_a_new_image() {
+        let env = crate::testenv::Env::new("start-processor-type");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = with_processor_type_key(&plist(&enabled("B.kext")), 0x0905);
+        let image = image_of(&[("EFI/OC/config.plist", old.as_bytes())]);
+        let (mut v, args) = older_set_vm(&env, &dir, &image);
+        let config = with_processor_type_key(&plist(&(enabled("A.kext") + &enabled("B.kext"))), 0);
+        std::fs::write(
+            env.root.join("made.img"),
+            qcow2(&image_of_config(&config, carried_a(), &[])),
+        )
+        .unwrap();
+        let mut said = Vec::new();
+        let warned = crate::host::tests::with_cpu_brand(
+            Some("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics"),
+            || crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string())),
+        );
+        assert!(warned.is_empty(), "{warned:?}");
+        assert!(args.exists(), "reims-util made the image again");
+        assert!(holds_guest_kexts(&v));
+        let q = v.config.q35.clone().unwrap();
+        let image = v.path(&q.opencore);
+        let read = || {
+            Config::read(&image, q.opencore_format)
+                .unwrap()
+                .processor_type()
+        };
+        assert_eq!(read(), Some(0x0709));
+        assert!(
+            said.last()
+                .unwrap()
+                .contains("names the processor Intel Core i7"),
+            "{said:?}"
+        );
+        let mut said = Vec::new();
+        let warned =
+            crate::host::tests::with_cpu_brand(Some("Intel(R) Pentium(R) Gold 7505"), || {
+                crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()))
+            });
+        assert!(warned.is_empty(), "{warned:?}");
+        assert_eq!(read(), Some(0));
+        assert!(said.last().unwrap().contains("to OpenCore"), "{said:?}");
     }
 }

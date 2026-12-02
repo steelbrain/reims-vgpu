@@ -1042,6 +1042,30 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
             )),
         }
     }
+    // The processor About This Mac names, from this host's CPU (processor.rs): after any new
+    // image, which reims-util makes with OpenCore's own pick.
+    if vm.config.profile == Profile::Q35X86_64 {
+        let brand = crate::host::cpu_brand();
+        let value = crate::processor::processor_type(brand.as_deref(), vm.config.cpus);
+        match crate::opencore::match_processor_type(vm, value) {
+            Ok(crate::opencore::ProcessorTypeChange::Written { .. }) => {
+                progress(&match crate::processor::family_name(value) {
+                    Some(family) => format!(
+                        "its OpenCore image now names the processor {family}, this host's \
+                         family, in About This Mac"
+                    ),
+                    None => "its OpenCore image now leaves the processor's name in About This \
+                             Mac to OpenCore, as this host's CPU states no family Apple names"
+                        .to_string(),
+                })
+            }
+            Ok(crate::opencore::ProcessorTypeChange::Kept) => {}
+            Err(e) => w.push(format!(
+                "{name}'s OpenCore image couldn't be given this host's processor family ({e:#}): \
+                 About This Mac names the processor as before"
+            )),
+        }
+    }
     w
 }
 

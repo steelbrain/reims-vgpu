@@ -42,8 +42,43 @@ impl Family {
     ///
     /// None for any other: a Pentium, a Celeron, a Core 2, an Athlon, an "AI Max+".
     pub fn of(brand: &str) -> Option<Family> {
-        let _ = brand;
-        None
+        let words: Vec<String> = brand
+            .to_ascii_lowercase()
+            .replace("(r)", " ")
+            .replace("(tm)", " ")
+            .split(|c: char| c.is_whitespace() || c == '-')
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect();
+        let has = |w: &str| words.iter().any(|x| x == w);
+        if has("xeon") || has("threadripper") || has("epyc") {
+            return Some(Family::Xeon);
+        }
+        let rank = |w: &str| match w {
+            "3" | "i3" => Some(Family::CoreI3),
+            "5" | "i5" => Some(Family::CoreI5),
+            "7" | "i7" => Some(Family::CoreI7),
+            "9" | "i9" => Some(Family::CoreI9),
+            _ => None,
+        };
+        if let Some(f) = words
+            .iter()
+            .find_map(|w| w.starts_with('i').then(|| rank(w)).flatten())
+        {
+            return Some(f);
+        }
+        // The rank after "Core" ("Ultra" read past) or "Ryzen" ("AI" and "PRO" read past).
+        words.iter().enumerate().find_map(|(i, w)| {
+            let skip: &[&str] = match w.as_str() {
+                "core" => &["ultra"],
+                "ryzen" => &["ai", "pro"],
+                _ => return None,
+            };
+            let next = words[i + 1..]
+                .iter()
+                .find(|x| !skip.contains(&x.as_str()))?;
+            next.parse::<u8>().ok().and_then(|_| rank(next))
+        })
     }
 
     /// Apple's processor type for the family, in a guest of `cpus` cores: a value Intel's Macs
