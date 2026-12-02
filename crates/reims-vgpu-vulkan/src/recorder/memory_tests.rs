@@ -430,7 +430,9 @@ where
         deallocator: None,
         zero_from: None,
     });
-    let pool = pool.unwrap().expect("a no-copy buffer over the block's pages");
+    let pool = pool
+        .unwrap()
+        .expect("a no-copy buffer over the block's pages");
     write_at(base, POOL, 0x7f);
     let inc = inc_on::<P>(d);
     count_on::<P>(&q, &inc, &pool);
