@@ -119,15 +119,6 @@ Everything known to be wrong, untested or put off in the reims-graphics device's
 - **Trigger:** a user report of H.264 breaking its hard data rate limit.
 - **Fix, once triggered:** first a real AMD-only Mac's row under the same limit, if one is reachable; else the sizing of the Intel-path route, to the owner.
 
-### B102. HEVC Main 4:2:2 10 encode is held back: an arm64 guest's session hung the Iris Xe's render engine
-
-- **What:** an arm64 macOS 26 guest's VideoToolbox session of `HEVC_Main42210_AutoLevel` on its paravirtual encoder, 640x360 at a `Quality` of 0.9 (a constant QP of 10, VA quality level 2 of 7), hung the Iris Xe's render engine on its first frame. i915 reset the encoder's context, the host's 5 s wait failed the session, and none of its 10 frames came out: frames 0 to 4 failed −19092, the guest's reply wait timing out, and 5 to 9 −12912, the host's malfunction. The profile is held back from the guest's list (`graphics/vaapi.rs`, `repacked_profiles`), so a session's set of it is refused, as it was before its encode was built.
-- **Evidence:** **measured**, boot m3-max-79085, 2026-12-02, iHD 26.3.5 on Linux 7.3.1: the kernel logged "GPU HANG ... context reset due to GPU hang" for the context made on the host's video thread, iHD's, active on `rcs0`; iHD encodes this profile on its `EncSlice` entrypoint alone, whose encode runs kernels on the render engine. The host's tests of the same profile, at 330x202, a constant QP of 18 to 22 and quality level 4, code it and decode it back above 40 dB (m3-max-78959). **Read** in iHD's source: its HEVC encoder refuses quality levels other than 1, 4 and 7, keeps the refused one, and a packed header in the same render answers over the refusal (U37), so this session coded at level 2, the likely trigger, unconfirmed: the read is a lead until the guest's case encodes under the fix below. No report on file names an Intel host's HEVC encode at a level iHD refuses but this boot's: the Intel rows on file (B98 to B101) are x86-64 guests', whose encoder asks level 4 of every session.
-- **The fix so far:** the quality level is rendered alone, first, and a level the driver refuses gives way to the nearest it takes ([vaapi.md](vaapi.md), "Shape"), so on the Iris Xe the guest's 0.9, level 2, codes at level 1. **Measured** under the fix, on the Iris Xe, one encode of the host's 4:2:0 HEVC Main test at the asked level 2: the driver refused 2 and took 1, the stream decoded back at 52.5 to 53.2 dB luma, and the kernel logged no GPU hang or reset (m3-max-79388).
-- **Why it waits:** confirming the trigger takes one encode of the guest's 4:2:2 case under the fix, which can hang the GPU again if the level was not the trigger: that run waits for the owner's word.
-- **Fix, once allowed:** that one encode; if it passes, the hold is reverted.
-- **Who has it:** the video lane.
-
 ## Upstream bugs
 
 Bugs in drivers, libraries and tools that our code or our checks work around.
@@ -206,7 +197,7 @@ Bugs in drivers, libraries and tools that our code or our checks work around.
   `EndPicture` calls). Its H.264 encoder takes every level, raising levels 1 to 3 to 4 on this
   GPU (`media_ddi_encode_avc.cpp`). Ours: the VA crate renders the level alone,
   first, so the refusal is the render's answer, and codes at the nearest level the driver takes
-  ([vaapi.md](vaapi.md), "Shape"); reims-vgpu counts and logs each session that does (B102).
+  ([vaapi.md](vaapi.md), "Shape"); reims-vgpu counts and logs each session that does.
 
 ## Untested, or tested by unit tests only
 

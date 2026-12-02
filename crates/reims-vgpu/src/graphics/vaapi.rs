@@ -110,11 +110,10 @@
 //!   guest's encoder reads each source frame from the IOSurface its kext lent: written by the
 //!   runtime device's GPU from a buffer over its pages into an input of the encoder's, as an x86
 //!   guest's frames are (`encode`'s module doc), else through the host's view of its pages, which
-//!   the VA crate's encoder uploads. HEVC Main 4:2:2 10, an `x422` or `xf22` source, is held back
-//!   from the list (`repacked_profiles`): its encode on an Iris Xe hung the GPU's render engine on
-//!   an arm64 guest's session (docs/video/bugs.md), so a guest's set of it is refused as before.
-//!   Its frames would reach the encoder repacked into its input of one Y210 plane (`fill`'s
-//!   `videoEncodeFillY210`), none uploaded, so a frame the repack declines fails.
+//!   the VA crate's encoder uploads. HEVC Main 4:2:2 10, an `x422` or `xf22` source, is listed
+//!   where the driver encodes it and the runtime device's GPU repacks a frame
+//!   (`repacked_profiles`): each frame is repacked into the encoder's input of one Y210 plane
+//!   (`fill`'s `videoEncodeFillY210`), and none is uploaded, so a frame the repack declines fails.
 //! - **The layout** ([`layout`]) is granularity [2, 2], so that each plane holds the crop's
 //!   even rows and columns, and the alignment the import check found for the codec's formats;
 //!   all zero where it found none.
@@ -2075,10 +2074,9 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
     }
 }
 
-/// `encoders` with HEVC Main 4:2:2 10 left out, said once: held back where `copies` makes an
-/// encode session's filler, as an encode of it hung an Iris Xe's render engine on an arm64 guest's
-/// session (docs/video/bugs.md), and where not, as its frames reach the encoder repacked by the
-/// GPU into the encoder's Y210 input alone (`fill`), and never by the CPU.
+/// `encoders` with HEVC Main 4:2:2 10 kept where `copies` makes an encode session's filler, and
+/// left out, said once, where not: its frames reach the encoder repacked by the GPU into the
+/// encoder's Y210 input alone (`fill`), and never by the CPU.
 fn repacked_profiles<P: Platform>(
     encoders: Arc<[EncoderSupport]>,
     copies: Option<&dyn GpuCopies<P>>,
@@ -2089,19 +2087,14 @@ fn repacked_profiles<P: Platform>(
         return encoders;
     }
     let why = match copies.map(|c| c.filler()) {
-        Some(Ok(_)) => {
-            "it is held back, as an encode of it can hang the GPU (docs/video/bugs.md)".to_owned()
-        }
-        Some(Err(why)) => {
-            format!("its frames reach the encoder repacked by the GPU alone, and {why}")
-        }
-        None => {
-            "its frames reach the encoder repacked by the GPU alone, and the platform writes no \
-             encoder's inputs"
-                .to_owned()
-        }
+        Some(Ok(_)) => return encoders,
+        Some(Err(why)) => why,
+        None => "the platform writes no encoder's inputs".to_owned(),
     };
-    log::info!("hardware video: {NAME} at {at}: HEVC Main 4:2:2 10 encode not answered: {why}");
+    log::info!(
+        "hardware video: {NAME} at {at}: HEVC Main 4:2:2 10 encode not answered: its frames reach \
+         the encoder repacked by the GPU alone, and {why}"
+    );
     encoders.iter().filter(|s| !repacked(s)).cloned().collect()
 }
 

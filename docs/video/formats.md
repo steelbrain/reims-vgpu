@@ -76,7 +76,7 @@ in software.
 | HEVC Main 12 (4:2:0, 12 bits) | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | N2 |
 | HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | none listed | none listed | N2 |
 | HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | N2 |
-| HEVC Main 4:2:2 10 | encode | none listed | held back (B102), one GPU repack a frame (below) | none listed | none listed | N2 |
+| HEVC Main 4:2:2 10 | encode | none listed | offered (78959, 79699, @BOOT@), one GPU repack a frame (below) | none listed | none listed | N2 |
 | HEVC 4:4:4, 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | N2 |
 | VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
 | VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
@@ -91,9 +91,8 @@ in software.
 | MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | none listed | N2 |
 | ProRes | decode, encode | none listed | none listed | none listed | none listed | N2 |
 
-HEVC Main 4:2:2 10 encode on the Iris Xe is built and held back from the guest's list
-([bugs.md](bugs.md), B102): an arm64 guest's session of it hung the GPU's render engine. Built, it
-costs one GPU copy a frame, which repacks it. iHD's
+HEVC Main 4:2:2 10 encode on the Iris Xe is offered to arm64 guests. It costs one GPU copy a
+frame, which repacks it. iHD's
 `VAProfileHEVCMain422_10` encoder takes packed surfaces alone, YUY2 and Y210 (potluck job
 m3-max-78571). The guest's encoder hands over `x422` frames, a luma plane and a plane of
 interleaved Cb and Cr, 16 bits a sample, as the paravirtual encoder asks and as the M3 Max's own
@@ -159,7 +158,7 @@ the GPU and decode it back above 40 dB, ran in potluck job m3-max-78959.
     AppleGVA's encoder, the one our driver serves, names no 4:2:2 profile or pixel format in its
     strings. Evidence: the Intel Mac read in potluck job m3-max-78260, read only and not run.
   - **On arm64 guests**, VideoToolbox's paravirtualization-aware HEVC encoder lists profiles 1, 2
-    and 4. That reaches Main 4:2:2 10, which the Iris Xe encodes and the host holds back (above). Evidence: its `Info.plist` as macOS
+    and 4. That reaches Main 4:2:2 10, which the Iris Xe encodes (above). Evidence: its `Info.plist` as macOS
     27.0.1 ships it, read on the M3 host on 2026-12-02, not in a guest.
 - **F1.** H.264's other formats need no finding here, since no lab card lists them. On an x86-64
   guest, AppleGVA's session create fails for 4:2:2, 4:4:4, monochrome, lossless and interlaced
