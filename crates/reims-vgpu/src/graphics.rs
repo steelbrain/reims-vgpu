@@ -29,9 +29,10 @@
 //! the image (`reims_vgpu_window::handle`'s module doc; `sink`, "The guest's cursor").
 //!
 //! **Without a window** the display offers the config's headless mode first
-//! ([`GraphicsConfig::headless_mode`], QEMU's `resolution` property; 1920 × 1080 where it gives
-//! none), its width rounded down to a multiple of 16 and its height to even as a window's size is,
-//! at 60 Hz, and shows nothing. No host screen shows the display, so none sets its rate.
+//! ([`GraphicsConfig::headless_mode`], or the display's own of [`GraphicsConfig::headless_modes`],
+//! QEMU's `resolution` property; 1920 × 1080 where it gives none), its width rounded down to a
+//! multiple of 16 and its height to even as a window's size is, at 60 Hz, and shows nothing. No
+//! host screen shows the display, so none sets its rate.
 //!
 //! **Several displays** ([`GraphicsConfig::display_count`], docs/graphics-kext/design.md,
 //! "Multiple displays"): each display has what display 0 has, its own window (display `i`'s on the
@@ -380,6 +381,13 @@ pub struct GraphicsConfig {
     /// several. `None` is 1920 × 1080, as a config made before the field has. Unread where the
     /// device has a window, whose size is its displays' mode.
     pub headless_mode: Option<(u16, u16)>,
+    /// Each display's own first mode where the device has no window, in place of
+    /// [`Self::headless_mode`] for every display: display `i`'s at `i`, each taken as
+    /// `headless_mode` is (a 0 in either is 1920 × 1080). `None` is `headless_mode` for every
+    /// display, as a config made before the field has. Unread where the device has a window;
+    /// without one, [`Error::InvalidArgument`] where it holds another count of modes than the
+    /// device has displays.
+    pub headless_modes: Option<Vec<(u16, u16)>>,
 }
 
 /// The architecture of the macOS guest a graphics device serves ([`GraphicsConfig::guest_arch`]).
@@ -449,8 +457,10 @@ const FALLBACK_MODE: Mode = Mode {
 };
 
 /// The displays `config` makes ([`GraphicsConfig::display_count`]): 0 and 1 are one;
-/// [`Error::InvalidArgument`] for a count past `RGFX_DISPLAYS_MAX`, or display windows that are
-/// not one for each display from 1 where display 0 has a window, and none where it has none.
+/// [`Error::InvalidArgument`] for a count past `RGFX_DISPLAYS_MAX`, display windows that are
+/// not one for each display from 1 where display 0 has a window, and none where it has none, or,
+/// without a window, headless modes that are not one for each display
+/// ([`GraphicsConfig::headless_modes`]).
 fn display_count(config: &GraphicsConfig) -> Result<usize, Error> {
     let count = config.display_count.max(1);
     if count > RGFX_DISPLAYS_MAX {
@@ -463,6 +473,12 @@ fn display_count(config: &GraphicsConfig) -> Result<usize, Error> {
         0
     };
     if config.display_windows.len() != windows {
+        return Err(Error::InvalidArgument);
+    }
+    if config.window.is_none()
+        && let Some(modes) = &config.headless_modes
+        && modes.len() != count
+    {
         return Err(Error::InvalidArgument);
     }
     Ok(count)
@@ -1239,8 +1255,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 vt_seen: Arc::default(),
                 bundle_told: guest_drivers::Told::default(),
             });
-            // Display 0's window, then those of displays 1 and up, or none at the headless mode.
-            let headless = headless_mode(config.headless_mode);
+            // Display 0's window, then those of displays 1 and up, or none, each display at its
+            // headless mode.
+            let headless: Vec<Mode> = (0..count)
+                .map(|display| {
+                    headless_mode(match &config.headless_modes {
+                        Some(modes) => modes.get(display).copied(),
+                        None => config.headless_mode,
+                    })
+                })
+                .collect();
             let window_configs: Vec<Option<WindowConfig>> = match config.window {
                 Some(first) => std::iter::once(first)
                     .chain(config.display_windows)
@@ -1287,7 +1311,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         let shown = Arc::new(Shown::default());
                         let screen = HeadlessScreen {
                             shown: Arc::clone(&shown),
-                            mode: headless,
+                            mode: headless[display],
                         };
                         (Arc::new(screen), shown)
                     }

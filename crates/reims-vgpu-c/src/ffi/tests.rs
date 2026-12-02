@@ -129,6 +129,7 @@ fn a_panic_in_a_callback_of_the_first_export_ends_in_the_hook() {
             pool_host_memory: 0,
             headless_mode_width: 0,
             headless_mode_height: 0,
+            headless_modes: std::ptr::null(),
         };
         // SAFETY: a live config; a NULL out-pointer, which the create refuses.
         let _ =

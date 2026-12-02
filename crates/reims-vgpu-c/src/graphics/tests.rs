@@ -46,6 +46,7 @@ fn config(callbacks: &RvgGraphicsCallbacks) -> RvgGraphicsDeviceConfig {
         pool_host_memory: 0,
         headless_mode_width: 0,
         headless_mode_height: 0,
+        headless_modes: std::ptr::null(),
     }
 }
 
@@ -439,6 +440,32 @@ fn a_headless_device_offers_the_configs_headless_mode() {
     c.display_count = 0;
     c.struct_size = std::mem::offset_of!(RvgGraphicsDeviceConfig, headless_mode_width) as u32;
     assert_eq!(read(&c), (RVG_ERR_INVALID_ARGUMENT, 1920, 1080));
+}
+
+/// Each display of a device without a window offers its own of the config's `headless_modes`, in
+/// place of `headless_mode_width` x `headless_mode_height` for every display; NULL keeps those
+/// for every display, as a config whose `struct_size` ends before the field does whatever lies
+/// past its size
+#[test]
+fn each_headless_display_offers_its_own_of_the_configs_modes() {
+    let cb = RvgGraphicsCallbacks {
+        destroy: None,
+        ..callbacks()
+    };
+    let mut c = config(&cb);
+    (c.headless_mode_width, c.headless_mode_height) = (2560, 1440);
+    c.display_count = 2;
+    let one = displays_of(&c).1;
+    let modes = [
+        RvgDisplayCoord { x: 1920, y: 1080 },
+        RvgDisplayCoord { x: 1366, y: 768 },
+    ];
+    c.headless_modes = modes.as_ptr();
+    let reads = displays_of(&c).1;
+    assert_eq!(reads[0], (RVG_ERR_INVALID_ARGUMENT, 1920, 1080));
+    assert_eq!(reads[1], (RVG_ERR_INVALID_ARGUMENT, 1360, 768));
+    c.struct_size = std::mem::offset_of!(RvgGraphicsDeviceConfig, headless_modes) as u32;
+    assert_eq!(displays_of(&c).1, one);
 }
 
 /// A display count past `RVG_GRAPHICS_DISPLAYS_MAX`, and display windows not given exactly where

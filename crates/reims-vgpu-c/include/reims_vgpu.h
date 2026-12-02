@@ -609,14 +609,14 @@ typedef struct {
   uint32_t struct_size;
   // NULL is a table with every callback absent.
   const RvgGraphicsCallbacks *callbacks;
-  // NULL is no window: the display offers `headless_mode_width` x `headless_mode_height` at
-  // 60 Hz and shows nothing. Otherwise the library opens a window for the display, with its
-  // input as the window's callbacks, sized for its mode (1920 x 1080 where it has none). The
-  // window keeps its size: the display offers the guest one mode, the window's size in pixels
-  // at the refresh rate of the host screen it opens on, and tells the guest when the person
-  // resizes it. The guest's scanout is blitted out of the region into the window's drawables
-  // on the GPU at each of the display's refreshes, at the screen's rate, while the display
-  // shows no presented surface.
+  // NULL is no window: the display offers its headless mode (`headless_modes`, else
+  // `headless_mode_width` x `headless_mode_height`) at 60 Hz and shows nothing. Otherwise the
+  // library opens a window for the display, with its input as the window's callbacks, sized
+  // for its mode (1920 x 1080 where it has none). The window keeps its size: the display
+  // offers the guest one mode, the window's size in pixels at the refresh rate of the host
+  // screen it opens on, and tells the guest when the person resizes it. The guest's scanout is
+  // blitted out of the region into the window's drawables on the GPU at each of the display's
+  // refreshes, at the screen's rate, while the display shows no presented surface.
   const RvgWindowConfig *window;
   // The guest's RAM, or NULL. With it, where the host's page is the guest's 4 KiB, or 16 KiB
   // for a guest that lays its pages out in 16 KiB (`RGFX_FEATURE_PAGES_16K`), the GPU uses an
@@ -712,6 +712,13 @@ typedef struct {
   uint16_t headless_mode_width;
   // As `headless_mode_width`.
   uint16_t headless_mode_height;
+  // Where `window` is NULL, each display's own first mode, in place of `headless_mode_width`
+  // x `headless_mode_height` for every display: an array of `display_count` sizes (one where
+  // it is 0), display i's at i, its `x` the width and `y` the height, each taken as
+  // `headless_mode_width` and `headless_mode_height` are (a 0 in either is 1920 x 1080). NULL
+  // is those two for every display, as a host built before this field, whose `struct_size`
+  // ends before it, has. Unread where `window` is given.
+  const RvgDisplayCoord *headless_modes;
 } RvgGraphicsDeviceConfig;
 
 #ifdef __cplusplus

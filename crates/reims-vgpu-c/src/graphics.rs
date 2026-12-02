@@ -343,14 +343,14 @@ pub struct RvgGraphicsDeviceConfig {
     pub struct_size: u32,
     /// NULL is a table with every callback absent.
     pub callbacks: *const RvgGraphicsCallbacks,
-    /// NULL is no window: the display offers `headless_mode_width` x `headless_mode_height` at
-    /// 60 Hz and shows nothing. Otherwise the library opens a window for the display, with its
-    /// input as the window's callbacks, sized for its mode (1920 x 1080 where it has none). The
-    /// window keeps its size: the display offers the guest one mode, the window's size in pixels
-    /// at the refresh rate of the host screen it opens on, and tells the guest when the person
-    /// resizes it. The guest's scanout is blitted out of the region into the window's drawables
-    /// on the GPU at each of the display's refreshes, at the screen's rate, while the display
-    /// shows no presented surface.
+    /// NULL is no window: the display offers its headless mode (`headless_modes`, else
+    /// `headless_mode_width` x `headless_mode_height`) at 60 Hz and shows nothing. Otherwise the
+    /// library opens a window for the display, with its input as the window's callbacks, sized
+    /// for its mode (1920 x 1080 where it has none). The window keeps its size: the display
+    /// offers the guest one mode, the window's size in pixels at the refresh rate of the host
+    /// screen it opens on, and tells the guest when the person resizes it. The guest's scanout is
+    /// blitted out of the region into the window's drawables on the GPU at each of the display's
+    /// refreshes, at the screen's rate, while the display shows no presented surface.
     pub window: *const RvgWindowConfig,
     /// The guest's RAM, or NULL. With it, where the host's page is the guest's 4 KiB, or 16 KiB
     /// for a guest that lays its pages out in 16 KiB (`RGFX_FEATURE_PAGES_16K`), the GPU uses an
@@ -446,6 +446,13 @@ pub struct RvgGraphicsDeviceConfig {
     pub headless_mode_width: u16,
     /// As `headless_mode_width`.
     pub headless_mode_height: u16,
+    /// Where `window` is NULL, each display's own first mode, in place of `headless_mode_width`
+    /// x `headless_mode_height` for every display: an array of `display_count` sizes (one where
+    /// it is 0), display i's at i, its `x` the width and `y` the height, each taken as
+    /// `headless_mode_width` and `headless_mode_height` are (a 0 in either is 1920 x 1080). NULL
+    /// is those two for every display, as a host built before this field, whose `struct_size`
+    /// ends before it, has. Unread where `window` is given.
+    pub headless_modes: *const RvgDisplayCoord,
 }
 
 // SAFETY: repr(C), a u32 first; pointers and u32s.
@@ -600,6 +607,12 @@ unsafe fn create(
         1 => true,
         _ => return refuse(RVG_ERR_INVALID_ARGUMENT),
     };
+    // Each display's own headless mode, one for each of the `count` displays checked above.
+    let headless_modes = (window.is_none() && !c.headless_modes.is_null()).then(|| {
+        // SAFETY: the config's contract: `display_count` readable sizes, one where it is 0.
+        let modes = unsafe { std::slice::from_raw_parts(c.headless_modes, count as usize) };
+        modes.iter().map(|m| (m.x, m.y)).collect()
+    });
     // SAFETY: the config's contract: NULL or a live map, and NULL or its files.
     let memory_map = match unsafe { memory_map(c.memory_map, c.memory_files) } {
         Ok(m) => m,
@@ -675,6 +688,7 @@ unsafe fn create(
         pool,
         pool_host_memory,
         headless_mode: Some((c.headless_mode_width, c.headless_mode_height)),
+        headless_modes,
     };
     match GraphicsDevice::with_platform(<Plat as reims_vgpu::ApiPlatform>::process(), config) {
         Ok(d) => {

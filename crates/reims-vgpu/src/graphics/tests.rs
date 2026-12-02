@@ -149,6 +149,39 @@ fn a_headless_device_offers_its_configs_headless_mode() {
     }
 }
 
+/// Each display of a device without a window offers its own headless mode where the config
+/// gives one for each (QEMU's `resolution` with a size per display), in place of the one mode
+/// for all, and reads back at it; a config whose modes are not one for each display is refused
+#[test]
+fn each_headless_display_offers_its_own_mode() {
+    let config = |modes: Option<Vec<(u16, u16)>>| GraphicsConfig {
+        display_count: 2,
+        headless_mode: Some((2560, 1440)),
+        headless_modes: modes,
+        ..GraphicsConfig::default()
+    };
+    let reads = |config| {
+        let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
+        (0..2)
+            .map(|display| device.read_display_at(display, &mut []).0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        reads(config(Some(vec![(1920, 1080), (1366, 768)]))),
+        [(1920, 1080), (1360, 768)]
+    );
+    // A 0 in a display's mode is 1920 x 1080, that display's alone.
+    assert_eq!(
+        reads(config(Some(vec![(0, 0), (1280, 720)]))),
+        [(1920, 1080), (1280, 720)]
+    );
+    for wrong in [vec![], vec![(1280, 720)], vec![(1280, 720); 3]] {
+        let refused =
+            GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config(Some(wrong)));
+        assert!(matches!(refused, Err(Error::InvalidArgument)));
+    }
+}
+
 /// The guest's ask for its displays on `device`'s control ring, with its completion armed: the
 /// device's control thread answers it and raises.
 fn ask_displays<P: ApiPlatform>(device: &GraphicsDevice<P>) {
