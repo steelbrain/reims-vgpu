@@ -25,8 +25,10 @@ use crate::core::fourcc::FourCc;
 
 mod decoder;
 mod ffi;
+mod probe;
 
 pub use decoder::{Decoder, Picture, Surface, SurfaceLock, SurfacePlane};
+pub use probe::{Offer, hardware_offers};
 
 /// A codec VideoToolbox decodes here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
