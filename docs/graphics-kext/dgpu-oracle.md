@@ -543,7 +543,7 @@ Probe: `oracle_caps DEVICE`. Where the x86 GPUs' answers differ from the M3's or
 |---|---|---|---|---|
 | `maxBufferLength` | 3208642560 | 2147483648 | 41747087360 | 2147483648 (c795bf3d5; 12821200896 from 4ee4bcaf0, 1099511627776 before) |
 | `maxThreadgroupMemoryLength` | 65536 | 65536 | 32768 | 32768 |
-| `maxComputeThreadgroupMemory` (SPI; oracle_caps 12-02, m3-max-79873 and 79874) | 65536 | 65536 | 65536 | 65536, the guest's Metal base's under its feature profile, whatever the device info holds: the info holds `maxThreadgroupMemoryLength` for an x86-64 guest since 2026-12-02, which the bundle does not read yet |
+| `maxComputeThreadgroupMemory` (SPI; oracle_caps 12-02, m3-max-79873 and 79874) | 65536 | 65536 | 65536 | the device info's: for an x86-64 guest the device's `maxThreadgroupMemoryLength` (32752 or 32768), for an arm64 guest 65536, the M3 Max's (65536 for both before the bundle read it, Metal's base's under the feature profile) |
 | `maxArgumentBufferSamplerCount` | 2048 | 2048 | 500000 | 0 |
 | `readWriteTextureSupport` | 2 | 1 | 2 | 2 |
 | `minimumLinearTextureAlignmentForPixelFormat:`, `linearTextureAlignmentBytes` | 256 | 256 | 16 | 128, the platform's on the 5080's driver (256 from 4a329e614 to 2026-11-12) |
