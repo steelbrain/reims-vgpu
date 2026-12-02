@@ -324,6 +324,14 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     if ctx.avx512_xstate {
         cpu.push_str(",x-avx512-xstate=on");
     }
+    // The host CPU's brand string, which the guest reads as `machdep.cpu.brand_string`; QEMU's
+    // model names its own ("Intel Core Processor (Skylake, IBRS, no TSX)"). It names the CPU and
+    // changes none of its features. `name=value` as well, so a VM's own `model-id=` in
+    // `cpu_flags` replaces it; a comma in it is doubled, as QEMU's option syntax escapes one.
+    if let Some(brand) = &ctx.cpu_brand {
+        cpu.push_str(",model-id=");
+        cpu.push_str(&brand.replace(',', ",,"));
+    }
     if !q.cpu_flags.trim().is_empty() {
         cpu.push(',');
         cpu.push_str(q.cpu_flags.trim());
