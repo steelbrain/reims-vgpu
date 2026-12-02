@@ -12577,6 +12577,74 @@ fn a_read_of_the_display_draws_what_it_shows() {
 /// a smaller scanout's pixels, which a draw of the display samples.
 const TEXTURE_OVER_BUFFER: &str = "newTextureWithDescriptor:offset:bytesPerRow:";
 
+/// Where the platform refuses a pass or a command of a read's draw with no death (the fake's nil:
+/// the blit of a scanout of the mode's size; the pass that samples a smaller scanout over the
+/// texture, then its draw; and so for a smaller presented surface), the read fails as a refused
+/// draw does, with nothing written and nothing committed: it never answers the last read's
+/// pixels, which its texture holds. The next read, refused nothing, draws and reads again
+#[test]
+fn a_read_whose_draw_the_platform_refuses_fails() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+    const PASS: &str = "renderCommandEncoderWithDescriptor:";
+    const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:";
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    platform.world().set_auto_complete(Some(CompleteOn::Thread));
+    let log = platform.call_log();
+    let mode = (1920, 1080);
+    let mut dst = vec![7u8; 1920 * 1080 * 4];
+    let (mut guest, _ring) = surface_and_queue(&device);
+    for (shown, message, refusals) in [
+        (
+            "the mode's scanout, blitted",
+            set_scanout(1920, 1080, 1920 * 4),
+            &[SCANOUT_BLIT][..],
+        ),
+        (
+            "a smaller scanout, sampled",
+            set_scanout(64, 32, 256),
+            &[PASS, DRAW][..],
+        ),
+        (
+            "a smaller presented surface, sampled",
+            present_surface(0x77),
+            &[PASS, DRAW][..],
+        ),
+    ] {
+        assert_eq!(answered(&device, &mut guest, message), RGFX_STATUS_OK);
+        assert_eq!(
+            device.read_display(&mut dst),
+            (mode, Ok(())),
+            "{shown}: the first"
+        );
+        for refused in refusals {
+            platform.script().push(refused, Step::Nil);
+            dst.fill(7);
+            let mark = log.mark();
+            assert_eq!(
+                device.read_display(&mut dst),
+                (mode, Err(Error::Metal)),
+                "{shown}: {refused}"
+            );
+            assert!(
+                dst.iter().all(|b| *b == 7),
+                "{shown}: {refused}: a refused read wrote"
+            );
+            let sels = log.sels_since(mark);
+            assert!(sels.contains(refused), "{shown}: {sels:?}");
+            assert!(!sels.contains(&"commit"), "{shown}: {refused}: {sels:?}");
+        }
+        let mark = log.mark();
+        assert_eq!(
+            device.read_display(&mut dst),
+            (mode, Ok(())),
+            "{shown}: the last"
+        );
+        assert!(log.sels_since(mark).contains(&"commit"), "{shown}");
+    }
+    assert!(quiet(&guest), "a read told the guest something");
+}
+
 /// While the display's panel is off (`SET_DISPLAY_POWER`), a read of the display clears its
 /// texture to black and reads neither the scanout nor the presented surface; the guest's presents
 /// are answered as with the panel on. Once the panel is on, the read draws the presented surface

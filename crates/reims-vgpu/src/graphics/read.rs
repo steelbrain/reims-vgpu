@@ -12,7 +12,10 @@
 //! as it does where the platform refuses the display's view of a presented surface (`sink`'s
 //! module doc, "The display's view").
 //! While the display's panel is off (the guest's display asleep) the draw clears the texture to
-//! black, and the read is black whatever the guest shows.
+//! black, and the read is black whatever the guest shows. Where the platform refuses a pass or a
+//! command of the draw with no death (`Encoded`; on the Vulkan platform, counted where it stopped,
+//! and the command buffer still completes), the texture would hold what it held, the last read's
+//! pixels, so the read fails as a refused draw does, with nothing committed or written.
 //! The texture is BGRA8, shared, a render target, and is read
 //! once the draw has finished on the GPU: rows of `width * 4` bytes, B, G, R and A in memory.
 //!
@@ -29,11 +32,11 @@ use std::sync::{Arc, OnceLock};
 use reims_vgpu_graphics::Screen;
 use reims_vgpu_graphics::display::offered_in_room;
 use reims_vgpu_graphics::region::Region;
-use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::descriptor::TextureDescriptor as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
+use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
 use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::rt_platform::fault::Role;
@@ -124,8 +127,9 @@ impl<P: ApiPlatform> DisplayRead<P> {
     /// What the display shows now, into the first `width * height * 4` bytes of `dst`, rows of
     /// `width * 4` bytes, BGRA8 (the module doc), with the display's mode, `(width, height)`,
     /// which is returned whatever the result. [`Error::InvalidArgument`], with nothing written,
-    /// where `dst` holds fewer bytes; [`Error::Metal`] where the platform refuses the texture or
-    /// the draw; [`Error::Gpu`] where the draw ended with an error. Waits for the draw on the GPU.
+    /// where `dst` holds fewer bytes; [`Error::Metal`], with nothing written, where the platform
+    /// refuses the texture or the draw, a pass or a command of it among them (the module doc);
+    /// [`Error::Gpu`] where the draw ended with an error. Waits for the draw on the GPU.
     pub(crate) fn read(&self, dst: &mut [u8]) -> ((u32, u32), Result<(), Error>) {
         let mode = offered_in_room(self.screen.mode(), self.displays);
         let size = (mode.width, mode.height);
@@ -174,10 +178,16 @@ impl<P: ApiPlatform> DisplayRead<P> {
             height: u64::from(height),
         };
         // The draw, in its refusal scope, as the window's is (`sink`'s module doc, "A refused
-        // draw"): a refused one answers that the platform refused the draw.
+        // draw"): a refused one answers that the platform refused the draw, and so does one
+        // whose pass or command the platform refused with no death (the module doc).
         let drawn = draw
             .scoped(|| {
-                let Some((command_buffer, hold)) = draw.encode_shown(texture, whole) else {
+                let mut recorded = Encoded::RECORDED;
+                let shown = draw.encode_shown(texture, whole, &mut recorded);
+                if !recorded.recorded() {
+                    return None;
+                }
+                let Some((command_buffer, hold)) = shown else {
                     return Some(None);
                 };
                 no_catch(command_buffer.commit(OnFault::Die));

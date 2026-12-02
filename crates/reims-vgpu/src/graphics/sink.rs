@@ -138,6 +138,12 @@
 //! without its end, and the window keeps the frame it shows. The presents the draw took are
 //! answered at the next refresh, as for a draw that shows nothing, and the next draw is tried as
 //! any is. The first refusal is logged at WARN, later ones at debug.
+//!
+//! **A refused encode.** The platform may refuse a pass or a command of a draw with no death
+//! ([`Encoded`]; on the Vulkan platform, counted where it stopped, and the command buffer still
+//! completes): the draw's encodes fold each answer into the draw's own ([`fold`]). The window's
+//! draw goes on past one, as before, and shows what was recorded; the host's read of the display
+//! fails ([`ScanoutDraw::encode_shown`], `read`), as its texture would hold what it held.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -337,7 +343,7 @@ fn end_render<P: Platform>(encoder: &P::RenderEncoder) -> RaiseResult<()> {
 }
 
 /// Folds `encoded`, the platform's answer to a pass or a command of a draw, into `recorded`, the
-/// draw's: refused once any is.
+/// draw's: refused once any is (the module doc, "A refused encode").
 fn fold(recorded: &mut Encoded, encoded: Encoded) {
     if !encoded.recorded() {
         *recorded = Encoded::REFUSED;
@@ -820,7 +826,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// display has nothing to draw ([`Self::encode_overlay`], the module doc).
     ///
     /// It runs in the draw's refusal scope ([`Self::scoped`]): `None` too where a death in it
-    /// refused it, nothing committed, and its presents are answered at the next refresh.
+    /// refused it, nothing committed, and its presents are answered at the next refresh. A pass
+    /// or a command the platform refuses with no death leaves the rest of the draw as it was (the
+    /// module doc, "A refused encode").
     pub(crate) fn encode(
         &self,
         texture: &P::Texture,
@@ -830,12 +838,16 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     ) -> Option<(P::CommandBuffer, DrawnPresents<P>)> {
         self.scoped(|| {
             let mut presents = self.presented.drawn();
-            let shown = match self.encode_shown(texture, region) {
+            let mut recorded = Encoded::RECORDED;
+            let shown = self.encode_shown(texture, region, &mut recorded);
+            // The window shows what was recorded, as before.
+            recorded.go_on();
+            let shown = match shown {
                 Some(shown) => shown,
                 None if overlay.is_some() => {
                     // Nothing of the display's: the overlay over black (the module doc).
                     let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
-                    self.clear(&command_buffer, texture);
+                    self.clear(&command_buffer, texture).go_on();
                     (command_buffer, None)
                 }
                 None => return None,
@@ -1003,17 +1015,20 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// display 0 or the queue gives no command buffer, and where the platform refuses the
     /// display's view of the presented surface a pass would sample (the module doc, "The
     /// display's view"). It answers no present, so the host's reads of the display
-    /// (`graphics::read`) draw with it.
+    /// (`graphics::read`) draw with it. Each pass and command it encodes folds the platform's
+    /// answer into `recorded` ([`fold`]), refused where the platform refused one with no death,
+    /// the command buffer answered or not (the module doc, "A refused encode").
     pub(crate) fn encode_shown(
         &self,
         texture: &P::Texture,
         region: PixelRect,
+        recorded: &mut Encoded,
     ) -> Option<(P::CommandBuffer, Option<Arc<DisplayHold>>)> {
         self.forget_if_recovered();
         if self.shown.asleep() {
             // The display's panel is off: black, whatever the guest shows.
             let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
-            self.clear(&command_buffer, texture);
+            fold(recorded, self.clear(&command_buffer, texture));
             return Some((command_buffer, None));
         }
         let (changes, color) = self.presented.color();
@@ -1028,7 +1043,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             let frame = (surface.width(), surface.height());
             let drawn = if color.is_none() && copied && unscaled {
                 self.note_route("a presented surface, copied", frame, region);
-                self.encode_surface(&surface, texture, region)
+                self.encode_surface(&surface, texture, region, recorded)
             } else {
                 self.note_route("a presented surface, sampled", frame, region);
                 // A pass samples the surface through the display's view of it (the module doc,
@@ -1045,9 +1060,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 };
                 match &color {
                     Some((changes, color)) => {
-                        self.encode_colored(*changes, color, read, texture, region)
+                        self.encode_colored(*changes, color, read, texture, region, recorded)
                     }
-                    None => self.encode_converted(read, texture, region),
+                    None => self.encode_converted(read, texture, region, recorded),
                 }
             };
             if let Some(drawn) = drawn {
@@ -1058,7 +1073,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         if self.shown.black_undriven && self.shown.scanout.lock().is_none() {
             // A display the guest does not drive: black (the module doc).
             let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
-            self.clear(&command_buffer, texture);
+            fold(recorded, self.clear(&command_buffer, texture));
             return Some((command_buffer, None));
         }
         let scanout = (*self.shown.scanout.lock())?;
@@ -1068,11 +1083,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             match &color {
                 Some((changes, color)) => {
                     self.note_route("the scanout, drawn through its colour", frame, region);
-                    self.encode_scanout_colored(*changes, color, texture, region)
+                    self.encode_scanout_colored(*changes, color, texture, region, recorded)
                 }
                 None => {
                     self.note_route("the scanout, copied", frame, region);
-                    self.encode_scanout(texture, region)
+                    self.encode_scanout(texture, region, recorded)
                 }
             }
         } else {
@@ -1082,9 +1097,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             let read = self.scanout_texture(&scanout)?;
             match &color {
                 Some((changes, color)) => {
-                    self.encode_colored(*changes, color, &read, texture, region)
+                    self.encode_colored(*changes, color, &read, texture, region, recorded)
                 }
-                None => self.encode_converted(&read, texture, region),
+                None => self.encode_converted(&read, texture, region, recorded),
             }
         }?;
         Some((command_buffer, None))
@@ -1098,13 +1113,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// A command buffer of the sink's queue with the scanout drawn into `texture` at `region`
     /// through `color` (the module doc), clipped as [`Self::encode_scanout`] clips its blit, after
     /// a clear of the drawable to black where that does not cover it; not committed. `None` where the guest has no scanout, or
-    /// the platform refuses its pages, the colour's pipeline or buffers.
+    /// the platform refuses its pages, the colour's pipeline or buffers. Folds the platform's
+    /// answers into `recorded` ([`fold`]).
     fn encode_scanout_colored(
         &self,
         changes: u64,
         color: &DisplayColor,
         texture: &P::Texture,
         region: PixelRect,
+        recorded: &mut Encoded,
     ) -> Option<P::CommandBuffer> {
         let scanout = (*self.shown.scanout.lock())?;
         let (buffer, source_offset) = self.scanout_buffer(&scanout)?;
@@ -1139,6 +1156,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             Read::Scanout(&read),
             texture,
             at,
+            recorded,
         )?;
         Some(command_buffer)
     }
@@ -1147,7 +1165,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// the scanout's pixels, drawn into `texture` over `region` through `color` (the module doc),
     /// after a clear of the drawable to black where `region` does not cover it; not committed.
     /// `None`, with nothing committed, where the platform refuses the colour's pipeline or
-    /// buffers.
+    /// buffers. Folds the platform's answers into `recorded` ([`fold`]).
     fn encode_colored(
         &self,
         changes: u64,
@@ -1155,6 +1173,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         surface: &P::Texture,
         texture: &P::Texture,
         region: PixelRect,
+        recorded: &mut Encoded,
     ) -> Option<P::CommandBuffer> {
         let command_buffer = self.surface_command_buffer()?;
         let (texture_width, texture_height) = (texture.width(), texture.height());
@@ -1173,6 +1192,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             Read::Surface(surface),
             texture,
             at,
+            recorded,
         )?;
         Some(command_buffer)
     }
@@ -1284,7 +1304,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// `changes` changes: through the colour's
     /// table where it has one for them (the module doc), drawn first where it is not yet, else by
     /// the colour's pass; `None`, with no pass encoded, where the platform refuses the colour's
-    /// pipeline or buffers.
+    /// pipeline or buffers. Folds the platform's answers to the pass into `recorded` ([`fold`]);
+    /// the table's draw answers for itself ([`Self::color_table`]).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one pass, of the colour's or its table's, and its answer"
+    )]
     fn encode_color_pass(
         &self,
         command_buffer: &P::CommandBuffer,
@@ -1293,10 +1318,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         read: Read<'_, P>,
         texture: &P::Texture,
         at: PixelRect,
+        recorded: &mut Encoded,
     ) -> Option<()> {
         let table = self.color_table(command_buffer, changes, color, read, texture, at);
-        let mut recorded = Encoded::RECORDED;
-        let drawn = self.encode_color_draw(
+        self.encode_color_draw(
             command_buffer,
             changes,
             color,
@@ -1304,11 +1329,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             table.as_ref(),
             texture,
             at,
-            &mut recorded,
-        );
-        // The frame's pass goes on past a refused command, as before.
-        recorded.go_on();
-        drawn
+            recorded,
+        )
     }
 
     /// The colour's table for drawing `read` into `drawable` over `at` through `color`, the
@@ -1653,8 +1675,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// A command buffer of the sink's queue with the scanout blitted into `texture` at `region`,
-    /// not committed; `None` where the guest has no scanout or the queue gives no command buffer.
-    fn encode_scanout(&self, texture: &P::Texture, region: PixelRect) -> Option<P::CommandBuffer> {
+    /// not committed; `None` where the guest has no scanout or the queue gives no command buffer,
+    /// or the platform refuses the blit's encoder, which with the clear's and the copy's answers
+    /// it folds into `recorded` ([`fold`]).
+    fn encode_scanout(
+        &self,
+        texture: &P::Texture,
+        region: PixelRect,
+        recorded: &mut Encoded,
+    ) -> Option<P::CommandBuffer> {
         let scanout = (*self.shown.scanout.lock())?;
         let (buffer, source_offset) = self.scanout_buffer(&scanout)?;
         let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
@@ -1668,15 +1697,16 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             .min(region.height)
             .min(texture_height - y);
         if (x, y, width, height) != (0, 0, texture_width, texture_height) {
-            self.clear(&command_buffer, texture);
+            fold(recorded, self.clear(&command_buffer, texture));
         }
         if width > 0 && height > 0 {
-            let blit = Open::new(
-                no_catch(command_buffer.blit_encoder(OnFault::Die))?,
-                end_blit::<P>,
-            );
+            let Some(blit) = no_catch(command_buffer.blit_encoder(OnFault::Die)) else {
+                fold(recorded, Encoded::REFUSED);
+                return None;
+            };
+            let blit = Open::new(blit, end_blit::<P>);
             let stride = u64::from(scanout.stride);
-            no_catch(blit.get().encode(
+            let copied = no_catch(blit.get().encode(
                 OnFault::Die,
                 BlitCmd::CopyBufferToTexture {
                     source_buffer: &buffer,
@@ -1689,8 +1719,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     destination_level: 0,
                     destination_origin: MtlOrigin::new(x, y, 0),
                 },
-            ))
-            .go_on();
+            ));
+            fold(recorded, copied);
             blit.end();
         }
         Some(command_buffer)
@@ -1698,12 +1728,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
 
     /// A command buffer of the sink's queue with the presented `surface` copied into `texture` at
     /// `region`, clipped to both, after a clear where it does not cover the texture; not
-    /// committed.
+    /// committed. `None` where the queue gives no command buffer or the platform refuses the
+    /// copy's encoder, which with the clear's and the copy's answers it folds into `recorded`
+    /// ([`fold`]).
     fn encode_surface(
         &self,
         surface: &P::Texture,
         texture: &P::Texture,
         region: PixelRect,
+        recorded: &mut Encoded,
     ) -> Option<P::CommandBuffer> {
         let command_buffer = self.surface_command_buffer()?;
         let (texture_width, texture_height) = (texture.width(), texture.height());
@@ -1712,14 +1745,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         let width = surface.width().min(region.width).min(texture_width - x);
         let height = surface.height().min(region.height).min(texture_height - y);
         if (x, y, width, height) != (0, 0, texture_width, texture_height) {
-            self.clear(&command_buffer, texture);
+            fold(recorded, self.clear(&command_buffer, texture));
         }
         if width > 0 && height > 0 {
-            let blit = Open::new(
-                no_catch(command_buffer.blit_encoder(OnFault::Die))?,
-                end_blit::<P>,
-            );
-            no_catch(blit.get().encode(
+            let Some(blit) = no_catch(command_buffer.blit_encoder(OnFault::Die)) else {
+                fold(recorded, Encoded::REFUSED);
+                return None;
+            };
+            let blit = Open::new(blit, end_blit::<P>);
+            let copied = no_catch(blit.get().encode(
                 OnFault::Die,
                 BlitCmd::CopyTextureRegion {
                     source_texture: surface,
@@ -1732,8 +1766,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     destination_level: 0,
                     destination_origin: MtlOrigin::new(x, y, 0),
                 },
-            ))
-            .go_on();
+            ));
+            fold(recorded, copied);
             blit.end();
         }
         Some(command_buffer)
@@ -1770,12 +1804,14 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// which convert its format to the drawable's and scale it to the region (the module doc,
     /// "Sizes"), after a clear of the drawable to black where `region` does not cover it
     /// ([`pass_load`]); not committed. `None`, with nothing committed, where the converter or a
-    /// pipeline for the drawable's format is refused.
+    /// pipeline for the drawable's format is refused, or the pass, which with each command's
+    /// answer it folds into `recorded` ([`fold`]).
     fn encode_converted(
         &self,
         surface: &P::Texture,
         texture: &P::Texture,
         region: PixelRect,
+        recorded: &mut Encoded,
     ) -> Option<P::CommandBuffer> {
         let converter = self.converter()?;
         let pipeline = converter.pipelines.pipeline_for(PipelineKey {
@@ -1811,10 +1847,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 ..ColorAttachmentSet::default()
             },
         ));
-        let encoder = Open::new(
-            no_catch(command_buffer.render_encoder(OnFault::Die, &pass))?,
-            end_render::<P>,
-        );
+        let Some(encoder) = no_catch(command_buffer.render_encoder(OnFault::Die, &pass)) else {
+            fold(recorded, Encoded::REFUSED);
+            return None;
+        };
+        let encoder = Open::new(encoder, end_render::<P>);
         #[expect(clippy::as_conversions, reason = "pixel counts far below 2^52")]
         let viewport = MtlViewport {
             origin_x: x as f64,
@@ -1850,7 +1887,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     vertex_count: 4,
                 },
             ] {
-                no_catch(encoder.get().encode(OnFault::Die, cmd)).go_on();
+                fold(recorded, no_catch(encoder.get().encode(OnFault::Die, cmd)));
             }
         }
         encoder.end();
@@ -1858,8 +1895,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// Clears all of `texture` to opaque black, in a render pass of `command_buffer` with no
-    /// draw.
-    fn clear(&self, command_buffer: &P::CommandBuffer, texture: &P::Texture) {
+    /// draw; refused where the platform refuses the pass.
+    fn clear(&self, command_buffer: &P::CommandBuffer, texture: &P::Texture) -> Encoded {
         let pass = self.platform.render_pass_descriptor();
         no_catch(pass.set_color_attachment(
             OnFault::Die,
@@ -1877,8 +1914,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 ..ColorAttachmentSet::default()
             },
         ));
-        if let Some(encoder) = no_catch(command_buffer.render_encoder(OnFault::Die, &pass)) {
-            no_catch(encoder.encode(OnFault::Die, RenderCmd::EndEncoding)).go_on();
+        match no_catch(command_buffer.render_encoder(OnFault::Die, &pass)) {
+            Some(encoder) => no_catch(encoder.encode(OnFault::Die, RenderCmd::EndEncoding)),
+            None => Encoded::REFUSED,
         }
     }
 }
@@ -1965,6 +2003,19 @@ mod tests {
         weak
     }
 
+    /// `draw`'s [`ScanoutDraw::encode_shown`] of `texture` at `region`, the platform having
+    /// refused no pass or command of it.
+    fn drawn_shown<P: ApiPlatform>(
+        draw: &ScanoutDraw<P>,
+        texture: &P::Texture,
+        region: PixelRect,
+    ) -> Option<(P::CommandBuffer, Option<Arc<DisplayHold>>)> {
+        let mut recorded = Encoded::RECORDED;
+        let shown = draw.encode_shown(texture, region, &mut recorded);
+        assert!(recorded.recorded(), "a pass or a command refused");
+        shown
+    }
+
     /// The committed command buffers not yet completed, once there are `count` of them.
     #[allow(clippy::disallowed_methods)] // test scaffolding: real time bounds the wait for the thread
     fn committed(platform: &FakePlatform, count: usize) -> Vec<ObjId> {
@@ -2031,7 +2082,7 @@ mod tests {
         let draw =
             ScanoutDraw::new(Arc::clone(&platform), &region, &display_0, &presented).unwrap();
         let drawable = texture(&draw, 80);
-        assert!(draw.encode_shown(&drawable, WHOLE).is_none());
+        assert!(drawn_shown(&draw, &drawable, WHOLE).is_none());
 
         let display_1 = Arc::new(Shown {
             black_undriven: true,
@@ -2041,7 +2092,7 @@ mod tests {
             ScanoutDraw::new(Arc::clone(&platform), &region, &display_1, &presented).unwrap();
         let log = platform.call_log();
         let mark = log.mark();
-        let (_black, hold) = draw.encode_shown(&drawable, WHOLE).expect("a black draw");
+        let (_black, hold) = drawn_shown(&draw, &drawable, WHOLE).expect("a black draw");
         assert!(hold.is_none());
         let calls = log.since(mark);
         assert_eq!(count(&calls, "renderCommandEncoderWithDescriptor:"), 1);
@@ -2050,9 +2101,7 @@ mod tests {
 
         *display_1.scanout.lock() = Some(SCANOUT);
         let mark = log.mark();
-        let _scanout = draw
-            .encode_shown(&drawable, WHOLE)
-            .expect("the scanout's draw");
+        let _scanout = drawn_shown(&draw, &drawable, WHOLE).expect("the scanout's draw");
         let calls = log.since(mark);
         assert_eq!(count(&calls, "copyFrom"), 1, "{calls:?}");
     }
@@ -3541,7 +3590,7 @@ mod tests {
             let target = (device.new_texture(OnFault::Die, &descriptor))
                 .unwrap()
                 .unwrap();
-            let (command_buffer, hold) = draw.encode_shown(&target, whole).expect("a draw");
+            let (command_buffer, hold) = drawn_shown(&draw, &target, whole).expect("a draw");
             command_buffer.commit(OnFault::Die).unwrap();
             command_buffer.wait_until_completed(OnFault::Die).unwrap();
             drop(hold);
@@ -3659,7 +3708,7 @@ mod tests {
         };
         let read = |draw: &ScanoutDraw<P>| -> Vec<u8> {
             let target = new_texture(80, 0x1 | 0x4);
-            let (command_buffer, hold) = draw.encode_shown(&target, whole).unwrap();
+            let (command_buffer, hold) = drawn_shown(&draw, &target, whole).unwrap();
             command_buffer.commit(OnFault::Die).unwrap();
             command_buffer.wait_until_completed(OnFault::Die).unwrap();
             drop(hold);
@@ -3914,7 +3963,7 @@ mod tests {
                         expected,
                         "{drawable:?} {mode:?}"
                     );
-                    let (command_buffer, hold) = draw.encode_shown(&target, image).unwrap();
+                    let (command_buffer, hold) = drawn_shown(&draw, &target, image).unwrap();
                     command_buffer.commit(OnFault::Die).unwrap();
                     command_buffer.wait_until_completed(OnFault::Die).unwrap();
                     drop(hold);
@@ -4063,7 +4112,7 @@ mod tests {
                 }),
             });
             let target = new_texture(0x1 | 0x4, 8);
-            let (command_buffer, hold) = draw.encode_shown(&target, place).expect(source);
+            let (command_buffer, hold) = drawn_shown(&draw, &target, place).expect(source);
             command_buffer.commit(OnFault::Die).unwrap();
             command_buffer.wait_until_completed(OnFault::Die).unwrap();
             assert_eq!(
