@@ -2303,20 +2303,41 @@ vCPU `vmx` with `vmx=on` and with `vmx=on,+ssse3`, and none with
 ### x86-64 macOS guests: About This Mac
 
 About This Mac, Settings' About and System Information take an x86-64
-guest's processor name and memory from the SMBIOS tables OpenCore makes
+guest's processor family and memory from the SMBIOS tables OpenCore makes
 (reims-util's images: PlatformInfo `Automatic`, `UpdateSMBIOSMode`
 `Create`), not from CPUID's brand string.
 
-- **The processor's name** is macOS's own, looked up by Apple's type 131,
-  a processor-type code. OpenCore always writes that structure itself
-  (`CreateAppleProcessorType`), dropping any 131 QEMU gives, from
-  PlatformInfo's `ProcessorType`. reims-util leaves it at 0, automatic:
-  OcCpuLib picks it from the brand string's "Core i3/i5/i7/i9" or "Xeon"
-  and the CPU model. QEMU's Skylake-Client-noTSX-IBRS ("Intel Core
-  Processor (Skylake, IBRS, no TSX)", model 0x5E) gets 0x0905, Core i3
-  type 5, which macOS has no name for, so it shows "Unknown". A brand
-  string set with `-cpu ...,model-id=` reaches `machdep.cpu.brand_string`
-  and nothing in these panes. Only names macOS has can show.
+- **The processor's name** is macOS's own, made from two values: SMBIOS type
+  131, Apple's processor-type code, whose high byte is the family (0x09 Core
+  i3, 0x06 Core i5, 0x07 Core i7, 0x10 Core i9, 0x05 Xeon, 0x0F Xeon W), and
+  the core count `machdep.cpu.core_count` reads, which with QEMU's CPU and
+  `-smp N,sockets=1,cores=N,threads=1` is N rounded up to a power of two: 4
+  for 3 vCPUs, 8 for 5 to 8, 16 for 9 (measured below). Type 4's core count,
+  which QEMU writes from `-smp`'s cores, is N itself, and is what System
+  Information's "Total Number of Cores" shows. The name is the count before
+  the family, "Quad-Core Intel Core i7", where Apple's table of names
+  (AppleSystemInfo's `Processors.loctable`) has that pair, and "Unknown"
+  where it has not: i3 at 2 and 4 cores, i5 and i7 at 2, 4, 6 and 8, i9 at
+  6, 8 and 10, Xeon at 1, 2, 4 and 6, Xeon W at 8 to 28 (8, 10, 12, 14, 16,
+  18, 24, 28). Of those a guest reaches only the powers of two: i3 at 2 to 4
+  vCPUs, i5 and i7 at 2 to 8, i9 at 5 to 8, Xeon at 1 to 4 and Xeon W at 5
+  to 16. OpenCore always writes type 131 itself
+  (`CreateAppleProcessorType`), dropping any QEMU gives, from PlatformInfo's
+  `ProcessorType`. reims-util leaves that at 0, automatic: OcCpuLib picks it
+  from the brand string's "Core i3/i5/i7/i9" or "Xeon" and the CPU model,
+  and QEMU's Skylake-Client-noTSX-IBRS ("Intel Core Processor (Skylake,
+  IBRS, no TSX)", model 0x5E) gets 0x0905, Core i3, on every host:
+  "Quad-Core Intel Core i3" with 4 vCPUs, "Unknown" with 8. `reims-ctl`
+  writes `ProcessorType` for the host's CPU into the image at each start
+  where the image holds another (`crates/reims-ctl/src/processor.rs`): the
+  family its brand string states, Intel's i3 to i9 and Core (Ultra) 3 to 9,
+  Xeon, and AMD's Ryzen 3 to 9, Threadripper and EPYC by the same steps, as
+  0x0909, 0x0609, 0x0709, 0x1009, and 0x0501 (up to 4 vCPUs) or 0x0F01 (from
+  5) for a Xeon; 0 for a CPU that states none. The write goes into a copy
+  renamed over the image, the file's length kept. `reims-ctl` also gives the
+  guest's CPU the host's brand string, `-cpu ...,model-id=`, which
+  `machdep.cpu.brand_string` reads and nothing in these panes; the CPU's
+  model and features stay QEMU's.
 - **The memory** shows its size, speed and kind from type 17. OpenCore
   copies its Memory Type, Speed and Configured Memory Speed from QEMU's,
   and QEMU writes 0 and 7 ("RAM") unless told otherwise. `reims-ctl` gives
@@ -2336,6 +2357,49 @@ guest's SMBIOS (ioreg's `AppleSMBIOS`) and screendumps of the panes:
 | before this change | 0x0905 | 0 MHz, 7 | "3.8 GHz Unknown" (SPHardware "Unknown"; Settings shows "3.8 GHz") | "16 GB RAM"; SPMemory "Speed: 0 MHz", "Type: RAM" |
 | `model-id=` the host's brand, `speed=2667` | 0x0905 | 2667 MHz, 7 | "Unknown" | "16 GB 2667 MHz RAM" |
 | the same, `ProcessorType` 0x0709 | 0x0709 | 2667 MHz, 7 | "3.8 GHz 8-Core Intel Core i7" | "16 GB 2667 MHz RAM" |
+
+**Measured** on the same host, 2026-12-02, with the image's
+`ProcessorType` set by hand before each boot (m3-max-79231), from
+`system_profiler SPHardwareDataType`'s Processor Name and the guest's type
+131: 0x0905 at 8 vCPUs "Unknown" and at 4 "Quad-Core Intel Core i3" (the
+before, OpenCore's pick); 0x0709 at 4 "Quad-Core Intel Core i7"; 0x0909 at
+4 "Quad-Core Intel Core i3"; 0x0609 at 8 "8-Core Intel Core i5"; 0x1009 at
+8 "8-Core Intel Core i9"; 0x0F01 at 8 "8-Core Intel Xeon W".
+
+**Measured** 2026-12-02 on x86-64 macOS 26.7.2 guests, `reims-ctl` before
+this change (8a470a3874) and with it, from `system_profiler
+SPHardwareDataType`'s Processor Name and Total Number of Cores, `sysctl
+machdep.cpu.brand_string` and `machdep.cpu.core_count`, and the guest's
+types 131 and 4: m3-max-79299 on a Core i9-13900H host, m3-max-79300,
+79321 and 79342 on a Ryzen 7 7840HS host. "By hand" is a value written into
+the image before a start of the `reims-ctl` before the change, which keeps
+it.
+
+| host | vCPUs | ProcessorType | type 131 | Processor Name | `core_count` |
+|---|---|---|---|---|---|
+| i9-13900H | 8 | 0, before | 0x0905 | "Unknown" | 8 |
+| i9-13900H | 8 | 0x1009, with it | 0x1009 | "8-Core Intel Core i9" | 8 |
+| i9-13900H | 4 | 0x1009, with it | 0x1009 | "Unknown" | 4 |
+| Ryzen 7 7840HS | 8 | 0, before | 0x0905 | "Unknown" | 8 |
+| Ryzen 7 7840HS | 8 | 0x0709, with it | 0x0709 | "8-Core Intel Core i7" | 8 |
+| Ryzen 7 7840HS | 6 | 0x0709, with it | 0x0709 | "8-Core Intel Core i7" | 8 |
+| Ryzen 7 7840HS | 4 | 0x0709, with it | 0x0709 | "Quad-Core Intel Core i7" | 4 |
+| Ryzen 7 7840HS | 3 | 0x0709, by hand | 0x0709 | "Quad-Core Intel Core i7" | 4 |
+| Ryzen 7 7840HS | 7 | 0x0709, by hand | 0x0709 | "8-Core Intel Core i7" | 8 |
+| Ryzen 7 7840HS | 5 | 0, before | 0x0905 | "Unknown" | 8 |
+| Ryzen 7 7840HS | 9 | 0x1009, by hand | 0x1009 | "Unknown" | 16 |
+| Ryzen 7 7840HS | 4 | 0x0501, by hand | 0x0501 | "Quad-Core Intel Xeon" | 4 |
+| Ryzen 7 7840HS | 5 | 0x0F01, by hand | 0x0F01 | "8-Core Intel Xeon W" | 8 |
+
+Total Number of Cores and type 4's core count were the vCPUs in every row.
+With the change, the start said "its OpenCore image now names the processor
+Intel Core i9 (Intel Core i7), this host's family, in About This Mac",
+`machdep.cpu.brand_string` read the host's brand ("13th Gen Intel(R)
+Core(TM) i9-13900H", "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics") where
+before it read QEMU's, and the `-cpu` argument differed from before only in
+its `model-id=`. Settings' About showed "3 GHz 8-Core Intel Core i9" and
+"3.8 GHz 8-Core Intel Core i7", the speed each host's guest showed before.
+No boot logged a `reims-vgpu: fatal` line.
 
 ### x86-64 macOS guests: the SMC
 
