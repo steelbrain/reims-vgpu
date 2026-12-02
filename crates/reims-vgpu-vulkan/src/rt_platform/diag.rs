@@ -142,7 +142,9 @@
 //!
 //! **Refused pipelines' AIR**, a diagnostic switch that is off by default: where
 //! `REIMS_VGPU_REFUSED_AIR_DIR` ([`REFUSED_AIR_VAR`]) names a directory, each pipeline state the
-//! translator refused (`Error::Translation`) has the metallib of each of its stages' functions
+//! translator refused (`Error::Translation`), and each rt refused as reading what a draw or a
+//! dispatch does not supply yet (`Gap::RenderPipeline`, `Gap::KernelInput`, whose cause only the
+//! functions tell), has the metallib of each of its stages' functions
 //! written into `air-<pid>` there, once per library, as `<its SHA-256's first 16 hex
 //! digits>.metallib`, and a line in `refused.txt` there naming the creator, each function (its
 //! library's file, its index and name) and the refusal, once per creator and functions
@@ -1781,24 +1783,36 @@ fn refused_air_dir() -> Option<&'static Path> {
     dir.as_deref()
 }
 
-/// The translator refused the compute state of `d` by the creator `sel` with `error`: where
-/// [`REFUSED_AIR_VAR`] names a directory, keeps its kernel's AIR and the state's record there
-/// (the module's docs).
+/// rt refused the compute state of `d` by the creator `sel` with `error`: where
+/// [`REFUSED_AIR_VAR`] names a directory and [`air_kept_of`] the refusal, keeps its kernel's AIR
+/// and the state's record there (the module's docs).
 pub fn keep_refused_compute(sel: &str, error: &rt::Error, d: &rt::ComputePipelineDescriptor) {
     keep_refused_air(sel, error, &[("kernel", Some(&d.kernel))], || {
         compute_fields(d)
     });
 }
 
-/// The translator refused the render state of `d` by the creator `sel` with `error`: where
-/// [`REFUSED_AIR_VAR`] names a directory, keeps its functions' AIR and the state's record there
-/// (the module's docs).
+/// rt refused the render state of `d` by the creator `sel` with `error`: where
+/// [`REFUSED_AIR_VAR`] names a directory and [`air_kept_of`] the refusal, keeps its functions'
+/// AIR and the state's record there (the module's docs).
 pub fn keep_refused_render(sel: &str, error: &rt::Error, d: &rt::RenderPipelineDescriptor) {
     let stages = [
         ("vertex", Some(&d.vertex)),
         ("fragment", d.fragment.as_ref()),
     ];
     keep_refused_air(sel, error, &stages, || render_fields(d));
+}
+
+/// Whether a state refused with `error` has its AIR and record kept (the module's docs): the
+/// translator's refusal (`Error::Translation`), and rt's of a state whose functions read what a
+/// draw or a dispatch does not supply yet (`Gap::RenderPipeline`, `Gap::KernelInput`), which only
+/// the functions' AIR tells apart.
+fn air_kept_of(error: &rt::Error) -> bool {
+    matches!(
+        error,
+        rt::Error::Translation { .. }
+            | rt::Error::Unsupported(rt::Gap::RenderPipeline { .. } | rt::Gap::KernelInput { .. })
+    )
 }
 
 /// [`keep_refused_compute`] and [`keep_refused_render`]: the state's stages by their role, and
@@ -1810,9 +1824,9 @@ fn keep_refused_air(
     stages: &[(&str, Option<&rt::StageSource>)],
     fields: impl FnOnce() -> Vec<String>,
 ) {
-    let rt::Error::Translation { .. } = error else {
+    if !air_kept_of(error) {
         return;
-    };
+    }
     let Some(dir) = refused_air_dir() else {
         return;
     };
@@ -3465,6 +3479,26 @@ mod tests {
              lines 1 (10.0 ms, longest 10.0 ms), of an unfinished main pipeline 2 (30.0 ms, \
              longest 20.0 ms); made ahead 13 (1052.3 ms)"
         );
+    }
+
+    /// The AIR and record kept are those of the translator's refusals and of rt's of a state whose
+    /// functions read what a draw or a dispatch does not supply yet; none of another refusal.
+    #[test]
+    fn the_air_kept_is_of_translations_and_unsupplied_draw_and_dispatch_inputs() {
+        use metal2vulkan::error::{Error as Translator, Feature, Unsupported};
+        let translation = rt::Error::Translation {
+            error: Translator::Unsupported(Unsupported::not_implemented(Feature::Imageblocks)),
+            functions: Box::default(),
+        };
+        let draw = rt::Error::Unsupported(rt::Gap::RenderPipeline {
+            kind: rt::RenderPipelineKind::DrawInput,
+        });
+        let dispatch = rt::Error::Unsupported(rt::Gap::KernelInput {
+            kind: rt::KernelInputKind::PointerTranslation,
+        });
+        let other = rt::Error::Refused(rt::Refusal::TextureBufferNotOverBuffer);
+        let kept = [&translation, &draw, &dispatch, &other].map(air_kept_of);
+        assert_eq!(kept, [true, true, true, false]);
     }
 
     /// A refused pipeline's functions' library is written once into the directory, as its hash
