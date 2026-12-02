@@ -51,6 +51,7 @@
 #include "rgfx_test_ring.hpp" // CHECK, g_checks, TestRing
 
 void rgfxQueueTests(const char *self);
+void rgfxQueueWaitTests(const char *self);
 int rgfxQueueDiesCase(const char *name);
 int rgfxQueueTimings(int rounds);
 
@@ -2314,6 +2315,99 @@ void test_finish_waits_for_committed_buffers()
 	}
 }
 
+// The device's stop (the kext closes the process's completions, which ends the completion
+// thread's wait: FakeKext::close) leaves no completion to come and the rings perhaps gone from the
+// process: each command buffer in flight fails then, as a GPU recovery's victim does on a Mac
+// (MTLCommandBufferStatusError, MTLCommandBufferErrorInternal, Discarded), its scheduled and
+// completed handlers run, and each wait for it returns: waitUntilCompleted, waitUntilScheduled, the
+// queue's finish, and its commandBuffer waiting for the slot the two buffers held. A buffer
+// committed after the stop fails at its commit, with nothing put on its ring, and its
+// commitAndWaitUntilSubmitted returns. (Each waited for good: the readers went undriven at the
+// stop, and the waiters took rings no record would come on.)
+void test_the_device_s_stop_ends_the_waits_for_its_buffers()
+{
+	@autoreleasepool {
+		Queue q(true, 2);
+		Driven driven({&q});
+		std::atomic<int> scheduled{0}, completed{0};
+		std::atomic<int> *scheduledp = &scheduled, *completedp = &completed;
+		auto make = [&] {
+			id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+			[cb addScheduledHandler:^(id<MTLCommandBuffer> x) {
+				(void)x;
+				scheduledp->fetch_add(1);
+			}];
+			[cb addCompletedHandler:^(id<MTLCommandBuffer> x) {
+				(void)x;
+				completedp->fetch_add(1);
+			}];
+			return cb;
+		};
+		id<MTLCommandBuffer> a = make();
+		[a commit];
+		(void)nextSeqno(q);
+		id<MTLCommandBuffer> b = make();
+		[b commit];
+		(void)nextSeqno(q);
+
+		// Each wait on a thread of its own.
+		dispatch_semaphore_t returned = dispatch_semaphore_create(0);
+		RgfxCommandQueue *queue = q.queue;
+		id<MTLCommandBuffer> third = nil;
+		id<MTLCommandBuffer> __strong *thirdp = &third;
+		std::vector<std::function<void()>> waits = {
+		    [a] { [a waitUntilCompleted]; },
+		    [b] { [b waitUntilScheduled]; },
+		    [queue] { [(id<QueueTestCommandQueueSPI>)queue finish]; },
+		    [queue, thirdp] { *thirdp = [queue commandBuffer]; }, // both slots are held
+		};
+		for (const std::function<void()> &wait : waits) {
+			std::thread([wait, returned] {
+				@autoreleasepool {
+					wait();
+				}
+				dispatch_semaphore_signal(returned);
+			}).detach();
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		CHECK(waitFor(returned, 0) != 0); // nothing completed them
+
+		driven.kext->close(); // the device stops
+		for (size_t i = 0; i < waits.size(); i++)
+			CHECK(waitFor(returned, 5) == 0);
+		for (id<MTLCommandBuffer> cb in @[ a, b ]) {
+			CHECK(cb.status == MTLCommandBufferStatusError);
+			CHECK([cb.error.domain isEqualToString:MTLCommandBufferErrorDomain]);
+			CHECK(cb.error.code == MTLCommandBufferErrorInternal);
+			CHECK([cb.error.localizedDescription
+			    hasPrefix:@"Discarded (victim of GPU error/recovery)"]);
+		}
+		// finish and waitUntilCompleted returned after the handlers they wait for.
+		CHECK(completed.load() == 2 && scheduled.load() == 2);
+
+		// After the stop: a commit fails at once, unposted, and one that waits for its submission
+		// returns.
+		CHECK(third != nil);
+		dispatch_semaphore_t thirdDone = dispatch_semaphore_create(0);
+		[third addCompletedHandler:^(id<MTLCommandBuffer> x) {
+			(void)x;
+			dispatch_semaphore_signal(thirdDone);
+		}];
+		[third commit];
+		CHECK(waitFor(thirdDone, 5) == 0);
+		CHECK(third.status == MTLCommandBufferStatusError &&
+		      third.error.code == MTLCommandBufferErrorInternal);
+		id<MTLCommandBuffer> fourth = [q.queue commandBuffer];
+		(void)[(id<MTLCommandBufferSPI>)fourth commitAndWaitUntilSubmitted];
+		[fourth waitUntilCompleted];
+		CHECK(fourth.status == MTLCommandBufferStatusError &&
+		      fourth.error.code == MTLCommandBufferErrorInternal);
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(!q.submit.next(&h, &bytes));
+	}
+}
+
 #if RgfxMakesResidencySets
 // The arm64 device's queue holds a residency set as many times as it was added, and its command
 // buffer holds the sets it uses, and those its render and compute encoders are given, until it
@@ -2856,6 +2950,14 @@ void test_an_apps_locks_hold_nothing_of_the_bundle()
 
 } // namespace
 
+// The tests of the waits that end where nothing else takes the ring or at the device's stop alone
+// (shell_tests --waits), which rgfxQueueTests runs among the rest.
+void rgfxQueueWaitTests(const char *self)
+{
+	g_self = self;
+	test_the_device_s_stop_ends_the_waits_for_its_buffers();
+}
+
 void rgfxQueueLockTests(const char *self)
 {
 	g_self = self;
@@ -2995,6 +3097,7 @@ void rgfxQueueTests(const char *self)
 	test_queue_priorities_read_back_as_metals();
 	test_queue_takes_its_descriptor();
 	test_finish_waits_for_committed_buffers();
+	test_the_device_s_stop_ends_the_waits_for_its_buffers();
 #if RgfxMakesResidencySets
 	test_residency_sets_are_held_until_let_go();
 #endif

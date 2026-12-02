@@ -1013,8 +1013,9 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 // Takes one of the queue's slots, blocking while every one is held, as Metal's -commandBuffer
 // does. The completion thread gives each back as it takes the buffer's completion off the ring,
 // before its handlers run, so a handler that makes a buffer never waits for handlers behind it;
-// where no thread drives the ring (a unit test, or its thread has ended), the ring is taken here
-// meanwhile.
+// where no thread drives the ring (a unit test, or its thread was destroyed), the ring is taken
+// here meanwhile. At the device's stop every buffer in flight fails, giving its slot back
+// (RgfxReplyReader::stop).
 - (void)rgfxTakeSlot
 {
 	if (dispatch_semaphore_wait(_slots, DISPATCH_TIME_NOW) == 0)
@@ -1685,7 +1686,8 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 }
 
 // Returns once every command buffer committed to the queue before the call has completed and
-// run its completed handlers, as Metal's waits on its buffers' group.
+// run its completed handlers, as Metal's waits on its buffers' group; at the device's stop every
+// buffer in flight fails (RgfxReplyReader::stop).
 - (void)finish
 {
 	dispatch_group_wait(_committedGroup, DISPATCH_TIME_FOREVER);
@@ -1714,6 +1716,9 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 - (void)rgfxAskScheduled;
 - (void)rgfxPostScheduledAsk;
 - (void)rgfxWaitFor:(dispatch_group_t)group reached:(const std::atomic<bool> *)reached;
+- (void)rgfxFailUnposted:(NSInteger)code;
+- (void)rgfxLetRegionWorkGo;
+- (void)rgfxTakeStopped;
 @end
 
 // The encoders' inline bytes go to their command buffer's upload arena, handed over as the
@@ -2415,6 +2420,22 @@ enum RgfxStage : unsigned {
 {
 	[self rgfxNoteStage:kRgfxStageSubmitToKernel];
 	RgfxCommandQueue *queue = _queue;
+	// The device stopped (its queue's reader was stopped, RgfxReplyReader::stop): nothing goes on
+	// the ring, which may be gone from the process with the context's window, and nothing of its
+	// surfaces is named. It fails here, as a buffer behind a create the stopped device never took
+	// fails, as a GPU recovery's victim.
+	if (_reader != nullptr && _reader->stopped()) {
+		_surfaceUses.clear();
+		CFTimeInterval unset = 0;
+		_kernelEnd.compare_exchange_strong(unset, rgfxHostTime());
+		static char stoppedSite;
+		if (rgfxLogFirst(&stoppedSite))
+			rgfxLogLine(@"RGFX: command buffer 0x%llx: committed after the device stopped: it fails "
+			            @"with MTLCommandBufferErrorInternal",
+			            (unsigned long long)[self rgfxObjId]);
+		[self rgfxFailUnposted:MTLCommandBufferErrorInternal];
+		return;
+	}
 	// Where the process names its buffers' order, the buffers of other queues it runs after, as
 	// the surfaces' blocks name them now, as it goes on its ring: a Mac orders a buffer's
 	// accesses at its submission, which waits for the buffers enqueued before it on its queue to
@@ -2581,6 +2602,16 @@ enum RgfxStage : unsigned {
 	if (posted && !held && _reader != nullptr &&
 	    (_scheduledAsk.fetch_or(kRgfxAskPosted, std::memory_order_acq_rel) & kRgfxAskWanted) != 0)
 		[self rgfxPostScheduledAsk];
+	// The device stopped as it went on its ring: where its completion was expected after the
+	// stop failed what the reader awaited, it fails now, off the committing thread, as nothing
+	// else would take it (RgfxReplyReader::stop).
+	if (posted && _reader != nullptr && _reader->stopped()) {
+		RgfxCmdBuffer *strongSelf = self;
+		[queue rgfxDeliver:^{
+			[strongSelf rgfxTakeStopped];
+		}
+		              here:NO];
+	}
 	if (!posted) {
 		// No block for it: the buffer fails as Metal's does when memory runs out. Behind a
 		// create the kext never took (its control ring stayed full, or the device stopped): it
@@ -2595,21 +2626,55 @@ enum RgfxStage : unsigned {
 			rgfxLogLine(@"RGFX: command buffer 0x%llx: no region block for its %llu bytes: it fails "
 			            @"with MTLCommandBufferErrorOutOfMemory",
 			            (unsigned long long)[self rgfxObjId], (unsigned long long)messageBytes);
-		RgfxCbComplete failed = {};
-		failed.header.type = RGFX_EVT_CB_COMPLETE;
-		failed.cb_obj_id = [self rgfxObjId];
-		failed.status = RGFX_CB_INTERNAL;
-		failed.error_code =
-		    heldPosted ? MTLCommandBufferErrorOutOfMemory : MTLCommandBufferErrorInternal;
-		RgfxCmdBuffer *strongSelf = self;
-		[self rgfxHostDone:&failed];
-		[queue rgfxDeliver:^{
-			@autoreleasepool {
-				[strongSelf rgfxDeliverCompletion:&failed];
-			}
-		}
-		              here:NO];
+		[self rgfxFailUnposted:heldPosted ? MTLCommandBufferErrorOutOfMemory
+		                                  : MTLCommandBufferErrorInternal];
 	}
+}
+
+// Fails the buffer, which is on no ring, with the MTLCommandBufferError `code`: what the host
+// would be done with goes back here, and its handlers run off the committing thread.
+- (void)rgfxFailUnposted:(NSInteger)code
+{
+	RgfxCbComplete failed = {};
+	failed.header.type = RGFX_EVT_CB_COMPLETE;
+	failed.cb_obj_id = [self rgfxObjId];
+	failed.status = RGFX_CB_INTERNAL;
+	failed.error_code = static_cast<uint32_t>(code);
+	RgfxCmdBuffer *strongSelf = self;
+	[self rgfxHostDone:&failed];
+	[_queue rgfxDeliver:^{
+		@autoreleasepool {
+			[strongSelf rgfxDeliverCompletion:&failed];
+		}
+	}
+	               here:NO];
+}
+
+// Its reader is stopped: takes what it still awaits, this buffer's completion among it, each
+// failing (RgfxReplyReader::stop).
+- (void)rgfxTakeStopped
+{
+	_reader->pump();
+}
+
+// The device stopped: the region may be gone from the process, as the kext takes the context's
+// window away at its release, so nothing of the buffer's surfaces or copies is touched from here.
+// Its writes are not copied back, and its surfaces' slots and the kext are told nothing more of
+// it: what it wrote is left as it was, as a failed buffer's results are undefined.
+- (void)rgfxLetRegionWorkGo
+{
+	{
+		std::lock_guard<std::mutex> g(_namedLock);
+		_namedWrites.clear();
+		_namedReads.clear();
+		_namedOrder.clear();
+		_namedRegion = nullptr;
+		_namedGone = true;
+	}
+	_surfaceWrites.clear();
+	_surfaceReads.clear();
+	_shadowWrites.clear();
+	_surfaceWritesRegion = nullptr;
 }
 
 // The NSError Metal gives a command buffer that failed with `code`, an `MTLCommandBufferError`.
@@ -2619,6 +2684,8 @@ enum RgfxStage : unsigned {
 // its own description none): measured for InvalidResource, whose IOGPU code is 9 as its own
 // is, so only it carries one. Internal's is a recovery's victim, the one failure Metal was seen
 // to give that code for. A code with none measured has no description.
+static_assert(RgfxReplyReader::kStoppedError == MTLCommandBufferErrorInternal,
+              "a buffer the device's stop fails carries Internal, as a recovery's victim");
 static NSError *rgfxCommandBufferError(NSInteger code)
 {
 	struct Known {
@@ -2789,6 +2856,9 @@ static NSError *rgfxInvalidInputError()
 
 - (void)rgfxHostDone:(const RgfxCbComplete *)msg
 {
+	// Failed at the device's stop (RgfxReplyReader::stop), or taken as it stopped.
+	if (_reader != nullptr && _reader->stopped())
+		[self rgfxLetRegionWorkGo];
 	[self rgfxNoteStage:kRgfxStageCompletionInterrupt];
 	[self rgfxNoteStage:kRgfxStageKernelComplete];
 	[self rgfxReachSubmitted];
@@ -3144,9 +3214,10 @@ static NSError *rgfxInvalidInputError()
 // as Metal's waits return only after the handlers (measured on the M3 Max, an AMD 5300M and an
 // Intel 630). So a wait on the queue's completion queue for a buffer of that queue, a handler's
 // for a later buffer of its queue or for its own buffer, waits for good, as Metal's does on all
-// three. Where no thread drives the ring (a unit test, or its thread has ended), the ring is taken
-// here meanwhile. Without a reader (a unit test without one, or before commit) there is nothing to
-// wait on, so this returns at once.
+// three. Where no thread drives the ring (a unit test, or its thread was destroyed), the ring is
+// taken here meanwhile. At the device's stop the buffer fails, its handlers run and the wait returns
+// (RgfxReplyReader::stop). Without a reader (a unit test without one, or before commit) there is
+// nothing to wait on, so this returns at once.
 - (void)rgfxWaitFor:(dispatch_group_t)group reached:(const std::atomic<bool> *)reached
 {
 	if (_reader == nullptr || group == nil) {
@@ -3155,8 +3226,8 @@ static NSError *rgfxInvalidInputError()
 	auto done = [self, reached] { return reached != nullptr ? reached->load() : [self rgfxFinished]; };
 	while (!done()) {
 		if (_reader->driven()) {
-			// The completion thread takes the ring. A thread that ends (the process's
-			// context gone) leaves the reader undriven, so look again each second.
+			// The completion thread takes the ring. A thread that ends leaves the reader
+			// undriven, so look again each second.
 			if (dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0)
 				return;
 			continue;

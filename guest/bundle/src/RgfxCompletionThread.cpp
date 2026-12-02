@@ -24,6 +24,8 @@ struct RgfxCompletionThread::Shared {
 	std::vector<std::weak_ptr<RgfxReplyReader>> readers;
 	std::atomic<bool> running{false};
 	std::atomic<bool> stopping{false};
+	// The wait answered kStop: the readers are stopped (RgfxReplyReader::stop).
+	std::atomic<bool> stopped{false};
 
 	// The live readers, the gone ones dropped; marks each driven or not.
 	std::vector<std::shared_ptr<RgfxReplyReader>> live(bool driven)
@@ -80,6 +82,12 @@ void RgfxCompletionThread::add(const std::shared_ptr<RgfxReplyReader> &reader)
 		std::lock_guard<std::mutex> hold(m_shared->lock);
 		m_shared->readers.push_back(reader);
 	}
+	// Added after the device stopped: no record comes on its ring either. Read after the push,
+	// so a reader the thread's stop did not find among its own is stopped here.
+	if (m_shared->stopped.load(std::memory_order_acquire)) {
+		reader->stop();
+		return;
+	}
 	// A new ring holds nothing yet: armed, the host's first completion on it raises the
 	// vector, and the kext wakes this thread for it.
 	reader->armAndCheck();
@@ -113,7 +121,18 @@ void RgfxCompletionThread::run(std::shared_ptr<Shared> shared)
 			break;
 		uint64_t now = seen;
 		WaitResult r = shared->wait(shared->context, seen, &now);
-		if (r == kStop || shared->stopping.load(std::memory_order_acquire))
+		if (r == kStop) {
+			// The kext closed the process's completions: none comes on any ring, which may be gone
+			// from the process already, so no ring is read again. Every reader stops, failing the
+			// command buffers it awaits, while still driven, so their records run where a
+			// completion's do. Set before the readers are listed: a reader added since is stopped
+			// by add.
+			shared->stopped.store(true, std::memory_order_seq_cst);
+			for (const std::shared_ptr<RgfxReplyReader> &reader : shared->live(true))
+				reader->stop();
+			break;
+		}
+		if (shared->stopping.load(std::memory_order_acquire))
 			break;
 		if (r == kWoke)
 			seen = now;

@@ -6724,7 +6724,24 @@ from that queue's completion queue, a handler's for its own buffer or a later
 buffer of its queue, waits for good, as Metal's does on all three GPUs; a wait
 for another queue's buffer is released. `commitAndWaitUntilSubmitted` returns at
 the submission, whatever handlers run. Waiters take the ring themselves only
-once the thread has ended (its context closed), and then run the records too.
+where no thread drives it (none could be made, or it was destroyed), and then
+run the records too.
+
+**The device's stop.** Where the thread's wait ends because the kext closed the
+process's completions (the device's stop, or the context's release), no
+record comes any more, and the kext takes the context's window, the rings
+among it, out of the process. So the thread stops every queue's reader
+(`RgfxReplyReader::stop`): the ring is read no more, and each command buffer
+still awaited fails as a GPU recovery's victim does, with
+`MTLCommandBufferStatusError` and `MTLCommandBufferErrorInternal`, the
+bundle's answer for work the stopped device never took. Its scheduled and
+completed handlers run, nothing of its surfaces or copies is touched (no
+write-back, no naming), and every wait for it returns: `waitUntilCompleted`,
+`waitUntilScheduled`, `commitAndWaitUntilSubmitted`, the queue's `finish`,
+and its `commandBuffer` waiting for the slot the buffer held. A buffer
+committed after the stop fails at its commit the same way, with nothing put
+on its ring. Tested by `queue_tests`' `test_the_device_s_stop_ends_the_waits_for_its_buffers`
+and `shell_tests`' `test_completion_thread_stops`.
 
 **Enqueue order.** A queue's command buffers go on its submission ring in the
 order they were enqueued, whatever order they are committed in, as Metal runs

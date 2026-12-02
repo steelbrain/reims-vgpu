@@ -415,10 +415,13 @@ RgfxCompletionThread::WaitResult rgfxKextWaitCompletions(void *context, uint64_t
 		return RgfxCompletionThread::kWoke;
 	if (kr == kIOReturnAborted)
 		return RgfxCompletionThread::kRetry; // a signal broke the sleep
-	os_log_error(rgfxLog(), "RGFX: the completion wait ended kr=0x%x; waiters take the rings",
+	os_log_error(rgfxLog(),
+	             "RGFX: the completion wait ended kr=0x%x: the command buffers in flight fail, "
+	             "and no ring is read again",
 	             kr);
-	// A resource's wait has no ring to take: it waits no more. The kext closed the process's
-	// completions (the device's stop, or the context's release), so no library chunk's ack comes
+	// The kext closed the process's completions (the device's stop, or the context's release):
+	// the thread stops its readers, failing the command buffers in flight (RgfxCompletionThread).
+	// A resource's wait has no ring to take: it waits no more. No library chunk's ack comes
 	// either: the streams' waits for them end (RgfxLibraryStream.hpp).
 	RgfxResourceWaitsStop();
 	rgfxStreamsStop();

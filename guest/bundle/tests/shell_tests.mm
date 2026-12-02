@@ -13400,8 +13400,11 @@ void test_wait_until_scheduled_pumps()
 	}
 }
 
-// Once the kext ends the wait (the process's context is gone) or the thread is
-// destroyed, the readers go undriven, and waitUntilCompleted takes the ring itself.
+// Once the kext ends the wait (the device stopped, or the process's context is gone), no record
+// comes and the rings may be gone from the process: the readers go undriven and stopped, so a
+// buffer committed then fails at its commit with nothing put on its ring, and its wait returns
+// without taking the ring, where a record put there is never read. Once the thread is destroyed
+// instead, the readers go undriven, unstopped, and waitUntilCompleted takes the ring itself.
 void test_completion_thread_stops()
 {
 	@autoreleasepool {
@@ -13414,6 +13417,7 @@ void test_completion_thread_stops()
 	kext->close();
 	CHECK(eventually([&] { return !thread.running(); }));
 	CHECK(![f.queue sharedReplyReader]->driven());
+	CHECK([f.queue sharedReplyReader]->stopped());
 
 	__block int fired = 0;
 	id<MTLCommandBuffer> cb = [f.queue commandBuffer];
@@ -13422,11 +13426,20 @@ void test_completion_thread_stops()
 		fired++;
 	}];
 	[cb commit];
-	RgfxCbComplete done = cbComplete(f.nextSeqno(), ((RgfxResource *)cb).rgfxObjId);
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	CHECK(!f.submit.next(&h, &bytes)); // nothing on the ring
+	RgfxCbComplete done = cbComplete(1, ((RgfxResource *)cb).rgfxObjId);
 	CHECK(f.completion.postFromHost(&done, sizeof(done)));
-	[cb waitUntilCompleted]; // pumps: nothing else takes the ring
+	[cb waitUntilCompleted];
 	CHECK(fired == 1);
-	CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	CHECK(cb.status == MTLCommandBufferStatusError);
+	CHECK(cb.error.code == MTLCommandBufferErrorInternal);
+	CHECK(f.completion.consumerCount() == 0); // the ring was not read
+	// A queue's reader added after the stop is stopped at once.
+	QueueFixture late;
+	thread.add([late.queue sharedReplyReader]);
+	CHECK([late.queue sharedReplyReader]->stopped());
 
 	// A thread destroyed while it sleeps lets its readers go at once.
 	QueueFixture g;
@@ -13439,7 +13452,14 @@ void test_completion_thread_stops()
 		CHECK(eventually([&] { return kext2->waitCount() >= 1; }));
 	}
 	CHECK(![g.queue sharedReplyReader]->driven());
+	CHECK(![g.queue sharedReplyReader]->stopped());
 	kext2->wake(); // the detached thread wakes, sees it is stopping, and ends
+	id<MTLCommandBuffer> after = [g.queue commandBuffer];
+	[after commit];
+	RgfxCbComplete afterDone = cbComplete(g.nextSeqno(), ((RgfxResource *)after).rgfxObjId);
+	CHECK(g.completion.postFromHost(&afterDone, sizeof(afterDone)));
+	[after waitUntilCompleted]; // pumps: nothing else takes the ring
+	CHECK(after.status == MTLCommandBufferStatusCompleted);
 	}
 }
 
@@ -22705,6 +22725,7 @@ void rgfxArchiveTests();
 void rgfxResourceTests();
 void rgfxQueueTests(const char *self);
 void rgfxQueueLockTests(const char *self);
+void rgfxQueueWaitTests(const char *self);
 int rgfxQueueLockCase(const char *name);
 int rgfxQueueDiesCase(const char *name);
 void rgfxResidencyTests(const char *self);
@@ -22784,6 +22805,12 @@ int main(int argc, char **argv)
 	if (argc == 2 && std::strcmp(argv[1], "--app-locks") == 0) {
 		rgfxQueueLockTests(argv[0]);
 		std::printf("shell_tests --app-locks: OK (%d checks)\n", g_checks.load());
+		return 0;
+	}
+	// The waits' tests alone (tests/queue_tests.mm), which `make test` runs among the rest.
+	if (argc == 2 && std::strcmp(argv[1], "--waits") == 0) {
+		rgfxQueueWaitTests(argv[0]);
+		std::printf("shell_tests --waits: OK (%d checks)\n", g_checks.load());
 		return 0;
 	}
 	if (argc == 3 && std::strcmp(argv[1], "--residency-dies") == 0)
