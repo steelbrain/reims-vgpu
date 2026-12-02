@@ -79,12 +79,12 @@ pub fn running(vm: &Vm) -> bool {
 /// QEMU's `-drive` (or `-blockdev`) on its AHCI or virtio device, whose write errors take
 /// QEMU's default, `werror=enospc`: a write that fails with ENOSPC stops the VM, and any other
 /// failure goes to the guest (`blk_error_action`; QEMU's NVMe device gives the guest every
-/// failure). QEMU's file driver reports a full file system as ENOSPC on Linux and macOS
-/// (file-posix); on Windows, vendor/qemu's file-win32 reports a failed write as EINVAL, or EIO
-/// through its native AIO, so there the guest's write fails and the VM runs on. While the VM is
-/// paused, QMP's `query-status` answers `io-error`, and `query-block` gives the disk with
-/// `io-status` `nospace` and the file QEMU writes for it. QMP's `cont` resumes the VM, and QEMU
-/// runs the failed writes again, which the guest never saw fail. Read from QEMU's code.
+/// failure). QEMU's file driver reports a full file system as ENOSPC on every host: file-posix
+/// on Linux and macOS, and on Windows vendor/qemu's file-win32 and its native AIO, which map
+/// `ERROR_DISK_FULL` and `ERROR_HANDLE_DISK_FULL` to it. While the VM is paused, QMP's
+/// `query-status` answers `io-error`, and `query-block` gives the disk with `io-status`
+/// `nospace` and the file QEMU writes for it. QMP's `cont` resumes the VM, and QEMU runs the
+/// failed writes again, which the guest never saw fail. Read from QEMU's code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiskFull {
     /// The file QEMU could not write, as `query-block` names it (a qcow2 disk's own image).
