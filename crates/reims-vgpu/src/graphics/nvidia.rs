@@ -892,8 +892,12 @@ impl<P: Platform> NvdecPicture<P> {
     }
 
     /// Writes the picture into the output's planes: in their device caches, in their pages by
-    /// the GPU, or read back and copied by the CPU.
-    fn land_planes(&self, to: &mut Landing<'_, P>) -> Result<(), BackendError> {
+    /// the GPU, or read back and copied by the CPU. Where the planes' crop is no taller than the
+    /// picture's, the rows each plane holds below it for a coded picture
+    /// ([`super::video_host::OutputPlane::rows_held`]) take the picture's coded rows there, as
+    /// many as it has (H.264's 1088 of a 1080-row crop), as a Mac's decoder writes them into its
+    /// surface; a plane taller than the picture keeps the zeros past it ("A short picture").
+    fn land_planes(&mut self, to: &mut Landing<'_, P>) -> Result<(), BackendError> {
         let (luma, chroma) = (to.luma, to.chroma);
         let sample = u64::try_from(self.picture.bytes_per_sample()).unwrap_or(u64::MAX);
         if luma.width.checked_mul(sample) != Some(luma.row_bytes) {
@@ -915,13 +919,21 @@ impl<P: Platform> NvdecPicture<P> {
             u64::from(crop_height.min(height)),
             sample,
         ))?;
-        if self.write_in_cache((width, height), to)? {
+        let coded = height <= crop_height;
+        let rows = |plane: &OutputPlane<P>| if coded { plane.rows_held } else { plane.height };
+        let rows = (rows(luma), rows(chroma));
+        let Ok(luma_rows) = u32::try_from(rows.0) else {
+            return Err("a plane past 2^32 rows".into());
+        };
+        self.picture.take_rows(luma_rows);
+        let size = (width, luma_rows);
+        if self.write_in_cache(size, rows, to)? {
             return Ok(());
         }
-        if self.write_in_place((width, height), luma, chroma)? {
+        if self.write_in_place(size, rows, luma, chroma)? {
             return Ok(());
         }
-        let read = self.picture.read_back((width, height))?;
+        let read = self.picture.read_back(size)?;
         let source = |plane: &ReadPlane<'_>| SourcePlane {
             at: plane.bytes.as_ptr(),
             bytes_per_row: plane.bytes_per_row,
@@ -937,9 +949,14 @@ impl<P: Platform> NvdecPicture<P> {
     }
 
     /// Writes the picture into `to`'s planes' device caches by a copy within the GPU, where both
-    /// lie in caches CUDA imports: `Ok(true)` once there, `Ok(false)` where the caches are not to
-    /// be had so.
-    fn write_in_cache(&self, size: (u32, u32), to: &Landing<'_, P>) -> Result<bool, BackendError> {
+    /// lie in caches CUDA imports, `rows` of the luma's and the chroma's: `Ok(true)` once there,
+    /// `Ok(false)` where the caches are not to be had so.
+    fn write_in_cache(
+        &self,
+        size: (u32, u32),
+        rows: (u64, u64),
+        to: &Landing<'_, P>,
+    ) -> Result<bool, BackendError> {
         let (luma, chroma) = (to.luma, to.chroma);
         let Some(imports) = &self.video.imports else {
             return Ok(false);
@@ -975,8 +992,8 @@ impl<P: Platform> NvdecPicture<P> {
             }
         };
         let (Some(luma_plane), Some(chroma_plane)) = (
-            device_plane(luma, &luma_import),
-            device_plane(chroma, &chroma_import),
+            device_plane(luma, rows.0, &luma_import),
+            device_plane(chroma, rows.1, &chroma_import),
         ) else {
             return Err("a plane past the host's address space".into());
         };
@@ -1024,11 +1041,13 @@ impl<P: Platform> NvdecPicture<P> {
         }
     }
 
-    /// Writes the picture into `luma` and `chroma`'s pages by the GPU, where both lie in pages a
-    /// device reaches: `Ok(true)` once there, `Ok(false)` where the pages are not to be had so.
+    /// Writes the picture into `luma` and `chroma`'s pages by the GPU, `rows` of each, where both
+    /// lie in pages a device reaches: `Ok(true)` once there, `Ok(false)` where the pages are not
+    /// to be had so.
     fn write_in_place(
         &self,
         size: (u32, u32),
+        rows: (u64, u64),
         luma: &OutputPlane<P>,
         chroma: &OutputPlane<P>,
     ) -> Result<bool, BackendError> {
@@ -1036,8 +1055,8 @@ impl<P: Platform> NvdecPicture<P> {
             return Ok(false);
         };
         let (Some(luma_plane), Some(chroma_plane)) = (
-            memory_plane(luma, luma_pages),
-            memory_plane(chroma, chroma_pages),
+            memory_plane(luma, rows.0, luma_pages),
+            memory_plane(chroma, rows.1, chroma_pages),
         ) else {
             return Err("a plane past the host's address space".into());
         };
@@ -1057,10 +1076,11 @@ impl<P: Platform> NvdecPicture<P> {
     }
 }
 
-/// `plane`, its crop's rows, where it lies in its device cache's import; `None` past the host's
-/// address space.
+/// `plane`'s first `rows` rows (its crop's, or the rows it holds), where it lies in its device
+/// cache's import; `None` past the host's address space.
 fn device_plane<'a, P: Platform>(
     plane: &OutputPlane<P>,
+    rows: u64,
     import: &'a Arc<ImportedBuffer>,
 ) -> Option<DevicePlane<'a>> {
     Some(DevicePlane {
@@ -1068,13 +1088,15 @@ fn device_plane<'a, P: Platform>(
         offset: usize::try_from(plane.offset).ok()?,
         bytes_per_row: usize::try_from(plane.bytes_per_row).ok()?,
         row_bytes: usize::try_from(plane.row_bytes).ok()?,
-        rows: u32::try_from(plane.height).ok()?,
+        rows: u32::try_from(rows).ok()?,
     })
 }
 
-/// `plane`, its crop's rows, where it lies in `pages`; `None` past the host's address space.
+/// `plane`'s first `rows` rows (its crop's, or the rows it holds), where it lies in `pages`;
+/// `None` past the host's address space.
 fn memory_plane<'a, P: Platform>(
     plane: &OutputPlane<P>,
+    rows: u64,
     pages: &'a PlanePages,
 ) -> Option<MemoryPlane<'a>> {
     let offset = (pages.buffer_offset.checked_add(plane.offset))
@@ -1084,12 +1106,12 @@ fn memory_plane<'a, P: Platform>(
         offset,
         bytes_per_row: usize::try_from(plane.bytes_per_row).ok()?,
         row_bytes: usize::try_from(plane.row_bytes).ok()?,
-        rows: u32::try_from(plane.height).ok()?,
+        rows: u32::try_from(rows).ok()?,
     })
 }
 
 impl<P: Platform> HostPicture<P> for NvdecPicture<P> {
-    fn land(self: Box<Self>, to: &mut Landing<'_, P>) -> Result<(), BackendError> {
+    fn land(mut self: Box<Self>, to: &mut Landing<'_, P>) -> Result<(), BackendError> {
         let landed = self.land_planes(to);
         if landed.is_ok()
             && let Some(status) = self.picture.copied_failed()

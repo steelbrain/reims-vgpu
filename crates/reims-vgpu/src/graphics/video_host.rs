@@ -50,7 +50,10 @@
 //!   says first what it covers ([`Landing::writes_only`]), and the session zeros the rest of each
 //!   plane in host bytes by the CPU, and clears a plane in a device cache whole on its queue,
 //!   before the write. The rows past the crop that a plane holds for a coded picture
-//!   ([`OutputPlane::rows_held`]) are no texels of it, and keep what they held. A picture that
+//!   ([`OutputPlane::rows_held`]) are no texels of it: they take the picture's coded rows below
+//!   its crop where the backend has them and the plane's crop is no taller than the picture's
+//!   (NVDEC's, `super::nvidia`), as a Mac's decoder writes its coded picture into its surface,
+//!   and keep what they held otherwise. A picture that
 //!   fails to land in a new output's planes, whose fill its decode took as met
 //!   (`SurfaceTarget::zeros`), has them cleared whole the same way, so they read the zeros the
 //!   fill would have left ([`land_pictures`]).
@@ -558,8 +561,9 @@ impl<P: Platform> Landing<'_, P> {
     }
 
     /// Copies the picture's planes, `luma` and `chroma`, into the planes' host bytes
-    /// ([`Self::host`]) by the CPU: each plane's rows of the picture's crop, the fewer of its
-    /// source's and its own, each the fewer of their bytes, and zeros in the rest of the plane's
+    /// ([`Self::host`]) by the CPU: each plane's rows, the fewer of its source's and the rows it
+    /// holds ([`HostPlane::rows_held`]: a source's coded rows below the crop land in those a
+    /// plane holds past it), each the fewer of their bytes, and zeros in the rest of the plane's
     /// crop where the source is the shorter or the narrower (the module docs, "A short
     /// picture"), leaving the bytes past each row's `row_bytes`, and past its rows, as they were.
     ///
@@ -575,7 +579,7 @@ impl<P: Platform> Landing<'_, P> {
         let planes = self.host()?;
         let started = self.clock.now();
         for (from, to) in [(luma, &planes.luma), (chroma, &planes.chroma)] {
-            let rows = u64::try_from(from.rows).map_or(to.rows, |rows| rows.min(to.rows));
+            let rows = u64::try_from(from.rows).map_or(to.rows_held, |rows| rows.min(to.rows_held));
             let bytes = u64::try_from(from.row_bytes).map_or(to.row_bytes, |b| b.min(to.row_bytes));
             let copied = Extent {
                 row_bytes: bytes,
@@ -590,7 +594,7 @@ impl<P: Platform> Landing<'_, P> {
             };
             for row in 0..rows {
                 // SAFETY: the source's rows are readable (the caller's word); the destination's
-                // `rows` rows of `row_bytes` lie in its buffer's host bytes from `at` (the
+                // `rows_held` rows of `row_bytes` lie in its buffer's host bytes from `at` (the
                 // output's check at the decode, or the staging buffer's make), which the landing
                 // holds, and the source lies apart from them.
                 unsafe {

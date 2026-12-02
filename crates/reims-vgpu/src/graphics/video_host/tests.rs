@@ -1382,6 +1382,45 @@ fn a_staged_plane_copies_whole_or_by_rows() {
     assert!(plane_copies(256, &plane(128, 0)).is_empty());
 }
 
+/// The CPU's copy of a picture whose rows run past its crop, the coded rows below it (NVDEC's
+/// read back of a 1080-row crop of a 1088-row coded picture, `super::nvidia`), lands those rows
+/// too in the rows each plane holds past its crop for the op's `output_rows`, in the surface's
+/// pages, as a Mac's decoder writes its coded picture into its surface; the rows past those the
+/// plane holds stay as they were
+#[test]
+fn a_pictures_coded_rows_below_its_crop_land_in_the_rows_its_planes_hold() {
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let coded = [
+        Extent {
+            row_bytes: 96,
+            rows: 70,
+        },
+        Extent {
+            row_bytes: 96,
+            rows: 35,
+        },
+    ];
+    let s = session(&p, vec![Ok(Some(Picture::CpuOnly(9, coded)))], &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let (luma, chroma) = (
+        buffer(&p, 16384, STORAGE_SHARED),
+        buffer(&p, 16384, STORAGE_SHARED),
+    );
+    let mut d = decode(&bitstream, &[], planes(&luma, &chroma, 96));
+    d.output_rows = 68;
+    s.decode(&d).unwrap();
+    drop(s);
+    let (luma, chroma) = (bytes(&luma), bytes(&chroma));
+    assert!(holds(&luma, 0, 68, 96, 9), "the crop's 64 rows and 4 below");
+    assert!(luma[68 * 128..].iter().all(|&x| x == UNTOUCHED));
+    assert!(
+        holds(&chroma, 8192, 34, 96, 9),
+        "the crop's 32 rows and 2 below"
+    );
+    assert!(chroma[8192 + 34 * 128..].iter().all(|&x| x == UNTOUCHED));
+}
+
 /// A picture short of its planes lands with zeros in the rest of each plane's crop, in the
 /// surface's pages, by the CPU's copy and by the hardware's write, which says first what it
 /// covers: no texel past it keeps the plane's earlier bytes. The bytes past each row's crop, and

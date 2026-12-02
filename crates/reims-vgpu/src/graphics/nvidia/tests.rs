@@ -195,14 +195,17 @@ fn the_rt_platforms_caps_name_what_nvdec_decodes_and_nvenc_encodes() {
     });
 }
 
-/// The body of the imported cache's tests, on `P`'s `device`, NVDEC's arm on it `video`.
+/// The body of the imported cache's tests, on `P`'s `device`, NVDEC's arm on it `video`: each
+/// picture, a 1080-row crop of a 1088-row coded one, lands with its coded rows below the crop,
+/// as the read back has them, where the planes hold them (`take_rows`), as a Mac's decoder
+/// writes its coded picture into its surface.
 fn lands_in_an_imported_device_cache<P: Platform>(
     device: &P::Device,
     video: &NvidiaVideo<P>,
     runtime: &Arc<dyn Runtime>,
 ) {
     let imports = (video.imports.as_ref()).expect("CUDA's imports of exportable buffers");
-    let (width, height, pitch) = (1920u32, 1080u32, 2048usize);
+    let (width, height, pitch) = (1920u32, 1088u32, 2048usize);
     let rows = usize::try_from(height).expect("rows");
     let luma_at = 0x20;
     let chroma_at = luma_at + pitch * rows;
@@ -233,7 +236,7 @@ fn lands_in_an_imported_device_cache<P: Platform>(
         (EncodeProfile::H264High, AnnexBCodec::H264),
         (EncodeProfile::HevcMain, AnnexBCodec::Hevc),
     ] {
-        let params = params(profile, width, height);
+        let params = params(profile, width, 1080);
         let mut encoder =
             NvencEncoder::new(Arc::clone(&video.gpu), &params).expect("an NVENC session");
         let mut decoder = AnnexBDecoder::new(&video.gpu, codec, runtime);
@@ -252,9 +255,11 @@ fn lands_in_an_imported_device_cache<P: Platform>(
             .expect("a frame NVENC takes");
             for packet in packets {
                 let packet = packet.expect("a packet");
-                let picture = (decoder.decode(&packet.data))
+                let mut picture = (decoder.decode(&packet.data))
                     .expect("a decode")
                     .expect("a picture");
+                assert_eq!(picture.crop(), (0, 0, 1920, 1080), "{codec:?} picture {n}");
+                picture.take_rows(height);
                 copy::<P>(&queue, &fill, &cache, len);
                 let plane = |offset, rows| DevicePlane {
                     buffer: &imported,
@@ -277,6 +282,17 @@ fn lands_in_an_imported_device_cache<P: Platform>(
                 cache.external_write_done().expect("the acquire");
                 copy::<P>(&queue, &cache, &read_back, len);
                 let read = picture.read_back((width, height)).expect("a read back");
+                // H.264's coded picture is 1088 rows, its macroblocks' 16; HEVC's may be the
+                // crop's 1080, its coding blocks' 8.
+                let read_rows: Vec<u32> = read.planes().iter().map(|plane| plane.rows).collect();
+                if codec == AnnexBCodec::H264 {
+                    assert_eq!(read_rows, [1088, 544], "{codec:?} picture {n}: the coded rows");
+                } else {
+                    assert!(
+                        read_rows == [1088, 544] || read_rows == [1080, 540],
+                        "{codec:?} picture {n}: {read_rows:?}"
+                    );
+                }
                 // SAFETY: the Shared buffer's `len` bytes, which the copy above finished
                 // writing.
                 let bytes = unsafe {

@@ -333,6 +333,7 @@ impl AnnexBDecoder {
                 },
                 failures: self.failures.clone(),
                 on_failed,
+                rows: 0,
             }),
         )
     }
@@ -453,6 +454,10 @@ pub struct AnnexBPicture {
     /// Whether its writes and read backs fail a decode NVDEC answers failed, or
     /// copy it as NVDEC left it ([`AnnexBDecoder::copy_failed_pictures`]).
     on_failed: OnFailed,
+    /// The rows from the crop's first its writes and read back may take, the
+    /// coded rows below the crop among them, where more than the crop's
+    /// ([`Self::take_rows`]); 0 takes the crop's alone.
+    rows: u32,
 }
 
 impl AnnexBPicture {
@@ -534,18 +539,33 @@ impl AnnexBPicture {
         Ok(())
     }
 
-    /// The crop at `size`: the stream's, from its corner, `size` at most.
+    /// Lets its writes and read back take `rows` rows from the crop's first,
+    /// where `size` asks as many: the crop's, and below them the picture's
+    /// coded rows, as many as it holds, which the crop leaves out (H.264's
+    /// 1080-row crop of a 1088-row coded picture). A surface that holds a
+    /// coded picture's rows below its crop takes them so, as a Mac's
+    /// decoder writes them there. Fewer rows than the crop's are taken as
+    /// the crop's.
+    pub fn take_rows(&mut self, rows: u32) {
+        self.rows = rows;
+    }
+
+    /// The crop at `size`: the stream's, from its corner, `size` at most;
+    /// and, where [`Self::take_rows`] lets it, as many rows below it as
+    /// `size` asks and the picture holds (the copies cut a crop to the
+    /// picture's coded size).
     fn crop_at(&self, (width, height): (u32, u32)) -> Crop {
         Crop {
             width: width.min(self.crop.width),
-            height: height.min(self.crop.height),
+            height: height.min(self.crop.height.max(self.rows)),
             ..self.crop
         }
     }
 
-    /// Waits for the picture's decode and writes `size` of its crop into
-    /// `luma` and `chroma` by the GPU's copies, each plane's rows alone, as
-    /// much as fits: one `cuMemcpy2D` a plane from the mapped picture into
+    /// Waits for the picture's decode and writes `size` of its crop (and of
+    /// the coded rows below it, [`Self::take_rows`]) into `luma` and
+    /// `chroma` by the GPU's copies, each plane's rows alone, as much as
+    /// fits: one `cuMemcpy2D` a plane from the mapped picture into
     /// the memory's view, registered with CUDA once per mapping (module
     /// docs). The outer `Err` is the picture's: a decode NVDEC failed (but
     /// for one copied as NVDEC left it, [`Self::copied_failed`]), or work not
@@ -726,9 +746,10 @@ impl AnnexBPicture {
         }
     }
 
-    /// Waits for the picture's decode and reads `size` of its crop back
-    /// into the decoder's staging memory, each plane's rows packed, for the
-    /// CPU to copy. `Err` as [`Self::write_into`]'s outer one.
+    /// Waits for the picture's decode and reads `size` of its crop (and of
+    /// the coded rows below it, [`Self::take_rows`]) back into the
+    /// decoder's staging memory, each plane's rows packed, for the CPU to
+    /// copy. `Err` as [`Self::write_into`]'s outer one.
     pub fn read_back(&self, size: (u32, u32)) -> Result<ReadBack<'_>, Error> {
         let deadline = Deadline::default();
         (self
