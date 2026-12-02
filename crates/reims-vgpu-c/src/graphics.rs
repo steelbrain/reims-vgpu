@@ -128,10 +128,15 @@ const _: () = {
 /// (`reims-vgpu.icb-create-<i>`), a thread that lets go of a closed process's objects and answers
 /// its close (`reims-vgpu.graphics-closes-<i>`), a thread that moves a staged copy of a surface's
 /// device cache into its pages and answers what waited for it
-/// (`reims-vgpu.graphics-into-pages-<i>`), a video session's picture landing thread, which posts
-/// a decode's completion as the decode is done (`reims-vgpu.graphics-video-land`), or the
-/// platform's thread that runs a command buffer's scheduled or completed handler; or the host's
-/// own, inside rvg_graphics_device_mmio_write_taking or rvg_graphics_device_doorbell_write.
+/// (`reims-vgpu.graphics-into-pages-<i>`), a take worker of the guest's Shared pool or of its
+/// Private blocks, which answers a POOL_TAKE or a PRIVATE_TAKE
+/// (`reims-vgpu.graphics-pool-take`, `reims-vgpu.graphics-private-take`), the windows' UI thread,
+/// which tells the guest of the host's pointer and scrolling (POINTER_OVER, POINTER_MOTION and
+/// SCROLL; on macOS the process's main thread, on Linux and Windows `reims-vgpu.ui`), a video
+/// session's picture landing thread, which posts a decode's completion as the decode is done
+/// (`reims-vgpu.graphics-video-land`), or the platform's thread that runs a command buffer's
+/// scheduled or completed handler; or the host's own, inside
+/// rvg_graphics_device_mmio_write_taking or rvg_graphics_device_doorbell_write.
 /// Never inside another call of the host's into the library. The library may hold locks of its
 /// own around it (docs/api.md section 5 names them), but none that a function it may call waits
 /// for, directly or through a thread of the library's, so it may call them at once. It may wait
