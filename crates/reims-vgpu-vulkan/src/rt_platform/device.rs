@@ -1854,23 +1854,39 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// decoder answers the guest as refused, and the guest then lays the texture out by a bound
     /// of its own: never 0 bytes at 0, which places the texture at its neighbours' offset. A
     /// value rt's descriptor has no value of ([`super::descriptor::rt_texture_descriptor`]) is
-    /// counted as Metal's refusal (`rt-refused-metal`) and raised alike.
+    /// counted as Metal's refusal (`rt-refused-metal`) and raised alike. A texture buffer
+    /// (`MTLTextureTypeTextureBuffer`), which rt sizes none of as it makes one only over a buffer,
+    /// is the bytes of the buffer a heap places it over (`super::heap`,
+    /// [`super::texture::texel_row`]), at a heap buffer's alignment or rt's texture-buffer
+    /// alignment, the larger; one of no texels is Metal's refusal.
     fn heap_texture_size_and_align(
         &self,
         desc: &<RtPlatform as Platform>::TextureDescriptor,
     ) -> RaiseResult<SizeAndAlign> {
         const SEL: &str = "heapTextureSizeAndAlignWithDescriptor:";
-        let d = match super::descriptor::rt_texture_descriptor(&desc.desc()) {
+        let desc = desc.desc();
+        let d = match super::descriptor::rt_texture_descriptor(&desc) {
             Ok(d) => d,
             Err(why) => {
                 refused_as(SEL, RtRefusal::Refused, &why);
                 return Err(refused_raise(SEL, RtRefusal::Refused, &why));
             }
         };
-        match self.rt.heap_texture_size_and_align(&d) {
+        let sized = match desc.texture_type == super::texture::TYPE_TEXTURE_BUFFER {
+            true if d.width == 0 => {
+                let why = "a texture buffer of no texels";
+                refused_as(SEL, RtRefusal::Refused, &why);
+                return Err(refused_raise(SEL, RtRefusal::Refused, &why));
+            }
+            true => super::texture::texel_row(self, &desc, &d).map(|row| rt::SizeAndAlign {
+                size: row.length,
+                align: row.alignment.max(super::heap::PLACEMENT_ALIGNMENT),
+            }),
+            false => self.rt.heap_texture_size_and_align(&d),
+        };
+        match sized {
             Ok(rt::SizeAndAlign { size, align }) => Ok(SizeAndAlign { size, align }),
             Err(error) => {
-                let desc = desc.desc();
                 let options = desc.resource_options.unwrap_or(0);
                 let what = super::texture::TextureDetail {
                     desc: &desc,

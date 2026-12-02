@@ -97,8 +97,11 @@ device's (`newTextureWithDescriptor:` of
 (its row rounded up to the device's `minimumTextureBufferAlignmentForPixelFormat:`) and the
 descriptor's storage mode, which the texture holds and which the guest names by no object ID,
 GPU address or resource index (`rt_platform/texture.rs`, `make_texture_buffer`), so it no longer
-reaches the code. A heap's (`MTLHeap`'s `newTextureWithDescriptor:` of that type) still does:
-nil. Among rt's gaps (`rt-refused-gap`),
+reaches the code. Nor does a heap's (`MTLHeap`'s `newTextureWithDescriptor:offset:` of that
+type): it is made over a buffer of the heap's bytes at its offset, of the same bytes, answering
+the heap's modes, and `heapTextureSizeAndAlignWithDescriptor:` answers those bytes at a heap
+buffer's alignment, 256, or the texture-buffer alignment, the larger
+(`rt_platform/heap.rs`, `new_texture_buffer`). Among rt's gaps (`rt-refused-gap`),
 nothing encoded: a blit copy to or from a texture buffer (`Gap::TextureCopy`), and a copy
 between regions of two textures over one buffer whose bytes meet where rt cannot cut the copy
 into ordered slabs, or between two textures whose memory meets where one is placed in a heap

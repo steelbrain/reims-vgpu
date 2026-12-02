@@ -2725,12 +2725,26 @@ impl RtObj<RtBuffer> {
         offset: u64,
         bytes_per_row: u64,
     ) -> Option<RtObj<RtTexture>> {
+        let rows = (offset, bytes_per_row);
+        self.texture_taking(sel, descriptor, rows, texture::STORAGE_BITS)
+    }
+
+    /// [`Self::texture`]'s, from `offset`, rows `bytes_per_row` apart, answering the buffer's
+    /// resource options' bits `taken` (its storage mode; a heap buffer's, its heap's modes,
+    /// `super::heap`), the descriptor's otherwise.
+    pub(super) fn texture_taking(
+        &self,
+        sel: &'static str,
+        descriptor: &RtObj<TextureFields>,
+        (offset, bytes_per_row): (u64, u64),
+        taken: u64,
+    ) -> Option<RtObj<RtTexture>> {
         // A deferred buffer's memory first: nil where rt refuses it, counted.
         let made = self.made(Some(MemoryFor::Texture))?;
         let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
             made.new_texture(d, index, offset, bytes_per_row)
         };
-        let held = (self.options, texture::STORAGE_BITS);
+        let held = (self.options, taken);
         let in_buffer = InBuffer {
             bytes_per_row,
             offset,

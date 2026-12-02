@@ -523,27 +523,76 @@ pub(super) fn make_texture_buffer(
     sel: &'static str,
     descriptor: &RtObj<super::TextureFields>,
 ) -> Option<RtObj<RtTexture>> {
+    let options = descriptor.desc().resource_options.unwrap_or(0);
+    let raw = options & super::buffer::FIELDS;
+    let place = |length| super::buffer::of_length(device, sel, length, raw);
+    make_texture_buffer_in(device, sel, descriptor, (Call::Plain, STORAGE_BITS), place)
+}
+
+/// The bytes a texture buffer of `desc` (rt's `d`) lies over on `device` ([`make_texture_buffer`]):
+/// `bytes_per_row`, its row of `width` texels rounded up to rt's texture-buffer alignment of the
+/// format (`Device::minimum_texture_buffer_alignment`, the device's
+/// `minimumTextureBufferAlignmentForPixelFormat:`), and `length`, the buffer's bytes, that row and
+/// never less than one alignment. Err: rt's refusal of the format as a texture buffer.
+pub(super) fn texel_row(
+    device: &RtObj<RtDevice>,
+    desc: &TextureDesc,
+    d: &rt::TextureDescriptor,
+) -> Result<TexelRow, rt::Error> {
+    let alignment = device
+        .rt()
+        .minimum_texture_buffer_alignment(d.pixel_format)?
+        .max(1);
+    // rt answers an alignment only of a format not of blocks, whose first word is a texel's bytes.
+    let texel = device.rt().pixel_format_info(desc.pixel_format).words[0];
+    let row = u64::from(d.width).saturating_mul(texel);
+    let bytes_per_row = row.next_multiple_of(alignment);
+    Ok(TexelRow {
+        alignment,
+        bytes_per_row,
+        length: bytes_per_row.max(alignment),
+    })
+}
+
+/// [`texel_row`]'s answer: how a texture buffer lies over the buffer placed for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TexelRow {
+    /// rt's texture-buffer alignment of the format.
+    pub(super) alignment: u64,
+    /// The texture's `bytesPerRow` over the buffer: its row, rounded up to `alignment`.
+    pub(super) bytes_per_row: u64,
+    /// The buffer's bytes.
+    pub(super) length: u64,
+}
+
+/// A texture buffer of `descriptor` for `sel` over the buffer `place` makes of [`texel_row`]'s
+/// `length` (nil where it makes none), from its offset 0, rows `bytesPerRow` apart, as
+/// [`make_texture_buffer`] composes the device's: the texture holds the buffer and answers its
+/// resource options' bits `taken` (a buffer's storage mode; a heap's modes), its diagnostics
+/// `call`'s where rt refuses the format. Nil where rt refuses the format, the buffer or the
+/// texture, counted under `sel`.
+pub(super) fn make_texture_buffer_in(
+    device: &RtObj<RtDevice>,
+    sel: &'static str,
+    descriptor: &RtObj<super::TextureFields>,
+    (call, taken): (Call, u64),
+    place: impl FnOnce(u64) -> Option<RtObj<RtBuffer>>,
+) -> Option<RtObj<RtTexture>> {
     let desc = descriptor.desc();
     let d = match rt_texture_descriptor(&desc) {
         Ok(d) => d,
         Err(why) => return refused_metal(sel, &why),
     };
-    let options = desc.resource_options.unwrap_or(0);
-    let alignment = match device.rt().minimum_texture_buffer_alignment(d.pixel_format) {
-        Ok(alignment) => alignment.max(1),
+    let row = match texel_row(device, &desc, &d) {
+        Ok(row) => row,
         Err(error) => {
-            let diag = |shape: &Shape| Made::new(Call::Plain, shape);
+            let options = desc.resource_options.unwrap_or(0);
+            let diag = |shape: &Shape| Made::new(call, shape);
             return answered(device, sel, &desc, options, None, Err(error), diag);
         }
     };
-    // rt answers an alignment only of a format not of blocks, whose first word is a texel's bytes.
-    let texel = device.rt().pixel_format_info(desc.pixel_format).words[0];
-    let row = u64::from(d.width).saturating_mul(texel);
-    let bytes_per_row = row.next_multiple_of(alignment);
-    let length = bytes_per_row.max(alignment);
-    let raw = options & super::buffer::FIELDS;
-    let buffer = super::buffer::of_length(device, sel, length, raw)?;
-    let texture = buffer.texture(sel, descriptor, 0, bytes_per_row)?;
+    let buffer = place(row.length)?;
+    let texture = buffer.texture_taking(sel, descriptor, (0, row.bytes_per_row), taken)?;
     let _ = texture.held.set(buffer);
     Some(texture)
 }

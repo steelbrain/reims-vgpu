@@ -294,9 +294,10 @@ pub enum RtRefusal {
     Refused,
     /// A call rt refuses on a rule of its own, not Metal's (`Error::Refused` of rt's own basis,
     /// [`RtRefusal::of_basis`]), such as a texture buffer not over a buffer its consumer places
-    /// (`Refusal::TextureBufferNotOverBuffer`), which the device's texture buffer no longer
-    /// reaches, made over a buffer of the platform's own (`super::texture`'s
-    /// `make_texture_buffer`), or an indirect argument offset that leaves the buffer fewer bytes
+    /// (`Refusal::TextureBufferNotOverBuffer`), which neither the device's texture buffer nor a
+    /// heap's reaches, made over a buffer of the platform's own or of the heap's bytes
+    /// (`super::texture`'s `make_texture_buffer_in`), or an indirect argument offset that leaves
+    /// the buffer fewer bytes
     /// than the arguments' (`Refusal::IndirectArgumentsPastEnd`).
     Ours,
     /// One of the device's or rt's fixed limits (`Error::Limit`).
