@@ -3910,7 +3910,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// side written is copied into the other in `cb` before the next encoder
     /// ([`super::surface_cache::Caches::reconcile`]), so it reads the write through either, as
     /// the Macs' next encoders read it (docs/graphics-kext/dgpu-oracle.md, Q37). An encoder that
-    /// wrote both sides of a block keeps the home's writes in the texels both hold.
+    /// wrote both sides of a block keeps the home's writes in the texels both hold. A copy the
+    /// platform refused a command of fails the command buffer, as a refused memory does
+    /// (`surface_cache`'s module doc, "Refused copies").
     fn reconcile_laid(&self, cb: &P::CommandBuffer) -> RaiseResult<()> {
         let uses = std::mem::take(&mut *self.laid_uses.borrow_mut());
         let mut written: Vec<(u64, bool)> = Vec::new();
@@ -3937,7 +3939,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.laid_written
             .borrow_mut()
             .extend(written.iter().map(|&(block, _)| block));
-        self.surface_caches.reconcile(cb, &written)
+        if self.surface_caches.reconcile(cb, &written)? {
+            self.out_of_memory.set(true);
+        }
+        Ok(())
     }
 
     /// In the per-shape form, the encoder just ended in `cb` may have written the shapes its uses

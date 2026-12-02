@@ -242,8 +242,18 @@ repeats the ones code cites.
     read and drawable format, whose draws took the colour's pass: "The
     colour as a table"; `display-frame-refused`, a frame of the window the
     platform refused a pass or a command of, not presented, the window
-    keeping its last complete frame: "A refused encode"), and the guest's slow
-    answers'
+    keeping its last complete frame: "A refused encode"), the surfaces' device
+    caches' (`surface-copy-refused`, a copy of the host's own between a cache,
+    its shapes, its wide home and its pages that the platform refused a
+    command or the encoder of, counted at each refusal and made again only at
+    the guest's next use, download or release: what it was to move is left as
+    not copied, so a `SURFACE_DOWNLOAD` whose copy into the pages was refused
+    is answered failed (`RGFX_STATUS_REFUSED`), where it was answered done
+    over the pages' older bytes before, and a fill, or a copy into a shape
+    or a wide home, refused for a command buffer fails it with Metal's
+    `MTLCommandBufferErrorOutOfMemory`, as a cache's refused memory does:
+    `graphics/decode/surface_cache.rs`, "Refused copies"), and the guest's
+    slow answers'
     (`slow-answer-over-make`, a ring-0 answer that went on its ring a frame,
     16.7 ms, or more after the device read its command, during which a make
     of rt's pool ran, and `slow-answer-over-make-max-ns` the longest;

@@ -448,8 +448,9 @@ mod tests {
 
     use super::super::surface_cache::tests::{
         NO_REACH, blit_with, blits_with, buffer_bytes, cache_id, cached, complete_round,
-        complete_staged, copies, counted, download, encoder_with, pages_id, queues, ram_bytes,
-        reading, release, surface_texture, surface_texture_as, surface_textures, use_surfaces,
+        complete_staged, copies, counted, download, download_answered, encoder_with, pages_id,
+        queues, ram_bytes, reading, release, surface_texture, surface_texture_as, surface_textures,
+        use_surfaces,
     };
     use super::super::surface_pages::tests::{BLOCK, Rig, one_plane, rig};
     use super::*;
@@ -1460,6 +1461,84 @@ mod tests {
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(released.load(Ordering::SeqCst));
         assert_eq!(r.dec.caches().counts().shapes.written_back, 1);
+    }
+
+    /// A dirty shape whose write back into its cache's buffer the platform refuses stays dirty,
+    /// and the download that asked it copies nothing into the pages, the buffer lacking the
+    /// write: it is answered refused, counted under its own code, and the next download writes
+    /// the shape back, copies the buffer into the pages and is answered done
+    #[test]
+    fn a_shape_whose_write_back_the_platform_refuses_stays_dirty() {
+        let mut r = shaped();
+        buffer_made(&r);
+        let cache = cache_id(&r);
+        let image = texture_image(&mut r, 21, 80, (32, 8));
+        write(&mut r, 0x100, 21, (32, 8));
+        r.p.world().complete_all(CompleteOn::Caller);
+        r.p.script().push(TO_BUFFER, Step::Nil);
+        let before = counted("surface-copy-refused");
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        assert!(copies(&calls).is_empty(), "nothing into the pages");
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(refused.load(Ordering::SeqCst), "refused");
+        assert!(!done.load(Ordering::SeqCst), "never done");
+        assert_eq!(counted("surface-copy-refused"), before + 1);
+        assert_eq!(r.dec.caches().counts().shapes.written_back, 0);
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(image, cache, 0)]);
+        assert_eq!(copies(&calls).len(), 1);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
+    /// A shape whose fill the platform refuses owes it still: the next use that names the block
+    /// fills it, and the refusal is counted under its own code
+    #[test]
+    fn a_shape_whose_fill_the_platform_refuses_owes_it_still() {
+        let mut r = shaped();
+        let pages = pages_id(&r);
+        texture(&mut r, 21, 80, (32, 8));
+        r.p.script().push(FILL, Step::Nil);
+        let before = counted("surface-copy-refused");
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 2, false)]);
+        assert_eq!(counted("surface-copy-refused"), before + 1);
+        r.p.world().complete_all(CompleteOn::Caller);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 2, false)]);
+        let filled = fills(&r.p.call_log().since(mark));
+        assert_eq!(filled.len(), 1, "filled again");
+        assert_eq!(filled[0].0, pages);
+        assert_eq!(r.dec.caches().counts().shapes.fills, 1);
+    }
+
+    /// A write through one shape whose copy into its plane's other shape the platform refuses
+    /// fails its command buffer, as one whose buffer the platform refused its memory does, and
+    /// the other shape takes nothing of the buffer's older bytes; the refusal is counted under its
+    /// own code
+    #[test]
+    fn a_writes_copy_into_its_planes_other_shape_the_platform_refuses_fails_its_buffer() {
+        use reims_vgpu_vulkan::core::testkit::impls::command::FAIL_OUT_OF_MEMORY;
+        let (mut r, _) = placing_deferred();
+        let a = texture_image(&mut r, 21, 80, (32, 8));
+        let b = texture_image(&mut r, 22, 80, (16, 4));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        r.p.script().push(TO_BUFFER, Step::Nil);
+        let before = counted("surface-copy-refused");
+        let mark = r.p.call_log().mark();
+        write(&mut r, 0x101, 21, (32, 8));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let calls = r.p.call_log().since(mark);
+        assert!(calls.iter().any(|c| c.sel == TO_BUFFER), "asked");
+        let (_, into) = overlaps(&calls, &[a, b]);
+        assert!(into.is_empty(), "B takes nothing");
+        let failed = calls.iter().filter(|c| c.sel == FAIL_OUT_OF_MEMORY).count();
+        assert_eq!(failed, 1);
+        assert_eq!(counted("surface-copy-refused"), before + 1);
     }
 
     /// A buffer-to-buffer copy (`copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:`).
