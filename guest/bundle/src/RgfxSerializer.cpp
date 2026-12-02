@@ -715,8 +715,7 @@ bool RgfxSerializer::bufferDidModifyRange(RgfxObjId buffer, uint64_t location, u
 	msg.obj_id = buffer;
 	msg.location = location;
 	msg.length = length;
-	uint64_t seqno = 0;
-	return postUnwaited(RGFX_CMD_BUFFER_DID_MODIFY_RANGE, &msg, sizeof(msg), &seqno);
+	return postNote(buffer, RGFX_CMD_BUFFER_DID_MODIFY_RANGE, &msg, sizeof(msg), true);
 }
 
 bool RgfxSerializer::textureDidModifyData(RgfxObjId texture)
@@ -725,8 +724,77 @@ bool RgfxSerializer::textureDidModifyData(RgfxObjId texture)
 		return false;
 	RgfxTextureDidModifyData msg = {};
 	msg.obj_id = texture;
-	uint64_t seqno = 0;
-	return m_control.tryPost(RGFX_CMD_TEXTURE_DID_MODIFY_DATA, &msg, sizeof(msg), &seqno);
+	return postNote(texture, RGFX_CMD_TEXTURE_DID_MODIFY_DATA, &msg, sizeof(msg), false);
+}
+
+bool RgfxSerializer::postNote(RgfxObjId obj, uint32_t type, const void *message, uint32_t size,
+                              bool unwaited)
+{
+	if (!m_notesWaiting.load(std::memory_order_acquire) || postWaitingNotes()) {
+		uint64_t seqno = 0;
+		if (unwaited ? postUnwaited(type, message, size, &seqno)
+		             : m_control.tryPost(type, message, size, &seqno))
+			return true;
+	}
+	// Refused: it waits, as one equal to it waiting would bring the same bytes.
+	const uint8_t *bytes = static_cast<const uint8_t *>(message);
+	bool lost = false;
+	{
+		std::lock_guard<std::mutex> lock(m_noteLock);
+		const bool equal = std::any_of(m_notes.begin(), m_notes.end(), [&](const WaitingNote &n) {
+			return n.type == type && n.bytes.size() == size &&
+			       std::memcmp(n.bytes.data() + sizeof(RgfxMsgHeader), bytes + sizeof(RgfxMsgHeader),
+			                   size - sizeof(RgfxMsgHeader)) == 0;
+		});
+		if (!equal && m_notes.size() < kMaxWaitingNotes)
+			m_notes.push_back({obj, type, std::vector<uint8_t>(bytes, bytes + size)});
+		else if (!equal)
+			lost = m_notesLost = true;
+		m_notesWaiting.store(true, std::memory_order_release);
+	}
+	static char site, lostSite;
+	if (lost && rgfxLogFirst(&lostSite))
+		std::fprintf(stderr,
+		             "RGFX: a Managed write (message type %u) of 0x%llx was lost behind %zu "
+		             "waiting: every command buffer committed from now on fails\n",
+		             type, static_cast<unsigned long long>(obj), kMaxWaitingNotes);
+	else if (!lost && rgfxLogFirst(&site))
+		std::fprintf(stderr,
+		             "RGFX: a Managed write (message type %u) of 0x%llx was not posted: it waits, "
+		             "and the command buffers committed until a commit posts it fail\n",
+		             type, static_cast<unsigned long long>(obj));
+	return false;
+}
+
+bool RgfxSerializer::postWaitingNotes()
+{
+	if (!m_notesWaiting.load(std::memory_order_acquire))
+		return true;
+	std::lock_guard<std::mutex> lock(m_noteLock);
+	while (!m_notes.empty()) {
+		const WaitingNote &n = m_notes.front();
+		uint64_t seqno = 0;
+		if (!m_control.tryPost(n.type, n.bytes.data(), static_cast<uint32_t>(n.bytes.size()),
+		                       &seqno))
+			return false;
+		m_notes.pop_front();
+	}
+	if (m_notesLost)
+		return false;
+	m_notesWaiting.store(false, std::memory_order_release);
+	return true;
+}
+
+void RgfxSerializer::forgetWaitingNotes(RgfxObjId obj)
+{
+	if (!m_notesWaiting.load(std::memory_order_acquire))
+		return;
+	std::lock_guard<std::mutex> lock(m_noteLock);
+	m_notes.erase(std::remove_if(m_notes.begin(), m_notes.end(),
+	                             [obj](const WaitingNote &n) { return n.obj == obj; }),
+	              m_notes.end());
+	if (m_notes.empty() && !m_notesLost)
+		m_notesWaiting.store(false, std::memory_order_release);
 }
 
 bool RgfxSerializer::bufferEscaped(RgfxObjId buffer, uint32_t kind)
@@ -782,8 +850,7 @@ bool RgfxSerializer::textureReplaceRegion(RgfxObjId texture, uint32_t level, uin
 		msg.origin[i] = origin[i];
 		msg.size[i] = size[i];
 	}
-	uint64_t seqno = 0;
-	return m_control.tryPost(RGFX_CMD_TEXTURE_REPLACE_REGION, &msg, sizeof(msg), &seqno);
+	return postNote(texture, RGFX_CMD_TEXTURE_REPLACE_REGION, &msg, sizeof(msg), false);
 }
 
 RgfxCreated RgfxSerializer::createTextureFromBuffer(RgfxObjId buffer, uint64_t offset,
@@ -1843,6 +1910,8 @@ bool RgfxSerializer::destroy(RgfxObjId obj_id, std::function<void()> after, bool
 		std::lock_guard<std::mutex> hold(m_libraryKeysLock);
 		m_libraryKeys.erase(obj_id);
 	}
+	// Its Managed writes waiting never go: no command buffer committed after this reads it.
+	forgetWaitingNotes(obj_id);
 	// A waiting record may name the object (a pipeline or a buffer the app lets go after
 	// encoding it), so the records go first.
 	flushIcbWrites();

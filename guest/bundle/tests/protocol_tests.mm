@@ -975,6 +975,174 @@ void test_commit_behind_an_untaken_buffer_fails()
 	}
 }
 
+// A Managed write the kext did not take when it was made waits (RgfxSerializer::postWaitingNotes):
+// a Managed texture's region (replaceRegion:) and a texture's didModifyData, which no route
+// holds, and a Managed buffer's range (didModifyRange:) the held would not fit with (a call takes
+// at most 4096 bytes, the ranges past it refused with the held). The next command buffer
+// committed fails, unposted, with MTLCommandBufferErrorInternal, as it may read the GPU's copy the
+// write brings the CPU's bytes to; once the kext takes them again, the writes go before the next
+// command buffer, every one, in the order they were made, and it goes on its ring. A write of a
+// texture let go while it waits goes nowhere: its destroy goes alone.
+void test_commit_behind_an_untaken_managed_write_fails()
+{
+	TestRing control(0x10000);
+	RgfxRingWriter direct(control.base(), control.dataSize, RGFX_CONTROL_RING_ID,
+	                      TestRing::doorbell, nullptr);
+	RefusingKext kext{&direct};
+	RgfxRingWriter writer(&RefusingKext::submit, &kext, 0x4000);
+	writer.setBatch(&RefusingKext::batch, 4096, 600ull * 1000000000);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	ser.setCarriesTextureDidModifyData(true);
+	TestRing submit(0x8000);
+	RgfxRingWriter submitWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
+	TestRing completion(0x8000);
+	RgfxReplyReader reader(completion.base(), completion.dataSize);
+	std::vector<uint8_t> mem(0x800000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	control.setConsumerIdle(1);
+	submit.setConsumerIdle(1);
+	@autoreleasepool {
+		RgfxCommandQueue *queue = nil;
+		@autoreleasepool {
+			queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
+			                                 submitOffset:0
+			                               completeOffset:0
+			                             completeDataSize:0
+			                                          ids:&ids
+			                                     maxCount:0
+			                                       device:nil
+			                                   serializer:&ser];
+		}
+		CHECK(queue != nil);
+		queue.replyReader = &reader;
+		queue.region = &region;
+		(void)expectQueueCreate(control);
+		MTLTextureDescriptor *td =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                       width:4
+		                                                      height:4
+		                                                   mipmapped:NO];
+		td.storageMode = MTLStorageModeManaged;
+		RgfxTexture *tex = [RgfxTexture managedTextureWithDescriptor:td
+		                                                      region:&region
+		                                                       slabs:nullptr
+		                                                      device:nil
+		                                                  serializer:&ser];
+		RgfxRegion::Block block = region.allocate(0x1000);
+		CHECK(block.ok);
+		RgfxBuffer *buf = [RgfxBuffer
+		    bufferOverHostMemoryWithContents:const_cast<uint8_t *>(block.ptr)
+		                        regionOffset:block.offset
+		                              length:0x1000
+		                             options:MTLResourceStorageModeManaged
+		                         deallocator:nil
+		                              device:nil
+		                          serializer:&ser];
+		CHECK(tex != nil && buf != nil);
+		CHECK(ser.postHeldCreates());
+		drainRing(control);
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		auto commit = [&](uint8_t value) {
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+			[blit fillBuffer:buf range:NSMakeRange(0, 256) value:value];
+			[blit endEncoding];
+			[cb commit];
+			return cb;
+		};
+		// Not on its ring, checked first: a buffer posted would wait for a completion no one
+		// posts.
+		auto fails = [&](id<MTLCommandBuffer> cb) {
+			CHECK(!submit.next(&h, &bytes));
+			[cb waitUntilCompleted];
+			CHECK(cb.status == MTLCommandBufferStatusError);
+			CHECK(cb.error != nil && [cb.error.domain isEqualToString:MTLCommandBufferErrorDomain] &&
+			      cb.error.code == MTLCommandBufferErrorInternal);
+			CHECK(!control.next(&h, &bytes));
+		};
+		auto completes = [&](id<MTLCommandBuffer> cb) {
+			CHECK(submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+			RgfxCbComplete done = {};
+			done.header.type = RGFX_EVT_CB_COMPLETE;
+			done.header.size = sizeof(done);
+			done.header.seqno = h.seqno;
+			done.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+			done.status = RGFX_CB_OK;
+			CHECK(completion.postFromHost(&done, sizeof(done)));
+			[cb waitUntilCompleted];
+			CHECK(cb.status == MTLCommandBufferStatusCompleted);
+		};
+		auto objOf = [&] {
+			uint64_t obj = 0;
+			std::memcpy(&obj, bytes.data() + sizeof(h), sizeof(obj));
+			return obj;
+		};
+
+		// A region and a didModifyData, refused at once.
+		kext.refuse = true;
+		const uint8_t texel[4] = {1, 2, 3, 4};
+		[tex replaceRegion:MTLRegionMake2D(1, 2, 1, 1) mipmapLevel:0 withBytes:texel bytesPerRow:4];
+		CHECK(!ser.textureDidModifyData(tex.rgfxObjId));
+		fails(commit(1));
+		kext.refuse = false;
+		id<MTLCommandBuffer> next = commit(2);
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_TEXTURE_REPLACE_REGION);
+		CHECK(objOf() == tex.rgfxObjId);
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_TEXTURE_DID_MODIFY_DATA);
+		CHECK(objOf() == tex.rgfxObjId);
+		completes(next);
+		drainRing(control);
+
+		// Ranges past a call's 4096 bytes: those held fail the commit as before, and the one the
+		// held would not fit with waits.
+		const uint32_t ranges = static_cast<uint32_t>(4096 / sizeof(RgfxBufferDidModifyRange)) + 1;
+		kext.refuse = true;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+		for (uint32_t i = 0; i < ranges; i++)
+			[buf didModifyRange:NSMakeRange(8 * i, 8)];
+#pragma clang diagnostic pop
+		fails(commit(3));
+		kext.refuse = false;
+		next = commit(4);
+		for (uint32_t i = 0; i < ranges; i++) {
+			CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
+			RgfxBufferDidModifyRange range = {};
+			std::memcpy(&range, bytes.data(), sizeof(range));
+			CHECK(range.obj_id == buf.rgfxObjId && range.location == 8 * i && range.length == 8);
+		}
+		completes(next);
+		drainRing(control);
+
+		// A texture let go while its region waits: its destroy goes, and the region with it.
+		@autoreleasepool {
+			RgfxTexture *gone = [RgfxTexture managedTextureWithDescriptor:td
+			                                                       region:&region
+			                                                        slabs:nullptr
+			                                                       device:nil
+			                                                   serializer:&ser];
+			CHECK(gone != nil && ser.postHeldCreates());
+			drainRing(control);
+			kext.refuse = true;
+			[gone replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+			        mipmapLevel:0
+			          withBytes:texel
+			        bytesPerRow:4];
+		}
+		kext.refuse = false;
+		next = commit(5);
+		int destroys = 0;
+		while (control.next(&h, &bytes)) {
+			CHECK(h.type != RGFX_CMD_TEXTURE_REPLACE_REGION);
+			destroys += h.type == RGFX_CMD_OBJECT_DESTROY;
+		}
+		CHECK(destroys > 0);
+		completes(next);
+	}
+}
+
 // A control route as the kext's that takes a queue's publish with the held messages
 // (RgfxRingWriter::setBatchPublish, the kext's SubmitBatch with its publish): it posts the held on
 // `direct`'s ring, and once every one went it publishes the queue's ring after them by the kext's
@@ -3757,6 +3925,7 @@ void rgfxProtocolTests(const char *self)
 	test_inline_bytes_managed_parallel();
 	test_inline_bytes_without_region();
 	test_commit_behind_an_untaken_buffer_fails();
+	test_commit_behind_an_untaken_managed_write_fails();
 	test_commit_hands_its_publish_to_the_held();
 	rgfxRunFairShare(self, "--protocol-fair-share", "commit-counts-only-the-held-it-posted");
 	test_doorbell_page_rings_at_its_first_byte();

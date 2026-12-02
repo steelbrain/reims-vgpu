@@ -596,13 +596,14 @@ public:
 	/// The process wrote `length` bytes at `location` of Managed buffer `buffer`'s CPU copy
 	/// (`didModifyRange:`): every command buffer committed after it sees them. Held where the
 	/// control ring batches, as createBufferAtOffset's buffer is, so a commit posts it first.
-	/// False where the message was neither held nor posted.
+	/// False where the message was neither held nor posted: it waits (postWaitingNotes).
 	bool bufferDidModifyRange(RgfxObjId buffer, uint64_t location, uint64_t length);
 
 	/// The process changed the bytes texture `texture` lies over (`didModifyData`, SPI): a
 	/// mipmapped texture over a buffer takes them again at its next use in a command buffer
-	/// committed after it. False where the message was not posted, and where the host does not
-	/// carry it (carriesTextureDidModifyData), which posts nothing.
+	/// committed after it. False where the message was not posted, when it waits
+	/// (postWaitingNotes), and where the host does not carry it (carriesTextureDidModifyData),
+	/// which posts nothing.
 	bool textureDidModifyData(RgfxObjId texture);
 
 	/// The identity of buffer `buffer`, a no-copy buffer the host reads in place, leaves the
@@ -650,7 +651,7 @@ public:
 
 	/// The process wrote the texels of `size` at `origin` of `level` and `slice` of Managed
 	/// texture `texture`'s CPU copy (`replaceRegion:`): every command buffer committed after it
-	/// sees them. False where the message was not posted.
+	/// sees them. False where the message was not posted: it waits (postWaitingNotes).
 	bool textureReplaceRegion(RgfxObjId texture, uint32_t level, uint32_t slice,
 	                          const uint32_t origin[3], const uint32_t size[3]);
 
@@ -902,6 +903,24 @@ public:
 	/// Returns whether none waits now.
 	bool postWaitingDestroys();
 
+	/// Posts the Managed writes that wait, in the order they began to: the notes of a Managed
+	/// buffer's range, a Managed texture's region and a texture's didModifyData the ring did not
+	/// take when they were made (the kext's control ring stayed full 5 s, a host that stopped
+	/// reading, or the device stopped), until one is refused again. Returns whether none waits
+	/// now. One load where none waits. A note waits behind those waiting before it, which go
+	/// first at the next note, and a commit posts them before its command buffer, which fails,
+	/// unposted, where one still waits, as it may read the GPU's copy the note brings the CPU's
+	/// bytes to: every command buffer committed after a note sees it, or fails. A destroy of a
+	/// note's object drops it, as no command buffer committed after the destroy reads the
+	/// object. Each note copies the CPU copy's bytes as they are when the host takes it, so the
+	/// notes' order among themselves changes nothing. With kMaxWaitingNotes waiting, the next is
+	/// lost, and this answers false from then on: every later commit fails.
+	bool postWaitingNotes();
+
+	/// The most Managed writes that wait at once (postWaitingNotes): one note an app's call, each
+	/// call 5 s in the kext on a stalled host behind those waiting.
+	static constexpr size_t kMaxWaitingNotes = 4096;
+
 	/// Posts what the control ring holds to go together (RgfxRingWriter::postLater), as a command
 	/// buffer's commit does before the buffer goes on its ring, which the host reads after the
 	/// control ring's messages posted before it: whether nothing but destroys stays held, so no
@@ -913,12 +932,14 @@ public:
 	/// The control ring's writer, where a command buffer's commit may hand its publish to the held
 	/// messages instead of posting them first (RgfxPublishVia): the route takes it
 	/// (RgfxRingWriter::publishesQueues) and nothing else goes between them, no encode into an
-	/// indirect command buffer nor a refused destroy waiting (flushIcbWrites,
-	/// postWaitingDestroys). Else null, and the commit posts them first (postHeldCreates).
+	/// indirect command buffer, a refused destroy nor a Managed write waiting (flushIcbWrites,
+	/// postWaitingDestroys, postWaitingNotes). Else null, and the commit posts them first
+	/// (postHeldCreates).
 	RgfxRingWriter *publishVia() const
 	{
 		return m_control.publishesQueues() && !m_icbPending.load(std::memory_order_acquire) &&
-		               !m_destroysWaiting.load(std::memory_order_acquire)
+		               !m_destroysWaiting.load(std::memory_order_acquire) &&
+		               !m_notesWaiting.load(std::memory_order_acquire)
 		           ? &m_control
 		           : nullptr;
 	}
@@ -997,6 +1018,28 @@ private:
 	RgfxRetireGate m_retires;
 	// Posts OBJECT_DESTROY of `obj_id`: whether it reached the ring.
 	bool postDestroy(RgfxObjId obj_id);
+
+	// The Managed writes the ring did not take (postWaitingNotes), each with its object, in the
+	// order they began to wait, under m_noteLock, each posted under it so a destroy's
+	// forgetWaitingNotes, under it too, comes after any note of its object on its way;
+	// m_notesWaiting says whether any waits, or m_notesLost whether one was lost.
+	struct WaitingNote {
+		RgfxObjId obj;
+		uint32_t type;
+		std::vector<uint8_t> bytes;
+	};
+	std::mutex m_noteLock;
+	std::atomic<bool> m_notesWaiting{false};
+	std::deque<WaitingNote> m_notes;
+	bool m_notesLost = false;
+	// Posts a Managed write of object `obj` (bufferDidModifyRange, textureReplaceRegion,
+	// textureDidModifyData) behind those waiting, which go first: held where `unwaited`
+	// (postUnwaited), else at once. Where it is refused, or one before it is refused again, it
+	// waits (postWaitingNotes). Whether it was held or posted now.
+	bool postNote(RgfxObjId obj, uint32_t type, const void *message, uint32_t size, bool unwaited);
+	// Drops the Managed writes of `obj` that wait: its destroy goes now. One load where none
+	// waits.
+	void forgetWaitingNotes(RgfxObjId obj);
 
 	// Posts a message no one waits for that names no block (a create of one, a Managed buffer's
 	// modified range): where the route batches (RgfxRingWriter::postLater), held to go with the

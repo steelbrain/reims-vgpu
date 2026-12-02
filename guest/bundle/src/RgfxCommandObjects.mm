@@ -2543,13 +2543,18 @@ enum RgfxStage : unsigned {
 	// Where the kext takes it (RgfxSerializer::publishVia), the held go in the call that publishes
 	// the buffer, before it, as one call where two were made; a buffer behind a create the kext
 	// never took is then taken off its ring unseen, and fails here as below (`via.refused`).
+	// So do a Managed buffer's range, a Managed texture's region and a texture's didModifyData
+	// the kext did not take when they were made (RgfxSerializer::postWaitingNotes): the buffer
+	// may read the GPU's copy they bring the CPU's bytes to, so it fails where one still waits.
 	bool heldPosted = true;
+	bool notesPosted = true;
 	RgfxPublishVia via;
 	if (RgfxSerializer *serializer = [queue serializer]) {
 		via.control = serializer->publishVia();
 		via.queue = queue.rgfxObjId;
 		if (via.control == nullptr) {
 			heldPosted = serializer->postHeldCreates();
+			notesPosted = serializer->postWaitingNotes();
 			const RgfxIcbFlush flush = serializer->flushIcbWrites();
 			if (flush.messages != 0)
 				rgfxNoteIcbFlush(flush);
@@ -2573,10 +2578,10 @@ enum RgfxStage : unsigned {
 			expectedAt = seqno;
 			expect(seqno);
 		};
-	const bool posted =
-	    heldPosted && _encoder->finish(&_seqno, whileWaiting, expectAt,
-	                                   outOfLine ? &_body : nullptr,
-	                                   via.control != nullptr ? &via : nullptr);
+	const bool posted = heldPosted && notesPosted &&
+	                    _encoder->finish(&_seqno, whileWaiting, expectAt,
+	                                     outOfLine ? &_body : nullptr,
+	                                     via.control != nullptr ? &via : nullptr);
 	if (via.refused) {
 		heldPosted = false;
 		if (expectedAt != 0 && _reader != nullptr)
@@ -2633,11 +2638,11 @@ enum RgfxStage : unsigned {
 	}
 	if (!posted) {
 		// No block for it: the buffer fails as Metal's does when memory runs out. Behind a
-		// create the kext never took (its control ring stayed full, or the device stopped), or
-		// where the device stopped as it waited for room on its ring (RgfxRingWriter::post): it
-		// fails as a GPU recovery's victim does. Either way its handlers run off the committing
-		// thread.
-		static char site, heldSite, stoppedSite;
+		// create or a Managed write the kext never took (its control ring stayed full, or the
+		// device stopped), or where the device stopped as it waited for room on its ring
+		// (RgfxRingWriter::post): it fails as a GPU recovery's victim does. Either way its
+		// handlers run off the committing thread.
+		static char site, heldSite, noteSite, stoppedSite;
 		const bool stopped = _reader != nullptr && _reader->stopped();
 		if (stopped && rgfxLogFirst(&stoppedSite))
 			rgfxLogLine(@"RGFX: command buffer 0x%llx: the device stopped as it waited for room on "
@@ -2647,12 +2652,17 @@ enum RgfxStage : unsigned {
 			rgfxLogLine(@"RGFX: command buffer 0x%llx: an object made before it never reached the "
 			            @"device: it fails with MTLCommandBufferErrorInternal",
 			            (unsigned long long)[self rgfxObjId]);
-		else if (!stopped && heldPosted && rgfxLogFirst(&site))
+		else if (!stopped && heldPosted && !notesPosted && rgfxLogFirst(&noteSite))
+			rgfxLogLine(@"RGFX: command buffer 0x%llx: a write into a Managed resource made before "
+			            @"it never reached the device: it fails with MTLCommandBufferErrorInternal",
+			            (unsigned long long)[self rgfxObjId]);
+		else if (!stopped && heldPosted && notesPosted && rgfxLogFirst(&site))
 			rgfxLogLine(@"RGFX: command buffer 0x%llx: no region block for its %llu bytes: it fails "
 			            @"with MTLCommandBufferErrorOutOfMemory",
 			            (unsigned long long)[self rgfxObjId], (unsigned long long)messageBytes);
-		[self rgfxFailUnposted:heldPosted && !stopped ? MTLCommandBufferErrorOutOfMemory
-		                                              : MTLCommandBufferErrorInternal];
+		[self rgfxFailUnposted:heldPosted && notesPosted && !stopped
+		                           ? MTLCommandBufferErrorOutOfMemory
+		                           : MTLCommandBufferErrorInternal];
 	}
 }
 

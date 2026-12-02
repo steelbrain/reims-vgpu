@@ -3448,6 +3448,25 @@ Tested by `serializer_tests`' `test_held_destroys` and
 `test_commit_behind_an_untaken_buffer_fails`, and the kext's by
 `submit_gate_test`, `spans_test` and `user_client_words_test`.
 
+**A Managed write the kext did not take waits.** A Managed texture's region
+(`replaceRegion:`, `TEXTURE_REPLACE_REGION`) and a texture's `didModifyData`
+(`TEXTURE_DID_MODIFY_DATA`) are posted at once, never held, and a Managed
+buffer's range (`didModifyRange:`) is held as above, or posted at once where
+the kext has no `SubmitBatch`. Where the kext refuses one (its control ring
+stayed full 5 s, or the device stopped), or a range the held would not fit
+with, the write waits in the bundle (`RgfxSerializer::postWaitingNotes`),
+behind those waiting, which go first at the next such write; each commit
+posts them before its command buffer, which fails, unposted, with
+`MTLCommandBufferErrorInternal` while one still waits, as a buffer behind a
+held range does: every command buffer committed after the write sees the
+CPU's bytes, or fails. Each write has the host copy the CPU copy's bytes as
+they are when it takes the message, so their order among themselves changes
+nothing; a destroy of the object drops its writes waiting, as no command
+buffer committed after it reads the object. At most 4096 wait at once (each
+is an app's call that waited 5 s in the kext behind them on a stalled host);
+the next is lost, and every command buffer committed after it fails. Tested
+by `protocol_tests`' `test_commit_behind_an_untaken_managed_write_fails`.
+
 **A commit behind held messages is one call.** A command buffer committed
 while the control ring holds messages (above) made two kext calls: the held
 went in a `SubmitBatch`, and the bundle then published the buffer on its
