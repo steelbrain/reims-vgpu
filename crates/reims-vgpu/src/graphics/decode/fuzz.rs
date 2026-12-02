@@ -43,8 +43,8 @@ use reims_vgpu_graphics::ops::{
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
     RGFX_ARGUMENT_SOURCE_DESCRIPTORS, RGFX_ARGUMENT_SOURCE_FUNCTION, RGFX_CMD_ARGUMENT_LAYOUT,
-    RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_ESCAPED,
-    RGFX_CMD_BUFFER_MANAGED_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+    RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
+    RGFX_CMD_BUFFER_ESCAPED, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
     RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMMAND_BUFFER,
     RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_EVENT_CREATE,
     RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE,
@@ -66,17 +66,17 @@ use reims_vgpu_graphics::wire::{
     RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK, RGFX_SURFACE_NO_WRITERS,
     RGFX_SURFACE_PAGES_PRIVATE, RGFX_TEXTURE_VIEW_SUBRANGE, RGFX_TEXTURE_VIEW_SWIZZLE,
     RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor, RgfxArgumentLayoutQuery, RgfxBufferAtOffset,
-    RgfxBufferCreate, RgfxBufferEscaped, RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory,
-    RgfxBufferOverPages, RgfxBufferOverSurfacePages, RgfxCbScheduled, RgfxColorAttachmentDesc,
-    RgfxComputePipelineCreate, RgfxFunctionHandleCreate, RgfxFunctionTableCreate,
-    RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate,
-    RgfxIcbWrite, RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxLibraryLookup,
-    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxManagedBufferCreate,
-    RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
-    RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer,
-    RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSharedEventCreate, RgfxSharedEventImport,
-    RgfxSharedEventName, RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate,
-    RgfxTextureDescriptor, RgfxTextureFromBuffer, RgfxTextureFromIOSurface,
+    RgfxBufferCreate, RgfxBufferDidModifyRange, RgfxBufferEscaped, RgfxBufferManagedAtOffset,
+    RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxBufferOverSurfacePages, RgfxCbScheduled,
+    RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxDynamicLibraryCreate,
+    RgfxFunctionHandleCreate, RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxHeapCreate,
+    RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate, RgfxIcbWrite, RgfxLibraryCreate,
+    RgfxLibraryFromRegion, RgfxLibraryLookup, RgfxLinearTextureFromBuffer, RgfxLinkedFunction,
+    RgfxManagedBufferCreate, RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader,
+    RgfxObjectCreate, RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate,
+    RgfxRateMapLayer, RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSharedEventCreate,
+    RgfxSharedEventImport, RgfxSharedEventName, RgfxSurfaceFacts, RgfxSurfacePages,
+    RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureFromBuffer, RgfxTextureFromIOSurface,
     RgfxTextureReplaceRegion, RgfxTextureView,
 };
 use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
@@ -127,9 +127,9 @@ const REGION_SIZE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + BLOCK_SIZE + RGFX_CUR
 
 /// The objects `setup` makes: queue 1, buffers 2 and 3, textures 4 and 5 (resource ids 4 and 5),
 /// event 6, shared event 7, fence 8, library 9 (bytes the fake platform takes as a library, whose
-/// every function name it finds), placement heap 10 ([`HEAP_SIZE`] bytes, Private), and 11 to 23,
+/// every function name it finds), placement heap 10 ([`HEAP_SIZE`] bytes, Private), and 11 to 24,
 /// which the seeded messages name ([`seeded`]). A fuzzed create takes the ids after them.
-const OBJECTS: u64 = 23;
+const OBJECTS: u64 = 24;
 
 /// The library and the heap `setup` makes, which the seeded creates name ([`seeded`]).
 const LIBRARY: u64 = 9;
@@ -167,6 +167,10 @@ const SURFACE_BUFFER_PAGES: u64 = 4;
 /// compiles again and a `RATE_MAP_QUERY` asks.
 const MANAGED_TEXTURE: u64 = 22;
 const RATE_MAP: u64 = 23;
+/// A `Managed` buffer of [`MANAGED_BUFFER_SIZE`] bytes whose CPU copy is the buffer over host
+/// memory, which a `BUFFER_DID_MODIFY_RANGE` brings over.
+const MANAGED_BUFFER: u64 = 24;
+const MANAGED_BUFFER_SIZE: u64 = 0x4000;
 /// The name `setup` gives shared event 7 device-wide, which a `SHARED_EVENT_IMPORT` of it finds.
 const SHARED_NAME: u64 = 0x5247_4e00;
 
@@ -551,6 +555,21 @@ fn setup_over(
         }
         .as_bytes(),
     );
+    made(
+        RgfxManagedBufferCreate {
+            header: header(
+                RGFX_CMD_MANAGED_BUFFER_CREATE,
+                size_of::<RgfxManagedBufferCreate>(),
+            ),
+            obj_id: MANAGED_BUFFER,
+            gpu_address: 0,
+            cpu_buffer_obj_id: MEMORY_BUFFER,
+            length: MANAGED_BUFFER_SIZE,
+            options: MANAGED,
+            reserved_34: 0,
+        }
+        .as_bytes(),
+    );
     for m in [
         function_table(TABLE, TABLE_ENTRIES),
         function_handle(HANDLE),
@@ -674,7 +693,7 @@ fn sized(mut m: Vec<u8>) -> Vec<u8> {
 /// and the objects, guest pages, surface and pool a message names are rarely right at random. The
 /// fuzz seeds its messages with them well-formed ([`seeded`]), over `setup`'s objects, so each is
 /// carried out, and later messages are mutated from them.
-const SEEDED: [u32; 29] = [
+const SEEDED: [u32; 31] = [
     RGFX_CMD_TEXTURE_CREATE,
     RGFX_CMD_BUFFER_AT_OFFSET,
     RGFX_CMD_TEXTURE_FROM_BUFFER,
@@ -705,6 +724,8 @@ const SEEDED: [u32; 29] = [
     RGFX_CMD_RATE_MAP_RESET,
     RGFX_CMD_RATE_MAP_QUERY,
     RGFX_CMD_BUFFER_ESCAPED,
+    RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
+    RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
 ];
 
 /// A well-formed message of one of [`SEEDED`], its create of an object after `setup`'s:
@@ -727,8 +748,10 @@ const SEEDED: [u32; 29] = [
 /// - the layout of an argument buffer of up to three descriptors, or of the library's `cmain`'s,
 ///   answered into the context's block; a shared event of the name shared event 7 was given, or
 ///   of a name no event has; the rate map compiled again with other samples, or asked a physical
-///   size, a coordinate either way or a copy of its parameters into buffer 2; and the buffer over
-///   host memory or over pages noted as escaped by one of the acts.
+///   size, a coordinate either way or a copy of its parameters into buffer 2; the buffer over
+///   host memory or over pages noted as escaped by one of the acts; a range of the `Managed`
+///   buffer's CPU copy brought over, of none of its bytes to all of them; and a dynamic library of
+///   the library or of the keyed one.
 fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
     let obj_id = OBJECTS + 1 + rng.below(6);
     let page = made.page;
@@ -1247,6 +1270,24 @@ fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
             },
             kind: rng.below(super::escape::ESCAPED_BY.len() as u64) as u32,
             reserved_1c: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_BUFFER_DID_MODIFY_RANGE => {
+            let location = 0x100 * rng.below(MANAGED_BUFFER_SIZE / 0x100);
+            RgfxBufferDidModifyRange {
+                header: header(r#type, 0),
+                obj_id: MANAGED_BUFFER,
+                location,
+                length: rng.below(MANAGED_BUFFER_SIZE - location + 1),
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_CMD_DYNAMIC_LIBRARY_CREATE => RgfxDynamicLibraryCreate {
+            header: header(r#type, 0),
+            obj_id,
+            library_obj_id: if rng.one_in(2) { LIBRARY } else { KEYED },
         }
         .as_bytes()
         .to_vec(),
