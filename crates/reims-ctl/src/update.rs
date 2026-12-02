@@ -382,7 +382,21 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let bin = d.join("sleeper");
         std::fs::copy("/bin/sleep", &bin).unwrap();
-        let mut child = Command::new(&bin).arg("30").spawn().unwrap();
+        // The copy's write handle is closed, but another test's child forked while it was open
+        // holds it until that child execs, and an exec of a file open for writing fails with
+        // ETXTBSY: spawn again until that child has let go of it.
+        let busy = std::time::Instant::now();
+        let mut child = loop {
+            match Command::new(&bin).arg("30").spawn() {
+                Err(e)
+                    if e.raw_os_error() == Some(libc::ETXTBSY)
+                        && busy.elapsed() < std::time::Duration::from_secs(10) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                spawned => break spawned.unwrap(),
+            }
+        };
         // spawn returns once the child's exec lets go of this process's memory, which the kernel
         // does a moment before it names the new binary as the child's exe: wait for that name.
         let exe = format!("/proc/{}/exe", child.id());
