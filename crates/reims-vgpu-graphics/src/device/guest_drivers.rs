@@ -23,7 +23,8 @@ use std::time::Duration;
 /// (`start_order_test.cpp`); each boot logs the gap at info ([`VersionWatch::other_access`]).
 /// Measured in seven healthy boots of x86-64 macOS 26.7.2 under KVM (docs/qemu.md, "x86-64
 /// macOS guests: drivers of another build"): 65 ms at most, the framebuffer's, whose PAT
-/// rendezvous runs between the two reads, and 8 us at most for the accelerator's. The margin is
+/// rendezvous runs between the two reads, and 8 us at most for the accelerator's; under TCG, in a
+/// boot of arm64 macOS 26 on Ambrosia, 38 and 35 us, the kexts starting 70 s in. The margin is
 /// wide on purpose: a driver called old on a healthy guest is worse than none called, and the
 /// line comes a minute into a boot whose desktop takes longer to show.
 pub(crate) const LEFT_AFTER: Duration = Duration::from_secs(60);

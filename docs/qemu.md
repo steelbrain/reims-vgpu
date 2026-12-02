@@ -2515,7 +2515,9 @@ the disk (jobs m3-max-79030 and m3-max-79099):
   device waits. The screen showed the software desktop.
 - In seven healthy boots, a kext's next register access came at most 65 ms
   after its read of `VERSION` (the framebuffer's, whose PAT rendezvous runs
-  between the reads; the accelerator's at most 8 us).
+  between the reads; the accelerator's at most 8 us). Under TCG, arm64 macOS
+  26 on Ambrosia with the same card (job m3-max-79100), the two kexts'
+  came 38 and 35 us after theirs, 70 s into the boot.
 - The disk throttled to 4 and then 1 I/O a second (QMP
   `block_set_io_throttle`), from the kext's first register access for 150 s,
   did not stop RgfxGate's pass: it installed the bundle both times. A boot
