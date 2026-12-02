@@ -2317,8 +2317,10 @@ mod tests {
     fn a_vm_paused_on_a_full_host_disk_says_so() {
         let d = std::env::temp_dir().join(format!("reims-ctl-full-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        let config = r#"
-            name = "t"
+        // A name of its own, as the stop test's.
+        let config = format!(
+            r#"
+            name = "full-{}"
             profile = "q35-x86_64"
             cpus = 2
             memory_mib = 4096
@@ -2327,12 +2329,15 @@ mod tests {
             opencore = "opencore.qcow2"
             firmware_code = "OVMF_CODE.fd"
             firmware_vars = "OVMF_VARS.fd"
-        "#;
+            "#,
+            std::process::id()
+        );
         let vm = Vm {
             dir: d.clone(),
-            config: toml::from_str(config).unwrap(),
+            config: toml::from_str(&config).unwrap(),
         };
         let file = "/vms/t/disk.qcow2";
+        std::fs::create_dir_all(vm.qmp_socket().parent().unwrap()).unwrap();
         let status = std::sync::Arc::new(std::sync::Mutex::new("io-error"));
         let now = status.clone();
         let asked = fake_qmp_answering(&vm.qmp_socket(), move |command| match command {
@@ -2405,8 +2410,12 @@ mod tests {
     fn a_stop_timeout_of_0_waits_for_the_guest() {
         let d = std::env::temp_dir().join(format!("reims-ctl-stop-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        let config = r#"
-            name = "t"
+        // A name of its own: where the directory's path is too long for its QMP socket, the
+        // socket is named for the VM in the runtime directory, which the interface's tests,
+        // whose VMs are "t", ask whether QEMU paused them.
+        let config = format!(
+            r#"
+            name = "stop-{}"
             profile = "q35-x86_64"
             cpus = 2
             memory_mib = 4096
@@ -2416,10 +2425,12 @@ mod tests {
             opencore = "opencore.qcow2"
             firmware_code = "OVMF_CODE.fd"
             firmware_vars = "OVMF_VARS.fd"
-        "#;
+            "#,
+            std::process::id()
+        );
         let vm = Vm {
             dir: d.clone(),
-            config: toml::from_str(config).unwrap(),
+            config: toml::from_str(&config).unwrap(),
         };
         let qemu = || test_qemu(&vm.pidfile(), 10);
         let mut running = qemu();
