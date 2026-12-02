@@ -14,7 +14,7 @@
  * its row at the version it lands in.
  */
 
-#define RGFX_WIRE_SIZES_VERSION 2
+#define RGFX_WIRE_SIZES_VERSION 3
 
 #ifdef RGFX_WIRE_SIZE
 RGFX_WIRE_SIZE(RgfxArgumentDescriptor, 24)
@@ -276,7 +276,7 @@ RGFX_WIRE_SIZE(RgfxPipelineLibrary, 16)
 RGFX_WIRE_SIZE(RgfxPipelineReflection, 80)
 RGFX_WIRE_SIZE(RgfxPointerMotion, 32)
 RGFX_WIRE_SIZE(RgfxPointerOver, 32)
-RGFX_WIRE_SIZE(RgfxPoolBlock, 40)
+RGFX_WIRE_SIZE(RgfxPoolBlock, 48)
 RGFX_WIRE_SIZE(RgfxPoolGive, 40)
 RGFX_WIRE_SIZE(RgfxPoolTake, 32)
 RGFX_WIRE_SIZE(RgfxPresentSurface, 32)
@@ -298,7 +298,7 @@ RGFX_WIRE_SIZE(RgfxRenderPassRateMap, 8)
 RGFX_WIRE_SIZE(RgfxRenderPassSamplePositions, 136)
 RGFX_WIRE_SIZE(RgfxRenderPassStencilAttachment, 64)
 RGFX_WIRE_SIZE(RgfxRenderPassVisibility, 16)
-RGFX_WIRE_SIZE(RgfxRenderPipelineCreate, 464)
+RGFX_WIRE_SIZE(RgfxRenderPipelineCreate, 496)
 RGFX_WIRE_SIZE(RgfxRenderPipelinePrivateState, 24)
 RGFX_WIRE_SIZE(RgfxResourceBinding, 16)
 RGFX_WIRE_SIZE(RgfxResourceIdChunk, 24)
@@ -345,7 +345,7 @@ RGFX_WIRE_SIZE(RgfxUploadWritten, 16)
 RGFX_WIRE_SIZE(RgfxVblank, 40)
 RGFX_WIRE_SIZE(RgfxVertexAttribute, 16)
 RGFX_WIRE_SIZE(RgfxVertexBufferLayout, 16)
-RGFX_WIRE_SIZE(RgfxVideoCaps, 776)
+RGFX_WIRE_SIZE(RgfxVideoCaps, 1552)
 RGFX_WIRE_SIZE(RgfxVideoCodecCaps, 48)
 RGFX_WIRE_SIZE(RgfxVideoDecodeCaps, 16)
 RGFX_WIRE_SIZE(RgfxVideoEncodeCaps, 16)

@@ -2258,13 +2258,42 @@ one, in the same commit:
 - an offset or a size in the region: the control rings, the device info, the
   scanout's room, the blocks' room, the cursor;
 - a message's or an op's number, layout or meaning, a ring's format, or a
-  status the guest acts on.
+  status the guest acts on;
+- a record's size: `crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h`
+  pins every record of the header to its size at the version, and the wire
+  crate's tests (`tests/wire_sizes.rs`) and the guest's
+  (`guest/kext/tests/wire_sizes_test.cpp`, for x86-64 and arm64e) fail where
+  one differs, or where the table's version is not `RGFX_VERSION`. A record
+  that must carry more under the same version takes a record of its own after
+  it, under a feature the guest takes, as `MANAGED_BUFFER_CREATE`'s
+  `RgfxManagedBufferZero` does.
 
 A change that no guest built before it can misread leaves it: a new feature
 bit (`FEATURES_LO`, `FEATURES_HI`), or a new message or op that older guests
 never send. A version number is never used twice. The host speaks one version,
 and a host and a guest of that version from different builds meet through the
 features they negotiate (below).
+
+The versions so far:
+- 2 (2026-11-05): the region's layout settled; version 1 had read through
+  three layouts of it.
+- 3 (2026-12-02): three records had changed size under version 2, before the
+  size table held them: `RgfxVideoCaps` (776 bytes to 1552, from 11-05 to
+  11-08), `RgfxRenderPipelineCreate` (464 to 496, 11-18) and `RgfxPoolBlock`
+  (40 to 48, 11-19). The render pipeline's was misread: a bundle built before
+  11-18 puts its `RgfxRenderPipelinePrivateState` at byte 464, where a later
+  host read its sample mask, `UINT64_MAX`, as the tessellation partition mode,
+  refused WindowServer's pipelines and left it restarting at every boot.
+
+So an updated host meets an older guest as a guest of another version. Kexts
+of an older version leave the device: macOS drives the display through the
+firmware's framebuffer, at the mode the option ROM set, and WindowServer
+composites in software. Kexts of the host's version over an older bundle on
+disk register no accelerator for it; RgfxGate replaces the bundle on that
+boot, before the accelerator registers ("RgfxGate's install pass comes
+first", below), so the boot comes up accelerated, and where its pass fails
+WindowServer composites in software. The guest never runs a bundle of another
+version.
 
 **Negotiated features.** A change lands as a feature bit, and moves `VERSION`
 only where no negotiation can carry it.

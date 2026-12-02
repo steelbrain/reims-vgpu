@@ -1839,9 +1839,11 @@
 #define RGFX_MAGIC 1481000786
 
 // What `VERSION` reads: the wire's version, which every change a guest built before it would
-// misread moves on (docs/graphics-kext/design.md, "The wire's version"). The kext and the option
-// ROM leave a device of any other version.
-#define RGFX_VERSION 2
+// misread moves on, a record's size among them: `include/reims_graphics_wire_sizes.h` pins each
+// record's size to it (docs/graphics-kext/design.md, "The wire's version"). The kext and the
+// option ROM leave a device of any other version, and the kext registers its accelerator only for
+// a bundle of its own.
+#define RGFX_VERSION 3
 
 // `STATUS`: the device is reset, and takes no message.
 #define RGFX_STATUS_RESET 0
