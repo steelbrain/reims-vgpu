@@ -62,9 +62,14 @@ uuid = { version = "1.29.2", features = ["v4"] }
 # The IPSW is a zip (ipsw.rs).
 zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2"] }
 
-# The space free on a volume (src/sys/windows.rs).
+# The space free on a volume, the space a file takes on it, and sparse files (src/sys/windows.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+] }
 
 [dev-dependencies]
 # Writes the tests' synthetic IPSWs.
