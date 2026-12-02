@@ -1934,7 +1934,18 @@ Stages:
     messages over a virtio device of their own; ours carry them over the
     device's rings, and `reims_vgpu_video::paravirt` reads and writes them
     on the host.
-    - **The guest's side is the arm64e kext's.** Where the guest took
+    - **The guest's side is the arm64e kext's.** The x86-64 kext carries
+      the same service, from macOS 14 (`rgfxVtServesRelease`), as x86-64
+      macOS 26's VideoToolbox carries the same support, but the host lists
+      an x86-64 guest no decoder or encoder (`vt_lists` in `graphics.rs`), so
+      it publishes none and its hardware video stays item 16's: with the
+      service open, that VideoToolbox took H.264's and HEVC's sessions and
+      HEIC's tiles off AppleGVA where the host listed them, dropped AppleGVA's
+      H.264 decoder and encoder where it listed AV1 and VP9 alone, and failed
+      every paravirtual session's samples −19092 (**measured**, x86-64 macOS
+      26.7.2 on an RTX 3090 and a Radeon 780M, 2026-12-02;
+      [devices.md](../video/devices.md), "VideoToolbox's paravirtual path on
+      x86-64 guests"). Where the guest took
       `RGFX_FEATURE_VT_MESSAGES` and the caps list a decoder, display 0's
       framebuffer publishes a service of that class (`RgfxVtService.hpp`),
       whose user client answers

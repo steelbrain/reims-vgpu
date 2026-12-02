@@ -52,7 +52,9 @@ an arm64 guest decodes H.264, HEVC and VP9 and encodes H.264 and HEVC Main and M
 hardware; on a Windows host it decodes alone, as the Windows arm answers no encoder. Its decoders
 land 4:2:0 pictures, and HEVC's range extensions, 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 bits,
 where the arm's own query lists a decoder of the stream at its size (`guest_declines`; "A stream
-outside the host decoder's sizes" and "HEVC's range extensions on arm64 guests", below).
+outside the host decoder's sizes" and "HEVC's range extensions on arm64 guests", below). The
+x86-64 kext carries the same service, but the host lists an x86-64 guest no paravirtual decoder
+or encoder, so it publishes none ("VideoToolbox's paravirtual path on x86-64 guests", below).
 
 VP9 reaches the host by this route alone. Its caps entry (codec 3, `RGFX_VIDEO_CODEC_VP9`) lists
 profile 0, into NV12, where the arm decodes VP9 at 8 bits, and profile 2, into P010, where it
@@ -113,22 +115,39 @@ host (measured 2026-11-16).
 x86-64 macOS 26's VideoToolbox carries the same paravirtual support as arm64's
 (`VideoToolboxParavirtualizationSupport` in its dyld shared cache, which looks for
 `AppleVideoToolboxParavirtualizationDriver`), though its kernel collections carry no code of
-Apple's kext of that class. So the x86-64 kext publishes the service too, as the arm64e kext
-does, above: it takes `RGFX_FEATURE_VT_MESSAGES` and `RGFX_FEATURE_VT_RING`, and a VT_MESSAGE's
-VT_STATUS answers its waiter. The guest's VideoToolbox then takes the host's decoder list
-(`decs`) as an arm64 guest's does. **Measured** on an x86-64 macOS 26.7.1 guest
-(iMac20,1, under WHPX on an Intel Core Ultra 5 225H, `vaon12` on Mesa 26.3.1, 2026-12-02):
-VTDecoderXPCService, WallpaperAerials, avconferenced, Music and WebKit's GPU processes open the
-user client; `VTIsHardwareDecodeSupported` answers true for `avc1`, `hvc1` and `av01`, AV1 that
-AppleGVA has no decoder for; and Safari plays YouTube's 1920x1080 AV1 on the host
-(`CodecType: av01 (HW decoder), DecodedPixelBuffer: 420v` in its GPU process's log), where it had
-decoded VP9 in software (libvpx). Safari's GPU process may open the service only on a virtual
-device: its sandbox profile allows `AppleVideoToolboxParavirtualizationDriver` under
-`(system-attribute virtual-device)`, which the Sandbox kext reads through `kern.hv_vmm_present`, so
-a guest whose OpenCore image hides the VM from that sysctl is denied it
-(`deny(1) iokit-open-service AppleVideoToolboxParavirtualizationDriver`) and decodes in software.
-At a session's end the guest's `ParavirtualizedVideoDecoder` logs `FinishDelayedFrames failed`,
-and plays on.
+Apple's kext of that class. The x86-64 kext carries the service too, as the arm64e kext does,
+above, from macOS 14 (`rgfxVtServesRelease`): it takes `RGFX_FEATURE_VT_MESSAGES` and
+`RGFX_FEATURE_VT_RING`, and a VT_MESSAGE's VT_STATUS answers its waiter. But the host lists an
+x86-64 guest no paravirtual decoder or encoder (`vt_lists` in `graphics.rs`), so the device offers
+it no `VT_MESSAGES` and the kext publishes no service: where it did, x86-64 macOS 26.7.2's
+VideoToolbox lost more than it gained (**measured** with the service published, 2026-12-02, on an
+RTX 3090 and a Radeon 780M, potluck jobs m3-max-77800, m3-max-77801 and m3-max-77828):
+- With each codec of the host's listed, it took the paravirtual decoder or encoder over
+  AppleGVA's: sessions requiring a hardware H.264 or HEVC decoder or encoder, and `sips`'s
+  decode of a HEIC image's tiles, all went to the paravirtual host.
+- With AV1 and VP9 alone listed, AppleGVA's H.264 decoder and encoder were gone:
+  `VTIsHardwareDecodeSupported` answered false for `avc1`, and a session requiring a hardware
+  H.264 decoder or encoder failed −12906 or −12908, while HEVC's stayed on AppleGVA.
+- Every paravirtual session failed. Each sample of a decode requiring hardware, of H.264, HEVC,
+  AV1 and VP9 alike, failed −19092: the guest's `ParavirtualizedVideoDecoder` logged that
+  `VTDecoderSessionEmitDecodedFrame` failed on the host's first emitted frame, and the host's next
+  request for an output buffer (`Dbuf`) went unanswered. Each frame of an H.264 or HEVC encode
+  came back −19092 too. What fails is not known.
+
+The service was offered to x86-64 guests on the strength of a run under WHPX: on an x86-64
+macOS 26.7.1 guest (iMac20,1, on an Intel Core Ultra 5 225H, `vaon12` on Mesa 26.3.1),
+`VTIsHardwareDecodeSupported` answered true for `avc1`, `hvc1` and `av01`, and Safari played
+YouTube's 1920x1080 AV1 on the host, its GPU process logging a hardware `av01` decoder and `420v`
+pictures, where it had decoded VP9 in its own software (**cited**: the contribution that made the
+x86-64 kext publish the service, 2026-12-02; not run here). Safari's GPU process may open the
+service only on a virtual device: its sandbox profile allows that service only where the sandbox
+says the system runs as a virtual machine, which the Sandbox kext reads from `kern.hv_vmm_present`
+(**cited**, the same source). reims-ctl's VMs hide the VM from that sysctl (our 26.7.2 image
+answers 0: **measured** in the jobs above), so even on a host that listed the service Safari
+there would be denied it, and decode in software, until reims-ctl's OpenCore images stop hiding
+it (reims-util#4). The same source saw the guest's `ParavirtualizedVideoDecoder` log
+`FinishDelayedFrames failed` at each session's end, and play on: the host answers `dfin` with
+`kVTUnimplementedErr` (`reims_vgpu_video::paravirt`'s `decoder`, **read**).
 
 ### AV1 on arm64 guests
 
