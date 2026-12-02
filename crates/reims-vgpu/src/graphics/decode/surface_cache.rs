@@ -11499,6 +11499,13 @@ fn copy<P: Platform>(
     )
 }
 
+/// The transfer queue and the rounds' own, which a staged copy out of many pieces circulates them
+/// on ([`Rounds`]).
+type RoundsOn<'a, P> = Option<(
+    &'a <P as Platform>::CommandQueue,
+    &'a <P as Platform>::CommandQueue,
+)>;
+
 /// [`copy`]'s commands, encoded on `blit`, an encoder already open, which the copy ends where
 /// `end` (its own encoder) and leaves open for the caller's commands after it otherwise (the
 /// guest's blit encoder, [`Caches::synchronize`]): with the staging, whether every command was
@@ -11510,7 +11517,7 @@ fn copy_on<P: Platform>(
     (way, block, straight): (Way, u64, Straight<'_, P>),
     counts: &mut CacheCounts,
     (timed, spares, reserve): (Option<&Now>, &Arc<Spares<P>>, &mut Vec<Piece<P>>),
-    (rounds_on, end): (Option<(&P::CommandQueue, &P::CommandQueue)>, bool),
+    (rounds_on, end): (RoundsOn<'_, P>, bool),
 ) -> RaiseResult<(Option<Staging<P>>, Encoded)> {
     let mut whole = Encoded::RECORDED;
     let by_runs = match (&cache.pages, way) {
