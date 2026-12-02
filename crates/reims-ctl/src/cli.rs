@@ -1993,10 +1993,10 @@ fn doctor_on(
         // x86-64 and arm64 VMs Windows runs.
         #[cfg(windows)]
         crate::host::Os::Windows => windows_checks(host, &vms, &mut line),
-        crate::host::Os::Linux
-        | crate::host::Os::Mac
-        | crate::host::Os::Windows
-        | crate::host::Os::Other => {}
+        // A reims-ctl built for another OS never runs on Windows.
+        #[cfg(not(windows))]
+        crate::host::Os::Windows => {}
+        crate::host::Os::Linux | crate::host::Os::Mac | crate::host::Os::Other => {}
     }
     if profile == Profile::Q35X86_64 {
         // What makes a new VM's OpenCore image, with its OVMF, and downloads its installer.
