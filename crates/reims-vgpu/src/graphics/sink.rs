@@ -2349,8 +2349,9 @@ mod tests {
                             destinationBytesPerImage:";
 
     /// With the shown frame's row on, a window's draw of a presented surface copies the middle
-    /// row it drew inside the image's region out of the drawable, after the frame's copy and
-    /// before the cursor's pass, into a buffer of its own, and once the draw has finished logs it
+    /// row it drew inside the image's region out of the drawable, after the frame's draw (a pass
+    /// that samples the surface over the region, which is of another size) and before the
+    /// cursor's pass, into a buffer of its own, and once the draw has finished logs it
     /// two bits a pixel, with the latest present's number, how many presents the draw took, and
     /// the IOSurface ID shown; a draw that does not complete logs that the row was not read
     #[test]
@@ -2377,13 +2378,9 @@ mod tests {
                 draw.encode(&drawable, region, Some(&cursor), None).unwrap();
             let calls = log.since(mark);
             let sels: Vec<_> = calls.iter().map(|c| c.sel).collect();
-            // The frame's copy follows the clear of the drawable around the region; the
-            // cursor's pass is the last.
-            let frame = sels.iter().position(|s| {
-                s.starts_with(
-                    "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture",
-                )
-            });
+            // The frame's pass, which samples the surface over the region (the module doc,
+            // "Sizes"), is the first; the cursor's pass is the last.
+            let frame = sels.iter().position(|s| *s == BEGIN);
             let row = sels
                 .iter()
                 .position(|s| *s == COPY_OUT)
@@ -2393,7 +2390,7 @@ mod tests {
                 .rposition(|s| *s == BEGIN)
                 .expect("the cursor's pass");
             assert!(
-                frame.expect("the frame's copy") < row && row < pass,
+                frame.expect("the frame's pass") < row && row < pass,
                 "{sels:?}"
             );
             let copy = &calls[row];
