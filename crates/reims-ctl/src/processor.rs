@@ -1,15 +1,19 @@
 //! The processor an x86-64 guest's About This Mac names, from the host's CPU.
 //!
-//! macOS names the processor from two SMBIOS fields of the guest's, never from CPUID's brand
-//! string: Apple's processor type, type 131, whose high byte is the family ("Intel Core i7"), and
-//! the core count, type 4's, which QEMU gives from the VM's vCPUs. The name is the family with
-//! the count before it, "Quad-Core Intel Core i7", where Apple's table of names has that pair,
-//! and "Unknown" where it has not: the table is Intel's Macs' (AppleSystemInfo's
-//! Processors.loctable), which has, among others, "Dual-Core" and "Quad-Core Intel Core i3",
-//! "Dual-Core", "Quad-Core", "6-Core" and "8-Core Intel Core i5" and "Intel Core i7", "6-Core",
-//! "8-Core" and "10-Core Intel Core i9", "Single-Core", "Dual-Core", "Quad-Core" and "6-Core Intel
-//! Xeon", and "8-Core" to "28-Core Intel Xeon W". About This Mac, Settings' About and System
-//! Information show the same name ("x86-64 macOS guests: About This Mac", docs/qemu.md).
+//! macOS names the processor from two values of the guest's, never from CPUID's brand string:
+//! Apple's processor type, SMBIOS type 131, whose high byte is the family ("Intel Core i7"), and
+//! the core count `machdep.cpu.core_count` reads, which with QEMU's CPU is the VM's vCPUs rounded
+//! up to a power of two: 4 for 3 vCPUs, 8 for 5 to 8, 16 for 9 to 16 (measured at 3 to 9 vCPUs on
+//! macOS 26.7.2; System Information's "Total Number of Cores" is the vCPUs themselves, SMBIOS type
+//! 4's). The name is the family with that count before it, "Quad-Core Intel Core i7", where Apple's
+//! table of names has that pair, and "Unknown" where it has not: the table is Intel's Macs'
+//! (AppleSystemInfo's Processors.loctable), which has, among others, "Dual-Core" and "Quad-Core
+//! Intel Core i3", "Dual-Core", "Quad-Core", "6-Core" and "8-Core Intel Core i5" and "Intel Core
+//! i7", "6-Core", "8-Core" and "10-Core Intel Core i9", "Single-Core", "Dual-Core", "Quad-Core" and
+//! "6-Core Intel Xeon", and "8-Core" to "28-Core Intel Xeon W". Only the powers of two are reached,
+//! so a VM of 9 vCPUs or more on a Core i9 host is "Unknown" (16 cores), as is one of 5 to 8 on a
+//! Core i3 host. About This Mac, Settings' About and System Information show the same name ("x86-64
+//! macOS guests: About This Mac", docs/qemu.md).
 //!
 //! OpenCore writes type 131 from its config.plist's PlatformInfo > Generic > ProcessorType, and
 //! picks one itself where that is 0, as reims-util's images have it: from QEMU's CPU, model 0x5E,
@@ -81,17 +85,18 @@ impl Family {
         })
     }
 
-    /// Apple's processor type for the family, in a guest of `cpus` cores: a value Intel's Macs
-    /// had, whose family Apple's table names at that count where any of the family's types is
-    /// named there. A Xeon is "Intel Xeon", 0x0501, up to 6 cores, the counts that name has, and
-    /// "Intel Xeon W", 0x0F01, from 8.
+    /// Apple's processor type for the family, in a guest of `cpus` vCPUs: a value Intel's Macs
+    /// had, whose family Apple's table names at the core count macOS reads, `cpus` rounded up to
+    /// a power of two, where any of the family's types is named there. A Xeon is "Intel Xeon",
+    /// 0x0501, up to 4 vCPUs, and "Intel Xeon W", 0x0F01, from 5: macOS counts 5 to 8 vCPUs as 8
+    /// cores, which "Intel Xeon" has no name for and "Intel Xeon W" has.
     pub fn processor_type(self, cpus: u32) -> u16 {
         match self {
             Family::CoreI3 => 0x0909,
             Family::CoreI5 => 0x0609,
             Family::CoreI7 => 0x0709,
             Family::CoreI9 => 0x1009,
-            Family::Xeon if cpus <= 6 => 0x0501,
+            Family::Xeon if cpus <= 4 => 0x0501,
             Family::Xeon => 0x0F01,
         }
     }
@@ -174,7 +179,7 @@ mod tests {
     }
 
     /// The value for each family, which Apple's table names: Core i3 to i9 by their family's
-    /// type whatever the count, a Xeon as "Intel Xeon" up to 6 cores and "Intel Xeon W" from 8;
+    /// type whatever the count, a Xeon as "Intel Xeon" up to 4 vCPUs and "Intel Xeon W" from 5;
     /// 0 where the host states no family, or gives no brand string.
     #[test]
     fn each_family_has_its_processor_type() {
@@ -194,8 +199,10 @@ mod tests {
             0x0609
         );
         let xeon = Some("Intel(R) Xeon(R) W-2145 CPU @ 3.70GHz");
+        assert_eq!(processor_type(xeon, 1), 0x0501);
         assert_eq!(processor_type(xeon, 4), 0x0501);
-        assert_eq!(processor_type(xeon, 6), 0x0501);
+        assert_eq!(processor_type(xeon, 5), 0x0F01);
+        assert_eq!(processor_type(xeon, 6), 0x0F01);
         assert_eq!(processor_type(xeon, 8), 0x0F01);
         assert_eq!(processor_type(Some("Intel(R) Pentium(R) Gold 7505"), 4), 0);
         assert_eq!(processor_type(None, 8), 0);
