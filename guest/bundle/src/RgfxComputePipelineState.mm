@@ -551,6 +551,11 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 			*error = foreignFunctionError(@"linked function", foreign);
 		return nil;
 	}
+	if (NSError *unspecialised = RgfxUnspecialisedLinkedError(descriptor.linkedFunctions)) {
+		if (error)
+			*error = unspecialised;
+		return nil;
+	}
 
 	RgfxFunction *rf = (RgfxFunction *)function;
 	// Its threadgroup fields and macOS 27's progress fields, as Metal checks them before it compiles

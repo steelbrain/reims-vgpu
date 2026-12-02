@@ -371,6 +371,14 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor, msg);
 		return nil;
 	}
+	for (SEL stage : { @selector(vertexLinkedFunctions), @selector(fragmentLinkedFunctions) }) {
+		if (NSError *unspecialised =
+		        RgfxUnspecialisedLinkedError(stageLinkedFunctions(descriptor, stage))) {
+			if (error)
+				*error = unspecialised;
+			return nil;
+		}
+	}
 	p.vertex_linked = vertexLinked.refs.empty() ? nullptr : vertexLinked.refs.data();
 	p.vertex_linked_count = static_cast<uint32_t>(vertexLinked.refs.size());
 	p.fragment_linked = fragmentLinked.refs.empty() ? nullptr : fragmentLinked.refs.data();
@@ -600,6 +608,15 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		if (error)
 			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor, msg);
 		return nil;
+	}
+	for (SEL stage : { @selector(objectLinkedFunctions), @selector(meshLinkedFunctions),
+	                   @selector(fragmentLinkedFunctions) }) {
+		if (NSError *unspecialised =
+		        RgfxUnspecialisedLinkedError(stageLinkedFunctions(descriptor, stage))) {
+			if (error)
+				*error = unspecialised;
+			return nil;
+		}
 	}
 	p.object_linked = objectLinked.refs.empty() ? nullptr : objectLinked.refs.data();
 	p.object_linked_count = static_cast<uint32_t>(objectLinked.refs.size());

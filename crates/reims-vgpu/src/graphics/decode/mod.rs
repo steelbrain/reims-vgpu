@@ -7350,11 +7350,11 @@ fn constants_tail(message: &[u8], offset: u32, count: u32) -> Option<Vec<Functio
     )
 }
 
-/// A pipeline stage's function `name` of `library`, made with its constant values `constants`,
-/// none among them too, as the guest made it: the guest's bundle refuses a pipeline of a function
-/// made by name that declares constants, in Metal's words (`RgfxFunction`'s
-/// `rgfxUnspecialisedError`), so each stage function it names was made with constant values or by
-/// a descriptor, or declares none. Made with none, a function that declares constants reads them
+/// A pipeline stage's function `name` of `library`, or one it links, made with its constant values
+/// `constants`, none among them too, as the guest made it: the guest's bundle refuses a pipeline
+/// of a function made by name that declares constants, a stage's in Metal's words (`RgfxFunction`'s
+/// `rgfxUnspecialisedError`) and a linked one's in the same form, so each function it names was
+/// made with constant values or by a descriptor, or declares none. Made with none, a function that declares constants reads them
 /// as undefined, and one that declares none is the function its name makes, at the same cost:
 /// Metal's `newFunctionWithName:constantValues:error:` makes both with values that set nothing,
 /// and a pipeline of each (measured: macOS 26.7.1, AMD Radeon Pro 5300M and Intel UHD Graphics
@@ -7381,8 +7381,9 @@ fn specialised<P: Platform>(
     }
 }
 
-/// The linked functions `refs` name, made: each from its library, specialised by its constants,
-/// with its options where it was made with any, in its list. A library the platform refused, or
+/// The linked functions `refs` name, made: each from its library with its constant values, none
+/// among them too, as a stage's function is made ([`stage_function`]), with its options where it
+/// was made with any, in its list. A library the platform refused, or
 /// a function the library makes none of, is the refusal's reason, which gives the linked function
 /// by its place among the stage's, from 0, and not by its name, the guest's.
 fn linked_functions<P: Platform>(
@@ -7394,7 +7395,7 @@ fn linked_functions<P: Platform>(
             return Ok(Err(format!("linked function {at}'s library was refused")));
         };
         let function = if r.options == 0 && r.specialized_name.is_none() {
-            specialised::<P>(&library, &r.name, &r.constants)?
+            stage_function::<P>(&library, &r.name, &r.constants)?
         } else {
             library.new_function_with_options(
                 OnFault::Return,
@@ -11846,7 +11847,7 @@ lacks {part}"
         let mark = p.call_log().mark();
         assert_eq!(dec.decode(&device, &bytes).unwrap(), Ok(()));
         assert_eq!(replies.lock()[0].status, RGFX_PIPELINE_OK);
-        // Each function made in the wire's order, the kernel with its constant values (none), the
+        // Each function made in the wire's order with its constant values (none but fp's), the
         // binary one with its options.
         let made: Vec<_> = p
             .call_log()
@@ -11860,10 +11861,10 @@ lacks {part}"
             sels,
             [
                 "newFunctionWithName:constantValues:error:",
-                "newFunctionWithName:",
+                "newFunctionWithName:constantValues:error:",
                 "newFunctionWithDescriptor:error:",
-                "newFunctionWithName:",
-                "newFunctionWithName:",
+                "newFunctionWithName:constantValues:error:",
+                "newFunctionWithName:constantValues:error:",
                 "newFunctionWithName:constantValues:error:",
             ]
         );
@@ -12080,7 +12081,7 @@ lacks {part}"
     }
 
     /// A linked function the guest gave a specialized name is made by descriptor with that name,
-    /// though its options are 0, and one with neither by name alone
+    /// though its options are 0, and one with neither by its name and its constant values, none
     #[test]
     fn a_linked_function_s_specialized_name_reaches_the_platform() {
         let (p, mut dec, replies) = pipeline_decoder();
@@ -12118,7 +12119,10 @@ lacks {part}"
                         Arg::Str("custom_fn".to_owned())
                     ]
                 ),
-                ("newFunctionWithName:", vec![Arg::Str("fa".to_owned())]),
+                (
+                    "newFunctionWithName:constantValues:error:",
+                    vec![Arg::Str("fa".to_owned())]
+                ),
             ]
         );
     }
@@ -12640,6 +12644,85 @@ lacks {part}"
     fn optional_constant_through_the_decoder<P: crate::platform::ApiPlatform>(
         cases: &[&[RgfxFunctionConstant]],
     ) -> Vec<Option<i32>> {
+        let creates = cases
+            .iter()
+            .enumerate()
+            .map(|(n, constants)| {
+                let mut bytes = compute_create(100 + n as u64);
+                let name = b"optional_constant";
+                let at = bytes.len() as u32;
+                bytes.extend_from_slice(name);
+                bytes.resize(bytes.len().next_multiple_of(8), 0);
+                let constants_at = bytes.len() as u32;
+                bytes.extend_from_slice(constants.as_bytes());
+                let size = bytes.len() as u32;
+                edit_head(&mut bytes, |m: &mut RgfxComputePipelineCreate| {
+                    m.header.size = size;
+                    (m.name_offset, m.name_len) = (at, name.len() as u32);
+                    (m.constants_offset, m.constant_count) =
+                        (constants_at, constants.len() as u32);
+                });
+                bytes
+            })
+            .collect();
+        int_kernel_through_the_decoder::<P>(&[OPTIONAL_CONSTANT], creates)
+    }
+
+    /// The Vulkan crate's metallib of the kernel `linked_kernel`, which calls the visible
+    /// function `linked_add_one` its library only declares (its `linked_caller.metal`).
+    const LINKED_CALLER: &[u8] =
+        include_bytes!("../../../../reims-vgpu-vulkan/metallibs/linked_caller.metallib");
+
+    /// The tests' metallib of a visible function `linked_add_one` of a function constant it reads
+    /// only where the constant is defined (`tests/shaders/linked_optional.metal`).
+    const LINKED_OPTIONAL: &[u8] =
+        include_bytes!("../../../../../tests/shaders/linked_optional.metallib");
+
+    /// What [`LINKED_CALLER`]'s `linked_kernel` writes of 0, made through the decoder on `P` from
+    /// a compute create of each of `cases`' constants for the function it links,
+    /// [`LINKED_OPTIONAL`]'s `linked_add_one`, linked by its name alone (no options, no
+    /// specialized name): `None` where the create is refused.
+    fn linked_optional_through_the_decoder<P: crate::platform::ApiPlatform>(
+        cases: &[&[RgfxFunctionConstant]],
+    ) -> Vec<Option<i32>> {
+        let creates = cases
+            .iter()
+            .enumerate()
+            .map(|(n, constants)| {
+                let mut bytes = compute_create(100 + n as u64);
+                let name = b"linked_kernel";
+                let at = bytes.len() as u32;
+                bytes.extend_from_slice(name);
+                bytes.resize(bytes.len().next_multiple_of(8), 0);
+                let tail = append_linked(
+                    &mut bytes,
+                    2,
+                    &[(
+                        "linked_add_one",
+                        RGFX_LINKED_FUNCTIONS,
+                        0,
+                        "",
+                        constants,
+                        "",
+                    )],
+                );
+                edit_head(&mut bytes, |m: &mut RgfxComputePipelineCreate| {
+                    (m.name_offset, m.name_len) = (at, name.len() as u32);
+                    (m.linked_offset, m.linked_count) = tail;
+                });
+                bytes
+            })
+            .collect();
+        int_kernel_through_the_decoder::<P>(&[LINKED_CALLER, LINKED_OPTIONAL], creates)
+    }
+
+    /// What the kernel of each of `creates` (compute creates of objects 100 and up, in order)
+    /// writes to the first `int` of a buffer of zeros at its index 0, one thread, made through
+    /// the decoder on `P` over `libraries` (objects 1 and up): `None` where the create is refused.
+    fn int_kernel_through_the_decoder<P: crate::platform::ApiPlatform>(
+        libraries: &[&[u8]],
+        creates: Vec<Vec<u8>>,
+    ) -> Vec<Option<i32>> {
         use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
         use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
         use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
@@ -12660,53 +12743,43 @@ lacks {part}"
                 .lock()
                 .push((r.reflection.obj_id, r.reflection.status));
         }));
-        let mut m = RgfxLibraryCreate {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_LIBRARY_CREATE,
-                size: (RGFX_LIBRARY_BYTES_OFFSET as usize + OPTIONAL_CONSTANT.len())
-                    .next_multiple_of(8) as u32,
-                seqno: 1,
-            },
-            obj_id: 1,
-            byte_length: OPTIONAL_CONSTANT.len() as u64,
-            ..RgfxLibraryCreate::default()
+        for (n, bytes) in libraries.iter().enumerate() {
+            let obj_id = 1 + n as u64;
+            let mut m = RgfxLibraryCreate {
+                header: RgfxMsgHeader {
+                    r#type: RGFX_CMD_LIBRARY_CREATE,
+                    size: (RGFX_LIBRARY_BYTES_OFFSET as usize + bytes.len()).next_multiple_of(8)
+                        as u32,
+                    seqno: obj_id,
+                },
+                obj_id,
+                byte_length: bytes.len() as u64,
+                ..RgfxLibraryCreate::default()
+            }
+            .as_bytes()
+            .to_vec();
+            m.extend_from_slice(bytes);
+            m.resize(m.len().next_multiple_of(8), 0);
+            assert_eq!(dec.decode(&device, &m).unwrap(), Ok(()));
         }
-        .as_bytes()
-        .to_vec();
-        m.extend_from_slice(OPTIONAL_CONSTANT);
-        m.resize(m.len().next_multiple_of(8), 0);
-        assert_eq!(dec.decode(&device, &m).unwrap(), Ok(()));
         let mut made = Vec::new();
-        for (n, constants) in cases.iter().enumerate() {
+        for (n, bytes) in creates.iter().enumerate() {
             let obj_id = 100 + n as u64;
-            let mut bytes = compute_create(obj_id);
-            let name = b"optional_constant";
-            let at = bytes.len() as u32;
-            bytes.extend_from_slice(name);
-            bytes.resize(bytes.len().next_multiple_of(8), 0);
-            let constants_at = bytes.len() as u32;
-            bytes.extend_from_slice(constants.as_bytes());
-            let size = bytes.len() as u32;
-            edit_head(&mut bytes, |m: &mut RgfxComputePipelineCreate| {
-                m.header.size = size;
-                (m.name_offset, m.name_len) = (at, name.len() as u32);
-                (m.constants_offset, m.constant_count) = (constants_at, constants.len() as u32);
-            });
-            let decoded = dec.decode(&device, &bytes).unwrap();
+            let decoded = dec.decode(&device, bytes).unwrap();
             assert!(
                 decoded == Ok(()) || decoded == Err(DecodeError::Refused),
-                "{constants:?}: {decoded:?}"
+                "create {n}: {decoded:?}"
             );
             let status = replies
                 .lock()
                 .pop()
                 .map(|(id, status)| (id == obj_id, status));
             let Some(ObjHandle::ComputePipeline(pipeline)) = dec.object(obj_id) else {
-                assert_eq!(status, Some((true, RGFX_PIPELINE_REFUSED)), "{constants:?}");
+                assert_eq!(status, Some((true, RGFX_PIPELINE_REFUSED)), "create {n}");
                 made.push(None);
                 continue;
             };
-            assert_eq!(status, Some((true, RGFX_PIPELINE_OK)), "{constants:?}");
+            assert_eq!(status, Some((true, RGFX_PIPELINE_OK)), "create {n}");
             let output = device
                 .new_buffer_of_length(OnFault::Return, 4, 0)
                 .unwrap()
@@ -12772,6 +12845,20 @@ lacks {part}"
         let cases: Vec<&[RgfxFunctionConstant]> = cases.iter().map(Vec::as_slice).collect();
         assert_eq!(
             optional_constant_through_the_decoder::<reims_vgpu_vulkan::RtPlatform>(&cases),
+            [Some(7), Some(5)]
+        );
+    }
+
+    /// From the wire: a linked function that declares a function constant, linked by its name
+    /// alone and sent with no constants, as the guest sends a function made with constant values
+    /// that set none of its constants, is made, and reads it as undefined (0 + 7), as a stage's
+    /// function is made; sent with it, it reads its value (0 + 5)
+    #[test]
+    fn on_vulkan_a_linked_function_sent_with_no_constants_is_made_with_them_undefined() {
+        let cases = optional_constant_cases();
+        let cases: Vec<&[RgfxFunctionConstant]> = cases.iter().map(Vec::as_slice).collect();
+        assert_eq!(
+            linked_optional_through_the_decoder::<reims_vgpu_vulkan::RtPlatform>(&cases),
             [Some(7), Some(5)]
         );
     }

@@ -229,6 +229,13 @@ RgfxLinkedFunctionRef RgfxLinkedFunctionRefOf(RgfxFunction *function, uint32_t l
 /// holds), leaving `out` partly filled; nil when every one is, or `linked` is nil.
 id<MTLFunction> _Nullable RgfxCollectLinkedFunctions(MTLLinkedFunctions *_Nullable linked,
                                                      RgfxLinkedFunctionList &out);
+
+/// The refusal of a pipeline that links `linked`'s functions, where one in any of its lists is an
+/// unspecialised RgfxFunction (rgfxUnspecialised), in the form of a stage function's refusal, its
+/// role "linked function": so each linked function the host is sent was made with constant values
+/// or by a descriptor, or declares none, and the host makes it with its values, none among them
+/// too, as a stage's function. nil where none is, or `linked` is nil.
+NSError *_Nullable RgfxUnspecialisedLinkedError(MTLLinkedFunctions *_Nullable linked);
 #endif
 
 NS_ASSUME_NONNULL_END

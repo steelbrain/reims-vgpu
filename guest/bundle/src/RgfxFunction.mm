@@ -817,3 +817,29 @@ id<MTLFunction> RgfxCollectLinkedFunctions(MTLLinkedFunctions *linked, RgfxLinke
 	}
 	return add(linked.privateFunctions, RGFX_LINKED_PRIVATE_FUNCTIONS, nullptr);
 }
+
+// Metal's answer for a linked function made with no values for the constants it declares is not
+// measured: the pipeline is refused as one of such a stage function is (rgfxUnspecialisedError),
+// which the host's platform refused before the host made each linked function with its values.
+NSError *RgfxUnspecialisedLinkedError(MTLLinkedFunctions *linked)
+{
+	if (linked == nil)
+		return nil;
+	auto first = [](NSArray<id<MTLFunction>> *functions) -> NSError * {
+		for (id<MTLFunction> fn in functions) {
+			if (NSError *refusal = [RgfxFunction rgfxUnspecialisedError:fn role:@"linked function"])
+				return refusal;
+		}
+		return nil;
+	};
+	if (NSError *refusal = first(linked.functions))
+		return refusal;
+	if (NSError *refusal = first(linked.binaryFunctions))
+		return refusal;
+	NSDictionary<NSString *, NSArray<id<MTLFunction>> *> *groups = linked.groups;
+	for (NSString *name in [groups.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+		if (NSError *refusal = first(groups[name]))
+			return refusal;
+	}
+	return first(linked.privateFunctions);
+}

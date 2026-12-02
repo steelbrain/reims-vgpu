@@ -10781,6 +10781,102 @@ void test_function_constants_resolve_as_metal()
 	CHECK([lib26 newFunctionWithName:@"plain"].functionConstantsDictionary.count == 0);
 }
 
+// A pipeline that links a function made by name that declares constants is refused, as one of
+// such a stage function is and in its form, by every creator and from any of a stage's lists,
+// and nothing is posted; one linking it made with values that set none is posted, its record
+// with no constants, which the host makes with them undefined.
+void test_unspecialised_linked_functions_refuse_the_pipeline()
+{
+	Fixture fx;
+	const std::vector<uint8_t> bytes = metallibOf({
+	    { "vtx", 0, {} },
+	    { "frg", 1, {} },
+	    { "knl", 2, {} },
+	    { "vis", 2, { { "addend", 29, 0, false } } },
+	});
+	uint32_t status = 0;
+	RgfxLibrary *lib = [RgfxLibrary libraryWithData:bytes.data()
+	                                        length:bytes.size()
+	                                           key:nullptr
+	                                        device:nil
+	                                    serializer:&fx.ser
+	                                        status:&status];
+	CHECK(lib != nil);
+	(void)nextMessage(fx.ring, RGFX_CMD_LIBRARY_CREATE);
+	id<MTLFunction> byName = [lib newFunctionWithName:@"vis"];
+	CHECK([(RgfxFunction *)byName rgfxUnspecialised]);
+	NSError *err = nil;
+	id<MTLFunction> valued = [lib newFunctionWithName:@"vis"
+	                                   constantValues:[MTLFunctionConstantValues new]
+	                                            error:&err];
+	CHECK(valued != nil && ![(RgfxFunction *)valued rgfxUnspecialised]);
+	NSString *const refusal = @"linked function vis cannot be used to build a pipeline state.";
+
+	// Compute, from each list.
+	MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
+	cd.computeFunction = [lib newFunctionWithName:@"knl"];
+	for (int list = 0; list < 4; list++) {
+		MTLLinkedFunctions *linked = [MTLLinkedFunctions linkedFunctions];
+		if (list == 0)
+			linked.functions = @[ byName ];
+		else if (list == 1)
+			linked.binaryFunctions = @[ byName ];
+		else if (list == 2)
+			linked.groups = @{ @"g" : @[ valued, byName ] };
+		else
+			linked.privateFunctions = @[ byName ];
+		cd.linkedFunctions = linked;
+		err = nil;
+		CHECK([RgfxComputePipelineState computePipelineStateWithDescriptor:cd
+		                                                            device:nil
+		                                                        serializer:&fx.ser
+		                                                             error:&err] == nil);
+		CHECK(err.code == RgfxMetalErrorInvalidDescriptor &&
+		      [err.localizedDescription hasPrefix:refusal]);
+	}
+
+	// Render, from the fragment stage's, and mesh, from the mesh stage's.
+	MTLLinkedFunctions *linked = [MTLLinkedFunctions linkedFunctions];
+	linked.privateFunctions = @[ byName ];
+	MTLRenderPipelineDescriptor *rd = [MTLRenderPipelineDescriptor new];
+	rd.vertexFunction = [lib newFunctionWithName:@"vtx"];
+	rd.fragmentFunction = [lib newFunctionWithName:@"frg"];
+	rd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+	rd.fragmentLinkedFunctions = linked;
+	err = nil;
+	CHECK([RgfxRenderPipelineState renderPipelineStateWithDescriptor:rd
+	                                                          device:nil
+	                                                      serializer:&fx.ser
+	                                                           error:&err] == nil);
+	CHECK([err.localizedDescription hasPrefix:refusal]);
+	MTLMeshRenderPipelineDescriptor *m = meshDescriptor(meshLibrary(fx));
+	m.meshLinkedFunctions = linked;
+	err = nil;
+	CHECK(meshState(fx, m, &err) == nil);
+	CHECK([err.localizedDescription hasPrefix:refusal]);
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> posted;
+	CHECK(!fx.ring.next(&h, &posted)); // no refusal posted a create
+
+	// Made with values that set none: posted, with no constants.
+	MTLLinkedFunctions *made = [MTLLinkedFunctions linkedFunctions];
+	made.functions = @[ valued ];
+	cd.linkedFunctions = made;
+	err = nil;
+	CHECK([RgfxComputePipelineState computePipelineStateWithDescriptor:cd
+	                                                            device:nil
+	                                                        serializer:&fx.ser
+	                                                             error:&err] != nil);
+	auto create = nextMessage(fx.ring, RGFX_CMD_COMPUTE_PIPELINE_CREATE);
+	RgfxComputePipelineCreate head;
+	std::memcpy(&head, create.data(), sizeof(head));
+	CHECK(head.linked_count == 1);
+	RgfxLinkedFunction r;
+	std::memcpy(&r, create.data() + head.linked_offset, sizeof(r));
+	CHECK(r.name_len == 3 && std::memcmp(create.data() + r.name_offset, "vis", 3) == 0);
+	CHECK(r.constant_count == 0 && r.options == 0 && r.specialized_name_len == 0);
+}
+
 static TestHandle *handle(uint64_t objId)
 {
 	return [[TestHandle alloc] initWithObjId:objId device:nil serializer:nullptr];
@@ -22890,6 +22986,7 @@ int main(int argc, char **argv)
 		test_dynamic_library_routing();
 		test_compute_pipeline_libraries();
 		test_function_constants_resolve_as_metal();
+		test_unspecialised_linked_functions_refuse_the_pipeline();
 		test_async_creators_return_before_their_handlers();
 		test_async_creates_keep_what_they_use();
 		test_linked_function_specialised_on_the_wire();
