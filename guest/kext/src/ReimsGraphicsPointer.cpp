@@ -32,6 +32,11 @@
  *    kRgfxCrossingPosts, each landing (the MOVE_CURSOR that shows the cursor on the display a
  *    post aimed at) checking that display's rectangle; a rectangle a landing confirmed is told
  *    the host, as x86-64's are (RgfxDisplayPlaces.hpp).
+ *
+ * On x86-64, after the host's POINTER_LOOK, display 0's framebuffer also looks where each hidden
+ * cursor goes, on a thread call of its own, and reports each new place in a MOVE_CURSOR of the
+ * cursor still hidden (RgfxHiddenCursor.hpp; design.md, "A pointer for games", "The hidden
+ * cursor's place"): the host counts a hide as a game's once its hidden cursor follows the tablet.
  */
 
 #include "ReimsGraphics.hpp"
@@ -91,7 +96,6 @@ IOReturn postMove(RgfxPointerMove move, int32_t x, int32_t y)
 	return rgfxHidPostEvent(hid, &event, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
-#if defined(__arm64e__)
 uint64_t nowNs()
 {
 	uint64_t ns = 0;
@@ -106,7 +110,6 @@ void callAt(thread_call_t call, uint64_t ns)
 	nanoseconds_to_absolutetime(ns, &deadline);
 	thread_call_enter_delayed(call, deadline);
 }
-#endif
 
 } // namespace
 
@@ -118,6 +121,14 @@ bool ReimsGraphics::startPointer()
 		IOLog("ReimsGraphics: no thread call for the pointer's moves\n");
 		return false;
 	}
+#if defined(__x86_64__)
+	bzero(hiddenCursors, sizeof(hiddenCursors));
+	hiddenWatch = {};
+	hiddenCall = thread_call_allocate(lookAtHiddenCursor, this);
+	if (!hiddenCall)
+		IOLog("ReimsGraphics: no thread call for the hidden cursor's place: the host is not told "
+		      "where it goes\n");
+#endif
 #if defined(__arm64e__)
 	places = {};
 	crossing = {};
@@ -139,6 +150,16 @@ bool ReimsGraphics::startPointer()
 // again), so the move is waited for again after the landing's wait.
 void ReimsGraphics::freePointer()
 {
+#if defined(__x86_64__)
+	// A look enters its call again while a POINTER_LOOK is recent, with the call it loaded: the
+	// second wait cancels one a look entered before the exchange, and a look running then loads
+	// none.
+	if (thread_call_t hidden = __atomic_exchange_n(&hiddenCall, nullptr, __ATOMIC_ACQ_REL)) {
+		thread_call_cancel_wait(hidden);
+		thread_call_cancel_wait(hidden);
+		thread_call_free(hidden);
+	}
+#endif
 	thread_call_t pointer = __atomic_exchange_n(&pointerCall, nullptr, __ATOMIC_ACQ_REL);
 #if defined(__arm64e__)
 	thread_call_t landing = __atomic_exchange_n(&landingCall, nullptr, __ATOMIC_ACQ_REL);
@@ -219,6 +240,76 @@ void ReimsGraphics::movePointer(thread_call_param_t self, thread_call_param_t)
 		      "%d,%d of the desktop (0x%x)\n",
 		      at.display, at.x, at.y,
 		      move == RgfxPointerMove::moved ? "moves" : "is dragged", globalX, globalY, posted);
+}
+
+// The place of WindowServer's shared cursor state (StdFBShmem_t), which it makes once it opens
+// the framebuffer and writes as the cursor moves, hidden or shown (RgfxHiddenCursor.hpp).
+RgfxSharedCursorAt ReimsGraphics::sharedCursorAt() const
+{
+	RgfxSharedCursorAt at = {};
+	if (StdFBShmem_t *shared = priv) {
+		at.valid = true;
+		at.x = shared->cursorLoc.x;
+		at.y = shared->cursorLoc.y;
+	}
+	return at;
+}
+
+// handleEvent's POINTER_LOOK, on the work loop: the looks at the hidden cursors go on
+// kRgfxHiddenWatchNs past it, started where none is due.
+void ReimsGraphics::pointerLook(const volatile UInt8 *payload, UInt32 size)
+{
+	UInt32 display = 0;
+	thread_call_t call = __atomic_load_n(&hiddenCall, __ATOMIC_ACQUIRE);
+	if (!call || !hiddenLock || !rgfxPointerLookRead(payload, size, &display)) {
+		static char unread;
+		if (rgfxFirstCalls(&unread, size, 1))
+			IOLog("ReimsGraphics: a POINTER_LOOK of %u bytes looks at nothing\n", size);
+		return;
+	}
+	const uint64_t now = nowNs();
+	IOSimpleLockLock(hiddenLock);
+	const bool start = rgfxHiddenWatchLook(&hiddenWatch, now);
+	IOSimpleLockUnlock(hiddenLock);
+	if (start)
+		callAt(call, now + kRgfxHiddenPollNs);
+}
+
+// A look, on display 0's thread call: for each driven display whose hidden cursor has moved since
+// it was last reported, a MOVE_CURSOR of it still hidden at its new place, posted under the lock
+// setCursorState posts under; then another look kRgfxHiddenPollNs on while the last POINTER_LOOK
+// is recent.
+void ReimsGraphics::lookAtHiddenCursor(thread_call_param_t self, thread_call_param_t)
+{
+	ReimsGraphics *me = static_cast<ReimsGraphics *>(self);
+	ReimsGraphics *fbs[RGFX_DISPLAYS_MAX];
+	const UInt32 n = me->copyDisplays(fbs);
+	for (UInt32 i = 0; i < n; i++) {
+		const UInt32 display = fbs[i]->displayId;
+		const UInt32 index = me->drivenIndex(display);
+		if (index >= RGFX_DISPLAYS_MAX)
+			continue;
+		RgfxMoveCursor m = {};
+		m.display = display;
+		m.visible = 0;
+		IOSimpleLockLock(me->hiddenLock);
+		RgfxHiddenCursor *cursor = &me->hiddenCursors[index];
+		const RgfxSharedCursorAt at = cursor->hidden ? fbs[i]->sharedCursorAt()
+		                                             : RgfxSharedCursorAt{};
+		if (rgfxHiddenCursorMoved(cursor, at, &m.x, &m.y) &&
+		    me->tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr))
+			rgfxHiddenCursorReported(cursor, at);
+		IOSimpleLockUnlock(me->hiddenLock);
+	}
+	releaseDisplays(fbs, n);
+	const uint64_t now = nowNs();
+	IOSimpleLockLock(me->hiddenLock);
+	const bool again = rgfxHiddenWatchAgain(&me->hiddenWatch, now);
+	IOSimpleLockUnlock(me->hiddenLock);
+	if (!again)
+		return;
+	if (thread_call_t call = __atomic_load_n(&me->hiddenCall, __ATOMIC_ACQUIRE))
+		callAt(call, now + kRgfxHiddenPollNs);
 }
 
 // The virtual rectangles used for both IOHIDSystem posts and DISPLAY_BOUNDS.

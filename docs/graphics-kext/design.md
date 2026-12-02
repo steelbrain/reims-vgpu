@@ -3613,12 +3613,13 @@ named.
 | 1 | `GET_DISPLAYS` | none | `DISPLAYS` |
 | 2 | `SET_SCANOUT` | display u32, width u32, height u32, stride u32, offset u64 into BAR2, the scanout inside `RGFX_SCANOUT_SPAN`'s room; width 0 blanks the display | `COMPLETE` |
 | 3 | `SET_CURSOR` | display u32, width u32, height u32, hot_x u32, hot_y u32, offset u64 of a BGRA8 premultiplied image; width 0 removes the image | `COMPLETE` |
-| 4 | `MOVE_CURSOR` | display u32, x i32, y i32, visible u32 | none |
+| 4 | `MOVE_CURSOR` | display u32, x i32, y i32, visible u32; with `visible` 0, of a display whose cursor is hidden already, a move of the hidden cursor, which reaches no screen ("A pointer for games", the hidden cursor's place) | none |
 | 5 | `SET_VBLANK` | display u32, enabled u32 | `COMPLETE` |
 | 8 | `SET_DISPLAY_POWER` | display u32, on u32; 0 turns the display's panel off (`DISPLAY_POWER`) | `COMPLETE` |
 | 9 | `DISPLAY_BOUNDS` | display u32, min_x i32, min_y i32, max_x i32, max_y i32, a reserved u32: the display's rectangle in the guest's desktop, in points (`DISPLAY_BOUNDS`) | none |
 | 10 | `CURSOR_COLOR` | display u32, on u32, then the source's curves (red, green, blue: form u32 and seven f32 parameters each), the source's matrix to XYZ and the matrix from XYZ to the blend space (nine f32 each, row by row), and the blend space's curves (`CURSOR_COLOR`) | none |
 | 11 | `SCROLL_DEVICES` | devices u32 (`RGFX_SCROLL_DEVICE_WHEEL` 1, `_PRECISE` 2), a reserved u32: the guest's own devices that scroll, after each start ("Scrolling") | none |
+| 12 | `HIDDEN_PLACES` | reports u32 (1 where the guest reports where its hidden cursor goes), a reserved u32; after each start ("A pointer for games", the hidden cursor's place) | none |
 
 Scanout pixels are 32-bit BGRA8 (`kIO32BGRAPixelFormat`), the one format in
 stage 2.
@@ -3634,6 +3635,7 @@ stage 2.
 | 0x104 | `POINTER_OVER` | display u32, x i32, y i32, buttons u32 (`RGFX_POINTER_BUTTON_*`); only to a guest that took `POINTER_OVER` |
 | 0x105 | `POINTER_MOTION` | dx i32, dy i32 (right, down), wheel i32 (notches up), buttons u32 (`RGFX_POINTER_BUTTON_*`, held after it); only to a guest that took `POINTER_MOTION` |
 | 0x106 | `SCROLL` | notches_up i32, notches_right i32, fine_up i32, fine_right i32 (1/256 point); only to a guest whose `SCROLL_DEVICES` named its wheel ("Scrolling") |
+| 0x107 | `POINTER_LOOK` | display u32, a reserved u32: the host's pointer moved the tablet while the guest hides its cursor; only to a guest whose `HIDDEN_PLACES` said it reports, one every 50 ms at most ("A pointer for games", the hidden cursor's place) |
 
 **Display.** The first mode offered, which the guest prefers, is the host
 window's size, its width rounded down to a multiple of 16 pixels and its height
@@ -4813,14 +4815,59 @@ tablet. So the guest gets a mouse of its own, whose motion has no edge:
   losing the keyboard and closing let it go where it was held. The release
   chord (and macOS's Release Input) also leaves the rest of that hide to the
   tablet, captured again or not, until the guest shows its cursor: the way out
-  of a hide that is not a game's, as macOS keeps one while the guest's screen
-  is recorded or shared (lane ptrswitch, potluck job m3-max-75965: the
-  framebuffer saw one `setCursorState(x, y, false)` and no call while the
-  pointer moved, as in a game's hide). A button comes
+  of a hide that is not a game's where its cursor's place does not tell it
+  (below). A button comes
   up by the route it went down by, the tablet or the guest's mouse, so one
   held across either switch never stays down. On a device of several
   displays, a pointer gone past a shared edge ("A drag across displays")
   drives the guest's mouse from there once the guest hides its cursor.
+- **The hidden cursor's place.** A hide whose cursor the tablet does not move
+  is no game's. macOS hides the hardware cursor for as long as the guest's
+  screen is recorded and draws the cursor into the recording itself: the
+  framebuffer sees one `setCursorState(x, y, false)` and no call while the
+  pointer moves, as in a game's hide (lane ptrswitch, potluck job
+  m3-max-75965). While a game hides the cursor, WindowServer keeps writing the
+  hidden cursor's place into the framebuffer's shared cursor state
+  (`StdFBShmem_t`'s `cursorLoc`), and the tablet's positions move it; while
+  the screen is recorded, it leaves that place where the recording hid the
+  cursor. Measured on x86-64 26.7.2 (lane sharecur): a game's hidden cursor,
+  disassociated from the mouse, associated, warped and on a captured display,
+  moved under the tablet (potluck jobs m3-max-78716 and m3-max-78811); a
+  system recording's stayed put while the tablet and the guest's mouse moved
+  the cursor (m3-max-78811). So:
+  - **The guest.** Once its mouse is up after each start, the x86-64 kext sends
+    `HIDDEN_PLACES` (12, `RgfxHiddenPlaces`) with `reports` 1. On each
+    `POINTER_LOOK` (0x107, `RgfxPointerLook`) it looks every 10 ms, for 150 ms
+    past the last one, at the shared state of each display whose cursor the
+    last `MOVE_CURSOR` of it hid, and reports each new place in a
+    `MOVE_CURSOR` with `visible` 0 (`RgfxHiddenCursor.hpp`): the shared
+    state's place plus the difference from it that the hide's `MOVE_CURSOR`
+    had, posted under the lock `setCursorState` posts under, so no report
+    follows a show it was read before. It reads nothing while the cursor
+    shows, and nothing outside those looks.
+  - **The device.** For a guest whose last `HIDDEN_PLACES` since its start
+    said it reports them, each move of a window's pointer over the window (the
+    tablet's) while the guest hides its cursor on every display sends
+    `POINTER_LOOK`, one every 50 ms at most, until the guest reports its hidden
+    cursor at a new place: a `MOVE_CURSOR` that leaves a hidden cursor hidden,
+    at another place than the last `MOVE_CURSOR` of that display. Until then
+    the hide reads as none (`cursor_hidden_for` is `None`), so the window's
+    pointer stays the tablet's; from then to the guest's next show it counts
+    from the hide, as before, and the window's next move begins the settle. A
+    show and each new hide start over. A `MOVE_CURSOR` that leaves a hidden
+    cursor hidden reaches no screen (nothing of it shows).
+  - **What it costs.** A game's hide drives the guest's mouse a move later
+    than before: the first move goes to the tablet, the guest reports the
+    hidden cursor where the tablet put it, and the settle counts from the next
+    move. A system recording's hide never drives it: the pointer stays the
+    tablet's, absolute, and crosses displays. A guest that sends no
+    `HIDDEN_PLACES` (a kext built before it, or the arm64e kext, whose cursor
+    is a layer of IOMobileFramebuffer's swaps) is sent no `POINTER_LOOK`, and
+    each hide of its counts as a game's as before; a host built before it
+    answers the command `UNKNOWN_COMMAND`, which no thread of the kext waits
+    for, and asks nothing, so the kext never looks. Where macOS hides an
+    arm64 guest's cursor for a recording (not measured), the release chord
+    stays the way out there.
 - **Compatibility.** Nothing changes on the C API, in QEMU or in reims-ctl:
   the tablet stays the guest's pointer, and the guest's mouse rides the
   device. A guest that did not take `POINTER_MOTION` (a kext built before it,

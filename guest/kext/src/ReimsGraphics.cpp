@@ -1224,6 +1224,11 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// The host's scrolling scrolls the guest's own mouse (RgfxPointerMotion.hpp).
 		pointerScroll(payload, size);
 		return;
+	case RGFX_EVT_POINTER_LOOK:
+		// The host's pointer moved the tablet while the cursor hides: the kext looks where the
+		// hidden cursor goes (RgfxHiddenCursor.hpp).
+		pointerLook(payload, size);
+		return;
 #endif
 	case RGFX_EVT_VT_MESSAGE:
 		// The host's side's message, for the guest's VideoToolbox (RgfxVtService.hpp).
@@ -1278,6 +1283,15 @@ void ReimsGraphics::startPointerDevice()
 	devices.devices = RGFX_SCROLL_DEVICE_WHEEL | (scroller ? RGFX_SCROLL_DEVICE_PRECISE : 0);
 	if (post(RGFX_CMD_SCROLL_DEVICES, &devices, sizeof(devices), nullptr) != kIOReturnSuccess)
 		IOLog("ReimsGraphics: SCROLL_DEVICES was not sent: the tablet keeps the scrolling\n");
+	// The kext reports where its hidden cursor goes when the host asks, where it can look
+	// (RgfxHiddenCursor.hpp): the host counts a hide as a game's only once the hidden cursor has
+	// followed the tablet. A host built before HIDDEN_PLACES answers UNKNOWN_COMMAND and asks
+	// nothing.
+	if (__atomic_load_n(&hiddenCall, __ATOMIC_ACQUIRE) && hiddenLock) {
+		RgfxHiddenPlaces places = rgfxHiddenPlacesReported();
+		if (post(RGFX_CMD_HIDDEN_PLACES, &places, sizeof(places), nullptr) != kIOReturnSuccess)
+			IOLog("ReimsGraphics: HIDDEN_PLACES was not sent: each hide counts as a game's\n");
+	}
 #endif
 }
 
@@ -1811,6 +1825,12 @@ bool ReimsGraphics::start(IOService *provider)
 	if (!submitLock || !interruptLock || !queueFilterLock || !stateLock || !presentsLock ||
 	    !cursorLock)
 		return false;
+#if defined(__x86_64__)
+	if (!hiddenLock)
+		hiddenLock = IOSimpleLockAlloc();
+	if (!hiddenLock)
+		return false;
+#endif
 	// The answers kept by pipeline key, empty at each start. Without the table, none is kept and
 	// every create waits.
 	if (!sharedPipelines)
@@ -2581,6 +2601,12 @@ void ReimsGraphics::free()
 	if (cursorLock)
 		IOLockFree(cursorLock);
 	cursorLock = nullptr;
+#if defined(__x86_64__)
+	// A head's is display 0's: never made on it.
+	if (hiddenLock)
+		IOSimpleLockFree(hiddenLock);
+	hiddenLock = nullptr;
+#endif
 	if (submitLock)
 		IOSimpleLockFree(submitLock);
 	if (interruptLock)
@@ -3288,9 +3314,24 @@ IOReturn ReimsGraphics::setCursorState(SInt32 x, SInt32 y, bool visible)
 	m.x = x + static_cast<SInt32>(hotX);
 	m.y = y + static_cast<SInt32>(hotY);
 	m.visible = visible ? 1u : 0u;
-	const bool posted = tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr);
 #if defined(__x86_64__)
-	(isHead() ? device : this)->tellBounds();
+	// The move and what it left of the cursor, under the hidden cursor's lock: a look at the hidden
+	// cursor posts its report under it too, so none follows a show it was read before.
+	ReimsGraphics *owner = isHead() ? device : this;
+	IOSimpleLock *hidden = owner->hiddenLock;
+	if (hidden)
+		IOSimpleLockLock(hidden);
+	const bool posted = tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr);
+	if (hidden) {
+		const UInt32 index = owner->drivenIndex(displayId);
+		if (posted && index < RGFX_DISPLAYS_MAX)
+			rgfxHiddenCursorPosted(&owner->hiddenCursors[index], m.x, m.y, visible,
+			                       sharedCursorAt());
+		IOSimpleLockUnlock(hidden);
+	}
+	owner->tellBounds();
+#else
+	const bool posted = tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr);
 #endif
 	return posted ? kIOReturnSuccess : kIOReturnBusy;
 }
