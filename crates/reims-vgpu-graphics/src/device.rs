@@ -1297,6 +1297,30 @@ const CROSSING_HOLD_NS: u64 = 1_000_000_000;
 /// a64ptr, potluck jobs m3-max-36283, m3-max-36434 and m3-max-36435).
 const CROSSING_HIDE_NS: u64 = 1_000_000_000;
 
+/// How often, at most, the device sends `POINTER_LOOK` in one hide ([`Shared::look_at_hidden`]),
+/// in nanoseconds: the guest looks for 150 ms after each, so a tablet that keeps moving keeps it
+/// looking.
+const LOOK_EVERY_NS: u64 = 50_000_000;
+
+/// What the hidden cursor of a guest that reports its places ([`RGFX_CMD_HIDDEN_PLACES`]) did in
+/// one hide ([`Shared::cursor_hidden_for`]). macOS hides the hardware cursor for as long as the
+/// guest's screen is recorded and draws the cursor into the picture itself, and then leaves the
+/// hidden cursor's place in the framebuffer's shared cursor state where it was, whatever moves
+/// the cursor; while a game hides it, the tablet's positions move that place. Measured on x86-64
+/// macOS 26.7.2 (lane sharecur): a game's hidden cursor, disassociated from the mouse, associated,
+/// warped and on a captured display, moved under the tablet (potluck jobs m3-max-78716 and
+/// m3-max-78811); a system recording's stayed where the recording hid it while the tablet and
+/// the guest's mouse moved the cursor (m3-max-78811). So a hide is a game's once the guest
+/// reports its hidden cursor at a new place: a `MOVE_CURSOR` of a cursor hidden already, which
+/// the guest sends where it reads one after a `POINTER_LOOK`.
+#[derive(Clone, Copy, Debug, Default)]
+struct HiddenPlace {
+    /// The guest reported its hidden cursor at a new place in this hide.
+    followed: bool,
+    /// When this hide's last `POINTER_LOOK` went, on the device's clock.
+    looked_at: Option<u64>,
+}
+
 /// The most `POINTER_MOTION`s owed at once ([`Pointer::motion`]): each press or release makes
 /// one, and motion joins the last. A guest that takes none for that long has the last take the
 /// next buttons too, so that what it is sent once it takes them again ends where the host's
@@ -1341,6 +1365,12 @@ struct Pointer {
     /// Since when, on the device's clock, the guest has hidden its cursor on every display it
     /// sees, while it has.
     hidden_since: Option<u64>,
+    /// Each display's cursor's place as the guest's last `MOVE_CURSOR` of it put it.
+    places: [Option<(i32, i32)>; RGFX_DISPLAYS_MAX as usize],
+    /// Whether the guest reports where its hidden cursor goes, as its last `HIDDEN_PLACES` said.
+    hidden_places: bool,
+    /// What its hidden cursor did in this hide, where it reports that.
+    place: HiddenPlace,
     /// The `POINTER_MOTION`s not posted yet, oldest first: one that found the ring held by
     /// another thread, full, or behind answers handed over goes at the next motion or the next
     /// refresh of any display ([`Shared::pointer_motion`]).
@@ -1471,9 +1501,10 @@ impl PointerLink {
     /// for a position whose buttons differ from the last that went on. True wherever nothing is
     /// told.
     pub fn pointer_at(&self, display: u32, x: i32, y: i32, buttons: u32) -> bool {
-        self.shared
-            .upgrade()
-            .is_none_or(|shared| shared.pointer_at(display, x, y, buttons))
+        self.shared.upgrade().is_none_or(|shared| {
+            shared.look_at_hidden(display);
+            shared.pointer_at(display, x, y, buttons)
+        })
     }
 
     /// Whether the guest's desktop puts another display past display `display`'s edge toward
@@ -3059,30 +3090,95 @@ impl Shared {
     }
 
     /// The guest's `MOVE_CURSOR` showed (`visible`) or hid its cursor on display `id`, one it
-    /// sees: where that leaves it hidden on every display it moved it on, and shown on none, the
-    /// cursor is hidden from now ([`Self::cursor_hidden_for`]).
-    pub(crate) fn cursor_visible(&self, id: u32, visible: bool) {
+    /// sees, at (`x`, `y`): where that leaves it hidden on every display it moved it on, and shown
+    /// on none, the cursor is hidden from now ([`Self::cursor_hidden_for`]). Whether it moved a
+    /// cursor hidden already on that display, and leaves it hidden: nothing of it shows, and the
+    /// display's screen is not told. Such a move to a new place is the guest's report of its
+    /// hidden cursor ([`HiddenPlace`]).
+    pub(crate) fn cursor_visible(&self, id: u32, x: i32, y: i32, visible: bool) -> bool {
         let epoch = self.epoch.load(Ordering::Acquire);
         let seen = self.displays_seen() as usize;
         let mut pointer = self.pointer.lock();
         let pointer = pointer.at(epoch);
         let Some(slot) = pointer.shown.get_mut(id as usize) else {
-            return;
+            return false;
         };
+        let hidden_move = !visible && *slot == Some(false);
         *slot = Some(visible);
+        let moved = pointer.places[id as usize].replace((x, y)) != Some((x, y));
         let hidden = pointer.shown[..seen.min(pointer.shown.len())]
             .iter()
             .all(|shown| *shown != Some(true));
         if !hidden {
             pointer.hidden_since = None;
+            pointer.place = HiddenPlace::default();
         } else if pointer.hidden_since.is_none() {
             pointer.hidden_since = Some(now_ns());
+            pointer.place = HiddenPlace::default();
+        } else if hidden_move && moved {
+            pointer.place.followed = true;
+        }
+        hidden_move
+    }
+
+    /// `HIDDEN_PLACES`: the guest reports where its hidden cursor goes (`reports`), or does not,
+    /// until the next reset.
+    pub(crate) fn hidden_places(&self, reports: bool) {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        self.pointer.lock().at(epoch).hidden_places = reports;
+    }
+
+    /// [`PointerLink::pointer_at`]: the host's pointer over display `id`'s window moved the
+    /// guest's tablet. Where the guest reports its hidden cursor's places and hides its cursor, in
+    /// a hide that has not shown its hidden cursor following the tablet, it is sent
+    /// `POINTER_LOOK` ([`RgfxPointerLook`]), one at most every [`LOOK_EVERY_NS`]: it reads where
+    /// its hidden cursor goes for a while, and reports each new place. Waits for no other thread:
+    /// one that finds the ring held, full or behind answers handed over is not sent, and the
+    /// next move sends it.
+    pub(crate) fn look_at_hidden(&self, id: u32) {
+        if !self.driver_took(RGFX_FEATURE_POINTER_MOTION) || !self.started() {
+            return;
+        }
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let now = now_ns();
+        {
+            let mut pointer = self.pointer.lock();
+            let pointer = pointer.at(epoch);
+            let due = pointer
+                .place
+                .looked_at
+                .is_none_or(|at| now.saturating_sub(at) >= LOOK_EVERY_NS);
+            if !pointer.hidden_places
+                || pointer.hidden_since.is_none()
+                || pointer.place.followed
+                || !due
+            {
+                return;
+            }
+        }
+        if self.control_handing.load(Ordering::Acquire) {
+            return;
+        }
+        let look = RgfxPointerLook {
+            header: event_header(RGFX_EVT_POINTER_LOOK),
+            display: id,
+            reserved_14: 0,
+        };
+        if matches!(self.post_on(&sized(&look), epoch, false), Post::Done) {
+            let mut pointer = self.pointer.lock();
+            let pointer = pointer.at(epoch);
+            if pointer.hidden_since.is_some() {
+                pointer.place.looked_at = Some(now);
+            }
         }
     }
 
     /// [`PointerLink::cursor_hidden_for`]: counted from the hide, or, while a `POINTER_OVER` told
     /// has yet to show the cursor on the pointer's display, from [`CROSSING_HIDE_NS`] after it at
-    /// the earliest, the cursor hidden as it goes from one display to the next.
+    /// the earliest, the cursor hidden as it goes from one display to the next. For a guest that
+    /// reports its hidden cursor's places, `None` until it has reported one in this hide
+    /// ([`HiddenPlace`]): a hide whose cursor stays where it was as the tablet moves is a
+    /// recording's, not a game's.
     pub(crate) fn cursor_hidden_for(&self) -> Option<u64> {
         if !self.driver_took(RGFX_FEATURE_POINTER_MOTION) || !self.started() {
             return None;
@@ -3091,6 +3187,9 @@ impl Shared {
         let mut pointer = self.pointer.lock();
         let pointer = pointer.at(epoch);
         let mut since = pointer.hidden_since?;
+        if pointer.hidden_places && !pointer.place.followed {
+            return None;
+        }
         if pointer.told.is_some() {
             since = since.max(pointer.told_at.saturating_add(CROSSING_HIDE_NS));
         }

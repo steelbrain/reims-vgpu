@@ -32,11 +32,12 @@ pub(crate) fn answer(shared: &Shared, message: &Message) -> Option<Vec<u8>> {
                 && let Some(display) = shared.seen_display(command.display)
             {
                 // The device knows first, so a window the move reaches asks it of a cursor
-                // shown or hidden already.
-                shared.cursor_visible(command.display, command.visible != 0);
-                display
-                    .screen
-                    .cursor_moved(command.x, command.y, command.visible != 0);
+                // shown or hidden already. A move of a cursor hidden already, which shows
+                // nothing, is the device's alone (`Shared::cursor_visible`).
+                let visible = command.visible != 0;
+                if !shared.cursor_visible(command.display, command.x, command.y, visible) {
+                    display.screen.cursor_moved(command.x, command.y, visible);
+                }
                 if command.visible != 0 {
                     shared.cursor_shown_on(command.display, command.x, command.y);
                 }
@@ -56,6 +57,12 @@ pub(crate) fn answer(shared: &Shared, message: &Message) -> Option<Vec<u8>> {
         RGFX_CMD_SCROLL_DEVICES => {
             if let Some(command) = read::<RgfxScrollDevices>(message) {
                 shared.scroll_devices(command.devices);
+            }
+            return None;
+        }
+        RGFX_CMD_HIDDEN_PLACES => {
+            if let Some(command) = read::<RgfxHiddenPlaces>(message) {
+                shared.hidden_places(command.reports != 0);
             }
             return None;
         }

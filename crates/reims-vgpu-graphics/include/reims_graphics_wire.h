@@ -2102,6 +2102,10 @@
 // [`RGFX_FEATURE_POINTER_MOTION`]: not answered.
 #define RGFX_CMD_SCROLL_DEVICES 11
 
+// Command `HIDDEN_PLACES` ([`RgfxHiddenPlaces`]), where the guest took
+// [`RGFX_FEATURE_POINTER_MOTION`]: not answered.
+#define RGFX_CMD_HIDDEN_PLACES 12
+
 // Event `COMPLETE` ([`RgfxComplete`]): a command's answer, with its `seqno`.
 #define RGFX_EVT_COMPLETE 256
 
@@ -2128,6 +2132,12 @@
 // ([`RGFX_CMD_SCROLL_DEVICES`]) take it: the host's wheel or trackpad scrolled, and the guest's
 // own devices scroll as far.
 #define RGFX_EVT_SCROLL 262
+
+// Event `POINTER_LOOK` ([`RgfxPointerLook`]), sent only to a guest whose last `HIDDEN_PLACES`
+// since its last start ([`RGFX_CMD_HIDDEN_PLACES`]) said it reports them: the host's pointer
+// moved the guest's tablet while the guest hides its cursor, and the guest reports where its
+// hidden cursor goes.
+#define RGFX_EVT_POINTER_LOOK 263
 
 // `COMPLETE`'s status: the command was done.
 #define RGFX_STATUS_OK 0
@@ -5549,6 +5559,24 @@ typedef struct {
   RgfxTextureDescriptor desc;
 } RgfxHeapTextureSizeAndAlign;
 
+// `HIDDEN_PLACES`: whether the guest reports where its hidden cursor goes (`reports` 1, else 0),
+// which its driver sends once its mouse ([`RGFX_FEATURE_POINTER_MOTION`]) is up after each start.
+// A guest that reports them is sent [`RGFX_EVT_POINTER_LOOK`] when the host's pointer moves its
+// tablet while it hides its cursor, and answers with a `MOVE_CURSOR` of the cursor still hidden
+// (`visible` 0) at each new place it reads for a while after; the device then counts a hide as a
+// game's only once its hidden cursor has followed the tablet (docs/graphics-kext/design.md, "A
+// pointer for games", "The hidden cursor's place"). A guest that sends none, or 0, is never sent
+// `POINTER_LOOK`, and each hide of its counts as a game's as before, until the next reset. The
+// x86-64 kext sends it; the arm64e kext, whose cursor is a layer of its swaps, sends none.
+typedef struct {
+  // [`RGFX_CMD_HIDDEN_PLACES`].
+  RgfxMsgHeader header;
+  // 1 where the guest reports where its hidden cursor goes, else 0.
+  uint32_t reports;
+  // 0.
+  uint32_t reserved_14;
+} RgfxHiddenPlaces;
+
 // The body of a buffer's setter.
 typedef struct {
   // The buffer, 0 for nil.
@@ -7333,6 +7361,21 @@ typedef struct {
   // The `RGFX_PIPELINE_REFLECT_*` flags.
   uint32_t flags;
 } RgfxPipelineReflection;
+
+// `POINTER_LOOK`: the host's pointer, over display `display`'s window, moved the guest's tablet
+// while the guest hides its cursor on every display: the guest looks where its hidden cursor
+// goes for a while, and reports each new place in a `MOVE_CURSOR` of the cursor still hidden
+// (`visible` 0). Sent only to a guest whose [`RGFX_CMD_HIDDEN_PLACES`] said it reports them,
+// while the hide has not shown its hidden cursor following the tablet, one at most every 50 ms;
+// one that finds the ring held or full is not sent, and the next move sends it.
+typedef struct {
+  // [`RGFX_EVT_POINTER_LOOK`], `seqno` 0.
+  RgfxMsgHeader header;
+  // The display whose window the host's pointer is over.
+  uint32_t display;
+  // 0.
+  uint32_t reserved_14;
+} RgfxPointerLook;
 
 // `POINTER_MOTION`: the host's pointing device moved by (`dx`, `dy`), right and down, in its own
 // counts, as no acceleration has changed them, turned its wheel `wheel` notches up (away from the

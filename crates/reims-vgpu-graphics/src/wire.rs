@@ -984,6 +984,9 @@ pub const RGFX_CMD_CURSOR_COLOR: u32 = 10;
 /// Command `SCROLL_DEVICES` ([`RgfxScrollDevices`]), where the guest took
 /// [`RGFX_FEATURE_POINTER_MOTION`]: not answered.
 pub const RGFX_CMD_SCROLL_DEVICES: u32 = 11;
+/// Command `HIDDEN_PLACES` ([`RgfxHiddenPlaces`]), where the guest took
+/// [`RGFX_FEATURE_POINTER_MOTION`]: not answered.
+pub const RGFX_CMD_HIDDEN_PLACES: u32 = 12;
 /// Event `COMPLETE` ([`RgfxComplete`]): a command's answer, with its `seqno`.
 pub const RGFX_EVT_COMPLETE: u32 = 0x100;
 /// Event `DISPLAYS` ([`RgfxDisplays`]): `GET_DISPLAYS`'s answer, with its `seqno`.
@@ -1004,6 +1007,11 @@ pub const RGFX_EVT_POINTER_MOTION: u32 = 0x105;
 /// ([`RGFX_CMD_SCROLL_DEVICES`]) take it: the host's wheel or trackpad scrolled, and the guest's
 /// own devices scroll as far.
 pub const RGFX_EVT_SCROLL: u32 = 0x106;
+/// Event `POINTER_LOOK` ([`RgfxPointerLook`]), sent only to a guest whose last `HIDDEN_PLACES`
+/// since its last start ([`RGFX_CMD_HIDDEN_PLACES`]) said it reports them: the host's pointer
+/// moved the guest's tablet while the guest hides its cursor, and the guest reports where its
+/// hidden cursor goes.
+pub const RGFX_EVT_POINTER_LOOK: u32 = 0x107;
 
 /// `COMPLETE`'s status: the command was done.
 pub const RGFX_STATUS_OK: u32 = 0;
@@ -2234,6 +2242,47 @@ pub struct RgfxScrollDevices {
     pub reserved_14: u32,
 }
 
+/// `HIDDEN_PLACES`: whether the guest reports where its hidden cursor goes (`reports` 1, else 0),
+/// which its driver sends once its mouse ([`RGFX_FEATURE_POINTER_MOTION`]) is up after each start.
+/// A guest that reports them is sent [`RGFX_EVT_POINTER_LOOK`] when the host's pointer moves its
+/// tablet while it hides its cursor, and answers with a `MOVE_CURSOR` of the cursor still hidden
+/// (`visible` 0) at each new place it reads for a while after; the device then counts a hide as a
+/// game's only once its hidden cursor has followed the tablet (docs/graphics-kext/design.md, "A
+/// pointer for games", "The hidden cursor's place"). A guest that sends none, or 0, is never sent
+/// `POINTER_LOOK`, and each hide of its counts as a game's as before, until the next reset. The
+/// x86-64 kext sends it; the arm64e kext, whose cursor is a layer of its swaps, sends none.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxHiddenPlaces {
+    /// [`RGFX_CMD_HIDDEN_PLACES`].
+    pub header: RgfxMsgHeader,
+    /// 1 where the guest reports where its hidden cursor goes, else 0.
+    pub reports: u32,
+    /// 0.
+    pub reserved_14: u32,
+}
+
+/// `POINTER_LOOK`: the host's pointer, over display `display`'s window, moved the guest's tablet
+/// while the guest hides its cursor on every display: the guest looks where its hidden cursor
+/// goes for a while, and reports each new place in a `MOVE_CURSOR` of the cursor still hidden
+/// (`visible` 0). Sent only to a guest whose [`RGFX_CMD_HIDDEN_PLACES`] said it reports them,
+/// while the hide has not shown its hidden cursor following the tablet, one at most every 50 ms;
+/// one that finds the ring held or full is not sent, and the next move sends it.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxPointerLook {
+    /// [`RGFX_EVT_POINTER_LOOK`], `seqno` 0.
+    pub header: RgfxMsgHeader,
+    /// The display whose window the host's pointer is over.
+    pub display: u32,
+    /// 0.
+    pub reserved_14: u32,
+}
+
 /// [`RgfxScrollDevices`]'s `devices`: the guest's mouse takes wheel notches, up and sideways
 /// ([`RgfxScroll`]'s `notches_up` and `notches_right`).
 pub const RGFX_SCROLL_DEVICE_WHEEL: u32 = 1 << 0;
@@ -2331,6 +2380,9 @@ const _: () = {
     assert!(offset_of!(RgfxPointerMotion, wheel) == 24);
     assert!(offset_of!(RgfxPointerMotion, buttons) == 28);
     assert!(size_of::<RgfxScrollDevices>() == 24);
+    assert!(size_of::<RgfxHiddenPlaces>() == 24);
+    assert!(size_of::<RgfxPointerLook>() == 24);
+    assert!(offset_of!(RgfxPointerLook, display) == 16);
     assert!(size_of::<RgfxScroll>() == 32);
     assert!(offset_of!(RgfxScroll, fine_up) == 24);
     assert!(size_of::<RgfxDisplayBounds>() == 40);
