@@ -4029,8 +4029,10 @@ pixels of its mode, and the buttons held):
   no click or release is held or lost. The device logs, at debug, how long
   each crossing took the guest.
 - **The x86-64 kext.** On the event, display 0's framebuffer takes the
-  display's mode and its rectangle in WindowServer's global space (its
-  framebuffer's `getBoundingRect`, the bounds WindowServer gave it), places the
+  display's mode and its rectangle in WindowServer's global space (the
+  second of the two rectangles its framebuffer's `getBoundingRect` points
+  to, the one IOHIDSystem keeps as the display's desktop rectangle:
+  `RgfxDisplayBounds.hpp`), places the
   pixel in that rectangle, scaled from the mode's pixels to the rectangle's
   size, and on a thread call posts IOHIDSystem's own move there:
   `IOHIDSystem::extPostEvent` with `kIOHIDSetCursorPosition`, a mouse-moved,
@@ -4161,9 +4163,11 @@ pixels of its mode, and the buttons held):
   - **The guest's arrangement.** The x86-64 kext, where it took
     `DISPLAY_BOUNDS`, `POINTER_OVER` and `MULTI_DISPLAY`, posts
     `DISPLAY_BOUNDS` (9, `RgfxDisplayBounds`) with each driven display's
-    rectangle in WindowServer's global space (its framebuffer's
-    `getBoundingRect`, which is the display's `CGDisplayBounds`, as lane
-    ptrcross measured), after each move of the cursor, for each display
+    rectangle in WindowServer's global space (the second rectangle its
+    framebuffer's `getBoundingRect` points to, the display's
+    `CGDisplayBounds` in points: at 1x as lane ptrcross measured, and on a
+    HiDPI display as the crossing below measured), after each move of the
+    cursor, for each display
     whose rectangle differs from the one last told (`RgfxDisplayBounds.hpp`,
     `ReimsGraphics::tellBounds`), and forgets them at each start. So a
     rearrangement reaches the host with the cursor's next move. The arm64e
@@ -4408,8 +4412,18 @@ it.
     does the tablet after it. From a process, `IOHIDSetMouseLocation` and
     `IOHIDPostEvent` are refused (`kIOReturnNotPermitted`, the HID control
     check) and `CGEventPost` is dropped; `CGWarpMouseCursorPosition` moves the
-    cursor. Each framebuffer's `getBoundingRect` equals its display's
-    `CGDisplayBounds` (0, 0 to 1920, 1080 and 1920, 0 to 3840, 1080).
+    cursor. At 1x each framebuffer's `getBoundingRect` rectangle equals its
+    display's `CGDisplayBounds` (0, 0 to 1920, 1080 and 1920, 0 to 3840,
+    1080). The kexts read the second rectangle, the one IOHIDSystem keeps
+    as the display's desktop rectangle (`RgfxDisplayBounds.hpp`), which is
+    in points on a HiDPI display too: on x86-64 26.7.2 with display 0 HiDPI
+    (2176 × 1638 pixels, 1088 × 819 points at 0, 0) and display 1 at 1x
+    (2176 × 1638 at 1088, 0), the host's pointer over display 0's pixel
+    (2125, 819) moved the cursor to (1062, 409) of the desktop and over
+    display 1's (544, 819) to (1632, 819), and the cursor was on the
+    display under the host's pointer at each of six reads, two rounds
+    across and back (**measured** 2026-12-02 on a Radeon 780M, KWin at a
+    scale of 2.1, potluck job m3-max-77828).
     IOHIDSystem's class lives in IOHIDFamily on those releases: a kext naming
     `com.apple.iokit.IOHIDSystem` as a library is not injected
     (m3-max-34528), one naming `com.apple.iokit.IOHIDFamily` is.
