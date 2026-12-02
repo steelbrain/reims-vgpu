@@ -1728,7 +1728,7 @@ pub(crate) mod tests {
             firmware_code = "OVMF_CODE.fd"
             firmware_vars = "OVMF_VARS.fd"
             "#,
-            shared.display()
+            crate::testenv::toml_path(&shared)
         );
         std::fs::write(other.join(crate::vm::CONFIG_FILE), config).unwrap();
         let mut reg = crate::vm::Registry::default();
