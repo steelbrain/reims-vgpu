@@ -462,8 +462,11 @@ pub(crate) mod tests {
     fn a_members_unix_mode_is_kept() {
         let p = tempfile_path::TempPath::new("zip");
         let mut w = zip::ZipWriter::new(File::create(&p.0).unwrap());
+        // Made on Unix, as Apple's IPSWs are: the writer marks a member made on Windows as DOS's,
+        // whose mode the reader makes up (0o664), unless the options name the system.
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored)
+            .system(zip::System::Unix)
             .unix_permissions(0o755);
         w.start_file("tool", opts).unwrap();
         w.write_all(b"#!").unwrap();
