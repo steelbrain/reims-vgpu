@@ -843,6 +843,7 @@ fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_fails_the_landing()
         "its command buffer completes as a picture's that did not land"
     );
     assert_eq!(s.counts.lock().failed, 1);
+    assert_eq!(s.counts.lock().unmade, 1, "counted in its class");
 
     let next = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
     assert_eq!(next.value, 2);
@@ -885,6 +886,7 @@ fn a_staging_copy_into_caches_the_platform_refuses_fails_the_landing() {
         "its command buffer completes as a picture's that did not land"
     );
     assert_eq!(s.counts.lock().failed, 1);
+    assert_eq!(s.counts.lock().unmade, 1, "counted in its class");
 
     let next = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
     assert_eq!(next.value, 2);
@@ -1391,6 +1393,7 @@ fn a_short_picture_staged_for_a_cache_lands_over_zeros() {
         device: p.device(),
         queue: None,
         buffer: None,
+        unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
@@ -1471,6 +1474,7 @@ fn a_short_picture_the_hardware_writes_in_a_cache_has_the_plane_cleared_first() 
         device: p.device(),
         queue: None,
         buffer: None,
+        unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
@@ -1557,6 +1561,7 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
         device: p.device(),
         queue: None,
         buffer: None,
+        unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);

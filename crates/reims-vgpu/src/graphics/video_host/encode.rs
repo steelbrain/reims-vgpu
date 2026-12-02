@@ -445,6 +445,7 @@ impl<P: Platform> HostEncodeSession<P> {
             device: device.clone_ref(),
             queue: None,
             buffer: None,
+            unmade: false,
         };
         let thread = {
             let (event, counts) = (event.clone_ref(), Arc::clone(&counts));

@@ -550,7 +550,10 @@ answers for its device, `rt_platform::HostGpu`). The arm
   session; its 1080p H.264 session's 591 took 2.145 ms each, 30.980 ms at
   most),
   and its counts, as `a session ended after 300 decodes: landed 300 in the
-  surface's pages, by the hardware; 0 skipped, 0 failed`, followed by how
+  surface's pages, by the hardware; 0 skipped, 0 failed (0 of them a copy
+  into the caches not made)`, the failed counting apart those whose copy
+  into their output's device caches the platform did not make (no blit
+  encoder, or a staging copy it refused), followed by how
   many surfaces' memory its outputs lay in and the most of it live at once
   (`video_host`'s `Outputs`), and, where the CPU copied pictures, the
   copies' mean and longest time. A picture that

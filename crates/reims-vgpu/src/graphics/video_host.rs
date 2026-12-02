@@ -700,9 +700,19 @@ struct Stage<P: Platform> {
     device: P::Device,
     queue: Option<P::CommandQueue>,
     buffer: Option<P::Buffer>,
+    /// A copy of a picture into its output's caches was not made since the landing last took it
+    /// ([`Self::take_unmade`]): the platform made no blit encoder for it, or refused a staging
+    /// copy ([`Self::copy_with_caches`]).
+    unmade: bool,
 }
 
 impl<P: Platform> Stage<P> {
+    /// Whether a copy of a picture into its output's caches was not made since the last take: the
+    /// class of a landing's failure the session counts apart ([`Counts::unmade`]).
+    fn take_unmade(&mut self) -> bool {
+        std::mem::take(&mut self.unmade)
+    }
+
     /// The session's queue for its GPU work into device caches, made at its first.
     fn queue(&mut self) -> Result<&P::CommandQueue, &'static str> {
         if self.queue.is_none() {
@@ -852,6 +862,7 @@ impl<P: Platform> Stage<P> {
             (cb.blit_encoder(OnFault::Return)).map_err(|r| fault("its blit encoder", r))?
         else {
             if into {
+                self.unmade = true;
                 log::warn!(
                     "hardware video: the platform made no blit encoder for a picture's copy into \
                      its device caches: the picture does not land"
@@ -902,6 +913,7 @@ impl<P: Platform> Stage<P> {
                     .map_err(|r| fault("a copy into a surface's plane", r))?
                     .recorded();
                 if !copied {
+                    self.unmade = into;
                     return refused(&blit);
                 }
                 continue;
@@ -928,6 +940,7 @@ impl<P: Platform> Stage<P> {
                     .map_err(|r| fault("a copy", r))?
                     .recorded();
                 if !copied {
+                    self.unmade = into;
                     return refused(&blit);
                 }
             }
@@ -1239,6 +1252,9 @@ struct Counts {
     not_decoded: u64,
     /// Pictures that failed to land.
     failed: u64,
+    /// Of them, pictures whose copy into their output's device caches was not made: the platform
+    /// made no blit encoder for it, or refused a staging copy ([`Stage::copy_with_caches`]).
+    unmade: u64,
     /// Pictures the hardware answered failed that landed as it left them.
     landed_failed: u64,
     /// Pictures the CPU copied ([`Landing::copy_rows`], [`Landing::host_for_cpu`]) that landed.
@@ -1330,6 +1346,7 @@ impl<P: Platform> HostVideoSession<P> {
             device: device.clone_ref(),
             queue: None,
             buffer: None,
+            unmade: false,
         };
         let landing = {
             let (event, counts) = (event.clone_ref(), Arc::clone(&counts));
@@ -1507,8 +1524,9 @@ impl<P: Platform> Drop for HostVideoSession<P> {
         };
         log::info!(
             "hardware video: {name}: a session ended after {last} decodes: landed {}; {} skipped \
-             ({} of them pictures of the stream that do not decode), {} failed, {} landed as the \
-             hardware failed them{outputs_said}{cpu_said}",
+             ({} of them pictures of the stream that do not decode), {} failed ({} of them a copy \
+             into the caches not made), {} landed as the hardware failed them{outputs_said}\
+             {cpu_said}",
             if landed.is_empty() {
                 "none".to_owned()
             } else {
@@ -1517,6 +1535,7 @@ impl<P: Platform> Drop for HostVideoSession<P> {
             counts.skipped,
             counts.not_decoded,
             counts.failed,
+            counts.unmade,
             counts.landed_failed
         );
     }
@@ -1584,6 +1603,7 @@ fn land_pictures<P: Platform>(
                 }
             }
             Some(Err(error)) => {
+                let unmade = stage.take_unmade();
                 #[cfg(unix)]
                 clear_unlanded(&output, &mut stage, name);
                 // Before the signal: the command buffer waiting for it completes failed, or,
@@ -1600,6 +1620,7 @@ fn land_pictures<P: Platform>(
                 }
                 let mut counts = counts.lock();
                 counts.failed += 1;
+                counts.unmade += u64::from(unmade);
                 if counts.failed <= FAILURES_LOGGED {
                     log::error!(
                         kind:% = error;
