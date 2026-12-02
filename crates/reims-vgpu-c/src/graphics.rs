@@ -146,8 +146,12 @@ const _: () = {
 /// for, directly or through a thread of the library's, so it may call them at once. It may wait
 /// for a lock the host holds while it calls the device (QEMU's BQL), but not for one the host
 /// holds while it calls rvg_graphics_device_mmio_write_taking or
-/// rvg_graphics_device_doorbell_write. May call: rvg_status_message and the rvg_graphics_device_*
-/// functions, except the release of its own device. Without it the guest gets no interrupt.
+/// rvg_graphics_device_doorbell_write, nor, on any thread, for one the host holds around
+/// rvg_graphics_device_reset or a write of 0 to STATUS: those wait, at most 30 s, for the
+/// platform's completed handlers and for locks of the library's it may hold around this
+/// (docs/api.md section 5). May call: rvg_status_message and the rvg_graphics_device_*
+/// functions, except the release of its own device; a reset called here waits for none of the GPU
+/// work committed before it (rvg_graphics_device_reset). Without it the guest gets no interrupt.
 pub type RvgGraphicsRaiseFn = Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, vector: u32)>;
 
 /// `route_doorbell(ctx, route, ring_id, bell)`: with `bell` 0 or more, route a command queue's
@@ -1055,17 +1059,21 @@ unsafe fn set_doorbell(device: *mut RvgGraphicsDevice, doorbell: RawDoorbell) ->
 }
 
 /// The guest's bus reset: as a write of 0 to STATUS, the device is as one just made. It takes no
-/// command until the guest writes 1, its rings are as new, the display keeps its scanout but has
-/// no cursor image or VBLANK, its panel is on, and the device drops every object the guest's
-/// processes made, on its control thread before it takes the guest's next command. Waits for the
-/// command the device is taking, and for a take of a queue's ring or a post onto one under way.
-/// Then it waits, at most 30 s, until every command buffer committed to the host's GPU before it
-/// has completed and run its completed handlers, so none of the guest's work from before the
-/// reset writes the guest's memory after this returns, as a GPU's reset stops its DMA; it waits
-/// for no thread of the device's. A GPU still running that work after 30 s is one no driver
-/// recovered, and the process ends there. Calls back: route_doorbell and route_doorbell_page, on
-/// the calling thread, dropping the routes of the queues it ends (docs/api.md section 5); no
-/// other callback.
+/// command until the guest writes 1, its rings are as new, the display keeps its scanout but has no
+/// cursor image or VBLANK, its panel is on, and the device drops every object the guest's processes
+/// made, on its control thread before it takes the guest's next command. Waits for the command the
+/// device is taking, and for a take of a queue's ring or a post onto one under way. Then it waits,
+/// at most 30 s, until every command buffer committed to the host's GPU before it has completed and
+/// run its completed handlers, so none of the guest's work from before the reset writes the guest's
+/// memory after this returns, as a GPU's reset stops its DMA; it waits for no thread of the
+/// device's, and within the 30 s for the locks of the library's it takes. A GPU still running that
+/// work after 30 s, or such a lock still held then, is one no driver recovered, and the process
+/// ends there. Called inside raise_interrupt, it is the one reset that waits for none of that work,
+/// which may then write the guest's memory after it returns: the raise's thread may hold those
+/// locks, and the work it raises for began before the reset and ends only once this returns. QEMU's
+/// raise_interrupt never resets the device. Calls back: route_doorbell and route_doorbell_page, on
+/// the calling thread, dropping the routes of the queues it ends (docs/api.md section 5); no other
+/// callback.
 ///
 /// # Safety
 /// `device` is a live graphics device handle.

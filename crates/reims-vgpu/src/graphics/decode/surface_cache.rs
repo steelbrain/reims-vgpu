@@ -8261,14 +8261,23 @@ impl<P: Platform> Caches<P> {
     /// GPU work committed before it (`GraphicsControl::settle_for_reset`): each copy of a cache
     /// still deferred sets its event to its number, as the reset's drop of the copy does
     /// ([`SurfaceCaches::reset`]), so a command buffer that waits for one on the GPU completes.
-    /// The copies stay listed until the reset drops them.
-    pub(crate) fn release_deferred_waits(&self) {
-        let state = self.lock();
+    /// The copies stay listed until the reset drops them. The caches' lock is waited for until
+    /// `within` answers no time left ([`super::taken_within`]): false, nothing set, where it was
+    /// not taken by then.
+    pub(crate) fn release_deferred_waits(&self, within: &dyn Fn() -> std::time::Duration) -> bool {
+        let Some(guard) = super::taken_within(within, |d| self.state.try_lock_for(d)) else {
+            return false;
+        };
+        let state = Locked {
+            guard: Some(guard),
+            commits: &self.commits,
+        };
         for d in state.deferred.values().flatten() {
             if let Some(event) = &d.event {
                 let _ = event.set_signaled_value(d.number);
             }
         }
+        true
     }
 
     /// The device's reset ([`SurfaceCaches::reset`]), which no command buffer is begun across:

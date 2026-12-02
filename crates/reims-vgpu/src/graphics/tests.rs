@@ -11075,6 +11075,50 @@ fn a_reset_whose_gpu_work_runs_past_the_bound_ends_the_process() {
     world.complete_all(CompleteOn::Caller);
 }
 
+/// A reset whose settle has not taken the decoder's locks it takes [`RESET_SETTLE_BOUND`] on, on
+/// the platform's clock, ends the process there, as one whose GPU work runs past the bound does:
+/// the bound holds the whole of the settle's wait, the locks among it. Before the bound it waits
+#[test]
+fn a_reset_whose_settle_waits_past_the_bound_for_a_lock_ends_the_process() {
+    use reims_vgpu_vulkan::core::raise::death::{DeathKind, DeathSite};
+    use reims_vgpu_vulkan::core::testkit::capture::catch_death;
+
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    let world = platform.world();
+    let device = Arc::new(device);
+    let resetter = Arc::clone(&device);
+    device.control.decoders.with_contexts_held(|| {
+        let reset = std::thread::Builder::new()
+            .name("host".into())
+            .spawn(move || catch_death(|| resetter.reset()))
+            .unwrap();
+        assert!(
+            eventually(|| device.control.settles_begun.load(Ordering::SeqCst) == 1),
+            "the reset did not settle"
+        );
+        world
+            .clock
+            .advance(RESET_SETTLE_BOUND - Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!reset.is_finished(), "the reset ended before the bound");
+        world.clock.advance(Duration::from_millis(1));
+        assert_eq!(
+            reset.join().unwrap(),
+            Err(DeathSite {
+                kind: DeathKind::Abort,
+                file: "the device's reset",
+                line: 0
+            })
+        );
+    });
+    assert_eq!(
+        world.settles_asked(),
+        0,
+        "the GPU's settle came past the bound"
+    );
+}
+
 /// A library create taken before a reset whose make finishes after it leaves nothing the
 /// rebooted guest meets: no object, and a lookup of its key misses, as on a new device
 #[test]

@@ -83,7 +83,8 @@
 //! device's ([`Host`]), so a callback may call the device at once, and may wait for something the
 //! host holds while it calls the device (QEMU's BQL). [`Device::mmio_write`]'s reset waits only
 //! for the message the control thread is taking, which never waits for the host, and for the
-//! host's settle ([`Host::reset_settles`]), which waits for no thread of the device's. A completion
+//! host's settle ([`Host::reset_settles`]), which waits for no thread of the device's, and which a
+//! reset made inside the device's raise does not ask for. A completion
 //! record a thread that may not raise hands over ([`CompletionPoster::post_elsewhere`]), and one a
 //! thread that may not wait finds no room for, or finds records handed over before
 //! ([`CompletionPoster::post_unwaiting`]), is posted, and raised for, by its queue's service thread,
@@ -611,8 +612,11 @@ pub trait Host: Send + Sync + 'static {
     /// thread that resets the device, last, once its queues have ended and their routes are
     /// dropped, with no lock of the device's held; it must not wait for ring 0's threads or the
     /// control thread, since the host may hold a lock around the reset that a route callback on
-    /// one of them waits for (QEMU's BQL). Before [`Host::device_reset`] or after it. The default
-    /// does nothing, for a host that commits nothing to a GPU.
+    /// one of them waits for (QEMU's BQL). Before [`Host::device_reset`] or after it. Never for a
+    /// reset made inside a raise of the device's ([`Host::raise_interrupt`]) on the thread that
+    /// raises: the host may hold around the raise what this takes, and the work the raise is part
+    /// of began before the reset and ends only once the reset returns. The default does nothing,
+    /// for a host that commits nothing to a GPU.
     fn reset_settles(&self) {}
 
     /// The device's feature bits, which `FEATURES_LO` and `FEATURES_HI` read: the
@@ -2572,6 +2576,29 @@ impl CompletionPoster {
 thread_local! {
     /// How many [`raise_elsewhere`] scopes this thread is in.
     static RAISE_ELSEWHERE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many of the device's raises ([`Host::raise_interrupt`]) this thread is inside.
+    static RAISING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Raises `vector` through `host` ([`Host::raise_interrupt`]), this thread counted inside the
+/// raise until it returns or unwinds ([`raising`]).
+fn raise_through(host: &dyn Host, vector: u32) {
+    /// Leaves the raise, at its return or unwind.
+    struct Inside;
+    impl Drop for Inside {
+        fn drop(&mut self) {
+            RAISING.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        }
+    }
+    RAISING.with(|depth| depth.set(depth.get().saturating_add(1)));
+    let _inside = Inside;
+    host.raise_interrupt(vector);
+}
+
+/// Whether this thread is inside a raise of the device's ([`raise_through`]): a call the host's
+/// raise makes into the device runs here.
+fn raising() -> bool {
+    RAISING.with(|depth| depth.get() != 0)
 }
 
 /// Runs `f` where this thread may not raise the device's vectors: the host's, inside a call of
@@ -2767,8 +2794,13 @@ impl Shared {
             }
         }
         // Last, with no lock held: the guest's work on the host's GPU from before the reset writes
-        // its memory no more once this returns.
-        self.host.reset_settles();
+        // its memory no more once this returns. Not for a reset the host's raise makes on this
+        // thread: the host may hold around the raise what its settle takes (`reims-vgpu`'s
+        // decoder's locks, at a command buffer's `CB_SUBMITTED`), and the work the raise is part
+        // of began before the reset and ends only once the reset returns.
+        if !raising() {
+            self.host.reset_settles();
+        }
     }
 
     /// The feature bits the device offers a guest whose driver took `taken`: the host's
@@ -3740,7 +3772,7 @@ impl Shared {
             (self.host).trace("r0post", &[u64::from(header.r#type), header.seqno, raised]);
         }
         if raise {
-            self.host.raise_interrupt(RGFX_CONTROL_VECTOR);
+            raise_through(&*self.host, RGFX_CONTROL_VECTOR);
         }
         Post::Done
     }
@@ -4156,7 +4188,7 @@ impl Shared {
             }
         };
         if raise {
-            self.host.raise_interrupt(RGFX_CONTROL_VECTOR);
+            raise_through(&*self.host, RGFX_CONTROL_VECTOR);
         }
     }
 
@@ -5161,10 +5193,10 @@ impl Shared {
     /// (`qraise`, [`Host::trace`]).
     fn raise_queue(&self, queue: &QueueShared) {
         if !self.host.times_posts_here() {
-            return self.host.raise_interrupt(queue.vector);
+            return raise_through(&*self.host, queue.vector);
         }
         let began = now_ns();
-        self.host.raise_interrupt(queue.vector);
+        raise_through(&*self.host, queue.vector);
         let ns = now_ns().saturating_sub(began);
         self.host.trace("qraise", &[queue.obj_id, ns]);
     }

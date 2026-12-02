@@ -1314,6 +1314,13 @@ impl<P: Platform> Decoders<P> {
     pub(crate) fn reset_done(&self) {
         self.0.commit_cancel.end();
     }
+
+    /// Runs `f` with the decoder's contexts' lock held (for the tests).
+    #[cfg(test)]
+    pub(crate) fn with_contexts_held<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _held = self.0.contexts.lock();
+        f()
+    }
 }
 
 /// The IOSurfaces' names: the textures over each one's plane 0, and where each copy keeps its
@@ -1508,6 +1515,28 @@ pub struct GraphicsDecoder<P: Platform> {
     /// The shapes of its command buffer's pre-pass that no compile thread took, which the walk
     /// makes at its first dispatch ([`prepass`], "The walk makes the rest").
     untaken: RefCell<Option<prepass::Untaken<P>>>,
+}
+
+/// The slice of a wait for a lock within the time `within` answers left ([`taken_within`]).
+const TAKEN_WITHIN_SLICE: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// A lock `take` takes, waiting for it at most the time it is given, asked again a slice of
+/// [`TAKEN_WITHIN_SLICE`] at most at a time until `within`, read on the platform's clock, answers
+/// none left: `None` where it was not taken by then. The reset's settle takes its locks so, within
+/// its bound (`GraphicsControl::settle_for_reset`).
+pub(crate) fn taken_within<T>(
+    within: &dyn Fn() -> std::time::Duration,
+    mut take: impl FnMut(std::time::Duration) -> Option<T>,
+) -> Option<T> {
+    loop {
+        let left = within();
+        if let Some(taken) = take(left.min(TAKEN_WITHIN_SLICE)) {
+            return Some(taken);
+        }
+        if left.is_zero() {
+            return None;
+        }
+    }
 }
 
 impl<P: Platform> Drop for GraphicsDecoder<P> {
@@ -3987,7 +4016,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         if let Some(state) = self.context_state(context) {
             // Its events first, while its table holds them: a view open on it, a walk's, keeps
             // what the removal retires out of its answer until the view closes.
-            self.release_events(device, &state, &held_on);
+            self.release_events(device, &state, &held_on, None);
             let (removed, count) = state.remove_all();
             dropped = count;
             // Its queues end first, each signalling on its own host queue where it is let go of
@@ -4042,11 +4071,19 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// walk holds open keeps what is taken out from the close: a shared event on the CPU, and
     /// the plain events, which only a command buffer signals, by one command buffer on the
     /// decoder's own queue ([`Shared::release_queue`]), which no buffer of the guest's holds up.
-    /// A refusal is logged, and the close goes on.
-    fn release_events(&self, device: &P::Device, state: &tables::Context<P>, held_on: &[u64]) {
+    /// A refusal is logged, and the close goes on. Where `within` is given (the reset's settle),
+    /// each read of the table waits for its lock at most what it answers: false where one did not
+    /// take it by then.
+    fn release_events(
+        &self,
+        device: &P::Device,
+        state: &tables::Context<P>,
+        held_on: &[u64],
+        within: Option<&dyn Fn() -> std::time::Duration>,
+    ) -> bool {
         let context = state.id;
         let mut plain = 0usize;
-        state.for_each_live(|id, entry| match &entry.handle {
+        let read = state.for_each_live_within(within, |id, entry| match &entry.handle {
             ObjHandle::SharedEvent(_) if held_on.contains(&id) => {}
             ObjHandle::SharedEvent(event) => {
                 if let Err(raise) = refusing(|| event.set_signaled_value(u64::MAX)) {
@@ -4060,9 +4097,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             ObjHandle::Event(_) => plain += 1,
             _ => {}
         });
-        if plain == 0 {
-            return;
+        if !read {
+            return false;
         }
+        if plain == 0 {
+            return true;
+        }
+        let mut read = true;
         let signalled = refusing(|| {
             let queue =
                 (self.shared.release_queue).get_or_init(|| device.new_command_queue_unshared());
@@ -4073,13 +4114,16 @@ impl<P: Platform> GraphicsDecoder<P> {
                 return Ok(false);
             };
             let mut encoded = Ok(());
-            state.for_each_live(|_, entry| {
+            read = state.for_each_live_within(within, |_, entry| {
                 if let ObjHandle::Event(event) = &entry.handle
                     && encoded.is_ok()
                 {
                     encoded = cb.encode_signal(Some(EventRef::Event(event)), u64::MAX);
                 }
             });
+            if !read {
+                return Ok(true);
+            }
             encoded?;
             cb.commit(OnFault::Return)?;
             Ok(true)
@@ -4097,6 +4141,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                  close: {raise}"
             ),
         }
+        read
     }
 
     /// Lets go of `closed` on the close worker, through `let_go`, which calls its
@@ -4134,13 +4179,28 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// still deferred sets its event to its number ([`surface_cache::Caches`]). So a command
     /// buffer committed before the reset that waits on the GPU, or on the platform's thread, for
     /// a value nothing will set any more completes. The objects stay until the reset drops them,
-    /// which sets their events again.
-    pub(crate) fn release_waits_for_reset(&self, device: &P::Device) {
-        let states: Vec<Arc<Context<P>>> = self.shared.contexts.lock().values().cloned().collect();
+    /// which sets their events again. Each lock it takes, the contexts', each context's table's
+    /// and the caches', it waits for until `within`, the reset's bound left, answers none left
+    /// ([`taken_within`]): `Err` naming the first it did not take by then.
+    pub(crate) fn release_waits_for_reset(
+        &self,
+        device: &P::Device,
+        within: &dyn Fn() -> std::time::Duration,
+    ) -> Result<(), &'static str> {
+        let states: Vec<Arc<Context<P>>> =
+            match taken_within(within, |d| self.shared.contexts.try_lock_for(d)) {
+                Some(contexts) => contexts.values().cloned().collect(),
+                None => return Err("the decoder's contexts' lock"),
+            };
         for state in &states {
-            self.release_events(device, state, &[]);
+            if !self.release_events(device, state, &[], Some(within)) {
+                return Err("a context's table's lock");
+            }
         }
-        self.surface_caches.release_deferred_waits();
+        match self.surface_caches.release_deferred_waits(within) {
+            true => Ok(()),
+            false => Err("the device caches' lock"),
+        }
     }
 
     /// The device's reset (`reims_vgpu_graphics::Host::device_reset`): every context's objects dropped

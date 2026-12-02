@@ -124,20 +124,24 @@ hot-unplug, and their RAM is a shared mapping, which KSM does not merge.
   tables' destroys, and the release runs the window table's and, where it drops the last of its
   closures, the device table's ("Callback tables and their destroys"); no other function calls
   back.
-- **Waiting.** No function waits for the display thread or the main thread, and none but the
-  release of the process's last graphics device and `rvg_quiesce_for_exit` waits for the device's
-  threads: the release waits for them at most 5 s, and the quiesce at most its bound ("The
-  process's exit"). A STATUS write of 0 and `rvg_graphics_device_reset` wait for the command the
-  device's control thread is taking, and for a take of a queue's ring or a post onto one under
-  way, none of which waits for anything of the host's. Then they wait, at most 30 s, until every
-  command buffer committed to the host's GPU before them has completed and run its completed
-  handlers, on the platform's threads, so none of the guest's work from before the reset writes
-  the guest's memory after it, as a GPU's reset stops its DMA: a `raise_interrupt` there must not
-  wait for a lock the host holds around them (section 5, "The locks around `raise_interrupt`").
-  A GPU still running that work after 30 s is one no driver recovered, and the process ends
-  ("Deaths"). `rvg_graphics_device_read_display` and `_read_display_at`
-  wait for their own draw on the GPU, on a queue of its own, and one read of each display runs at
-  a time.
+- **Waiting.** No function waits for the display thread or the main thread, and none but the release
+  of the process's last graphics device and `rvg_quiesce_for_exit` waits for the device's threads:
+  the release waits for them at most 5 s, and the quiesce at most its bound ("The process's exit").
+  A STATUS write of 0 and `rvg_graphics_device_reset` wait for the command the device's control
+  thread is taking, and for a take of a queue's ring or a post onto one under way, none of which
+  waits for anything of the host's. Then they wait, at most 30 s, until every command buffer
+  committed to the host's GPU before them has completed and run its completed handlers, on the
+  platform's threads, so none of the guest's work from before the reset writes the guest's memory
+  after it, as a GPU's reset stops its DMA, and for the decoder's locks that wait takes, which the
+  library may hold around a `raise_interrupt`: so no `raise_interrupt` may wait for a lock the host
+  holds around them (section 5, "The locks around `raise_interrupt`"). A GPU still running that work
+  after 30 s, or one of those locks still held then, is one no driver recovered, and the process
+  ends ("Deaths"). Called inside `raise_interrupt`, they wait for none of that work, which may then
+  write the guest's memory after they return, the one case without that wait: the raise's thread may
+  hold those locks, and the work it raises for began before the reset and ends only once they
+  return. QEMU's `raise_interrupt` does neither. `rvg_graphics_device_read_display` and
+  `_read_display_at` wait for their own draw on the GPU, on a queue of its own, and one read of each
+  display runs at a time.
 
 ### What may be called inside a callback
 
@@ -162,9 +166,9 @@ then `abort()`, for:
   [accuracy-ledger.md](accuracy-ledger.md)). What the platform has not built, or what rt refuses,
   is answered as Metal's call answers where it fails, and counted, never a death;
 - a reset (a STATUS write of 0 or `rvg_graphics_device_reset`) whose GPU work committed before it
-  has not completed 30 s on: a GPU no driver recovered, since the drivers end hung work well
-  within that as a lost device, whose command buffers the platform then completes, failed
-  ("Thread safety", "Waiting").
+  has not completed 30 s on, or that has not taken the decoder's locks its wait takes by then: a
+  GPU no driver recovered, since the drivers end hung work well within that as a lost device,
+  whose command buffers the platform then completes, failed ("Thread safety", "Waiting").
 
 Every export is `extern "C"`: nothing unwinds out of one into the host
 (`crates/reims-vgpu-c/src/ffi.rs`).
@@ -456,10 +460,10 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 | `rvg_write_counts` | never | nothing |
 | `rvg_graphics_device_region` | never | nothing |
 | `rvg_graphics_device_mmio_read` | never | nothing |
-| `rvg_graphics_device_mmio_write_taking` | `raise_interrupt`, for a doorbell answered on the calling thread; `route_doorbell` and `route_doorbell_page`, dropping routes, for a STATUS write of 0, and `route_doorbell_page`, dropping a page's routes, for a `DOORBELL_PAGE_BIND` write that binds the page to another context | a STATUS write of 0: the command the control thread is taking, then the GPU work committed before it, at most 30 s, past which the process ends (section 1, "Waiting"); a `DOORBELL_PAGE_BIND` write: the queues' table, held elsewhere |
+| `rvg_graphics_device_mmio_write_taking` | `raise_interrupt`, for a doorbell answered on the calling thread; `route_doorbell` and `route_doorbell_page`, dropping routes, for a STATUS write of 0, and `route_doorbell_page`, dropping a page's routes, for a `DOORBELL_PAGE_BIND` write that binds the page to another context | a STATUS write of 0: the command the control thread is taking, then the GPU work committed before it and the decoder's locks that wait takes, at most 30 s, past which the process ends; inside `raise_interrupt` none of that, so that work may write the guest's memory after it returns (section 1, "Waiting"); a `DOORBELL_PAGE_BIND` write: the queues' table, held elsewhere |
 | `rvg_graphics_device_doorbell_write` | `raise_interrupt`, for a doorbell answered on the calling thread | the queues' table, held elsewhere |
 | `rvg_graphics_device_set_doorbell` | never | nothing |
-| `rvg_graphics_device_reset` | `route_doorbell` and `route_doorbell_page`, dropping routes | the command the control thread is taking, and a ring's take or post under way; then the GPU work committed before it, at most 30 s, past which the process ends (section 1, "Waiting"). QEMU calls it in its reset of the device, under the BQL, so that is the BQL's hold: the time the GPU takes to finish what the guest committed before the reset, and 30 s at worst, only on a GPU no driver recovered. 30 s is past every driver's watchdog: amdgpu ends a job at 2 s (`lockup_timeout`'s default), and i915's last resort, its heartbeat's reset of the engine, comes at most 25 s after work hangs (a pulse at the next 2.5 s tick, raised one level a tick to the highest three ticks later, then twice the engine's 7.5 s preempt timeout, read from `intel_engine_heartbeat.c`) |
+| `rvg_graphics_device_reset` | `route_doorbell` and `route_doorbell_page`, dropping routes | the command the control thread is taking, and a ring's take or post under way; then the GPU work committed before it and the decoder's locks that wait takes, at most 30 s, past which the process ends; inside `raise_interrupt`, the one reset without that wait, none of that, so that work may write the guest's memory after it returns, and QEMU's `raise_interrupt` never resets the device (section 1, "Waiting"). QEMU calls it in its reset of the device, under the BQL, so that is the BQL's hold: the time the GPU takes to finish what the guest committed before the reset, and 30 s at worst, only on a GPU no driver recovered. 30 s is past every driver's watchdog: amdgpu ends a job at 2 s (`lockup_timeout`'s default), and i915's last resort, its heartbeat's reset of the engine, comes at most 25 s after work hangs (a pulse at the next 2.5 s tick, raised one level a tick to the highest three ticks later, then twice the engine's 7.5 s preempt timeout, read from `intel_engine_heartbeat.c`) |
 | `rvg_graphics_device_read_display` | never | its draw on the GPU |
 | `rvg_graphics_device_cursor_position` | never | nothing |
 | `rvg_graphics_device_read_display_at` | never | its draw on the GPU |
@@ -492,16 +496,18 @@ A queue's worker, the display thread among them, has core's `WORKER_STACK`, 512 
 
 ### The locks around `raise_interrupt`
 
-The device's callbacks may wait for a lock the host holds while it calls the device (QEMU's BQL):
-no function of the device waits for its threads, but the release of the process's last device,
-which waits for them at most 5 s (section 1, "The process's exit"), and the library calls them with
-no lock held that one of its functions waits for, directly or through a thread of the library's.
-The exception is `raise_interrupt` on the platform's thread that runs a command buffer's
-completed handler: a STATUS write of 0 and `rvg_graphics_device_reset` wait for those handlers
-(section 1, "Waiting"), so it must not wait for a lock the host holds around them. QEMU's waits
-for none: it writes the vector's irqfd, or takes the vector's `msi_lock`, which the vector's mask
-and unmask hold under the BQL and which waits for nothing else, for WHPX's request, or schedules
-a bottom half (`reims_graphics_pci_raise_interrupt_cb`). `raise_interrupt` may run under these:
+The device's callbacks may wait for a lock the host holds while it calls the device (QEMU's BQL): no
+function of the device waits for its threads, but the release of the process's last device, which
+waits for them at most 5 s (section 1, "The process's exit"), and the library calls them with no
+lock held that one of its functions waits for, directly or through a thread of the library's. The
+exception is `raise_interrupt` on every thread, around a STATUS write of 0 and
+`rvg_graphics_device_reset`: they wait for the platform's threads that run command buffers'
+completed handlers, and take the decoder's locks below, which the library may hold around a raise
+(section 1, "Waiting"), so `raise_interrupt` must not wait for a lock the host holds around them.
+QEMU's waits for none: it writes the vector's irqfd, or takes the vector's `msi_lock`, which the
+vector's mask and unmask hold under the BQL and which waits for nothing else, for WHPX's request, or
+schedules a bottom half (`reims_graphics_pci_raise_interrupt_cb`). `raise_interrupt` may run under
+these:
 - a command queue's claim on its next message, on the queue's service thread and inside
   `rvg_graphics_device_mmio_write_taking`;
 - there, at a command buffer's `CB_SUBMITTED` answered on the calling thread, the decoder's
@@ -513,13 +519,16 @@ a bottom half (`reims_graphics_pci_raise_interrupt_cb`). `raise_interrupt` may r
   its output's device caches, at the decode's completion posted as the decode is done;
 - the presents' queue, at a present answered at once with no window.
 
-No function of the device takes any of them, and `_mmio_write_taking` only tries the claim and the
-decoder's locks. Besides the completed handlers' above, the exception is `raise_interrupt` inside
-`rvg_graphics_device_mmio_write_taking`, on the calling thread: it must not wait for a lock the
-host holds while it calls that function. A control-ring download answered there raises with no
-lock of the library's held. `rvg_graphics_device_read_display` takes none of them either: the host
-may call it holding its lock, though QEMU calls it on a thread of its pool, so the GPU time is not
-spent under the BQL.
+No function of the device takes any of them, but a STATUS write of 0 and
+`rvg_graphics_device_reset`, whose wait for the GPU work takes the decoder's contexts' lock, each
+context's table read and the decoder's lock (its device caches'), each within its 30 s; made inside
+`raise_interrupt` they take none, as they wait for no GPU work there. `_mmio_write_taking` only
+tries the claim and the decoder's locks. Besides the resets' above, the exception is
+`raise_interrupt` inside `rvg_graphics_device_mmio_write_taking`, on the calling thread: it must not
+wait for a lock the host holds while it calls that function. A control-ring download answered there
+raises with no lock of the library's held. `rvg_graphics_device_read_display` takes none of them
+either: the host may call it holding its lock, though QEMU calls it on a thread of its pool, so the
+GPU time is not spent under the BQL.
 
 ### The display thread
 

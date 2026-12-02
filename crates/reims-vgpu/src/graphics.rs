@@ -1133,6 +1133,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 icbs: Arc::default(),
                 pages_buffers: Arc::default(),
                 reset_gate,
+                platform: Arc::clone(&platform),
+                #[cfg(test)]
+                settles_begun: AtomicUsize::new(0),
                 inline_walk_max: AtomicUsize::new(INLINE_WALK_MAX),
                 inline_walk_alone_max: AtomicUsize::new(INLINE_WALK_ALONE_MAX),
                 shared_pool: pool_ledger,
@@ -1644,6 +1647,11 @@ struct GraphicsControl<P: ApiPlatform> {
     /// own messages are carried out in order with the reset: the device tells the host of it, on
     /// its control thread, once every message a lane began before it has returned.
     reset_gate: Arc<RwLock<()>>,
+    /// The platform, whose clock times the reset's settle ([`Self::settle_for_reset`]).
+    platform: Arc<P>,
+    /// The resets' settles begun (for the tests).
+    #[cfg(test)]
+    settles_begun: AtomicUsize,
     /// The longest `COMMAND_BUFFER` message, in bytes, carried out on its queue's service thread
     /// where it would wait for nothing ([`Self::carry_out`]): [`INLINE_WALK_MAX`]; the tests that
     /// hold a walk to stand for a long one set it to 0, as a long buffer goes to its lane.
@@ -2378,37 +2386,49 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     }
 
     /// The device's reset, on the thread that resets it, before the reset returns
-    /// (`Host::reset_settles`): every event the guest's command buffers could wait for is set
-    /// past every value ([`GraphicsDecoder::release_waits_for_reset`]), then it waits, at most
-    /// [`RESET_SETTLE_BOUND`], until every command buffer committed before then has completed and
-    /// run its completed handlers ([`GpuDevice::settle`]): so none of the guest's work begun on
-    /// the GPU before the reset writes the guest's memory after it, as a GPU's reset stops its
-    /// DMA. The reset that drops the guest's objects comes on the control thread
-    /// ([`Self::reset`]), before this or after it; this waits for no thread of the device's, as
-    /// the host may hold a lock around the reset that one of them waits for (QEMU's BQL). Its
-    /// time and how many command buffers it waited for are logged. A GPU that has not run them
-    /// past the bound is one no driver recovered: the process ends there, naming the oldest.
+    /// (`Host::reset_settles`, which a reset made inside the device's raise does not ask for):
+    /// every event the guest's command buffers could wait for is set past every value
+    /// ([`GraphicsDecoder::release_waits_for_reset`]), then it waits until every command buffer
+    /// committed before then has completed and run its completed handlers
+    /// ([`GpuDevice::settle`]): so none of the guest's work begun on the GPU before the reset
+    /// writes the guest's memory after it, as a GPU's reset stops its DMA. The reset that drops
+    /// the guest's objects comes on the control thread ([`Self::reset`]), before this or after
+    /// it; this waits for no thread of the device's, as the host may hold a lock around the reset
+    /// that one of them waits for (QEMU's BQL). Its time and how many command buffers it waited
+    /// for are logged. Its every wait is within [`RESET_SETTLE_BOUND`] of its start, on the
+    /// platform's clock, the decoder's locks it takes among them: a GPU that has not run that
+    /// work by then, or a lock held that long, is one no driver recovered, and the process ends
+    /// there, naming the oldest command buffer or the lock.
     fn settle_for_reset(&self) {
         entry::run(|_| {
             let began = reims_vgpu_graphics::trip::now_ns();
-            self.decoder().release_waits_for_reset(&self.device);
-            match self.device.settle(RESET_SETTLE_BOUND) {
+            let clock = self.platform.clock();
+            let start = clock.now_mono();
+            let left = || {
+                RESET_SETTLE_BOUND.saturating_sub(clock.now_mono().saturating_duration_since(start))
+            };
+            #[cfg(test)]
+            self.settles_begun.fetch_add(1, Ordering::SeqCst);
+            let settled = (self.decoder().release_waits_for_reset(&self.device, &left))
+                .map_err(|lock| format!("{lock} was not taken"))
+                .and_then(|()| {
+                    (self.device.settle(left())).map_err(|left| {
+                        format!("the GPU had not run the work committed before the reset: {left}")
+                    })
+                });
+            match settled {
                 Ok(waited) => log::info!(
                     target: "reims_vgpu::graphics",
                     "the device's reset waited {:.1} ms for the {waited} command buffers committed \
                      to the GPU before it",
                     reims_vgpu_graphics::trip::now_ns().saturating_sub(began) as f64 / 1e6
                 ),
-                Err(left) => reims_vgpu_vulkan::core::raise::death::fatal_with_detail(
+                Err(why) => reims_vgpu_vulkan::core::raise::death::fatal_with_detail(
                     reims_vgpu_vulkan::core::raise::death::DeathId::Platform {
                         kind: reims_vgpu_vulkan::core::raise::death::DeathKind::Abort,
                         call: "the device's reset",
                     },
-                    &format!(
-                        "the GPU had not run the work committed before the reset after {:?}: \
-                         {left}",
-                        RESET_SETTLE_BOUND
-                    ),
+                    &format!("after {RESET_SETTLE_BOUND:?}, {why}"),
                 ),
             }
         });

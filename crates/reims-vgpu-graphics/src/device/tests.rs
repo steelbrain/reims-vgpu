@@ -605,10 +605,12 @@ fn present_surface_asks_the_host_and_answers_its_word() {
 }
 
 /// A host whose interrupt resets the device, as a host's `raise_interrupt` may (it may call the
-/// device), and which answers a present at once, inside [`Host::present_surface`].
+/// device), and which answers a present at once, inside [`Host::present_surface`]; it counts the
+/// settles the device's resets ask of it ([`Host::reset_settles`]).
 struct ResettingHost {
     shared: Arc<OnceLock<Weak<Shared>>>,
     resets: Arc<AtomicU32>,
+    settles: Arc<AtomicU32>,
 }
 
 impl Host for ResettingHost {
@@ -617,6 +619,9 @@ impl Host for ResettingHost {
             shared.reset();
             self.resets.fetch_add(1, Ordering::SeqCst);
         }
+    }
+    fn reset_settles(&self) {
+        self.settles.fetch_add(1, Ordering::SeqCst);
     }
     fn present_surface(
         &self,
@@ -638,6 +643,7 @@ fn a_present_answered_at_once_raises_with_no_lock_held() {
     let mut rig = Rig::with_host(Box::new(ResettingHost {
         shared: Arc::clone(&shared),
         resets: Arc::clone(&resets),
+        settles: Arc::default(),
     }));
     shared.set(Arc::downgrade(&rig.device.shared)).unwrap();
     rig.start();
@@ -653,6 +659,37 @@ fn a_present_answered_at_once_raises_with_no_lock_held() {
         rig.device.mmio_read(RGFX_REG_STATUS.into()),
         RGFX_STATUS_RESET
     );
+}
+
+/// A reset made inside the device's raise asks the host for no settle ([`Host::reset_settles`]):
+/// the host may hold around its raise what its settle takes, and the work the raise is part of
+/// began before the reset and ends only once the reset returns. A reset made outside one, the
+/// host's and the guest's `STATUS` 0, asks for it, once each
+#[test]
+fn a_reset_inside_a_raise_asks_for_no_settle() {
+    let shared = Arc::new(OnceLock::new());
+    let resets = Arc::new(AtomicU32::new(0));
+    let settles = Arc::new(AtomicU32::new(0));
+    let mut rig = Rig::with_host(Box::new(ResettingHost {
+        shared: Arc::clone(&shared),
+        resets: Arc::clone(&resets),
+        settles: Arc::clone(&settles),
+    }));
+    shared.set(Arc::downgrade(&rig.device.shared)).unwrap();
+    rig.start();
+    rig.arm();
+    rig.send(present_surface(0, HELD_SURFACE));
+    eventually(|| resets.load(Ordering::SeqCst) != 0);
+    assert_eq!(resets.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        settles.load(Ordering::SeqCst),
+        0,
+        "the reset inside the raise asked for a settle"
+    );
+    rig.device.reset();
+    assert_eq!(settles.load(Ordering::SeqCst), 1);
+    rig.device.mmio_write(RGFX_REG_STATUS.into(), 0);
+    assert_eq!(settles.load(Ordering::SeqCst), 2);
 }
 
 /// The registers read as the wire says, and `STATUS` follows the guest's writes
