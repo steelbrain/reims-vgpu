@@ -2319,6 +2319,45 @@ impl<P: Platform> SurfaceViews<P> {
         Some(pages)
     }
 
+    /// The host's mapping of the first `length` bytes `runs` hold, in order, as
+    /// [`Self::host_pages_in_order`] maps every byte of them: each run walked only as far as
+    /// those bytes reach, so a run past them costs nothing. `None` where the host has no mapping
+    /// of the guest's RAM, a byte of those lies outside it, the runs hold fewer, or `length` is
+    /// more than the guest RAM the memory map holds, which only runs that name the same RAM again
+    /// and again can hold.
+    pub(crate) fn host_pages_through(
+        &self,
+        runs: &[RgfxPageRun],
+        length: u64,
+    ) -> Option<Vec<(HostPtr, u64)>> {
+        let (memory, _) = self.memory.as_ref()?;
+        let ram =
+            (memory.ranges().iter()).fold(0u64, |sum, r| sum.saturating_add(r.physical_length));
+        if length > ram {
+            return None;
+        }
+        let mut pages = Vec::new();
+        let mut left = length;
+        for r in runs {
+            if left == 0 {
+                break;
+            }
+            let end = r.address.checked_add(r.length)?;
+            let mut at = r.address;
+            while at < end && left > 0 {
+                let bytes = (GUEST_PAGE - at % GUEST_PAGE).min(end - at).min(left);
+                let host = memory.virtual_address_for_physical(at, bytes);
+                if host.is_null() {
+                    return None;
+                }
+                pages.push((host, bytes));
+                at += bytes;
+                left -= bytes;
+            }
+        }
+        (left == 0).then_some(pages)
+    }
+
     /// The block at `offset` went (its `BLOCK_RELEASE`): its view goes once the buffers over it
     /// and the cache have let it go, a pages block's view of at most [`CACHED_PAGES_BYTES`] into
     /// the cache where it is not there already (the module doc), its bounds kept with `vm`'s
@@ -6386,6 +6425,32 @@ pub(super) mod tests {
         assert_eq!(
             dec.surface_pages(&device, &m, &runs, 0),
             RGFX_STATUS_REFUSED
+        );
+    }
+
+    /// A `VT_MESSAGE`'s bytes (`guest_bytes`) are the first `length` bytes its runs hold, read
+    /// no further: a run after them that the memory map does not hold, here one near 2^63 bytes
+    /// long, is not walked, and the bytes are the first run's. A `length` past the guest's RAM,
+    /// which only runs that name the RAM again and again hold, is refused before anything is read
+    #[test]
+    fn a_vt_message_s_bytes_are_read_no_further_than_its_length() {
+        let r = rig(4);
+        let ram = 4 * r.page;
+        assert!(r.ram.write(RAM, b"message"));
+        let far = [(RAM, ram), (RAM, 1 << 62)];
+        assert_eq!(r.dec.guest_bytes(&far, 7).as_deref(), Some(&b"message"[..]));
+        let again = vec![(RAM, ram); 64];
+        let once = r.dec.guest_bytes(&again, ram).map(|b| b.len());
+        assert_eq!(once, Some(usize::try_from(ram).unwrap()), "the RAM once");
+        assert_eq!(
+            r.dec.guest_bytes(&again, ram + 1),
+            None,
+            "past the guest's RAM"
+        );
+        assert_eq!(
+            r.dec.guest_bytes(&again, 64 * ram),
+            None,
+            "the RAM 64 times"
         );
     }
 }

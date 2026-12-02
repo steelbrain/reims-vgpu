@@ -3823,33 +3823,33 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The first `length` bytes the guest RAM runs `runs` hold, `(address, length)` in order, as
-    /// the host's mapping of the guest's RAM reads them now: a `VT_MESSAGE`'s message. `None`
-    /// where the host has no mapping of the guest's RAM, a byte of them lies outside it, or the
-    /// runs hold fewer bytes.
+    /// the host's mapping of the guest's RAM reads them now: a `VT_MESSAGE`'s message, or a lent
+    /// surface's run table. The runs are walked only as far as those bytes reach. `None` where the
+    /// host has no mapping of the guest's RAM, a byte of those lies outside it, the runs hold
+    /// fewer, or `length` is more than the guest RAM the memory map holds, which only runs that
+    /// name the same RAM again and again hold: nothing is read or held for it
+    /// ([`surface_pages::SurfaceViews::host_pages_through`]).
     pub(crate) fn guest_bytes(&self, runs: &[(u64, u64)], length: u64) -> Option<Vec<u8>> {
         let runs: Vec<RgfxPageRun> = runs
             .iter()
             .map(|&(address, length)| RgfxPageRun { address, length })
             .collect();
-        use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
+        use reims_vgpu_vulkan::core::num::ToUsize as _;
         let pages = self
             .shared
             .surface_views
             .lock()
-            .host_pages_in_order(&runs)?;
+            .host_pages_through(&runs, length)?;
+        // The pages hold `length` bytes of the guest's RAM, so `length` is no more than it.
         let mut bytes = Vec::with_capacity(length.to_usize());
         for (host, n) in pages {
-            let left = length.to_usize().saturating_sub(bytes.len());
-            if left == 0 {
-                break;
-            }
-            let n = n.to_usize().min(left);
+            let n = n.to_usize();
             // SAFETY: `n` bytes of the host's mapping of the guest's RAM, which the memory map's
             // lease keeps mapped for the device's life; the guest may write them as they are
             // read, which gives it back garbage, as a write of its own message would.
             bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(host.as_ptr::<u8>(), n) });
         }
-        (bytes.len().to_u64() == length).then_some(bytes)
+        Some(bytes)
     }
 
     /// The decoder's views of guest RAM, as VideoToolbox's paravirtual decoders make them of the
