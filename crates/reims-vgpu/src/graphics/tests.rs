@@ -21,6 +21,7 @@ mod displays;
 mod full_ring;
 mod prepass;
 mod reset_chain;
+mod reset_walks;
 mod settle;
 mod stage;
 mod trail;
@@ -4503,9 +4504,10 @@ fn a_close_during_a_walk_holds_up_nothing_on_ring_0() {
 }
 
 /// A reset while a command buffer's walk is in flight comes after the walk, as one under a lock
-/// over the decoder would: the device's reset ends the walk's queue at once, but the decoder's
-/// reset waits for the walk, which names its objects and commits, and then drops every object,
-/// none outliving it. Nothing of the buffer reaches the guest after the reset.
+/// over the decoder would: the device's reset ends the walk's queue at once, but returns only
+/// once the walk has ended (the host's settle waits for the walks begun before it), and the
+/// decoder's reset waits for the walk too, which names its objects and commits, and then drops
+/// every object, none outliving it. Nothing of the buffer reaches the guest after the reset.
 #[test]
 fn a_reset_during_a_walk_comes_after_it() {
     let raised = Arc::new(AtomicU32::new(0));
@@ -4529,21 +4531,31 @@ fn a_reset_during_a_walk_comes_after_it() {
     assert!(gate.reached(), "the walk did not start");
     let commits = platform.call_log().count("commit");
     let held = platform.world().committed().len();
-    device.reset();
-    // The decoder's reset, on the control thread, waits for the walk.
+    let device = Arc::new(device);
+    let resetter = Arc::clone(&device);
+    let reset = std::thread::Builder::new()
+        .name("host".into())
+        .spawn(move || resetter.reset())
+        .unwrap();
+    // The host's settle and the decoder's reset, on the control thread, wait for the walk.
     std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !reset.is_finished(),
+        "the reset returned before the walk ended"
+    );
     assert_eq!(
         device.decoder_object_count(),
         2,
         "the reset dropped the walk's objects before the walk ended"
     );
     gate.open();
-    eventually(|| device.decoder_object_count() == 0);
-    assert_eq!(device.decoder_object_count(), 0, "the reset left objects");
+    reset.join().unwrap();
     assert!(
         platform.call_log().count("commit") > commits,
-        "the walk was not committed before the reset"
+        "the walk was not committed before the reset returned"
     );
+    eventually(|| device.decoder_object_count() == 0);
+    assert_eq!(device.decoder_object_count(), 0, "the reset left objects");
     // The fake logs a commit before it holds the buffer as committed: wait for the buffer itself,
     // so that its completion runs before the ring is read.
     committed(&platform, held + 1);

@@ -1305,7 +1305,8 @@ impl<P: Platform> Decoders<P> {
 
     /// A reset of the device is under way: every wait for another queue's buffers ends, and none
     /// waits until [`Self::reset_done`], so none holds up the reset, which waits for the work begun
-    /// before it ([`commit_order`]).
+    /// before it ([`commit_order`]). The control thread's reset and the host's settle each tell of
+    /// one, and they nest: waits wait again once each has told of its end.
     pub(crate) fn resetting(&self) {
         self.0.commit_cancel.begin();
     }

@@ -2,12 +2,15 @@
 //! committed before the reset waits on the GPU, on another process's queue's surface timeline,
 //! for that queue's buffer whose walk is held as the reset comes: its dispatch waiting for its
 //! stage's fill outside the process, or for a pipeline still compiling. The control thread's
-//! reset cuts either wait short (`GpuDevice::reset_begins`, `Pending::resetting`), but here it
-//! waits behind a ring-0 message held in its platform call, as one waiting for the host's lock
-//! around the reset (QEMU's BQL) holds it. The reset ended the held walk's queue, so the settle
-//! sets that queue's timeline on the CPU to the value waited for (`surface_order`, "Nor across
-//! the device's reset"), the waiting buffer runs, and the reset returns with no time passed on
-//! the platform's clock: inside its bound.
+//! reset waits behind a ring-0 message held in its platform call, as one waiting for the host's
+//! lock around the reset (QEMU's BQL) holds it. The settle cuts either wait short itself
+//! (`GpuDevice::reset_begins`, `Pending::resetting`) and waits for the walk to end. The walk held
+//! in a fill ends with its dispatch refused and commits its buffer, whose completion signals the
+//! timeline: the settle waits for both buffers on the GPU. The walk held by a compile ends
+//! without a commit; the reset ended its queue, so the settle sets that queue's timeline on the
+//! CPU to the value waited for (`surface_order`, "Nor across the device's reset") and the waiting
+//! buffer runs. Either way the reset returns with no time passed on the platform's clock: inside
+//! its bound.
 
 use std::thread::JoinHandle;
 
@@ -185,9 +188,9 @@ fn reader_run(world: &World, platform: &FakePlatform, chain: &Chain) -> bool {
 
 /// A reset whose control thread is held returns inside its bound where a buffer committed before
 /// it waits on the GPU, on another process's queue's surface timeline, for that queue's buffer
-/// whose walk waits for its dispatch's stage fill outside the process: the settle sets the
-/// timeline (the module doc), and the fill, cancelled by the control thread's reset once it runs,
-/// was not waited for
+/// whose walk waits for its dispatch's stage fill outside the process: the settle cancels the
+/// fill, the walk ends and commits the writer's buffer, and the GPU runs it, then the reader's
+/// (the module doc)
 #[test]
 fn a_reset_with_its_control_thread_held_releases_a_wait_for_a_walk_held_in_a_stage_fill() {
     let (device, platform, mut guest, mut writer) = with_states(&[11]);
@@ -200,32 +203,36 @@ fn a_reset_with_its_control_thread_held_releases_a_wait_for_a_walk_held_in_a_sta
             "the writer's dispatch did not wait for its stage's fill"
         );
     });
-    let set = reader_run(world, &platform, &chain);
+    assert!(
+        eventually(|| world.stages().cancels() == 1),
+        "the settle did not cancel the fill"
+    );
+    let writer_cb = committed(&platform, 2)
+        .into_iter()
+        .find(|&cb| cb != chain.reader)
+        .expect("the writer's buffer");
+    for cb in [writer_cb, chain.reader] {
+        assert!(world.complete(cb, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller));
+    }
+    if !eventually(|| chain.reset.is_finished()) {
+        world.clock.advance(RESET_SETTLE_BOUND);
+    }
     assert_eq!(
         chain.reset.join().unwrap(),
         Ok(()),
         "the reset's settle waited past its bound for a buffer that waits on a walk held in a \
          stage fill"
     );
-    assert!(set, "the settle did not set the writer's timeline");
-    assert_eq!(
-        world.stages().cancels(),
-        0,
-        "the fill was cancelled before the settle"
-    );
     chain.held.open();
     reset_done(&chain.device);
-    assert!(
-        eventually(|| world.stages().cancels() == 1),
-        "the control thread's reset did not cancel the fill"
-    );
     world.complete_all(CompleteOn::Caller);
 }
 
 /// A reset whose control thread is held returns inside its bound where a buffer committed before
 /// it waits on the GPU, on another process's queue's surface timeline, for that queue's buffer
 /// whose walk waits for a pipeline it names whose create was answered and whose finish is slow:
-/// the settle sets the timeline (the module doc), and the compile was not waited for
+/// the settle cuts the walk's wait short and sets the timeline (the module doc), and the compile
+/// itself was not waited for
 #[test]
 fn a_reset_with_its_control_thread_held_releases_a_wait_for_a_walk_held_by_a_compile() {
     let (device, platform, mut guest, mut writer) = with_states(&[]);
@@ -257,6 +264,9 @@ fn a_reset_with_its_control_thread_held_releases_a_wait_for_a_walk_held_by_a_com
         );
     });
     let set = reader_run(world, &platform, &chain);
+    if !eventually(|| chain.reset.is_finished()) {
+        world.clock.advance(RESET_SETTLE_BOUND);
+    }
     assert_eq!(
         chain.reset.join().unwrap(),
         Ok(()),

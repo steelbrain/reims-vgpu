@@ -1074,15 +1074,18 @@ unsafe fn set_doorbell(device: *mut RvgGraphicsDevice, doorbell: RawDoorbell) ->
 /// command until the guest writes 1, its rings are as new, the display keeps its scanout but has no
 /// cursor image or VBLANK, its panel is on, and the device drops every object the guest's processes
 /// made, on its control thread before it takes the guest's next command. Waits for the command the
-/// device is taking, and for a take of a queue's ring or a post onto one under way. Then it waits
-/// until every command buffer committed to the host's GPU before it has completed and run its
-/// completed handlers, so none of the guest's work from before the reset writes the guest's memory
-/// after this returns, as a GPU's reset stops its DMA: while that work completes, each command
-/// buffer within 30 s of the one before, and 10 min at most in all. It waits for no thread of the
-/// device's, and within 30 s for the locks of the library's it takes. Waiting 2 s on, it writes
-/// a line on stderr that it waits, and one once it is done (docs/api.md, "The reset's lines"). A
-/// GPU that completes none of that work for 30 s, or runs it past 10 min, or such a lock still held
-/// after 30 s, is one no driver recovered, and the process ends there. Called inside raise_interrupt, it is the one reset that waits for none of that work,
+/// device is taking, and for a take of a queue's ring or a post onto one under way. Then it waits,
+/// within 30 s, for each walk of a queue's command buffer begun before it to end, its work
+/// committed, and until every command buffer committed to the host's GPU before it has completed
+/// and run its completed handlers, so none of the guest's work from before the reset writes the
+/// guest's memory after this returns, as a GPU's reset stops its DMA: while that work completes,
+/// each command buffer within 30 s of the one before, and 10 min at most in all. Of the device's
+/// threads it waits only for those walks, which call back only raise_interrupt, and within 30 s
+/// for the locks of the library's it takes. Waiting 2 s on for the GPU, it writes a line on stderr
+/// that it waits, and one once it is done (docs/api.md, "The reset's lines"). A walk still running
+/// after 30 s, a GPU that completes none of that work for 30 s or runs it past 10 min, or such a
+/// lock still held after 30 s, is one no driver recovered, and the process ends there. Called
+/// inside raise_interrupt, it is the one reset that waits for none of that work,
 /// which may then write the guest's memory after it returns: the raise's thread may hold those
 /// locks, and the work it raises for began before the reset and ends only once this returns. QEMU's
 /// raise_interrupt never resets the device. Calls back: route_doorbell and route_doorbell_page, on

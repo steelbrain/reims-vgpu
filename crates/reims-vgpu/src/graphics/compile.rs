@@ -112,7 +112,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use reims_vgpu_graphics::icb::{
@@ -728,8 +728,9 @@ pub(crate) struct Pending {
     ids: Mutex<HashMap<u64, (bool, u64)>>,
     /// The creates begun so far: the next create's ticket's number.
     tickets: AtomicU64,
-    /// A reset begun ([`Self::resetting`]) and not yet carried out ([`Self::reset`]).
-    resetting: AtomicBool,
+    /// The resets begun ([`Self::resetting`]) and not yet carried out ([`Self::reset`]) or ended
+    /// ([`Self::resetting_ends`]): the control thread's and the host's settle's, which nest.
+    resetting: AtomicU32,
     /// Notified as each pending pipeline is done or cancelled, and at a reset.
     done: Condvar,
 }
@@ -766,23 +767,42 @@ impl Pending {
 
     /// The device's reset begins: every command buffer's wait on its lane ([`Self::wait_on_lane`])
     /// ends, and one that begins before the reset is carried out ([`Self::reset`]) ends at once,
-    /// so the lanes' jobs let go of the reset's gate with no compile waited for.
+    /// so the lanes' jobs let go of the reset's gate with no compile waited for. The host's settle
+    /// begins one too, which it ends itself ([`Self::resetting_ends`]): waits wait again once
+    /// each begun has been carried out or ended.
     pub(crate) fn resetting(&self) {
         let ids = self.ids.lock();
-        self.resetting.store(true, Ordering::Release);
+        self.resetting.fetch_add(1, Ordering::AcqRel);
         drop(ids);
         self.done.notify_all();
     }
 
     /// The device's reset: no pipeline pending is stored, a command buffer waiting on one goes on,
     /// and a compile begun before it, its ticket gone, neither stores its pipeline nor ends the
-    /// wait of one begun after it under the same id.
+    /// wait of one begun after it under the same id. It carries out the reset its
+    /// [`Self::resetting`] began.
     pub(crate) fn reset(&self) {
         let mut ids = self.ids.lock();
         ids.clear();
-        self.resetting.store(false, Ordering::Release);
+        self.ends_one();
         drop(ids);
         self.done.notify_all();
+    }
+
+    /// The host's settle that began a reset ([`Self::resetting`]) has ended it with nothing
+    /// forgotten: the pipelines pending stay so, for the control thread's reset to forget.
+    pub(crate) fn resetting_ends(&self) {
+        let ids = self.ids.lock();
+        self.ends_one();
+        drop(ids);
+        self.done.notify_all();
+    }
+
+    /// One reset begun ([`Self::resetting`]) has been carried out or ended, under the table's lock.
+    fn ends_one(&self) {
+        let ended =
+            (self.resetting).try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+        debug_assert!(ended.is_ok(), "a reset's end with none begun");
     }
 
     /// Whether `obj_id` is pending, cancelled or not: its newest create's compile, begun since the
@@ -838,7 +858,7 @@ impl Pending {
     /// cancelled, or the device's reset begins ([`Self::resetting`]).
     pub(crate) fn wait_on_lane(&self, named: &[u64]) {
         let mut ids = self.ids.lock();
-        while !self.resetting.load(Ordering::Acquire)
+        while self.resetting.load(Ordering::Acquire) == 0
             && named.iter().any(|&id| uncancelled(&ids, id))
         {
             self.done.wait(&mut ids);

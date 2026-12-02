@@ -122,7 +122,7 @@ use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
 use reims_vgpu_vulkan::core::num::ToU64;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::device::{GpuDevice, SettleBounds};
-use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
+use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline};
 use reims_vgpu_vulkan::core::platform::resource::Texture;
 use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd};
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
@@ -206,6 +206,7 @@ mod video_host;
 mod vt;
 #[cfg(any(target_os = "linux", windows))]
 mod vt_encode;
+mod walks;
 
 pub(crate) use video_choice::rt_graphics_video;
 
@@ -644,8 +645,9 @@ static ENDING: Mutex<Vec<Weak<dyn std::any::Any + Send + Sync>>> = Mutex::new(Ve
 /// threads, objects and GPU work to let go of the GPU device ([`GraphicsDevice::let_go_of_gpu`]).
 pub const LET_GO_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// How long the device's reset waits for the decoder's locks its settle takes, and for the guest's
-/// work committed to the GPU before it with none of that work completing
+/// How long the device's reset waits for the decoder's locks its settle takes and for the queue
+/// walks begun before it, which commit their work as they end, from its start; and for the
+/// guest's work committed to the GPU before it with none of that work completing
 /// (`GraphicsControl::settle_for_reset`): while the work completes, one command buffer within
 /// this of the one before, it waits on, at most [`RESET_SETTLE_MOST`] in all. A GPU that
 /// completes none of that work this long is one no driver recovered: the drivers end hung work
@@ -1166,6 +1168,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 icbs: Arc::default(),
                 pages_buffers: Arc::default(),
                 reset_gate,
+                walks: Arc::default(),
                 platform: Arc::clone(&platform),
                 #[cfg(test)]
                 settles_begun: AtomicUsize::new(0),
@@ -1686,7 +1689,12 @@ struct GraphicsControl<P: ApiPlatform> {
     /// own messages are carried out in order with the reset: the device tells the host of it, on
     /// its control thread, once every message a lane began before it has returned.
     reset_gate: Arc<RwLock<()>>,
-    /// The platform, whose clock times the reset's settle ([`Self::settle_for_reset`]).
+    /// The queues' command buffers walked and committed, from before each asks whether its poster
+    /// is stale to its end, as long as it holds the reset gate ([`Self::begin_command_buffer`]):
+    /// what the host's settle at the reset waits for ([`Self::settle_for_reset`]), as it cannot
+    /// take the gate.
+    walks: Arc<walks::Walks>,
+    /// The platform, whose clock times the settle's waits ([`Self::settle_for_reset`]).
     platform: Arc<P>,
     /// The resets' settles begun (for the tests).
     #[cfg(test)]
@@ -1741,6 +1749,14 @@ const INLINE_WALK_ALONE_MAX: usize = 8192;
 /// ([`GraphicsDecoder::begin_taken`]), with its pre-pass where it hands one
 /// ([`GraphicsControl::hand_prepass`]) and where the thread meant its walk to go: what
 /// [`GraphicsControl::carry_out`] walks and closes.
+/// What a queue's `COMMAND_BUFFER` holds to the end of its work ([`GraphicsControl::carry_out`]):
+/// the reset gate, shared ([`GraphicsControl::reset_gate`]), and its place among the walks under
+/// way ([`GraphicsControl::walks`]).
+struct Carried {
+    _gate: ArcRwLockReadGuard<RawRwLock, ()>,
+    _walk: walks::Walk,
+}
+
 type BegunBuffer<P> = (
     RaiseResult<Result<Begun<P>, DecodeError>>,
     Option<Prepass<P>>,
@@ -2432,24 +2448,36 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     }
 
     /// The device's reset, on the thread that resets it, before the reset returns
-    /// (`Host::reset_settles`, which a reset made inside the device's raise does not ask for):
-    /// every event the guest's command buffers could wait for is set past every value, and each
-    /// surface timeline of a queue the reset ended to what they wait for of it
-    /// ([`GraphicsDecoder::release_waits_for_reset`]), then it waits until every command buffer
-    /// committed before then has completed and run its completed handlers ([`GpuDevice::settle`]):
-    /// so none of the guest's work begun on the GPU before the reset writes the guest's memory
-    /// after it, as a GPU's reset stops its DMA. The reset that drops the guest's objects comes on
-    /// the control thread ([`Self::reset`]), before this or after it; this waits for no thread of
-    /// the device's, as the host may hold a lock around the reset that one of them waits for
-    /// (QEMU's BQL). The decoder's locks it takes it waits for within [`RESET_SETTLE_BOUND`] of
+    /// (`Host::reset_settles`, which a reset made inside the device's raise does not ask for): so
+    /// none of the guest's work begun before the reset writes the guest's memory after it, as a
+    /// GPU's reset stops its DMA.
+    ///
+    /// - It first cuts short every wait the control thread's reset cuts short, as that one does:
+    ///   the waits for other queues' buffers and their events ([`Decoders::resetting`]), for a
+    ///   compile outside the process ([`GpuDevice::reset_begins`]), and for a pipeline still
+    ///   compiling ([`Pending::resetting`]). Every event the guest's command buffers could wait
+    ///   for is set past every value, and each surface timeline of a queue the reset ended to
+    ///   what they wait for of it ([`GraphicsDecoder::release_waits_for_reset`]).
+    /// - Then it waits for the queue walks begun before the reset to end ([`Self::walks`]), each
+    ///   having committed its work, and sets the events and timelines again, for those the walks
+    ///   made or waited for meanwhile.
+    /// - Then it waits until every command buffer committed before then has completed and run its
+    ///   completed handlers ([`GpuDevice::settle`]), and ends its cut-shorts, which nest with the
+    ///   control thread's reset's.
+    ///
+    /// The decoder's locks it takes and the walks it waits for within [`RESET_SETTLE_BOUND`] of
     /// its start, on the platform's clock. The GPU work it waits for while that work completes,
     /// each command buffer within [`RESET_SETTLE_BOUND`] of the one before, and
     /// [`RESET_SETTLE_MOST`] at most in all; [`RESET_NOTICE`] on, it says on stderr that it waits
     /// and for how many command buffers ([`RESET_WAITING`]), and once it has waited them out, that
-    /// it has ([`RESET_WAITED`]). Its time, how many command buffers it waited for and the longest
-    /// it waited with none completing are logged. A lock held past the bound, or a GPU that
-    /// completes none of that work for that long, or runs it past the most, is one no driver
-    /// recovered, and the process ends there, naming the lock or the oldest command buffer.
+    /// it has ([`RESET_WAITED`]). The reset that drops the guest's objects comes on the control
+    /// thread ([`Self::reset`]), before this or after it; this waits for no message of ring 0's
+    /// and for no other thread of the device's, as the host may hold a lock around the reset that
+    /// one of them waits for (QEMU's BQL, which ring 0's queue creates and destroys take). Its
+    /// time, how many walks and command buffers it waited for and the longest it waited with none
+    /// of those completing are logged. A lock held or a walk under way past the bound, or a GPU
+    /// that completes none of that work for that long, or runs it past the most, is one no driver
+    /// recovered, and the process ends there, naming the lock or the oldest walk or command buffer.
     fn settle_for_reset(&self) {
         entry::run(|_| {
             let began = reims_vgpu_graphics::trip::now_ns();
@@ -2458,6 +2486,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             let left = || {
                 RESET_SETTLE_BOUND.saturating_sub(clock.now_mono().saturating_duration_since(start))
             };
+            let until = Deadline::Mono(start.saturating_add(RESET_SETTLE_BOUND));
             #[cfg(test)]
             self.settles_begun.fetch_add(1, Ordering::SeqCst);
             let bounds = SettleBounds {
@@ -2466,24 +2495,40 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 notice: RESET_NOTICE,
             };
             let mut told = false;
-            let settled = (self.decoder().release_waits_for_reset(&self.device, &left))
-                .map_err(|lock| format!("after {RESET_SETTLE_BOUND:?}, {lock} was not taken"))
-                .and_then(|()| {
-                    let mut waiting = |left: usize| {
-                        told = true;
-                        self.say_reset(format!(
-                            "{RESET_WAITING}for the GPU work committed before it, {left} command \
-                             buffers, {} s on\n",
-                            RESET_NOTICE.as_secs()
-                        ));
-                    };
-                    (self.device.settle(bounds, &mut waiting)).map_err(|left| {
-                        format!("the GPU had not run the work committed before the reset: {left}")
-                    })
-                });
+            self.decoders.resetting();
+            self.device.reset_begins();
+            self.pending.resetting();
+            let decoder = self.decoder();
+            let release = || {
+                (decoder.release_waits_for_reset(&self.device, &left))
+                    .map_err(|lock| format!("after {RESET_SETTLE_BOUND:?}, {lock} was not taken"))
+            };
+            let mut walks_ns = 0;
+            let settled = release().and_then(|()| {
+                let walks = (self.walks.wait_begun_before(clock, until))
+                    .map_err(|why| format!("after {RESET_SETTLE_BOUND:?}, {why}"))?;
+                walks_ns = reims_vgpu_graphics::trip::now_ns().saturating_sub(began);
+                release()?;
+                let mut waiting = |left: usize| {
+                    told = true;
+                    self.say_reset(format!(
+                        "{RESET_WAITING}for the GPU work committed before it, {left} command \
+                         buffers, {} s on\n",
+                        RESET_NOTICE.as_secs()
+                    ));
+                };
+                let settled = (self.device.settle(bounds, &mut waiting)).map_err(|left| {
+                    format!("the GPU had not run the work committed before the reset: {left}")
+                })?;
+                Ok((walks, settled))
+            });
+            drop(decoder);
+            self.pending.resetting_ends();
+            self.device.reset_ends();
+            self.decoders.reset_done();
             let ms = reims_vgpu_graphics::trip::now_ns().saturating_sub(began) as f64 / 1e6;
             match settled {
-                Ok(settled) => {
+                Ok((walks, settled)) => {
                     if told {
                         self.say_reset(format!(
                             "{RESET_WAITED}{:.1} s for the GPU work committed before it\n",
@@ -2492,8 +2537,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     }
                     log::info!(
                         target: "reims_vgpu::graphics",
-                        "the device's reset waited {ms:.1} ms for the {} command buffers committed \
-                         to the GPU before it, {:.1} ms at most with none of them completing",
+                        "the device's reset waited {ms:.1} ms for the {walks} queue walks begun \
+                         before it ({:.1} ms) and the {} command buffers committed to the GPU \
+                         before it, {:.1} ms at most with none of them completing",
+                        walks_ns as f64 / 1e6,
                         settled.waited,
                         settled.quiet.as_secs_f64() * 1e3
                     );
@@ -3356,8 +3403,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         claim: Option<&mut QueueClaim<'_>>,
     ) {
         entry::run(|_| {
-            // Held to the end of the buffer's work, on its lane ([`Self::reset_gate`]).
-            let carried = self.reset_gate.read_arc();
+            // Held to the end of the buffer's work, on its lane ([`Self::reset_gate`]), and under
+            // way among the walks from before it asks whether its poster is stale, so the host's
+            // settle at the reset waits for every walk that found it not ([`Self::walks`]).
+            let (_, seqno, _) = message_identity(&message);
+            let carried = Carried {
+                _gate: self.reset_gate.read_arc(),
+                _walk: (self.walks).begin(poster.queue_obj_id().unwrap_or(0), seqno),
+            };
             // Of a queue the device's reset ended, which the decoder's reset dropped, or is to
             // drop: nothing of it is carried out, and nothing is owed.
             if poster.stale() {
@@ -3419,8 +3472,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// pre-pass then closed before the decoder lets go of anything ([`Prepass::close`]), stood in
     /// for where it was not carried out, and reported through `poster` as
     /// [`Self::handle_stage3`] reports a message, its failure posted in its turn too. The decoder
-    /// lets go of what the message holds, and `carried` of the reset gate, before the report,
-    /// which may wait for room on the ring.
+    /// lets go of what the message holds, and `carried` of the reset gate and of its place among
+    /// the walks under way, before the report, which may wait for room on the ring.
     ///
     /// A buffer walked in its turn ([`Begun::ordered`], one that holds a video encoder) whose
     /// turn is next is carried out here, on the queue's service thread, rather than on the lane:
@@ -3468,7 +3521,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         self: &Arc<Self>,
         decoder: GraphicsDecoder<P>,
         (begun, prepass, walk): BegunBuffer<P>,
-        carried: ArcRwLockReadGuard<RawRwLock, ()>,
+        carried: Carried,
         poster: CompletionPoster,
         message: Vec<u8>,
         claim: Option<&mut QueueClaim<'_>>,
