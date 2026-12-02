@@ -4,9 +4,10 @@
 //! **The screen.** The screen a window opens on is SDL's display of that ID (the host's screens
 //! are SDL's on Linux and Windows, `super::ui`), else SDL's primary display. Wayland lets no
 //! client place a windowed window: the compositor puts it where it likes, and only a borderless
-//! window is sure to be on its screen. SDL's answer to which screen a window is on is not used: on Wayland it names
-//! the first screen for a window the compositor shows on another. A window resized for a guest's
-//! mode fits the screen it opened on.
+//! window is sure to be on its screen. A window resized for a guest's mode fits the screen it
+//! opened on, not the one SDL answers the window is on: on Wayland SDL names the first screen for
+//! a window the compositor shows on another. On Windows, where SDL's answer is the window's
+//! monitor, a size the person gave is fitted in that screen's units (`fit_offered`).
 //!
 //! **Windowed**: decorated and resizable, centred on its screen where the window system lets it
 //! be placed (X11, Windows), its content shrunk to fit the screen's usable area less
@@ -77,8 +78,7 @@ pub(crate) fn frame_of(_shell: &Shell) -> Option<Frame> {
 
 /// What this side keeps of a window.
 pub(crate) struct State {
-    /// The screen it opened on: SDL's answer to which screen a window is on is not used (the
-    /// module doc).
+    /// The screen it opened on, which a resize for the guest's mode fits (the module doc).
     display: SDL_DisplayID,
     /// The question a close asks in the window, while it is open ([`ask`]).
     #[cfg(target_os = "linux")]
@@ -86,6 +86,10 @@ pub(crate) struct State {
     /// The shell's mark of the window as full screen, while SDL has it so.
     #[cfg(target_os = "windows")]
     full_screen: Option<super::super::windows::FullScreenMark>,
+    /// Where the window is and its content's size, in SDL's sizes, as last known ([`moved`],
+    /// [`resized`]): what a resize's end tells which edges the person moved by.
+    #[cfg(target_os = "windows")]
+    placed: Option<((i32, i32), (i32, i32))>,
 }
 
 /// A window's input: SDL's events, queued until the shell sends them (`super::input`).
@@ -229,6 +233,8 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
             question: None,
             #[cfg(target_os = "windows")]
             full_screen,
+            #[cfg(target_os = "windows")]
+            placed: place(sdl),
         },
     })
 }
@@ -243,32 +249,87 @@ pub(crate) fn follow(shell: &mut Shell, mode: (u16, u16), _taken: &[Frame]) {
     }
 }
 
-/// After the person's resize to `size`, makes the window the next smaller size whose pixels the
-/// guest is offered whole (`units::offered_size`): the image then fills the window, where a size
-/// between two leaves up to 15 columns and a row of black beside it. A maximized, full-screen or
-/// borderless window keeps the size the system gave it. On Windows alone: the person's drag runs
-/// in a loop of Windows' own, and its size events reach the UI thread once it is over, so the
-/// size set here follows the drag and never fights it.
+/// Where SDL's window `sdl` is and its content's size, in SDL's sizes; `None` where SDL answers
+/// neither.
 #[cfg(windows)]
-pub(crate) fn fit_offered(shell: &Shell, size: (i32, i32)) {
+fn place(sdl: *mut SDL_Window) -> Option<((i32, i32), (i32, i32))> {
+    let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
     // SAFETY: the window is SDL's, on this thread.
-    let (flags, display) = unsafe {
+    let known = unsafe {
+        SDL_GetWindowPosition(sdl, &raw mut x, &raw mut y)
+            && SDL_GetWindowSize(sdl, &raw mut w, &raw mut h)
+    };
+    known.then_some(((x, y), (w, h)))
+}
+
+/// The window moved. Where its content's size is still the one last known, the whole window
+/// moved, and where it is now is kept; where the size changed, the person moved an edge, and the
+/// place is left for the resize's own event ([`resized`]) to read the move from. On Windows alone.
+#[cfg(windows)]
+pub(crate) fn moved(shell: &mut Shell) {
+    let now = place(shell.sdl);
+    match (shell.os.placed, now) {
+        (Some((_, was)), Some((_, size))) if was != size => {}
+        _ => shell.os.placed = now,
+    }
+}
+
+/// The window's content was resized to `size`. Where the person resized it, its size is made the
+/// next smaller whose pixels the guest is offered whole ([`fit_offered`]). Answers whether it
+/// asked SDL for another size, whose own resize lays the window out. On Windows alone.
+#[cfg(windows)]
+pub(crate) fn resized(shell: &mut Shell, size: (i32, i32)) -> bool {
+    let was = shell.os.placed.map(|(position, _)| position);
+    shell.os.placed = place(shell.sdl);
+    !shell.follows_guest && fit_offered(shell, size, was)
+}
+
+/// After the person's resize to `size` from position `was` (SDL's sizes), makes the window the
+/// next smaller size whose pixels the guest is offered whole (`units::offered_size`): the image
+/// then fills the window, where a size between two leaves up to 15 columns and a row of black
+/// beside it. The edges the person dragged give up the difference, so a drag of the left or top
+/// edge keeps the right or bottom one where the person left it (`units::fitted_position`). A
+/// maximized, full-screen, borderless or arranged window (snapped to a side or a corner of its
+/// screen, `super::super::windows::is_arranged`) keeps the size the system gave it. The size is
+/// fitted in the units of the screen SDL says the window is on, its monitor on Windows. On Windows
+/// alone: the person's drag runs in a loop of Windows' own, and its size events reach the UI
+/// thread once it is over, so the size set here follows the drag and never fights it. Answers
+/// whether it asked SDL for another size.
+#[cfg(windows)]
+fn fit_offered(shell: &mut Shell, size: (i32, i32), was: Option<(i32, i32)>) -> bool {
+    // SAFETY: the window is SDL's, on this thread.
+    let (flags, display, arranged) = unsafe {
         (
             SDL_GetWindowFlags(shell.sdl),
             SDL_GetDisplayForWindow(shell.sdl),
+            super::super::windows::is_arranged(shell.sdl),
         )
     };
     if (flags & SDL_WINDOW_MAXIMIZED).0 != 0
         || (flags & SDL_WINDOW_FULLSCREEN).0 != 0
         || (flags & SDL_WINDOW_BORDERLESS).0 != 0
+        || arranged
     {
-        return;
+        return false;
     }
     let fitted = units::offered_size(size, units_of(display));
-    if fitted != size {
-        // SAFETY: as above.
-        unsafe { SDL_SetWindowSize(shell.sdl, fitted.0, fitted.1) };
+    if fitted == size {
+        return false;
     }
+    let position = shell.os.placed.map(|(position, _)| position);
+    let to = match (was, position) {
+        (Some(was), Some(position)) => Some(units::fitted_position(was, position, size, fitted)),
+        _ => position,
+    };
+    // SAFETY: the window is SDL's, on this thread.
+    unsafe {
+        SDL_SetWindowSize(shell.sdl, fitted.0, fitted.1);
+        if let Some(to) = to.filter(|&to| Some(to) != position) {
+            SDL_SetWindowPosition(shell.sdl, to.0, to.1);
+        }
+    }
+    shell.os.placed = to.map(|to| (to, fitted));
+    true
 }
 
 /// The window's size in points and its pixels per point: SDL's sizes of it in points and in

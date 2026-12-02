@@ -351,12 +351,20 @@ impl Shell {
                         self.window.title()
                     );
                 }
-                self.relayout();
-                // A size of the person's becomes the next the guest is offered whole.
+                // On Windows a size of the person's becomes the next the guest is offered whole
+                // first, and the window is laid out at that size, as SDL tells it.
                 #[cfg(windows)]
-                if !self.follows_guest {
-                    os::fit_offered(self, size);
+                let refitted = os::resized(self, size);
+                #[cfg(not(windows))]
+                let refitted = false;
+                if !refitted {
+                    self.relayout();
                 }
+                false
+            }
+            #[cfg(windows)]
+            k if k == SDL_EVENT_WINDOW_MOVED.0 => {
+                os::moved(self);
                 false
             }
             k if k == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED.0

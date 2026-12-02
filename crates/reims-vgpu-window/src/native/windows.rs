@@ -41,9 +41,15 @@
 //!   so until it hides at the display's end: Microsoft's documentation of the call says the
 //!   taskbar then goes to the bottom of the z-order while the window is active, and that taking
 //!   the mark away leaves the window to the shell's own detection.
+//! - **An arranged window** ([`is_arranged`]): one Windows snapped to a side or a corner of its
+//!   screen, or stretched to the screen's height, keeps the size Windows gave it, as a maximized
+//!   one does (`super::sdl_thread::sdl::fit_offered`). Windows tells it by `IsWindowArranged`,
+//!   which the window looks up in user32 as it first asks, so the process starts on a Windows
+//!   whose user32 has no such export, where no window counts as arranged.
 
 use std::ffi::c_void;
 use std::ptr::{NonNull, null, null_mut};
+use std::sync::OnceLock;
 
 use sdl3_sys::everything::{
     SDL_GetPointerProperty, SDL_GetWindowFlags, SDL_GetWindowProperties,
@@ -54,6 +60,7 @@ use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::Shell::TaskbarList;
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
@@ -75,6 +82,47 @@ pub(super) unsafe fn compositor_device(_window: *mut SDL_Window) -> Option<(u32,
 /// (`crate::winsys`).
 pub(super) fn window_system(_sink: Option<&dyn crate::FrameSink>) -> crate::winsys::Choice {
     crate::winsys::Choice::Sdls
+}
+
+/// `IsWindowArranged`'s signature, as Microsoft documents it in `winuser.h`.
+type IsWindowArranged = unsafe extern "system" fn(HWND) -> BOOL;
+
+/// Whether Windows has SDL's window `window` arranged (the module doc): false where user32 has no
+/// `IsWindowArranged`, or SDL names no window handle.
+///
+/// # Safety
+///
+/// On the UI thread, which made `window`, a window SDL has open.
+pub(super) unsafe fn is_arranged(window: *mut SDL_Window) -> bool {
+    static CALL: OnceLock<Option<IsWindowArranged>> = OnceLock::new();
+    let call = CALL.get_or_init(|| {
+        let user32: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+        // SAFETY: a NUL-terminated name; user32 is loaded in a process that made a window.
+        let module = unsafe { GetModuleHandleW(user32.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: the module just found and a NUL-terminated name.
+        let found = unsafe { GetProcAddress(module, c"IsWindowArranged".as_ptr().cast()) }?;
+        // SAFETY: user32's export of that name has the documented signature.
+        Some(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, IsWindowArranged>(found)
+        })
+    });
+    let Some(call) = *call else {
+        return false;
+    };
+    // SAFETY: SDL's window, on its thread (the caller's promise); the handle lives while SDL's
+    // window does.
+    let hwnd = unsafe {
+        SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window),
+            SDL_PROP_WINDOW_WIN32_HWND_POINTER,
+            null_mut(),
+        )
+    };
+    // SAFETY: the window's handle, on the thread that made it, or none.
+    !hwnd.is_null() && unsafe { call(hwnd) } != FALSE
 }
 
 /// `ITaskbarList2`'s interface ID, as the Windows SDK's `shobjidl.h` defines it (windows-sys has
