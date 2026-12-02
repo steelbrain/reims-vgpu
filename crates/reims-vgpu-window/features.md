@@ -848,7 +848,10 @@ runtime's own device. The switches above apply, and `resolution=` too.
   the host's arrow shows over the window, and a minimized window is
   restored and raised. Where the window draws no more (its GPU lost, or no
   swapchain), the question shows in SDL's message box instead: zenity's
-  where zenity is installed, else SDL's own X11 dialog. On Windows a task
+  where zenity is installed, else SDL's own X11 dialog. zenity's question
+  is a window of another process, which the window does not own, so the
+  display's end (the guest's own shutdown, the host's stop) ends it, as
+  Cancel, and none stays on the screen after the VM. On Windows a task
   dialog the window owns, Turn Off left of Cancel. Turn Off asks the host
   to end the VM; Cancel, or the question dismissed, leaves the window and
   the VM running, nothing held in the guest and the input released. From
@@ -878,6 +881,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu::graphics::sink::the_window_s_overlay_is_drawn_over_everything_in_a_pass_of_its_own`,
   `test: native::sdl_thread::sdl::the_question_s_default_is_cancel`,
   `test: native::sdl_thread::sdl::an_answer_is_turn_off_only_by_its_button`,
+  `test: native::sdl_thread::sdl::the_display_s_end_ends_its_question_s_zenity`,
+  `test: native::sdl_thread::sdl::a_child_is_told_by_its_parent_and_its_name`,
   `manual` (the question on Wayland without zenity, X11 and Windows;
   Cancel, then Turn Off)
 - A GPU the driver reports lost, which the library makes no new device for:

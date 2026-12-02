@@ -46,6 +46,8 @@
 
 use std::ffi::{CStr, c_int};
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sdl3_sys::everything::*;
 
@@ -763,12 +765,35 @@ pub(crate) fn laid_out(_shell: &mut Shell) {}
 /// made the window, as SDL asks: the other windows' events and the work posted wait meanwhile,
 /// while the render threads draw on. So it is posted, to run after the events at hand with no
 /// window borrowed; the answer goes to [`shell::answered`], after the window's input goes on. A
-/// window whose display ended before the question showed asks nothing.
+/// window whose display ended before the question showed asks nothing, and one whose display ends
+/// while zenity shows it ends zenity's question ([`end_dialog_of`]).
 fn ask_in_a_dialog(id: u64, ids: Vec<u64>) {
     super::ui::post(move || {
         let parent = shell::with_shell(id, |s| (!s.closed).then_some(s.sdl)).flatten();
         let answer = match parent {
-            Some(parent) => question(parent),
+            Some(parent) => {
+                #[cfg(target_os = "linux")]
+                DIALOG_OF.store(id, Ordering::Release);
+                let (shown, answer) = question(parent);
+                // The display's end ended the question (`end_dialog_of`): its window ended.
+                #[cfg(target_os = "linux")]
+                let ended = DIALOG_OF.swap(0, Ordering::AcqRel) != id;
+                #[cfg(not(target_os = "linux"))]
+                let ended = false;
+                if ended {
+                    Answer::Cancel
+                } else {
+                    if !shown {
+                        log::warn!(
+                            target: "reims_vgpu_window",
+                            "the question before turning the VM off does not show ({}): the VM \
+                             runs on",
+                            sdl_error()
+                        );
+                    }
+                    answer
+                }
+            }
             None => Answer::Cancel,
         };
         shell::with_shell(id, |s| s.input.0.question_answered());
@@ -776,9 +801,84 @@ fn ask_in_a_dialog(id: u64, ids: Vec<u64>) {
     });
 }
 
-/// Shows the question over `parent`, and waits for its answer ([`answer_of`]). Where SDL shows
-/// none (on Linux no zenity on Wayland, or no X server), that is logged, and the VM runs on.
-fn question(parent: *mut SDL_Window) -> Answer {
+/// The window whose question shows in SDL's message box, while it shows: 0 where none does
+/// (window ids start at 1), and [`DIALOG_ENDED`] once its display's end ended it
+/// ([`end_dialog_of`]).
+#[cfg(target_os = "linux")]
+static DIALOG_OF: AtomicU64 = AtomicU64::new(0);
+
+/// [`DIALOG_OF`] once the display's end ended the question.
+#[cfg(target_os = "linux")]
+const DIALOG_ENDED: u64 = u64::MAX;
+
+/// Window `id`'s display ended, on the thread that ended it (`super::close`), with its question
+/// showing in SDL's message box: where that is zenity's, a process of its own, which no window of
+/// ours owns and which would stay on the screen past the VM's end, zenity is ended. SDL's wait for
+/// it then ends, the question's answer is Cancel (its window ended), and the window closes as the
+/// display ends. SDL's own X11 dialog is the
+/// process's own and goes with it. Nothing where no question of the window's shows in a dialog.
+#[cfg(target_os = "linux")]
+pub(crate) fn end_dialog_of(id: u64) {
+    if DIALOG_OF
+        .compare_exchange(id, DIALOG_ENDED, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let ended = end_children_named("zenity");
+        log::info!(
+            target: "reims_vgpu_window",
+            "the display ended with the question before turning the VM off up: {ended} zenity \
+             question(s) ended"
+        );
+    }
+}
+
+/// Sends SIGTERM to each child process of this one whose name (its `/proc/PID/stat` comm) is
+/// `name`: how many it sent it to.
+#[cfg(target_os = "linux")]
+fn end_children_named(name: &str) -> usize {
+    let me = std::process::id();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    let mut ended = 0;
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // SAFETY: a signal to a child process of this one, which it reads as alive just now.
+        if child_named(&stat, me, name) && unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
+            ended += 1;
+        }
+    }
+    ended
+}
+
+/// Whether `stat`, a `/proc/PID/stat` line, is a process whose parent is `parent` and whose name
+/// is `name`: "PID (COMM) STATE PPID ...", where COMM may hold spaces and parentheses, so it ends
+/// at the line's last ')'.
+#[cfg(target_os = "linux")]
+fn child_named(stat: &str, parent: u32, name: &str) -> bool {
+    let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+        return false;
+    };
+    let ppid = stat[close + 1..]
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u32>().ok());
+    &stat[open + 1..close] == name && ppid == Some(parent)
+}
+
+/// Shows the question over `parent`, and waits for its answer ([`answer_of`]): whether SDL showed
+/// it (none on Linux with no zenity on Wayland, or no X server, where the VM runs on), and the
+/// answer.
+fn question(parent: *mut SDL_Window) -> (bool, Answer) {
     let title = c_string(close::QUESTION);
     let message = c_string(close::DETAIL);
     let turn_off = c_string(close::TURN_OFF);
@@ -797,14 +897,7 @@ fn question(parent: *mut SDL_Window) -> Answer {
     // SAFETY: SDL's video runs on this thread, which made `parent`, a window open on it; the
     // strings and the buttons outlive the call.
     let shown = unsafe { SDL_ShowMessageBox(&data, &mut chosen) };
-    if !shown {
-        log::warn!(
-            target: "reims_vgpu_window",
-            "the question before turning the VM off does not show ({}): the VM runs on",
-            sdl_error()
-        );
-    }
-    answer_of(shown, chosen)
+    (shown, answer_of(shown, chosen))
 }
 
 /// The question's buttons, left to right as the OS's own dialogs place them: on Linux Cancel,
@@ -901,6 +994,79 @@ mod tests {
             input.0.take(),
             vec![ToHost::Key(KeyEvent::up(0x04)), pointer]
         );
+    }
+
+    /// A `/proc/PID/stat` line names a child by its parent and its name, a name with spaces and
+    /// parentheses in it included
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_is_told_by_its_parent_and_its_name() {
+        assert!(child_named("41 (zenity) S 7 41 41 0 -1", 7, "zenity"));
+        assert!(!child_named("41 (zenity) S 8 41 41 0 -1", 7, "zenity"));
+        assert!(!child_named("41 (zenity-x) S 7 41 41 0 -1", 7, "zenity"));
+        assert!(child_named("41 (a (b) c) S 7 41", 7, "a (b) c"));
+        assert!(!child_named("41 zenity S 7", 7, "zenity"));
+    }
+
+    /// The display's end, with its window's question up in zenity, ends zenity (SIGTERM), so the
+    /// UI thread's wait for it ends, and the question's end reads that the display took it;
+    /// another window's end leaves it. zenity here is a shell of this process's that names
+    /// itself so
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_display_s_end_ends_its_question_s_zenity() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::time::{Duration, Instant};
+
+        /// The child, killed and reaped whatever the test's end.
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        /// Whether `f` holds within 5 s.
+        fn within(mut f: impl FnMut() -> bool) -> bool {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(5) {
+                if f() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        }
+
+        let Ok(child) = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "printf zenity > /proc/$$/comm; while :; do sleep 0.1; done",
+            ])
+            .spawn()
+        else {
+            panic!("no sh to stand for zenity");
+        };
+        let mut zenity = Child(child);
+        let pid = zenity.0.id();
+        assert!(within(|| {
+            std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "zenity")
+        }));
+        DIALOG_OF.store(7, Ordering::Release);
+        end_dialog_of(8);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            matches!(zenity.0.try_wait(), Ok(None)),
+            "another window's end leaves it"
+        );
+        end_dialog_of(7);
+        let mut status = None;
+        assert!(within(|| {
+            status = zenity.0.try_wait().ok().flatten();
+            status.is_some()
+        }));
+        assert_eq!(status.and_then(|s| s.signal()), Some(libc::SIGTERM));
+        assert_eq!(DIALOG_OF.swap(0, Ordering::AcqRel), DIALOG_ENDED);
     }
 
     /// The question's default, for Return and for Escape, is Cancel, and Turn Off is no default
