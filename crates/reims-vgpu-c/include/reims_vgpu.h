@@ -619,7 +619,8 @@ typedef struct {
   // down to 16 KiB, or the host GPU's answer where that is less; with no map, and on a GPU of
   // its own memory, the host GPU's. The map's pages stay the guest's RAM, mapped, until the
   // process exits (`RvgMemoryRange`): a host that discards guest RAM (a balloon, virtio-mem,
-  // hot-unplug) passes NULL. Its ranges may not overlap.
+  // hot-unplug) passes NULL. Its ranges may not overlap: a map whose ranges overlap, or one
+  // of whose ranges runs past the address space, is refused (RVG_ERR_INVALID_ARGUMENT).
   const RvgMemoryMap *memory_map;
   // With `memory_map`: the files behind its ranges, NULL for none, one entry per range, each
   // duplicated during the create. Refused (RVG_ERR_INVALID_ARGUMENT), in this order: files
