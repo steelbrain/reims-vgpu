@@ -60,6 +60,7 @@
 #include "RgfxIOSurfaceKPI.hpp"
 #include "ReimsGraphics.hpp"
 #include "RgfxSurfaceBlocks.hpp"
+#include "RgfxSurfaceBlockShape.hpp"
 #include "RgfxSurfaceCaches.hpp"
 #include "RgfxLatency.hpp"
 #include "RgfxBlockZero.hpp"
@@ -1822,9 +1823,8 @@ void RgfxAccelerator::unpinBlock(const RgfxBlockPin &pin)
 // MARK: - Shared blocks of surface planes
 
 namespace {
-// The most planes with a shared block at once, held or dormant, and the most bytes of one plane.
+// The most planes with a shared block at once, held or dormant.
 constexpr UInt32 kMaxSurfaceBlocks = kRgfxSurfaceMaxBlocks;
-constexpr UInt64 kMaxPlaneBytes = 256ull << 20;
 
 // The runs of the first `length` bytes of the prepared `md`, whose first byte lies `address`
 // bytes into a page (IOMalloc'd, `*count` of them, the caller's to free with freeRuns), or null
@@ -2614,11 +2614,9 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
 			return cacheEvery ? refuseInPlace(why, length, size, r) : r;
 		return refuseCopy(why, length, size, r);
 	};
-	if (!length || length > kMaxPlaneBytes || !size || size % kPage || size > 2 * kMaxPlaneBytes)
-		return refused(kRgfxCopyRefusedShape, kIOReturnBadArgument);
 	// A copy block holds the plane's bytes; a block in place holds none of the surface's whole
 	// pages, which the device maps as they are.
-	if (inPlace ? address % kPage || length % kPage : size < length)
+	if (!rgfxSurfaceBlockShapeValid(address, length, size, inPlace, kPage, kRgfxBlockPage))
 		return refused(kRgfxCopyRefusedShape, kIOReturnBadArgument);
 	// Where the device caches every surface, a block in place is cached or not made: an ask that
 	// names no surface, or asks no cache (the bundle's video decoder's outputs where the host
