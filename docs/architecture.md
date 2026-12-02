@@ -961,7 +961,17 @@ take's block for it at its piece's first byte, and has the host map it there (`p
 take's worker zeroes the carve; a piece is found only once the host says it is in (`pool_added`).
 The source is rt's blocks (`pool::RtBlocks`, the platform's `ApiPlatform::block_source`), each known
 to its device while handed out; where a platform gives none (the testkit's), it is `HostBlocks`, the
-process's own memory, in the same shape (`take_block`, `release_block`). A piece the pool asks for
+process's own memory, in the same shape (`take_block`, `release_block`). The one exception to "GPU
+memory is the runtime's" (docs/conventions.md) is here: where the host says its hypervisor takes no
+cacheable mapping of the GPU's own memory as guest memory (`pool_host_memory`, which QEMU sets under
+Linux's KVM on arm64 without `KVM_CAP_ARM_CACHEABLE_PFNMAP_SUPPORTED`, from that query alone), the
+source is `pool::HostMemoryBlocks`: memfds of the library's own that rt imports as dma-bufs, its
+existing import, which the host maps into the guest as it maps the guest's RAM. The device's start
+imports one and gives it back, and is refused (`RVG_ERR_HOST_RESOURCES`) with one line where the GPU
+refuses it; it never falls back to the GPU's own memory, which that hypervisor refuses. The start
+line names the form taken (`graphics.rs`, `PoolMemory`). Its known gap: it is built and unit-tested
+here, and run only by its contributor, on an M1 Pro under Fedora Asahi Remix; no lab host is of that
+kind, and its speed is not measured by us. A piece the pool asks for
 itself is one of metal2vulkan-runtime's units, 16 MiB (`BLOCK_LEN`, read from rt), and a take longer
 than a unit has a piece of its own length. A piece's length is its block's, the source's rounding of
 the length asked (rt's 64 KiB, or the GPU's `bufferImageGranularity` where larger; `HostBlocks`'

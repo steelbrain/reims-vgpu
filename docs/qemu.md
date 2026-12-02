@@ -186,7 +186,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | `vmapple` asks HVF for 40 bits of guest physical address, or the host's most where that is fewer (the machine's `get_physical_address_range`), where HVF's default is 36, and refuses to start where its RAM ends past them; the guest reads the size as its `ID_AA64MMFR0_EL1.PARange` ("arm64 guests", below) | `dc1b6821` |
 | `vmapple` answers the room past its RAM, from the end of RAM rounded up to 1 GiB to the end of the guest's physical addresses (the CPU's `PARange`, at most 40 bits, and under KVM at most KVM's largest IPA size), in whole GiB, as read-only machine properties, `x-pool-room-base` and `x-pool-room-size`, and places nothing there; `reims-graphics-pci` gives the library that room for the guest's Shared pool where no PC host bridge answers one, and reserves the range it took without fw_cfg where the machine has none ("The reims-graphics device", below) | `0590cfde` |
 | `reims-graphics-pci` populates each Shared pool piece once its add is answered, on a thread of its own in 2 MiB slices, so the guest's first touch of it takes no second-level fault: under KVM with `KVM_PRE_FAULT_MEMORY` on a vCPU of the thread's that never runs, under WHPX with `WHvAdviseGpaRange`'s populate. For that vCPU `KVM_CAP_MAX_VCPU_ID` is one past the guest's APIC ids, its TSC rejoins the guest vCPUs' generation after each of their reset-level puts, and a 20 ms timer ends a call left retrying; under KVM a removed piece's slots are deleted on the library's thread before its removal, off the BQL (`kvm_unmap_before_del`) ("The reims-graphics device", below) | `dd0e0d4a`, `9c95b677`, `a4dfdbf1`, `cfe57e55`, `b561d79c`, `d2de4f94`, `7ad9c809` |
-| `reims-graphics-pci` asks the library for Shared pool blocks of host memory (`pool_host_memory`) under KVM on an arm64 host whose VM does not answer `KVM_CAP_ARM_CACHEABLE_PFNMAP_SUPPORTED`: KVM takes a cacheable `VM_PFNMAP` mapping, as every host mapping of a Honeykrisp allocation is, as a memory slot only where the CPU has stage-2 forced write-back and `CACHE_DIC`, and an M1 Pro's refused the pool's first piece, where QEMU exited (`docs/lessons.md`); the check is in `reims-graphics-pci-kvm.c`, with its stub for targets without KVM | ":bug: Ask for a pool of host memory where KVM maps no cached GPU memory", ":memo: Say every kernel at the floor knows the pool's KVM capability" |
+| `reims-graphics-pci` tells the library, as `pool_host_memory`, that the hypervisor takes no cacheable mapping of the GPU's own memory as guest memory, under KVM on an arm64 host whose VM does not answer `KVM_CAP_ARM_CACHEABLE_PFNMAP_SUPPORTED`, from that query alone (no property or option sets it): KVM takes a cacheable `VM_PFNMAP` mapping, as every host mapping of a Honeykrisp allocation is, as a memory slot only where the CPU has stage-2 forced write-back and `CACHE_DIC`, and an M1 Pro's refused the pool's first piece, where QEMU exited (`docs/lessons.md`); the library's pool blocks are then host memory the GPU imports. The check is in `reims-graphics-pci-kvm.c`, with its stub for targets without KVM; HVF, TCG, WHPX and KVM on x86-64 never set it | ":bug: Ask for a pool of host memory where KVM maps no cached GPU memory", ":memo: Say every kernel at the floor knows the pool's KVM capability" |
 | the x86 CPU's `x-avx512-xstate` property (off by default) lists the AVX-512 state components (opmask, ZMM_Hi256, Hi16_ZMM) in CPUID leaf 0xD whatever leaf 7 says, so a guest may turn them on in XCR0 while its feature bits say no AVX-512; the accelerator's filter drops them where the host lacks them ("x86-64 macOS guests: the CPU model", below) | `c3e40185` |
 
 The branch's other commits are the apple-gfx work `96e1b470` removes, and
@@ -2689,6 +2689,20 @@ Ambrosia 0.1.3) in a Fedora 45 container that has the host's `/dev/kvm`,
   replaced` line was not read; `Expect` stops a boot whose patch replaced
   any other number.
 - `check-boot.sh -k` has not run: its guest probes build on a Mac.
+
+Under KVM on an arm64 Linux host whose VM does not answer
+`KVM_CAP_ARM_CACHEABLE_PFNMAP_SUPPORTED`, as on the M1 Pro above, KVM
+refuses a cacheable mapping of the GPU's own memory (Honeykrisp's) as a
+memory slot, so the VM's Shared pool is host memory the GPU imports: QEMU
+tells the library so (`pool_host_memory`, docs/api.md "The guest's Shared
+pool"). The library's pool blocks are then memfds of its own
+that rt imports as dma-bufs (`pool::HostMemoryBlocks`), which QEMU maps into
+the guest as it maps the guest's RAM; the device's start line ends `its
+blocks are host memory the GPU imports as dma-bufs, ...`, and a GPU that
+refuses such an import refuses the device at its start with one line. This
+form's known gap: it is built and unit-tested here, and run only by its
+contributor, on the M1 Pro above; no lab host is an arm64 Linux host, and its
+speed is not measured by us.
 
 ### arm64 guests: the device on Ambrosia
 
