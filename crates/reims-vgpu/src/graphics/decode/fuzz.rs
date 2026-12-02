@@ -42,7 +42,8 @@ use reims_vgpu_graphics::ops::{
 };
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_ARGUMENT_LAYOUT, RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE,
+    RGFX_ARGUMENT_SOURCE_DESCRIPTORS, RGFX_ARGUMENT_SOURCE_FUNCTION, RGFX_CMD_ARGUMENT_LAYOUT,
+    RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_ESCAPED,
     RGFX_CMD_BUFFER_MANAGED_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
     RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMMAND_BUFFER,
     RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_EVENT_CREATE,
@@ -50,27 +51,33 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY,
     RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
     RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
-    RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_MANAGED_BUFFER_CREATE,
-    RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
-    RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_QUEUE_CREATE,
-    RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET,
-    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
-    RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME,
-    RGFX_CMD_SURFACE_PAGES, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER,
-    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW, RGFX_CONTEXT_ALLOCATIONS_OFFSET,
-    RGFX_CURSOR_SPAN, RGFX_EVT_CB_SCHEDULED, RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS,
-    RGFX_MANAGED_TEXTURE_LINEAR, RGFX_STATUS_OK, RGFX_SURFACE_NO_WRITERS,
+    RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
+    RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
+    RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS,
+    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
+    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
+    RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
+    RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SURFACE_PAGES, RGFX_CMD_TEXTURE_CREATE,
+    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION,
+    RGFX_CMD_TEXTURE_VIEW, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
+    RGFX_EVT_CB_SCHEDULED, RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS,
+    RGFX_MANAGED_TEXTURE_LINEAR, RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA,
+    RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE, RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN,
+    RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK, RGFX_SURFACE_NO_WRITERS,
     RGFX_SURFACE_PAGES_PRIVATE, RGFX_TEXTURE_VIEW_SUBRANGE, RGFX_TEXTURE_VIEW_SWIZZLE,
-    RGFX_YCBCR_MATRIX_NONE, RgfxBufferAtOffset, RgfxBufferCreate, RgfxBufferManagedAtOffset,
-    RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxBufferOverSurfacePages, RgfxCbScheduled,
-    RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxFunctionHandleCreate,
-    RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory,
-    RgfxHeapOverPages, RgfxIcbCreate, RgfxIcbWrite, RgfxLibraryCreate, RgfxLibraryFromRegion,
-    RgfxLibraryLookup, RgfxLinkedFunction, RgfxManagedBufferCreate, RgfxManagedTextureCreate,
-    RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate, RgfxPageRun,
-    RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRenderPipelineCreate, RgfxSharedEventCreate,
-    RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate, RgfxTextureDescriptor,
-    RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxTextureView,
+    RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor, RgfxArgumentLayoutQuery, RgfxBufferAtOffset,
+    RgfxBufferCreate, RgfxBufferEscaped, RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory,
+    RgfxBufferOverPages, RgfxBufferOverSurfacePages, RgfxCbScheduled, RgfxColorAttachmentDesc,
+    RgfxComputePipelineCreate, RgfxFunctionHandleCreate, RgfxFunctionTableCreate,
+    RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate,
+    RgfxIcbWrite, RgfxLibraryCreate, RgfxLibraryFromRegion, RgfxLibraryLookup,
+    RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxManagedBufferCreate,
+    RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
+    RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer,
+    RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSharedEventCreate, RgfxSharedEventImport,
+    RgfxSharedEventName, RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate,
+    RgfxTextureDescriptor, RgfxTextureFromBuffer, RgfxTextureFromIOSurface,
+    RgfxTextureReplaceRegion, RgfxTextureView,
 };
 use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
 use reims_vgpu_vulkan::core::memory::map::MemoryMap;
@@ -120,9 +127,9 @@ const REGION_SIZE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + BLOCK_SIZE + RGFX_CUR
 
 /// The objects `setup` makes: queue 1, buffers 2 and 3, textures 4 and 5 (resource ids 4 and 5),
 /// event 6, shared event 7, fence 8, library 9 (bytes the fake platform takes as a library, whose
-/// every function name it finds), placement heap 10 ([`HEAP_SIZE`] bytes, Private), and 11 to 21,
+/// every function name it finds), placement heap 10 ([`HEAP_SIZE`] bytes, Private), and 11 to 23,
 /// which the seeded messages name ([`seeded`]). A fuzzed create takes the ids after them.
-const OBJECTS: u64 = 21;
+const OBJECTS: u64 = 23;
 
 /// The library and the heap `setup` makes, which the seeded creates name ([`seeded`]).
 const LIBRARY: u64 = 9;
@@ -155,6 +162,13 @@ const MEMORY_BUFFER: u64 = 20;
 /// texture over the surface lies over.
 const SURFACE_BUFFER: u64 = 21;
 const SURFACE_BUFFER_PAGES: u64 = 4;
+/// A `Managed` 32 by 32 BGRA8 texture whose CPU copy is the buffer over host memory, which a
+/// `TEXTURE_REPLACE_REGION` brings over, and a rasterization rate map, which a `RATE_MAP_RESET`
+/// compiles again and a `RATE_MAP_QUERY` asks.
+const MANAGED_TEXTURE: u64 = 22;
+const RATE_MAP: u64 = 23;
+/// The name `setup` gives shared event 7 device-wide, which a `SHARED_EVENT_IMPORT` of it finds.
+const SHARED_NAME: u64 = 0x5247_4e00;
 
 /// `MTLResourceStorageModePrivate`, the heap's storage and its buffers', and
 /// `MTLResourceStorageModeManaged`, the seeded `Managed` objects'.
@@ -163,8 +177,8 @@ const MANAGED: u32 = 0x10;
 
 /// Where `setup` lays out the context's block: a library's bytes, which a `LIBRARY_FROM_REGION`
 /// takes, and the word its ack is written to; two pages blocks, of one run of guest RAM and of
-/// two, and an IOSurface's block, each [`PAGES_BLOCK_SIZE`] bytes; and the bytes the heap and the
-/// buffer over host memory lie over.
+/// two, and an IOSurface's block, each [`PAGES_BLOCK_SIZE`] bytes; the bytes the heap and the
+/// buffer over host memory lie over; and the block an `ARGUMENT_LAYOUT` is answered into.
 const LIBRARY_BYTES: u64 = BLOCK + 0x8_0000;
 const LIBRARY_ACK: u64 = BLOCK + 0x8_f000;
 const ONE_RUN: u64 = BLOCK + 0xa_0000;
@@ -174,6 +188,8 @@ const PAGES_BLOCK_SIZE: u64 = 0x2000;
 const MEMORY_HEAP_AT: u64 = BLOCK + 0xc_0000;
 const MEMORY_BUFFER_AT: u64 = BLOCK + 0xd_0000;
 const MEMORY_SIZE: u64 = 0x1_0000;
+const ARGUMENT_REPLY: u64 = BLOCK + 0xe_0000;
+const ARGUMENT_REPLY_SIZE: u64 = 0x1000;
 
 /// The guest RAM behind the decoder's memory map: its first byte, and its pages, of the host's
 /// page. The pages blocks' runs and the IOSurface's are pages of it.
@@ -505,6 +521,36 @@ fn setup_over(
         }
         .as_bytes(),
     );
+    made(
+        RgfxManagedTextureCreate {
+            header: header(
+                RGFX_CMD_MANAGED_TEXTURE_CREATE,
+                size_of::<RgfxManagedTextureCreate>(),
+            ),
+            obj_id: MANAGED_TEXTURE,
+            gpu_address: 0,
+            resource_id: MANAGED_TEXTURE,
+            cpu_buffer_obj_id: MEMORY_BUFFER,
+            bytes_per_block: 4,
+            block_width: 1,
+            block_height: 1,
+            flags: RGFX_MANAGED_TEXTURE_LINEAR,
+            desc: RgfxTextureDescriptor {
+                pixel_format: 80, // BGRA8Unorm
+                texture_type: 2,  // 2D
+                width: 32,
+                height: 32,
+                depth: 1,
+                mipmap_level_count: 1,
+                array_length: 1,
+                sample_count: 1,
+                usage: 1, // ShaderRead
+                options: MANAGED,
+                ..RgfxTextureDescriptor::default()
+            },
+        }
+        .as_bytes(),
+    );
     for m in [
         function_table(TABLE, TABLE_ENTRIES),
         function_handle(HANDLE),
@@ -512,6 +558,19 @@ fn setup_over(
         let answer = dec.function_pointer_state(&m).unwrap().unwrap();
         assert_eq!(answer.status, RGFX_STATUS_OK);
     }
+    let map = rate_map(RGFX_CMD_RATE_MAP_CREATE, RATE_MAP, 2, 2);
+    let state = dec.rate_map_state(&device, &map, false).unwrap().unwrap();
+    assert_eq!(state.status, RGFX_STATUS_OK);
+    // Shared event 7, named device-wide, the values others give it going to queue 1's ring.
+    let name = RgfxSharedEventName {
+        header: header(RGFX_CMD_SHARED_EVENT_NAME, size_of::<RgfxSharedEventName>()),
+        obj_id: 7,
+        name: SHARED_NAME,
+        listen_queue_obj_id: 1,
+    };
+    let listen: ListenSink = Arc::new(|_| true);
+    let named = dec.name_shared_event(name.as_bytes(), Some(listen)).1;
+    assert_eq!(named, RGFX_STATUS_OK);
     let pool = pool.map(|pool| {
         dec.set_pool(pool.ledger.clone());
         pool.take()
@@ -611,11 +670,11 @@ fn sized(mut m: Vec<u8>) -> Vec<u8> {
 
 /// The messages whose fuzzed bytes the decoder refuses before they carry anything out: a
 /// texture's resource id and pixel format, a heap's placement, a pipeline's functions and their
-/// names, a library's bytes and key, and the objects, guest pages, surface and pool a message
-/// names are rarely right at random. The fuzz seeds its messages with them well-formed
-/// ([`seeded`]), over `setup`'s objects, so each is carried out, and later messages are mutated
-/// from them.
-const SEEDED: [u32; 21] = [
+/// names, a library's bytes and key, a shared event's name, the block an answer is written into,
+/// and the objects, guest pages, surface and pool a message names are rarely right at random. The
+/// fuzz seeds its messages with them well-formed ([`seeded`]), over `setup`'s objects, so each is
+/// carried out, and later messages are mutated from them.
+const SEEDED: [u32; 29] = [
     RGFX_CMD_TEXTURE_CREATE,
     RGFX_CMD_BUFFER_AT_OFFSET,
     RGFX_CMD_TEXTURE_FROM_BUFFER,
@@ -631,6 +690,9 @@ const SEEDED: [u32; 21] = [
     RGFX_CMD_MANAGED_BUFFER_CREATE,
     RGFX_CMD_TEXTURE_FROM_IOSURFACE,
     RGFX_CMD_HEAP_OVER_POOL,
+    RGFX_CMD_TEXTURE_REPLACE_REGION,
+    RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
+    RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
     RGFX_CMD_LIBRARY_FROM_REGION,
     RGFX_CMD_LIBRARY_LOOKUP,
     RGFX_CMD_TEXTURE_VIEW,
@@ -638,6 +700,11 @@ const SEEDED: [u32; 21] = [
     RGFX_CMD_FUNCTION_HANDLE_CREATE,
     RGFX_CMD_FUNCTION_TABLE_CREATE,
     RGFX_CMD_FUNCTION_TABLE_SET,
+    RGFX_CMD_ARGUMENT_LAYOUT,
+    RGFX_CMD_SHARED_EVENT_IMPORT,
+    RGFX_CMD_RATE_MAP_RESET,
+    RGFX_CMD_RATE_MAP_QUERY,
+    RGFX_CMD_BUFFER_ESCAPED,
 ];
 
 /// A well-formed message of one of [`SEEDED`], its create of an object after `setup`'s:
@@ -649,12 +716,19 @@ const SEEDED: [u32; 21] = [
 ///   `Managed` texture or buffer whose CPU copy is the buffer over host memory or over pages, and
 ///   a `Managed` buffer in the heap over host memory or over pages; a texture over the IOSurface's
 ///   buffer, or buffer 2, with the surface's facts or without; a heap over a part of the
-///   context's block of the pool;
+///   context's block of the pool; a region of a `Managed` texture's CPU copy brought over; a
+///   buffer over the IOSurface's pages; and a linear texture over buffer 2's first bytes, 2D or
+///   a 2D array of two slices;
 /// - a library of the keyed library's bytes in the region, all of them or their first chunk,
 ///   keyed or not, and one of its key; a view of texture 4 or 5 in its format, whole, of its first
 ///   level and slice, or swizzled; a vertex buffer and a draw, or a kernel buffer and a dispatch,
 ///   encoded into a command of an indirect command buffer; and a function handle, a function
-///   table, and a set of entries of the table to the handle or to none.
+///   table, and a set of entries of the table to the handle or to none;
+/// - the layout of an argument buffer of up to three descriptors, or of the library's `cmain`'s,
+///   answered into the context's block; a shared event of the name shared event 7 was given, or
+///   of a name no event has; the rate map compiled again with other samples, or asked a physical
+///   size, a coordinate either way or a copy of its parameters into buffer 2; and the buffer over
+///   host memory or over pages noted as escaped by one of the acts.
 fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
     let obj_id = OBJECTS + 1 + rng.below(6);
     let page = made.page;
@@ -1013,6 +1087,169 @@ fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
             }
             m
         }
+        RGFX_CMD_TEXTURE_REPLACE_REGION => {
+            let (x, y) = (rng.below(32), rng.below(32));
+            RgfxTextureReplaceRegion {
+                header: header(r#type, 0),
+                // Setup's `Managed` texture, or one a seeded create may have made, 32 by 32 too.
+                obj_id: if rng.one_in(4) {
+                    obj_id
+                } else {
+                    MANAGED_TEXTURE
+                },
+                level: 0,
+                slice: 0,
+                origin: [x as u32, y as u32, 0],
+                size: [
+                    1 + rng.below(32 - x) as u32,
+                    1 + rng.below(32 - y) as u32,
+                    1,
+                ],
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_CMD_BUFFER_OVER_SURFACE_PAGES => RgfxBufferOverSurfacePages {
+            header: header(r#type, 0),
+            obj_id,
+            block_offset: SURFACE,
+            block_size: 0x1000,
+            length: page * (1 + rng.below(SURFACE_BUFFER_PAGES)),
+            options: 0,
+            reserved_34: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER => {
+            let array = rng.one_in(2);
+            RgfxLinearTextureFromBuffer {
+                header: header(r#type, 0),
+                obj_id,
+                resource_id: obj_id,
+                buffer_obj_id: 2,
+                offset: 0,
+                bytes_per_row: 64 * 4,
+                bytes_per_image: 64 * 64 * 4,
+                desc: RgfxTextureDescriptor {
+                    texture_type: if array { 3 } else { 2 }, // 2D array, 2D
+                    array_length: if array { 2 } else { 1 },
+                    ..desc(64, 64, 1) // ShaderRead
+                },
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_CMD_ARGUMENT_LAYOUT => {
+            let head = size_of::<RgfxArgumentLayoutQuery>();
+            // A texture, an array of four buffers and a float4 (`MTLDataType`), or the first of
+            // them; or the argument buffer of the library's `cmain` at index 0.
+            let all = [(58, 0, 0), (60, 1, 4), (6, 5, 0)];
+            let function = rng.one_in(4);
+            let count = if function { 0 } else { 1 + rng.below(3) };
+            let mut tail = Vec::new();
+            for &(data_type, index, array_length) in &all[..count as usize] {
+                let d = RgfxArgumentDescriptor {
+                    data_type,
+                    index,
+                    array_length,
+                    texture_type: 2, // 2D
+                    ..RgfxArgumentDescriptor::default()
+                };
+                tail.extend_from_slice(d.as_bytes());
+            }
+            let name_offset = (head + tail.len()) as u32;
+            let name: &[u8] = if function { b"cmain" } else { b"" };
+            tail.extend_from_slice(name);
+            let mut m = RgfxArgumentLayoutQuery {
+                header: header(r#type, 0),
+                obj_id,
+                reply_offset: ARGUMENT_REPLY,
+                reply_length: ARGUMENT_REPLY_SIZE,
+                library_obj_id: if function { LIBRARY } else { 0 },
+                source: if function {
+                    RGFX_ARGUMENT_SOURCE_FUNCTION
+                } else {
+                    RGFX_ARGUMENT_SOURCE_DESCRIPTORS
+                },
+                count: count as u32,
+                descriptors_offset: head as u32,
+                buffer_index: 0,
+                name_offset,
+                name_len: name.len() as u32,
+                constants_offset: 0,
+                constant_count: 0,
+            }
+            .as_bytes()
+            .to_vec();
+            m.extend_from_slice(&tail);
+            m
+        }
+        RGFX_CMD_SHARED_EVENT_IMPORT => RgfxSharedEventImport {
+            header: header(r#type, 0),
+            obj_id,
+            // The name shared event 7 was given, or one no event has.
+            name: if rng.one_in(8) {
+                SHARED_NAME + 1
+            } else {
+                SHARED_NAME
+            },
+            listen_queue_obj_id: 1,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_RATE_MAP_RESET => {
+            let samples = [1, 2, 4];
+            let horizontal = samples[rng.below(3) as usize];
+            let vertical = samples[rng.below(3) as usize];
+            rate_map(r#type, RATE_MAP, horizontal, vertical)
+        }
+        RGFX_CMD_RATE_MAP_QUERY => {
+            let queries = [
+                RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE,
+                RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL,
+                RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN,
+                RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA,
+            ];
+            let query = queries[rng.below(4) as usize];
+            let copy = query == RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA;
+            let coordinate = query == RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL
+                || query == RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN;
+            // A coordinate's `f32` bits on the screen, for a query of one; 0 for the others.
+            let mut bits = || {
+                if coordinate {
+                    (rng.below(64) as f32).to_bits()
+                } else {
+                    0
+                }
+            };
+            let (x_bits, y_bits) = (bits(), bits());
+            RgfxRateMapQuery {
+                header: header(r#type, 0),
+                obj_id: RATE_MAP,
+                // Layer 0, or the buffer offset of a copy.
+                at: if copy { 256 * rng.below(4) } else { 0 },
+                buffer_obj_id: if copy { 2 } else { 0 },
+                query,
+                x_bits,
+                y_bits,
+                reserved_34: 0,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_CMD_BUFFER_ESCAPED => RgfxBufferEscaped {
+            header: header(r#type, 0),
+            // A no-copy buffer: over host memory, or over pages.
+            obj_id: if rng.one_in(2) {
+                MEMORY_BUFFER
+            } else {
+                PAGES_BUFFER
+            },
+            kind: rng.below(super::escape::ESCAPED_BY.len() as u64) as u32,
+            reserved_1c: 0,
+        }
+        .as_bytes()
+        .to_vec(),
         _ => unreachable!("{:#x} is none of SEEDED", r#type),
     });
     m[8..16].copy_from_slice(&rng.below(1 << 20).to_le_bytes());
@@ -1031,6 +1268,37 @@ fn tail(head: usize, names: &[&[u8]]) -> (Vec<(u32, u32)>, Vec<u8>) {
         })
         .collect();
     (spans, names.concat())
+}
+
+/// A `RATE_MAP_CREATE` (or a `RATE_MAP_RESET`) of map `obj_id` over a 64 by 64 screen, of one
+/// layer of `horizontal` then `vertical` samples, each 1.0.
+fn rate_map(r#type: u32, obj_id: u64, horizontal: u32, vertical: u32) -> Vec<u8> {
+    let head = size_of::<RgfxRateMapCreate>();
+    let layer = size_of::<RgfxRateMapLayer>();
+    let mut m = RgfxRateMapCreate {
+        header: header(r#type, 0),
+        obj_id,
+        screen_width: 64,
+        screen_height: 64,
+        screen_depth: 0,
+        flags: 0,
+        mutability: 0,
+        layer_count: 1,
+        layers_offset: head as u32,
+    }
+    .as_bytes()
+    .to_vec();
+    let samples = RgfxRateMapLayer {
+        horizontal_count: horizontal,
+        vertical_count: vertical,
+        samples_offset: (head + layer) as u32,
+        reserved_0c: 0,
+    };
+    m.extend_from_slice(samples.as_bytes());
+    for _ in 0..horizontal + vertical {
+        m.extend_from_slice(&1.0f32.to_bits().to_le_bytes());
+    }
+    sized(m)
 }
 
 /// A `COMPUTE_PIPELINE_CREATE` of object `obj_id`, of the library's `cmain`.
