@@ -259,10 +259,22 @@ Unset or unparsable values give the defaults below.
   began), as a game does that turns its camera by the mouse's motion, the
   pointer drives the guest's own mouse (`POINTER_MOTION`,
   docs/graphics-kext/design.md, "A pointer for games"), so the camera turns
-  however far the mouse moves, past the image's edge. A game's camera turns
-  by the absolute pointer for its first moves: measured, the pointer drove
-  the guest's mouse 57 ms after a move's first report, at its 8th report,
-  with reports 8 ms apart (Linux, an x86-64 macOS 26.7.2 guest). A cursor
+  however far the mouse moves, past the image's edge. Where the guest's kext
+  reports where its hidden cursor goes (`HIDDEN_PLACES`: an x86-64 guest's),
+  a hide counts only once that hidden cursor has followed the absolute
+  pointer to a new place, as a game's does ("The hidden cursor's place");
+  the cursor macOS hides while it records the guest's screen stays where it
+  was, so the pointer stays the absolute one through a recording, a game in
+  it included. A game's camera turns by the absolute pointer for its first
+  moves. Measured on Linux with an x86-64 macOS 26.7.2 guest, moves of 25
+  reports 8 ms apart: the pointer drove the guest's mouse on the hide's
+  second move, 17 to 381 ms after that move's first report, in 8 games of
+  8, never on its first; a game that shows its cursor and hides it again
+  needs two moves again after each hide, where a guest that reports no
+  hidden places needs one (the pointer drove its mouse 57 ms after a move's
+  first report, at its 8th report). Through a system recording it never
+  drove the guest's mouse, and macOS's Screen Sharing hid no cursor, so the
+  pointer stayed the absolute one through it too. A cursor
   hidden until the mouse moves, as macOS hides it while text is typed, shows
   at that first move, so the pointer never drives the guest's mouse for it
   and no move is lost. The window holds the
@@ -277,7 +289,8 @@ Unset or unparsable values give the defaults below.
   where it was held. The release chord, or Release Input on macOS, also keeps
   the absolute pointer until the guest next shows its cursor, captured again
   or not: the way out of a hide that is not a game's, such as macOS's while
-  the guest's screen is recorded or shared. So a player who presses it
+  it records the screen of a guest whose kext reports no hidden places (an
+  arm64 guest's). So a player who presses it
   mid-game gets the guest's mouse back only once the game shows its cursor and
   hides it again, and switching away and back does not bring it back sooner.
   Losing the keyboard keeps nothing: captured again in a game's hide, the
@@ -303,10 +316,16 @@ Unset or unparsable values give the defaults below.
   `test: reims-vgpu-graphics::device::tests::motion::a_guest_that_did_not_take_pointer_motion_gets_none`,
   `test: reims-vgpu-graphics::device::tests::motion::the_cursor_is_hidden_once_every_display_it_sees_hides_it`,
   `test: reims-vgpu-graphics::device::tests::motion::owed_motion_joins_and_a_press_never_does`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_hide_whose_cursor_follows_the_tablet_is_a_games`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_hide_whose_cursor_stays_put_under_the_tablet_is_no_games`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_guest_that_reports_no_hidden_places_hides_as_before`,
+  `test: reims-vgpu::graphics::tests::displays::a_one_display_window_s_pointer_asks_where_the_hidden_cursor_goes`,
   `manual` (a game, or a probe that hides the cursor and reads its deltas:
   the camera turns past the image's edge; a drag on the desktop lands where
   the pointer is; typing in TextEdit hides the cursor, and the next move
-  shows it under the host's pointer, the guest's mouse never driven)
+  shows it under the host's pointer, the guest's mouse never driven; in an
+  x86-64 guest, the moves during a system recording and a Screen Sharing
+  session move the guest's cursor, the guest's mouse never driven)
 
 ## Keyboard
 
