@@ -68,6 +68,9 @@ pub enum Cmd {
         #[arg(long)]
         timeout: Option<u64>,
     },
+    /// Resume a VM that QEMU paused because this host's disk is full, once there is room on it
+    /// again: its guest carries on from where it stopped
+    Resume { name: String },
     /// Show a VM's settings and state
     Show { name: String },
     /// Change a VM's settings (they apply at its next start)
@@ -669,6 +672,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             let t = timeout.map_or(vm.config.stop_timeout(), vm::stop_timeout);
             runtime::stop(&vm, force, t, |s| println!("{name}: {s}"))?;
         }
+        Cmd::Resume { name } => println!("{}", runtime::resume(&Registry::load()?.open(&name)?)?),
         Cmd::Show { name } => show(&Registry::load()?.open(&name)?, host),
         Cmd::Set(a) => set(*a, host)?,
         Cmd::View {

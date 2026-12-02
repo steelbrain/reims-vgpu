@@ -158,6 +158,7 @@ logs with the host's details into Downloads for a bug report.
 
 ```sh
 reims-ctl list                  # the VMs and whether they run
+reims-ctl resume mac            # free space first: a VM pauses when this host's disk fills up
 reims-ctl set mac --memory 12G --resolution 1920x1080   # applies at the next start
 reims-ctl command mac           # the QEMU command it runs, as a shell script
 reims-ctl report mac            # logs, settings, the host's details and its vulkaninfo, zipped, for a bug report

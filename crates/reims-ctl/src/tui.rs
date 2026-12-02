@@ -248,6 +248,7 @@ enum VmCommand {
     Start,
     View,
     Stop,
+    Resume,
     PowerOff,
     Edit,
     Usb,
@@ -262,10 +263,11 @@ enum VmCommand {
 
 impl VmCommand {
     /// Each with its key, in the menu's order.
-    const ALL: [(VmCommand, char); 13] = [
+    const ALL: [(VmCommand, char); 14] = [
         (VmCommand::Start, 's'),
         (VmCommand::View, 'v'),
         (VmCommand::Stop, 'x'),
+        (VmCommand::Resume, 'R'),
         (VmCommand::PowerOff, 'K'),
         (VmCommand::Edit, 'e'),
         (VmCommand::Usb, 'p'),
@@ -1156,6 +1158,7 @@ impl App {
             VmCommand::Start => self.start(),
             VmCommand::View => self.view_screen(),
             VmCommand::Stop => self.stop(false),
+            VmCommand::Resume => self.resume(),
             VmCommand::PowerOff => self.ask_force_stop(),
             VmCommand::Edit => self.open_edit(),
             VmCommand::Usb => self.open_usb(),
@@ -1280,6 +1283,16 @@ impl App {
             runtime::stop(&vm, force, timeout, |s| p(s))?;
             let s = format!("{}: stopped", vm.name());
             Ok(Said::stating(s, vm.name(), None))
+        });
+    }
+
+    /// Resumes the VM QEMU paused because the host's disk is full (runtime::resume), which
+    /// says why where it does not.
+    fn resume(&mut self) {
+        let Some(vm) = self.selected_vm() else { return };
+        self.spawn(&vm.config.name.clone(), "resuming", move |_| {
+            let s = runtime::resume(&vm)?;
+            Ok(Said::stating(s, vm.name(), runtime::pid(&vm)))
         });
     }
 
@@ -2682,6 +2695,7 @@ fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)>
                 VmCommand::Start => ("Start", !running),
                 VmCommand::View => ("View screen in terminal", running),
                 VmCommand::Stop => ("Stop", running),
+                VmCommand::Resume => ("Resume", running && row.paused.is_some()),
                 VmCommand::PowerOff => ("Power off…", running),
                 VmCommand::Edit => ("Edit settings…", true),
                 VmCommand::Usb => (
@@ -3106,6 +3120,9 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
   s           start it
   x           stop it: the guest is asked to shut down, and powered off if it has not
               when its shutdown timeout ends (edit e to change it)
+  R           resume it, where QEMU paused it because this host's disk is full (its state
+              says so): free space on that disk first; its guest carries on from where it
+              stopped
   K           kill it: power it off at once
   e           edit its settings: CPUs, memory, displays, resolution, borderless, capture
               input, GPU, audio, network, logs, extra QEMU arguments (they apply at its next
@@ -4026,6 +4043,16 @@ mod tests {
         running.pid = Some(1);
         let running_menu = [&[View, Stop, PowerOff, Edit, Usb, Disks][..], &every].concat();
         assert_eq!(commands(&running), running_menu);
+        // One QEMU paused because the host's disk is full can be resumed.
+        let mut paused = vm_row("t");
+        paused.pid = Some(1);
+        paused.paused = Some(runtime::DiskFull { file: None });
+        let paused_menu = [
+            &[View, Stop, Resume, PowerOff, Edit, Usb, Disks][..],
+            &every,
+        ]
+        .concat();
+        assert_eq!(commands(&paused), paused_menu);
         // A Mac passes no USB device or disk through.
         let mac = Host {
             os: Os::Mac,
