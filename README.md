@@ -213,7 +213,9 @@ reads them once per process, and an unset or unparsable value is the default.
 
 The window opens at the size of QEMU's `reims-graphics-pci` property `resolution=` (1920x1080 by
 default), which `reims-ctl`'s resolution setting sets, and the guest follows the window as you
-resize it. [docs/api.md](docs/api.md) section 2 lists every setting and variable.
+resize it. The guest's Displays settings also list a few smaller sizes of the window's shape: pick
+one and the window keeps its size, showing the guest's picture scaled up to fill it.
+[docs/api.md](docs/api.md) section 2 lists every setting and variable.
 
 ## What's here
 

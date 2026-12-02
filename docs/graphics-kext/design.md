@@ -3547,13 +3547,39 @@ stage 2.
 | 0x105 | `POINTER_MOTION` | dx i32, dy i32 (right, down), wheel i32 (notches up), buttons u32 (`RGFX_POINTER_BUTTON_*`, held after it); only to a guest that took `POINTER_MOTION` |
 | 0x106 | `SCROLL` | notches_up i32, notches_right i32, fine_up i32, fine_right i32 (1/256 point); only to a guest whose `SCROLL_DEVICES` named its wheel ("Scrolling") |
 
-**Display.** The modes offered are the host window's size, its width rounded
-down to a multiple of 16 pixels and its height to even, and its screen's
-refresh rate (the guest runs at the host screen's rate). 16 BGRA8 pixels are a
-64-byte line of the GPU's memory: a guest surface of the mode's width over the
-guest's RAM, as the desktop's are, starts and ends each row on a line, which
-Intel's Vulkan driver needs to draw it in place (the window crate's
-`geometry`). The host presents the
+**Display.** The first mode offered, which the guest prefers, is the host
+window's size, its width rounded down to a multiple of 16 pixels and its height
+to even, at its screen's refresh rate (the guest runs at the host screen's
+rate). 16 BGRA8 pixels are a 64-byte line of the GPU's memory: a guest surface
+of the mode's width over the guest's RAM, as the desktop's are, starts and ends
+each row on a line, which Intel's Vulkan driver needs to draw it in place (the
+window crate's `geometry`). After it come the smaller modes of its ratio at a
+Mac's steps, at the same rate: 7/8, 3/4, 1/2, 15/32, 5/12 and 3/8 of its width,
+rounded down to a multiple of 16, each with the first mode's ratio of that
+width rounded down to even, none below 800 × 600, and only those whose scanout
+fits the display's room, at most eight modes in all
+(`crates/reims-vgpu-graphics/src/display.rs`, `offered_modes`). The steps are
+those of the modes of its own ratio a Mac's panel lists below its native one:
+CoreGraphics lists a MacBook Pro 16-inch's (2019, macOS 26.7.1) 3072 × 1920
+panel at 2688 × 1680, 2304 × 1440, 1536 × 960, 1440 × 900, 1280 × 800 and
+1152 × 720 below it, beside a 1650 × 1050 of another ratio, and 800 × 600 is
+the smallest it takes for the desktop (840 × 524 and 640 × 480 not; measured
+2026-12-02). A 3840 × 2160 window is offered 3360 × 1890, 2880 × 1620,
+1920 × 1080, 1792 × 1008, 1600 × 900 and 1440 × 810 after its own. The display
+record's mode count is the mode records that follow it. The guest is told the
+first mode's changes (`DISPLAY_CHANGED`), which the smaller modes follow; the
+kexts name the first mode the display's native and default one, and its EDID
+and attributes keep the first mode's size at every mode, so the display is as
+dense at a smaller mode. At a smaller mode the window keeps its size, and its
+draw scales the frame to fill it: the host draws what the display shows by
+one rule, a copy where the frame (the scanout, or a presented surface) is the
+size of its place in the window, and otherwise a draw of the display's present
+shaders that samples it over the place, filtering linearly; the scanout is
+sampled through a texture over its pixels in the pages' import below, in
+place. A mode whose height is less than two rows from the window's ratio fills
+the window, and the pointer maps through the image as at any mode
+(`reims-vgpu`'s `graphics/sink.rs`, "Sizes"; the window crate's `geometry`).
+At the first mode the draw is the copy it was. The host presents the
 scanout buffer to the display's window at each refresh while the window shows
 no presented surface, with no dirty log: the scanout shows only at boot and in
 recovery, where its full cost is paid for the simpler design (owner,
@@ -3872,12 +3898,13 @@ no layout changes and `VERSION` stays 2. An id at or past the count is
 refused `NO_DISPLAY` (a `DISPLAY_COLOR` dropped and logged, as now). Each
 display has its own:
 - **scanout**, in a room of its own (below);
-- **mode**: the one mode today's rule ("Display", above) gives, from its own
-  window: the window's pixels, the width rounded down to a multiple of 16 and
-  the height to even, at the refresh rate of the window's screen, with that
-  screen's scale where the guest took `DISPLAY_SCALE`. A resize of window i, or
-  its move to a screen of another scale, sends `DISPLAY_CHANGED` of display i.
-  Without windows every display offers 1920 × 1080 at 60 Hz;
+- **modes**: those today's rule ("Display", above) gives, from its own
+  window: first the window's pixels, the width rounded down to a multiple of 16
+  and the height to even, at the refresh rate of the window's screen, with that
+  screen's scale where the guest took `DISPLAY_SCALE`, then its smaller modes.
+  A resize of window i, or its move to a screen of another scale, sends
+  `DISPLAY_CHANGED` of display i. Without windows every display offers
+  1920 × 1080 at 60 Hz first;
 - **`VBLANK`s**, while the guest has them on for it, at each refresh of its
   window's screen, stamped on a grid of its own and counted from 0 at a reset;
   one dropped for want of room counts as `vblank-dropped`, as now;
@@ -3908,9 +3935,10 @@ whose last 160 MiB is WindowServer's reserve ("WindowServer's reserve", above).
 On a device of more than one display the host offers each display only modes
 whose rows, `width × 4` bytes rounded up to `RGFX_SCANOUT_STRIDE_ALIGN` (256,
 the kexts' and the option ROM's row alignment), fit its room `height` times:
-a window too large for its room is offered the largest mode of the window's
-ratio that fits, in the same steps of 16 and 2, which the window draws as it
-draws any mode of other pixels (the window crate's `geometry`). So four
+a window too large for its room is offered first the largest mode of the
+window's ratio that fits, in the same steps of 16 and 2, which the window draws
+as it draws any mode of other pixels (the window crate's `geometry`), and its
+smaller modes follow that one. So four
 displays take up to 3840 × 2160 each (31.6 MiB of 32), and two up to
 5120 × 2880 each (56.3 MiB of 64). With one display the host offers what it
 offers today. The option ROM and Ambrosia's module scan out display 0 at
