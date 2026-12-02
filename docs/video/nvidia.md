@@ -217,7 +217,7 @@ the model.
   copies failed pictures (above) is copied instead, its status kept
   (`AnnexBPicture::copied_failed`), and noted as no failure. A
   picture whose copy is never made has its status read by no one: an HEVC
-  picture with `pic_output_flag` 0, for one ([bugs.md](bugs.md), B41).
+  picture with `pic_output_flag` 0, for one ([bugs.md](bugs.md), D27).
 - **H.264.** Slices as Annex B, each after a three-byte start code, with
   `pSliceDataOffsets`; the scaling lists in raster order; the DPB by
   surface index with `FrameIdx` and both fields' order counts.
@@ -484,7 +484,7 @@ The module has no conformance suite of its own: the `vaapi` module's
   its GPU, under contended atomics in imported host memory
   ([bugs.md](bugs.md), B37, U21).
 - A truncated slice is found by NVDEC's status, but not in a picture whose
-  copy is never made ([bugs.md](bugs.md), B41).
+  copy is never made ([bugs.md](bugs.md), D27).
 - NVENC runs without lookahead ([bugs.md](bugs.md), D12).
 - The smallest frames are NVDEC's and NVENC's own ([bugs.md](bugs.md),
   D14).

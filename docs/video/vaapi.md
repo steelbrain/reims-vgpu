@@ -365,7 +365,15 @@ few milliseconds (5.3 ms at the median on the Radeon 780M, Mesa 26.2.6,
 buffers for each stream. One import's runs are issued on it at a time.
 Each frame is then one run a strip, from the decode surface's rows into
 the strip, BT.709 on both sides as the staged run's, a wait for the runs'
-writes ("The driver's lock", below), and their syncs.
+writes ("The driver's lock", below), and their syncs. The runs are issued
+right behind the frame's decode, and the decode is waited for between
+their issue and their wait, for its error and its word that it is done
+(`runs_behind_the_decode`), which tells the caller the decode is done
+while the runs go on. That wait costs the Iris Xe 0.2 to 0.7 ms a decode,
+from its take to its signal, over issuing the runs with no wait on the
+decode: 5.70 and 5.06 ms against 4.99 and 4.85 ms in two 1080p60 plays
+each, the guest's frame counts and presents equal (**measured**
+2026-12-02, iHD 26.3.5, potluck job m3-max-78524).
 
 **What radeonsi takes**, measured with a probe on libva (not in this
 repository) on both AMD GPUs (Mesa 26.2.4, 2026-10-24), each import
@@ -1088,7 +1096,7 @@ a slice, H.264's or HEVC's, `vaSyncSurface2` and `vaSyncSurface` answered
 `VA_STATUS_SUCCESS`, `vaQuerySurfaceStatus` `VASurfaceReady`, and
 `vaQuerySurfaceError` `VA_STATUS_ERROR_UNIMPLEMENTED`, on an RX 7900 XTX
 and a Radeon 780M (Mesa 26.2.4, libva 2.24.1), 2026-10-25 ([bugs.md](bugs.md),
-B41).
+D27).
 
 ### Crafted streams
 
