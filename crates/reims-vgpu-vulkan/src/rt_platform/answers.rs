@@ -44,6 +44,11 @@
 //!   `supportsRasterizationRateMapWithLayerCount:` answers no for every count, as a device that
 //!   supports none does, and never yes to a map that then comes back nil;
 //! - a vertex amplification count of one ([`VERTEX_AMPLIFICATION_COUNT`]).
+//! - `supportsPrimitiveType:` yes for the public types, the raw values 0 to 4, and no for the raw
+//!   5 to 9, as the AMD Radeon Pro 5300M answers (macOS 26.7.1, `oracle_caps`): rt draws the
+//!   public types alone, and refuses a draw of another as Metal's refusal of a primitive type it
+//!   has none of (`super::render`'s `primitive`), so a guest told yes would encode nothing. The
+//!   Intel UHD 630 answers yes for 5 to 9, and the M3 Max for 5 to 8;
 //! - `maxBufferLength` is rt's [`MAX_BUFFER_LENGTH`](metal2vulkan_runtime::MAX_BUFFER_LENGTH), and
 //!   `maxArgumentBufferSamplerCount` the indices of rt's sampler class;
 //! - the linear texture alignments (the device's, an IOSurface's, a linear texture's) are the
@@ -79,7 +84,9 @@ pub mod metal {
 
     /// `maxThreadsPerThreadgroup`, each dimension.
     pub const MAX_THREADS_PER_THREADGROUP: u64 = 1024;
-    /// `supportsPrimitiveType:` of the raw values 0 to 4, the public ones.
+    /// The public primitive types, the raw values 0 to 4: `supportsPrimitiveType:` answers yes
+    /// for them alone (the module docs), where the M3 Max answers yes for 5 to 8 too, which no
+    /// public `MTLPrimitiveType` names.
     pub const PUBLIC_PRIMITIVE_TYPES: u64 = 5;
 
     /// The device's counts.
@@ -263,6 +270,8 @@ fn bgra8_refused() -> Raise {
 ///   linear texture out by the device's alignment lays it as the device rounds rows.
 /// - rt's: no rasterization rate map layer (`max_rasterization_rate_layer_count` 0), as rt makes
 ///   no rate map (the module docs).
+/// - rt's: `supportsPrimitiveType:` yes for the public types alone, which rt draws (the module
+///   docs).
 /// - rt's: the heap buffer query of a page of Private storage
 ///   ([`Facts::heap_buffer_page_private`]), Metal's answer on every device: the length unrounded,
 ///   at a multiple of 256 bytes.
@@ -307,13 +316,6 @@ pub fn caps(facts: &Facts) -> Arc<DeviceCaps> {
         supports_tile_shaders: stand_in::TILE_SHADERS,
         ..metal::FLAGS
     };
-    let primitive_type = |t: u64| match t.checked_sub(metal::PUBLIC_PRIMITIVE_TYPES) {
-        None => true,
-        Some(private) => usize::try_from(private)
-            .ok()
-            .and_then(|at| stand_in::PRIVATE_PRIMITIVE_TYPES.get(at).copied())
-            .unwrap_or(false),
-    };
     Arc::new(DeviceCaps {
         name: Some(facts.name.clone()),
         registry_id: facts.registry_id,
@@ -324,7 +326,7 @@ pub fn caps(facts: &Facts) -> Arc<DeviceCaps> {
         flags,
         sample_counts: facts.sample_counts.map(Ok),
         primitive_types: std::array::from_fn(|t| {
-            Ok(primitive_type(u64::try_from(t).unwrap_or(u64::MAX)))
+            Ok(u64::try_from(t).is_ok_and(|t| t < metal::PUBLIC_PRIMITIVE_TYPES))
         }),
         families: stand_in::FAMILIES.map(Ok),
         write_rounding_modes: metal::WRITE_ROUNDING_MODES.map(Ok),
@@ -472,8 +474,8 @@ pub(crate) mod tests {
     }
 
     /// On a device of Metal's limits or more, the counts are Metal's but the rate map layers, of
-    /// which rt makes none, the flags Metal's but the Vulkan platform's own, and the heap buffer
-    /// query answers rt's of the page.
+    /// which rt makes none, the flags Metal's but the Vulkan platform's own, the primitive types
+    /// the five public ones rt draws, and the heap buffer query answers rt's of the page.
     #[test]
     fn a_roomy_device_answers_metal_s_counts() {
         let caps = caps(&roomy());
@@ -503,7 +505,7 @@ pub(crate) mod tests {
         let primitives: Vec<bool> = (caps.primitive_types.iter())
             .map(|t| *t.as_ref().unwrap())
             .collect();
-        assert_eq!(primitives, [[true; 9].as_slice(), &[false]].concat());
+        assert_eq!(primitives, [[true; 5], [false; 5]].concat());
         assert_eq!(
             caps.heap_buffer_page_private(crate::core::raise::OnFault::Die),
             Ok(SizeAndAlign {
