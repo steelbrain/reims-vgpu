@@ -1363,6 +1363,15 @@ mod tests {
             .map_or(0, |(_, n)| n)
     }
 
+    /// Every refusal rt counted so far, under any `rt-refused-` or `rt-unbuilt-` code: what a
+    /// command rt stopped counts (`blit::report`).
+    fn refusals() -> u64 {
+        (crate::answer::degradation_counts().into_iter())
+            .filter(|(c, _)| c.starts_with("rt-refused-") || c.starts_with("rt-unbuilt-"))
+            .map(|(_, n)| n)
+            .sum()
+    }
+
     /// A refused draw's detail names its primitive type and the rasterization fields of the
     /// pipeline state set, and no name, or that the command draws no primitive type, or that no
     /// state is set.
@@ -3492,11 +3501,12 @@ mod tests {
             let commands = made();
             let encoder = commands.blit_encoder(on).expect("never a raise");
             let encoder = encoder.expect("a blit encoder");
+            // Each command answers refused exactly where rt counted its refusal.
             for cmd in cmds {
-                assert_eq!(
-                    encoder.encode(on, cmd),
-                    Ok(crate::core::platform::Encoded::RECORDED)
-                );
+                let before = refusals();
+                let answer = encoder.encode(on, cmd).expect("never a raise");
+                let refused = refusals() - before;
+                assert_eq!(answer.recorded(), refused == 0, "{answer:?}, {refused}");
             }
             assert_eq!(
                 encoder.encode(on, BlitCmd::EndEncoding),

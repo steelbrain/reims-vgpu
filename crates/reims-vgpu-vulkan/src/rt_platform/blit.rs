@@ -1121,6 +1121,29 @@ mod tests {
         assert_eq!(combined, None);
     }
 
+    /// Every refusal rt counted so far, under any `rt-refused-` or `rt-unbuilt-` code: what a
+    /// command rt stopped counts ([`report`]).
+    fn refusals() -> u64 {
+        (crate::answer::degradation_counts().into_iter())
+            .filter(|(c, _)| c.starts_with("rt-refused-") || c.starts_with("rt-unbuilt-"))
+            .map(|(_, n)| n)
+            .sum()
+    }
+
+    /// Sends `cmd` to `encoder`: its answer, which says refused exactly where rt counted a
+    /// refusal for it.
+    fn sent(encoder: &RtObj<RtBlitEncoder>, cmd: BlitCmd<'_, RtPlatform>) -> Encoded {
+        let before = refusals();
+        let answer = encoder.encode(OnFault::Return, cmd).expect("never a raise");
+        let refused = refusals() - before;
+        assert_eq!(
+            answer.recorded(),
+            refused == 0,
+            "{answer:?}, with {refused} refusals counted"
+        );
+        answer
+    }
+
     /// A refused copy's detail names its kind, the size copied, each texture's pixel format,
     /// size, levels, array length, sample count, texture type, usage and storage mode, as Metal
     /// numbers them, and how it was made, with its slice, level and origin, a buffer's layout,
@@ -1201,8 +1224,9 @@ mod tests {
         unsafe { std::slice::from_raw_parts(buffer.contents().as_ptr::<u8>(), length) }.to_vec()
     }
 
-    /// Encodes `cmds` into one blit encoder of a command buffer of `queue`, ends it, commits the
-    /// command buffer and waits for it: its status then.
+    /// Encodes `cmds` into one blit encoder of a command buffer of `queue`, each answering
+    /// refused exactly where rt counted its refusal ([`sent`]), ends it, commits the command
+    /// buffer and waits for it: its status then.
     fn blit(queue: &RtObj<RtQueue>, cmds: Vec<BlitCmd<'_, RtPlatform>>) -> CommandBufferStatus {
         let on = OnFault::Return;
         let made = queue.command_buffer(on).expect("never a raise");
@@ -1210,10 +1234,7 @@ mod tests {
         let encoder = made.blit_encoder(on).expect("never a raise");
         let encoder = encoder.expect("a blit encoder");
         for cmd in cmds {
-            assert_eq!(
-                encoder.encode(on, cmd),
-                Ok(crate::core::platform::Encoded::RECORDED)
-            );
+            sent(&encoder, cmd).go_on();
         }
         assert_eq!(
             encoder.encode(on, BlitCmd::EndEncoding),
@@ -1706,10 +1727,8 @@ mod tests {
                 encoder.encode(on, BlitCmd::EndEncoding),
                 Ok(crate::core::platform::Encoded::RECORDED)
             );
-            assert_eq!(
-                encoder.encode(on, BlitCmd::EndEncoding),
-                Ok(crate::core::platform::Encoded::RECORDED)
-            );
+            // A command after `endEncoding`: Metal's refusal.
+            assert_eq!(sent(&encoder, BlitCmd::EndEncoding), Encoded::REFUSED);
             let run = 0..64;
             assert_eq!(
                 encoder.copy_from_guest_ram(on, std::slice::from_ref(&run), &a, 0),
