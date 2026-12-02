@@ -537,12 +537,19 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let mut machine = format!("vmapple,uuid=0x{:016x}", v.ecid);
     if c.profile.memfd_ram(ctx.host) {
         machine.push_str(",memory-backend=ram,dump-guest-core=off");
+    } else if c.profile.section_ram(ctx.host) {
+        machine.push_str(",memory-backend=ram");
     }
     push(&["-machine", &machine, "-m", &mem]);
     if c.profile.memfd_ram(ctx.host) {
         push(&[
             "-object",
             &format!("memory-backend-memfd,id=ram,size={mem},share=on"),
+        ]);
+    } else if c.profile.section_ram(ctx.host) {
+        push(&[
+            "-object",
+            &format!("memory-backend-ram,id=ram,size={mem},share=on"),
         ]);
     }
     push(&["-smp", &c.cpus.to_string()]);
@@ -1478,6 +1485,40 @@ pub(crate) mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains(crate::disks::ONLY), "{e}");
+    }
+
+    #[test]
+    fn arm64_vm_on_windows_uses_tcg_and_section_ram() {
+        let win = Host {
+            os: Os::Windows,
+            arch: crate::host::Arch::X86_64,
+        };
+        let inv = invocation(&arm64_vm(), &arm64_ctx(win)).unwrap();
+        assert!(
+            has(&inv.args, &["-accel", "tcg,thread=multi"]),
+            "{:?}",
+            inv.args
+        );
+        assert!(
+            inv.args
+                .iter()
+                .any(|x| x.starts_with("vmapple,uuid=") && x.ends_with(",memory-backend=ram")),
+            "{:?}",
+            inv.args
+        );
+        assert!(
+            !inv.args.iter().any(|x| x.contains("dump-guest-core=off")),
+            "{:?}",
+            inv.args
+        );
+        assert!(
+            has(
+                &inv.args,
+                &["-object", "memory-backend-ram,id=ram,size=8192M,share=on"]
+            ),
+            "{:?}",
+            inv.args
+        );
     }
 
     /// With logs off the library still logs its warnings; with logs on, at their level.
