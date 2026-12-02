@@ -322,10 +322,27 @@ fn an_encode_entry_lists_its_configs_rate_controls() {
     assert_eq!(encode_caps(&decode, &[]), RgfxVideoEncodeCaps::default());
 }
 
-/// The VA display `RVG_VAAPI_NODE` names (`/dev/dri/renderD128` where it is unset).
+/// The render node `RVG_VAAPI_NODE` names (`/dev/dri/renderD128` where it is unset).
+fn node() -> String {
+    std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into())
+}
+
+/// The VA display on [`node`].
 fn display() -> Display {
-    let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
-    Display::open(&node, Arc::new(StdRuntime)).expect("a VA display")
+    Display::open(node(), Arc::new(StdRuntime)).expect("a VA display")
+}
+
+/// The encoders the driver of `display`, on `node`, lists (`encoder_support`, from
+/// `vaQueryConfigEntrypoints`), or `None` where it lists no encode entrypoint for H.264 or HEVC,
+/// said on stderr: a test of the driver's encoders passes with that note there, as on a driver
+/// that only decodes.
+fn listed_encoders(display: &Display, node: &str) -> Option<Arc<[EncoderSupport]>> {
+    let supports = encoder_support(display);
+    if supports.is_empty() {
+        eprintln!("{node}: not run: the driver lists no encode entrypoint for H.264 or HEVC");
+        return None;
+    }
+    Some(supports.into())
 }
 
 /// Frame `index` of a moving 4:2:0 picture of `settings`' size and format, its luma and chroma
@@ -388,11 +405,14 @@ fn nal_types(codec: u32, au: &[u8]) -> Vec<u8> {
 /// P pictures with none; an access unit past a capacity of 16 bytes is not written, and the
 /// next one is a keyframe again; and the driver's own decoder decodes every access unit, each
 /// to a picture of the size encoded.
+/// Passes with a note where the driver lists no encoder (`listed_encoders`).
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn each_profile_encodes_on_the_driver_and_decodes_back() {
     let display = display();
-    let supports: Arc<[EncoderSupport]> = encoder_support(&display).into();
+    let Some(supports) = listed_encoders(&display, &node()) else {
+        return;
+    };
     let caps = display.capabilities().unwrap();
     let entries = encode_caps_of(&supports, &caps);
     assert!(
@@ -577,11 +597,14 @@ fn encode_frames(
 /// type; the last try of each frame makes the stream, which the driver's own decoder decodes
 /// whole, every frame of it. A frame coded in place with none held is refused, and the frame
 /// after it is a keyframe.
+/// Passes with a note where the driver lists no encoder (`listed_encoders`).
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn frames_coded_in_place_decode_back_in_their_places() {
     let display = display();
-    let supports: Arc<[EncoderSupport]> = encoder_support(&display).into();
+    let Some(supports) = listed_encoders(&display, &node()) else {
+        return;
+    };
     let caps = display.capabilities().unwrap();
     let entries = encode_caps_of(&supports, &caps);
     assert!(
@@ -686,6 +709,7 @@ fn frames_coded_in_place_decode_back_in_their_places() {
 /// samples, 768 or 1024 for 16-bit) from byte 32. Two encoders of the same settings code the
 /// frames, one from the host bytes, one from the filled inputs; every access unit of the second
 /// is the first's.
+/// Passes with a note where the driver lists no encoder (`listed_encoders`).
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn a_frame_filled_by_the_gpu_encodes_as_the_uploaded_frame_byte_for_byte() {
@@ -702,15 +726,18 @@ fn a_frame_filled_by_the_gpu_encodes_as_the_uploaded_frame_byte_for_byte() {
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|_| {
         let device = platform.system_default_device().expect("an rt device");
-        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let gpu = device.host_gpu();
         let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
+        let node = node.expect("a render node");
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
-        let display = Display::open(node.expect("a render node"), Arc::clone(&runtime))
-            .expect("a VA display on the device's GPU");
+        let display =
+            Display::open(&node, Arc::clone(&runtime)).expect("a VA display on the device's GPU");
+        let Some(supports) = listed_encoders(&display, &node.display().to_string()) else {
+            return;
+        };
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let copies = fill::DeviceFills::<RtPlatform>::new(&device, &runtime);
         let mut filler = copies.filler().expect("a filler");
-        let supports: Arc<[EncoderSupport]> = encoder_support(&display).into();
         let entries = encode_caps_of(&supports, &display.capabilities().unwrap());
         assert!(
             !entries.is_empty(),
@@ -927,11 +954,14 @@ fn guest_surface(index: usize) -> (SurfaceLayout, HostSurface) {
 /// of the profile (to the last, Main10 or Main 4:2:2 10 where the driver writes them) and one of
 /// the colour (to BT.2020's primaries) are taken and left out, every configuration record the
 /// first's.
+/// Passes with a note where the driver lists no encoder (`listed_encoders`).
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn a_guest_encoder_encodes_the_frames_of_the_surfaces_it_is_lent() {
     let display = display();
-    let supports: Arc<[EncoderSupport]> = encoder_support(&display).into();
+    let Some(supports) = listed_encoders(&display, &node()) else {
+        return;
+    };
     let encoders = guest_encoders(&supports);
     assert!(
         !encoders.is_empty(),
@@ -1054,6 +1084,7 @@ fn a_guest_encoder_encodes_the_frames_of_the_surfaces_it_is_lent() {
 /// taller than it, written by the GPU (`fill`'s filler) from a buffer of the device's that holds
 /// the surface's bytes, code as the same frames read by the CPU from the surface's host bytes,
 /// sample for sample and byte for byte; and each of the six went by the GPU.
+/// Passes with a note where the driver lists no encoder (`listed_encoders`).
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn a_guest_encoders_frames_filled_by_the_gpu_code_as_read_by_the_cpu() {
@@ -1066,14 +1097,17 @@ fn a_guest_encoders_frames_filled_by_the_gpu_code_as_read_by_the_cpu() {
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|_| {
         let device = platform.system_default_device().expect("an rt device");
-        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let gpu = device.host_gpu();
         let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
+        let node = node.expect("a render node");
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
-        let display = Display::open(node.expect("a render node"), Arc::clone(&runtime))
-            .expect("a VA display on the device's GPU");
+        let display =
+            Display::open(&node, Arc::clone(&runtime)).expect("a VA display on the device's GPU");
+        let Some(supports) = listed_encoders(&display, &node.display().to_string()) else {
+            return;
+        };
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let copies = fill::DeviceFills::<RtPlatform>::new(&device, &runtime);
-        let supports: Arc<[EncoderSupport]> = encoder_support(&display).into();
         let encoders = guest_encoders(&supports);
         assert!(
             !encoders.is_empty(),
@@ -1237,14 +1271,17 @@ fn a_guest_422_frame_repacked_by_the_gpu_codes_a_main_422_10_stream_that_decodes
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|_| {
         let device = platform.system_default_device().expect("an rt device");
-        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let gpu = device.host_gpu();
         let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
+        let node = node.expect("a render node");
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
-        let display = Display::open(node.expect("a render node"), Arc::clone(&runtime))
-            .expect("a VA display on the device's GPU");
+        let display =
+            Display::open(&node, Arc::clone(&runtime)).expect("a VA display on the device's GPU");
+        let Some(supports) = listed_encoders(&display, &node.display().to_string()) else {
+            return;
+        };
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let copies = fill::DeviceFills::<RtPlatform>::new(&device, &runtime);
-        let supports: Arc<[EncoderSupport]> = encoder_support(&display).into();
         let profile = EncodeProfile::HevcMain42210;
         let listed = guest_encoders(&supports)
             .iter()

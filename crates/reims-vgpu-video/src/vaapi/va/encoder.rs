@@ -642,14 +642,20 @@ mod tests {
     /// On the driver, 24 encoders made from one display one after another, each dropped before
     /// the next, the profiles the driver encodes from uploads in turn, code each of their 4
     /// frames: a dropped encoder's session is closed only once the next one has coded a picture
-    /// (module docs).
+    /// (module docs). Passes with a note where the driver lists no encode entrypoint for such a
+    /// profile (`encoder_support`, from `vaQueryConfigEntrypoints`).
     #[test]
     #[ignore = "needs a VA-API GPU: run on the VA-API host"]
     fn encoders_made_one_after_another_from_one_display_code_every_frame() {
         let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
         let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
         let profiles = uploaded_profiles(&display);
-        assert!(!profiles.is_empty(), "the driver encodes nothing");
+        if profiles.is_empty() {
+            eprintln!(
+                "{node}: not run: the driver lists no encode entrypoint for an uploaded profile"
+            );
+            return;
+        }
         let (width, height) = (320, 192);
         for made in 0..24 {
             let profile = profiles[made % profiles.len()];
@@ -730,7 +736,8 @@ mod tests {
     /// two encoders of the same settings code them, one from host bytes, one from the import
     /// (`encode_target`), and every sample of the second is the first's. The one import holds
     /// each frame in turn, so no frame may wait as a B picture past the next one's write
-    /// (`encode_target`'s docs).
+    /// (`encode_target`'s docs). Passes with a note where the driver lists no encode entrypoint
+    /// for such a profile (`encoder_support`, from `vaQueryConfigEntrypoints`).
     #[test]
     #[ignore = "needs a VA-API GPU: run on the VA-API host"]
     fn a_frame_in_an_imported_input_codes_as_its_upload_byte_for_byte() {
@@ -739,7 +746,12 @@ mod tests {
         let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
         let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
         let profiles = uploaded_profiles(&display);
-        assert!(!profiles.is_empty(), "the driver encodes nothing");
+        if profiles.is_empty() {
+            eprintln!(
+                "{node}: not run: the driver lists no encode entrypoint for an uploaded profile"
+            );
+            return;
+        }
         let (width, height) = (330u32, 202u32);
         for profile in profiles {
             let mut settings = EncoderSettings::new(profile, width, height);
@@ -1218,7 +1230,8 @@ mod tests {
     }
 
     /// An input of another shape is not taken: a frame for an encoder of 330x202 is refused from
-    /// an import of 320x192's coded size.
+    /// an import of 320x192's coded size. Passes with a note where the driver lists no encode
+    /// entrypoint for an NV12 profile (`encoder_support`, from `vaQueryConfigEntrypoints`).
     #[test]
     #[ignore = "needs a VA-API GPU: run on the VA-API host"]
     fn an_input_of_another_shape_is_refused() {
@@ -1227,8 +1240,11 @@ mod tests {
         let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
         let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
         let support = (encoder_support(&display).into_iter())
-            .find(|s| s.profile.input_format() == InputFormat::Nv12)
-            .expect("an NV12 profile");
+            .find(|s| s.profile.input_format() == InputFormat::Nv12);
+        let Some(support) = support else {
+            eprintln!("{node}: not run: the driver lists no encode entrypoint for an NV12 profile");
+            return;
+        };
         let small = VideoEncoder::new(&display, EncoderSettings::new(support.profile, 320, 192))
             .expect("an encoder");
         let mut large =
