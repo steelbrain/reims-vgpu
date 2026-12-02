@@ -40,10 +40,11 @@
 //!   sample and pair and the last row. The repack is a 4:2:2 frame's one copy, as the plain fill
 //!   is a 4:2:0 frame's, but no upload stands behind it: no 4:2:2 frame is uploaded, so one this
 //!   way declines fails.
-//!   A blit then hands the input to the driver (`BlitEncoder::release_to_external`, rt's release
-//!   of its block), and the fill is waited for before the encoder reads the input. The driver never
+//!   The fill's command buffer hands the input to the driver as it completes (on the rt platform,
+//!   the release that ends each submission using an exported block: `rt_platform::export`, "The
+//!   hand-over"), and the fill is waited for before the encoder reads the input. The driver never
 //!   writes the input, and nothing reads it through the device, so the next frame's fill writes it
-//!   anew with no acquire, as rt's release lets it (`rt_platform::export`, "The release").
+//!   anew.
 //! - **Refusals** ([`Filled::Declined`]) come before anything is submitted, and the frame is
 //!   uploaded instead (a 4:2:2 frame fails, above). The device or the driver may refuse to make
 //!   an input, or the device the kernel's pipeline; neither is tried again in the session. The
@@ -72,7 +73,6 @@ use reims_vgpu_video::vaapi::{
 };
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
@@ -734,9 +734,9 @@ impl<P: Platform> DeviceFiller<P> {
     }
 
     /// Writes `pass` from `sources`, the luma plane's buffer and the chroma's, into
-    /// `destination` by its kernel's `pipeline`, releases it to the driver and waits for it, on
-    /// the filler's queue. `Some` says why nothing was submitted; `Err` is a fill that failed once
-    /// submitted.
+    /// `destination` by its kernel's `pipeline` and waits for it, on the filler's queue: its
+    /// command buffer's completion hands `destination` to the driver. `Some` says why nothing was
+    /// submitted; `Err` is a fill that failed once submitted.
     fn write(
         &mut self,
         pipeline: &P::ComputePipeline,
@@ -780,19 +780,6 @@ impl<P: Platform> DeviceFiller<P> {
         };
         if let Some(why) = refused {
             return Ok(Some(why));
-        }
-        let blit = match cb.blit_encoder(OnFault::Return) {
-            Ok(Some(blit)) => blit,
-            Ok(None) => return Ok(Some("no blit encoder".to_owned())),
-            Err(raise) => return Ok(Some(format!("its blit encoder: {raise}"))),
-        };
-        if let Err(why) = blit.release_to_external(destination) {
-            return Ok(Some(format!("its release to the driver: {why}")));
-        }
-        match blit.encode(OnFault::Return, BlitCmd::EndEncoding) {
-            Ok(encoded) if encoded.recorded() => {}
-            Ok(_) => return Ok(Some("its end: refused by the platform".to_owned())),
-            Err(raise) => return Ok(Some(format!("its end: {raise}"))),
         }
         if let Err(raise) = cb.commit(OnFault::Return) {
             return Ok(Some(format!("its commit: {raise}")));

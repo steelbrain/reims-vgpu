@@ -19,21 +19,19 @@
 //! buffer keeps; each `Buffer::export_memory` (an opaque fd's) or `Buffer::export_dma_buf` (a
 //! dma-buf's) answers a duplicate of it (`dup`), the caller's own, as an import takes it.
 //!
-//! **The acquire.** `Buffer::external_write_done` is rt's `Block::external_writes_done`: the
-//! block's acquire from the other API's queue family, recorded in rt's upload ahead of every
-//! command buffer committed after it, which then reads what that API wrote. No release goes back
-//! to the other API: it touches nothing of the block between the acquire and its next write of
-//! a whole picture (rt's contract). NVDEC's landing meets it, writing each picture's rows whole;
-//! so does VA-API's, which decodes into a cache only a picture no later picture predicts from,
-//! and writes every other one there by its video processing (reims-vgpu's `graphics::vaapi`), so
-//! that no decode reads a reference from the block.
+//! **The hand-over.** Each submission of rt's that uses the block acquires it from the other
+//! API's queue family at its head and releases it to that family at its end (rt's hand-over
+//! contract), so the other API owns the block between rt's submissions, and a command buffer
+//! that used it completes only once it is handed back. The callers wait for their command
+//! buffers before the other API's next access: NVENC's input (reims-vgpu's
+//! `graphics::nvidia::encode::fill`) and VA-API's (`graphics::vaapi::fill`) are read only once
+//! the blit or fill that wrote them has completed.
 //!
-//! **The release.** An opaque fd's buffer that the device writes for CUDA to read, NVENC's input
-//! (reims-vgpu's `graphics::nvidia::encode::fill`), is handed over by rt's
-//! `BlitCommandEncoder::release_to_external` (`BlitEncoder::release_to_external`), recorded after
-//! the blit's copies into it, before CUDA reads it once the command buffer completed. No acquire
-//! comes back: nothing reads the buffer through the device before its next copy, which writes it
-//! anew (rt's contract).
+//! **The acquire.** `Buffer::external_write_done` is rt's `Block::external_writes_done`, said once
+//! the other API's work that wrote the block has completed and before the command buffers that
+//! read what it wrote are committed: a mark on the host side alone, which records nothing and
+//! waits for nothing, so that a texture over a buffer in the block in an image of its own takes
+//! the block's bytes again before its next use.
 //!
 //! **Deferred exports** ([`deferred`], `GpuDevice::new_deferred_exportable_buffer_of_length`). A
 //! deferred buffer (`super::buffer`, "Deferred memory") may name the export its memory takes:

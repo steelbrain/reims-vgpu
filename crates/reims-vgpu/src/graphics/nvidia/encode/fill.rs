@@ -15,10 +15,10 @@
 //! - **A frame** is copied from the source's planes, where they lie, in the surface's pages or
 //!   its device caches, by a blit on a queue of the filler's own: each plane's rows of the
 //!   frame's samples, as NVENC's upload copies them, so NVENC encodes the same bytes either way.
-//!   The blit then hands the input to CUDA (`BlitEncoder::release_to_external`: rt's release of
-//!   its block, nothing on the Vulkan platform), and the copy is waited for before NVENC maps the
-//!   input, as the upload is. Nothing reads the input through the device: the next frame's copy
-//!   writes it anew.
+//!   The blit's command buffer hands the input to CUDA as it completes (on the rt platform, the
+//!   release that ends each submission using an exported block: `rt_platform::export`, "The
+//!   hand-over"), and the copy is waited for before NVENC maps the input, as the upload is.
+//!   Nothing reads the input through the device: the next frame's copy writes it anew.
 //! - **Refusals** ([`Filled::Declined`]) come before anything is submitted, and the frame is
 //!   uploaded instead; an input the device or CUDA refuses to make is not tried again in the
 //!   session. A copy that failed once submitted is an error: its input is kept out of
@@ -341,9 +341,6 @@ fn copy_frame<P: Platform>(
                 Err(raise) => return Copied::Declined(format!("a copy: {raise}")),
             }
         }
-    }
-    if let Err(why) = blit.release_to_external(destination) {
-        return Copied::Declined(format!("its release to CUDA: {why}"));
     }
     match blit.encode(OnFault::Return, BlitCmd::EndEncoding) {
         Ok(encoded) if encoded.recorded() => {}
