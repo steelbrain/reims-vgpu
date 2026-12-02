@@ -3,7 +3,11 @@
 //!
 //! Each pages block's buffers lie in an import of its own view (the parent module's docs, "Pages
 //! blocks"), so two blocks over some of the same guest pages are two host views of those pages,
-//! and the runtime holds two imports of them, which its hazard tracking cannot tie together. The
+//! and the runtime holds two imports of them, which its hazard tracking cannot tie together.
+//! Neither does Metal's: a write through one no-copy buffer is not ordered before a read through
+//! another over the same pages on the M3 Max, even in the next command buffer of the queue, nor
+//! on the 5300M before a blit's read, where the UHD 630 orders every encoder (**measured**
+//! 2026-12-02, docs/graphics-kext/dgpu-oracle.md Q51), so the guest sees a Mac's answer. The
 //! guest shares a block only for the same bytes; partial overlaps, read-only pages beside writable
 //! ones and memory shared between processes each take a block of their own. So the blocks whose
 //! runs meet another live block's as their view's import is made, or taken from the cache, are

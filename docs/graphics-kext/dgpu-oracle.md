@@ -2873,3 +2873,36 @@ What our stack does:
 - Surfaces whose rows miss the host's alignment.
 - A no-copy buffer past the M3's `maxBufferLength`, 41.7 GB there: the M3 is used little, and
   the x86 Macs' answers bound the lane's.
+
+## Q51: a write through one no-copy buffer and a read through another over the same pages
+
+Probe: `oracle_aliasbuf DEVICE 16`, 12-02: the AMD Radeon Pro 5300M (m3-max-80200) and the Intel
+UHD Graphics 630 (m3-max-80202) under macOS 26.7.1 (25G241), the M3 Max under macOS 27.0.1
+(26A434, m3-max-80204). It asks whether Metal orders a GPU write through one resource before a
+read through another resource over the same memory, as the host's runtime holds two imports of
+the same guest pages for two pages blocks that overlap (`decode::surface_pages::overlaps`), which
+its hazard tracking does not tie together. Two Shared buffers, A and B, made by
+`newBufferWithBytesNoCopy:` over one `vm_allocate`d range of 256 KiB, with the device's hazard
+tracking unless a case says Untracked. Each run the CPU sets every word to 0x11111111; a kernel
+that spins 65536 rounds a thread writes word i through the writer's buffer, and the reader copies
+every word through the other into a buffer of its own. 16 runs a case; every command buffer
+completed.
+
+| what | AMD 5300M | Intel 630 | M3 Max |
+|---|---|---|---|
+| write through A, read through A in the next compute encoder | every write, 16 of 16 | the same | the same |
+| write through A, read through B in the next compute encoder | every write, 16 of 16 | the same | none: every word the CPU's, 16 of 16 |
+| write through A, a blit's copy from B in the next encoder | none in 16 runs: 51,008 to 65,536 of 65,536 words the CPU's | every write, 16 of 16 | none, 16 of 16 |
+| write through A in one command buffer, read through B in the next on the queue | every write, 16 of 16 | the same | none, 16 of 16 |
+| one Untracked buffer, no fence | every write, 16 of 16 | the same | the same |
+| A and B Untracked, no fence | every write, 16 of 16 | the same | none, 16 of 16 |
+
+So Metal does not order a write through one resource before a read through another over the
+same pages: the M3 never does, not even into the next command buffer of the queue, and the 5300M
+does not before a blit's read; the 630 runs every encoder after the one before. Metal's hazard
+tracking is the resources', and the Macs differ past it *(class 2)*.
+
+What our stack does *(class 2: the M3's answer)*: the rt platform's hazard tracking is its
+imports', and two pages blocks over some of the same guest pages are two imports, which it does
+not tie together, so a read through one in flight with a write through the other is not ordered
+after it, as on the M3 (`decode::surface_pages::overlaps`, counted `pages-block-overlaps`).
