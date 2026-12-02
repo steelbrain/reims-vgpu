@@ -566,19 +566,28 @@ impl<P: Platform> DeviceMemory for ViewMemory<P> {
     /// hold, which outlives the view while the caller keeps it. On Linux its pages are mapped from
     /// their files first, for the device that registers it, which pins a pointer's pages
     /// (`reims_vgpu_vulkan::os::map_for_pointer`): a view one dma-buf holds is mapped through it
-    /// on a GPU whose imports need files.
+    /// on a GPU whose imports need files. They are held so while the caller keeps the answer
+    /// (`reims_vgpu_vulkan::os::hold_mappings`), from before they are mapped so: no fold of the
+    /// views maps them through a dma-buf again, between the mapping and the registration, which a
+    /// `VM_PFNMAP` mapping fails, or under a live registration, which is undone by its pointer.
     fn host_view(&self) -> Result<HostView, SurfaceError> {
         let first = NonNull::new(self.base.as_ptr::<u8>())
             .ok_or_else(|| SurfaceError::Unreachable("a view at no address".to_owned()))?;
+        #[cfg(target_os = "linux")]
+        let held = reims_vgpu_vulkan::os::hold_mappings(first, self.length.to_u64());
         // Past the views' budget the pages stay where they are, and the registration is refused
         // as it is there.
         #[cfg(target_os = "linux")]
         let _ = reims_vgpu_vulkan::os::map_for_pointer(first, self.length.to_u64());
+        #[cfg(target_os = "linux")]
+        let hold: Box<dyn Send + Sync> = Box::new((Arc::clone(&self.held), held));
+        #[cfg(not(target_os = "linux"))]
+        let hold: Box<dyn Send + Sync> = Box::new(Arc::clone(&self.held));
         Ok(HostView {
             first,
             size: self.length,
             offset: 0,
-            hold: Box::new(Arc::clone(&self.held)),
+            hold,
         })
     }
 }
@@ -4506,6 +4515,31 @@ pub(super) mod tests {
             );
         }
         assert_eq!(Arc::strong_count(&view), 1, "the cache let it go");
+    }
+
+    /// A view's host view, which a device that pins a pointer's pages registers (CUDA's
+    /// registration of a guest buffer), holds the view's pages as they are mapped while it lives
+    /// (`reims_vgpu_vulkan::os::hold_mappings`), so no fold of the views maps them through a
+    /// dma-buf under the registration, and lets go of them as it goes
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_view_s_host_view_holds_its_pages_as_mapped_while_it_lives() {
+        let mut r = rig(64);
+        let page = r.page;
+        assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
+        let view = r.view(BLOCK);
+        let memory = view.memory().expect("a view's memory");
+        let host = memory.host_view().expect("the view's host view");
+        let (first, size) = (host.first, host.size.to_u64());
+        assert!(
+            reims_vgpu_vulkan::os::mappings_held(first, size),
+            "the host view holds its pages"
+        );
+        drop(host);
+        assert!(
+            !reims_vgpu_vulkan::os::mappings_held(first, size),
+            "let go of with the host view"
+        );
     }
 
     /// A device's hold of a view's memory keeps the view's mapping past the view: the view's

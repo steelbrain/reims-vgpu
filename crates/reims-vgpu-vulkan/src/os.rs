@@ -76,16 +76,19 @@ pub use host_os::{
     install_process_services, lease_guest_memory,
 };
 /// Dma-bufs of host memory lent to a device outside the runtime, and that memory mapped from its
-/// files for one that pins a pointer's pages, on Linux (`os/linux/device_lend.rs`).
-#[cfg(target_os = "linux")]
-pub use host_os::{LendRefusal, LentDmaBuf, dma_buf_of_host, map_for_pointer};
-/// Whether some of a range's pages lie in a view mapped through a dma-buf, which no kernel pin
-/// takes, as the rt platform asks before it hands rt their pointer, the hold that keeps a range's
-/// pages as they are mapped while rt may take them by it, and dma-bufs of a range's pages cut for
-/// rt to bind behind one buffer where one dma-buf does not hold them, on Linux
+/// files for one that pins a pointer's pages, held so while it does, on Linux
 /// (`os/linux/device_lend.rs`).
 #[cfg(target_os = "linux")]
-pub(crate) use host_os::{MappingsHeld, dma_bufs_of_host, hold_mappings, through_dma_bufs};
+pub use host_os::{
+    LendRefusal, LentDmaBuf, MappingsHeld, dma_buf_of_host, hold_mappings, map_for_pointer,
+    mappings_held,
+};
+/// Whether some of a range's pages lie in a view mapped through a dma-buf, which no kernel pin
+/// takes, as the rt platform asks before it hands rt their pointer, and dma-bufs of a range's
+/// pages cut for rt to bind behind one buffer where one dma-buf does not hold them, on Linux
+/// (`os/linux/device_lend.rs`).
+#[cfg(target_os = "linux")]
+pub(crate) use host_os::{dma_bufs_of_host, through_dma_bufs};
 #[cfg(test)]
 pub(crate) use host_os::{PAGE, mapped, writable};
 /// Whether views are mapped from their files for the imports of their pages, and whether those
