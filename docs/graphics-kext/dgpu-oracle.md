@@ -2971,8 +2971,8 @@ What our stack does: the bundle records whether an encoder of a buffer is open
 event calls and the commit with one open, in the words of the reference GPU's class, the M3's or
 the x86 Macs' (`rgfxEndAtOpenEncoder:`, `commit`), before the buffer's stream reaches the host;
 a parallel render encoder let go without its end so ends it at the commit. An encoder made with
-another open returns, and the buffer's stream reaches the host with the second encoder begun
-inside the first, which the host faults as a malformed stream (`rgfx.decode.op`); an encoder let
+another open ends it too, in the M3's words on every guest (`rgfxEndAtSecondEncoder:`), as the
+M3 and the Intel end it; the AMD's second encoder is given to no guest *(class 2)*. An encoder let
 go without its end returns, and the commit after it ends the process.
 
 ## Not measured

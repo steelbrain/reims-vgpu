@@ -1386,6 +1386,24 @@ void test_a_commit_with_an_encoder_open_ends_the_process()
 	checkDies("release-open-parallel", words);
 }
 
+// An encoder of any kind made while one of the buffer is open ends the process with the M3 Max's
+// words, as the M3 Max and the Intel 630 end the two pairs measured (oracle_cmdbuf
+// open_newblit_blit and open_newcompute_render; the AMD 5300M makes the encoder), before the
+// buffer's stream reaches the host. (The stream used to reach the host with the second encoder
+// begun inside the first, which the host faulted.)
+void test_an_encoder_made_with_another_open_ends_the_process()
+{
+	auto words = [](const char *maker) {
+		return std::string("-[AGXG15XFamilyCommandBuffer ") + maker +
+		       "]: failed assertion `A command encoder is already encoding to this command buffer'";
+	};
+	checkDies("blit-in-blit", words("blitCommandEncoder").c_str());
+	checkDies("compute-in-render", words("computeCommandEncoder").c_str());
+	checkDies("render-in-compute", words("renderCommandEncoderWithDescriptor:").c_str());
+	checkDies("parallel-in-blit", words("parallelRenderCommandEncoderWithDescriptor:").c_str());
+	checkDies("blit-in-parallel", words("blitCommandEncoder").c_str());
+}
+
 // The region's blocks, placed one after another past the floor up to `limit`, and those live.
 struct Blocks {
 	uint64_t next = RGFX_ALLOCATIONS_OFFSET;
@@ -3271,6 +3289,7 @@ void rgfxQueueTests(const char *self)
 	test_enqueue_and_commit_are_once();
 	test_an_event_call_with_an_encoder_open_ends_the_process();
 	test_a_commit_with_an_encoder_open_ends_the_process();
+	test_an_encoder_made_with_another_open_ends_the_process();
 	test_buffers_let_go_give_their_blocks_back();
 	test_in_place_writes_retire_at_the_take();
 	test_no_copy_write_backs_land_at_the_take();

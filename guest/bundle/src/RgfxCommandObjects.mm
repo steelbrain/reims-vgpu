@@ -2113,9 +2113,24 @@ enum RgfxStage : unsigned {
 
 // --- vending the encoders ----------------------------------------------------
 
+// An encoder made while one of this buffer is open ends the process with the M3 Max's words, as
+// the M3 Max and the Intel 630 end it (measured: oracle_cmdbuf open_newblit_blit and
+// open_newcompute_render), on every guest. The AMD 5300M makes the second encoder, where a compute
+// encoder made in a render encoder fails the buffer (MTLCommandBufferErrorDomain 9); no guest is
+// given that (docs/graphics-kext/dgpu-oracle.md, Q53). The words name the call made.
+- (void)rgfxEndAtSecondEncoder:(const char *)maker
+{
+	if (_encoder == nullptr || !_encoder->encoderOpen())
+		return;
+	NSString *where = [NSString stringWithFormat:@"-[AGXG15XFamilyCommandBuffer %s]", maker];
+	RgfxMetalAssertionFailed(where.UTF8String,
+	                         @"A command encoder is already encoding to this command buffer");
+}
+
 - (nullable id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:
     (MTLRenderPassDescriptor *)renderPassDescriptor
 {
+	[self rgfxEndAtSecondEncoder:"renderCommandEncoderWithDescriptor:"];
 	RgfxRenderPassDesc desc = {};
 	std::vector<RgfxRenderPassColorAttachment> colors;
 	uint32_t count = fillRenderPass(renderPassDescriptor, &desc, &colors);
@@ -2143,6 +2158,7 @@ enum RgfxStage : unsigned {
 
 - (nullable id<MTLComputeCommandEncoder>)computeCommandEncoder
 {
+	[self rgfxEndAtSecondEncoder:"computeCommandEncoder"];
 	_encoder->beginComputePass();
 	RgfxComputeCommandEncoder *enc = [[RgfxComputeCommandEncoder alloc] initWithEncoder:_encoder
 	                                                                             device:self.device];
@@ -2162,6 +2178,7 @@ enum RgfxStage : unsigned {
 - (nullable id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:
     (MTLDispatchType)dispatchType
 {
+	[self rgfxEndAtSecondEncoder:"computeCommandEncoderWithDispatchType:"];
 	_encoder->beginComputePass(static_cast<uint32_t>(dispatchType));
 	RgfxComputeCommandEncoder *enc = [[RgfxComputeCommandEncoder alloc] initWithEncoder:_encoder
 	                                                                             device:self.device];
@@ -2229,6 +2246,7 @@ enum RgfxStage : unsigned {
 
 - (nullable id<MTLBlitCommandEncoder>)blitCommandEncoder
 {
+	[self rgfxEndAtSecondEncoder:"blitCommandEncoder"];
 	_encoder->beginBlitPass();
 	RgfxBlitCommandEncoder *enc = [[RgfxBlitCommandEncoder alloc] initWithEncoder:_encoder
 	                                                                       device:self.device];
@@ -2248,6 +2266,7 @@ enum RgfxStage : unsigned {
 - (nullable id<MTLParallelRenderCommandEncoder>)parallelRenderCommandEncoderWithDescriptor:
     (MTLRenderPassDescriptor *)renderPassDescriptor
 {
+	[self rgfxEndAtSecondEncoder:"parallelRenderCommandEncoderWithDescriptor:"];
 	RgfxRenderPassDesc desc = {};
 	std::vector<RgfxRenderPassColorAttachment> colors;
 	uint32_t count = fillRenderPass(renderPassDescriptor, &desc, &colors);
