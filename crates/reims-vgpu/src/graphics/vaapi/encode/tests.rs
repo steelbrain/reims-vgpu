@@ -1218,8 +1218,8 @@ fn chroma_422(index: usize, c: usize, pair: usize, y: usize) -> u16 {
     ((pair * 5 + y + index * 4 + c * 300) % 600 + 200) as u16
 }
 
-/// On the driver of the rt device's GPU, where its guest encoders list HEVC Main 4:2:2 10 (the
-/// Iris Xe's iHD): 6 frames of a 330x202 stream read from `x422` guest surfaces, repacked by the
+/// On the driver of the rt device's GPU, where it encodes HEVC Main 4:2:2 10 (the Iris Xe's iHD),
+/// which the guest's list holds back (`repacked_profiles`): 6 frames of a 330x202 stream read from `x422` guest surfaces, repacked by the
 /// GPU into the encoder's Y210 input (`fill`'s `videoEncodeFillY210`), each of the six that way
 /// and none uploaded, come out as 6 samples of a Main 4:2:2 10 stream (`hvcC`: profile 4, 4:2:2,
 /// 10 bits), which the driver's own decoder gives back frame for frame within 40 dB of the
@@ -1405,6 +1405,36 @@ fn support(profile: EncodeProfile, max_width: u32, max_height: u32) -> EncoderSu
         max_width,
         max_height,
     }
+}
+
+/// HEVC Main 4:2:2 10 is held back from the encoders the guest is listed where the driver encodes
+/// it, even where the runtime device's GPU makes an encode session's filler (`repacked_profiles`):
+/// an encode of it hung an Iris Xe's render engine on an arm64 guest's session
+/// (docs/video/bugs.md). The driver's other profiles stay listed.
+#[test]
+fn hevc_main_422_10_is_held_back_where_the_gpu_would_repack_its_frames() {
+    use reims_vgpu_vulkan::core::testkit::FakePlatform;
+
+    use super::super::{DisplayAt, GpuCopies, fill, repacked_profiles};
+
+    let platform = FakePlatform::new();
+    let runtime: Arc<dyn reims_vgpu_video::core::runtime::Runtime> = Arc::new(StdRuntime);
+    let fills = fill::DeviceFills::<FakePlatform>::new(&platform.device(), &runtime);
+    assert!(fills.filler().is_ok(), "the device makes a filler");
+    let encoders: Arc<[EncoderSupport]> = vec![
+        support(EncodeProfile::HevcMain, 4096, 4096),
+        support(EncodeProfile::HevcMain42210, 4096, 4096),
+        support(EncodeProfile::HevcMain10, 4096, 4096),
+    ]
+    .into();
+    let at = DisplayAt::Node(std::path::Path::new("/dev/dri/renderD128"));
+    let copies: &dyn GpuCopies<FakePlatform> = &fills;
+    let listed = repacked_profiles(encoders, Some(copies), &at);
+    let profiles: Vec<_> = listed.iter().map(|s| s.profile).collect();
+    assert_eq!(
+        profiles,
+        [EncodeProfile::HevcMain, EncodeProfile::HevcMain10]
+    );
 }
 
 /// The guest's encoder list has one encoder for each codec the driver encodes a profile of, with
