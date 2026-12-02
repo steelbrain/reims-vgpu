@@ -152,6 +152,11 @@ pub struct Ctx {
     /// Whether QEMU takes `-smbios type=17`'s `memory_type`
     /// ([`crate::install::smbios_takes_memory_type`]).
     pub smbios_memory_type: bool,
+    /// The memory's SMBIOS Memory Error Correction, `-smbios type=16`'s `error_correction`, as the
+    /// presented Mac's RAM has it ([`crate::reims_util::model_memory_error_correction`]); None
+    /// where QEMU does not take the option ([`crate::install::smbios_takes_error_correction`]),
+    /// or the VM's image presents a Mac whose RAM reims-ctl does not know.
+    pub smbios_error_correction: Option<u8>,
     /// The host CPU's brand string ([`crate::host::cpu_brand`]), which an x86-64 guest's CPU
     /// gives as its own (`model-id`); None where the host gives none.
     pub cpu_brand: Option<String>,
@@ -379,6 +384,13 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         ),
     ]);
     push(&["-smbios", "type=2"]);
+    // Whether the memory has ECC, as the presented Mac's RAM has it: QEMU's memory array says
+    // multi-bit ECC, which OpenCore copies into the guest's SMBIOS and System Information shows
+    // as "ECC: Enabled", where an iMac20,1's RAM has none. The option is reims-vgpu's QEMU's
+    // alone; another QEMU keeps ECC.
+    if let Some(e) = ctx.smbios_error_correction {
+        push(&["-smbios", &format!("type=16,error_correction={e}")]);
+    }
     // The memory as the presented Mac has it: iMac20,1 and iMacPro1,1 both ship 2666 MHz DDR4
     // (OpenCore's model database), where QEMU's memory devices are 0 MHz "RAM". OpenCore copies
     // both fields into the guest's SMBIOS, and About This Mac shows them ("x86-64 macOS guests:
@@ -924,6 +936,7 @@ pub(crate) mod tests {
             nested_vmx: false,
             avx512_xstate: false,
             smbios_memory_type: true,
+            smbios_error_correction: Some(3),
             cpu_brand: None,
             screen: true,
             headless: false,
@@ -1295,6 +1308,8 @@ pub(crate) mod tests {
             "if=pflash,format=raw,file=/vms/t/OVMF_VARS.fd",
             "-smbios",
             "type=2",
+            "-smbios",
+            "type=16,error_correction=3",
             "-smbios",
             "type=17,speed=2666,memory_type=26",
             "-device",
@@ -1749,6 +1764,7 @@ pub(crate) mod tests {
         let smbios = |smbios_memory_type| {
             let c = Ctx {
                 smbios_memory_type,
+                smbios_error_correction: None,
                 ..ctx(linux())
             };
             let inv = invocation(&q35_vm(), &c).unwrap();
@@ -1763,6 +1779,45 @@ pub(crate) mod tests {
             ["type=2", "type=17,speed=2666,memory_type=26"]
         );
         assert_eq!(smbios(false), ["type=2", "type=17,speed=2666"]);
+    }
+
+    /// The memory array's error correction is given where the context has one, the presented
+    /// Mac's, before the memory devices; without it the `-smbios` options are those reims-ctl gave
+    /// before it had the option, byte for byte, as with a QEMU that lacks it.
+    #[test]
+    fn error_correction_only_where_the_context_has_it() {
+        let smbios = |smbios_error_correction| {
+            let c = Ctx {
+                smbios_error_correction,
+                ..ctx(linux())
+            };
+            let inv = invocation(&q35_vm(), &c).unwrap();
+            inv.args
+                .windows(2)
+                .filter(|w| w[0] == "-smbios")
+                .map(|w| w[1].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            smbios(Some(3)),
+            [
+                "type=2",
+                "type=16,error_correction=3",
+                "type=17,speed=2666,memory_type=26",
+            ]
+        );
+        assert_eq!(
+            smbios(Some(6)),
+            [
+                "type=2",
+                "type=16,error_correction=6",
+                "type=17,speed=2666,memory_type=26",
+            ]
+        );
+        assert_eq!(
+            smbios(None),
+            ["type=2", "type=17,speed=2666,memory_type=26"]
+        );
     }
 
     /// `x-avx512-xstate=on` comes after `vmx=on` and before the VM's `cpu_flags`, so a VM's

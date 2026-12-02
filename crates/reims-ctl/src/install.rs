@@ -222,26 +222,37 @@ fn lists_property(out: &str, name: &str) -> bool {
     })
 }
 
-/// What `qemu -smbios type=17,memory_type=26 -version` answered, by binary and its modification
-/// time.
-type SmbiosProbes = HashMap<(PathBuf, Option<std::time::SystemTime>), bool>;
+/// What `qemu -smbios OPTION -version` answered, by binary, its modification time and the option.
+type SmbiosProbes = HashMap<(PathBuf, Option<std::time::SystemTime>, &'static str), bool>;
 
 /// Whether `qemu` takes `-smbios type=17`'s `memory_type`, the memory devices' SMBIOS Memory
-/// Type, which reims-vgpu's QEMU has since vendor/qemu's `0c91b471`. A QEMU without it, upstream's
-/// or one built from an older tree (`REIMS_CTL_QEMU` names any), ends at its start on the option.
-/// QEMU takes its options in order, so it checks `-smbios` and exits with an error before
-/// `-version` prints and exits with 0. Cached per binary, by its path and modification time; false
-/// where QEMU does not run.
+/// Type, which reims-vgpu's QEMU has since vendor/qemu's `0c91b471` ([`smbios_takes`]).
 pub fn smbios_takes_memory_type(qemu: &Path) -> bool {
+    smbios_takes(qemu, "type=17,memory_type=26")
+}
+
+/// Whether `qemu` takes `-smbios type=16`'s `error_correction`, the memory array's SMBIOS Memory
+/// Error Correction, which reims-vgpu's QEMU has since vendor/qemu's `d72b4ac3`
+/// ([`smbios_takes`]).
+pub fn smbios_takes_error_correction(qemu: &Path) -> bool {
+    smbios_takes(qemu, "type=16,error_correction=3")
+}
+
+/// Whether `qemu` takes `-smbios option`. A QEMU without it, upstream's or one built from an
+/// older tree (`REIMS_CTL_QEMU` names any), ends at its start on the option. QEMU takes its
+/// options in order, so it checks `-smbios` and exits with an error before `-version` prints and
+/// exits with 0. Cached per binary and option, by the binary's path and modification time; false
+/// where QEMU does not run.
+fn smbios_takes(qemu: &Path, option: &'static str) -> bool {
     static CACHE: OnceLock<Mutex<SmbiosProbes>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let mtime = std::fs::metadata(qemu).and_then(|m| m.modified()).ok();
-    let key = (qemu.to_path_buf(), mtime);
+    let key = (qemu.to_path_buf(), mtime, option);
     if let Some(v) = cache.lock().unwrap().get(&key) {
         return *v;
     }
     let takes = std::process::Command::new(qemu)
-        .args(["-smbios", "type=17,memory_type=26", "-version"])
+        .args(["-smbios", option, "-version"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -314,19 +325,23 @@ mod tests {
         assert!(!lists_property(none, "x-avx512-xstate"));
     }
 
-    /// A QEMU that does not run, or that refuses the probe's options, takes no `memory_type`:
-    /// this test binary stands for one that refuses them, as libtest ends on an option it does
-    /// not know.
+    /// A QEMU that does not run, or that refuses the probe's options, takes neither `memory_type`
+    /// nor `error_correction`: this test binary stands for one that refuses them, as libtest ends
+    /// on an option it does not know.
     #[test]
     fn a_qemu_that_refuses_the_probe_takes_no_memory_type() {
         let missing = std::env::temp_dir().join("reims-ctl-no-such-qemu");
         assert!(!smbios_takes_memory_type(&missing));
+        assert!(!smbios_takes_error_correction(&missing));
         let refuses = std::env::current_exe().unwrap();
         assert!(!smbios_takes_memory_type(&refuses));
+        assert!(!smbios_takes_error_correction(&refuses));
     }
 
     /// A QEMU that takes the probe's options takes `memory_type`: a stand-in that ends with 0
-    /// only when it is asked for `type=17,memory_type=26`, as reims-vgpu's QEMU does.
+    /// only when it is asked for `type=17,memory_type=26`, as reims-vgpu's QEMU does. It refuses
+    /// `type=16,error_correction=3`, as a QEMU built between the two options does, and is said
+    /// not to take that one.
     #[test]
     fn a_qemu_that_takes_the_probe_takes_the_memory_type() {
         let d = std::env::temp_dir().join(format!("reims-ctl-smbios-{}", std::process::id()));
@@ -335,9 +350,24 @@ mod tests {
             &d.join("qemu"),
             "#!/bin/sh\ncase \" $* \" in *\" -smbios type=17,memory_type=26 \"*) exit 0 ;; esac\nexit 1\n",
         );
-        let answer = smbios_takes_memory_type(&takes);
+        let answers = (smbios_takes_memory_type(&takes), smbios_takes_error_correction(&takes));
         let _ = std::fs::remove_dir_all(&d);
-        assert!(answer, "a QEMU that takes memory_type is said not to");
+        assert_eq!(answers, (true, false), "(memory_type, error_correction)");
+    }
+
+    /// A QEMU that takes `type=16,error_correction=3` takes the memory array's error correction:
+    /// a stand-in that ends with 0 only when asked for it.
+    #[test]
+    fn a_qemu_that_takes_the_probe_takes_the_error_correction() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-smbios16-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let takes = crate::testenv::program(
+            &d.join("qemu"),
+            "#!/bin/sh\ncase \" $* \" in *\" -smbios type=16,error_correction=3 \"*) exit 0 ;; esac\nexit 1\n",
+        );
+        let answer = smbios_takes_error_correction(&takes);
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(answer, "a QEMU that takes error_correction is said not to");
     }
 
     /// The installer's prune keeps a build older than the newest three while a QEMU runs from

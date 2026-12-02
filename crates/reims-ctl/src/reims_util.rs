@@ -423,6 +423,18 @@ pub fn model_runs(model: &str) -> Option<&'static str> {
     }
 }
 
+/// The SMBIOS Memory Error Correction of the Mac `model`'s RAM, of those an OpenCore image
+/// reims-util makes presents ([`model_for`]), which System Information shows as the memory's
+/// "ECC": 3, none, for the iMac20,1, whose DDR4 has no ECC, and 6, multi-bit ECC, for the
+/// iMacPro1,1, whose DDR4 has ECC. None for another model, whose RAM reims-ctl does not know.
+pub fn model_memory_error_correction(model: &str) -> Option<u8> {
+    match model {
+        "iMac20,1" => Some(0x03),
+        "iMacPro1,1" => Some(0x06),
+        _ => None,
+    }
+}
+
 /// The Mac `model` as reims-ctl names it, where it says which Mac a VM's image presents: with the
 /// macOS releases it runs ([`model_runs`]), which the VM's must be, as a kept image's Mac was
 /// chosen for another macOS.
@@ -685,6 +697,14 @@ mod tests {
         assert_eq!(model_for("26"), None);
         assert_eq!(model_for("26.6.2"), None);
         assert_eq!(model_for(""), None);
+    }
+
+    /// The iMac20,1's RAM has no ECC and the iMacPro1,1's has; another model's is unknown.
+    #[test]
+    fn a_macs_memory_has_ecc_as_its_ram_does() {
+        assert_eq!(model_memory_error_correction("iMac20,1"), Some(3));
+        assert_eq!(model_memory_error_correction("iMacPro1,1"), Some(6));
+        assert_eq!(model_memory_error_correction("MacPro7,1"), None);
     }
 
     /// Each model an image reims-util makes presents is named with the macOS releases it runs,

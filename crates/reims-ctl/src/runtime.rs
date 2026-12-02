@@ -968,6 +968,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
     };
     let avx512_xstate = avx512_xstate(vm, host, &qemu);
     let smbios_memory_type = smbios_memory_type(vm, &qemu);
+    let smbios_error_correction = smbios_error_correction(vm, &qemu);
     Ok(Ctx {
         host,
         qemu,
@@ -976,6 +977,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         nested_vmx: crate::host::kvm_nested_vmx(),
         avx512_xstate,
         smbios_memory_type,
+        smbios_error_correction,
         cpu_brand: crate::host::cpu_brand(),
         screen,
         headless: false,
@@ -1000,6 +1002,23 @@ fn avx512_xstate(vm: &Vm, host: Host, qemu: &Path) -> bool {
 /// ([`crate::install::smbios_takes_memory_type`]). An arm64 VM's command has no `-smbios`.
 fn smbios_memory_type(vm: &Vm, qemu: &Path) -> bool {
     vm.config.profile == Profile::Q35X86_64 && crate::install::smbios_takes_memory_type(qemu)
+}
+
+/// The SMBIOS Memory Error Correction an x86-64 VM's memory gets: that of the Mac its OpenCore
+/// image presents ([`crate::reims_util::model_memory_error_correction`]), where `qemu` takes the
+/// option ([`crate::install::smbios_takes_error_correction`]). None for an arm64 VM, whose command
+/// has no `-smbios`, and where the image cannot be read or presents a Mac whose RAM reims-ctl
+/// does not know: QEMU then keeps its own, multi-bit ECC.
+fn smbios_error_correction(vm: &Vm, qemu: &Path) -> Option<u8> {
+    let q = vm.config.q35.as_ref()?;
+    if vm.config.profile != Profile::Q35X86_64 {
+        return None;
+    }
+    if !crate::install::smbios_takes_error_correction(qemu) {
+        return None;
+    }
+    let config = crate::opencore::Config::read(&vm.path(&q.opencore), q.opencore_format).ok()?;
+    crate::reims_util::model_memory_error_correction(&config.identity().ok()?.model)
 }
 
 /// The option ROM of reims-vgpu's own device, written into the data directory for an x86-64 VM
@@ -1055,6 +1074,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
         let avx512_xstate = avx512_xstate(vm, host, &qemu);
         let smbios_memory_type = smbios_memory_type(vm, &qemu);
+        let smbios_error_correction = smbios_error_correction(vm, &qemu);
         Ctx {
             host,
             qemu,
@@ -1063,6 +1083,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
             nested_vmx: crate::host::kvm_nested_vmx(),
             avx512_xstate,
             smbios_memory_type,
+            smbios_error_correction,
             cpu_brand: crate::host::cpu_brand(),
             screen: crate::host::has_screen(&vm.config.extra_env),
             headless: false,
