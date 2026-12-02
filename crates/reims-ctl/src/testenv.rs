@@ -118,8 +118,16 @@ pub fn program(path: &Path, script: &str) -> PathBuf {
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    sh.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
-    assert!(sh.wait().unwrap().success(), "{} not written", path.display());
+    sh.stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    assert!(
+        sh.wait().unwrap().success(),
+        "{} not written",
+        path.display()
+    );
     path.to_path_buf()
 }
 
