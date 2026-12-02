@@ -1,5 +1,6 @@
 //! A fuzz of the decoder over the bytes a guest process controls: the messages its context sends
-//! the decoder (creates, destroys, the region chunks they name) and the op streams of its command
+//! the decoder (creates, destroys, the region chunks they name, and the queries and creates ring 0
+//! answers through the decoder's own calls outside `decode`) and the op streams of its command
 //! buffers, which any process writes into its own rings. A panic there is a bug: the refusal
 //! scope refuses its op in the product, logged as one, and under the test capture it passes every
 //! scope (`refusals::refusing`), so it fails the target. The decoder must answer every input with
@@ -36,18 +37,28 @@ use reims_vgpu_graphics::ops::{
 };
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_BUFFER_CREATE, RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
-    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_TEXTURE_CREATE,
-    RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RGFX_EVT_CB_SCHEDULED, RgfxBufferCreate,
-    RgfxCbScheduled, RgfxMsgHeader, RgfxObjectCreate, RgfxQueueCreate, RgfxSharedEventCreate,
-    RgfxTextureCreate, RgfxTextureDescriptor,
+    RGFX_CMD_ARGUMENT_LAYOUT, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_COMMAND_BUFFER,
+    RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
+    RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE,
+    RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS_IN_PAGES,
+    RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS,
+    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
+    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
+    RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME,
+    RGFX_CMD_TEXTURE_CREATE, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
+    RGFX_EVT_CB_SCHEDULED, RGFX_STATUS_OK, RgfxBufferCreate, RgfxCbScheduled, RgfxMsgHeader,
+    RgfxObjectCreate, RgfxQueueCreate, RgfxSharedEventCreate, RgfxTextureCreate,
+    RgfxTextureDescriptor,
 };
+use reims_vgpu_vulkan::core::platform::Platform;
+use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
 use zerocopy::{FromBytes, IntoBytes};
 
-use super::{DecodeError, GraphicsDecoder, ObjHandle, refusing};
+use super::shares::ListenSink;
+use super::{DecodeError, GraphicsDecoder, ObjHandle, Sinks, refusing};
 
 /// SplitMix64 (Steele, Lea and Flood, 2014): small, fast and seedable.
 struct Rng(u64);
@@ -223,19 +234,178 @@ fn setup() -> (Arc<FakePlatform>, GraphicsDecoder<FakePlatform>, Seen) {
     (p, dec, seen)
 }
 
-/// The types a context's messages to the decoder take (the kext passes a process's creates and
-/// destroys, `OBJECT_DESTROY` through `ARGUMENT_LAYOUT`'s neighbours, and the queues' rings carry
-/// `COMMAND_BUFFER`s), and one in sixteen any type.
+/// The wire's constants (reims-vgpu-graphics's `wire`), whose `pub const RGFX_CMD_…: u32` lines
+/// name every message type; the decoder's own source, whose `decode` carries a context's messages
+/// out; and the device's, whose `GraphicsControl::handle_stage3` routes ring 0's messages to it.
+/// The types the fuzz picks are read from them as they are written ([`fuzzed_types`]).
+const WIRE_SOURCE: &str = include_str!("../../../../reims-vgpu-graphics/src/wire.rs");
+const DECODE_SOURCE: &str = include_str!("mod.rs");
+const CONTROL_SOURCE: &str = include_str!("../../graphics.rs");
+
+/// The value of each message type the wire names ([`WIRE_SOURCE`]), by its name.
+fn wire_types() -> &'static HashMap<&'static str, u32> {
+    static TYPES: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
+    TYPES.get_or_init(|| {
+        let mut types = HashMap::new();
+        for line in WIRE_SOURCE.lines() {
+            let Some(rest) = line.trim_start().strip_prefix("pub const ") else {
+                continue;
+            };
+            let Some((name, value)) = rest.split_once(": u32 = ") else {
+                continue;
+            };
+            if !name.starts_with("RGFX_CMD_") {
+                continue;
+            }
+            let value = value.trim_end_matches(';').replace('_', "");
+            let parsed = match value.strip_prefix("0x") {
+                Some(hex) => u32::from_str_radix(hex, 16),
+                None => value.parse(),
+            };
+            let value = parsed.unwrap_or_else(|_| panic!("{name}'s value {value} is not a number"));
+            types.insert(name, value);
+        }
+        types
+    })
+}
+
+/// The message types the arms of the `match` in `source`'s function that opens on the line
+/// `opens` take: the arms at `indent` spaces (a nested `match`'s are deeper), each type's name
+/// before its `=>`, up to the function's end (its first line that is `    }`).
+fn arm_types(source: &'static str, opens: &str, indent: usize) -> Vec<u32> {
+    let body = source
+        .split_once(opens)
+        .unwrap_or_else(|| panic!("no {opens:?} in its source"))
+        .1;
+    let body = body.split_once("\n    }\n").map_or(body, |(body, _)| body);
+    let mut types = Vec::new();
+    for line in body.lines() {
+        let Some(arm) = line.strip_prefix(&" ".repeat(indent)) else {
+            continue;
+        };
+        let arm = arm.strip_prefix("| ").unwrap_or(arm);
+        if !arm.starts_with("RGFX_CMD_") {
+            continue;
+        }
+        let pattern = arm.split_once("=>").map_or(arm, |(pattern, _)| pattern);
+        for name in pattern.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if name.starts_with("RGFX_CMD_") {
+                let value = wire_types().get(name).copied();
+                let value = value.unwrap_or_else(|| panic!("{name} is not a type the wire names"));
+                types.push(value);
+            }
+        }
+    }
+    types
+}
+
+/// The types ring 0 carries out through the decoder's own calls outside `decode`, as
+/// `GraphicsControl::handle_stage3` routes them: the queries and creates it answers at once, and
+/// the creates the ICB worker answers ([`carry_out`]).
+const ANSWERED: [u32; 15] = [
+    RGFX_CMD_LIBRARY_LOOKUP,
+    RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
+    RGFX_CMD_ARGUMENT_LAYOUT,
+    RGFX_CMD_PAGES_BUFFER_ADDRESS,
+    RGFX_CMD_RATE_MAP_CREATE,
+    RGFX_CMD_RATE_MAP_RESET,
+    RGFX_CMD_RATE_MAP_QUERY,
+    RGFX_CMD_FUNCTION_HANDLE_CREATE,
+    RGFX_CMD_FUNCTION_TABLE_CREATE,
+    RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
+    RGFX_CMD_SAMPLER_CREATE,
+    RGFX_CMD_ICB_CREATE,
+    RGFX_CMD_SHARED_EVENT_NAME,
+    RGFX_CMD_SHARED_EVENT_IMPORT,
+    RGFX_CMD_SHARED_EVENT_UNNAME,
+];
+
+/// The type `GraphicsControl::handle_stage3` routes to no decoder: a `PIPELINE_ANSWERS`, which
+/// the device's kept pipeline answers reply to.
+const NO_DECODER_S: [u32; 1] = [RGFX_CMD_PIPELINE_ANSWERS];
+
+/// The types the fuzz's messages take: every one `decode` carries out ([`DECODE_SOURCE`]) and
+/// every one ring 0 carries out through the decoder outside it ([`ANSWERED`]), read from the
+/// source, so a type added to `decode` is fuzzed as it is written.
+fn fuzzed_types() -> &'static [u32] {
+    static TYPES: OnceLock<Vec<u32>> = OnceLock::new();
+    TYPES.get_or_init(|| {
+        let mut types = arm_types(DECODE_SOURCE, "    pub fn decode(", 12);
+        types.extend(ANSWERED);
+        types.sort_unstable();
+        types.dedup();
+        types
+    })
+}
+
+/// The type of a context's message ([`fuzzed_types`]), and one in sixteen any type.
 fn message_type(rng: &mut Rng) -> u32 {
-    const TYPES: [u32; 33] = [
-        0x201, 0x202, 0x203, 0x204, 0x205, 0x206, 0x207, 0x208, 0x209, 0x20a, 0x20b, 0x20c, 0x20d,
-        0x20e, 0x20f, 0x210, 0x211, 0x212, 0x213, 0x214, 0x215, 0x216, 0x217, 0x218, 0x219, 0x21a,
-        0x21b, 0x21c, 0x21d, 0x2f1, 0x2f8, 0x300, 0x301,
-    ];
     if rng.one_in(16) {
         return rng.next() as u32;
     }
-    TYPES[rng.below(TYPES.len() as u64) as usize]
+    let types = fuzzed_types();
+    types[rng.below(types.len() as u64) as usize]
+}
+
+/// `m` carried out as ring 0 carries it out (`GraphicsControl::handle_stage3`): one of
+/// [`ANSWERED`] through the decoder's call that answers it, on a decoder of the sender's context
+/// made for the call; the rest by `decode`, an `ICB_SLOTS_IN_PAGES` after the read of the
+/// pipelines its slots name, which ring 0 waits for first. An answer of OK is carried out, one of
+/// another status refused, and none (a message too short for its fields) malformed.
+fn carry_out(
+    dec: &mut GraphicsDecoder<FakePlatform>,
+    device: &<FakePlatform as Platform>::Device,
+    m: &[u8],
+) -> RaiseResult<Result<(), DecodeError>> {
+    let r#type = RgfxMsgHeader::read_from_prefix(m).map_or(0, |(h, _)| h.r#type);
+    if !ANSWERED.contains(&r#type) {
+        if r#type == RGFX_CMD_ICB_SLOTS_IN_PAGES {
+            let sender = dec.sender(Some(CONTEXT), Sinks::default());
+            let _ = sender.icb_slots_in_pages_pipelines(device, m);
+        }
+        return dec.decode(device, m);
+    }
+    let sender = dec.sender(Some(CONTEXT), Sinks::default());
+    let listen: ListenSink = Arc::new(|_| true);
+    let of = |status: Option<u32>| match status {
+        Some(RGFX_STATUS_OK) => Ok(()),
+        Some(_) => Err(DecodeError::Refused),
+        None => Err(DecodeError::Malformed),
+    };
+    Ok(match r#type {
+        RGFX_CMD_LIBRARY_LOOKUP => of(Some(sender.lookup_library(m).1)),
+        RGFX_CMD_PAGES_BUFFER_ADDRESS => of(sender.pages_buffer_address(m).map(|a| a.status)),
+        RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN => {
+            let answer = sender.heap_texture_size_and_align(device, m);
+            of(answer.map(|a| a.status))
+        }
+        RGFX_CMD_SHARED_EVENT_NAME => of(Some(sender.name_shared_event(m, Some(listen)).1)),
+        RGFX_CMD_SHARED_EVENT_IMPORT => {
+            let answer = sender.import_shared_event(m, Some(listen));
+            of(answer.map(|a| a.status))
+        }
+        RGFX_CMD_SHARED_EVENT_UNNAME => {
+            sender.unname_shared_event(m);
+            Ok(())
+        }
+        RGFX_CMD_RATE_MAP_CREATE | RGFX_CMD_RATE_MAP_RESET => {
+            let reset = r#type == RGFX_CMD_RATE_MAP_RESET;
+            of(sender.rate_map_state(device, m, reset)?.map(|a| a.status))
+        }
+        RGFX_CMD_RATE_MAP_QUERY => of(sender.rate_map_answer(m)?.map(|a| a.status)),
+        RGFX_CMD_FUNCTION_HANDLE_CREATE | RGFX_CMD_FUNCTION_TABLE_CREATE => {
+            let _ = super::function_table_pipeline(m);
+            of(sender.function_pointer_state(m)?.map(|a| a.status))
+        }
+        RGFX_CMD_DYNAMIC_LIBRARY_CREATE => {
+            let answer = sender.dynamic_library_create(device, m)?;
+            of(answer.map(|(_, status)| status))
+        }
+        RGFX_CMD_SAMPLER_CREATE => of(sender.sampler_state(device, m)?.map(|a| a.status)),
+        RGFX_CMD_ICB_CREATE => of(sender.icb_state(device, m)?.map(|a| a.status)),
+        RGFX_CMD_ARGUMENT_LAYOUT => of(Some(sender.argument_layout(device, m)?.1)),
+        _ => unreachable!("{:#x} is none of ANSWERED", r#type),
+    })
 }
 
 /// A fuzzed message: a header of `type`, its size the message's (one in eight another), and
@@ -551,12 +721,13 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Every message a context sends the decoder, in sequences of up to 48 over its objects, half of
-/// them mutated from those it carried out before, is answered with a result: none panics
+/// them mutated from those it carried out before, carried out as ring 0 carries it out
+/// ([`carry_out`]), is answered with a result: none panics. Each type the fuzz picks is reached.
 #[test]
 fn no_message_a_context_sends_ends_the_host() {
     let (seed, cases) = run("messages", 384);
     let mut outcomes = Outcomes::default();
-    for case in cases {
+    for case in cases.clone() {
         let case_seed = mix(seed ^ case);
         let mut rng = Rng(case_seed);
         let (p, mut dec, _) = setup();
@@ -577,7 +748,7 @@ fn no_message_a_context_sends_ends_the_host() {
                 index: i,
                 bytes: &m,
             };
-            let outcome = refusing(|| dec.decode(&device, &m));
+            let outcome = refusing(|| carry_out(&mut dec, &device, &m));
             drop(input);
             outcomes.add(u32::from_le_bytes(m[..4].try_into().unwrap()), &outcome);
             if matches!(outcome, Ok(Ok(()))) && m.len() >= size_of::<RgfxMsgHeader>() + 8 {
@@ -586,6 +757,17 @@ fn no_message_a_context_sends_ends_the_host() {
         }
     }
     outcomes.print("messages");
+    // The generator reaches every type it picks.
+    if cases.end - cases.start > 100 {
+        let unreached: Vec<String> = (fuzzed_types().iter())
+            .filter(|t| !outcomes.0.contains_key(t))
+            .map(|t| format!("{t:#x}"))
+            .collect();
+        assert!(
+            unreached.is_empty(),
+            "types the messages never took: {unreached:?}"
+        );
+    }
 }
 
 /// How many fuzzed inputs of each type were carried out, refused and faulted, printed with the
@@ -870,5 +1052,34 @@ fn the_known_tags_are_the_wire_s() {
         RGFX_OP_UPLOADS_WRITTEN,
     ] {
         assert!(!unknown(tag), "{tag:#x}");
+    }
+}
+
+/// The fuzz's messages reach every type ring 0 carries out through the decoder: each type
+/// `decode`'s arms take and each `GraphicsControl::handle_stage3` routes ([`CONTROL_SOURCE`]),
+/// but [`NO_DECODER_S`], is one [`fuzzed_types`] picks, and each of [`ANSWERED`] and
+/// [`NO_DECODER_S`] is one `handle_stage3` routes.
+#[test]
+fn the_fuzz_s_types_are_every_one_ring_0_carries_out() {
+    let fuzzed = fuzzed_types();
+    let decoded = arm_types(DECODE_SOURCE, "    pub fn decode(", 12);
+    let routed = arm_types(CONTROL_SOURCE, "    fn handle_stage3(", 12);
+    assert!(
+        decoded.contains(&RGFX_CMD_QUEUE_CREATE) && routed.contains(&RGFX_CMD_LIBRARY_LOOKUP),
+        "the arms were not read: decode {decoded:#x?}, handle_stage3 {routed:#x?}"
+    );
+    let unfuzzed: Vec<String> = (decoded.iter().chain(&routed))
+        .filter(|t| !fuzzed.contains(t) && !NO_DECODER_S.contains(t))
+        .map(|t| format!("{t:#x}"))
+        .collect();
+    assert!(
+        unfuzzed.is_empty(),
+        "types ring 0 carries out that the fuzz never picks: {unfuzzed:?}"
+    );
+    for t in ANSWERED.into_iter().chain(NO_DECODER_S) {
+        assert!(
+            routed.contains(&t),
+            "{t:#x} is no type handle_stage3 routes"
+        );
     }
 }
