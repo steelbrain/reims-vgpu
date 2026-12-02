@@ -2032,6 +2032,88 @@ fn a_command_queue_gets_its_own_ring_loop() {
     assert_eq!(*seen.closed.lock(), vec![7]);
 }
 
+/// A host that records, in order, the messages it is handed, each with the id at its offset 16
+/// (an object's, or a command buffer's queue), and the contexts it closes, and holds a
+/// `COMMAND_BUFFER` while its gate is shut.
+#[derive(Default)]
+struct CloseOrderHost {
+    log: Arc<Mutex<Vec<(u32, u64)>>>,
+    gate: Arc<AtomicBool>,
+    in_buffer: Arc<AtomicBool>,
+}
+
+impl Host for CloseOrderHost {
+    fn raise_interrupt(&self, _vector: u32) {}
+    fn context_closed(&self, context: u32, answer: CompleteAnswer) {
+        self.log
+            .lock()
+            .push((RGFX_CMD_CONTEXT_CLOSE, u64::from(context)));
+        answer.answer(RGFX_STATUS_OK);
+    }
+    fn stage3_message(&self, _completion: &CompletionPoster, message: &[u8]) {
+        let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
+        let id = RgfxObjectDestroy::read_from_prefix(message).map_or(0, |(m, _)| m.obj_id);
+        self.log.lock().push((header.r#type, id));
+        if header.r#type == RGFX_CMD_COMMAND_BUFFER {
+            self.in_buffer.store(true, Ordering::SeqCst);
+            while !self.gate.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+/// A queue's service thread hands the host the queue's `OBJECT_DESTROY` before its context's
+/// `CONTEXT_CLOSE` reaches the host, or not at all: a thread held in a command buffer while the
+/// guest destroys the queue and its process closes hands none after the close, which the host
+/// carries out dropping the queue with the context's objects. So no late destroy reaches a later
+/// process's queue of the same id once the kext gives the context's number out again
+#[test]
+fn a_closed_context_s_queue_hands_no_destroy_after_the_close() {
+    let host = CloseOrderHost::default();
+    let (log, gate, in_buffer) = (
+        Arc::clone(&host.log),
+        Arc::clone(&host.gate),
+        Arc::clone(&host.in_buffer),
+    );
+    let mut rig = Rig::with_host(Box::new(host));
+    rig.start();
+    const QUEUE: u64 = (7 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    let seqno = send_queue_create(&mut rig, QUEUE);
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    wait_queue_idle(&rig);
+    // Its thread in a command buffer the host holds.
+    publish_command_buffer(&rig, QUEUE, 100, 55, true);
+    assert!(
+        eventually(|| in_buffer.load(Ordering::SeqCst)),
+        "the buffer never reached the host"
+    );
+    // The guest destroys the queue, and its process closes: the close is carried out, and
+    // answered, while the queue's thread is still in the buffer.
+    rig.send(object_message(RGFX_CMD_OBJECT_DESTROY, QUEUE));
+    let seqno = rig.send(context_close(7));
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    assert_eq!(
+        rig.device.queues_serving(),
+        1,
+        "the queue's thread is still in the buffer"
+    );
+    // The thread goes on, and ends.
+    gate.store(true, Ordering::SeqCst);
+    assert!(
+        eventually(|| rig.device.queues_serving() == 0),
+        "the queue's thread never ended"
+    );
+    let log = log.lock().clone();
+    let closed = (log.iter())
+        .position(|&e| e == (RGFX_CMD_CONTEXT_CLOSE, 7))
+        .expect("the context closed");
+    assert!(
+        !log[closed..].contains(&(RGFX_CMD_OBJECT_DESTROY, QUEUE)),
+        "a destroy handed after the close: {log:?}"
+    );
+}
+
 /// A `COMMAND_BUFFER_IN_REGION` hands the host the whole `COMMAND_BUFFER` message in the block it
 /// names, with the reference's seqno, and the completion names that seqno; a reference to no
 /// block its process holds (none granted, another process's, its own once released), or to bytes

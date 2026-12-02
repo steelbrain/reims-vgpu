@@ -1251,6 +1251,9 @@ struct Queues {
     by_obj: HashMap<u64, Arc<QueueShared>>,
     /// By the queue's ring id (its submission ring's region offset).
     by_ring: HashMap<u64, Arc<QueueShared>>,
+    /// Every queue whose service thread has not yet handed its `OBJECT_DESTROY`, ended ones
+    /// among them: a `CONTEXT_CLOSE` marks those of its context ([`QueueShared::context_closed`]).
+    serving: Vec<Arc<QueueShared>>,
 }
 
 impl Queues {
@@ -1669,6 +1672,12 @@ pub(crate) struct QueueShared {
     route_page: AtomicU32,
     /// Set when the queue is destroyed, or at a reset or the device's end.
     ending: AtomicBool,
+    /// Whether its context's `CONTEXT_CLOSE` was carried out ([`Shared::close_context`]) before
+    /// its service thread handed the host its `OBJECT_DESTROY`, which the thread hands holding
+    /// this lock, and does not hand once it is set: the host dropped the queue with the context's
+    /// objects then, and a destroy handed after the close could reach the host once the kext has
+    /// given the context's number to another process, ending that process's queue of the same id.
+    context_closed: Mutex<bool>,
     /// Its part of the timed trip ([`trip`]), a diagnostic.
     trip: trip::Queue,
 }
@@ -2044,6 +2053,13 @@ impl Device {
     /// `QUEUE_CREATE` with valid ring parameters made one.
     pub fn queue_count(&self) -> usize {
         self.shared.queues.lock().by_obj.len()
+    }
+
+    /// How many queues' service threads have not yet passed their queue's `OBJECT_DESTROY`
+    /// ([`Queues::serving`]), ended queues' among them.
+    #[cfg(test)]
+    pub(crate) fn queues_serving(&self) -> usize {
+        self.shared.queues.lock().serving.len()
     }
 
     /// Whether the control thread sleeps with no wake pending ([`Wake::parked`]): it takes no lock
@@ -3891,7 +3907,7 @@ impl Shared {
     /// `CONTEXT_CLOSE` of `context` (the module doc), on its lane: its queues end, then
     /// the host drops its objects and gives `answer` once its command buffers have finished.
     pub(crate) fn close_context(&self, context: u32, answer: CompleteAnswer) {
-        let ended: Vec<Arc<QueueShared>> = {
+        let (ended, serving): (Vec<Arc<QueueShared>>, Vec<Arc<QueueShared>>) = {
             let mut queues = self.queues.lock();
             let ended: Vec<Arc<QueueShared>> = queues
                 .by_obj
@@ -3902,8 +3918,20 @@ impl Shared {
             for queue in &ended {
                 queues.remove(queue);
             }
-            ended
+            let serving = (queues.serving.iter())
+                .filter(|q| q.context == context)
+                .cloned()
+                .collect();
+            (ended, serving)
         };
+        // Each of its queues' threads that has not handed the host its destroy (a queue the
+        // guest destroyed before the close among them) hands none from here, or has handed it
+        // already: the host drops the queues with the context's objects below, and a destroy
+        // handed after the close could reach a later process's queue of the same id once the
+        // kext gives the number out again.
+        for queue in &serving {
+            *queue.context_closed.lock() = true;
+        }
         // No ended queue's thread reads or writes its rings past this, so the kext may give
         // their blocks out again once the close is answered.
         for queue in &ended {
@@ -4508,6 +4536,7 @@ impl Shared {
             route: AtomicU64::new(0),
             route_page: AtomicU32::new(u32::MAX),
             ending: AtomicBool::new(false),
+            context_closed: Mutex::new(false),
             trip: trip::Queue::default(),
         });
         let ended: Vec<Arc<QueueShared>> = {
@@ -4529,6 +4558,7 @@ impl Shared {
             }
             queues.by_obj.insert(q.obj_id, Arc::clone(&queue));
             queues.by_ring.insert(q.submit_offset, Arc::clone(&queue));
+            queues.serving.push(Arc::clone(&queue));
             ended
         };
         for old in &ended {
@@ -4546,7 +4576,11 @@ impl Shared {
                 me.queue_service(&service);
             });
         if started.is_err() {
-            self.queues.lock().remove(&queue);
+            {
+                let mut queues = self.queues.lock();
+                queues.remove(&queue);
+                queues.serving.retain(|q| !Arc::ptr_eq(q, &queue));
+            }
             self.unroute(&queue);
             log::error!(
                 target: "reims_vgpu_graphics",
@@ -4718,18 +4752,30 @@ impl Shared {
         self.close_handed(queue);
         // A closed queue's handle goes with it (a process's other objects go at its context's
         // close). Nothing is posted for it: the queue has ended. A reset's queue's goes with the
-        // host's reset ([`Host::device_reset`]).
-        if !self.ending() && self.epoch.load(Ordering::Acquire) == queue.epoch {
-            let destroy = RgfxObjectDestroy {
-                header: RgfxMsgHeader {
-                    r#type: RGFX_CMD_OBJECT_DESTROY,
-                    size: size_of::<RgfxObjectDestroy>() as u32,
-                    seqno: 0,
-                },
-                obj_id: queue.obj_id,
-            };
-            self.host.stage3_message(&poster, destroy.as_bytes());
+        // host's reset ([`Host::device_reset`]), and one whose context's close was carried out
+        // first went with the context's objects: its destroy is handed before that close reaches
+        // the host, or not at all ([`QueueShared::context_closed`]).
+        {
+            let context_closed = queue.context_closed.lock();
+            if !*context_closed
+                && !self.ending()
+                && self.epoch.load(Ordering::Acquire) == queue.epoch
+            {
+                let destroy = RgfxObjectDestroy {
+                    header: RgfxMsgHeader {
+                        r#type: RGFX_CMD_OBJECT_DESTROY,
+                        size: size_of::<RgfxObjectDestroy>() as u32,
+                        seqno: 0,
+                    },
+                    obj_id: queue.obj_id,
+                };
+                self.host.stage3_message(&poster, destroy.as_bytes());
+            }
         }
+        self.queues
+            .lock()
+            .serving
+            .retain(|q| !Arc::ptr_eq(q, queue));
     }
 
     /// The loop of a queue's service thread: take, then sleep, until the queue or the device ends.
