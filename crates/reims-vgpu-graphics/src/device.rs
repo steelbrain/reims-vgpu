@@ -88,8 +88,9 @@
 //! ([`CompletionPoster::post_unwaiting`]), is posted, and raised for, by its queue's service thread,
 //! or by the next thread of the device's that posts onto that ring, which posts it first. A
 //! command's answer the host gives off the control thread ([`CompleteAnswer::answer`]) waits for no
-//! room either: one the control completion ring has no room for, or that finds answers handed over
-//! before it, is posted by the control thread, ahead of its own posts.
+//! room either: one the control completion ring has no room for, that finds answers handed over
+//! before it, or that is given where its thread may not raise ([`raise_elsewhere`]), is posted by
+//! the control thread, ahead of its own posts.
 //!
 //! **An answer on the doorbell's thread.** A `DOORBELL` write of a command queue's ring through
 //! [`Device::mmio_write_taking`] offers the queue's next `COMMAND_BUFFER` to the host on the
@@ -2317,10 +2318,11 @@ impl CompleteAnswer {
     /// Posts the `COMPLETE` with `status` onto the control completion ring, waiting for nothing,
     /// on whichever thread gives it: the platform's that run a command buffer's handlers, where a
     /// drain's or a display hold's answer is given as the buffer completes, hold up every queue's
-    /// work behind them while they wait. Where the ring has room and no answer is handed over
-    /// before it, it is posted here, and the control vector raised here; otherwise it is handed to
-    /// the control thread, which posts the answers in their order before its own posts, waiting
-    /// for room, and every post onto the ring that waits goes behind them.
+    /// work behind them while they wait. Where the ring has room, no answer is handed over before
+    /// it and the thread may raise ([`raise_elsewhere`]), it is posted here, and the control
+    /// vector raised here; otherwise it is handed to the control thread, which posts the answers
+    /// in their order before its own posts, waiting for room, and every post onto the ring that
+    /// waits goes behind them.
     pub fn answer(self, status: u32) {
         self.answer_at(status, 0);
     }
@@ -2510,6 +2512,34 @@ impl CompletionPoster {
             }
         }
     }
+}
+
+thread_local! {
+    /// How many [`raise_elsewhere`] scopes this thread is in.
+    static RAISE_ELSEWHERE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `f` where this thread may not raise the device's vectors: the host's, inside a call of
+/// its into the library that calls nothing of the host's back (its read of a display, its release
+/// of the device), or a thread of the library's the host's raise is not named for (a window's
+/// draw). An answer given inside it ([`CompleteAnswer::answer`]) is handed to the control thread,
+/// which posts it and raises the control vector, as one that finds the ring full is.
+pub fn raise_elsewhere<T>(f: impl FnOnce() -> T) -> T {
+    /// Leaves the scope, at `f`'s return or unwind.
+    struct Scope;
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            RAISE_ELSEWHERE.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        }
+    }
+    RAISE_ELSEWHERE.with(|depth| depth.set(depth.get().saturating_add(1)));
+    let _scope = Scope;
+    f()
+}
+
+/// Whether this thread may raise the device's vectors here: it is in no [`raise_elsewhere`].
+fn raises_here() -> bool {
+    RAISE_ELSEWHERE.with(|depth| depth.get() == 0)
 }
 
 /// Whether a message of `type` on a queue's submission ring is a command buffer, which the host
@@ -5256,10 +5286,11 @@ fn carry_out_job(lanes: &Lanes, shared: &Shared, key: Key, job: lanes::Job) {
 impl Shared {
     /// Posts `message`, for work begun at reset count `epoch`, onto the control completion ring,
     /// waiting for nothing ([`CompleteAnswer::answer`]): here where no answer is handed over before
-    /// it and the ring has room, else handed to the control thread behind those, which it wakes
-    /// unless a thread is posting them already.
+    /// it, the ring has room and this thread may raise ([`raise_elsewhere`]), else handed to the
+    /// control thread behind those, which it wakes unless a thread is posting them already.
     fn post_unwaiting(&self, message: &[u8], epoch: u64) {
         if !self.control_handing.load(Ordering::Acquire)
+            && raises_here()
             && self.post_telling(message, epoch, true, false) != Post::NoRoom
         {
             return;

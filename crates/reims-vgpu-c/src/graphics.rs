@@ -825,8 +825,11 @@ pub unsafe extern "C" fn rvg_graphics_device_release(device: *mut RvgGraphicsDev
         if device.is_null() {
             return;
         }
+        // A block's release that a display hold let go of here answers is posted, and raised
+        // for, by the device's control thread: the device's release calls nothing of the host's
+        // back.
         // SAFETY: the caller's contract.
-        unsafe { handle::release(device) };
+        reims_vgpu_graphics::raise_elsewhere(|| unsafe { handle::release(device) });
         // Where that ended the process's last device, the GPU devices go: the Rust API decides
         // and logs (`GraphicsDevice::let_go_of_gpu`).
         let _ = GraphicsDevice::<Plat>::let_go_of_gpu(reims_vgpu::LET_GO_BOUND);

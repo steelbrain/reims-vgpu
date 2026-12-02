@@ -9671,6 +9671,80 @@ fn a_presented_surface_s_block_waits_for_the_display() {
     assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
 }
 
+/// The host's read of the display holds a presented surface's block while its draw reads it, and
+/// a release of the block that waits for that hold alone is answered once the draw has finished,
+/// raising the control vector on a thread the header names for the raise, never inside the read
+#[test]
+fn a_read_s_hold_answers_a_release_outside_the_read() {
+    let raises = Raises::default();
+    let platform = Arc::new(FakePlatform::new());
+    let config = GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            raise_interrupt: Some(noting_raises(&raises, || true)),
+            ..GraphicsCallbacks::default()
+        },
+        guest_arch: GuestArch::X86_64,
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+    let (mut guest, _ring) = surface_and_queue(&device);
+    // With no window, the present is answered as it is shown.
+    let status = answered(&device, &mut guest, present_surface(0x77));
+    assert_eq!(status, RGFX_STATUS_OK);
+
+    // The host reads the display; the read's draw stays on the GPU.
+    let device = Arc::new(device);
+    let reader = Arc::clone(&device);
+    let host = std::thread::Builder::new()
+        .name("host".into())
+        .spawn(move || {
+            let mut dst = vec![0u8; 1920 * 1080 * 4];
+            let read = reader.read_display(&mut dst);
+            (std::thread::current().id(), read.1.is_ok())
+        })
+        .unwrap();
+    let reading = committed(&platform, 1)[0];
+
+    guest.send(&device, object_destroy(obj(1, 3)));
+    guest.send(&device, object_destroy(obj(1, 2)));
+    guest.send(&device, block_release(1, BLOCK, 0x1_0000));
+    let release = guest.seqno;
+    // The scanout is presented: the display lets go of the surface, the read's draw still on the
+    // GPU, whose hold is the block's last.
+    guest.send(&device, present_surface(0));
+    let scanout = guest.seqno;
+    assert_eq!(answer_of(&mut guest, scanout), RGFX_STATUS_OK);
+    assert!(
+        quiet(&guest),
+        "the release was answered while the read's draw reads the surface"
+    );
+
+    // The draw finishes: the release is answered, and its record raises the control vector.
+    guest.arm();
+    let before = raises.lock().len();
+    let world = platform.world();
+    assert!(world.complete(
+        reading,
+        CommandBufferStatus::COMPLETED,
+        None,
+        CompleteOn::Thread
+    ));
+    let (host_thread, read) = host.join().unwrap();
+    assert!(read, "the read failed");
+    assert_eq!(answer_of(&mut guest, release), RGFX_STATUS_OK);
+    assert!(
+        eventually(|| raises.lock().len() > before),
+        "the release's answer raised nothing"
+    );
+    assert!(
+        raises
+            .lock()
+            .iter()
+            .all(|(_, thread, _)| *thread != host_thread),
+        "raised inside the read"
+    );
+}
+
 /// A present waiting for the command buffer that writes its surface holds the surface's block
 /// from the present on: a release of the block that comes before the present is shown waits for
 /// it to be shown, then for the display to show something else

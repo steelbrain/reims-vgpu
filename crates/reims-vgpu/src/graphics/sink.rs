@@ -762,9 +762,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// Runs `draw`, a draw of the display, in a refusal scope (the module doc, "A refused draw"):
-    /// what it answers, or `None` where a death in it refused it there, logged.
+    /// what it answers, or `None` where a death in it refused it there, logged. It runs on a
+    /// window's drawing thread or inside the host's read of the display, neither of which the
+    /// host's raise is named for: a release a hold it lets go of answers is posted, and raised
+    /// for, by the control thread (`reims_vgpu_graphics::raise_elsewhere`).
     pub(crate) fn scoped<T>(&self, draw: impl FnOnce() -> Option<T>) -> Option<T> {
-        match refusals::refusing(draw) {
+        match reims_vgpu_graphics::raise_elsewhere(|| refusals::refusing(draw)) {
             Ok(drawn) => drawn,
             Err(refusal) => {
                 // Once per kind of refusal; later ones at debug, counted (`core::logging`).
