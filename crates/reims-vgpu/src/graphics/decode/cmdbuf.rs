@@ -103,8 +103,10 @@ use std::time::Duration;
 
 use reims_vgpu_graphics::clock::runtime;
 use reims_vgpu_graphics::ops::blit::{
-    RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER, RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER,
-    RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER, RGFX_OP_BLIT_UPDATE_FENCE, RGFX_OP_BLIT_WAIT_FOR_FENCE,
+    RGFX_BLIT_RESOURCE_TEXTURE, RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER,
+    RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER, RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER,
+    RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE, RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE, RGFX_OP_BLIT_UPDATE_FENCE,
+    RGFX_OP_BLIT_WAIT_FOR_FENCE, RgfxBlitOpSynchronizeResource, RgfxBlitOpSynchronizeTexture,
 };
 use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE, RGFX_OP_COMPUTE_ENCODE_START_ELSE,
@@ -171,7 +173,7 @@ use super::sequencer::Ticket;
 use super::shares::FanOut;
 use super::split::{Estimate, PACE_WAIT_MOST, Parts, Progress, QueueRate, SplitHold};
 use super::surface_cache::shapes::ShapeRef;
-use super::surface_cache::{FENCE_REFUSED, Failure, Reach, Uses};
+use super::surface_cache::{FENCE_REFUSED, Failure, Reach, SyncLanding, Uses};
 use super::surface_order::{AheadEntry, BEGIN_WAIT_LOGGED, Marks, Signalled};
 use super::tables::{FOUND_A_HOLD, QueueCounts};
 use super::{
@@ -217,6 +219,9 @@ struct EventOps {
     /// Its decodes whose pictures land by the host's own work, kept in its queue's marks from its
     /// walk until their sessions signal them ([`super::surface_order::Marks::landing`]).
     decodes: Vec<Arc<dyn super::surface_order::Landing>>,
+    /// What lands its synchronizes' staged copies into surfaces' pages before its completion is
+    /// posted ([`GraphicsDecoder::synchronize_surface`]).
+    synced: Vec<SyncLanding>,
 }
 
 /// A buffer's [`Signals`], made at its first signal of a shared event and held for its completion
@@ -2961,6 +2966,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let context = self.context;
         let signals = events.signals;
         let landings = events.landings;
+        let synced = SyncLanding::join(events.synced);
         let watched = (!events.waits.is_empty()).then(|| {
             self.shared
                 .waits
@@ -3038,6 +3044,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             // Posted at its decode: the record is the guest's, or is on its way there in its turn,
             // and its buffer's work is done now. What waits for its end is told once both are.
             let Some(turn) = turn.lock().take() else {
+                // Its synchronizes' staged copies land all the same.
+                if let Some(synced) = synced {
+                    synced.then(Box::new(|| ()));
+                }
                 drop(entry);
                 let both = after.as_ref().map(|(both, _)| Arc::clone(both));
                 let end: Then = Box::new(move || {
@@ -3097,8 +3107,18 @@ impl<P: Platform> GraphicsDecoder<P> {
                     trip::set_down(0, 0);
                 }
             });
-            turn.finish(Some(post));
-            drop(entry);
+            // Posted once its synchronizes' staged copies are in the pages, on the caches' own
+            // threads, so a read of the pages after the completion sees them.
+            match synced {
+                Some(synced) => synced.then(Box::new(move || {
+                    turn.finish(Some(post));
+                    drop(entry);
+                })),
+                None => {
+                    turn.finish(Some(post));
+                    drop(entry);
+                }
+            }
         })
     }
 
@@ -3968,6 +3988,74 @@ impl<P: Platform> GraphicsDecoder<P> {
         Ok(())
     }
 
+    /// The guest's `synchronizeResource:` of a texture or `synchronizeTexture:slice:level:`, op
+    /// `tag` of body `body`, in its blit encoder `enc` of `cb`: where the texture lies over an
+    /// IOSurface whose block has a device cache, the cache's write goes into the surface's pages
+    /// there, after the guest's work before the op, the shapes the walk saw written so far among
+    /// it ([`super::surface_cache::Caches::synchronize`]), and `events` keeps what lands a staged
+    /// copy's bytes before the buffer's completion is posted. Where the platform refused the copy
+    /// the buffer fails (`surface_cache`'s module doc, "Refused copies"). Nothing for any other
+    /// op or resource, nor where the encoder so far may have written the block's wide home, whose
+    /// write reaches the cache only at the encoder's end ([`Self::reconcile_laid`]). A body too
+    /// short is left to the op's own decode, which faults.
+    fn synchronize_surface(
+        &self,
+        tag: u16,
+        body: &[u8],
+        cb: &P::CommandBuffer,
+        enc: &P::BlitEncoder,
+        events: &mut EventOps,
+    ) -> RaiseResult<()> {
+        let id = match tag {
+            RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE => {
+                match RgfxBlitOpSynchronizeResource::read_from_prefix(body) {
+                    Ok((m, _)) if m.resource_kind == RGFX_BLIT_RESOURCE_TEXTURE => {
+                        m.resource_obj_id
+                    }
+                    _ => return Ok(()),
+                }
+            }
+            RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE => {
+                match RgfxBlitOpSynchronizeTexture::read_from_prefix(body) {
+                    Ok((m, _)) => m.texture_obj_id,
+                    Err(_) => return Ok(()),
+                }
+            }
+            _ => return Ok(()),
+        };
+        let Some(block) = self.surface_block_of(id) else {
+            return Ok(());
+        };
+        let wide = (self.laid_uses.borrow().iter()).any(|u| u.block == block && u.writes && u.wide);
+        let Some(device) = cb.device().filter(|_| !wide) else {
+            return Ok(());
+        };
+        let written: Vec<u64> = (self.shapes_written.borrow().iter())
+            .filter(|(b, _)| *b == block)
+            .map(|(_, shape)| shape.id())
+            .collect();
+        let (failure, landing) =
+            (self.surface_caches).synchronize(&device, enc, block, &written)?;
+        self.fail(failure);
+        events.synced.extend(landing);
+        Ok(())
+    }
+
+    /// The block of the IOSurface texture `id` lies over, where it is one: a view of a shape's
+    /// image, a texture over a laid-out cache's plane or its wide home, or one over the surface's
+    /// buffer.
+    fn surface_block_of(&self, id: u64) -> Option<u64> {
+        let entry = self.entry(id)?;
+        if let Some(used) = &entry.shape {
+            return Some(used.block);
+        }
+        if let Some(laid) = &entry.laid_use {
+            return Some(laid.block);
+        }
+        let place = entry.place?;
+        self.span_of(place.buffer_obj_id).map(|(block, _)| block)
+    }
+
     /// In the per-shape form, the encoder just ended in `cb` may have written the shapes its uses
     /// noted ([`Self::note_shape`]): each other shape of their planes takes the write in `cb`
     /// before the next encoder ([`super::surface_cache::Caches::reconcile_shapes`]), so it reads
@@ -4055,6 +4143,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let Some(OpenEncoder::Blit(enc)) = encoder.as_ref() else {
                         return Err(no_encoder(tag, "blit"));
                     };
+                    // A synchronize of a texture over a surface copies the cache's write into its
+                    // pages first, the platform's own synchronize after it.
+                    if let Err(raise) = self.synchronize_surface(tag, body, cb, enc, events) {
+                        contain(raise)?;
+                    }
                     match blit::decode_op(tag, body, self, enc, ON) {
                         Ok(true) => {}
                         Ok(false) => return Err(unknown_op(tag)),

@@ -1338,6 +1338,25 @@ pub(crate) fn write_back<P: Platform>(
     let Some(blit) = cb.blit_encoder(ON)? else {
         return Ok((Vec::new(), Encoded::REFUSED));
     };
+    let (mut ids, mut whole) = write_back_on::<P>(&blit, buffer, table, pick)?;
+    let ended = blit.encode(ON, BlitCmd::EndEncoding)?;
+    fold(&mut whole, ended);
+    if !ended.recorded() {
+        ids.clear();
+    }
+    Ok((ids, whole))
+}
+
+/// [`write_back`]'s copies, encoded on `blit`, an encoder already open, which they leave open:
+/// the ids of the shapes copied, and whether every copy was recorded, a shape whose copy the
+/// platform refused not among the ids.
+pub(crate) fn write_back_on<P: Platform>(
+    blit: &P::BlitEncoder,
+    buffer: &P::Buffer,
+    table: &ShapeTable<P::Texture>,
+    pick: impl Fn(&Shape<P::Texture>) -> bool,
+) -> RaiseResult<(Vec<u64>, Encoded)> {
+    const ON: OnFault = OnFault::Return;
     let mut ids = Vec::new();
     let mut whole = Encoded::RECORDED;
     for shape in table.iter().filter(|s| pick(s)) {
@@ -1360,11 +1379,6 @@ pub(crate) fn write_back<P: Platform>(
         if encoded.recorded() {
             ids.push(shape.id());
         }
-    }
-    let ended = blit.encode(ON, BlitCmd::EndEncoding)?;
-    fold(&mut whole, ended);
-    if !ended.recorded() {
-        ids.clear();
     }
     Ok((ids, whole))
 }

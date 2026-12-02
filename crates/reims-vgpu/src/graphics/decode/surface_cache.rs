@@ -201,6 +201,23 @@
 //!   followed ends it, until a download copies again; so a surface locked now and then takes at
 //!   most one copy no lock asked for. A download of pages the host copies through the CPU goes as
 //!   before, the copy running only where the pages lie in a buffer.
+//! - **Synchronized surfaces.** A guest's `synchronizeResource:` or
+//!   `synchronizeTexture:slice:level:` of a texture over a surface, an op of its blit encoder, has
+//!   the cache's write copied into the pages there, in that encoder, after the guest's work
+//!   before the op ([`Caches::synchronize`]), as a download would copy it: the shapes that hold
+//!   a write, the dirty ones and those the command buffer's walk saw written so far, into the
+//!   buffer, which takes the pages first where it lacks them, and the buffer into the pages,
+//!   through their view, by their runs, or through staging pieces whose bytes the CPU moves into
+//!   the pages once the command buffer completes, before its completion is posted
+//!   ([`SyncLanding`]). So once the command buffer has completed, a read of the pages with no
+//!   lock sees the GPU's write, as on a Mac (**measured** 2026-12-02 on the 5300M, macOS 26.7.1,
+//!   m3-max-79926: after `synchronizeResource:` of a texture over an IOSurface, in a command
+//!   buffer of its own or in the encoder after the write, a read with no lock saw the write once
+//!   the buffer completed; with no synchronize it saw the old bytes until the surface's lock).
+//!   The cache's record of what it holds that the pages lack is kept, so the next download copies
+//!   it again. A synchronize inside an encoder that may have written the block's wide home
+//!   copies nothing: the home's write reaches the cache only at the encoder's end, and the
+//!   download copies it.
 //! - **Order.** Fills and downloads run on the host's own transfer queue, in the order they are
 //!   asked, each after every command buffer that used the cache before it: each such buffer
 //!   signals its queue's end event as it ends, and the copy waits for the latest value of each
@@ -581,7 +598,7 @@ use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 use super::refusing;
 use super::surface_order::Marks;
 use super::surface_pages::{PagesRefusal, SurfaceView, Unmade, buffer_over};
-use super::worker::Worker;
+use super::worker::{Job, Worker};
 use crate::device_writes::{self, Watcher};
 
 mod exported;
@@ -2572,6 +2589,9 @@ pub(crate) struct CacheCounts {
     /// Decodes into a cache's buffer whose coded rows below a plane's own its copies then moved
     /// that they did not before ([`Caches::decoded_rows`]).
     pub(crate) coded_rows: u64,
+    /// Synchronizes of a texture over a surface whose cache's write was copied into its pages in
+    /// the guest's blit encoder ([`Caches::synchronize`]).
+    pub(crate) synchronized: u64,
     /// Wide homes made (the module doc, "Wider than the plane"): over the pages' view, and
     /// stand-ins; and the copies of texels between a cache and its wide home, at a command
     /// buffer's begin or an encoder's end.
@@ -7011,6 +7031,127 @@ impl<P: Platform> SurfaceCaches<P> {
         Ok(())
     }
 
+    /// `synchronizeResource:` or `synchronizeTexture:slice:level:` of a texture over the block at
+    /// `block`'s surface, an op of the guest's blit encoder `blit` (the module doc, "Synchronized
+    /// surfaces"): the cache's write the pages lack is copied into them there, in `blit`, after
+    /// the guest's work before the op and before its work after it. The shapes holding a write
+    /// (dirty, or `written` by the command buffer's walk so far) go into the buffer first, which
+    /// takes the pages first where it lacks them ([`refill`]); then the buffer goes into the pages
+    /// by the copy a download makes: through their view, by their runs, or through staging pieces
+    /// whose bytes the CPU moves into the pages once the command buffer completes, before its
+    /// completion is posted (the stagings answered, [`SyncLanding`]). The cache's record of what
+    /// it may hold that the pages lack is kept as it was, so the next download copies all of it
+    /// again. Nothing where the block's pages are not named, it has no cache, or the pages hold all
+    /// the cache holds. With the staging, how the command buffer fails ([`Failure`]): with Metal's
+    /// out-of-memory error where the platform refused the buffer its memory, with its internal
+    /// error where it refused a command, counted under [`COPY_REFUSED`] (the module doc, "Refused
+    /// copies").
+    fn synchronize(
+        &mut self,
+        device: &P::Device,
+        blit: &P::BlitEncoder,
+        block: u64,
+        written: &[u64],
+    ) -> RaiseResult<(Failure, Vec<Staging<P>>)> {
+        if self.unattached(block).is_some() {
+            return Ok((Failure::None, Vec::new()));
+        }
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return Ok((Failure::None, Vec::new()));
+        };
+        let pick = |s: &shapes::Shape<P::Texture>| s.dirty || written.contains(&s.id());
+        let shaped = cache.shapes.iter().any(pick);
+        let holds = shaped || (cache.holds_write() && !cache.pages_hold_all());
+        if cache.pages.is_none() || !holds {
+            return Ok((Failure::None, Vec::new()));
+        }
+        if !cache.copy_through(MemoryFor::WriteBack) {
+            copy_refused(format_args!(
+                "the IOSurface block at {block:#x}: a synchronize's copy of its device cache into \
+                 its pages, whose buffer's memory the platform refused"
+            ));
+            return Ok((Failure::OutOfMemory, Vec::new()));
+        }
+        let timed = self.staged.as_ref();
+        let mut reserve = self.reserved.remove(&block).unwrap_or_default();
+        reserve.extend(self.left_over.remove(&block).unwrap_or_default());
+        let mut stagings = Vec::new();
+        let mut whole = Encoded::RECORDED;
+        // The buffer takes the pages first where it lacks them, so the copy moves the pages' own
+        // bytes beside the shapes' writes ("Straight fills").
+        let mut copied = Ok(());
+        if cache.lacks {
+            // A fill leaves the record whole where it copies nothing, as [`copy`]'s does.
+            cache.changed = Changed::All;
+            let ways = (Way::In, block, None);
+            let staging = (timed, &self.spares, &mut reserve);
+            match copy_on::<P>(
+                device,
+                blit,
+                cache,
+                ways,
+                &mut self.counts,
+                staging,
+                (None, false),
+            ) {
+                Ok((staged, refilled)) => {
+                    stagings.extend(staged);
+                    fold(&mut whole, refilled);
+                    if !cache.lacks {
+                        self.counts.buffer_refills += 1;
+                        self.counts.buffer_refilled_bytes += cache.moved(Way::In);
+                    }
+                }
+                Err(raise) => copied = Err(raise),
+            }
+        }
+        // The shapes' writes into the buffer, which takes them on to the pages (rule 3); none
+        // into a buffer whose refill was refused, nor a copy out of one that lacks the pages.
+        if copied.is_ok() && whole.recorded() {
+            match shapes::write_back_on::<P>(blit, &cache.device, &cache.shapes, pick) {
+                Ok((back, wrote)) => {
+                    fold(&mut whole, wrote);
+                    cache.wrote_shapes(&back);
+                }
+                Err(raise) => copied = Err(raise),
+            }
+        }
+        if copied.is_ok() && whole.recorded() {
+            let changed = cache.changed.clone();
+            let ways = (Way::Out, block, None);
+            let staging = (timed, &self.spares, &mut reserve);
+            match copy_on::<P>(
+                device,
+                blit,
+                cache,
+                ways,
+                &mut self.counts,
+                staging,
+                (None, false),
+            ) {
+                Ok((staged, out)) => {
+                    stagings.extend(staged);
+                    fold(&mut whole, out);
+                }
+                Err(raise) => copied = Err(raise),
+            }
+            cache.changed = changed;
+        }
+        if !reserve.is_empty() {
+            self.left_over.insert(block, reserve);
+        }
+        copied?;
+        self.counts.synchronized += 1;
+        if whole.recorded() {
+            return Ok((Failure::None, stagings));
+        }
+        copy_refused(format_args!(
+            "the IOSurface block at {block:#x}: a synchronize's copy of its device cache into its \
+             pages"
+        ));
+        Ok((Failure::Internal, stagings))
+    }
+
     /// A copy of the block at `block`'s cache into its pages that the platform made no transfer
     /// queue or command buffer for, or whose cache's buffer it refused its memory (`why`): none
     /// is made. Where the pages hold all the cache holds all the same
@@ -8379,6 +8520,28 @@ impl<P: Platform> Caches<P> {
         let mut state = self.lock();
         let more = (state.by_block.get_mut(&block)).is_some_and(|c| c.decoded_rows(place, rows));
         state.counts.coded_rows += u64::from(more);
+    }
+
+    /// `synchronizeResource:` or `synchronizeTexture:slice:level:` of a texture over the block at
+    /// `block`'s surface, an op of the guest's blit encoder `blit` on `device`, after a walk that
+    /// saw the block's shapes `written` so far: the cache's write goes into the pages there
+    /// ([`SurfaceCaches::synchronize`]). How the command buffer fails, and what lands a staged
+    /// copy's bytes in the pages once it completes, before its completion is posted.
+    pub(crate) fn synchronize(
+        &self,
+        device: &P::Device,
+        blit: &P::BlitEncoder,
+        block: u64,
+        written: &[u64],
+    ) -> RaiseResult<(Failure, Option<SyncLanding>)> {
+        let mut state = self.lock();
+        let (failure, stagings) = state.synchronize(device, blit, block, written)?;
+        let landing = (!stagings.is_empty()).then(|| SyncLanding {
+            worker: Arc::clone(&state.lands_out),
+            block,
+            land: Box::new(move || stagings.into_iter().for_each(Staging::done)),
+        });
+        Ok((failure, landing))
     }
 
     /// The block at `block`'s wide home, made where it has none ([`SurfaceCaches::wide_home`]).
@@ -10509,6 +10672,44 @@ fn addresses<P: Platform>(places: &[Place], pieces: &[Piece<P>]) -> Vec<(Range<u
         .collect()
 }
 
+/// What lands the staged copies of a synchronize into the pages ([`Caches::synchronize`]): the
+/// CPU's copy of each one's pieces into its pages, and the pieces given back, once the guest's
+/// command buffer that holds the copies has completed, on the caches' own threads, in the block's
+/// turn with its other copies into the pages, before the buffer's completion is posted.
+pub(crate) struct SyncLanding {
+    worker: Arc<Worker>,
+    block: u64,
+    land: Job,
+}
+
+impl SyncLanding {
+    /// `landings`, a command buffer's, as one, landed in the turn of the first one's block;
+    /// `None` for none.
+    pub(crate) fn join(landings: Vec<SyncLanding>) -> Option<SyncLanding> {
+        let first = landings.first()?;
+        let (worker, block) = (Arc::clone(&first.worker), first.block);
+        let lands: Vec<Job> = landings.into_iter().map(|l| l.land).collect();
+        Some(SyncLanding {
+            worker,
+            block,
+            land: Box::new(move || lands.into_iter().for_each(|land| land())),
+        })
+    }
+
+    /// Lands the copies, then runs `then`, on the caches' own threads: the command buffer has
+    /// completed.
+    pub(crate) fn then(self, then: Job) {
+        let land = self.land;
+        (self.worker).submit_waitless(
+            self.block,
+            Box::new(move || {
+                land();
+                then();
+            }),
+        );
+    }
+}
+
 /// A copied cache's Shared pieces for one copy ([`CachePages::Copied`], [`pack`]), which live
 /// until the copy's command buffer completes; for a copy out of the cache, with the pages its
 /// bytes go into then and the surface's bytes it moves into them, each at its place in the
@@ -11285,13 +11486,39 @@ fn copy<P: Platform>(
     let Some(blit) = cb.blit_encoder(ON)? else {
         return Ok((None, Encoded::REFUSED));
     };
+    let ways = (way, block, straight);
+    let staging = (timed, spares, reserve);
+    copy_on::<P>(
+        device,
+        &blit,
+        cache,
+        ways,
+        counts,
+        staging,
+        (rounds_on, true),
+    )
+}
+
+/// [`copy`]'s commands, encoded on `blit`, an encoder already open, which the copy ends where
+/// `end` (its own encoder) and leaves open for the caller's commands after it otherwise (the
+/// guest's blit encoder, [`Caches::synchronize`]): with the staging, whether every command was
+/// recorded, as [`copy`] answers.
+fn copy_on<P: Platform>(
+    device: &P::Device,
+    blit: &P::BlitEncoder,
+    cache: &mut SurfaceCache<P>,
+    (way, block, straight): (Way, u64, Straight<'_, P>),
+    counts: &mut CacheCounts,
+    (timed, spares, reserve): (Option<&Now>, &Arc<Spares<P>>, &mut Vec<Piece<P>>),
+    (rounds_on, end): (Option<(&P::CommandQueue, &P::CommandQueue)>, bool),
+) -> RaiseResult<(Option<Staging<P>>, Encoded)> {
     let mut whole = Encoded::RECORDED;
     let by_runs = match (&cache.pages, way) {
         (Some(CachePages::Runs { runs, .. }), Way::In) => match &cache.repitched {
             Some(laid) => blit.copy_from_guest_ram_at(ON, &laid.runs(runs), &cache.device)?,
             None => blit.copy_from_guest_ram(ON, runs, &cache.device, 0)?,
         },
-        (Some(CachePages::Runs { .. }), Way::Out) => match encode_out::<P>(&blit, cache, None)? {
+        (Some(CachePages::Runs { .. }), Way::Out) => match encode_out::<P>(blit, cache, None)? {
             Some(out) => {
                 fold(&mut whole, out);
                 true
@@ -11330,17 +11557,17 @@ fn copy<P: Platform>(
                         let sources = [(pages, 0..cache.length, 0)];
                         let table = &mut cache.shapes;
                         let counts = &mut counts.shapes;
-                        let filled = shapes::fill_from::<P>(&blit, &sources, table, pick, counts);
+                        let filled = shapes::fill_from::<P>(blit, &sources, table, pick, counts);
                         fold(&mut whole, filled?);
                     }
                     None => {
                         let parts = cache.moves([(0..cache.length, 0)]);
-                        let copied = between::<P>(&blit, (&cache.device, pages), &parts, Way::In);
+                        let copied = between::<P>(blit, (&cache.device, pages), &parts, Way::In);
                         fold(&mut whole, copied?);
                     }
                 },
                 Way::Out => {
-                    let out = encode_out::<P>(&blit, cache, Some(pages))?;
+                    let out = encode_out::<P>(blit, cache, Some(pages))?;
                     fold(&mut whole, out.unwrap_or(Encoded::REFUSED));
                 }
             }
@@ -11415,7 +11642,7 @@ fn copy<P: Platform>(
                     .collect();
                 let table = &mut cache.shapes;
                 let filled =
-                    shapes::fill_from::<P>(&blit, &sources, table, pick, &mut counts.shapes);
+                    shapes::fill_from::<P>(blit, &sources, table, pick, &mut counts.shapes);
                 fold(&mut whole, filled?);
             }
             // The GPU's copy moves each place's bytes the cache holds between its piece and the
@@ -11437,7 +11664,7 @@ fn copy<P: Platform>(
                     }
                     _ => {
                         let piece = &*pieces[place.piece];
-                        let copied = between::<P>(&blit, (&cache.device, piece), &parts, way);
+                        let copied = between::<P>(blit, (&cache.device, piece), &parts, way);
                         fold(&mut whole, copied?);
                     }
                 }
@@ -11513,7 +11740,7 @@ fn copy<P: Platform>(
                 }
                 let parts = cache.moves([(place.bytes.clone(), place.at)]);
                 let copied = between::<P>(
-                    &blit,
+                    blit,
                     (&cache.device, &*pieces[place.piece]),
                     &parts,
                     Way::In,
@@ -11536,7 +11763,9 @@ fn copy<P: Platform>(
         }
         end_rounds::<P>(rounds)?;
     }
-    fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+    if end {
+        fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+    }
     // Nothing copied, no view or piece made, is no copy made.
     if !moved {
         whole = Encoded::REFUSED;
@@ -16746,17 +16975,20 @@ pub(super) mod tests {
             .collect();
         assert_eq!(offsets(&calls), into_home);
 
-        // An encoder that only synchronizes the wide texture writes neither side: it copies
-        // nothing.
+        // An encoder that only synchronizes the wide texture writes neither side: nothing goes
+        // between the home and the cache. The synchronize copies the cache's write into the
+        // pages, its texel rows ("Synchronized surfaces").
+        let pages = pages_id(&r);
         let mark = r.p.call_log().mark();
         blit_with(&mut r, 0x103, false, sync_texture(12));
         let calls = r.p.call_log().since(mark);
-        assert!(
-            copies(&calls).is_empty(),
-            "nothing written: {:?}",
-            copies(&calls)
+        assert_eq!(
+            copies(&calls),
+            vec![(cache, pages); 8],
+            "the cache's rows into the pages alone"
         );
         assert_eq!(r.dec.caches().counts().wide_copies, 2);
+        assert_eq!(r.dec.caches().counts().synchronized, 1);
     }
 
     /// A view of a texture past its plane's texels lies over the wide home as its parent does:
@@ -16843,7 +17075,9 @@ pub(super) mod tests {
     /// own size (or writes neither) is no write of the home, whatever the textures' usage: only
     /// the cache's rows go into the home, and nothing into the cache. Counted as a write by its
     /// RenderTarget usage, the home's rows from before the write were copied over the cache's
-    /// write, which the surface then lost (oracle_surftex `alias.narrow-clear.wide.fence`)
+    /// write, which the surface then lost (oracle_surftex `alias.narrow-clear.wide.fence`). A
+    /// synchronize of the wide texture copies the cache's rows into the pages alone
+    /// ("Synchronized surfaces")
     #[test]
     fn a_blit_reading_the_wide_texture_copies_nothing_into_the_cache() {
         let mut r = untracked_wide_rig();
@@ -16857,10 +17091,15 @@ pub(super) mod tests {
             vec![(cache, home); 8],
             "the narrow texture's write alone"
         );
+        let pages = pages_id(&r);
         let mark = r.p.call_log().mark();
         blit_with(&mut r, 0x102, false, sync_texture(12));
         let calls = r.p.call_log().since(mark);
-        assert!(copies(&calls).is_empty(), "{:?}", copies(&calls));
+        assert_eq!(
+            copies(&calls),
+            vec![(cache, pages); 8],
+            "into the pages alone"
+        );
         assert!(
             !calls.iter().any(|c| c.sel == "updateFence:"),
             "no write, no fence"

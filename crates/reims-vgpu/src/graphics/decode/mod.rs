@@ -2372,7 +2372,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                      host's video, {} not; {} made a dma-buf for the host's video to decode \
                      into, {} not; {} made with their surface's first plane on 256 bytes of \
                      their memory; {} laid out at the GPU's pitch; {} decodes whose coded \
-                     rows below a plane's own the copies moved from then on; the GPU's time in the \
+                     rows below a plane's own the copies moved from then on; {} synchronizes \
+                     whose write went into the pages in the guest's encoder; the GPU's time in the \
                      fills {} ms, in the copies out {} ms; {} MiB held at most ({} MiB of \
                      surfaces a texture's shape referenced, {} MiB of surfaces none did, {} MiB \
                      for the host's video), the per-shape form's bound {} MiB at most (its \
@@ -2393,7 +2394,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     d.user_wait_longest_us, d.user_waits_other_queues, d.doorbell_free,
                     d.doorbell_waits,
                     d.exportable, d.unexportable, d.dma_buf, d.no_dma_buf, d.aligned,
-                    d.repitched, d.coded_rows, d.fill_gpu_ns / 1_000_000,
+                    d.repitched, d.coded_rows, d.synchronized, d.fill_gpu_ns / 1_000_000,
                     d.out_gpu_ns / 1_000_000,
                     d.held_most >> 20, d.held_referenced >> 20, d.held_kept >> 20,
                     d.held_video >> 20, d.shape_bound_most >> 20, d.past_budget,

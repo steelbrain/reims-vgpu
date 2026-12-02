@@ -4088,6 +4088,202 @@ mod tests {
         );
     }
 
+    /// `synchronizeTexture:slice:level:` of texture `obj_id`'s slice 0 and level 0, or, where
+    /// `resource`, `synchronizeResource:` of it.
+    fn sync_op(obj_id: u64, resource: bool) -> (u16, Vec<u8>) {
+        use reims_vgpu_graphics::ops::blit::{
+            RGFX_BLIT_RESOURCE_TEXTURE, RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE,
+            RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE, RgfxBlitOpSynchronizeResource,
+            RgfxBlitOpSynchronizeTexture,
+        };
+        use zerocopy::IntoBytes as _;
+        match resource {
+            true => {
+                let m = RgfxBlitOpSynchronizeResource {
+                    resource_obj_id: obj_id,
+                    resource_kind: RGFX_BLIT_RESOURCE_TEXTURE,
+                    reserved_0c: 0,
+                };
+                (RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE, m.as_bytes().to_vec())
+            }
+            false => {
+                let m = RgfxBlitOpSynchronizeTexture {
+                    texture_obj_id: obj_id,
+                    slice: 0,
+                    level: 0,
+                };
+                (RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE, m.as_bytes().to_vec())
+            }
+        }
+    }
+
+    /// [`shaped`]'s rig on a device that copies the guest's RAM by its runs: the cache's copies go
+    /// between it and the pages' runs, with no view.
+    fn shaped_by_runs() -> Rig {
+        let mut r = rig(8);
+        r.p.world().copy_guest_ram(true);
+        let page = r.page;
+        take_shapes(&r);
+        r.dec.hold_resource_ids(0, 1);
+        assert_eq!(
+            r.pages_cached(BLOCK, &[(1, 2)], 2 * page, true),
+            RGFX_STATUS_OK
+        );
+        queues(&mut r);
+        assert_eq!(r.buffer(10, BLOCK, 2 * page), Ok(()));
+        r
+    }
+
+    /// The host's buffer of the guest's buffer [`SOURCE`].
+    fn source_id(r: &Rig) -> u64 {
+        match r.dec.object(SOURCE) {
+            Some(ObjHandle::Buffer(buffer)) => Arg::obj(buffer).as_obj().unwrap().0,
+            _ => panic!("buffer {SOURCE} made"),
+        }
+    }
+
+    /// The guest's command buffer 0x100 that writes texture 21, 32 by 8 BGRA8 over the surface's
+    /// first KiB, by a blit from [`SOURCE`], then synchronizes it (`resource`: by
+    /// `synchronizeResource:`) in the same blit encoder: the calls from its begin to its commit,
+    /// texture 21's image, and where in them the guest's write and its encoder's end are.
+    fn write_and_sync(r: &mut Rig, resource: bool) -> (Vec<Call>, u64, usize, usize) {
+        let image = texture_image(r, 21, 80, (32, 8));
+        source(r);
+        let from = source_id(r);
+        let mark = r.p.call_log().mark();
+        blits_with(
+            r,
+            0x100,
+            true,
+            &[write_op(21, (32, 8)), sync_op(21, resource)],
+        );
+        let calls = r.p.call_log().since(mark);
+        let id = |a: &Arg| a.as_obj().map_or(0, |o| o.0);
+        let write = (calls.iter())
+            .position(|c| c.sel == FILL && id(&c.args[0]) == from)
+            .expect("the guest's write");
+        let end = (calls[write..].iter())
+            .position(|c| c.sel == "endEncoding")
+            .map(|at| write + at)
+            .expect("its encoder's end");
+        (calls, image, write, end)
+    }
+
+    /// A guest's `synchronizeTexture:slice:level:` of a texture over a surface, after the blit
+    /// that wrote it in the same encoder, copies the write into the surface's pages there, as a
+    /// Mac's does (`surface_cache`'s module doc, "Synchronized surfaces"): inside the guest's blit
+    /// encoder, before its end and its command buffer's commit, the cache's buffer takes the pages
+    /// first (the shape's fill went straight from them), then the texture's shape, then the
+    /// buffer goes into the pages through their view; no command buffer of the host's is made for
+    /// it. Counted. The cache keeps its record: the shape is dirty at the buffer's finish, so the
+    /// download after it copies the write again
+    #[test]
+    fn a_synchronize_copies_the_write_into_the_pages_through_their_view() {
+        let mut r = shaped();
+        let (cache, pages) = (cache_id(&r), pages_id(&r));
+        let (calls, image, write, end) = write_and_sync(&mut r, false);
+        let inside = &calls[write..end];
+        assert_eq!(written_back(inside), [(image, cache, 0)], "the shape");
+        assert_eq!(
+            copies(inside),
+            [(pages, cache), (cache, pages)],
+            "the pages into the buffer, then the buffer into the pages"
+        );
+        let commits = (calls[write..].iter())
+            .filter(|c| c.sel == "commit")
+            .count();
+        assert_eq!(commits, 1, "the guest's alone");
+        assert_eq!(r.dec.caches().counts().synchronized, 1);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        let downloaded = download(&r, BLOCK);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(downloaded.load(Ordering::SeqCst));
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(image, cache, 0)], "again");
+        assert_eq!(copies(&calls), [(cache, pages)]);
+    }
+
+    /// A guest's `synchronizeResource:` of a texture over a surface whose cache copies by the
+    /// pages' runs copies the write into the pages by them, inside the guest's blit encoder: the
+    /// texture's shape goes into the buffer, which took the pages from their runs at the command
+    /// buffer's begin, and the buffer goes into the runs, before the encoder's end
+    #[test]
+    fn a_synchronize_copies_the_write_into_the_pages_by_their_runs() {
+        use reims_vgpu_vulkan::core::testkit::impls::blit::{
+            BUFFER_TO_GUEST_RAM, GUEST_RAM_RUNS_TO_BUFFER, GUEST_RAM_TO_BUFFER,
+        };
+        let mut r = shaped_by_runs();
+        let cache = cache_id(&r);
+        let (calls, image, write, end) = write_and_sync(&mut r, true);
+        let inside = &calls[write..end];
+        let id = |a: &Arg| a.as_obj().map_or(0, |o| o.0);
+        let at = |sel: &str| (inside.iter()).position(|c| c.sel == sel);
+        let into = (inside.iter())
+            .position(|c| [GUEST_RAM_TO_BUFFER, GUEST_RAM_RUNS_TO_BUFFER].contains(&c.sel));
+        let back = (inside.iter()).position(|c| c.sel == TO_BUFFER && id(&c.args[0]) == image);
+        let out = at(BUFFER_TO_GUEST_RAM);
+        assert!(
+            into.is_none() && back.is_some() && back < out,
+            "no copy of the runs into the buffer {into:?}, the shape {back:?}, the buffer into \
+             the runs {out:?}"
+        );
+        assert!(
+            (inside.iter())
+                .filter(|c| c.sel == BUFFER_TO_GUEST_RAM)
+                .all(|c| c.args.iter().any(|a| id(a) == cache)),
+            "out of the cache"
+        );
+        assert_eq!(r.dec.caches().counts().synchronized, 1);
+        r.p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// A guest's `synchronizeTexture:slice:level:` of a texture over a surface whose cache's
+    /// copies are staged copies the write into a staging piece inside the guest's blit encoder,
+    /// and the host's CPU moves the piece's bytes into the pages once the command buffer
+    /// completes, before its `CB_COMPLETE` is posted: a read of the pages as the completion is
+    /// posted sees the write (here the piece's bytes, as the test sets them), and the pages'
+    /// bytes beside the shape stay as the CPU wrote them
+    #[test]
+    fn a_synchronize_lands_a_staged_copy_before_the_completion_is_posted() {
+        use super::super::surface_pages::tests::RAM;
+        let mut r = shaped_staged();
+        let cache = cache_id(&r);
+        let length = 2 * r.page;
+        let before = ram_bytes(&r, 1, length, None);
+        let at = r.ram.host_addr(RAM + r.page).unwrap().as_ptr::<u8>() as usize;
+        let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let sink = Arc::clone(&seen);
+        r.dec.set_completion_sink(Arc::new(move |_| {
+            // SAFETY: the rig's RAM, the surface's first KiB, which no work writes now: its copy
+            // into the pages, which the post follows, is done.
+            let pages = unsafe { std::slice::from_raw_parts(at as *const u8, 1024) };
+            sink.lock().push(pages.to_vec());
+        }));
+        let (calls, _, write, end) = write_and_sync(&mut r, false);
+        let out = copies_out(&calls[write..end], cache);
+        assert_eq!(out.len(), 1, "the shape's KiB, into a piece: {out:?}");
+        assert_eq!((out[0].1, out[0].3), (0, 1024));
+        buffer_bytes(&r, out[0].0, Some(0xc3));
+        assert_eq!(
+            ram_bytes(&r, 1, length, None),
+            before,
+            "nothing before it completes"
+        );
+        assert!(seen.lock().is_empty());
+        complete_staged(&r);
+        let posted = seen.lock().clone();
+        assert!(
+            posted.iter().any(|pages| pages.iter().all(|&b| b == 0xc3)),
+            "the write in the pages as the completion is posted"
+        );
+        let after = ram_bytes(&r, 1, length, None);
+        assert!(after[..1024].iter().all(|&b| b == 0xc3));
+        assert_eq!(after[1024..], before[1024..], "beside the shape: the CPU's");
+        assert_eq!(r.dec.caches().counts().synchronized, 1);
+    }
+
     /// A staged download after a writer that wrote nothing the host copied into the cache's
     /// buffer moves nothing and makes no staging buffer, counted, and is answered; its buffer,
     /// which lacks the pages its shape's straight fill took, takes none of them, and makes no
