@@ -121,7 +121,7 @@ use reims_vgpu_vulkan::core::host::HostQueue;
 use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
 use reims_vgpu_vulkan::core::num::ToU64;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
-use reims_vgpu_vulkan::core::platform::device::GpuDevice;
+use reims_vgpu_vulkan::core::platform::device::{GpuDevice, SettleBounds};
 use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
 use reims_vgpu_vulkan::core::platform::resource::Texture;
 use reims_vgpu_vulkan::core::platform::stage::{self, FillEnd};
@@ -644,16 +644,39 @@ static ENDING: Mutex<Vec<Weak<dyn std::any::Any + Send + Sync>>> = Mutex::new(Ve
 /// threads, objects and GPU work to let go of the GPU device ([`GraphicsDevice::let_go_of_gpu`]).
 pub const LET_GO_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// How long the device's reset waits for the guest's work committed to the GPU before it
-/// (`GraphicsControl::settle_for_reset`). A GPU still running that work this long is one no
-/// driver recovered: the drivers end hung work within it as a lost device, whose command buffers
-/// the platform then completes, failed. amdgpu's job timeout defaults to 2 s (`lockup_timeout`,
-/// read with `modinfo` on Linux 7.3.3, 2026-12-02). i915's last resort, its heartbeat's reset of
-/// the engine, comes at most 25 s after work hangs: a pulse at the next 2.5 s tick, raised one
-/// level a tick to the highest three ticks later, then twice the engine's 7.5 s preempt timeout
-/// (`intel_engine_heartbeat.c`, read from code; its defaults, docs/qemu.md, "a reset of QEMU's
-/// context").
+/// How long the device's reset waits for the decoder's locks its settle takes, and for the guest's
+/// work committed to the GPU before it with none of that work completing
+/// (`GraphicsControl::settle_for_reset`): while the work completes, one command buffer within
+/// this of the one before, it waits on, at most [`RESET_SETTLE_MOST`] in all. A GPU that
+/// completes none of that work this long is one no driver recovered: the drivers end hung work
+/// within it as a lost device, whose command buffers the platform then completes, failed.
+/// amdgpu's job timeout defaults to 2 s (`lockup_timeout`, read with `modinfo` on Linux 7.3.3,
+/// 2026-12-02). i915's last resort, its heartbeat's reset of the engine, comes at most 25 s after
+/// work hangs: a pulse at the next 2.5 s tick, raised one level a tick to the highest three ticks
+/// later, then twice the engine's 7.5 s preempt timeout (`intel_engine_heartbeat.c`, read from
+/// code; its defaults, docs/qemu.md, "a reset of QEMU's context"). One command buffer that runs
+/// longer on a driver that never ends it is a stuck GPU to the reset (docs/known-issues.md).
 pub(crate) const RESET_SETTLE_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The most the device's reset waits for the guest's work committed to the GPU before it, while
+/// that work completes ([`RESET_SETTLE_BOUND`]): the longest a pipeline compile's helper process
+/// runs, its time cap (`reims-vgpu-vulkan`'s `os::compile_helper`).
+pub(crate) const RESET_SETTLE_MOST: std::time::Duration =
+    reims_vgpu_vulkan::os::COMPILE_HELPER_TIME_MOST;
+
+/// How long the device's reset waits for the GPU work committed before it before it writes
+/// [`RESET_WAITING`]'s line, once: the guest is held meanwhile, as QEMU holds its lock around the
+/// reset.
+pub(crate) const RESET_NOTICE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How the line starts that the device's reset still waits for the GPU work committed before it,
+/// [`RESET_NOTICE`] on (docs/api.md, "The reset's lines"), written on stderr whatever
+/// `REIMS_VGPU_LOG` says.
+pub const RESET_WAITING: &str = "reims-vgpu: reset waiting: ";
+
+/// How the line starts that the device's reset, having said [`RESET_WAITING`]'s line, waited out
+/// that work (docs/api.md, "The reset's lines").
+pub const RESET_WAITED: &str = "reims-vgpu: reset waited: ";
 
 impl<P: ApiPlatform> std::fmt::Debug for GraphicsDevice<P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1146,6 +1169,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 platform: Arc::clone(&platform),
                 #[cfg(test)]
                 settles_begun: AtomicUsize::new(0),
+                #[cfg(test)]
+                reset_said: Mutex::default(),
                 inline_walk_max: AtomicUsize::new(INLINE_WALK_MAX),
                 inline_walk_alone_max: AtomicUsize::new(INLINE_WALK_ALONE_MAX),
                 shared_pool: pool_ledger,
@@ -1666,6 +1691,9 @@ struct GraphicsControl<P: ApiPlatform> {
     /// The resets' settles begun (for the tests).
     #[cfg(test)]
     settles_begun: AtomicUsize,
+    /// The reset's lines its settles wrote on stderr (for the tests).
+    #[cfg(test)]
+    reset_said: Mutex<Vec<String>>,
     /// The longest `COMMAND_BUFFER` message, in bytes, carried out on its queue's service thread
     /// where it would wait for nothing ([`Self::carry_out`]): [`INLINE_WALK_MAX`]; the tests that
     /// hold a walk to stand for a long one set it to 0, as a long buffer goes to its lane.
@@ -2413,11 +2441,15 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// after it, as a GPU's reset stops its DMA. The reset that drops the guest's objects comes on
     /// the control thread ([`Self::reset`]), before this or after it; this waits for no thread of
     /// the device's, as the host may hold a lock around the reset that one of them waits for
-    /// (QEMU's BQL). Its time and how many command buffers it waited for are logged. Its every wait
-    /// is within [`RESET_SETTLE_BOUND`] of its start, on the platform's clock, the decoder's locks
-    /// it takes among them: a GPU that has not run that work by then, or a lock held that long, is
-    /// one no driver recovered, and the process ends there, naming the oldest command buffer or the
-    /// lock.
+    /// (QEMU's BQL). The decoder's locks it takes it waits for within [`RESET_SETTLE_BOUND`] of
+    /// its start, on the platform's clock. The GPU work it waits for while that work completes,
+    /// each command buffer within [`RESET_SETTLE_BOUND`] of the one before, and
+    /// [`RESET_SETTLE_MOST`] at most in all; [`RESET_NOTICE`] on, it says on stderr that it waits
+    /// and for how many command buffers ([`RESET_WAITING`]), and once it has waited them out, that
+    /// it has ([`RESET_WAITED`]). Its time, how many command buffers it waited for and the longest
+    /// it waited with none completing are logged. A lock held past the bound, or a GPU that
+    /// completes none of that work for that long, or runs it past the most, is one no driver
+    /// recovered, and the process ends there, naming the lock or the oldest command buffer.
     fn settle_for_reset(&self) {
         entry::run(|_| {
             let began = reims_vgpu_graphics::trip::now_ns();
@@ -2428,29 +2460,61 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             };
             #[cfg(test)]
             self.settles_begun.fetch_add(1, Ordering::SeqCst);
+            let bounds = SettleBounds {
+                quiet: RESET_SETTLE_BOUND,
+                ceiling: RESET_SETTLE_MOST,
+                notice: RESET_NOTICE,
+            };
+            let mut told = false;
             let settled = (self.decoder().release_waits_for_reset(&self.device, &left))
-                .map_err(|lock| format!("{lock} was not taken"))
+                .map_err(|lock| format!("after {RESET_SETTLE_BOUND:?}, {lock} was not taken"))
                 .and_then(|()| {
-                    (self.device.settle(left())).map_err(|left| {
+                    let mut waiting = |left: usize| {
+                        told = true;
+                        self.say_reset(format!(
+                            "{RESET_WAITING}for the GPU work committed before it, {left} command \
+                             buffers, {} s on\n",
+                            RESET_NOTICE.as_secs()
+                        ));
+                    };
+                    (self.device.settle(bounds, &mut waiting)).map_err(|left| {
                         format!("the GPU had not run the work committed before the reset: {left}")
                     })
                 });
+            let ms = reims_vgpu_graphics::trip::now_ns().saturating_sub(began) as f64 / 1e6;
             match settled {
-                Ok(waited) => log::info!(
-                    target: "reims_vgpu::graphics",
-                    "the device's reset waited {:.1} ms for the {waited} command buffers committed \
-                     to the GPU before it",
-                    reims_vgpu_graphics::trip::now_ns().saturating_sub(began) as f64 / 1e6
-                ),
+                Ok(settled) => {
+                    if told {
+                        self.say_reset(format!(
+                            "{RESET_WAITED}{:.1} s for the GPU work committed before it\n",
+                            ms / 1e3
+                        ));
+                    }
+                    log::info!(
+                        target: "reims_vgpu::graphics",
+                        "the device's reset waited {ms:.1} ms for the {} command buffers committed \
+                         to the GPU before it, {:.1} ms at most with none of them completing",
+                        settled.waited,
+                        settled.quiet.as_secs_f64() * 1e3
+                    );
+                }
                 Err(why) => reims_vgpu_vulkan::core::raise::death::fatal_with_detail(
                     reims_vgpu_vulkan::core::raise::death::DeathId::Platform {
                         kind: reims_vgpu_vulkan::core::raise::death::DeathKind::Abort,
                         call: "the device's reset",
                     },
-                    &format!("after {RESET_SETTLE_BOUND:?}, {why}"),
+                    &why,
                 ),
             }
         });
+    }
+
+    /// Writes `line`, one of the reset's lines ([`RESET_WAITING`], [`RESET_WAITED`]), on stderr
+    /// in one write.
+    fn say_reset(&self, line: String) {
+        guest_drivers::write(&line);
+        #[cfg(test)]
+        self.reset_said.lock().push(line);
     }
 
     /// The device's reset (`Host::device_reset`): every context's objects dropped as at its close

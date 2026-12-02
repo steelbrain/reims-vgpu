@@ -276,6 +276,23 @@ a step smaller. The guest also gets the distance only, not the gesture: macOS do
 begin or end. arm64 guests scroll through their own virtual tablet instead, which gets the
 gesture too.
 
+## A stuck GPU closes the VM when it restarts
+
+When a VM restarts, reims-vgpu first waits for the host's GPU to finish the work the guest gave it
+before the restart, so none of that work writes into the restarted guest's memory. Usually that
+takes a few milliseconds. While it waits, the VM is frozen: its window doesn't change and the guest
+doesn't respond. If it waits more than 2 seconds, reims-ctl shows that the VM's restart is waiting
+for the GPU, and how many pieces of work are left.
+
+It keeps waiting as long as the GPU keeps finishing that work, up to 10 minutes. If 30 seconds go by
+without the GPU finishing any of it, we treat the GPU as stuck: the VM's window closes, the VM
+stops, and reims-ctl shows `stopped: reims-vgpu: fatal: platform call the device's reset: the GPU
+had not run the work committed before the reset: ...`, with where QEMU's log is. A single piece of
+GPU work that runs longer than 30 seconds, on a driver that never stops it, ends the same way.
+The drivers we test stop hung work well before that (AMD's after 2 seconds, Intel's within 25),
+so this only happens on a GPU no driver recovered. Start the VM again. If it happens again, send
+us QEMU's log.
+
 ## On a Mac
 
 ### You need macOS 26 or later to run VMs

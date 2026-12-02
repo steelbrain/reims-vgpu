@@ -1793,37 +1793,74 @@ impl World {
     }
 
     /// The devices' `GpuDevice::settle`: where the world holds settles ([`World::hold_settles`]),
-    /// waits at most `bound` on virtual time until every command buffer committed before the call
-    /// has run its completed handlers, answering how many it waited for, or past `bound` how many
-    /// had not and the oldest; else answers 0 at once.
-    pub fn settle(&self, bound: std::time::Duration) -> Result<usize, String> {
+    /// waits on virtual time until every command buffer committed before the call has run its
+    /// completed handlers, while they do, each within `bounds.quiet` of the one before or of the
+    /// call, and `bounds.ceiling` at most in all, calling `waiting` once with how many are left
+    /// `bounds.notice` on, as the platform does: how many it waited for and the longest it waited
+    /// with none running them, else how many had not, the oldest, and which bound passed; and
+    /// where it does not hold them, answers none at once.
+    pub fn settle(
+        &self,
+        bounds: crate::core::platform::device::SettleBounds,
+        waiting: &mut dyn FnMut(usize),
+    ) -> Result<crate::core::platform::device::Settled, String> {
+        use crate::core::platform::device::Settled;
         use crate::core::platform::os::{Clock as _, Deadline};
-        let until = Deadline::Mono(self.clock.now_mono().saturating_add(bound));
+        let start = self.clock.now_mono();
+        let ceiling = start.saturating_add(bounds.ceiling);
+        let notice = start.saturating_add(bounds.notice);
         let mut settles = self.settles.lock();
         settles.asked += 1;
         if !settles.holds {
-            return Ok(0);
+            return Ok(Settled {
+                waited: 0,
+                quiet: std::time::Duration::ZERO,
+            });
         }
         let through = settles.last;
         let waited = settles.unsettled.range(..=through).count();
+        let (mut last, mut before, mut quiet, mut told) =
+            (start, waited, std::time::Duration::ZERO, false);
         loop {
-            let left = settles.unsettled.range(..=through).count();
-            if left == 0 {
-                return Ok(waited);
+            let now = self.clock.now_mono();
+            let left: Vec<ObjId> = (settles.unsettled.range(..=through))
+                .map(|(_, &id)| id)
+                .collect();
+            if left.len() < before {
+                quiet = quiet.max(now.saturating_duration_since(last));
+                (last, before) = (now, left.len());
             }
-            if self.clock.wait_until(&self.settled, &mut settles, until).0 {
-                let left: Vec<ObjId> = (settles.unsettled.range(..=through))
-                    .map(|(_, &id)| id)
-                    .collect();
-                return match left.first() {
-                    None => Ok(waited),
-                    Some(oldest) => Err(format!(
-                        "{} command buffers committed before it had not completed and run their \
-                         completed handlers: the oldest, {oldest:?}",
-                        left.len()
-                    )),
+            let Some(oldest) = left.first() else {
+                return Ok(Settled { waited, quiet });
+            };
+            if !told && now >= notice {
+                told = true;
+                waiting(left.len());
+            }
+            let quiet_end = last.saturating_add(bounds.quiet);
+            if now >= quiet_end || now >= ceiling {
+                let past = match now >= ceiling && quiet_end > ceiling {
+                    true => format!(
+                        "past the most it waits, {:?}, with command buffers settling",
+                        bounds.ceiling
+                    ),
+                    false => format!(
+                        "{:?} with none settling, {:.1} s in all",
+                        bounds.quiet,
+                        now.saturating_duration_since(start).as_secs_f64()
+                    ),
                 };
+                return Err(format!(
+                    "{} command buffers committed before it had not completed and run their \
+                     completed handlers: the oldest, {oldest:?} ({past})",
+                    left.len()
+                ));
             }
+            let until = match told {
+                true => quiet_end.min(ceiling),
+                false => quiet_end.min(ceiling).min(notice),
+            };
+            let _ = (self.clock).wait_until(&self.settled, &mut settles, Deadline::Mono(until));
         }
     }
 

@@ -11126,6 +11126,123 @@ fn a_reset_whose_gpu_work_runs_past_the_bound_ends_the_process() {
     world.complete_all(CompleteOn::Caller);
 }
 
+/// What [`resetting_with_buffers_on_the_gpu`] leaves: the device, its platform, the guest's
+/// command buffers on the GPU and the reset's thread.
+struct ResettingOnGpu {
+    device: Arc<GraphicsDevice<FakePlatform>>,
+    platform: Arc<FakePlatform>,
+    cbs: Vec<ObjId>,
+    reset: std::thread::JoinHandle<Result<(), reims_vgpu_vulkan::core::raise::death::DeathSite>>,
+}
+
+/// The device of a reset whose settle waits for the GPU: `n` command buffers of the guest's
+/// committed, and the device reset on a thread of its own, as the host's, once its settle waits.
+fn resetting_with_buffers_on_the_gpu(n: u64) -> ResettingOnGpu {
+    use reims_vgpu_vulkan::core::testkit::capture::catch_death;
+
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    let world = platform.world();
+    world.hold_settles();
+    let (_guest, mut ring) = surface_and_queue(&device);
+    for i in 0..n {
+        ring.send(&device, command_buffer_at(obj(1, 1), 100 + i, 9 + i));
+    }
+    let cbs = committed(&platform, n as usize);
+    let device = Arc::new(device);
+    let resetter = Arc::clone(&device);
+    let reset = std::thread::Builder::new()
+        .name("host".into())
+        .spawn(move || catch_death(|| resetter.reset()))
+        .unwrap();
+    assert!(
+        eventually(|| world.settles_asked() == 1),
+        "the reset did not wait for the GPU"
+    );
+    ResettingOnGpu {
+        device,
+        platform,
+        cbs,
+        reset,
+    }
+}
+
+/// A reset waits on for its GPU work from before it while that work completes, each command
+/// buffer within [`RESET_SETTLE_BOUND`] of the one before, past the bound in all: the GPU is
+/// running it, not stuck. [`RESET_NOTICE`] on, it says on stderr once that it waits and for how
+/// many command buffers, and once they completed, that it waited them out
+#[test]
+fn a_reset_waits_on_while_its_gpu_work_completes() {
+    let ResettingOnGpu {
+        device,
+        platform,
+        cbs,
+        reset,
+    } = resetting_with_buffers_on_the_gpu(3);
+    let world = platform.world();
+    let step = Duration::from_secs(20);
+    let said = || device.control.reset_said.lock().clone();
+    assert!(said().is_empty(), "the reset said it waits before it did");
+    for (i, &cb) in cbs.iter().enumerate() {
+        world.clock.advance(step);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !reset.is_finished(),
+            "the reset ended {} s on, with its GPU work completing",
+            step.as_secs() * (i as u64 + 1)
+        );
+        assert!(world.complete(cb, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller));
+    }
+    assert_eq!(reset.join().unwrap(), Ok(()));
+    let said = said();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(
+        said[0],
+        format!("{RESET_WAITING}for the GPU work committed before it, 3 command buffers, 2 s on\n")
+    );
+    assert!(said[1].starts_with(RESET_WAITED), "{said:?}");
+    reset_done(&device);
+}
+
+/// A reset whose GPU work from before it completes, each command buffer within
+/// [`RESET_SETTLE_BOUND`] of the one before, but runs past [`RESET_SETTLE_MOST`] in all ends the
+/// process there, at the device's reset, as one that completes none of it for the bound does
+#[test]
+fn a_reset_whose_gpu_work_completes_past_the_most_ends_the_process() {
+    use reims_vgpu_vulkan::core::raise::death::{DeathKind, DeathSite};
+
+    let step = RESET_SETTLE_BOUND - Duration::from_secs(1);
+    let steps = RESET_SETTLE_MOST.as_secs().div_ceil(step.as_secs());
+    let ResettingOnGpu {
+        device,
+        platform,
+        cbs,
+        reset,
+    } = resetting_with_buffers_on_the_gpu(steps + 1);
+    let world = platform.world();
+    for &cb in &cbs[..steps as usize - 1] {
+        world.clock.advance(step);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(world.complete(cb, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !reset.is_finished(),
+        "the reset ended before the most it waits, with its GPU work completing"
+    );
+    world.clock.advance(step);
+    assert_eq!(
+        reset.join().unwrap(),
+        Err(DeathSite {
+            kind: DeathKind::Abort,
+            file: "the device's reset",
+            line: 0
+        })
+    );
+    world.complete_all(CompleteOn::Caller);
+    drop(device);
+}
+
 /// A reset whose settle has not taken the decoder's locks it takes [`RESET_SETTLE_BOUND`] on, on
 /// the platform's clock, ends the process there, as one whose GPU work runs past the bound does:
 /// the bound holds the whole of the settle's wait, the locks among it. Before the bound it waits

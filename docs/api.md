@@ -131,14 +131,17 @@ hot-unplug, and their RAM is a shared mapping, which KSM does not merge.
   the release waits for them at most 5 s, and the quiesce at most its bound ("The process's exit").
   A STATUS write of 0 and `rvg_graphics_device_reset` wait for the command the device's control
   thread is taking, and for a take of a queue's ring or a post onto one under way, none of which
-  waits for anything of the host's. Then they wait, at most 30 s, until every command buffer
-  committed to the host's GPU before them has completed and run its completed handlers, on the
-  platform's threads, so none of the guest's work from before the reset writes the guest's memory
-  after it, as a GPU's reset stops its DMA, and for the decoder's locks that wait takes, which the
-  library may hold around a `raise_interrupt`: so no `raise_interrupt` may wait for a lock the host
-  holds around them (section 5, "The locks around `raise_interrupt`"). A GPU still running that work
-  after 30 s, or one of those locks still held then, is one no driver recovered, and the process
-  ends ("Deaths"). Called inside `raise_interrupt`, they wait for none of that work, which may then
+  waits for anything of the host's. Then they wait until every command buffer committed to the
+  host's GPU before them has completed and run its completed handlers, on the platform's threads,
+  so none of the guest's work from before the reset writes the guest's memory after it, as a GPU's
+  reset stops its DMA: while that work completes, each command buffer within 30 s of the one before
+  (or of the wait's start), and 10 min at most in all, a pipeline compile's helper's time cap. They
+  wait within 30 s for the decoder's locks that wait takes, which the library may hold around a
+  `raise_interrupt`: so no `raise_interrupt` may wait for a lock the host holds around them
+  (section 5, "The locks around `raise_interrupt`"). Waiting 2 s on, they say so on stderr ("The
+  reset's lines"). A GPU that completes none of that work for 30 s, or runs it past 10 min, or one
+  of those locks still held after 30 s, is one no driver recovered, and the process ends
+  ("Deaths"). Called inside `raise_interrupt`, they wait for none of that work, which may then
   write the guest's memory after they return, the one case without that wait: the raise's thread may
   hold those locks, and the work it raises for began before the reset and ends only once they
   return. QEMU's `raise_interrupt` does neither. `rvg_graphics_device_read_display` and
@@ -168,9 +171,11 @@ then `abort()`, for:
   [accuracy-ledger.md](accuracy-ledger.md)). What the platform has not built, or what rt refuses,
   is answered as Metal's call answers where it fails, and counted, never a death;
 - a reset (a STATUS write of 0 or `rvg_graphics_device_reset`) whose GPU work committed before it
-  has not completed 30 s on, or that has not taken the decoder's locks its wait takes by then: a
-  GPU no driver recovered, since the drivers end hung work well within that as a lost device,
-  whose command buffers the platform then completes, failed ("Thread safety", "Waiting").
+  completes none of its command buffers for 30 s, or runs past 10 min in all, or that has not taken
+  the decoder's locks its wait takes within 30 s: a GPU no driver recovered, since the drivers end
+  hung work well within that as a lost device, whose command buffers the platform then completes,
+  failed ("Thread safety", "Waiting"). One command buffer that runs longer than 30 s on a driver
+  that never ends it is a stuck GPU to the reset ([known-issues.md](known-issues.md)).
 
 Every export is `extern "C"`: nothing unwinds out of one into the host
 (`crates/reims-vgpu-c/src/ffi.rs`).
@@ -295,6 +300,18 @@ guest's graphics drivers are of another build than the host, so the desktop runs
 
 A guest whose kexts and bundle are the host's build gets none of them. reims-ctl reads them from
 QEMU's log, and says what to do in its start's output, its `show` and its pane.
+
+### The reset's lines
+
+A reset (a STATUS write of 0 or `rvg_graphics_device_reset`) that still waits 2 s on for the GPU
+work committed before it ("Waiting", section 1) writes a line on stderr, in one write and whatever
+`REIMS_VGPU_LOG` says, and another once it has waited that work out:
+- `reims-vgpu: reset waiting: for the GPU work committed before it, <n> command buffers, 2 s on`;
+- `reims-vgpu: reset waited: <s> s for the GPU work committed before it`.
+
+QEMU holds the BQL around the reset, so the guest is held meanwhile. reims-ctl's interface reads
+the lines from QEMU's log, and says while a VM's reset waits for the GPU. A reset that ends the
+process writes its fatal line in place of the second (section 1, "Deaths").
 
 ### The guest's Shared pool
 
@@ -463,10 +480,10 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 | `rvg_write_counts` | never | nothing |
 | `rvg_graphics_device_region` | never | nothing |
 | `rvg_graphics_device_mmio_read` | never | nothing |
-| `rvg_graphics_device_mmio_write_taking` | `raise_interrupt`, for a doorbell answered on the calling thread; `route_doorbell` and `route_doorbell_page`, dropping routes, for a STATUS write of 0, and `route_doorbell_page`, dropping a page's routes, for a `DOORBELL_PAGE_BIND` write that binds the page to another context | a STATUS write of 0: the command the control thread is taking, then the GPU work committed before it and the decoder's locks that wait takes, at most 30 s, past which the process ends; inside `raise_interrupt` none of that, so that work may write the guest's memory after it returns (section 1, "Waiting"); a `DOORBELL_PAGE_BIND` write: the queues' table, held elsewhere |
+| `rvg_graphics_device_mmio_write_taking` | `raise_interrupt`, for a doorbell answered on the calling thread; `route_doorbell` and `route_doorbell_page`, dropping routes, for a STATUS write of 0, and `route_doorbell_page`, dropping a page's routes, for a `DOORBELL_PAGE_BIND` write that binds the page to another context | a STATUS write of 0: the command the control thread is taking, then the GPU work committed before it, while it completes (each command buffer within 30 s of the one before, 10 min at most), and the decoder's locks that wait takes (30 s at most), past which the process ends; inside `raise_interrupt` none of that, so that work may write the guest's memory after it returns (section 1, "Waiting"); a `DOORBELL_PAGE_BIND` write: the queues' table, held elsewhere |
 | `rvg_graphics_device_doorbell_write` | `raise_interrupt`, for a doorbell answered on the calling thread | the queues' table, held elsewhere |
 | `rvg_graphics_device_set_doorbell` | never | nothing |
-| `rvg_graphics_device_reset` | `route_doorbell` and `route_doorbell_page`, dropping routes | the command the control thread is taking, and a ring's take or post under way; then the GPU work committed before it and the decoder's locks that wait takes, at most 30 s, past which the process ends; inside `raise_interrupt`, the one reset without that wait, none of that, so that work may write the guest's memory after it returns, and QEMU's `raise_interrupt` never resets the device (section 1, "Waiting"). QEMU calls it in its reset of the device, under the BQL, so that is the BQL's hold: the time the GPU takes to finish what the guest committed before the reset, and 30 s at worst, only on a GPU no driver recovered. 30 s is past every driver's watchdog: amdgpu ends a job at 2 s (`lockup_timeout`'s default), and i915's last resort, its heartbeat's reset of the engine, comes at most 25 s after work hangs (a pulse at the next 2.5 s tick, raised one level a tick to the highest three ticks later, then twice the engine's 7.5 s preempt timeout, read from `intel_engine_heartbeat.c`) |
+| `rvg_graphics_device_reset` | `route_doorbell` and `route_doorbell_page`, dropping routes | the command the control thread is taking, and a ring's take or post under way; then the GPU work committed before it, while it completes (each command buffer within 30 s of the one before, 10 min at most), and the decoder's locks that wait takes (30 s at most), past which the process ends; inside `raise_interrupt`, the one reset without that wait, none of that, so that work may write the guest's memory after it returns, and QEMU's `raise_interrupt` never resets the device (section 1, "Waiting"). QEMU calls it in its reset of the device, under the BQL, so that is the BQL's hold: the time the GPU takes to finish what the guest committed before the reset, and, on a GPU no driver recovered, 30 s with none of it completing at worst; 10 min at most while it completes. 30 s is past every driver's watchdog: amdgpu ends a job at 2 s (`lockup_timeout`'s default), and i915's last resort, its heartbeat's reset of the engine, comes at most 25 s after work hangs (a pulse at the next 2.5 s tick, raised one level a tick to the highest three ticks later, then twice the engine's 7.5 s preempt timeout, read from `intel_engine_heartbeat.c`) |
 | `rvg_graphics_device_read_display` | never | its draw on the GPU |
 | `rvg_graphics_device_cursor_position` | never | nothing |
 | `rvg_graphics_device_read_display_at` | never | its draw on the GPU |
@@ -524,7 +541,7 @@ these:
 
 No function of the device takes any of them, but a STATUS write of 0 and
 `rvg_graphics_device_reset`, whose wait for the GPU work takes the decoder's contexts' lock, each
-context's table read and the decoder's lock (its device caches'), each within its 30 s; made inside
+context's table read and the decoder's lock (its device caches'), each within 30 s; made inside
 `raise_interrupt` they take none, as they wait for no GPU work there. `_mmio_write_taking` only
 tries the claim and the decoder's locks. Besides the resets' above, the exception is
 `raise_interrupt` inside `rvg_graphics_device_mmio_write_taking`, on the calling thread: it must not

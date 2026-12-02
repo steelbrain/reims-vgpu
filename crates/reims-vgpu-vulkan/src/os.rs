@@ -21,6 +21,10 @@
 /// Pipeline compiles in a helper process, capped and ended with the library's process
 /// (`os/compile_helper.rs`).
 pub(crate) mod compile_helper;
+/// The longest a pipeline compile's helper process may run, its time cap: also the most the
+/// device's reset waits for the GPU work committed before it (`reims-vgpu`'s graphics device's
+/// settle).
+pub use compile_helper::TIME_MOST as COMPILE_HELPER_TIME_MOST;
 #[cfg(any(target_os = "linux", windows))]
 mod files;
 #[cfg(unix)]

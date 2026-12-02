@@ -520,8 +520,12 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     ///
     /// [`World::settle`]: crate::core::testkit::objects::World::settle
     /// [`World::hold_settles`]: crate::core::testkit::objects::World::hold_settles
-    fn settle(&self, bound: std::time::Duration) -> Result<usize, String> {
-        self.world().settle(bound)
+    fn settle(
+        &self,
+        bounds: crate::core::platform::device::SettleBounds,
+        waiting: &mut dyn FnMut(usize),
+    ) -> Result<crate::core::platform::device::Settled, String> {
+        self.world().settle(bounds, waiting)
     }
 
     /// Unlogged, as the world answers it: [`World::answer_surface_pages`].

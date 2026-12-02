@@ -1783,7 +1783,7 @@ mod tests {
     use super::*;
     use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
     use crate::core::platform::command::CommandQueue as _;
-    use crate::core::platform::device::GpuDevice as _;
+    use crate::core::platform::device::{GpuDevice as _, SettleBounds};
     use crate::core::platform::event::SharedEvent as _;
     use crate::core::platform::resource::Buffer as _;
     use crate::core::platform::types::NsRange;
@@ -2095,7 +2095,17 @@ mod tests {
         let queue = device.new_command_queue().expect("a command queue");
         let shared = device.new_shared_event().expect("a shared event");
         // What the device committed of its own as it was made is waited for first.
-        assert!(device.settle(Duration::from_secs(10)).is_ok());
+        // Bounds of a settle that waits at most `bound` in all, saying nothing.
+        let within = |bound| SettleBounds {
+            quiet: bound,
+            ceiling: bound,
+            notice: Duration::MAX,
+        };
+        assert!(
+            device
+                .settle(within(Duration::from_secs(10)), &mut |_| {})
+                .is_ok()
+        );
         let made = queue.command_buffer(on).expect("never a raise");
         let made = made.expect("a command buffer");
         made.names_work(&Arc::new(WorkNames::new(0x500_0000_0009)));
@@ -2109,7 +2119,7 @@ mod tests {
         });
         assert_eq!(made.add_completed_handler(on, handler), Ok(()));
         assert_eq!(made.commit(on), Ok(()));
-        let left = device.settle(Duration::from_millis(50));
+        let left = device.settle(within(Duration::from_millis(50)), &mut |_| {});
         let left = left.expect_err("held on the GPU");
         assert!(
             left.starts_with(
@@ -2122,7 +2132,7 @@ mod tests {
         let settling = {
             let device = device.clone_ref();
             std::thread::Builder::new()
-                .spawn(move || device.settle(Duration::from_secs(10)))
+                .spawn(move || device.settle(within(Duration::from_secs(10)), &mut |_| {}))
                 .expect("a thread")
         };
         assert_eq!(shared.set_signaled_value(1), Ok(()));
@@ -2135,7 +2145,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert!(!settling.is_finished());
         go.send(()).expect("the handler waits");
-        assert_eq!(settling.join().expect("the settle ends"), Ok(1));
+        let settled = settling.join().expect("the settle ends");
+        assert_eq!(settled.map(|s| s.waited), Ok(1));
         assert!(ran.load(Ordering::SeqCst));
 
         let buffer = device.new_buffer_of_length(on, 1 << 20, 0);
@@ -2162,9 +2173,10 @@ mod tests {
         );
         assert_eq!(fill.commit(on), Ok(()));
         let began = Instant::now();
-        let settled = device.settle(Duration::from_secs(10));
+        let settled = device.settle(within(Duration::from_secs(10)), &mut |_| {});
         let took = began.elapsed();
         // The fill may have completed and run its handlers before the settle began.
+        let settled = settled.map(|s| s.waited);
         assert!(matches!(settled, Ok(0..=2)), "{settled:?}");
         eprintln!(
             "a settle over a command buffer of one 1 MiB fill committed just before it took \

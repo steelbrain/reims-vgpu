@@ -360,7 +360,7 @@ use ash::vk;
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::caps::{DeviceCaps, IdentityCaps, SAMPLE_COUNTS};
-use crate::core::platform::device::{GpuDevice, NoCopyDeallocator};
+use crate::core::platform::device::{GpuDevice, NoCopyDeallocator, SettleBounds, Settled};
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::stage::StageFills;
 use crate::core::platform::types::{
@@ -2175,12 +2175,20 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// the last of its completed handlers has run, on rt's completion thread or on the queue of
     /// handlers handed on (`super::command`'s docs), or once rt refused its commit. A window
     /// swapchain's clear at its retire, which its swapchain waits for itself, is not waited for.
-    fn settle(&self, bound: std::time::Duration) -> Result<usize, String> {
+    fn settle(
+        &self,
+        bounds: SettleBounds,
+        waiting: &mut dyn FnMut(usize),
+    ) -> Result<Settled, String> {
         let flights = self.loss.flights();
         let through = flights.last();
-        flights
-            .settle(through, bound, &crate::os::OsClock::new())
-            .map_err(|left| flights.unsettled_text(through, left))
+        (flights.settle(through, bounds, waiting, &crate::os::OsClock::new())).map_err(|u| {
+            format!(
+                "{} ({})",
+                flights.unsettled_text(through, u.left),
+                u.bound_text(bounds)
+            )
+        })
     }
 
     /// rt's `minimumLinearTextureAlignmentForPixelFormat:` of BGRA8, the device's linear row
