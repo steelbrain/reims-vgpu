@@ -83,14 +83,14 @@ pub use host_os::{
     LendRefusal, LentDmaBuf, MappingsHeld, dma_buf_of_host, hold_mappings, map_for_pointer,
     mappings_held,
 };
+#[cfg(test)]
+pub(crate) use host_os::{PAGE, mapped, writable};
 /// Whether some of a range's pages lie in a view mapped through a dma-buf, which no kernel pin
 /// takes, as the rt platform asks before it hands rt their pointer, and dma-bufs of a range's
 /// pages cut for rt to bind behind one buffer where one dma-buf does not hold them, on Linux
 /// (`os/linux/device_lend.rs`).
 #[cfg(target_os = "linux")]
 pub(crate) use host_os::{dma_bufs_of_host, through_dma_bufs};
-#[cfg(test)]
-pub(crate) use host_os::{PAGE, mapped, writable};
 /// Whether views are mapped from their files for the imports of their pages, and whether those
 /// more than one dma-buf holds are, on Linux (`os/linux/import.rs`).
 #[cfg(all(test, target_os = "linux"))]
