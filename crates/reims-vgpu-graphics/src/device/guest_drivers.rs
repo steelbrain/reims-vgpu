@@ -20,9 +20,12 @@ use std::time::Duration;
 /// How long after a read of `VERSION` while the device is started no other register access must
 /// come for the reader to count as a driver that left the device at its version check. A kext of
 /// the host's version touches `REGION_SIZE_HI` next, with no wait between in its start
-/// (`start_order_test.cpp`); each boot logs the gap at info ([`VersionWatch::other_access`]). The
-/// margin is wide on purpose: a driver called old on a healthy guest is worse than none called,
-/// and the line comes a minute into a boot whose desktop takes longer to show.
+/// (`start_order_test.cpp`); each boot logs the gap at info ([`VersionWatch::other_access`]).
+/// Measured in seven healthy boots of x86-64 macOS 26.7.2 under KVM (docs/qemu.md, "x86-64
+/// macOS guests: drivers of another build"): 65 ms at most, the framebuffer's, whose PAT
+/// rendezvous runs between the two reads, and 8 us at most for the accelerator's. The margin is
+/// wide on purpose: a driver called old on a healthy guest is worse than none called, and the
+/// line comes a minute into a boot whose desktop takes longer to show.
 pub(crate) const LEFT_AFTER: Duration = Duration::from_secs(60);
 
 /// The watch for a driver that leaves at `VERSION` (the module doc).

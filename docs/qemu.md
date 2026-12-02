@@ -2499,6 +2499,36 @@ window, with our kexts and without them. After the repair, on a Radeon 780M
 host, with SIP on, the three apps opened windows (Safari 5, Preview 4,
 Maps 5) and containermanagerd did not exit in 3 minutes.
 
+### x86-64 macOS guests: drivers of another build
+
+A guest that boots reims-vgpu's kexts of another build, or this build's
+kexts beside an older build's Metal bundle, draws its desktop without Metal.
+The library says so in QEMU's log ([api.md](api.md), "The guest drivers'
+lines"), and reims-ctl shows it with what to do.
+
+**Measured** on 2026-12-02 on `homelab-um870-1` (Radeon 780M) with
+`macos-26.7.2-shared`, every VM started by reims-ctl on a qcow2 overlay of
+the disk (jobs m3-max-79030 and m3-max-79099):
+- The kexts of 2026-11-18 (wire version 2) on a version-3 host, the start
+  unable to make the image again: the `guest drivers left` line came 71 and
+  72 s after the start, about 11 s to the kexts' start and the 60 s the
+  device waits. The screen showed the software desktop.
+- In seven healthy boots, a kext's next register access came at most 65 ms
+  after its read of `VERSION` (the framebuffer's, whose PAT rendezvous runs
+  between the reads; the accelerator's at most 8 us).
+- The disk throttled to 4 and then 1 I/O a second (QMP
+  `block_set_io_throttle`), from the kext's first register access for 150 s,
+  did not stop RgfxGate's pass: it installed the bundle both times. A boot
+  that keeps an older bundle comes from an older RgfxGate: this build's Graft
+  and ReimsGraphics beside the RgfxGate of 2026-11-18 wrote `GUEST_BUNDLE`
+  as another version's bundle, version 2, the pass untold. The next start,
+  which made the image again, replaced the bundle, and that boot drew with
+  Metal.
+- A start killed once reims-util's `opencore.new.qcow2.part` appeared left
+  `opencore.qcow2` byte for byte as it was. The next start of that image, one
+  made before 2026-11-08 (`ReimsGraphicsLoader.kext` and its shims, no
+  Graft), made it again, and the first boot drew with Metal.
+
 ## Signing
 
 On a Mac, QEMU's build adds entitlements only to an emulator whose target
