@@ -3657,8 +3657,7 @@ Information's display with no rate) where all of them run between 57.5 and
 takes the display as one of no rate unless one of its valid modes is
 interlaced, a television's, or at a rate that is not 0 and lies outside that
 range; it then gives every mode the rate 0, and records the display's
-`IOFB0Hz` in the framebuffer's `IOFBConfig` (read from macOS 27.0.1's
-CoreDisplay, which holds IOGraphicsLib's mode building). So a guest on a 60 Hz
+`IOFB0Hz` in the framebuffer's `IOFBConfig`. So a guest on a 60 Hz
 host screen reads 0 Hz, as the rule has any display whose modes all run near
 60 Hz read, an Intel Mac's 60 Hz-only panel among them, and a guest on a screen
 of any rate outside the range reads that rate. A Mac
