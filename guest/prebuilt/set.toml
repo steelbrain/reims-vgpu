@@ -24,7 +24,7 @@ Arch = "x86_64"
 MinKernel = "20.0.0"
 MaxKernel = ""
 Comment = "The reims-graphics display, accelerator and device control"
-sha256 = "c1177764bb6a74b8960af8ce75a50d2bade8181b8a121f4d743928d27b6cde8a"
+sha256 = "dbf33c1619ff2c5e586091c974cc030cf678326fb5ec662f9a87035652c9c652"
 
 [[kext]]
 BundlePath = "RgfxGate.kext"
