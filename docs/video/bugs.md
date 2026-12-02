@@ -139,6 +139,14 @@ Everything known to be wrong, untested or put off in the reims-graphics device's
 - **Trigger:** a user report of H.264 breaking its hard data rate limit.
 - **Fix, once triggered:** first a real AMD-only Mac's row under the same limit, if one is reachable; else the sizing of the Intel-path route, to the owner.
 
+### B102. HEVC Main 4:2:2 10 encode is held back: an arm64 guest's session hung the Iris Xe's render engine
+
+- **What:** an arm64 macOS 26 guest's VideoToolbox session of `HEVC_Main42210_AutoLevel` on its paravirtual encoder, 640x360 at a `Quality` of 0.9 (a constant QP of 10, VA quality level 2 of 7), hung the Iris Xe's render engine on its first frame. i915 reset the encoder's context, the host's 5 s wait failed the session, and none of its 10 frames came out: frames 0 to 4 failed −19092, the guest's reply wait timing out, and 5 to 9 −12912, the host's malfunction. The profile is held back from the guest's list (`graphics/vaapi.rs`, `repacked_profiles`), so a session's set of it is refused, as it was before its encode was built.
+- **Evidence:** **measured**, boot m3-max-79085, 2026-12-02, iHD 26.3.5 on Linux 7.3.1: the kernel logged "GPU HANG ... context reset due to GPU hang" for the context made on the host's video thread, iHD's, active on `rcs0`; iHD encodes this profile on its `EncSlice` entrypoint alone, whose encode runs kernels on the render engine. The host's tests of the same profile, at 330x202, a constant QP of 18 to 22 and quality level 4, code it and decode it back above 40 dB (m3-max-78959). **Read** in iHD's source: its HEVC encoder refuses quality levels other than 1, 4 and 7, keeps the refused one, and a packed header in the same render answers over the refusal, so this session coded at level 2, the likely trigger.
+- **Why it waits:** confirming the trigger takes an encode of the guest's case, which can hang the GPU again: that run waits for the owner's word.
+- **Fix, once allowed:** the quality level sent so that the driver's refusal is seen and a level it takes is used, then one encode of the guest's case; if it passes, the hold is reverted.
+- **Who has it:** the video lane.
+
 ## Upstream bugs
 
 Bugs in drivers, libraries and tools that our code or our checks work around.

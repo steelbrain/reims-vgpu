@@ -1389,7 +1389,8 @@ and on the RX 7900 XTX none (potluck jobs m3-max-77605 and m3-max-77604, 2026-11
 
 ## The encoders
 
-H.264 (Constrained Baseline, Main, High) and HEVC (Main, Main 10) on
+H.264 (Constrained Baseline, Main, High) and HEVC (Main, Main 10, and
+Main 4:2:2 10 where the driver lists it, as iHD does) on
 `VAEntrypointEncSlice`, with the parameter sets and slice headers ours,
 handed to the driver as packed headers. The driver writes the slice data,
 and on radeonsi the parameter sets as well (below).
@@ -1432,6 +1433,10 @@ answers are the same on both nodes, and for every profile but where shown.
 | HEVC features | | 0x10541050: AMP, SAO, strong intra smoothing, constrained intra, transform skip, cu_qp_delta, deblocking disable supported; none required |
 | HEVC block sizes | | 0xcf: CTB 64, min CB 8, TB 4 to 32, transform depth 0 |
 
+On the Iris Xe (iHD 26.3.5, potluck job m3-max-78571), HEVC Main 4:2:2 10
+(`VAProfileHEVCMain422_10`) encodes on `EncSlice` alone, YUV422_10 among its
+RT formats, and its surfaces are YUY2 and Y210, packed, of one plane each.
+
 ### Packed headers: radeonsi writes its own
 
 The parameter sets that come out are not the ones packed. Measured
@@ -1457,7 +1462,8 @@ picture: the first sample carries the record it belongs with, and
 ### Shape
 
 - **Frames go in display order**, NV12 or P010 in host memory, with any
-  stride. Samples come out in decode order: length-prefixed NAL units with
+  stride. A Main 4:2:2 10 frame is never uploaded: its input is a Y210
+  import alone (below). Samples come out in decode order: length-prefixed NAL units with
   4-byte lengths, no parameter sets and no AUD, with PTS, DTS, duration,
   picture type, sync and dependency flags. The first sample after the
   parameter sets change carries the new record.
@@ -1486,7 +1492,7 @@ picture: the first sample carries the record it belongs with, and
   coded size (16 for H.264, the minimum CB for HEVC) by repeating the last
   column and row, and the SPS crops back to the picture (frame cropping, or
   the conformance window). Odd widths and heights are refused, since 4:2:0
-  cannot crop by one.
+  cannot crop by one; 4:2:2's are refused alike.
 - **Upload.** The first frame tries `vaDeriveImage`, then falls back to
   `vaPutImage` through an image. radeonsi derives NV12 and P010 encode
   surfaces on both nodes. On 1080p H.264 CQP, Derive ran 231.5 fps on Navi
@@ -1498,6 +1504,11 @@ picture: the first sample carries the record it belongs with, and
   a frame that device wrote, margin included, and `encode_target` codes
   it without reading the frame's planes. An import of another shape is
   refused, and a stalled frame's import is kept until its session ends.
+  Main 4:2:2 10's input is one plane of Y210 (`TargetFormat::Y210`), each
+  pixel a 32-bit word of its luma sample and its pair's Cb or Cr, 16 bits
+  each with the 10 at the top, since iHD lists no 4:2:2 input of two
+  planes; the SPS says `chroma_format_idc` 2, and the conformance window
+  crops rows one by one.
   The input is laid out as `input_layout` says: as the driver lays out its
   own inputs where it lays them out in Intel's Y tiles, and linear
   otherwise, at rows of the coded row's bytes rounded up to 256, the
@@ -1510,7 +1521,12 @@ picture: the first sample carries the record it belongs with, and
   same bytes (HEVC Main at 640x360 and 1080p differs from one upload to
   the next). radeonsi's own inputs are in AMD's 64 KiB swizzle, and a
   linear import codes as the upload does there. The measurements are in
-  `src/vaapi/va/encoder.rs`'s docs, "Imported inputs".
+  `src/vaapi/va/encoder.rs`'s docs, "Imported inputs". The import's
+  dma-buf is declared at the layout's bytes, not at a larger allocation:
+  iHD read a Y210 import declared at its 393216-byte block, for a
+  360448-byte layout, at 8 bytes a pixel and coded it at 9.4 dB luma, and
+  coded the same input at 59.3 dB declared at 360448 (reims-vgpu's
+  `graphics/vaapi/fill.rs` docs).
 
 ### API
 

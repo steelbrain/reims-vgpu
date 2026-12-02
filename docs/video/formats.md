@@ -76,7 +76,7 @@ in software.
 | HEVC Main 12 (4:2:0, 12 bits) | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | N2 |
 | HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | none listed | none listed | N2 |
 | HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | N2 |
-| HEVC Main 4:2:2 10 | encode | none listed | N4 | none listed | none listed | N2 |
+| HEVC Main 4:2:2 10 | encode | none listed | held back (B102), one GPU repack a frame (below) | none listed | none listed | N2 |
 | HEVC 4:4:4, 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | N2 |
 | VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
 | VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
@@ -90,6 +90,19 @@ in software.
 | JPEG | decode, encode | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) |
 | MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | none listed | N2 |
 | ProRes | decode, encode | none listed | none listed | none listed | none listed | N2 |
+
+HEVC Main 4:2:2 10 encode on the Iris Xe is built and held back from the guest's list
+([bugs.md](bugs.md), B102): an arm64 guest's session of it hung the GPU's render engine. Built, it
+costs one GPU copy a frame, which repacks it. iHD's
+`VAProfileHEVCMain422_10` encoder takes packed surfaces alone, YUY2 and Y210 (potluck job
+m3-max-78571). The guest's encoder hands over `x422` frames, a luma plane and a plane of
+interleaved Cb and Cr, 16 bits a sample, as the paravirtual encoder asks and as the M3 Max's own
+encoder asks for that profile (measured on the M3 Max). So the runtime device's GPU repacks each
+frame from its two planes into the encoder's Y210 input (`videoEncodeFillY210`, in
+`graphics/vaapi/fill.rs`): the one copy a 4:2:0 frame takes too, as a repack. No frame of the
+profile goes through the CPU, and the profile would be listed only where that copy is built, on
+Linux hosts. The host's tests on the Iris Xe, which encode it from a guest's frames repacked by
+the GPU and decode it back above 40 dB, ran in potluck job m3-max-78959.
 
 ## Findings
 
@@ -146,7 +159,7 @@ in software.
     AppleGVA's encoder, the one our driver serves, names no 4:2:2 profile or pixel format in its
     strings. Evidence: the Intel Mac read in potluck job m3-max-78260, read only and not run.
   - **On arm64 guests**, VideoToolbox's paravirtualization-aware HEVC encoder lists profiles 1, 2
-    and 4. That reaches Main 4:2:2 10, which is N4 below. Evidence: its `Info.plist` as macOS
+    and 4. That reaches Main 4:2:2 10, which the Iris Xe encodes and the host holds back (above). Evidence: its `Info.plist` as macOS
     27.0.1 ships it, read on the M3 host on 2026-12-02, not in a guest.
 - **F1.** H.264's other formats need no finding here, since no lab card lists them. On an x86-64
   guest, AppleGVA's session create fails for 4:2:2, 4:4:4, monochrome, lossless and interlaced
@@ -164,12 +177,3 @@ in software.
 - **N3. HEVC's range extensions profiles at 4:2:0, 8 and 10 bits, on iHD.** iHD's Main 12 decoder
   lists P012 and P016 alone, so these streams have no 8- or 10-bit surface. They need a
   conversion path of their own. Ordered as part 4's V12, not yet built.
-- **N4. HEVC Main 4:2:2 10 encode on arm64 guests, on iHD.** The guest's encoder can ask for it
-  (F10), and among the lab's cards only the Iris Xe lists a 4:2:2 HEVC encoder. It waits on the
-  planner. Serving it needs four things:
-  - a Main 4:2:2 10 profile in the encoder's list and in its SPS, which `codec/encode/hevc.rs`
-    writes with `chroma_format_idc` 1 today;
-  - the guest's 4:2:2 10-bit source frames, which `vt_encode.rs` refuses today (it takes `420v`,
-    `420f`, `x420` and `xf20`);
-  - those frames landed into a surface that iHD's `VAProfileHEVCMain422_10` encoder takes;
-  - tests and a proof run of an arm64 guest on the Iris Xe.
