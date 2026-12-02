@@ -165,10 +165,24 @@ struct Guest {
     sent: mpsc::Receiver<Vec<u8>>,
     uuid: GuestUuid,
     calls: Recorded,
+    /// The codec its `+enc` names.
+    codec: [u8; 4],
 }
 
 impl Guest {
+    /// A session of the H.264 encoder [`encoders`] lists.
     fn new(mode: Mode, reconfigure: Result<(), OsStatus>) -> Self {
+        Self::of(mode, reconfigure, encoders(), *b"avc1", LISTED)
+    }
+
+    /// A session of `codec`'s encoder among `encoders`, created naming `listed`.
+    fn of(
+        mode: Mode,
+        reconfigure: Result<(), OsStatus>,
+        encoders: Vec<Encoder>,
+        codec: [u8; 4],
+        listed: &str,
+    ) -> Self {
         let calls = Recorded::default();
         let backend = Arc::new(FakeBackend {
             calls: Arc::clone(&calls),
@@ -177,20 +191,21 @@ impl Guest {
         });
         let (sender, sent) = mpsc::channel();
         let guest = Self {
-            host: Host::default().with_encoders(encoders(), backend, StdRuntime::shared()),
+            host: Host::default().with_encoders(encoders, backend, StdRuntime::shared()),
             link: Arc::new(FakeLink(Mutex::new(sender))),
             sent,
             uuid: GuestUuid([0x5e; 16]),
             calls,
+            codec,
         };
-        assert_eq!(guest.create(Some(LISTED)), 0, "the create is taken");
+        assert_eq!(guest.create(Some(listed)), 0, "the create is taken");
         guest
     }
 
-    /// Sends `+enc` of `avc1` naming `encoder`, and the reply's `,err`.
+    /// Sends `+enc` of its codec naming `encoder`, and the reply's `,err`.
     fn create(&self, encoder: Option<&str>) -> OsStatus {
         let answer = self.request(b"+enc", 1, Vec::new(), |m| {
-            m.s32(names::CODEC, i32::from_be_bytes(*b"avc1"));
+            m.s32(names::CODEC, i32::from_be_bytes(self.codec));
             m.u32(names::VERSION, 6);
             if let Some(id) = encoder {
                 m.property_list(names::CODEC_ID, Some(&Value::string(id)));
@@ -398,6 +413,63 @@ fn a_start_asks_for_source_buffers_of_the_profiles_format_at_the_frames_size() {
     };
     assert_eq!((config.settings.width, config.settings.height), (640, 360));
     assert_eq!(config.settings.profile, Profile::H264High);
+}
+
+/// Before the encoder's first frame, a profile set that changes the format it takes its frames
+/// in asks for the guest's source buffers in that format, and the set's reply follows the
+/// guest's answer: HEVC Main's `420v`, then Main 10's `x420`. A set of a profile of the same
+/// format asks for none, nor does one past the first frame, which the stream leaves out.
+#[test]
+fn a_profile_set_of_another_format_before_the_first_frame_asks_for_source_buffers_again() {
+    let hevc = vec![Encoder {
+        codec: Codec::Hevc,
+        profiles: vec![Profile::HevcMain, Profile::HevcMain10],
+        max_width: 4096,
+        max_height: 2304,
+    }];
+    let guest = Guest::of(
+        Mode::Hold,
+        Ok(()),
+        hevc,
+        *b"hvc1",
+        "com.apple.videotoolbox.videoencoder.ave.hevc",
+    );
+    let format = |attributes: &Value| {
+        let Some(Value::Array(formats)) = attributes.get("PixelFormatType") else {
+            panic!("no PixelFormatType in {attributes:?}");
+        };
+        formats.clone()
+    };
+    let fourcc = |code: &[u8; 4]| vec![Value::Integer(i64::from(u32::from_be_bytes(*code)))];
+    assert_eq!(format(&guest.started(64, 48)), fourcc(b"420v"));
+    let set = |profile: &str| {
+        guest.request(b"eset", 3, Vec::new(), |m| {
+            m.property_list(names::PROPERTY_KEY, Some(&Value::string("ProfileLevel")));
+            m.property_list(names::PROPERTY_VALUE, Some(&Value::string(profile)));
+        });
+    };
+    set("HEVC_Main10_AutoLevel");
+    let (epba, request) = guest.next_of(b"Epba");
+    let attributes = plist_of(&request, names::PIXEL_BUFFER_ATTRIBUTES);
+    assert_eq!(format(&attributes), fourcc(b"x420"));
+    assert_eq!(attributes.get("Width"), Some(&Value::Integer(64)));
+    guest.answer(&epba, status::PARAMETER, |_| {});
+    assert_eq!(
+        status_of(&guest.next_of(b"eset").1),
+        Some(status::PARAMETER),
+        "the set answers the guest's answer"
+    );
+    set("HEVC_Main10_AutoLevel");
+    assert_eq!(status_of(&guest.next_of(b"eset").1), Some(0), "no Epba");
+    guest.frame(0, 20, None);
+    guest.next_of(b"efrm");
+    set("HEVC_Main_AutoLevel");
+    assert_eq!(
+        status_of(&guest.next_of(b"eset").1),
+        Some(0),
+        "no Epba past the first frame"
+    );
+    assert!(guest.quiet());
 }
 
 #[test]
