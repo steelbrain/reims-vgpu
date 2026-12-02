@@ -22,6 +22,9 @@ What the device offers comes from the code:
 The key, for each cell:
 - **offered**: the guest decodes or encodes the format on the host's GPU.
 - **none listed**: the card's driver lists no decoder or encoder for the format.
+- **guest's own**: the guest's frameworks never ask a GPU for the format, so whatever the guest
+  does with it, it does as it would on a Mac of its architecture, and the host's card plays no
+  part.
 - **F*n***: a finding, a reason no route carries the format, with its evidence below.
 - **N*n***: not built, with its reason below.
 - **Q*n***: not studied.
@@ -37,12 +40,12 @@ The key, for each cell:
 | HEVC Main, Main 10, Main Still Picture | decode | offered | offered | offered | offered | N2 |
 | HEVC Main, Main 10 | encode | offered | offered | offered where NVENC codes a frame in place | N1 | N2 |
 | HEVC Main 12, 4:2:2, 4:4:4 (range extensions) | decode | none listed | F2 | F2 | Q3 | N2 |
-| HEVC range extensions, SCC | encode | none listed | Q2 | Q2 (4:4:4) | none listed | N2 |
+| HEVC range extensions, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | N2 |
 | VP9, every profile | decode | F3 | F3 | F3 | Q3 | N2 |
 | VP9 | encode | none listed | F5 | none listed | none listed | N2 |
 | AV1 | decode | F4 | F4 | F4 | Q3 | N2 |
 | AV1 | encode | F5 | none listed | none listed | none listed | N2 |
-| JPEG | decode, encode | Q1 | Q1 | Q1 | Q3 | N2 |
+| JPEG | decode, encode | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) | N2 |
 | MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | Q3 | N2 |
 
 ## arm64 guests
@@ -58,7 +61,8 @@ The key, for each cell:
 | HEVC Main 12 (4:2:0, 12 bits) | decode | none listed | offered | offered | Q3 | N2 |
 | HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered | none listed | Q3 | N2 |
 | HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered | offered | Q3 | N2 |
-| HEVC range extensions, SCC | encode | none listed | Q2 | Q2 (4:4:4) | none listed | N2 |
+| HEVC Main 4:2:2 10 | encode | none listed | N4 | none listed | none listed | N2 |
+| HEVC 4:4:4, 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | N2 |
 | VP9 profile 0 (4:2:0, 8 bits) | decode | offered | offered | offered | Q3 | N2 |
 | VP9 profile 2 at 10 bits | decode | offered | offered | offered | Q3 | N2 |
 | VP9 profile 2 at 12 bits | decode | none listed | offered | offered (listed, not run) | Q3 | N2 |
@@ -68,7 +72,7 @@ The key, for each cell:
 | AV1 Main (4:2:0, 8 and 10 bits) | decode | offered | offered | offered (F9) | Q3 | N2 |
 | AV1 Professional, 4:2:0 at 12 bits (the XTX) | decode | F7 | none listed | none listed | Q3 | N2 |
 | AV1 | encode | F5 | none listed | none listed | none listed | N2 |
-| JPEG | decode, encode | F6 | F6 | F6 | Q3 | N2 |
+| JPEG | decode, encode | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) |
 | MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | Q3 | N2 |
 
 ## Findings
@@ -88,11 +92,22 @@ The key, for each cell:
   and Stereo encode.** On either guest, no key or codec entry in the guest's frameworks lets a GPU
   driver take these ([known-issues.md](../known-issues.md), "Some video formats don't use your
   GPU", and commit cf3c32173d).
-- **F6. JPEG on arm64 guests.** The guest's image path looks up Apple's own JPEG and scaler
-  services by name, finds neither, and decodes in software. No route an app uses sends a decode,
-  though the device's JPEG decoder answers within 1 of the reference when called directly. JPEG
-  encode is closed with it. Evidence: boots m3-max-77292, m3-max-77293 and m3-max-77294, and
-  commits e6a0ceb632 and bd2a54f3f0.
+- **F6. JPEG.**
+  - **On arm64 guests**, the guest's image path looks up Apple's own JPEG and scaler services by
+    name, finds neither, and decodes in software. No route an app uses sends a decode, though the
+    device's JPEG decoder answers within 1 of the reference when called directly. JPEG encode is
+    closed with it. Evidence: boots m3-max-77292, m3-max-77293 and m3-max-77294, and commits
+    e6a0ceb632 and bd2a54f3f0.
+  - **On x86-64 guests**, VideoToolbox's JPEG decoder and encoder are the same two plug-ins as on
+    arm64 (`JPEGVideoDecoder` and `JPEGVideoEncoder`, built for x86_64 and arm64e). They load only
+    where the registry holds `AppleJPEGNumCores`, and they need no `IOGVA` key. The shared cache's
+    other hardware JPEG paths, ImageIO's `AppleJPEGReadPlugin` and `VPA_HWJPEG_*`, name
+    `AppleJPEGDriver`. On an Intel MacBook Pro of 2019 running macOS 26.7.1, the registry has no
+    `AppleJPEGDriver` service and no `IOGVA` key for JPEG, so a real Intel Mac also decodes JPEG in
+    software. The one user of AppleGVA's JPEG decoder that the read found is a USB camera's MJPEG
+    decode (`UVCFrameProcessorMJPEGDecodeGVA`), which first asks `AVFJPG_GetJPEGDecodeAvailability`.
+    No route here brings a camera to a guest. Evidence: the read of that Mac's plug-ins, registry
+    and shared cache in potluck job m3-max-78260, read only and not run in a guest.
 - **F7. AV1 beyond 4:2:0 at 8 and 10 bits.** The guest's AV1 decoder takes 4:2:0 at 8 and 10
   bits. A 12-bit picture would lose two bits on its way to the guest, and macOS in a VM has no AV1
   decoder of its own ([known-issues.md](../known-issues.md)).
@@ -102,6 +117,16 @@ The key, for each cell:
 - **F9. AV1 superres on NVDEC.** The RTX 3090's decoder fails each frame of a superres stream that
   references earlier frames ([known-issues.md](../known-issues.md)). Other AV1 streams are
   offered.
+- **F10. HEVC range extensions and SCC encode.** VideoToolbox has a profile constant for only one
+  range extensions profile, `kVTProfileLevel_HEVC_Main42210_AutoLevel`, and none for 4:4:4, 12
+  bits or SCC (the SDK's `VTCompressionProperties.h`). No guest app can ask for those.
+  - **On x86-64 guests**, no HEVC encoder takes 4:2:2 either. Of VideoToolbox's three HEVC
+    encoders, Apple's AVE lists profiles 1 and 2, and the software encoder lists 1, 2 and 3.
+    AppleGVA's encoder, the one our driver serves, names no 4:2:2 profile or pixel format in its
+    strings. Evidence: the Intel Mac read in potluck job m3-max-78260, read only and not run.
+  - **On arm64 guests**, VideoToolbox's paravirtualization-aware HEVC encoder lists profiles 1, 2
+    and 4. That reaches Main 4:2:2 10, which is N4 below. Evidence: its `Info.plist` as macOS
+    27.0.1 ships it, read on the M3 host on 2026-12-02, not in a guest.
 - **F1.** H.264's other formats need no finding here, since no lab card lists them. On an x86-64
   guest, AppleGVA's session create fails for 4:2:2, 4:4:4, monochrome, lossless and interlaced
   streams, as it does on a Mac. High 10 decodes wrongly on a Mac ([bugs.md](bugs.md), D25).
@@ -117,12 +142,17 @@ The key, for each cell:
 - **N3. HEVC's range extensions profiles at 4:2:0, 8 and 10 bits, on iHD.** iHD's Main 12 decoder
   lists P012 and P016 alone, so these streams have no 8- or 10-bit surface. They need a
   conversion path of their own. Ordered as part 4's V12, not yet built.
+- **N4. HEVC Main 4:2:2 10 encode on arm64 guests, on iHD.** The guest's encoder can ask for it
+  (F10), and among the lab's cards only the Iris Xe lists a 4:2:2 HEVC encoder. It waits on the
+  planner. Serving it needs four things:
+  - a Main 4:2:2 10 profile in the encoder's list and in its SPS, which `codec/encode/hevc.rs`
+    writes with `chroma_format_idc` 1 today;
+  - the guest's 4:2:2 10-bit source frames, which `vt_encode.rs` refuses today (it takes `420v`,
+    `420f`, `x420` and `xf20`);
+  - those frames landed into a surface that iHD's `VAProfileHEVCMain422_10` encoder takes;
+  - tests and a proof run of an arm64 guest on the Iris Xe.
 
 ## Open cells
 
-- **Q1. JPEG on x86-64 guests.** AppleGVA's strings mention a JPEG hardware decoder, and no
-  registry key for one was seen. The JPEG lane studied only arm64 guests.
-- **Q2. HEVC range extensions and SCC encode.** The Iris Xe encodes them, and the RTX 3090
-  encodes 4:4:4. Neither guest's route has been studied for them.
 - **Q3. The UHD 630's other formats.** On file is only that `vaon12` decodes H.264 and HEVC Main
   and Main 10 there. Its VP9, AV1 and range extensions answers are not.
