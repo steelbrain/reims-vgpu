@@ -202,10 +202,41 @@ pub fn gid(_m: &std::fs::Metadata) -> Option<u32> {
     None
 }
 
-/// When the file `m` describes last changed, as Unix's ctime tells: none, as std's metadata on
-/// Windows gives no such time.
-pub fn changed(_m: &std::fs::Metadata) -> Option<std::time::SystemTime> {
-    None
+/// When the file at `path` last changed, as Unix's ctime tells: its change time, which NTFS sets
+/// to the present at any write to the file and any change of its times or attributes, and which
+/// std's metadata does not give (`FILE_BASIC_INFO`'s `ChangeTime`). None where the file system
+/// keeps none, which it answers as 0, or the file's attributes cannot be read. Opened to read its
+/// attributes alone, the file is read while another program, a running QEMU among them, has it
+/// open however it shares it.
+pub fn changed(path: &Path, _m: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_READ_ATTRIBUTES, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    /// The Unix epoch, 1970-01-01, in a FILETIME's 100 ns units since 1601-01-01.
+    const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+    let f = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .open(path)
+        .ok()?;
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: the handle is the open file's, and the buffer is a FILE_BASIC_INFO of the size
+    // given, which FileBasicInfo asks for.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            f.as_raw_handle(),
+            FileBasicInfo,
+            (&mut info as *mut FILE_BASIC_INFO).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 || info.ChangeTime <= 0 {
+        return None;
+    }
+    let ticks = u64::try_from(info.ChangeTime - UNIX_EPOCH_TICKS).ok()?;
+    let since = std::time::Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100);
+    Some(std::time::UNIX_EPOCH + since)
 }
 
 /// Whether this process may open the file `p` to read and write it.

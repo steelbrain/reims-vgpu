@@ -437,9 +437,10 @@ static KEPT: Mutex<BTreeMap<PathBuf, Kept>> = Mutex::new(BTreeMap::new());
 /// the time it had.
 const SETTLED: Duration = Duration::from_secs(3);
 
-/// An image's file as a read of it found it: its length, when it was last written, and on macOS
-/// and Linux when its inode last changed ([`crate::os::changed`]), which a program that sets the
-/// file's time of last write back, as `cp -p` and `rsync -t` do, moves to the present.
+/// An image's file as a read of it found it: its length, when it was last written, and when it
+/// last changed ([`crate::os::changed`]: its inode's ctime on macOS and Linux, its change time on
+/// Windows' NTFS), which a program that sets the file's time of last write back, as `cp -p` and
+/// `rsync -t` do, moves to the present.
 #[derive(Clone, Copy, PartialEq)]
 struct Stamp {
     len: u64,
@@ -453,7 +454,7 @@ impl Stamp {
         Some(Stamp {
             len: m.len(),
             modified: m.modified().ok()?,
-            changed: crate::os::changed(&m),
+            changed: crate::os::changed(path, &m),
         })
     }
 
@@ -1451,6 +1452,34 @@ pub(crate) mod tests {
         let c = Config::read(&p, ImageFormat::Qcow2).unwrap();
         assert_eq!(c.identity().unwrap().serial, "C02D40VEPN5T");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// An image rewritten in place to the length and the time of last write it had, as `cp -p`
+    /// or `rsync -t` over it leave it, has another stamp: the time its file last changed, its
+    /// ctime on macOS and Linux and its change time on Windows (NTFS's), which no program sets
+    /// back, is later. So the pane reads it again (the [`KEPT`] answer drops).
+    #[test]
+    fn a_rewrite_keeping_length_and_time_of_last_write_changes_the_stamp() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("opencore.img");
+        let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        let write = |bytes: &[u8]| {
+            std::fs::write(&p, bytes).unwrap();
+            let f = std::fs::File::options().write(true).open(&p).unwrap();
+            f.set_modified(an_hour_ago).unwrap();
+        };
+        write(b"holds");
+        let before = Stamp::of(&p).unwrap();
+        // Past a tick of the clock the file system takes its times from: Windows' can be 16 ms.
+        std::thread::sleep(Duration::from_millis(50));
+        write(b"lacks");
+        let after = Stamp::of(&p).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!((after.len, after.modified), (before.len, before.modified));
+        assert!(after.changed.is_some(), "no change time");
+        assert!(after != before, "the rewrite kept the stamp");
     }
 
     /// The new image is set in the VM's settings as they are once it is made: what was saved
