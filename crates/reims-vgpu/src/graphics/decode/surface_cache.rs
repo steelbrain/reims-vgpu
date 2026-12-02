@@ -8257,6 +8257,20 @@ impl<P: Platform> Caches<P> {
         Ok(failure)
     }
 
+    /// The device's reset is under way, on the thread that resets it, before it waits for the
+    /// GPU work committed before it (`GraphicsControl::settle_for_reset`): each copy of a cache
+    /// still deferred sets its event to its number, as the reset's drop of the copy does
+    /// ([`SurfaceCaches::reset`]), so a command buffer that waits for one on the GPU completes.
+    /// The copies stay listed until the reset drops them.
+    pub(crate) fn release_deferred_waits(&self) {
+        let state = self.lock();
+        for d in state.deferred.values().flatten() {
+            if let Some(event) = &d.event {
+                let _ = event.set_signaled_value(d.number);
+            }
+        }
+    }
+
     /// The device's reset ([`SurfaceCaches::reset`]), which no command buffer is begun across:
     /// the guest's messages carried out before it have ended.
     pub(crate) fn reset(&self) {

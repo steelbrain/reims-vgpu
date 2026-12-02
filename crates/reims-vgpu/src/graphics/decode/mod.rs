@@ -4125,6 +4125,24 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.shared.close_worker.flush();
     }
 
+    /// The device's reset is under way, on the thread that resets it, before it waits for the
+    /// GPU work committed before it (`GraphicsControl::settle_for_reset`): every event of every
+    /// context the decoder holds is set past every value, a shared event on the CPU and the plain
+    /// ones by a command buffer on the decoder's release queue, committed here, as the reset's
+    /// drop of each context sets them ([`Self::release_events`]), shared events other processes
+    /// hold too among them, since the reset drops every holder; and each copy of a device cache
+    /// still deferred sets its event to its number ([`surface_cache::Caches`]). So a command
+    /// buffer committed before the reset that waits on the GPU, or on the platform's thread, for
+    /// a value nothing will set any more completes. The objects stay until the reset drops them,
+    /// which sets their events again.
+    pub(crate) fn release_waits_for_reset(&self, device: &P::Device) {
+        let states: Vec<Arc<Context<P>>> = self.shared.contexts.lock().values().cloned().collect();
+        for state in &states {
+            self.release_events(device, state, &[]);
+        }
+        self.surface_caches.release_deferred_waits();
+    }
+
     /// The device's reset (`reims_vgpu_graphics::Host::device_reset`): every context's objects dropped
     /// as at its close ([`Self::drop_context`]), the lowest context first, then what the decoder
     /// keeps beside them for the guest's processes: the surfaces' names, the libraries' chunks,

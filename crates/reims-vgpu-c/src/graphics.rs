@@ -927,7 +927,8 @@ pub unsafe extern "C" fn rvg_graphics_device_mmio_read(
 /// A 32-bit write of BAR 0 at `offset`, below RVG_GRAPHICS_MSIX_OFFSET: STATUS, and DOORBELL
 /// where the host's ioeventfd did not take the write; other offsets are ignored. A write of 0 to
 /// STATUS resets the device, and waits for the command the device is taking, which waits for
-/// nothing of the host's.
+/// nothing of the host's, and then for the GPU work committed before it, as
+/// rvg_graphics_device_reset does.
 ///
 /// A write to RVG_GRAPHICS_REG_DOORBELL of a command queue's ring (any value but
 /// RVG_GRAPHICS_DOORBELL_CONTROL) wakes the queue's thread, and may answer the queue's next
@@ -1058,8 +1059,13 @@ unsafe fn set_doorbell(device: *mut RvgGraphicsDevice, doorbell: RawDoorbell) ->
 /// no cursor image or VBLANK, its panel is on, and the device drops every object the guest's
 /// processes made, on its control thread before it takes the guest's next command. Waits for the
 /// command the device is taking, and for a take of a queue's ring or a post onto one under way.
-/// Calls back: route_doorbell and route_doorbell_page, on the calling thread, dropping the
-/// routes of the queues it ends (docs/api.md section 5); no other callback.
+/// Then it waits, at most 30 s, until every command buffer committed to the host's GPU before it
+/// has completed and run its completed handlers, so none of the guest's work from before the
+/// reset writes the guest's memory after this returns, as a GPU's reset stops its DMA; it waits
+/// for no thread of the device's. A GPU still running that work after 30 s is one no driver
+/// recovered, and the process ends there. Calls back: route_doorbell and route_doorbell_page, on
+/// the calling thread, dropping the routes of the queues it ends (docs/api.md section 5); no
+/// other callback.
 ///
 /// # Safety
 /// `device` is a live graphics device handle.

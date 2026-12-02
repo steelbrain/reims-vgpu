@@ -634,6 +634,17 @@ static ENDING: Mutex<Vec<Weak<dyn std::any::Any + Send + Sync>>> = Mutex::new(Ve
 /// threads, objects and GPU work to let go of the GPU device ([`GraphicsDevice::let_go_of_gpu`]).
 pub const LET_GO_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long the device's reset waits for the guest's work committed to the GPU before it
+/// (`GraphicsControl::settle_for_reset`). A GPU still running that work this long is one no
+/// driver recovered: the drivers end hung work within it as a lost device, whose command buffers
+/// the platform then completes, failed. amdgpu's job timeout defaults to 2 s (`lockup_timeout`,
+/// read with `modinfo` on Linux 7.3.3, 2026-12-02). i915's last resort, its heartbeat's reset of
+/// the engine, comes at most 25 s after work hangs: a pulse at the next 2.5 s tick, raised one
+/// level a tick to the highest three ticks later, then twice the engine's 7.5 s preempt timeout
+/// (`intel_engine_heartbeat.c`, read from code; its defaults, docs/qemu.md, "a reset of QEMU's
+/// context").
+pub(crate) const RESET_SETTLE_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl<P: ApiPlatform> std::fmt::Debug for GraphicsDevice<P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GraphicsDevice")
@@ -2363,6 +2374,43 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 target: "reims_vgpu::graphics",
                 "context {context} closed: {dropped} objects dropped"
             );
+        });
+    }
+
+    /// The device's reset, on the thread that resets it, before the reset returns
+    /// (`Host::reset_settles`): every event the guest's command buffers could wait for is set
+    /// past every value ([`GraphicsDecoder::release_waits_for_reset`]), then it waits, at most
+    /// [`RESET_SETTLE_BOUND`], until every command buffer committed before then has completed and
+    /// run its completed handlers ([`GpuDevice::settle`]): so none of the guest's work begun on
+    /// the GPU before the reset writes the guest's memory after it, as a GPU's reset stops its
+    /// DMA. The reset that drops the guest's objects comes on the control thread
+    /// ([`Self::reset`]), before this or after it; this waits for no thread of the device's, as
+    /// the host may hold a lock around the reset that one of them waits for (QEMU's BQL). Its
+    /// time and how many command buffers it waited for are logged. A GPU that has not run them
+    /// past the bound is one no driver recovered: the process ends there, naming the oldest.
+    fn settle_for_reset(&self) {
+        entry::run(|_| {
+            let began = reims_vgpu_graphics::trip::now_ns();
+            self.decoder().release_waits_for_reset(&self.device);
+            match self.device.settle(RESET_SETTLE_BOUND) {
+                Ok(waited) => log::info!(
+                    target: "reims_vgpu::graphics",
+                    "the device's reset waited {:.1} ms for the {waited} command buffers committed \
+                     to the GPU before it",
+                    reims_vgpu_graphics::trip::now_ns().saturating_sub(began) as f64 / 1e6
+                ),
+                Err(left) => reims_vgpu_vulkan::core::raise::death::fatal_with_detail(
+                    reims_vgpu_vulkan::core::raise::death::DeathId::Platform {
+                        kind: reims_vgpu_vulkan::core::raise::death::DeathKind::Abort,
+                        call: "the device's reset",
+                    },
+                    &format!(
+                        "the GPU had not run the work committed before the reset after {:?}: \
+                         {left}",
+                        RESET_SETTLE_BOUND
+                    ),
+                ),
+            }
         });
     }
 
@@ -4606,6 +4654,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
 
     fn device_reset(&self) {
         stepped(|| self.control.reset());
+    }
+
+    fn reset_settles(&self) {
+        stepped(|| self.control.settle_for_reset());
     }
 
     fn features(&self) -> u64 {

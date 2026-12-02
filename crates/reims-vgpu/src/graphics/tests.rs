@@ -10991,6 +10991,90 @@ fn a_completion_across_a_reset_shows_no_present_of_the_rebooted_guest_early() {
     }
 }
 
+/// A reset returns only once the guest's command buffers committed to the GPU before it have
+/// completed and run their completed handlers (`Host::reset_settles`): a buffer in flight writes
+/// the guest's memory until it completes, as the GPU's DMA does, and a GPU's reset stops its DMA
+/// before the reset is done, so none of it writes the rebooted guest's memory
+#[test]
+fn a_reset_returns_once_the_guest_s_command_buffers_before_it_have_completed() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    let world = platform.world();
+    world.hold_settles();
+    let (_guest, mut ring) = surface_and_queue(&device);
+    ring.send(&device, command_buffer_at(obj(1, 1), 100, 9));
+    let cb = committed(&platform, 1)[0];
+
+    // The guest reboots while its buffer is on the GPU.
+    let device = Arc::new(device);
+    let resetter = Arc::clone(&device);
+    let returned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let says = Arc::clone(&returned);
+    let reset = std::thread::Builder::new()
+        .name("host".into())
+        .spawn(move || {
+            resetter.reset();
+            says.store(true, Ordering::SeqCst);
+        })
+        .unwrap();
+    assert!(
+        eventually(|| world.settles_asked() == 1 || returned.load(Ordering::SeqCst)),
+        "the reset neither returned nor waited for the GPU"
+    );
+    assert!(
+        !returned.load(Ordering::SeqCst),
+        "the reset returned with the guest's command buffer on the GPU"
+    );
+    assert!(world.complete(cb, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller));
+    reset.join().unwrap();
+    assert!(returned.load(Ordering::SeqCst));
+    reset_done(&device);
+}
+
+/// A reset whose GPU work from before it has not completed [`RESET_SETTLE_BOUND`] on ends the
+/// process there, at the device's reset: the GPU is one no driver recovered, since the drivers
+/// end hung work well within the bound as a lost device, whose command buffers the platform then
+/// completes, failed. Before the bound it waits
+#[test]
+fn a_reset_whose_gpu_work_runs_past_the_bound_ends_the_process() {
+    use reims_vgpu_vulkan::core::raise::death::{DeathKind, DeathSite};
+    use reims_vgpu_vulkan::core::testkit::capture::catch_death;
+
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    let world = platform.world();
+    world.hold_settles();
+    let (_guest, mut ring) = surface_and_queue(&device);
+    ring.send(&device, command_buffer_at(obj(1, 1), 100, 9));
+    committed(&platform, 1);
+
+    let device = Arc::new(device);
+    let resetter = Arc::clone(&device);
+    let reset = std::thread::Builder::new()
+        .name("host".into())
+        .spawn(move || catch_death(|| resetter.reset()))
+        .unwrap();
+    assert!(
+        eventually(|| world.settles_asked() == 1),
+        "the reset did not wait for the GPU"
+    );
+    world
+        .clock
+        .advance(RESET_SETTLE_BOUND - Duration::from_millis(1));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!reset.is_finished(), "the reset ended before the bound");
+    world.clock.advance(Duration::from_millis(1));
+    assert_eq!(
+        reset.join().unwrap(),
+        Err(DeathSite {
+            kind: DeathKind::Abort,
+            file: "the device's reset",
+            line: 0
+        })
+    );
+    world.complete_all(CompleteOn::Caller);
+}
+
 /// A library create taken before a reset whose make finishes after it leaves nothing the
 /// rebooted guest meets: no object, and a lookup of its key misses, as on a new device
 #[test]

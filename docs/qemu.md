@@ -207,11 +207,13 @@ is its transport:
 - **BAR 0**, 4 KiB: the library's 32-bit registers below 0x800, the MSI-X
   table at 0x800 and its PBA at 0xc00, one vector. The vCPU calls the
   library itself, with no BQL: an access waits at most for the command the
-  control thread is taking. A write of 0, the control ring's id, to
-  DOORBELL (0x20) is taken by an ioeventfd (an eventfd on Linux, a pipe on
-  a Mac), whose file the library's control thread polls. So is a write of
-  a command queue's ring the library routes (`route_doorbell`, on Linux,
-  where the guest took `DOORBELL_ASKS`): an ioeventfd matching the ring's id
+  control thread is taking, and a STATUS write of 0 also for the GPU work
+  committed before it (docs/api.md section 1, "Waiting"), neither of which
+  waits for anything of QEMU's. A write of 0, the control ring's id, to
+  DOORBELL (0x20) is taken by an ioeventfd (an eventfd on Linux, a pipe on a
+  Mac), whose file the library's control thread polls. So is a write of a
+  command queue's ring the library routes (`route_doorbell`, on Linux, where
+  the guest took `DOORBELL_ASKS`): an ioeventfd matching the ring's id
   exactly signals the queue's eventfd, which its thread polls, so the vCPU
   goes back to the guest with no exit to QEMU. The device adds and drops
   these under the BQL as the library's queues are made and end, at most 128

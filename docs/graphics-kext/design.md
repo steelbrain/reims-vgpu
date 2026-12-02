@@ -3269,19 +3269,24 @@ buffer in parts"), and no queue priority reaches Vulkan (dgpu-oracle.md,
 Q50). The host logs each unshared queue at debug level, on its own target
 (`reims_vgpu::graphics::queues`). Nothing the guest's processes see changes.
 
-**Reset.** A reset leaves the device as one just made, as a device's
-function reset does: `STATUS` 0, which the framebuffer writes at its start,
-and QEMU's reset of the device, which a reboot inside one QEMU run makes.
-Every command queue ends, no block is any process's, and the host drops every
-object of every context, as each one's close does, with no answer owed. The
-blocks' surface views and device caches go too, uncopied, since their pages
-are the rebooted guest's again, and so do the library cache, the presents
-waiting and the pipelines compiling. Nothing begun before the reset reaches
-the guest after it. The guest then finds what a new device gives it: the ids
-it picks free from 1 again, every texture resource id and GPU address free
-(a range a buffer of the guest's before the reset still held would refuse the
-rebooted WindowServer's pin of it), a library lookup that misses, and VBLANK
-counts from 0. What the guest wrote in the region stays.
+**Reset.** A reset leaves the device as one just made, as a device's function
+reset does: `STATUS` 0, which the framebuffer writes at its start, and QEMU's
+reset of the device, which a reboot inside one QEMU run makes. Every command
+queue ends, no block is any process's, and the host drops every object of
+every context, as each one's close does, with no answer owed. The blocks'
+surface views and device caches go too, uncopied, since their pages are the
+rebooted guest's again, and so do the library cache, the presents waiting and
+the pipelines compiling. Nothing begun before the reset reaches the guest
+after it. The reset returns only once every command buffer the host committed
+to its GPU before it has completed and run its completed handlers, so none of
+the guest's work from before the reset writes the guest's memory after it, as
+a GPU's reset stops its DMA; a GPU still running that work 30 s on is one no
+driver recovered, and the process ends there (docs/api.md section 1,
+"Waiting"). The guest then finds what a new device gives it: the ids it picks
+free from 1 again, every texture resource id and GPU address free (a range a
+buffer of the guest's before the reset still held would refuse the rebooted
+WindowServer's pin of it), a library lookup that misses, and VBLANK counts
+from 0. What the guest wrote in the region stays.
 
 The display keeps its scanout across a reset, as a GPU's display engine goes
 on scanning out across a reset of its driver: the host's window shows what

@@ -82,7 +82,8 @@
 //! with no lock held that a call of the device's waits for, directly or through a thread of the
 //! device's ([`Host`]), so a callback may call the device at once, and may wait for something the
 //! host holds while it calls the device (QEMU's BQL). [`Device::mmio_write`]'s reset waits only
-//! for the message the control thread is taking, which never waits for the host. A completion
+//! for the message the control thread is taking, which never waits for the host, and for the
+//! host's settle ([`Host::reset_settles`]), which waits for no thread of the device's. A completion
 //! record a thread that may not raise hands over ([`CompletionPoster::post_elsewhere`]), and one a
 //! thread that may not wait finds no room for, or finds records handed over before
 //! ([`CompletionPoster::post_unwaiting`]), is posted, and raised for, by its queue's service thread,
@@ -162,7 +163,8 @@
 //!
 //! The device's functions a host calls under its lock wait at most for ring 0's message the
 //! control thread holds (a display message, which waits for no thread of the device's), for a
-//! take of a queue's ring or a post onto one under way, and, in a reset, for the queues' table:
+//! take of a queue's ring or a post onto one under way, and, in a reset, for the queues' table and
+//! for the host's settle ([`Host::reset_settles`]), which waits for no thread of the device's:
 //! none of these is held across a route call, and none waits for a lane. The release of the
 //! process's last device waits for the device's threads, a route call among them, at most 5 s
 //! (docs/api.md, "The process's exit"). Tested by
@@ -206,7 +208,10 @@
 //! it has returned; a lane's message not yet begun is dropped). Nothing begun before the reset
 //! reaches
 //! the guest after it: its answers and events are dropped, and a queue made before it hands the
-//! host nothing more, not even its own destroy, which the host's reset stands for.
+//! host nothing more, not even its own destroy, which the host's reset stands for. Last, on the
+//! thread that resets, the host waits for the guest's work it committed to the GPU before the
+//! reset ([`Host::reset_settles`]), so none of it writes the guest's memory after the reset
+//! returns, as a GPU's reset stops its DMA.
 //! What the guest wrote in its allocations stays.
 //!
 //! **The scanout across a reset.** A reset leaves the display's scanout as the last `SET_SCANOUT`
@@ -599,6 +604,16 @@ pub trait Host: Send + Sync + 'static {
     /// checks under the lock this takes, and carries nothing of it out. The default does
     /// nothing, for a host with no stage-3 decoder.
     fn device_reset(&self) {}
+
+    /// The device was reset ([`Device::reset`], or the guest's `STATUS` 0): before the reset
+    /// returns, the host waits until none of the guest's work it committed to the GPU before the
+    /// reset can write the guest's memory any more, as a GPU's reset stops its DMA. Called on the
+    /// thread that resets the device, last, once its queues have ended and their routes are
+    /// dropped, with no lock of the device's held; it must not wait for ring 0's threads or the
+    /// control thread, since the host may hold a lock around the reset that a route callback on
+    /// one of them waits for (QEMU's BQL). Before [`Host::device_reset`] or after it. The default
+    /// does nothing, for a host that commits nothing to a GPU.
+    fn reset_settles(&self) {}
 
     /// The device's feature bits, which `FEATURES_LO` and `FEATURES_HI` read: the
     /// `RGFX_FEATURE_*` the host carries out. The default is none, for a host with no stage-3
@@ -2070,8 +2085,9 @@ impl Device {
     /// `DOORBELL_PAGE_BIND` binds a doorbell page to a context where the driver took
     /// [`RGFX_FEATURE_DOORBELL_PAGES`]; `GUEST_BUNDLE` tells the host what the accelerator found
     /// of its Metal bundle ([`Host::guest_bundle`]). Other values and offsets (`CONSUMED` among
-    /// them) are ignored. A reset waits for the message the control
-    /// thread is taking from the ring, and no write waits for the host's decoder.
+    /// them) are ignored. A reset waits for the message the control thread is taking from the
+    /// ring, and for the host's settle of the GPU work committed before it
+    /// ([`Host::reset_settles`]); no write waits for the host's decoder.
     pub fn mmio_write(&self, offset: u64, value: u32) {
         self.shared.other_access();
         match u32::try_from(offset).unwrap_or(u32::MAX) {
@@ -2677,7 +2693,8 @@ impl Shared {
 
     /// The reset (the module doc). It waits for the message the control thread is taking, and
     /// for a take of a queue's ring or a post onto one under way, none of which waits for the
-    /// host; the host is told on the control thread ([`Self::tell_reset`]).
+    /// host, then, last, for the host's settle ([`Host::reset_settles`]); the host is told on the
+    /// control thread ([`Self::tell_reset`]).
     fn reset(&self) {
         self.status.store(RGFX_STATUS_RESET, Ordering::Release);
         self.driver_features.store(0, Ordering::Release);
@@ -2749,6 +2766,9 @@ impl Shared {
                 display.screen.power(true);
             }
         }
+        // Last, with no lock held: the guest's work on the host's GPU from before the reset writes
+        // its memory no more once this returns.
+        self.host.reset_settles();
     }
 
     /// The feature bits the device offers a guest whose driver took `taken`: the host's
