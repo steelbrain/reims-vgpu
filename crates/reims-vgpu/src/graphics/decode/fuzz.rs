@@ -37,18 +37,22 @@ use reims_vgpu_graphics::ops::{
 };
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
-    RGFX_CMD_ARGUMENT_LAYOUT, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_COMMAND_BUFFER,
-    RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
-    RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE,
-    RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS_IN_PAGES,
-    RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS,
-    RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
-    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
-    RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME,
-    RGFX_CMD_TEXTURE_CREATE, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
-    RGFX_EVT_CB_SCHEDULED, RGFX_STATUS_OK, RgfxBufferCreate, RgfxCbScheduled, RgfxMsgHeader,
-    RgfxObjectCreate, RgfxQueueCreate, RgfxSharedEventCreate, RgfxTextureCreate,
-    RgfxTextureDescriptor,
+    RGFX_CMD_ARGUMENT_LAYOUT, RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE,
+    RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
+    RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_HANDLE_CREATE,
+    RGFX_CMD_FUNCTION_TABLE_CREATE, RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
+    RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_LIBRARY_CREATE,
+    RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_PAGES_BUFFER_ADDRESS,
+    RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE,
+    RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE,
+    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT,
+    RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_TEXTURE_CREATE,
+    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
+    RGFX_EVT_CB_SCHEDULED, RGFX_STATUS_OK, RgfxBufferAtOffset, RgfxBufferCreate, RgfxCbScheduled,
+    RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxHeapCreate, RgfxLibraryCreate,
+    RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate, RgfxQueueCreate,
+    RgfxRenderPipelineCreate, RgfxSharedEventCreate, RgfxTextureCreate, RgfxTextureDescriptor,
+    RgfxTextureFromBuffer,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::raise::RaiseResult;
@@ -93,8 +97,18 @@ const BLOCK_SIZE: u64 = 0x10_0000;
 const REGION_SIZE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + BLOCK_SIZE + RGFX_CURSOR_SPAN;
 
 /// The objects `setup` makes: queue 1, buffers 2 and 3, textures 4 and 5 (resource ids 4 and 5),
-/// event 6, shared event 7, fence 8. A fuzzed create takes the ids after them.
-const OBJECTS: u64 = 8;
+/// event 6, shared event 7, fence 8, library 9 (bytes the fake platform takes as a library, whose
+/// every function name it finds) and placement heap 10 ([`HEAP_SIZE`] bytes, Private). A fuzzed
+/// create takes the ids after them.
+const OBJECTS: u64 = 10;
+
+/// The library and the heap `setup` makes, which the seeded creates name ([`seeded`]).
+const LIBRARY: u64 = 9;
+const HEAP: u64 = 10;
+const HEAP_SIZE: u64 = 1 << 20;
+
+/// `MTLResourceStorageModePrivate`, the heap's storage and its buffers'.
+const PRIVATE: u32 = 0x20;
 
 /// A word of a fuzzed message or op: one of the values the wire's fields take, or an edge past
 /// them, or any.
@@ -231,7 +245,180 @@ fn setup() -> (Arc<FakePlatform>, GraphicsDecoder<FakePlatform>, Seen) {
         .as_bytes(),
     );
     made(create(RGFX_CMD_FENCE_CREATE, 8).as_bytes());
+    let air = [1u8, 2, 3, 4];
+    let mut library = RgfxLibraryCreate {
+        header: header(RGFX_CMD_LIBRARY_CREATE, 0),
+        obj_id: LIBRARY,
+        byte_length: air.len() as u64,
+        ..RgfxLibraryCreate::default()
+    }
+    .as_bytes()
+    .to_vec();
+    library.extend_from_slice(&air);
+    made(&sized(library));
+    made(
+        RgfxHeapCreate {
+            header: header(RGFX_CMD_HEAP_CREATE, size_of::<RgfxHeapCreate>()),
+            obj_id: HEAP,
+            size_bytes: HEAP_SIZE,
+            options: PRIVATE,
+            heap_type: 1, // MTLHeapTypePlacement
+            ..RgfxHeapCreate::default()
+        }
+        .as_bytes(),
+    );
     (p, dec, seen)
+}
+
+/// `m` padded to whole words, its header's size its length.
+fn sized(mut m: Vec<u8>) -> Vec<u8> {
+    m.resize(m.len().next_multiple_of(8), 0);
+    let size = m.len() as u32;
+    m[4..8].copy_from_slice(&size.to_le_bytes());
+    m
+}
+
+/// The creates whose fuzzed bytes the decoder refuses before they make anything: a texture's
+/// resource id and pixel format, a heap's placement and a pipeline's functions and their names
+/// are rarely right at random. The fuzz seeds its messages with them well-formed ([`seeded`]),
+/// over `setup`'s objects, so each is carried out, and later messages are mutated from them.
+const SEEDED: [u32; 6] = [
+    RGFX_CMD_TEXTURE_CREATE,
+    RGFX_CMD_BUFFER_AT_OFFSET,
+    RGFX_CMD_TEXTURE_FROM_BUFFER,
+    RGFX_CMD_RENDER_PIPELINE_CREATE,
+    RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+    RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
+];
+
+/// A well-formed create of one of [`SEEDED`], of an object after `setup`'s: a 2D BGRA8 texture
+/// (its resource id its object's), a Private buffer at a page of the heap, a texture over the
+/// first of buffer 2's bytes, or a render, compute or mesh pipeline of the library's functions.
+fn seeded(rng: &mut Rng) -> Vec<u8> {
+    let obj_id = OBJECTS + 1 + rng.below(6);
+    let desc = |width, height, usage| RgfxTextureDescriptor {
+        pixel_format: 80, // BGRA8Unorm
+        texture_type: 2,  // 2D
+        width,
+        height,
+        depth: 1,
+        mipmap_level_count: 1,
+        array_length: 1,
+        sample_count: 1,
+        usage,
+        ..RgfxTextureDescriptor::default()
+    };
+    let mut colors = [RgfxColorAttachmentDesc::default(); 8];
+    colors[0].pixel_format = 80;
+    colors[0].write_mask = 0xf;
+    // Each name in the tail, at its offset from the message's start.
+    let tail = |head: usize, names: &[&[u8]]| {
+        let mut at = head as u32;
+        let spans: Vec<(u32, u32)> = (names.iter())
+            .map(|name| {
+                let span = (at, name.len() as u32);
+                at += name.len() as u32;
+                span
+            })
+            .collect();
+        (spans, names.concat())
+    };
+    let r#type = SEEDED[rng.below(SEEDED.len() as u64) as usize];
+    let mut m = sized(match r#type {
+        RGFX_CMD_TEXTURE_CREATE => RgfxTextureCreate {
+            header: header(r#type, 0),
+            obj_id,
+            resource_id: obj_id,
+            desc: desc(64, 64, 5), // ShaderRead | RenderTarget
+            ..RgfxTextureCreate::default()
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_BUFFER_AT_OFFSET => RgfxBufferAtOffset {
+            header: header(r#type, 0),
+            obj_id,
+            heap_obj_id: HEAP,
+            offset: 0x1000 * rng.below(HEAP_SIZE / 0x1000),
+            length: 0x1000,
+            options: PRIVATE,
+            ..RgfxBufferAtOffset::default()
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_TEXTURE_FROM_BUFFER => RgfxTextureFromBuffer {
+            header: header(r#type, 0),
+            obj_id,
+            resource_id: obj_id,
+            buffer_obj_id: 2,
+            bytes_per_row: 64 * 4,
+            desc: desc(64, 64, 1), // ShaderRead
+            ..RgfxTextureFromBuffer::default()
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_RENDER_PIPELINE_CREATE => {
+            let head = size_of::<RgfxRenderPipelineCreate>();
+            let (spans, names) = tail(head, &[b"vmain", b"fmain"]);
+            let mut m = RgfxRenderPipelineCreate {
+                header: header(r#type, 0),
+                obj_id,
+                vertex_library_obj_id: LIBRARY,
+                fragment_library_obj_id: LIBRARY,
+                vertex_name_offset: spans[0].0,
+                vertex_name_len: spans[0].1,
+                fragment_name_offset: spans[1].0,
+                fragment_name_len: spans[1].1,
+                raster_sample_count: 1,
+                color_attachment_count: 1,
+                colors,
+                ..RgfxRenderPipelineCreate::default()
+            }
+            .as_bytes()
+            .to_vec();
+            m.extend_from_slice(&names);
+            m
+        }
+        RGFX_CMD_COMPUTE_PIPELINE_CREATE => {
+            let head = size_of::<RgfxComputePipelineCreate>();
+            let (spans, names) = tail(head, &[b"cmain"]);
+            let mut m = RgfxComputePipelineCreate {
+                header: header(r#type, 0),
+                obj_id,
+                function_library_obj_id: LIBRARY,
+                name_offset: spans[0].0,
+                name_len: spans[0].1,
+                ..RgfxComputePipelineCreate::default()
+            }
+            .as_bytes()
+            .to_vec();
+            m.extend_from_slice(&names);
+            m
+        }
+        _ => {
+            let head = size_of::<RgfxMeshRenderPipelineCreate>();
+            let (spans, names) = tail(head, &[b"mmain", b"fmain"]);
+            let mut m = RgfxMeshRenderPipelineCreate {
+                header: header(r#type, 0),
+                obj_id,
+                mesh_library_obj_id: LIBRARY,
+                fragment_library_obj_id: LIBRARY,
+                mesh_name_offset: spans[0].0,
+                mesh_name_len: spans[0].1,
+                fragment_name_offset: spans[1].0,
+                fragment_name_len: spans[1].1,
+                raster_sample_count: 1,
+                color_attachment_count: 1,
+                colors,
+                ..RgfxMeshRenderPipelineCreate::default()
+            }
+            .as_bytes()
+            .to_vec();
+            m.extend_from_slice(&names);
+            m
+        }
+    });
+    m[8..16].copy_from_slice(&rng.below(1 << 20).to_le_bytes());
+    m
 }
 
 /// The wire's constants (reims-vgpu-graphics's `wire`), whose `pub const RGFX_CMD_…: u32` lines
@@ -721,8 +908,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Every message a context sends the decoder, in sequences of up to 48 over its objects, half of
-/// them mutated from those it carried out before, carried out as ring 0 carries it out
-/// ([`carry_out`]), is answered with a result: none panics. Each type the fuzz picks is reached.
+/// them mutated from those it carried out before and one in four of the rest a well-formed
+/// create ([`seeded`]), carried out as ring 0 carries it out ([`carry_out`]), is answered with a
+/// result: none panics. Each type the fuzz picks is reached, and each seeded create is carried
+/// out.
 #[test]
 fn no_message_a_context_sends_ends_the_host() {
     let (seed, cases) = run("messages", 384);
@@ -738,6 +927,8 @@ fn no_message_a_context_sends_ends_the_host() {
             let m = if !taken.is_empty() && rng.one_in(2) {
                 let from = rng.below(taken.len() as u64) as usize;
                 mutated(&mut rng, &taken[from])
+            } else if rng.one_in(4) {
+                seeded(&mut rng)
             } else {
                 message(&mut rng)
             };
@@ -766,6 +957,15 @@ fn no_message_a_context_sends_ends_the_host() {
         assert!(
             unreached.is_empty(),
             "types the messages never took: {unreached:?}"
+        );
+        // And carries out each create it seeds.
+        let unmade: Vec<String> = (SEEDED.iter())
+            .filter(|t| outcomes.0.get(t).is_none_or(|[done, _, _]| *done == 0))
+            .map(|t| format!("{t:#x}"))
+            .collect();
+        assert!(
+            unmade.is_empty(),
+            "creates the messages never carried out: {unmade:?}"
         );
     }
 }
