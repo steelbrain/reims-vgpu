@@ -614,7 +614,8 @@ host's surface has another layout, each picture it converts on the CPU counted
 | | 4:4:4, 8 bits | XYUV | `444v` | the GPU's split where the import check passed XYUV, else the CPU's |
 | | 4:4:4, 10 bits | Y410 | `x444` | the CPU's split, each 10-bit field moved to the top of 16 bits |
 | | 4:4:4, 12 bits | Y412 | `tv44` | the CPU's split |
-| | 4:2:0, 8 and 10 bits | none: Main 12 lists P012 and P016 alone | | refused |
+| | 4:2:0, 8 bits | P012, Main 12's alone | `420v` | the CPU's narrowing, each sample's top byte |
+| | 4:2:0, 10 bits | P012, Main 12's alone | `x420` | a copy, as Main 10's |
 | RTX 3090, 620.70.06 | 4:2:0, 8, 10 and 12 bits | NV12, P016 | `420v`, `x420`, `tv20` | a copy, as Main and Main 10's |
 | | 4:4:4, 8 bits | three planes | `444v` | the GPU's interleave where CUDA imports the device's buffers, else the CPU's |
 | | 4:4:4, 10 and 12 bits | three planes of 16-bit samples | `x444`, `tv44` | the CPU's interleave |

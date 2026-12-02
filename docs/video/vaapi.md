@@ -1187,12 +1187,13 @@ said:
 - The range extensions' streams, for a caller that lands them
   (`HevcDecoder::lands_range_extensions`), decode on the driver's profile
   of the stream's chroma format and depth, into its surfaces
-  (`range_extensions_decoder`, as ffmpeg's VA-API decoder maps those
-  formats):
+  (`range_extensions_decoders`, as ffmpeg's VA-API decoder maps those
+  formats; at 4:2:0 and 8 or 10 bits, the first whose surfaces the driver
+  lists):
 
   | stream | profile | render targets | surfaces |
   |---|---|---|---|
-  | 4:2:0 at 8, 10, 12 bits | `HEVCMain12` | YUV420, YUV420_10, YUV420_12 | NV12, P010, P012 |
+  | 4:2:0 at 8, 10, 12 bits | `HEVCMain12` | YUV420, YUV420_10, YUV420_12 | NV12, P010, P012; P012 at 8 and 10 bits where NV12 or P010 is not listed |
   | 4:2:2 at 8, 10 bits | `HEVCMain422_10` | YUV422, YUV422_10 | YUY2, Y210 |
   | 4:2:2 at 12 bits | `HEVCMain422_12` | YUV422_12 | Y212 |
   | 4:4:4 at 8, 10, 12 bits | `HEVCMain444`, `HEVCMain444_10`, `HEVCMain444_12` | YUV444, YUV444_10, YUV444_12 | XYUV, Y410, Y412 |
@@ -1205,8 +1206,18 @@ said:
   four 16-bit words a pixel, Cb, Y, Cr and alpha, and XYUV four bytes a
   pixel, Cr, Cb, Y and a byte unused, in memory order, as DRM's `XYUV8888`
   and ffmpeg's VUYX. What iHD 26.3.5 on the Iris Xe lists (`vaapi-probe`,
-  2026-11-27): `HEVCMain12` with P012 and P016 surfaces, so its 4:2:0
-  streams at 8 and 10 bits have no surface of theirs and are refused;
+  2026-11-27): `HEVCMain12` with P012 and P016 surfaces, of YUV420,
+  YUV420_10 and YUV420_12 render targets, and a picture's decode into NV12
+  fails (`vaEndPicture`'s invalid parameter, potluck job m3-max-78771). So
+  its 4:2:0 streams at 8 and 10 bits decode into P012, the stream's samples
+  at the top of each 16 bits (**measured**: the conformance suite's Main
+  Intra streams at 640x360 and at 1366x766 in 16x16 CTBs and its Main 10
+  Intra stream at 1280x720, frame for frame as ffmpeg's NV12 and P010, or as
+  x265's reconstruction for the 1366x766 one, which ffmpeg's decode differs
+  from, potluck job m3-max-79060). A frame answers the stream's
+  `bit_depth`; `copy_into` narrows an 8-bit one into NV12 planes, each
+  sample's top byte (`Frame::copy_converts`), and copies a 10-bit one into
+  P010 planes as it lies;
   `HEVCMain422_10` with YUY2 and Y210; `HEVCMain422_12` with Y212, Y216 and
   P012; `HEVCMain444` with AYUV and XYUV (XYUV is the one without alpha);
   `HEVCMain444_10` with Y410; and `HEVCMain444_12` with Y412, Y212, Y416

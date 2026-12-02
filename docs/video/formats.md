@@ -72,7 +72,7 @@ in software.
 | H.264 High 10, 4:2:2 | decode | none listed | none listed | none listed | none listed | N2 |
 | HEVC Main, Main 10, Main Still Picture | decode | offered (780M: 77412; XTX: 77361) | offered (77302, 77386) | offered (77315, 77410) | offered (no run on file) | N2 |
 | HEVC Main, Main 10 | encode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | N1 | N2 |
-| HEVC range extensions, 4:2:0 at 8 and 10 bits | decode | none listed | N3 | offered (listed, not run) | none listed | N2 |
+| HEVC range extensions, 4:2:0 at 8 and 10 bits | decode | none listed | offered (79059, 79060) | offered (listed, not run) | none listed | N2 |
 | HEVC Main 12 (4:2:0, 12 bits) | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | N2 |
 | HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | none listed | none listed | N2 |
 | HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | N2 |
@@ -174,6 +174,3 @@ the GPU and decode it back above 40 dB, ran in potluck job m3-max-78959.
   m3-max-78560). Its decoders, and so the Windows column's cells, are the same paragraph's.
 - **N2. Mac hosts.** A Mac has no video arm. A VideoToolbox arm waits on the owner's word for a
   guest disk on the M3.
-- **N3. HEVC's range extensions profiles at 4:2:0, 8 and 10 bits, on iHD.** iHD's Main 12 decoder
-  lists P012 and P016 alone, so these streams have no 8- or 10-bit surface. They need a
-  conversion path of their own. Ordered as part 4's V12, not yet built.
