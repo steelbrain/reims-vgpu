@@ -454,10 +454,12 @@
 //!   ("Deferred memory"), counted the same: none is made, and the cache stays written, but
 //!   where the pages hold all the cache holds all the same, its buffer holding no memory, so no
 //!   work wrote it, and no shape holding a write ([`SurfaceCaches::not_copied_out`]), as for a
-//!   cache nothing wrote. An early copy refused is not made, its
-//!   command buffer not committed. A fill, or a copy into a wide home, refused at a command
-//!   buffer's begin, and a write's copy into another shape or a copy between a cache and its
-//!   home refused at its encoder's end, fails the command buffer, as a refused memory does
+//!   cache nothing wrote. An early copy refused is not made, its command buffer not committed.
+//!   A fill, or a copy into a wide home, refused at a command buffer's begin, a fill there that
+//!   the platform makes no transfer queue or command buffer for
+//!   ([`SurfaceCaches::fill_not_made`]), and a write's copy into another shape or a copy
+//!   between a cache and its home refused at its encoder's end, fails the command buffer, as a
+//!   refused memory does
 //!   ("Deferred memory"), but with Metal's `MTLCommandBufferErrorInternal`, not
 //!   `OutOfMemory`, which an app may answer by letting go of caches of its own, and nothing ran
 //!   short of memory ([`Failure`]). The platform's refusal of a command does not say why it
@@ -5872,8 +5874,9 @@ impl<P: Platform> SurfaceCaches<P> {
     /// that used it before, reading the host's devices' writes over the pages so far; where a
     /// deferred copy is being made ([`Self::carry_out`]), the fill's command buffer signals its
     /// event. The transfer event's value at which it is done; `None` where it made none. A fill
-    /// the platform refused a command of fails the command buffer whose begin asked it (the
-    /// module doc, "Refused copies").
+    /// the platform refused a command of, or made no transfer queue or command buffer for, fails
+    /// the command buffer whose begin asked it (the module doc, "Refused copies";
+    /// [`Self::fill_not_made`]).
     fn fill(
         &mut self,
         device: &P::Device,
@@ -5882,7 +5885,16 @@ impl<P: Platform> SurfaceCaches<P> {
     ) -> RaiseResult<Option<u64>> {
         let asker = self.asker.take();
         self.touch_shapes(block);
+        // A deferred block's pages, not named yet, hold nothing the cache does not but those it
+        // carried: the CPU has not locked the surface for writing.
+        let fills = (self.by_block.get(&block))
+            .is_some_and(|cache| cache.pages.is_some() || cache.carried.is_some());
+        if !fills {
+            return Ok(None);
+        }
+        const WHAT: &str = "a fill of its cache from its pages";
         if !self.make_transfer(device)? {
+            self.fill_not_made(block, WHAT, "no transfer queue");
             return Ok(None);
         }
         let host = self.watched.writes(block);
@@ -5892,27 +5904,18 @@ impl<P: Platform> SurfaceCaches<P> {
         else {
             return Ok(None);
         };
-        // A deferred block's pages, not named yet, hold nothing the cache does not but those it
-        // carried: the CPU has not locked the surface for writing.
-        if cache.pages.is_none() && cache.carried.is_none() {
-            return Ok(None);
-        }
         // A buffer with no memory makes none for a fill its shapes take straight from the pages
         // ("Straight fills"); else the buffer's memory first, as for every copy through it
         // ("Deferred memory").
         let straight = self.shaped && cache.fills_straight(self.spares.piece);
-        let Some(cb) = (transfer.queue.command_buffer(ON)?).filter(|_| {
-            if straight {
-                return true;
-            }
-            let made = cache.copy_through(MemoryFor::Fill);
-            if !made {
-                self.failed = Failure::OutOfMemory;
-            }
-            made
-        }) else {
+        let Some(cb) = transfer.queue.command_buffer(ON)? else {
+            self.fill_not_made(block, WHAT, "no command buffer");
             return Ok(None);
         };
+        if !straight && !cache.copy_through(MemoryFor::Fill) {
+            self.failed = Failure::OutOfMemory;
+            return Ok(None);
+        }
         wait_before::<P>(&cb, signal.as_ref())?;
         wait_for_users::<P>(&cb, &self.ends, cache)?;
         note_fill_waits(cache, asker, &self.held, &mut self.counts);
@@ -6000,6 +6003,18 @@ impl<P: Platform> SurfaceCaches<P> {
         Ok(Some(value))
     }
 
+    /// A fill of the block at `block`'s cache from its pages, or of its shapes (`what`), that the
+    /// platform made no transfer queue or command buffer for (`why`): none is made, and the cache
+    /// holds its older generation, or its shapes owe their fill still, as where the platform
+    /// refused a command of the fill. Counted under [`COPY_REFUSED`], and the command buffer
+    /// whose begin asked it fails with Metal's `MTLCommandBufferErrorInternal`, where it went
+    /// on before over the cache's older bytes, or its shapes' (the module doc, "Refused
+    /// copies").
+    fn fill_not_made(&mut self, block: u64, what: &str, why: &str) {
+        self.failed = self.failed.max(Failure::Internal);
+        copy_refused(format_args!("the IOSurface block at {block:#x}: {what} ({why})"));
+    }
+
     /// Fills the block at `block`'s shapes that owe a fill from its cache's buffer on the transfer
     /// queue, after every command buffer that used the cache before, each dirty shape copied into
     /// the buffer first, so the new ones take its writes (rule 2; the module doc of `shapes`);
@@ -6017,10 +6032,12 @@ impl<P: Platform> SurfaceCaches<P> {
     fn fill_shapes(&mut self, device: &P::Device, block: u64) -> RaiseResult<Option<u64>> {
         let asker = self.asker.take();
         self.touch_shapes(block);
-        if self.take_zeros(block) {
+        if self.take_zeros(block) || !self.by_block.contains_key(&block) {
             return Ok(None);
         }
+        const WHAT: &str = "a fill of its cache's shapes";
         if !self.make_transfer(device)? {
+            self.fill_not_made(block, WHAT, "no transfer queue");
             return Ok(None);
         }
         let signal =
@@ -6043,18 +6060,14 @@ impl<P: Platform> SurfaceCaches<P> {
             && (cache.shapes.iter())
                 .filter(|s| s.owed)
                 .all(|s| cache.surface.clear_of(&s.key).is_some());
-        let Some(cb) = (transfer.queue.command_buffer(ON)?).filter(|_| {
-            if straight || clearing {
-                return true;
-            }
-            let made = cache.copy_through(MemoryFor::FillShapes);
-            if !made {
-                self.failed = Failure::OutOfMemory;
-            }
-            made
-        }) else {
+        let Some(cb) = transfer.queue.command_buffer(ON)? else {
+            self.fill_not_made(block, WHAT, "no command buffer");
             return Ok(None);
         };
+        if !straight && !clearing && !cache.copy_through(MemoryFor::FillShapes) {
+            self.failed = Failure::OutOfMemory;
+            return Ok(None);
+        }
         wait_before::<P>(&cb, signal.as_ref())?;
         wait_for_users::<P>(&cb, &self.ends, cache)?;
         note_fill_waits(cache, asker, &self.held, &mut self.counts);

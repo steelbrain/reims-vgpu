@@ -259,7 +259,8 @@ repeats the ones code cites.
     memory, is answered failed (`RGFX_STATUS_REFUSED`) where the pages lack a
     write of the cache's, where it was answered done over the pages' older
     bytes before, and a fill, or a copy into a shape
-    or a wide home, refused for a command buffer fails it with Metal's
+    or a wide home, refused for a command buffer, or a fill there given no
+    command buffer, fails it with Metal's
     `MTLCommandBufferErrorInternal`, where a cache's refused memory fails it
     with `MTLCommandBufferErrorOutOfMemory`; `surface-fence-refused`, a
     writers' fence update at a guest encoder's end that the platform

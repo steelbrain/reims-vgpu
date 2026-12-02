@@ -1588,6 +1588,68 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.fills, 1);
     }
 
+    /// A use's fill of its cache from the pages that the platform makes no command buffer for is
+    /// not made, as a fill it refused a command of: the command buffer whose begin asked it fails
+    /// with Metal's internal error, where it went on over the cache's older bytes before; the
+    /// cache keeps its older generation, so the next use that names the block fills it; counted
+    #[test]
+    fn a_fill_given_no_command_buffer_fails_its_buffer_and_is_made_at_the_next_use() {
+        use reims_vgpu_vulkan::core::testkit::impls::command::{FAIL_INTERNAL, FAIL_OUT_OF_MEMORY};
+        let mut r = shaped();
+        let pages = pages_id(&r);
+        texture(&mut r, 21, 80, (32, 8));
+        // The use's own command buffer is made, then none for its fill.
+        r.p.script().after("commandBuffer", 1, Step::Nil);
+        let before = counted("surface-copy-refused");
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 2, false)]);
+        assert_eq!(r.p.script().pending(), 0, "no command buffer for the fill");
+        assert_eq!(counted("surface-copy-refused"), before + 1);
+        let calls = r.p.call_log().since(mark);
+        assert!(fills(&calls).is_empty(), "nothing filled");
+        let failed = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
+        assert_eq!((failed(FAIL_INTERNAL), failed(FAIL_OUT_OF_MEMORY)), (1, 0));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 2, false)]);
+        let calls = r.p.call_log().since(mark);
+        let filled = fills(&calls);
+        assert_eq!(filled.len(), 1, "filled at the next use");
+        assert_eq!(filled[0].0, pages);
+        assert!(!calls.iter().any(|c| c.sel == FAIL_INTERNAL));
+    }
+
+    /// A new shape's fill that the platform makes no command buffer for is not made: the command
+    /// buffer whose begin asked it fails with Metal's internal error, where it went on over the
+    /// shape's zeros before, and the shape owes its fill still, which the next use makes; counted
+    #[test]
+    fn a_new_shapes_fill_given_no_command_buffer_fails_its_buffer_and_is_owed_still() {
+        use reims_vgpu_vulkan::core::testkit::impls::command::{FAIL_INTERNAL, FAIL_OUT_OF_MEMORY};
+        let mut r = shaped();
+        texture(&mut r, 21, 80, (32, 8));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 2, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        let new = texture_image(&mut r, 22, 80, (16, 4));
+        r.p.script().after("commandBuffer", 1, Step::Nil);
+        let before = counted("surface-copy-refused");
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 2, false)]);
+        assert_eq!(r.p.script().pending(), 0, "no command buffer for the fill");
+        assert_eq!(counted("surface-copy-refused"), before + 1);
+        let calls = r.p.call_log().since(mark);
+        assert!(fills(&calls).is_empty(), "nothing filled");
+        let failed = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
+        assert_eq!((failed(FAIL_INTERNAL), failed(FAIL_OUT_OF_MEMORY)), (1, 0));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 2, false)]);
+        let calls = r.p.call_log().since(mark);
+        let filled = fills(&calls);
+        assert_eq!(filled.len(), 1, "filled at the next use");
+        assert_eq!(filled[0].2, new);
+        assert!(!calls.iter().any(|c| c.sel == FAIL_INTERNAL));
+    }
+
     /// A write through one shape whose copy into its plane's other shape the platform refuses
     /// fails its command buffer, as one whose buffer the platform refused its memory does, but
     /// with Metal's internal error, not OutOfMemory, as nothing ran short of memory; the other
