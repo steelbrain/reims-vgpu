@@ -256,9 +256,15 @@ impl<P: ApiPlatform> DisplayRead<P> {
         made_for: (u32, u32, u64),
     ) -> Result<ReadTarget<P>, Error> {
         let (width, height, _) = made_for;
-        let align = (draw.device.caps().min_linear_alignment_bgra8.as_ref().ok().copied())
-            .unwrap_or(ROW_ALIGNMENT_FALLBACK)
-            .max(1);
+        let align = (draw
+            .device
+            .caps()
+            .min_linear_alignment_bgra8
+            .as_ref()
+            .ok()
+            .copied())
+        .unwrap_or(ROW_ALIGNMENT_FALLBACK)
+        .max(1);
         let pitch = (u64::from(width) * 4).div_ceil(align) * align;
         let length = pitch * u64::from(height);
         let pitch_bytes = usize::try_from(pitch).map_err(|_| Error::Metal)?;

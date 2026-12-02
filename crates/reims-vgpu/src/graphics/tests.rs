@@ -140,7 +140,11 @@ fn a_headless_device_offers_its_configs_headless_mode() {
             .collect();
         assert_eq!(words, [offered.0, offered.1, 60_000], "{asked:?}");
         let mut dst = vec![0u8; offered.0 as usize * offered.1 as usize * 4];
-        assert_eq!(device.read_display(&mut dst), (offered, Ok(())), "{asked:?}");
+        assert_eq!(
+            device.read_display(&mut dst),
+            (offered, Ok(())),
+            "{asked:?}"
+        );
     }
 }
 
@@ -12888,7 +12892,10 @@ fn a_read_of_the_display_waits_once_and_copies_its_buffer_out() {
         dst.fill(7);
         let mark = log.mark();
         assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
-        assert!(dst.iter().all(|b| *b == 0), "read {read}: the buffer was not copied out");
+        assert!(
+            dst.iter().all(|b| *b == 0),
+            "read {read}: the buffer was not copied out"
+        );
         let calls = log.since(mark);
         let count = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
         let made: Vec<_> = (calls.iter())
@@ -12904,16 +12911,28 @@ fn a_read_of_the_display_waits_once_and_copies_its_buffer_out() {
             assert_eq!(made, [vec![Arg::U64(1920 * 4 * 1080), Arg::U64(0)]]);
             assert_eq!(over, [vec![Arg::U64(0), Arg::U64(1920 * 4)]]);
         } else {
-            assert!(made.is_empty() && over.is_empty(), "the target was not kept");
+            assert!(
+                made.is_empty() && over.is_empty(),
+                "the target was not kept"
+            );
         }
         assert_eq!(count("newTextureWithDescriptor:"), 0, "read {read}");
         assert_eq!(count("commit"), 1, "read {read}");
         assert_eq!(count("waitUntilCompleted"), 1, "read {read}");
-        assert_eq!(count(GET_BYTES), 0, "read {read}: a read-back after the wait");
-        let waited = calls.iter().position(|c| c.sel == "waitUntilCompleted").unwrap();
+        assert_eq!(
+            count(GET_BYTES),
+            0,
+            "read {read}: a read-back after the wait"
+        );
+        let waited = calls
+            .iter()
+            .position(|c| c.sel == "waitUntilCompleted")
+            .unwrap();
         let after: Vec<_> = calls[waited + 1..].iter().map(|c| c.sel).collect();
         assert!(
-            after.iter().all(|s| !s.starts_with("get") && *s != "commit"),
+            after
+                .iter()
+                .all(|s| !s.starts_with("get") && *s != "commit"),
             "read {read}: asked the platform after the wait: {after:?}"
         );
     }
@@ -12965,7 +12984,11 @@ fn a_read_of_the_display_draws_what_it_shows() {
     assert!(!sels.contains(&"commit"), "a read of nothing drew");
     let made = |sel: &str| sels.iter().filter(|s| **s == sel).count();
     assert_eq!(made("newBufferWithLength:options:"), 1, "the read's buffer");
-    assert_eq!(made(TEXTURE_OVER_BUFFER), 1, "the read's texture, over its buffer");
+    assert_eq!(
+        made(TEXTURE_OVER_BUFFER),
+        1,
+        "the read's texture, over its buffer"
+    );
     assert_eq!(made("newTextureWithDescriptor:"), 0, "a texture of its own");
 
     let (mut guest, _ring) = surface_and_queue(&device);
