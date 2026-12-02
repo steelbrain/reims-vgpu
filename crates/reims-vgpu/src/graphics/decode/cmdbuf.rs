@@ -138,6 +138,7 @@ use reims_vgpu_graphics::wire::{
     RgfxCbSubmitted, RgfxEventSignalled, RgfxMsgHeader,
 };
 use reims_vgpu_vulkan::core::num::ToU64 as _;
+use reims_vgpu_vulkan::core::platform::Encoded;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder};
 use reims_vgpu_vulkan::core::platform::caps::{DeviceCaps, SAMPLE_COUNTS};
 use reims_vgpu_vulkan::core::platform::command::{
@@ -4286,9 +4287,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                     }
                     Some(OpenEncoder::Blit(enc)) => {
                         if let Some(fence) = fence {
-                            enc.encode(ON, BlitCmd::UpdateFence { fence })?;
+                            enc.encode(ON, BlitCmd::UpdateFence { fence })?.go_on();
                         }
-                        enc.encode(ON, BlitCmd::EndEncoding)?;
+                        enc.encode(ON, BlitCmd::EndEncoding)?.go_on();
                     }
                     Some(OpenEncoder::Video(_) | OpenEncoder::Skipped(_)) => {}
                     None => return Err(op_fault("ENCODER_END with no open encoder")),
@@ -4557,7 +4558,7 @@ fn end_abandoned<P: Platform>(open: OpenEncoder<P>) {
     let _ = refusing(|| match open {
         OpenEncoder::Render(enc, _) => enc.encode(ON, RenderCmd::EndEncoding),
         OpenEncoder::Compute(enc, _) => enc.encode(ON, ComputeCmd::EndEncoding),
-        OpenEncoder::Blit(enc) => enc.encode(ON, BlitCmd::EndEncoding),
+        OpenEncoder::Blit(enc) => enc.encode(ON, BlitCmd::EndEncoding).map(Encoded::go_on),
         OpenEncoder::Video(_) | OpenEncoder::Skipped(_) => Ok(()),
     });
 }

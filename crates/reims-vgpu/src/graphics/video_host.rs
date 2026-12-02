@@ -760,11 +760,19 @@ impl<P: Platform> Stage<P> {
                     range,
                     value: 0,
                 };
-                blit.encode(OnFault::Return, fill)
-                    .map_err(|r| fault("a fill", r))?;
+                let filled = (blit.encode(OnFault::Return, fill))
+                    .map_err(|r| fault("a fill", r))?
+                    .recorded();
+                if !filled {
+                    (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
+                        .map_err(|r| fault("its end", r))?
+                        .go_on();
+                    return Err("a plane's clear: the platform refused its fill".into());
+                }
             }
             (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
-                .map_err(|r| fault("its end", r))?;
+                .map_err(|r| fault("its end", r))?
+                .go_on();
         }
         cb.commit(OnFault::Return)
             .map_err(|r| fault("its commit", r))?;
@@ -816,6 +824,11 @@ impl<P: Platform> Stage<P> {
     /// logged once per boot, then counted"). Out of the caches, an encode's source, the frame
     /// fails: skipped, it would hand the encoder the staging buffer's earlier bytes, another
     /// frame's or what the buffer held when it was made.
+    ///
+    /// **A staging copy the platform refuses** (on the rt platform, a copy metal2vulkan-runtime
+    /// refuses, counted under `rt-refused-<kind>`, which records nothing) answers the same way:
+    /// the command buffer is not committed, and the picture fails to land, or the frame fails.
+    /// The process's first refused copy into the caches is logged at warn, as a staging copy's.
     fn copy_with_caches(
         &mut self,
         luma: &OutputPlane<P>,
@@ -846,6 +859,25 @@ impl<P: Platform> Stage<P> {
             }
             return Err(format!("the copy {way} a device cache: no blit encoder").into());
         };
+        // A copy the platform refused, which recorded nothing: the encoder ends, the command
+        // buffer goes uncommitted, and the copy answers an error, named as the staging copy's
+        // so that its line tells it from a guest blit's refusal (the platform's own line, which
+        // names the call alone).
+        let refused = |blit: &P::BlitEncoder| -> Result<(), BackendError> {
+            (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
+                .map_err(|r| fault("its end", r))?
+                .go_on();
+            if into {
+                log::warn!(
+                    "hardware video: the platform refused a staging copy of a picture into its \
+                     device caches (its own line names the refusal): the picture does not land"
+                );
+            }
+            Err(
+                format!("the copy {way} a device cache: the platform refused a staging copy")
+                    .into(),
+            )
+        };
         for (plane, at) in [(luma, staged.luma), (chroma, staged.chroma)] {
             let Some(at) = at else { continue };
             // A plane that lands in its cache's surface is copied into its image, staged at the
@@ -866,8 +898,12 @@ impl<P: Platform> Stage<P> {
                     destination_level: 0,
                     destination_origin: MtlOrigin::default(),
                 };
-                blit.encode(OnFault::Return, copy)
-                    .map_err(|r| fault("a copy into a surface's plane", r))?;
+                let copied = (blit.encode(OnFault::Return, copy))
+                    .map_err(|r| fault("a copy into a surface's plane", r))?
+                    .recorded();
+                if !copied {
+                    return refused(&blit);
+                }
                 continue;
             }
             for (staged_at, cache_at, size) in plane_copies(at, plane) {
@@ -888,11 +924,17 @@ impl<P: Platform> Stage<P> {
                         size,
                     }
                 };
-                blit.encode(OnFault::Return, copy)
-                    .map_err(|r| fault("a copy", r))?;
+                let copied = (blit.encode(OnFault::Return, copy))
+                    .map_err(|r| fault("a copy", r))?
+                    .recorded();
+                if !copied {
+                    return refused(&blit);
+                }
             }
         }
-        (blit.encode(OnFault::Return, BlitCmd::EndEncoding)).map_err(|r| fault("its end", r))?;
+        (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
+            .map_err(|r| fault("its end", r))?
+            .go_on();
         cb.commit(OnFault::Return)
             .map_err(|r| fault("its commit", r))?;
         (cb.wait_until_completed(OnFault::Return)).map_err(|r| fault("its wait", r))?;

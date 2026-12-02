@@ -1069,7 +1069,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     destination_bytes_per_row: l.bytes_per_row,
                     destination_bytes_per_image: if three_d { l.bytes_per_image } else { 0 },
                 },
-            )?;
+            )?
+            .go_on();
         }
         Ok(true)
     }
@@ -2649,7 +2650,7 @@ mod tests {
                 },
                 BlitCmd::EndEncoding,
             ] {
-                e.encode(OnFault::Die, cmd).unwrap();
+                e.encode(OnFault::Die, cmd).unwrap().go_on();
             }
             cb.commit(OnFault::Die).unwrap();
             cb.wait_until_completed(OnFault::Die).unwrap();
@@ -3174,7 +3175,7 @@ mod tests {
             let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
             let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
             for cmd in cmds {
-                e.encode(OnFault::Return, cmd).unwrap();
+                e.encode(OnFault::Return, cmd).unwrap().go_on();
             }
             if let Some(slice) = synchronized {
                 let m = RgfxBlitOpSynchronizeTexture {
@@ -3185,7 +3186,9 @@ mod tests {
                 let op = RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE;
                 assert!(decode_op(op, m.as_bytes(), &dec, &e, OnFault::Return).unwrap());
             }
-            e.encode(OnFault::Return, BlitCmd::EndEncoding).unwrap();
+            e.encode(OnFault::Return, BlitCmd::EndEncoding)
+                .unwrap()
+                .go_on();
             cb.commit(OnFault::Return).unwrap();
             cb.wait_until_completed(OnFault::Return).unwrap();
             assert!(cb.error().is_none(), "{:?}", cb.error());

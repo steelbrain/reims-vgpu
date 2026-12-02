@@ -801,9 +801,10 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
             let blit = (cb.blit_encoder(OnFault::Return))
                 .expect("no raise")
                 .expect("a blit encoder");
-            blit.encode(OnFault::Return, cmd).expect(what);
+            blit.encode(OnFault::Return, cmd).expect(what).go_on();
             blit.encode(OnFault::Return, BlitCmd::EndEncoding)
-                .expect("its end");
+                .expect("its end")
+                .go_on();
             cb.commit(OnFault::Return).expect("the commit");
             cb.wait_until_completed(OnFault::Return).expect("the wait");
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
@@ -999,9 +1000,10 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
             let blit = (cb.blit_encoder(OnFault::Return))
                 .expect("no raise")
                 .expect("a blit encoder");
-            blit.encode(OnFault::Return, cmd).expect(what);
+            blit.encode(OnFault::Return, cmd).expect(what).go_on();
             blit.encode(OnFault::Return, BlitCmd::EndEncoding)
-                .expect("its end");
+                .expect("its end")
+                .go_on();
             cb.commit(OnFault::Return).expect("the commit");
             cb.wait_until_completed(OnFault::Return).expect("the wait");
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");

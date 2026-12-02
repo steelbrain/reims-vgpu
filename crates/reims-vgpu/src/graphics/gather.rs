@@ -309,8 +309,11 @@ impl<P: Platform> Gatherer<P> {
         };
         let fault = |what: &str, raise: Raise| format!("the zeros: {what}: {raise}");
         blit.encode(OnFault::Return, fill)
-            .map_err(|r| fault("the fill", r))?;
-        (blit.encode(OnFault::Return, BlitCmd::EndEncoding)).map_err(|r| fault("its end", r))?;
+            .map_err(|r| fault("the fill", r))?
+            .go_on();
+        (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
+            .map_err(|r| fault("its end", r))?
+            .go_on();
         cb.commit(OnFault::Return)
             .map_err(|r| fault("the commit", r))?;
         (cb.wait_until_completed(OnFault::Return)).map_err(|r| fault("the wait", r))?;

@@ -392,6 +392,12 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
   logged at warn. An encode whose source's copy out of its caches the runtime makes no blit
   encoder for fails its frame (`RGFX_VIDEO_ENCODE_FAILED`), since the encoder would read the
   staging buffer's earlier bytes.
+- **A staging copy the runtime refuses** (a copy into or out of the caches that
+  metal2vulkan-runtime records nothing of, counted under `rt-refused-<kind>`) is answered as a copy
+  with no blit encoder: the picture does not land, or the frame fails. The platform's encoder
+  answers whether it recorded each command (`Encoded`); the guest's own blits go on past a refused
+  command, as before. The process's first refused copy into the caches is logged at warn, naming
+  itself a staging copy, beside the runtime's own line for the refusal.
 - **A failed picture's output holds what the driver wrote** where the driver writes the output
   itself: a picture decoded into its output's cache, and one the driver's video processing
   copies there or into the pages, which on VA-API is issued right behind its decode and copies

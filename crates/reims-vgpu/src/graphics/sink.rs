@@ -138,6 +138,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use reims_vgpu_graphics::Scanout;
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_vulkan::core::host::HostPtr;
+use reims_vgpu_vulkan::core::platform::Encoded;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor as _;
@@ -326,7 +327,7 @@ fn end_render<P: Platform>(encoder: &P::RenderEncoder) -> RaiseResult<()> {
 
 /// A blit encoder's end.
 pub(super) fn end_blit<P: Platform>(encoder: &P::BlitEncoder) -> RaiseResult<()> {
-    encoder.encode(OnFault::Die, BlitCmd::EndEncoding)
+    (encoder.encode(OnFault::Die, BlitCmd::EndEncoding)).map(Encoded::go_on)
 }
 
 /// The colour's pipelines made so far, each with what it draws and the drawable's pixel format.
@@ -1625,7 +1626,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     destination_level: 0,
                     destination_origin: MtlOrigin::new(x, y, 0),
                 },
-            ));
+            ))
+            .go_on();
             blit.end();
         }
         Some(command_buffer)
@@ -1667,7 +1669,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     destination_level: 0,
                     destination_origin: MtlOrigin::new(x, y, 0),
                 },
-            ));
+            ))
+            .go_on();
             blit.end();
         }
         Some(command_buffer)

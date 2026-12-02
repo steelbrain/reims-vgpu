@@ -227,7 +227,7 @@ fn read_on<P: Platform>(q: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer) {
         size: IN_BLOCK.end - IN_BLOCK.start,
     };
     for cmd in [copy, BlitCmd::EndEncoding] {
-        e.encode(OnFault::Return, cmd).unwrap();
+        e.encode(OnFault::Return, cmd).unwrap().go_on();
     }
     cb.commit(OnFault::Return).unwrap();
     cb.wait_until_completed(OnFault::Return).unwrap();

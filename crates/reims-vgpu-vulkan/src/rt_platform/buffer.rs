@@ -3401,8 +3401,14 @@ mod tests {
             destination_offset: 0,
             size: 64,
         };
-        assert_eq!(encoder.encode(on, copy), Ok(()));
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, copy),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(commands.commit(on), Ok(()));
         assert_eq!(commands.wait_until_completed(on), Ok(()));
         assert_eq!(read(out.contents(), 64), [0xcd; 64]);
@@ -3598,9 +3604,15 @@ mod tests {
                         range: NsRange::new(0, fill),
                         value: 0x5a,
                     };
-                    assert_eq!(encoder.encode(on, cmd), Ok(()));
+                    assert_eq!(
+                        encoder.encode(on, cmd),
+                        Ok(crate::core::platform::Encoded::RECORDED)
+                    );
                 }
-                assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, BlitCmd::EndEncoding),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
                 assert_eq!(commands.commit(on), Ok(()));
                 commands
             };
@@ -3711,9 +3723,15 @@ mod tests {
         let encoder = commands.blit_encoder(on).expect("never a raise");
         let encoder = encoder.expect("a blit encoder");
         for cmd in cmds {
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
         }
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(commands.commit(on), Ok(()));
         assert_eq!(commands.wait_until_completed(on), Ok(()));
     }
@@ -4080,9 +4098,15 @@ mod tests {
                     destination_bytes_per_row: 16,
                     destination_bytes_per_image: 16 * height,
                 };
-                assert_eq!(encoder.encode(on, cmd), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, cmd),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
             }
-            assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+            assert_eq!(
+                encoder.encode(on, BlitCmd::EndEncoding),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
             assert_eq!(made.commit(on), Ok(()));
             assert_eq!(made.wait_until_completed(on), Ok(()));
             assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
@@ -4168,9 +4192,15 @@ mod tests {
                     destination_bytes_per_row: 16,
                     destination_bytes_per_image: 64,
                 };
-                assert_eq!(encoder.encode(on, cmd), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, cmd),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
             }
-            assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+            assert_eq!(
+                encoder.encode(on, BlitCmd::EndEncoding),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
             assert_eq!(made.commit(on), Ok(()));
             assert_eq!(made.wait_until_completed(on), Ok(()));
             assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
@@ -4367,9 +4397,15 @@ mod tests {
                 destination_offset: offset,
                 size: 64,
             };
-            assert_eq!(encoder.encode(on, copy), Ok(()));
+            assert_eq!(
+                encoder.encode(on, copy),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
         }
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(commands.commit(on), Ok(()));
         assert_eq!(commands.wait_until_completed(on), Ok(()));
         assert_eq!(read(out.contents(), 64), [0x11; 64]);
@@ -4539,9 +4575,15 @@ mod tests {
                 destination_offset: offset,
                 size: 64,
             };
-            assert_eq!(encoder.encode(on, copy), Ok(()));
+            assert_eq!(
+                encoder.encode(on, copy),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
         }
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(commands.commit(on), Ok(()));
         assert_eq!(commands.wait_until_completed(on), Ok(()));
         assert_eq!(read(out.contents(), 64), [0x33; 64]);
@@ -4626,9 +4668,15 @@ mod tests {
                 destination_offset: offset,
                 size: 64,
             };
-            assert_eq!(encoder.encode(on, copy), Ok(()));
+            assert_eq!(
+                encoder.encode(on, copy),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
         }
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(commands.commit(on), Ok(()));
         assert_eq!(commands.wait_until_completed(on), Ok(()));
         assert_eq!(read(out.contents(), 64), [0x5a; 64]);
@@ -4768,8 +4816,14 @@ mod tests {
                 destination_offset,
                 size,
             };
-            assert_eq!(encoder.encode(on, copy), Ok(()));
-            assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+            assert_eq!(
+                encoder.encode(on, copy),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
+            assert_eq!(
+                encoder.encode(on, BlitCmd::EndEncoding),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
             assert_eq!(commands.commit(on), Ok(()));
             assert_eq!(commands.wait_until_completed(on), Ok(()));
         }
@@ -5163,9 +5217,15 @@ mod tests {
                 destination_offset,
                 size: 64,
             };
-            assert_eq!(encoder.encode(on, copy), Ok(()));
+            assert_eq!(
+                encoder.encode(on, copy),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
         }
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(commands.commit(on), Ok(()));
         // SAFETY: inside the test's memory.
         unsafe { page_at(page + 64).write_bytes(0x99, 8) };
@@ -5929,8 +5989,14 @@ mod tests {
                 assert_eq!(commands.add_completed_handler(on, see(name)), Ok(()));
                 let encoder = commands.blit_encoder(on).expect("never a raise");
                 let encoder = encoder.expect("a blit encoder");
-                assert_eq!(encoder.encode(on, cmd), Ok(()));
-                assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, cmd),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
+                assert_eq!(
+                    encoder.encode(on, BlitCmd::EndEncoding),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
                 assert_eq!(commands.commit(on), Ok(()));
                 commands
             };

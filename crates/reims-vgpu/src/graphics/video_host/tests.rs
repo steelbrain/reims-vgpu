@@ -857,6 +857,43 @@ fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_fails_the_landing()
     drop(s);
 }
 
+/// A staging copy into the output's caches that the platform refuses, recording nothing (on the
+/// rt platform, metal2vulkan-runtime's refusal of the copy, counted under its kind), fails the
+/// picture's landing as a copy with no blit encoder does: its command buffer is not committed,
+/// the picture's value is signalled with its command buffer failing, counted as a failure to
+/// land; the next picture's copy runs as any.
+#[test]
+fn a_staging_copy_into_caches_the_platform_refuses_fails_the_landing() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let log = Log::default();
+    let s = session(&p, vec![], &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let cache = buffer(&p, 16384, PRIVATE);
+    p.script().push(COPY, Step::Nil);
+    let refused = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    assert_eq!(refused.value, 1);
+    assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
+    assert_eq!(
+        p.call_log().calls_to(COPY).len(),
+        1,
+        "the refused copy alone"
+    );
+    assert!(
+        refused.landed.as_deref().is_some_and(Landed::failed),
+        "its command buffer completes as a picture's that did not land"
+    );
+    assert_eq!(s.counts.lock().failed, 1);
+
+    let next = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    assert_eq!(next.value, 2);
+    assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
+    assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
+    assert_eq!(s.counts.lock().failed, 1, "the first picture's alone");
+    drop(s);
+}
+
 /// Values are signalled in decode order, each once its picture landed: a decode that answers no
 /// picture is signalled in its turn, behind a picture still landing.
 #[test]

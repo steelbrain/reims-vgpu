@@ -76,7 +76,8 @@ pub(crate) fn decode_op<P: Platform>(
                     destination_offset: m.destination_offset,
                     size: m.size,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE => {
             let m: RgfxBlitOpCopyBufferToTexture = body(tag, payload)?;
@@ -104,7 +105,8 @@ pub(crate) fn decode_op<P: Platform>(
                         m.destination_origin_z,
                     ),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE_OPTIONS => {
             let m: RgfxBlitOpCopyBufferToTextureOptions = body(tag, payload)?;
@@ -133,7 +135,8 @@ pub(crate) fn decode_op<P: Platform>(
                     ),
                     options: m.options,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER => {
             let m: RgfxBlitOpCopyTextureToBuffer = body(tag, payload)?;
@@ -164,7 +167,8 @@ pub(crate) fn decode_op<P: Platform>(
                     destination_bytes_per_row: m.destination_bytes_per_row,
                     destination_bytes_per_image: m.destination_bytes_per_image,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER_OPTIONS => {
             let m: RgfxBlitOpCopyTextureToBufferOptions = body(tag, payload)?;
@@ -196,7 +200,8 @@ pub(crate) fn decode_op<P: Platform>(
                     destination_bytes_per_image: m.destination_bytes_per_image,
                     options: m.options,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_COPY_TEXTURE_REGION => {
             let m: RgfxBlitOpCopyTextureRegion = body(tag, payload)?;
@@ -228,7 +233,8 @@ pub(crate) fn decode_op<P: Platform>(
                         m.destination_origin_z,
                     ),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_COPY_TEXTURE_REGION_OPTIONS => {
             let m: RgfxBlitOpCopyTextureRegionOptions = body(tag, payload)?;
@@ -261,7 +267,8 @@ pub(crate) fn decode_op<P: Platform>(
                     ),
                     options: m.options,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_COPY_TEXTURE_SLICES => {
             let m: RgfxBlitOpCopyTextureSlices = body(tag, payload)?;
@@ -280,7 +287,8 @@ pub(crate) fn decode_op<P: Platform>(
                     slice_count: m.slice_count,
                     level_count: m.level_count,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER => {
             let m: RgfxBlitOpCopyIndirectCommandBuffer = body(tag, payload)?;
@@ -294,7 +302,8 @@ pub(crate) fn decode_op<P: Platform>(
                     destination,
                     destination_index: m.destination_index,
                 },
-            )?;
+            )?
+            .go_on();
             objs.icb_commands_copied(
                 (m.source_obj_id, m.source_range_location),
                 (m.destination_obj_id, m.destination_index),
@@ -312,7 +321,8 @@ pub(crate) fn decode_op<P: Platform>(
                     range: NsRange::new(m.range_location, m.range_length),
                     value: m.value,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_FILL_BUFFER_PATTERN4 => {
             let m: RgfxBlitOpFillBufferPattern4 = body(tag, payload)?;
@@ -325,7 +335,8 @@ pub(crate) fn decode_op<P: Platform>(
                     range: NsRange::new(m.range_location, m.range_length),
                     pattern: m.pattern,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_FILL_TEXTURE => {
             let m: RgfxBlitOpFillTexture = body(tag, payload)?;
@@ -354,7 +365,8 @@ pub(crate) fn decode_op<P: Platform>(
                     ),
                     bytes: HostRange::of_slice(bytes),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_FILL_TEXTURE_COLOR => {
             let m: RgfxBlitOpFillTextureColor = body(tag, payload)?;
@@ -377,18 +389,21 @@ pub(crate) fn decode_op<P: Platform>(
                     color: clear_color(m.color_bits),
                     pixel_format: m.pixel_format,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_GENERATE_MIPMAPS => {
             let m: RgfxBlitOpGenerateMipmaps = body(tag, payload)?;
             let texture = objs.get_texture(m.texture_obj_id)?;
             objs.texture_written(m.texture_obj_id);
-            enc.encode(on, BlitCmd::GenerateMipmaps { texture })?;
+            enc.encode(on, BlitCmd::GenerateMipmaps { texture })?
+                .go_on();
         }
         RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE => {
             let m: RgfxBlitOpInvalidateCompressedTexture = body(tag, payload)?;
             let texture = objs.require_texture(m.texture_obj_id)?;
-            enc.encode(on, BlitCmd::InvalidateCompressedTexture { texture })?;
+            enc.encode(on, BlitCmd::InvalidateCompressedTexture { texture })?
+                .go_on();
         }
         RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE_SLICE => {
             let m: RgfxBlitOpInvalidateCompressedTextureSlice = body(tag, payload)?;
@@ -400,12 +415,13 @@ pub(crate) fn decode_op<P: Platform>(
                     slice: m.slice,
                     level: m.level,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_OPTIMIZE_FOR_CPU => {
             let m: RgfxBlitOpOptimizeForCpu = body(tag, payload)?;
             let texture = objs.require_texture(m.texture_obj_id)?;
-            enc.encode(on, BlitCmd::OptimizeForCpu { texture })?;
+            enc.encode(on, BlitCmd::OptimizeForCpu { texture })?.go_on();
         }
         RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE => {
             let m: RgfxBlitOpOptimizeForCpuSlice = body(tag, payload)?;
@@ -417,12 +433,13 @@ pub(crate) fn decode_op<P: Platform>(
                     slice: m.slice,
                     level: m.level,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_OPTIMIZE_FOR_GPU => {
             let m: RgfxBlitOpOptimizeForGpu = body(tag, payload)?;
             let texture = objs.require_texture(m.texture_obj_id)?;
-            enc.encode(on, BlitCmd::OptimizeForGpu { texture })?;
+            enc.encode(on, BlitCmd::OptimizeForGpu { texture })?.go_on();
         }
         RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE => {
             let m: RgfxBlitOpOptimizeForGpuSlice = body(tag, payload)?;
@@ -434,7 +451,8 @@ pub(crate) fn decode_op<P: Platform>(
                     slice: m.slice,
                     level: m.level,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER => {
             let m: RgfxBlitOpOptimizeIndirectCommandBuffer = body(tag, payload)?;
@@ -445,7 +463,8 @@ pub(crate) fn decode_op<P: Platform>(
                     indirect_command_buffer: icb,
                     range: NsRange::new(m.range_location, m.range_length),
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER => {
             let m: RgfxBlitOpResetCommandsInBuffer = body(tag, payload)?;
@@ -456,7 +475,8 @@ pub(crate) fn decode_op<P: Platform>(
                     buffer: icb,
                     range: NsRange::new(m.range_location, m.range_length),
                 },
-            )?;
+            )?
+            .go_on();
             objs.icb_commands_reset(m.icb_obj_id, m.range_location, m.range_length);
         }
         RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE => {
@@ -474,7 +494,8 @@ pub(crate) fn decode_op<P: Platform>(
             // faults. The resolved handle is held for the encode.
             match m.resource_kind {
                 RGFX_BLIT_RESOURCE_NIL => {
-                    enc.encode(on, BlitCmd::SynchronizeResource { resource: None })?;
+                    enc.encode(on, BlitCmd::SynchronizeResource { resource: None })?
+                        .go_on();
                 }
                 RGFX_BLIT_RESOURCE_BUFFER => {
                     let buffer = objs.require_buffer(m.resource_obj_id)?;
@@ -483,7 +504,8 @@ pub(crate) fn decode_op<P: Platform>(
                         BlitCmd::SynchronizeResource {
                             resource: Some(ResourceRef::Buffer(buffer)),
                         },
-                    )?;
+                    )?
+                    .go_on();
                 }
                 RGFX_BLIT_RESOURCE_TEXTURE => {
                     let texture = objs.require_texture(m.resource_obj_id)?;
@@ -492,7 +514,8 @@ pub(crate) fn decode_op<P: Platform>(
                         BlitCmd::SynchronizeResource {
                             resource: Some(ResourceRef::Texture(texture)),
                         },
-                    )?;
+                    )?
+                    .go_on();
                 }
                 RGFX_BLIT_RESOURCE_ICB => {
                     let icb = objs.require_indirect_command_buffer(m.resource_obj_id)?;
@@ -501,7 +524,8 @@ pub(crate) fn decode_op<P: Platform>(
                         BlitCmd::SynchronizeResource {
                             resource: Some(ResourceRef::Icb(icb)),
                         },
-                    )?;
+                    )?
+                    .go_on();
                 }
                 other => {
                     return Err(op_fault(format_args!(
@@ -524,17 +548,18 @@ pub(crate) fn decode_op<P: Platform>(
                     slice: m.slice,
                     level: m.level,
                 },
-            )?;
+            )?
+            .go_on();
         }
         RGFX_OP_BLIT_UPDATE_FENCE => {
             let m: RgfxBlitOpUpdateFence = body(tag, payload)?;
             let fence = objs.require_fence(m.fence_obj_id)?;
-            enc.encode(on, BlitCmd::UpdateFence { fence })?;
+            enc.encode(on, BlitCmd::UpdateFence { fence })?.go_on();
         }
         RGFX_OP_BLIT_WAIT_FOR_FENCE => {
             let m: RgfxBlitOpWaitForFence = body(tag, payload)?;
             let fence = objs.require_fence(m.fence_obj_id)?;
-            enc.encode(on, BlitCmd::WaitForFence { fence })?;
+            enc.encode(on, BlitCmd::WaitForFence { fence })?.go_on();
         }
         _ => return Ok(false),
     }

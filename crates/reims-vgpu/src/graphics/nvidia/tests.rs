@@ -81,9 +81,12 @@ fn copy<P: Platform>(queue: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer, 
         destination_offset: 0,
         size: length,
     };
-    blit.encode(OnFault::Return, copy).expect("the copy");
+    blit.encode(OnFault::Return, copy)
+        .expect("the copy")
+        .go_on();
     blit.encode(OnFault::Return, BlitCmd::EndEncoding)
-        .expect("its end");
+        .expect("its end")
+        .go_on();
     cb.commit(OnFault::Return).expect("its commit");
     cb.wait_until_completed(OnFault::Return).expect("its wait");
     assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);

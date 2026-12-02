@@ -377,9 +377,10 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
             let blit = (cb.blit_encoder(OnFault::Return))
                 .expect("no raise")
                 .expect("a blit encoder");
-            blit.encode(OnFault::Return, cmd).expect(what);
+            blit.encode(OnFault::Return, cmd).expect(what).go_on();
             blit.encode(OnFault::Return, BlitCmd::EndEncoding)
-                .expect("its end");
+                .expect("its end")
+                .go_on();
             cb.commit(OnFault::Return).expect("the commit");
             cb.wait_until_completed(OnFault::Return).expect("the wait");
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");

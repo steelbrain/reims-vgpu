@@ -87,6 +87,9 @@ tikv-jemallocator = "0.7.0"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
+# A result the caller must take is taken: an ignored `#[must_use]` value does not compile, as a
+# blit command's `Encoded` (whether the platform recorded it) is one every caller answers.
+unused_must_use = "deny"
 
 # The workspace's docs are its developers', built with its private items (`cargo doc
 # --document-private-items`), where a public item's links to the private items its docs name

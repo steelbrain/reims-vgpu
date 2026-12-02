@@ -50,6 +50,7 @@ use std::ops::Range;
 use metal2vulkan::metal::format;
 use metal2vulkan_runtime as rt;
 
+use crate::core::platform::Encoded;
 use crate::core::platform::Platform;
 use crate::core::platform::blit::{BlitCmd, BlitEncoder, ResourceRef};
 use crate::core::platform::types::{MtlOrigin, MtlSize, NsRange};
@@ -925,10 +926,11 @@ pub(super) fn report(sel: &'static str, stopped: Option<Stop>) {
 
 impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
     /// rt's command (the module's docs); `endEncoding` ends rt's encoder. A command after it is
-    /// Metal's refusal, counted.
-    fn encode(&self, on: OnFault, cmd: BlitCmd<'_, RtPlatform>) -> RaiseResult<()> {
+    /// Metal's refusal, counted. Answers whether rt recorded it: refused where it stopped, at
+    /// Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
+    fn encode(&self, on: OnFault, cmd: BlitCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
         let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
             let _ = on;
             let sel = cmd.selector();
             let mut open = self.rt.lock();
@@ -947,8 +949,12 @@ impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
                 open.naming.end();
             }
             drop(open);
+            let encoded = match stopped {
+                None => Encoded::RECORDED,
+                Some(_) => Encoded::REFUSED,
+            };
             report(sel, stopped);
-            Ok(())
+            Ok(encoded)
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
@@ -1204,9 +1210,15 @@ mod tests {
         let encoder = made.blit_encoder(on).expect("never a raise");
         let encoder = encoder.expect("a blit encoder");
         for cmd in cmds {
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
         }
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         made.status()
@@ -1683,9 +1695,18 @@ mod tests {
             let encoder = made.blit_encoder(on).expect("never a raise");
             let encoder = encoder.expect("a blit encoder");
             assert!(matches!(made.blit_encoder(on), Ok(None)));
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
-            assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
-            assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
+            assert_eq!(
+                encoder.encode(on, BlitCmd::EndEncoding),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
+            assert_eq!(
+                encoder.encode(on, BlitCmd::EndEncoding),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
             let run = 0..64;
             assert_eq!(
                 encoder.copy_from_guest_ram(on, std::slice::from_ref(&run), &a, 0),

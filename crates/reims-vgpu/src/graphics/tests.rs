@@ -517,8 +517,11 @@ fn a_new_private_texture_reads_zero() {
             destination_bytes_per_image: length,
         },
     )
-    .unwrap();
-    blit.encode(OnFault::Die, BlitCmd::EndEncoding).unwrap();
+    .unwrap()
+    .go_on();
+    blit.encode(OnFault::Die, BlitCmd::EndEncoding)
+        .unwrap()
+        .go_on();
     cb.commit(OnFault::Die).unwrap();
     cb.wait_until_completed(OnFault::Die).unwrap();
     assert_eq!(cb.error(), None);

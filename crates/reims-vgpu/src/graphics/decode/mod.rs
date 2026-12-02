@@ -13862,9 +13862,11 @@ lacks {part}"
             let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
             let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
             for cmd in cmds {
-                e.encode(OnFault::Return, cmd).unwrap();
+                e.encode(OnFault::Return, cmd).unwrap().go_on();
             }
-            e.encode(OnFault::Return, BlitCmd::EndEncoding).unwrap();
+            e.encode(OnFault::Return, BlitCmd::EndEncoding)
+                .unwrap()
+                .go_on();
             cb.commit(OnFault::Return).unwrap();
             cb.wait_until_completed(OnFault::Return).unwrap();
             assert!(cb.error().is_none(), "{:?}", cb.error());
@@ -14146,8 +14148,10 @@ lacks {part}"
                 destination_bytes_per_row: s * 4,
                 destination_bytes_per_image: s * s * 4,
             };
-            e.encode(OnFault::Return, copy).unwrap();
-            e.encode(OnFault::Return, BlitCmd::EndEncoding).unwrap();
+            e.encode(OnFault::Return, copy).unwrap().go_on();
+            e.encode(OnFault::Return, BlitCmd::EndEncoding)
+                .unwrap()
+                .go_on();
             cb.commit(OnFault::Return).unwrap();
             cb.wait_until_completed(OnFault::Return).unwrap();
             assert!(cb.error().is_none(), "{:?}", cb.error());

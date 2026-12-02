@@ -9,6 +9,7 @@ use super::super::calllog::Arg;
 use super::super::objects::{Fk, kind};
 use super::super::platform::FakePlatform;
 use super::res_id;
+use crate::core::platform::Encoded;
 use crate::core::platform::blit::*;
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::testkit::script::Policy;
@@ -32,6 +33,23 @@ pub const BUFFER_TO_GUEST_RAM: &str = "copyFromBuffer:toGuestRamRuns: (no Metal)
 /// The runs as the fake logs them: each run's start and end, in order.
 fn runs_arg(runs: &[Range<u64>]) -> Arg {
     Arg::U64s(runs.iter().flat_map(|r| [r.start, r.end]).collect())
+}
+
+impl Fk<kind::BlitEncoder> {
+    /// A blit command: logged, with the script's death or raise answered as [`Fk::act`] answers
+    /// them; refused, recording nothing, where the script answers nil for it ([`Step::Nil`], the
+    /// platform's refusal of the command), else recorded.
+    ///
+    /// [`Step::Nil`]: crate::core::testkit::Step::Nil
+    fn blit_act(&self, policy: Policy, sel: &'static str, args: Vec<Arg>) -> RaiseResult<Encoded> {
+        let step = self.call(sel, args);
+        step.throws(policy, sel)?;
+        Ok(if step.is_nil() {
+            Encoded::REFUSED
+        } else {
+            Encoded::RECORDED
+        })
+    }
 }
 
 impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
@@ -75,7 +93,8 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
         self.thr(Policy::On(on), BUFFER_TO_GUEST_RAM, args, || copies)
     }
 
-    fn encode(&self, on: OnFault, cmd: BlitCmd<'_, FakePlatform>) -> RaiseResult<()> {
+    /// Each command is logged, then answered as the script says ([`Self::blit_act`]).
+    fn encode(&self, on: OnFault, cmd: BlitCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
         let sel = cmd.selector();
         match cmd {
             BlitCmd::CopyBufferToTexture {
@@ -88,7 +107,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_slice,
                 destination_level,
                 destination_origin,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![
@@ -114,7 +133,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_level,
                 destination_origin,
                 options,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![
@@ -136,7 +155,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_buffer,
                 destination_offset,
                 size,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![
@@ -157,7 +176,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_offset,
                 destination_bytes_per_row,
                 destination_bytes_per_image,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![
@@ -183,7 +202,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_bytes_per_row,
                 destination_bytes_per_image,
                 options,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![
@@ -209,7 +228,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_slice,
                 destination_level,
                 destination_origin,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![
@@ -235,7 +254,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_level,
                 destination_origin,
                 options,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![
@@ -260,7 +279,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 destination_level,
                 slice_count,
                 level_count,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![
@@ -279,7 +298,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 source_range,
                 destination,
                 destination_index,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![
@@ -289,12 +308,12 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                     Arg::U64(destination_index),
                 ],
             ),
-            BlitCmd::EndEncoding => self.act(Policy::On(on), sel, vec![]),
+            BlitCmd::EndEncoding => self.blit_act(Policy::On(on), sel, vec![]),
             BlitCmd::FillBufferPattern4 {
                 buffer,
                 range,
                 pattern,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![Arg::obj(buffer), Arg::val(&range), Arg::U32(pattern)],
@@ -303,7 +322,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 buffer,
                 range,
                 value,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![Arg::obj(buffer), Arg::val(&range), Arg::U8(value)],
@@ -314,7 +333,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 slice,
                 region,
                 bytes,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![
@@ -333,7 +352,7 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 region,
                 color,
                 pixel_format,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![
@@ -346,40 +365,40 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 ],
             ),
             BlitCmd::GenerateMipmaps { texture } => {
-                self.act(Policy::Caught, sel, vec![Arg::opt(texture)])
+                self.blit_act(Policy::Caught, sel, vec![Arg::opt(texture)])
             }
             BlitCmd::InvalidateCompressedTexture { texture } => {
-                self.act(Policy::Caught, sel, vec![Arg::obj(texture)])
+                self.blit_act(Policy::Caught, sel, vec![Arg::obj(texture)])
             }
             BlitCmd::InvalidateCompressedTextureSlice {
                 texture,
                 slice,
                 level,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![Arg::obj(texture), Arg::U64(slice), Arg::U64(level)],
             ),
             BlitCmd::OptimizeForCpu { texture } => {
-                self.act(Policy::Caught, sel, vec![Arg::obj(texture)])
+                self.blit_act(Policy::Caught, sel, vec![Arg::obj(texture)])
             }
             BlitCmd::OptimizeForCpuSlice {
                 texture,
                 slice,
                 level,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![Arg::obj(texture), Arg::U64(slice), Arg::U64(level)],
             ),
             BlitCmd::OptimizeForGpu { texture } => {
-                self.act(Policy::Caught, sel, vec![Arg::obj(texture)])
+                self.blit_act(Policy::Caught, sel, vec![Arg::obj(texture)])
             }
             BlitCmd::OptimizeForGpuSlice {
                 texture,
                 slice,
                 level,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![Arg::obj(texture), Arg::U64(slice), Arg::U64(level)],
@@ -387,17 +406,17 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
             BlitCmd::OptimizeIndirectCommandBuffer {
                 indirect_command_buffer,
                 range,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![Arg::obj(indirect_command_buffer), Arg::val(&range)],
             ),
-            BlitCmd::ResetCommandsInBuffer { buffer, range } => self.act(
+            BlitCmd::ResetCommandsInBuffer { buffer, range } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![Arg::obj(buffer), Arg::val(&range)],
             ),
-            BlitCmd::SynchronizeResource { resource } => self.act(
+            BlitCmd::SynchronizeResource { resource } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![Arg::Obj(resource.as_ref().map(res_id))],
@@ -406,16 +425,16 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 texture,
                 slice,
                 level,
-            } => self.act(
+            } => self.blit_act(
                 Policy::Caught,
                 sel,
                 vec![Arg::obj(texture), Arg::U64(slice), Arg::U64(level)],
             ),
             BlitCmd::UpdateFence { fence } => {
-                self.act(Policy::Caught, "updateFence:", vec![Arg::obj(fence)])
+                self.blit_act(Policy::Caught, "updateFence:", vec![Arg::obj(fence)])
             }
             BlitCmd::WaitForFence { fence } => {
-                self.act(Policy::Caught, "waitForFence:", vec![Arg::obj(fence)])
+                self.blit_act(Policy::Caught, "waitForFence:", vec![Arg::obj(fence)])
             }
         }
     }

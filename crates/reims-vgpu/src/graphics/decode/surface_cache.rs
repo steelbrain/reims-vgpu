@@ -2598,8 +2598,9 @@ fn zero_on<P: Platform>(
             range,
             value: 0,
         },
-    )?;
-    blit.encode(ON, BlitCmd::EndEncoding)?;
+    )?
+    .go_on();
+    blit.encode(ON, BlitCmd::EndEncoding)?.go_on();
     transfer.signalled += 1;
     let value = transfer.signalled;
     cb.encode_signal(Some(EventRef::Event(&transfer.event)), value)?;
@@ -5368,10 +5369,10 @@ impl<P: Platform> SurfaceCaches<P> {
             // A copy by runs the platform refuses encodes nothing: the download that follows
             // copies, through the view it makes then (`copy`).
             if !encode_out::<P>(&blit, cache, view)? {
-                blit.encode(ON, BlitCmd::EndEncoding)?;
+                blit.encode(ON, BlitCmd::EndEncoding)?.go_on();
                 continue;
             }
-            blit.encode(ON, BlitCmd::EndEncoding)?;
+            blit.encode(ON, BlitCmd::EndEncoding)?.go_on();
             let landing = Landing::new();
             // The answers waiting go as the platform sees the copy done, on its thread, with no
             // wake of a handler thread between; the buffers live until its completed handler,
@@ -9510,7 +9511,8 @@ fn between<P: Platform>(
                 destination_offset,
                 size,
             },
-        )?;
+        )?
+        .go_on();
     }
     Ok(())
 }
@@ -9534,11 +9536,11 @@ fn encode_home<P: Platform>(
         return Ok(false);
     };
     if let Some(fence) = fence {
-        blit.encode(ON, BlitCmd::WaitForFence { fence })?;
+        blit.encode(ON, BlitCmd::WaitForFence { fence })?.go_on();
     }
     let parts = cache.moves([(0..cache.length, 0)]);
     between::<P>(&blit, (&cache.device, &home.buffer), &parts, way)?;
-    blit.encode(ON, BlitCmd::EndEncoding)?;
+    blit.encode(ON, BlitCmd::EndEncoding)?.go_on();
     Ok(true)
 }
 
@@ -9799,7 +9801,7 @@ fn rounds<P: Platform>(
 /// goes uncommitted.
 fn end_rounds<P: Platform>(begun: Option<Begun<P>>) -> RaiseResult<()> {
     if let Some((_, _, _, encoder)) = begun {
-        encoder.encode(ON, BlitCmd::EndEncoding)?;
+        encoder.encode(ON, BlitCmd::EndEncoding)?.go_on();
     }
     Ok(())
 }
@@ -9935,7 +9937,7 @@ impl<P: Platform> Circulation<P> {
             return Ok(false);
         };
         between::<P>(&blit, (&rounds.cache, &**piece), parts, Way::Out)?;
-        blit.encode(ON, BlitCmd::EndEncoding)?;
+        blit.encode(ON, BlitCmd::EndEncoding)?.go_on();
         if round + 1 == rounds.count {
             signal_after::<P>(&cb, rounds.signal.as_ref())?;
         }
@@ -10567,7 +10569,7 @@ fn copy<P: Platform>(
             }
             let rounds = match rounds.take() {
                 Some((own, queue, second, encoder)) => {
-                    encoder.encode(ON, BlitCmd::EndEncoding)?;
+                    encoder.encode(ON, BlitCmd::EndEncoding)?.go_on();
                     second.encode_signal(Some(EventRef::Shared(&own)), ROUNDS_BEGUN)?;
                     Some(Rounds {
                         second: Some(second),
@@ -10652,7 +10654,7 @@ fn copy<P: Platform>(
         }
         end_rounds::<P>(rounds)?;
     }
-    blit.encode(ON, BlitCmd::EndEncoding)?;
+    blit.encode(ON, BlitCmd::EndEncoding)?.go_on();
     if moved && cache.pages.is_some() {
         cache.changed = Changed::none();
         if way == Way::In {
@@ -11090,8 +11092,8 @@ pub(super) mod tests {
     fn on_vulkan_blit<P: Platform>(queue: &P::CommandQueue, cmd: BlitCmd<'_, P>) {
         let cb = queue.command_buffer(ON).unwrap().unwrap();
         let blit = cb.blit_encoder(ON).unwrap().unwrap();
-        blit.encode(ON, cmd).unwrap();
-        blit.encode(ON, BlitCmd::EndEncoding).unwrap();
+        blit.encode(ON, cmd).unwrap().go_on();
+        blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
         cb.commit(ON).unwrap();
         cb.wait_until_completed(ON).unwrap();
     }

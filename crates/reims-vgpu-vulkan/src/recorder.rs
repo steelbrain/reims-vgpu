@@ -4984,8 +4984,14 @@ mod tests {
                     destination_level: 0,
                     destination_origin: MtlOrigin::default(),
                 };
-                assert_eq!(encoder.encode(on, fill), Ok(()));
-                assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, fill),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
+                assert_eq!(
+                    encoder.encode(on, BlitCmd::EndEncoding),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
                 assert_eq!(made.commit(on), Ok(()));
                 assert_eq!(made.wait_until_completed(on), Ok(()));
                 let buffers = host_buffers::<crate::rt_platform::RtPlatform>(&device);
@@ -5194,9 +5200,15 @@ mod tests {
                         destination_bytes_per_row: 64,
                         destination_bytes_per_image: 64 * desc.height,
                     };
-                    assert_eq!(encoder.encode(on, cmd), Ok(()));
+                    assert_eq!(
+                        encoder.encode(on, cmd),
+                        Ok(crate::core::platform::Encoded::RECORDED)
+                    );
                 }
-                assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, BlitCmd::EndEncoding),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
                 assert_eq!(made.commit(on), Ok(()));
                 assert_eq!(made.wait_until_completed(on), Ok(()));
                 let is_copy = |c: &&Call| c.selector.starts_with("copyFromTexture:");
@@ -5318,8 +5330,14 @@ mod tests {
                     destination_bytes_per_row: size.0 * 4,
                     destination_bytes_per_image: size.0 * size.1 * 4,
                 };
-                assert_eq!(encoder.encode(on, cmd), Ok(()));
-                assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, cmd),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
+                assert_eq!(
+                    encoder.encode(on, BlitCmd::EndEncoding),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
                 assert!(swapchain.encode_ready(frame, &made));
                 assert_eq!(made.commit(on), Ok(()));
                 assert!(swapchain.present(frame, &made));

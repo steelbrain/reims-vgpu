@@ -2370,8 +2370,14 @@ mod tests {
             let cb = cb.expect("a command buffer");
             let encoder = cb.blit_encoder(on).expect("never a raise");
             let encoder = encoder.expect("a blit encoder");
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
-            assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
+            assert_eq!(
+                encoder.encode(on, BlitCmd::EndEncoding),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
             assert_eq!(cb.commit(on), Ok(()));
             assert_eq!(cb.wait_until_completed(on), Ok(()));
         };
@@ -2542,9 +2548,15 @@ mod tests {
                     range: NsRange::new(0, FILL),
                     value: 0x5a,
                 };
-                assert_eq!(encoder.encode(on, fill), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, fill),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
             }
-            assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+            assert_eq!(
+                encoder.encode(on, BlitCmd::EndEncoding),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
             assert_eq!(commands.commit(on), Ok(()));
             flight.push_back(commands);
             textures.truncate(textures.len() - PER);

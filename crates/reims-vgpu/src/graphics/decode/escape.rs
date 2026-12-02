@@ -979,8 +979,10 @@ mod tests {
                 destination_offset: to_at,
                 size,
             };
-            blit.encode(OnFault::Die, cmd).unwrap();
-            blit.encode(OnFault::Die, BlitCmd::EndEncoding).unwrap();
+            blit.encode(OnFault::Die, cmd).unwrap().go_on();
+            blit.encode(OnFault::Die, BlitCmd::EndEncoding)
+                .unwrap()
+                .go_on();
             cb.commit(OnFault::Die).unwrap();
             cb.wait_until_completed(OnFault::Die).unwrap();
             assert!(cb.error().is_none(), "{:?}", cb.error());

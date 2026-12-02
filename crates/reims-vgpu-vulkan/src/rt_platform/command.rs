@@ -2051,8 +2051,14 @@ mod tests {
             range: NsRange::new(0, 16),
             value: 1,
         };
-        assert_eq!(blit.encode(on, fill), Ok(()));
-        assert_eq!(blit.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            blit.encode(on, fill),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(
+            blit.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         let compute = made.compute_encoder(on).expect("never a raise");
         let compute = compute.expect("a compute encoder");
         let bind = ComputeCmd::SetBuffers {
@@ -2156,8 +2162,14 @@ mod tests {
             destination_level: 0,
             destination_origin: MtlOrigin::new(0, 0, 0),
         };
-        assert_eq!(blit.encode(on, copy), Ok(()));
-        assert_eq!(blit.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            blit.encode(on, copy),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(
+            blit.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         let pass = platform.new_render_pass_descriptor();
         let clear = ColorAttachmentSet {
             texture: Some(Some(&image)),
@@ -2450,7 +2462,10 @@ mod tests {
         let encode = |made: &RtObj<RtCommandBuffer>, cmd: BlitCmd<'_, RtPlatform>| {
             let encoder = made.blit_encoder(on).expect("never a raise");
             let encoder = encoder.expect("a blit encoder");
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
             encoder
         };
         let fill = || BlitCmd::FillBuffer {
@@ -2473,10 +2488,16 @@ mod tests {
         assert!(matches!(first.part(on), Ok(None)));
         assert!(matches!(first.split(on), Ok(None)));
         assert_eq!(first.commit_part(on), whole(KeptWhole::OpenEncoder));
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         let second = first.part(on).expect("never a raise").expect("a part");
         let encoder = encode(&second, copy(0, 16));
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert!(!first.set_completion_joins_next(true));
         assert_eq!(first.commit_part(on), Ok(PartCut::Cut));
         assert_eq!(first.commit_part(on), whole(KeptWhole::Committed));
@@ -2486,7 +2507,10 @@ mod tests {
             .expect("the next part");
         assert_eq!(second.commit_part(on), whole(KeptWhole::Committed));
         let encoder = encode(&third, copy(16, 32));
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(third.commit(on), Ok(()));
         assert_eq!(third.wait_until_completed(on), Ok(()));
         let statuses = [&first, &second, &third].map(|part| part.status());
@@ -2513,7 +2537,10 @@ mod tests {
         assert!(matches!(protected.part(on), Ok(Some(_))));
         assert_eq!(protected.set_protection_options(on, 1), Ok(()));
         let encoder = encode(&protected, fill());
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(protected.set_protection_options(on, 0), Ok(()));
         assert_eq!(
             protected.commit_part(on),
@@ -2569,9 +2596,15 @@ mod tests {
             let encoder = made.blit_encoder(on).expect("never a raise");
             let encoder = encoder.expect("a blit encoder");
             for cmd in cmds {
-                assert_eq!(encoder.encode(on, cmd), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, cmd),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
             }
-            assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+            assert_eq!(
+                encoder.encode(on, BlitCmd::EndEncoding),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
         };
         let (slow, read, out) = (buffer(2 * HALF, 0x20), buffer(READ, 0), buffer(READ, 0));
         // SAFETY: a Shared buffer's contents are mapped, `READ` bytes long.

@@ -571,8 +571,11 @@ fn raw<P: ApiPlatform>(label: &str, device: &P::Device, sizes: &[u64], rounds: u
                         size: bytes,
                     },
                 ))
-                .expect("no raise");
-                blit.encode(ON, BlitCmd::EndEncoding).expect("no raise");
+                .expect("no raise")
+                .go_on();
+                blit.encode(ON, BlitCmd::EndEncoding)
+                    .expect("no raise")
+                    .go_on();
                 let (tx, rx) = mpsc::channel::<(u64, Option<(u64, u64)>)>();
                 (cb.add_completion_seen_handler(
                     ON,

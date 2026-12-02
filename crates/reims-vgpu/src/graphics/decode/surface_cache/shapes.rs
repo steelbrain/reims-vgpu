@@ -1092,10 +1092,11 @@ pub(crate) fn fill<P: Platform>(
                 destination_level: 0,
                 destination_origin: MtlOrigin::default(),
             },
-        )?;
+        )?
+        .go_on();
         filled(shape, counts);
     }
-    blit.encode(ON, BlitCmd::EndEncoding)?;
+    blit.encode(ON, BlitCmd::EndEncoding)?.go_on();
     Ok(())
 }
 
@@ -1242,7 +1243,8 @@ pub(crate) fn fill_from<P: Platform>(
                         destination_level: 0,
                         destination_origin: MtlOrigin { x: 0, y, z: 0 },
                     },
-                )?;
+                )?
+                .go_on();
                 counts.straight_copies += 1;
                 y += rows;
                 continue;
@@ -1271,7 +1273,8 @@ pub(crate) fn fill_from<P: Platform>(
                             z: 0,
                         },
                     },
-                )?;
+                )?
+                .go_on();
                 counts.straight_copies += 1;
                 counts.straight_split_rows += u64::from(from == start);
                 from += part;
@@ -1319,10 +1322,11 @@ pub(crate) fn write_back<P: Platform>(
                 destination_bytes_per_row: key.bytes_per_row,
                 destination_bytes_per_image: key.bytes_per_row.saturating_mul(key.height),
             },
-        )?;
+        )?
+        .go_on();
         ids.push(shape.id());
     }
-    blit.encode(ON, BlitCmd::EndEncoding)?;
+    blit.encode(ON, BlitCmd::EndEncoding)?.go_on();
     Ok(ids)
 }
 
@@ -1362,7 +1366,7 @@ pub(crate) fn copy_overlaps<P: Platform>(
         return Ok(());
     };
     if let Some(fence) = fence {
-        blit.encode(ON, BlitCmd::WaitForFence { fence })?;
+        blit.encode(ON, BlitCmd::WaitForFence { fence })?.go_on();
     }
     blit.encode(
         ON,
@@ -1377,8 +1381,9 @@ pub(crate) fn copy_overlaps<P: Platform>(
             destination_bytes_per_row: key.bytes_per_row,
             destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
         },
-    )?;
-    blit.encode(ON, BlitCmd::EndEncoding)?;
+    )?
+    .go_on();
+    blit.encode(ON, BlitCmd::EndEncoding)?.go_on();
     let Some(blit) = cb.blit_encoder(ON)? else {
         return Ok(());
     };
@@ -1405,7 +1410,8 @@ pub(crate) fn copy_overlaps<P: Platform>(
                 destination_level: 0,
                 destination_origin: MtlOrigin::default(),
             },
-        )?;
+        )?
+        .go_on();
         counts.overlap_copies += 1;
         counts.overlap_bytes += width * rows * texel;
         if target.key.storage != key.storage {
@@ -1415,7 +1421,7 @@ pub(crate) fn copy_overlaps<P: Platform>(
             reims_vgpu_vulkan::answer::count_kind_by(ORDER_COPY_BYTES, width * rows * texel);
         }
     }
-    blit.encode(ON, BlitCmd::EndEncoding)?;
+    blit.encode(ON, BlitCmd::EndEncoding)?.go_on();
     Ok(())
 }
 
@@ -2051,8 +2057,8 @@ mod tests {
                         destination_bytes_per_image: row * HEIGHT,
                     },
                 };
-                blit.encode(ON, cmd).unwrap();
-                blit.encode(ON, BlitCmd::EndEncoding).unwrap();
+                blit.encode(ON, cmd).unwrap().go_on();
+                blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
             });
         };
         let read = |image: &<V as Platform>::Texture, row: u64| -> Vec<u8> {
@@ -2200,8 +2206,9 @@ mod tests {
                         destination_bytes_per_image: row * height,
                     },
                 )
-                .unwrap();
-                blit.encode(ON, BlitCmd::EndEncoding).unwrap();
+                .unwrap()
+                .go_on();
+                blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
             });
             // SAFETY: the Shared buffer's bytes, which no command writes any more.
             let read = unsafe {
@@ -2363,8 +2370,9 @@ mod tests {
                         destination_bytes_per_image: row * key.height,
                     },
                 )
-                .unwrap();
-                blit.encode(ON, BlitCmd::EndEncoding).unwrap();
+                .unwrap()
+                .go_on();
+                blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
             });
             // SAFETY: the Shared buffer's bytes, which no command writes any more.
             let read = unsafe {
