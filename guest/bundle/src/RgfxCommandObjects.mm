@@ -1686,11 +1686,30 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 }
 
 // Returns once every command buffer committed to the queue before the call has completed and
-// run its completed handlers, as Metal's waits on its buffers' group; at the device's stop every
-// buffer in flight fails (RgfxReplyReader::stop).
+// run its completed handlers, as Metal's waits on its buffers' group. Where no thread drives the
+// queue's ring (none could be made, or it was destroyed), the ring is taken here meanwhile, as a
+// buffer's waits take it (rgfxWaitFor); at the device's stop every buffer in flight fails
+// (RgfxReplyReader::stop).
 - (void)finish
 {
-	dispatch_group_wait(_committedGroup, DISPATCH_TIME_FOREVER);
+	RgfxReplyReader *reader = self.replyReader;
+	if (reader == nullptr) {
+		dispatch_group_wait(_committedGroup, DISPATCH_TIME_FOREVER);
+		return;
+	}
+	for (;;) {
+		if (reader->driven()) {
+			// The completion thread takes the ring. A thread that ends leaves the reader
+			// undriven, so look again each second.
+			if (dispatch_group_wait(_committedGroup, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) ==
+			    0)
+				return;
+			continue;
+		}
+		reader->pump();
+		if (dispatch_group_wait(_committedGroup, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC)) == 0)
+			return;
+	}
 }
 
 - (dispatch_group_t)rgfxCommittedGroup

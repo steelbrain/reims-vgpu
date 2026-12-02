@@ -2315,6 +2315,35 @@ void test_finish_waits_for_committed_buffers()
 	}
 }
 
+// Where no thread drives the queue's ring (none could be made, or it was destroyed), finish takes
+// the ring itself, as a buffer's waits do, and returns at the completions the host put there. (It
+// waited for good: nothing took the ring.)
+void test_finish_takes_the_ring_where_no_thread_drives_it()
+{
+	@autoreleasepool {
+		Queue q(true);
+		id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+		[cb commit];
+		RgfxCbComplete done = {};
+		done.header.type = RGFX_EVT_CB_COMPLETE;
+		done.header.size = sizeof(done);
+		done.header.seqno = nextSeqno(q);
+		done.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+		done.status = RGFX_CB_OK;
+		CHECK(q.completion.postFromHost(&done, sizeof(done)));
+		dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+		RgfxCommandQueue *queue = q.queue;
+		std::thread([queue, finished] {
+			@autoreleasepool {
+				[(id<QueueTestCommandQueueSPI>)queue finish];
+			}
+			dispatch_semaphore_signal(finished);
+		}).detach();
+		CHECK(waitFor(finished, 5) == 0);
+		CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	}
+}
+
 // The device's stop (the kext closes the process's completions, which ends the completion
 // thread's wait: FakeKext::close) leaves no completion to come and the rings perhaps gone from the
 // process: each command buffer in flight fails then, as a GPU recovery's victim does on a Mac
@@ -2990,6 +3019,7 @@ void test_an_apps_locks_hold_nothing_of_the_bundle()
 void rgfxQueueWaitTests(const char *self)
 {
 	g_self = self;
+	test_finish_takes_the_ring_where_no_thread_drives_it();
 	test_the_device_s_stop_ends_the_waits_for_its_buffers();
 	test_the_device_s_stop_ends_a_commit_s_wait_for_room();
 }
@@ -3133,6 +3163,7 @@ void rgfxQueueTests(const char *self)
 	test_queue_priorities_read_back_as_metals();
 	test_queue_takes_its_descriptor();
 	test_finish_waits_for_committed_buffers();
+	test_finish_takes_the_ring_where_no_thread_drives_it();
 	test_the_device_s_stop_ends_the_waits_for_its_buffers();
 	test_the_device_s_stop_ends_a_commit_s_wait_for_room();
 #if RgfxMakesResidencySets
