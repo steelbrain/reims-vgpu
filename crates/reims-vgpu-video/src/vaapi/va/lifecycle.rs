@@ -53,6 +53,7 @@ impl<R, S> Lifetimes<R, S> {
         self.change(Held::release_idle, dispatch);
     }
 
+    #[cfg(windows)]
     pub(super) fn take(&self, fits: impl Fn(&S) -> bool) -> Option<S> {
         let _gate = self.gate.lock();
         self.held.lock().take(fits)
