@@ -71,18 +71,26 @@ fn the_decoder_list_names_what_the_host_answers() {
     );
 }
 
-/// A stream of a chroma format and depth the host answers is taken; one of a depth or chroma
-/// format it answers none of, of its codec, is declined, saying so.
+/// A stream of a profile, chroma format and depth the host answers is taken; one of a depth,
+/// chroma format or profile it answers none of, of its codec, is declined, saying so: HEVC's
+/// range extensions profile at 4:2:0, 8 bits, with Main answered at those.
 #[test]
 fn a_stream_the_host_answers_none_of_is_declined() {
-    let offers = [offer(Codec::H264, 100, 1, 8), offer(Codec::Hevc, 2, 1, 10)];
+    let offers = [
+        offer(Codec::H264, 100, 1, 8),
+        offer(Codec::Hevc, 1, 1, 8),
+        offer(Codec::Hevc, 4, 2, 10),
+    ];
     let h264 = |chroma, bits| stream(paravirt::Codec::H264, 100, chroma, bits);
     assert_eq!(declines(&offers, Codec::H264, &h264(1, 8)), None);
     let why = declines(&offers, Codec::H264, &h264(1, 10)).expect("declined");
     assert!(why.contains("at 10 and 10 bits"), "{why}");
     assert!(declines(&offers, Codec::H264, &h264(2, 8)).is_some());
-    let hevc = stream(paravirt::Codec::Hevc, 2, 1, 10);
-    assert_eq!(declines(&offers, Codec::Hevc, &hevc), None);
+    let hevc = |profile, chroma, bits| stream(paravirt::Codec::Hevc, profile, chroma, bits);
+    assert_eq!(declines(&offers, Codec::Hevc, &hevc(1, 1, 8)), None);
+    assert_eq!(declines(&offers, Codec::Hevc, &hevc(4, 2, 10)), None);
+    let why = declines(&offers, Codec::Hevc, &hevc(4, 1, 8)).expect("declined");
+    assert!(why.contains("profile 4, chroma format 1"), "{why}");
 }
 
 fn source(offset: usize, pitch: usize, width: usize, height: usize, bpe: usize) -> SurfacePlane {

@@ -110,24 +110,23 @@ pub(crate) fn decoder_list(offers: &[Offer]) -> Vec<paravirt::Decoder> {
         .collect()
 }
 
-/// Why `offers` decode none of `stream`, a stream of `codec`: no offer of its codec, chroma
-/// format and depths, at its profile or, a stream of a profile the host lists none of, at any.
+/// Why `offers` decode none of `stream`, a stream of `codec`: no offer of its codec, profile,
+/// chroma format and depth, the host having answered for those alone.
 pub(crate) fn declines(offers: &[Offer], codec: Codec, stream: &Stream) -> Option<String> {
-    let format = |o: &&Offer| {
+    let taken = offers.iter().any(|o| {
         o.codec == codec
+            && o.profile_idc == stream.profile
             && o.chroma_format_idc == stream.chroma_format_idc
             && o.bit_depth == stream.luma_bits
             && o.bit_depth == stream.chroma_bits
-    };
-    let taken: Vec<&Offer> = offers.iter().filter(format).collect();
-    if taken.is_empty() {
-        return Some(format!(
-            "the host's VideoToolbox decodes no {codec:?} stream of chroma format {} at {} and {} \
-             bits in hardware",
-            stream.chroma_format_idc, stream.luma_bits, stream.chroma_bits
-        ));
-    }
-    None
+    });
+    (!taken).then(|| {
+        format!(
+            "the host's VideoToolbox decodes no {codec:?} stream of profile {}, chroma format {} \
+             at {} and {} bits in hardware",
+            stream.profile, stream.chroma_format_idc, stream.luma_bits, stream.chroma_bits
+        )
+    })
 }
 
 impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
