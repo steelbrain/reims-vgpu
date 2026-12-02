@@ -9,7 +9,8 @@ use reims_vgpu_video_conformance::md5::Md5;
 
 use super::*;
 use crate::codec::vp9::tests::{
-    FORMAT_STREAMS, PROFILE_0_IVF, PROFILE_0_MD5, PROFILE_2_IVF, PROFILE_2_MD5, ivf_frames,
+    FORMAT_STREAMS, PROFILE_0_IVF, PROFILE_0_MD5, PROFILE_2_IVF, PROFILE_2_MD5, RESIZE_IVF,
+    RESIZE_MD5, ivf_frames, resize_size,
 };
 use crate::core::runtime::Runtime;
 use crate::nvidia::cuda::GpuSelector;
@@ -19,9 +20,13 @@ fn gpu() -> Arc<Gpu> {
     Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"))
 }
 
-/// Decodes `file`, whose frames are `size`, and hashes each frame read back;
-/// with the decoder's count of the bitstreams it sent.
-fn decoded_md5s(gpu: &Arc<Gpu>, file: &[u8], size: (u32, u32)) -> (Vec<String>, Bitstreams) {
+/// Decodes `file`, whose frame `n` is `size(n)`, and hashes each frame read
+/// back; with the decoder's count of the bitstreams it sent.
+fn decoded_md5s(
+    gpu: &Arc<Gpu>,
+    file: &[u8],
+    size: impl Fn(usize) -> (u32, u32),
+) -> (Vec<String>, Bitstreams) {
     let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
     let mut decoder = AnnexBDecoder::new(gpu, AnnexBCodec::Vp9, &runtime);
     let mut hashes = Vec::new();
@@ -30,7 +35,8 @@ fn decoded_md5s(gpu: &Arc<Gpu>, file: &[u8], size: (u32, u32)) -> (Vec<String>, 
             .unwrap_or_else(|error| panic!("sample {n}: {error}"))
             .unwrap_or_else(|| panic!("sample {n} shows no frame"));
         let (x, y, width, height) = picture.crop();
-        assert_eq!((x, y, width, height), (0, 0, size.0, size.1), "sample {n}");
+        let (want_width, want_height) = size(n);
+        assert_eq!((x, y, width, height), (0, 0, want_width, want_height), "sample {n}");
         let read = picture.read_back((width, height)).expect("a read back");
         let mut md5 = Md5::new();
         for plane in read.planes() {
@@ -44,7 +50,7 @@ fn decoded_md5s(gpu: &Arc<Gpu>, file: &[u8], size: (u32, u32)) -> (Vec<String>, 
 /// Decodes `file`, a 640x360 stream of the codec module's two, and hashes each
 /// frame read back.
 fn frame_md5s(gpu: &Arc<Gpu>, file: &[u8]) -> Vec<String> {
-    let (hashes, bitstreams) = decoded_md5s(gpu, file, (640, 360));
+    let (hashes, bitstreams) = decoded_md5s(gpu, file, |_| (640, 360));
     assert_eq!(
         bitstreams,
         Bitstreams {
@@ -65,7 +71,7 @@ fn frame_md5s(gpu: &Arc<Gpu>, file: &[u8]) -> Vec<String> {
 fn a_12_bit_profile_2_stream_decodes_to_libvpx_frames() {
     let stream = &FORMAT_STREAMS[0];
     assert_eq!((stream.profile, stream.depth), (2, 12), "{}", stream.name);
-    let (got, bitstreams) = decoded_md5s(&gpu(), stream.ivf, (352, 288));
+    let (got, bitstreams) = decoded_md5s(&gpu(), stream.ivf, |_| (352, 288));
     let want: Vec<&str> = stream.md5.lines().collect();
     assert_eq!(got.len(), want.len(), "frames");
     for (frame, (got, want)) in got.iter().zip(&want).enumerate() {
@@ -91,6 +97,22 @@ fn libvpx_streams_decode_to_libvpx_frames() {
             assert_eq!(got, want, "{name}: frame {frame}");
         }
     }
+}
+
+/// Each frame of the stream whose inter frames change size is libvpx's, at its
+/// own size: the frames after each change predict from frames of the size
+/// before, which NVDEC scales, as it names them by their surfaces in one
+/// decoder.
+#[test]
+#[ignore = "needs an NVIDIA GPU that decodes VP9 profile 0: run on the NVIDIA host"]
+fn a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames() {
+    let (got, bitstreams) = decoded_md5s(&gpu(), RESIZE_IVF, resize_size);
+    let want: Vec<&str> = RESIZE_MD5.lines().collect();
+    assert_eq!(got.len(), want.len(), "frames");
+    for (frame, (got, want)) in got.iter().zip(&want).enumerate() {
+        assert_eq!(got, want, "frame {frame}, {:?}", resize_size(frame));
+    }
+    assert_eq!(bitstreams.gathered, 0, "every frame sent in place");
 }
 
 /// A stream that starts after its key frame misses its references, as a

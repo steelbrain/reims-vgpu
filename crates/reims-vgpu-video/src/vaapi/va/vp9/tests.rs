@@ -14,7 +14,7 @@ use crate::codec::vp9::header::{self, State};
 use crate::codec::vp9::quant;
 use crate::codec::vp9::tests::{
     FORMAT_STREAMS, FrameSpec, PROFILE_0_IVF, PROFILE_0_MD5, PROFILE_2_IVF, PROFILE_2_MD5,
-    SegmentationSpec, ivf_frames,
+    RESIZE_IVF, RESIZE_MD5, SegmentationSpec, ivf_frames,
 };
 
 #[test]
@@ -150,6 +150,15 @@ fn libvpx_streams_decode_to_libvpx_frames() {
     ] {
         assert_frames(&display, name, file, md5s);
     }
+}
+
+/// Each frame of the stream whose inter frames change size is libvpx's, at its
+/// own size: the frames after each change predict from the surfaces of the
+/// context before, which the driver scales.
+#[test]
+#[ignore = "needs a VA-API driver that decodes VP9 profile 0: run on a VA-API host"]
+fn a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames() {
+    assert_frames(&display(), "resizing", RESIZE_IVF, RESIZE_MD5);
 }
 
 /// The streams of profile 2 at 12 bits and of profiles 1 and 3, each where the

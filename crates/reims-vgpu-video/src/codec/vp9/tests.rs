@@ -30,6 +30,34 @@ pub(crate) const PROFILE_0_MD5: &str = include_str!("tests/vp9p0.md5");
 /// high bits of a 16-bit little-endian word.
 pub(crate) const PROFILE_2_MD5: &str = include_str!("tests/vp9p2.md5");
 
+/// A profile 0 stream whose inter frames change size: 30 frames of ffmpeg's
+/// `testsrc2` at each size, coded by libvpx-vp9 in one pass with no altref
+/// frames, its size changed between frames with `vpx_codec_enc_config_set`,
+/// as libvpx's own resize test changes it, in IVF. Its key frame is its first;
+/// each frame after a change predicts from frames of the size before, scaled
+/// (8.5.2.3): [`RESIZE_SIZES`].
+pub(crate) const RESIZE_IVF: &[u8] = include_bytes!("tests/vp9resize.ivf");
+/// The MD5 of each frame of [`RESIZE_IVF`] as libvpx's `vpxdec` decodes it, at
+/// its own size, over NV12 planes as [`PROFILE_0_MD5`] is. ffmpeg's own VP9
+/// decoder gives the same frames.
+pub(crate) const RESIZE_MD5: &str = include_str!("tests/vp9resize.md5");
+/// [`RESIZE_IVF`]'s sizes: each from the frame it names to the next's.
+pub(crate) const RESIZE_SIZES: [(usize, (u32, u32)); 5] = [
+    (0, (352, 288)),
+    (8, (176, 144)),
+    (14, (264, 216)),
+    (20, (352, 288)),
+    (26, (320, 240)),
+];
+
+/// The size of [`RESIZE_IVF`]'s frame `frame`.
+pub(crate) fn resize_size(frame: usize) -> (u32, u32) {
+    let (_, size) = (RESIZE_SIZES.iter().rev())
+        .find(|(first, _)| *first <= frame)
+        .expect("the first frame's size");
+    *size
+}
+
 /// A libvpx stream of one of VP9's formats past profile 0 and profile 2 at 10
 /// bits: 352x288, 20 frames of ffmpeg's `testsrc2` coded by libvpx-vp9 (two
 /// passes, altref frames on, so hidden frames in superframes), in IVF, with
@@ -1171,6 +1199,37 @@ fn libvpx_streams_of_every_format_decode_every_frame_in_order() {
             20,
             "{name}: a reference MD5 a frame"
         );
+    }
+}
+
+/// Each frame of the stream whose inter frames change size comes out at its
+/// own size, the accelerator configured again at each change, and the first
+/// frame after each change, an inter frame, given its last frame, the frame
+/// before it, at the size before.
+#[test]
+fn a_libvpx_stream_whose_inter_frames_change_size_decodes_every_frame_at_its_own_size() {
+    let mut decoder = Decoder::new(Recording::default());
+    for (id, sample) in (0u64..).zip(ivf_frames(RESIZE_IVF)) {
+        let out = decoder.decode(sample, id).unwrap();
+        assert_eq!(out.len(), 1, "sample {id} shows one frame");
+        let frame = usize::try_from(id).unwrap();
+        assert_eq!(out[0].size, resize_size(frame), "sample {id}");
+        assert_eq!(out[0].key_frame, id == 0, "sample {id}");
+    }
+    assert_eq!(RESIZE_MD5.lines().count(), 30, "a reference MD5 a frame");
+    let configured: Vec<_> = (decoder.accelerator().configured.iter())
+        .map(|format| (format.width, format.height))
+        .collect();
+    let sizes: Vec<_> = RESIZE_SIZES.iter().map(|(_, size)| *size).collect();
+    assert_eq!(configured, sizes);
+    let frames = &decoder.accelerator().frames;
+    for &(first, size) in &RESIZE_SIZES[1..] {
+        let (_, header, slots, _) = &frames[first];
+        assert!(!header.is_intra(), "frame {first}");
+        assert_eq!((header.width, header.height), size, "frame {first}");
+        let last = usize::from(header.ref_frame_idx[0]);
+        let (_, width, height) = slots[last].expect("its last frame");
+        assert_eq!((width, height), resize_size(first - 1), "frame {first}");
     }
 }
 
