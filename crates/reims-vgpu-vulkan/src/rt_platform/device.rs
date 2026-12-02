@@ -1744,6 +1744,7 @@ fn facts(
         indirect_tokens: floor.indirect_commands.map(|limits| limits.tokens),
         function_pointers: device.supports_function_pointers(),
         max_threadgroup_memory_length: device.max_threadgroup_memory_length(),
+        programmable_sample_positions: device.programmable_sample_positions_supported(),
     }
 }
 

@@ -32,6 +32,11 @@
 //!   pipeline states make function handles and visible function tables
 //!   (`super::function_table`), and `supportsFunctionPointersFromRender` no: rt makes no render
 //!   stage's tables;
+//! - `programmableSamplePositionsSupported` is rt's (its
+//!   `Device::programmable_sample_positions_supported`): yes where the device lists
+//!   `VK_EXT_sample_locations` with Metal's grid of positions at every sample count it renders,
+//!   and no elsewhere, where rt refuses a pass's positions other than the defaults, as Metal
+//!   refuses them on a device that does not support them;
 //! - no sparse tile answers: rt has no sparse textures;
 //! - no rasterization rate map layer count (`max_rasterization_rate_layer_count` 0, and so the
 //!   identity's `largest_rasterization_rate_map_layer_count`): rt makes no rate map (its
@@ -197,6 +202,9 @@ pub struct Facts {
     pub function_pointers: bool,
     /// rt's `maxThreadgroupMemoryLength` (its `Device::max_threadgroup_memory_length`).
     pub max_threadgroup_memory_length: u32,
+    /// rt's `programmableSamplePositionsSupported` (its
+    /// `Device::programmable_sample_positions_supported`).
+    pub programmable_sample_positions: bool,
 }
 
 /// The registry ID the rt platform gives the device of `uuid`, its `deviceUUID`: its two halves'
@@ -293,6 +301,7 @@ pub fn caps(facts: &Facts) -> Arc<DeviceCaps> {
         supports_image_blocks: stand_in::IMAGE_BLOCKS,
         supports_native_hardware_fp16: facts.float16,
         supports_non_square_tile_shaders: stand_in::TILE_SHADERS,
+        supports_programmable_sample_positions: facts.programmable_sample_positions,
         supports_resource_detach_backing: false,
         supports_texture_2d_multisample_array: stand_in::TEXTURE_2D_MULTISAMPLE_ARRAY,
         supports_tile_shaders: stand_in::TILE_SHADERS,
@@ -458,6 +467,7 @@ pub(crate) mod tests {
             indirect_tokens: Some(128),
             function_pointers: true,
             max_threadgroup_memory_length: 32768,
+            programmable_sample_positions: true,
         }
     }
 
@@ -552,6 +562,7 @@ pub(crate) mod tests {
         facts.indirect_tokens = None;
         facts.function_pointers = false;
         facts.max_threadgroup_memory_length = 16368;
+        facts.programmable_sample_positions = false;
         facts
     }
 
@@ -744,6 +755,43 @@ pub(crate) mod tests {
             assert_eq!(id.flags.supports_function_pointers, Some(answer));
             assert_eq!(id.flags.supports_function_pointers_from_render, Some(false));
         }
+    }
+
+    /// `programmableSamplePositionsSupported` is rt's answer, on every device.
+    #[test]
+    fn programmable_sample_positions_are_rt_s_answer() {
+        for answer in [true, false] {
+            let facts = Facts {
+                programmable_sample_positions: answer,
+                ..roomy()
+            };
+            assert_eq!(
+                caps(&facts).flags.supports_programmable_sample_positions,
+                answer
+            );
+        }
+        assert!(!caps(&tight()).flags.supports_programmable_sample_positions);
+    }
+
+    /// On the GPU the test holds, `programmableSamplePositionsSupported` is what rt's device
+    /// answers, which the test prints with the device's name.
+    #[test]
+    fn on_vulkan_programmable_sample_positions_are_the_device_s() {
+        use crate::core::platform::device::GpuDevice as _;
+        let platform = super::super::RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let answer = device.rt().programmable_sample_positions_supported();
+        assert_eq!(device.facts().programmable_sample_positions, answer);
+        assert_eq!(
+            device.caps().flags.supports_programmable_sample_positions,
+            answer
+        );
+        println!(
+            "programmableSamplePositionsSupported {answer} on {} ({:04x}:{:04x})",
+            device.facts().name,
+            device.facts().vendor_id,
+            device.facts().device_id
+        );
     }
 
     /// The device amplifies one view, as rt draws: `maxVertexAmplificationCount` and the identity's
