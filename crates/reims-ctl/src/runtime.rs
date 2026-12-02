@@ -891,6 +891,70 @@ pub struct Started {
     pub window: bool,
 }
 
+/// Where `vm`'s GPU is named by its driver's manifest alone, and QEMU's loader is limited to it
+/// ([`crate::qemu`]'s `VK_DRIVER_FILES`), that manifest found again in what the host's manifests'
+/// `probes` find now ([`crate::gpu::refind`], the module doc's "A VM's driver at its start"): one
+/// that moved is saved in its settings, and said to `progress`; a GPU no manifest offers now, or
+/// a manifest given by its path alone that is gone, ends the start with an error that names it
+/// and how to pick another GPU, before QEMU's loader can fail on it.
+fn refind_gpu(
+    vm: &mut Vm,
+    host: Host,
+    probes: &dyn Fn() -> Vec<Vec<crate::gpu::GpuInfo>>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let c = &vm.config;
+    let Some(file) = c.gpu.driver_file.clone() else {
+        return Ok(());
+    };
+    if !c.graphics().library() || !c.profile.gpu_choice(host) || c.gpu.select.is_some() {
+        return Ok(());
+    }
+    let pick = format!(
+        "reims-ctl gpus lists this host's GPUs, and reims-ctl set {} --gpu NUMBER gives the VM \
+         one (auto: the library's own pick)",
+        c.name
+    );
+    let Some(name) = c.gpu.name.clone() else {
+        if file.is_file() {
+            return Ok(());
+        }
+        bail!(
+            "{}'s GPU driver, {}, is no longer there: {pick}",
+            c.name,
+            file.display()
+        );
+    };
+    match crate::gpu::refind(&c.gpu, &probes()) {
+        crate::gpu::Driver::Kept => Ok(()),
+        crate::gpu::Driver::Moved(now) => {
+            let was = if file.exists() {
+                "offers it no more"
+            } else {
+                "is gone"
+            };
+            progress(&format!(
+                "the driver of its GPU, {name}, is {} now ({} {was}): saved in its settings",
+                now.display(),
+                file.display()
+            ));
+            vm.config.gpu.driver_file = Some(now);
+            vm.save()
+        }
+        crate::gpu::Driver::Gone => bail!(
+            "{}'s GPU, {name}, has no driver installed now: {} {}, and no other Vulkan driver \
+             on this host offers it. {pick}",
+            c.name,
+            file.display(),
+            if file.exists() {
+                "no longer offers it"
+            } else {
+                "is gone"
+            }
+        ),
+    }
+}
+
 /// Starts the VM, and returns QEMU's pid once QMP answers. A start Windows refused the VM's RAM
 /// runs once more after a wait ([`retry_after`]), telling `progress`.
 pub fn start(vm: &Vm, host: Host, progress: &mut dyn FnMut(&str)) -> Result<Started> {
@@ -905,6 +969,10 @@ pub fn start(vm: &Vm, host: Host, progress: &mut dyn FnMut(&str)) -> Result<Star
         );
     }
     preflight(vm, host)?;
+    // Its GPU's driver where the host has it now, saved where it moved.
+    let mut found = vm.clone();
+    refind_gpu(&mut found, host, &crate::gpu::probes, progress)?;
+    let vm = &found;
     if vm.config.profile == Profile::VmappleArm64 {
         crate::ambrosia::image()?;
         trim_aux(vm)?;
@@ -1387,6 +1455,149 @@ mod tests {
             "{e}"
         );
         assert_eq!(floor, Ok(()));
+    }
+
+    /// A VM on Windows, `t`, whose settings name its GPU by the manifest `file` alone: under the
+    /// GPU's `name` where there is one, else by the path only, as `--gpu FILE.json` gives it.
+    fn vm_with_driver(env: &crate::testenv::Env, name: Option<&str>, file: &Path) -> (Vm, Host) {
+        let d = env.root.join("vms/t");
+        std::fs::create_dir_all(&d).unwrap();
+        let mut config = format!(
+            "name = \"t\"\nprofile = \"q35-x86_64\"\ncpus = 2\nmemory_mib = 4096\n\
+             disk = \"disk.qcow2\"\n[gpu]\ndriver_file = \"{}\"\n",
+            crate::testenv::toml_path(file)
+        );
+        if let Some(n) = name {
+            config.push_str(&format!("name = \"{n}\"\n"));
+        }
+        config.push_str(
+            "[q35]\nopencore = \"opencore.qcow2\"\nfirmware_code = \"OVMF_CODE.fd\"\n\
+             firmware_vars = \"OVMF_VARS.fd\"\n",
+        );
+        std::fs::write(d.join(crate::vm::CONFIG_FILE), config).unwrap();
+        let windows = Host {
+            os: Os::Windows,
+            arch: crate::host::Arch::X86_64,
+        };
+        (Vm::load(&d).unwrap(), windows)
+    }
+
+    fn intel(file: &Path) -> crate::gpu::GpuInfo {
+        crate::gpu::GpuInfo {
+            name: "Intel(R) UHD Graphics 630".into(),
+            vendor_id: 0x8086,
+            device_id: 0x3e9b,
+            kind: "integrated".into(),
+            driver_file: file.into(),
+            shares_driver: false,
+            shares_ids: false,
+            driver_id: 0,
+            past_manifest: false,
+            driver_version: 0,
+            driver_name: String::new(),
+            driver_info: String::new(),
+        }
+    }
+
+    /// A start of a VM whose GPU's manifest a driver update moved, as Windows moves an Intel
+    /// driver's to a DriverStore directory of another hash and removes the old one: the start
+    /// finds the GPU through the new manifest of the same file name, saves it in the VM's
+    /// settings, says so once, and QEMU's loader is limited to the new one, not to the path
+    /// that is gone.
+    #[test]
+    fn a_start_finds_its_gpus_moved_driver_and_saves_it() {
+        let env = crate::testenv::Env::new("refind-gpu");
+        let store = env.root.join("DriverStore");
+        let (old, new) = (
+            store.join("iigd_dch.inf_amd64_0a1b2c3d/igvk64.json"),
+            store.join("iigd_dch.inf_amd64_9f8e7d6c/igvk64.json"),
+        );
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::write(&new, "{}").unwrap();
+        let (mut vm, windows) = vm_with_driver(&env, Some("Intel(R) UHD Graphics 630"), &old);
+        let mut said = Vec::new();
+        let new_ = new.clone();
+        refind_gpu(
+            &mut vm,
+            windows,
+            &move || vec![vec![intel(&new_)]],
+            &mut |s| said.push(s.to_string()),
+        )
+        .unwrap();
+        assert_eq!(vm.config.gpu.driver_file.as_deref(), Some(new.as_path()));
+        assert_eq!(
+            Vm::load(&vm.dir).unwrap().config.gpu.driver_file.as_deref(),
+            Some(new.as_path()),
+            "saved"
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains(&new.display().to_string()) && said[0].contains("is gone"),
+            "{said:?}"
+        );
+        let inv = qemu::invocation(&vm, &crate::qemu::tests::ctx(windows)).unwrap();
+        let files: Vec<&str> = (inv.env.iter())
+            .filter(|(k, _)| k == "VK_DRIVER_FILES")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(files, [new.to_string_lossy()]);
+        // The next start finds it where it is, and says nothing.
+        let mut again = Vec::new();
+        let new_ = new.clone();
+        refind_gpu(
+            &mut vm,
+            windows,
+            &move || vec![vec![intel(&new_)]],
+            &mut |s| again.push(s.to_string()),
+        )
+        .unwrap();
+        assert!(again.is_empty(), "{again:?}");
+    }
+
+    /// A start of a VM whose GPU no driver offers now ends before QEMU runs, with one plain
+    /// message that names the GPU and how to pick another, not the loader's; one whose settings
+    /// name a manifest by its path alone, which is gone, names the path. Neither changes the
+    /// settings.
+    #[test]
+    fn a_start_whose_gpu_has_no_driver_now_says_so() {
+        let env = crate::testenv::Env::new("refind-gpu-gone");
+        let old = env
+            .root
+            .join("DriverStore/iigd_dch.inf_amd64_0a1b2c3d/igvk64.json");
+        let (mut vm, windows) = vm_with_driver(&env, Some("Intel(R) UHD Graphics 630"), &old);
+        let saved = std::fs::read(vm.dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        let e = refind_gpu(&mut vm, windows, &Vec::new, &mut |_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("Intel(R) UHD Graphics 630")
+                && e.contains("has no driver installed now")
+                && e.contains("reims-ctl set t --gpu"),
+            "{e}"
+        );
+        assert!(!e.contains("vkCreateInstance"), "{e}");
+        assert_eq!(
+            std::fs::read(vm.dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            saved
+        );
+        let (mut typed, _) = vm_with_driver(&env, None, &old);
+        let saved = std::fs::read(typed.dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        let e = refind_gpu(
+            &mut typed,
+            windows,
+            &|| panic!("nothing to look for"),
+            &mut |_| {},
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains(&old.display().to_string()) && e.contains("no longer there"),
+            "{e}"
+        );
+        assert_eq!(
+            std::fs::read(typed.dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            saved
+        );
     }
 
     /// A stop waits for QEMU to end after `quit` about twice the longest it was measured to take

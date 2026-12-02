@@ -42,6 +42,22 @@
 //! `MESA_VK_DEVICE_SELECT` itself (reims-vgpu-vulkan's `device_choice`), so IDs name the pick
 //! wherever the loader runs. A VM an older reims-ctl gave a GPU so, under a manifest whose probe
 //! now goes past it, is named by that GPU's IDs once ([`crate::migrate`], migration 6).
+//!
+//! **A VM's driver at its start.** The manifest a VM's settings name is a remembered answer, not
+//! the host's: a driver update can move it. On Windows a GPU driver's manifest is in the
+//! DriverStore, in a directory whose name carries a hash, which an update replaces, removing the
+//! old one: a user's VM named Intel's manifest there by its path, and after an update of the
+//! GPU's driver every start ended with "vkCreateInstance failed: Unable to find a Vulkan driver".
+//! A VM's settings get such a path from a reims-ctl before migration 5's, a pick
+//! by manifest (a CPU implementation, a GPU two drivers reach), `--gpu FILE.json`, or a copy of
+//! another VM's settings. So each start of a VM whose GPU is named by its manifest alone asks the
+//! host's manifests again, as the list does, before QEMU runs, and finds the GPU of its name and
+//! device ID through a manifest of the stored one's file name ([`refind`]): where the stored one
+//! is gone or offers it no more, the settings name the one that does, saved, and the start says
+//! so; where none does, the start ends there, naming the GPU and how to pick another
+//! ([`crate::runtime`], `refind_gpu`). A manifest given by its path and nothing else has nothing
+//! to find again by: a start ends where the file is gone. Migrations 5 and 6 match a manifest by
+//! its whole path, once, at an update; they do not see a path that moved.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -299,6 +315,55 @@ fn probe(exe: &std::path::Path, file: &std::path::Path) -> Vec<GpuInfo> {
         .collect()
 }
 
+/// Where the driver of a VM's GPU named by its manifest alone ([`crate::vm::Gpu::select`] none)
+/// is now, by [`refind`].
+#[derive(Debug, PartialEq)]
+pub enum Driver {
+    /// The stored manifest still offers the GPU.
+    Kept,
+    /// The stored manifest is gone or offers the GPU no more, and another of the same file name
+    /// offers it: as after a driver update on Windows, which puts the driver in a new directory
+    /// of the DriverStore, whose name carries a hash, and removes the old one.
+    Moved(PathBuf),
+    /// No manifest offers it.
+    Gone,
+}
+
+/// Where the driver of `g`, a VM's GPU named by its manifest ([`crate::vm::Gpu::driver_file`])
+/// and name with no IDs, is in what the host's manifests' `probes` found now (in the loader's
+/// order, [`probes`]): a GPU of `g`'s name and device ID (where it keeps one), through a manifest
+/// of the stored one's file name, the stored one first. The stored path is a remembered answer:
+/// the host's list says where the driver is (the module doc, "A VM's driver at its start").
+pub fn refind(g: &crate::vm::Gpu, probes: &[Vec<GpuInfo>]) -> Driver {
+    let (Some(file), Some(name)) = (&g.driver_file, &g.name) else {
+        return Driver::Kept;
+    };
+    // Windows' paths are the same file whatever their case and separators.
+    let fold = |p: &std::path::Path| {
+        let s = p.to_string_lossy();
+        if cfg!(windows) {
+            s.replace('/', "\\").to_lowercase()
+        } else {
+            s.into_owned()
+        }
+    };
+    let file_name = |p: &std::path::Path| p.file_name().map(|n| fold(std::path::Path::new(n)));
+    let offering: Vec<&GpuInfo> = (probes.iter().flatten())
+        .filter(|f| {
+            &f.name == name
+                && g.device_id.is_none_or(|id| id == f.device_id)
+                && file_name(&f.driver_file) == file_name(file)
+        })
+        .collect();
+    if offering.iter().any(|f| fold(&f.driver_file) == fold(file)) {
+        return Driver::Kept;
+    }
+    match offering.first() {
+        Some(f) => Driver::Moved(f.driver_file.clone()),
+        None => Driver::Gone,
+    }
+}
+
 /// `reims-ctl __vulkan-probe`: one JSON line per physical device the loader finds.
 #[cfg(any(target_os = "linux", windows))]
 pub fn probe_main() -> i32 {
@@ -389,6 +454,53 @@ mod tests {
             driver_name: String::new(),
             driver_info: String::new(),
         }
+    }
+
+    /// A VM's GPU named by its manifest alone finds its driver again by its name, device ID and
+    /// manifest's file name: where it is, kept; in another directory, as a driver update on
+    /// Windows moves it, moved; nowhere, gone. Another GPU of the manifest, or another manifest
+    /// for the same GPU, is not it.
+    #[test]
+    fn a_vm_finds_its_gpus_driver_again() {
+        let (old, new) = (
+            "/ds/iigd_dch.inf_amd64_0a1b/igvk64.json",
+            "/ds/iigd_dch.inf_amd64_9f8e/igvk64.json",
+        );
+        let uhd = "Intel(R) UHD Graphics 630";
+        let vm = crate::vm::Gpu {
+            driver_file: Some(old.into()),
+            device_id: None,
+            select: None,
+            name: Some(uhd.into()),
+        };
+        let nv = gpu(
+            "GTX 1650 Ti",
+            (0x10de, 0x1f95),
+            "discrete",
+            "/nv/nv-vk64.json",
+        );
+        let at = |file: &str| vec![gpu(uhd, (0x8086, 0x3e9b), "integrated", file)];
+        assert_eq!(refind(&vm, &[vec![nv.clone()], at(old)]), Driver::Kept);
+        assert_eq!(
+            refind(&vm, &[vec![nv.clone()], at(new)]),
+            Driver::Moved(new.into())
+        );
+        assert_eq!(refind(&vm, &[at(new), at(old)]), Driver::Kept);
+        assert_eq!(refind(&vm, &[vec![nv.clone()]]), Driver::Gone);
+        assert_eq!(refind(&vm, &[]), Driver::Gone);
+        // Another manifest's file name, or another device ID, is another driver or GPU.
+        assert_eq!(refind(&vm, &[at("/ds/x/igvk32.json")]), Driver::Gone);
+        let with_id = crate::vm::Gpu {
+            device_id: Some(0x3e92),
+            ..vm.clone()
+        };
+        assert_eq!(refind(&with_id, &[at(new)]), Driver::Gone);
+        // Nothing to find it by: as it is.
+        let typed = crate::vm::Gpu {
+            name: None,
+            ..vm.clone()
+        };
+        assert_eq!(refind(&typed, &[]), Driver::Kept);
     }
 
     /// RADV drives two GPUs, and AMDVLK reaches one of them too; NVIDIA's driver and lavapipe

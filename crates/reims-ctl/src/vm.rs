@@ -361,7 +361,8 @@ pub fn parse_resolution(s: &str) -> Result<(u32, u32)> {
 #[serde(default)]
 pub struct Gpu {
     /// The Vulkan driver's manifest (ICD JSON) that reaches the GPU. Where [`Gpu::select`] is
-    /// none, the loader is limited to it: `VK_DRIVER_FILES`.
+    /// none, the loader is limited to it: `VK_DRIVER_FILES`, and each start finds it again first
+    /// ([`crate::gpu`], "A VM's driver at its start"), as a driver update can move it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub driver_file: Option<PathBuf>,
     /// The GPU's PCI device ID, where its driver drives several GPUs: the loader keeps that GPU
