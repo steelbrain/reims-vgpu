@@ -408,8 +408,8 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
   itself a staging copy, beside the runtime's own line for the refusal.
 - **A failed picture's output holds what the driver wrote** where the driver writes the output
   itself: a picture decoded into its output's cache, and one the driver's video processing
-  copies there or into the pages, which on VA-API is issued right behind its decode and copies
-  the decode surface whatever the decode answers (the VA crate's `zero_copy.rs`), the rt
+  copies there or into the pages, which on VA-API is issued once its decode is done and copies
+  the decode surface whatever the decode answered (the VA crate's `zero_copy.rs`), the rt
   platform's references among them. So does a picture NVDEC answers failed (below). Where the
   runtime device's GPU or the CPU copies a picture, VA-API's last two ways, each waits for the
   decode first, and a failed picture is not copied: its output holds what it held before.
