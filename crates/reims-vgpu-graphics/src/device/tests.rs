@@ -692,20 +692,21 @@ fn get_displays_answers_the_screen_s_mode() {
     rig.start();
     let seqno = rig.send(get_displays());
     let bytes = rig.event().unwrap();
-    assert_eq!(bytes.len(), 72);
+    assert_eq!(bytes.len(), 88);
     let header = RgfxMsgHeader::read_from_prefix(&bytes).unwrap().0;
     assert_eq!(
         (header.r#type, header.size, header.seqno),
-        (RGFX_EVT_DISPLAYS, 72, seqno)
+        (RGFX_EVT_DISPLAYS, 88, seqno)
     );
     let words: Vec<u32> = bytes[16..]
         .chunks(4)
         .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
         .collect();
+    let n = NEVER_MHZ;
     assert_eq!(
         words,
         [
-            1, 0, 1, 0, 3, 1280, 800, NEVER_MHZ, 1120, 700, NEVER_MHZ, 960, 600, NEVER_MHZ
+            1, 0, 1, 0, 4, 1280, 800, n, 1120, 700, n, 992, 620, n, 960, 600, n, 0
         ]
     );
     assert_eq!(rig.interrupts.load(Ordering::SeqCst), 0, "not armed");
@@ -742,16 +743,17 @@ fn a_guest_that_took_display_scale_is_told_the_screen_s_scale() {
     let header = RgfxMsgHeader::read_from_prefix(&bytes).unwrap().0;
     assert_eq!(
         (header.r#type, header.size, header.seqno),
-        (RGFX_EVT_DISPLAYS, 80, seqno)
+        (RGFX_EVT_DISPLAYS, 96, seqno)
     );
-    let words: Vec<u32> = bytes[16..80]
+    let words: Vec<u32> = bytes[16..92]
         .chunks(4)
         .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
         .collect();
+    let n = NEVER_MHZ;
     assert_eq!(
         words,
         [
-            1, 0, 1, 0, 3, 240, 0, 1280, 800, NEVER_MHZ, 1120, 700, NEVER_MHZ, 960, 600, NEVER_MHZ
+            1, 0, 1, 0, 4, 240, 0, 1280, 800, n, 1120, 700, n, 992, 620, n, 960, 600, n
         ]
     );
 }

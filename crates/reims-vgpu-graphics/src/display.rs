@@ -103,12 +103,20 @@ pub fn offered_in_room(mode: Mode, count: u32) -> Mode {
 }
 
 /// The steps of a display's smaller modes, largest first: each a fraction of its first mode's
-/// width. They are the steps of the modes of its own ratio a Mac's panel lists below its native
-/// one: CoreGraphics lists the 3072 × 1920 panel of a MacBook Pro 16-inch (2019, macOS 26.7.1)
-/// at 2688 × 1680, 2304 × 1440, 1536 × 960, 1440 × 900, 1280 × 800 and 1152 × 720 below it
-/// (`CGDisplayCopyAllDisplayModes`, measured 2026-12-02). A display offers neither the
-/// 1650 × 1050 that panel lists too, of another ratio, nor the 3584 × 2240 above its native mode.
-const SMALLER_MODE_STEPS: [(u64, u64); 6] = [(7, 8), (3, 4), (1, 2), (15, 32), (5, 12), (3, 8)];
+/// width, so that a 3840 × 2160 screen is offered 3360 × 1890, 3008 × 1692, 2880 × 1620,
+/// 2560 × 1440, 1920 × 1080 and 1440 × 810 below its own. They come from two sources:
+/// - 7/8, 3/4, 1/2 and 3/8 are steps of the modes of its own ratio a Mac's built-in panel lists
+///   below its native one: CoreGraphics lists the 3072 × 1920 panel of a MacBook Pro 16-inch
+///   (2019, macOS 26.7.1) at 2688 × 1680, 2304 × 1440, 1536 × 960, 1440 × 900, 1280 × 800 and
+///   1152 × 720 below it (`CGDisplayCopyAllDisplayModes`, measured 2026-12-02);
+/// - 47/60 and 2/3 are the steps of 3008 × 1692 and 2560 × 1440, which a Mac lists for an
+///   external 3840 × 2160 screen, taken from a user's report and from what is known of that
+///   list; they were not read on a Mac of ours.
+///
+/// That panel's 15/32 and 5/12 (1440 × 900 and 1280 × 800) are left out as near twins of 1/2,
+/// and so are the 1650 × 1050 it lists, of another ratio, and the 3584 × 2240 above its native
+/// mode.
+const SMALLER_MODE_STEPS: [(u64, u64); 6] = [(7, 8), (47, 60), (3, 4), (2, 3), (1, 2), (3, 8)];
 
 /// The smallest smaller mode a display offers, its longer side then its shorter: the smallest a
 /// Mac takes for its desktop. On that MacBook Pro CoreGraphics lists 800 × 600 usable for the
@@ -407,32 +415,33 @@ mod tests {
             .collect()
     }
 
-    /// A screen of the Mac panel the steps were read from is offered that panel's own modes of
-    /// its ratio, its own first; a 4K screen its ratio at the same steps, from 3840 x 2160 down
+    /// A 4K screen is offered the modes a Mac lists for an external 4K screen, its own first; a
+    /// screen of the Mac panel four of the steps were read from is offered that panel's modes at
+    /// those steps, and two of the external screen's steps between them
     #[test]
     fn a_display_offers_its_screen_s_ratio_at_a_mac_s_steps() {
-        assert_eq!(
-            sizes(3072, 1920, 1),
-            [
-                (3072, 1920),
-                (2688, 1680),
-                (2304, 1440),
-                (1536, 960),
-                (1440, 900),
-                (1280, 800),
-                (1152, 720)
-            ]
-        );
         assert_eq!(
             sizes(3840, 2160, 1),
             [
                 (3840, 2160),
                 (3360, 1890),
+                (3008, 1692),
                 (2880, 1620),
+                (2560, 1440),
                 (1920, 1080),
-                (1792, 1008),
-                (1600, 900),
                 (1440, 810)
+            ]
+        );
+        assert_eq!(
+            sizes(3072, 1920, 1),
+            [
+                (3072, 1920),
+                (2688, 1680),
+                (2400, 1500),
+                (2304, 1440),
+                (2048, 1280),
+                (1536, 960),
+                (1152, 720)
             ]
         );
         assert_eq!(
@@ -440,9 +449,10 @@ mod tests {
             [
                 (2560, 1440),
                 (2240, 1260),
+                (2000, 1124),
                 (1920, 1080),
-                (1280, 720),
-                (1200, 674)
+                (1696, 954),
+                (1280, 720)
             ]
         );
     }
@@ -495,16 +505,23 @@ mod tests {
         assert_eq!(sizes(1001, 777, 1), [(1001, 777), (864, 670)]);
         assert_eq!(
             sizes(1080, 1920, 1),
-            [(1080, 1920), (944, 1678), (800, 1422)]
+            [
+                (1080, 1920),
+                (944, 1678),
+                (832, 1478),
+                (800, 1422),
+                (720, 1280)
+            ]
         );
         assert_eq!(
             sizes(1440, 2560, 1),
             [
                 (1440, 2560),
                 (1248, 2218),
+                (1120, 1990),
                 (1072, 1904),
-                (720, 1280),
-                (672, 1194)
+                (960, 1706),
+                (720, 1280)
             ]
         );
     }
@@ -514,12 +531,24 @@ mod tests {
     /// reaches the floor
     #[test]
     fn no_smaller_mode_is_below_the_floor() {
-        assert_eq!(sizes(1280, 800, 1), [(1280, 800), (1120, 700), (960, 600)]);
+        assert_eq!(
+            sizes(1280, 800, 1),
+            [(1280, 800), (1120, 700), (992, 620), (960, 600)]
+        );
         assert_eq!(
             sizes(1920, 1080, 1),
-            [(1920, 1080), (1680, 944), (1440, 810)]
+            [
+                (1920, 1080),
+                (1680, 944),
+                (1504, 846),
+                (1440, 810),
+                (1280, 720)
+            ]
         );
-        assert_eq!(sizes(1024, 768, 1), [(1024, 768), (896, 672)]);
+        assert_eq!(
+            sizes(1024, 768, 1),
+            [(1024, 768), (896, 672), (800, 600)]
+        );
         assert_eq!(sizes(800, 600, 1), [(800, 600)]);
         assert_eq!(sizes(640, 480, 1), [(640, 480)]);
         assert_eq!(sizes(0, 0, 1), [(0, 0)]);
@@ -536,23 +565,17 @@ mod tests {
             [
                 (5440, 3060),
                 (4752, 2672),
+                (4256, 2394),
                 (4080, 2294),
+                (3616, 2034),
                 (2720, 1530),
-                (2544, 1430),
-                (2256, 1268),
                 (2032, 1142)
             ]
         );
-        // 7168 x 7168 and 6144 x 6144 miss the room's 128 MiB.
+        // 7168 x 7168, 6416 x 6416 and 6144 x 6144 miss the room's 128 MiB.
         assert_eq!(
             sizes(8192, 8192, 1),
-            [
-                (8192, 8192),
-                (4096, 4096),
-                (3840, 3840),
-                (3408, 3408),
-                (3072, 3072)
-            ]
+            [(8192, 8192), (5456, 5456), (4096, 4096), (3072, 3072)]
         );
     }
 

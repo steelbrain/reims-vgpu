@@ -3554,18 +3554,23 @@ rate). 16 BGRA8 pixels are a 64-byte line of the GPU's memory: a guest surface
 of the mode's width over the guest's RAM, as the desktop's are, starts and ends
 each row on a line, which Intel's Vulkan driver needs to draw it in place (the
 window crate's `geometry`). After it come the smaller modes of its ratio at a
-Mac's steps, at the same rate: 7/8, 3/4, 1/2, 15/32, 5/12 and 3/8 of its width,
+Mac's steps, at the same rate: 7/8, 47/60, 3/4, 2/3, 1/2 and 3/8 of its width,
 rounded down to a multiple of 16, each with the first mode's ratio of that
 width rounded down to even, none below 800 × 600, and only those whose scanout
 fits the display's room, at most eight modes in all
-(`crates/reims-vgpu-graphics/src/display.rs`, `offered_modes`). The steps are
-those of the modes of its own ratio a Mac's panel lists below its native one:
-CoreGraphics lists a MacBook Pro 16-inch's (2019, macOS 26.7.1) 3072 × 1920
-panel at 2688 × 1680, 2304 × 1440, 1536 × 960, 1440 × 900, 1280 × 800 and
-1152 × 720 below it, beside a 1650 × 1050 of another ratio, and 800 × 600 is
-the smallest it takes for the desktop (840 × 524 and 640 × 480 not; measured
-2026-12-02). A 3840 × 2160 window is offered 3360 × 1890, 2880 × 1620,
-1920 × 1080, 1792 × 1008, 1600 × 900 and 1440 × 810 after its own. The display
+(`crates/reims-vgpu-graphics/src/display.rs`, `offered_modes`). Four of the
+steps, 7/8, 3/4, 1/2 and 3/8, are those of the modes of its own ratio a Mac's
+built-in panel lists below its native one: CoreGraphics lists a MacBook Pro
+16-inch's (2019, macOS 26.7.1) 3072 × 1920 panel at 2688 × 1680,
+2304 × 1440, 1536 × 960, 1440 × 900, 1280 × 800 and 1152 × 720 below it,
+beside a 1650 × 1050 of another ratio, and 800 × 600 is the smallest it takes
+for the desktop (840 × 524 and 640 × 480 not; measured 2026-12-02). Its 15/32
+and 5/12 are left out as near twins of 1/2. The other two, 47/60 and 2/3, are
+the steps of the 3008 × 1692 and 2560 × 1440 a Mac lists for an external
+3840 × 2160 screen, taken from a user's report and from what is known of that
+list, not read on a Mac of ours. A 3840 × 2160 window is offered 3360 × 1890,
+3008 × 1692, 2880 × 1620, 2560 × 1440, 1920 × 1080 and 1440 × 810 after its
+own. The display
 record's mode count is the mode records that follow it. The guest is told the
 first mode's changes (`DISPLAY_CHANGED`), which the smaller modes follow; the
 kexts name the first mode the display's native and default one, and its EDID

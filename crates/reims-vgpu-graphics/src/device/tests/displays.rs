@@ -191,11 +191,12 @@ fn a_guest_that_did_not_take_multi_display_sees_display_0_alone() {
     rig.start();
     rig.send(get_displays());
     let bytes = rig.event().unwrap();
-    assert_eq!(bytes.len(), 72);
+    assert_eq!(bytes.len(), 88);
+    let n = NEVER_MHZ;
     assert_eq!(
         words(&bytes),
         [
-            1, 0, 1, 0, 3, 1280, 800, NEVER_MHZ, 1120, 700, NEVER_MHZ, 960, 600, NEVER_MHZ
+            1, 0, 1, 0, 4, 1280, 800, n, 1120, 700, n, 992, 620, n, 960, 600, n, 0
         ]
     );
     let room = scanout_room(3);
@@ -269,15 +270,17 @@ fn a_guest_that_took_multi_display_is_told_every_display_s_own_mode() {
     rig.start();
     rig.send(get_displays());
     let bytes = rig.event().unwrap();
-    assert_eq!(bytes.len(), 200);
+    assert_eq!(bytes.len(), 248);
     let n = NEVER_MHZ;
+    let m = 60_000;
     assert_eq!(
         words(&bytes),
         [
             3, //
-            0, 1, 0, 3, 1280, 800, n, 1120, 700, n, 960, 600, n, //
-            1, 1, 0, 3, 1920, 1080, 60_000, 1680, 944, 60_000, 1440, 810, 60_000, //
-            2, 1, 0, 5, 2560, 1440, n, 2240, 1260, n, 1920, 1080, n, 1280, 720, n, 1200, 674, n,
+            0, 1, 0, 4, 1280, 800, n, 1120, 700, n, 992, 620, n, 960, 600, n, //
+            1, 1, 0, 5, 1920, 1080, m, 1680, 944, m, 1504, 846, m, 1440, 810, m, 1280, 720, m, //
+            2, 1, 0, 6, 2560, 1440, n, 2240, 1260, n, 2000, 1124, n, 1920, 1080, n, 1696, 954, n, //
+            1280, 720, n,
         ]
     );
 }
@@ -507,8 +510,8 @@ fn a_display_offers_the_largest_mode_its_room_holds() {
     four.start();
     four.send(get_displays());
     let words = words(&four.event().unwrap());
-    assert_eq!(words[4..8], [3, 1280, 800, NEVER_MHZ]);
-    assert_eq!(words[17..21], [7, 3840, 2160, NEVER_MHZ]);
+    assert_eq!(words[4..8], [4, 1280, 800, NEVER_MHZ]);
+    assert_eq!(words[20..24], [7, 3840, 2160, NEVER_MHZ]);
 }
 
 /// Each display's `VBLANK`s and `DISPLAY_CHANGED` carry its id, its `VBLANK`s on while the guest

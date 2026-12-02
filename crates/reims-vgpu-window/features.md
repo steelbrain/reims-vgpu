@@ -146,13 +146,15 @@ Unset or unparsable values give the defaults below.
   never brought its display up, HiDPI or not.
   `test: geometry::a_drawable_offers_a_mode_a_multiple_of_16_wide_drawn_unscaled`
 - After that mode, which it prefers, that guest is offered the smaller modes
-  of its ratio at a Mac's steps: 7/8, 3/4, 1/2, 15/32, 5/12 and 3/8 of its
-  width, the modes of its own ratio a MacBook Pro 16-inch (2019) lists below
-  its 3072 × 1920 panel's, each rounded down to a multiple of 16 pixels wide
-  and its height to even, none below 800 × 600 (the smallest that Mac lists
-  for its desktop), at most eight modes in all, every one at the screen's
-  refresh rate. A 3840 × 2160 window is offered 3360 × 1890, 2880 × 1620,
-  1920 × 1080, 1792 × 1008, 1600 × 900 and 1440 × 810 after its own. At a
+  of its ratio at a Mac's steps: 7/8, 47/60, 3/4, 2/3, 1/2 and 3/8 of its
+  width (7/8, 3/4, 1/2 and 3/8 as a MacBook Pro 16-inch (2019) lists below
+  its 3072 × 1920 panel's; 47/60 and 2/3 as a Mac lists for an external 4K
+  screen, from a user's report, not read on a Mac of ours), each rounded
+  down to a multiple of 16 pixels wide and its height to even, none below
+  800 × 600 (the smallest that Mac lists for its desktop), at most eight
+  modes in all, every one at the screen's refresh rate. A 3840 × 2160
+  window is offered 3360 × 1890, 3008 × 1692, 2880 × 1620, 2560 × 1440,
+  1920 × 1080 and 1440 × 810 after its own. At a
   smaller mode the window keeps its size, and the guest's frame is drawn
   scaled to fill it, filtered linearly: a mode whose height is less than
   two rows from the window's ratio fills the window, stretched by less than
