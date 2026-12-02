@@ -3219,7 +3219,11 @@ mod tests {
             presents.after(&command_buffer);
             command_buffer.commit(OnFault::Die).unwrap();
             assert!(log.sels_since(mark).contains(&"commit"));
-            assert_eq!(refused(), before + 1, "{at} {colored} {scanout:?}: the next frame");
+            assert_eq!(
+                refused(),
+                before + 1,
+                "{at} {colored} {scanout:?}: the next frame"
+            );
         }
     }
 
@@ -3818,7 +3822,7 @@ mod tests {
         };
         let read = |draw: &ScanoutDraw<P>| -> Vec<u8> {
             let target = new_texture(80, 0x1 | 0x4);
-            let (command_buffer, hold) = drawn_shown(&draw, &target, whole).unwrap();
+            let (command_buffer, hold) = drawn_shown(draw, &target, whole).unwrap();
             command_buffer.commit(OnFault::Die).unwrap();
             command_buffer.wait_until_completed(OnFault::Die).unwrap();
             drop(hold);

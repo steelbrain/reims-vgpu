@@ -6513,7 +6513,10 @@ pub(super) mod tests {
             views.host_pages(&again).len(),
             usize::try_from(ram / GUEST_PAGE).unwrap()
         );
-        assert_eq!(views.host_runs(&again), [host..host + ram]);
+        assert_eq!(
+            views.host_runs(&again),
+            std::slice::from_ref(&(host..host + ram))
+        );
     }
 
     /// A run of a `SURFACE_PAGES` near 2^63 bytes long from the RAM's first page is walked only
@@ -6540,6 +6543,6 @@ pub(super) mod tests {
             std::mem::forget(r);
             panic!("the walk of a run near 2^63 bytes did not end in 10 s");
         };
-        assert_eq!(walked, [host..host + ram]);
+        assert_eq!(walked, std::slice::from_ref(&(host..host + ram)));
     }
 }
