@@ -6124,7 +6124,8 @@ fn a_driver_that_goes_on_after_version_is_not_told() {
     assert_eq!(left(), 0);
     // A write after the read counts as going on as well, and so does a doorbell.
     read(RGFX_REG_VERSION);
-    rig.device.mmio_write(RGFX_REG_GUEST_BUNDLE.into(), RGFX_GUEST_BUNDLE_OURS);
+    rig.device
+        .mmio_write(RGFX_REG_GUEST_BUNDLE.into(), RGFX_GUEST_BUNDLE_OURS);
     read(RGFX_REG_VERSION);
     rig.device
         .mmio_write_taking(RGFX_REG_DOORBELL.into(), RGFX_CONTROL_RING_ID);
@@ -6144,8 +6145,7 @@ fn guest_bundle_tells_the_host_what_the_accelerator_found() {
     let host = DriversHost::default();
     let rig = Rig::with_host(Box::new(host.clone()));
     let write = |value: u32| {
-        rig.device
-            .mmio_write(RGFX_REG_GUEST_BUNDLE.into(), value);
+        rig.device.mmio_write(RGFX_REG_GUEST_BUNDLE.into(), value);
     };
     write(
         RGFX_GUEST_BUNDLE_OTHER_VERSION

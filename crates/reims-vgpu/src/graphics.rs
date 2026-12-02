@@ -184,9 +184,9 @@ mod device_info;
 #[cfg(windows)]
 mod drawn;
 mod fault_walk;
-mod guest_drivers;
 #[cfg(any(target_os = "linux", test))]
 mod gather;
+mod guest_drivers;
 #[cfg(target_os = "linux")]
 mod nvidia;
 mod present;

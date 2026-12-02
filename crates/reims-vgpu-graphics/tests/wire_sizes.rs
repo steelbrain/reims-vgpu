@@ -83,7 +83,11 @@ fn the_layout_table_names_each_register_of_the_header_once() {
         .filter_map(|l| l.strip_prefix("#define RGFX_REG_"))
         .filter_map(|l| l.split_whitespace().next())
         .collect();
-    assert!(defined.len() >= 20, "only {} registers found", defined.len());
+    assert!(
+        defined.len() >= 20,
+        "only {} registers found",
+        defined.len()
+    );
     let table = table();
     let rows = registers(&table);
     let named: BTreeSet<&str> = rows

@@ -191,7 +191,10 @@ mod tests {
             0,
         ))
         .unwrap();
-        assert!(other.starts_with(BUNDLE) && other.ends_with('\n'), "{other}");
+        assert!(
+            other.starts_with(BUNDLE) && other.ends_with('\n'),
+            "{other}"
+        );
         assert!(
             other.contains("wire version 2, and its graphics driver and this host speak 3")
                 && other.contains("an RgfxGate older than the graphics driver ran"),
@@ -212,14 +215,17 @@ mod tests {
             0,
         ))
         .unwrap();
-        assert!(late.contains("gave up waiting for the Data volume"), "{late}");
+        assert!(
+            late.contains("gave up waiting for the Data volume"),
+            "{late}"
+        );
         let none = bundle_line(bundle(RGFX_GUEST_BUNDLE_ABSENT, 0, RGFX_GATE_NONE, 0)).unwrap();
         assert!(
             none.contains("no Metal bundle") && none.contains("none ran"),
             "{none}"
         );
-        let busy = bundle_line(bundle(RGFX_GUEST_BUNDLE_GATE_BUSY, 0, RGFX_GATE_RUNNING, 0))
-            .unwrap();
+        let busy =
+            bundle_line(bundle(RGFX_GUEST_BUNDLE_GATE_BUSY, 0, RGFX_GATE_RUNNING, 0)).unwrap();
         assert!(busy.contains("had not ended"), "{busy}");
         // The installer and Recovery: no line, whatever was found.
         assert_eq!(
