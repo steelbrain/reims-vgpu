@@ -316,6 +316,25 @@ impl ReadBack<'_> {
     /// which may be fewer than their `bytes_per_row`: what lies past them in a row (another
     /// texture's bytes, inside a larger plane) is left as it was.
     pub fn copy_into(&self, y: PlaneRows<'_>, uv: PlaneRows<'_>) -> Result<(), Error> {
+        self.copy_rows_into(y, uv, self.frame.rect.height)
+            .map(|_| ())
+    }
+
+    /// [`ReadBack::copy_into`], its rows running on past the crop's last as far as the decoded
+    /// (coded) picture holds them, within the planes' rows: planes laid out for the coded
+    /// picture's rows (1088 of a 1080-row crop's) take those below the crop too, as
+    /// [`Frame::write_to_guest`] writes them into a buffer that holds them. Answers the luma rows
+    /// it wrote, from the crop's first; the chroma's are half as many, rounded up.
+    pub fn copy_coded_into(&self, y: PlaneRows<'_>, uv: PlaneRows<'_>) -> Result<u32, Error> {
+        let frame = self.frame;
+        let coded = frame.coded_size.1.min(frame.surface.size().1);
+        let rows = coded.saturating_sub(frame.rect.y).max(frame.rect.height);
+        self.copy_rows_into(y, uv, rows)
+    }
+
+    /// [`ReadBack::copy_into`] of `rows` rows from the crop's first, within the planes' rows;
+    /// answers the luma rows it wrote.
+    fn copy_rows_into(&self, y: PlaneRows<'_>, uv: PlaneRows<'_>, rows: u32) -> Result<u32, Error> {
         let frame = self.frame;
         let format = frame.surface.format();
         let narrows = frame.copy_converts();
@@ -334,22 +353,24 @@ impl ReadBack<'_> {
                 .width
                 .min(fit(y.row_bytes.min(y.bytes_per_row)))
                 .min(chroma_columns.max(1)),
-            height: (frame.rect.height)
+            height: rows
                 .min(u32::try_from(y.rows).unwrap_or(u32::MAX))
                 .min(u32::try_from(uv.rows).unwrap_or(u32::MAX).saturating_mul(2)),
             ..frame.rect
         };
         if narrows {
-            return self.copy_narrowed(format, rect, y, uv);
+            self.copy_narrowed(format, rect, y, uv)?;
+        } else {
+            self.copy_rect(
+                format,
+                rect,
+                y.bytes,
+                y.bytes_per_row,
+                uv.bytes,
+                uv.bytes_per_row,
+            )?;
         }
-        self.copy_rect(
-            format,
-            rect,
-            y.bytes,
-            y.bytes_per_row,
-            uv.bytes,
-            uv.bytes_per_row,
-        )
+        Ok(rect.height)
     }
 
     /// Copies a packed frame ([`Frame::is_packed`]: the range extensions' 4:2:2 and 4:4:4),

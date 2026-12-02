@@ -647,6 +647,30 @@ fn an_in_place_layout_holds_the_crop_s_even_rows_and_columns() {
     assert!(in_place_layout(luma, chroma, 12).is_err());
 }
 
+/// A picture whose crop fills its planes lands in place with the coded rows the planes hold
+/// below the crop too ([`Place::coded`]): 1080p NV12 in a surface holding the coded 1088 rows
+/// (544 chroma) is laid out 1088 rows tall, which the video processing writes as far as the
+/// decoded picture holds them, as a Mac's decoder writes its coded picture into its surface;
+/// planes that hold no more rows than the crop's are laid out as without it: the crop's even
+/// width and height within the rows and columns they hold.
+#[test]
+fn a_coded_layout_holds_the_rows_the_planes_hold_below_the_crop() {
+    let luma = place(4096, 2048, 1920, 1920, 1080, 1088);
+    let chroma = place(4096 + 2048 * 1088, 2048, 1920, 960, 540, 544);
+    let layout = in_place_layout(luma.coded(), chroma.coded(), 8).unwrap();
+    assert_eq!((layout.width, layout.height), (1920, 1088));
+    assert_eq!(
+        (layout.planes[0].height, layout.planes[1].height),
+        (1088, 544)
+    );
+    let luma = place(0, 1536, 1284, 641, 361, 361);
+    let chroma = place(1536 * 361, 1536, 1284, 321, 181, 181);
+    let layout = in_place_layout(luma.coded(), chroma.coded(), 10).unwrap();
+    assert_eq!((layout.width, layout.height), (642, 361));
+    let crop = in_place_layout(luma, chroma, 10).unwrap();
+    assert_eq!((crop.width, crop.height), (layout.width, layout.height));
+}
+
 /// References are kept apart (the rt platform's rules): a reference picture is given no cache to
 /// be decoded into, and a picture no later one predicts from is. A session counts each picture by
 /// its role, and the references it kept apart, in the line it logs at its end, and logs none where
@@ -789,9 +813,11 @@ fn the_rt_platforms_va_api_arm_answers_the_drivers_decoders_and_encoders() {
 /// buffer the platform made as a dma-buf device cache
 /// (`new_dma_buf_buffer_of_length_padding_unobserved`), through the cache's memory as the arm
 /// hands it ([`CacheBytes`], [`in_place_layout`]), as a picture lands in its output's cache where
-/// the driver's check refused to decode it there, is the CPU's copy of the same picture, read back by a blit once the platform was told what the
-/// driver wrote (`Buffer::external_write_done`): each plane's rows of the crop byte for byte, and
-/// every byte before the planes, past each row's even width and past the planes' even rows as the
+/// the driver's check refused to decode it there, is the CPU's copy of the same picture, read back
+/// by a blit once the platform was told what the driver wrote (`Buffer::external_write_done`):
+/// each plane's rows of the crop byte for byte, and the coded rows below them that the plane
+/// holds, its rows rounded up to 16 ([`Place::coded`], `ReadBack::copy_coded_into`), and every
+/// byte before the planes, past each row's even width and past the rows the picture holds as the
 /// runtime's fill left it. The first [`PICTURES`] pictures of each H.264 and HEVC stream in
 /// `RVG_VA_STREAMS`'s directories, 8 and 10 bits; the planes' rows a multiple of 256 bytes, each
 /// plane on 256 bytes of the cache's memory and the chroma plane past a gap, as the device lays a
@@ -843,9 +869,10 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
             let (even_w, even_h) = (width.next_multiple_of(2), height.next_multiple_of(2));
             let (luma_bytes, chroma_bytes) = (width * sample, width.div_ceil(2) * 2 * sample);
             let pitch = (even_w * sample).next_multiple_of(TARGET_ALIGNMENT);
-            let chroma_rows = height.div_ceil(2);
-            let (luma_at, chroma_at) = (0, (pitch * even_h).next_multiple_of(PAGE));
-            let len = (chroma_at + pitch * even_h / 2).next_multiple_of(PAGE);
+            // The rows the planes hold, the coded rows below the crop among them.
+            let held = height.next_multiple_of(16);
+            let (luma_at, chroma_at) = (0, (pitch * held).next_multiple_of(PAGE));
+            let len = (chroma_at + pitch * held / 2).next_multiple_of(PAGE);
             let cache = (device.new_dma_buf_buffer_of_length_padding_unobserved(
                 OnFault::Return,
                 len,
@@ -877,17 +904,25 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
                 }),
                 identity: life.identity(),
             };
-            let place = |offset: u64, row_bytes: u64, w: u64, h: u64| Place {
-                offset,
-                bytes_per_row: pitch,
-                row_bytes,
-                width: w,
-                height: h,
-                rows_held: h.next_multiple_of(2),
+            let place = |offset: u64, row_bytes: u64, w: u64, (h, rows_held): (u64, u64)| {
+                Place {
+                    offset,
+                    bytes_per_row: pitch,
+                    row_bytes,
+                    width: w,
+                    height: h,
+                    rows_held,
+                }
+                .coded()
             };
             let layout = in_place_layout(
-                place(luma_at, even_w * sample, width, height),
-                place(chroma_at, even_w * sample, width.div_ceil(2), even_h / 2),
+                place(luma_at, even_w * sample, width, (height, held)),
+                place(
+                    chroma_at,
+                    even_w * sample,
+                    width.div_ceil(2),
+                    (even_h / 2, held / 2),
+                ),
                 frame.bit_depth(),
             )
             .expect("a layout");
@@ -916,9 +951,9 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
             let mut cpu = vec![UNTOUCHED; usize_of(len)];
             let (y, uv) = cpu.split_at_mut(usize_of(chroma_at));
             (frame.read_back().expect("the read back"))
-                .copy_into(
-                    plane_rows(&mut y[usize_of(luma_at)..], pitch, height, luma_bytes),
-                    plane_rows(uv, pitch, chroma_rows, chroma_bytes),
+                .copy_coded_into(
+                    plane_rows(&mut y[usize_of(luma_at)..], pitch, held, luma_bytes),
+                    plane_rows(uv, pitch, held / 2, chroma_bytes),
                 )
                 .expect("the CPU's copy");
             // SAFETY: the read-back buffer's `len` bytes, which the blit finished writing
@@ -926,27 +961,16 @@ fn a_picture_written_into_a_dma_buf_cache_by_video_processing_is_the_cpus_copy()
             let gpu = unsafe {
                 std::slice::from_raw_parts(back.contents().as_ptr::<u8>(), usize_of(len))
             };
-            // The bytes the run may write past the crop: each row's samples to the even
-            // width, and the even height's last row.
-            let (luma_even, chroma_even) = (even_w * sample, even_w * sample);
+            // The bytes the run may write past the CPU's copy: each luma row's samples past the
+            // crop's to the even width (a chroma row's crop is its even width already), in the
+            // rows both write, which the coded picture and the rows held bound alike.
+            let luma_even = even_w * sample;
             let past_crop = |i: u64| {
-                let in_plane = |at: u64, rows: u64, even_rows: u64, crop: u64, even: u64| {
-                    let Some(from) = i.checked_sub(at) else {
-                        return false;
-                    };
-                    let (row, column) = (from / pitch, from % pitch);
-                    row < even_rows
-                        && ((row < rows && column >= crop && column < even)
-                            || (row >= rows && column < even))
+                let Some(from) = i.checked_sub(luma_at).filter(|_| i < chroma_at) else {
+                    return false;
                 };
-                in_plane(luma_at, height, even_h, luma_bytes, luma_even)
-                    || in_plane(
-                        chroma_at,
-                        chroma_rows,
-                        even_h / 2,
-                        chroma_bytes,
-                        chroma_even,
-                    )
+                let (row, column) = (from / pitch, from % pitch);
+                row < held && column >= luma_bytes && column < luma_even
             };
             let first = (0..gpu.len()).find(|&i| gpu[i] != cpu[i] && !past_crop(i.to_u64()));
             if let Some(first) = first {

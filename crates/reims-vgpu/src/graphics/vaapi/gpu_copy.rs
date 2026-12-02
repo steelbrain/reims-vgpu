@@ -8,13 +8,14 @@
 //! - **The scratch** is a buffer of the session's in a dma-buf block of its own
 //!   (`new_dma_buf_buffer_of_length_padding_unobserved`), the platform's, made at the session's
 //!   first picture and made again for a picture of another size: the picture's luma plane from
-//!   its first byte and its chroma plane right after the luma's rows, at one pitch, the even
-//!   width's bytes rounded up to 256 (`TARGET_ALIGNMENT`), as the arm's dma-buf caches lie where
-//!   the driver writes them in place. It is made as zeros, waited for, before the driver first
-//!   writes it, so that the platform's fill of a new buffer's zeros, ahead of its next command
-//!   buffer, comes before that write. No guest message names it and no guest maps it: it holds
-//!   what the driver wrote of the session's last picture, and the host reads nothing of it but
-//!   the rows the kernel copies.
+//!   its first byte and its chroma plane right after the luma's rows, the crop's and the coded
+//!   rows below it that the output's luma plane holds as far as the decoded picture has them, at
+//!   one pitch, the even width's bytes rounded up to 256 (`TARGET_ALIGNMENT`), as the arm's
+//!   dma-buf caches lie where the driver writes them in place. It is made as zeros, waited for,
+//!   before the driver first writes it, so that the platform's fill of a new buffer's zeros,
+//!   ahead of its next command buffer, comes before that write. No guest message names it and no
+//!   guest maps it: it holds what the driver wrote of the session's last picture, and the host
+//!   reads nothing of it but the rows the kernel copies.
 //! - **A picture** is written into the scratch by the driver's video processing (the VA crate's
 //!   `Frame::write_to_guest`, as the first way writes a cache, through the scratch's memory as
 //!   [`CacheBytes`]), acquired (`Buffer::external_write_done`), then copied by the platform
@@ -23,11 +24,12 @@
 //!   row that ends inside it, a plane with no margin (`unit` 0): that word takes the row's bytes
 //!   and keeps the others, by an atomic AND and OR (an NV12 picture 1366 or 854 wide, whose rows
 //!   are 2 bytes past a word). Each plane's rows of the crop the CPU's copy writes
-//!   (`ReadBack::copy_into`) are copied into the plane's cache at its own first byte and pitch,
-//!   and nothing else of the cache; then the copy is waited for. A picture is copied so only
-//!   where that crop fills the planes' rows, every byte of them that the CPU's copy and its
-//!   staging's copy into the cache write, a blit of each row's bytes: so the cache holds the same
-//!   bytes either way.
+//!   (`ReadBack::copy_into`), and below them the coded rows the plane holds that the scratch
+//!   has, as the CPU's copy of a coded picture writes them (`ReadBack::copy_coded_into`), are
+//!   copied into the plane's cache at its own first byte and pitch, and nothing else of the
+//!   cache; then the copy is waited for. A picture is copied so only where that crop fills the
+//!   planes' rows, every byte of them that the CPU's copy and its staging's copy into the cache
+//!   write, a blit of each row's bytes: so the cache holds the same bytes either way.
 //! - **Refusals** ([`DeviceWrite::Declined`]) come before anything is written into the cache, and
 //!   the picture is copied by the CPU: a plane in the guest's pages or in its cache's surface, a
 //!   crop that does not fill the planes' rows, a first byte or pitch off a 32-bit word, a last
@@ -39,7 +41,7 @@
 //!   and the next picture's copy makes one again. A copy that failed once submitted is an error,
 //!   and its scratch is kept out of use while the session lives, as the GPU may read it still.
 //!
-//! Each picture copied is counted ([`COPIED_CODE`]), with the KiB of its planes' crop
+//! Each picture copied is counted ([`COPIED_CODE`]), with the KiB of its planes' rows copied
 //! ([`COPIED_KIB_CODE`]): a GPU pass a picture that a Mac, whose decoder writes the guest's
 //! surface, does not make. Each session logs at its end how many pictures went this way, and the
 //! time from the driver's write to the copy's end.
@@ -72,7 +74,7 @@ use super::{CacheBytes, CacheMemory, CacheOf, GpuCopier, NAME, Place, STORAGE_PR
 /// doc), counted per picture.
 pub(crate) const COPIED_CODE: &str = "video-pictures-gpu-copied";
 
-/// The code of the KiB of the planes' crops the GPU copied (the module doc), counted per picture.
+/// The code of the KiB of the planes' rows the GPU copied (the module doc), counted per picture.
 pub(crate) const COPIED_KIB_CODE: &str = "video-gpu-copied-kib";
 
 /// How the scratch of a picture lies (module doc): its even width and height, the bytes of a
@@ -135,10 +137,11 @@ impl ScratchLayout {
 
 /// The dispatches that copy a picture of `size` (its crop's luma samples), lying in a scratch
 /// laid out as `scratch`, into `outputs`, its luma and chroma planes (module doc): each plane's
-/// rows of the crop the CPU's copy writes, bound from the scratch's plane and the output plane's
-/// first bytes, with no margin, so that a row's last word keeps the bytes past the row. `Err`
-/// says why none is made: a crop that does not fill the planes' rows, a plane's first byte or
-/// pitch off a word, or a last row whose last word ends past the plane's buffer.
+/// rows of the crop the CPU's copy writes, and below them the coded rows the scratch holds, as
+/// many as the plane holds ([`Source::rows_held`]), bound from the scratch's plane and the output
+/// plane's first bytes, with no margin, so that a row's last word keeps the bytes past the row.
+/// `Err` says why none is made: a crop that does not fill the planes' rows, a plane's first byte
+/// or pitch off a word, or a last row whose last word ends past the plane's buffer.
 fn plane_copies(
     scratch: ScratchLayout,
     (width, height): (u64, u64),
@@ -165,7 +168,7 @@ fn plane_copies(
     let narrow = |v: u64, what: &str| u32::try_from(v).map_err(|_| format!("{what} of {v}"));
     let plane = |output: Source,
                  (row_bytes, rows): (u64, u64),
-                 from: u64,
+                 (from, scratch_rows): (u64, u64),
                  which: &str|
      -> Result<PlaneFill, String> {
         if row_bytes != output.row_bytes || rows != output.height || rows == 0 {
@@ -175,6 +178,8 @@ fn plane_copies(
                 output.height, output.row_bytes
             ));
         }
+        // The coded rows below the crop that the scratch and the plane both hold.
+        let rows = output.rows_held.min(scratch_rows).max(rows);
         if !output.offset.is_multiple_of(4) || !output.bytes_per_row.is_multiple_of(4) {
             return Err(format!(
                 "a {which} plane at byte {} of rows {} apart: not on words",
@@ -211,12 +216,17 @@ fn plane_copies(
         })
     };
     Ok([
-        plane(luma, crop[0], 0, "luma")?,
-        plane(chroma, crop[1], scratch.chroma_at, "chroma")?,
+        plane(luma, crop[0], (0, scratch.height), "luma")?,
+        plane(
+            chroma,
+            crop[1],
+            (scratch.chroma_at, scratch.height / 2),
+            "chroma",
+        )?,
     ])
 }
 
-/// The KiB of a copy's planes' crop.
+/// The KiB of a copy's planes' rows.
 fn copied_kib(fills: &[PlaneFill; 2]) -> u64 {
     let bytes: u64 = (fills.iter())
         .map(|fill| u64::from(fill.plane.row_bytes) * u64::from(fill.plane.rows))
@@ -291,7 +301,13 @@ impl<P: Platform> GpuCopier<P> for ScratchCopier<P> {
             return declined("a plane in the guest's pages");
         }
         let bit_depth = frame.bit_depth();
-        let layout = match ScratchLayout::of(frame.width(), frame.height(), bit_depth) {
+        // The scratch takes the picture's crop, and the coded rows below it that the luma plane
+        // holds, as far as the decoded picture has them.
+        let (_, crop_y) = frame.crop_origin();
+        let coded = frame.coded_size().1.saturating_sub(crop_y);
+        let held = u32::try_from(luma.rows_held).unwrap_or(u32::MAX);
+        let rows = held.min(coded).max(frame.height());
+        let layout = match ScratchLayout::of(frame.width(), rows, bit_depth) {
             Ok(layout) => layout,
             Err(why) => return declined(&why),
         };

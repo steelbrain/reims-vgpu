@@ -701,6 +701,7 @@ impl<P: Platform> Stage<P> {
         let staged = Staged {
             luma: luma_len.map(|_| 0),
             chroma: chroma_len.map(|_| chroma_at),
+            rows: [0; 2],
         };
         self.copy_with_caches(luma, chroma, staged, false)?;
         Ok(staged)

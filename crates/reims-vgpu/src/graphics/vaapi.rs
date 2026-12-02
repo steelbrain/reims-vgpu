@@ -52,7 +52,10 @@
 //!      multiple of, and in whole rows where it writes them so. A picture written into a cache is
 //!      acquired as a decode into it is (`Buffer::external_write_done`, or the cache's surface's
 //!      `SurfaceMemory::external_writes_done`). The run writes the planes' whole even width and
-//!      height within the coded picture, which [`layout`] tells the guest to make room for.
+//!      height within the coded picture, which [`layout`] tells the guest to make room for, and
+//!      where the planes' crop is no taller than the picture's, the coded rows below it that the
+//!      planes hold ([`Place::coded`]: 1088 of a 1080-row crop's), as a Mac's decoder writes its
+//!      coded picture into its surface.
 //!      CoreVideo's planes, 32 bytes into their pages, are written so by no driver: radeonsi
 //!      imports planes 256 bytes apart alone, iHD writes its luma plane only at its dma-buf's
 //!      first byte and its chroma plane only whole rows after it (`docs/video/bugs.md`, U26). A
@@ -62,17 +65,19 @@
 //!      buffer keeps CoreVideo's layout, its luma plane off its dma-buf's first byte, which iHD's
 //!      run declines.
 //!   2. **By the device's GPU** ([`GpuCopies`]): each plane copied into the plane's buffer at its
-//!      own rows and offset, the crop alone as the CPU's copy writes it, where the open made a
-//!      copier. On Linux the rt platform's copier (`gpu_copy`) takes planes in device caches
-//!      outside their surfaces: the driver's video processing writes the picture into a scratch
-//!      of the session's that lies as its imports must, and the GPU copies the crop from it into
-//!      the cache, so that a cache whose layout the driver's import refuses (CoreVideo's planes
-//!      32 bytes into their memory, rows narrower than the driver's pitch) is still written on
-//!      the GPU; it declines a plane in the guest's pages. On Windows the rt platform's copier
-//!      declines each picture, counted, so that each lands by the CPU (`rt_windows`).
+//!      own rows and offset, the crop and the coded rows below it as the CPU's copy writes them,
+//!      where the open made a copier. On Linux the rt platform's copier (`gpu_copy`) takes planes
+//!      in device caches outside their surfaces: the driver's video processing writes the
+//!      picture into a scratch of the session's that lies as its imports must, and the GPU
+//!      copies those rows from it into the cache, so that a cache whose layout the driver's
+//!      import refuses (CoreVideo's planes 32 bytes into their memory, rows narrower than the
+//!      driver's pitch) is still written on the GPU; it declines a plane in the guest's pages. On
+//!      Windows the rt platform's copier declines each picture, counted, so that each lands by
+//!      the CPU (`rt_windows`).
 //!   3. **By the CPU**: the frame read back (staged, or `vaGetImage`, the VA crate's way back),
 //!      and copied into the planes' host bytes, or into the session's staging for a plane in a
-//!      device cache.
+//!      device cache, with the coded rows below the crop that the planes hold where the first
+//!      way writes them (`ReadBack::copy_coded_into`).
 //!
 //!   Each reason a session's pictures take the third way is logged once, the GPU's copy's
 //!   refusal with the in-place write's: the copier's own where the session has none.
@@ -1351,13 +1356,15 @@ impl<P: Platform> CacheTargets<P> {
 
     /// Where the driver's video processing writes a picture of `bit_depth` in its output's device
     /// cache (the module doc's first way a picture lands): the layout of the output's planes in the
-    /// cache, and the cache's memory as a dma-buf, where both planes lie in one cache made a
-    /// dma-buf for the video; `Err` with why not.
+    /// cache, the rows each holds below its crop among them where `coded` ([`Place::coded`]), and
+    /// the cache's memory as a dma-buf, where both planes lie in one cache made a dma-buf for the
+    /// video; `Err` with why not.
     fn in_cache(
         &self,
         luma: &OutputPlane<P>,
         chroma: &OutputPlane<P>,
         bit_depth: u32,
+        coded: bool,
     ) -> Result<(SurfaceLayout, CacheBytes<P>), String> {
         let (Some(cache), Some(other)) = (&luma.cache, &chroma.cache) else {
             return Err("an output in a device cache not made a dma-buf".to_owned());
@@ -1365,7 +1372,11 @@ impl<P: Platform> CacheTargets<P> {
         if cache.key() != other.key() {
             return Err("an output whose planes lie in two device caches".to_owned());
         }
-        let layout = in_place_layout(Place::of(luma), Place::of(chroma), bit_depth)?;
+        let place = |plane| match coded {
+            true => Place::of(plane).coded(),
+            false => Place::of(plane),
+        };
+        let layout = in_place_layout(place(luma), place(chroma), bit_depth)?;
         let memory = self.memory(cache, &CacheOf::of(luma))?;
         Ok((
             layout,
@@ -1979,6 +1990,10 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
             _ => None,
         };
         let bit_depth = self.frame.bit_depth();
+        // Where the planes' crop is no taller than the picture's, the rows they hold below it
+        // take the picture's coded rows ([`Place::coded`]); a plane taller than the picture keeps
+        // the zeros past it (`video_host`'s module docs, "A short picture").
+        let coded = u64::from(self.frame.height()) >= to.luma.height;
         let declined = match &self.targets {
             // In its device cache, through the cache's memory as a dma-buf, where the video
             // decodes into caches: the driver's check refused the picture's codec and format, or
@@ -1986,7 +2001,7 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
             // left is the runs' GPU work into the caches, which the output's readers wait for.
             #[cfg(unix)]
             Some(targets) if to.luma.cached || to.chroma.cached => {
-                match targets.in_cache(to.luma, to.chroma, bit_depth) {
+                match targets.in_cache(to.luma, to.chroma, bit_depth, coded) {
                     Ok((layout, bytes)) => {
                         to.writes_only(processed(&self.frame, &layout, bit_depth))?;
                         let since = KeptMark::here();
@@ -2005,7 +2020,7 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
                     Err(why) => why,
                 }
             }
-            _ => match in_place(to.luma, to.chroma, bit_depth) {
+            _ => match in_place(to.luma, to.chroma, bit_depth, coded) {
                 Ok((layout, pages)) => {
                     to.writes_only(processed(&self.frame, &layout, bit_depth))?;
                     match self.write_in_place(&layout, &*pages.memory, &mut || {})? {
@@ -2049,11 +2064,13 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
         if short_of(&self.frame, to.luma) {
             to.writes_only([Extent::NONE; 2])?;
         }
+        // Where `coded`, each plane takes the coded rows below the crop it holds too.
         let rows = |plane: &HostPlane<P>| -> Result<PlaneRows<'_>, BackendError> {
             let len = usize::try_from(plane.len()).map_err(|_| "a plane past the address space")?;
+            let rows = if coded { plane.rows_held } else { plane.rows };
             let (Ok(bytes_per_row), Ok(rows), Ok(row_bytes)) = (
                 usize::try_from(plane.bytes_per_row),
-                usize::try_from(plane.rows),
+                usize::try_from(rows),
                 usize::try_from(plane.row_bytes),
             ) else {
                 return Err("a plane past the address space".into());
@@ -2069,7 +2086,13 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
                 row_bytes,
             })
         };
-        back.copy_into(rows(&planes.luma)?, rows(&planes.chroma)?)?;
+        let (luma, chroma) = (rows(&planes.luma)?, rows(&planes.chroma)?);
+        if !coded {
+            back.copy_into(luma, chroma)?;
+            return Ok(());
+        }
+        let wrote = u64::from(back.copy_coded_into(luma, chroma)?);
+        to.wrote_rows([wrote, wrote.div_ceil(2)]);
         Ok(())
     }
 }
@@ -2231,12 +2254,13 @@ fn short_of<P: Platform>(frame: &Frame, luma: &OutputPlane<P>) -> bool {
 
 /// The layout of a frame of `bit_depth` written in place in the planes `luma` and `chroma`, and
 /// the memory they lie in: a buffer of the planes' formats, each plane its rows and starts in the
-/// memory, its even width and height within the rows it holds; `Err` with why it is not written
-/// in place.
+/// memory, its even width and height within the rows it holds, the rows it holds below its crop
+/// among them where `coded` ([`Place::coded`]); `Err` with why it is not written in place.
 fn in_place<P: Platform>(
     luma: &OutputPlane<P>,
     chroma: &OutputPlane<P>,
     bit_depth: u32,
+    coded: bool,
 ) -> Result<(SurfaceLayout, PlanePages), String> {
     let (Some(luma_pages), Some(chroma_pages)) = (&luma.pages, &chroma.pages) else {
         let why = if luma.cached || chroma.cached {
@@ -2262,6 +2286,10 @@ fn in_place<P: Platform>(
     let (Some(luma), Some(chroma)) = (place(luma, luma_pages), place(chroma, chroma_pages)) else {
         return Err("an output past 2^64 bytes".to_owned());
     };
+    let (luma, chroma) = match coded {
+        true => (luma.coded(), chroma.coded()),
+        false => (luma, chroma),
+    };
     let layout = in_place_layout(luma, chroma, bit_depth)?;
     Ok((layout, luma_pages.clone()))
 }
@@ -2276,6 +2304,19 @@ struct Place {
     width: u64,
     height: u64,
     rows_held: u64,
+}
+
+impl Place {
+    /// The place as a coded picture's ([`in_place`]): its rows the rows the plane holds, which a
+    /// surface laid out for the picture's coded rows holds below its crop (1088 of a 1080-row
+    /// crop's), where it holds more, so that the video processing writes the coded rows there,
+    /// as a Mac's decoder writes its coded picture into its surface.
+    fn coded(self) -> Self {
+        Place {
+            height: self.height.max(self.rows_held),
+            ..self
+        }
+    }
 }
 
 #[cfg(unix)]

@@ -52,8 +52,10 @@
 //!   before the write. The rows past the crop that a plane holds for a coded picture
 //!   ([`OutputPlane::rows_held`]) are no texels of it: they take the picture's coded rows below
 //!   its crop where the backend has them and the plane's crop is no taller than the picture's
-//!   (NVDEC's, `super::nvidia`), as a Mac's decoder writes its coded picture into its surface,
-//!   and keep what they held otherwise. A picture that
+//!   (NVDEC's, `super::nvidia`, and VA-API's, `super::vaapi`), as a Mac's decoder writes its
+//!   coded picture into its surface, and keep what they held otherwise. A plane in a device
+//!   cache that the CPU's copy lands in is staged with them, and its copy into the cache takes
+//!   the rows the CPU wrote ([`Landing::wrote_rows`]). A picture that
 //!   fails to land in a new output's planes, whose fill its decode took as met
 //!   (`SurfaceTarget::zeros`), has them cleared whole the same way, so they read the zeros the
 //!   fill would have left ([`land_pictures`]).
@@ -450,11 +452,15 @@ pub(crate) struct Landing<'a, P: Platform> {
     landed: &'a Arc<Landed>,
 }
 
-/// Where the planes in a device cache are staged in the staging buffer: each one's first byte.
+/// Where the planes in a device cache are staged in the staging buffer: each one's first byte;
+/// and the rows the CPU wrote of each from its first where it wrote more than the crop's
+/// ([`Landing::wrote_rows`]), which the copy into its cache takes too, as many as the plane holds
+/// ([`OutputPlane::rows_held`]); 0 where it wrote the crop's alone.
 #[derive(Clone, Copy, Debug, Default)]
 struct Staged {
     luma: Option<u64>,
     chroma: Option<u64>,
+    rows: [u64; 2],
 }
 
 impl<P: Platform> Landing<'_, P> {
@@ -491,7 +497,8 @@ impl<P: Platform> Landing<'_, P> {
 
     /// The host bytes the picture's planes land in: each plane's own in the surface's pages, and,
     /// for a plane in a device cache, the session's staging buffer at the plane's pitch, which the
-    /// session copies into the cache once the landing returns.
+    /// session copies into the cache once the landing returns: its crop's rows, and those below it
+    /// the CPU wrote too ([`Self::wrote_rows`]).
     pub(crate) fn host(&mut self) -> Result<HostPlanes<P>, BackendError> {
         let luma_stage = self.luma.cached.then(|| staged_len(self.luma));
         let chroma_stage = self.chroma.cached.then(|| staged_len(self.chroma));
@@ -511,7 +518,11 @@ impl<P: Platform> Landing<'_, P> {
                 if let Some(total) = total {
                     self.stage.buffer_of(total)?;
                 }
-                let staged = Staged { luma, chroma };
+                let staged = Staged {
+                    luma,
+                    chroma,
+                    rows: [0; 2],
+                };
                 self.staged = Some(staged);
                 if let Some(only) = self.only {
                     self.zero_staged(staged, only)?;
@@ -529,7 +540,7 @@ impl<P: Platform> Landing<'_, P> {
                         bytes_per_row: p.bytes_per_row,
                         row_bytes: p.row_bytes,
                         rows: p.height,
-                        rows_held: p.height,
+                        rows_held: p.rows_held,
                         staged: true,
                     })
                 }
@@ -578,8 +589,13 @@ impl<P: Platform> Landing<'_, P> {
     ) -> Result<(), BackendError> {
         let planes = self.host()?;
         let started = self.clock.now();
-        for (from, to) in [(luma, &planes.luma), (chroma, &planes.chroma)] {
+        let mut wrote = [0; 2];
+        for ((from, to), wrote) in [(luma, &planes.luma), (chroma, &planes.chroma)]
+            .into_iter()
+            .zip(&mut wrote)
+        {
             let rows = u64::try_from(from.rows).map_or(to.rows_held, |rows| rows.min(to.rows_held));
+            *wrote = rows;
             let bytes = u64::try_from(from.row_bytes).map_or(to.row_bytes, |b| b.min(to.row_bytes));
             let copied = Extent {
                 row_bytes: bytes,
@@ -608,9 +624,20 @@ impl<P: Platform> Landing<'_, P> {
             // SAFETY: as the copy's: the plane's crop lies in the host bytes the landing holds.
             unsafe { zero_past(to.at, to.bytes_per_row, to.row_bytes, to.rows, copied)? };
         }
+        self.wrote_rows(wrote);
         self.cpu_took = Some(self.clock.elapsed_since(started));
         self.by_cpu = true;
         Ok(())
+    }
+
+    /// Says that the CPU wrote `rows` rows of each plane's host bytes ([`Self::host`]) from its
+    /// first, the luma's then the chroma's: where they run past a staged plane's crop, the coded
+    /// rows below it, its copy into its device cache takes them too, as many as the plane holds
+    /// ([`OutputPlane::rows_held`]). A plane in pages has them where the CPU wrote them.
+    pub(crate) fn wrote_rows(&mut self, rows: [u64; 2]) {
+        if let Some(staged) = self.staged.as_mut() {
+            staged.rows = rows;
+        }
     }
 }
 
@@ -722,9 +749,10 @@ unsafe fn zero_past(
     Ok(())
 }
 
-/// The bytes a plane in a device cache takes staged: its crop's rows at its pitch.
+/// The bytes a plane in a device cache takes staged: the rows it holds at its pitch, its crop's
+/// and those below it for a coded picture ([`OutputPlane::rows_held`]).
 fn staged_len<P: Platform>(p: &OutputPlane<P>) -> u64 {
-    plane_end(0, p.bytes_per_row, p.height, p.row_bytes).unwrap_or(0)
+    plane_end(0, p.bytes_per_row, p.rows_held, p.row_bytes).unwrap_or(0)
 }
 
 /// What the landing thread keeps from one picture to the next: the staging buffer and the queue
@@ -923,7 +951,10 @@ impl<P: Platform> Stage<P> {
                     .into(),
             )
         };
-        for (plane, at) in [(luma, staged.luma), (chroma, staged.chroma)] {
+        for (plane, at, rows) in [
+            (luma, staged.luma, staged.rows[0]),
+            (chroma, staged.chroma, staged.rows[1]),
+        ] {
             let Some(at) = at else { continue };
             // A plane that lands in its cache's surface is copied into its image, staged at the
             // surface's pitch (on Windows, at the plane's own).
@@ -952,7 +983,13 @@ impl<P: Platform> Stage<P> {
                 }
                 continue;
             }
-            for (staged_at, cache_at, size) in plane_copies(at, plane) {
+            // Into its cache, a plane takes the rows below its crop the CPU wrote too; out of it,
+            // an encode's source, its crop's alone.
+            let rows = match into {
+                true => rows.min(plane.rows_held).max(plane.height),
+                false => plane.height,
+            };
+            for (staged_at, cache_at, size) in plane_copies(at, plane, rows) {
                 let copy = if into {
                     BlitCmd::CopyBufferToBuffer {
                         source_buffer: Some(buffer),
@@ -993,20 +1030,20 @@ impl<P: Platform> Stage<P> {
     }
 }
 
-/// The copies of a plane staged at `at` into its buffer, each (staged offset, buffer offset,
-/// size): one of its crop's rows from first to last where its rows fill its pitch, else one a
-/// row, so the bytes past each row (another texture's, inside a larger plane) stay.
-fn plane_copies<P: Platform>(at: u64, plane: &OutputPlane<P>) -> Vec<(u64, u64, u64)> {
+/// The copies of `rows` rows of a plane staged at `at` into its buffer, each (staged offset,
+/// buffer offset, size): one of its rows from first to last where its rows fill its pitch, else
+/// one a row, so the bytes past each row (another texture's, inside a larger plane) stay.
+fn plane_copies<P: Platform>(at: u64, plane: &OutputPlane<P>, rows: u64) -> Vec<(u64, u64, u64)> {
     let (pitch, bytes) = (plane.bytes_per_row, plane.row_bytes);
     if bytes >= pitch {
-        let size = plane_end(0, pitch, plane.height, bytes).unwrap_or(0);
+        let size = plane_end(0, pitch, rows, bytes).unwrap_or(0);
         return if size == 0 {
             Vec::new()
         } else {
             vec![(at, plane.offset, size)]
         };
     }
-    (0..plane.height)
+    (0..rows)
         .map(|row| (at + row * pitch, plane.offset + row * pitch, bytes))
         .collect()
 }

@@ -32,6 +32,7 @@ fn source(length: u64, offset: u64, bytes_per_row: u64, row_bytes: u64, height: 
         bytes_per_row,
         row_bytes,
         height,
+        rows_held: height,
     }
 }
 

@@ -1351,8 +1351,8 @@ fn a_plane_holds_the_output_rows_that_lie_in_its_buffer() {
     assert_eq!((output.luma.rows_held, output.chroma.rows_held), (68, 34));
 }
 
-/// A staged plane is copied at once where its rows fill their pitch, else a row at a time; a
-/// plane of no rows copies nothing.
+/// A staged plane is copied at once where its rows fill their pitch, else a row at a time, as
+/// many rows as asked; a plane of no rows copies nothing.
 #[test]
 fn a_staged_plane_copies_whole_or_by_rows() {
     let p = FakePlatform::new();
@@ -1374,12 +1374,13 @@ fn a_staged_plane_copies_whole_or_by_rows() {
         #[cfg(windows)]
         drawn: None,
     };
-    assert_eq!(plane_copies(256, &plane(128, 4)), [(256, 4096, 512)]);
+    assert_eq!(plane_copies(256, &plane(128, 4), 4), [(256, 4096, 512)]);
+    assert_eq!(plane_copies(256, &plane(128, 4), 6), [(256, 4096, 768)]);
     assert_eq!(
-        plane_copies(256, &plane(100, 2)),
+        plane_copies(256, &plane(100, 2), 2),
         [(256, 4096, 100), (384, 4224, 100)]
     );
-    assert!(plane_copies(256, &plane(128, 0)).is_empty());
+    assert!(plane_copies(256, &plane(128, 0), 0).is_empty());
 }
 
 /// The CPU's copy of a picture whose rows run past its crop, the coded rows below it (NVDEC's
@@ -1419,6 +1420,74 @@ fn a_pictures_coded_rows_below_its_crop_land_in_the_rows_its_planes_hold() {
         "the crop's 32 rows and 2 below"
     );
     assert!(chroma[8192 + 34 * 128..].iter().all(|&x| x == UNTOUCHED));
+}
+
+/// The CPU's copy of a picture whose rows run past its crop, the coded rows below it, into planes
+/// in device caches is staged with those rows too, as many as each plane holds for the op's
+/// `output_rows`, and the copy into each cache takes them; a picture of its crop's rows alone
+/// has the crop's rows copied, and the rows below it keep what the cache held.
+#[test]
+fn a_pictures_coded_rows_below_its_crop_are_staged_for_its_caches() {
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let mut stage = Stage {
+        device: p.device(),
+        queue: None,
+        buffer: None,
+        unmade: false,
+    };
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let (luma, chroma) = (buffer(&p, 16384, PRIVATE), buffer(&p, 16384, PRIVATE));
+    let mut d = decode(&bitstream, &[], planes(&luma, &chroma, 128));
+    d.output_rows = 68;
+    let output = DecodeOutput::of(&d).unwrap();
+    assert_eq!((output.luma.rows_held, output.chroma.rows_held), (68, 34));
+    let extents = |rows: u64| {
+        [
+            Extent {
+                row_bytes: 128,
+                rows,
+            },
+            Extent {
+                row_bytes: 128,
+                rows: rows / 2,
+            },
+        ]
+    };
+    let at = |args: &[Arg]| (args[1].clone(), args[2].clone(), args[3].clone(), args[4].clone());
+    // The staged chroma plane starts past the luma's 68 rows, on 256 bytes.
+    let chroma_at = (68 * 128u64).next_multiple_of(256);
+    for (rows, copied) in [(70, 68), (64, 64)] {
+        let before = p.call_log().calls_to(COPY).len();
+        let way = land_in(Picture::CpuOnly(9, extents(rows)), &output, &mut stage).unwrap();
+        assert_eq!(way, Way::StagedByCpu);
+        let copies = &p.call_log().calls_to(COPY)[before..];
+        assert_eq!(copies.len(), 2, "{rows} rows");
+        assert_eq!(
+            at(&copies[0].args),
+            (
+                Arg::U64(0),
+                Arg::obj(&luma),
+                Arg::U64(0),
+                Arg::U64(copied * 128)
+            ),
+            "{rows} rows"
+        );
+        assert_eq!(
+            at(&copies[1].args),
+            (
+                Arg::U64(chroma_at),
+                Arg::obj(&chroma),
+                Arg::U64(8192),
+                Arg::U64(copied / 2 * 128)
+            ),
+            "{rows} rows"
+        );
+    }
+    let staged = bytes(stage.buffer.as_ref().unwrap());
+    assert!(staged[..68 * 128].iter().all(|&x| x == 9));
+    let chroma_at = usize::try_from(chroma_at).unwrap();
+    assert!(staged[chroma_at..chroma_at + 34 * 128].iter().all(|&x| x == 9));
 }
 
 /// A picture short of its planes lands with zeros in the rest of each plane's crop, in the
