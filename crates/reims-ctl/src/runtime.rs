@@ -717,15 +717,16 @@ fn guest_drivers_advice(
 ) -> Vec<String> {
     let mut w = Vec::new();
     if said.left && kexts_old {
-        let (ran, draws, stop) = if running {
-            ("runs", "draws", "stop it, then ")
+        let (ran, stop) = if running {
+            ("macOS runs reims-vgpu's drivers", "stop it, then ")
         } else {
-            ("last boot ran", "drew", "")
+            ("last boot ran reims-vgpu's macOS drivers", "")
         };
+        let drew = if running { "draws" } else { "drew" };
         w.push(format!(
-            "{name}'s macOS {ran} reims-vgpu's drivers of another build than this reims-ctl's, so \
-             it {draws} its desktop in software, without Metal. To give it this reims-ctl's, \
-             {stop}press U in reims-ctl or run reims-ctl update-opencore {name}."
+            "{name}'s {ran} of another build than this reims-ctl's, so macOS {drew} its desktop in \
+             software, without Metal. To give it this reims-ctl's, {stop}press U in reims-ctl or \
+             run reims-ctl update-opencore {name}."
         ));
     }
     if let Some(words) = &said.bundle {
@@ -1996,14 +1997,14 @@ mod tests {
         assert_eq!(
             running,
             [
-                "t's macOS runs reims-vgpu's drivers of another build than this reims-ctl's, so it \
-              draws its desktop in software, without Metal. To give it this reims-ctl's, stop it, \
-              then press U in reims-ctl or run reims-ctl update-opencore t."
+                "t's macOS runs reims-vgpu's drivers of another build than this reims-ctl's, so \
+                 macOS draws its desktop in software, without Metal. To give it this reims-ctl's, \
+                 stop it, then press U in reims-ctl or run reims-ctl update-opencore t."
             ]
         );
         let stopped = guest_drivers_advice("t", &left, false, true);
         assert!(
-            stopped[0].starts_with("t's macOS last boot ran")
+            stopped[0].starts_with("t's last boot ran reims-vgpu's macOS drivers")
                 && stopped[0].ends_with("press U in reims-ctl or run reims-ctl update-opencore t."),
             "{stopped:?}"
         );
