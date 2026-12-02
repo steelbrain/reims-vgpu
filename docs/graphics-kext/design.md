@@ -3649,6 +3649,33 @@ for, or that finds answers handed over before it, is handed to the control
 thread, which posts them in their order ahead of its own answers; a `VBLANK`
 that finds answers handed over is dropped, as one that finds no room is.
 
+**A mode's rate in an x86-64 guest.** The x86-64 framebuffer answers each
+mode's rate in its mode information and its detailed timing, and x86-64 macOS
+still lists every mode at 0 Hz (`CGDisplayModeGetRefreshRate`, and System
+Information's display with no rate) where all of them run between 57.5 and
+62.5 Hz. CoreDisplay, building a display's modes from the framebuffer's,
+takes the display as one of no rate unless one of its valid modes is
+interlaced, a television's, or at a rate that is not 0 and lies outside that
+range; it then gives every mode the rate 0, and records the display's
+`IOFB0Hz` in the framebuffer's `IOFBConfig` (read from macOS 27.0.1's
+CoreDisplay, which holds IOGraphicsLib's mode building). So a guest on a 60 Hz
+host screen reads 0 Hz, as the rule has any display whose modes all run near
+60 Hz read, an Intel Mac's 60 Hz-only panel among them, and a guest on a screen
+of any rate outside the range reads that rate. A Mac
+whose panel also offers other rates lists each mode's: a MacBook Pro 16-inch's
+(2019, macOS 26.7.1) at 60, 59.94, 50, 48 and 47.95 Hz. Measured on an x86-64
+26.7.2 guest: at the host's 60 Hz, 0 Hz on all seven modes with the Apple
+timing ID the framebuffer gives (potluck m3-max-78005) and with none
+(m3-max-78416, whose `IOFBConfig` holds `IOFB0Hz` beside modes of 59.9996 Hz);
+with a scratch framebuffer that gave every mode 120 Hz on the same host, no
+`IOFB0Hz`, 120 Hz on all seven and System Information's "@ 120.00Hz"
+(m3-max-78544). The framebuffer lists no mode at a rate the host screen does
+not run, so the 0 stays: CVDisplayLink's nominal period still comes from the
+framebuffer's pixel clock and count (`timingFor`), at the host's rate, and
+the display pipe's refresh times from the host's `VBLANK`s
+(`RgfxVblankClock.hpp`). The arm64e framebuffer's modes, IOMobileFramebuffer's
+timing elements, list at the host's rate.
+
 **The cursor's colour.** An arm64 WindowServer gives each layer a colour
 chain of its own (item 13): the layer's source curve and matrix to XYZ
 (`Src2XYZ`), then XYZ's matrix and curve to the blend space (`XYZ2Blend`), the
