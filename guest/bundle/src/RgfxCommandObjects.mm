@@ -3292,8 +3292,26 @@ static NSError *rgfxInvalidInputError()
 	return 0;
 }
 
+// An event call with an encoder of this buffer open ends the process with Metal's words, before
+// anything of the event is read, as Metal does on the M3 Max, the AMD 5300M and the Intel 630 for
+// a blit, compute, render or parallel render encoder, with an event or a shared event (measured:
+// oracle_cmdbuf evsig_open_*, evwait_open_* and schedsig_open; docs/graphics-kext/dgpu-oracle.md,
+// Q53). The words name the reference GPU's class: the M3's IOGPUMetalCommandBuffer, the x86
+// Macs' MTLIOAccelCommandBuffer.
+- (void)rgfxEndAtOpenEncoder:(const char *)call
+{
+	if (_encoder == nullptr || !_encoder->encoderOpen())
+		return;
+	const char *cls =
+	    rgfxAppleGPU(self.device) ? "IOGPUMetalCommandBuffer" : "MTLIOAccelCommandBuffer";
+	NSString *where = [NSString stringWithFormat:@"-[%s %s]", cls, call];
+	RgfxMetalAssertionFailed(where.UTF8String,
+	                         [NSString stringWithFormat:@"%s with uncommitted encoder", call]);
+}
+
 - (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value
 {
+	[self rgfxEndAtOpenEncoder:"encodeWaitForEvent:value:"];
 	// The work encoded after this waits, on the host's GPU, until the event reaches `value`:
 	// signalled by another command buffer, or, for a shared event, set by the CPU.
 	uint64_t obj = [self rgfxEventOf:event op:"encodeWaitForEvent" value:value];
@@ -3305,6 +3323,7 @@ static NSError *rgfxInvalidInputError()
 
 - (void)encodeSignalEvent:(id<MTLEvent>)event value:(uint64_t)value
 {
+	[self rgfxEndAtOpenEncoder:"encodeSignalEvent:value:"];
 	// The host signals it once the work encoded before this is done; a shared event's value
 	// reaches this process as the host's event reaches it, where the buffer has work after this,
 	// else once the buffer finishes, and always ahead of its completion (RGFX_EVT_EVENT_SIGNALLED,
@@ -3611,12 +3630,14 @@ static NSError *rgfxInvalidInputError()
 // call, where its GPU work has not begun (rgfxSetScheduledSignalsAtPost), and its value only
 // rises, as Metal's (measured on the M3 Max, macOS 27.0.1, oracle_cmdbuf schedsig: an event at 5
 // stays 5 after a scheduled signal of 3; of two, 6 and 8 in either order, 8). After the commit
-// the call sets nothing. A plain event ends the process with Metal's words, as Metal does; a nil
-// event raises Metal's exception on a buffer that retains its references, and fails a buffer
-// that retains none with Metal's error (measured, schedsig_plain, schedsig_late, schedsig_nil,
-// schedsig_nil_unretained). An event no device of ours made is not carried (rgfxEventOf:).
+// the call sets nothing; with an encoder open it ends the process (rgfxEndAtOpenEncoder:). A plain
+// event ends the process with Metal's words, as Metal does; a nil event raises Metal's exception
+// on a buffer that retains its references, and fails a buffer that retains none with Metal's error
+// (measured, schedsig_plain, schedsig_late, schedsig_nil, schedsig_nil_unretained). An event no
+// device of ours made is not carried (rgfxEventOf:).
 - (void)encodeSignalEventScheduled:(id<MTLEvent>)event value:(uint64_t)value
 {
+	[self rgfxEndAtOpenEncoder:"encodeSignalEventScheduled:value:"];
 	if ([(id)event isKindOfClass:[RgfxEvent class]]) {
 		rgfxLogDeathLine(@"MTLEvent passed to API expecting MTLSharedEvent");
 		abort();

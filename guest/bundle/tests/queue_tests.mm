@@ -1350,6 +1350,28 @@ void test_enqueue_and_commit_are_once()
 	checkDies("commit-and-wait-after-commit", "commit an already committed command buffer");
 }
 
+// An event call with an encoder of the buffer open ends the process at the call with Metal's words,
+// as Metal does on the M3 Max, the AMD 5300M and the Intel 630 for a blit, compute, render and
+// parallel render encoder, with a shared event or a plain one (oracle_cmdbuf evsig_open_*,
+// evwait_open_* and schedsig_open; docs/graphics-kext/dgpu-oracle.md, Q53), before the buffer's
+// stream reaches the host. (The stream used to go to the host with the event's op inside the
+// encoder, which the host faulted.)
+void test_an_event_call_with_an_encoder_open_ends_the_process()
+{
+	const char *signal = "-[MTLIOAccelCommandBuffer encodeSignalEvent:value:]: failed assertion "
+	                     "`encodeSignalEvent:value: with uncommitted encoder'";
+	const char *wait = "-[MTLIOAccelCommandBuffer encodeWaitForEvent:value:]: failed assertion "
+	                   "`encodeWaitForEvent:value: with uncommitted encoder'";
+	for (const char *kind : {"blit", "compute", "render", "parallel"}) {
+		checkDies((std::string("signal-open-") + kind).c_str(), signal);
+		checkDies((std::string("wait-open-") + kind).c_str(), wait);
+	}
+	checkDies("signal-open-plain", signal);
+#if defined(__arm64__)
+	checkDies("scheduled-open-blit", "encodeSignalEventScheduled:value: with uncommitted encoder'");
+#endif
+}
+
 // The region's blocks, placed one after another past the floor up to `limit`, and those live.
 struct Blocks {
 	uint64_t next = RGFX_ALLOCATIONS_OFFSET;
@@ -1773,6 +1795,84 @@ void test_buffers_let_go_give_their_blocks_back()
 
 } // namespace
 
+// The submission ring of the open-encoder case running (openEncoderCase): its SIGABRT handler
+// exits kAborted only where nothing reached the ring, so a case whose buffer's stream went to the
+// host fails its check.
+static TestRing *g_openSubmit = nullptr;
+
+// The buffer's encoder of `kind`: blit, compute, render or parallel (a parallel render encoder).
+static id<MTLCommandEncoder> openEncoderOf(id<MTLCommandBuffer> cb, const char *kind)
+{
+	if (std::strcmp(kind, "compute") == 0)
+		return [cb computeCommandEncoder];
+	if (std::strcmp(kind, "render") == 0)
+		return [cb renderCommandEncoderWithDescriptor:pass()];
+	if (std::strcmp(kind, "parallel") == 0)
+		return [cb parallelRenderCommandEncoderWithDescriptor:pass()];
+	return [cb blitCommandEncoder];
+}
+
+// Runs the open-encoder case `name`, where it is one, and answers whether it was. CALL-open-KIND
+// makes KIND's encoder and, with it open: signals a shared event (signal; KIND plain signals a
+// plain event with a blit encoder open), waits for one (wait), signals one at the buffer's
+// scheduling (scheduled, arm64), or commits (commit); release lets the encoder go without its end,
+// then commits (KIND sub lets a parallel encoder's sub-encoder go, then ends the parallel
+// encoder). NEW-in-KIND makes NEW's encoder with KIND's open. Each ends the process at that call,
+// before the buffer's stream reaches the host; else it ends its encoders and commits.
+static bool openEncoderCase(Queue &q, const char *name)
+{
+	char call[16] = {0}, kind[16] = {0};
+	const bool open = std::sscanf(name, "%15[a-z]-open-%15[a-z]", call, kind) == 2;
+	const bool second = !open && std::sscanf(name, "%15[a-z]-in-%15[a-z]", call, kind) == 2;
+	if (!open && !second)
+		return false;
+	g_openSubmit = &q.submit;
+	signal(SIGABRT, [](int) { _exit(g_openSubmit->producer() == 0 ? kAborted : 3); });
+	id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+	if (second) {
+		id<MTLCommandEncoder> first = openEncoderOf(cb, kind);
+		id<MTLCommandEncoder> made = openEncoderOf(cb, call);
+		[made endEncoding];
+		[first endEncoding];
+	} else if (std::strcmp(call, "release") == 0) {
+		if (std::strcmp(kind, "sub") == 0) {
+			id<MTLParallelRenderCommandEncoder> parallel =
+			    (id<MTLParallelRenderCommandEncoder>)openEncoderOf(cb, "parallel");
+			@autoreleasepool {
+				(void)[parallel renderCommandEncoder];
+			}
+			[parallel endEncoding];
+		} else {
+			@autoreleasepool {
+				(void)openEncoderOf(cb, kind);
+			}
+		}
+	} else {
+		const bool plain = std::strcmp(kind, "plain") == 0;
+		id<MTLCommandEncoder> e = openEncoderOf(cb, plain ? "blit" : kind);
+		id<MTLEvent> ev = [RgfxSharedEvent sharedEventWithInitialValue:0
+		                                                         device:nil
+		                                                     serializer:&q.ser];
+		if (plain)
+			ev = [RgfxEvent eventWithDevice:nil serializer:&q.ser];
+		if (std::strcmp(call, "signal") == 0)
+			[cb encodeSignalEvent:ev value:1];
+		else if (std::strcmp(call, "wait") == 0)
+			[cb encodeWaitForEvent:ev value:1];
+#if defined(__arm64__)
+		else if (std::strcmp(call, "scheduled") == 0)
+			[(id<QueueTestScheduledSignalSPI>)cb encodeSignalEventScheduled:ev value:1];
+#endif
+		else if (std::strcmp(call, "commit") == 0) {
+			[cb commit];
+			return true;
+		}
+		[e endEncoding];
+	}
+	[cb commit];
+	return true;
+}
+
 #if defined(__arm64__)
 int rgfxQueueDiesScheduledPlain();
 #endif
@@ -1792,6 +1892,8 @@ int rgfxQueueDiesCase(const char *name)
 			return 0;
 		}
 		Queue q(true);
+		if (openEncoderCase(q, name))
+			return 0;
 		id<MTLCommandBuffer> cb = [q.queue commandBuffer];
 		if (std::strcmp(name, "enqueue-twice") == 0) {
 			[cb enqueue];
@@ -3153,6 +3255,7 @@ void rgfxQueueTests(const char *self)
 	test_resources_wait_for_their_buffers_in_flight();
 	test_buffers_keep_what_they_name_until_completed();
 	test_enqueue_and_commit_are_once();
+	test_an_event_call_with_an_encoder_open_ends_the_process();
 	test_buffers_let_go_give_their_blocks_back();
 	test_in_place_writes_retire_at_the_take();
 	test_no_copy_write_backs_land_at_the_take();

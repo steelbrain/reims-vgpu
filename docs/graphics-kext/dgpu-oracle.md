@@ -2569,11 +2569,12 @@ buffer's scheduling, before its scheduled handlers. Later than Metal's *(class 2
 behind a wait met on the host before the process knows it, and one held that a wait after it on
 its buffer holds too, as Metal's is not; a buffer that holds a signal behind an earlier buffer's
 wait and then waits for that signal's value never runs, where Metal's does. The plain event's
-end, the nil event's exception and its failed buffer, and the call after the commit are the
-M3's. The open encoder's end is not carried: the bundle keeps no record of an open encoder for any
-command-buffer call. The tests are `test_a_scheduled_signal_is_set_as_its_queue_submits_it`,
-`test_a_scheduled_signal_behind_a_wait_is_set_at_its_scheduling` and
-`test_a_scheduled_signal_takes_only_a_shared_event` (tests/queue_tests.mm, arm64).
+end, the nil event's exception and its failed buffer, the call after the commit and the end with
+an encoder open (Q53) are the M3's. The tests are
+`test_a_scheduled_signal_is_set_as_its_queue_submits_it`,
+`test_a_scheduled_signal_behind_a_wait_is_set_at_its_scheduling`,
+`test_a_scheduled_signal_takes_only_a_shared_event` and
+`test_an_event_call_with_an_encoder_open_ends_the_process` (tests/queue_tests.mm, arm64).
 
 ## Q46: an argument encoder's reflection, and a function array's names
 
@@ -2965,9 +2966,12 @@ So the three end the process at an event call, a commit and an encoder let go wi
 with an encoder open *(class 3)*. The M3 and the Intel end it at an encoder made with another
 open, where the AMD makes it *(class 2)*.
 
-What our stack does: the bundle keeps no record of an open encoder. Each call above returns, and
-the buffer's stream reaches the host with the encoder open, or with an event's op or a second
-encoder begun inside it, which the host faults as a malformed stream (`rgfx.decode.op`).
+What our stack does: the bundle records whether an encoder of a buffer is open
+(`RgfxEncoder::encoderOpen`, from an encoder's begin op to its end) and ends the process at the
+event calls with one open, in the words of the reference GPU's class, the M3's or the x86 Macs'
+(`rgfxEndAtOpenEncoder:`), before the buffer's stream reaches the host. The other calls above
+return, and the buffer's stream reaches the host with the encoder open or a second encoder begun
+inside it, which the host faults as a malformed stream (`rgfx.decode.op`).
 
 ## Not measured
 

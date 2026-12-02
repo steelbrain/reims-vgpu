@@ -189,6 +189,9 @@ public:
 	void beginVideoPass(RgfxObjId session);
 	/// Ends the open encoder (`endEncoding`).
 	void endEncoder();
+	/// Whether an encoder is open on the stream: a begin op written and its end not yet. The
+	/// command buffer's event calls end the process then, as Metal's do.
+	bool encoderOpen() const { return m_encoderOpen; }
 	/// The buffer signals `event` (an event or a shared event) to `value`
 	/// (`encodeSignalEvent:value:`), between encoders.
 	void signalEvent(RgfxObjId event, uint64_t value);
@@ -833,6 +836,8 @@ private:
 	std::shared_ptr<RgfxMessageBlocks> m_blocks;
 	uint64_t m_sizeHint = 0;
 	uint32_t m_renderStateSet = 0;
+	// Whether an encoder is open (encoderOpen).
+	bool m_encoderOpen = false;
 	uint64_t m_keepStamp;
 	std::vector<std::shared_ptr<void>> m_surfaceWrites;
 	std::vector<std::shared_ptr<void>> m_surfaceUses;
