@@ -1181,6 +1181,9 @@ struct Job<P: Platform> {
     _bitstream: P::Buffer,
     /// Whether its picture landed, for the command buffer that waits for `value` ([`Landed`]).
     landed: Arc<Landed>,
+    /// When the session took the decode, on the session's clock: its picture's time to land is
+    /// counted from it to the signal of `value` ([`Counts::to_land`]).
+    taken: MonoTime,
 }
 
 /// How a picture landed, which the session counts.
@@ -1264,6 +1267,13 @@ struct Counts {
     cpu_total: Duration,
     /// The longest of them.
     cpu_most: Duration,
+    /// Each decode's time from the session's take of it to the signal of its value, which the
+    /// command buffer that waits for the picture waits for, all told, and the longest: the
+    /// decode, any wait for the session's earlier pictures, and the landing. Of pictures and
+    /// decodes that answered none alike.
+    to_land: Duration,
+    to_land_most: Duration,
+    signalled: u64,
 }
 
 /// The outputs a session's decodes landed in, told apart by their memory: the luma plane's
@@ -1312,6 +1322,8 @@ pub(crate) struct HostVideoSession<P: Platform> {
     event: P::SharedEvent,
     counts: Arc<Mutex<Counts>>,
     landing: Option<std::thread::JoinHandle<()>>,
+    /// The session's clock, which each decode's take is timed on ([`Job::taken`]).
+    clock: Arc<dyn Runtime>,
 }
 
 /// A session's decoder, the landing thread's queue, and the last value a decode answered.
@@ -1350,7 +1362,8 @@ impl<P: Platform> HostVideoSession<P> {
             unmade: false,
         };
         let landing = {
-            let (event, counts) = (event.clone_ref(), Arc::clone(&counts));
+            let (event, counts, clock) =
+                (event.clone_ref(), Arc::clone(&counts), Arc::clone(&clock));
             std::thread::Builder::new()
                 .name("reims-vgpu.graphics-video-land".into())
                 .spawn(move || {
@@ -1382,6 +1395,7 @@ impl<P: Platform> HostVideoSession<P> {
             event,
             counts,
             landing: Some(landing),
+            clock,
         })
     }
 
@@ -1466,6 +1480,7 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
             output,
             _bitstream: decode.bitstream.clone_ref(),
             landed: Arc::clone(&landed),
+            taken: self.clock.now(),
         };
         let sent = (state.jobs.as_ref()).is_some_and(|jobs| jobs.send(job).is_ok());
         if !sent {
@@ -1514,6 +1529,17 @@ impl<P: Platform> Drop for HostVideoSession<P> {
         if outputs.unknown > 0 {
             outputs_said += &format!(", and {} in memory of no identity", outputs.unknown);
         }
+        let to_land_said = if counts.signalled > 0 {
+            let ms = |d: Duration| d.as_secs_f64() * 1e3;
+            let mean = counts.to_land / u32::try_from(counts.signalled).unwrap_or(u32::MAX);
+            format!(
+                "; {:.3} ms each from a decode's take to its signal, {:.3} ms at most",
+                ms(mean),
+                ms(counts.to_land_most)
+            )
+        } else {
+            String::new()
+        };
         let cpu_said = if counts.cpu_copies > 0 {
             let ms = |d: Duration| d.as_secs_f64() * 1e3;
             let mean = counts.cpu_total / u32::try_from(counts.cpu_copies).unwrap_or(u32::MAX);
@@ -1530,7 +1556,7 @@ impl<P: Platform> Drop for HostVideoSession<P> {
             "hardware video: {name}: a session ended after {last} decodes: landed {}; {} skipped \
              ({} of them pictures of the stream that do not decode), {} failed ({} of them a copy \
              into the caches not made), {} landed as the hardware failed them{outputs_said}\
-             {cpu_said}",
+             {cpu_said}{to_land_said}",
             if landed.is_empty() {
                 "none".to_owned()
             } else {
@@ -1570,6 +1596,7 @@ fn land_pictures<P: Platform>(
             output,
             _bitstream,
             landed,
+            taken,
         } = job;
         if std::mem::take(&mut carried) {
             // Before its landing, which then posts no completion at its decode: its command
@@ -1641,6 +1668,11 @@ fn land_pictures<P: Platform>(
                 "hardware video: {name}: the session's signal of {value}: {raise}"
             );
         }
+        let took = clock.now().saturating_duration_since(taken);
+        let mut counts = counts.lock();
+        counts.to_land += took;
+        counts.to_land_most = counts.to_land_most.max(took);
+        counts.signalled += 1;
     }
 }
 
