@@ -2765,7 +2765,7 @@ mod tests {
         reg.save().unwrap();
         // a runs.
         let mut qemu = test_qemu(&vms[0].pidfile(), 30);
-        let r = start(&vms[1], Host::current(), &mut |_| {});
+        let r = start(&vms[1], Host::current(), false, &mut |_| {});
         let _ = qemu.kill();
         let _ = qemu.wait();
         let e = format!("{:#}", r.unwrap_err());
