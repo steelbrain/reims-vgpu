@@ -1443,6 +1443,10 @@ pub struct GraphicsDecoder<P: Platform> {
     /// The command buffer's `CB_SUBMITTED` was posted on a doorbell's thread before its begin
     /// ([`cmdbuf::Answered`]).
     posted_at_doorbell: Cell<bool>,
+    /// The queue of the command buffer being walked, from its begin; 0 between messages: what
+    /// the host's video's waits on the CPU tell apart from the other queues
+    /// ([`Self::wait_for_cache`]).
+    walk_queue: Cell<u64>,
     /// Its `CB_SCHEDULED` was posted there too.
     scheduled_at_doorbell: Cell<bool>,
     /// The drain of the message's context, taken at its command buffer's begin
@@ -1689,6 +1693,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             asked: RefCell::new(None),
             turn: RefCell::new(None),
             posted_at_doorbell: Cell::new(false),
+            walk_queue: Cell::new(0),
             scheduled_at_doorbell: Cell::new(false),
             drain: RefCell::new(None),
             order_waits: RefCell::new(Vec::new()),
@@ -1748,6 +1753,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.commit_after.get_mut().clear();
         self.turn.get_mut().take();
         self.posted_at_doorbell.set(false);
+        self.walk_queue.set(0);
         self.scheduled_at_doorbell.set(false);
         self.drain.get_mut().take();
         self.order_waits.get_mut().clear();
@@ -2262,7 +2268,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                      refused; {} downloads or releases answered {} ms or more after they were \
                      asked; {} fills made behind the command buffers they followed, {} waits on \
                      the CPU for other command buffers' uses, {} fills behind a command buffer \
-                     ordered after the one whose begin asked them; at a doorbell, {} buffers using a \
+                     ordered after the one whose begin asked them; {} waits of the host's video \
+                     on the CPU for the ends of the buffers that used its cache before it, {} us \
+                     at most, finding {} uses of other queues in flight; at a doorbell, {} \
+                     buffers using a \
                      cache waited for no copy of it, {} for one; {} made exportable for the \
                      host's video, {} not; {} made a dma-buf for the host's video to decode \
                      into, {} not; {} made with their surface's first plane on 256 bytes of \
@@ -2283,7 +2292,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     d.early, d.early_bytes >> 20, d.early_aside, d.early_read, d.early_unread,
                     d.by_runs, d.runs_refused,
                     self.shared.slow_answers.load(Ordering::Relaxed), SLOW_ANSWER.as_millis(),
-                    d.fills_deferred, d.cpu_waits, d.behind_later, d.doorbell_free,
+                    d.fills_deferred, d.cpu_waits, d.behind_later, d.user_waits,
+                    d.user_wait_longest_us, d.user_waits_other_queues, d.doorbell_free,
                     d.doorbell_waits,
                     d.exportable, d.unexportable, d.dma_buf, d.no_dma_buf, d.aligned,
                     d.repitched, d.fill_gpu_ns / 1_000_000, d.out_gpu_ns / 1_000_000,
@@ -8824,8 +8834,8 @@ mod tests {
             let calls: Vec<&str> = p.call_log().since(mark).iter().map(|c| c.sel).collect();
             (outcome, calls)
         };
-        // A made queue's calls: the queue, its surface timeline and its end event.
-        let made = |queue: &'static str| vec![queue, "newSharedEvent", "newEvent"];
+        // A made queue's calls: the queue, its surface timeline and its end event, both shared.
+        let made = |queue: &'static str| vec![queue, "newSharedEvent", "newSharedEvent"];
         let plain = made("newCommandQueue");
 
         let unshared = Some(RGFX_QUEUE_UNSHARED);
@@ -8835,7 +8845,7 @@ mod tests {
             "newEvent",
             "newCommandQueue",
             UNSHARED_QUEUE,
-            "newEvent",
+            "newSharedEvent",
         ]);
         assert_eq!(decode(&mut dec, &create(1, unshared)), (Ok(()), first));
         let both = Some(RGFX_QUEUE_UNSHARED | RGFX_QUEUE_QUIET_SCHEDULED);
@@ -9618,12 +9628,12 @@ mod tests {
 
         assert_eq!(dec.object_count(), 13);
         let log = p.call_log();
-        // The guest's event, and the queue's device caches' end event, the caches' transfer
-        // event and their read-back queue's end event, made with the queue.
-        assert_eq!(log.calls_to("newEvent").len(), 4);
+        // The guest's event, and the caches' transfer event, made with the queue.
+        assert_eq!(log.calls_to("newEvent").len(), 2);
         assert_eq!(log.calls_to("newFence").len(), 1);
-        // The guest's shared event, and the queue's surface timeline.
-        assert_eq!(log.calls_to("newSharedEvent").len(), 2);
+        // The guest's shared event, the queue's surface timeline, and its device caches' end
+        // event and their read-back queue's, made with the queue.
+        assert_eq!(log.calls_to("newSharedEvent").len(), 4);
         // The guest's queue, and the caches' read-back queue, made with it.
         assert_eq!(log.calls_to("newCommandQueue").len(), 2);
         assert_eq!(log.calls_to("newLibraryWithData:error:").len(), 1);

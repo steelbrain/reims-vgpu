@@ -6761,7 +6761,11 @@ committed in. The bundle names the order instead, as it posts each buffer:
 - Work the host starts off a buffer's own GPU timeline waits for the same
   buffers on the CPU first: a video session's decode runs on a queue of its own
   as the host walks the buffer, so its output lands only after the reads and
-  writes of other queues the buffer names.
+  writes of other queues the buffer names. For an output in a device cache it
+  also waits for every command buffer committed before it that used the cache
+  with no video op, its own queue's among them, whose ring order holds the GPU
+  and not the session (video/devices.md, "The work starts at once"); an encode
+  waits so for its source's writers alone.
 - What will not signal is signalled for it: a buffer stood in for signals from
   its stand-in, and one with no stand-in from a command buffer of its own on its
   queue. Where the queue makes no command buffer (the platform out of memory),

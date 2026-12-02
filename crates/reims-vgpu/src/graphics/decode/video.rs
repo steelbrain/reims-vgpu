@@ -1217,7 +1217,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             made(chroma_plane)?;
         }
         for block in luma_cache.into_iter().chain(chroma_cache) {
-            self.wait_for_cache(tag, block)?;
+            self.wait_for_cache(tag, block, decode)?;
         }
         // A plane in a cache laid out at the GPU's pitch holds its rows there and no more: the
         // next plane's lie past them, wherever the surface's own lie.
@@ -1246,7 +1246,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             made(luma_plane)?;
             made(chroma_plane)?;
             for block in luma_cache.into_iter().chain(chroma_cache) {
-                self.wait_for_cache(tag, block)?;
+                self.wait_for_cache(tag, block, decode)?;
             }
         }
         let plane = |place: PlanePlace, buffer, cache: Option<u64>| VideoPlane {
@@ -1293,14 +1293,20 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// Waits on the calling thread, before the video op `tag` reads or writes the device cache of
     /// the block at `block`, for the host's own work on it: the cache's last fill, then a copy of
-    /// its last picture into its pages still in flight. It waits as long as that takes, as a
+    /// its last picture into its pages still in flight; and then for the command buffers
+    /// committed before it that used the cache with no video op, of every queue, its own buffer's
+    /// queue among them ([`super::surface_cache::Caches::wait_users_ended`]): where `decode`, a
+    /// decode that writes the cache, every such buffer, its readers among them; else an encode
+    /// that reads it, the writers alone. The session's work runs off the queues, so neither the
+    /// queue's order of its buffers' GPU work nor the command buffer's GPU waits hold it, as they
+    /// would on a Mac's GPU. It waits as long as that takes, as a
     /// Mac's video work waits for the GPU's earlier work on its surface, however slow: each ends
     /// as the platform sees its command buffer complete, which it does on every path, failed
     /// where the GPU faulted or its device was lost. A reset of the device ends the wait, as it
     /// ends every wait of the decoder's ([`super::commit_order::Cancel`]), and the op faults. A
     /// wait past [`CACHE_WAIT_LOGGED`] is named in the log, with what it waits on
     /// ([`super::surface_cache::Caches::waits_named`]), and again once it ends.
-    fn wait_for_cache(&self, tag: u16, block: u64) -> RaiseResult<()> {
+    fn wait_for_cache(&self, tag: u16, block: u64, decode: bool) -> RaiseResult<()> {
         use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
 
         let cancel = &self.shared.commit_cancel;
@@ -1326,8 +1332,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             false
         };
         let now = || clock.now_mono();
+        let own = self.walk_queue.get();
         let done = self.surface_caches.wait_filled(block, &mut over, &now)
-            && self.surface_caches.wait_copied_out(block, &mut over);
+            && self.surface_caches.wait_copied_out(block, &mut over)
+            && (self.surface_caches).wait_users_ended(block, !decode, own, &mut over, &now);
         if named {
             log::info!(
                 target: "reims_vgpu::graphics",

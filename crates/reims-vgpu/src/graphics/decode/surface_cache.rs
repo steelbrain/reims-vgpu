@@ -706,6 +706,14 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// Each queue whose command buffers used the cache since its last copy, with the value of the
     /// queue's end event the latest of them signals.
     users: HashMap<u64, u64>,
+    /// The ends the CPU waits for before the host's video writes or reads the cache off the
+    /// queues ([`Caches::wait_users_ended`]): for each queue, the end values its latest committed
+    /// command buffer that used the cache and held no video op signals, and its latest such
+    /// writer's ([`EndMarks`]). One entry a queue: a queue's later buffer replaces its marks, as
+    /// its end event reaches the later value only after the earlier, and an entry whose values
+    /// the event has reached goes at the queue's next marks and at each wait. Kept past the
+    /// cache's copies, which `users` is emptied at.
+    ended: HashMap<u64, EndMarks>,
     /// What its last fill waited for on the GPU, for the log of a wait for it
     /// ([`Caches::waits_named`]).
     fill_waited: FillWaited,
@@ -2457,6 +2465,14 @@ pub(crate) struct CacheCounts {
     /// guest ordered after the one that asked it. Where that buffer's video ops wait on the CPU
     /// for the fill ([`Caches::wait_filled`]), neither ever finishes.
     pub(crate) behind_later: u64,
+    /// The host's video's CPU waits for the ends of the command buffers committed before it that
+    /// used its cache with no video op ([`Caches::wait_users_ended`]): those that found an end
+    /// not yet reached, the longest in microseconds, and the marks of other queues than the
+    /// waiting buffer's found not reached then (uses in flight that the guest's order of the
+    /// queues named to the host, which waits for them on the CPU first, or did not name).
+    pub(crate) user_waits: u64,
+    pub(crate) user_wait_longest_us: u64,
+    pub(crate) user_waits_other_queues: u64,
     /// Command buffers that use a cache and ask for their `CB_SUBMITTED`, looked at on a
     /// doorbell's thread with the caches' lock free ([`Caches::waits_for_nothing`]): those that
     /// wait for no copy of their caches, which the doorbell may answer, and those that wait for
@@ -2583,8 +2599,9 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// Each command queue's end event, by the queue's id, and the last value signalled: made with
     /// the queue ([`Caches::queue_made`]), or at its first buffer that uses a cache where it was
     /// not; let go of once the queue is gone and no cache names it any more
-    /// ([`Self::queue_ended`]).
-    ends: HashMap<u64, (P::Event, u64)>,
+    /// ([`Self::queue_ended`]). A shared event, which the CPU reads and waits on too: the host's
+    /// video waits there for the buffers that used its cache ([`Caches::wait_users_ended`]).
+    ends: HashMap<u64, (P::SharedEvent, u64)>,
     /// The queues gone whose end event a cache still names, for a later copy of it to wait for:
     /// each let go of once none does ([`Self::sweep_gone`]).
     gone: HashSet<u64>,
@@ -2818,6 +2835,22 @@ struct Users {
     all: BTreeSet<u64>,
     /// Those that may write it.
     writers: BTreeSet<u64>,
+}
+
+/// A queue's marks in a cache's [`SurfaceCache::ended`]: the values of the queue's end event at
+/// which its latest committed command buffer that used the cache and held no video op has ended,
+/// and its latest such writer; 0 for none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct EndMarks {
+    pub(crate) any: u64,
+    pub(crate) writes: u64,
+}
+
+impl EndMarks {
+    /// The value a wait looks for: the latest use's, or where `writers` the latest writer's.
+    fn of(self, writers: bool) -> u64 {
+        if writers { self.writes } else { self.any }
+    }
 }
 
 /// A command buffer's count among a block's users ([`SurfaceCaches::hold`]).
@@ -3103,6 +3136,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let mut video = 0usize;
         for cache in (self.by_block.values_mut()).filter(|c| c.life.is_some()) {
             cache.users.clear();
+            cache.ended.clear();
             video += 1;
         }
         let blocks = self.refilled();
@@ -3112,6 +3146,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if let Some(cache) = self.by_block.get_mut(&block) {
                 cache.written = false;
                 cache.users.clear();
+                cache.ended.clear();
             }
             if let Err(raise) = refusing(|| self.fill_whole(device, block, generation)) {
                 refused += 1;
@@ -3327,6 +3362,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 owner: None,
                 zeros: false,
                 users: HashMap::default(),
+                ended: HashMap::default(),
                 fill_waited: FillWaited::default(),
                 asked: 0,
                 made: 0,
@@ -3595,6 +3631,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 owner: None,
                 zeros: false,
                 users: HashMap::default(),
+                ended: HashMap::default(),
                 fill_waited: FillWaited::default(),
                 asked: 0,
                 made: 0,
@@ -4979,7 +5016,7 @@ impl<P: Platform> SurfaceCaches<P> {
                     && !copy.landing.landed()
                     && let Some((event, _)) = self.ends.get(&copy.queue)
                 {
-                    cb.encode_wait(Some(EventRef::Event(event)), copy.value)?;
+                    cb.encode_wait(Some(EventRef::Shared(event)), copy.value)?;
                 }
                 // So does a copy into the pages on the transfer queue, asked before the write:
                 // the pages take the cache as it was then.
@@ -5365,7 +5402,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if let Some(copy) = early
                 && let Some((end, _)) = self.ends.get(&copy.queue)
             {
-                cb.encode_wait(Some(EventRef::Event(end)), copy.value)?;
+                cb.encode_wait(Some(EventRef::Shared(end)), copy.value)?;
             }
             if let Some(out) = (self.by_block.get(&block)).and_then(|c| c.out.as_ref())
                 && !out.landing.landed()
@@ -5468,20 +5505,20 @@ impl<P: Platform> SurfaceCaches<P> {
         cb: &P::CommandBuffer,
         counts: &[Count],
         holds: &[(u64, Arc<Marks>, u64)],
-    ) -> RaiseResult<()> {
+    ) -> RaiseResult<Option<u64>> {
         if counts.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let value = {
             let (event, value) = match self.ends.entry(queue) {
                 Entry::Occupied(end) => end.into_mut(),
-                Entry::Vacant(end) => match device.new_event(ON)? {
+                Entry::Vacant(end) => match device.new_shared_event() {
                     Some(event) => end.insert((event, 0)),
-                    None => return Ok(()),
+                    None => return Ok(None),
                 },
             };
             *value += 1;
-            cb.encode_signal(Some(EventRef::Event(event)), *value)?;
+            cb.encode_signal(Some(EventRef::Shared(event)), *value)?;
             *value
         };
         if !holds.is_empty() {
@@ -5510,7 +5547,71 @@ impl<P: Platform> SurfaceCaches<P> {
                 }
             }
         }
-        Ok(())
+        Ok(Some(value))
+    }
+
+    /// Command buffer `cb`'s end value `value` on queue `queue`, whose counts among the caches'
+    /// users are `counts`, once it is committed with no video op: each cache it used notes it
+    /// among its CPU's marks, and among its writers' where it may write the cache
+    /// ([`SurfaceCache::ended`]). A queue's marks the event has reached go first.
+    fn note_ended(&mut self, queue: u64, value: u64, counts: &[Count]) {
+        let Some((event, _)) = self.ends.get(&queue) else {
+            return;
+        };
+        let reached = event.signaled_value();
+        for c in counts {
+            if let Some(cache) = self.by_block.get_mut(&c.block) {
+                let marks = cache.ended.entry(queue).or_default();
+                if marks.writes <= reached {
+                    marks.writes = 0;
+                }
+                marks.any = value;
+                if c.writes {
+                    marks.writes = value;
+                }
+            }
+        }
+    }
+
+    /// The first mark of the block's cache ([`SurfaceCache::ended`]) the end events have not
+    /// reached, of any use or where `writers` of a writer's: its queue, that queue's end event
+    /// and the value, and how many such marks the other queues than `own` hold; marks reached
+    /// go, and an entry with none left.
+    fn unended(
+        &mut self,
+        block: u64,
+        writers: bool,
+        own: u64,
+    ) -> Option<(u64, P::SharedEvent, u64, u64)> {
+        let ends = &self.ends;
+        let cache = self.by_block.get_mut(&block)?;
+        cache.ended.retain(|queue, marks| {
+            let Some((event, _)) = ends.get(queue) else {
+                return false;
+            };
+            let reached = event.signaled_value();
+            if marks.writes <= reached {
+                marks.writes = 0;
+            }
+            marks.any > reached
+        });
+        let mut first = None;
+        let mut others = 0;
+        for (&queue, marks) in &cache.ended {
+            let value = marks.of(writers);
+            if value == 0 {
+                continue;
+            }
+            if queue != own {
+                others += 1;
+            }
+            if first.is_none() || queue == own {
+                first = Some((queue, value));
+            }
+        }
+        let (queue, value) = first?;
+        let (event, _) = ends.get(&queue)?;
+        Some((queue, event.clone_ref(), value, others))
     }
 
     /// The early copies behind command buffer `writer`, just committed on queue `queue`, whose
@@ -5580,7 +5681,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 continue;
             };
             if let Some((writer, end)) = after {
-                cb.encode_wait(Some(EventRef::Event(writer)), end)?;
+                cb.encode_wait(Some(EventRef::Shared(writer)), end)?;
             }
             // A buffer that lacks the pages takes them first ("Straight fills"), through the
             // view, which needs no piece. A copy not made, its command buffer not committed,
@@ -5650,7 +5751,7 @@ impl<P: Platform> SurfaceCaches<P> {
             cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| drop(held)))?;
             // The queue's next end value, the queue's once the buffer is committed.
             let next = value + 1;
-            cb.encode_signal(Some(EventRef::Event(event)), next)?;
+            cb.encode_signal(Some(EventRef::Shared(event)), next)?;
             cb.commit(ON)?;
             let length = cache.moved(Way::Out);
             if let Some((_, value)) = self.ends.get_mut(&signals) {
@@ -6731,7 +6832,7 @@ impl<P: Platform> SurfaceCaches<P> {
     /// ([`Self::sweep_gone`]), so no copy waits for it any more. One a cache still names stays,
     /// for that cache's next copy, which waits for the queue's last buffer that used it, and goes
     /// at a later sweep once the cache's copy, or its release, names it no more.
-    fn queue_ended(&mut self, queue: u64) -> Vec<P::Event> {
+    fn queue_ended(&mut self, queue: u64) -> Vec<P::SharedEvent> {
         if self.ends.contains_key(&queue) {
             self.gone.insert(queue);
         }
@@ -6740,10 +6841,12 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Whether a cache names queue `queue`: a command buffer of it used the cache since the
     /// cache's last copy, or since a deferred copy of it was asked, which the next copy waits
-    /// for, or the cache's early copy ran on it.
+    /// for, or the cache's early copy ran on it, or the cache keeps a mark of its buffers' ends
+    /// for the CPU's waits ([`SurfaceCache::ended`]).
     fn names_queue(&self, queue: u64) -> bool {
         let used = (self.by_block.values()).any(|cache| {
             cache.users.contains_key(&queue)
+                || cache.ended.contains_key(&queue)
                 || (cache.read_back.copy.as_ref()).is_some_and(|copy| copy.queue == queue)
         });
         used || (self.deferred.values().flatten()).any(|d| d.since.users.contains_key(&queue))
@@ -6754,9 +6857,24 @@ impl<P: Platform> SurfaceCaches<P> {
     /// waits for them, or its release, so each gone queue's event is looked at again at each
     /// queue's make and end. Kept until the device's reset, they piled up one a queue that ever
     /// used a cache, as processes came and went.
-    fn sweep_gone(&mut self) -> Vec<P::Event> {
+    fn sweep_gone(&mut self) -> Vec<P::SharedEvent> {
         if self.gone.is_empty() {
             return Vec::new();
+        }
+        // A gone queue's marks its end event has reached name it no more.
+        let reached: Vec<(u64, u64)> = (self.gone.iter())
+            .filter_map(|&queue| Some((queue, self.ends.get(&queue)?.0.signaled_value())))
+            .collect();
+        for cache in self.by_block.values_mut() {
+            for &(queue, value) in &reached {
+                if cache
+                    .ended
+                    .get(&queue)
+                    .is_some_and(|marks| marks.any <= value)
+                {
+                    cache.ended.remove(&queue);
+                }
+            }
         }
         let unnamed: Vec<u64> = (self.gone.iter().copied())
             .filter(|&queue| !self.names_queue(queue))
@@ -6807,6 +6925,17 @@ impl<P: Platform> SurfaceCaches<P> {
                  was refused: {refusal}"
             );
         }
+    }
+
+    /// The block at `block`'s cache's marks for the CPU's waits ([`SurfaceCache::ended`]), by
+    /// queue, in the queues' order (for the tests).
+    #[cfg(test)]
+    pub(crate) fn end_marks(&self, block: u64) -> Vec<(u64, EndMarks)> {
+        let mut marks: Vec<(u64, EndMarks)> = (self.by_block.get(&block))
+            .map(|cache| cache.ended.iter().map(|(&q, &m)| (q, m)).collect())
+            .unwrap_or_default();
+        marks.sort_unstable_by_key(|&(queue, _)| queue);
+        marks
     }
 
     /// How many blocks have a cache (for the tests).
@@ -7879,7 +8008,7 @@ impl<P: Platform> Caches<P> {
         if !early {
             return Ok(());
         }
-        let mut end = device.new_event(ON)?;
+        let mut end = device.new_shared_event();
         let mut made = match transfer {
             true => None,
             false => Transfer::new(device, &self.on_fill_done)?,
@@ -7887,7 +8016,7 @@ impl<P: Platform> Caches<P> {
         // The read-back queue's end event, made again after a reset let go of it.
         let mut read_back_end = match read_back {
             true => None,
-            false => device.new_event(ON)?,
+            false => device.new_shared_event(),
         };
         let swept = {
             let mut state = self.lock();
@@ -8606,11 +8735,19 @@ impl<P: Platform> Caches<P> {
         for (drawn, memory) in undrawn {
             drawn.unwritten(&*memory);
         }
-        let done = signalled.and_then(|()| commit());
+        let done = signalled.and_then(|value| commit().map(|()| value));
         if done.is_ok() {
             self.make_memory(buffers, MemoryFor::EarlyCopy);
         }
         let mut state = self.lock();
+        // Committed with no video op, its end is a mark the CPU's waits of the host's video find
+        // in each cache it used ([`SurfaceCache::ended`]).
+        if let Ok(Some(value)) = done
+            && !uses.video
+        {
+            state.note_ended(queue, value, &uses.blocks);
+        }
+        let done = done.map(|_| ());
         // The pieces the copies its finish makes (those deferred behind it), and a recovery's
         // refills, would make for want of a spare are made with the lock let go of, and reserved
         // for their blocks (the module doc, "Staged copies").
@@ -9285,6 +9422,52 @@ impl<P: Platform> Caches<P> {
         self.lock().waits_named(block)
     }
 
+    /// Waits, on the calling thread, for the command buffers committed before it that used the
+    /// block at `block`'s cache with no video op to end ([`SurfaceCache::ended`]): each queue's
+    /// latest, or where `writers` each queue's latest that may write the cache, by the value of
+    /// the queue's end event, until `over` answers true ([`Over`]), with no lock held. For the
+    /// host's video, whose work runs off the queues: a decode waits so for every use of its
+    /// output, its own queue's among them, which the queue's order of GPU work does not hold for
+    /// it, as a Mac's queue runs its buffers' work on a surface in their order; an encode, which
+    /// only reads its source, for the writers alone. True where none is left, or the block has no
+    /// cache. A wait that finds a mark not reached is counted, with the longest, timed on `now`,
+    /// and so are the marks of queues other than `own`, the waiting buffer's, it found not
+    /// reached ([`CacheCounts::user_waits`]).
+    pub(crate) fn wait_users_ended(
+        &self,
+        block: u64,
+        writers: bool,
+        own: u64,
+        over: Over<'_>,
+        now: &dyn Fn() -> MonoTime,
+    ) -> bool {
+        let mut start = None;
+        let mut others = 0;
+        let done = loop {
+            let Some((_, event, value, other)) = self.lock().unended(block, writers, own) else {
+                break true;
+            };
+            if start.is_none() {
+                start = Some(now());
+                others = other;
+            }
+            let slice = u64::try_from(FILL_WAIT_SLICE.as_millis()).unwrap_or(u64::MAX);
+            if !event.wait_until_signaled_value(value, slice) && over() {
+                break false;
+            }
+        };
+        if let Some(start) = start {
+            let waited = now().saturating_duration_since(start);
+            reims_vgpu_vulkan::core::long_waits::waited("video-users", waited);
+            let waited = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+            let counts = &mut self.lock().counts;
+            counts.user_waits += 1;
+            counts.user_wait_longest_us = counts.user_wait_longest_us.max(waited);
+            counts.user_waits_other_queues += others;
+        }
+        done
+    }
+
     /// Waits, on the calling thread, for an early copy of the block at `block`'s cache into its
     /// pages still in flight to land ([`SurfaceCaches::early_copies`]), until `over` answers true
     /// ([`Over`]), with no lock held, woken as it lands: for work the host starts outside a
@@ -9423,13 +9606,13 @@ fn note_fill_waits<P: Platform>(
 /// not counted.
 fn wait_for_users<P: Platform>(
     cb: &P::CommandBuffer,
-    ends: &HashMap<u64, (P::Event, u64)>,
+    ends: &HashMap<u64, (P::SharedEvent, u64)>,
     cache: &SurfaceCache<P>,
 ) -> RaiseResult<usize> {
     let mut waits = 0;
     for (queue, &value) in &cache.users {
         if let Some((event, _)) = ends.get(queue) {
-            cb.encode_wait(Some(EventRef::Event(event)), value)?;
+            cb.encode_wait(Some(EventRef::Shared(event)), value)?;
             waits += 1;
         }
     }

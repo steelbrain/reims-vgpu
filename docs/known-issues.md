@@ -155,6 +155,18 @@ limit. The AMD path plans each frame against the limit and doesn't code frames o
 on the Intel path went 2.3% over the limit in its busiest second in the same test. We haven't
 measured a real Mac with only an AMD GPU, so we don't know yet whether one holds the limit.
 
+## A decoded video picture can mix with the next one in a rare case
+
+When a guest decodes video on your GPU, the decoder writes each new picture off the guest's own
+GPU queues. Before it writes into a picture, the host waits for the guest's earlier GPU work that
+used it, including the same app's work on the same queue. It can only do that while the picture
+sits in the GPU's own copy of the guest's video surface. That's where all 595 pictures sat in our
+1080p H.264 playback test on a Radeon 780M.
+
+When a picture sits only in the guest's memory, the host waits only for the earlier work on other
+queues that the guest says comes first. If the same app's earlier work on the same queue is still
+reading the picture, it can read part of the next one.
+
 ## Sound comes after video on Windows
 
 On a Windows host, a VM's sound reaches your speakers about 0.1 s after the guest sends it, and

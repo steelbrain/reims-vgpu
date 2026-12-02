@@ -2227,6 +2227,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             *self.committed.borrow_mut() = Some((Arc::clone(&counts.order), m.header.seqno));
             self.note_begun();
         }
+        self.walk_queue.set(m.queue_obj_id);
         // Each block it uses as its `SURFACE_PAGES` left it ([`super::surface_pages`]).
         for u in &take.uses {
             self.settle_surface(u.block_offset);
@@ -5452,10 +5453,13 @@ mod tests {
         /// decode's value as the host's landing does once the picture's planes are said written
         /// (`super::super::super::video_host`).
         events: Mutex<Vec<<FakePlatform as Platform>::SharedEvent>>,
+        /// Each encode's frame index, in the order the sessions were handed them.
+        encodes: Mutex<Vec<u64>>,
     }
 
-    /// A fake host's video of H.264 and HEVC decode, recording into its [`VideoSeen`]; each of
-    /// its sessions' decodes answers the next value of the session's event, from 1.
+    /// A fake host's video of H.264 and HEVC decode, and H.264 encode, recording into its
+    /// [`VideoSeen`]; each of its sessions' decodes and encodes answers the next value of the
+    /// session's event, from 1.
     struct FakeVideo(Arc<VideoSeen>, <FakePlatform as Platform>::Device);
 
     /// A session of [`FakeVideo`]'s.
@@ -5476,7 +5480,9 @@ mod tests {
             direction: u32,
         ) -> Option<Arc<dyn GraphicsVideoSession<FakePlatform>>> {
             let codecs = [RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC];
-            if !codecs.contains(&codec) || direction != RGFX_VIDEO_DECODE {
+            let encodes = direction == reims_vgpu_graphics::wire::RGFX_VIDEO_ENCODE
+                && codec == RGFX_VIDEO_CODEC_H264;
+            if !codecs.contains(&codec) || (direction != RGFX_VIDEO_DECODE && !encodes) {
                 return None;
             }
             let event = self.1.new_shared_event()?;
@@ -5548,6 +5554,14 @@ mod tests {
                 skipped: self.seen.skipped.load(Ordering::Relaxed),
                 landed: Some(landed),
             })
+        }
+
+        fn encode(
+            &self,
+            e: &super::super::video::VideoEncode<'_, FakePlatform>,
+        ) -> RaiseResult<u64> {
+            self.seen.encodes.lock().push(e.frame_index);
+            Ok(self.decodes.fetch_add(1, Ordering::Relaxed) as u64 + 1)
         }
     }
 
@@ -6672,6 +6686,216 @@ mod tests {
             assert_eq!(walk.join().unwrap(), Ok(()));
         });
         assert_eq!(seen.decodes.lock().len(), 2);
+    }
+
+    /// The ends a decode waits for on the CPU are kept one a queue a cache, its latest buffer's
+    /// ([`super::super::surface_cache::SurfaceCache::ended`]): three reads of a decode's output on
+    /// its own queue, committed and not finished, leave one mark, past the one a queue it holds,
+    /// and the next decode into the output waits through the first two reads' ends for the
+    /// third's, which the queue's end event reaches after theirs. Counted, with no queue but its
+    /// own.
+    #[test]
+    fn a_queue_keeps_one_end_mark_a_cache_and_a_decode_waits_for_its_latest() {
+        use super::super::surface_pages::tests::BLOCK;
+
+        let (mut r, seen) = cached_video_whole();
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &writes_cached_video(100, 1, true))
+                .unwrap(),
+            Ok(())
+        );
+        seen.events.lock()[0].set_signaled_value(1).unwrap();
+        r.p.world().complete_all(CompleteOn::Caller);
+        // Three reads on queue 1, each its command buffer, committed and not finished.
+        let mut reads = Vec::new();
+        for (cb, seqno) in [(200, 2), (201, 3), (202, 4)] {
+            let before = r.p.world().committed();
+            assert_eq!(
+                r.dec
+                    .decode(&r.device, &reads_cached_video_by_blit(cb, seqno))
+                    .unwrap(),
+                Ok(())
+            );
+            let made: Vec<ObjId> = (r.p.world().committed().into_iter())
+                .filter(|id| !before.contains(id))
+                .collect();
+            assert_eq!(made.len(), 1, "read {cb}'s command buffer alone");
+            reads.push(made[0]);
+        }
+        let marks = r.dec.caches().end_marks(BLOCK);
+        assert_eq!(marks.len(), 1, "one mark a queue: {marks:?}");
+        assert_eq!(marks[0].1.writes, 0, "no writer among them");
+        let message = writes_cached_video(101, 5, true);
+        let mut walker = r.dec.sender(None, super::super::Sinks::default());
+        std::thread::scope(|scope| {
+            let walk = scope.spawn(|| walker.decode(&r.p.device(), &message).unwrap());
+            for &read in &reads[..2] {
+                let world = r.p.world();
+                assert!(world.complete(
+                    read,
+                    CommandBufferStatus::COMPLETED,
+                    None,
+                    CompleteOn::Caller
+                ));
+            }
+            assert!(
+                !handed_within_patience(&seen, 1),
+                "the session was handed the decode while read 202 still reads its output"
+            );
+            r.p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(walk.join().unwrap(), Ok(()));
+        });
+        assert_eq!(seen.decodes.lock().len(), 2);
+        let counts = r.dec.caches().counts();
+        assert_eq!(counts.user_waits, 1);
+        assert_eq!(counts.user_waits_other_queues, 0);
+        assert!(
+            r.dec.caches().end_marks(BLOCK).is_empty(),
+            "every mark reached"
+        );
+    }
+
+    /// A decode waits on the CPU for a read of its output on another queue too, committed and
+    /// not finished, which the guest's order did not name to the host: counted as another
+    /// queue's use in flight.
+    #[test]
+    fn a_decode_waits_for_a_read_of_its_output_on_another_queue_it_does_not_name() {
+        let (mut r, seen, _, _) = video_posting();
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &writes_cached_video(100, 1, true))
+                .unwrap(),
+            Ok(())
+        );
+        seen.events.lock()[0].set_signaled_value(1).unwrap();
+        r.p.world().complete_all(CompleteOn::Caller);
+        let read = on_queue(reads_cached_video_by_blit(200, 1), 9);
+        assert_eq!(r.dec.decode(&r.device, &read).unwrap(), Ok(()));
+        let message = writes_cached_video(101, 2, true);
+        let mut walker = r.dec.sender(None, super::super::Sinks::default());
+        std::thread::scope(|scope| {
+            let walk = scope.spawn(|| walker.decode(&r.p.device(), &message).unwrap());
+            assert!(
+                !handed_within_patience(&seen, 1),
+                "the session was handed the decode while queue 9's buffer 200 still reads its \
+                 output"
+            );
+            r.p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(walk.join().unwrap(), Ok(()));
+        });
+        assert_eq!(seen.decodes.lock().len(), 2);
+        let counts = r.dec.caches().counts();
+        assert_eq!(counts.user_waits, 1);
+        assert_eq!(counts.user_waits_other_queues, 1);
+    }
+
+    /// The `COMMAND_BUFFER` `cb_obj_id` at `seqno` on queue 1 of [`cached_video_whole`]'s rig
+    /// that encodes frame `frame` of its output's planes, textures 7 and 8, on session 41, an
+    /// H.264 encode session [`with_encode_session`] makes, its access unit and result into
+    /// buffer 2.
+    fn encodes_cached_video(cb_obj_id: u64, seqno: u64, frame: u64) -> Vec<u8> {
+        use super::super::surface_pages::tests::BLOCK;
+        use reims_vgpu_graphics::ops::video::{RGFX_OP_VIDEO_ENCODE_H264, RgfxVideoOpEncode};
+
+        let surface_use = RgfxOpSurfaceUse {
+            block_offset: BLOCK,
+            cpu_gen: 0,
+            flags: 0,
+            reserved_14: 0,
+        };
+        let encode = RgfxVideoOpEncode {
+            source_luma_texture_obj_id: 7,
+            source_chroma_texture_obj_id: 8,
+            bitstream_buffer_obj_id: 2,
+            bitstream_offset: 0,
+            bitstream_capacity: 1024,
+            result_buffer_obj_id: 2,
+            result_offset: 2048,
+            frame_index: frame,
+            ..RgfxVideoOpEncode::default()
+        };
+        let pass = RgfxOpVideoPass { session_obj_id: 41 };
+        let mut ops = op(RGFX_OP_SURFACE_USE, surface_use.as_bytes());
+        ops.extend(op(RGFX_OP_ENCODER_BEGIN_VIDEO, pass.as_bytes()));
+        ops.extend(op(RGFX_OP_VIDEO_ENCODE_H264, encode.as_bytes()));
+        ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+        command_buffer_message(cb_obj_id, seqno, &ops)
+    }
+
+    /// Makes session 41, an H.264 encode session, on `r`, [`cached_video_whole`]'s rig.
+    fn with_encode_session(r: &mut super::super::surface_pages::tests::Rig) {
+        let session = RgfxVideoSessionCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_VIDEO_SESSION_CREATE,
+                size: size_of::<RgfxVideoSessionCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 41,
+            codec: RGFX_VIDEO_CODEC_H264,
+            direction: reims_vgpu_graphics::wire::RGFX_VIDEO_ENCODE,
+        };
+        assert_eq!(r.dec.decode(&r.device, session.as_bytes()).unwrap(), Ok(()));
+    }
+
+    /// Whether `seen` was handed more than `handed` encodes within [`OWN_QUEUE_PATIENCE_MS`].
+    fn encoded_within_patience(seen: &VideoSeen, handed: usize) -> bool {
+        (0..OWN_QUEUE_PATIENCE_MS).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            seen.encodes.lock().len() > handed
+        })
+    }
+
+    /// An encode only reads its source, so it waits on the CPU for the writers of the source's
+    /// cache committed before it on its own queue, and for none of its readers: a read of the
+    /// source committed and not finished holds no encode, and a write does until it ends.
+    #[test]
+    fn an_encode_waits_for_the_writers_of_its_source_and_not_its_readers() {
+        let (mut r, seen) = cached_video_whole();
+        with_encode_session(&mut r);
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &writes_cached_video(100, 1, false))
+                .unwrap(),
+            Ok(())
+        );
+        r.p.world().complete_all(CompleteOn::Caller);
+        // A read of the source, committed and not finished: the encode is handed at once.
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &reads_cached_video_by_blit(200, 2))
+                .unwrap(),
+            Ok(())
+        );
+        let first = encodes_cached_video(300, 3, 0);
+        let mut walker = r.dec.sender(None, super::super::Sinks::default());
+        std::thread::scope(|scope| {
+            let walk = scope.spawn(|| walker.decode(&r.p.device(), &first).unwrap());
+            assert!(
+                encoded_within_patience(&seen, 0),
+                "the encode waited for buffer 200, which only reads its source"
+            );
+            assert_eq!(walk.join().unwrap(), Ok(()));
+        });
+        // A write of the source, committed and not finished: the next encode waits for it.
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &writes_cached_video(101, 4, false))
+                .unwrap(),
+            Ok(())
+        );
+        let second = encodes_cached_video(301, 5, 1);
+        std::thread::scope(|scope| {
+            let walk = scope.spawn(|| walker.decode(&r.p.device(), &second).unwrap());
+            assert!(
+                !encoded_within_patience(&seen, 1),
+                "the session was handed the encode while buffer 101 still writes its source"
+            );
+            r.p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(walk.join().unwrap(), Ok(()));
+        });
+        assert_eq!(*seen.encodes.lock(), [0, 1]);
+        assert_eq!(r.dec.caches().counts().user_waits, 1);
     }
 
     /// A lock's download of a decode's output asked after the decode's completion went at its

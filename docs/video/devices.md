@@ -338,7 +338,15 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
   other queues the command buffer runs after (its `SURFACE_ORDER`), so a decode whose output
   another process still reads lands once that read is done. And it waits, on the CPU, for the
   host's own work on an output's device cache, its last fill and a copy of its last picture into
-  the pages still in flight, as long as that takes, as a Mac's video work waits for the GPU's
+  the pages still in flight, and then for the command buffers committed before it that used the
+  cache with no video op, of every queue, its own buffer's queue among them: the session's work
+  runs off the queues, so the queue's order of its buffers' GPU work does not hold it, as it
+  would on a Mac's GPU. Each queue's latest such buffer is the cache's mark for that queue, the
+  value of the queue's end event at its end; a decode waits for every mark, an encode, which
+  only reads its source, for the writers' alone. An output that lies in the pages and no device
+  cache keeps no marks, and its decode waits for none (docs/known-issues.md). The caches' summary
+  line counts these waits, the longest, and the other queues' uses they found in flight. Each
+  wait lasts as long as that takes, as a Mac's video work waits for the GPU's
   earlier work on its surface: a GPU slowed by other work slows the picture and fails nothing.
   Each ends as the platform sees its command buffer complete, failed where the device was lost;
   only a reset of the device ends the wait sooner, faulting the op. A wait past 2 s is named in
