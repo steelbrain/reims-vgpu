@@ -1507,6 +1507,177 @@ pub(crate) mod tests {
         assert!(said.is_empty() && !args.exists(), "{said:?}");
     }
 
+    /// A VM on reims-vgpu in `dir` whose image is `image` (raw, `opencore.img`), with a stand-in
+    /// reims-util that makes `made` and records its arguments in `args`.
+    fn older_set_vm(env: &crate::testenv::Env, dir: &Path, image: &[u8]) -> (Vm, PathBuf) {
+        let made = env.root.join("made.img");
+        std::fs::write(&made, qcow2(&image_with_set(carried_a(), &[]))).unwrap();
+        let args = env.root.join("args");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\n\
+             while [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+             echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
+            args = args.display(),
+            made = made.display(),
+        );
+        let util = crate::testenv::program(&env.root.join("reims-util"), &script);
+        env.set("REIMS_CTL_UTIL", &util);
+        (on_reims_vgpu(dir, image, ImageFormat::Raw), args)
+    }
+
+    /// A start of a VM on reims-vgpu whose image lacks some of the guest's kexts but lists
+    /// others of reims-vgpu's own, of this set or of the one before Graft, as an image an older
+    /// reims-util made with an older set does (one made before 11-08 lists ReimsGraphicsLoader,
+    /// its two shims, ReimsGraphics and RgfxGate, and no Graft), makes it a new image with this
+    /// reims-ctl's set first, warning of nothing; only reims-util put those kexts in an image.
+    #[test]
+    fn a_start_makes_an_image_of_an_older_set_again() {
+        let env = crate::testenv::Env::new("start-older-set");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = crate::host::Host {
+            os: crate::host::Os::Windows,
+            arch: crate::host::Arch::X86_64,
+        };
+        let pre_graft = enabled("Lilu.kext")
+            + &enabled("ReimsGraphicsLoader.kext")
+            + &enabled("RgfxIOGraphicsFamilyBridge.kext")
+            + &enabled("RgfxAppleGraphicsDeviceControlBridge.kext")
+            + &enabled("B.kext");
+        // B.kext of the set alone, lacking A.kext; the old set's loader alone, listed disabled.
+        let disabled_loader = "<dict><key>BundlePath</key><string>ReimsGraphicsLoader.kext</string>\
+                               <key>Enabled</key><false/></dict>";
+        for kexts in [pre_graft, enabled("B.kext"), disabled_loader.to_string()] {
+            let image = image_of(&[("EFI/OC/config.plist", plist(&kexts).as_bytes())]);
+            let (mut v, args) = older_set_vm(&env, &dir, &image);
+            assert!(holds_other_guest_kexts(&v), "{kexts}");
+            assert_eq!(missing_guest_kexts(&v), None, "{kexts}");
+            let mut said = Vec::new();
+            let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+            assert!(warned.is_empty(), "{warned:?}");
+            assert!(
+                said.iter().any(|s| s.contains("an older set of reims-vgpu's macOS drivers, \
+                                                without A.kext")),
+                "{said:?}"
+            );
+            assert!(std::fs::read_to_string(&args).unwrap().contains("--add-kext"));
+            assert!(holds_guest_kexts(&v) && crate::runtime::warnings(&v, host).is_empty());
+            std::fs::remove_file(&args).unwrap();
+            let _ = std::fs::remove_file(dir.join("opencore.qcow2"));
+        }
+    }
+
+    /// An image that lists none of reims-vgpu's own kexts, as an image of the user's own may, is
+    /// not made again at a start, which would drop what else the user put in it, but warned of,
+    /// naming the command that makes it again; Lilu, which an image of the user's own may load,
+    /// is not reims-vgpu's.
+    #[test]
+    fn a_start_leaves_an_image_listing_none_of_reims_vgpus_kexts() {
+        let env = crate::testenv::Env::new("start-own-image");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        for kexts in [
+            String::new(),
+            enabled("Lilu.kext") + &enabled("WhateverGreen.kext"),
+        ] {
+            let image = image_of(&[("EFI/OC/config.plist", plist(&kexts).as_bytes())]);
+            let (mut v, args) = older_set_vm(&env, &dir, &image);
+            assert!(!holds_other_guest_kexts(&v), "{kexts}");
+            let mut said = Vec::new();
+            let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+            assert!(warned.is_empty() && said.is_empty(), "{warned:?} {said:?}");
+            assert!(!args.exists(), "{kexts}");
+            let told = missing_guest_kexts(&v).unwrap();
+            assert!(
+                told.contains("lacks reims-vgpu's macOS drivers (A.kext, B.kext)")
+                    && told.contains("reims-ctl update-opencore t"),
+                "{told}"
+            );
+            assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
+        }
+    }
+
+    /// A renewal stopped part way, its reims-util killed as it writes the new image, leaves the
+    /// old image as it was at the VM's path, and the VM's settings naming it, so the VM still
+    /// boots it; the next start makes the new one.
+    #[cfg(unix)]
+    #[test]
+    fn a_renewal_stopped_part_way_leaves_the_old_image() {
+        let env = crate::testenv::Env::new("renew-killed");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
+        let (mut v, _) = older_set_vm(&env, &dir, &image);
+        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        let killed = crate::testenv::program(
+            &env.root.join("reims-util-killed"),
+            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\n\
+             head -c 4096 /dev/zero > \"$2.part\"\nhead -c 512 /dev/zero > \"$2\"\n\
+             kill -9 $$\n",
+        );
+        let util = std::env::var_os("REIMS_CTL_UTIL").unwrap();
+        env.set("REIMS_CTL_UTIL", &killed);
+        let mut said = Vec::new();
+        let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+        assert!(
+            warned.len() == 1 && warned[0].contains("couldn't be made"),
+            "{warned:?}"
+        );
+        assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
+        assert_eq!(std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(), settings);
+        assert!(holds_other_guest_kexts(&Vm::load(&dir).unwrap()));
+        // The next start, its reims-util whole, makes the new image.
+        env.set("REIMS_CTL_UTIL", &util);
+        let mut v = Vm::load(&dir).unwrap();
+        let warned = crate::runtime::prepare(&mut v, &mut |_| {});
+        assert!(warned.is_empty(), "{warned:?}");
+        assert!(holds_guest_kexts(&v));
+    }
+
+    /// A renewal is refused before reims-util runs while another VM runs on the same image,
+    /// which its settings name by hand: the new image would replace the file it boots from.
+    #[test]
+    fn a_renewal_waits_for_another_vm_on_its_image() {
+        let env = crate::testenv::Env::new("renew-shared");
+        let dir = env.root.join("vms/t");
+        let other = env.root.join("vms/o");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let image = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
+        let (mut v, args) = older_set_vm(&env, &dir, &image);
+        let shared = dir.join("opencore.img");
+        let config = format!(
+            r#"
+            name = "o"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.img"
+            disk_format = "raw"
+            graphics = "reims-vgpu"
+            [q35]
+            opencore = "{}"
+            opencore_format = "raw"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+            "#,
+            shared.display()
+        );
+        std::fs::write(other.join(crate::vm::CONFIG_FILE), config).unwrap();
+        let mut reg = crate::vm::Registry::default();
+        reg.add("t", &dir).unwrap();
+        reg.add("o", &other).unwrap();
+        reg.save().unwrap();
+        let o = Vm::load(&other).unwrap();
+        let mut qemu = crate::runtime::test_qemu(&o.pidfile(), 60);
+        let refused = renew(&mut v, None, &mut |_| {}).unwrap_err().to_string();
+        assert!(refused.contains("o is running on t's OpenCore image"), "{refused}");
+        assert!(!args.exists());
+        assert_eq!(std::fs::read(&shared).unwrap(), image);
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+    }
+
     /// A Kernel > Add entry loading `bundle`.
     pub(crate) fn enabled(bundle: &str) -> String {
         format!(
@@ -1660,11 +1831,12 @@ pub(crate) mod tests {
     }
 
     /// After an update of reims-ctl, the image of a VM an older reims-ctl made holds other builds
-    /// of the guest's kexts until the VM's next start makes it again with these
-    /// (`runtime::prepare`); a VM running since before the update keeps it, as a macOS install,
-    /// which keeps its VM running for an hour or more, does. Its warnings tell nothing of it, and a
-    /// change of its graphics to reims-vgpu makes it again all the same. An image that lacks them,
-    /// as one of the user's own may, which no start makes again, is warned of.
+    /// of the guest's kexts, or an older set of them, until the VM's next start makes it again
+    /// with these (`runtime::prepare`); a VM running since before the update keeps it, as a macOS
+    /// install, which keeps its VM running for an hour or more, does. Its warnings tell nothing of
+    /// it, and a change of its graphics to reims-vgpu makes it again all the same. An image that
+    /// lacks them and lists none of reims-vgpu's own, as one of the user's own may, which no start
+    /// makes again, is warned of.
     #[test]
     fn an_image_an_older_reims_ctl_made_is_not_warned_of() {
         let env = crate::testenv::Env::new("older-build");
@@ -1685,12 +1857,18 @@ pub(crate) mod tests {
         assert!(holds_other_guest_kexts(&v) && made_for_other_graphics(&v));
         assert_eq!(missing_guest_kexts(&v), None);
         assert_eq!(of_drivers(&v), Vec::<String>::new());
-        // Lacking A.kext, it is warned of, with how to make it again.
-        let lacking = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
+        // Lacking A.kext but loading B.kext of the set, an older set: not warned of either.
+        let older = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
+        let v = on_reims_vgpu(&dir, &qcow2(&older), ImageFormat::Qcow2);
+        assert!(holds_other_guest_kexts(&v) && made_for_other_graphics(&v));
+        assert_eq!(missing_guest_kexts(&v), None);
+        assert_eq!(of_drivers(&v), Vec::<String>::new());
+        // Listing none of them, it is warned of, with how to make it again.
+        let lacking = image_of(&[("EFI/OC/config.plist", plist(&enabled("C.kext")).as_bytes())]);
         let v = on_reims_vgpu(&dir, &qcow2(&lacking), ImageFormat::Qcow2);
         let said = missing_guest_kexts(&v).unwrap();
         assert!(
-            said.contains("lacks reims-vgpu's macOS drivers (A.kext)")
+            said.contains("lacks reims-vgpu's macOS drivers (A.kext, B.kext)")
                 && said.contains("update-opencore t"),
             "{said}"
         );

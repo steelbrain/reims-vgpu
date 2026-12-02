@@ -4269,10 +4269,10 @@ mod tests {
         let env = crate::testenv::Env::new("tui-opencore-reads");
         let dir = env.root.join("vms/t");
         std::fs::create_dir_all(&dir).unwrap();
-        // config.plist loading A.kext then B.kext, or B.kext alone, padded to the same length: an
-        // image holding the guest's kexts, and one lacking A.kext, of one length.
+        // config.plist loading A.kext then B.kext, or C.kext alone, padded to the same length: an
+        // image holding the guest's kexts, and one lacking them, of one length.
         let both = enabled("A.kext") + &enabled("B.kext");
-        let b_alone = format!("{:<1$}", enabled("B.kext"), both.len());
+        let b_alone = format!("{:<1$}", enabled("C.kext"), both.len());
         let holding = qcow2(&image_loading(&both, carried_a(), &[]));
         let lacking = qcow2(&image_loading(&b_alone, carried_a(), &[]));
         assert_eq!(holding.len(), lacking.len());
@@ -4306,7 +4306,7 @@ mod tests {
         let read_holding = draw_lacks(&mut terminal, &mut app);
         assert!(!read_holding.0 && read_holding.1.0 > 0, "{read_holding:?}");
         eprintln!(
-            "a draw's reads of the image, and bytes read: {:?} lacking A.kext and {:?} holding \
+            "a draw's reads of the image, and bytes read: {:?} lacking the kexts and {:?} holding \
              the set where it may have changed, {:?} where it has not",
             read_lacking.1, read_holding.1, kept.1
         );
@@ -4315,7 +4315,7 @@ mod tests {
         assert!(!draw_lacks(&mut terminal, &mut app).0);
         assert_eq!(draw_lacks(&mut terminal, &mut app), (false, (0, 0)));
 
-        // reims-ctl makes it a new image (U), here one lacking A.kext, of the same length and
+        // reims-ctl makes it a new image (U), here one lacking the kexts, of the same length and
         // time of last write as the image it replaces.
         let made = env.root.join("made.qcow2");
         std::fs::write(&made, &lacking).unwrap();
