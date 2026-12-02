@@ -66,11 +66,14 @@ static PINNED: Mutex<BTreeMap<(u64, u64), u64>> = Mutex::new(BTreeMap::new());
 pub(crate) struct Pinned((u64, u64));
 
 impl Pinned {
-    /// The pages of `first..end`.
+    /// The pages of `first..end`, once a fold that read the holds before this one has mapped
+    /// what it maps (`super::vm::after_folds`), so the caller's look at where they lie after this
+    /// sees it.
     pub(super) fn of(first: u64, end: u64) -> Pinned {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let key = (first, NEXT.fetch_add(1, Ordering::Relaxed));
         PINNED.lock().insert(key, end);
+        super::vm::after_folds();
         Pinned(key)
     }
 }

@@ -99,7 +99,12 @@
 //! an overwrite, an unmap) holds the views' lock to read ([`views`]), and a fold holds it to
 //! write, so none of them runs while a fold maps, and a fold never maps over a range another
 //! changes. The rt platform's imports by a pointer hold their pages so for as long as the import
-//! lives (`super::device_lend`'s `MappingsHeld`).
+//! lives (`super::device_lend`'s `MappingsHeld`). A fold reads the holds once it has the lock, so
+//! a hold recorded meanwhile waits for the fold to end ([`after_folds`]) before the import looks
+//! at where its pages lie: it then sees what the fold mapped through dma-bufs, and takes that
+//! path, never their pointer: a driver that takes a pointer's pages again once their mapping
+//! changed, as Intel's do (`docs/lessons.md`, the fold probe on the Iris Xe), would find a
+//! `VM_PFNMAP` mapping under the import at its next use.
 //!
 //! An import's pages are not mapped back through dma-bufs once the import goes: the guest's
 //! surfaces are imported again and again, the display's 32 MiB at 3840 × 2160 a frame, held about
@@ -174,6 +179,18 @@ fn views() -> Views {
     IN_VIEWS.with(|n| n.set(n.get() + 1));
     Views {
         _read: VIEWS.read(),
+    }
+}
+
+/// Waits for a fold in flight, for a hold of an import's pages just recorded (`super::import`'s
+/// `Pinned`; module docs, "Folding back"): a fold reads the holds once it has the views' lock, so
+/// one that read them before the new hold has mapped what it maps when this returns, and the
+/// import's look at where its pages lie (`super::device_lend`'s `through_dma_bufs`) sees it; a
+/// fold after this reads the hold. Nothing where the thread holds the views' lock to read, as no
+/// fold holds it then.
+pub(super) fn after_folds() {
+    if IN_VIEWS.with(std::cell::Cell::get) == 0 {
+        drop(VIEWS.read());
     }
 }
 
@@ -1537,6 +1554,57 @@ pub(crate) mod tests {
         drop(pinned);
         fold_within(first..end);
         assert!(both().0 <= 2, "the pin gone");
+        for (a, len) in [(at, n), (src, n)] {
+            assert!(v.deallocate(a, len * p).is_success());
+        }
+    }
+
+    /// A hold of an import's pages made while a fold maps the views, the fold having read the
+    /// holds before it, waits for the fold: the import's look at where its pages lie after its
+    /// hold sees what the fold mapped through dma-bufs, so no pointer into a `VM_PFNMAP` mapping
+    /// goes to a device that takes pages by their mappings (`device_lend`'s `MappingsHeld`)
+    #[test]
+    fn a_hold_made_during_a_fold_sees_what_the_fold_mapped() {
+        if !udmabuf_opens() {
+            return;
+        }
+        let v = vm();
+        let p = page();
+        let n = 64u64;
+        let src = allocate_aliasable(n * p).unwrap();
+        let at = v.allocate_anywhere(n * p).unwrap();
+        // Backwards, a remap and a mapping a page.
+        for i in 0..n {
+            let from = src.wrapping_add((n - 1 - i) * p);
+            v.remap_shared_overwrite(at.wrapping_add(i * p), from, p)
+                .unwrap();
+        }
+        let (first, end) = (at.addr().to_u64(), at.addr().to_u64() + n * p);
+        let held = end - 8 * p;
+        let look = move || {
+            let first = std::ptr::NonNull::new(ptr(held).cast::<u8>()).unwrap();
+            super::super::device_lend::through_dma_bufs(first, 8 * p)
+        };
+        // A fold in flight: the views' lock written, the holds read before the import's.
+        let all = VIEWS.write();
+        let pinned = super::super::import::pinned();
+        let (seen, saw) = std::sync::mpsc::channel();
+        let import = std::thread::spawn(move || {
+            let first = std::ptr::NonNull::new(ptr(held).cast::<u8>()).unwrap();
+            let hold = super::super::device_lend::hold_mappings(first, 8 * p);
+            seen.send(look()).unwrap();
+            hold
+        });
+        let early = saw.recv_timeout(std::time::Duration::from_millis(300));
+        for idle in outside(first..end, &pinned) {
+            fold(idle);
+        }
+        drop(all);
+        let through = early.or_else(|_| saw.recv()).unwrap();
+        let hold = import.join().unwrap();
+        assert!(look(), "the fold mapped the import's pages through dma-bufs");
+        assert!(through, "the import's look after its hold missed what the fold mapped");
+        drop(hold);
         for (a, len) in [(at, n), (src, n)] {
             assert!(v.deallocate(a, len * p).is_success());
         }
