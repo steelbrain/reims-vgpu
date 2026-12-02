@@ -528,8 +528,20 @@ Stages:
       (`BUFFER_OVER_SURFACE_PAGES`), and each texture over its plane's own
       offset and rows. The block holds only the header and the writers, and
       nothing is copied or synced: the GPU and every CPU use the same
-      pages, so such a surface has no GPU copy to keep in step. A surface
-      whose layout misses the host's alignment, a device
+      pages, so such a surface has no GPU copy to keep in step. The kext
+      takes a plane in place of up to 4 GiB of whole pages, past 256 MiB as
+      below it: its block's span and the runs past it, at most 16 MiB of
+      runs, fit 512 MiB together (`guest/kext/src/RgfxSurfaceBlockShape.hpp`).
+      Where every surface is cached ("Every surface cached", below), the host
+      keeps such a plane only within its device's `maxBufferLength`, its
+      device cache being one buffer of the plane's size: on a Radeon 780M
+      (RADV, Mesa 26.2.6), whose answer is 2 GiB, a 2 GiB plane went in place
+      and the texture over each plane of 2.15 to 4 GiB was nil (measured
+      2026-12-02, potluck jobs m3-max-78442 and m3-max-78462).
+      A copy block holds a plane of at most 256 MiB, so a larger surface that
+      does not go in place takes a block of its process's own, where the
+      region has room. A surface whose layout misses the host's alignment, a
+      device
       without the feature, or pages the host refuses (not whole pages of
       guest RAM, or a view it cannot map) keep the copy below; so does every
       other holder of that surface, since the kext gives a surface's blocks

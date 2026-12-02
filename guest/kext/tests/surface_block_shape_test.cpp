@@ -45,11 +45,11 @@ int main()
 		check(!rgfxSurfaceBlockShapeValid(address, kRgfxPagesBlockMaxBytes, page, true, page, page),
 		      "the pages-block bound alone does not bound run-list allocations");
 		check(!rgfxSurfaceBlockShapeValid(address, kRgfxPagesBlockMaxBytes + page, page, true, page, page),
-		      "the pages-block bound still refuses a longer mapping");
+		      "the pages-block bound refuses a longer mapping");
 		check(rgfxSurfaceBlockShapeValid(address, limit, limit, false, page, page),
-		      "a copy at its original limit");
+		      "a copy at its limit");
 		check(!rgfxSurfaceBlockShapeValid(address, limit + page, limit + page, false, page, page),
-		      "a copy above its original limit is still refused");
+		      "a copy above its limit is refused");
 		check(!rgfxSurfaceBlockShapeValid(address, page * 2, page, false, page, page),
 		      "a copy block must hold its plane");
 		check(rgfxSurfaceBlockShapeValid(address + 1, page, page, false, page, page),
@@ -66,7 +66,7 @@ int main()
 			check(!rgfxSurfaceBlockShapeValid(address, page, page + 1, inPlace, page, page),
 			      "the block must be page aligned");
 			check(!rgfxSurfaceBlockShapeValid(address, page, 2 * limit + page, inPlace, page, page),
-			      "the original block-size cap stays in force");
+			      "no block over twice the copy limit");
 		}
 	}
 	check(!rgfxSurfaceBlockShapeValid(0, 4096, 4096, true, 0, 4096), "no zero page size");
