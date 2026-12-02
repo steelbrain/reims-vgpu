@@ -62,6 +62,7 @@ use crate::core::raise::RaiseResult;
 use crate::core::trace;
 
 use super::device::RtDevice;
+use super::diag::FunctionName;
 use super::pipeline::{
     IMAGEBLOCK_MEMORY_LENGTH, Lease, Taking, dimensions, linked_functions, next_identifier,
     specialized, writes, written_slots,
@@ -107,8 +108,9 @@ pub struct RtRenderPipeline {
     /// Its attachment formats and raster sample count, for the first line of rt's refusals of a
     /// draw of it into a pass of other formats (`super::render`).
     formats: Formats,
-    /// Its vertex and fragment functions, by their roles, which the first line of each kind of
-    /// rt's refusals of a draw of it names (`super::render`).
+    /// Its vertex and fragment functions' names, by their roles, which the first line of each
+    /// kind of rt's refusals of a draw of it names (`super::render`): the names alone, which keep
+    /// none of a library the guest released.
     functions: Named,
 }
 
@@ -242,6 +244,18 @@ impl RtRenderPipeline {
     }
 }
 
+#[cfg(test)]
+impl RtRenderPipeline {
+    /// The bytes of the libraries the state keeps whole of its own, past rt's state (test builds
+    /// only).
+    fn kept_library_bytes(&self) -> usize {
+        use super::unbuilt::KeptLibrary as _;
+        (self.functions.iter())
+            .map(|(_, f)| f.kept_library_bytes())
+            .sum()
+    }
+}
+
 /// The state of the display's value `desc`: its two functions and colour 0's format, with
 /// Metal's defaults elsewhere (the module's docs).
 pub fn of_value(
@@ -305,7 +319,7 @@ pub fn of_mesh_descriptor(
         ("fragment", desc.fragment),
     ];
     let named = (stages.into_iter())
-        .filter_map(|(role, f)| f.map(|f| (role, f.linked().function.clone())))
+        .filter_map(|(role, f)| f.map(|f| (role, FunctionName::of(&f.linked().function))))
         .collect();
     let refused = || refused_error(Unbuilt::MeshPipeline, WITH_MESH_DESCRIPTOR);
     Err(naming_functions(named, refused))
@@ -1058,6 +1072,52 @@ mod tests {
         assert_eq!(made(), (before.0 + 1, before.1 + 1));
         assert_eq!(state.finish(), Ok(()));
         assert_eq!(made(), (before.0 + 1, before.1 + 1));
+    }
+
+    /// A render state, on the GPU the test holds, keeps none of a library the guest released: it
+    /// keeps its functions' names (`FunctionName`), not the functions, each of which keeps its
+    /// whole library, every function's bytes; and the names name the functions as the functions
+    /// did, on the first lines of rt's refusals of its draws. What rt's own state keeps is rt's.
+    #[test]
+    fn a_render_state_keeps_no_released_library_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let library = device.new_library(NUMBERED).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let on = OnFault::Return;
+        let function = |name: &str| {
+            let made = library.new_function(on, name).expect("never a raise");
+            made.expect("a function of the table")
+        };
+        let (vertex, fragment) = (
+            function("numbered_vertex"),
+            function("numbered_fragment_read"),
+        );
+        let hash: String = (library.rt().content_hash().iter().take(8))
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let said = |role, f: &RtObj<RtFunction>| {
+            let function = &f.linked().function;
+            let (index, name) = (function.index(), function.info().name);
+            (role, format!("{hash}.metallib #{index} {name}"))
+        };
+        let names = vec![said("vertex", &vertex), said("fragment", &fragment)];
+        let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
+        desc.colors = vec![(
+            0,
+            ColorAttachmentDesc {
+                pixel_format: 70,
+                ..ColorAttachmentDesc::default()
+            },
+        )];
+        let state = device.new_render_pipeline_state_full(&desc);
+        let state = state.expect("a render state").expect("a render state");
+        drop((vertex, fragment, library));
+        assert_eq!(state.kept_library_bytes(), 0);
+        let named: Vec<(&str, String)> = (state.functions().into_iter())
+            .map(|(role, name)| (role, name.to_string()))
+            .collect();
+        assert_eq!(named, names);
     }
 
     /// The display's present pipeline, on the GPU the test holds, is made in both of its steps

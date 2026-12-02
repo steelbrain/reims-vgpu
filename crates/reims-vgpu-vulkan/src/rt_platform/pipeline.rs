@@ -84,6 +84,7 @@ use crate::core::sync::Mutex;
 use crate::core::trace;
 
 use super::device::RtDevice;
+use super::diag::FunctionName;
 use super::function_table::{RtFunctionHandle, RtFunctionTable};
 use super::library::RtFunction;
 use super::stage::{StageKey, UNFILLED_AT_MAKE, counted, stage_of};
@@ -231,9 +232,10 @@ pub struct RtComputePipeline {
     written: Box<[u32]>,
     /// Its device's stage fills, which its makes ahead start.
     fills: Arc<StageFills<StageKey>>,
-    /// Its kernel, which the first line of each kind of rt's refusals of its dispatches names
-    /// (`super::compute`).
-    kernel: Option<metal2vulkan::library::Function>,
+    /// Its kernel's name, which the first line of each kind of rt's refusals of its dispatches
+    /// names (`super::compute`): the name alone, which keeps none of a library the guest
+    /// released.
+    kernel: Option<FunctionName>,
 }
 
 impl RtComputePipeline {
@@ -242,8 +244,8 @@ impl RtComputePipeline {
         &self.rt
     }
 
-    /// Its kernel (`super::unbuilt::stage_function`).
-    pub(super) fn kernel(&self) -> Option<&metal2vulkan::library::Function> {
+    /// Its kernel's name (`super::unbuilt::stage_function`).
+    pub(super) fn kernel(&self) -> Option<&FunctionName> {
         self.kernel.as_ref()
     }
 
@@ -255,6 +257,16 @@ impl RtComputePipeline {
     /// The index each of [`samplers`](Self::samplers) holds.
     pub fn sampler_indices(&self) -> &[u32] {
         self.lease.indices()
+    }
+}
+
+#[cfg(test)]
+impl RtComputePipeline {
+    /// The bytes of the libraries the state keeps whole of its own, past rt's state (test builds
+    /// only).
+    fn kept_library_bytes(&self) -> usize {
+        use super::unbuilt::KeptLibrary as _;
+        self.kernel.iter().map(|f| f.kept_library_bytes()).sum()
     }
 }
 
@@ -1118,6 +1130,32 @@ mod tests {
         let before = made();
         assert_eq!(observing.finish(), Ok(()));
         assert_eq!(made(), before, "a state with no main pipeline made one");
+    }
+
+    /// A compute state, on the GPU the test holds, keeps none of a library the guest released: it
+    /// keeps its kernel's name (`FunctionName`), not the function, which keeps its whole library,
+    /// every function's bytes; and the name names the kernel as the function did, on the first
+    /// lines of rt's refusals of its dispatches. What rt's own state keeps is rt's.
+    #[test]
+    fn a_compute_state_keeps_no_released_library_on_vulkan() {
+        const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let library = device.new_library(ADD).expect("never a raise");
+        let library = library.expect("a metallib").expect("a library");
+        let kernel = library.new_function(OnFault::Return, "add_one");
+        let kernel = kernel.expect("never a raise").expect("the kernel");
+        let hash: String = (library.rt().content_hash().iter().take(8))
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let index = kernel.linked().function.index();
+        let said = format!("{hash}.metallib #{index} add_one");
+        let made = device.new_compute_pipeline_state_for_function(Some(&kernel));
+        let state = made.expect("a compute state").expect("a compute state");
+        drop((kernel, library));
+        assert_eq!(state.kept_library_bytes(), 0);
+        let named = state.kernel().map(ToString::to_string);
+        assert_eq!(named.as_deref(), Some(said.as_str()));
     }
 
     /// A finish rt fails, the driver's create after the state answered (`Error::Vulkan`), is the

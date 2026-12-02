@@ -89,7 +89,7 @@ use crate::core::sync::Mutex;
 use super::blit::{NIL, Stop, report};
 use super::command::{Kept, OpenMark};
 use super::copied::Used;
-use super::diag::Use;
+use super::diag::{FunctionName, Use};
 use super::fault::{EncoderKind, EncoderNames, Naming};
 use super::stage::{StageKey, skipped, unfilled_at_dispatch};
 use super::unbuilt::{Unbuilt, naming_functions, refuse};
@@ -145,9 +145,9 @@ struct Open {
     /// The pipeline state set last, which the command buffer keeps: none before one is set, or
     /// once nil is.
     pipeline: Option<ObjId>,
-    /// The kernel of the pipeline state set last, which the first line of each kind of rt's
-    /// refusals of a dispatch names (`super::unbuilt::naming_functions`).
-    kernel: Option<metal2vulkan::library::Function>,
+    /// The name of the kernel of the pipeline state set last, which the first line of each kind
+    /// of rt's refusals of a dispatch names (`super::unbuilt::naming_functions`).
+    kernel: Option<FunctionName>,
     /// What its commands name, for a lost device's lines (`super::fault`'s docs, "The command
     /// buffers in flight"), which join its command buffer's as it ends or goes.
     naming: Naming,

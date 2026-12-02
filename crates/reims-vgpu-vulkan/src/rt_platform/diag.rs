@@ -1119,14 +1119,12 @@ pub(super) struct KeyFunction {
 }
 
 impl KeyFunction {
-    /// The function `f` in the role `role`.
-    pub(super) fn of(role: &'static str, f: &metal2vulkan::library::Function) -> KeyFunction {
-        let mut library = [0; 8];
-        library.copy_from_slice(&f.library().content_hash()[..8]);
+    /// The function named `f` in the role `role`.
+    pub(super) fn of(role: &'static str, f: &FunctionName) -> KeyFunction {
         KeyFunction {
             role,
-            library,
-            index: f.index(),
+            library: f.library,
+            index: f.index,
         }
     }
 }
@@ -1906,11 +1904,48 @@ fn hash_file(hash: &[u8]) -> String {
     format!("{hash}.metallib")
 }
 
-/// `f` as the lines name it: its library's file, its index and its name. The first line of each
-/// kind of the refusals a site names functions at names them so too
-/// (`super::unbuilt::naming_functions`), for the user's log.
+/// `f` as the lines name it ([`FunctionName`]): its library's file, its index and its name.
 pub(super) fn function_name(f: &metal2vulkan::library::Function) -> String {
-    format!("{} #{} {}", air_file(f.library()), f.index(), f.info().name)
+    FunctionName::of(f).to_string()
+}
+
+/// A function as the lines name it: its library's file, `<its SHA-256's first 16 hex
+/// digits>.metallib`, its index in the library and its name there, which the kept AIR's records
+/// name it by ([`function_name`]), as do the first line of each kind of the refusals a site names
+/// functions at (`super::unbuilt::naming_functions`), for the user's log, and, but for the name,
+/// the refusal keys ([`KeyFunction`]). What a pipeline state keeps of its functions to name them
+/// on rt's refusals of its draws and dispatches: these values alone, not the function, which
+/// holds its whole library (every function's bytes), so a library the guest released is not kept
+/// by its states. A clone shares the name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionName {
+    /// The first 8 bytes of its library's SHA-256.
+    library: [u8; 8],
+    /// Its index in the library.
+    index: u32,
+    /// Its name in the library, not a specialized name it was made under.
+    name: Arc<str>,
+}
+
+impl FunctionName {
+    /// The name of `f`.
+    pub fn of(f: &metal2vulkan::library::Function) -> FunctionName {
+        let mut library = [0; 8];
+        library.copy_from_slice(&f.library().content_hash()[..8]);
+        FunctionName {
+            library,
+            index: f.index(),
+            name: f.info().name.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for FunctionName {
+    /// `<library's file> #<index> <name>`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let file = hash_file(&self.library);
+        write!(f, "{file} #{} {}", self.index, self.name)
+    }
 }
 
 /// The record's lines of the stage `role` of `f`: its function, the constants it was made with,
@@ -3104,10 +3139,11 @@ mod tests {
         let key = |error: &rt::Error, functions| {
             RefusalKey::of(refusal_name(error).expect("a name"), error, functions)
         };
-        let kernel = vec![KeyFunction::of("kernel", &f0)];
+        let (n0, n1) = (FunctionName::of(&f0), FunctionName::of(&f1));
+        let kernel = vec![KeyFunction::of("kernel", &n0)];
         let draw = vec![
-            KeyFunction::of("vertex", &f0),
-            KeyFunction::of("fragment", &f1),
+            KeyFunction::of("vertex", &n0),
+            KeyFunction::of("fragment", &n1),
         ];
         let mut keys = RefusalKeys::new();
         for _ in 0..3 {
@@ -3210,7 +3246,7 @@ mod tests {
     fn refusals_are_keyed_by_the_functions_their_site_names() {
         assert_eq!(RefusalKeys::new().line(KEYS_SHOWN), None);
         let library = rt::Library::from_metallib(crate::gpu::shaders::METALLIB).expect("shaders");
-        let f = library.function_at(0).expect("a function");
+        let f = FunctionName::of(&library.function_at(0).expect("a function"));
         let error = rt::Error::Unsupported(rt::Gap::PartialThreadgroups {
             threads_per_grid: [7, 9, 11],
             threads_per_threadgroup: [3, 5, 1],
@@ -3230,6 +3266,30 @@ mod tests {
         refusal(&rt::Error::Quiesced);
         let keys = KEYS.lock();
         assert!(!keys.counts.keys().any(|k| k.kind.contains("Quiesced")));
+    }
+
+    /// A function's name ([`FunctionName`]) names it as the lines named the function, byte for
+    /// byte, and still does once the function and its library are gone: `<its library's SHA-256's
+    /// first 16 hex digits>.metallib #<its index> <its name>`, as the kept AIR's records name it
+    /// ([`function_name`]); a refusal's key of it holds its role, the hash's first 8 bytes and its
+    /// index.
+    #[test]
+    fn a_function_s_name_names_it_as_the_function_did() {
+        let library = rt::Library::from_metallib(crate::gpu::shaders::METALLIB).expect("shaders");
+        let f = library.function_at(1).expect("a second function");
+        let hash: [u8; 8] = (library.content_hash()[..8]).try_into().expect("8 bytes");
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        let said = format!("{hex}.metallib #1 {}", f.info().name);
+        assert_eq!(function_name(&f), said);
+        let name = FunctionName::of(&f);
+        drop((f, library));
+        assert_eq!(name.to_string(), said);
+        let key = KeyFunction {
+            role: "vertex",
+            library: hash,
+            index: 1,
+        };
+        assert_eq!(KeyFunction::of("vertex", &name), key);
     }
 
     /// A draw rt refused as reading a colour attachment through its texture is counted by each
