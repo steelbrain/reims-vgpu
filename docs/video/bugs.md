@@ -76,12 +76,6 @@ Everything known to be wrong, untested or put off in the reims-graphics device's
 - **Why it waits:** rt makes no surface over two such textures yet. A probe that drew each picture's planes into two shared single-plane D3D11 textures (luma as R8_UNORM or R16_UNORM, chroma packed into R16_UINT or R32_UINT), imported into Vulkan from their D3D11 handles, matched `vaGetImage`'s pictures byte for byte, 600 of 600, and took 1.48, 3.74 and 3.87 ms a picture at the mean to draw and wait for (**measured**, the same GPU and streams, 2026-11-19).
 - **Fix:** that draw, into a surface of rt's over the two textures' handles, as the GPU's copy.
 
-### B96. On NVDEC, a VP9 frame of another size than the frames it predicts from does not decode
-
-- **What:** VP9 lets an inter frame change the stream's size and predict from frames of the old size, scaled (8.5.2.3), as senders that adapt their resolution do. The NVDEC accelerator makes a decoder for each run of frames of one size, and NVDEC names a frame's references by their surfaces in its own decoder, so such a frame's references lie in the decoder before. It is refused as a picture's error, and so is each frame after it that predicts from them, until an intra frame fills the slots (`src/nvidia/nvdec/vp9.rs`); the guest's VideoToolbox gets those frames as bad data. VA-API's VP9 decoder hands the driver the old context's surfaces as references, which no stream of ours checks either.
-- **Why it waits:** none of our streams resizes, and no run has shown one.
-- **Fix:** one decoder at the largest size the stream may reach, each frame decoded at its own size, checked with a stream that resizes on each arm.
-
 ### B97. An Intel Mac guest's 10-bit HEVC on an RTX 3090 comes to 106% of the asked bit rate
 
 - **What:** a macOS 26.7.2 guest's Main 10 session on its hardware HEVC encoder (`hevc.gva`, docs/graphics-kext/design.md, "HEVC encode takes the plug-in's Intel route"), 1080p, 300 frames at 8 Mbit/s, came to 8.49 Mbit/s on an RTX 3090: 106.1% of the asked, 0.1 point past the 6% every other row lands in (Main on the 3090 100.7%; Main 10 on an RX 7900 XTX 104.8%, on an Iris Xe 98.1%).

@@ -1384,8 +1384,14 @@ them. The map's prediction probabilities go as 255 where its update is not tempo
   Y410, Y412 or Y416 surfaces, a 4:2:2 frame's `vaEndPicture` fails. It decodes 12-bit 4:2:0
   into P012 and P016 alike, and 4:4:4 at 12 bits into Y412 and Y416 alike (**measured**, potluck
   job m3-max-77586, 2026-11-27; the table is `src/vaapi/va/vp9.rs`'s module doc).
-- A context is made for each run of frames of one format and size; a frame's references stay
-  the surfaces of the frames its slots hold, of whichever context.
+- One context and pool take a stream's frames of one format at every size up to the largest so
+  far, each frame decoded at its own size into a surface of the pool; a frame larger on a side
+  makes a new context, as large as both on each side, and its references stay the surfaces of
+  the frames its slots hold, of the context before. With a context for each size, radeonsi
+  decoded the first frame after a change of size and the frames after it wrongly, with no
+  error, as ffmpeg's own VA-API decode does, frame for frame (**measured**, the resizing stream
+  below on a Radeon 780M, Mesa 26.2.6, potluck jobs m3-max-79740 and m3-max-79744,
+  2026-12-02).
 - Refused with `Error::Vp9Bitstream(vp9::Error::Unsupported(..))`, before anything reaches the
   driver: 4:4:0, VP9's RGB colour space (a frame's `color_space` 7, or `vpcC`'s matrix
   coefficients 0 in profile 1 or 3), a chroma format the profile does not code (4:2:0 in
@@ -1404,7 +1410,10 @@ and the Iris Xe's iHD (potluck job m3-max-77387), 2026-11-27. Its seven streams 
 formats (352x288, 20 frames, two superframes each: profile 2 at 12 bits, profile 1 at 4:2:2 and
 4:4:4, profile 3 at 4:2:2 and 4:4:4 at 10 and 12 bits) decode the same way where the driver
 lists their decoder and surfaces: on the Iris Xe the 12-bit 4:2:0 one and the three 4:4:4 ones,
-and on the RX 7900 XTX none (potluck jobs m3-max-77605 and m3-max-77604, 2026-11-27).
+and on the RX 7900 XTX none (potluck jobs m3-max-77605 and m3-max-77604, 2026-11-27). Its
+stream whose inter frames change size (352x288, 30 frames of one pass, made 176x144, 264x216,
+352x288 and 320x240 between inter frames) decodes the same way, every frame at its own size, on
+radeonsi (a Radeon 780M, potluck job m3-max-79777) and iHD (the Iris Xe, m3-max-79848), 2026-12-02.
 
 ## The encoders
 

@@ -249,8 +249,9 @@ the model.
   segment's features as coded with the skip feature's data 0, and `frameTagSize` and
   `offsetToDctParts` the two headers' sizes. The frame goes whole, where it lies in the sample,
   as one slice at its start; NVDEC reads its compressed header and tiles. Profile 0 decodes into
-  NV12 and profile 2 at 10 and 12 bits into P016, the samples at the top of their words, on a
-  decoder made at the frame's size (`cudaVideoCodec_VP9`, 10); the caps' entry lists each
+  NV12 and profile 2 at 10 and 12 bits into P016, the samples at the top of their words, on one
+  decoder of the stream's format as large as its largest frame so far, each frame decoded and
+  mapped at its own size (`cudaVideoCodec_VP9`, 10); the caps' entry lists each
   profile where NVDEC answers VP9 at 8 or 10 bits, and a 12-bit stream's session is taken where
   NVDEC's caps of VP9 at 12 bits list it at its size (reims-vgpu's `declines_vp9`).
 - **HEVC.** The references by surface index with their order counts and
@@ -333,12 +334,14 @@ DPB names it follows NVIDIA's parser, measured on 2026-10-24:
 - A stream past NVDEC's sizes, as unsupported, or under them, as too small
   (`Error::TooSmall`). The device's caps give the guest NVDEC's own sizes
   ([bugs.md](bugs.md), D14).
-- A VP9 frame whose references lie in another decoder's surfaces, as a
-  picture's error: a decoder is made for each run of frames of one size,
-  and NVDEC names references by their surfaces, so a frame of another
-  size than the frames it predicts from (a resize between key frames,
-  which VP9 allows) does not decode, nor do the frames after it until an
-  intra frame fills the slots ([bugs.md](bugs.md), B96). VP9 past profile 0
+- A VP9 inter frame whose references lie in an earlier decoder's surfaces,
+  as a picture's error: NVDEC names references by their surfaces, and a
+  frame larger on a side than the decoder makes a new one, so an inter
+  frame larger than every frame before it does not decode, nor do the
+  frames after it until an intra frame fills the slots. libvpx codes a key
+  frame where a stream grows past its first frame's size, so its streams
+  make none; a frame of another size within the decoder's, a resize between
+  key frames, decodes. VP9 past profile 0
   and profile 2 at 10 and 12 bits, 4:2:0 (profiles 1 and 3), as
   unsupported, at the decoder's configure, before NVDEC sees a frame; the
   arm's `dsta` refuses such a stream at its start
@@ -461,8 +464,11 @@ unmapped, freed or destroyed until it has.
     (`src/nvidia/annex_b/vp9_tests.rs`): the codec module's two libvpx
     streams, every frame equal to vpxdec's MD5, each frame sent in place,
     the hidden ones too (an RTX 3090, potluck job m3-max-77353, 2026-11-27);
-    and `a_12_bit_profile_2_stream_decodes_to_libvpx_frames`, its stream of
-    profile 2 at 12 bits likewise, into P016;
+    `a_12_bit_profile_2_stream_decodes_to_libvpx_frames`, its stream of
+    profile 2 at 12 bits likewise, into P016; and
+    `a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames`, its
+    stream whose inter frames change its size, every frame at its own size
+    (an RTX 3090, potluck job m3-max-79818, 2026-12-02);
   - `what_each_lock_returns` and
     `a_lock_past_its_deadline_stalls_the_session_until_nvenc_is_done`
     (`src/nvidia/nvenc/encoder.rs`): NVENC's locks ([bugs.md](bugs.md), U19).
