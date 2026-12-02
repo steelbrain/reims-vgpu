@@ -19,6 +19,13 @@
 //! buffer keeps; each `Buffer::export_memory` (an opaque fd's) or `Buffer::export_dma_buf` (a
 //! dma-buf's) answers a duplicate of it (`dup`), the caller's own, as an import takes it.
 //!
+//! **The ready point.** The block is rt's until its making, the release of its buffer to the
+//! other API's queue family that rt records for its first submission after the make. Nothing the
+//! other API writes may reach the memory before that submission has completed (rt's hand-over
+//! contract), so each export waits for it first (rt's `Block::wait_until_ready`, which has the
+//! submission go at once where none has), as an exported surface's export does
+//! (`super::surface`): the other API's first access follows its import, which follows the export.
+//!
 //! **The hand-over.** Each submission of rt's that uses the block acquires it from the other
 //! API's queue family at its head and releases it to that family at its end (rt's hand-over
 //! contract), so the other API owns the block between rt's submissions, and a command buffer
@@ -231,7 +238,9 @@ fn memory(
 
 impl Exported {
     /// The memory as a new fd of `handle`'s kind, with what an import names, for a buffer of
-    /// `length` bytes; `Err` says why not: an export of another kind, or a failed `dup`.
+    /// `length` bytes, once the block's making has completed (the module's docs, "The ready
+    /// point"); `Err` says why not: an export of another kind, a failed ready wait, or a failed
+    /// `dup`.
     pub(super) fn export(
         &self,
         handle: rt::ExportHandle,
@@ -243,6 +252,8 @@ impl Exported {
                 self.handle
             ));
         }
+        (self.block.wait_until_ready())
+            .map_err(|error| format!("the exported block's ready wait: {error}"))?;
         let fd =
             (self.fd.try_clone()).map_err(|error| format!("a new fd of the export: {error}"))?;
         Ok(ExportedMemory {
@@ -304,12 +315,13 @@ mod tests {
     /// Exportable buffers on the GPU the test holds, where its device exports an opaque fd: a
     /// Private buffer of the asked length at a GPU address, its byte 32 on a multiple of 256
     /// bytes of its memory where asked; each export a new fd of the dedicated allocation, which
-    /// holds the buffer, none as a dma-buf; the acquire taken. No address of its block goes out
-    /// at the make or to the fault history, which takes none of it (rt's count of the exported
-    /// blocks addressed stays), until its `gpuAddress` is read, which counts its block. A plain
-    /// buffer exports nothing and takes no acquire, and its fault address is its `gpuAddress`;
-    /// options of other storage are declined uncounted. Where the device exports no opaque fd, the
-    /// refusal is counted and the make answers `None`.
+    /// holds the buffer, once the block's making has completed (rt's ready wait, counted), none as
+    /// a dma-buf; the acquire taken. No address of its block goes out at the make or to the fault
+    /// history, which takes none of it (rt's count of the exported blocks addressed stays), until
+    /// its `gpuAddress` is read, which counts its block. A plain buffer exports nothing and takes
+    /// no acquire, and its fault address is its `gpuAddress`; options of other storage are
+    /// declined uncounted. Where the device exports no opaque fd, the refusal is counted and the
+    /// make answers `None`.
     #[test]
     fn exportable_buffers_on_vulkan() {
         use std::os::fd::AsRawFd as _;
@@ -335,8 +347,15 @@ mod tests {
         assert_ne!(buffer.gpu_address(), 0);
         assert_eq!(addressed() - before, 1, "the buffer's address read");
         assert_eq!(buffer.fault_address(), None);
+        let waits = || device.rt().counters().metrics().surface_waits;
+        let waited = waits();
         let first = buffer.export_memory().expect("an export");
         let second = buffer.export_memory().expect("another");
+        assert_eq!(
+            waits() - waited,
+            2,
+            "each export waits for the block's making"
+        );
         assert_ne!(first.fd.as_raw_fd(), second.fd.as_raw_fd());
         assert_eq!((first.offset + 32) % 256, 0);
         assert_eq!(first.offset, 224);
@@ -347,6 +366,11 @@ mod tests {
             (first.offset, first.allocation_size)
         );
         assert!(buffer.export_dma_buf().is_err());
+        assert_eq!(
+            waits() - waited,
+            2,
+            "an export of another kind waits for nothing"
+        );
         assert_eq!(buffer.external_write_done(), Ok(()));
         let unaligned = device.new_exportable_buffer_of_length(on, 4096, 0x20, None);
         let unaligned = unaligned
