@@ -337,7 +337,10 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// once every wait of a call of the device's for a compile that runs outside the process (a
     /// stage's fill, [`stage`](super::stage)), cancels what runs it, and starts none until
     /// [`Self::reset_ends`]: a dispatch held on one is refused, so the reset waits for no compile.
-    /// Nothing by default, where no call waits so.
+    /// A command buffer made before a begin or an end whose completion comes after it writes
+    /// nothing of the GPU's back into the guest's pages the platform copied (the rt platform's
+    /// copies, "Not after a reset"). Nothing by default, where no call waits so and the platform
+    /// copies no pages.
     fn reset_begins(&self) {}
     /// No Metal counterpart: the reset [`Self::reset_begins`] began has ended: a compile outside
     /// the process starts again where a call asks for one. Nothing by default.

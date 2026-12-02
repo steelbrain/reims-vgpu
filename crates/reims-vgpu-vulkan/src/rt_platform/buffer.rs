@@ -5888,6 +5888,55 @@ mod tests {
         }
     }
 
+    /// On the GPU the test holds: a command buffer made before a reset of the device began, whose
+    /// fill of a buffer over a copy of pages that the GPU's writes reach completes after it,
+    /// writes nothing back into the pages, counted (`super::super::copied`'s docs, "Not after a
+    /// reset"), and so does one made before the reset's end that completes after it; one made
+    /// after the reset ended merges its fill back as before.
+    #[test]
+    fn a_completion_after_a_reset_merges_nothing_back_on_vulkan() {
+        use super::super::copied::SKIPPED_AT_RESET_CODE;
+        use crate::core::platform::types::NsRange;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let c = over_a_copy(&device, false);
+        // A fill of the copy's 64 bytes from 128 with `value`, `between` its command buffer's make
+        // and its encoding.
+        let fill = |value: u8, between: &dyn Fn()| {
+            let commands = queue.command_buffer(on).expect("never a raise");
+            let commands = commands.expect("a command buffer");
+            between();
+            let encoder = commands.blit_encoder(on).expect("never a raise");
+            let encoder = encoder.expect("a blit encoder");
+            let fill = BlitCmd::FillBuffer {
+                buffer: &c.buffer,
+                range: NsRange::new(128, 64),
+                value,
+            };
+            for cmd in [fill, BlitCmd::EndEncoding] {
+                assert_eq!(
+                    encoder.encode(on, cmd),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
+            }
+            assert_eq!(commands.commit(on), Ok(()));
+            assert_eq!(commands.wait_until_completed(on), Ok(()));
+        };
+        let skipped = counted(SKIPPED_AT_RESET_CODE);
+        fill(0x33, &|| device.reset_begins());
+        let filled = || read(c.pages.wrapping_add(128), 64);
+        assert_eq!(filled(), [0x11; 64], "merged back after the reset began");
+        fill(0x44, &|| device.reset_ends());
+        assert_eq!(filled(), [0x11; 64], "merged back after the reset ended");
+        assert_eq!(counted(SKIPPED_AT_RESET_CODE), skipped + 2);
+        fill(0x55, &|| {});
+        assert_eq!(filled(), [0x55; 64], "not merged back after the reset");
+        assert_eq!(counted(SKIPPED_AT_RESET_CODE), skipped + 2);
+    }
+
     /// On the GPU the test holds: a texture over a buffer over a copy whose GPU writes are
     /// dropped, of a pitch at rt's alignment for its format, lies in the copy's block in place,
     /// with no copy of rt's between the buffer and an image of its own (rt's over-copies), as the

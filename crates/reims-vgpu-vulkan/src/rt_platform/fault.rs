@@ -1325,6 +1325,10 @@ pub struct Flights {
     unsettled: Mutex<BTreeSet<u64>>,
     /// Woken as one settles.
     settles: Condvar,
+    /// The device's resets' begins and ends so far (`RtDevice::reset_begins`, `reset_ends`): a
+    /// command buffer made before one that completes after it merges nothing back into the
+    /// guest's pages (`super::copied`'s docs, "Not after a reset").
+    resets: AtomicU64,
 }
 
 /// A settle of [`Flights`] that ended before every command buffer it waited for settled
@@ -1357,6 +1361,16 @@ impl Unsettled {
 }
 
 impl Flights {
+    /// The device's resets' begins and ends so far ([`Flights::reset_moves`]).
+    pub fn resets(&self) -> u64 {
+        self.resets.load(Ordering::SeqCst)
+    }
+
+    /// A reset of the device begins or ends.
+    pub fn reset_moves(&self) {
+        self.resets.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// Adds `flight`, committed now: its number, which removes it and settles it, never 0. One of
     /// the platform's is unsettled until [`Flights::settled`].
     pub fn add(&self, flight: Flight) -> u64 {

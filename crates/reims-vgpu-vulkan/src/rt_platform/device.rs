@@ -2160,13 +2160,18 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     }
 
     /// Suspends its stage fills (`super::stage`): each running ends cancelled and its helper is
-    /// killed, and none starts until [`Self::reset_ends`].
+    /// killed, and none starts until [`Self::reset_ends`]. A command buffer made before it whose
+    /// completion comes after it merges nothing of the GPU's back into the guest's pages it
+    /// copied (`super::copied`'s docs, "Not after a reset").
     fn reset_begins(&self) {
+        self.loss.flights().reset_moves();
         self.stage_fills.suspend();
     }
 
-    /// Resumes its stage fills.
+    /// Resumes its stage fills; and a command buffer made before it whose completion comes after
+    /// it merges nothing back, as at the begin.
     fn reset_ends(&self) {
+        self.loss.flights().reset_moves();
         self.stage_fills.resume();
     }
 

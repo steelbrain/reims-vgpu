@@ -527,6 +527,10 @@ pub struct RtCommandBuffer {
     escapes: OnceLock<EscapedCopies>,
     /// Whether its completed handlers, handed on, have run ([`hand_on`]).
     handed: Arc<Handed>,
+    /// Its device's resets' begins and ends as it was made, or as the command buffer it was cut
+    /// from was (`super::fault::Flights::resets`): its completion merges nothing back into the
+    /// guest's pages once another came (`super::copied`'s docs, "Not after a reset").
+    resets: u64,
 }
 
 /// A command buffer's error as Metal's (the module's docs, "What a completed handler learns"):
@@ -801,6 +805,7 @@ impl RtCommandBuffer {
         device: RtObj<RtDevice>,
     ) -> RtCommandBuffer {
         let rt_device = queue.device().clone();
+        let resets = device.loss().flights().resets();
         let failure = Arc::new(Failure {
             error: OnceLock::new(),
             loss: Arc::clone(device.loss()),
@@ -818,6 +823,7 @@ impl RtCommandBuffer {
             failure,
             escapes: OnceLock::new(),
             handed: Arc::default(),
+            resets,
         }
     }
 
@@ -912,7 +918,9 @@ impl RtCommandBuffer {
     fn next_part(&self) -> Option<RtObj<RtCommandBuffer>> {
         match self.queue.command_buffer() {
             Ok(made) => {
-                let part = RtCommandBuffer::new(made, self.queue.clone(), self.device.clone_ref());
+                let mut part =
+                    RtCommandBuffer::new(made, self.queue.clone(), self.device.clone_ref());
+                part.resets = self.resets;
                 if let Some(escapes) = self.escapes.get() {
                     let _ = part.escapes.set(escapes.clone());
                 }
@@ -1337,7 +1345,8 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
             };
             let copies = self.kept.copies().take();
             let merges = super::copied::writes(&copies);
-            if let Some(merge) = super::copied::merging(&copies) {
+            let flights = Arc::clone(&self.failure.loss.flights);
+            if let Some(merge) = super::copied::merging(&copies, flights, self.resets) {
                 seen.insert(0, Box::new(merge));
             }
             self.kept.uses().submitted();

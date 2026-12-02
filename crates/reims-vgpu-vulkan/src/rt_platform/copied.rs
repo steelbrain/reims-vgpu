@@ -98,6 +98,14 @@
 //!   later of two writes. A byte the guest writes between the merge's read of it and its store is
 //!   lost only where the GPU changed it too. A command buffer whose uses of a copy can only read
 //!   it neither merges it back nor puts back its bytes: its work wrote none of them.
+//! - **Not after a reset** ([`merging`]): a command buffer made before a begin or an end of its
+//!   device's reset (`RtDevice::reset_begins`, `reset_ends`; for a part, the command buffer it was
+//!   cut from) whose completion comes after it writes nothing of the GPU's back into the pages:
+//!   they are the rebooted guest's, as a GPU's reset stops its DMA into them. Each copy whose
+//!   write-back it leaves is counted ([`SKIPPED_AT_RESET_CODE`]), the process's first with a line.
+//!   The GPU's bytes stay in the copy, where no object of the rebooted guest's reaches them: the
+//!   device's reset drops every object over the guest's pages, and a block made after it is a
+//!   copy of its own. A copy of unchanging pages is still written again from them.
 //! - **Compared a chunk at a time** (`CHUNK`, 4 KiB): a chunk of one side is copied out with a raw
 //!   copy, as memory the guest writes at any time is read, and compared with the base's, and only
 //!   a chunk that differs is compared a word and then a byte at a time, and stored byte by byte
@@ -169,6 +177,11 @@ pub const IN_BYTES_CODE: &str = "rt-copied-in-bytes";
 /// The code whose count is the bytes the GPU changed in copies that completions wrote into their
 /// pages ([`merging`]).
 pub const BACK_BYTES_CODE: &str = "rt-copied-back-bytes";
+
+/// The code whose count is the copies whose GPU writes a completion did not write back into their
+/// pages, its command buffer made before a reset of the device that came before it ([`merging`];
+/// the module's docs, "Not after a reset").
+pub const SKIPPED_AT_RESET_CODE: &str = "rt-copied-merges-skipped-at-reset";
 
 /// The code whose count is the bytes of unchanging pages that completions wrote into their copies
 /// again, putting back the GPU's writes ([`merging`], the module's docs, "Unchanging pages").
@@ -868,26 +881,39 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
 /// of each of `copies`, those it uses, that a use of it can write the bytes the GPU changed in
 /// the copy, or writes the whole of one of unchanging pages again from them (the module's docs),
 /// and that holds every one of `copies` until it ran ("Released"); `None` where it uses none.
+/// Where `flights`, its device's, has seen a reset begin or end since `resets`, the count as the
+/// command buffer was made, it writes nothing back into the pages ("Not after a reset").
 pub(super) fn merging(
     copies: &[CopyUse],
+    flights: Arc<super::fault::Flights>,
+    resets: u64,
 ) -> Option<impl FnOnce(&rt::CommandBuffer) + Send + 'static> {
     let copies = copies.to_vec();
-    (!copies.is_empty()).then_some(move |_: &rt::CommandBuffer| merge_back(&copies))
+    (!copies.is_empty()).then_some(move |_: &rt::CommandBuffer| {
+        merge_back(&copies, flights.resets() != resets);
+    })
 }
 
 /// Writes back into the pages of each of `copies` that a use of it can write the bytes the GPU
 /// changed in the copy, and writes the whole of a copy of unchanging pages again from them, and
 /// counts them; of the others, a copy of read-only pages that may change among them, nothing.
-fn merge_back(copies: &[CopyUse]) {
+/// After a reset (`reset`), it leaves the first kind's pages as they are, counting each
+/// ([`SKIPPED_AT_RESET_CODE`]), the process's first with a line.
+fn merge_back(copies: &[CopyUse], reset: bool) {
     if !writes(copies) {
         return;
     }
     let clock = crate::os::OsClock::new();
     let began = clock.now_mono();
     let mut tally = Tally::default();
+    let mut skipped = 0_u64;
     for u in copies.iter().filter(|u| !u.writes.is_empty()) {
         let at = clock.now_mono();
         let bytes = match u.copied.kind {
+            Kind::Merges if reset => {
+                skipped += 1;
+                continue;
+            }
             Kind::Merges => u
                 .copied
                 .merge_back(u.writes.chunks(&Ranges::EMPTY, u.copied.len)),
@@ -898,7 +924,21 @@ fn merge_back(copies: &[CopyUse]) {
     }
     tally.count(false);
     synced(BACK_BYTES_CODE, tally.written, &clock, began);
+    if skipped > 0 {
+        crate::answer::count_kind_by(SKIPPED_AT_RESET_CODE, skipped);
+        if !SKIPPED_AT_RESET_SAID.swap(true, Ordering::Relaxed) {
+            log::info!(
+                target: super::TARGET,
+                "a command buffer made before the device's reset completed after it: the GPU's \
+                 writes to the guest's pages it copied are not written back, as the pages are \
+                 the rebooted guest's ({SKIPPED_AT_RESET_CODE}), counted from here"
+            );
+        }
+    }
 }
+
+/// Whether the process logged its first copy left unmerged after a reset ([`merge_back`]).
+static SKIPPED_AT_RESET_SAID: AtomicBool = AtomicBool::new(false);
 
 /// Counts a sync's `written` bytes as `code`, and its time since `began` on `clock`.
 fn synced(code: &'static str, written: u64, clock: &crate::os::OsClock, began: MonoTime) {
@@ -1266,7 +1306,7 @@ mod tests {
             home.as_ptr().add(write - 1).write(0x66);
             copied.copy.as_ptr().add(outside + 1).write(0x77);
         }
-        merge_back(&uses);
+        merge_back(&uses, false);
         // SAFETY: same bounds as above.
         unsafe {
             assert_eq!(bytes(home.add(write - 1), 2), [0x66, 0x55]);
@@ -1374,6 +1414,34 @@ mod tests {
             .map_or(0, |(_, n)| n)
     }
 
+    /// A completion that comes after a reset of the device begun or ended since its command
+    /// buffer was made writes nothing of the GPU's back into the pages, and counts the copy it
+    /// left; the GPU's bytes stay in the copy. A completion with no reset since merges back as
+    /// before ("Not after a reset")
+    #[test]
+    fn a_completion_after_a_reset_writes_nothing_back() -> Result<(), &'static str> {
+        let mut pages = chunks(1);
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
+        // SAFETY: the pages outlive the copy.
+        let copied = Arc::new(unsafe { copy_of(home, CHUNK, Kind::Merges) }.ok_or("copy")?);
+        let used = Used::default();
+        used.add(Some(&copied), true);
+        let uses = used.take();
+        copy_in(&uses);
+        // SAFETY: inside the copy.
+        unsafe { copied.copy.as_ptr().write_bytes(0x44, 8) };
+        let (skipped, back) = (counted(SKIPPED_AT_RESET_CODE), counted(BACK_BYTES_CODE));
+        merge_back(&uses, true);
+        assert_eq!(bytes(home, 8), [0; 8], "the GPU's bytes reached the pages");
+        assert_eq!(bytes(copied.copy, 8), [0x44; 8]);
+        assert_eq!(counted(SKIPPED_AT_RESET_CODE), skipped + 1);
+        assert_eq!(counted(BACK_BYTES_CODE), back);
+        merge_back(&uses, false);
+        assert_eq!(bytes(home, 8), [0x44; 8], "no merge with no reset since");
+        assert_eq!(counted(SKIPPED_AT_RESET_CODE), skipped + 1);
+        Ok(())
+    }
+
     /// A copy whose writes are dropped keeps no base and never writes its pages: each commit that
     /// uses it writes the whole of the pages into it, which puts back every byte the GPU changed,
     /// a byte both sides changed among them, and takes the CPU's; a completion leaves it as it is,
@@ -1407,7 +1475,7 @@ mod tests {
         used.add(Some(&copied), true);
         let uses = used.take();
         assert!(!writes(&uses), "nothing for its completion to sync");
-        merge_back(&uses);
+        merge_back(&uses, false);
         let mut gpu = vec![0x11; len];
         gpu[16..24].fill(0x44);
         gpu[far] = 0x55;
@@ -1482,7 +1550,7 @@ mod tests {
         assert_eq!(uses, [false, false, true], "each copy once");
         assert!(writes(&copies));
         assert!(used.take().is_empty(), "taken");
-        merge_back(&copies);
+        merge_back(&copies, false);
         assert_eq!(bytes(*read_home, 8), [0x11; 8], "a read copy's pages");
         assert_eq!(
             bytes(read.copy, 8),
@@ -1590,7 +1658,7 @@ mod tests {
             0,
             "never copied in"
         );
-        merge_back(&reads);
+        merge_back(&reads, false);
         let mut gpu = vec![0x11; len];
         gpu[CHUNK + 16..CHUNK + 24].fill(0x44);
         assert_eq!(
@@ -1601,7 +1669,7 @@ mod tests {
 
         let written = Used::default();
         written.add(Some(&copied), true);
-        merge_back(&written.take());
+        merge_back(&written.take(), false);
         let mut cpu = vec![0x11; len];
         cpu[5..8].fill(0x22);
         assert_eq!(
