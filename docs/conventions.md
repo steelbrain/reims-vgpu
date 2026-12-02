@@ -240,7 +240,10 @@ repeats the ones code cites.
     `graphics/sink.rs`, "The display's view" and "Sizes"; `display-table-refused`,
     a colour's table whose draw the platform refused, kept for its colour,
     read and drawable format, whose draws took the colour's pass: "The
-    colour as a table"), and the guest's slow answers'
+    colour as a table"; `display-frame-refused`, a frame of the window the
+    platform refused a pass or a command of, not presented, the window
+    keeping its last complete frame: "A refused encode"), and the guest's slow
+    answers'
     (`slow-answer-over-make`, a ring-0 answer that went on its ring a frame,
     16.7 ms, or more after the device read its command, during which a make
     of rt's pool ran, and `slow-answer-over-make-max-ns` the longest;

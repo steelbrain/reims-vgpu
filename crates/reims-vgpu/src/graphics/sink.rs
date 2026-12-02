@@ -141,9 +141,14 @@
 //!
 //! **A refused encode.** The platform may refuse a pass or a command of a draw with no death
 //! ([`Encoded`]; on the Vulkan platform, counted where it stopped, and the command buffer still
-//! completes): the draw's encodes fold each answer into the draw's own ([`fold`]). The window's
-//! draw goes on past one, as before, and shows what was recorded; the host's read of the display
-//! fails ([`ScanoutDraw::encode_shown`], `read`), as its texture would hold what it held.
+//! completes): the draw's encodes fold each answer into the draw's own ([`fold`]). A frame of the
+//! window in which any was refused, the cursor's and the overlay's passes among them, is not
+//! presented: nothing of it is committed, and the window keeps its last complete frame, as at a
+//! refused draw above; the frame is counted (`display-frame-refused`), the first logged at WARN
+//! saying so, and the next frame is drawn and judged afresh. The host's read of the display fails
+//! ([`ScanoutDraw::encode_shown`], `read`), as its texture would hold what it held. The colour's
+//! table answers for itself (above): a frame whose table's draw was refused takes the colour's
+//! pass and is presented.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -197,6 +202,10 @@ pub(crate) const VIEW_REFUSED_CODE: &str = "display-view-refused";
 /// read and drawable format, whose draws take the colour's pass (the module doc, "The colour as
 /// a table"), counted once for each.
 pub(crate) const TABLE_REFUSED_CODE: &str = "display-table-refused";
+/// The code of a frame of the window the platform refused a pass or a command of, which was not
+/// presented, the window keeping its last complete frame (the module doc, "A refused encode"),
+/// counted per frame.
+pub(crate) const FRAME_REFUSED_CODE: &str = "display-frame-refused";
 
 /// `MTLLoadActionDontCare`.
 const LOAD_ACTION_DONT_CARE: u64 = 0;
@@ -348,6 +357,20 @@ fn fold(recorded: &mut Encoded, encoded: Encoded) {
     if !encoded.recorded() {
         *recorded = Encoded::REFUSED;
     }
+}
+
+/// A frame of the window the platform refused a pass or a command of: not presented, the window
+/// keeping its last complete frame, counted ([`FRAME_REFUSED_CODE`]) and logged (the module doc,
+/// "A refused encode"); `None`, as a draw that shows nothing answers.
+fn frame_refused<T>() -> Option<T> {
+    reims_vgpu_vulkan::answer::count_kind(FRAME_REFUSED_CODE);
+    // Once per boot; later ones at debug, counted (`core::logging`).
+    log::warn!(
+        target: "reims_vgpu::graphics", kind:% = FRAME_REFUSED_CODE;
+        "the platform refused a pass or a command of a frame of the window: the window holds its \
+         last complete frame, and draws the next afresh ({FRAME_REFUSED_CODE})"
+    );
+    None
 }
 
 /// A blit encoder's end.
@@ -826,9 +849,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// display has nothing to draw ([`Self::encode_overlay`], the module doc).
     ///
     /// It runs in the draw's refusal scope ([`Self::scoped`]): `None` too where a death in it
-    /// refused it, nothing committed, and its presents are answered at the next refresh. A pass
-    /// or a command the platform refuses with no death leaves the rest of the draw as it was (the
-    /// module doc, "A refused encode").
+    /// refused it, nothing committed, and its presents are answered at the next refresh. So it is
+    /// where the platform refused a pass or a command of it with no death, counted (the module
+    /// doc, "A refused encode"): the window keeps its last complete frame.
     pub(crate) fn encode(
         &self,
         texture: &P::Texture,
@@ -840,14 +863,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             let mut presents = self.presented.drawn();
             let mut recorded = Encoded::RECORDED;
             let shown = self.encode_shown(texture, region, &mut recorded);
-            // The window shows what was recorded, as before.
-            recorded.go_on();
+            if !recorded.recorded() {
+                return frame_refused();
+            }
             let shown = match shown {
                 Some(shown) => shown,
                 None if overlay.is_some() => {
                     // Nothing of the display's: the overlay over black (the module doc).
                     let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
-                    self.clear(&command_buffer, texture).go_on();
+                    fold(&mut recorded, self.clear(&command_buffer, texture));
                     (command_buffer, None)
                 }
                 None => return None,
@@ -860,10 +884,13 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             if let Some(cursor) = cursor
                 && !self.shown.asleep()
             {
-                self.encode_cursor(&command_buffer, texture, region, cursor);
+                self.encode_cursor(&command_buffer, texture, region, cursor, &mut recorded);
             }
             if let Some(overlay) = overlay {
-                self.encode_overlay(&command_buffer, texture, overlay);
+                self.encode_overlay(&command_buffer, texture, overlay, &mut recorded);
+            }
+            if !recorded.recorded() {
+                return frame_refused();
             }
             Some((command_buffer, presents))
         })
@@ -872,30 +899,41 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// The guest's `cursor` drawn into `texture` over the frame `command_buffer` drew there at
     /// `region`, in a render pass of its own that loads it, with the converter's strip and the
     /// cursor's pipeline and glyph texture (`cursor`'s module doc); nothing where the cursor would
-    /// not show, or where the platform refuses the converter, the pipeline or the texture.
+    /// not show, or where the platform refuses the converter, the pipeline or the texture. Folds
+    /// the platform's answers to the pass into `recorded` ([`fold`]).
     fn encode_cursor(
         &self,
         command_buffer: &P::CommandBuffer,
         texture: &P::Texture,
         region: PixelRect,
         cursor: &DrawnCursor,
+        recorded: &mut Encoded,
     ) {
         let size = (texture.width(), texture.height());
         let Some(placed) = cursor::placement(region, size, cursor) else {
             return;
         };
-        self.encode_glyph(command_buffer, texture, &self.cursor, placed, &cursor.glyph);
+        self.encode_glyph(
+            command_buffer,
+            texture,
+            &self.cursor,
+            placed,
+            &cursor.glyph,
+            recorded,
+        );
     }
 
     /// The window's `overlay` drawn into `texture` over what `command_buffer` drew there, a pixel
     /// to a pixel at its place, in a render pass of its own as the cursor's
     /// ([`Self::encode_cursor`]); nothing where it would not show, or where the platform refuses
-    /// the converter, the pipeline or the texture.
+    /// the converter, the pipeline or the texture. Folds the platform's answers to the pass into
+    /// `recorded` ([`fold`]).
     fn encode_overlay(
         &self,
         command_buffer: &P::CommandBuffer,
         texture: &P::Texture,
         overlay: &DrawnOverlay,
+        recorded: &mut Encoded,
     ) {
         let size = (texture.width(), texture.height());
         let Some(placed) = cursor::overlay_placement(size, overlay) else {
@@ -907,13 +945,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             &self.overlay,
             placed,
             &overlay.image,
+            recorded,
         );
     }
 
     /// `glyph` drawn into `texture` at `placed` (its viewport and scissor) with what `kept` keeps
     /// from frame to frame, in a render pass of its own that loads it, with the converter's strip
     /// and the kept pipeline and glyph's texture (`cursor`'s module doc); nothing where the
-    /// platform refuses the converter, the pipeline or the texture.
+    /// platform refuses the converter, the pipeline or the texture. Folds the platform's answers
+    /// to the pass and its commands into `recorded` ([`fold`]).
     fn encode_glyph(
         &self,
         command_buffer: &P::CommandBuffer,
@@ -921,6 +961,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         kept: &Mutex<CursorPass<P>>,
         placed: (MtlViewport, MtlScissorRect),
         glyph: &Arc<reims_vgpu_window::Glyph>,
+        recorded: &mut Encoded,
     ) {
         let Some(converter) = self.converter() else {
             return;
@@ -948,6 +989,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             },
         ));
         let Some(encoder) = no_catch(command_buffer.render_encoder(OnFault::Die, &pass)) else {
+            fold(recorded, Encoded::REFUSED);
             return;
         };
         let encoder = Open::new(encoder, end_render::<P>);
@@ -981,7 +1023,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 vertex_count: 4,
             },
         ] {
-            no_catch(encoder.get().encode(OnFault::Die, cmd)).go_on();
+            fold(recorded, no_catch(encoder.get().encode(OnFault::Die, cmd)));
         }
         encoder.end();
     }
@@ -3111,6 +3153,74 @@ mod tests {
             "the frame through the new table"
         );
         assert_eq!(refused(), before + 1);
+    }
+
+    /// A frame of the window in which the platform refuses a pass or a command with no death
+    /// (the fake's nil: the scanout's blit, the draw of the colour's pass, the cursor's draw, the
+    /// cursor's pass; for a smaller scanout, sampled over its place, the pass that samples it, its
+    /// draw, and the draw of the colour's pass over it) is not presented: the draw answers nothing
+    /// and commits nothing, so the window keeps its last complete frame, and each such frame is
+    /// counted (`display-frame-refused`). The next frame, refused nothing, is drawn and judged
+    /// afresh
+    #[test]
+    fn a_frame_the_platform_refuses_part_of_is_not_presented() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        const BEGIN: &str = "renderCommandEncoderWithDescriptor:";
+        let (platform, draw, presented, drawable) = rig();
+        draw.without_tables();
+        let log = platform.call_log();
+        let cursor = drawn_cursor();
+        let refused = || {
+            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+                .find(|(code, _)| code == "display-frame-refused")
+                .map_or(0, |(_, n)| n)
+        };
+        let post: Table = Arc::from(vec![[0.0, 0.0, 0.0, 0.0], [0.5, 0.25, 1.0, 0.0]]);
+        let smaller = Scanout {
+            width: 32,
+            height: 16,
+            ..SCANOUT
+        };
+        // What is refused, whether the display's colour is on, and the scanout. The frame's own
+        // draw is the colour's pass where the colour is on, else the scanout's blit, or for the
+        // smaller scanout the pass that samples it: the first pass and draw are the frame's own,
+        // but beside the blit, where they are the cursor's.
+        let cases = [
+            (COPY_IN, false, SCANOUT),
+            (DRAW, true, SCANOUT),
+            (DRAW, false, SCANOUT),
+            (BEGIN, false, SCANOUT),
+            (BEGIN, false, smaller),
+            (DRAW, false, smaller),
+            (DRAW, true, smaller),
+        ];
+        for (changes, (at, colored, scanout)) in (1..).zip(cases) {
+            *draw.shown.scanout.lock() = Some(scanout);
+            let stages = match colored {
+                true => [None, None, None, Some(Arc::clone(&post))],
+                false => [None, None, None, None],
+            };
+            set_color(&presented, changes, stages);
+            let before = refused();
+            platform.script().push(at, Step::Nil);
+            let mark = log.mark();
+            assert!(
+                draw.encode(&drawable, WHOLE, Some(&cursor), None).is_none(),
+                "{at} {colored} {scanout:?}: a frame refused in part was presented"
+            );
+            let sels = log.sels_since(mark);
+            assert!(sels.contains(&at), "{at} {scanout:?}: {sels:?}");
+            assert!(!sels.contains(&"commit"), "{at} {scanout:?}: {sels:?}");
+            assert_eq!(refused(), before + 1, "{at} {colored} {scanout:?}");
+
+            let mark = log.mark();
+            let (command_buffer, presents) =
+                (draw.encode(&drawable, WHOLE, Some(&cursor), None)).expect("the next frame");
+            presents.after(&command_buffer);
+            command_buffer.commit(OnFault::Die).unwrap();
+            assert!(log.sels_since(mark).contains(&"commit"));
+            assert_eq!(refused(), before + 1, "{at} {colored} {scanout:?}: the next frame");
+        }
     }
 
     /// A presented surface takes the colour's table where its format is 8-bit or 10-bit unorm
