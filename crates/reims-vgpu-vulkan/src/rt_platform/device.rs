@@ -2121,6 +2121,19 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         self.stage_fills.resume();
     }
 
+    /// Waits on its command buffers committed and not settled (`super::fault`'s `Flights`): each
+    /// of the platform's commits is numbered as it is listed, before rt has it, and settles once
+    /// the last of its completed handlers has run, on rt's completion thread or on the queue of
+    /// handlers handed on (`super::command`'s docs), or once rt refused its commit. A window
+    /// swapchain's clear at its retire, which its swapchain waits for itself, is not waited for.
+    fn settle(&self, bound: std::time::Duration) -> Result<usize, String> {
+        let flights = self.loss.flights();
+        let through = flights.last();
+        flights
+            .settle(through, bound, &crate::os::OsClock::new())
+            .map_err(|left| flights.unsettled_text(through, left))
+    }
+
     /// rt's `minimumLinearTextureAlignmentForPixelFormat:` of BGRA8, the device's linear row
     /// rounding; 0 where rt refuses it.
     fn linear_row_alignment(&self) -> u64 {

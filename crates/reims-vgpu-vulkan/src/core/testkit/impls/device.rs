@@ -515,6 +515,15 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         self.world().stages().fills().resume();
     }
 
+    /// Unlogged, as the world answers it: [`World::settle`], which waits only where a test holds
+    /// settles ([`World::hold_settles`]).
+    ///
+    /// [`World::settle`]: crate::core::testkit::objects::World::settle
+    /// [`World::hold_settles`]: crate::core::testkit::objects::World::hold_settles
+    fn settle(&self, bound: std::time::Duration) -> Result<usize, String> {
+        self.world().settle(bound)
+    }
+
     /// Unlogged, as the world answers it: [`World::answer_surface_pages`].
     ///
     /// [`World::answer_surface_pages`]: crate::core::testkit::objects::World::answer_surface_pages

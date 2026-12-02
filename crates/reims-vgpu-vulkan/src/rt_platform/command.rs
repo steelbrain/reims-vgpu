@@ -406,10 +406,36 @@ impl Handed {
     }
 }
 
+/// A command buffer's number among its device's command buffers committed and not settled
+/// (`super::fault::Flights`), from its commit until the last of its completed handlers has run
+/// ([`hand_on`]), or rt refused its commit: 0 until it is listed.
+struct SettleMark {
+    /// Its device's command buffers committed.
+    flights: Arc<super::fault::Flights>,
+    /// Its number there, or 0.
+    number: AtomicU64,
+}
+
+impl SettleMark {
+    /// A mark not yet listed, on `flights`.
+    fn new(flights: &Arc<super::fault::Flights>) -> Arc<SettleMark> {
+        Arc::new(SettleMark {
+            flights: Arc::clone(flights),
+            number: AtomicU64::new(0),
+        })
+    }
+
+    /// Settles it, once.
+    fn settled(&self) {
+        self.flights.settled(self.number.swap(0, Ordering::SeqCst));
+    }
+}
+
 /// rt's completed handler that runs `handlers`, a command buffer's (the module's docs, "Handed
 /// on"): on rt's completion thread, unless `merges` (the first of them merges a copy back) or
 /// handlers handed on are yet to run, when it hands them on to [`HANDED_ON`], `handed` holding
-/// them yet to run until they ran. Each run there is a step of the exit gate
+/// them yet to run until they ran. Once they ran, wherever they ran, the command buffer settles
+/// (`settle`). Each run there is a step of the exit gate
 /// (`crate::exit_gate`), and parks for good once the process's exit closed it. A run on rt's
 /// thread is timed (`super::handler_times`). Its `card`'s record is made as it enters
 /// (`core::trip`).
@@ -418,6 +444,7 @@ fn hand_on(
     merges: bool,
     handed: Arc<Handed>,
     card: Option<Arc<crate::core::trip::Card>>,
+    settle: Arc<SettleMark>,
 ) -> impl FnOnce(&rt::CommandBuffer) + Send + 'static {
     move |made: &rt::CommandBuffer| {
         // When it entered, and the GPU's idle before it and its end, for the decoder's handlers'
@@ -444,6 +471,7 @@ fn hand_on(
             crate::core::trip::set_handler(entered, false, gpu, end);
             super::handler_times::time(|| handlers(made));
             crate::core::trip::set_handler(0, false, None, 0);
+            settle.settled();
             return;
         }
         HANDED.fetch_add(1, Ordering::SeqCst);
@@ -460,6 +488,7 @@ fn hand_on(
             crate::core::trip::set_handler(entered, true, gpu, end);
             handlers(&made);
             crate::core::trip::set_handler(0, false, None, 0);
+            settle.settled();
             RUNS_HANDED.set(was);
             drop((made, step));
             *handed.pending.lock() = false;
@@ -1329,8 +1358,15 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 }
                 let handed = Arc::clone(&self.handed);
                 let card = crate::core::trip::card();
-                self.rt
-                    .add_completed_handler(hand_on(run(seen), merges, handed, card.clone()))?;
+                let settle = SettleMark::new(&self.failure.loss.flights);
+                let settles = Arc::clone(&settle);
+                self.rt.add_completed_handler(hand_on(
+                    run(seen),
+                    merges,
+                    handed,
+                    card.clone(),
+                    settles,
+                ))?;
                 super::copied::declare(&self.rt, &escaped)?;
                 super::copied::copy_in(&copies);
                 self.kept.takes().take(&self.device);
@@ -1343,6 +1379,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     encoders,
                 });
                 self.failure.flight.store(number, Ordering::SeqCst);
+                settle.number.store(number, Ordering::SeqCst);
                 loss.open.fetch_add(1, Ordering::SeqCst);
                 let called = crate::core::trip::stamp();
                 if let Some(card) = &card {
@@ -1363,6 +1400,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     loss.open.fetch_sub(1, Ordering::SeqCst);
                     let flight = self.failure.flight.swap(0, Ordering::SeqCst);
                     loss.flights.remove(flight);
+                    settle.settled();
                 }
                 committed
             };
@@ -2038,6 +2076,100 @@ mod tests {
         assert_eq!((told.0, answered(told.1)), failed);
         let lines = said_lost(reported);
         assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    /// On the GPU the test holds, the device's settle waits for a command buffer committed before
+    /// it, held on the GPU by a shared event's wait, until it has completed and its completed
+    /// handler, the last, has run; past its bound it answers that one had not, naming it. A
+    /// settle over a command buffer of one fill, committed just before it, is timed: its time
+    /// goes to the test's output.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // a measurement, and real-time waits for the GPU's work
+    fn a_settle_waits_for_a_command_buffer_and_its_handlers_on_vulkan() {
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let shared = device.new_shared_event().expect("a shared event");
+        // What the device committed of its own as it was made is waited for first.
+        assert!(device.settle(Duration::from_secs(10)).is_ok());
+        let made = queue.command_buffer(on).expect("never a raise");
+        let made = made.expect("a command buffer");
+        made.names_work(&Arc::new(WorkNames::new(0x500_0000_0009)));
+        assert_eq!(made.encode_wait(Some(EventRef::Shared(&shared)), 1), Ok(()));
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let ran = Arc::new(AtomicBool::new(false));
+        let handled = Arc::clone(&ran);
+        let handler: CompletedHandler = Box::new(move |_| {
+            let _ = gate.recv();
+            handled.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(made.add_completed_handler(on, handler), Ok(()));
+        assert_eq!(made.commit(on), Ok(()));
+        let left = device.settle(Duration::from_millis(50));
+        let left = left.expect_err("held on the GPU");
+        assert!(
+            left.starts_with(
+                "1 command buffers committed before it had not completed and run their completed \
+                 handlers: the oldest, the guest's command buffer 0x50000000009 of context 5, \
+                 committed at "
+            ),
+            "{left}"
+        );
+        let settling = {
+            let device = device.clone_ref();
+            std::thread::Builder::new()
+                .spawn(move || device.settle(Duration::from_secs(10)))
+                .expect("a thread")
+        };
+        assert_eq!(shared.set_signaled_value(1), Ok(()));
+        // Complete, its handler holding: not settled. (Its wait would wait for the handler.)
+        let until = Instant::now() + Duration::from_secs(10);
+        while made.status() != CommandBufferStatus::COMPLETED && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!settling.is_finished());
+        go.send(()).expect("the handler waits");
+        assert_eq!(settling.join().expect("the settle ends"), Ok(1));
+        assert!(ran.load(Ordering::SeqCst));
+
+        let buffer = device.new_buffer_of_length(on, 1 << 20, 0);
+        let buffer = buffer.expect("never a raise").expect("a buffer");
+        let fill = queue.command_buffer(on).expect("never a raise");
+        let fill = fill.expect("a command buffer");
+        let blit = fill
+            .blit_encoder(on)
+            .expect("never a raise")
+            .expect("a blit encoder");
+        let cmd = BlitCmd::FillBuffer {
+            buffer: &buffer,
+            range: NsRange::new(0, 1 << 20),
+            value: 1,
+        };
+        assert_eq!(
+            blit.encode(on, cmd),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        let end = BlitCmd::EndEncoding;
+        assert_eq!(
+            blit.encode(on, end),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(fill.commit(on), Ok(()));
+        let began = Instant::now();
+        let settled = device.settle(Duration::from_secs(10));
+        let took = began.elapsed();
+        // The fill may have completed and run its handlers before the settle began.
+        assert!(matches!(settled, Ok(0..=2)), "{settled:?}");
+        eprintln!(
+            "a settle over a command buffer of one 1 MiB fill committed just before it took \
+             {took:?}, waiting for {settled:?} command buffers"
+        );
     }
 
     /// On the GPU the test holds, a command buffer committed and not complete is on its device's

@@ -165,9 +165,9 @@ use std::time::Duration;
 use metal2vulkan_runtime as rt;
 
 use crate::core::num::rem0;
-use crate::core::platform::os::Clock as _;
+use crate::core::platform::os::{Clock, Deadline};
 use crate::core::platform::resource::{GpuResource as _, Heap as _};
-use crate::core::sync::Mutex;
+use crate::core::sync::{Condvar, Mutex};
 
 use super::RtObj;
 use super::buffer::{KnownBlocks, RtBuffer};
@@ -1313,18 +1313,90 @@ impl Flight {
 
 /// A device's command buffers committed and not complete (the module's docs, "The command buffers
 /// in flight"), by the number of their commit: each added before rt has it, and removed as its
-/// first completed handler runs, or as rt refuses its commit.
+/// first completed handler runs, or as rt refuses its commit. Of the platform's, those not yet
+/// settled too: each from its commit until the last of its completed handlers has run, or rt
+/// refused its commit ([`Flights::settled`]), which a settle waits for ([`Flights::settle`]).
 #[derive(Default)]
-pub struct Flights(Mutex<(u64, BTreeMap<u64, Flight>)>);
+pub struct Flights {
+    /// The number of the last command buffer committed, and those committed and not complete.
+    list: Mutex<(u64, BTreeMap<u64, Flight>)>,
+    /// The platform's command buffers committed and not settled, by number.
+    unsettled: Mutex<BTreeSet<u64>>,
+    /// Woken as one settles.
+    settles: Condvar,
+}
 
 impl Flights {
-    /// Adds `flight`, committed now: its number, which removes it, never 0.
+    /// Adds `flight`, committed now: its number, which removes it and settles it, never 0. One of
+    /// the platform's is unsettled until [`Flights::settled`].
     pub fn add(&self, flight: Flight) -> u64 {
-        let mut flights = self.0.lock();
+        let platform = flight.by == CommittedBy::Platform;
+        let mut flights = self.list.lock();
         flights.0 += 1;
         let number = flights.0;
         flights.1.insert(number, flight);
+        if platform {
+            // Under the list's lock, so a settle that read the number as the last finds it here.
+            self.unsettled.lock().insert(number);
+        }
         number
+    }
+
+    /// The command buffer of number `number`, 0 for none, has run the last of its completed
+    /// handlers, or rt refused its commit: no settle waits for it any more.
+    pub fn settled(&self, number: u64) {
+        if number != 0 && self.unsettled.lock().remove(&number) {
+            self.settles.notify_all();
+        }
+    }
+
+    /// Waits until every command buffer of the platform's numbered `through` or less has settled
+    /// ([`Flights::settled`]), whatever the order they settle in, at most `bound` on `clock`: how
+    /// many it waited for. Past `bound`, `Err` with how many had not.
+    pub fn settle(
+        &self,
+        through: u64,
+        bound: Duration,
+        clock: &impl Clock,
+    ) -> Result<usize, usize> {
+        let until = Deadline::Mono(clock.now_mono().saturating_add(bound));
+        let mut unsettled = self.unsettled.lock();
+        let waited = unsettled.range(..=through).count();
+        loop {
+            let left = unsettled.range(..=through).count();
+            if left == 0 {
+                return Ok(waited);
+            }
+            if clock.wait_until(&self.settles, &mut unsettled, until).0 {
+                let left = unsettled.range(..=through).count();
+                return if left == 0 { Ok(waited) } else { Err(left) };
+            }
+        }
+    }
+
+    /// What a settle through `through` that ended with `left` command buffers not settled says of
+    /// them ([`Flights::settle`]): how many, and the oldest of them, as the loss's line names it
+    /// while it is listed, or that its first completed handler ran and a later one has not.
+    pub fn unsettled_text(&self, through: u64, left: usize) -> String {
+        let oldest = self.unsettled.lock().range(..=through).next().copied();
+        let named = oldest.map_or_else(
+            || "none is left now".to_owned(),
+            |number| match self.list.lock().1.get(&number) {
+                Some(flight) => format!(
+                    "the oldest, {}, committed at {} s since 1970, {}",
+                    flight.who(),
+                    seconds(flight.committed),
+                    flight.kinds()
+                ),
+                None => {
+                    "the oldest has run its first completed handler, and not its last".to_owned()
+                }
+            },
+        );
+        format!(
+            "{left} command buffers committed before it had not completed and run their completed \
+             handlers: {named}"
+        )
     }
 
     /// Removes the command buffer of number `number`, 0 for none: it completed, or rt refused
@@ -1333,14 +1405,14 @@ impl Flights {
         if number == 0 {
             return;
         }
-        let gone = self.0.lock().1.remove(&number);
+        let gone = self.list.lock().1.remove(&number);
         drop(gone);
     }
 
     /// The number of the last command buffer committed, 0 where none was: a wait for it is one
     /// for every command buffer committed up to now ([`Flights::done_through`]).
     pub fn last(&self) -> u64 {
-        self.0.lock().0
+        self.list.lock().0
     }
 
     /// The highest number N such that every command buffer of the platform's numbered N or less
@@ -1352,7 +1424,7 @@ impl Flights {
     /// platform's command buffers committed before alone, as where the clear is not listed. The
     /// list holds a clear only while its swapchain waits for it, so it passes over at most a few.
     pub fn done_through(&self) -> u64 {
-        let flights = self.0.lock();
+        let flights = self.list.lock();
         let oldest = (flights.1.iter()).find(|(_, f)| f.by == CommittedBy::Platform);
         oldest.map_or(flights.0, |(&oldest, _)| oldest.saturating_sub(1))
     }
@@ -1362,12 +1434,12 @@ impl Flights {
     /// buffer of the host's own that rt ends as in flight (`super::command`'s docs, "A lost
     /// device's line"), before its first completed handler takes it off.
     pub fn told(&self, number: u64) -> Option<String> {
-        self.0.lock().1.get(&number).map(Flight::kinds)
+        self.list.lock().1.get(&number).map(Flight::kinds)
     }
 
     /// How many command buffers are committed and not complete.
     pub fn len(&self) -> usize {
-        self.0.lock().1.len()
+        self.list.lock().1.len()
     }
 
     /// Whether none is.
@@ -1380,7 +1452,7 @@ impl Flights {
     /// not complete, the oldest first, and then, where there is one, what the oldest's encoders
     /// name.
     pub fn lines(&self, gpu: &str, loss: u64) -> Vec<String> {
-        let flights = self.0.lock();
+        let flights = self.list.lock();
         let open = &flights.1;
         let listed = (open.values().take(FLIGHTS_LISTED))
             .map(|flight| {
@@ -2944,6 +3016,72 @@ mod tests {
         assert_eq!(flights.len(), 1);
         flights.remove(clear);
         assert_eq!(flights.done_through(), 3);
+    }
+
+    /// A settle waits for the platform's command buffers numbered up to the one it names, in
+    /// whatever order they settle, one that has left the list (its first completed handler run)
+    /// among them, and not for a swapchain's clear nor for one committed after; past its bound it
+    /// answers how many had not settled, naming the oldest as the list names it.
+    #[test]
+    fn a_settle_waits_for_the_platform_s_command_buffers_through_its_number() {
+        use std::time::Duration;
+
+        let flights = Arc::new(Flights::default());
+        let add = |by| {
+            flights.add(Flight {
+                cb: Some(0x500_0000_0009),
+                by,
+                committed: LOSS,
+                encoders: Vec::new(),
+            })
+        };
+        let first = add(CommittedBy::Platform);
+        let clear = add(CommittedBy::SwapchainRetire);
+        let third = add(CommittedBy::Platform);
+        let through = flights.last();
+        let later = add(CommittedBy::Platform);
+        let clock = crate::os::OsClock::new();
+        // Its first completed handler ran, and not its last: it is off the list, not settled.
+        flights.remove(third);
+        assert_eq!(
+            flights.settle(through, Duration::from_millis(1), &clock),
+            Err(2)
+        );
+        assert_eq!(
+            flights.unsettled_text(through, 2),
+            format!(
+                "2 command buffers committed before it had not completed and run their completed \
+                 handlers: the oldest, the guest's command buffer 0x50000000009 of context 5, \
+                 committed at {} s since 1970, with no encoders",
+                seconds(LOSS)
+            )
+        );
+        flights.settled(first);
+        assert_eq!(
+            flights.unsettled_text(through, 1),
+            "1 command buffers committed before it had not completed and run their completed \
+             handlers: the oldest has run its first completed handler, and not its last"
+        );
+        let settler = {
+            let flights = Arc::clone(&flights);
+            std::thread::Builder::new()
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_millis(20));
+                    flights.settled(third);
+                })
+                .expect("a thread")
+        };
+        assert_eq!(
+            flights.settle(through, Duration::from_secs(10), &clock),
+            Ok(1)
+        );
+        settler.join().expect("the settler ends");
+        // The clear, and the one committed after, are not waited for.
+        assert_eq!(flights.settle(through, Duration::ZERO, &clock), Ok(0));
+        assert_eq!(flights.settle(later, Duration::ZERO, &clock), Err(1));
+        flights.settled(later);
+        flights.settled(clear);
+        assert_eq!(flights.settle(later, Duration::ZERO, &clock), Ok(0));
     }
 
     /// A decoder's table of one buffer, walked at the loss as a graphics device's is

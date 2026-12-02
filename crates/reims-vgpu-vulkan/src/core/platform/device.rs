@@ -319,6 +319,14 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// No Metal counterpart: the reset [`Self::reset_begins`] began has ended: a compile outside
     /// the process starts again where a call asks for one. Nothing by default.
     fn reset_ends(&self) {}
+    /// No Metal counterpart: waits until every command buffer committed on the device before the
+    /// call has completed and run all its completed handlers, or had its commit refused, at most
+    /// `bound`: so no work of theirs, on the GPU or in a handler (a copy of host pages merged back
+    /// into its pages among them), writes memory after it returns. How many it waited for; past
+    /// `bound`, `Err` saying how many had not, and what the oldest of those is. Command buffers
+    /// committed after the call begins are not waited for. The host's reset of the device waits so
+    /// (`reims-vgpu`'s graphics device's reset).
+    fn settle(&self, bound: std::time::Duration) -> Result<usize, String>;
     /// No Metal counterpart: whether the device copies between its buffers and the guest's RAM
     /// by the RAM's host addresses ([`BlitEncoder::copy_from_guest_ram`],
     /// [`BlitEncoder::copy_to_guest_ram`]), so a copy of guest pages needs no view of them.
