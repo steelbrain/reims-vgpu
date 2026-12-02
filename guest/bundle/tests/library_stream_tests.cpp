@@ -3,7 +3,7 @@
  * (RgfxLibraryStream.hpp), against a host of the test's own on the kext's forwarding route: the
  * window's shape for each library, its fallbacks where the region refuses it, the chunks' bytes
  * and order, and the window going back once every chunk is copied out, an ack that comes late,
- * past any fixed bound, waited for.
+ * past any fixed bound, waited for, and a wait for one the device's stop ends.
  * Part of the serialiser check (serializer_tests.cpp calls rgfxLibraryStreamTests). No Metal.
  */
 
@@ -77,7 +77,9 @@ struct Blocks {
 // The host: takes each LIBRARY_FROM_REGION off the forward, appends its chunk's bytes, and writes
 // its ack, answering the last chunk with `answer`. The chunk at `late` it acks late, as a host
 // whose lane takes the chunk behind a compile does: its ack is held until the stream has idled
-// past `lateUs` (idle), each chunk noting whether the late ack had come by its post.
+// past `lateUs` (idle), each chunk noting whether the late ack had come by its post. Where the
+// stream has idled past `stopUs` first, the device stops: the held ack never comes, and the idle
+// answers that the wait ends, counting each look it is asked after the stop.
 struct Host {
 	Blocks *blocks;
 	std::vector<uint8_t> library;
@@ -89,6 +91,9 @@ struct Host {
 	bool held = false, acked = false;
 	uint64_t heldAt = 0, heldValue = 0;
 	uint64_t idledUs = 0, idles = 0;
+	uint64_t stopUs = ~0ull;
+	bool stopped = false;
+	uint64_t looksStopped = 0;
 	uint64_t nextSeqno = 1;
 
 	void ack(uint64_t at, uint64_t value)
@@ -97,18 +102,27 @@ struct Host {
 	}
 
 	// The stream's idle, which sleeps not: counts what rgfxStreamIdleSleep would have slept, and
-	// acks the late chunk once that passes `lateUs`.
-	static void idle(void *context, uint64_t looks)
+	// acks the late chunk once that passes `lateUs`, unless it passed `stopUs` first. Past a
+	// thousand looks after the stop it acks all the same, so a stream that does not see the stop
+	// ends (and the test then fails) rather than looking for good.
+	static bool idle(void *context, uint64_t looks)
 	{
 		Host *h = static_cast<Host *>(context);
 		CHECK(looks >= 1);
 		h->idles++;
 		h->idledUs += rgfxStreamIdleUs(looks);
-		if (h->held && h->idledUs > h->lateUs) {
+		if (h->idledUs > h->stopUs)
+			h->stopped = true;
+		if (h->stopped && ++h->looksStopped > 1000 && h->held) {
+			h->ack(h->heldAt, h->heldValue);
+			h->held = false;
+		}
+		if (h->held && !h->stopped && h->idledUs > h->lateUs) {
 			h->ack(h->heldAt, h->heldValue);
 			h->held = false;
 			h->acked = true;
 		}
+		return !h->stopped;
 	}
 
 	static bool forward(void *context, const void *message, uint32_t size, uint64_t *out_seqno,
@@ -160,7 +174,7 @@ struct Run {
 };
 
 Run stream(uint64_t length, uint64_t regionBytes, uint64_t largest, uint64_t late = ~0ull,
-           uint64_t lateUs = 0)
+           uint64_t lateUs = 0, uint64_t stopUs = ~0ull)
 {
 	Blocks blocks(regionBytes);
 	blocks.largest = largest;
@@ -170,6 +184,7 @@ Run stream(uint64_t length, uint64_t regionBytes, uint64_t largest, uint64_t lat
 	run.host.blocks = &blocks;
 	run.host.late = late;
 	run.host.lateUs = lateUs;
+	run.host.stopUs = stopUs;
 	RgfxRingWriter writer(&Host::forward, &run.host, 4096);
 	RgfxIdSpace ids;
 	RgfxSerializer ser(writer, ids);
@@ -317,6 +332,34 @@ void test_refused_and_late()
 	CHECK(onTime.ok && onTime.host.idles == 0 && !onTime.host.acked);
 }
 
+// A chunk whose ack the device's stop leaves unsent: the wait for it ends at the stop, with no
+// look after it, the stream fails, and the window is kept, as the host may have read it still. So
+// it does for the last chunk's ack, waited for before the window goes back, and for the first
+// chunk's, waited for before its block is written again. The default idle answers so once the
+// device stopped (rgfxStreamsStop, which the bundle calls as the kext closes the process's
+// completions); a stream begun after the stop ends at its first look for an ack. Runs last: the
+// stop is the process's.
+void test_stopped()
+{
+	constexpr uint64_t kSecond = 1000 * 1000;
+	Run lastUnacked = stream(3 * kMiB, 16 * kMiB, 2 * kMiB + kPage, /*late*/ 2 * kMiB,
+	                         /*lateUs*/ ~0ull, /*stopUs*/ kSecond);
+	CHECK(!lastUnacked.ok && lastUnacked.host.stopped);
+	CHECK(lastUnacked.host.chunks.size() == 6);
+	CHECK(lastUnacked.host.looksStopped == 1);
+	CHECK(lastUnacked.gives.empty() && lastUnacked.heldAfter == 1);
+	Run firstUnacked = stream(3 * kMiB, 16 * kMiB, 2 * kMiB + kPage, /*late*/ 0,
+	                          /*lateUs*/ ~0ull, /*stopUs*/ kSecond);
+	CHECK(!firstUnacked.ok && firstUnacked.host.stopped);
+	CHECK(firstUnacked.host.chunks.size() == 2); // the third waits for the first's block
+	CHECK(firstUnacked.host.looksStopped == 1);
+	CHECK(firstUnacked.gives.empty() && firstUnacked.heldAfter == 1);
+
+	CHECK(!rgfxStreamsStopped() && rgfxStreamIdleSleep(nullptr, 1));
+	rgfxStreamsStop();
+	CHECK(rgfxStreamsStopped() && !rgfxStreamIdleSleep(nullptr, 1));
+}
+
 } // namespace
 
 void rgfxLibraryStreamTests()
@@ -325,4 +368,5 @@ void rgfxLibraryStreamTests()
 	test_window_made_and_given_back();
 	test_window_falls_back();
 	test_refused_and_late();
+	test_stopped();
 }

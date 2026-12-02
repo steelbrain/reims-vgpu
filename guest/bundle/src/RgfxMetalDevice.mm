@@ -40,6 +40,7 @@
 #include "RgfxFeatureProfile.hpp"
 #include "RgfxHeapSizes.hpp"
 #include "RgfxKnownPipelines.hpp"
+#include "RgfxLibraryStream.hpp"
 #include "RgfxRegion.hpp"
 #include "RgfxReplyReader.hpp"
 #include "RgfxRingWriter.hpp"
@@ -416,8 +417,11 @@ RgfxCompletionThread::WaitResult rgfxKextWaitCompletions(void *context, uint64_t
 		return RgfxCompletionThread::kRetry; // a signal broke the sleep
 	os_log_error(rgfxLog(), "RGFX: the completion wait ended kr=0x%x; waiters take the rings",
 	             kr);
-	// A resource's wait has no ring to take: it waits no more.
+	// A resource's wait has no ring to take: it waits no more. The kext closed the process's
+	// completions (the device's stop, or the context's release), so no library chunk's ack comes
+	// either: the streams' waits for them end (RgfxLibraryStream.hpp).
 	RgfxResourceWaitsStop();
+	rgfxStreamsStop();
 	return RgfxCompletionThread::kStop;
 }
 
