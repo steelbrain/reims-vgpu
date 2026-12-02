@@ -3283,6 +3283,34 @@ static int dies_case(const char *name)
 		                                  levels:one
 		                                  slices:NSMakeRange(1, 2)];
 	}
+	// view-linear-array-format: the same array, and a view of its every slice named by an sRGB
+	// pixel format alone.
+	if (std::strcmp(name, "view-linear-array-format") == 0) {
+		std::vector<uint8_t> mem(0x10000, 0);
+		RgfxBuffer *buf = [RgfxBuffer bufferOverHostMemoryWithContents:mem.data()
+		                                                  regionOffset:0x10000
+		                                                        length:0x1000
+		                                                       options:MTLResourceStorageModeShared
+		                                                   deallocator:nil
+		                                                        device:nil
+		                                                    serializer:&fx.ser];
+		MTLTextureDescriptor *desc =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+		                                                       width:4
+		                                                      height:3
+		                                                   mipmapped:NO];
+		desc.textureType = MTLTextureType2DArray;
+		desc.arrayLength = 3;
+		desc.storageMode = MTLStorageModeShared;
+		desc.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+		id<MTLTexture> tex = [(id<RgfxMetalBufferInternals>)buf newLinearTextureWithDescriptor:desc
+		                                                                              offset:128
+		                                                                         bytesPerRow:32
+		                                                                       bytesPerImage:0];
+		if (tex == nil)
+			return 0;
+		(void)[tex newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB];
+	}
 	if (std::strcmp(name, "view-no-format") == 0)
 		viewOf(MTLPixelFormatInvalid, MTLTextureType2DArray, one, one, false);
 	if (std::strcmp(name, "view-format-class") == 0)
@@ -3411,10 +3439,13 @@ void test_metal_ended_views_end_the_process()
 
 // A view of a range of more than one slice of a linear 2D array over a buffer ends the process, as
 // Metal asserts at it on the M3 Max and an M4 (`sliceRange.length == 1`, measured by
-// metal2vulkan), sending nothing.
+// metal2vulkan), sending nothing; so does a view of its every slice named by a pixel format
+// alone, its own, its sRGB twin or another of its size, as the M3 Max asserts there too
+// (oracle_aborts array.view.*, dgpu-oracle.md Q52).
 void test_linear_array_slice_views_end_the_process()
 {
 	checkDies("view-linear-array-slices", "newTextureView: failed assertion `sliceRange.length == 1'");
+	checkDies("view-linear-array-format", "newTextureView: failed assertion `sliceRange.length == 1'");
 }
 
 // On a device that answers as an Apple GPU, a view in no format goes on, as the M3 Max under
@@ -14543,11 +14574,8 @@ void test_buffer_texture_slices()
 	// Nothing lies between the slices' rows.
 	CHECK(bytes[offset + 3 * pitch] == 0 && bytes[offset + slicePitch - 1] == 0);
 
-	// A view of all three slices by its pixel format alone is nil and sends nothing (a range of
-	// more than one ends the process: test_linear_array_slice_views_end_the_process).
-	CHECK([tex newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm] == nil);
-	CHECK(ringEmpty(fx.ring));
-	// A view of slice 2 alone: its slice 0 is the array's slice 2.
+	// A view of more than one slice, by a range or by its pixel format alone, ends the process
+	// (test_linear_array_slice_views_end_the_process). A view of slice 2 alone: its slice 0 is the array's slice 2.
 	id<MTLTexture> view = [tex newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm
 	                                             textureType:MTLTextureType2D
 	                                                  levels:NSMakeRange(0, 1)

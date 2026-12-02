@@ -438,7 +438,6 @@ enum RgfxViewRefusal {
 	kSlices,
 	kTypeFamily,
 	kSliceCount,
-	kBufferSlices,
 	kViews
 };
 
@@ -1689,8 +1688,9 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 // not make. A view of a range of more than one slice of a 2D array over a buffer (the linear
 // form's) ends the process too, as Metal asserts at it on the M3 Max and an M4, plain and
 // validated (`sliceRange.length == 1`: read from metal2vulkan's REFUSALS.md at 1366be1718,
-// measured there), where neither x86 Mac makes such an array; one of every slice, named by its
-// pixel format alone, is answered nil (not measured), which the host's platform would end the
+// measured there), where neither x86 Mac makes such an array; and so does one of every slice,
+// named by its pixel format alone, in its own format or another, as the M3 Max asserts there
+// (oracle_aborts array.view.*, dgpu-oracle.md Q52), which the host's platform would end the
 // host's process at.
 
 - (nullable id<MTLTexture>)rgfxViewInFormat:(MTLPixelFormat)format
@@ -1710,7 +1710,7 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	const uint64_t parentSlices = rgfxSlicesOf(parentType, self.arrayLength);
 	rgfxEndAtViewMetalEnds(self.pixelFormat, parentType, parentLevels, parentSlices, format, type,
 	                       levels, slices, subrange, self.device);
-	if (subrange && slices.length > 1 && self.buffer != nil)
+	if ((subrange ? slices.length : parentSlices) > 1 && self.buffer != nil)
 		RgfxMetalAssertionFailed("newTextureView", @"sliceRange.length == 1");
 	RgfxViewRefusal refusal = kViews;
 	if (format == MTLPixelFormatInvalid) {
@@ -1728,16 +1728,13 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 		refusal = kTypeFamily;
 	} else if (subrange && !rgfxViewTakesSlices(type, slices.length)) {
 		refusal = kSliceCount;
-	} else if ((subrange ? slices.length : parentSlices) > 1 && self.buffer != nil) {
-		refusal = kBufferSlices;
 	}
 	if (refusal != kViews) {
 		static std::atomic<bool> logged[kViews];
 		static NSString *const what[kViews] = {
 		    @"in no pixel format", @"in a pixel format of another class",
 		    @"of levels outside it", @"of slices outside it", @"of a type of another family",
-		    @"of a slice count its type does not take",
-		    @"of more than one slice of an array over a buffer"};
+		    @"of a slice count its type does not take"};
 		if (!logged[refusal].exchange(true)) {
 			rgfxLogLine(@"RGFX: a view of texture 0x%llx (format %lu, type %lu) %@ (format %lu, type "
 			            @"%lu): answered nil",
