@@ -1390,12 +1390,12 @@ impl App {
             body: format!(
                 "reims-util makes it a new OpenCore image for its graphics, {}, with what it \
                  carries now, and on reims-vgpu the macOS drivers of its GPU device that this \
-                 reims-ctl carries. It presents the same Mac, a {} with serial {}, and the VM \
+                 reims-ctl carries. It presents the same Mac, {}, with serial {}, and the VM \
                  keeps its OVMF variables, which hold its boot entries, and its boot selection \
                  (e changes it).\n\nThe image it replaces is deleted, with anything else \
                  changed in it.",
                 vm.config.graphics().id(),
-                id.model,
+                crate::reims_util::mac_named(&id.model),
                 id.serial
             ),
             options: vec![

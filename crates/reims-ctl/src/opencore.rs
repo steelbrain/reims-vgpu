@@ -685,8 +685,12 @@ pub fn renew(
     if let Some(e) = replaced {
         let _ = std::fs::remove_file(e);
     }
+    let runs = reims_util::model_runs(&id.model)
+        .map(|r| format!(", which runs {r}"))
+        .unwrap_or_default();
     let mut s = format!(
-        "{name}: a new OpenCore image, presenting the same {} (serial {}), its boot selection {}",
+        "{name}: a new OpenCore image, presenting the same {}{runs} (serial {}), its boot \
+         selection {}",
         id.model,
         id.serial,
         if picker { "on" } else { "off" }
@@ -1523,7 +1527,10 @@ pub(crate) mod tests {
         env.set("REIMS_CTL_UTIL", &util);
 
         let said = renew(&mut vm, None, &mut |_| {}).unwrap();
-        assert!(said.contains("iMac20,1"), "{said}");
+        assert!(
+            said.contains("the same iMac20,1, which runs macOS 10.15.6 to 26"),
+            "{said}"
+        );
         let saved = Vm::load(&dir).unwrap();
         assert_eq!(saved.config.memory_mib, 8192);
         let q = saved.config.q35.as_ref().unwrap();

@@ -678,8 +678,9 @@ fn make_q35(
             match &kept {
                 Some((beside, id)) => {
                     progress(&format!(
-                        "presenting the Mac macOS on this disk ran on, which {} presents",
-                        paths::tilde(beside)
+                        "presenting the Mac {} presents, the one macOS on this disk ran on: {}",
+                        paths::tilde(beside),
+                        reims_util::mac_named(&id.model)
                     ));
                     reims_util::opencore_presenting(&image, id, &kexts, progress)?;
                 }
@@ -704,6 +705,17 @@ fn make_q35(
                 }
             );
             copy::file(src, &dir.join(&name), progress)?;
+            // The Mac it presents was chosen for the macOS it was made for, which may not be
+            // the disk's.
+            match opencore::Config::read(&dir.join(&name), format).and_then(|c| c.identity()) {
+                Ok(id) => progress(&format!(
+                    "the OpenCore image given presents {}",
+                    reims_util::mac_named(&id.model)
+                )),
+                Err(e) => progress(&format!(
+                    "could not read the Mac the OpenCore image given presents: {e:#}"
+                )),
+            }
             (PathBuf::from(name), format)
         }
     };
@@ -1163,6 +1175,11 @@ mod tests {
         assert!(!given.iter().any(|a| a == "--no-ovmf"), "{given:?}");
         assert_eq!(vm.config.network.mac, "52:54:00:01:02:03");
         assert!(!said.contains("Setup Assistant"), "{said}");
+        // The Mac kept is named, with the macOS releases it runs, which the disk's must be.
+        assert!(
+            said.contains("an iMac20,1, which runs macOS 10.15.6 to 26"),
+            "{said}"
+        );
         let q = vm.config.q35.as_ref().unwrap();
         assert_eq!(q.opencore, Path::new("opencore.qcow2"));
         assert!(vm.dir.join("opencore.qcow2").is_file());
@@ -1194,6 +1211,41 @@ mod tests {
         let (_, given, said) = create_in("same", kepts, ImportMode::InPlace, None);
         assert_eq!(value(&given, "--serial").as_deref(), Some("C02D40VEPN5T"));
         assert!(!said.contains("Setup Assistant"), "{said}");
+    }
+
+    /// A create given an OpenCore image copies it, and names the Mac it presents with the macOS
+    /// releases that Mac runs, which the disk's must be: the image, not the disk's macOS, chose
+    /// it.
+    #[test]
+    fn a_given_image_is_named_with_the_macos_its_mac_runs() {
+        use crate::host::{Arch, Os};
+        use crate::opencore::tests::{image, plist, qcow2};
+        let env = crate::testenv::Env::new("create-given-image");
+        let given = env.root.join("given");
+        std::fs::create_dir_all(&given).unwrap();
+        let oc = given.join("oc.qcow2");
+        std::fs::write(&oc, qcow2(&image(plist("").as_bytes()))).unwrap();
+        std::fs::write(given.join("OVMF_CODE.fd"), b"code").unwrap();
+        std::fs::write(given.join("OVMF_VARS.fd"), b"vars").unwrap();
+        std::fs::write(env.root.join("disk.img"), b"a disk").unwrap();
+        let mut spec = Spec::new("t");
+        spec.dir = Some(env.root.join("vms").join("t"));
+        spec.disk = Some(DiskSource::Existing {
+            path: env.root.join("disk.img"),
+            mode: ImportMode::Copy,
+        });
+        spec.opencore = Some(oc);
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let mut said = Vec::new();
+        create(spec, host, &mut |s| said.push(s.to_string())).unwrap();
+        let said = said.join("\n");
+        assert!(
+            said.contains("an iMac20,1, which runs macOS 10.15.6 to 26"),
+            "{said}"
+        );
     }
 
     #[test]
