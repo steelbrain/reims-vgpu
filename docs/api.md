@@ -249,8 +249,9 @@ Each display's window writes one line on stderr, in one write, once it is known 
 And on Linux, where the GPU presents to none of the session's window systems (the Wayland
 compositor, and the X server where it does not present to the compositor), no window opens, and
 the process writes `reims-vgpu: no window: this GPU cannot show a window on this desktop: ...`
-once (`reims-vgpu-window`'s `winsys`). The windows otherwise open through a window system the
-GPU presents to: Wayland where it presents to the compositor, else X11. These lines are written
+once (`reims-vgpu-window`'s `winsys`). Where the GPU presents to the compositor, SDL picks the
+window system as it does on its own (Wayland, or XWayland where the compositor has no fifo-v1);
+where it does not, the windows open through X11. These lines are written
 whatever `REIMS_VGPU_LOG` says. reims-ctl's start reads them from QEMU's log, and says a VM's
 window is open only after the first.
 

@@ -43,7 +43,6 @@ pub(crate) fn window_system(sink: Option<&dyn FrameSink>) -> Choice {
         },
         match choice {
             Choice::Sdls => "SDL's own pick",
-            Choice::Wayland => "Wayland",
             Choice::X11 => "X11",
             Choice::Neither => "neither, so no window opens",
         }

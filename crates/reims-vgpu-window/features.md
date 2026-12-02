@@ -539,10 +539,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
 - The window system: before the first window opens, its GPU is asked, with
   no window, whether it presents to the session's Wayland compositor, and
   where it does not, to its X server (Vulkan's per-platform
-  presentation-support questions). The windows open through Wayland where it
-  presents to the compositor, also where the compositor has no fifo-v1 and
-  SDL would take XWayland on its own; else through X11, XWayland's under a
-  Wayland compositor, where it presents to the X server (a laptop's NVIDIA
+  presentation-support questions). Where it presents to the compositor, SDL
+  picks the window system as it does on its own (Wayland, or XWayland where
+  the compositor has no fifo-v1); where it does not, the windows open through
+  X11, XWayland's under a Wayland compositor, where it presents to the X
+  server (a laptop's NVIDIA
   GPU beside the Intel GPU KWin composites on, in a user's report). Where it
   presents to neither, no window opens, the guest runs headless, and QEMU's
   stderr says so in a `reims-vgpu: no window:` line ("this GPU cannot show a
