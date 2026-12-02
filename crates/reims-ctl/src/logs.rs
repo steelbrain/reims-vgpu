@@ -39,7 +39,8 @@ const ADAPTERS_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
     '{0}  [{1}]  driver {2}' -f $_.Name, $_.PNPDeviceID, $_.DriverVersion }";
 
 /// How long the ask for a running VM's counts waits for QMP's greeting and its answer: QMP takes
-/// one client at a time, so the ask waits while another holds it (reims-ctl's viewer).
+/// one client at a time, so the ask waits while another holds it (reims-ctl's viewer holds it
+/// for one exchange at a time, a frame or a batch of input).
 const COUNTS_WAIT: Duration = Duration::from_secs(3);
 
 /// The QOM path of a VM's display device, which qemu.rs names `gfx`.
