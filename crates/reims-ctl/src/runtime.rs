@@ -2941,7 +2941,10 @@ mod tests {
         assert_eq!(stop_reason(&twice).as_deref(), Some(killed));
         // Whether QEMU exited, writing the library's counts at its exit.
         let exited = |lines: &str| stopped(&run(traced, lines)).map(|s| s.exited);
-        assert_eq!(exited("qemu_system_shutdown_request reason=5\n"), Some(true));
+        assert_eq!(
+            exited("qemu_system_shutdown_request reason=5\n"),
+            Some(true)
+        );
         assert_eq!(exited(signal), Some(true));
         assert_eq!(exited(""), Some(false));
         assert_eq!(

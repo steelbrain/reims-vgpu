@@ -815,8 +815,7 @@ mod tests {
              degradation counts: as of the run's end: the library writes them into \
              logs/qemu.log as QEMU exits, where it had counted any\n"
         );
-        let killed =
-            "stopped: QEMU ended without shutting it down, as it does when killed or when it \
+        let killed = "stopped: QEMU ended without shutting it down, as it does when killed or when it \
              crashes\n";
         assert_eq!(
             stopped_state(&run(traced, counts)),
