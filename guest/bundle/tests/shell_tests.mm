@@ -2923,7 +2923,7 @@ static int dies_case(const char *name)
 		desc.mipmapLevelCount = 2;
 		(void)[buf newTextureWithDescriptor:desc offset:0 bytesPerRow:64];
 	}
-	// linear-texture-levels: the same descriptor of 7 levels by the linear SPI.
+	// linear-texture-levels: the same descriptor of 3 levels by the linear SPI.
 	if (std::strcmp(name, "linear-texture-levels") == 0) {
 		std::vector<uint8_t> memory(4096, 0);
 		RgfxBuffer *buf =
@@ -2939,7 +2939,7 @@ static int dies_case(const char *name)
 		                                                       width:16
 		                                                      height:16
 		                                                   mipmapped:NO];
-		desc.mipmapLevelCount = 7;
+		desc.mipmapLevelCount = 3;
 		(void)[(id<RgfxMetalBufferInternals>)buf newLinearTextureWithDescriptor:desc
 		                                                                 offset:0
 		                                                            bytesPerRow:64
@@ -3515,7 +3515,7 @@ void test_mipmapped_buffer_texture_ends_the_process()
 	          "Validation\nLinear texture: cannot be mipmapped, mipmapLevelCount (2) disallowed\n'");
 	checkDies("linear-texture-levels",
 	          "_mtlValidateStrideTextureParameters: failed assertion `Texture Descriptor "
-	          "Validation\nLinear texture: cannot be mipmapped, mipmapLevelCount (7) disallowed\n'");
+	          "Validation\nLinear texture: cannot be mipmapped, mipmapLevelCount (3) disallowed\n'");
 }
 
 // A texture over a buffer's bytes of a type the form does not make ends the process with
