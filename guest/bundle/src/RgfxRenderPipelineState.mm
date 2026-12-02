@@ -372,7 +372,7 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 	}
 	for (SEL stage : { @selector(vertexLinkedFunctions), @selector(fragmentLinkedFunctions) }) {
 		if (NSError *unspecialised =
-		        RgfxUnspecialisedLinkedError(stageLinkedFunctions(descriptor, stage))) {
+		        RgfxUnspecialisedLinkedError(stageLinkedFunctions(descriptor, stage), device)) {
 			if (error)
 				*error = unspecialised;
 			return nil;
@@ -613,7 +613,7 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 	for (SEL stage : { @selector(objectLinkedFunctions), @selector(meshLinkedFunctions),
 	                   @selector(fragmentLinkedFunctions) }) {
 		if (NSError *unspecialised =
-		        RgfxUnspecialisedLinkedError(stageLinkedFunctions(descriptor, stage))) {
+		        RgfxUnspecialisedLinkedError(stageLinkedFunctions(descriptor, stage), device)) {
 			if (error)
 				*error = unspecialised;
 			return nil;

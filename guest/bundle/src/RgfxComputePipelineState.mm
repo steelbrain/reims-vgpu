@@ -547,7 +547,7 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 			*error = foreignFunctionError(@"linked function", foreign);
 		return nil;
 	}
-	if (NSError *unspecialised = RgfxUnspecialisedLinkedError(descriptor.linkedFunctions)) {
+	if (NSError *unspecialised = RgfxUnspecialisedLinkedError(descriptor.linkedFunctions, device)) {
 		if (error)
 			*error = unspecialised;
 		return nil;

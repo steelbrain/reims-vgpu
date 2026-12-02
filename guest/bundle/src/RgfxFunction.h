@@ -235,11 +235,12 @@ id<MTLFunction> _Nullable RgfxCollectLinkedFunctions(MTLLinkedFunctions *_Nullab
                                                      RgfxLinkedFunctionList &out);
 
 /// The refusal of a pipeline that links `linked`'s functions, where one in any of its lists is an
-/// unspecialised RgfxFunction (rgfxUnspecialised), in the form of a stage function's refusal, its
-/// role "linked function": so each linked function the host is sent was made with constant values
-/// or by a descriptor, or declares none, and the host makes it with its values, none among them
-/// too, as a stage's function. nil where none is, or `linked` is nil.
-NSError *_Nullable RgfxUnspecialisedLinkedError(MTLLinkedFunctions *_Nullable linked);
+/// unspecialised RgfxFunction (rgfxUnspecialised): Metal's compiler error, the x86 Macs' or, on a
+/// device that answers as an Apple GPU, the M3 Max's. So each linked function the host is sent was
+/// made with constant values or by a descriptor, or declares none, and the host makes it with its
+/// values, none among them too, as a stage's function. nil where none is, or `linked` is nil.
+NSError *_Nullable RgfxUnspecialisedLinkedError(MTLLinkedFunctions *_Nullable linked,
+                                                id<MTLDevice> _Nullable device);
 #endif
 
 NS_ASSUME_NONNULL_END

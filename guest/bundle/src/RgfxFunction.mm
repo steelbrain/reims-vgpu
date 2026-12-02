@@ -835,24 +835,26 @@ id<MTLFunction> RgfxCollectLinkedFunctions(MTLLinkedFunctions *linked, RgfxLinke
 	return add(linked.privateFunctions, RGFX_LINKED_PRIVATE_FUNCTIONS, nullptr);
 }
 
-// Metal's answer for a linked function made with no values for the constants it declares is not
-// measured: the pipeline is refused in the words of a stage function's end
-// (rgfxEndAtUnspecialised:role:pipeline:device:), which the host's platform refused before the
+// A pipeline that links a function made with no values for the constants it declares, a
+// required one's or an optional one's, is refused by Metal's compiler, never its validation, with
+// these words: CompilerError 2 on the AMD 5300M and the Intel 630, AGXMetalG15X_M1 3 on the M3
+// Max (oracle_aborts linked.*, dgpu-oracle.md Q52), as the host's platform refused it before the
 // host made each linked function with its values.
-NSError *RgfxUnspecialisedLinkedError(MTLLinkedFunctions *linked)
+NSError *RgfxUnspecialisedLinkedError(MTLLinkedFunctions *linked, id<MTLDevice> device)
 {
 	if (linked == nil)
 		return nil;
-	auto first = [](NSArray<id<MTLFunction>> *functions) -> NSError * {
+	const bool apple = rgfxAppleGPU(device);
+	auto first = [apple](NSArray<id<MTLFunction>> *functions) -> NSError * {
 		for (id<MTLFunction> fn in functions) {
 			if ([(id)fn isKindOfClass:[RgfxFunction class]] && [(RgfxFunction *)fn rgfxUnspecialised])
-				return RgfxMakeError(
-				    RgfxMetalErrorInvalidDescriptor,
-				    [NSString stringWithFormat:@"linked function %@ cannot be used to build a "
-				                               @"pipeline state. Use "
-				                               @"newFunctionWithName:constantValues:... to get the "
-				                               @"specialized function",
-				                               fn.name]);
+				return [NSError
+				    errorWithDomain:apple ? @"AGXMetalG15X_M1" : @"CompilerError"
+				               code:apple ? 3 : 2
+				           userInfo:@{
+					           NSLocalizedDescriptionKey :
+					               @"error: cannot lower module with unresolved function constants\n"
+				           }];
 		}
 		return nil;
 	};

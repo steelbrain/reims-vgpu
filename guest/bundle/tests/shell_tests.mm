@@ -10970,10 +10970,11 @@ void test_function_constants_resolve_as_metal()
 	CHECK([lib26 newFunctionWithName:@"plain"].functionConstantsDictionary.count == 0);
 }
 
-// A pipeline that links a function made by name that declares constants is refused, as one of
-// such a stage function is and in its form, by every creator and from any of a stage's lists,
-// and nothing is posted; one linking it made with values that set none is posted, its record
-// with no constants, which the host makes with them undefined.
+// A pipeline that links a function made by name that declares constants is refused with Metal's
+// compiler error, the x86 Macs' CompilerError 2 (oracle_aborts linked.*, dgpu-oracle.md Q52), by
+// every creator and from any of a stage's lists, and nothing is posted; one linking it made with
+// values that set none is posted, its record with no constants, which the host makes with them
+// undefined.
 void test_unspecialised_linked_functions_refuse_the_pipeline()
 {
 	Fixture fx;
@@ -10999,7 +11000,11 @@ void test_unspecialised_linked_functions_refuse_the_pipeline()
 	                                   constantValues:[MTLFunctionConstantValues new]
 	                                            error:&err];
 	CHECK(valued != nil && ![(RgfxFunction *)valued rgfxUnspecialised]);
-	NSString *const refusal = @"linked function vis cannot be used to build a pipeline state.";
+	auto refused = [](NSError *e) {
+		return [e.domain isEqualToString:@"CompilerError"] && e.code == 2 &&
+		       [e.localizedDescription
+		           isEqualToString:@"error: cannot lower module with unresolved function constants\n"];
+	};
 
 	// Compute, from each list.
 	MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
@@ -11020,8 +11025,7 @@ void test_unspecialised_linked_functions_refuse_the_pipeline()
 		                                                            device:nil
 		                                                        serializer:&fx.ser
 		                                                             error:&err] == nil);
-		CHECK(err.code == RgfxMetalErrorInvalidDescriptor &&
-		      [err.localizedDescription hasPrefix:refusal]);
+		CHECK(refused(err));
 	}
 
 	// Render, from the fragment stage's, and mesh, from the mesh stage's.
@@ -11037,12 +11041,12 @@ void test_unspecialised_linked_functions_refuse_the_pipeline()
 	                                                          device:nil
 	                                                      serializer:&fx.ser
 	                                                           error:&err] == nil);
-	CHECK([err.localizedDescription hasPrefix:refusal]);
+	CHECK(refused(err));
 	MTLMeshRenderPipelineDescriptor *m = meshDescriptor(meshLibrary(fx));
 	m.meshLinkedFunctions = linked;
 	err = nil;
 	CHECK(meshState(fx, m, &err) == nil);
-	CHECK([err.localizedDescription hasPrefix:refusal]);
+	CHECK(refused(err));
 	RgfxMsgHeader h = {};
 	std::vector<uint8_t> posted;
 	CHECK(!fx.ring.next(&h, &posted)); // no refusal posted a create
