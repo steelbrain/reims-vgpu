@@ -1620,11 +1620,17 @@ pub(crate) mod tests {
             let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
             assert!(warned.is_empty(), "{warned:?}");
             assert!(
-                said.iter().any(|s| s.contains("an older set of reims-vgpu's macOS drivers, \
-                                                without A.kext")),
+                said.iter().any(|s| s.contains(
+                    "an older set of reims-vgpu's macOS drivers, \
+                                                without A.kext"
+                )),
                 "{said:?}"
             );
-            assert!(std::fs::read_to_string(&args).unwrap().contains("--add-kext"));
+            assert!(
+                std::fs::read_to_string(&args)
+                    .unwrap()
+                    .contains("--add-kext")
+            );
             assert!(holds_guest_kexts(&v) && crate::runtime::warnings(&v, host).is_empty());
             std::fs::remove_file(&args).unwrap();
             let _ = std::fs::remove_file(dir.join("opencore.qcow2"));
@@ -1688,7 +1694,10 @@ pub(crate) mod tests {
             "{warned:?}"
         );
         assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
-        assert_eq!(std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(), settings);
+        assert_eq!(
+            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            settings
+        );
         assert!(holds_other_guest_kexts(&Vm::load(&dir).unwrap()));
         // The next start, its reims-util whole, makes the new image.
         env.set("REIMS_CTL_UTIL", &util);
@@ -1735,7 +1744,10 @@ pub(crate) mod tests {
         let o = Vm::load(&other).unwrap();
         let mut qemu = crate::runtime::test_qemu(&o.pidfile(), 60);
         let refused = renew(&mut v, None, &mut |_| {}).unwrap_err().to_string();
-        assert!(refused.contains("o is running on t's OpenCore image"), "{refused}");
+        assert!(
+            refused.contains("o is running on t's OpenCore image"),
+            "{refused}"
+        );
         assert!(!args.exists());
         assert_eq!(std::fs::read(&shared).unwrap(), image);
         let _ = qemu.kill();
@@ -1948,9 +1960,8 @@ pub(crate) mod tests {
     #[test]
     fn an_image_holds_the_guest_kexts_loaded_in_order_as_carried() {
         let set = crate::prebuilt::set().unwrap();
-        let kexts = |loaded: &[&str], listed: &[&str]| {
-            guest_kexts(set, loaded, listed, &mut |_| true)
-        };
+        let kexts =
+            |loaded: &[&str], listed: &[&str]| guest_kexts(set, loaded, listed, &mut |_| true);
         let all = ["Lilu.kext", "ReimsVgpu.kext", "a.KEXT", "B.kext"];
         assert_eq!(kexts(&all, &all), GuestKexts::Held);
         assert_eq!(
@@ -1958,7 +1969,10 @@ pub(crate) mod tests {
             GuestKexts::Older(vec!["A.kext"])
         );
         assert_eq!(
-            kexts(&["Lilu.kext"], &["Lilu.kext", "rgfxiographicsfamilybridge.kext"]),
+            kexts(
+                &["Lilu.kext"],
+                &["Lilu.kext", "rgfxiographicsfamilybridge.kext"]
+            ),
             GuestKexts::Older(vec!["A.kext", "B.kext"])
         );
         assert_eq!(
@@ -1971,10 +1985,15 @@ pub(crate) mod tests {
         );
         // An executable the image holds otherwise than carried, or not at all.
         let mut asked = Vec::new();
-        let other = guest_kexts(set, &["A.kext", "B.kext"], &["A.kext", "B.kext"], &mut |k| {
-            asked.push(k.bundle);
-            false
-        });
+        let other = guest_kexts(
+            set,
+            &["A.kext", "B.kext"],
+            &["A.kext", "B.kext"],
+            &mut |k| {
+                asked.push(k.bundle);
+                false
+            },
+        );
         assert_eq!(other, GuestKexts::Other(vec!["A.kext"]));
         // B.kext has no executable to compare.
         assert_eq!(asked, ["A.kext"]);
