@@ -21,8 +21,15 @@
 #include "RgfxPointerOver.hpp"
 #include "reims_graphics_wire.h"
 
-// IOFramebuffer's getBoundingRect returns its physical and virtual rectangles in order.
-// IOFBSetBounds supplies both, or IOFramebuffer uses the sole rectangle for both.
+// The rectangle of `bounds`, getBoundingRect's answer, that WindowServer placed the display at in
+// its global space: the second. IOFramebuffer keeps two rectangles, the physical then the
+// virtual, and getBoundingRect answers a pointer to the first; IOFBSetBounds (extSetBounds)
+// writes the two it is given, or the one it is given into both; IOHIDFamily registers the
+// display with IOHIDSystem as getBoundingRect's first and the one past it, which IOHIDSystem
+// keeps as the display's desktop rectangle, where it pins and places the cursor (read from
+// Apple's published IOGraphics-530.14, -576.1, -585 and -600 IOFramebuffer.cpp, and
+// IOHIDFamily-2238.120.5 IOHIDUserClient.cpp and IOHIDSystem.cpp). Every one of those keeps the
+// two, so the second is always there to read.
 template <class Bounds>
 inline RgfxGlobalRect rgfxFramebufferDesktopBounds(const Bounds *bounds)
 {
