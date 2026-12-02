@@ -825,25 +825,46 @@ test passed on the Radeon 780M (radeonsi, Mesa 26.2.6) with every
 teardown made at once, so there a teardown is a release as any other and
 no context is kept.
 
-The Windows device's video owner also keeps an idle epoch through
-`Display::cache_decoders`: at most 16 decoder contexts and a combined
-64 MiB pixel charge (16 bytes per coded pixel per pool surface, at least
-one surface per context). This charge excludes driver-internal heaps;
-it is not a VRAM limit. Deferred teardown closures have no pixel charge,
-so an epoch containing any of them is drained when no context lives.
-Exceeding either idle bound drains the whole epoch in retirement order,
-as does dropping the last cache owner once no context lives. Partial
-eviction would violate the teardown rule above. The cache guard drops
-before the device owner's display, breaking the retained config/pool
-references to that display; it has no background keepalive thread.
+**The decoder cache.** The graphics device holds one on its display for
+as long as its VA-API video lives (`Display::cache_decoders`): while it
+does, the contexts kept when no context lives stay too, an idle epoch, for
+the next session of their shape, so that sessions one after another, as a
+guest's thumbnails and probes come, make no context, config or surfaces
+each. An epoch holds at most 16 contexts and at most 64 MiB of their
+charge (`src/vaapi/va/held.rs`, `idle_charge`): each context's pool's
+surfaces at their format's bits a pixel, and the context's own
+allocations at 34,905,201 bytes for 3840x2160 coded pixels, the growth of
+DXGI's local count measured above for each context kept with its surfaces
+and config destroyed, scaled by its coded pixels. The charge is an
+estimate of what the driver holds, not a bound of the GPU's memory. A
+teardown held has no charge, so an epoch that holds one is made as soon
+as no context lives. Past either bound, or once the last cache goes with
+no context living, the whole epoch is made at once in the order it was
+let go: making part of it would destroy a context while others are kept,
+which the rule above keeps whole. The cache drops before the device's
+display, so the configs and pools kept let go of the display with it, and
+no thread of its own keeps anything. A session that takes a context back
+counts it, and the cache's end logs the count.
 
-Context creation reserves a live count before entering the driver and
-cancels it on failure. Reservation and teardown dispatch share a
-reentrant gate, including recursive config/pool releases. The accounting
-mutex is released before dispatch, and the gate before creation calls
-the driver. Earlier queued releases complete before `Display::call`
-enters `vaCreateContext`, so a new context cannot appear between an
-epoch's zero-live decision and its teardown being dispatched.
+Each context is counted live before the driver is asked to make it, and
+the count is taken back where the driver fails (`src/vaapi/va/lifecycle.rs`).
+Two locks of the module's order it, taken in this order: the lifecycle
+gate, reentrant, held across each change to the count and the teardowns
+the change makes, and the accounting's mutex, held for the change alone. A
+context is counted under the lifecycle gate and the driver called with
+neither held, so no context is being made while an epoch, found with none
+living, is made; and the releases queued on the call thread before it are
+made before `Display::call` enters `vaCreateContext`. The teardowns made
+under the lifecycle gate are queued on the call thread or made inline,
+neither waiting for the display's gate (`Display::release`), and the
+configs and pools they drop ask their own teardowns under the same
+lifecycle gate on the same thread. The call thread may take the lifecycle
+gate inside the display's gate, where a late answer it holds is the last
+of a pool or a config; no holder of the lifecycle gate waits for the
+display's gate while that thread runs, and where no call thread could
+start no order takes the lifecycle gate inside the display's, so the two
+orders never meet. A teardown made inline holds the lifecycle gate, and a
+session that starts meanwhile waits for it.
 
 **What the gate costs** is the driver's lock's: a call that waits holds
 the gate as long as the driver held its lock for it, and every other call

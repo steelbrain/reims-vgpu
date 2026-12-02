@@ -38,7 +38,8 @@
 //! unreadable or of another key, the check runs and the file is written anew, through a file
 //! beside it renamed over it. Until a check passes, nothing is imported.
 
-mod streams;
+/// Also the decoder cache's hardware tests' streams (`super::display::idle`).
+pub(super) mod streams;
 
 use std::fmt::Write as _;
 use std::path::Path;

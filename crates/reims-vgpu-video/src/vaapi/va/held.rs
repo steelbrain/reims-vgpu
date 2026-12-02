@@ -2,31 +2,71 @@
 //! the decoders' contexts kept then for a decoder of their shape
 //! ([`super::display::Display::release_teardown`], [`super::display::Display::context_let_go`]):
 //! the accounting alone, apart from libva and its driver, so that its tests run on every host.
+//!
+//! While a decoder cache is held ([`super::display::Display::cache_decoders`]), the decoders'
+//! contexts kept when no context lives stay too, an idle epoch, for the next session of their
+//! shape to take back, within [`IDLE_MAX_ENTRIES`] contexts and [`IDLE_MAX_BYTES`] of their charge
+//! ([`idle_charge`]); past either, or once the last cache goes, the whole epoch is made at once.
 
 use super::display::Teardown;
 
 /// A display's live or reserved contexts, and what was let go while one lived, in the
 /// order let go: teardowns held (`R`, a teardown's release) and contexts kept (`S`).
 pub(super) struct Held<R, S> {
+    /// The contexts made and not yet ended, those being made in the driver among them
+    /// (`super::lifecycle`), and those taken back.
     live: usize,
+    /// What was let go while a context lived or an idle epoch held it, in the order let go.
     kept: Vec<Kept<R, S>>,
+    /// The decoder caches held ([`Held::hold_idle`]): while any is, the contexts kept when no
+    /// context lives stay, within the idle bounds.
     idle_owners: usize,
+    /// A kept context's charge against [`IDLE_MAX_BYTES`] ([`idle_charge`]).
     idle_cost: Option<fn(&S) -> u64>,
+    /// The contexts taken back by a decoder of their shape ([`Held::take`]).
+    taken_back: u64,
 }
 
 /// The most entries an idle epoch keeps, every one a context: one more, and the epoch is made.
 const IDLE_MAX_ENTRIES: usize = 16;
+
+/// The most bytes of charge ([`idle_charge`]) an idle epoch's contexts hold together: more, and
+/// the epoch is made.
 const IDLE_MAX_BYTES: u64 = 64 << 20;
 
-// A pixel charge with headroom for every format, not a measure of driver-internal allocations.
-pub(super) fn idle_frame_bytes(width: u32, height: u32, surfaces: usize) -> u64 {
+/// The bytes a decoder's context held on its own, apart from its surfaces and its config:
+/// **measured** on the UHD Graphics 630 (vaon12, the churn test, potluck job m3-max-61642;
+/// docs/video/vaapi.md, "A decoder's context is kept for a decoder of its shape"), DXGI's local
+/// count of the process grew by 34,905,201 bytes for each 3840x2160 H.264 context kept with its
+/// surfaces and config destroyed, [`CONTEXT_PIXELS`] coded pixels: 4.2 bytes a coded pixel.
+const CONTEXT_BYTES: u64 = 34_905_201;
+
+/// The coded pixels of the context [`CONTEXT_BYTES`] was measured for.
+const CONTEXT_PIXELS: u64 = 3840 * 2160;
+
+/// What a kept decoder's context of `width` by `height` coded pixels holds, charged against
+/// [`IDLE_MAX_BYTES`]: its pool's `surfaces`, each of `bits_per_pixel` (its format's), and the
+/// context's own allocations at [`CONTEXT_BYTES`] for [`CONTEXT_PIXELS`]. An estimate of what the
+/// driver holds, not a bound of the GPU's memory. `u64::MAX`, never kept, for an empty size or
+/// a charge past it.
+pub(super) fn idle_charge(width: u32, height: u32, bits_per_pixel: u32, surfaces: usize) -> u64 {
     if width == 0 || height == 0 {
         return u64::MAX;
     }
-    u64::from(width)
-        .checked_mul(u64::from(height))
-        .and_then(|pixels| pixels.checked_mul(16))
-        .and_then(|bytes| bytes.checked_mul(surfaces.max(1) as u64))
+    let pixels = u64::from(width) * u64::from(height);
+    let pool = u64::try_from(surfaces)
+        .ok()
+        .and_then(|surfaces| {
+            pixels
+                .checked_mul(u64::from(bits_per_pixel))?
+                .checked_mul(surfaces)
+        })
+        .map(|bits| bits.div_ceil(8));
+    let own = pixels
+        .checked_mul(CONTEXT_BYTES)
+        .map(|bytes| bytes.div_ceil(CONTEXT_PIXELS));
+    pool.zip(own)
+        .and_then(|(pool, own)| pool.checked_add(own))
         .unwrap_or(u64::MAX)
 }
 
@@ -57,14 +97,18 @@ impl<R, S> Held<R, S> {
             kept: Vec::new(),
             idle_owners: 0,
             idle_cost: None,
+            taken_back: 0,
         }
     }
 
+    /// A decoder cache held: while it is, the contexts kept when no context lives stay, an idle
+    /// epoch, each charged `cost` against [`IDLE_MAX_BYTES`].
     pub(super) fn hold_idle(&mut self, cost: fn(&S) -> u64) {
         self.idle_owners += 1;
         self.idle_cost = Some(cost);
     }
 
+    /// A decoder cache let go: the last one makes everything kept now, where no context lives.
     pub(super) fn release_idle(&mut self) -> Asked<R, S> {
         self.idle_owners = self.idle_owners.saturating_sub(1);
         if self.idle_owners == 0 && self.live == 0 {
@@ -111,7 +155,13 @@ impl<R, S> Held<R, S> {
             unreachable!("the position of a context kept")
         };
         self.live += 1;
+        self.taken_back += 1;
         Some(context)
+    }
+
+    /// How many contexts were taken back by a decoder of their shape ([`Held::take`]).
+    pub(super) fn taken_back(&self) -> u64 {
+        self.taken_back
     }
 
     /// The end of a context, `it`: kept while another lives, else made now behind what was kept.
@@ -127,6 +177,8 @@ impl<R, S> Held<R, S> {
         self.keep_or_drain()
     }
 
+    /// Everything kept, made now where no context lives and no idle epoch holds it
+    /// ([`Held::idle_fits`]); else kept.
     fn keep_or_drain(&mut self) -> Asked<R, S> {
         if self.live > 0 || self.idle_fits() {
             return Asked::Kept;
@@ -134,6 +186,9 @@ impl<R, S> Held<R, S> {
         Asked::Now(std::mem::take(&mut self.kept))
     }
 
+    /// Whether a decoder cache is held and what is kept is an idle epoch within its bounds: at
+    /// least one context, contexts alone (a teardown held owns what no charge counts), at most
+    /// [`IDLE_MAX_ENTRIES`] of them, and at most [`IDLE_MAX_BYTES`] of charge together.
     fn idle_fits(&self) -> bool {
         if self.idle_owners == 0 || self.kept.len() > IDLE_MAX_ENTRIES {
             return false;
@@ -144,7 +199,6 @@ impl<R, S> Held<R, S> {
         let mut total = 0;
         let mut context = false;
         for it in &self.kept {
-            // Deferred releases may own allocations absent from the decoder's pixel charge.
             if matches!(it, Kept::Release(_)) {
                 return false;
             }
@@ -163,17 +217,25 @@ impl<R, S> Held<R, S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Asked, Held, IDLE_MAX_ENTRIES, Kept, Teardown, idle_frame_bytes};
+    use super::{Asked, CONTEXT_BYTES, Held, IDLE_MAX_ENTRIES, Kept, Teardown, idle_charge};
 
     type Counted = Held<u32, &'static str>;
 
     #[test]
-    fn idle_pixel_charge_counts_every_surface_and_refuses_overflow() {
-        assert_eq!(idle_frame_bytes(1024, 1024, 1), 16 << 20);
-        assert_eq!(idle_frame_bytes(1024, 1024, 4), 64 << 20);
-        assert_eq!(idle_frame_bytes(512, 512, 0), 4 << 20);
-        assert_eq!(idle_frame_bytes(u32::MAX, u32::MAX, usize::MAX), u64::MAX);
-        assert_eq!(idle_frame_bytes(0, 512, 1), u64::MAX);
+    fn the_idle_charge_is_the_pools_surfaces_at_their_format_and_the_contexts_own() {
+        // A 4K context alone is its measured bytes; each NV12 surface 12 bits a pixel.
+        assert_eq!(idle_charge(3840, 2160, 12, 0), CONTEXT_BYTES);
+        assert_eq!(
+            idle_charge(3840, 2160, 12, 2),
+            CONTEXT_BYTES + 2 * 3840 * 2160 * 3 / 2
+        );
+        // 1080p: a quarter of the context's bytes, rounded up, and P010's 24 bits a pixel.
+        assert_eq!(
+            idle_charge(1920, 1080, 24, 4),
+            4 * 1920 * 1080 * 3 + CONTEXT_BYTES.div_ceil(4)
+        );
+        assert_eq!(idle_charge(u32::MAX, u32::MAX, 64, usize::MAX), u64::MAX);
+        assert_eq!(idle_charge(0, 512, 12, 1), u64::MAX);
     }
 
     #[test]
@@ -206,6 +268,7 @@ mod tests {
             .map(|name| Kept::Context(*name))
             .collect();
         assert_eq!(now, order);
+        assert_eq!(held.taken_back(), 1);
     }
 
     #[test]

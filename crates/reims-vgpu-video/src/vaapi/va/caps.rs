@@ -713,7 +713,7 @@ pub(crate) struct Context {
     ended: AtomicBool,
     /// On Windows, a decoder's context's shape and the pool its decoder decodes into
     /// ([`Context::new_decoder`]): on drop the context is kept with them for a decoder of its
-    /// shape while another context lives or an owned bounded idle epoch holds it.
+    /// shape while another context lives or a decoder cache's idle epoch holds it.
     #[cfg(windows)]
     decoder: Option<(ContextShape, SurfacePool)>,
 }
@@ -733,13 +733,15 @@ pub(crate) struct ContextShape {
     references: u32,
 }
 
-/// On Windows, a decoder's context let go while another context lived on its display, with the
-/// config it was made on and the pool its decoder decoded into, kept for a decoder of its shape
-/// ([`Context::new_decoder`], [`Display::context_let_go`]).
+/// On Windows, a decoder's context let go while another context lived on its display or a
+/// decoder cache's idle epoch held it, with the config it was made on and the pool its decoder
+/// decoded into, kept for a decoder of its shape ([`Context::new_decoder`],
+/// [`Display::context_let_go`]).
 #[cfg(windows)]
 pub(crate) struct KeptContext {
     pub(super) shape: ContextShape,
-    /// Pixel charge at retirement, computed without the display's teardown lock.
+    /// Its charge against an idle epoch's bytes (`super::held::idle_charge`), reckoned as it is
+    /// let go, before the display's teardown gate is taken.
     pub(super) idle_bytes: u64,
     id: ffi::VAContextID,
     config: Arc<Config>,
@@ -814,9 +816,9 @@ impl Context {
     /// pool makes no surface until a picture needs one (`SurfacePool::get`), so the context has
     /// no render targets, and a decoder whose every picture is decoded into a target over the
     /// caller's memory makes no surface at all. On Windows the context is kept on drop, with its
-    /// config and its pool, while another context lives or an owned bounded idle epoch holds it,
-    /// and taken back, with
-    /// them, by a decoder of its shape (`ContextShape`): the same profile and attributes, the
+    /// config and its pool, while another context lives or a decoder cache's idle epoch holds it
+    /// (`Display::cache_decoders`), and taken back, with them, by a decoder of its shape
+    /// (`ContextShape`): the same profile and attributes, the
     /// same format and size, and the same `references`, the count the picture parameters carry
     /// that the driver sizes its decoder by (H.264's `num_ref_frames`, HEVC's
     /// `sps_max_dec_pic_buffering_minus1`). So beside a live context a decoder of a shape kept
@@ -892,8 +894,12 @@ impl Drop for Context {
         #[cfg(windows)]
         let pool = match self.decoder.take() {
             Some((shape, pool)) if pool.ready_to_keep() => {
-                let idle_bytes =
-                    super::held::idle_frame_bytes(shape.width, shape.height, pool.ids().len());
+                let idle_bytes = super::held::idle_charge(
+                    shape.width,
+                    shape.height,
+                    shape.format.bits_per_pixel(),
+                    pool.ids().len(),
+                );
                 self.display.context_let_go(KeptContext {
                     shape,
                     idle_bytes,

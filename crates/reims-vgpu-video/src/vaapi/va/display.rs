@@ -525,7 +525,9 @@ impl Display {
         self.inner.calls.release(release);
     }
 
-    /// Creates and counts a context together with respect to Windows teardown dispatch.
+    /// A context made by `make`. On Windows it is counted live before `make` asks the driver,
+    /// behind any teardowns being made, and the count is taken back where `make` fails
+    /// (`super::lifecycle`), so that no teardown is made while a context is being made.
     pub(crate) fn create_context<T>(
         &self,
         make: impl FnOnce() -> Result<T, Error>,
@@ -566,8 +568,9 @@ impl Display {
     /// (m3-max-61878 and 61926). So every teardown is held, and a decoder's context is kept
     /// with its pool and its config (`super::caps::Context::new_decoder`), so that a decoder of
     /// its shape takes them back rather than holding more. `super::held` counts the live
-    /// contexts and keeps what is held. A device may retain a bounded idle epoch through
-    /// [`Display::cache_decoders`]; its last owner drains it when no context lives.
+    /// contexts and keeps what is held. While a decoder cache is held (`Display::cache_decoders`),
+    /// the contexts kept when no context lives stay, within its bounds, and are destroyed once it
+    /// goes.
     pub(crate) fn release_teardown(
         &self,
         kind: Teardown,
@@ -587,13 +590,13 @@ impl Display {
     }
 
     /// A decoder's context let go (`Context::new_decoder`), with its config and its pool: kept
-    /// while another context lives on the display, or in an owned bounded idle epoch,
-    /// for a decoder of its shape to take back
+    /// while another context lives on the display, or while a decoder cache's idle epoch holds
+    /// it, for a decoder of its shape to take back
     /// ([`Display::take_context`]), else destroyed, behind what was held and kept before it, as
     /// a context's teardown is made ([`Display::release_teardown`]). A context kept holds what
     /// its decoder holds, and is taken back rather than another made beside it, so what the
     /// contexts kept hold while active is bounded by the most decoders of one shape that lived
-    /// at once; the idle epoch has additional entry and pixel-charge bounds (`super::held`).
+    /// at once; an idle epoch is bounded by its entries and their charge (`super::held`).
     #[cfg(windows)]
     pub(crate) fn context_let_go(&self, context: KeptContext) {
         self.inner
@@ -610,8 +613,8 @@ impl Display {
             .take(|kept| kept.shape == *shape && !kept.pool.is_stalled())
     }
 
-    /// What [`super::held::Held`] made of what was let go: nothing yet where it was kept, else each release
-    /// made and each context kept destroyed, in order.
+    /// What [`super::held::Held`] made of what was let go: nothing yet where it was kept, else
+    /// each release made and each context kept destroyed, in order.
     #[cfg(windows)]
     fn made(&self, asked: Asked<HeldRelease, KeptContext>) {
         match asked {
@@ -619,8 +622,9 @@ impl Display {
                 if !HELD_LOGGED.swap(true, Ordering::Relaxed) {
                     log::info!(
                         "hardware video: VA-API: a session's context, its config and its \
-                         surfaces are kept while another session lives or a bounded idle \
-                         cache owns them, then destroyed together"
+                         surfaces are kept while another session lives, or while the device's \
+                         decoder cache keeps them for a session of their shape, and destroyed \
+                         once neither does"
                     );
                 }
             }
