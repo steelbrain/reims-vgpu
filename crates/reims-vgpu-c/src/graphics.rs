@@ -944,7 +944,10 @@ pub unsafe extern "C" fn rvg_graphics_device_mmio_read(
 /// already and the control thread sleeps with every earlier message carried out (each lock
 /// tried, nothing allocated); else the control thread takes it. What the guest sees is the same
 /// either way but for when the event comes. On any thread, the vCPU's included. Calls back:
-/// raise_interrupt, as above.
+/// raise_interrupt, as above; and on the calling thread route_doorbell and route_doorbell_page,
+/// dropping the routes of the queues a STATUS write of 0 ends, and route_doorbell_page,
+/// dropping the routes on a doorbell page a DOORBELL_PAGE_BIND write binds to another
+/// context (docs/api.md section 5).
 ///
 /// # Safety
 /// `device` is a live graphics device handle.
