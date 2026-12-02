@@ -366,6 +366,8 @@ public:
 	///   app memory where `fn` is null or has an argument buffer. Metal takes the usage
 	///   useResource gave for the app's promise, but a discrete Mac's driver lands a write the
 	///   promise left out, and the app's pages then hold it: so does a surface's here.
+	/// And where `fn` is null or one of its argument buffers may write a texture, records that on
+	/// `enc` (RgfxEncoder::noteIndirectTextureWrites), for the textures a residency set holds.
 	void noteWrites(RgfxEncoder *_Nullable enc, const RgfxAirFunction *_Nullable fn)
 	{
 		// What a draw notes follows from the function and what is bound or resident alone:

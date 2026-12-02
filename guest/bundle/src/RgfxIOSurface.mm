@@ -2254,6 +2254,15 @@ void RgfxSurfaceBindings::noteChangedWrites(RgfxEncoder *enc, const RgfxAirFunct
 {
 	m_changed = false;
 	m_lastFn = fn;
+	if (enc != nullptr && !enc->indirectTextureWrites()) {
+		bool indirect = fn == nullptr;
+		for (size_t i = 0; !indirect && i < fn->arguments.size(); i++) {
+			const RgfxAirArgument &a = fn->arguments[i];
+			indirect = a.kind == RgfxAirKind::IndirectBuffer && a.writesTextures;
+		}
+		if (indirect)
+			enc->noteIndirectTextureWrites();
+	}
 	if (m_bound.empty() && m_resident.empty())
 		return;
 	const bool anywhere = fn != nullptr && rgfxAirWritesTextureAnywhere(*fn);

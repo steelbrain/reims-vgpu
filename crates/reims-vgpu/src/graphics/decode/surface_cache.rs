@@ -3086,6 +3086,9 @@ struct Since {
     /// The shapes their walks saw written ([`SurfaceCaches::shapes_written`]), marked dirty once
     /// the copy is made.
     dirty: Vec<u64>,
+    /// The storage shapes their unseen writes were taken as ([`SurfaceCaches::unseen_writes`]),
+    /// each taken so once the copy is made ([`shapes::ShapeTable::take_unseen`]).
+    unseen: Vec<u64>,
     /// A video command buffer among them wrote the buffer: every shape owes a fill from it once
     /// the copy is made ([`SurfaceCaches::unseen_writes`]).
     owed: bool,
@@ -4690,8 +4693,19 @@ impl<P: Platform> SurfaceCaches<P> {
     /// the buffer, which the shapes' images lack: every shape of the block owes a fill from it,
     /// made before what reads it next ([`Self::fill_shapes`]), from now or, where the buffer was
     /// counted after a deferred copy of the cache was asked, once that copy is made ([`Since`]).
-    /// Else the write is no known shape's, counted ([`shapes::ShapeCounts::unseen`]).
-    pub(crate) fn unseen_writes(&mut self, counts: &[Count], written: &[u64], video: bool) {
+    /// Else, where the block has one storage shape alone and the walk named none of its views
+    /// (`named`, whose access the walk judged), the write is taken as its: it is dirty,
+    /// and the other shapes of its plane owe a fill from the buffer, from now or once the copy is
+    /// made ([`shapes::ShapeTable::take_unseen`], counted [`shapes::ShapeCounts::unseen_taken`]);
+    /// with none or several, the write is no known shape's, counted
+    /// ([`shapes::ShapeCounts::unseen`]).
+    pub(crate) fn unseen_writes(
+        &mut self,
+        counts: &[Count],
+        written: &[u64],
+        video: bool,
+        named: &[(u64, u64)],
+    ) {
         for block in written {
             if let Some(home) = (self.by_block.get_mut(block)).and_then(|c| c.wide.as_mut()) {
                 home.stale = true;
@@ -4700,7 +4714,27 @@ impl<P: Platform> SurfaceCaches<P> {
                 continue;
             }
             if !video {
-                self.counts.shapes.unseen += 1;
+                let storage: Vec<u64> = (self.by_block.get(block).into_iter())
+                    .flat_map(|c| c.shapes.iter())
+                    .filter(|s| s.key.storage)
+                    .map(|s| s.id())
+                    .collect();
+                let [id] = storage[..] else {
+                    self.counts.shapes.unseen += 1;
+                    continue;
+                };
+                if named.contains(&(*block, id)) {
+                    self.counts.shapes.unseen += 1;
+                    continue;
+                }
+                self.counts.shapes.unseen_taken += 1;
+                let number = counts.iter().find(|c| c.block == *block).map(|c| c.number);
+                if let Some(since) = number.and_then(|number| self.since_mut(*block, number)) {
+                    since.unseen.push(id);
+                    since.written = true;
+                } else if let Some(cache) = self.by_block.get_mut(block) {
+                    cache.written |= cache.shapes.take_unseen(id);
+                }
                 continue;
             }
             // Where its decodes landed in the cache's surface, the plane shapes hold the picture
@@ -5544,6 +5578,9 @@ impl<P: Platform> SurfaceCaches<P> {
             read_back.writes = read_back.writes.saturating_add(since.writes);
             for id in since.dirty {
                 cache.shapes.mark_dirty(id);
+            }
+            for id in since.unseen {
+                cache.shapes.take_unseen(id);
             }
             if since.owed {
                 exported::owe_video(&mut cache.shapes, since.planes, &mut self.counts.shapes);
@@ -7808,6 +7845,8 @@ pub(crate) struct Uses<P: Platform> {
     /// The shapes its walk saw written, each by its block, held until its finish marks them
     /// dirty ([`SurfaceCaches::shapes_written`]): a shape held so stays past the bound.
     shapes: Vec<(u64, shapes::ShapeRef)>,
+    /// The shapes, by block and id, whose views its walk named ([`Self::saw_named`]).
+    named: Vec<(u64, u64)>,
     /// The blocks whose caches' buffers its walk named an object over ([`Self::saw_over_cache`]).
     over: Vec<u64>,
     /// Its work is video alone ([`Reach::video`]): its uses' writes are its decodes', into the
@@ -7850,6 +7889,13 @@ impl<P: Platform> Uses<P> {
     /// any byte of the cache's buffer ([`SurfaceCaches::over_written`]).
     pub(crate) fn saw_over_cache(&mut self, blocks: impl IntoIterator<Item = u64>) {
         self.over.extend(blocks);
+    }
+
+    /// The command buffer's walk named views of the shapes `named`, each by its block and id,
+    /// written or not: their access is the walk's to judge, and a write it did not see is not
+    /// taken as theirs ([`SurfaceCaches::unseen_writes`]).
+    pub(crate) fn saw_named(&mut self, named: impl IntoIterator<Item = (u64, u64)>) {
+        self.named.extend(named);
     }
 }
 
@@ -9002,6 +9048,7 @@ impl<P: Platform> Caches<P> {
             follows: Vec::new(),
             seen: Vec::new(),
             shapes: Vec::new(),
+            named: Vec::new(),
             over: Vec::new(),
             video: reach.video && !reach.work,
             holds: Vec::new(),
@@ -9138,7 +9185,7 @@ impl<P: Platform> Caches<P> {
                 .filter(|c| c.writes && !uses.seen.contains(&c.block))
                 .map(|c| c.block)
                 .collect();
-            state.unseen_writes(&uses.blocks, &unseen, uses.video);
+            state.unseen_writes(&uses.blocks, &unseen, uses.video, &uses.named);
             state.shapes_written(&uses.blocks, &uses.shapes);
             state.over_written(&uses.blocks, &uses.over);
             // An early copy goes through the cache's buffer: one whose CPU reads its writes back,

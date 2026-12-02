@@ -781,6 +781,8 @@ struct Walked<P: Platform> {
     written: Vec<u64>,
     /// The shapes the walk saw written ([`GraphicsDecoder::note_shape`]).
     shapes: Vec<(u64, ShapeRef)>,
+    /// The shapes, by block and id, whose views the walk named ([`GraphicsDecoder::note_named`]).
+    named: Vec<(u64, u64)>,
     /// The blocks whose caches' buffers the walk named an object over
     /// ([`GraphicsDecoder::note_over_cache`]).
     over: Vec<u64>,
@@ -2629,6 +2631,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Some(mut uses) => {
                 uses.saw_written(self.laid_written.borrow_mut().drain(..));
                 uses.saw_shapes_written(self.shapes_written.borrow_mut().drain(..));
+                uses.saw_named(self.shapes_named.borrow_mut().drain(..));
                 uses.saw_over_cache(self.over_caches.borrow_mut().drain(..));
                 self.surface_caches.finish(
                     device,
@@ -3373,6 +3376,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.laid_uses.borrow_mut().clear();
         self.laid_written.borrow_mut().clear();
         self.shapes_written.borrow_mut().clear();
+        self.shapes_named.borrow_mut().clear();
         self.over_caches.borrow_mut().clear();
         self.failed.set(Failure::None);
         self.encoder_shapes.borrow_mut().clear();
@@ -3587,6 +3591,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 outcome,
                 written: std::mem::take(&mut *self.laid_written.borrow_mut()),
                 shapes: std::mem::take(&mut *self.shapes_written.borrow_mut()),
+                named: std::mem::take(&mut *self.shapes_named.borrow_mut()),
                 over: std::mem::take(&mut *self.over_caches.borrow_mut()),
                 failure: self.failed.take(),
                 firsts: self.firsts.take(),
@@ -3640,6 +3645,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 outcome,
                 written: std::mem::take(&mut *self.laid_written.borrow_mut()),
                 shapes: std::mem::take(&mut *self.shapes_written.borrow_mut()),
+                named: std::mem::take(&mut *self.shapes_named.borrow_mut()),
                 over: std::mem::take(&mut *self.over_caches.borrow_mut()),
                 failure: self.failed.take(),
                 firsts: self.firsts.take(),
@@ -3726,6 +3732,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 outcome,
                 written,
                 shapes,
+                named,
                 over,
                 failure,
                 firsts: (compute, render),
@@ -3743,6 +3750,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             self.laid_written.borrow_mut().extend(written);
             self.shapes_written.borrow_mut().extend(shapes);
+            let mut seen = self.shapes_named.borrow_mut();
+            for shape in named {
+                if !seen.contains(&shape) {
+                    seen.push(shape);
+                }
+            }
+            drop(seen);
             let mut noted = self.over_caches.borrow_mut();
             for block in over {
                 if !noted.contains(&block) {

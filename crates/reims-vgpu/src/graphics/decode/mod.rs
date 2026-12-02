@@ -1504,6 +1504,11 @@ pub struct GraphicsDecoder<P: Platform> {
     /// its block and once, each held until the buffer's finish marks it dirty
     /// ([`Self::note_shape`]).
     shapes_written: RefCell<Vec<(u64, surface_cache::shapes::ShapeRef)>>,
+    /// The shapes, each by its block and id, whose views the command buffer being walked named so
+    /// far, written or not, each once ([`Self::note_shape`], [`Self::note_slot_shape`]): a write
+    /// the walk did not see is not taken as one of these, whose access the walk judged
+    /// ([`surface_cache::SurfaceCaches::unseen_writes`]).
+    shapes_named: RefCell<Vec<(u64, u64)>>,
     /// The blocks whose device caches' buffers the command buffer's walk named an object over
     /// itself so far, each once ([`Self::note_over_cache`]).
     over_caches: RefCell<Vec<u64>>,
@@ -1762,6 +1767,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             laid_uses: RefCell::new(Vec::new()),
             laid_written: RefCell::new(Vec::new()),
             shapes_written: RefCell::new(Vec::new()),
+            shapes_named: RefCell::new(Vec::new()),
             over_caches: RefCell::new(Vec::new()),
             failed: Cell::new(Failure::None),
             encoder_shapes: RefCell::new(Vec::new()),
@@ -2411,7 +2417,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                      their buffers ({} MiB), in {} fills of the shapes alone ({} behind command \
                      buffers); {} written back ({} MiB), {} kept dirty past the bound; {} took \
                      another shape's write ({} MiB), {} texels in part, {} dropped at one; {} \
-                     encoders wrote two shapes of a plane; {} writes no shape's; {} owed a fill \
+                     encoders wrote two shapes of a plane; {} writes no shape's, {} taken as \
+                     their block's one storage shape's; {} owed a fill \
                      after a video write; {} unreferenced dropped ({} MiB), {} of them unused \
                      for {} s ({} MiB); {} binds written as their usage says, {} read as their \
                      slots say; {} textures over the buffer instead ({} \
@@ -2425,7 +2432,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     sh.filled_bytes >> 20, sh.fills_made, sh.fills_deferred, sh.written_back,
                     sh.written_back_bytes >> 20, sh.kept_dirty, sh.overlap_copies,
                     sh.overlap_bytes >> 20, sh.straddled, sh.overlap_dropped, sh.unordered,
-                    sh.unseen, sh.video_owed, sh.dropped, sh.dropped_bytes >> 20, sh.aged,
+                    sh.unseen, sh.unseen_taken, sh.video_owed, sh.dropped, sh.dropped_bytes >> 20, sh.aged,
                     surface_cache::shapes::UNREFERENCED_FOR.as_secs(), sh.aged_bytes >> 20,
                     sh.usage_writes, sh.slot_reads, sh.unshaped,
                     sh.images_refused, sh.views_refused, sh.past_budget, sh.uncached_refused,
@@ -7843,6 +7850,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                 self.surface_caches.count_shapes(|c| c.slot_reads += 1);
             }
         }
+        if let Some(used) = used {
+            self.note_named(used);
+        }
         let Some(used) = used.filter(|u| u.writes) else {
             return;
         };
@@ -7991,6 +8001,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     ///
     /// [`ShapeCounts::usage_writes`]: surface_cache::shapes::ShapeCounts::usage_writes
     fn note_shape(&self, used: &surface_cache::shapes::ShapeUse, written: bool) {
+        self.note_named(used);
         if !(written || (used.writes && !self.laid_blit.get())) || !self.surface_caches.shaped() {
             return;
         }
@@ -8016,6 +8027,19 @@ impl<P: Platform> GraphicsDecoder<P> {
             encoder.push(again);
         } else {
             encoder.push((used.block, used.reference.clone_ref()));
+        }
+    }
+
+    /// In the per-shape form, notes that the command buffer being walked named a view of the
+    /// shape of `used`, once ([`Self::shapes_named`]).
+    fn note_named(&self, used: &surface_cache::shapes::ShapeUse) {
+        if !self.surface_caches.shaped() {
+            return;
+        }
+        let named = (used.block, used.reference.id());
+        let mut noted = self.shapes_named.borrow_mut();
+        if !noted.contains(&named) {
+            noted.push(named);
         }
     }
 

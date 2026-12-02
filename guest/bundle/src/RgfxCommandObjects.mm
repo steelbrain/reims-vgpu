@@ -3537,15 +3537,28 @@ static NSError *rgfxInvalidInputError()
 // At its commit: names each texture over an IOSurface, or view of one, committed to a residency
 // set it uses or its queue holds (RgfxResidencySet's rgfxSurfaces), as a resource it uses
 // (rgfxIOSurfaceNoteUse): a cached surface is named to the host, and a copy synced, where the GPU
-// may read it through the set with nothing it encodes naming it. As read only: a set says nothing
-// of how the GPU uses its members.
+// may read it through the set with nothing it encodes naming it. A set says nothing of how the
+// GPU uses its members: one a shader may write is named written too (rgfxIOSurfaceNoteWrite)
+// where a draw or dispatch of the buffer may write a texture through an argument buffer
+// (RgfxEncoder::indirectTextureWrites), so a CPU lock waits for the buffer and the host takes the
+// write; any other, read only.
 - (void)rgfxNoteResidentSurfaces
 {
-	auto note = [enc = _encoder](NSArray *sets) {
+	// A function reaches a set's texture through an argument buffer, with no use named: one whose
+	// usage lets a shader write it (ShaderWrite, or Unknown, which allows every use) is named
+	// written where a draw or dispatch of the buffer may write a texture through an argument
+	// buffer, as a texture made resident for reading is (RgfxSurfaceBindings::noteWrites).
+	const bool indirect = _encoder->indirectTextureWrites();
+	auto note = [enc = _encoder, indirect](NSArray *sets) {
 		for (id set in sets) {
-			if ([set isKindOfClass:[RgfxResidencySet class]]) {
-				for (id surface in [(RgfxResidencySet *)set rgfxSurfaces])
-					rgfxIOSurfaceNoteUse(enc, surface);
+			if (![set isKindOfClass:[RgfxResidencySet class]])
+				continue;
+			for (id surface in [(RgfxResidencySet *)set rgfxSurfaces]) {
+				const MTLTextureUsage usage = [(id<MTLTexture>)surface usage];
+				if (indirect &&
+				    (usage == MTLTextureUsageUnknown || (usage & MTLTextureUsageShaderWrite) != 0))
+					rgfxIOSurfaceNoteWrite(enc, surface);
+				rgfxIOSurfaceNoteUse(enc, surface);
 			}
 		}
 	};

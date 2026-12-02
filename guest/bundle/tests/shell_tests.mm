@@ -22745,6 +22745,33 @@ void test_iosurface_cached()
 		CHECK(is(throughSet(), block, 18, 0));
 		[set commit];
 		CHECK(throughSet().empty());
+		// A texture a shader may write, committed to the set: named written where a dispatch of
+		// the buffer may write a texture through an argument buffer (a function whose arguments
+		// are unknown), as a function reaches the set's textures with no use named; read only
+		// where none may (a buffer that dispatches nothing).
+		RgfxIOSurfaceTexture *w =
+		    overSurface(surface, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+		CHECK(w != nil);
+		rgfxIOSurfaceKeepFlush();
+		drainRing(control);
+		auto dispatchesThroughSet = [&] {
+			id<MTLCommandBuffer> scb = [queue commandBuffer];
+			[scb useResidencySet:set];
+			id<MTLComputeCommandEncoder> sce = [scb computeCommandEncoder];
+			[sce setComputePipelineState:ps];
+			[sce dispatchThreadgroups:one threadsPerThreadgroup:one];
+			[sce endEncoding];
+			return uses(scb);
+		};
+		[set addAllocation:w];
+		[set commit];
+		CHECK(is(throughSet(), block, 18, 0));
+		CHECK(is(dispatchesThroughSet(), block, 18, RGFX_SURFACE_USE_WRITES));
+		// One a shader may not write is read only, the dispatch's all the same.
+		[set removeAllocation:w];
+		[set addAllocation:view];
+		[set commit];
+		CHECK(is(dispatchesThroughSet(), block, 18, 0));
 #endif
 	}
 	rgfxIOSurfaceKeepFlush(); // the views kept past their textures go too

@@ -613,6 +613,14 @@ public:
 	}
 	/// The uses recorded so far, which the caller now holds.
 	std::vector<std::shared_ptr<void>> takeSurfaceUses() { return std::move(m_surfaceUses); }
+	/// Records that a draw or dispatch of the command buffer may write a texture through an
+	/// argument buffer: its function's arguments are unknown, or one of its argument buffers
+	/// writes textures (RgfxSurfaceBindings::noteWrites). A texture a residency set holds is
+	/// reached so with no use named (the Metal shell's rgfxNoteResidentSurfaces).
+	void noteIndirectTextureWrites() { m_indirectTextureWrites = true; }
+	/// Whether a draw or dispatch so far may write a texture through an argument buffer
+	/// (noteIndirectTextureWrites).
+	bool indirectTextureWrites() const { return m_indirectTextureWrites; }
 	/// Records that the command buffer uses the IOSurface view `shadow`, a copy of the surface's
 	/// pages, which its commit syncs from them where a CPU wrote them since (the Metal shell's
 	/// RgfxSurfaceShadow, opaque here; its caller notes each once a command buffer, by
@@ -830,6 +838,7 @@ private:
 	std::vector<std::shared_ptr<void>> m_surfaceUses;
 	std::vector<std::shared_ptr<void>> m_surfaceSyncs;
 	std::vector<RgfxShadowUse> m_shadowUses;
+	bool m_indirectTextureWrites = false;
 	void (*m_keep)(void *, const void *) = nullptr;
 	void *m_keepContext = nullptr;
 	const void *m_lastKept = nullptr;

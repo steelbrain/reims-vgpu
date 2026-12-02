@@ -2597,6 +2597,89 @@ mod tests {
         assert!(downloaded.load(Ordering::SeqCst));
     }
 
+    /// A command buffer of render, compute or blit work on queue 1 whose use writes [`BLOCK`] and
+    /// whose walk saw no shape written: its write is unseen, as through an argument buffer with
+    /// no use named.
+    fn writes_unseen(r: &mut Rig) {
+        use super::super::surface_cache::Reach;
+        let writes = [RgfxOpSurfaceUse {
+            flags: RGFX_SURFACE_USE_WRITES,
+            ..reading(BLOCK, 0)[0]
+        }];
+        let work = Reach {
+            work: true,
+            ..Reach::default()
+        };
+        let queue = r.device.new_command_queue().unwrap();
+        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let (_, uses) = (r.dec.surface_caches)
+            .before(&r.device, &cb, &writes, &work)
+            .unwrap();
+        (r.dec.surface_caches)
+            .finish(&r.device, 1, None, &cb, uses.unwrap(), || cb.commit(ON))
+            .unwrap();
+        r.p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// A write a command buffer's walk did not see (through an argument buffer with no use named:
+    /// a texture a residency set holds) of a block with one storage shape is taken as that
+    /// shape's, as only a texture that takes storage is a shader's to write: it is dirty, so the
+    /// next use copies it into the buffer, and the plain shape of its plane owes a fill, which
+    /// that use makes from the buffer after it, so a texture over either reads the write.
+    /// Counted
+    #[test]
+    fn an_unseen_write_is_the_blocks_one_storage_shapes() {
+        let mut r = shaped();
+        let cache = cache_id(&r);
+        let plain = texture_as_image(&mut r, 21, 80, (32, 8), 0x5);
+        let storage = texture_as_image(&mut r, 25, 80, (32, 8), 0x2);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        writes_unseen(&mut r);
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.unseen_taken, counts.unseen), (1, 0));
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(storage, cache, 0)], "the write");
+        assert_eq!(fills(&calls), [(cache, 0, plain)], "into the plain shape");
+        let back = first(&calls, TO_BUFFER);
+        let fill = (calls.iter())
+            .position(|c| c.sel == FILL && fills(std::slice::from_ref(c))[0].2 == plain)
+            .unwrap();
+        assert!(back < fill, "the write first");
+        r.p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// An unseen write of a block with two storage shapes is no known shape's: counted, and no
+    /// shape is marked for it, so the next use copies nothing; nor is one of a block with plain
+    /// shapes alone
+    #[test]
+    fn an_unseen_write_of_two_storage_shapes_is_no_shapes() {
+        let mut r = shaped();
+        texture_as_image(&mut r, 21, 80, (32, 8), 0x2);
+        texture_as_image(&mut r, 25, 80, (16, 8), 0x2);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        writes_unseen(&mut r);
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.unseen_taken, counts.unseen), (0, 1));
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        assert!(written_back(&calls).is_empty() && fills(&calls).is_empty());
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mut r = shaped();
+        texture_as_image(&mut r, 21, 80, (32, 8), 0x5);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        writes_unseen(&mut r);
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.unseen_taken, counts.unseen), (0, 1));
+    }
+
     /// A command buffer whose work is video alone reads and writes the buffer, not the shapes'
     /// images: a dirty shape is copied into the buffer before it runs, and after it, where it may
     /// write the cache, every shape owes a fill, which the next command buffer that names the
@@ -4285,7 +4368,9 @@ mod tests {
     }
 
     /// A staged download after a writer that wrote nothing the host copied into the cache's
-    /// buffer moves nothing and makes no staging buffer, counted, and is answered; its buffer,
+    /// buffer (the block's one shape plain, which no shader writes, so a writer whose walk saw
+    /// it write no shape wrote none) moves nothing and makes no staging buffer, counted, and is
+    /// answered; its buffer,
     /// which lacks the pages its shape's straight fill took, takes none of them, and makes no
     /// memory, so the next fill goes straight again. The next such writer of the surface, which
     /// reads its writes back, makes none for an early copy, which copied pages take none of;
@@ -4296,7 +4381,7 @@ mod tests {
         let mut r = shaped_staged();
         let cache = cache_id(&r);
         let length = 2 * r.page;
-        writable_at(&mut r, 25, 0);
+        texture_as_image(&mut r, 25, 80, (32, 8), 0x1);
         let before = ram_bytes(&r, 1, length, None);
         // A writer of the block whose encoder binds no texture.
         computes(&mut r, 0x100, &[bind_pipeline(31)]);

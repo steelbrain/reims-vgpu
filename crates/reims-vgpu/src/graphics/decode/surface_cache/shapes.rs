@@ -65,9 +65,15 @@
 //! (`SurfaceCaches::shapes_written`). Every copy of the buffer into the pages (a download, a
 //! release, a block named again, an early copy) copies the dirty shapes into the buffer first, in
 //! its own command buffer, after the same command buffers; they are clean once it is committed
-//! ([`write_back`], [`ShapeTable::written_back`]). A write the walk does not see through an
-//! argument buffer with no use named is no shape's: counted ([`ShapeCounts::unseen`]), and no
-//! shape is marked for it.
+//! ([`write_back`], [`ShapeTable::written_back`]). A write the walk does not see, through an
+//! argument buffer with no use named (a texture a residency set holds, which the bundle names
+//! written where a draw or dispatch may write a texture through an argument buffer), is taken as
+//! the block's storage shape's where the block has one alone and the walk named none of its
+//! views, as only a texture that takes storage is a shader's to write, and the walk judged the
+//! access of each view it named: it is marked dirty, and the other shapes of its plane owe a
+//! fill from the buffer, which takes it first ([`ShapeTable::take_unseen`], counted
+//! [`ShapeCounts::unseen_taken`]). With no storage shape or several, the write is no shape's:
+//! counted ([`ShapeCounts::unseen`]), and no shape is marked for it.
 //!
 //! **Video.** A command buffer whose work is video alone reads and writes the buffer, where its
 //! decodes land their pictures and its encodes read their sources, not the shapes' images: the
@@ -502,9 +508,13 @@ pub(crate) struct ShapeCounts {
     pub(crate) written_back: u64,
     pub(crate) written_back_bytes: u64,
     /// Command buffers' uses that may write a cache with shapes and wrote none of them that the
-    /// walk saw (through an argument buffer with no use named, or a video op beside other work):
-    /// the write is not known to be any shape's, and no shape is marked dirty for it.
+    /// walk saw (through an argument buffer with no use named, or a video op beside other work),
+    /// of a block with no storage shape or several: the write is not known to be any shape's, and
+    /// no shape is marked dirty for it.
     pub(crate) unseen: u64,
+    /// Such uses of a block with one storage shape, whose write is taken as that shape's
+    /// ([`ShapeTable::take_unseen`]).
+    pub(crate) unseen_taken: u64,
     /// Caches made past the caches' budget, which the per-shape form keeps all the same.
     pub(crate) past_budget: u64,
     /// Uncached blocks refused, the per-shape form taking none (`rt-surface-uncached-copied`).
@@ -915,6 +925,27 @@ impl<T> ShapeTable<T> {
     pub(crate) fn mark_dirty(&mut self, id: u64) -> bool {
         let shape = self.shapes.iter_mut().find(|s| s.id() == id);
         shape.map(|s| s.dirty = true).is_some()
+    }
+
+    /// A command buffer wrote the storage shape `id`, the block's one, through a texture its walk
+    /// did not name (the module doc, "Dirty"): dirty until it is copied into the buffer (rule 3),
+    /// and each other shape of its plane owes a fill from the buffer, which takes the write
+    /// first ("Fills"), its own write before it lost, as at a video write ([`Self::owe_all`]):
+    /// rule 1 copied that into the storage shape, which a live texture references. Whether the
+    /// table holds it.
+    pub(crate) fn take_unseen(&mut self, id: u64) -> bool {
+        let Some(key) = self.shapes.iter().find(|s| s.id() == id).map(|s| s.key) else {
+            return false;
+        };
+        for shape in &mut self.shapes {
+            if shape.id() == id {
+                shape.dirty = true;
+            } else if shape.key.same_plane(&key) {
+                shape.owed = true;
+                shape.clean();
+            }
+        }
+        true
     }
 
     /// A video command buffer wrote the buffer, its decodes' pictures, not the images: every
