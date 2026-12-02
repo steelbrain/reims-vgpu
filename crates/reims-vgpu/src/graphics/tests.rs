@@ -11119,6 +11119,124 @@ fn a_reset_whose_settle_waits_past_the_bound_for_a_lock_ends_the_process() {
     );
 }
 
+/// A reset whose control thread is held, as a ring-0 message waiting for the host's lock around
+/// the reset (QEMU's BQL) holds it, still returns once the GPU work committed before it has run,
+/// where a buffer of one process waits on the GPU, on another process's queue's surface timeline,
+/// for that queue's buffer published and not taken: the reset ends that queue's ring, so the
+/// buffer is never taken, and the settle sets the timeline on the CPU to the value waited for
+/// (`surface_order`, "Nor across the device's reset"), not waiting for the control thread's
+/// reset, which signals it only once it runs
+#[test]
+fn a_reset_with_its_control_thread_held_releases_a_wait_for_a_buffer_never_taken() {
+    use reims_vgpu_graphics::ops::{
+        RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_END, RGFX_OP_SURFACE_ORDER,
+        RgfxSurfaceOrderWait,
+    };
+    use reims_vgpu_vulkan::core::testkit::capture::catch_death;
+
+    const WAIT: &str = "encodeWaitForEvent:value:";
+    let at = |mut message: Vec<u8>, seqno: u64| {
+        message[8..16].copy_from_slice(&seqno.to_le_bytes());
+        message
+    };
+    let blit: [(u16, &[u8]); 2] = [
+        (RGFX_OP_ENCODER_BEGIN_BLIT, &[]),
+        (RGFX_OP_ENCODER_END, &[]),
+    ];
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform, mut guest, [mut writer, _, mut reader]) = two_processes(&raised);
+    let world = platform.world();
+    world.hold_settles();
+
+    // Process 2's reader names process 1's writer queue at seqno 1, which the writer's ring has
+    // not published as the reader's begin looks, so the begin waits for nothing; it is held at
+    // its command buffer's make, after that look.
+    let begin = HeldCall::new();
+    (platform.faults()).at(
+        "MTLCommandQueue",
+        "commandBuffer",
+        0,
+        Fault::Hold(begin.clone()),
+    );
+    let wait = RgfxSurfaceOrderWait {
+        queue_obj_id: obj(1, 1),
+        seqno: 1,
+    };
+    let mut ops: Vec<(u16, &[u8])> = vec![(RGFX_OP_SURFACE_ORDER, wait.as_bytes())];
+    ops.extend(blit);
+    let mark = platform.call_log().mark();
+    reader.send(&device, at(command_buffer_of(obj(2, 1), 200, &ops), 1));
+    assert!(
+        begin.reached(Duration::from_secs(60)),
+        "the reader's begin did not make its command buffer"
+    );
+    // The writer's buffer at seqno 1, published with the writer's ring asleep and no doorbell
+    // rung: the host never takes it.
+    assert!(
+        eventually(|| writer.consumer_idle() == RGFX_CONSUMER_ASLEEP),
+        "the writer's ring did not sleep"
+    );
+    writer.publish(at(command_buffer_of(obj(1, 1), 100, &blit), 1));
+    begin.open();
+    let cb = committed(&platform, 1)[0];
+    let waits: Vec<(Option<ObjId>, Option<u64>)> = (platform.call_log().since(mark).iter())
+        .filter(|c| c.sel == WAIT)
+        .map(|c| (c.args[0].as_obj(), c.args[1].as_u64()))
+        .collect();
+    let &[(Some(timeline), Some(1))] = waits.as_slice() else {
+        panic!("the reader does not wait on the GPU for the writer's seqno 1: {waits:?}");
+    };
+    assert_eq!(device.control.decoder().surface_order_counts().ahead, 1);
+
+    // A ring-0 message of process 1's, held in its platform call: the control thread tells the
+    // host of the reset only once it returns.
+    let held = HeldCall::new();
+    (platform.faults()).at(
+        "MTLDevice",
+        "newSamplerStateWithDescriptor:",
+        0,
+        Fault::Hold(held.clone()),
+    );
+    guest.send(&device, sampler_create(obj(1, 5)));
+    assert!(
+        held.reached(Duration::from_secs(60)),
+        "the sampler's create was not held"
+    );
+
+    let device = Arc::new(device);
+    let resetter = Arc::clone(&device);
+    let mark = platform.call_log().mark();
+    let reset = std::thread::Builder::new()
+        .name("host".into())
+        .spawn(move || catch_death(|| resetter.reset()))
+        .unwrap();
+    // The GPU: the reader's buffer runs once the writer's timeline reaches the value it waits for.
+    let set = || {
+        (platform.call_log().since(mark).iter()).any(|c| {
+            c.obj == timeline
+                && c.sel == "setSignaledValue:"
+                && c.args[0].as_u64().is_some_and(|value| value >= 1)
+        })
+    };
+    let released = eventually(set);
+    if released {
+        assert!(world.complete(cb, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller));
+    } else {
+        world.clock.advance(RESET_SETTLE_BOUND);
+    }
+    assert_eq!(
+        reset.join().unwrap(),
+        Ok(()),
+        "the reset's settle waited past its bound for a buffer that waits on a timeline only its \
+         control thread's reset signals"
+    );
+    assert!(released, "the settle did not set the writer's timeline");
+    let counts = device.control.decoder().surface_order_counts();
+    assert_eq!(counts.reset_released, 1, "{counts:?}");
+    held.open();
+    reset_done(&device);
+}
+
 /// A library create taken before a reset whose make finishes after it leaves nothing the
 /// rebooted guest meets: no object, and a lookup of its key misses, as on a new device
 #[test]

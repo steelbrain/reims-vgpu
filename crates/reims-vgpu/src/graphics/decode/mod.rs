@@ -3387,6 +3387,19 @@ impl<P: Platform> GraphicsDecoder<P> {
         (self.shared.surface_order.lock()).buffers_made(queue, buffers);
     }
 
+    /// Queue `queue` was made, whether the device's reset ended it read through `stale`: the
+    /// settle at a reset sets what other queues' buffers wait for of its timeline
+    /// ([`surface_order::SurfaceOrder::release_at_reset`]).
+    pub(crate) fn surface_order_reset_ends(&self, queue: u64, stale: surface_order::Stale) {
+        (self.shared.surface_order.lock()).reset_ends(queue, stale);
+    }
+
+    /// What the order of IOSurface accesses did so far (for the tests).
+    #[cfg(test)]
+    pub(crate) fn surface_order_counts(&self) -> surface_order::OrderCounts {
+        self.shared.surface_order.lock().counts()
+    }
+
     /// What a removal from context `context`'s table waits for: the command buffers its queues'
     /// rings published before now and not yet committed ([`tables`], "After the buffers posted
     /// before it").
@@ -4176,12 +4189,17 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ones by a command buffer on the decoder's release queue, committed here, as the reset's
     /// drop of each context sets them ([`Self::release_events`]), shared events other processes
     /// hold too among them, since the reset drops every holder; and each copy of a device cache
-    /// still deferred sets its event to its number ([`surface_cache::Caches`]). So a command
+    /// still deferred sets its event to its number ([`surface_cache::Caches`]); and each surface
+    /// timeline of a queue the reset ended that a buffer of another queue waits for past what it
+    /// signalled is set on the CPU to the highest value waited for
+    /// ([`surface_order::SurfaceOrder::release_at_reset`]), as the reset never lets the named
+    /// buffer be taken, and the control thread's reset, which signals it too
+    /// ([`Self::queue_ended`]), may wait for the host's lock around this one. So a command
     /// buffer committed before the reset that waits on the GPU, or on the platform's thread, for
     /// a value nothing will set any more completes. The objects stay until the reset drops them,
-    /// which sets their events again. Each lock it takes, the contexts', each context's table's
-    /// and the caches', it waits for until `within`, the reset's bound left, answers none left
-    /// ([`taken_within`]): `Err` naming the first it did not take by then.
+    /// which sets their events again. Each lock it takes, the contexts', each context's table's,
+    /// the caches' and the surface order's, it waits for until `within`, the reset's bound left,
+    /// answers none left ([`taken_within`]): `Err` naming the first it did not take by then.
     pub(crate) fn release_waits_for_reset(
         &self,
         device: &P::Device,
@@ -4197,10 +4215,22 @@ impl<P: Platform> GraphicsDecoder<P> {
                 return Err("a context's table's lock");
             }
         }
-        match self.surface_caches.release_deferred_waits(within) {
-            true => Ok(()),
-            false => Err("the device caches' lock"),
+        if !self.surface_caches.release_deferred_waits(within) {
+            return Err("the device caches' lock");
         }
+        let timelines = match taken_within(within, |d| self.shared.surface_order.try_lock_for(d)) {
+            Some(mut order) => order.release_at_reset(),
+            None => return Err("the surface order's lock"),
+        };
+        for timeline in timelines {
+            if let Err(raise) = refusing(|| timeline.set()) {
+                log::warn!(
+                    target: "reims_vgpu::graphics", kind:% = raise;
+                    "a queue's surface timeline was not set at the device's reset: {raise}"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The device's reset (`reims_vgpu_graphics::Host::device_reset`): every context's objects dropped

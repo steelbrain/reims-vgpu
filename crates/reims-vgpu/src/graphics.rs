@@ -2297,7 +2297,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// ([`Host::queue_made`]): what its ring publishes bounds what a present waits for of it, and
     /// what a buffer of another queue waits for of it (`surface_order`, `commit_order`), from
     /// before the guest can name its buffers, however late its service thread has the decoder make
-    /// its handle. Nothing of a queue the device's reset ended.
+    /// its handle; and whether the device's reset ended it says what the settle at a reset sets of
+    /// its surface timeline ([`Self::settle_for_reset`]). Nothing of a queue the device's reset
+    /// ended.
     fn queue_made(&self, poster: &CompletionPoster) {
         let Some(queue) = poster.queue_obj_id() else {
             return;
@@ -2312,6 +2314,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         decoder.surface_order_queue_made(queue, Arc::new(move || ring.published_seqno()));
         let ring = poster.clone();
         decoder.queue_buffers_made(queue, Arc::new(move || ring.published_buffer_seqno()));
+        let ring = poster.clone();
+        decoder.surface_order_reset_ends(queue, Arc::new(move || ring.stale()));
     }
 
     /// Takes every object of context `context` (its process closed the device or died) out of
@@ -2389,18 +2393,19 @@ impl<P: ApiPlatform> GraphicsControl<P> {
 
     /// The device's reset, on the thread that resets it, before the reset returns
     /// (`Host::reset_settles`, which a reset made inside the device's raise does not ask for):
-    /// every event the guest's command buffers could wait for is set past every value
+    /// every event the guest's command buffers could wait for is set past every value, and each
+    /// surface timeline of a queue the reset ended to what they wait for of it
     /// ([`GraphicsDecoder::release_waits_for_reset`]), then it waits until every command buffer
-    /// committed before then has completed and run its completed handlers
-    /// ([`GpuDevice::settle`]): so none of the guest's work begun on the GPU before the reset
-    /// writes the guest's memory after it, as a GPU's reset stops its DMA. The reset that drops
-    /// the guest's objects comes on the control thread ([`Self::reset`]), before this or after
-    /// it; this waits for no thread of the device's, as the host may hold a lock around the reset
-    /// that one of them waits for (QEMU's BQL). Its time and how many command buffers it waited
-    /// for are logged. Its every wait is within [`RESET_SETTLE_BOUND`] of its start, on the
-    /// platform's clock, the decoder's locks it takes among them: a GPU that has not run that
-    /// work by then, or a lock held that long, is one no driver recovered, and the process ends
-    /// there, naming the oldest command buffer or the lock.
+    /// committed before then has completed and run its completed handlers ([`GpuDevice::settle`]):
+    /// so none of the guest's work begun on the GPU before the reset writes the guest's memory
+    /// after it, as a GPU's reset stops its DMA. The reset that drops the guest's objects comes on
+    /// the control thread ([`Self::reset`]), before this or after it; this waits for no thread of
+    /// the device's, as the host may hold a lock around the reset that one of them waits for
+    /// (QEMU's BQL). Its time and how many command buffers it waited for are logged. Its every wait
+    /// is within [`RESET_SETTLE_BOUND`] of its start, on the platform's clock, the decoder's locks
+    /// it takes among them: a GPU that has not run that work by then, or a lock held that long, is
+    /// one no driver recovered, and the process ends there, naming the oldest command buffer or the
+    /// lock.
     fn settle_for_reset(&self) {
         entry::run(|_| {
             let began = reims_vgpu_graphics::trip::now_ns();

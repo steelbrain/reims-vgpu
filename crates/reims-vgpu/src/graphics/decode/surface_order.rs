@@ -72,11 +72,24 @@
 //!   signal the highest value waited for of it ([`SurfaceOrder::ended`]). A queue the host does
 //!   not hold, or a seqno past every one its ring has published, names no buffer and waits for
 //!   nothing, so a slot a process left as it died, or one written wrong, holds nothing.
+//! - **Nor across the device's reset.** The reset ends every queue's ring, so a buffer it named
+//!   and the host had not taken is never taken, and nothing of its queue signals it. The
+//!   control thread's reset signals each such value as it drops the queues' contexts
+//!   ([`SurfaceOrder::ended`]), but the host's settle at the reset, which waits for the buffers
+//!   committed before it, may come first and must not wait for that thread, which may wait for
+//!   the host's lock around the reset (QEMU's BQL). So the settle first sets on the CPU each
+//!   timeline of a queue the reset ended that a buffer waits for past what it signalled, to the
+//!   highest value waited for ([`SurfaceOrder::release_at_reset`]). Only a queue the device's
+//!   reset ended (its poster stale) is set: a queue the rebooted guest makes is a new entry with
+//!   a timeline of its own, made after the control thread's reset dropped every old one
+//!   ([`SurfaceOrder::reset`]), so no buffer of the rebooted guest waits on a timeline the settle
+//!   set.
 //! - **A signal never overtakes the queue's work.** Each value is signalled by a command buffer on
 //!   the queue's own host queue, after the work committed there before it. A CPU set stands in only
 //!   for a queue that makes no command buffer, and waits on the CPU first for the timeline to
 //!   reach what the queue's committed buffers signal, so it releases no waiter before them either
-//!   ([`Release::signal`]).
+//!   ([`Release::signal`]). The settle's set at the device's reset (above) waits for none of
+//!   them: the work is the rebooted guest's no more, and the settle waits for all of it.
 //!
 //! - **Work the host starts off the command buffer waits too.** A video session's decode runs on
 //!   a queue of its own as the host walks the buffer, so the buffer's GPU waits do not hold it:
@@ -168,6 +181,10 @@ pub(crate) const BEGIN_WAIT_LOGGED: Duration = Duration::from_secs(2);
 /// What a queue's submission ring has published: the highest seqno of a message on it, taken or
 /// not; `None` where the queue has ended at the device. Given by the host as the queue is made.
 pub(crate) type Published = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+
+/// Whether the device's reset ended a queue: its poster is stale (`CompletionPoster::stale`).
+/// Given by the host as the queue is made.
+pub(crate) type Stale = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// A decode a queue's buffer handed a session whose picture lands by the host's own work, from
 /// another API (`super::super::video_host`): the session signals the decode's value once the
@@ -394,6 +411,30 @@ impl<P: Platform> Release<P> {
     }
 }
 
+/// A set of a queue's timeline on the CPU at the device's reset, decided under the order's lock
+/// and made after it ([`SurfaceOrder::release_at_reset`]).
+#[must_use]
+pub(crate) struct ResetRelease<P: Platform> {
+    event: P::SharedEvent,
+    marks: Arc<Marks>,
+    value: u64,
+}
+
+impl<P: Platform> ResetRelease<P> {
+    /// Sets the timeline to its value on the CPU at once, waiting for none of the queue's work.
+    pub(crate) fn set(self) -> RaiseResult<()> {
+        let ResetRelease {
+            event,
+            marks,
+            value,
+        } = self;
+        event.set_signaled_value(value)?;
+        marks.done.fetch_max(value, Ordering::AcqRel);
+        marks.committed.fetch_max(value, Ordering::AcqRel);
+        Ok(())
+    }
+}
+
 /// A wait of a command buffer for a buffer of another queue ([`SurfaceOrder::before`]), kept for
 /// the work the host starts for the command buffer off it: a video session's decode
 /// ([`super::GraphicsDecoder::wait_for_order_on_cpu`]).
@@ -441,6 +482,8 @@ pub(crate) struct OrderCounts {
     pub(crate) stale: u64,
     /// Signals for buffers that did not run: a command buffer of their own, or a CPU set.
     pub(crate) released: u64,
+    /// Of those, the CPU sets at the device's reset ([`SurfaceOrder::release_at_reset`]).
+    pub(crate) reset_released: u64,
     /// Waits for a decode completed ahead of its end that a buffer's named waits did not cover
     /// ([`CompletedAhead`]): the buffers it held.
     pub(crate) held: u64,
@@ -683,6 +726,9 @@ struct Queue<P: Platform> {
     event: Option<P::SharedEvent>,
     /// The queue is gone (destroyed, or its context closed): nothing signals past `signalled`.
     ended: bool,
+    /// Whether the device's reset ended it, as the host gave it; `None` where it gave nothing
+    /// (the decoder's own tests).
+    reset_ended: Option<Stale>,
 }
 
 impl<P: Platform> Queue<P> {
@@ -694,6 +740,7 @@ impl<P: Platform> Queue<P> {
             held: false,
             event: None,
             ended: false,
+            reset_ended: None,
         }
     }
 
@@ -862,6 +909,13 @@ impl<P: Platform> SurfaceOrder<P> {
         q.buffers = Some(buffers);
     }
 
+    /// Queue `queue` was made, whether the device's reset ended it read through `stale`: what the
+    /// settle at a reset sets of its timeline ([`Self::release_at_reset`]).
+    pub(crate) fn reset_ends(&mut self, queue: u64, stale: Stale) {
+        let q = self.queues.entry(queue).or_insert_with(Queue::new);
+        q.reset_ended = Some(stale);
+    }
+
     /// What a removal from context `context`'s table waits for before its entry is let go of
     /// ([`super::tables`], "After the buffers posted before it"): each queue of the context the
     /// decoder made and that has not ended, whose ring published a command buffer its commit mark
@@ -1000,8 +1054,9 @@ impl<P: Platform> SurfaceOrder<P> {
                  us); {} begins held for a decode they come after until its picture's planes \
                  were said written, {} of them for a landing (the longest {} us), {} buffers \
                  they came after not yet published, which held none; {} signals for buffers \
-                 that did not run; {} decodes completed ahead of their ends, {} buffers and {} \
-                 presents held behind them (the longest begun {} us before one's end)",
+                 that did not run ({} at a reset of the device); {} decodes completed ahead of \
+                 their ends, {} buffers and {} presents held behind them (the longest begun {} \
+                 us before one's end)",
                 c.buffers,
                 c.named,
                 c.waits,
@@ -1014,6 +1069,7 @@ impl<P: Platform> SurfaceOrder<P> {
                 c.landing_hold_longest_us,
                 c.unpublished,
                 c.released,
+                c.reset_released,
                 kept.posts(),
                 c.held,
                 kept.presents_held(),
@@ -1229,6 +1285,39 @@ impl<P: Platform> SurfaceOrder<P> {
             }
         }
         release
+    }
+
+    /// The host's settle at the device's reset, which may come before the control thread's
+    /// (the module doc, "Nor across the device's reset"): each timeline of a queue the reset
+    /// ended that a buffer of another queue waits for past what the queue has signalled, with
+    /// the highest value waited for, to set on the CPU once the order's lock is let go of
+    /// ([`ResetRelease::set`]). Each is counted among the signals for buffers that did not run.
+    /// A queue that the host gave no word of its reset's end, or that the reset did not end, is
+    /// left as it is.
+    pub(crate) fn release_at_reset(&mut self) -> Vec<ResetRelease<P>> {
+        let mut released = Vec::new();
+        for q in self.queues.values() {
+            if !q.reset_ended.as_ref().is_some_and(|stale| stale()) {
+                continue;
+            }
+            let Some(event) = q.event.as_ref() else {
+                continue;
+            };
+            let waited = q.marks.waited.load(Ordering::SeqCst);
+            if waited <= q.marks.signalled.load(Ordering::Acquire) {
+                continue;
+            }
+            q.marks.signalled.fetch_max(waited, Ordering::AcqRel);
+            released.push(ResetRelease {
+                event: event.clone_ref(),
+                marks: Arc::clone(&q.marks),
+                value: waited,
+            });
+        }
+        let count = released.len() as u64;
+        self.counts.released += count;
+        self.counts.reset_released += count;
+        released
     }
 
     /// The device's reset: every queue's timeline goes, each let go of in a refusal scope. The
@@ -1777,6 +1866,49 @@ mod tests {
         let mark = r.p.call_log().mark();
         r.dec.drop_context(&r.device, 2);
         assert!(events(&r.p.call_log().since(mark), SIGNAL).is_empty());
+    }
+
+    /// The settle at the device's reset sets on the CPU, to the highest value waited for and at
+    /// once, each timeline of a queue the reset ended that a buffer of another queue waits for
+    /// past what it signalled, counted; a queue the reset did not end, as one the rebooted guest
+    /// makes is not, keeps its timeline as it is, and a timeline set once is not set again
+    #[test]
+    fn the_reset_sets_only_the_timelines_of_the_queues_it_ended() {
+        let mut r = rig();
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stale = Arc::clone(&ended);
+        (r.dec.shared.surface_order.lock())
+            .reset_ends(A, Arc::new(move || stale.load(Ordering::SeqCst)));
+        // B's buffer waits on the GPU for A's at seqno 4, which the host has not taken, and its
+        // own at seqno 2, past what B signalled; B gave no word of its reset's end.
+        let (_, calls) = r.commit(B, 1, &ops(Some(&[(A, 4)]), &[]));
+        let a = r.event(A);
+        assert_eq!(events(&calls, WAIT), [(a, 4)]);
+        let _ = r.commit(A, 1, &ops(Some(&[(B, 2)]), &[]));
+        assert!(
+            (r.dec.shared.surface_order.lock().release_at_reset()).is_empty(),
+            "a queue the reset did not end was set"
+        );
+
+        ended.store(true, Ordering::SeqCst);
+        let mark = r.p.call_log().mark();
+        let released = r.dec.shared.surface_order.lock().release_at_reset();
+        for timeline in released {
+            timeline.set().unwrap();
+        }
+        let set: Vec<(u64, u64)> = (r.p.call_log().since(mark).iter())
+            .filter(|c| c.sel == SET)
+            .map(|c| (c.obj.0, c.args[0].as_u64().unwrap_or(0)))
+            .collect();
+        assert_eq!(set, [(a, 4)], "set on the CPU, waiting for nothing");
+        assert_eq!(r.timeline(A)[0..2], [4, 4]);
+        assert!(
+            (r.dec.shared.surface_order.lock().release_at_reset()).is_empty(),
+            "a timeline was set again"
+        );
+        let c = r.dec.shared.surface_order.lock().counts();
+        assert_eq!((c.released, c.reset_released), (1, 1));
+        r.p.world().complete_all(CompleteOn::Caller);
     }
 
     /// A buffer a doorbell's thread would answer is submitted at its take only where it waits
