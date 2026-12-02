@@ -3159,8 +3159,8 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
   d           delete it
   U           make it a new OpenCore image with the installed reims-util, presenting the
               same Mac, for its graphics: on reims-vgpu with the macOS drivers of its GPU
-              device that this reims-ctl carries, which an image an older reims-ctl made
-              lacks
+              device that this reims-ctl carries, which an image of your own lacks (a start
+              makes one an older reims-ctl made again by itself)
   D           downloads: the macOS installers and IPSWs kept for new VMs, and the space
               each takes; d deletes the selected one (a later VM of its macOS downloads it
               again). Also reims-ctl downloads

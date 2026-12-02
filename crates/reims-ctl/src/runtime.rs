@@ -790,6 +790,21 @@ fn running_on_disk(vm: &Vm) -> Option<String> {
         .map(|other| other.name().to_string())
 }
 
+/// Another VM that runs on `vm`'s OpenCore image, which a VM's settings name by hand: a new image
+/// [`crate::opencore::renew`] makes replaces the file it boots from.
+pub fn running_on_image(vm: &Vm) -> Option<String> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let image = |v: &Vm| v.config.q35.as_ref().map(|q| real(&v.path(&q.opencore)));
+    let ours = image(vm)?;
+    let reg = crate::vm::Registry::load().ok()?;
+    reg.vms
+        .iter()
+        .filter(|e| e.name != vm.name())
+        .filter_map(|e| Vm::load(&e.dir).ok())
+        .find(|other| image(other).as_ref() == Some(&ours) && pid(other).is_some())
+        .map(|other| other.name().to_string())
+}
+
 /// Readies the VM's directory for a run of QEMU: its logs rotated, and the QMP socket's
 /// directory made. Returns the socket.
 ///
@@ -822,11 +837,12 @@ fn private_dir(d: &Path) -> Result<()> {
 /// an update's change that waited while it ran ([`crate::migrate::at_start`]); then a new image
 /// ([`crate::opencore::renew`]) for one on another device whose image loads reims-vgpu's guest kexts, as an image made for
 /// reims-vgpu does after a change of graphics, without them; and for one on reims-vgpu whose
-/// image holds other builds of them, as one an older reims-ctl made does after an update, with
-/// this reims-ctl's ([`crate::opencore::holds_other_guest_kexts`]). An image reims-vgpu's kexts
-/// lack is warned of instead (`warnings`): the image may be one the user gave, which a new one
-/// would not carry over. Notes go to `progress`, the new image's with what the kexts left in the
-/// guest; warnings are returned, for a start that still runs.
+/// image holds other builds of them, or an older set of reims-vgpu's own kexts, as one an older
+/// reims-ctl made does after an update (one made before 11-08 lacks Graft), with this
+/// reims-ctl's ([`crate::opencore::older_guest_kexts`]). An image that lists none of reims-vgpu's
+/// kexts is warned of instead (`warnings`): the image may be one the user gave, whose own kexts,
+/// patches and settings a new one would not carry over. Notes go to `progress`, the new image's
+/// with what the kexts left in the guest; warnings are returned, for a start that still runs.
 pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     let mut w = Vec::new();
     if running(vm) {
@@ -849,17 +865,25 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
                  update-opencore {name} makes it"
             )),
         }
-    } else if crate::opencore::holds_other_guest_kexts(vm) {
-        progress(
-            "its OpenCore image holds other builds of reims-vgpu's macOS drivers than this \
-             reims-ctl carries: making it a new one with these, presenting the same Mac",
-        );
+    } else if let Some(older) = crate::opencore::older_guest_kexts(vm) {
+        let holds = match &older {
+            crate::opencore::OlderKexts::Builds => "other builds of reims-vgpu's macOS drivers \
+                                                    than this reims-ctl carries"
+                .to_string(),
+            crate::opencore::OlderKexts::Set(lacks) => format!(
+                "an older set of reims-vgpu's macOS drivers, without {}",
+                lacks.join(", ")
+            ),
+        };
+        progress(&format!(
+            "its OpenCore image holds {holds}: making it a new one with this reims-ctl's, \
+             presenting the same Mac"
+        ));
         match crate::opencore::renew(vm, None, progress) {
             Ok(s) => progress(s.strip_prefix(&format!("{name}: ")).unwrap_or(&s)),
             Err(e) => w.push(format!(
-                "{name}'s OpenCore image holds other builds of reims-vgpu's macOS drivers than \
-                 this reims-ctl carries, and a new one with these couldn't be made ({e:#}): \
-                 reims-ctl update-opencore {name} makes it"
+                "{name}'s OpenCore image holds {holds}, and a new one with this reims-ctl's \
+                 couldn't be made ({e:#}): reims-ctl update-opencore {name} makes it"
             )),
         }
     }

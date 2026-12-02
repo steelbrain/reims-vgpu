@@ -262,9 +262,10 @@ as <image>.pre-migration-2.";
 const UPDATE_OPENCORE_HELP: &str = "\
 The new image is made for the VM's graphics. On reims-vgpu it holds the macOS drivers of \
 reims-vgpu's own GPU device that this reims-ctl carries. A start makes the image again where it \
-holds other builds of them, as one an older reims-ctl made does after an update of reims-ctl; an \
-image that lacks them, as one of your own may, stays as it is, which reims-ctl start warns of: \
-make it again here. A change of graphics with reims-ctl set or the interface's edit form makes it \
+holds other builds of them, or lacks some but holds others of reims-vgpu's drivers, as one an \
+older reims-ctl made does after an update of reims-ctl; an \
+image with none of them, as one of your own may be, stays as it is, which reims-ctl start warns \
+of: make it again here. A change of graphics with reims-ctl set or the interface's edit form makes it \
 again where the VM is stopped, and a start on VMware SVGA makes one without the drivers where the \
 image holds them. The new image presents the same Mac (its model, \
 serial number, MLB, UUID and ROM, read from the old image's config.plist), so macOS sees no new \

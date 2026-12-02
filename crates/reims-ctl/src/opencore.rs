@@ -3,8 +3,8 @@
 //! reims-util makes a VM's image when the VM is made (reims_util.rs). A VM on reims-vgpu's own
 //! GPU device needs the guest's kexts this reims-ctl carries ([`crate::prebuilt`]), which an
 //! image of the user's own may lack ([`missing_guest_kexts`]), and one an older reims-ctl made
-//! holds other builds of, until the VM's next start makes it again
-//! ([`holds_other_guest_kexts`]). [`renew`] replaces a VM's image with one the
+//! holds other builds of, or an older set of, until the VM's next start makes it again
+//! ([`older_guest_kexts`]). [`renew`] replaces a VM's image with one the
 //! installed reims-util makes for the VM's graphics, presenting the same Mac, so macOS sees no
 //! new machine. reims-ctl keeps no copy of that identity: it is read from the old image's
 //! config.plist.
@@ -27,6 +27,15 @@ use std::time::{Duration, SystemTime};
 /// Graft: an image reims-ctl makes lists none of them (migrate.rs, Migration 4).
 pub(crate) const LEGACY_KEXTS: [&str; 4] = [
     "Lilu.kext",
+    "ReimsGraphicsLoader.kext",
+    "RgfxIOGraphicsFamilyBridge.kext",
+    "RgfxAppleGraphicsDeviceControlBridge.kext",
+];
+
+/// The kexts of [`LEGACY_KEXTS`] that were reims-vgpu's own, the guest's set before Graft
+/// (11-08) beside ReimsGraphics and RgfxGate: only reims-util put them in an image. Lilu is not
+/// among them: an image of the user's own may load it for kexts of its own.
+const OWN_LEGACY_KEXTS: [&str; 3] = [
     "ReimsGraphicsLoader.kext",
     "RgfxIOGraphicsFamilyBridge.kext",
     "RgfxAppleGraphicsDeviceControlBridge.kext",
@@ -146,17 +155,25 @@ pub fn shows_picker(vm: &Vm) -> Option<bool> {
 enum GuestKexts {
     /// Each, in the set's order, with the executable reims-ctl carries.
     Held,
-    /// Not these, which it does not load.
+    /// Not these, which it does not load, and it lists none of reims-vgpu's own kexts, of this
+    /// set or of the one before Graft ([`OWN_LEGACY_KEXTS`]): an image of the user's own may be
+    /// so, whose other contents a new image would not carry over.
     Lacks(Vec<&'static str>),
+    /// Not these, which it does not load, but it lists others of reims-vgpu's own kexts, of this
+    /// set or of the one before Graft, which only reims-util put in an image: an image an older
+    /// reims-util made with an older set, as one made before 11-08 lacks Graft.
+    Older(Vec<&'static str>),
     /// Each, but these are other builds than reims-ctl's, or out of the set's order.
     Other(Vec<&'static str>),
 }
 
-/// How an image whose OpenCore loads `loaded`, in its order, holds `set`; `same` tells whether
-/// it holds a kext's executable as reims-ctl carries it, which is asked where the kext has one.
+/// How an image whose OpenCore loads `loaded`, in its order, and lists `listed` (Kernel > Add's
+/// bundles, disabled ones too), holds `set`; `same` tells whether it holds a kext's executable as
+/// reims-ctl carries it, which is asked where the kext has one.
 fn guest_kexts(
     set: &'static [Kext],
     loaded: &[&str],
+    listed: &[&str],
     same: &mut dyn FnMut(&Kext) -> bool,
 ) -> GuestKexts {
     let at = |k: &Kext| loaded.iter().position(|b| b.eq_ignore_ascii_case(k.bundle));
@@ -166,7 +183,16 @@ fn guest_kexts(
         .map(|k| k.bundle)
         .collect();
     if !lacks.is_empty() {
-        return GuestKexts::Lacks(lacks);
+        let own = set
+            .iter()
+            .map(|k| k.bundle)
+            .chain(OWN_LEGACY_KEXTS)
+            .any(|own| listed.iter().any(|b| b.eq_ignore_ascii_case(own)));
+        return if own {
+            GuestKexts::Older(lacks)
+        } else {
+            GuestKexts::Lacks(lacks)
+        };
     }
     let mut last = None;
     let other: Vec<_> = set
@@ -297,22 +323,29 @@ fn guest_kexts_in(
         let file = format!("EFI/OC/Kexts/{}/{exe}", k.bundle);
         matches!(fat.holds(&file, carried), Ok(Some(true)))
     };
-    Some(Ok(guest_kexts(set, &config.loaded_kexts(), &mut same)))
+    let listed = config.configured_kexts();
+    Some(Ok(guest_kexts(
+        set,
+        &config.loaded_kexts(),
+        &listed,
+        &mut same,
+    )))
 }
 
 /// What to tell of a VM on reims-vgpu's own GPU device whose OpenCore image lacks the guest's
-/// kexts this reims-ctl carries, as an image of the user's own may, which no start makes again;
-/// None where it holds them, or holds other builds of them, as the image of a VM an older
-/// reims-ctl made does after an update, which the VM's next start makes again with these
-/// ([`holds_other_guest_kexts`]); None also where the VM is on another device, or the image
-/// cannot be read.
+/// kexts this reims-ctl carries and lists none of reims-vgpu's own, as an image of the user's own
+/// may, which no start makes again: a new image would not carry over what else the user put in
+/// it. None where it holds them, holds other builds of them, or lists reims-vgpu's own kexts of an
+/// older set, as the image of a VM an older reims-ctl made does after an update, which the VM's
+/// next start makes again with these ([`holds_other_guest_kexts`]); None also where the VM is on
+/// another device, or the image cannot be read.
 pub fn missing_guest_kexts(vm: &Vm) -> Option<String> {
     if vm.config.graphics() != Graphics::ReimsVgpu {
         return None;
     }
     match image_guest_kexts(vm)? {
         Err(e) => Some(format!("{e:#}")),
-        Ok(GuestKexts::Held | GuestKexts::Other(_)) => None,
+        Ok(GuestKexts::Held | GuestKexts::Other(_) | GuestKexts::Older(_)) => None,
         Ok(GuestKexts::Lacks(b)) => Some(format!(
             "Its OpenCore image lacks reims-vgpu's macOS drivers ({}), without which macOS has \
              no driver for its GPU device. To make it a new image that has this reims-ctl's, \
@@ -330,7 +363,7 @@ fn guest_kexts_differ(vm: &Vm) -> bool {
     vm.config.graphics() == Graphics::ReimsVgpu
         && matches!(
             image_guest_kexts(vm),
-            Some(Err(_) | Ok(GuestKexts::Lacks(_) | GuestKexts::Other(_)))
+            Some(Err(_) | Ok(GuestKexts::Lacks(_) | GuestKexts::Older(_) | GuestKexts::Other(_)))
         )
 }
 
@@ -341,13 +374,37 @@ pub fn holds_guest_kexts(vm: &Vm) -> bool {
         && matches!(image_guest_kexts(vm), Some(Ok(GuestKexts::Held)))
 }
 
-/// Whether a VM on reims-vgpu's own GPU device has an OpenCore image that loads each of the
-/// guest's kexts, but other builds of some than this reims-ctl carries, or out of the set's
-/// order: an image an older reims-ctl made, which a start makes again ([`crate::runtime::prepare`])
-/// so the guest runs the kexts that came with this reims-ctl.
+/// What a VM on reims-vgpu's own GPU device has in an OpenCore image an older reims-ctl made,
+/// which a start makes again ([`crate::runtime::prepare`]) so the guest runs the kexts that came
+/// with this reims-ctl: each of the guest's kexts, but other builds of some than this reims-ctl
+/// carries, or out of the set's order ([`OlderKexts::Builds`]); or an older set of reims-vgpu's
+/// own kexts, without some of this set's, as an image made before Graft (11-08) has
+/// ([`OlderKexts::Set`]). None for any other image, or one that cannot be read.
+pub fn older_guest_kexts(vm: &Vm) -> Option<OlderKexts> {
+    if vm.config.graphics() != Graphics::ReimsVgpu {
+        return None;
+    }
+    match image_guest_kexts(vm)? {
+        Ok(GuestKexts::Other(_)) => Some(OlderKexts::Builds),
+        Ok(GuestKexts::Older(lacks)) => Some(OlderKexts::Set(lacks)),
+        _ => None,
+    }
+}
+
+/// What an OpenCore image an older reims-ctl made holds of the guest's kexts
+/// ([`older_guest_kexts`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum OlderKexts {
+    /// Each, but other builds of some, or out of the set's order.
+    Builds,
+    /// An older set, without these of this one's.
+    Set(Vec<&'static str>),
+}
+
+/// Whether a VM on reims-vgpu's own GPU device has an OpenCore image an older reims-ctl made
+/// ([`older_guest_kexts`]), which a start makes again.
 pub fn holds_other_guest_kexts(vm: &Vm) -> bool {
-    vm.config.graphics() == Graphics::ReimsVgpu
-        && matches!(image_guest_kexts(vm), Some(Ok(GuestKexts::Other(_))))
+    older_guest_kexts(vm).is_some()
 }
 
 /// Whether a VM's OpenCore image has OpenCore load any of the guest's kexts for reims-vgpu's own
@@ -384,7 +441,11 @@ pub fn made_for_other_graphics(vm: &Vm) -> bool {
 
 /// Replaces a stopped VM's OpenCore image with one the installed reims-util makes, presenting
 /// the same Mac, with its boot picker shown where `show_picker` says, or as the old image shows
-/// it when `None`. The new image is made beside the old one, which stays as it was if that fails.
+/// it when `None`; refused while the VM, or another VM on the same image, runs. The new image is
+/// made beside the old one, which stays as it was if that fails: reims-util writes it through a
+/// file of its own that it syncs and renames, and it is read back and then renamed over the old
+/// one, so a renewal stopped at any point leaves the old image or the whole new one at the VM's
+/// path, and either boots.
 /// It holds the kexts for the VM's graphics ([`reims_util::kext_args`]): on reims-vgpu's own
 /// device, the guest's that this reims-ctl carries. The VM keeps its OVMF: its variables hold
 /// its boot entries. The image is set in the VM's settings as they are once it is made, which
@@ -399,6 +460,9 @@ pub fn renew(
     let name = vm.name().to_string();
     if runtime::running(vm) {
         bail!("{name} is running: stop it first");
+    }
+    if let Some(other) = runtime::running_on_image(vm) {
+        bail!("{other} is running on {name}'s OpenCore image: stop it first");
     }
     let q = vm
         .config
@@ -1877,28 +1941,37 @@ pub(crate) mod tests {
     }
 
     /// An image holds the guest's kexts where OpenCore loads each, in the set's order, with
-    /// the executable reims-ctl carries; one it does not load is lacking, and one out of order
-    /// or of another build is another.
+    /// the executable reims-ctl carries; one it does not load is lacking, from an older set where
+    /// the image lists another of reims-vgpu's own kexts (this set's, or the loader and shims of
+    /// the set before Graft, enabled or not) and else from none, and one out of order or of
+    /// another build is another.
     #[test]
     fn an_image_holds_the_guest_kexts_loaded_in_order_as_carried() {
         let set = crate::prebuilt::set().unwrap();
-        let held = guest_kexts(
-            set,
-            &["Lilu.kext", "ReimsVgpu.kext", "a.KEXT", "B.kext"],
-            &mut |_| true,
-        );
-        assert_eq!(held, GuestKexts::Held);
+        let kexts = |loaded: &[&str], listed: &[&str]| {
+            guest_kexts(set, loaded, listed, &mut |_| true)
+        };
+        let all = ["Lilu.kext", "ReimsVgpu.kext", "a.KEXT", "B.kext"];
+        assert_eq!(kexts(&all, &all), GuestKexts::Held);
         assert_eq!(
-            guest_kexts(set, &["Lilu.kext", "B.kext"], &mut |_| true),
-            GuestKexts::Lacks(vec!["A.kext"])
+            kexts(&["Lilu.kext", "B.kext"], &["Lilu.kext", "B.kext"]),
+            GuestKexts::Older(vec!["A.kext"])
         );
         assert_eq!(
-            guest_kexts(set, &["B.kext", "A.kext"], &mut |_| true),
+            kexts(&["Lilu.kext"], &["Lilu.kext", "rgfxiographicsfamilybridge.kext"]),
+            GuestKexts::Older(vec!["A.kext", "B.kext"])
+        );
+        assert_eq!(
+            kexts(&["Lilu.kext"], &["Lilu.kext", "WhateverGreen.kext"]),
+            GuestKexts::Lacks(vec!["A.kext", "B.kext"])
+        );
+        assert_eq!(
+            kexts(&["B.kext", "A.kext"], &["B.kext", "A.kext"]),
             GuestKexts::Other(vec!["B.kext"])
         );
         // An executable the image holds otherwise than carried, or not at all.
         let mut asked = Vec::new();
-        let other = guest_kexts(set, &["A.kext", "B.kext"], &mut |k| {
+        let other = guest_kexts(set, &["A.kext", "B.kext"], &["A.kext", "B.kext"], &mut |k| {
             asked.push(k.bundle);
             false
         });
