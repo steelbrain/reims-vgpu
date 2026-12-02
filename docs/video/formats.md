@@ -101,9 +101,14 @@ in software.
 - **F3. VP9 decode on x86-64 guests.** AppleGVA hands our driver whole frames but never names
   each picture's output surface: in boot m3-max-77247 (Radeon 780M), 0 of 60 outputs were named.
   It refuses profiles 1 and 3 at the session's create (−12910). Boots m3-max-77225 (RTX 3090)
-  and m3-max-77247.
+  and m3-max-77247. VideoToolbox's paravirtual service, which x86-64 guests are kept off, decoded
+  VP9 for an asynchronous caller and failed a synchronous one ([devices.md](devices.md),
+  "VideoToolbox's paravirtual path on x86-64 guests"; boot m3-max-78509, Radeon 780M).
 - **F4. AV1 decode on x86-64 guests.** Neither AppleGVA nor the x86-64 plug-ins have an AV1
-  decoder ([devices.md](devices.md), "AV1 on arm64 guests").
+  decoder ([devices.md](devices.md), "AV1 on arm64 guests"). VideoToolbox's paravirtual service,
+  which x86-64 guests are kept off, decoded AV1 for an asynchronous caller and failed a
+  synchronous one ([devices.md](devices.md), "VideoToolbox's paravirtual path on x86-64 guests";
+  boot m3-max-78509, Radeon 780M).
 - **F5. MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1 and VP8 decode; VP9 and AV1 encode; H.264 High 4:4:4
   and Stereo encode.** On either guest, no key or codec entry in the guest's frameworks lets a GPU
   driver take these ([known-issues.md](../known-issues.md), "Some video formats don't use your

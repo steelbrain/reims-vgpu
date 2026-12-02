@@ -134,7 +134,16 @@ RTX 3090 and a Radeon 780M, potluck jobs m3-max-77800, m3-max-77801 and m3-max-7
   AV1 and VP9 alike, failed −19092: the guest's `ParavirtualizedVideoDecoder` logged that
   `VTDecoderSessionEmitDecodedFrame` failed on the host's first emitted frame, and the host's next
   request for an output buffer (`Dbuf`) went unanswered. Each frame of an H.264 or HEVC encode
-  came back −19092 too. What fails is not known.
+  came back −19092 too.
+
+The −19092 is the guest's own: in x86-64 macOS 26.7.2's framework, a reply wait with a timeout
+above 2.147 s returns at once, and a synchronous decode's waits are 10 s. So the guest fails each
+synchronous frame −19092 as it sends it, and refuses the host's later `Demt` of that frame
+−12902. Asynchronous decodes work: on the 780M, with the service published, a decode requiring
+hardware with `kVTDecodeFrame_EnableAsynchronousDecompression` set handed 60 of 60 AV1 and 60 of
+60 VP9 pictures, with no error and no timed-out wait, where the same decode without it failed
+each of its 60 frames −19092 (**measured** 2026-12-02, potluck job m3-max-78509). x86-64 guests
+stay off the service.
 
 With no service, the same guest on the 780M lists AppleGVA's `h264.gva` and `hevc.gva` among its
 hardware decoders and encoders, decodes H.264 and HEVC and HEIC's tiles and encodes H.264 and
@@ -154,8 +163,8 @@ says the system runs as a virtual machine, which the Sandbox kext reads from `ke
 answers 0: **measured** in the jobs above), so even on a host that listed the service Safari
 there would be denied it, and decode in software, until reims-ctl's OpenCore images stop hiding
 it (reims-util#4). The same source saw the guest's `ParavirtualizedVideoDecoder` log
-`FinishDelayedFrames failed` at each session's end, and play on: the host answers `dfin` with
-`kVTUnimplementedErr` (`reims_vgpu_video::paravirt`'s `decoder`, **read**).
+`FinishDelayedFrames failed` at each session's end, and play on: the host answered `dfin` with
+`kVTUnimplementedErr` then, and answers noErr now (`reims_vgpu_video::paravirt`'s `decoder`).
 
 ### AV1 on arm64 guests
 

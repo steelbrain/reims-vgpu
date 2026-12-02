@@ -1956,9 +1956,10 @@ Stages:
       HEIC's tiles off AppleGVA where the host listed them, dropped AppleGVA's
       H.264 decoder and encoder where it listed AV1 and VP9 alone, and failed
       every paravirtual session's samples −19092 (**measured**, x86-64 macOS
-      26.7.2 on an RTX 3090 and a Radeon 780M, 2026-12-02;
-      [devices.md](../video/devices.md), "VideoToolbox's paravirtual path on
-      x86-64 guests"). Where the guest took
+      26.7.2 on an RTX 3090 and a Radeon 780M, 2026-12-02): in that
+      framework a reply wait above 2.147 s returns at once, and a synchronous
+      decode's waits are 10 s ([devices.md](../video/devices.md),
+      "VideoToolbox's paravirtual path on x86-64 guests"). Where the guest took
       `RGFX_FEATURE_VT_MESSAGES` and the caps list a decoder, display 0's
       framebuffer publishes a service of that class (`RgfxVtService.hpp`),
       whose user client answers
