@@ -14001,6 +14001,7 @@ fn the_release_closes_the_pool_before_its_windows() {
     adds.recv_timeout(Duration::from_secs(10)).unwrap();
     // The pool's thread is inside the host's pool_add as the release begins. The add returns
     // 200 ms later: a window that closed first would have closed by then.
+    #[allow(clippy::disallowed_methods)] // a test's own thread, holding the host's add back
     let returns = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(200));
         let _ = go.send(());
