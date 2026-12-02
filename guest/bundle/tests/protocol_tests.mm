@@ -3254,7 +3254,8 @@ struct CountedBlocks {
 
 // The device's and a function's encoders take their layout from the host's answer, asked into
 // a block of the region that goes back once the answer is read, and again, once, into a block
-// of the size the host says it needs; nil where the host refuses, or there is no region.
+// of the size the host says it needs; nil where the host refuses, or there is no region, and,
+// asking nothing, where a descriptor's value is past the wire's 32 bits.
 void test_argument_encoder_query()
 {
 	TestRing control(0x8000);
@@ -3304,6 +3305,24 @@ void test_argument_encoder_query()
 	CHECK(enc != nil && enc.encodedLength == 800 && enc.rgfxLayout->members.size() == 100);
 	CHECK(asker.asked.size() == 3 && asker.asked[2].reply_length >= asker.reply.size());
 	CHECK(blocks.live == 0);
+
+	// A value past the wire's 32 bits (an index, an array length, a block alignment) makes no
+	// encoder, as the host makes none for one, and asks the host nothing: cut to 32 bits, it
+	// would ask for the layout of another argument.
+	asker.reply = probeReply().bytes();
+	for (int field = 0; field < 3; field++) {
+		MTLArgumentDescriptor *wide = [MTLArgumentDescriptor argumentDescriptor];
+		wide.dataType = MTLDataTypePointer;
+		wide.index = field == 0 ? (NSUInteger{1} << 32) + 1 : 1;
+		wide.arrayLength = field == 1 ? (NSUInteger{1} << 32) + 4 : 4;
+		wide.constantBlockAlignment = field == 2 ? NSUInteger{1} << 32 : 0;
+		const size_t before = asker.asked.size();
+		CHECK([RgfxArgumentEncoder encoderOfArguments:@[ wide ]
+		                                       region:&region
+		                                       device:nil
+		                                   serializer:&ser] == nil);
+		CHECK(asker.asked.size() == before && blocks.live == 0);
+	}
 
 	// A function's buffer argument, under its library, name and constants.
 	RgfxResource *lib = [[RgfxResource alloc] initWithObjId:0x70 device:nil serializer:&ser];
