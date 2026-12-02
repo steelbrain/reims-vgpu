@@ -302,9 +302,10 @@
 //! A block that asks is answered `RGFX_STATUS_CACHE` with no view made where the platform has no
 //! room for its view's mappings ([`HostVm::view_room`]) once the cached views no block holds went
 //! where they cover it ([`PagesRefusal::NoRoom`]): past that room a view is mapped another way,
-//! and on a device that imports a view's pages only mapped from their files (Intel's ANV), every
-//! buffer over such a view is copied rather than imported, which costs each command buffer a
-//! compare of its bytes. **Measured** 2026-11-08 on homelab-ms01-1 (Iris Xe, ANV), an 8 GiB
+//! and on a device that imports a view's pages only mapped from their files (one whose dma-buf of
+//! a view rt refused, `views_need_files`: NVIDIA's driver, and Intel's ANV before metal2vulkan
+//! d122da6ae3), every buffer over such a view is copied rather than imported, which costs each command
+//! buffer a compare of its bytes. **Measured** 2026-11-08 on homelab-ms01-1 (Iris Xe, ANV), an 8 GiB
 //! x86-64 macOS 26.7.2 guest at 3648 x 2038 with Safari playing two 4K HEVC clips at once, then
 //! three: every view's pages were imported, so the views held all they mapped, about 66,000
 //! mappings by the desktop and 273,000 to 282,000 with the clips, at the host's

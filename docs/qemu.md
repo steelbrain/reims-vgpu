@@ -803,11 +803,8 @@ mapping, which no kernel pin takes:
   RTX 3090, 2026-11-19). rt refuses its dma-buf of a view's pages too: rt
   imports a dma-buf only into a host-visible, host-coherent type, and the
   query of a udmabuf's descriptor offers types 0x11, neither of them both
-  (RTX 3090, 620.70.06, 2026-11-20). **ANV** is refused the same way at
-  metal2vulkan d8735b75f0, by rt's rule that tries only the first type the
-  query offers: on the Iris Xe of RPL-P that is type 0, device-local only
-  (offered 0x7f, 2026-11-22). At rt's first such refusal, once a process
-  (`os/linux/import.rs`, `views_need_files`; counted
+  (RTX 3090, 620.70.06, 2026-11-20). At rt's first such refusal, once a
+  process (`os/linux/import.rs`, `views_need_files`; counted
   `rt-imports-from-files-dma-buf-refused`):
   - The refused view's pages, and those of every later import that lies in
     a dma-buf's mapping, are mapped from their files and imported by their
@@ -815,10 +812,19 @@ mapping, which no kernel pin takes:
   - Views are mapped from their files from then on, a mapping a run, while
     they fit 8,192 mappings short of the budget (`budget.rs`, `HEADROOM`),
     and through dma-bufs past that.
-  - Neither driver binds several dma-bufs behind one buffer (rt's
-    `dma_buf_granule` is `None`, read as the device is made), so a view
-    more than one dma-buf holds (udmabuf's defaults: 1,024 runs, 64 MiB) is
-    mapped from its files from the first (`vm.rs`, `past_one_dma_buf`).
+  - It binds no several dma-bufs behind one buffer (rt's `dma_buf_granule`
+    is `None`, read as the device is made), so a view more than one dma-buf
+    holds (udmabuf's defaults: 1,024 runs, 64 MiB) is mapped from its files
+    from the first (`vm.rs`, `past_one_dma_buf`).
+- **ANV** imports a view's pages as a dma-buf of the files behind them from
+  metal2vulkan d122da6ae3 on: rt takes the first type the query offers that is
+  listed, device-local, host-visible and host-coherent, type 1 on the Iris
+  Xe of RPL-P (offered 0x7f, type 0 device-local only; before d122da6ae3 rt tried
+  type 0 alone and refused, as NVIDIA's above). It imports a pointer to a
+  file's pages too, so a view of one run goes by its pointer, held as
+  below. It binds no several dma-bufs behind one buffer either, so a view
+  more than one dma-buf holds is mapped from its files from the first and
+  imported by its pointer (`vm.rs`, `past_one_dma_buf`).
 - **An import whose pages cannot be mapped so**, within 8,192 mappings of
   the budget, or whose pointer and dma-buf rt both refuse, is made over a
   copy: a Shared block of rt's own that holds the pages' bytes, synced by

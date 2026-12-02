@@ -1011,11 +1011,11 @@ Stages:
       views' budget short of its headroom, which a device whose dma-buf of
       a view's pages rt refused reaches at a stock `vm.max_map_count`: its
       views are then mapped from their files, a mapping a run
-      (`views_need_files`; NVIDIA's driver, and Intel's ANV at metal2vulkan
-      d8735b75f0). On a device that imports the view's dma-buf, RADV, a view
-      one udmabuf holds, within 1,024 runs and 64 MiB at its stock limits,
-      takes one mapping): past that room the view's buffers would be copied
-      rather than imported. Such a cache's copies
+      (`views_need_files`; NVIDIA's driver). On a device that imports the
+      view's dma-buf, RADV and Intel's ANV from metal2vulkan d122da6ae3, a view one
+      udmabuf holds, within 1,024 runs and 64 MiB at its stock limits, takes
+      one mapping): past that room the view's buffers would be copied rather
+      than imported. Such a cache's copies
       into the pages copy the surface's texels alone, each plane's rows from
       the layout the ask gave, so the bytes between rows stay as the guest's
       CPU wrote them, whatever a render over the cache leaves in its own
