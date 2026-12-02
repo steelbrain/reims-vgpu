@@ -1263,12 +1263,13 @@ pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 /// `force`, the power-off at once. With no `timeout` it waits until the guest shuts down, the
 /// button a third of [`DEFAULT_STOP_TIMEOUT`] in, and never powers the VM off: where neither the
 /// keys nor the button reach the guest, it ends with an error instead. `progress` hears each
-/// step.
+/// step, a request that did not reach the guest with QMP's answer.
 ///
 /// The keys come first: they shut a macOS 26.7.2 guest down within 20 s (2026-11-07, Radeon 780M
 /// host). Neither they nor the button shut down a guest whose Setup Assistant is open, which macOS
 /// opens once on a Mac it has not run on (`create`'s note, `new_mac_note`), so that stop ends in
-/// the power-off, saying why it may have come.
+/// the power-off, saying why it may have come; where neither reached the guest, it says that
+/// instead ([`UNASKED`]), since no question in the guest held anything up.
 pub fn stop(
     vm: &Vm,
     force: bool,
@@ -1280,6 +1281,8 @@ pub fn stop(
         return Ok(());
     };
     let sock = vm.qmp_socket();
+    // Whether neither the keys nor the button reached the guest.
+    let mut unasked = false;
     if !force {
         let chord: Vec<_> = ["ctrl", "alt", "meta_l", "power"]
             .iter()
@@ -1313,7 +1316,10 @@ pub fn stop(
                          a forced stop powers it off",
                         vm.name()
                     ),
-                    Err(_) => {}
+                    Err(e) => {
+                        progress(&button_unsent(&e, asked));
+                        unasked = !asked;
+                    }
                 }
             }
             std::thread::sleep(Duration::from_millis(300));
@@ -1322,6 +1328,7 @@ pub fn stop(
     // A VM QEMU paused does not shut down: its guest does not run.
     match disk_full(vm, PAUSE_WAIT) {
         Ok(Some(f)) => progress(&f.lost(vm)),
+        _ if unasked => progress(UNASKED),
         _ if !force => progress(NO_SHUTDOWN),
         _ => {}
     }
@@ -1333,10 +1340,25 @@ fn keys_unsent(e: &anyhow::Error) -> String {
     format!("Control-Option-Command-Power did not reach the guest: {e:#}")
 }
 
+/// What a stop says where its power button did not reach the guest: that, and why, `e` with its
+/// causes; after keys that did not reach it either (`asked` false), "either".
+fn button_unsent(e: &anyhow::Error, asked: bool) -> String {
+    if asked {
+        format!("the power button did not reach the guest: {e:#}")
+    } else {
+        format!("the power button did not reach it either: {e:#}")
+    }
+}
+
 /// What a stop says as it powers off a guest that did not shut down in its timeout.
 pub const NO_SHUTDOWN: &str = "the guest did not shut down in time (a question about an unsaved \
      document, or Setup Assistant, which macOS opens once on a new Mac, holds it up: answer it in \
      the VM's window): powering off";
+
+/// What a stop says as it powers off a guest that neither its keys nor its power button reached:
+/// nothing in the guest held a shutdown up, as [`NO_SHUTDOWN`] has it, since none was asked for.
+pub const UNASKED: &str = "neither the keys nor the power button reached the guest, so nothing \
+     asked it to shut down: powering off";
 
 /// Powers the VM off: QMP's `quit`, then, where QEMU has not ended [`crate::os::QUIT_WAIT`] on,
 /// each of [`crate::os::ENDS`] in turn, 5 s apart.
@@ -2349,6 +2371,15 @@ mod tests {
         sock: &Path,
         answer: impl Fn(&str) -> serde_json::Value + Send + 'static,
     ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        fake_qmp_replying(sock, move |command| json!({ "return": answer(command) }))
+    }
+
+    /// [`fake_qmp`], replying to each command but qmp_capabilities with the whole reply `reply`
+    /// gives for its name: its `return`, or QMP's `error`.
+    fn fake_qmp_replying(
+        sock: &Path,
+        reply: impl Fn(&str) -> serde_json::Value + Send + 'static,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
         use std::io::BufRead;
         let listener = crate::os::UnixListener::bind(sock).unwrap();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2361,12 +2392,12 @@ mod tests {
                     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
                     let command = v["execute"].as_str().unwrap_or_default().to_string();
                     let reply = if command == "qmp_capabilities" {
-                        json!({})
+                        json!({ "return": {} })
                     } else {
                         record.lock().unwrap().push(command.clone());
-                        answer(&command)
+                        reply(&command)
                     };
-                    let mut bytes = serde_json::to_vec(&json!({ "return": reply })).unwrap();
+                    let mut bytes = serde_json::to_vec(&reply).unwrap();
                     bytes.push(b'\n');
                     let _ = conn.write_all(&bytes);
                 }
@@ -2380,10 +2411,11 @@ mod tests {
 
     /// A running VM for a test whose fake QMP answers as QEMU does: a test QEMU running for it,
     /// and `status`, as `query-status` answers it, which `cont` makes `running` unless the
-    /// host's disk is still `full`. Its VM is named for `tag` and the process: where the
-    /// temporary directory's path is too long for its QMP socket, the socket is named for the VM
-    /// in the runtime directory, which the interface's tests, whose VMs are "t", ask whether
-    /// QEMU paused them.
+    /// host's disk is still `full`; each command `refused` names gets QMP's error for a command
+    /// QEMU does not have. Its VM is named for `tag` and the process: where the temporary
+    /// directory's path is too long for its QMP socket, the socket is named for the VM in the
+    /// runtime directory, which the interface's tests, whose VMs are "t", ask whether QEMU paused
+    /// them.
     struct FakeQemu {
         vm: Vm,
         status: std::sync::Arc<std::sync::Mutex<&'static str>>,
@@ -2398,6 +2430,15 @@ mod tests {
 
     impl FakeQemu {
         fn new(tag: &str, status: &'static str, full: bool) -> FakeQemu {
+            FakeQemu::refusing(tag, status, full, &[])
+        }
+
+        fn refusing(
+            tag: &str,
+            status: &'static str,
+            full: bool,
+            refused: &'static [&'static str],
+        ) -> FakeQemu {
             let id = std::process::id();
             let d = std::env::temp_dir().join(format!("reims-ctl-{tag}-{id}"));
             std::fs::create_dir_all(&d).unwrap();
@@ -2422,9 +2463,13 @@ mod tests {
             let status = std::sync::Arc::new(std::sync::Mutex::new(status));
             let qemu = std::sync::Arc::new(std::sync::Mutex::new(None::<TestQemuOf>));
             let (now, running) = (status.clone(), qemu.clone());
-            let asked = fake_qmp_answering(&vm.qmp_socket(), move |command| {
+            let asked = fake_qmp_replying(&vm.qmp_socket(), move |command| {
+                if refused.contains(&command) {
+                    let desc = format!("The command {command} has not been found");
+                    return json!({ "error": { "class": "CommandNotFound", "desc": desc } });
+                }
                 let mut now = now.lock().unwrap();
-                match command {
+                let answer = match command {
                     "query-status" => json!({ "running": *now == "running", "status": *now }),
                     "query-block" => json!([
                         { "device": "opencore", "io-status": "ok",
@@ -2447,7 +2492,8 @@ mod tests {
                         json!({})
                     }
                     _ => json!({}),
-                }
+                };
+                json!({ "return": answer })
             });
             *qemu.lock().unwrap() = Some(test_qemu(&vm.pidfile(), 30));
             FakeQemu {
@@ -2592,6 +2638,67 @@ mod tests {
             ]
         );
         assert_eq!(f.commands(), ["query-status", "query-block", "quit"]);
+    }
+
+    /// A stop says of each request to shut down that did not reach the guest what QMP answered,
+    /// and where neither the keys nor the power button reached it, says at its timeout that
+    /// nothing asked the guest to shut down: not [`NO_SHUTDOWN`], which blames a question in the
+    /// guest that no request reached. Where the keys reached the guest, its timeout's line stays
+    /// [`NO_SHUTDOWN`].
+    #[test]
+    fn a_stop_says_which_requests_did_not_reach_the_guest_and_what_qmp_answered() {
+        let refused = |c: &str| format!("QMP {c}: The command {c} has not been found");
+        let timeout = Some(Duration::from_secs(1));
+
+        let f = FakeQemu::refusing(
+            "unasked",
+            "running",
+            false,
+            &["send-key", "system_powerdown"],
+        );
+        let mut steps = Vec::new();
+        stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+        assert_eq!(
+            steps,
+            [
+                format!(
+                    "Control-Option-Command-Power did not reach the guest: {}",
+                    refused("send-key")
+                ),
+                format!(
+                    "the power button did not reach it either: {}",
+                    refused("system_powerdown")
+                ),
+                "neither the keys nor the power button reached the guest, so nothing asked it to \
+                 shut down: powering off"
+                    .to_string(),
+                "powered off".to_string(),
+            ]
+        );
+        assert_eq!(
+            f.commands(),
+            ["send-key", "system_powerdown", "query-status", "quit"]
+        );
+
+        let f = FakeQemu::refusing("unpressed", "running", false, &["system_powerdown"]);
+        let mut steps = Vec::new();
+        stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+        assert_eq!(
+            steps,
+            [
+                "asked the guest to shut down (Control-Option-Command-Power)".to_string(),
+                format!(
+                    "the power button did not reach the guest: {}",
+                    refused("system_powerdown")
+                ),
+                NO_SHUTDOWN.to_string(),
+                "powered off".to_string(),
+            ]
+        );
+        assert_eq!(
+            f.commands(),
+            ["send-key", "system_powerdown", "query-status", "quit"]
+        );
     }
 
     /// A stop timeout of 0 is no limit, as an SSH port of 0 is no forward: stop asks the guest
