@@ -145,14 +145,16 @@
 //! holds their bytes, which no import makes, so a texture over a buffer in it lies in place where
 //! the device's linear image takes the texture, as over any Shared block of rt's. A buffer in the
 //! copy's block answers the pages as its `contents`, and a pinned buffer over the pages is a range
-//! of the block, as over a dma-buf's ([`KnownBlocks`]). The copy is synced byte by byte: at each
-//! commit that uses it the bytes the CPU changed in the pages since they and the copy last agreed
-//! are written into the copy, and at each completion of a command buffer whose uses of it can
-//! write it, before its completed handlers run or a waiter returns, the bytes the GPU changed in
-//! the copy are written into the pages where the CPU did not change them since, a byte both
-//! changed keeping the CPU's. The import's deallocator runs as the copy goes, after the objects
-//! over it and every command buffer that used it are gone (`super::copied`, "Released"); rt frees
-//! the block once no buffer over it and no command buffer that used it remains. Counted
+//! of the block, as over a dma-buf's ([`KnownBlocks`]); such a pinned buffer holds the copy and
+//! syncs it as the copy's own buffer does, its GPU writes dropped where the copy's are. The
+//! copy is synced byte by byte: at each commit that uses it the bytes the CPU changed in the
+//! pages since they and the copy last agreed are written into the copy, and at each completion
+//! of a command buffer whose uses of it can write it, before its completed handlers run or a
+//! waiter returns, the bytes the GPU changed in the copy are written into the pages where the
+//! CPU did not change them since, a byte both changed keeping the CPU's. The import's
+//! deallocator runs as the copy goes, after the objects over it and every command buffer that
+//! used it are gone (`super::copied`, "Released"); rt frees the block once no buffer over it
+//! and no command buffer that used it remains. Counted
 //! ([`IMPORTS_COPIED`]), the process's first with a line; a copy whose block rt refuses is rt's
 //! refusal of the pages, counted, and nil. Pages copied as rt
 //! refused both a dma-buf of theirs and their pointer, in either order, are counted as such too
@@ -1438,6 +1440,8 @@ fn in_known(
     };
     let (block, offset) = known_at(device, pin, length, class, None)?;
     match device.rt().new_buffer(block.id, offset, length, zero_from) {
+        // In a copy's block, the buffer holds the copy and syncs it, as the copy's own buffer
+        // does (the module's docs, "A copy at the refusal point").
         Ok(made) => {
             let copied = super::copied::of(block.id);
             let aliases_copy = copied.is_some();
@@ -5568,6 +5572,83 @@ mod tests {
             assert_eq!(read(out.contents(), 64), [0x22; 64]);
             let back = read(c.pages.wrapping_add(128), 64);
             assert_eq!(back, [if drops { 0x11 } else { 0x77 }; 64]);
+        }
+    }
+
+    /// On the GPU the test holds: a buffer pinned in the block of an import made as a copy of
+    /// host pages (`import_known`, as a pages block's view is, with their pointer refused, or
+    /// read-only), a range of the copy's block at the pages' second page, holds the copy and syncs
+    /// it as the copy's own buffer does, at its offset in the block: a blit out of it reads the
+    /// bytes the CPU wrote into the pages before the commit, and once the command buffer completed
+    /// a blit into it is in the pages, or, where the pages are read-only and the copy's GPU writes
+    /// are dropped, the pages keep their bytes.
+    #[test]
+    fn a_buffer_pinned_in_a_copy_s_block_syncs_the_copy_on_vulkan() {
+        use crate::core::num::ToUsize as _;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let page = device.facts().page_size;
+        let of = |length| device.new_buffer_of_length(on, length, 0);
+        let of = |length| of(length).expect("never a raise").expect("a buffer");
+        for access in [PagesAccess::Writable, PagesAccess::ReadOnly] {
+            let drops = matches!(access, PagesAccess::ReadOnly);
+            let layout = Layout::from_size_align((2 * page).to_usize(), page.to_usize());
+            let layout = layout.expect("a layout");
+            // SAFETY: the layout's size is not 0.
+            let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+            assert!(!memory.is_null());
+            // SAFETY: the test's own memory, never freed.
+            unsafe { memory.write_bytes(0x11, (2 * page).to_usize()) };
+            let pages = HostPtr::from_ptr(memory);
+            POINTER_REFUSED.set(true);
+            let known = import_known(&device, "a test's view", pages, 2 * page, access, || {});
+            POINTER_REFUSED.set(false);
+            let (block, offset, at) = known.expect("an import known to the device");
+            assert!(
+                super::super::copied::of(block.id).is_some(),
+                "drops: {drops}: a copy"
+            );
+            let pin = at + page + 64;
+            let desc = BufferDesc {
+                length: 256,
+                ..pinned(pin, 0, None)
+            };
+            let made = device.new_buffer(desc).expect("never a raise");
+            let pinned = made.expect("a buffer pinned in the copy's block");
+            assert_eq!(pinned.gpu_address(), pin);
+            assert_eq!(pinned.rt().offset(), offset + page + 64);
+            assert!(
+                pinned.copied().is_some(),
+                "drops: {drops}: it holds the copy"
+            );
+            let (out, source) = (of(64), of(64));
+            // SAFETY: the Shared buffer's 64 bytes, mapped while it lives, and the test's pages,
+            // which no command buffer in flight uses.
+            unsafe {
+                source.contents().as_ptr::<u8>().write_bytes(0x77, 64);
+                (pages.wrapping_add(page + 64).as_ptr::<u8>()).write_bytes(0x22, 64);
+            }
+            let copy = |(from, to, destination_offset)| BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(from),
+                source_offset: 0,
+                destination_buffer: Some(to),
+                destination_offset,
+                size: 64,
+            };
+            let cmds = [(&pinned, &out, 0), (&source, &pinned, 128)];
+            blit_and_wait(&queue, cmds.into_iter().map(copy).collect());
+            assert_eq!(read(out.contents(), 64), [0x22; 64], "drops: {drops}");
+            let back = read(pages.wrapping_add(page + 192), 64);
+            assert_eq!(
+                back,
+                [if drops { 0x11 } else { 0x77 }; 64],
+                "drops: {drops}"
+            );
+            drop(pinned);
+            drop(device.known_blocks().forget(block.id));
         }
     }
 
