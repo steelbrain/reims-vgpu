@@ -22,3 +22,14 @@ pub fn free_space(dir: &Path) -> Result<u64> {
 pub fn allocated(m: &std::fs::Metadata) -> u64 {
     m.blocks() * 512
 }
+
+/// The space the file at `path` takes on its file system.
+pub fn allocated_at(_path: &Path, m: &std::fs::Metadata) -> u64 {
+    allocated(m)
+}
+
+/// Marks `file` sparse where the host OS needs an explicit flag (NTFS on Windows); Unix files
+/// are sparse whenever unwritten holes are left.
+pub fn set_sparse(_file: &std::fs::File) -> std::io::Result<()> {
+    Ok(())
+}
