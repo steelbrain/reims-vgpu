@@ -683,25 +683,31 @@ fn the_registers_read_as_the_wire_says() {
     assert_eq!(read(RGFX_REG_STATUS), 0);
 }
 
-/// `GET_DISPLAYS` answers display 0, connected, with the screen's mode as its one, preferred
-/// mode; the interrupt is raised only where the guest armed the ring, and clears `armed`
+/// `GET_DISPLAYS` answers display 0, connected, with the screen's mode first, which it prefers,
+/// then its smaller modes (`display::offered_modes`), each at the screen's rate; the interrupt is
+/// raised only where the guest armed the ring, and clears `armed`
 #[test]
 fn get_displays_answers_the_screen_s_mode() {
     let mut rig = Rig::new();
     rig.start();
     let seqno = rig.send(get_displays());
     let bytes = rig.event().unwrap();
-    assert_eq!(bytes.len(), 48);
+    assert_eq!(bytes.len(), 72);
     let header = RgfxMsgHeader::read_from_prefix(&bytes).unwrap().0;
     assert_eq!(
         (header.r#type, header.size, header.seqno),
-        (RGFX_EVT_DISPLAYS, 48, seqno)
+        (RGFX_EVT_DISPLAYS, 72, seqno)
     );
     let words: Vec<u32> = bytes[16..]
         .chunks(4)
         .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
         .collect();
-    assert_eq!(words, [1, 0, 1, 0, 1, 1280, 800, NEVER_MHZ]);
+    assert_eq!(
+        words,
+        [
+            1, 0, 1, 0, 3, 1280, 800, NEVER_MHZ, 1120, 700, NEVER_MHZ, 960, 600, NEVER_MHZ
+        ]
+    );
     assert_eq!(rig.interrupts.load(Ordering::SeqCst), 0, "not armed");
     rig.arm();
     rig.send(get_displays());
@@ -715,7 +721,7 @@ fn get_displays_answers_the_screen_s_mode() {
 }
 
 /// A guest that took `DISPLAY_SCALE` is told the screen's scale between the display's record and
-/// its mode; one that did not gets the answer without it (`get_displays_answers_the_screen_s_mode`)
+/// its modes; one that did not gets the answer without it (`get_displays_answers_the_screen_s_mode`)
 #[test]
 fn a_guest_that_took_display_scale_is_told_the_screen_s_scale() {
     struct Scales;
@@ -736,13 +742,18 @@ fn a_guest_that_took_display_scale_is_told_the_screen_s_scale() {
     let header = RgfxMsgHeader::read_from_prefix(&bytes).unwrap().0;
     assert_eq!(
         (header.r#type, header.size, header.seqno),
-        (RGFX_EVT_DISPLAYS, 56, seqno)
+        (RGFX_EVT_DISPLAYS, 80, seqno)
     );
-    let words: Vec<u32> = bytes[16..56]
+    let words: Vec<u32> = bytes[16..80]
         .chunks(4)
         .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
         .collect();
-    assert_eq!(words, [1, 0, 1, 0, 1, 240, 0, 1280, 800, NEVER_MHZ]);
+    assert_eq!(
+        words,
+        [
+            1, 0, 1, 0, 3, 240, 0, 1280, 800, NEVER_MHZ, 1120, 700, NEVER_MHZ, 960, 600, NEVER_MHZ
+        ]
+    );
 }
 
 /// A post whose guest took the record and armed the ring again before the post cleared `armed`

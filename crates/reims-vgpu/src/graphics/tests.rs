@@ -82,7 +82,7 @@ fn a_headless_device_answers_its_guest() {
     device.mmio_write(RGFX_REG_DOORBELL.into(), RGFX_CONTROL_RING_ID);
     eventually(|| raised.load(Ordering::SeqCst) > 0);
     assert_eq!(raised.load(Ordering::SeqCst), 1);
-    // The answer: DISPLAYS, its one mode 1920 × 1080 at 60 Hz.
+    // The answer: DISPLAYS, its first mode 1920 × 1080 at 60 Hz.
     // SAFETY: as above; the device published the answer before it raised.
     let mode = unsafe {
         let answer = device
