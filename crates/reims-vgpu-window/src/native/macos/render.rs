@@ -272,7 +272,7 @@ pub(crate) fn start(window: Arc<Window>) {
 fn run(window: &Window) {
     let surface = window.surface();
     let mut layer: Option<LayerRef> = None;
-    let mut presenting = Presenting::default();
+    let mut presenting = Presenting::new(window.port());
     let mut retry = None;
     while let Some(work) = surface.next(layer.is_none(), retry.take()) {
         // A frame is a step of the exit gate's: the process's exit waits for the frame in
@@ -302,6 +302,9 @@ fn run(window: &Window) {
             None,
         ) {
             retry = Some(work.layout);
+        }
+        if presenting.shown() {
+            window.set_shown();
         }
     }
     // The swapchain and the surface go before the layer under them.

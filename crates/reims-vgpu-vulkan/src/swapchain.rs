@@ -279,6 +279,25 @@ impl Presents {
     }
 }
 
+/// A connection to a window system of the host's session, which a question about presenting to its
+/// windows names before any window is made (the rt platform's swapchain's `presents_to`): on Linux
+/// the Wayland compositor's or the X server's, which a window may open through.
+#[derive(Clone, Copy, Debug)]
+pub enum WindowSystem {
+    /// A Wayland compositor: its `wl_display`.
+    Wayland {
+        /// The compositor's `wl_display`.
+        display: *mut std::ffi::c_void,
+    },
+    /// An X server, through Xlib: its `Display`, and the visual a window takes there.
+    Xlib {
+        /// The server's Xlib `Display`.
+        display: *mut std::ffi::c_void,
+        /// The visual's ID, Xlib's `VisualID`.
+        visual: std::ffi::c_ulong,
+    },
+}
+
 /// Why a swapchain is not made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused(pub String);

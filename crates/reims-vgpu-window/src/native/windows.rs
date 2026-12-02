@@ -71,6 +71,12 @@ pub(super) unsafe fn compositor_device(_window: *mut SDL_Window) -> Option<(u32,
     None
 }
 
+/// The window system the windows open through: Windows has one, Win32's, and SDL picks it
+/// (`crate::winsys`).
+pub(super) fn window_system(_sink: Option<&dyn crate::FrameSink>) -> crate::winsys::Choice {
+    crate::winsys::Choice::Sdls
+}
+
 /// `ITaskbarList2`'s interface ID, as the Windows SDK's `shobjidl.h` defines it (windows-sys has
 /// the taskbar list's class ID, `CLSID_TaskbarList`, but no COM interfaces).
 const IID_ITASKBARLIST2: GUID = GUID::from_u128(0x602d4995_b13a_429b_a66e_1935e44f4317);

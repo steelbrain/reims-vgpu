@@ -14,6 +14,11 @@
 //! complete, from present fences or Vulkan's rules ([`Presents`], [`Fences`]), and the one lock
 //! every call into the window system runs under ([`WSI`]), which the two platforms' windows share.
 //!
+//! **Which window systems the device presents to** is asked before a window opens, with no
+//! surface ([`RtSwapchain::presents_to`]): on Linux the window opens through a window system whose
+//! windows the device's queue family presents to (reims-vgpu-window's choice), since a window
+//! whose surface it does not present to gets no swapchain and stays empty.
+//!
 //! **The present mode is logged** at info at the first swapchain made, with the images asked
 //! for and the images made; a later make logs it again only where its counts differ from the
 //! last line's. Which mode a window presents with depends on what its surface offers, and no
@@ -75,6 +80,8 @@
 //! are destroyed before their device, which rt destroys at the host's let-go of it. None waits
 //! first: nothing runs on a lost device any more.
 
+use std::ffi::{c_ulong, c_void};
+
 use ash::{khr, vk};
 use metal2vulkan_runtime as rt;
 
@@ -85,8 +92,8 @@ use crate::core::sync::MutexGuard;
 use crate::core::trace;
 use crate::swapchain::{
     Acquired, COLOR_SPACE, END_WAIT_NS, FIFO_IMAGES, FORMAT, Fences, Frame, MAILBOX_IMAGES,
-    Presents, RETIRED, Refused, Remaking, USAGE, Unmade, WAIT_NS, WSI, extent_for, present_mode,
-    refused, remake, take_image,
+    Presents, RETIRED, Refused, Remaking, USAGE, Unmade, WAIT_NS, WSI, WindowSystem, extent_for,
+    present_mode, refused, remake, take_image,
 };
 
 use super::RtObj;
@@ -355,6 +362,76 @@ impl RtSwapchain {
         .ok_or_else(|| Refused("no surface".to_owned()))?;
         // SAFETY: the caller's.
         unsafe { RtSwapchain::new(device, surface) }
+    }
+
+    /// Whether `device`'s queue family, the one a swapchain presents on ([`RtSwapchain::new`]),
+    /// presents to windows of `system`, asked before any window is made and with no surface:
+    /// Vulkan's per-platform question, `vkGetPhysicalDeviceWaylandPresentationSupportKHR` or
+    /// `vkGetPhysicalDeviceXlibPresentationSupportKHR`. `false` where rt's instance did not enable
+    /// the window system's surface extension (the loader lists none), as no window of it can then
+    /// have a surface on the instance. Asked under [`WSI`], as every call into the window system.
+    ///
+    /// # Safety
+    ///
+    /// `system`'s connection is live, and no other thread uses it during the call.
+    pub unsafe fn presents_to(device: &RtObj<RtDevice>, system: WindowSystem) -> bool {
+        let (extension, command) = match system {
+            WindowSystem::Wayland { .. } => (
+                khr::wayland_surface::NAME,
+                c"vkGetPhysicalDeviceWaylandPresentationSupportKHR",
+            ),
+            WindowSystem::Xlib { .. } => (
+                khr::xlib_surface::NAME,
+                c"vkGetPhysicalDeviceXlibPresentationSupportKHR",
+            ),
+        };
+        if !(device.instance().extensions().iter()).any(|e| e.as_c_str() == extension) {
+            return false;
+        }
+        let (entry, instance) = device.instance().raw();
+        let raw = device.rt().raw();
+        let (physical, family) = (raw.physical_device, raw.queue_family_index);
+        let _wsi = WSI.lock();
+        // SAFETY: a live instance, which enabled the extension the command is of.
+        let found = unsafe { entry.get_instance_proc_addr(instance.handle(), command.as_ptr()) };
+        let Some(found) = found else {
+            return false;
+        };
+        let answer = match system {
+            WindowSystem::Wayland { display } => {
+                // SAFETY: the command of that name, of this type (vulkan_wayland.h), called with a
+                // physical device and a queue family of the instance's, and the caller's live
+                // `wl_display`.
+                unsafe {
+                    let ask = std::mem::transmute::<
+                        unsafe extern "system" fn(),
+                        unsafe extern "system" fn(
+                            vk::PhysicalDevice,
+                            u32,
+                            *mut c_void,
+                        ) -> vk::Bool32,
+                    >(found);
+                    ask(physical, family, display)
+                }
+            }
+            WindowSystem::Xlib { display, visual } => {
+                // SAFETY: as above (vulkan_xlib.h, whose `VisualID` is Xlib's, an unsigned long),
+                // with the caller's live `Display`.
+                unsafe {
+                    let ask = std::mem::transmute::<
+                        unsafe extern "system" fn(),
+                        unsafe extern "system" fn(
+                            vk::PhysicalDevice,
+                            u32,
+                            *mut c_void,
+                            c_ulong,
+                        ) -> vk::Bool32,
+                    >(found);
+                    ask(physical, family, display, visual)
+                }
+            }
+        };
+        answer == vk::TRUE
     }
 
     /// Whether the swapchain presents with MAILBOX (else FIFO).

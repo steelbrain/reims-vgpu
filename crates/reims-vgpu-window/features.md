@@ -45,6 +45,14 @@ Unset or unparsable values give the defaults below.
   Input. `manual`
 - The title is "Reims vGPU", with " (port N)" for a display on port N above
   0. `test: handle::a_window_s_title_is_reims_vgpu_and_its_port`
+- Each window tells QEMU's stderr once whether it shows:
+  `reims-vgpu: window shown: display N` at its first frame presented, or
+  `reims-vgpu: no window:` and why, where it stays empty, drawing no more
+  before a frame (no swapchain, swapchains that end again and again, a lost
+  device). reims-ctl's start says a VM's window is open only after the first
+  line, and otherwise why there is none, on every host.
+  `test: present::the_host_is_told_once_whether_the_window_shows`,
+  `test: told::the_window_s_lines_start_as_the_host_reads_them`
 - A new window shows its mode a guest pixel per host point, shrunk to fit
   the screen's visible area, on whole pixels, a multiple of 16 wide and even
   high (the steps of the guest's modes, below): on a Retina screen the
@@ -500,6 +508,24 @@ runtime's own device. The switches above apply, and `resolution=` too.
   Ctrl+C in QEMU's terminal ends QEMU as before. Without a Wayland
   compositor or an X server, no window opens, the guest runs headless, and
   the reason is logged once. `manual`
+- The window system: before the first window opens, its GPU is asked, with
+  no window, whether it presents to the session's Wayland compositor, and
+  where it does not, to its X server (Vulkan's per-platform
+  presentation-support questions). The windows open through Wayland where it
+  presents to the compositor, also where the compositor has no fifo-v1 and
+  SDL would take XWayland on its own; else through X11, XWayland's under a
+  Wayland compositor, where it presents to the X server (a laptop's NVIDIA
+  GPU beside the Intel GPU KWin composites on, in a user's report). Where it
+  presents to neither, no window opens, the guest runs headless, and QEMU's
+  stderr says so in a `reims-vgpu: no window:` line ("this GPU cannot show a
+  window on this desktop"): a window it does not present to would stay
+  empty, and on Wayland would never appear, its task bar entry alone
+  showing. SDL's own
+  `SDL_VIDEO_DRIVER` still names its driver over the choice. The answers and
+  the choice are logged.
+  `test: winsys::the_window_opens_through_a_window_system_its_gpu_presents_to`,
+  `test: winsys::a_gpu_presenting_to_x11_alone_opens_its_window_through_x11`,
+  `manual` (a window through X11 on an NVIDIA GPU beside the compositor's)
 - The title, the first size (a guest point per host point, shrunk to fit
   the screen less 48 points for the title bar and a panel, on whole pixels)
   and the screen a display opens on are as above. The size is asked for in

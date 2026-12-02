@@ -5301,23 +5301,26 @@ impl WindowScreen {
         let first = config.mode.unwrap_or((1920, 1080));
         let window = Window::new(config, port, reims_vgpu_window::handle::title(port));
         window.offered_mode(first.0, first.1);
+        let shown = Arc::new(Shown {
+            black_undriven: port > 0,
+            ..Shown::default()
+        });
+        // The sink is attached before the host's screens are asked for: on Linux the first
+        // window's attach starts the windows' UI thread, which chooses the window system the
+        // windows open through by the sink's GPU (`reims_vgpu_window::winsys`).
+        if let Some(sink) = scanout_sink(platform, region, &shown, presented) {
+            window.attach(sink);
+            // Presents wait for the window's draw only where it has a sink to draw them.
+            let _ = presented.window.set(Arc::clone(&window));
+        }
         // In the crate's tests the display runs at 60 Hz, asking the host for no screen: on Linux
-        // the ask starts the windows' UI thread.
+        // the ask starts the windows' UI thread where no attach did.
         let refresh_mhz = if cfg!(test) {
             FALLBACK_MODE.refresh_mhz
         } else {
             reims_vgpu_window::screens::screen_for_port(port)
                 .map_or(FALLBACK_MODE.refresh_mhz, |s| hz_to_mhz(s.refresh_hz))
         };
-        let shown = Arc::new(Shown {
-            black_undriven: port > 0,
-            ..Shown::default()
-        });
-        if let Some(sink) = scanout_sink(platform, region, &shown, presented) {
-            window.attach(sink);
-            // Presents wait for the window's draw only where it has a sink to draw them.
-            let _ = presented.window.set(Arc::clone(&window));
-        }
         let presented = Arc::clone(presented);
         let screen = WindowScreen {
             window: Arc::clone(&window),

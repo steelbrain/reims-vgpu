@@ -254,6 +254,8 @@ pub struct Window {
     cursor_posted: AtomicBool,
     /// How many frames the window was asked to draw ([`Window::new_frame`]).
     frames_asked: AtomicU64,
+    /// Set at the window's first frame presented ([`Window::shown`]).
+    shown: AtomicBool,
     /// What the render thread draws with.
     surface: Surface,
     /// What it posts to the UI thread.
@@ -298,6 +300,7 @@ impl Window {
             open_posted: AtomicBool::new(false),
             cursor_posted: AtomicBool::new(false),
             frames_asked: AtomicU64::new(0),
+            shown: AtomicBool::new(false),
             surface: Surface::new(),
             posts,
         })
@@ -350,6 +353,17 @@ impl Window {
     /// whether it drew each or took several in one draw.
     pub fn frames_asked(&self) -> u64 {
         self.frames_asked.load(Ordering::Relaxed)
+    }
+
+    /// Whether the window presented its first frame: from then on it shows the display, where a
+    /// window on Wayland is not even mapped before (the host is told so on stderr, `crate::told`).
+    pub fn shown(&self) -> bool {
+        self.shown.load(Ordering::Acquire)
+    }
+
+    /// The render thread presented the window's first frame ([`Window::shown`]).
+    pub(crate) fn set_shown(&self) {
+        self.shown.store(true, Ordering::Release);
     }
 
     /// The display offers the guest `width` by `height` first: the window opens sized for it

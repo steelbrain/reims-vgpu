@@ -237,6 +237,23 @@ thread of the library's. QEMU calls it, under the BQL, when its device's `x-writ
 is set to true over QMP, which `reims-ctl report` does on a running VM before it zips QEMU's log, so
 the zip has the counts as of the report.
 
+### The window's lines
+
+Each display's window writes one line on stderr, in one write, once it is known whether it shows
+(`reims-vgpu-window`'s `told`):
+- `reims-vgpu: window shown: display <n>` at its first frame presented. On Wayland a window is
+  mapped only once a frame is presented to it, so a window without this line never appeared;
+- `reims-vgpu: no window: display <n>'s window stays empty: <why>` where it draws no more before
+  a frame: its swapchain was not made, or ended again and again, or the GPU's device was lost.
+
+And on Linux, where the GPU presents to none of the session's window systems (the Wayland
+compositor, and the X server where it does not present to the compositor), no window opens, and
+the process writes `reims-vgpu: no window: this GPU cannot show a window on this desktop: ...`
+once (`reims-vgpu-window`'s `winsys`). The windows otherwise open through a window system the
+GPU presents to: Wayland where it presents to the compositor, else X11. These lines are written
+whatever `REIMS_VGPU_LOG` says. reims-ctl's start reads them from QEMU's log, and says a VM's
+window is open only after the first.
+
 ### The guest's Shared pool
 
 A host names the guest physical addresses it can give the guest's Shared pool

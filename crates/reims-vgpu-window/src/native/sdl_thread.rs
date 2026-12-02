@@ -30,9 +30,11 @@ use crate::screens::HostScreen;
 use crate::sdl::shell;
 
 /// Starts `window`'s render thread and posts its opening to the UI thread, starting that where it
-/// has not started.
+/// has not started, with the window's sink, whose GPU the window system the windows open through
+/// is chosen by (`ui::start_presenting`).
 pub(crate) fn open(window: &Arc<Window>) {
     render::start(Arc::clone(window));
+    ui::start_presenting(window.sink());
     let window = Arc::downgrade(window);
     ui::post(move || {
         if let Some(window) = window.upgrade() {

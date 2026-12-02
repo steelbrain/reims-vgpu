@@ -23,12 +23,14 @@
 //!   rectangle and the pointer's position in it), [`keymap`] (macOS key codes to USB usages),
 //!   [`keys`] (modifiers and the keys held down), [`capture`] (who gets the keyboard, and where
 //!   the pointer may go), [`beyond`] (a captured pointer past the image's edge, onto the guest's
-//!   other displays), [`scroll`] (wheel and trackpad deltas to notches or smooth scrolling)
-//!   and [`env`](mod@env) (the `REIMS_VGPU_WINDOW_*` variables);
+//!   other displays), [`scroll`] (wheel and trackpad deltas to notches or smooth scrolling),
+//!   [`env`](mod@env) (the `REIMS_VGPU_WINDOW_*` variables) and [`winsys`] (on Linux, the window
+//!   system the windows open through: one their GPU presents to);
 //! - a close the person asks for, which ends the VM, and the question asked before it: [`close`]
 //!   (when the window asks, its words, and what an answer does), with each OS's question in its
 //!   `native` side: on Linux one the library draws in the window (`native/sdl_thread/question`);
 //! - the host's screens ([`screens`]), as the OS lists them;
+//! - what the host is told on stderr of whether a window shows (`told`);
 //! - the window itself: [`handle`] (the [`Window`] the display holds), and its OS side
 //!   (`native`, one directory per OS behind one file). On macOS (`native/macos/`) that is the
 //!   AppKit side, on the main thread but for the render thread: `main_thread` (work posted to the
@@ -60,6 +62,8 @@ mod native;
 mod present;
 pub mod screens;
 pub mod scroll;
+mod told;
+pub mod winsys;
 
 // The SDL3 window: Linux's and Windows's (`native/sdl_thread.rs`), and macOS's with the
 // `macos-sdl` feature, behind `REIMS_VGPU_WINDOW_IMPL`.
@@ -72,7 +76,7 @@ pub use config::{
     WheelFn, WindowCallbacks, WindowConfig,
 };
 pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, PixelRect, Window};
-pub use present::{Drawn, Presenter, VulkanTarget};
+pub use present::{Drawn, Presenter, VulkanTarget, WindowSystem};
 pub use screens::HostScreen;
 
 #[cfg(test)]

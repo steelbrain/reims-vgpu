@@ -10,6 +10,12 @@
 //! compositor's GPU: rt makes one device for everything. The route is logged once a sink, at its
 //! first presenter.
 //!
+//! **The window system.** Before the first window opens, the window crate asks the sink whether
+//! rt's device presents to each window system of the host's session (on Linux the Wayland
+//! compositor and the X server, `reims_vgpu_window::winsys`), with no window: rt's swapchain's
+//! `presents_to`, Vulkan's per-platform question of the device's queue family. The windows open
+//! through one it presents to, so that a window gets a swapchain.
+//!
 //! **A lost device.** Once rt's device is known lost, which nothing makes again
 //! (`reims_vgpu_vulkan::rt_platform::swapchain`'s module doc, "A lost device"), a presenter's draw
 //! answers [`Drawn::Lost`] with no Vulkan call made: the window keeps it, and the frame it shows,
@@ -32,7 +38,7 @@ use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
 use reims_vgpu_vulkan::rt_platform::window_times;
 use reims_vgpu_vulkan::swapchain::{Acquired, Refused};
 use reims_vgpu_window::{
-    Drawn, DrawnCursor, DrawnOverlay, FrameSink, PixelRect, Presenter, VulkanTarget,
+    Drawn, DrawnCursor, DrawnOverlay, FrameSink, PixelRect, Presenter, VulkanTarget, WindowSystem,
 };
 
 use super::sink::ScanoutDraw;
@@ -128,6 +134,18 @@ impl FrameSink for RtScanoutSink {
                 None
             }
         }
+    }
+
+    /// Whether rt's device presents to windows of `system`, asked with no window (the module
+    /// doc, "The window system"); `false` once the device is known lost, which presents nothing.
+    fn presents_to(&self, system: WindowSystem) -> Option<bool> {
+        if self.draw.device.is_lost() {
+            return Some(false);
+        }
+        // SAFETY: the window crate's connection, live and its own during the call.
+        Some(entry::run(|_| unsafe {
+            RtSwapchain::presents_to(&self.draw.device, system)
+        }))
     }
 }
 
@@ -263,5 +281,52 @@ mod tests {
             assert!(sink.presenter(&window).is_none());
             assert_eq!(window.0.load(Ordering::SeqCst), 1, "asked for none after");
         });
+    }
+
+    /// On the host's desktop, a display's window opens through a window system rt's device
+    /// presents to (`reims_vgpu_window::winsys`), and shows: it presents its first frame within
+    /// a few seconds. Ignored, as it opens a window on the desktop: a harness runs it in a job
+    /// with the session's `WAYLAND_DISPLAY` and `DISPLAY`, holding the device's GPU and the
+    /// compositor's; with a `WAYLAND_DISPLAY` that names no compositor, the window opens through
+    /// X11, XWayland's, as on a GPU that presents to X11 alone. `REIMS_VGPU_LOG=info` logs the
+    /// answers, the choice and SDL's driver
+    #[test]
+    #[ignore = "opens a window on the host's desktop"]
+    fn on_vulkan_a_window_shows_on_the_desktop() {
+        use std::time::Duration;
+
+        use reims_vgpu_window::{Window, WindowConfig};
+
+        reims_vgpu_vulkan::core::logging::init();
+        let platform = crate::rt_test_end::platform();
+        let region = Arc::new(Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap());
+        // Black with no scanout, as a display the guest does not drive draws (`sink`'s module
+        // doc), so the window has a frame to present.
+        let shown = Arc::new(Shown {
+            black_undriven: true,
+            ..Shown::default()
+        });
+        let presented = Arc::new(Presented::<RtPlatform>::default());
+        let window = Window::new(
+            WindowConfig::default(),
+            0,
+            reims_vgpu_window::handle::title(0),
+        );
+        window.offered_mode(1280, 720);
+        let made = entry::run(|_| sink(Arc::clone(&platform), &region, &shown, &presented));
+        window.attach(made.expect("a sink on rt's device"));
+        // 20 s at most, a new frame each 50 ms.
+        for _ in 0..400 {
+            if window.shown() {
+                break;
+            }
+            window.new_frame();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let showed = window.shown();
+        // Up for a few seconds more, for a look at the desktop.
+        std::thread::sleep(Duration::from_secs(4));
+        entry::run(|_| window.close());
+        assert!(showed, "the window presented no frame in 20 s");
     }
 }
