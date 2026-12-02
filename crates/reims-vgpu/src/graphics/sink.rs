@@ -206,6 +206,10 @@ fn pass_load<P: Platform>(texture: &P::Texture, at: PixelRect) -> u64 {
     }
 }
 
+/// The route a draw of what the display shows took, with the frame's size and its place's: what
+/// [`ScanoutDraw::note_route`] compares to name each change in a debug line.
+type DrawRoute = (&'static str, (u64, u64), (u64, u64));
+
 /// What a graphics display's window sink draws with (the module doc).
 pub(crate) struct ScanoutDraw<P: Platform> {
     /// The platform, whose render pass descriptors clear the drawable.
@@ -228,7 +232,7 @@ pub(crate) struct ScanoutDraw<P: Platform> {
     import: Mutex<Option<ScanoutImport<P>>>,
     /// The route the last draw of what the display shows took, with the frame's size and its
     /// place's, for the debug line that names each change ([`Self::note_route`]).
-    route: Mutex<Option<(&'static str, (u64, u64), (u64, u64))>>,
+    route: Mutex<Option<DrawRoute>>,
     /// What the window shows.
     shown: Arc<Shown>,
     /// The surface the display pipe shows, if any, in place of the scanout.

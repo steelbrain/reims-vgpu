@@ -124,7 +124,10 @@ const SMALLER_MODE_STEPS: [(u64, u64); 6] = [(7, 8), (47, 60), (3, 4), (2, 3), (
 /// screen's modes take the floor turned.
 const SMALLER_MODE_FLOOR: (u32, u32) = (800, 600);
 
+// A host-side bound: the guest reads each display's count from the answer, so cbindgen leaves it out of
+// the wire header.
 /// The most modes a display offers, its first among them.
+/// cbindgen:ignore
 pub const MODES_MAX: usize = 8;
 
 // The first mode and one for each step fit.
@@ -545,10 +548,7 @@ mod tests {
                 (1280, 720)
             ]
         );
-        assert_eq!(
-            sizes(1024, 768, 1),
-            [(1024, 768), (896, 672), (800, 600)]
-        );
+        assert_eq!(sizes(1024, 768, 1), [(1024, 768), (896, 672), (800, 600)]);
         assert_eq!(sizes(800, 600, 1), [(800, 600)]);
         assert_eq!(sizes(640, 480, 1), [(640, 480)]);
         assert_eq!(sizes(0, 0, 1), [(0, 0)]);
