@@ -565,10 +565,12 @@ unsafe extern "C-unwind" fn pool_remove(_ctx: *mut c_void, physical_address: u64
     POOL_ASKS.lock().push((false, physical_address, length));
 }
 
-/// A host asks for the pool's blocks of host memory with `pool_host_memory` 1, which a device
-/// with a pool takes on Linux, the pool then answering its range, and refuses on a platform that
-/// makes no such blocks (macOS, Windows); 0 asks for the GPU's own memory, as a config whose
-/// `struct_size` ends before the field does, whatever lies past it; any other value is refused.
+/// A host says its hypervisor takes no cacheable mapping of the GPU's own memory as guest memory
+/// with `pool_host_memory` 1, and says nothing with 0, as a config whose `struct_size` ends before
+/// the field does, whatever lies past it; any other value is refused. On the testkit's platform,
+/// whose pool's blocks are the process's own memory, host memory already, a device with a pool
+/// takes either, on every OS, the pool then answering its range; on the rt platform, which of the
+/// pool's blocks the word picks is `reims_vgpu`'s (`graphics::pool_source`).
 #[test]
 fn a_pool_s_host_memory_blocks_are_the_host_s_ask() {
     const BASE: u64 = 52 << 30;
@@ -605,12 +607,7 @@ fn a_pool_s_host_memory_blocks_are_the_host_s_ask() {
     assert_eq!(made(0, whole), RVG_OK);
     assert_eq!(made(7, before), RVG_OK, "a size before the field: 0");
     assert_eq!(made(2, whole), RVG_ERR_INVALID_ARGUMENT);
-    let host_memory = if cfg!(target_os = "linux") {
-        RVG_OK
-    } else {
-        RVG_ERR_INVALID_ARGUMENT
-    };
-    assert_eq!(made(1, whole), host_memory);
+    assert_eq!(made(1, whole), RVG_OK);
 }
 
 /// A pool needs both of its callbacks and a range of whole 2 MiB; a device without one refuses
