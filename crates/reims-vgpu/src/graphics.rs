@@ -4990,14 +4990,13 @@ fn foreign_committer() -> bool {
 const RT_HANDLER_THREADS: [&str; 2] = ["m2v-submit", "m2v-complete"];
 
 /// The names, or their prefixes, of the library's threads `RvgGraphicsRaiseFn` names: the
-/// control thread, a context's, the presents' and a block's lanes, the refresh thread, a queue's
-/// service thread and its lane's, a compile's thread, the surfaces', ICB makes' and closes'
-/// workers' threads, and the threads that move a staged copy of a cache into its pages.
-const RAISE_THREADS: [&str; 12] = [
+/// control thread, ring 0's threads, which carry out the contexts', the presents' and the blocks'
+/// lanes (`reims_vgpu_graphics`' lanes name them), the refresh thread, a queue's service thread
+/// and its lane's, a compile's thread, the surfaces', ICB makes' and closes' workers' threads, and
+/// the threads that move a staged copy of a cache into its pages.
+const RAISE_THREADS: [&str; 10] = [
     "reims-vgpu.graphics-control",
-    "reims-vgpu.graphics-context-",
-    "reims-vgpu.graphics-presents",
-    "reims-vgpu.graphics-block-",
+    "reims-vgpu.graphics-ring0-",
     "reims-vgpu.graphics-refresh",
     "reims-vgpu.graphics-queue-",
     "reims-vgpu.graphics-lane-",

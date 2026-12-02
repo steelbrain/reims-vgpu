@@ -2546,6 +2546,44 @@ fn a_raise_may_call_the_device_at_once() {
     reset(&device);
 }
 
+/// [`RAISE_THREADS`] holds the names of the threads of the library's that raise: one of ring 0's
+/// threads raises at a present the host answers at once with no window, on the presents' lane,
+/// and its name is among them
+#[test]
+fn raise_threads_hold_ring_0_s_threads_names() {
+    let raises = Raises::default();
+    let config = GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            raise_interrupt: Some(noting_raises(&raises, || true)),
+            ..GraphicsCallbacks::default()
+        },
+        guest_arch: GuestArch::X86_64,
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    guest.arm();
+    guest.send(&device, present_surface(0));
+    let scanout = guest.seqno;
+    assert_eq!(answer_of(&mut guest, scanout), RGFX_STATUS_OK);
+    assert!(eventually(|| !raises.lock().is_empty()), "nothing raised");
+    let names: Vec<Option<String>> = (raises.lock().iter())
+        .map(|(name, _, _)| name.clone())
+        .collect();
+    assert!(
+        (names.iter().flatten()).any(|name| name.starts_with("reims-vgpu.graphics-ring0-")),
+        "raised on {names:?}"
+    );
+    for name in &names {
+        assert!(
+            (name.as_deref())
+                .is_some_and(|name| RAISE_THREADS.iter().any(|named| name.starts_with(named))),
+            "raised on {name:?}, which RAISE_THREADS does not name"
+        );
+    }
+}
+
 /// The window shows the guest's cursor once it has an image, while the guest shows it and the
 /// display's panel is on, telling the window only of a change
 #[test]
