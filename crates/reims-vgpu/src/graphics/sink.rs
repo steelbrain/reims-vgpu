@@ -157,8 +157,9 @@
 //! draw has finished ([`ScanoutDraw::encode_shown_row`]): the number of the latest present shown
 //! when the draw began and how many presents it took (`present::Drawing`), the IOSurface ID shown,
 //! the drawable's size, the row, and its pixels, two bits each, four to a byte from its high bits,
-//! in hex: 0 black (no channel over 64), 1 white (none under 192), 2 green (green at least 96 and
-//! 64 over red and over blue), 3 any other ([`row_classes`]). A harness reads from it which frame
+//! in hex: 0 black (no channel over 64), 1 white (none under 192), 2 green (green at least 64 and
+//! 48 over red and over blue, which takes the flat green of a picture of zeros, about (0, 77, 0)
+//! under BT.709 and (0, 135, 0) under BT.601), 3 any other ([`row_classes`]). A harness reads from it which frame
 //! of a clip each present showed, and whether the guest's frame showed one at all. A drawable that
 //! is not BGRA8, a buffer, encoder or copy the platform refuses, or a draw that did not complete,
 //! gives a line that the row was not read. Whether the filter names the target is decided at the
@@ -615,8 +616,9 @@ fn shown_pixels_on() -> bool {
 static SHOWN_PIXELS_FORCED: AtomicBool = AtomicBool::new(false);
 
 /// Each pixel of `row`, B, G, R and A bytes, as two bits, four to a byte from its high bits, in
-/// hex: 0 black (no channel over 64), 1 white (none under 192), 2 green (green at least 96 and 64
-/// over red and over blue), 3 any other. A last byte of fewer than four pixels is padded with 0.
+/// hex: 0 black (no channel over 64), 1 white (none under 192), 2 green (green at least 64 and 48
+/// over red and over blue), 3 any other, tested in that order. A last byte of fewer than four
+/// pixels is padded with 0.
 fn row_classes(row: &[u8]) -> String {
     use std::fmt::Write as _;
     let class = |&[b, g, r, _]: &[u8; 4]| -> u8 {
@@ -624,7 +626,7 @@ fn row_classes(row: &[u8]) -> String {
             0
         } else if r.min(g).min(b) >= 192 {
             1
-        } else if g >= 96 && g >= r.saturating_add(64) && g >= b.saturating_add(64) {
+        } else if g >= 64 && g >= r.saturating_add(48) && g >= b.saturating_add(48) {
             2
         } else {
             3
@@ -2468,21 +2470,28 @@ mod tests {
     }
 
     /// A row's pixels, two bits each, four to a byte from its high bits: black at most 64 in
-    /// every channel, white at least 192 in every one, green at least 96 and 64 over red and
-    /// over blue, anything else 3; a last byte of fewer pixels padded with 0
+    /// every channel, white at least 192 in every one, green at least 64 and 48 over red and
+    /// over blue, anything else 3; a last byte of fewer pixels padded with 0. A picture of zeros
+    /// shows green: (0, 77, 0) under BT.709, (0, 87, 0) as a user's report measured it, and
+    /// (0, 135, 0) under BT.601
     #[test]
     fn a_row_s_pixels_are_two_bits_each_by_their_class() {
         let row: Vec<u8> = [
             [64, 64, 64, 0],
             [192, 192, 192, 0],
-            [32, 96, 31, 0],
-            [33, 96, 32, 0],
+            [16, 65, 17, 0],
+            [18, 65, 16, 0],
             [65, 0, 0, 0],
         ]
         .into_iter()
         .flatten()
         .collect();
         assert_eq!(row_classes(&row), "1bc0");
+        let zeros: Vec<u8> = [[0, 77, 0, 0], [0, 87, 0, 0], [0, 135, 0, 0], [0, 64, 0, 0]]
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(row_classes(&zeros), "a8");
         assert_eq!(row_classes(&[]), "");
     }
 
