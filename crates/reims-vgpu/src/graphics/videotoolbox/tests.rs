@@ -15,9 +15,15 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange};
 use reims_vgpu_vulkan::core::raise::OnFault;
 
+use reims_vgpu_graphics::wire::{
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RGFX_VIDEO_FORMAT_NV12,
+    RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH,
+    RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps,
+};
+
 use super::{
     CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GuestDecoder as _, GuestOutput, Imports, PlaneCopy,
-    VtGuestDecoder, declines, decoder_list, plane_copies,
+    VtGuestDecoder, caps_of, declines, decoder_list, plane_copies,
 };
 
 fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
@@ -69,6 +75,49 @@ fn the_decoder_list_names_what_the_host_answers() {
             max_level: 186,
         }]
     );
+}
+
+/// The caps hold a decode entry of each codec of which the host answers a profile the caps name,
+/// with those profiles' bits, the 4:2:0 formats the host answers and the codec's top level, and
+/// no sizes; High 10 and Main 4:2:2 10, which no caps bit names, add none, and a codec answered at
+/// them alone has no entry, as an arm64 guest's kext then serves no decoder of it.
+#[test]
+fn the_caps_name_each_codec_the_host_answers_a_profile_of() {
+    let offers = [
+        offer(Codec::H264, 66, 1, 8),
+        offer(Codec::H264, 100, 1, 8),
+        offer(Codec::H264, 110, 1, 10),
+        offer(Codec::Hevc, 2, 1, 10),
+        offer(Codec::Hevc, 4, 2, 10),
+    ];
+    let entry = |codec, profiles, max_level, formats| RgfxVideoCodecCaps {
+        codec,
+        direction: RGFX_VIDEO_DECODE,
+        profiles,
+        max_level,
+        formats,
+        bitstream_alignment: 1,
+        ..RgfxVideoCodecCaps::default()
+    };
+    assert_eq!(
+        caps_of(&offers),
+        [
+            entry(
+                RGFX_VIDEO_CODEC_H264,
+                RGFX_VIDEO_H264_BASELINE | RGFX_VIDEO_H264_HIGH,
+                62,
+                RGFX_VIDEO_FORMAT_NV12 | RGFX_VIDEO_FORMAT_P010
+            ),
+            entry(
+                RGFX_VIDEO_CODEC_HEVC,
+                RGFX_VIDEO_HEVC_MAIN_10,
+                186,
+                RGFX_VIDEO_FORMAT_P010
+            ),
+        ]
+    );
+    let alone = [offer(Codec::H264, 110, 1, 10), offer(Codec::Hevc, 4, 2, 10)];
+    assert_eq!(caps_of(&alone), []);
 }
 
 /// A stream of a profile, chroma format and depth the host answers is taken; one of a depth,

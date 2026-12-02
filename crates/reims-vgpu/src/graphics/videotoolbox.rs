@@ -7,8 +7,11 @@
 //!   ([`reims_vgpu_video::videotoolbox::hardware_offers`]), listed to the guest by profile
 //!   ([`VtVideo::guest_decoder_list`]) at its codec's top level, as the arms list VP9's, the
 //!   host answering no level. A stream of any other profile, depth or chroma format is declined
-//!   at its session's start ([`VtVideo::guest_declines`]). The device's video caps list nothing:
-//!   no x86-64 guest runs on a Mac host, and its video driver alone reads them.
+//!   at its session's start ([`VtVideo::guest_declines`]). The device's video caps hold a
+//!   decode entry of each codec of whose profiles the caps name the host answers one
+//!   ([`caps_of`]): an arm64 guest's kext serves its paravirtual decoders only where the caps list
+//!   a decoder of H.264 or HEVC (`rgfxVtServesDecoders`, `guest/kext/src/RgfxVtRoutes.hpp`), and
+//!   no x86-64 guest, whose video driver reads the rest of an entry, runs on a Mac host.
 //! - **A picture lands by one GPU copy.** VideoToolbox decodes into IOSurfaces of its own pool,
 //!   laid out as the guest's buffer attributes ask (`Dpba`: its format, rows aligned to 64 bytes
 //!   and planes to 256), so each plane's rows lie at the guest surface's pitch. The device's GPU
@@ -25,7 +28,11 @@
 
 use std::sync::Arc;
 
-use reims_vgpu_graphics::wire::{RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RgfxVideoCodecCaps};
+use reims_vgpu_graphics::wire::{
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RGFX_VIDEO_FORMAT_NV12,
+    RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
+    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps,
+};
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::paravirt::{self, Stream};
 use reims_vgpu_video::videotoolbox::{self as vt, Codec, Decoder, Destination, Offer};
@@ -132,10 +139,61 @@ pub(crate) fn declines(offers: &[Offer], codec: Codec, stream: &Stream) -> Optio
     })
 }
 
+/// The device's video caps of `offers` (module doc): a decode entry of each codec of which the
+/// host answers a profile the caps name (H.264's Baseline, Main and High; HEVC's Main and Main
+/// 10), those profiles' bits, the 4:2:0 formats the host answers (NV12 at 8 bits, P010 at 10) and
+/// the codec's top level, as the decoder list gives it. VideoToolbox answers no picture sizes, so
+/// an entry gives none: the paravirtual path reads an entry's sizes only for a decoder that lands
+/// parts of pictures, which this arm's do not.
+pub(crate) fn caps_of(offers: &[Offer]) -> Vec<RgfxVideoCodecCaps> {
+    let bits: [(Codec, u32, u32, &[(u8, u32)]); 2] = [
+        (
+            Codec::H264,
+            RGFX_VIDEO_CODEC_H264,
+            62,
+            &[
+                (66, RGFX_VIDEO_H264_BASELINE),
+                (77, RGFX_VIDEO_H264_MAIN),
+                (100, RGFX_VIDEO_H264_HIGH),
+            ],
+        ),
+        (
+            Codec::Hevc,
+            RGFX_VIDEO_CODEC_HEVC,
+            186,
+            &[(1, RGFX_VIDEO_HEVC_MAIN), (2, RGFX_VIDEO_HEVC_MAIN_10)],
+        ),
+    ];
+    bits.into_iter()
+        .filter_map(|(codec, number, max_level, profiles)| {
+            let of_codec = || offers.iter().filter(move |o| o.codec == codec);
+            let profiles = (profiles.iter())
+                .filter(|&&(idc, _)| of_codec().any(|o| o.profile_idc == idc))
+                .fold(0, |bits, &(_, bit)| bits | bit);
+            let format = |depth, bit| {
+                if of_codec().any(|o| o.chroma_format_idc == 1 && o.bit_depth == depth) {
+                    bit
+                } else {
+                    0
+                }
+            };
+            (profiles != 0).then(|| RgfxVideoCodecCaps {
+                codec: number,
+                direction: RGFX_VIDEO_DECODE,
+                profiles,
+                max_level,
+                formats: format(8, RGFX_VIDEO_FORMAT_NV12) | format(10, RGFX_VIDEO_FORMAT_P010),
+                bitstream_alignment: 1,
+                ..RgfxVideoCodecCaps::default()
+            })
+        })
+        .collect()
+}
+
 impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
-    /// None: no x86-64 guest runs on a Mac host (module doc).
+    /// The caps of the host's offers ([`caps_of`]).
     fn caps(&self) -> Vec<RgfxVideoCodecCaps> {
-        Vec::new()
+        caps_of(&self.offers)
     }
 
     fn session(&self, _codec: u32, _direction: u32) -> Option<Arc<dyn GraphicsVideoSession<P>>> {
