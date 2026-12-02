@@ -7108,13 +7108,19 @@ commit. Each outcome the new design allows is one of those two:
   process's commits, where under a device-wide order every process's buffer
   begun meanwhile, the compositor's among them, waited for it. A ticket
   is issued after its buffer's begin, and a buffer waits only for older
-  tickets, so the waits end. Tested by
+  tickets, so the waits end. A reset of the device ends them too: a buffer
+  answered at its doorbell whose queue the reset ended before the host took it
+  is never begun, and its ticket is given back only as the reset drops its
+  queue, after the walks begun before the reset. Tested by
   `a_buffer_sent_after_an_answer_is_committed_after_it`,
   `a_held_walk_answered_its_submitted_holds_only_its_process_s_later_commits`
-  (`graphics/tests.rs`), and the sequencer's
+  (`graphics/tests.rs`),
+  `a_reset_ends_a_walk_s_wait_for_a_buffer_answered_at_its_doorbell`
+  (`graphics/tests/reset_walks.rs`), and the sequencer's
   `a_commit_waits_only_for_the_tickets_issued_before_its_begin`,
-  `a_commit_waits_for_its_own_context_s_tickets_alone` and
-  `tickets_given_back_out_of_order_hold_through_the_oldest`.
+  `a_commit_waits_for_its_own_context_s_tickets_alone`,
+  `tickets_given_back_out_of_order_hold_through_the_oldest` and
+  `a_reset_ends_a_commit_s_wait_for_tickets_and_range_messages`.
 - **Range messages.** `BUFFER_DID_MODIFY_RANGE`, `TEXTURE_REPLACE_REGION`
   and `TEXTURE_DID_MODIFY_DATA` reach the platform's next submission. One is carried out once every ticket
   its context held when it came is given back, so a buffer answered before the

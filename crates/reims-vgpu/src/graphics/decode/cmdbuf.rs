@@ -2887,21 +2887,21 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// `CB_SUBMITTED` before its begin, and its context's range messages that came before its begin
     /// ([`super::sequencer`]); then after the buffers of its process's other queues its
     /// `COMMIT_ORDER` names ([`super::commit_order`]); as a wait of its lane's job
-    /// ([`Self::waiting`]).
+    /// ([`Self::waiting`]). A reset of the device ends each wait but the turn's
+    /// ([`super::commit_order::Cancel`]): the buffers it waits for may never be begun.
     fn wait_to_commit(&self) {
         self.waiting(|| {
             self.wait_turn();
-            let sequencer = &self.shared.sequencer;
+            let (sequencer, cancel) = (&self.shared.sequencer, &self.shared.commit_cancel);
             if let Some(mark) = self.mark.get() {
-                sequencer.wait_for(self.context, mark);
+                sequencer.wait_for(self.context, mark, cancel);
             }
             if let (Some(context), Some(Some(asked))) = (self.context, self.ranges.get()) {
-                sequencer.wait_for_ranges(context, asked);
+                sequencer.wait_for_ranges(context, asked, cancel);
             }
             let after = std::mem::take(&mut *self.commit_after.borrow_mut());
             if !after.is_empty() {
                 let own = (self.committed.borrow().as_ref()).map(|(marks, _)| Arc::clone(marks));
-                let cancel = &self.shared.commit_cancel;
                 super::commit_order::wait(&after, own.as_deref(), cancel, Until::Committed);
             }
         });
@@ -9055,7 +9055,7 @@ mod tests {
             0,
             "given back before its objects are let go of"
         );
-        sequencer.wait_for(None, after);
+        sequencer.wait_for(None, after, &dec.shared.commit_cancel);
         closed.let_go();
         assert_eq!(sequencer.out(), 0);
     }

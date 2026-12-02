@@ -229,6 +229,60 @@ fn a_reset_ends_a_walk_s_wait_for_a_buffer_its_commit_order_names() {
     platform.world().complete_all(CompleteOn::Caller);
 }
 
+/// A walk waiting at its commit, as the reset comes, for a buffer of its process's other queue
+/// answered `CB_SUBMITTED` on its doorbell's thread before the walk began (`sequencer`), whose
+/// queue the reset ended before the queue's thread took it, so that it is never begun and its
+/// ticket is given back only as the control thread's reset drops its queue, is cut short by the
+/// settle and goes on: the reset returns inside its bound, with the control thread's reset held
+#[test]
+fn a_reset_ends_a_walk_s_wait_for_a_buffer_answered_at_its_doorbell() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform, mut guest, [mut first, mut second, _]) = two_processes(&raised);
+    let world = platform.world();
+    let gate = WalkGate::in_place(&device);
+    // Queue 1's short buffer, walked on the queue's service thread and held there, and behind it
+    // one that asks for its `CB_SUBMITTED`, answered as the walk begins, before the thread takes
+    // it.
+    wait_idle(&device, first.submit_off);
+    first.publish(at(command_buffer_of(obj(1, 1), 100, &BLIT), 1));
+    first.publish(at(asking(obj(1, 1), 101), 2));
+    device.mmio_write(RGFX_REG_DOORBELL.into(), first.submit_off as u32);
+    assert!(
+        gate.reached(),
+        "queue 1's first buffer's walk did not start"
+    );
+    let walked_on = gate.taken_on().unwrap_or_default();
+    assert!(
+        walked_on.starts_with("reims-vgpu.graphics-queue-"),
+        "queue 1's first buffer walked on {walked_on:?}"
+    );
+    assert!(
+        first.has_event(),
+        "queue 1's second buffer was not answered at its doorbell"
+    );
+    // Queue 2's buffer, begun after that answer: committed only after the answered buffer.
+    second.send(&device, at(command_buffer_of(obj(1, 2), 200, &BLIT), 1));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        world.committed().is_empty(),
+        "queue 2's buffer was committed before the buffer answered before it"
+    );
+    let held = control_thread_held(&device, &platform, &mut guest, obj(2, 5));
+    let device = Arc::new(device);
+    let reset = resetting(&device);
+    // The reset has ended the queues once its settle begins: queue 1's thread, past its walk,
+    // takes nothing more.
+    assert!(
+        eventually(|| device.control.settles_begun.load(Ordering::SeqCst) == 1),
+        "the reset did not settle"
+    );
+    gate.open();
+    assert_eq!(returned_inside_the_bound(world, reset), Ok(()));
+    held.open();
+    reset_done(&device);
+    world.complete_all(CompleteOn::Caller);
+}
+
 /// A walk whose begin waits, as the reset comes, for another process's buffer its
 /// `SURFACE_ORDER` names that the host has not taken (`surface_order`, "A buffer named before the
 /// host walks it") is cut short by the settle and goes on: it is committed waiting on the GPU for
