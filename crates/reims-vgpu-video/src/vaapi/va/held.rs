@@ -14,6 +14,7 @@ pub(super) struct Held<R, S> {
     idle_cost: Option<fn(&S) -> u64>,
 }
 
+/// The most entries an idle epoch keeps, every one a context: one more, and the epoch is made.
 const IDLE_MAX_ENTRIES: usize = 16;
 const IDLE_MAX_BYTES: u64 = 64 << 20;
 
@@ -162,7 +163,7 @@ impl<R, S> Held<R, S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Asked, Held, Kept, Teardown, idle_frame_bytes};
+    use super::{Asked, Held, IDLE_MAX_ENTRIES, Kept, Teardown, idle_frame_bytes};
 
     type Counted = Held<u32, &'static str>;
 
@@ -173,6 +174,38 @@ mod tests {
         assert_eq!(idle_frame_bytes(512, 512, 0), 4 << 20);
         assert_eq!(idle_frame_bytes(u32::MAX, u32::MAX, usize::MAX), u64::MAX);
         assert_eq!(idle_frame_bytes(0, 512, 1), u64::MAX);
+    }
+
+    #[test]
+    fn an_idle_epoch_keeps_at_most_its_entries_then_makes_them_all_in_order() {
+        let mut held = Counted::new();
+        held.hold_idle(|_| 1);
+        let names: Vec<&'static str> = (0..=IDLE_MAX_ENTRIES)
+            .map(|n| &*Box::leak(format!("decoder {n}").into_boxed_str()))
+            .collect();
+        let (cap, past) = names.split_at(IDLE_MAX_ENTRIES);
+        for _ in cap {
+            held.context_made();
+        }
+        // The cap's contexts let go one after another, the last with none living: the epoch
+        // keeps them all, and one taken back and let go again is kept as well.
+        for name in cap {
+            assert_eq!(held.let_go(name), Asked::Kept);
+        }
+        assert_eq!(held.take(|name| *name == cap[0]), Some(cap[0]));
+        assert_eq!(held.let_go(cap[0]), Asked::Kept, "an epoch at its entries");
+        // One context more, let go with none living: past the cap, every entry is made, in the
+        // order let go.
+        held.context_made();
+        let Asked::Now(now) = held.let_go(past[0]) else {
+            panic!("an epoch past its entries kept")
+        };
+        let order: Vec<_> = cap[1..]
+            .iter()
+            .chain([&cap[0], &past[0]])
+            .map(|name| Kept::Context(*name))
+            .collect();
+        assert_eq!(now, order);
     }
 
     #[test]
@@ -219,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_entry_budget_flushes_the_whole_epoch_in_order() {
+    fn teardowns_held_while_a_context_lives_are_made_with_it_in_order_despite_a_cache() {
         let mut held = Counted::new();
         held.hold_idle(|_| 1);
         held.context_made();
