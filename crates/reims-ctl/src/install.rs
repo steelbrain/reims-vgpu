@@ -84,26 +84,7 @@ impl Install {
 /// The QEMU binary for `profile`.
 pub fn qemu_binary(profile: Profile) -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("REIMS_CTL_QEMU") {
-        let raw = paths::native(PathBuf::from(p));
-        let want = profile.qemu_binary();
-        if raw.is_dir() {
-            let under_bin = raw.join("bin").join(want);
-            if under_bin.is_file() {
-                return Ok(under_bin);
-            }
-            let direct = raw.join(want);
-            if direct.is_file() {
-                return Ok(direct);
-            }
-            return Ok(under_bin);
-        }
-        if raw.file_name().is_some_and(|n| n != want) {
-            let sibling = raw.with_file_name(want);
-            if sibling.is_file() {
-                return Ok(sibling);
-            }
-        }
-        return Ok(raw);
+        return Ok(paths::native(PathBuf::from(p)));
     }
     let bin = paths::qemu_root()
         .join("current")
@@ -937,24 +918,5 @@ mod tests {
         );
         assert_eq!(default_audio_backend(&v(&["none", "alsa"])), "alsa");
         assert_eq!(default_audio_backend(&v(&["none", "dbus"])), "none");
-    }
-
-    #[test]
-    fn qemu_env_resolves_sibling_and_directory_by_profile() {
-        let env = crate::testenv::Env::new("qemu-env-profile");
-        let bin = env.root.join("qemu").join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let x64 = bin.join(Profile::Q35X86_64.qemu_binary());
-        let arm = bin.join(Profile::VmappleArm64.qemu_binary());
-        std::fs::write(&x64, b"").unwrap();
-        std::fs::write(&arm, b"").unwrap();
-
-        env.set("REIMS_CTL_QEMU", &x64);
-        assert_eq!(qemu_binary(Profile::Q35X86_64).unwrap(), x64);
-        assert_eq!(qemu_binary(Profile::VmappleArm64).unwrap(), arm);
-
-        env.set("REIMS_CTL_QEMU", env.root.join("qemu"));
-        assert_eq!(qemu_binary(Profile::Q35X86_64).unwrap(), x64);
-        assert_eq!(qemu_binary(Profile::VmappleArm64).unwrap(), arm);
     }
 }
