@@ -2968,10 +2968,12 @@ open, where the AMD makes it *(class 2)*.
 
 What our stack does: the bundle records whether an encoder of a buffer is open
 (`RgfxEncoder::encoderOpen`, from an encoder's begin op to its end) and ends the process at the
-event calls with one open, in the words of the reference GPU's class, the M3's or the x86 Macs'
-(`rgfxEndAtOpenEncoder:`), before the buffer's stream reaches the host. The other calls above
-return, and the buffer's stream reaches the host with the encoder open or a second encoder begun
-inside it, which the host faults as a malformed stream (`rgfx.decode.op`).
+event calls and the commit with one open, in the words of the reference GPU's class, the M3's or
+the x86 Macs' (`rgfxEndAtOpenEncoder:`, `commit`), before the buffer's stream reaches the host;
+a parallel render encoder let go without its end so ends it at the commit. An encoder made with
+another open returns, and the buffer's stream reaches the host with the second encoder begun
+inside the first, which the host faults as a malformed stream (`rgfx.decode.op`); an encoder let
+go without its end returns, and the commit after it ends the process.
 
 ## Not measured
 

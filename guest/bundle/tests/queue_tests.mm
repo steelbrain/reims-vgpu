@@ -1372,6 +1372,20 @@ void test_an_event_call_with_an_encoder_open_ends_the_process()
 #endif
 }
 
+// A commit with an encoder of the buffer open ends the process with Metal's words, as Metal does on
+// all three GPUs for each kind (oracle_cmdbuf open_commit_*), before the buffer's stream reaches
+// the host; so does the commit after a parallel render encoder let go without its end, which Metal
+// lets go (open_release_parallel). (The stream used to reach the host with the encoder open, which
+// the host faulted at the stream's end.)
+void test_a_commit_with_an_encoder_open_ends_the_process()
+{
+	const char *words = "-[MTLIOAccelCommandBuffer validate]: failed assertion `commit command "
+	                    "buffer with uncommitted encoder'";
+	for (const char *kind : {"blit", "compute", "render", "parallel"})
+		checkDies((std::string("commit-open-") + kind).c_str(), words);
+	checkDies("release-open-parallel", words);
+}
+
 // The region's blocks, placed one after another past the floor up to `limit`, and those live.
 struct Blocks {
 	uint64_t next = RGFX_ALLOCATIONS_OFFSET;
@@ -3256,6 +3270,7 @@ void rgfxQueueTests(const char *self)
 	test_buffers_keep_what_they_name_until_completed();
 	test_enqueue_and_commit_are_once();
 	test_an_event_call_with_an_encoder_open_ends_the_process();
+	test_a_commit_with_an_encoder_open_ends_the_process();
 	test_buffers_let_go_give_their_blocks_back();
 	test_in_place_writes_retire_at_the_take();
 	test_no_copy_write_backs_land_at_the_take();

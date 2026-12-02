@@ -2324,12 +2324,20 @@ enum RgfxStage : unsigned {
 		_encoder->noteCommitted(rgfxGuestClockNs());
 	// Commit is once: a second, or a commitAndWaitUntilSubmitted after it, ends the process with
 	// Metal's words, as Metal does on the M3 Max, an AMD 5300M and an Intel 630 (measured; the
-	// Intel's assertion is its completed handler's).
+	// Intel's assertion is its completed handler's). So does a commit with an encoder of the
+	// buffer open, a blit, compute, render or parallel render encoder, on all three (measured:
+	// oracle_cmdbuf open_commit_*; docs/graphics-kext/dgpu-oracle.md, Q53), in the words of the
+	// reference GPU's class.
 	{
 		std::lock_guard<std::mutex> hold(_handlersLock);
 		if (_committed)
 			RgfxMetalAssertionFailed("-[IOGPUMetalCommandBuffer validate]",
 			                         @"commit an already committed command buffer");
+		if (_encoder->encoderOpen())
+			RgfxMetalAssertionFailed(rgfxAppleGPU(self.device)
+			                             ? "-[IOGPUMetalCommandBuffer validate]"
+			                             : "-[MTLIOAccelCommandBuffer validate]",
+			                         @"commit command buffer with uncommitted encoder");
 		_committed = YES;
 	}
 	// Not enqueued before, it is now, behind every buffer enqueued before it.
