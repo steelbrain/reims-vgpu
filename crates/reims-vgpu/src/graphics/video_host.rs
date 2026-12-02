@@ -77,6 +77,14 @@
 //!   picture is logged at `warn`, so a report at the default level shows that a guest was handed
 //!   an output the picture did not land in (a new output's zeros, which show green), and its end
 //!   counts them all.
+//! - **What each decode hands the guest** is in one of three classes, which the session knows
+//!   from its own state, with no pixel read: a picture that landed in the output; one that failed
+//!   to land, or whose decode was refused at its take (its command buffer faulted), the output
+//!   holding what it held before or the zeros of a failed landing's clear; and one that no
+//!   decode ran for (the decode answered no picture), the output holding its earlier bytes (a
+//!   new output's zeros). Each is counted per session, on its end line, and per process
+//!   ([`HANDED_LANDED_CODE`], [`HANDED_FAILED_CODE`], [`HANDED_UNDECODED_CODE`]), in the
+//!   degradation counts a report at the default level holds.
 //! - **The event** is a shared event, as the host signals it: the runtime holds a command
 //!   buffer's wait for it on the host until the value is reached.
 //! - **An end** ([`Drop`]) closes the landing thread's queue and waits up to [`TEARDOWN_WAIT`]
@@ -165,6 +173,20 @@ pub(crate) const CARRIED_CODE: &str = "video-landing-failure-carried";
 /// decoder writes the guest's format, does not make (docs/conventions.md, "Each degradation is
 /// logged once per boot, then counted").
 pub(crate) const CONVERTED_CODE: &str = "video-pictures-cpu-converted";
+
+/// The code of a decode's picture handed to the guest that landed in its output (the module
+/// docs, "What each decode hands the guest"), counted per process.
+pub(crate) const HANDED_LANDED_CODE: &str = "video-pictures-handed-landed";
+
+/// The code of a decode's picture handed to the guest that failed to land, or whose decode was
+/// refused at its take (the module docs, "What each decode hands the guest"), counted per
+/// process.
+pub(crate) const HANDED_FAILED_CODE: &str = "video-pictures-handed-failed";
+
+/// The code of a decode's picture handed to the guest that no decode ran for: the decode
+/// answered none, a picture of the stream that does not decode among them (the module docs,
+/// "What each decode hands the guest"), counted per process.
+pub(crate) const HANDED_UNDECODED_CODE: &str = "video-pictures-handed-undecoded";
 
 /// A backend's error: what it could not do, which the session logs or faults the command buffer
 /// with.
@@ -1256,6 +1278,9 @@ struct Counts {
     not_decoded: u64,
     /// Pictures that failed to land.
     failed: u64,
+    /// Decodes refused at their take, which faulted their command buffer (the module docs, "What
+    /// each decode hands the guest").
+    refused: u64,
     /// Of them, pictures whose copy into their output's device caches was not made: the platform
     /// made no blit encoder for it, or refused a staging copy ([`Stage::copy_with_caches`]).
     unmade: u64,
@@ -1431,7 +1456,23 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
         self.codec
     }
 
+    /// The decode (the module docs, "A decode"); one refused at its take, faulting its command
+    /// buffer, is counted as a picture handed the guest that failed ("What each decode hands the
+    /// guest").
     fn decode(&self, decode: &VideoDecode<'_, P>) -> RaiseResult<Decoded> {
+        let decoded = self.take(decode);
+        if decoded.is_err() {
+            self.counts.lock().refused += 1;
+            reims_vgpu_vulkan::answer::count_kind(HANDED_FAILED_CODE);
+        }
+        decoded
+    }
+}
+
+impl<P: Platform> HostVideoSession<P> {
+    /// A decode's take: its picture decoded and sent to the landing thread, or none, as
+    /// [`GraphicsVideoSession::decode`] answers it.
+    fn take(&self, decode: &VideoDecode<'_, P>) -> RaiseResult<Decoded> {
         let output = DecodeOutput::of(decode)?;
         let au = access_unit(decode)?;
         let mut state = self.state.lock();
@@ -1555,8 +1596,8 @@ impl<P: Platform> Drop for HostVideoSession<P> {
         log::info!(
             "hardware video: {name}: a session ended after {last} decodes: landed {}; {} skipped \
              ({} of them pictures of the stream that do not decode), {} failed ({} of them a copy \
-             into the caches not made), {} landed as the hardware failed them{outputs_said}\
-             {cpu_said}{to_land_said}",
+             into the caches not made), {} refused at their take, {} landed as the hardware \
+             failed them{outputs_said}{cpu_said}{to_land_said}",
             if landed.is_empty() {
                 "none".to_owned()
             } else {
@@ -1566,6 +1607,7 @@ impl<P: Platform> Drop for HostVideoSession<P> {
             counts.not_decoded,
             counts.failed,
             counts.unmade,
+            counts.refused,
             counts.landed_failed
         );
     }
@@ -1604,8 +1646,12 @@ fn land_pictures<P: Platform>(
             landed.fail();
         }
         match picture.map(|picture| land(picture, &output, &mut stage, clock, &landed)) {
-            None => counts.lock().skipped += 1,
+            None => {
+                counts.lock().skipped += 1;
+                reims_vgpu_vulkan::answer::count_kind(HANDED_UNDECODED_CODE);
+            }
             Some(Ok((way, hardware_failed, cpu))) => {
+                reims_vgpu_vulkan::answer::count_kind(HANDED_LANDED_CODE);
                 let mut counts = counts.lock();
                 if let Some(took) = cpu {
                     counts.cpu_copies += 1;
@@ -1649,6 +1695,7 @@ fn land_pictures<P: Platform>(
                          (counted as {CARRIED_CODE})"
                     );
                 }
+                reims_vgpu_vulkan::answer::count_kind(HANDED_FAILED_CODE);
                 let mut counts = counts.lock();
                 counts.failed += 1;
                 counts.unmade += u64::from(unmade);

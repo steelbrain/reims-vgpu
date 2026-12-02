@@ -210,7 +210,11 @@ repeats the ones code cites.
     decodes' (`video-landing-failure-carried`, a picture whose copy or
     draw into its output's caches failed after its command buffer
     completed at its decode, the session's next decode failing in its
-    stead), the rt
+    stead; and each picture a decode handed the guest, by its class:
+    `video-pictures-handed-landed`, one that landed in its output,
+    `video-pictures-handed-failed`, one that failed to land or whose
+    decode was refused at its take, and `video-pictures-handed-undecoded`,
+    one that no decode ran for), the rt
     platform's on Windows (`rt-d3d11-surfaces`, the surfaces over Direct3D
     11 textures it made, and `rt-refused-d3d11-surface`, those it refused),
     and the contexts' Private

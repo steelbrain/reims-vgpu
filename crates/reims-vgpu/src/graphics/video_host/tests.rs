@@ -1048,6 +1048,48 @@ fn a_failed_landing_is_signalled_and_a_refusal_spends_no_value() {
     assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
 }
 
+/// Each picture a decode hands the guest is counted in its class (the module docs, "What each
+/// decode hands the guest"), per process and per session: one that landed; one that failed to
+/// land, and one whose decode was refused at its take; and one that no decode ran for, of a
+/// decode that answered no picture and of a picture of the stream that does not decode.
+#[test]
+fn each_picture_handed_the_guest_is_counted_in_its_class() {
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let answers = vec![
+        Ok(Some(Picture::Fill(1, Arc::clone(&log)))),
+        Ok(Some(Picture::Fail)),
+        Err("a bad slice".into()),
+        Ok(None),
+        Err(picture_error("a reference frame is missing")),
+    ];
+    let s = session(&p, answers, &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let pages = buffer(&p, 16384, STORAGE_SHARED);
+    let d = || decode(&bitstream, &[], planes(&pages, &pages, 96));
+    for refused in [false, false, true, false, false] {
+        assert_eq!(s.decode(&d()).is_err(), refused);
+    }
+    assert!(event_of(&s).wait_until_signaled_value(4, 10_000));
+    let counted = |code: &str| {
+        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            .find(|(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let codes = [
+        HANDED_LANDED_CODE,
+        HANDED_FAILED_CODE,
+        HANDED_UNDECODED_CODE,
+    ];
+    assert_eq!(codes.map(counted), [1, 2, 2]);
+    let counts = s.counts.lock();
+    assert_eq!(
+        (counts.failed, counts.refused, counts.skipped),
+        (1, 1, 2),
+        "the failed landing, the refusal, the decodes of no picture"
+    );
+}
+
 /// A picture that does not land after its command buffer completed at its decode, its copy
 /// into the output's caches failed, fails the session's next decode in its stead, counted
 /// ([`CARRIED_CODE`]); the decode after that one lands as any.
