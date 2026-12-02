@@ -288,8 +288,10 @@ mod tests {
     /// a few seconds. Ignored, as it opens a window on the desktop: a harness runs it in a job
     /// with the session's `WAYLAND_DISPLAY` and `DISPLAY`, holding the device's GPU and the
     /// compositor's; with a `WAYLAND_DISPLAY` that names no compositor, the window opens through
-    /// X11, XWayland's, as on a GPU that presents to X11 alone. `REIMS_VGPU_LOG=info` logs the
-    /// answers, the choice and SDL's driver
+    /// X11, XWayland's, as on a GPU that presents to X11 alone. The harness unlocks the session
+    /// and turns its screens on first: KWin maps no X11 window while every screen is off, and
+    /// SDL's window then waits in `SDL_ShowWindow` with no frame made (docs/lessons.md).
+    /// `REIMS_VGPU_LOG=info` logs the answers, the choice and SDL's driver
     #[test]
     #[ignore = "opens a window on the host's desktop"]
     fn on_vulkan_a_window_shows_on_the_desktop() {
