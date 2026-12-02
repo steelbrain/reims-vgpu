@@ -42,6 +42,7 @@
 
 #include "RgfxGate.hpp"
 #include "RgfxGatePayload.h"
+#include "reims_graphics_wire.h"
 #include "RgfxGatePrefs.hpp"
 #include "RgfxGateVnop.hpp"
 #include "rgfx_match.h"
@@ -52,6 +53,18 @@
 namespace rgfxgate {
 
 using namespace rgfx_payload;
+
+// The errno of the install pass's first failed write, mkdir or rename, which
+// the pass's result carries (kInstallResultKey); 0 while none has failed. Only
+// the install thread writes it: the helpers that note an errno are shared with
+// the AppleGVA preference's write (RgfxGatePrefs.cpp), whose errors are not the
+// pass's.
+static int gPassErrno = 0;
+
+static void noteErrno(int err) {
+	if (err != 0 && gPassErrno == 0 && gInstalling && current_thread() == gInstallThread)
+		gPassErrno = err;
+}
 
 static void joinPath(char *out, size_t cap, const char *a, const char *b) {
 	size_t n = strlcpy(out, a, cap);
@@ -145,6 +158,7 @@ static bool ensureDir(const char *path, vfs_context_t ctx) {
 	if (nvp)
 		vnode_put(nvp);
 	vnode_put(dvp);
+	noteErrno(err);
 	return err == 0;
 }
 
@@ -192,6 +206,7 @@ static bool writeOne(const char *root, const PayloadFile *f, vfs_context_t ctx) 
 	                                    O_CREAT | O_TRUNC | O_WRONLY | O_NOFOLLOW, cmode);
 	if (err != 0)
 		graft_client_log(kClientID, "write %s failed (%d)", f->rel, err);
+	noteErrno(err);
 	return err == 0;
 }
 
@@ -395,6 +410,7 @@ bool rgfxRenameNode(const char *from, const char *to, bool swap,
 			ok = err == 0;
 			if (!ok)
 				graft_client_log(kClientID, "rename %s -> %s failed (%d)", from, to, err);
+			noteErrno(err);
 			if (ok) {
 				renameIdentity(fvp, fdvp, fleaf, tdvp, tleaf);
 				if (swap)
@@ -643,21 +659,28 @@ static void linkHevcDriver(vfs_context_t ctx) {
 }
 #endif
 
-// Records the install's outcome as RgfxGate's Graft client state
-// (GraftClient.ai.aneesiqbal.RgfxGate, "<state>: <reason>"), so a refusal is
-// visible there and never hidden behind the install-done flag, which only says
-// the pass ended. Published on arm64, whose boots read it back; a no-op on
-// x86-64, which keeps that build byte-identical.
+// Records the install's outcome: on IOResources as kInstallResultKey, `result`
+// (an RGFX_GATE_*) with the errno of the pass's first failed write in bits 8
+// to 15, which the accelerator tells the host as WindowServer opens the
+// display (GUEST_BUNDLE), so a pass that left another version's bundle in
+// place says why on the host; and on arm64 as RgfxGate's Graft client state
+// too (GraftClient.ai.aneesiqbal.RgfxGate, "<state>: <reason>"), which its
+// boots read back. A refusal is never hidden behind the install-done flag,
+// which only says the pass ended.
+static void recordInstallState(uint32_t result, const char *state, const char *reason) {
+	const uint32_t err = result == RGFX_GATE_FAILED ? static_cast<uint32_t>(gPassErrno) & 0xff : 0;
+	OSNumber *n = OSNumber::withNumber(result | err << 8, 32);
+	if (n != nullptr) {
+		IOService::publishResource(kInstallResultKey, n);
+		n->release();
+	}
 #if defined(__arm64e__)
-static inline void recordInstallState(const char *state, const char *reason) {
 	graft_client_state(kClientID, state, reason);
-}
 #else
-// A macro, not an empty inline: it drops its arguments at the preprocessor, so
-// the states and reasons compile to nothing at all and the x86-64 build is
-// byte-identical to one without this recording.
-#define recordInstallState(state, reason) ((void)0)
+	(void)state;
+	(void)reason;
 #endif
+}
 
 // Whether this build installs into a base system's Data volume (rgfx_pass.h):
 // arm64e's BaseSystem draws through Metal, x86-64's Recovery and installer do not.
@@ -668,6 +691,7 @@ static constexpr bool kInstallsInBaseSystem = false;
 #endif
 
 static void doInstall() {
+	gPassErrno = 0;
 #if defined(__arm64e__)
 	// Each pass starts with the trust answer off and turns it on only on the BaseSystem (below):
 	// the pass the watch runs once FileVault's unlock has moved the boot to the full system, with
@@ -676,7 +700,7 @@ static void doInstall() {
 #endif
 	vfs_context_t ctx = vfs_context_create(nullptr);
 	if (ctx == nullptr) {
-		recordInstallState("refused", "no VFS context for the install");
+		recordInstallState(RGFX_GATE_REFUSED, "refused", "no VFS context for the install");
 		return;
 	}
 
@@ -687,7 +711,7 @@ static void doInstall() {
 	if (vnode_lookup("/System/Installation", 0, &inst, ctx) == 0) {
 		vnode_put(inst);
 		if (rgfx_pass_kind(true, kInstallsInBaseSystem) == kRgfxPassSkip) {
-			recordInstallState("skipped", "installer or Recovery environment");
+			recordInstallState(RGFX_GATE_SKIPPED, "skipped", "installer or Recovery environment");
 			vfs_context_rele(ctx);
 			return;
 		}
@@ -703,7 +727,7 @@ static void doInstall() {
 		}
 		if (!writable) {
 			graft_client_log(kClientID, "BaseSystem: its Data volume is read-only; no install");
-			recordInstallState("skipped", "the BaseSystem's Data volume is read-only");
+			recordInstallState(RGFX_GATE_SKIPPED, "skipped", "the BaseSystem's Data volume is read-only");
 			vfs_context_rele(ctx);
 			return;
 		}
@@ -732,7 +756,7 @@ static void doInstall() {
 			vnode_put(root);
 		if (!ready) {
 			graft_client_log(kClientID, "vnode op vector unverified (%s); no install", why);
-			recordInstallState("refused", why);
+			recordInstallState(RGFX_GATE_REFUSED, "refused", why);
 			vfs_context_rele(ctx);
 			return;
 		}
@@ -750,7 +774,7 @@ static void doInstall() {
 		gInstallThread = nullptr;
 #endif
 		graft_client_log(kClientID, "bundle current and tagged; no install");
-		recordInstallState("present", "bundle already installed and tagged");
+		recordInstallState(RGFX_GATE_PRESENT, "present", "bundle already installed and tagged");
 		vfs_context_rele(ctx);
 		return;
 	}
@@ -783,11 +807,12 @@ static void doInstall() {
 	graft_client_log(kClientID, "bundle %s %s", needWrite ? "install" : "tag",
 	       ok ? "complete" : "FAILED");
 	if (ok)
-		recordInstallState(needWrite ? "installed" : "tagged",
+		recordInstallState(needWrite ? RGFX_GATE_INSTALLED : RGFX_GATE_TAGGED,
+		                   needWrite ? "installed" : "tagged",
 		                   needWrite ? "wrote the bundle to /Library/GPUBundles and tagged it"
 		                             : "tagged the current bundle in place");
 	else
-		recordInstallState("failed", "the bundle write did not complete");
+		recordInstallState(RGFX_GATE_FAILED, "failed", "the bundle write did not complete");
 }
 
 // Publishes the install pass on IOResources (RgfxGate.hpp): `done` false while
@@ -956,7 +981,7 @@ static void installEntry(void *, wait_result_t) {
 		doInstall();
 	else {
 		graft_client_log(kClientID, "Data volume never appeared; no install");
-		recordInstallState("refused", "Data volume never mounted");
+		recordInstallState(RGFX_GATE_NO_DATA_VOLUME, "refused", "Data volume never mounted");
 	}
 #if defined(__arm64e__)
 	if (watch)
@@ -976,13 +1001,15 @@ static void installEntry(void *, wait_result_t) {
 
 void startInstaller() {
 	publishPass(false);
-	recordInstallState("pending", "install thread starting");
+#if defined(__arm64e__)
+	graft_client_state(kClientID, "pending", "install thread starting");
+#endif
 	thread_t t = nullptr;
 	if (kernel_thread_start(installEntry, nullptr, &t) == KERN_SUCCESS)
 		thread_deallocate(t);
 	else {
 		graft_client_log(kClientID, "could not start install thread");
-		recordInstallState("refused", "could not start the install thread");
+		recordInstallState(RGFX_GATE_REFUSED, "refused", "could not start the install thread");
 		publishPass(true);
 	}
 }

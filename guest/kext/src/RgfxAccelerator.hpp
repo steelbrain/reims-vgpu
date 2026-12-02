@@ -758,6 +758,12 @@ private:
 	void teardown();
 	// Starts the bundle's check (settleBundle); false where it cannot.
 	bool watchBundle();
+	// Tells the host, once a boot, what the settling connection found of the bundle (GUEST_BUNDLE,
+	// design.md, "The guest's bundle, told to the host"): `found`, an RGFX_GUEST_BUNDLE_*, the
+	// wire version another version's bundle's marker names, `version` (0 for none), and
+	// RgfxGate's pass, `pass`, an RgfxGatePass (RgfxBundlePaths.hpp), with the number its pass
+	// published.
+	void tellBundle(uint32_t found, unsigned version, unsigned pass);
 	// Names the GPU's PCI provider GFX0, as AMD Macs do, so AppleGVA's video routing finds it
 	// (its definition says what breaks without it); a no-op where another device is named GFX0.
 	void nameProviderForVideo();
