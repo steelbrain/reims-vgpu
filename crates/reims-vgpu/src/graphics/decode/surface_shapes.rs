@@ -1495,17 +1495,24 @@ mod tests {
         assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
     }
 
-    /// A shape whose fill the platform refuses owes it still: the next use that names the block
-    /// fills it, and the refusal is counted under its own code
+    /// A shape whose fill the platform refuses owes it still: the command buffer whose begin
+    /// asked the fill fails with Metal's internal error, not OutOfMemory, as nothing ran short
+    /// of memory; the next use that names the block fills it, and the refusal is counted under
+    /// its own code
     #[test]
     fn a_shape_whose_fill_the_platform_refuses_owes_it_still() {
+        use reims_vgpu_vulkan::core::testkit::impls::command::{FAIL_INTERNAL, FAIL_OUT_OF_MEMORY};
         let mut r = shaped();
         let pages = pages_id(&r);
         texture(&mut r, 21, 80, (32, 8));
         r.p.script().push(FILL, Step::Nil);
         let before = counted("surface-copy-refused");
+        let mark = r.p.call_log().mark();
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 2, false)]);
         assert_eq!(counted("surface-copy-refused"), before + 1);
+        let calls = r.p.call_log().since(mark);
+        let failed = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
+        assert_eq!((failed(FAIL_INTERNAL), failed(FAIL_OUT_OF_MEMORY)), (1, 0));
         r.p.world().complete_all(CompleteOn::Caller);
         let mark = r.p.call_log().mark();
         use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 2, false)]);
@@ -1516,12 +1523,13 @@ mod tests {
     }
 
     /// A write through one shape whose copy into its plane's other shape the platform refuses
-    /// fails its command buffer, as one whose buffer the platform refused its memory does, and
-    /// the other shape takes nothing of the buffer's older bytes; the refusal is counted under its
-    /// own code
+    /// fails its command buffer, as one whose buffer the platform refused its memory does, but
+    /// with Metal's internal error, not OutOfMemory, as nothing ran short of memory; the other
+    /// shape takes nothing of the buffer's older bytes, and the refusal is counted under its own
+    /// code
     #[test]
     fn a_writes_copy_into_its_planes_other_shape_the_platform_refuses_fails_its_buffer() {
-        use reims_vgpu_vulkan::core::testkit::impls::command::FAIL_OUT_OF_MEMORY;
+        use reims_vgpu_vulkan::core::testkit::impls::command::{FAIL_INTERNAL, FAIL_OUT_OF_MEMORY};
         let (mut r, _) = placing_deferred();
         let a = texture_image(&mut r, 21, 80, (32, 8));
         let b = texture_image(&mut r, 22, 80, (16, 4));
@@ -1536,9 +1544,56 @@ mod tests {
         assert!(calls.iter().any(|c| c.sel == TO_BUFFER), "asked");
         let (_, into) = overlaps(&calls, &[a, b]);
         assert!(into.is_empty(), "B takes nothing");
-        let failed = calls.iter().filter(|c| c.sel == FAIL_OUT_OF_MEMORY).count();
-        assert_eq!(failed, 1);
+        let failed = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
+        assert_eq!((failed(FAIL_INTERNAL), failed(FAIL_OUT_OF_MEMORY)), (1, 0));
         assert_eq!(counted("surface-copy-refused"), before + 1);
+    }
+
+    /// A blit encoder's write through one shape whose writers' fence update, at the encoder's
+    /// end, the platform refuses fails its command buffer with Metal's internal error, not
+    /// OutOfMemory: rule 1's copy after it could not wait for the write. Counted under its own
+    /// code
+    #[test]
+    fn a_blit_writes_refused_fence_update_fails_its_buffer_internal() {
+        use reims_vgpu_vulkan::core::testkit::impls::command::{FAIL_INTERNAL, FAIL_OUT_OF_MEMORY};
+        let mut r = shaped();
+        texture_image(&mut r, 21, 80, (32, 8));
+        texture_image(&mut r, 22, 80, (16, 4));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        r.p.script().push("updateFence:", Step::Nil);
+        let before = counted("surface-fence-refused");
+        let mark = r.p.call_log().mark();
+        write(&mut r, 0x101, 21, (32, 8));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let calls = r.p.call_log().since(mark);
+        assert!(calls.iter().any(|c| c.sel == "updateFence:"), "asked");
+        let failed = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
+        assert_eq!((failed(FAIL_INTERNAL), failed(FAIL_OUT_OF_MEMORY)), (1, 0));
+        assert_eq!(counted("surface-fence-refused"), before + 1);
+    }
+
+    /// A compute encoder's write through one shape whose writers' fence update, at the encoder's
+    /// end, the platform refuses fails its command buffer with Metal's internal error, as a blit
+    /// encoder's does ([`a_blit_writes_refused_fence_update_fails_its_buffer_internal`])
+    #[test]
+    fn a_compute_writes_refused_fence_update_fails_its_buffer_internal() {
+        use reims_vgpu_vulkan::core::testkit::impls::command::{FAIL_INTERNAL, FAIL_OUT_OF_MEMORY};
+        let mut r = shaped();
+        compute_pipeline(&mut r, 31);
+        writable_image(&mut r, 25);
+        texture_image(&mut r, 22, 80, (16, 4));
+        r.p.world().complete_all(CompleteOn::Caller);
+        r.p.script().push("updateFence:", Step::Nil);
+        let before = counted("surface-fence-refused");
+        let mark = r.p.call_log().mark();
+        computes(&mut r, 0x100, &[bind_pipeline(31), bind_texture(25, 0)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        let calls = r.p.call_log().since(mark);
+        assert!(calls.iter().any(|c| c.sel == "updateFence:"), "asked");
+        let failed = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
+        assert_eq!((failed(FAIL_INTERNAL), failed(FAIL_OUT_OF_MEMORY)), (1, 0));
+        assert_eq!(counted("surface-fence-refused"), before + 1);
     }
 
     /// A buffer-to-buffer copy (`copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:`).
@@ -1695,7 +1750,9 @@ mod tests {
 
     /// Where the platform refuses a shaped cache's buffer its memory, nothing is copied through
     /// the buffer, and the command buffer whose begin's fill found it refused fails with Metal's
-    /// `MTLCommandBufferErrorOutOfMemory`, once: here a new shape's fill over a dirty shape, as
+    /// `MTLCommandBufferErrorOutOfMemory`, once, not with the internal error a refused copy
+    /// takes ([`a_shape_whose_fill_the_platform_refuses_owes_it_still`]): here a new shape's
+    /// fill over a dirty shape, as
     /// the cache's first fill went straight into the shapes and asked for no memory. A command
     /// that names the buffer is dropped so too
     /// ([`a_refused_cache_buffer_drops_the_command_naming_it_and_copies_nothing`])
@@ -1720,6 +1777,11 @@ mod tests {
         assert_eq!(
             calls.iter().filter(|c| c.sel == FAIL_OUT_OF_MEMORY).count(),
             1
+        );
+        let internal = reims_vgpu_vulkan::core::testkit::impls::command::FAIL_INTERNAL;
+        assert!(
+            !calls.iter().any(|c| c.sel == internal),
+            "the memory's kind alone"
         );
         let id = |a: &Arg| a.as_obj().map_or(0, |o| o.0);
         let through = |c: &&Call| {

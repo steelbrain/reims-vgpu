@@ -171,7 +171,7 @@ use super::sequencer::Ticket;
 use super::shares::FanOut;
 use super::split::{Estimate, PACE_WAIT_MOST, Parts, Progress, QueueRate, SplitHold};
 use super::surface_cache::shapes::ShapeRef;
-use super::surface_cache::{Reach, Uses};
+use super::surface_cache::{FENCE_REFUSED, Failure, Reach, Uses};
 use super::surface_order::{AheadEntry, BEGIN_WAIT_LOGGED, Marks, Signalled};
 use super::tables::{FOUND_A_HOLD, QueueCounts};
 use super::{
@@ -779,9 +779,8 @@ struct Walked<P: Platform> {
     /// The blocks whose caches' buffers the walk named an object over
     /// ([`GraphicsDecoder::note_over_cache`]).
     over: Vec<u64>,
-    /// Whether the platform refused a cache's buffer its memory at a use the walk made
-    /// ([`GraphicsDecoder::out_of_memory`]).
-    out_of_memory: bool,
+    /// How what the host did for the walk fails the command buffer ([`GraphicsDecoder::failed`]).
+    failure: Failure,
     /// The first compute and render pipeline states its encoders set, 0 for none
     /// ([`GraphicsDecoder::pipeline_set`]).
     firsts: (u64, u64),
@@ -903,10 +902,9 @@ pub(crate) struct Begun<P: Platform> {
     in_flight: InFlight,
     /// Its count among the users of the device caches it uses, until its commit.
     uses: Option<Uses<P>>,
-    /// A fill of a device cache its begin made found the platform refused the cache's buffer its
-    /// memory: it fails with Metal's `MTLCommandBufferErrorOutOfMemory`
-    /// ([`GraphicsDecoder::out_of_memory`]).
-    out_of_memory: bool,
+    /// How a fill or a copy of a device cache its begin made fails it
+    /// ([`super::surface_cache::Begin::failure`], [`GraphicsDecoder::failed`]).
+    failure: Failure,
     /// It holds `SURFACE_ORDER`: it signals its queue's surface timeline as it ends.
     order: bool,
     /// Its queue's marks in the surface order.
@@ -2278,7 +2276,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let super::surface_cache::Begin {
             waits: fill_waits,
             follows,
-            out_of_memory,
+            failure,
             mut uses,
         } = (self.surface_caches).before_answering(
             device,
@@ -2337,7 +2335,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             cb,
             in_flight,
             uses,
-            out_of_memory,
+            failure,
             order: take.order.is_some(),
             marks: Arc::clone(&counts.order),
             waits_for_order,
@@ -2392,7 +2390,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             cb,
             in_flight,
             uses,
-            out_of_memory,
+            failure,
             order,
             marks,
             waits_for_order,
@@ -2573,10 +2571,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         // A cache's buffer the platform refused its memory at a use the walk made, or at a fill
         // its begin made, fails the buffer, its last part's error its own, as Metal's fails with
-        // `MTLCommandBufferErrorOutOfMemory` ([`GraphicsDecoder::out_of_memory`]).
-        if self.out_of_memory.take() | out_of_memory {
-            cb.fail_out_of_memory();
-        }
+        // `MTLCommandBufferErrorOutOfMemory`; a command the host added for itself that the
+        // platform refused fails it with `MTLCommandBufferErrorInternal`
+        // ([`GraphicsDecoder::failed`]).
+        self.failed.take().max(failure).fail::<P>(&cb);
         self.name_firsts();
         let commit = || {
             if let Some(submission) = submission {
@@ -3346,7 +3344,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.laid_written.borrow_mut().clear();
         self.shapes_written.borrow_mut().clear();
         self.over_caches.borrow_mut().clear();
-        self.out_of_memory.set(false);
+        self.failed.set(Failure::None);
         self.encoder_shapes.borrow_mut().clear();
         self.slot_shapes.borrow_mut().clear();
         self.slot_pipeline.set(0);
@@ -3560,7 +3558,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 written: std::mem::take(&mut *self.laid_written.borrow_mut()),
                 shapes: std::mem::take(&mut *self.shapes_written.borrow_mut()),
                 over: std::mem::take(&mut *self.over_caches.borrow_mut()),
-                out_of_memory: self.out_of_memory.take(),
+                failure: self.failed.take(),
                 firsts: self.firsts.take(),
                 began: began.saturating_duration_since(deal.handed),
                 walk,
@@ -3613,7 +3611,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 written: std::mem::take(&mut *self.laid_written.borrow_mut()),
                 shapes: std::mem::take(&mut *self.shapes_written.borrow_mut()),
                 over: std::mem::take(&mut *self.over_caches.borrow_mut()),
-                out_of_memory: self.out_of_memory.take(),
+                failure: self.failed.take(),
                 firsts: self.firsts.take(),
                 began: began.saturating_duration_since(handed),
                 walk: clock.now_mono().saturating_duration_since(began),
@@ -3699,7 +3697,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 written,
                 shapes,
                 over,
-                out_of_memory,
+                failure,
                 firsts: (compute, render),
                 began,
                 walk,
@@ -3708,9 +3706,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 return Ok(Err(e));
             }
             deal.next = j + 1;
-            if out_of_memory {
-                self.out_of_memory.set(true);
-            }
+            self.fail(failure);
             // Its firsts follow those of the chunks before it, before any of it is committed.
             if let Some(names) = self.work_names.borrow().as_ref() {
                 names.note_firsts(compute, render);
@@ -3889,6 +3885,25 @@ impl<P: Platform> GraphicsDecoder<P> {
         view.find_all(ids[..n].iter().copied());
     }
 
+    /// The platform's answer to the writers' fence update the walk added at a guest encoder's end
+    /// ([`Self::laid_writes_fence`]): refused, the host's copies of the encoder's writes after it
+    /// cannot wait for them, so the command buffer fails with the internal error, counted
+    /// ([`FENCE_REFUSED`], the process's first logged; `surface_cache`'s module doc, "Refused
+    /// copies").
+    fn fence_updated(&self, updated: Encoded) {
+        if updated.recorded() {
+            return;
+        }
+        self.fail(Failure::Internal);
+        reims_vgpu_vulkan::answer::count_kind(FENCE_REFUSED);
+        // Once per boot; later ones at debug, counted (`core::logging`).
+        log::warn!(
+            target: "reims_vgpu::graphics", kind:% = FENCE_REFUSED;
+            "the platform refused the writers' fence update at a guest encoder's end, which the \
+             host's copies of its writes wait for: the command buffer fails ({FENCE_REFUSED})"
+        );
+    }
+
     /// The writers' fence ([`super::surface_cache::Caches::writes_fence`]) where the encoder being
     /// walked noted a use that may write a laid-out cache or its wide home ([`Self::note_laid`]),
     /// or a shape whose plane has another ([`Self::note_shape`]), for it to update as it ends;
@@ -3911,7 +3926,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ([`super::surface_cache::Caches::reconcile`]), so it reads the write through either, as
     /// the Macs' next encoders read it (docs/graphics-kext/dgpu-oracle.md, Q37). An encoder that
     /// wrote both sides of a block keeps the home's writes in the texels both hold. A copy the
-    /// platform refused a command of fails the command buffer, as a refused memory does
+    /// platform refused a command of fails the command buffer with the internal error
     /// (`surface_cache`'s module doc, "Refused copies").
     fn reconcile_laid(&self, cb: &P::CommandBuffer) -> RaiseResult<()> {
         let uses = std::mem::take(&mut *self.laid_uses.borrow_mut());
@@ -3939,9 +3954,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.laid_written
             .borrow_mut()
             .extend(written.iter().map(|&(block, _)| block));
-        if self.surface_caches.reconcile(cb, &written)? {
-            self.out_of_memory.set(true);
-        }
+        self.fail(self.surface_caches.reconcile(cb, &written)?);
         Ok(())
     }
 
@@ -3956,9 +3969,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         if written.is_empty() {
             return Ok(());
         }
-        if self.surface_caches.reconcile_shapes(cb, &written)? {
-            self.out_of_memory.set(true);
-        }
+        self.fail(self.surface_caches.reconcile_shapes(cb, &written)?);
         Ok(())
     }
 
@@ -4274,26 +4285,21 @@ impl<P: Platform> GraphicsDecoder<P> {
                 match encoder.take() {
                     Some(OpenEncoder::Render(enc, _)) => {
                         if let Some(fence) = fence {
-                            enc.encode(
-                                ON,
-                                RenderCmd::UpdateFence {
-                                    fence,
-                                    stages: RENDER_STAGE_FRAGMENT,
-                                },
-                            )?
-                            .go_on();
+                            let stages = RENDER_STAGE_FRAGMENT;
+                            let update = RenderCmd::UpdateFence { fence, stages };
+                            self.fence_updated(enc.encode(ON, update)?);
                         }
                         enc.encode(ON, RenderCmd::EndEncoding)?.go_on();
                     }
                     Some(OpenEncoder::Compute(enc, _)) => {
                         if let Some(fence) = fence {
-                            enc.encode(ON, ComputeCmd::UpdateFence { fence })?;
+                            self.fence_updated(enc.update_fence(ON, fence)?);
                         }
                         enc.encode(ON, ComputeCmd::EndEncoding)?;
                     }
                     Some(OpenEncoder::Blit(enc)) => {
                         if let Some(fence) = fence {
-                            enc.encode(ON, BlitCmd::UpdateFence { fence })?.go_on();
+                            self.fence_updated(enc.encode(ON, BlitCmd::UpdateFence { fence })?);
                         }
                         enc.encode(ON, BlitCmd::EndEncoding)?.go_on();
                     }

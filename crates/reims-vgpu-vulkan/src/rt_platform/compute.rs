@@ -82,7 +82,7 @@ use crate::core::platform::blit::ResourceRef;
 use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
 use crate::core::platform::stage::{Refused, StageFills, held};
 use crate::core::platform::types::{MtlSize, NsRange};
-use crate::core::platform::{Handle, ObjId, Platform};
+use crate::core::platform::{Encoded, Handle, ObjId, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
 
@@ -553,35 +553,65 @@ pub(super) fn note_declared(
     }
 }
 
+impl RtObj<RtComputeEncoder> {
+    /// `cmd` on rt's encoder (the module's docs); `endEncoding` ends rt's encoder. Whether rt
+    /// recorded it: refused where it stopped, at Metal's refusal, an unbuilt piece or rt's own,
+    /// each counted ([`report`]).
+    fn send(&self, cmd: ComputeCmd<'_, RtPlatform>) -> Encoded {
+        let sel = cmd.selector();
+        let ending = matches!(cmd, ComputeCmd::EndEncoding);
+        let dispatch = dispatches(&cmd);
+        note_copies(self.kept.copies(), &cmd);
+        let mut open = self.open.lock();
+        if let Some(names) = open.naming.names() {
+            note_names(names, &cmd);
+        }
+        let stopped = self.command(&mut open, cmd).err();
+        let functions = match (&stopped, &open.kernel) {
+            (Some(Stop::Rt(_) | Stop::Unbuilt(_)), Some(kernel)) if dispatch => {
+                vec![("kernel", kernel.clone())]
+            }
+            _ => Vec::new(),
+        };
+        if ending && let Some(e) = open.rt.take() {
+            e.end_encoding();
+            self.mark.end();
+            open.naming.end();
+        }
+        drop(open);
+        let encoded = match stopped {
+            None => Encoded::RECORDED,
+            Some(_) => Encoded::REFUSED,
+        };
+        naming_functions(functions, || report(sel, stopped));
+        encoded
+    }
+}
+
 impl ComputeEncoder<RtPlatform> for RtObj<RtComputeEncoder> {
-    /// rt's command (the module's docs); `endEncoding` ends rt's encoder.
+    /// rt's command ([`Self::send`]), whose refusal it answers nothing of.
     fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, RtPlatform>) -> RaiseResult<()> {
         let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
             let _ = on;
-            let sel = cmd.selector();
-            let ending = matches!(cmd, ComputeCmd::EndEncoding);
-            let dispatch = dispatches(&cmd);
-            note_copies(self.kept.copies(), &cmd);
-            let mut open = self.open.lock();
-            if let Some(names) = open.naming.names() {
-                note_names(names, &cmd);
-            }
-            let stopped = self.command(&mut open, cmd).err();
-            let functions = match (&stopped, &open.kernel) {
-                (Some(Stop::Rt(_) | Stop::Unbuilt(_)), Some(kernel)) if dispatch => {
-                    vec![("kernel", kernel.clone())]
-                }
-                _ => Vec::new(),
-            };
-            if ending && let Some(e) = open.rt.take() {
-                e.end_encoding();
-                self.mark.end();
-                open.naming.end();
-            }
-            drop(open);
-            naming_functions(functions, || report(sel, stopped));
+            self.send(cmd).go_on();
             Ok(())
+        });
+        crate::recorder::rec_done!(recorded_call, recorded_answer);
+        recorded_answer
+    }
+
+    /// rt's `updateFence:` ([`Self::send`]), answering whether rt recorded it.
+    fn update_fence(
+        &self,
+        on: OnFault,
+        fence: &<RtPlatform as Platform>::Fence,
+    ) -> RaiseResult<Encoded> {
+        let cmd = ComputeCmd::UpdateFence { fence };
+        let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
+        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
+            let _ = on;
+            Ok(self.send(cmd))
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer

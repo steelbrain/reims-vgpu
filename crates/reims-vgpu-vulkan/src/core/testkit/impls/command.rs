@@ -37,6 +37,9 @@ impl CommandQueue<FakePlatform> for Fk<kind::CommandQueue> {
 /// names it.
 pub const FAIL_OUT_OF_MEMORY: &str = "failOutOfMemory";
 
+/// The name the fake logs [`CommandBuffer::fail_internal`] under: no selector of Metal's names it.
+pub const FAIL_INTERNAL: &str = "failInternal";
+
 /// `to`, a command buffer made from `from` (`split`, `part`), keeps the names of `from`'s work, as
 /// the Vulkan platform's parts do ([`CommandBuffer::names_work`]).
 fn names_on(from: &Fk<kind::CommandBuffer>, to: &Fk<kind::CommandBuffer>) {
@@ -242,6 +245,12 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
     /// the buffer as it scripts.
     fn fail_out_of_memory(&self) {
         self.set_logged(FAIL_OUT_OF_MEMORY, vec![]);
+    }
+
+    /// Logged under [`FAIL_INTERNAL`], as no selector of Metal's names it; the test completes the
+    /// buffer as it scripts.
+    fn fail_internal(&self) {
+        self.set_logged(FAIL_INTERNAL, vec![]);
     }
 
     /// Not logged, as no selector of Metal's names it and it changes nothing the buffer does:

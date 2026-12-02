@@ -452,8 +452,14 @@
 //!   the pages' older bytes; a release's is logged. An early copy refused is not made, its
 //!   command buffer not committed. A fill, or a copy into a wide home, refused at a command
 //!   buffer's begin, and a write's copy into another shape or a copy between a cache and its
-//!   home refused at its encoder's end, fails the command buffer as a refused memory does
-//!   ("Deferred memory"). A cache's zeros refused leave it unmade, as where the platform makes
+//!   home refused at its encoder's end, fails the command buffer, as a refused memory does
+//!   ("Deferred memory"), but with Metal's `MTLCommandBufferErrorInternal`, not
+//!   `OutOfMemory`, which an app may answer by letting go of caches of its own, and nothing ran
+//!   short of memory ([`Failure`]). The platform's refusal of a command does not say why it
+//!   refused, nor does a copy that made no view or piece, so every refused copy answers the
+//!   internal error; `OutOfMemory` stays the memory's alone. So does a writers' fence update
+//!   at a guest encoder's end that the platform refused, which those copies wait for
+//!   ([`FENCE_REFUSED`]): unordered, they would read the encoder's writes too early. A cache's zeros refused leave it unmade, as where the platform makes
 //!   no encoder for them, and the host's video's zeros owed. The host tries none again of its
 //!   own: the next use, download or release that needs the copy makes it. The guest's own
 //!   commands are no such copies: one the platform refused is dropped, and its command buffer
@@ -1459,6 +1465,38 @@ fn copy_refused_raise() -> Raise {
 pub(crate) fn fold(whole: &mut Encoded, encoded: Encoded) {
     if !encoded.recorded() {
         *whole = Encoded::REFUSED;
+    }
+}
+
+/// The degradation code of a writers' fence update at a guest encoder's end that the platform
+/// refused (`super::cmdbuf`'s `ENCODER_END`): the host's copies of the encoder's writes after it
+/// (rule 1's, and those between a cache and its wide home) could not wait for them, so its
+/// command buffer fails (the module doc, "Refused copies"; docs/conventions.md). Counted at each
+/// refusal.
+pub(crate) const FENCE_REFUSED: &str = "surface-fence-refused";
+
+/// How a guest's command buffer fails for what the host did for it, by the platform's refusal's
+/// kind: not; with Metal's `MTLCommandBufferErrorInternal` where it refused a command the host
+/// added for itself, a copy of the caches' or a writers' fence update (the module doc, "Refused
+/// copies"); with `MTLCommandBufferErrorOutOfMemory` where it refused a cache's buffer its memory
+/// ("Deferred memory"), which an app may answer by letting go of its own caches. Where both, the
+/// memory's: the greater.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Failure {
+    #[default]
+    None,
+    Internal,
+    OutOfMemory,
+}
+
+impl Failure {
+    /// Fails `cb` so, before its commit; nothing for [`Failure::None`].
+    pub(crate) fn fail<P: Platform>(self, cb: &P::CommandBuffer) {
+        match self {
+            Failure::None => {}
+            Failure::Internal => cb.fail_internal(),
+            Failure::OutOfMemory => cb.fail_out_of_memory(),
+        }
     }
 }
 
@@ -2657,11 +2695,11 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// The threads that move a staged download's bytes into its pages and land it
     /// ([`INTO_PAGES_THREADS`]), a block's in the order their command buffers completed.
     lands_out: Arc<Worker>,
-    /// A fill since it was last taken found the platform refused a cache's buffer its memory
-    /// ([`Self::fill`], [`Self::fill_shapes`]), or a command of the fill or of a copy into a
-    /// wide home ([`Self::home_in`], the module doc, "Refused copies"): a begin's fails its
-    /// command buffer ([`Begin::out_of_memory`]).
-    memory_refused: bool,
+    /// How a fill since it was last taken failed its command buffer: the platform refused a
+    /// cache's buffer its memory ([`Self::fill`], [`Self::fill_shapes`]), or a command of the
+    /// fill or of a copy into a wide home ([`Self::home_in`], the module doc, "Refused copies").
+    /// A begin's fails its command buffer so ([`Begin::failure`]).
+    failed: Failure,
     /// The command buffers finished that used a cache and wait on the GPU for a buffer of another
     /// queue that had not finished then, each as the cache's users name it: by its queue and the
     /// value of its end event. Those finished since are let go of as another is kept
@@ -2987,7 +3025,7 @@ impl<P: Platform> SurfaceCaches<P> {
             left_over: HashMap::default(),
             let_go: Vec::new(),
             lands_out: Arc::new(Worker::new(INTO_PAGES_THREADS)),
-            memory_refused: false,
+            failed: Failure::None,
             held: Vec::new(),
             asker: None,
         }
@@ -4355,7 +4393,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 if let Some(home) = cache.wide.as_mut() {
                     home.stale = true;
                 }
-                self.memory_refused = true;
+                self.failed = self.failed.max(Failure::Internal);
                 copy_refused(format_args!(
                     "the IOSurface block at {block:#x}: a copy of its cache into its wide home"
                 ));
@@ -4369,20 +4407,20 @@ impl<P: Platform> SurfaceCaches<P> {
     /// through the textures over its wide home (`from_home`) or over its cache: the side it
     /// wrote is copied into the other in `cb`, its texel rows alone, so the encoders after it
     /// read the write through either, as Metal's do (the module doc, "Wider than the plane").
-    /// Nothing where the block has no wide home. Whether the platform refused the copy, which
-    /// fails the command buffer (the module doc, "Refused copies"): a home it was to copy into
-    /// lacks the cache's texels still.
+    /// Nothing where the block has no wide home. How the command buffer fails: with the
+    /// internal error where the platform refused the copy (the module doc, "Refused copies"),
+    /// a home it was to copy into lacking the cache's texels still.
     pub(crate) fn reconcile(
         &mut self,
         cb: &P::CommandBuffer,
         block: u64,
         from_home: bool,
-    ) -> RaiseResult<bool> {
+    ) -> RaiseResult<Failure> {
         let Some(cache) = self.by_block.get_mut(&block) else {
-            return Ok(false);
+            return Ok(Failure::None);
         };
         let Some(home) = cache.wide.as_mut() else {
-            return Ok(false);
+            return Ok(Failure::None);
         };
         home.stale = false;
         let way = if from_home { Way::In } else { Way::Out };
@@ -4395,11 +4433,11 @@ impl<P: Platform> SurfaceCaches<P> {
                 copy_refused(format_args!(
                     "the IOSurface block at {block:#x}: a copy between its cache and its wide home"
                 ));
-                return Ok(true);
+                return Ok(Failure::Internal);
             }
             None => {}
         }
-        Ok(false)
+        Ok(Failure::None)
     }
 
     /// The fence an encoder that may have written a laid-out cache or its wide home updates as it
@@ -4564,7 +4602,7 @@ impl<P: Platform> SurfaceCaches<P> {
         cb: &P::CommandBuffer,
         block: u64,
         written: &[u64],
-        refused: &mut bool,
+        failed: &mut Failure,
     ) -> RaiseResult<Vec<P::Texture>> {
         let since = self.dirty_since(block);
         let Some(cache) = self.by_block.get_mut(&block) else {
@@ -4608,11 +4646,11 @@ impl<P: Platform> SurfaceCaches<P> {
                 .collect();
             let into: Vec<u64> = (others.iter()).filter(|o| o.1).map(|o| o.0).collect();
             // The source's overlap goes into the buffer on the way: within its extent. Where the
-            // platform refuses the buffer's memory, no copy is made, and `refused` fails the
-            // command buffer (the module doc, "Deferred memory"); so it does where the platform
-            // refuses a command of the copy ("Refused copies").
+            // platform refuses the buffer's memory, no copy is made, and `failed` fails the
+            // command buffer with OutOfMemory (the module doc, "Deferred memory"); where it
+            // refuses a command of the copy, with the internal error ("Refused copies").
             if !into.is_empty() && !cache.copy_through(MemoryFor::Reconcile) {
-                *refused = true;
+                *failed = Failure::OutOfMemory;
             } else {
                 if !into.is_empty() {
                     cache.changed.add(key.span());
@@ -4626,7 +4664,7 @@ impl<P: Platform> SurfaceCaches<P> {
                     &mut self.counts.shapes,
                 )?;
                 if !copied.recorded() {
-                    *refused = true;
+                    *failed = (*failed).max(Failure::Internal);
                     copy_refused(format_args!(
                         "the IOSurface block at {block:#x}: a write's copy into the other shapes \
                          of its plane"
@@ -5678,7 +5716,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 return true;
             }
             let made = cache.copy_through(MemoryFor::Fill);
-            self.memory_refused |= !made;
+            if !made {
+                self.failed = Failure::OutOfMemory;
+            }
             made
         }) else {
             return Ok(None);
@@ -5756,7 +5796,7 @@ impl<P: Platform> SurfaceCaches<P> {
             }
         }
         if !whole.recorded() {
-            self.memory_refused = true;
+            self.failed = self.failed.max(Failure::Internal);
             copy_refused(format_args!(
                 "the IOSurface block at {block:#x}: a fill of its cache from its pages"
             ));
@@ -5818,7 +5858,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 return true;
             }
             let made = cache.copy_through(MemoryFor::FillShapes);
-            self.memory_refused |= !made;
+            if !made {
+                self.failed = Failure::OutOfMemory;
+            }
             made
         }) else {
             return Ok(None);
@@ -5900,7 +5942,7 @@ impl<P: Platform> SurfaceCaches<P> {
             cache.shapes.written_back(&back, &mut self.counts.shapes);
         }
         if !whole.recorded() {
-            self.memory_refused = true;
+            self.failed = self.failed.max(Failure::Internal);
             copy_refused(format_args!(
                 "the IOSurface block at {block:#x}: a fill of its shapes"
             ));
@@ -7243,10 +7285,10 @@ pub(crate) struct Begin<P: Platform> {
     pub(crate) waits: bool,
     /// It follows a deferred copy of a cache ([`Uses`]'s `follows`).
     pub(crate) follows: bool,
-    /// A fill the begin made found the platform refused a cache's buffer its memory (the module
-    /// doc, "Deferred memory"): the command buffer fails with Metal's
-    /// `MTLCommandBufferErrorOutOfMemory`.
-    pub(crate) out_of_memory: bool,
+    /// How a fill or a copy the begin made fails the command buffer ([`Failure`]): the platform
+    /// refused a cache's buffer its memory (the module doc, "Deferred memory"), or a command of
+    /// it ("Refused copies").
+    pub(crate) failure: Failure,
     /// Its count among the users of the blocks it uses.
     pub(crate) uses: Option<Uses<P>>,
 }
@@ -7997,20 +8039,20 @@ impl<P: Platform> Caches<P> {
 
     /// An encoder just ended in command buffer `cb` that may have written the surfaces of
     /// `written`, each by its block and whether through a texture over its wide home: each side
-    /// written is copied into the other in `cb` ([`SurfaceCaches::reconcile`]). Whether the
-    /// platform refused a copy, which fails the command buffer (the module doc, "Refused
-    /// copies").
+    /// written is copied into the other in `cb` ([`SurfaceCaches::reconcile`]). How the command
+    /// buffer fails: with the internal error where the platform refused a copy (the module doc,
+    /// "Refused copies").
     pub(crate) fn reconcile(
         &self,
         cb: &P::CommandBuffer,
         written: &[(u64, bool)],
-    ) -> RaiseResult<bool> {
+    ) -> RaiseResult<Failure> {
         let mut state = self.lock();
-        let mut refused = false;
+        let mut failure = Failure::None;
         for &(block, from_home) in written {
-            refused |= state.reconcile(cb, block, from_home)?;
+            failure = failure.max(state.reconcile(cb, block, from_home)?);
         }
-        Ok(refused)
+        Ok(failure)
     }
 
     /// Whether the encoder being walked, which may have written the shapes `written`, each by its
@@ -8025,14 +8067,15 @@ impl<P: Platform> Caches<P> {
     /// each by its block, in the order its walk last noted them: each other shape of their planes
     /// takes the write in `cb` ([`SurfaceCaches::reconcile_shapes`]). What goes is let go of with
     /// no lock held, a refusal logged. A cache's buffer the copy goes through has its memory made
-    /// with the lock let go of first ([`Self::make_memory`]); whether the platform refused one
-    /// its memory, which fails the command buffer (the module doc, "Deferred memory"), or
-    /// refused a command of a copy ("Refused copies").
+    /// with the lock let go of first ([`Self::make_memory`]). How the command buffer fails
+    /// ([`Failure`]): with OutOfMemory where the platform refused one its memory (the module
+    /// doc, "Deferred memory"), with the internal error where it refused a command of a copy
+    /// ("Refused copies").
     pub(crate) fn reconcile_shapes(
         &self,
         cb: &P::CommandBuffer,
         written: &[(u64, shapes::ShapeRef)],
-    ) -> RaiseResult<bool> {
+    ) -> RaiseResult<Failure> {
         let mut blocks: Vec<u64> = written.iter().map(|(block, _)| *block).collect();
         blocks.sort_unstable();
         blocks.dedup();
@@ -8046,7 +8089,7 @@ impl<P: Platform> Caches<P> {
             })
             .collect();
         let mut gone = Vec::new();
-        let mut refused = false;
+        let mut failure = Failure::None;
         {
             let mut state = self.lock();
             // A write another shape takes goes through the cache's buffer.
@@ -8064,7 +8107,7 @@ impl<P: Platform> Caches<P> {
                 state = self.lock();
             }
             for (block, ids) in &by_block {
-                gone.extend(state.reconcile_shapes(cb, *block, ids, &mut refused)?);
+                gone.extend(state.reconcile_shapes(cb, *block, ids, &mut failure)?);
             }
         }
         if !gone.is_empty()
@@ -8076,7 +8119,7 @@ impl<P: Platform> Caches<P> {
                  release was refused: {refusal}"
             );
         }
-        Ok(refused)
+        Ok(failure)
     }
 
     /// The device's reset ([`SurfaceCaches::reset`]), which no command buffer is begun across:
@@ -8240,11 +8283,11 @@ impl<P: Platform> Caches<P> {
             if let Some(answer) = answer {
                 answer();
             }
-            let (waits, follows, out_of_memory) = (false, false, false);
+            let (waits, follows, failure) = (false, false, Failure::None);
             return Ok(Begin {
                 waits,
                 follows,
-                out_of_memory,
+                failure,
                 uses: None,
             });
         }
@@ -8270,19 +8313,19 @@ impl<P: Platform> Caches<P> {
         }
         let before = self.before_locked(state, device, cb, uses, (reach, asker));
         drop(answered);
-        let (waits, out_of_memory, uses) = before?;
+        let (waits, failure, uses) = before?;
         let follows = uses.as_ref().is_some_and(|u| !u.follows.is_empty());
         Ok(Begin {
             waits,
             follows,
-            out_of_memory,
+            failure,
             uses,
         })
     }
 
     /// [`Self::before_answering`] from its lock on, `state`, which it lets go of: whether `cb`
-    /// waits on the GPU for a copy of a cache, whether a fill it made found the platform refused a
-    /// cache's buffer its memory, and its uses.
+    /// waits on the GPU for a copy of a cache, how a fill or a copy it made fails `cb`
+    /// ([`Begin::failure`]), and its uses.
     fn before_locked<'a>(
         self: &'a Arc<Self>,
         mut state: Locked<'a, P>,
@@ -8290,7 +8333,7 @@ impl<P: Platform> Caches<P> {
         cb: &P::CommandBuffer,
         uses: &[RgfxOpSurfaceUse],
         (reach, asker): (&Reach, Option<&Asker>),
-    ) -> RaiseResult<(bool, bool, Option<Uses<P>>)> {
+    ) -> RaiseResult<(bool, Failure, Option<Uses<P>>)> {
         // The pieces the first fills the buffer's work reaches, and a recovery's refills, would
         // make for want of a spare are made with the lock let go of, and reserved for their
         // blocks (the module doc, "Staged copies").
@@ -8302,15 +8345,15 @@ impl<P: Platform> Caches<P> {
         };
         reserve_ahead(&mut state, device, &reached);
         state.after_recovery(device);
-        // What this begin's fills find refused of a cache's buffer's memory, alone.
-        state.memory_refused = false;
+        // What this begin's fills find refused, alone.
+        state.failed = Failure::None;
         let reached = match reach.work {
             true => state.fill_reached(device, cb, reach.context)?,
             false => false,
         };
-        let mut memory_refused = std::mem::take(&mut state.memory_refused);
+        let mut failure = std::mem::take(&mut state.failed);
         if uses.is_empty() {
-            return Ok((reached, memory_refused, None));
+            return Ok((reached, failure, None));
         }
         let picked: Vec<RgfxOpSurfaceUse> = by_block(&state, uses).into_iter().copied().collect();
         let decoded_of = |block: u64| {
@@ -8404,7 +8447,7 @@ impl<P: Platform> Caches<P> {
         };
         let mut waits = reached;
         let mut raised = None;
-        state.memory_refused = false;
+        state.failed = Failure::None;
         for u in &picked {
             let decoded = decoded_of(u.block_offset);
             let video = reach.video && !reach.work;
@@ -8428,7 +8471,7 @@ impl<P: Platform> Caches<P> {
                 }
             }
         }
-        memory_refused |= std::mem::take(&mut state.memory_refused);
+        failure = failure.max(std::mem::take(&mut state.failed));
         drop(state);
         if !spare.is_empty()
             && let Err(refusal) = refusals::refusing(move || drop(spare))
@@ -8442,11 +8485,7 @@ impl<P: Platform> Caches<P> {
         if let Some(raise) = raised {
             return Err(raise);
         }
-        Ok((
-            waits,
-            memory_refused,
-            (!held.blocks.is_empty()).then_some(held),
-        ))
+        Ok((waits, failure, (!held.blocks.is_empty()).then_some(held)))
     }
 
     /// Whether a command buffer whose `SURFACE_USE` ops are `uses` waits for no copy of a cache

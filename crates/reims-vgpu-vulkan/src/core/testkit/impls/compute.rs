@@ -7,10 +7,10 @@ use super::super::calllog::Arg;
 use super::super::objects::{Fk, Model, kind};
 use super::super::platform::FakePlatform;
 use super::res_ids;
-use crate::core::platform::Platform;
 use crate::core::platform::compute::*;
 use crate::core::platform::stage::{FillEnd, held};
 use crate::core::platform::types::NsErrorText;
+use crate::core::platform::{Encoded, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::testkit::script::{Policy, Step};
 
@@ -71,6 +71,24 @@ impl Fk<kind::ComputeEncoder> {
 }
 
 impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
+    /// Logged as [`Self::encode`] logs `updateFence:`, with the script's death or raise answered
+    /// as [`Fk::act`] answers them; refused, recording nothing, where the script answers nil for
+    /// it ([`Step::Nil`], the platform's refusal of the command), else recorded.
+    fn update_fence(
+        &self,
+        on: OnFault,
+        fence: &<FakePlatform as Platform>::Fence,
+    ) -> RaiseResult<Encoded> {
+        let _ = on;
+        let step = self.call("updateFence:", vec![Arg::obj(fence)]);
+        step.throws(Policy::Caught, "updateFence:")?;
+        Ok(if step.is_nil() {
+            Encoded::REFUSED
+        } else {
+            Encoded::RECORDED
+        })
+    }
+
     fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, FakePlatform>) -> RaiseResult<()> {
         let sel = cmd.selector();
         match cmd {

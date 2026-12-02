@@ -64,8 +64,9 @@
 //!   (`CommandBuffer::fail_out_of_memory`, `super::buffer`'s "Deferred memory") ends with
 //!   `OutOfMemory` (8) where rt gave it no error of its own: its status, once rt's is completed,
 //!   is an error, and its error, then, that one. One a dispatch of which its stage's fill skipped
-//!   (`super::compute`, [`Kept::fail_internal`]) ends so with `Internal` (1). The first of the
-//!   two set is the one it ends with.
+//!   (`super::compute`, [`Kept::fail_internal`]), or that its caller failed for a command it added
+//!   for itself that rt refused (`CommandBuffer::fail_internal`), ends so with `Internal` (1). The
+//!   first set is the one it ends with.
 //! - **Encoders**: blit encoders ([`super::blit`]), compute encoders ([`super::compute`]), of
 //!   the serial dispatch type or the descriptor's (another value is Metal's refusal, nil), and
 //!   render encoders ([`super::render`]) of the pass the descriptor keeps
@@ -924,8 +925,9 @@ pub struct Kept(
 type KeptObjects = HashMap<ObjId, Box<dyn Send>, KeyBuild>;
 
 /// The code of Metal's error a command buffer was failed with, 0 for none, the first set kept: by
-/// its caller for a deferred buffer's memory rt refused (`CommandBuffer::fail_out_of_memory`), or
-/// by a dispatch of it that its stage's fill skipped ([`Kept::fail_internal`]) (the module's docs,
+/// its caller for a deferred buffer's memory rt refused (`CommandBuffer::fail_out_of_memory`) or
+/// for a command it added for itself that rt refused (`CommandBuffer::fail_internal`), or by a
+/// dispatch of it that its stage's fill skipped ([`Kept::fail_internal`]) (the module's docs,
 /// "What a completed handler learns").
 #[derive(Clone, Default)]
 struct Failed(Arc<AtomicI64>);
@@ -1104,7 +1106,10 @@ fn error_of(made: &rt::CommandBuffer, failure: &Failure, failed: &Failed) -> Opt
         ERROR_OUT_OF_MEMORY => {
             "a buffer the command buffer used was refused its memory at that use"
         }
-        _ => "a dispatch of the command buffer was skipped: its stage's fill failed or breached",
+        _ => {
+            "a dispatch of the command buffer was skipped, its stage's fill having failed or \
+             breached, or a command its caller added for itself was refused"
+        }
     };
     Some(NsErrorText {
         domain: ERROR_DOMAIN.to_owned(),
@@ -1563,6 +1568,12 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// learns").
     fn fail_out_of_memory(&self) {
         self.kept.3.fail(ERROR_OUT_OF_MEMORY);
+    }
+
+    /// Ends the command buffer with `Internal` (the module's docs, "What a completed handler
+    /// learns").
+    fn fail_internal(&self) {
+        self.kept.3.fail(ERROR_INTERNAL);
     }
 
     /// rt's wait, then the wait for its completed handlers handed on ([`hand_on`]); none,

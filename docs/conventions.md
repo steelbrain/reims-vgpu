@@ -251,7 +251,11 @@ repeats the ones code cites.
     is answered failed (`RGFX_STATUS_REFUSED`), where it was answered done
     over the pages' older bytes before, and a fill, or a copy into a shape
     or a wide home, refused for a command buffer fails it with Metal's
-    `MTLCommandBufferErrorOutOfMemory`, as a cache's refused memory does:
+    `MTLCommandBufferErrorInternal`, where a cache's refused memory fails it
+    with `MTLCommandBufferErrorOutOfMemory`; `surface-fence-refused`, a
+    writers' fence update at a guest encoder's end that the platform
+    refused, which the host's copies of the encoder's writes wait for, so
+    its command buffer fails with the internal error:
     `graphics/decode/surface_cache.rs`, "Refused copies"), and the guest's
     slow answers'
     (`slow-answer-over-make`, a ring-0 answer that went on its ring a frame,

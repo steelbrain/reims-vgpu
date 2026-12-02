@@ -269,11 +269,11 @@ use managed::{STORAGE_MODE_MANAGED, storage_mode};
 pub(crate) use pipeline_key::PipelineKey;
 use sequencer::Sequencer;
 pub(crate) use sequencer::Ticket;
-use surface_cache::Caches;
 #[cfg(test)]
 pub(crate) use surface_cache::LARGEST as surface_cache_largest;
 pub(crate) use surface_cache::shapes::ShapesLive;
 pub(crate) use surface_cache::{CacheLive, CachesLive, FillHook, FillWait};
+use surface_cache::{Caches, Failure};
 pub(crate) use tables::TableCounts;
 use tables::{BytesKeep, Context, Entry, GuestBytes, LaidUse, QueueCounts, View};
 
@@ -1472,12 +1472,15 @@ pub struct GraphicsDecoder<P: Platform> {
     /// The blocks whose device caches' buffers the command buffer's walk named an object over
     /// itself so far, each once ([`Self::note_over_cache`]).
     over_caches: RefCell<Vec<u64>>,
-    /// Whether the platform refused a device cache's buffer its memory at a use the command
-    /// buffer's walk made so far ([`Self::require_buffer`], [`Self::reconcile_shapes`]; the
-    /// cache's module doc, "Deferred memory"): the op that used it is dropped, and the buffer
-    /// fails at its commit with `MTLCommandBufferErrorOutOfMemory`, as Metal's fails where a
-    /// resource it uses could not be made resident.
-    out_of_memory: Cell<bool>,
+    /// How the command buffer fails at its commit for what the host did for it in the walk so
+    /// far ([`Failure`]): with `MTLCommandBufferErrorOutOfMemory` where the platform refused a
+    /// device cache's buffer its memory at a use the walk made ([`Self::require_buffer`],
+    /// [`Self::reconcile_shapes`]; the cache's module doc, "Deferred memory"), the op that used
+    /// it dropped, as Metal's fails where a resource it uses could not be made resident; with
+    /// `MTLCommandBufferErrorInternal` where it refused a command the host added for itself, a
+    /// copy between the caches or a writers' fence update (the cache's module doc, "Refused
+    /// copies").
+    failed: Cell<Failure>,
     /// In the per-shape form, the shapes the encoder being walked may write, each by its block
     /// and once, in the order the walk last noted them ([`Self::note_shape`]): at the encoder's
     /// end each other shape of their planes takes their write ([`Self::reconcile_shapes`]).
@@ -1696,7 +1699,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             laid_written: RefCell::new(Vec::new()),
             shapes_written: RefCell::new(Vec::new()),
             over_caches: RefCell::new(Vec::new()),
-            out_of_memory: Cell::new(false),
+            failed: Cell::new(Failure::None),
             encoder_shapes: RefCell::new(Vec::new()),
             slot_shapes: RefCell::new(Vec::new()),
             slot_pipeline: Cell::new(0),
@@ -7656,7 +7659,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// cache's buffer itself is noted ([`Self::note_over_cache`]), and has its memory made, which
     /// the cache's buffer gets at its first use (the cache's module doc, "Deferred memory"):
     /// where the platform refuses it, the raise is [`refused::out_of_memory`]'s, which drops the
-    /// op, and the command buffer fails ([`Self::out_of_memory`]).
+    /// op, and the command buffer fails ([`Self::failed`]).
     pub(crate) fn require_buffer(&self, id: u64) -> RaiseResult<&P::Buffer> {
         let (entry, buffer) = self.buffer_entry(id)?;
         self.note_over_cache(entry);
@@ -7686,14 +7689,20 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// device cache's buffer itself ([`Entry::over_cache`]) whose memory is not made yet (the
     /// cache's module doc, "Deferred memory"): where the platform refuses it, the raise is
     /// [`refused::out_of_memory`]'s, which drops the op, and the command buffer fails
-    /// ([`Self::out_of_memory`]).
+    /// ([`Self::failed`]).
     fn cache_memory(&self, id: u64, entry: &Entry<P>, buffer: &P::Buffer) -> RaiseResult<()> {
         let block = entry.span.map(|(block, _)| block);
         if !entry.over_cache || self.surface_caches.memory_of(block, buffer) {
             return Ok(());
         }
-        self.out_of_memory.set(true);
+        self.fail(Failure::OutOfMemory);
         Err(refused::out_of_memory(id))
+    }
+
+    /// The command buffer being walked fails at its commit as `failure` says, or as it failed
+    /// already where that is the greater ([`Self::failed`]).
+    pub(crate) fn fail(&self, failure: Failure) {
+        self.failed.set(self.failed.get().max(failure));
     }
 
     /// The buffer `id` names, `None` for 0; an exec fault when a non-zero `id` names no buffer.
