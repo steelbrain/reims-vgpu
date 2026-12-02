@@ -12344,9 +12344,10 @@ fn color_matrix(rows: [[f32; 4]; 3]) -> Vec<u8> {
 }
 
 /// On the Vulkan platform, a display colour of the identity matrix reads as no colour: the
-/// scanout's bytes as the guest wrote them, its alpha included (a colour pass would make it
-/// opaque), with each of blue, green and red taking all 256 values; a matrix off the identity
-/// still draws through the colour, which swaps red and blue here and makes every pixel opaque
+/// bytes of a scanout of the display's mode as the guest wrote them, its alpha included (a colour
+/// pass would make it opaque), with each of blue, green and red taking all 256 values in its first
+/// rows; a matrix off the identity still draws through the colour, which swaps red and blue here
+/// and makes every pixel opaque
 #[test]
 fn on_vulkan_an_identity_colour_matrix_reads_as_no_colour() {
     let platform = crate::singleton::platform();
@@ -12362,7 +12363,8 @@ fn on_vulkan_an_identity_colour_matrix_reads_as_no_colour() {
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(platform, config).unwrap();
-    let (width, height, stride) = (256usize, 4usize, 1024usize);
+    // The pattern's 256 × 4 pixels at the top left of a scanout of the mode's size.
+    let (width, height, stride) = (256usize, 4usize, 1920 * 4usize);
     let pixel = |x: usize, y: usize| -> [u8; 4] {
         let x = x as u8;
         let y = y as u8;
@@ -12381,7 +12383,7 @@ fn on_vulkan_an_identity_colour_matrix_reads_as_no_colour() {
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     assert_eq!(
-        answered(&device, &mut guest, set_scanout(256, 4, 1024)),
+        answered(&device, &mut guest, set_scanout(1920, 1080, 1920 * 4)),
         RGFX_STATUS_OK
     );
     let keep = || {
@@ -12455,11 +12457,13 @@ fn set_scanout(width: u32, height: u32, stride: u32) -> Vec<u8> {
 
 /// The host's read of the display (`read_display`) has the display's mode, 1920 × 1080 without
 /// a window: a buffer short of it is refused with nothing written, and the size is given all the
-/// same. With no scanout the display shows black, and the read draws nothing. With one, the read
-/// blits it into its texture of the mode's size, kept from the read before, as the window draws
-/// it, waits for that draw and reads the texture back (the testkit's pixels read as zero). A
-/// presented surface is copied into the read's texture in place of the scanout. The guest is told
-/// nothing of any read
+/// same. With no scanout the display shows black, and the read draws nothing. With one of the
+/// mode's size, the read blits it into its texture of the mode's size, kept from the read before,
+/// as the window draws it, waits for that draw and reads the texture back (the testkit's pixels
+/// read as zero). A smaller scanout, a smaller mode's, is sampled over the whole texture through
+/// a texture over its pixels, as the window draws it, and never blitted. A presented surface is
+/// drawn into the read's texture in place of the scanout: this one, smaller than the mode, sampled
+/// over it through the display's view of it, never copied. The guest is told nothing of any read
 #[test]
 fn a_read_of_the_display_draws_what_it_shows() {
     let raised = Arc::new(AtomicU32::new(0));
@@ -12504,7 +12508,7 @@ fn a_read_of_the_display_draws_what_it_shows() {
 
     let (mut guest, _ring) = surface_and_queue(&device);
     assert_eq!(
-        answered(&device, &mut guest, set_scanout(64, 32, 256)),
+        answered(&device, &mut guest, set_scanout(1920, 1080, 1920 * 4)),
         RGFX_STATUS_OK
     );
     let mark = log.mark();
@@ -12522,6 +12526,22 @@ fn a_read_of_the_display_draws_what_it_shows() {
         "a read of the same size made a texture"
     );
     assert_eq!(count(SCANOUT_BLIT), 1);
+    assert_eq!(count(TEXTURE_OVER_BUFFER), 0);
+    assert_eq!(count("commit"), 1);
+    assert_eq!(count("waitUntilCompleted"), 1);
+    assert!(quiet(&guest), "a read told the guest something");
+
+    assert_eq!(
+        answered(&device, &mut guest, set_scanout(64, 32, 256)),
+        RGFX_STATUS_OK
+    );
+    let mark = log.mark();
+    assert_eq!(device.read_display(&mut dst), (mode, Ok(())));
+    let sels = log.sels_since(mark);
+    let count = |sel: &str| sels.iter().filter(|s| **s == sel).count();
+    assert_eq!(count(SCANOUT_BLIT), 0, "a smaller scanout was blitted");
+    assert_eq!(count(TEXTURE_OVER_BUFFER), 1, "the texture over its pixels");
+    assert_eq!(count("renderCommandEncoderWithDescriptor:"), 1);
     assert_eq!(count("commit"), 1);
     assert_eq!(count("waitUntilCompleted"), 1);
     assert!(quiet(&guest), "a read told the guest something");
@@ -12530,22 +12550,35 @@ fn a_read_of_the_display_draws_what_it_shows() {
         answered(&device, &mut guest, present_surface(0x77)),
         RGFX_STATUS_OK
     );
-    let surface = Handle::clone_ref(&device.control.presented[0].shown().unwrap().0);
+    let (surface, view, _) = device.control.presented[0].shown().unwrap();
     let mark = log.mark();
     assert_eq!(device.read_display(&mut dst), (mode, Ok(())));
-    let copies: Vec<_> = (log.since(mark).into_iter())
-        .filter(|c| c.sel == SURFACE_COPY)
+    let sels = log.sels_since(mark);
+    assert!(
+        !sels.contains(&SURFACE_COPY),
+        "a smaller surface was copied"
+    );
+    assert!(!sels.contains(&SCANOUT_BLIT));
+    assert!(!sels.contains(&TEXTURE_OVER_BUFFER));
+    let viewed = view.made().expect("the display's view of the surface");
+    assert_ne!(viewed.id(), surface.id());
+    let drawn: Vec<_> = (log.since(mark).into_iter())
+        .filter(|c| c.sel == "setFragmentTexture:atIndex:")
+        .map(|c| c.args[0].clone())
         .collect();
-    assert_eq!(copies.len(), 1);
-    assert!(copies[0].args.contains(&Arg::obj(&surface)));
-    assert!(!log.sels_since(mark).contains(&SCANOUT_BLIT));
+    assert_eq!(drawn, [Arg::obj(viewed)]);
     assert!(quiet(&guest), "a read told the guest something");
 }
 
+/// `newTextureWithDescriptor:offset:bytesPerRow:`, a texture over a buffer's bytes: the one over
+/// a smaller scanout's pixels, which a draw of the display samples.
+const TEXTURE_OVER_BUFFER: &str = "newTextureWithDescriptor:offset:bytesPerRow:";
+
 /// While the display's panel is off (`SET_DISPLAY_POWER`), a read of the display clears its
 /// texture to black and reads neither the scanout nor the presented surface; the guest's presents
-/// are answered as with the panel on. Once the panel is on, the read copies the presented
-/// surface again. The guest is told nothing of any read
+/// are answered as with the panel on. Once the panel is on, the read draws the presented surface
+/// again, sampled through the display's view of it, as it is smaller than the display's mode.
+/// The guest is told nothing of any read
 #[test]
 fn a_read_of_the_display_is_black_while_its_panel_is_off() {
     let raised = Arc::new(AtomicU32::new(0));
@@ -12596,15 +12629,22 @@ fn a_read_of_the_display_is_black_while_its_panel_is_off() {
     );
     let mark = log.mark();
     assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
-    let sels = log.sels_since(mark);
-    assert_eq!(sels.iter().filter(|s| **s == SURFACE_COPY).count(), 1);
+    let (_, view, _) = device.control.presented[0].shown().unwrap();
+    let viewed = view.made().expect("the display's view of the surface");
+    let drawn: Vec<_> = (log.since(mark).into_iter())
+        .filter(|c| c.sel == "setFragmentTexture:atIndex:")
+        .map(|c| c.args[0].clone())
+        .collect();
+    assert_eq!(drawn, [Arg::obj(viewed)]);
+    assert!(!log.sels_since(mark).contains(&SURFACE_COPY));
     assert!(quiet(&guest), "a read told the guest something");
 }
 
-/// On the Vulkan platform, the read gives the guest's pixels: a scanout smaller than the mode
-/// shows at its top left, B, G, R and A as the guest wrote them, and the rest of the mode is black.
-/// While the display's panel is off the read is black all over, and once it is on the scanout's
-/// pixels show again
+/// On the Vulkan platform, the read gives the guest's pixels: a scanout of the display's mode
+/// reads as the guest wrote it, B, G, R and A, pixel for pixel. A smaller scanout, a smaller
+/// mode's, is drawn scaled over the whole read: each of the read's corners is the scanout's corner
+/// pixel, alpha included, and no pixel is the black of a read with nothing to show. While the
+/// display's panel is off the read is black all over, and once it is on the scanout shows again
 #[test]
 fn on_vulkan_a_read_of_the_display_gives_the_scanout_s_pixels() {
     let platform = crate::singleton::platform();
@@ -12620,35 +12660,59 @@ fn on_vulkan_a_read_of_the_display_gives_the_scanout_s_pixels() {
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(platform, config).unwrap();
-    let (width, height, stride) = (64usize, 32usize, 256usize);
-    let pixel = |x: usize, y: usize| [x as u8, y as u8, (x ^ y) as u8, 0xff - x as u8];
-    // SAFETY: the scanout lies in the device's region, mapped while the device lives.
-    unsafe {
-        let base = device.region_base().add(RGFX_ALLOCATIONS_OFFSET as usize);
-        for y in 0..height {
-            for x in 0..width {
-                let p = pixel(x, y);
-                std::ptr::copy_nonoverlapping(p.as_ptr(), base.add(y * stride + x * 4), 4);
+    let write =
+        |width: usize, height: usize, stride: usize, pixel: &dyn Fn(usize, usize) -> [u8; 4]| {
+            // SAFETY: the scanout lies in the device's region, mapped while the device lives.
+            unsafe {
+                let base = device.region_base().add(RGFX_ALLOCATIONS_OFFSET as usize);
+                for y in 0..height {
+                    for x in 0..width {
+                        let p = pixel(x, y);
+                        std::ptr::copy_nonoverlapping(p.as_ptr(), base.add(y * stride + x * 4), 4);
+                    }
+                }
             }
-        }
-    }
+        };
+    let full = |x: usize, y: usize| [x as u8, y as u8, (x ^ y) as u8, 0xff - x as u8];
+    write(1920, 1080, 1920 * 4, &full);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     assert_eq!(
-        answered(&device, &mut guest, set_scanout(64, 32, 256)),
+        answered(&device, &mut guest, set_scanout(1920, 1080, 1920 * 4)),
         RGFX_STATUS_OK
     );
     let mut dst = vec![7u8; 1920 * 1080 * 4];
     assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
-    let at = |x: usize, y: usize| &dst[(y * 1920 + x) * 4..][..4];
-    for y in 0..height {
-        for x in 0..width {
-            assert_eq!(at(x, y), pixel(x, y), "({x}, {y})");
+    let unlike = (0..1080)
+        .flat_map(|y| (0..1920).map(move |x| (x, y)))
+        .find(|&(x, y)| dst[(y * 1920 + x) * 4..][..4] != full(x, y));
+    assert_eq!(unlike, None, "the first pixel unlike the guest's");
+
+    // A smaller mode's scanout, 64 × 32 pixels at 256 bytes a row, none of them black.
+    let small = |x: usize, y: usize| [(x * 4 + 1) as u8, (y * 8 + 1) as u8, 0x80, 0xff - x as u8];
+    write(64, 32, 256, &small);
+    assert_eq!(
+        answered(&device, &mut guest, set_scanout(64, 32, 256)),
+        RGFX_STATUS_OK
+    );
+    let filled = |dst: &[u8], when: &str| {
+        let at = |x: usize, y: usize| &dst[(y * 1920 + x) * 4..][..4];
+        for ((x, y), (sx, sy)) in [
+            ((0, 0), (0, 0)),
+            ((1919, 0), (63, 0)),
+            ((0, 1079), (0, 31)),
+            ((1919, 1079), (63, 31)),
+        ] {
+            assert_eq!(at(x, y), small(sx, sy), "({x}, {y}) {when}");
         }
-    }
-    for (x, y) in [(64, 0), (0, 32), (1919, 1079), (100, 100)] {
-        assert_eq!(at(x, y), [0, 0, 0, 0xff], "({x}, {y}) is not black");
-    }
+        assert!(
+            dst.chunks(4).all(|p| p != [0, 0, 0, 0xff]),
+            "black in the read {when}"
+        );
+    };
+    dst.fill(7);
+    assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
+    filled(&dst, "at the smaller mode");
 
     assert_eq!(
         answered(&device, &mut guest, display_power(0)),
@@ -12665,12 +12729,7 @@ fn on_vulkan_a_read_of_the_display_gives_the_scanout_s_pixels() {
         RGFX_STATUS_OK
     );
     assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
-    let at = |x: usize, y: usize| &dst[(y * 1920 + x) * 4..][..4];
-    for y in 0..height {
-        for x in 0..width {
-            assert_eq!(at(x, y), pixel(x, y), "({x}, {y}) once the panel is on");
-        }
-    }
+    filled(&dst, "once the panel is on");
 }
 
 /// The pixel the odd-width reads put at `(x, y)`, B, G, R and A: no two alike within 7 rows

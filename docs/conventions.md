@@ -235,8 +235,9 @@ repeats the ones code cites.
     `os/linux/heap_trim.rs`), the display's
     (`display-view-refused`, a draw of the display that kept the window's
     last frame, or a read of it that answered black, because the platform
-    refused the display's view of the texture it shows: `graphics/sink.rs`,
-    "The display's view"), and the guest's slow answers'
+    refused the display's view of the texture it shows, or the texture over
+    the scanout's pixels a draw that scales the scanout samples:
+    `graphics/sink.rs`, "The display's view" and "Sizes"), and the guest's slow answers'
     (`slow-answer-over-make`, a ring-0 answer that went on its ring a frame,
     16.7 ms, or more after the device read its command, during which a make
     of rt's pool ran, and `slow-answer-over-make-max-ns` the longest;

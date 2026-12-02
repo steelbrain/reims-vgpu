@@ -6,7 +6,8 @@
 //! texture of the display's mode, the size the guest is told (the window's size in pixels, or
 //! 1920 × 1080 without a window, sized to the display's scanout room on a device of several
 //! displays: `reims-vgpu-graphics`' `display::offered_in_room`), placed and clipped as in a
-//! drawable of that size. Where the
+//! drawable of that size: a frame of the guest's smaller mode is drawn scaled over the whole
+//! texture (`sink`'s module doc, "Sizes"), as the window shows it. Where the
 //! guest has no scanout and presents no surface the display shows black, and so does the read,
 //! as it does where the platform refuses the display's view of a presented surface (`sink`'s
 //! module doc, "The display's view").
