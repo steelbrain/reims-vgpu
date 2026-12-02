@@ -592,6 +592,15 @@ impl DepthStencilState for Fk<kind::DepthStencilState> {
     }
 }
 
+/// Whether rt refuses a visible function table of `function_count` entries, by its length rule:
+/// the table's words, its header and then four bytes an entry, pass `MAX_BUFFER_LENGTH`
+/// (`Refusal::BufferTooLong`).
+pub(super) fn rt_refuses_function_table(function_count: u64) -> bool {
+    metal2vulkan::bind::function_table_entry_offset(0)
+        .saturating_add(function_count.saturating_mul(4))
+        > metal2vulkan_runtime::MAX_BUFFER_LENGTH
+}
+
 impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
     fn gpu_resource_id(&self) -> u64 {
         self.gpu_resource_id_value()
@@ -610,16 +619,21 @@ impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
         )
     }
 
-    /// A table of `function_count` null entries, with a fresh `gpuResourceID`.
+    /// A table of `function_count` null entries, with a fresh `gpuResourceID`; nil where rt
+    /// refuses the table (`rt_refuses_function_table`), as the Vulkan platform answers.
     fn new_visible_function_table(
         &self,
         function_count: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::VisibleFunctionTable>> {
+        let refused = rt_refuses_function_table(function_count);
         self.make(
             Policy::Caught,
             "newVisibleFunctionTableWithDescriptor:",
             vec![Arg::U64(function_count)],
             |w| {
+                if refused {
+                    return None;
+                }
                 Some(w.new_obj(Model::FunctionTable(
                     super::function_table::FunctionTableModel {
                         common: super::common(w, None),

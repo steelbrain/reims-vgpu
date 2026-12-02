@@ -621,4 +621,43 @@ mod tests {
         assert!(made.unwrap().heap.is_none());
         assert!(watch.dropped_unrun_here());
     }
+
+    /// A visible function table rt would refuse is nil, as the Vulkan platform answers it, and
+    /// the call is still sent: rt's length rule, the table's header and four bytes an entry past
+    /// `MAX_BUFFER_LENGTH`, refuses any count whose words overflow (a guest's count of
+    /// 0x40a3_ca00_0000_0000 among them) and one entry past the longest table it makes. A table
+    /// within the rule is made with its entries.
+    #[test]
+    fn a_function_table_rt_refuses_is_nil() {
+        use super::resource::rt_refuses_function_table;
+        use crate::core::platform::function_table::VisibleFunctionTable;
+        use crate::core::platform::resource::ComputePipeline;
+        const SEL: &str = "newVisibleFunctionTableWithDescriptor:";
+        let header = metal2vulkan::bind::function_table_entry_offset(0);
+        let most = (metal2vulkan_runtime::MAX_BUFFER_LENGTH - header) / 4;
+        assert!(
+            !rt_refuses_function_table(most),
+            "rt makes {most:#x} entries"
+        );
+        assert!(
+            rt_refuses_function_table(most + 1),
+            "rt refuses {:#x}",
+            most + 1
+        );
+        let p = FakePlatform::new();
+        let pipeline = p
+            .device()
+            .new_compute_pipeline_state_for_function(None)
+            .unwrap()
+            .unwrap();
+        let refused = [u64::MAX, 0x40a3_ca00_0000_0000, most + 1];
+        for count in refused {
+            let made = pipeline.new_visible_function_table(count).unwrap();
+            assert!(made.is_none(), "{count:#x} entries");
+        }
+        assert_eq!(p.call_log().count(SEL), refused.len(), "every make sent");
+        let table = pipeline.new_visible_function_table(3).unwrap().unwrap();
+        assert_eq!(table.entries(), vec![None; 3]);
+        assert_eq!(table.allocated_size(), 256 + 8 * 3);
+    }
 }
