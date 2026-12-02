@@ -426,8 +426,8 @@
 //!   caches' lock let go of ([`Caches::make_memory`]), as a cache's buffer is made
 //!   ([`CacheMaker`]); the others' on the thread of their use. Where the platform refuses the
 //!   memory, a copy of the caches' own is not made, as where the platform makes no command buffer
-//!   for it; a command of a guest's command buffer that names the buffer is dropped, and the command
-//!   buffer ends with Metal's `MTLCommandBufferErrorOutOfMemory`
+//!   for it ("Refused copies"); a command of a guest's command buffer that names the buffer is
+//!   dropped, and the command buffer ends with Metal's `MTLCommandBufferErrorOutOfMemory`
 //!   ([`CommandBuffer::fail_out_of_memory`], `super::GraphicsDecoder::require_buffer`); a write's
 //!   copy into the other shapes of its plane, at the end of its encoder, fails its command buffer
 //!   so, and leaves those shapes as they were. A create of a texture over the buffer is refused
@@ -449,7 +449,12 @@
 //!   more of a piece's bytes into the pages, and leaves the cache written
 //!   ([`SurfaceCache::take_refused_out`]): the `SURFACE_DOWNLOAD` it answers, and each that waits
 //!   for it, is answered failed (`RGFX_STATUS_REFUSED`), where before it was answered done over
-//!   the pages' older bytes; a release's is logged. An early copy refused is not made, its
+//!   the pages' older bytes; a release's is logged. So is a copy out that the platform makes no
+//!   transfer queue or command buffer for, or whose cache's buffer it refuses its memory
+//!   ("Deferred memory"), counted the same: none is made, and the cache stays written, but
+//!   where the pages hold all the cache holds all the same, its buffer holding no memory, so no
+//!   work wrote it, and no shape holding a write ([`SurfaceCaches::not_copied_out`]), as for a
+//!   cache nothing wrote. An early copy refused is not made, its
 //!   command buffer not committed. A fill, or a copy into a wide home, refused at a command
 //!   buffer's begin, and a write's copy into another shape or a copy between a cache and its
 //!   home refused at its encoder's end, fails the command buffer, as a refused memory does
@@ -1052,6 +1057,15 @@ impl<P: Platform> SurfaceCache<P> {
         matches!(self.pages, Some(CachePages::Copied(_)))
             && !self.shapes.iter().any(|s| s.dirty)
             && (self.written_spans()).is_some_and(|written| clip(&written, &texels).is_empty())
+    }
+
+    /// Whether the pages hold all the cache holds, whatever marks it written: a copy out would
+    /// move none of its bytes ([`Self::moves_none_out`]), or its buffer holds no memory, so no
+    /// work wrote it (the module doc, "Deferred memory": a command that names a buffer whose
+    /// memory is refused is dropped), and no shape holds a write ([`shapes::Shape::dirty`]).
+    fn pages_hold_all(&self) -> bool {
+        self.moves_none_out()
+            || (!self.device.memory_made() && !self.shapes.iter().any(|s| s.dirty))
     }
 
     /// The host's copies of the shapes `ids` into the cache's buffer are encoded, each its whole
@@ -6651,14 +6665,17 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Copies the cache of the block at `block` into the surface's pages on the transfer queue,
-    /// after every command buffer that used it; `answers` done once the copy has finished. Where
-    /// no copy can be made, done is given at once. Where the platform refuses a command of the
-    /// copy, its encoder, or a later round of a copy that circulates its pieces, failed once the
-    /// copy's command buffers have finished: the copy lands short, the cache stays written, and
-    /// its shapes whose write-back was refused stay dirty (the module doc, "Refused copies"). The copy signals the transfer event, which a use that
-    /// writes the cache waits for on the GPU while it is in flight, and lands for the downloads and
-    /// releases that copy nothing behind it ([`SurfaceCache::out`]), and for the `SURFACE_PAGES`
-    /// of a block over the same pages ([`Self::copies_into`]).
+    /// after every command buffer that used it; `answers` done once the copy has finished, at
+    /// once where the block has no cache or no pages to copy into. Where the platform refuses a
+    /// command of the copy, its encoder, or a later round of a copy that circulates its pieces,
+    /// failed once the copy's command buffers have finished: the copy lands short, the cache
+    /// stays written, and its shapes whose write-back was refused stay dirty (the module doc,
+    /// "Refused copies"). Where it makes no transfer queue or command buffer for the copy, or
+    /// refuses the cache's buffer its memory, no copy is made ([`Self::not_copied_out`]). The
+    /// copy signals the transfer event, which a use that writes the cache waits for on the GPU
+    /// while it is in flight, and lands for the downloads and releases that copy nothing behind
+    /// it ([`SurfaceCache::out`]), and for the `SURFACE_PAGES` of a block over the same pages
+    /// ([`Self::copies_into`]).
     fn write_back(
         &mut self,
         device: &P::Device,
@@ -6667,8 +6684,12 @@ impl<P: Platform> SurfaceCaches<P> {
         trace: Option<&CopyTrace>,
     ) -> RaiseResult<()> {
         // A deferred block whose pages are not named has nowhere to copy to.
-        if self.unattached(block).is_some() || !self.make_transfer(device)? {
+        if self.unattached(block).is_some() {
             answers.done();
+            return Ok(());
+        }
+        if !self.make_transfer(device)? {
+            self.not_copied_out(block, answers, "no transfer queue");
             return Ok(());
         }
         let signal =
@@ -6678,15 +6699,21 @@ impl<P: Platform> SurfaceCaches<P> {
             answers.done();
             return Ok(());
         };
+        if cache.pages.is_none() {
+            answers.done();
+            return Ok(());
+        }
         // The buffer's memory first, as for every copy through it ("Deferred memory"); none for
         // a copy that moves none of its bytes, which reads nothing of the buffer.
         let moves_none = cache.moves_none_out();
-        let Some(cb) = (transfer.queue.command_buffer(ON)?).filter(|_| {
-            cache.pages.is_some() && (moves_none || cache.copy_through(MemoryFor::WriteBack))
-        }) else {
-            answers.done();
+        let Some(cb) = transfer.queue.command_buffer(ON)? else {
+            self.not_copied_out(block, answers, "no command buffer");
             return Ok(());
         };
+        if !moves_none && !cache.copy_through(MemoryFor::WriteBack) {
+            self.not_copied_out(block, answers, "its buffer's memory refused");
+            return Ok(());
+        }
         wait_before::<P>(&cb, signal.as_ref())?;
         let users = wait_for_users::<P>(&cb, &self.ends, cache)?;
         let timed = self.staged.as_ref();
@@ -6890,6 +6917,32 @@ impl<P: Platform> SurfaceCaches<P> {
         self.counts.downloads += 1;
         self.counts.downloaded_bytes += length;
         Ok(())
+    }
+
+    /// A copy of the block at `block`'s cache into its pages that the platform made no transfer
+    /// queue or command buffer for, or whose cache's buffer it refused its memory (`why`): none
+    /// is made. Where the pages hold all the cache holds all the same
+    /// ([`SurfaceCache::pages_hold_all`]), `answers` done once the copies into them in flight
+    /// land, as for a cache nothing wrote; else failed (`RGFX_STATUS_REFUSED` for a
+    /// `SURFACE_DOWNLOAD`), counted under [`COPY_REFUSED`], the cache left written for the next
+    /// download or release to copy (the module doc, "Refused copies"). Where it answered done
+    /// before, the pages lacked the cache's writes.
+    fn not_copied_out(&self, block: u64, answers: CopyAnswers, why: &str) {
+        let Some(cache) = self.by_block.get(&block) else {
+            answers.done();
+            return;
+        };
+        if cache.pages_hold_all() {
+            let early = (cache.read_back.copy.as_ref()).map(|copy| Arc::clone(&copy.landing));
+            let landings: Vec<Arc<Landing>> =
+                early.into_iter().chain(self.out_copy(block)).collect();
+            after_landings(landings, answers);
+            return;
+        }
+        copy_refused(format_args!(
+            "the IOSurface block at {block:#x}: a copy of its cache into its pages ({why})"
+        ));
+        answers.failed(copy_refused_raise());
     }
 
     /// Makes the transfer queue where the first command queue's make did not

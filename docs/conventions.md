@@ -254,9 +254,11 @@ repeats the ones code cites.
     its shapes, its wide home and its pages that the platform refused a
     command or the encoder of, counted at each refusal and made again only at
     the guest's next use, download or release: what it was to move is left as
-    not copied, so a `SURFACE_DOWNLOAD` whose copy into the pages was refused
-    is answered failed (`RGFX_STATUS_REFUSED`), where it was answered done
-    over the pages' older bytes before, and a fill, or a copy into a shape
+    not copied, so a `SURFACE_DOWNLOAD` whose copy into the pages was refused,
+    or given no command buffer, or whose cache's buffer was refused its
+    memory, is answered failed (`RGFX_STATUS_REFUSED`) where the pages lack a
+    write of the cache's, where it was answered done over the pages' older
+    bytes before, and a fill, or a copy into a shape
     or a wide home, refused for a command buffer fails it with Metal's
     `MTLCommandBufferErrorInternal`, where a cache's refused memory fails it
     with `MTLCommandBufferErrorOutOfMemory`; `surface-fence-refused`, a

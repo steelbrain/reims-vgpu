@@ -1495,6 +1495,72 @@ mod tests {
         assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
     }
 
+    /// A download whose copy into the pages the platform makes no command buffer for, while a
+    /// shape holds a write the pages lack, copies nothing: it is answered refused, not done over
+    /// the pages' older bytes, counted, and the shape stays dirty, so the next download writes it
+    /// back, copies the buffer into the pages and is answered done
+    #[test]
+    fn a_download_given_no_command_buffer_is_refused_while_a_shape_holds_a_write() {
+        let mut r = shaped();
+        let (cache, pages) = (cache_id(&r), pages_id(&r));
+        let image = texture_image(&mut r, 21, 80, (32, 8));
+        write(&mut r, 0x100, 21, (32, 8));
+        r.p.world().complete_all(CompleteOn::Caller);
+        r.p.script().push("commandBuffer", Step::Nil);
+        let before = counted("surface-copy-refused");
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(r.p.script().pending(), 0, "no command buffer");
+        assert!(copies(&r.p.call_log().since(mark)).is_empty(), "nothing copied");
+        assert!(refused.load(Ordering::SeqCst), "refused");
+        assert!(!done.load(Ordering::SeqCst), "never done");
+        assert_eq!(counted("surface-copy-refused"), before + 1);
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(image, cache, 0)]);
+        assert_eq!(copies(&calls).last(), Some(&(cache, pages)), "into the pages");
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
+    /// A download whose cache's buffer the platform refuses its memory, while a shape holds a
+    /// write the pages lack (the cache's fills went straight into its shapes, and asked for
+    /// none), copies nothing: it is answered refused, not done over the pages' older bytes,
+    /// counted, and the next download, its memory made, writes the shape back and copies the
+    /// buffer into the pages. One with no shape written is done, the pages holding all the cache
+    /// holds ([`a_refused_cache_buffer_drops_the_command_naming_it_and_copies_nothing`])
+    #[test]
+    fn a_download_whose_buffer_memory_is_refused_is_refused_while_a_shape_holds_a_write() {
+        use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
+        let mut r = shaped();
+        let (cache, pages) = (cache_id(&r), pages_id(&r));
+        let image = texture_image(&mut r, 21, 80, (32, 8));
+        write(&mut r, 0x100, 21, (32, 8));
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(r.p.call_log().count(MAKE_MEMORY), 0, "filled straight");
+        r.p.script().always(MAKE_MEMORY, Step::value(false));
+        let before = counted("surface-copy-refused");
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        r.p.world().complete_all(CompleteOn::Caller);
+        let calls = r.p.call_log().since(mark);
+        assert!(calls.iter().any(|c| c.sel == MAKE_MEMORY), "asked");
+        assert!(copies(&calls).is_empty(), "nothing copied");
+        assert!(refused.load(Ordering::SeqCst), "refused");
+        assert!(!done.load(Ordering::SeqCst), "never done");
+        assert_eq!(counted("surface-copy-refused"), before + 1);
+        r.p.script().clear();
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(image, cache, 0)]);
+        assert_eq!(copies(&calls).last(), Some(&(cache, pages)), "into the pages");
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
     /// A shape whose fill the platform refuses owes it still: the command buffer whose begin
     /// asked the fill fails with Metal's internal error, not OutOfMemory, as nothing ran short
     /// of memory; the next use that names the block fills it, and the refusal is counted under
@@ -1797,8 +1863,10 @@ mod tests {
     /// Where the platform refuses a shaped cache's buffer its memory, a guest's command that names
     /// the buffer (a blit's fill of buffer 10, over the cache) is dropped, and its command buffer
     /// fails with Metal's `MTLCommandBufferErrorOutOfMemory`, once; a download of the cache then
-    /// copies nothing through the buffer and is done, as where the platform makes no command
-    /// buffer for it, and nothing ends the process
+    /// copies nothing through the buffer and is done, as the pages hold all the cache holds: no
+    /// work wrote its buffer, and no shape holds a write
+    /// ([`a_download_whose_buffer_memory_is_refused_is_refused_while_a_shape_holds_a_write`]).
+    /// Nothing ends the process
     #[test]
     fn a_refused_cache_buffer_drops_the_command_naming_it_and_copies_nothing() {
         use reims_vgpu_graphics::ops::blit::{RGFX_OP_BLIT_FILL_BUFFER, RgfxBlitOpFillBuffer};
