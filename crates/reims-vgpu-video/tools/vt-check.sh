@@ -6,12 +6,13 @@
 # --make writes the streams and their references and decodes none: the
 # encoders' share of the run, which needs no GPU.
 #
-# Runs on a Mac with x264, x265 and ffmpeg, as test oracles only: x264 and
-# x265 write the test streams and ffmpeg decodes them in software for the
-# reference MD5 of each frame; x265's own reconstruction (--recon) is a
-# second reference for its streams, which hevc-check.sh says why. None is
-# linked into anything, and nothing they write is committed: it all stays
-# under build/.
+# Runs on a Mac, under the system's bash 3.2 as well (an empty array is
+# expanded as `${a[@]+"${a[@]}"}`), with x264, x265 and ffmpeg as test
+# oracles only: x264 and x265 write the test streams and ffmpeg decodes them
+# in software for the reference MD5 of each frame; x265's own reconstruction
+# (--recon) is a second reference for its streams, which hevc-check.sh says
+# why. None is linked into anything, and nothing they write is committed: it
+# all stays under build/.
 #
 # The streams are those of h264-check.sh and hevc-check.sh of each profile,
 # chroma format and depth the host arm offers (graphics::videotoolbox in
@@ -104,7 +105,7 @@ encode() {
       (( bits > 8 )) && depth=(--output-depth "$bits")
       ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i "$(source_filter "$kind" "$size")" \
           -frames:v "$frames" -pix_fmt "$pix" -strict -1 -f yuv4mpegpipe - |
-        x264 --quiet --demuxer y4m "${depth[@]}" $opts -o "$out/$name.part" - 2> /dev/null ||
+        x264 --quiet --demuxer y4m ${depth[@]+"${depth[@]}"} $opts -o "$out/$name.part" - 2> /dev/null ||
         return 1
     else
       local depth=()
@@ -113,7 +114,7 @@ encode() {
       fi
       ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i "$(source_filter "$kind" "$size")" \
           -frames:v "$frames" -pix_fmt "$pix" -strict -1 -f yuv4mpegpipe - 2> /dev/null |
-        x265 --input - --y4m "${depth[@]}" $opts --recon "$out/$name.recon.y4m" \
+        x265 --input - --y4m ${depth[@]+"${depth[@]}"} $opts --recon "$out/$name.recon.y4m" \
           -o "$out/$name.part" 2> "$out/$name.x265.log" || return 1
       hashes "$out/$name.recon" -i "$out/$name.recon.y4m" -pix_fmt "$pix_out" || return 1
       rm -f "$out/$name.recon.y4m"
