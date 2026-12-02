@@ -12659,8 +12659,7 @@ lacks {part}"
                 edit_head(&mut bytes, |m: &mut RgfxComputePipelineCreate| {
                     m.header.size = size;
                     (m.name_offset, m.name_len) = (at, name.len() as u32);
-                    (m.constants_offset, m.constant_count) =
-                        (constants_at, constants.len() as u32);
+                    (m.constants_offset, m.constant_count) = (constants_at, constants.len() as u32);
                 });
                 bytes
             })

@@ -239,8 +239,8 @@ impl<P: Platform> VtDecoder<P> {
         // over an 8-bit 4:4:4 surface's, for one whose GPU writes those.
         let four_four_four = PixelFormat::from_fourcc(layout.pixel_format)
             .is_some_and(|format| format.is_4_4_4() && format.bit_depth() == 8);
-        let by_gpu = self.decoder.lands_by_gpu()
-            || (four_four_four && self.decoder.lands_4_4_4_by_gpu());
+        let by_gpu =
+            self.decoder.lands_by_gpu() || (four_four_four && self.decoder.lands_4_4_4_by_gpu());
         let buffer = match by_gpu {
             false => None,
             true => {

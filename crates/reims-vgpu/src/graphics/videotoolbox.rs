@@ -139,6 +139,10 @@ pub(crate) fn declines(offers: &[Offer], codec: Codec, stream: &Stream) -> Optio
     })
 }
 
+/// A codec's row of `caps_of`'s table: the codec, its wire number, its top level, and each profile
+/// the caps name as its profile_idc and its bit.
+type CodecBits = (Codec, u32, u32, &'static [(u8, u32)]);
+
 /// The device's video caps of `offers` (module doc): a decode entry of each codec of which the
 /// host answers a profile the caps name (H.264's Baseline, Main and High; HEVC's Main and Main
 /// 10), those profiles' bits, the 4:2:0 formats the host answers (NV12 at 8 bits, P010 at 10) and
@@ -146,7 +150,7 @@ pub(crate) fn declines(offers: &[Offer], codec: Codec, stream: &Stream) -> Optio
 /// an entry gives none: the paravirtual path reads an entry's sizes only for a decoder that lands
 /// parts of pictures, which this arm's do not.
 pub(crate) fn caps_of(offers: &[Offer]) -> Vec<RgfxVideoCodecCaps> {
-    let bits: [(Codec, u32, u32, &[(u8, u32)]); 2] = [
+    let bits: [CodecBits; 2] = [
         (
             Codec::H264,
             RGFX_VIDEO_CODEC_H264,
