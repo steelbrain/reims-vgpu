@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # VideoToolbox's hardware decoders on a Mac host against a software reference.
 #
-#   crates/reims-vgpu-video/tools/vt-check.sh [stream name]...
+#   crates/reims-vgpu-video/tools/vt-check.sh [--make] [stream name]...
+#
+# --make writes the streams and their references and decodes none: the
+# encoders' share of the run, which needs no GPU.
 #
 # Runs on a Mac with x264, x265 and ffmpeg, as test oracles only: x264 and
 # x265 write the test streams and ffmpeg decodes them in software for the
@@ -26,6 +29,11 @@ source "$(dirname "$0")/lib.sh"
 
 out=${RVGV_VT_OUT:-$root/build/vt-check}
 mkdir -p "$out"
+make_only=0
+if [[ ${1:-} == --make ]]; then
+  make_only=1
+  shift
+fi
 only=" $* "
 
 noise="noise=alls=14:allf=t+u"
@@ -128,7 +136,9 @@ decode() {
     > "$out/$name.${ref##*.}.log" 2>&1
 }
 
-(cd "$root" && cargo nextest run --cargo-quiet -p reims-vgpu-video --no-run)
+if (( ! make_only )); then
+  (cd "$root" && cargo nextest run --cargo-quiet -p reims-vgpu-video --no-run)
+fi
 echo "vt-check, $(date -Iseconds), $(hostname -s), $(sw_vers -productVersion)"
 for entry in "${streams[@]}"; do
   IFS='|' read -r name codec size frames bits chroma kind opts <<<"$entry"
@@ -136,6 +146,10 @@ for entry in "${streams[@]}"; do
   if ! encode "$name" "$codec" "$size" "$frames" "$bits" "$chroma" "$kind" "$opts"; then
     echo "FAIL $name: the stream or its reference was not made"
     failed=1
+    continue
+  fi
+  if (( make_only )); then
+    echo "MADE $name: $(wc -l < "$out/$name.ref" | tr -d ' ') frames"
     continue
   fi
   read -r format _ <<<"$(formats "$chroma" "$bits")"
