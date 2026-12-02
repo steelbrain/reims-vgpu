@@ -33,7 +33,10 @@
 //!   anew with no acquire, as rt's release lets it (`rt_platform::export`, "The release").
 //! - **Refusals** ([`Filled::Declined`]) come before anything is submitted, and the frame is
 //!   uploaded instead. The device or the driver may refuse to make an input, or the device the
-//!   kernel's pipeline; neither is tried again in the session. A plane in its cache's surface,
+//!   kernel's pipeline; neither is tried again in the session. The platform may refuse a command
+//!   of the fill's pass, or its end (on the rt platform, metal2vulkan-runtime's refusal, counted
+//!   under its kind), which records nothing: that frame is declined, its command buffer never
+//!   committed, and the next frame's fill tries again. A plane in its cache's surface,
 //!   which no encode's source plane is, is declined too. A fill that failed once
 //!   submitted is an error: its input is kept out of use while the session lives, as the GPU may
 //!   write it still.
@@ -599,8 +602,10 @@ impl<P: Platform> DeviceFiller<P> {
         if let Err(why) = blit.release_to_external(destination) {
             return Ok(Some(format!("its release to the driver: {why}")));
         }
-        if let Err(raise) = blit.encode(OnFault::Return, BlitCmd::EndEncoding) {
-            return Ok(Some(format!("its end: {raise}")));
+        match blit.encode(OnFault::Return, BlitCmd::EndEncoding) {
+            Ok(encoded) if encoded.recorded() => {}
+            Ok(_) => return Ok(Some("its end: refused by the platform".to_owned())),
+            Err(raise) => return Ok(Some(format!("its end: {raise}"))),
         }
         if let Err(raise) = cb.commit(OnFault::Return) {
             return Ok(Some(format!("its commit: {raise}")));
@@ -634,7 +639,7 @@ pub(super) struct Planes<'a, P: Platform> {
 
 /// Writes each of `fills`' arguments into `planes.arguments`, 256 bytes apart, and encodes into
 /// `cb` the pass that writes them (module doc): one dispatch a plane. `Some` says why it could
-/// not, with nothing committed.
+/// not, with nothing committed: a command raised, or the platform refused it.
 pub(super) fn encode_planes<P: Platform>(
     cb: &P::CommandBuffer,
     planes: &Planes<'_, P>,
@@ -665,8 +670,8 @@ pub(super) fn encode_planes<P: Platform>(
     let state = ComputeCmd::SetComputePipelineState {
         state: Some(planes.pipeline),
     };
-    if let Err(raise) = compute.encode(OnFault::Return, state) {
-        return Some(format!("its pipeline: {raise}"));
+    if let Some(why) = encode_one::<P>(&compute, state, "its pipeline") {
+        return Some(why);
     }
     let bound = planes.sources.into_iter().zip(planes.destinations);
     for ((n, fill), (source, destination)) in fills.iter().enumerate().zip(bound) {
@@ -685,15 +690,27 @@ pub(super) fn encode_planes<P: Platform>(
             },
         ];
         for command in commands {
-            if let Err(raise) = compute.encode(OnFault::Return, command) {
-                return Some(format!("a plane's dispatch: {raise}"));
+            if let Some(why) = encode_one::<P>(&compute, command, "a plane's dispatch") {
+                return Some(why);
             }
         }
     }
-    if let Err(raise) = compute.encode(OnFault::Return, ComputeCmd::EndEncoding) {
-        return Some(format!("its compute end: {raise}"));
+    encode_one::<P>(&compute, ComputeCmd::EndEncoding, "its compute end")
+}
+
+/// Encodes `command`, which `what` names, into `compute`. `Some` says why it was not recorded: a
+/// raise, or the platform's refusal (on the rt platform, metal2vulkan-runtime's, counted under
+/// its kind), which records nothing, so the pass would leave its planes unwritten.
+fn encode_one<P: Platform>(
+    compute: &P::ComputeEncoder,
+    command: ComputeCmd<'_, P>,
+    what: &str,
+) -> Option<String> {
+    match compute.encode(OnFault::Return, command) {
+        Ok(encoded) if encoded.recorded() => None,
+        Ok(_) => Some(format!("{what}: refused by the platform")),
+        Err(raise) => Some(format!("{what}: {raise}")),
     }
-    None
 }
 
 impl<P: Platform> Drop for DeviceFiller<P> {

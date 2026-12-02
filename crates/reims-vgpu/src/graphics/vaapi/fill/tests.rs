@@ -274,6 +274,70 @@ fn the_devices_fills_make_a_copier_and_a_filler_each_session() {
     assert!(fills.filler().is_ok());
 }
 
+/// A command of the fill's pass that the platform refuses, recording nothing (on the rt platform,
+/// metal2vulkan-runtime's refusal, counted under its kind), says why: the frame is declined with
+/// its command buffer never committed, for the frame to be uploaded instead (module doc,
+/// "Refusals"), and the next frame's pass is encoded as any.
+#[test]
+fn a_command_of_the_pass_the_platform_refuses_declines_the_frame() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+    const DISPATCH: &str = "dispatchThreadgroups:threadsPerThreadgroup:";
+    let platform = FakePlatform::new();
+    let device = platform.device();
+    let pipeline = Pipeline::<FakePlatform>::new(&device);
+    let pipeline = pipeline
+        .get()
+        .expect("the fake makes the kernel's pipeline");
+    let buffer = |length| {
+        (device.new_buffer_of_length(OnFault::Return, length, 0))
+            .ok()
+            .flatten()
+            .expect("the fake makes buffers")
+    };
+    let (arguments, input, source_buffer) = (
+        buffer(2 * ARGUMENTS_APART),
+        buffer(1 << 16),
+        buffer(1 << 16),
+    );
+    let nv12 = shape(TargetFormat::Nv12, (64, 32));
+    let sources = [
+        source(1 << 16, 0, 64, 64, 32),
+        source(1 << 16, 64 * 32, 64, 64, 16),
+    ];
+    let fills = plane_fills(sources, (64, 32), nv12, InputLayout::linear(nv12)).expect("the fills");
+    let planes = Planes::<FakePlatform> {
+        pipeline: &pipeline,
+        arguments: &arguments,
+        destinations: [&input, &input],
+        sources: [&source_buffer, &source_buffer],
+    };
+    let queue = device.new_command_queue().expect("the fake makes queues");
+    let cb = || {
+        (queue.command_buffer(OnFault::Return))
+            .expect("no raise")
+            .expect("a command buffer")
+    };
+    platform.script().push(DISPATCH, Step::Nil);
+    let refused = encode_planes::<FakePlatform>(&cb(), &planes, &fills);
+    assert_eq!(
+        refused.as_deref(),
+        Some("a plane's dispatch: refused by the platform")
+    );
+    assert_eq!(
+        platform.call_log().count(DISPATCH),
+        1,
+        "the refused dispatch alone"
+    );
+    assert_eq!(platform.call_log().count("commit"), 0, "nothing submitted");
+
+    assert_eq!(encode_planes::<FakePlatform>(&cb(), &planes, &fills), None);
+    assert_eq!(
+        platform.call_log().count(DISPATCH),
+        3,
+        "the next frame's two dispatches"
+    );
+}
+
 /// `length` bytes, each a pattern of its index that no two nearby bytes share.
 fn pattern(length: usize) -> Vec<u8> {
     (0..length)
