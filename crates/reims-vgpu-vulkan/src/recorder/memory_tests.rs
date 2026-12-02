@@ -18,7 +18,7 @@ use crate::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
 use crate::core::platform::device::GpuDevice;
 use crate::core::platform::resource::{Buffer as _, Heap as _, Library as _};
 use crate::core::platform::types::{MtlSize, NsRange};
-use crate::core::platform::values::{HeapDesc, OptionSet};
+use crate::core::platform::values::{BufferDesc, HeapDesc, OptionSet};
 use crate::core::platform::{HostRange, Platform};
 use crate::core::raise::OnFault;
 use crate::rt_platform::RtPlatform;
@@ -352,6 +352,139 @@ fn on_vulkan_rt_a_buffer_in_reused_block_space_holds_the_equal_bytes_an_earlier_
     in_recording_child(test, |streams| {
         let d = rt_device();
         a_reused_block_space_holds_the_equal_bytes::<RtPlatform>(&d, streams);
+    });
+}
+
+/// The chunk of the block the aliasing test's GPU read-back writes whole.
+const READ_BACK: std::ops::Range<u64> = 0x4000..0x5000;
+
+/// The block's bytes a no-copy buffer of the aliasing test lies over: [`READ_BACK`] among them,
+/// as a host's pool buffer lies over pages of a block.
+const POOL: std::ops::Range<u64> = 0x3000..0x6000;
+
+/// `MTLResourceStorageModePrivate`, with no other option.
+const PRIVATE: u64 = 0x20;
+
+/// A GPU read-back into a block, then a no-copy buffer over the same pages written by the CPU
+/// under its own name, then a CPU write through the block of bytes equal to the read-back's: the
+/// last write is in the stream before the commit that reaches it, as the bytes it holds changed
+/// since the stream last held them (the pool buffer's write put others there), though they equal
+/// the read-back's, which the completion took as the stream's without a write. A player that
+/// plays the stream holds the CPU's bytes there at that commit, not the pool buffer's. On `d`, a
+/// device of `P`, the stream in `streams`.
+fn an_equal_write_after_a_pool_buffer_write_is_recorded<P: Platform>(d: &P::Device, streams: &Path)
+where
+    P::Device: GpuDevice<P>,
+{
+    let (heap, block) = block_on::<P>(d);
+    let q = d.new_command_queue().expect("a queue");
+    let n = READ_BACK.end - READ_BACK.start;
+    // The read-back: a Private buffer filled with 2s by the GPU, copied into a buffer of the
+    // block over a whole chunk, which the completion takes as the stream's with no write.
+    let to = heap.new_buffer_of_length(n, SHARED, READ_BACK.start);
+    let to = to.unwrap().expect("a buffer in the block");
+    let base = to.contents().addr() - READ_BACK.start as usize;
+    let private = d.new_buffer_of_length(OnFault::Return, n, PRIVATE);
+    let private = private.unwrap().expect("a Private buffer");
+    let cb = q.command_buffer(OnFault::Return).unwrap().unwrap();
+    let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+    for cmd in [
+        BlitCmd::FillBuffer {
+            buffer: &private,
+            range: NsRange::new(0, n),
+            value: 2,
+        },
+        BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&private),
+            source_offset: 0,
+            destination_buffer: Some(&to),
+            destination_offset: 0,
+            size: n,
+        },
+        BlitCmd::EndEncoding,
+    ] {
+        e.encode(OnFault::Return, cmd).unwrap().go_on();
+    }
+    cb.commit(OnFault::Return).unwrap();
+    cb.wait_until_completed(OnFault::Return).unwrap();
+    // SAFETY: the read-back's chunk of the test's block, whose pages stay mapped.
+    let read_back = unsafe {
+        std::slice::from_raw_parts(
+            HostPtr::from_addr(base + READ_BACK.start as usize).as_ptr::<u8>(),
+            n as usize,
+        )
+        .to_vec()
+    };
+    assert_eq!(read_back, bytes(2, n as usize), "the GPU's read-back");
+    // The pool buffer: a no-copy Managed buffer over the block's pages, written under its own
+    // name, which a compute encoder binds.
+    let pool_len = POOL.end - POOL.start;
+    // SAFETY: the block's pages, mapped until the process ends.
+    let pages = unsafe { HostRange::new(HostPtr::from_addr(base + POOL.start as usize), pool_len) };
+    let pool = d.new_buffer(BufferDesc {
+        length: pool_len,
+        options: vec![OptionSet::StorageMode(1)],
+        pinned_gpu_address: None,
+        contents: Some(pages),
+        no_copy: true,
+        deallocator: None,
+        zero_from: None,
+    });
+    let pool = pool.unwrap().expect("a no-copy buffer over the block's pages");
+    write_at(base, POOL, 0x7f);
+    let inc = inc_on::<P>(d);
+    count_on::<P>(&q, &inc, &pool);
+    // The guest's write through the block: the read-back's bytes again, then a commit that
+    // reaches them.
+    write_at(base, READ_BACK, 2);
+    count_on::<P>(&q, &inc, &to);
+
+    let records = records_once(streams, |rs| place(rs, "commit", 2).is_some());
+    let commits = [0, 1, 2].map(|i| place(&records, "commit", i).expect("a commit's record"));
+    let pool_id = id_at(pool.id().0).expect("the pool buffer is recorded");
+    let pool_writes = writes_of(&records, pool_id, commits[0]..commits[1]);
+    assert!(
+        !pool_writes.is_empty(),
+        "no write of the pool buffer before its commit at {}",
+        commits[1]
+    );
+    // The stream's bytes of the read-back's chunk at the last commit: the last write of them,
+    // through the block or through the pool buffer, before it.
+    let chunk = READ_BACK.start;
+    let mut last: Option<(usize, Vec<u8>)> = None;
+    for i in commits[0]..commits[2] {
+        for (at, data) in writes_of(&records, block, i..i + 1) {
+            if at <= chunk && chunk + n <= at + data.len() as u64 {
+                let from = (chunk - at) as usize;
+                last = Some((i, data[from..from + n as usize].to_vec()));
+            }
+        }
+        for (at, data) in writes_of(&records, pool_id, i..i + 1) {
+            let at = at + POOL.start;
+            if at <= chunk && chunk + n <= at + data.len() as u64 {
+                let from = (chunk - at) as usize;
+                last = Some((i, data[from..from + n as usize].to_vec()));
+            }
+        }
+    }
+    let (at, held) = last.expect("a write of the read-back's chunk before the last commit");
+    assert_eq!(
+        held,
+        bytes(2, n as usize),
+        "the stream's bytes of the read-back's chunk at the last commit, from the write at {at} \
+         (the commits at {commits:?}): the pool buffer's write is the last one"
+    );
+}
+
+/// The rt platform's arm of [`an_equal_write_after_a_pool_buffer_write_is_recorded`], on its
+/// default device.
+#[test]
+fn on_vulkan_rt_an_equal_write_after_a_pool_buffer_write_over_a_block_is_recorded() {
+    let test = "recorder::memory_tests::\
+                on_vulkan_rt_an_equal_write_after_a_pool_buffer_write_over_a_block_is_recorded";
+    in_recording_child(test, |streams| {
+        let d = rt_device();
+        an_equal_write_after_a_pool_buffer_write_is_recorded::<RtPlatform>(&d, streams);
     });
 }
 

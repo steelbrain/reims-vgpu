@@ -233,6 +233,8 @@ pub const FIXES: &[&str] = &[
     "rt-memory",
     // the commit that adds this name: each exported surface's make, planes, exports and landings
     "exported-surfaces",
+    // the commit that adds this name: one comparison point for host bytes two objects share
+    "shared-host-bytes",
 ];
 
 /// The stats file's lines that name the recorder's build: its commit ([`crate::stamp::commit`]), the display
@@ -1301,7 +1303,7 @@ pub fn released(ptr: u64) {
     if let Some(info) = state.objects.lock().info.get_mut(&id) {
         info.dead = true;
     }
-    state.baselines.lock().remove(&id);
+    state.baselines.lock().forget(id);
     state.push(Item::Release(id));
 }
 
@@ -1848,6 +1850,117 @@ struct Chunk {
     recorded: u64,
 }
 
+/// The comparison points ([`Chunk`]) of every target, and where each target lies in host memory,
+/// so that a point moved through one target moves for every byte of host memory, whichever
+/// object the stream names it through.
+///
+/// Two targets can lie over the same host bytes: a block and a no-copy buffer the host made over
+/// some of the block's pages (a pool buffer, which the stream names by its own id and a player
+/// places in the block), or two such buffers. The stream holds one set of bytes there, which a
+/// write through either changes, and a GPU write taken at a completion through either changes:
+/// so where a write or a completion moves a target's point, each other target's chunks over any
+/// of those bytes lose theirs ([`Baselines::moved`]), and the next compare through that target
+/// writes them, where it would otherwise keep a point the stream no longer holds and leave out
+/// the guest's bytes there when they equal it (REPLAY-STREAM.md section 6: a write for every byte
+/// that changed since it was last recorded).
+#[derive(Default)]
+struct Baselines {
+    /// What the stream holds of each target's chunks, by the target's stream id.
+    chunks: KeyMap<Vec<Chunk>>,
+    /// Each target's host memory as a compare last read it: its first byte and its length.
+    hosts: KeyMap<(usize, u64)>,
+    /// The targets by their first byte in host memory, for [`Baselines::moved`]'s search.
+    by_start: BTreeMap<usize, KeySet>,
+    /// The longest target's length: how far below a range the search starts.
+    longest: u64,
+}
+
+impl Baselines {
+    /// Notes that the target `id` lies at `base` in host memory, `len` bytes long.
+    fn place(&mut self, id: u64, base: usize, len: u64) {
+        match self.hosts.insert(id, (base, len)) {
+            Some((old, _)) if old == base => {}
+            Some((old, _)) => {
+                if let Some(ids) = self.by_start.get_mut(&old) {
+                    ids.remove(&id);
+                    if ids.is_empty() {
+                        self.by_start.remove(&old);
+                    }
+                }
+                self.by_start.entry(base).or_default().insert(id);
+            }
+            None => {
+                self.by_start.entry(base).or_default().insert(id);
+            }
+        }
+        self.longest = self.longest.max(len);
+    }
+
+    /// Forgets the target `id`: released, or gone with no release seen.
+    fn forget(&mut self, id: u64) {
+        self.chunks.remove(&id);
+        if let Some((base, _)) = self.hosts.remove(&id)
+            && let Some(ids) = self.by_start.get_mut(&base)
+        {
+            ids.remove(&id);
+            if ids.is_empty() {
+                self.by_start.remove(&base);
+            }
+        }
+    }
+
+    /// The comparison points of `moved`, each a target's host bytes (its id, the first byte and
+    /// the length), moved: each chunk of every other target that lies over any of those bytes
+    /// loses its point and its recorded bytes, so the next compare through that target writes it.
+    fn moved(&mut self, moved: &[(u64, usize, usize)]) {
+        if moved.is_empty() || self.hosts.len() < 2 {
+            return;
+        }
+        // Runs of each target's moved bytes that meet, joined.
+        let mut runs: Vec<(u64, usize, usize)> = moved
+            .iter()
+            .map(|&(id, start, n)| (id, start, start + n))
+            .collect();
+        runs.sort_unstable();
+        let mut joined: Vec<(u64, usize, usize)> = Vec::with_capacity(runs.len());
+        for r in runs {
+            match joined.last_mut() {
+                Some(j) if j.0 == r.0 && r.1 <= j.2 => j.2 = j.2.max(r.2),
+                _ => joined.push(r),
+            }
+        }
+        let reach = usize::try_from(self.longest).unwrap_or(usize::MAX);
+        for (id, start, end) in joined {
+            let others: Vec<u64> = self
+                .by_start
+                .range(start.saturating_sub(reach)..end)
+                .flat_map(|(_, ids)| ids.iter().copied())
+                .filter(|&o| o != id)
+                .collect();
+            for other in others {
+                let Some(&(base, len)) = self.hosts.get(&other) else {
+                    continue;
+                };
+                let other_end = base.saturating_add(usize::try_from(len).unwrap_or(usize::MAX));
+                if other_end <= start || base >= end {
+                    continue;
+                }
+                let Some(chunks) = self.chunks.get_mut(&other) else {
+                    continue;
+                };
+                let chunk = usize::try_from(CHUNK).unwrap_or(usize::MAX);
+                let first = start.max(base) - base;
+                let last = end.min(other_end) - base - 1;
+                for c in first / chunk..=last / chunk {
+                    if let Some(slot) = chunks.get_mut(c) {
+                        *slot = Chunk::default();
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What a comparison of chunks with the stream's writes ([`State::compare`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Compare {
@@ -1998,8 +2111,9 @@ struct State {
     next: AtomicU64,
     objects: Mutex<Objects>,
     sync: Mutex<SyncState>,
-    /// What the stream holds of each target's chunks, by the target's stream id.
-    baselines: Mutex<KeyMap<Vec<Chunk>>>,
+    /// What the stream holds of each target's chunks, by the target's stream id, and where each
+    /// target lies in host memory ([`Baselines`]).
+    baselines: Mutex<Baselines>,
     selectors: Mutex<BTreeMap<String, u64>>,
     /// The identity record of each device whose identity the stream holds and whose release it
     /// does not, by its stream id: what each later segment starts with. Taken under `stream`.
@@ -2023,7 +2137,7 @@ impl State {
             next: AtomicU64::new(0),
             objects: Mutex::new(Objects::default()),
             sync: Mutex::new(SyncState::default()),
-            baselines: Mutex::new(KeyMap::default()),
+            baselines: Mutex::new(Baselines::default()),
             selectors: Mutex::new(BTreeMap::new()),
             identities: Mutex::new(BTreeMap::new()),
             stats: Stats::default(),
@@ -2336,7 +2450,7 @@ impl State {
                 info.dead = true;
             }
             // The object at this address went with no release seen: its release comes first.
-            self.baselines.lock().remove(&old);
+            self.baselines.lock().forget(old);
             self.push(Item::Release(old));
         }
         id
@@ -3062,6 +3176,9 @@ impl State {
         {
             let mut baselines = self.baselines.lock();
             let mut buf = vec![0u8; CHUNK as usize];
+            // The host bytes whose comparison point moved (written, or taken as the GPU's): each
+            // target's, its first byte in host memory and the length.
+            let mut moved: Vec<(u64, usize, usize)> = Vec::new();
             for s in spans {
                 if s.start >= s.end {
                     continue;
@@ -3074,7 +3191,8 @@ impl State {
                 let first = s.start / CHUNK;
                 let last = (s.end - 1) / CHUNK;
                 let chunks = s.len.div_ceil(CHUNK) as usize;
-                let base = baselines.entry(s.target).or_default();
+                baselines.place(s.target, s.base, s.len);
+                let base = baselines.chunks.entry(s.target).or_default();
                 if base.len() < chunks {
                     base.resize(chunks, Chunk::default());
                 }
@@ -3109,6 +3227,7 @@ impl State {
                             if slot.point != h {
                                 slot.point = h;
                                 refreshed += 1;
+                                moved.push((s.target, s.base + off as usize, n));
                             }
                             continue;
                         }
@@ -3120,12 +3239,14 @@ impl State {
                         point: h,
                         recorded: h,
                     };
+                    moved.push((s.target, s.base + off as usize, n));
                     writes
                         .entry(s.target)
                         .or_default()
                         .push((off, dst.to_vec()));
                 }
             }
+            baselines.moved(&moved);
         }
         let t1 = now_ns();
         let s = &self.stats;
