@@ -7737,6 +7737,20 @@ registers only once its bundle is on disk:
   connection waits up to 5 s for it, and leaves the accelerator unregistered
   for the boot where the pass is still under way. Without RgfxGate there is no
   property, and the check counts what it finds.
+- **A pass that leaves another build's bundle in place** does so for one of
+  three reasons, each of which it publishes as its result
+  (`RgfxGateInstallResult`, "The guest's bundle, told to the host"): the Data
+  volume had not mounted about 60 s after the pass's thread started
+  (`RGFX_GATE_NO_DATA_VOLUME`); a write, mkdir or rename of the staged tree
+  failed (`RGFX_GATE_FAILED`, with its errno: a full disk, `ENOSPC`; an I/O
+  error, `EIO`; a Data volume mounted read-only, `EROFS`); or it could not start
+  (`RGFX_GATE_REFUSED`: no thread or VFS context). The sealed system volume
+  does not stop it, since `/Library/GPUBundles` is on the Data volume, and
+  neither does a bundle in use: the swap renames the directories, a process
+  keeps the files of the old tree it has open, and WindowServer's connection
+  waits for the pass (above). The pass runs again at every boot, so the next boot
+  replaces the bundle where the cause has passed (a slow Data volume), and a
+  full disk only once space is freed.
 - **The framebuffer comes first too.** A process's context reaches the
   device only through the framebuffer's rings, so the check registers the
   accelerator only once the framebuffer has started as well: its start has
