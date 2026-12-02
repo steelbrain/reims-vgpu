@@ -353,12 +353,15 @@ pub struct GraphicsConfig {
     /// `pool_remove`, a range [`PoolConfig::is_valid`] takes, and none of
     /// [`Self::memory_map`]'s ranges overlapping it: otherwise [`Error::InvalidArgument`].
     pub pool: Option<PoolConfig>,
-    /// The pool's blocks are memory of the process's own that the GPU imports
-    /// (`ApiPlatform::host_memory_block_source`; on Linux `crate::pool::HostMemoryBlocks`), for a
-    /// host whose hypervisor takes no cacheable mapping of the GPU's own memory as guest memory
-    /// (Linux's KVM on arm64 without stage-2 forced write-back). The guest's Private blocks keep
-    /// the GPU's memory. Nothing without [`Self::pool`]. [`Error::InvalidArgument`] on a platform
-    /// that makes no such blocks while its pool's blocks would be the GPU's.
+    /// A fact of the host's, which the host finds by asking its hypervisor and from nothing else:
+    /// the hypervisor takes no cacheable mapping of the GPU's own memory as guest memory (Linux's
+    /// KVM on arm64 without stage-2 forced write-back). The pool's blocks are then memory of the
+    /// process's own that the GPU imports (`ApiPlatform::host_memory_block_source`; on Linux
+    /// `crate::pool::HostMemoryBlocks`), where they would be the GPU's (`PoolMemory`); the guest's
+    /// Private blocks keep the GPU's memory. Nothing without [`Self::pool`].
+    /// [`Error::InvalidArgument`] on a platform that makes no such blocks while its pool's blocks
+    /// would be the GPU's; [`Error::HostResources`] where the GPU refuses the first, at the
+    /// device's start.
     pub pool_host_memory: bool,
 }
 
@@ -471,10 +474,11 @@ fn pool_host(config: &GraphicsConfig) -> Result<Option<(PoolConfig, PoolHost)>, 
 }
 
 /// The range the device's pool takes of `room`, the addresses the host can give it, on a GPU
-/// whose memory heaps hold `heaps` bytes, every heap summed ([`PoolConfig::sized`]), logged once
-/// a device, with the room's size: with a warning where the room holds less than the heaps, and
-/// the range stops at the room's end. `None`, and no pool, where the GPU answers no heap, which
-/// the device's line of no pool says ([`no_pool`]).
+/// whose memory heaps hold `heaps` bytes, every heap summed ([`PoolConfig::sized`]), with a
+/// warning where the room holds less than the heaps, and the range stops at the room's end; the
+/// device's start line gives it with the room's size and its blocks' form ([`PoolMemory`]). `None`,
+/// and no pool, where the GPU answers no heap, which the device's line of no pool says
+/// ([`no_pool`]).
 fn pool_range(room: PoolConfig, heaps: u64) -> Option<PoolConfig> {
     let range = room.sized(heaps)?;
     if range.physical_length < heaps {
@@ -486,15 +490,85 @@ fn pool_range(room: PoolConfig, heaps: u64) -> Option<PoolConfig> {
             heaps >> 20
         );
     }
-    log::info!(
-        "pool: {} MiB of guest addresses at {:#x}, of {} MiB the host can give, for the GPU's {} \
-         MiB of memory heaps",
-        range.physical_length >> 20,
-        range.physical_address,
-        room.physical_length >> 20,
-        heaps >> 20
-    );
     Some(range)
+}
+
+/// What the guest's Shared pool's blocks are: the device's start line names it
+/// ([`pool_source`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PoolMemory {
+    /// The platform's blocks, the GPU's own memory (`ApiPlatform::block_source`,
+    /// metal2vulkan-runtime's), which the host maps into the guest.
+    Gpu,
+    /// Memory of the process's own that the GPU imports
+    /// (`ApiPlatform::host_memory_block_source`), where the host's hypervisor takes no cacheable
+    /// mapping of the GPU's own memory as guest memory ([`GraphicsConfig::pool_host_memory`]).
+    ImportedHost,
+    /// The process's own memory ([`HostBlocks`]), on a platform that gives no blocks (the
+    /// testkit's), whatever the host says: it is host memory already.
+    Process,
+}
+
+impl std::fmt::Display for PoolMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PoolMemory::Gpu => "the GPU's own memory",
+            PoolMemory::ImportedHost => {
+                "host memory the GPU imports as dma-bufs, as the host's hypervisor maps no cached \
+                 GPU memory into the guest"
+            }
+            PoolMemory::Process => "the process's own memory",
+        })
+    }
+}
+
+/// The form of the pool's blocks, from the host's word that its hypervisor takes no cacheable
+/// mapping of the GPU's own memory (`gpu_memory_unmapped`, [`GraphicsConfig::pool_host_memory`])
+/// and whether the platform gives blocks (`platform_blocks`): the platform's, the GPU's own
+/// memory, unless the host says so, then host memory the GPU imports; the process's own where the
+/// platform gives none.
+fn pool_form(gpu_memory_unmapped: bool, platform_blocks: bool) -> PoolMemory {
+    match (gpu_memory_unmapped, platform_blocks) {
+        (false, true) => PoolMemory::Gpu,
+        (true, true) => PoolMemory::ImportedHost,
+        (_, false) => PoolMemory::Process,
+    }
+}
+
+/// The source of the guest's Shared pool's blocks, of [`pool_form`]'s form, on `platform`'s
+/// `device`, whose platform blocks are `blocks`. Where the form is host memory the GPU imports
+/// and the platform makes none (macOS, Windows), [`Error::InvalidArgument`]; where the GPU
+/// refuses its first import, [`Error::HostResources`]: each with one line, and never the GPU's own
+/// memory, which the host's hypervisor would refuse.
+fn pool_source<P: ApiPlatform>(
+    platform: &P,
+    device: &P::Device,
+    gpu_memory_unmapped: bool,
+    blocks: Option<Arc<dyn crate::pool::BlockSource>>,
+) -> Result<(Arc<dyn crate::pool::BlockSource>, PoolMemory), Error> {
+    let form = pool_form(gpu_memory_unmapped, blocks.is_some());
+    let source = match (form, blocks) {
+        (PoolMemory::Gpu, Some(blocks)) => blocks,
+        (PoolMemory::ImportedHost, _) => match platform.host_memory_block_source(device) {
+            Some(Ok(source)) => source,
+            Some(Err(why)) => {
+                log::warn!(
+                    "pool: the host's hypervisor maps no cached GPU memory into the guest, and \
+                     the GPU refused host memory in its place ({why}): the device is refused"
+                );
+                return Err(Error::HostResources);
+            }
+            None => {
+                log::warn!(
+                    "pool: the host's hypervisor maps no cached GPU memory into the guest, and \
+                     this platform makes no pool blocks of host memory: the device is refused"
+                );
+                return Err(Error::InvalidArgument);
+            }
+        },
+        _ => Arc::new(HostBlocks::new()),
+    };
+    Ok((source, form))
 }
 
 /// Why the device offers the guest no Shared pool, of a device whose host gave it addresses for
@@ -609,30 +683,20 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     Some(range) => {
                         let clock = Arc::clone(&platform);
                         let now = Box::new(move || clock.clock().now_mono());
-                        let source: Arc<dyn crate::pool::BlockSource> = match (
+                        let (source, form) = pool_source(
+                            platform.as_ref(),
+                            &gpu_device,
                             pool_host_memory,
                             block_source.clone(),
-                        ) {
-                            // Host memory the GPU imports, where the host asks for it.
-                            (true, Some(_)) => {
-                                let Some(source) = platform.host_memory_block_source(&gpu_device)
-                                else {
-                                    log::warn!(
-                                        "pool: the host asks for blocks of host memory, which \
-                                         this platform makes none of: the device is refused"
-                                    );
-                                    return Err(Error::InvalidArgument);
-                                };
-                                log::info!(
-                                    "pool: the host asks for blocks of host memory: each of the \
-                                     pool's blocks is a memfd of the library's that the GPU imports"
-                                );
-                                source
-                            }
-                            (_, Some(source)) => source,
-                            // The process's own memory, whatever the host asked.
-                            (_, None) => Arc::new(HostBlocks::new()),
-                        };
+                        )?;
+                        log::info!(
+                            "pool: {} MiB of guest addresses at {:#x}, of {} MiB the host can \
+                             give, for the GPU's {} MiB of memory heaps; its blocks are {form}",
+                            range.physical_length >> 20,
+                            range.physical_address,
+                            room.physical_length >> 20,
+                            memory_heaps >> 20
+                        );
                         Some(Pool::new(range, host, now, source)?)
                     }
                     None => None,

@@ -10,6 +10,28 @@ use reims_vgpu_vulkan::{RtPlatform, rt_platform};
 
 use super::*;
 
+/// The pool's blocks of host memory on `device` (`pool::HostMemoryBlocks`): memfds of the
+/// process's own imported as dma-bufs, each known to `device` from its take until just before it
+/// goes back, as rt's blocks are; `Err` with why where its first import, of 64 KiB, which it gives
+/// back, is refused (`HostMemoryBlocks::check`).
+#[cfg(target_os = "linux")]
+fn host_memory_blocks(
+    device: &<RtPlatform as Platform>::Device,
+) -> Option<Result<Arc<dyn crate::pool::BlockSource>, String>> {
+    let known = Box::new(device.known_blocks().clone());
+    let blocks = crate::pool::HostMemoryBlocks::new(device.clone_ref(), known);
+    let source = blocks.check().map(|()| Arc::new(blocks));
+    Some(source.map(|blocks| blocks as Arc<dyn crate::pool::BlockSource>))
+}
+
+/// None off Linux: macOS and Windows make no pool blocks of host memory.
+#[cfg(not(target_os = "linux"))]
+fn host_memory_blocks(
+    _device: &<RtPlatform as Platform>::Device,
+) -> Option<Result<Arc<dyn crate::pool::BlockSource>, String>> {
+    None
+}
+
 impl ApiPlatform for RtPlatform {
     /// rt keeps no texture over a device cache's buffer: each is a view of its shape's image
     /// (`graphics::decode::surface_shapes`), and every surface is cached.
@@ -63,25 +85,12 @@ impl ApiPlatform for RtPlatform {
     }
 
     /// On Linux, memfds of the process's own imported into `device` as dma-bufs
-    /// (`pool::HostMemoryBlocks`), each known to `device` from its take until just before it goes
-    /// back, as rt's blocks are. None on macOS and Windows, whose hosts never ask for them.
+    /// ([`host_memory_blocks`]). None on macOS and Windows, whose hosts never ask for them.
     fn host_memory_block_source(
         &self,
         device: &<Self as Platform>::Device,
-    ) -> Option<Arc<dyn crate::pool::BlockSource>> {
-        #[cfg(target_os = "linux")]
-        {
-            let known = Box::new(device.known_blocks().clone());
-            Some(Arc::new(crate::pool::HostMemoryBlocks::new(
-                device.clone_ref(),
-                known,
-            )))
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = device;
-            None
-        }
+    ) -> Option<Result<Arc<dyn crate::pool::BlockSource>, String>> {
+        host_memory_blocks(device)
     }
 
     /// rt's import of a pages block's view ([`import_view`]).

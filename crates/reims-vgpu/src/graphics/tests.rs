@@ -13715,6 +13715,51 @@ fn a_device_with_no_pool_warns_once_at_its_start_with_why() {
     assert_eq!(no_pool_lines(logs.take()), []);
 }
 
+/// The pool's blocks are the platform's, the GPU's own memory, unless the host says its
+/// hypervisor takes no cacheable mapping of the GPU's own memory as guest memory, and a host that
+/// says nothing, as every host built before the word and every host but QEMU under Linux's KVM on
+/// arm64, keeps them so (the config's default); on a platform that gives no blocks they are the
+/// process's own memory, whatever the host says. The device's start line names the form taken.
+#[test]
+fn the_pool_s_blocks_are_the_gpu_s_memory_unless_the_host_s_hypervisor_maps_none() {
+    assert!(!GraphicsConfig::default().pool_host_memory);
+    assert_eq!(pool_form(false, true), PoolMemory::Gpu);
+    assert_eq!(pool_form(true, true), PoolMemory::ImportedHost);
+    assert_eq!(pool_form(false, false), PoolMemory::Process);
+    assert_eq!(pool_form(true, false), PoolMemory::Process);
+    let start_lines = |host_memory| {
+        let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
+        let config = GraphicsConfig {
+            callbacks: GraphicsCallbacks {
+                pool_add: Some(Arc::new(|_, _, _| {})),
+                pool_remove: Some(Arc::new(|_, _| {})),
+                ..GraphicsCallbacks::default()
+            },
+            pool: Some(PoolConfig {
+                physical_address: 52 << 30,
+                physical_length: 16 << 30,
+            }),
+            pool_host_memory: host_memory,
+            ..GraphicsConfig::default()
+        };
+        let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config);
+        assert!(device.unwrap().pool_range().is_some());
+        (logs.take().into_iter())
+            .filter(|(_, _, line)| line.contains("its blocks are"))
+            .map(|(level, _, line)| (level, line.split("; ").last().map(str::to_owned)))
+            .collect::<Vec<_>>()
+    };
+    for host_memory in [false, true] {
+        assert_eq!(
+            start_lines(host_memory),
+            [(
+                log::Level::Info,
+                Some("its blocks are the process's own memory".to_owned())
+            )]
+        );
+    }
+}
+
 /// The no-pool line names each reason a device offers no pool for, and none where it offers one
 #[test]
 fn the_no_pool_line_names_why_the_device_offers_no_pool() {

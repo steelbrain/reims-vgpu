@@ -34,7 +34,8 @@ pub const RVG_ERR_GPU: u32 = 4;
 
 /// The host refused the memory, a pipe, a thread or the GPU device the call needs: the graphics
 /// device's region, its threads, or its GPU device, where the host has none the library can use
-/// or its driver refused it (rvg_graphics_device_create).
+/// or its driver refused it, or the pool's host memory, which the GPU refused
+/// (rvg_graphics_device_create).
 pub const RVG_ERR_HOST_RESOURCES: u32 = 5;
 
 /// The status of a Rust API error.
