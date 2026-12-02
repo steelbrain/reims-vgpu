@@ -76,7 +76,7 @@ in software.
 | HEVC Main 12 (4:2:0, 12 bits) | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | N2 |
 | HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | none listed | none listed | N2 |
 | HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | N2 |
-| HEVC Main 4:2:2 10 | encode | none listed | offered (78959, 79699, @BOOT@), one GPU repack a frame (below) | none listed | none listed | N2 |
+| HEVC Main 4:2:2 10 | encode | none listed | offered (78959, 79699, 79800), one GPU repack a frame (below) | none listed | none listed | N2 |
 | HEVC 4:4:4, 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | N2 |
 | VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
 | VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
@@ -101,7 +101,10 @@ frame from its two planes into the encoder's Y210 input (`videoEncodeFillY210`, 
 `graphics/vaapi/fill.rs`): the one copy a 4:2:0 frame takes too, as a repack. No frame of the
 profile goes through the CPU, and the profile would be listed only where that copy is built, on
 Linux hosts. The host's tests on the Iris Xe, which encode it from a guest's frames repacked by
-the GPU and decode it back above 40 dB, ran in potluck job m3-max-78959.
+the GPU and decode it back above 40 dB, ran in potluck job m3-max-78959. An arm64 guest's own
+export of it on the Iris Xe, 10 frames at 640x360 from a VideoToolbox session that requires
+hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 dB chroma
+(potluck job m3-max-79800, 2026-12-02).
 
 ## Findings
 
