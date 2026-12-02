@@ -6587,6 +6587,93 @@ mod tests {
         assert_eq!(seen.decodes.lock().len(), 2);
     }
 
+    /// How long a test of a decode that waits for a buffer of its own queue gives its session to
+    /// be handed the decode before the buffer has finished, in milliseconds: one handed it within
+    /// that wrote the output under the buffer's work.
+    const OWN_QUEUE_PATIENCE_MS: u64 = 500;
+
+    /// Whether `seen` was handed more than `handed` decodes within [`OWN_QUEUE_PATIENCE_MS`].
+    fn handed_within_patience(seen: &VideoSeen, handed: usize) -> bool {
+        (0..OWN_QUEUE_PATIENCE_MS).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            seen.decodes.lock().len() > handed
+        })
+    }
+
+    /// The `COMMAND_BUFFER` `cb_obj_id` at `seqno` on queue 1 of [`cached_video_whole`]'s rig
+    /// that reads its output's luma plane, texture 7, into buffer 2 by a blit, naming the block
+    /// it reads as the guest's driver names every surface a buffer uses.
+    fn reads_cached_video_by_blit(cb_obj_id: u64, seqno: u64) -> Vec<u8> {
+        use super::super::surface_pages::tests::BLOCK;
+        use reims_vgpu_graphics::ops::blit::{
+            RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, RgfxBlitOpCopyTextureToBuffer,
+        };
+
+        let surface_use = RgfxOpSurfaceUse {
+            block_offset: BLOCK,
+            cpu_gen: 0,
+            flags: 0,
+            reserved_14: 0,
+        };
+        let texels = RgfxBlitOpCopyTextureToBuffer {
+            source_texture_obj_id: 7,
+            destination_buffer_obj_id: 2,
+            source_size_width: 64,
+            source_size_height: 16,
+            source_size_depth: 1,
+            destination_bytes_per_row: 64,
+            destination_bytes_per_image: 64 * 16,
+            ..RgfxBlitOpCopyTextureToBuffer::default()
+        };
+        let mut ops = op(RGFX_OP_SURFACE_USE, surface_use.as_bytes());
+        ops.extend(op(RGFX_OP_ENCODER_BEGIN_BLIT, &[]));
+        ops.extend(op(RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, texels.as_bytes()));
+        ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+        command_buffer_message(cb_obj_id, seqno, &ops)
+    }
+
+    /// A video decode into an output that an earlier buffer of its own queue reads, committed and
+    /// not finished, starts once that buffer has finished: the decode's session writes the output
+    /// off the queue, as the host walks the decode's buffer, so the queue's order of its buffers'
+    /// GPU work does not hold it, and the host waits on the CPU first, as a Mac's queue runs its
+    /// buffers' work on a surface in their order. Without the wait the session writes the next
+    /// picture under the read, which reads it or a mix of the two (the video lane's hand-over
+    /// table, row 15; the first seeded hand-over of its harness).
+    #[test]
+    fn a_decode_after_a_read_of_its_output_on_its_own_queue_waits_for_the_read() {
+        let (mut r, seen) = cached_video_whole();
+        // Queue 1's first picture, landed, its buffer finished.
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &writes_cached_video(100, 1, true))
+                .unwrap(),
+            Ok(())
+        );
+        seen.events.lock()[0].set_signaled_value(1).unwrap();
+        r.p.world().complete_all(CompleteOn::Caller);
+        // Queue 1's buffer at seqno 2 reads it: committed, not finished.
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &reads_cached_video_by_blit(200, 2))
+                .unwrap(),
+            Ok(())
+        );
+        // Queue 1's next decode, into the same output.
+        let message = writes_cached_video(101, 3, true);
+        let mut walker = r.dec.sender(None, super::super::Sinks::default());
+        std::thread::scope(|scope| {
+            let walk = scope.spawn(|| walker.decode(&r.p.device(), &message).unwrap());
+            assert!(
+                !handed_within_patience(&seen, 1),
+                "the session was handed the decode while buffer 200 of its own queue still reads \
+                 its output"
+            );
+            r.p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(walk.join().unwrap(), Ok(()));
+        });
+        assert_eq!(seen.decodes.lock().len(), 2);
+    }
+
     /// A lock's download of a decode's output asked after the decode's completion went at its
     /// decode copies the cache out once the decode's buffer has ended: its copy waits on the GPU
     /// for the value the decode's buffer signals at its end, with no wait of its own added.
