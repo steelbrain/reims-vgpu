@@ -7,7 +7,9 @@ encodes H.264 (`ENCODE_H264`) and HEVC Main and Main 10 (`ENCODE_H265`, through 
 plug-in's Intel route: design.md, "HEVC encode takes the plug-in's Intel route"). This file is the
 host's side: what it answers the guest, and what a decode and an encode do. The wire's records and
 their fields are documented where they are defined: `crates/reims-vgpu-graphics/src/wire.rs` (the caps and
-the session) and `crates/reims-vgpu-graphics/src/ops/video.rs` (the ops).
+the session) and `crates/reims-vgpu-graphics/src/ops/video.rs` (the ops). [formats.md](formats.md)
+lists every format the lab's cards decode or encode, by guest and host route, with what the device
+gives each guest and why.
 
 ## Which hardware
 
