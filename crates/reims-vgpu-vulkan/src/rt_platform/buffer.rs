@@ -498,6 +498,8 @@ pub struct RtBuffer {
     /// The copy of host pages it lies over (`super::copied`), which a command buffer that uses it
     /// syncs; `None` for any other.
     copied: Option<Arc<super::copied::Copied>>,
+    /// Whether the buffer was placed over an existing copy by its address or mapping.
+    aliases_copy: bool,
     /// The guest's object id for it, which its release's entry in the device's history names
     /// (`super::fault`).
     named: super::fault::Named,
@@ -671,6 +673,11 @@ impl RtBuffer {
     /// The copy of host pages it lies over, where it lies over one (`super::copied`).
     pub(super) fn copied(&self) -> Option<&Arc<super::copied::Copied>> {
         self.copied.as_ref()
+    }
+
+    /// A buffer placed by a heap or made over an existing block's mapping.
+    pub(super) fn copied_alias(&self) -> bool {
+        self.in_heap || self.aliases_copy
     }
 }
 
@@ -1202,6 +1209,7 @@ fn deferred_as(
         #[cfg(unix)]
         exported: OnceLock::new(),
         copied: None,
+        aliases_copy: false,
     }))
 }
 
@@ -1331,17 +1339,17 @@ fn made(
 
 /// The buffer's handle, of rt's buffer `rt` answering `options`.
 fn buffer(device: &RtObj<RtDevice>, rt: rt::Buffer, options: u64) -> RtObj<RtBuffer> {
-    buffer_of(device, rt, options, (false, None), None)
+    buffer_of(device, rt, options, (false, None, false), None)
 }
 
 /// The buffer's handle, of rt's buffer `rt` answering `options`, placed by a heap where `in_heap`,
-/// lying over `copied` where it lies over a copy of host pages (`super::copied`), running
-/// `deallocator` as it goes where given.
+/// lying over `copied` where it lies over a copy of host pages (`super::copied`). A buffer
+/// placed by address or mapping `aliases_copy`. Runs `deallocator` as it goes where given.
 pub(super) fn buffer_of(
     device: &RtObj<RtDevice>,
     rt: rt::Buffer,
     options: u64,
-    (in_heap, copied): (bool, Option<Arc<super::copied::Copied>>),
+    (in_heap, copied, aliases_copy): (bool, Option<Arc<super::copied::Copied>>, bool),
     deallocator: Option<Slot>,
 ) -> RtObj<RtBuffer> {
     RtObj::new(RtBuffer {
@@ -1356,6 +1364,7 @@ pub(super) fn buffer_of(
         #[cfg(unix)]
         exported: OnceLock::new(),
         copied,
+        aliases_copy,
     })
 }
 
@@ -1379,6 +1388,7 @@ pub(super) fn with_export(
         deallocator: None,
         exported: OnceLock::from(exported),
         copied: None,
+        aliases_copy: false,
     })
 }
 
@@ -1428,7 +1438,17 @@ fn in_known(
     };
     let (block, offset) = known_at(device, pin, length, class, None)?;
     match device.rt().new_buffer(block.id, offset, length, zero_from) {
-        Ok(made) => Some(Some(buffer(device, made, o.answered))),
+        Ok(made) => {
+            let copied = super::copied::of(block.id);
+            let aliases_copy = copied.is_some();
+            Some(Some(buffer_of(
+                device,
+                made,
+                o.answered,
+                (false, copied, aliases_copy),
+                None,
+            )))
+        }
         Err(error) => {
             rt_refused_create(sel, &error);
             Some(None)
@@ -1639,7 +1659,7 @@ fn no_copy(
     if in_place {
         read_only(sel);
     }
-    let placed = (false, super::copied::of(block.id));
+    let placed = (false, super::copied::of(block.id), deallocator.is_some());
     Some(buffer_of(device, made, o.answered, placed, deallocator))
 }
 
@@ -5515,6 +5535,85 @@ mod tests {
             let back = read(c.pages.wrapping_add(128), 64);
             assert_eq!(back, [if drops { 0x11 } else { 0x77 }; 64]);
         }
+    }
+
+    #[test]
+    fn texture_blits_sync_only_the_buffer_rows_on_vulkan() -> Result<(), &'static str> {
+        use crate::core::platform::types::{MtlOrigin, MtlSize};
+
+        let platform = RtPlatform::new();
+        let device = platform.system_default_device().ok_or("no Vulkan device")?;
+        let queue = device.new_command_queue().ok_or("no command queue")?;
+        let source = over_a_copy(&device, false);
+        let destination = over_a_copy(&device, false);
+        let page = device.facts().page_size;
+        let pitch = page;
+        let offset = 16;
+        let descriptor = platform.texture_descriptor(&TextureDesc {
+            pixel_format: 70,
+            width: 4,
+            height: 2,
+            ..TextureDesc::default()
+        });
+        let texture = device
+            .new_texture(OnFault::Return, &descriptor)
+            .map_err(|_| "texture creation raised")?
+            .ok_or("no texture")?;
+        // SAFETY: the two 16-byte rows and the padding are inside the source's two pages.
+        unsafe {
+            source
+                .pages
+                .wrapping_add(offset)
+                .as_ptr::<u8>()
+                .write_bytes(0x22, 16);
+            source
+                .pages
+                .wrapping_add(offset + pitch)
+                .as_ptr::<u8>()
+                .write_bytes(0x33, 16);
+            destination
+                .pages
+                .wrapping_add(offset + 16)
+                .as_ptr::<u8>()
+                .write(0x44);
+        }
+        let size = MtlSize::new(4, 2, 1);
+        let origin = MtlOrigin::new(0, 0, 0);
+        blit_and_wait(
+            &queue,
+            vec![
+                BlitCmd::CopyBufferToTexture {
+                    source_buffer: &source.buffer,
+                    source_offset: offset,
+                    source_bytes_per_row: pitch,
+                    source_bytes_per_image: 0,
+                    source_size: size,
+                    destination_texture: &texture,
+                    destination_slice: 0,
+                    destination_level: 0,
+                    destination_origin: origin,
+                },
+                BlitCmd::CopyTextureToBuffer {
+                    source_texture: &texture,
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: origin,
+                    source_size: size,
+                    destination_buffer: &destination.buffer,
+                    destination_offset: offset,
+                    destination_bytes_per_row: pitch,
+                    destination_bytes_per_image: 0,
+                },
+            ],
+        );
+        let mut first = [0x22; 17];
+        first[16] = 0x44;
+        assert_eq!(read(destination.pages.wrapping_add(offset), 17), first);
+        assert_eq!(
+            read(destination.pages.wrapping_add(offset + pitch), 16),
+            [0x33; 16]
+        );
+        Ok(())
     }
 
     /// On the GPU the test holds: a copy a compute encoder declares with `useResources:`, as a
