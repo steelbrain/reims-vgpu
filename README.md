@@ -162,6 +162,9 @@ reims-ctl update --channel development   # switch to the development branch firs
 `reims-ctl help` lists every command; every option takes `--name value` or `--name=value`. A running
 VM keeps the QEMU it started with across an update.
 
+On Windows you can give a running VM a wired iPad (7th generation) for one session.
+See [Connecting an iPad on Windows](docs/windows-ipad.md).
+
 ### The window takes your keyboard shortcuts and your mouse
 
 Each of the guest's displays opens in a window the library owns (`crates/reims-vgpu-window`). **Click into the
