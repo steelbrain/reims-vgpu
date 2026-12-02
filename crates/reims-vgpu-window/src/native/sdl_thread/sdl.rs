@@ -766,7 +766,7 @@ pub(crate) fn laid_out(_shell: &mut Shell) {}
 /// while the render threads draw on. So it is posted, to run after the events at hand with no
 /// window borrowed; the answer goes to [`shell::answered`], after the window's input goes on. A
 /// window whose display ended before the question showed asks nothing, and one whose display ends
-/// while zenity shows it ends zenity's question ([`end_dialog_of`]).
+/// while zenity shows it ends zenity's question (`end_dialog_of`, on Linux).
 fn ask_in_a_dialog(id: u64, ids: Vec<u64>) {
     super::ui::post(move || {
         let parent = shell::with_shell(id, |s| (!s.closed).then_some(s.sdl)).flatten();
@@ -1016,7 +1016,7 @@ mod tests {
     #[test]
     fn the_display_s_end_ends_its_question_s_zenity() {
         use std::os::unix::process::ExitStatusExt;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         /// The child, killed and reaped whatever the test's end.
         struct Child(std::process::Child);
@@ -1026,10 +1026,9 @@ mod tests {
                 let _ = self.0.wait();
             }
         }
-        /// Whether `f` holds within 5 s.
+        /// Whether `f` holds within 500 tries 10 ms apart, about 5 s.
         fn within(mut f: impl FnMut() -> bool) -> bool {
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(5) {
+            for _ in 0..500 {
                 if f() {
                     return true;
                 }
