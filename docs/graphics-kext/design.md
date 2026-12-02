@@ -3514,7 +3514,16 @@ its exit; a caught signal never ends it. A create whose wait the abort ended
 has its destroy posted behind it, which cancels its compile on the host
 (`RgfxSubmitGate.hpp`). What the guest sees is that a call behind a slow
 compile waits for it: a lock or a present of a surface the compiling process
-draws, its queue's create, its next create. A pool or Private block's take
+draws, its queue's create, its next create. A CPU lock's waits run inside
+IOSurface's sync of the surface (op 2 of the kext's control function,
+`RgfxAcceleratorLocks.cpp`), which the surface's other locks wait for
+meanwhile: the wait for its writes' buffers, for its download's answer, and
+for another lock's download, a deferred block's naming or the block's release.
+Each ends at the device's stop and at the locking thread's abort, and only
+the bundle's retire, once the device has completed the writes' buffers, has a
+bound (2 s). The host's own time is left unbounded there on purpose: a bound
+would let the lock go on over pages that do not yet hold the GPU's writes or
+the host's copy. A pool or Private block's take
 waits with no deadline too, `THREAD_UNINT`, as its context's close waits for
 it. The asks that keep a deadline wait on no compile: the control ring's room
 (5 s: the host's reader takes messages off the ring behind no compile), the
