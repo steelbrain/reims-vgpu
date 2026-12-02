@@ -24,7 +24,8 @@
 //! - `pool-take`: the pool's take of a block from rt.
 //! - `window-take`, `window-fence`, `window-scheduled` and `window-present`: a window's take of an
 //!   image, its wait for the image's fence, its wait for its frame's command buffer to be
-//!   scheduled, and its present, with the window system's lock.
+//!   scheduled, and its present, with the window system's lock; `window-idle`: its wait, without
+//!   present fences, for the presenting queue to idle.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};

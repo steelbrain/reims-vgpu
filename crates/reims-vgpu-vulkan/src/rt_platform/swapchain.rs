@@ -57,12 +57,18 @@
 //!
 //! **Without present fences** (no `swapchainMaintenance1` on the device), a retired swapchain's
 //! last present is known complete from Vulkan's rules alone, and where it is not in time, the
-//! swapchain waits for the presenting queue to idle inside `with_present_queue`. Where the device
-//! has one queue, that queue is the runtime's, so the wait holds the lock of rt's submissions and
-//! waits for rt's submitted work too, which rt's contract of `with_present_queue` asks its callers
-//! not to do. The wait ends all the same: rt holds a command buffer that waits for an event's
-//! value until a signal of it is submitted, and submits no semaphore wait for it (rt's
-//! `encode_wait_for_event`), so submitted work waits on nothing a later submission signals.
+//! swapchain waits for the presenting queue to idle ([`RtSwapchain::wait_idle`]): it submits no
+//! batch with a fence of its own inside `with_present_queue`, and waits for the fence with the
+//! lock let go of. Vulkan signals such a fence once all work submitted to the queue before it has
+//! completed (`vkQueueSubmit`), as `vkQueueWaitIdle` waits for a fence on every submission
+//! before it. Where the device has one queue, that queue is the runtime's, so the wait waits for
+//! rt's submitted work too, but holds the lock of rt's submissions only for the submission: rt's
+//! submit thread goes on meanwhile, where `vkQueueWaitIdle` in the lock held it for the whole
+//! drain, a stall at a resize or a window's close. The wait ends: rt holds a command buffer that
+//! waits for an event's value until a signal of it is submitted, and submits no semaphore wait
+//! for it (rt's `encode_wait_for_event`), so submitted work waits on nothing a later submission
+//! signals. Where no fence can be made, or the submission is refused, it waits as before, with
+//! `vkQueueWaitIdle` inside the lock.
 //!
 //! **A lost device.** rt makes its device once and recovers none. Once the device is lost
 //! (`RtDevice::is_lost`, rt's `Device::loss`: set at rt's own Vulkan call that met the loss, before
@@ -210,6 +216,10 @@ pub struct RtSwapchain {
     /// The queue a retire commits its clears on ([`RtSwapchain::settle_acquired`]), made at the
     /// first.
     settling: Option<rt::CommandQueue>,
+    /// The fence a wait for the presenting queue to idle submits with no batch and waits for
+    /// ([`RtSwapchain::wait_idle`]), made at the first such wait; unsignalled, with nothing
+    /// pending on it, between waits.
+    drained: Option<vk::Fence>,
 }
 
 impl std::fmt::Debug for RtSwapchain {
@@ -339,6 +349,7 @@ impl RtSwapchain {
             refusing: false,
             told: None,
             settling: None,
+            drained: None,
         })
     }
 
@@ -979,20 +990,72 @@ impl RtSwapchain {
 
     /// Waits for rt's presenting queue to idle (where the device has one queue, rt's own work on
     /// it included, the module doc), after which every present made is taken as complete; `why`
-    /// is logged.
+    /// is logged. The wait holds the queue's lock only to submit its fence ([`Self::drain`]);
+    /// where that cannot be, it waits with `vkQueueWaitIdle` inside the lock.
     fn wait_idle(&mut self, why: &str) {
         log::debug!(target: TARGET, "waiting for the presenting queue to idle: {why}");
-        let commands = &self.vk;
-        // SAFETY: the wait submits nothing, on rt's presenting queue inside its lock.
-        let wait = |queue: vk::Queue| unsafe { commands.queue_wait_idle(queue) };
-        let idle = self.device.rt().with_present_queue(wait);
-        if let Err(e) = idle {
-            self.note("vkQueueWaitIdle", e);
-            log::warn!(target: TARGET, kind:? = e; "vkQueueWaitIdle: {e}");
+        if !self.drain() {
+            let commands = &self.vk;
+            // SAFETY: the wait submits nothing, on rt's presenting queue inside its lock.
+            let wait = |queue: vk::Queue| unsafe { commands.queue_wait_idle(queue) };
+            let idle = self.device.rt().with_present_queue(wait);
+            if let Err(e) = idle {
+                self.note("vkQueueWaitIdle", e);
+                log::warn!(target: TARGET, kind:? = e; "vkQueueWaitIdle: {e}");
+            }
         }
         self.presents.idle();
         // Every enqueued present's fence has signalled.
         self.poll_fences();
+    }
+
+    /// Submits no batch with [`Self::drained`], made at the first, on rt's presenting queue inside
+    /// its lock, then waits for the fence with the lock let go of: it signals once all work
+    /// submitted to the queue before it has completed (the module doc, "Without present fences").
+    /// False, with nothing waited for, where the fence cannot be made or the submission is
+    /// refused; true once the wait ended. A wait or a reset the device answers with an error
+    /// (its loss) leaves the fence behind, and the next wait makes another.
+    fn drain(&mut self) -> bool {
+        let fence = match self.drained {
+            Some(fence) => fence,
+            // SAFETY: a valid create info, on rt's live device.
+            None => match unsafe { self.vk.create_fence(&vk::FenceCreateInfo::default(), None) } {
+                Ok(fence) => *self.drained.insert(fence),
+                Err(e) => {
+                    self.note("vkCreateFence", e);
+                    return false;
+                }
+            },
+        };
+        let commands = &self.vk;
+        // SAFETY: a submission of no batch, its fence the swapchain's own, unsignalled with
+        // nothing pending on it, on rt's presenting queue inside its lock.
+        let submit = |queue: vk::Queue| unsafe { commands.queue_submit(queue, &[], fence) };
+        if let Err(e) = self.device.rt().with_present_queue(submit) {
+            self.note("vkQueueSubmit", e);
+            log::warn!(
+                target: TARGET, kind:? = e;
+                "vkQueueSubmit of a fence for the presenting queue's idle: {e}; waiting for the \
+                 queue to idle in its lock"
+            );
+            return false;
+        }
+        let long = long_waits::begin();
+        // SAFETY: the fence is live, pending on the submission above.
+        let waited = unsafe { self.vk.wait_for_fences(&[fence], true, u64::MAX) };
+        long.end("window-idle");
+        // SAFETY: the fence has signalled.
+        let reset = || unsafe { self.vk.reset_fences(&[fence]) };
+        let ended = match waited {
+            Ok(()) => reset().map_err(|e| ("vkResetFences", e)),
+            Err(e) => Err(("vkWaitForFences", e)),
+        };
+        if let Err((call, e)) = ended {
+            self.note(call, e);
+            log::warn!(target: TARGET, kind:? = e; "{call} for the presenting queue's idle: {e}");
+            self.drained = None;
+        }
+        true
     }
 
     /// Takes as complete the presents whose fences have signalled, the oldest first, as far as
@@ -1297,6 +1360,9 @@ impl Drop for RtSwapchain {
                 self.vk.destroy_fence(fence, None);
             }
             self.vk.destroy_fence(self.fence, None);
+            if let Some(fence) = self.drained {
+                self.vk.destroy_fence(fence, None);
+            }
             self.surface_api.destroy_surface(self.surface, None);
         }
     }
