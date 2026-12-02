@@ -348,6 +348,7 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// | `supportsRenderDynamicLibraries` | no, as the AMD Radeon Pro 5300M answers | a render pipeline's preloaded and linked dynamic libraries: the lane carries a compute pipeline's alone |
 /// | `supportsPlacementSparse` | no | placement sparse buffers and textures |
 /// | `supportsCounterSampling:` | no, at every point | counter sample buffers |
+/// | `supportsTextureWriteRoundingMode:` | no, for modes 1 and 2, as the AMD Radeon Pro 5300M and the Intel UHD 630 answer (macOS 26.7.1, `oracle_caps`), where the M3 Max answers yes for both: no pipeline create carries a rounding mode, so the host's pipelines round as the runtime's default, toward zero, whatever the descriptor asks, and a pipeline asked for mode 2, to nearest even, would round toward zero | a render, mesh and compute pipeline create's rounding mode on the wire, which the runtime takes |
 /// | `maximumConcurrentCompilationTaskCount` | the guest's own logical processor count, its `hw.logicalcpu`, at either state of `shouldMaximizeConcurrentCompilation`, which the guest's device reads in the guest (the bundle's `rgfxConcurrentCompilationTaskCount`): the blob's field still carries the device's compile threads, which run its pipeline compiles, and the guest reads nothing of it | nothing: a choice, the one count both Macs measured answer at YES, and the M3 Max's at NO, where the 2019 MacBook Pro's GPUs answer 2 |
 /// | `recommendedMaxWorkingSetSize` | on a GPU that shares the CPU's memory, three quarters of the guest's RAM rounded down to 16 KiB, or the platform's where that is less or the host maps no RAM; on a GPU of its own memory the platform's ([`lane_working_set`]) | nothing: a choice |
 /// | `maxBufferLength` | the platform's, but at most three quarters of `recommendedMaxWorkingSetSize`, rounded down to 16 KiB, and at most 2 GiB ([`lane_max_buffer_length`], [`BUFFER_LENGTH_CAP`]) | nothing: a choice, under the most the platform's shaders address in a buffer |
@@ -651,7 +652,8 @@ pub fn device_info(
 
     info.sample_counts = caps.sample_counts.each_ref().map(bit);
     info.primitive_types = caps.primitive_types.each_ref().map(bit);
-    info.write_rounding_modes = caps.write_rounding_modes.each_ref().map(bit);
+    // The lane's no for every mode, whatever the platform answers ([`lane`]'s table).
+    info.write_rounding_modes = [0; 2];
     let f = &lane_flags(caps.flags, guest);
     // In the host `Flags` field order; the bundle reads them in this order.
     info.flags = [
@@ -1271,6 +1273,20 @@ mod tests {
         assert_eq!(arm64.flags[FRAMEBUFFER_READ], 0);
 
         assert_eq!(GuestArch::default(), GuestArch::X86_64);
+    }
+
+    /// `supportsTextureWriteRoundingMode:` answers no for modes 1 and 2 whatever the platform
+    /// answers (the fake's yes, as an M3 Max's), for either guest, as the AMD Radeon Pro 5300M and
+    /// the Intel UHD 630 answer: no pipeline create carries a rounding mode to the host
+    #[test]
+    fn no_texture_write_rounding_mode_is_carried() {
+        let p = Arc::new(FakePlatform::new());
+        let caps = p.device().caps();
+        assert!(caps.write_rounding_modes.iter().all(|m| matches!(m, Ok(true))));
+        for guest in [GuestArch::X86_64, GuestArch::Arm64] {
+            let info = device_info(&caps, p.device().identity_caps(), 4, guest, None);
+            assert_eq!(info.write_rounding_modes, [0, 0], "{guest:?}");
+        }
     }
 
     /// An arm64 guest's device makes the Shared heaps its guest asks, as the M3 Max does; an

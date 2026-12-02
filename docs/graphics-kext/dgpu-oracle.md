@@ -550,6 +550,7 @@ Probe: `oracle_caps DEVICE`. Where the x86 GPUs' answers differ from the M3's or
 | `isDepth24Stencil8PixelFormatSupported` | 1 | 0 | 0 | 0 |
 | `supports32BitMSAA`, `supportsPullModelInterpolation` | 1, 1 | 1, 1 | 1, 1 | the runtime's: 1, 1 on the 5080 (metal2vulkan 7da81ee3d8; 0, 0 before) |
 | `supportsTextureSampleCount:(8)` | 1 | 1 | 0 | 0 |
+| `supportsTextureWriteRoundingMode:` of 1 and 2 (oracle_caps 12-02, m3-max-79873 and 79874) | 0, 0 | 0, 0 | 1, 1 | 0, 0, as the x86 GPUs answer: no pipeline create carries a rounding mode (1, 1 before 2026-12-02, the M3's) |
 | `supportsPrimitiveType:` of the raw 5 to 9, which no public `MTLPrimitiveType` names (oracle_caps 12-02, m3-max-79873 and 79874) | 0 | 1 | 1 for 5 to 8, 0 for 9 | 0, as the AMD answers: the runtime draws only the public types (1 for 5 to 8 before 2026-12-02, the M3's) |
 | barycentrics | 1 | 0 | 1 | 1 |
 | `supportsRaytracing`, `supportsFunctionPointers`, `supportsDynamicLibraries` | 1 | 1 | 1 | 0 (lane) |
