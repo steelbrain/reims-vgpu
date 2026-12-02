@@ -448,8 +448,11 @@ impl App {
     /// Says a VM's state again where the status line states it and the VMs' states, as just
     /// read, have it another: the VM stopped, ran again as another QEMU, or was started. A
     /// stop with reims-vgpu's fatal error in QEMU's log since the start names it, and where the
-    /// log is. Work of this interface for the VM is left to say what it did as it ends, and a
-    /// VM gone from the list, or whose settings do not read, is left as the line says.
+    /// log is; another stop says why where the log tells ([`runtime::stop_reason`]): its guest
+    /// shut down, its window was closed, QEMU was told to quit or ended on a signal, or ended
+    /// without a shutdown. Work of this interface for the VM is left to say what it did as it
+    /// ends, and a VM gone from the list, or whose settings do not read, is left as the line
+    /// says.
     fn restate(&mut self) {
         let Some(stated) = &self.stated else { return };
         if self.activity.contains_key(&stated.vm) {
@@ -467,14 +470,21 @@ impl App {
             let s = format!("{name}: running (pid {p})");
             return self.say_state(&s, Level::Info, &name, pid);
         }
-        match fatal_line(&log) {
+        let text = runtime::tail(&log, usize::MAX);
+        match runtime::fatal_line(&text) {
             // An error, which stays until another line replaces it.
             Some(fatal) => {
                 let log = paths::tilde(&log);
                 let s = format!("{name}: stopped: {fatal} (its QEMU log: {log})");
                 self.say(&s, Level::Error);
             }
-            None => self.say_state(&format!("{name}: stopped"), Level::Info, &name, None),
+            None => {
+                let s = match runtime::stop_reason(&text) {
+                    Some(why) => format!("{name}: stopped: {why}"),
+                    None => format!("{name}: stopped"),
+                };
+                self.say_state(&s, Level::Info, &name, None)
+            }
         }
     }
 
@@ -3036,10 +3046,6 @@ fn started_line(name: &str, pid: i32, window: &StartWindow) -> String {
     }
 }
 
-/// How reims-vgpu's fatal line starts: the line the library writes to QEMU's stderr, in one
-/// write, as it ends the process (`abort`), and at no other time.
-const FATAL: &str = "reims-vgpu: fatal: ";
-
 /// The lines of a QEMU log's `text` since the VM's start: after the `----` that ends the command
 /// a start writes to the log ([`runtime::start`]), each start's log a new file.
 fn since_start(text: &str) -> Vec<&str> {
@@ -3048,14 +3054,6 @@ fn since_start(text: &str) -> Vec<&str> {
         Some(i) => lines[i + 1..].to_vec(),
         None => lines,
     }
-}
-
-/// reims-vgpu's fatal line in the QEMU log `log` since the VM's start ([`since_start`]).
-fn fatal_line(log: &std::path::Path) -> Option<String> {
-    let text = runtime::tail(log, usize::MAX);
-    (since_start(&text).iter())
-        .rev()
-        .find_map(|l| l.find(FATAL).map(|i| l[i..].trim_end().to_string()))
 }
 
 /// How reims-vgpu's line starts that the device's reset still waits, 2 s on, for the GPU work the
@@ -4938,6 +4936,26 @@ mod tests {
         assert_eq!(said(&app), now);
         let _ = other.kill();
         let _ = other.wait();
+
+        // A stop QEMU traced the cause of says why: here its window was closed.
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        app.refresh_state();
+        select(&mut app, "t");
+        press(&mut app, [KeyCode::Char('d')]);
+        assert_eq!(said(&app).0, "t is running: stop it first");
+        let log = "reims-ctl 0.1.0 started t at 2026-11-24 00:00:00 +0000\n\
+                   qemu-system-x86_64 \\\n  -name t \\\n  \
+                   -trace qemu_system_shutdown_request\n----\n\
+                   qemu_system_shutdown_request reason=5\n";
+        std::fs::write(t.qemu_log(), log).unwrap();
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        app.refresh_state();
+        assert_eq!(
+            said(&app),
+            ("t: stopped: its window was closed".into(), Level::Info)
+        );
+        std::fs::write(t.qemu_log(), "").unwrap();
 
         // reims-vgpu's fatal error in QEMU's log since the start is named, with where the log
         // is: an error, which stays as the VM's state changes.

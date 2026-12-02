@@ -8,6 +8,9 @@
 //!   (`reims-ctl start --headless`, [`Ctx::headless`]) gives it `0`, which keeps the device
 //!   headless, each display offering the guest the resolution as its mode;
 //! - a QMP socket (`-qmp`), through which reims-ctl stops the VM;
+//! - QEMU's trace of each ask to shut the VM down, with its cause, in QEMU's log
+//!   ([`SHUTDOWN_TRACE`]), which tells why a stopped VM stopped
+//!   ([`crate::runtime::stop_reason`]);
 //! - QEMU's pid file;
 //! - user networking with virtio-net, and an optional SSH port forward; with networking off,
 //!   `-nic none`, without which QEMU gives the machine its default NIC on user networking (on
@@ -779,9 +782,17 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         "-qmp",
         &format!("unix:{},server=on,wait=off", optp(&vm.qmp_socket())),
     ]);
+    push(&["-trace", SHUTDOWN_TRACE]);
     push(&["-pidfile", &vm.pidfile().to_string_lossy()]);
     Ok(())
 }
+
+/// The trace event QEMU writes a line of to its log, `qemu_system_shutdown_request reason=N`, as
+/// anything asks it to shut the VM down: the guest, its window's close, a QMP `quit`, a signal
+/// (system/trace-events; N is QAPI's ShutdownCause, qapi/run-state.json). Every QEMU
+/// scripts/install-ctl.sh builds has the `log` trace backend, meson's default, which writes the
+/// events `-trace` turns on to QEMU's stderr, the VM's log.
+pub const SHUTDOWN_TRACE: &str = "qemu_system_shutdown_request";
 
 impl Invocation {
     /// A `std::process::Command` running it.
@@ -995,6 +1006,8 @@ pub(crate) mod tests {
             "none",
             "-qmp",
             "unix:/vms/t/qmp.sock,server=on,wait=off",
+            "-trace",
+            "qemu_system_shutdown_request",
             "-pidfile",
             "/vms/t/qemu.pid",
         ];
@@ -1327,6 +1340,8 @@ pub(crate) mod tests {
             "none",
             "-qmp",
             "unix:/vms/t/qmp.sock,server=on,wait=off",
+            "-trace",
+            "qemu_system_shutdown_request",
             "-pidfile",
             "/vms/t/qemu.pid",
         ];
@@ -1409,6 +1424,7 @@ pub(crate) mod tests {
             &["-device", "hda-output,bus=hda.0,audiodev=snd0"],
             &["-display", "none"],
             &["-qmp", "unix:/vms/t/qmp.sock,server=on,wait=off"],
+            &["-trace", "qemu_system_shutdown_request"],
             &["-pidfile", "/vms/t/qemu.pid"],
         ] {
             assert!(has(a, pair), "missing {pair:?} in {a:?}");

@@ -199,7 +199,8 @@ pub fn resume(vm: &Vm) -> Result<String> {
 
 /// A VM's state, as its summary states it: running, with QEMU's pid `pid`, headless where its
 /// start was ([`started_headless`]), with the command that shows its screen; or paused because
-/// the host's disk is full (`full`); or stopped.
+/// the host's disk is full (`full`); or stopped, with why where its QEMU log tells
+/// ([`stopped_why`]).
 pub fn state_line(vm: &Vm, pid: Option<i32>, full: Option<&DiskFull>) -> String {
     match (pid, full) {
         (Some(p), Some(f)) => format!("paused (pid {p}): {}", f.explain(vm)),
@@ -208,7 +209,10 @@ pub fn state_line(vm: &Vm, pid: Option<i32>, full: Option<&DiskFull>) -> String 
             vm.name()
         ),
         (Some(p), None) => format!("running (pid {p})"),
-        (None, _) => "stopped".into(),
+        (None, _) => match stopped_why(vm) {
+            Some(why) => format!("stopped: {why}"),
+            None => "stopped".into(),
+        },
     }
 }
 
@@ -230,6 +234,81 @@ fn headless_in(log: impl std::io::BufRead) -> bool {
 pub fn started_headless(vm: &Vm) -> bool {
     std::fs::File::open(vm.qemu_log())
         .is_ok_and(|f| headless_in(std::io::BufReader::new(f).take(1 << 20)))
+}
+
+/// How reims-vgpu's fatal line starts: the line the library writes to QEMU's stderr, in one
+/// write, as it ends the process (`abort`), and at no other time.
+pub const FATAL: &str = "reims-vgpu: fatal: ";
+
+/// The lines of the last run in `log`, a VM's QEMU log: after the `----` that ends the command a
+/// start writes to the log ([`start`]), each start's log a new file; and the lines before it.
+fn last_run(log: &str) -> (Vec<&str>, Vec<&str>) {
+    let lines: Vec<&str> = log.lines().collect();
+    match lines.iter().rposition(|l| l.trim() == "----") {
+        Some(i) => (lines[..i].to_vec(), lines[i + 1..].to_vec()),
+        None => (Vec::new(), lines),
+    }
+}
+
+/// reims-vgpu's fatal line in `log`, a VM's QEMU log, since the VM's start ([`last_run`]).
+pub fn fatal_line(log: &str) -> Option<String> {
+    last_run(log)
+        .1
+        .iter()
+        .rev()
+        .find_map(|l| l.find(FATAL).map(|i| l[i..].trim_end().to_string()))
+}
+
+/// Why the stopped `vm` stopped, as the last run in its QEMU log tells ([`stop_reason`]).
+pub fn stopped_why(vm: &Vm) -> Option<String> {
+    stop_reason(&tail(&vm.qemu_log(), usize::MAX))
+}
+
+/// Why a VM whose QEMU log ends with `log` stopped, as its last run tells ([`last_run`]):
+/// reims-vgpu's fatal line where the library wrote one; else the cause of the last ask to shut
+/// it down that QEMU traced ([`qemu::SHUTDOWN_TRACE`]), by QAPI's ShutdownCause
+/// (qapi/run-state.json): its guest's shutdown (`guest-shutdown`, 6, as a stop's keys or power
+/// button ask for), its window's close (`host-ui`, 5), a QMP `quit` (`host-qmp-quit`, 2, a
+/// stop's power off), a signal (`host-signal`, 4, with the line QEMU writes of it), its guest's
+/// panic (8) or an error of the host's (1); and where the run's command asked for the trace and
+/// QEMU traced no ask, that QEMU ended without one, as it does when it is killed or crashes.
+/// None where the run's command did not ask for the trace (a start of an earlier reims-ctl), and
+/// where the log holds no run.
+pub fn stop_reason(log: &str) -> Option<String> {
+    if let Some(fatal) = fatal_line(log) {
+        return Some(fatal);
+    }
+    let (command, run) = last_run(log);
+    let traced = command
+        .iter()
+        .rev()
+        .take_while(|l| !l.starts_with("reims-ctl "))
+        .any(|l| l.contains(qemu::SHUTDOWN_TRACE));
+    let asked = format!("{} reason=", qemu::SHUTDOWN_TRACE);
+    let cause = run.iter().rev().find_map(|l| {
+        let (_, n) = l.split_once(&asked)?;
+        n.trim().parse::<u32>().ok()
+    });
+    let signal = run.iter().rev().find_map(|l| {
+        l.find("terminating on signal")
+            .map(|i| l[i..].trim_end().to_string())
+    });
+    Some(match (cause, signal) {
+        (Some(6), _) => "its guest shut down".into(),
+        (Some(5), _) => "its window was closed".into(),
+        (Some(2), _) => {
+            "QEMU was told to quit (reims-ctl stop's power off, or another QMP client)".into()
+        }
+        (Some(4) | None, Some(signal)) => format!("QEMU ended on a signal ({signal})"),
+        (Some(4), None) => "QEMU ended on a signal".into(),
+        (Some(8), _) => "its guest panicked".into(),
+        (Some(1), _) => "QEMU ended it on an error of the host's".into(),
+        (Some(n), _) => format!("QEMU shut it down (shutdown cause {n})"),
+        (None, None) if traced => {
+            "QEMU ended without shutting it down, as it does when killed or when it crashes".into()
+        }
+        (None, None) => return None,
+    })
 }
 
 /// What is wrong with the host or the VM's files for a start, if anything.
@@ -2775,6 +2854,67 @@ mod tests {
         let _ = qemu.wait();
         let e = format!("{:#}", r.unwrap_err());
         assert!(e.starts_with("a is running on b's disk"), "{e}");
+    }
+
+    /// A stopped VM's state says why it stopped, as the last run in its QEMU log tells: the
+    /// cause of the ask to shut it down QEMU traced, by name, with QEMU's line of a signal;
+    /// reims-vgpu's fatal line over any; where the run asked for the trace and has none, that
+    /// QEMU ended without a shutdown, killed or crashed. A run of an earlier reims-ctl, which
+    /// asked for no trace, says nothing but a signal, and an earlier run's cause is not the
+    /// last's.
+    #[test]
+    fn a_stopped_vms_state_says_why_it_stopped() {
+        let run = |trace: &str, lines: &str| {
+            format!(
+                "reims-ctl 0.1.0 started t at 2026-12-02 11:00:00 -0800\n#!/bin/sh\n\
+                 exec qemu-system-x86_64 \\\n  -name t{trace} \\\n  -pidfile /vms/t/qemu.pid\n\
+                 ----\n{lines}"
+            )
+        };
+        let traced = " \\\n  -trace qemu_system_shutdown_request";
+        let why = |lines: &str| stop_reason(&run(traced, lines));
+        let cause = |n: u32| why(&format!("qemu_system_shutdown_request reason={n}\n"));
+        assert_eq!(cause(6).as_deref(), Some("its guest shut down"));
+        assert_eq!(cause(5).as_deref(), Some("its window was closed"));
+        assert_eq!(
+            cause(2).as_deref(),
+            Some("QEMU was told to quit (reims-ctl stop's power off, or another QMP client)")
+        );
+        assert_eq!(cause(8).as_deref(), Some("its guest panicked"));
+        assert_eq!(
+            cause(1).as_deref(),
+            Some("QEMU ended it on an error of the host's")
+        );
+        assert_eq!(
+            cause(7).as_deref(),
+            Some("QEMU shut it down (shutdown cause 7)")
+        );
+        let signal = "2026-12-02T19:00:01.000000Z qemu-system-x86_64: terminating on signal 15 \
+                      from pid 7 (kill)\n";
+        let signalled = "QEMU ended on a signal (terminating on signal 15 from pid 7 (kill))";
+        assert_eq!(
+            why(&format!("qemu_system_shutdown_request reason=4\n{signal}")).as_deref(),
+            Some(signalled)
+        );
+        assert_eq!(cause(4).as_deref(), Some("QEMU ended on a signal"));
+        let killed =
+            "QEMU ended without shutting it down, as it does when killed or when it crashes";
+        assert_eq!(why("").as_deref(), Some(killed));
+        assert_eq!(
+            why("reims-vgpu: fatal: display.pipeline.no_library\n").as_deref(),
+            Some("reims-vgpu: fatal: display.pipeline.no_library")
+        );
+        // A start tried again: the last run's.
+        let twice = format!(
+            "{}{}",
+            run(traced, "qemu_system_shutdown_request reason=6\n"),
+            run(traced, "")
+        );
+        assert_eq!(stop_reason(&twice).as_deref(), Some(killed));
+        // A run of an earlier reims-ctl, and no run.
+        assert_eq!(stop_reason(&run("", "")), None);
+        assert_eq!(stop_reason(&run("", signal)).as_deref(), Some(signalled));
+        assert_eq!(stop_reason(""), None);
     }
 
     /// A start leaves the pid file and the QMP socket where they are, a running QEMU's among

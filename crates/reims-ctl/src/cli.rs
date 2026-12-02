@@ -896,7 +896,7 @@ fn list(json: bool) -> Result<()> {
                         Some(f) => ("paused", Some(p), Some(f.explain(&vm)), false),
                         None => ("running", Some(p), None, runtime::started_headless(&vm)),
                     },
-                    None => ("stopped", None, None, false),
+                    None => ("stopped", None, runtime::stopped_why(&vm), false),
                 },
                 Err(_) => ("broken", None, None, false),
             };
