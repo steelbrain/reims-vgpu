@@ -1360,6 +1360,11 @@ pub fn start(
     headless: bool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Started> {
+    // An interface left open across an update would give the VM its own build's kexts and ROM,
+    // and start the update's QEMU.
+    if let Some(exe) = crate::update::binary_replaced() {
+        bail!("{}", crate::update::replaced_note(&exe));
+    }
     if let Some(p) = pid(vm) {
         bail!("{} already runs (pid {p})", vm.name());
     }

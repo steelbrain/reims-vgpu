@@ -136,6 +136,13 @@ pub fn uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// What tells the file `m` describes, at `_path`, from another put there since: its device and
+/// inode, which a new file has its own of.
+pub fn file_id(_path: &Path, m: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((m.dev(), m.ino()))
+}
+
 /// The group that owns the file `m` describes.
 pub fn gid(m: &std::fs::Metadata) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;

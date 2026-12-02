@@ -197,6 +197,30 @@ pub fn owned_by_me(_m: &std::fs::Metadata) -> bool {
     true
 }
 
+/// What tells the file at `path` from another put there since: its volume's serial number and
+/// its file index, which a new file has its own of, as std's metadata does not give. Not its
+/// creation time: NTFS gives a file made at a name moments after another left it that file's
+/// creation time (its "tunneling"), as an update's set-aside copy is made. None where the file
+/// cannot be opened to read its attributes.
+pub fn file_id(path: &Path, _m: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
+    };
+    let f = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .open(path)
+        .ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is the open file's, and the call writes the structure given.
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Some((u64::from(info.dwVolumeSerialNumber), index))
+}
+
 /// The group that owns the file `m` describes: none on Windows.
 pub fn gid(_m: &std::fs::Metadata) -> Option<u32> {
     None
