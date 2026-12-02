@@ -965,7 +965,8 @@ fn through(
 /// those bytes by their pointer (module docs, "Imports of views"); refused maps are logged, and
 /// leave those bytes as they were. Where the mappings would come within the headroom of the
 /// views' budget ([`budget::claim`]), nothing is mapped, and the answer is how many they are: the
-/// views' gate then refuses the import. One at a time, so two
+/// import is then made over a copy (`crate::rt_platform`'s `buffer` docs, "A copy at the refusal
+/// point"). One at a time, so two
 /// imports of the same pages map them once.
 pub(crate) fn unfold(first: u64, end: u64) -> Result<(), u64> {
     reclaiming(|| unfold_once(first, end))

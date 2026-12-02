@@ -788,69 +788,58 @@ Measured on an RTX 5080 Laptop GPU host (Linux 7.2.8, `vm.max_map_count`
 So the library maps a view of scattered pages as dma-bufs of those pages,
 made with `/dev/udmabuf`: one mapping per 4 MiB at udmabuf's stock
 `list_limit` of 1,024 (`crates/reims-vgpu-vulkan/src/os/linux/vm.rs`, "Views
-through dma-bufs"). How the GPU then takes those pages depends on its driver:
-- **RADV** imports such a view through the dma-bufs, so the views stay small.
-- **NVIDIA's driver** (615) pins a pointer's pages, and refused both a pointer
-  into a udmabuf mapping and the dma-buf itself. A probe finds this as the
-  device is made: its import fails, and the copy the runtime makes in its
-  place counts as the refusal. From then on:
-  - The device is handed the guest's RAM whole (metal2vulkan's `HostRam`,
-    `crates/reims-vgpu-vulkan/src/os/host_ram.rs`). An object whose
-    pages are one run of the RAM inside one 64 MiB chunk of it is bound in
-    the device's import of that chunk, made the first time an object over it
-    is made: it takes no mapping and asks no gate. A device without
-    `VK_EXT_external_memory_host` is not handed the RAM, said once in the
-    log, and its objects take the ways below.
-  - Where the probe also found the device takes the pages one dma-buf holds
-    in the pointer's place (`import.rs`, `ONE_DMA_BUF`; NVIDIA's driver and
-    ANV) and makes textures over them in place (`ONE_DMA_BUF_VIEWS`; ANV at
-    metal2vulkan fb33065288, not NVIDIA's driver), a view one dma-buf holds (at
-    udmabuf's defaults 1,024 runs and 64 MiB) is mapped through that dma-buf
-    from the first, one mapping, and a no-copy buffer over the whole view is
-    imported through it, given a duplicate of its descriptor; a heap's
-    import, and CUDA's registration of a video surface, map its pages from
-    their files (`vm.rs`, "One dma-buf a view"). The device learns this once,
-    as it is made: in a host's first process after a driver update or a
-    change of the runtime's in-place check, before the runtime keeps the
-    check's verdicts, its views are mapped as below for that whole process,
-    and the route is taken from the next process on.
-  - Other views are mapped from their files while they fit 8,192 mappings
-    short of the budget (`budget.rs`, `HEADROOM`), and through dma-bufs past
-    that. Any other import of a view's pages (a no-copy buffer's or a heap's)
-    maps them from their files while they fit short of those 8,192 mappings
-    too.
-    Past that line the library's import gate refuses the pages, and
-    the runtime makes the object over a copy of them, which takes no mapping
-    (metal2vulkan's `HostMemory::with_import_gate`, announced
-    `copied-host-pages`; with `REIMS_VGPU_STRICT=1` it ends the process),
-    but pages one dma-buf holds (at udmabuf's defaults 1,024 runs and
-    64 MiB), where the probe found the device takes such a dma-buf in the
-    pointer's place: NVIDIA's driver imports it dedicated to the buffer, so
-    the gate lets them through and they take no mapping (`import.rs`,
-    `ONE_DMA_BUF`). The copy lies in host-cached system memory, compared
-    whole on the CPU at each commit and each completion, and it reads the
-    pages with the CPU, which reads pages left in views through dma-bufs
-    too.
+through dma-bufs"). How the GPU then takes those pages is rt's answer at
+each import (`crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs`, "Pages
+no pin takes"); the library never hands rt a pointer into a dma-buf's
+mapping, which no kernel pin takes:
+- **RADV** imports a view's pages as a dma-buf of the files behind them, and
+  imports no pointer to a memfd's pages, so every import takes the dma-buf
+  route and the views stay small. It binds several dma-bufs behind one
+  buffer (rt's `dma_buf_granule`, 64 KiB).
+- **NVIDIA's driver** pins a pointer's pages, and refused a pointer into a
+  udmabuf mapping (615 on an RTX 5080 Laptop, 2026-10-27; 620.70.06 on an
+  RTX 3090, 2026-11-19). rt refuses its dma-buf of a view's pages too: rt
+  imports a dma-buf only into a host-visible, host-coherent type, and the
+  query of a udmabuf's descriptor offers types 0x11, neither of them both
+  (RTX 3090, 620.70.06, 2026-11-20). **ANV** is refused the same way at
+  metal2vulkan d8735b75f0, by rt's rule that tries only the first type the
+  query offers: on the Iris Xe of RPL-P that is type 0, device-local only
+  (offered 0x7f, 2026-11-22). At rt's first such refusal, once a process
+  (`os/linux/import.rs`, `views_need_files`; counted
+  `rt-imports-from-files-dma-buf-refused`):
+  - The refused view's pages, and those of every later import that lies in
+    a dma-buf's mapping, are mapped from their files and imported by their
+    pointer (`vm.rs`, `unfold`; counted `rt-imports-from-files`).
+  - Views are mapped from their files from then on, a mapping a run, while
+    they fit 8,192 mappings short of the budget (`budget.rs`, `HEADROOM`),
+    and through dma-bufs past that.
+  - Neither driver binds several dma-bufs behind one buffer (rt's
+    `dma_buf_granule` is `None`, read as the device is made), so a view
+    more than one dma-buf holds (udmabuf's defaults: 1,024 runs, 64 MiB) is
+    mapped from its files from the first (`vm.rs`, `past_one_dma_buf`).
+- **An import whose pages cannot be mapped so**, within 8,192 mappings of
+  the budget, or whose pointer and dma-buf rt both refuse, is made over a
+  copy: a Shared block of rt's own that holds the pages' bytes, synced by
+  the bytes the CPU and the GPU changed at each commit and completion that
+  use it (`buffer.rs`, "A copy at the refusal point"; counted
+  `rt-imports-copied`). It takes no mapping.
 - **Before anything would die or be refused at the whole budget**, the
   library folds back into dma-bufs the views' pages mapped from their files
   that no live import a device may pin holds, and weighs again (`vm.rs`,
-  "Folding back"). A live import holds its pages only while it is being
-  made where the GPU keeps the pages it pinned as it imported them, which
-  another probe finds as the device is made (`import.rs`, `probe_fold`),
-  once for each GPU, driver and kernel, its verdict kept in the library's
-  cache (`device-checks/fold-after-import-UUID`). It maps other pages over
-  an import's view and checks that the GPU still reads the imported ones,
-  then folds the view, writes the pages through their own mapping, and
-  checks that the GPU reads them and that its writes show through both. A
-  driver that reads the new pages fails it before the fold: ANV on i915
-  does, and lost its device when the fold came first (docs/lessons.md).
-  NVIDIA's driver passes, so its made imports' views are folded too. Only
-  where that frees too little is a view or an import refused. A buffer's or
-  heap's import short of the headroom folds the same way before it is
-  copied, where the views grew or an import was freed since the last such
-  fold. A map the kernel itself refuses at `vm.max_map_count`,
-  when the rest of the process holds more than the 16,384 kept for it, folds
-  the same way and is tried once more.
+  "Folding back"). Each import rt may take by its pointer holds its pages
+  so from before it asks where they lie until rt frees it
+  (`device_lend.rs`, `MappingsHeld`; `import.rs`, `Pinned`), and a hold
+  recorded while a fold maps waits for that fold to end, so the import sees
+  what the fold mapped and takes the dma-buf route there. ANV over i915
+  lost its device when a fold came under a pointer it had imported
+  (docs/lessons.md; the likely route, not traced: i915 takes the pages
+  again from their new mapping). Only where the fold frees too
+  little is a view or an import refused. A buffer's or heap's import short
+  of the headroom folds the same way before it is copied, where the views
+  grew or an import was freed since the last such fold. A map the kernel
+  itself refuses at `vm.max_map_count`, when the rest of the process holds
+  more than the 16,384 kept for it, folds the same way and is tried once
+  more.
 - **What is refused for want of mappings** answers as the same call does on
   Metal when memory runs out: a remap of guest pages, or a range
   a view is made of, answers `KERN_NO_SPACE` with nothing mapped, and the

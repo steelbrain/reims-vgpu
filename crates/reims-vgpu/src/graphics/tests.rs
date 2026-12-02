@@ -329,13 +329,12 @@ const COLD_HOME_CHILD: &str = "RVG_COLD_HOME_CHILD";
 /// texture id to the guest. Cold is a user's first boot, or the first after a GPU driver or kernel
 /// update: nothing the library or the runtime keeps in the user's cache directory, or a driver
 /// under `HOME`, is found, so each check and probe whose verdict is kept there runs as the device
-/// is made. One of them is the fold probe, where
-/// the GPU's imports of views need their pages' files (NVIDIA, ANV). Its command queue came before
-/// the graphics device's reservation, and the host's textures then took the guest's ids from 1
-/// (a user's RTX 3060). The child runs in a new empty `HOME` that holds its user cache directory
-/// (`reims_vgpu_vulkan::os::TESTS_CACHE_DIRECTORY`, as Windows' is not under `HOME`), its graphics
-/// device the process's first, and names what was kept there once the device was made (the fold
-/// probe's verdict where it ran); the parent prints that
+/// is made. One such probe, the fold probe (since deleted, docs/lessons.md), made its command
+/// queue before the graphics device's reservation, and the host's textures then took the guest's
+/// ids from 1 (a user's RTX 3060). The child runs in a new empty `HOME` that holds its user cache
+/// directory (`reims_vgpu_vulkan::os::TESTS_CACHE_DIRECTORY`, as Windows' is not under `HOME`),
+/// its graphics device the process's first, and names the device checks kept there
+/// (`device-checks`) once the device was made; the parent prints that
 #[test]
 fn on_vulkan_a_cold_device_takes_no_guest_texture_id() {
     use reims_vgpu_vulkan::core::platform::resource::Texture as _;
