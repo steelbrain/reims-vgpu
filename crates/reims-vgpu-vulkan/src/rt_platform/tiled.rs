@@ -330,6 +330,13 @@ fn take(device: &rt::Device, tiled: &[Arc<Tiled>]) {
         }
     }
     encoder.end_encoding();
+    // Its GPU times join the pacing line's GPU time (`crate::pacing`).
+    let timed = command_buffer.add_completed_handler(|made: &rt::CommandBuffer| {
+        crate::pacing::gpu_ran(made.gpu_start_time(), made.gpu_end_time());
+    });
+    if let Err(error) = timed {
+        rt_refused(SEL, &error);
+    }
     if let Err(error) = command_buffer.commit() {
         rt_refused(SEL, &error);
         return;

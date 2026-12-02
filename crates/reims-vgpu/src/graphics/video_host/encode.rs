@@ -451,7 +451,10 @@ impl<P: Platform> HostEncodeSession<P> {
             let (event, counts) = (event.clone_ref(), Arc::clone(&counts));
             std::thread::Builder::new()
                 .name("reims-vgpu.graphics-video-encode".into())
-                .spawn(move || finish_frames(&taken, stage, &event, &counts, name))
+                .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    finish_frames(&taken, stage, &event, &counts, name)
+                })
         };
         let thread = match thread {
             Ok(thread) => thread,

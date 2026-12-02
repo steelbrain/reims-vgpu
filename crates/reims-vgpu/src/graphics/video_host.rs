@@ -1353,7 +1353,10 @@ impl<P: Platform> HostVideoSession<P> {
             let (event, counts) = (event.clone_ref(), Arc::clone(&counts));
             std::thread::Builder::new()
                 .name("reims-vgpu.graphics-video-land".into())
-                .spawn(move || land_pictures(&taken, stage, &*clock, &event, &counts, name))
+                .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    land_pictures(&taken, stage, &*clock, &event, &counts, name)
+                })
         };
         let landing = match landing {
             Ok(landing) => landing,

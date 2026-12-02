@@ -9,6 +9,7 @@ mod clock;
 mod hints;
 pub mod msg;
 mod rt_driver;
+mod thread_times;
 mod threads;
 mod vm;
 
@@ -26,6 +27,7 @@ use self::threads::MacThreads;
 use self::vm::MacVm;
 
 pub(crate) use rt_driver::rt_instance;
+pub(crate) use thread_times::thread_times;
 
 /// The clocks: [`clock`]'s.
 pub type OsClock = MacClock;

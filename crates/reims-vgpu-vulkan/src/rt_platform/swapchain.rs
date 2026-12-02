@@ -926,7 +926,13 @@ impl RtSwapchain {
         command_buffer.render_command_encoder(&pass)?.end_encoding();
         let _listed = self.device.loss().listing(retire_clear(texture));
         command_buffer.commit()?;
-        command_buffer.wait_until_completed()
+        let waited = command_buffer.wait_until_completed();
+        // Its GPU times join the pacing line's GPU time (`crate::pacing`).
+        crate::pacing::gpu_ran(
+            command_buffer.gpu_start_time(),
+            command_buffer.gpu_end_time(),
+        );
+        waited
     }
 
     /// Image `index` of the swapchain was taken again, its fence waited for: its last present is

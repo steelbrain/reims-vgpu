@@ -108,7 +108,10 @@ impl Helpers {
         let helpers = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("reims-vgpu.graphics-helper".to_owned())
-            .spawn(move || helpers.serve());
+            .spawn(move || {
+                reims_vgpu_vulkan::pacing::name_this_thread();
+                helpers.serve()
+            });
         if spawned.is_err() {
             self.state.lock().threads -= 1;
             log::warn!(

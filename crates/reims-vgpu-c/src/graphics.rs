@@ -859,10 +859,14 @@ pub extern "C" fn rvg_quiesce_for_exit(timeout_ms: u64) -> bool {
 /// Writes the library's degradation counts on stderr now, as a device's reset and the process's
 /// exit do: `reims-vgpu: degradation counts: <code> <n>, ...`, every kind counted since the process
 /// began, where any was and where the line changed since the library last wrote it, then the log's
-/// count of its repeated lines. For a host asked for them while its guest runs, so that a log read
-/// then has them: QEMU calls it for its device's `x-write-counts` property, which `reims-ctl
-/// report` sets. It takes no handle: the counts are the process's. It waits for no thread of the
-/// library's. Calls back: never.
+/// count of its repeated lines. Then, where the ask before this one was 2 to 60 s earlier, a line
+/// only the ask writes: the pacing line of the span between the two, presents a second, the GPU's
+/// time a frame and the CPU time of the guest's vCPU threads, of the library's by role and of the
+/// rest of the process (docs/conventions.md). For a host asked for them while its guest runs, so
+/// that a log read then has them: QEMU calls it for its device's `x-write-counts` property, which
+/// `reims-ctl report` sets twice, 10 s apart. It takes no handle: the counts are the process's. It
+/// reads each of the process's threads' CPU time, and waits for no thread of the library's. Calls
+/// back: never.
 #[unsafe(no_mangle)]
 pub extern "C" fn rvg_write_counts() {
     ffi::export(|| {

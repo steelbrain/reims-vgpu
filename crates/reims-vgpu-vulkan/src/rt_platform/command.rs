@@ -1292,11 +1292,15 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 seen.insert(0, done);
             }
             // Its error is made before core's handlers run, as rt completes it, so a lost
-            // device's hang is the first it ends in flight (the module's docs).
+            // device's hang is the first it ends in flight (the module's docs). Its GPU times join
+            // the pacing line's GPU time (`crate::pacing`).
             let failure = Arc::clone(&self.failure);
             seen.insert(
                 0,
-                Box::new(move |made: &rt::CommandBuffer| failure.completed(made.error())),
+                Box::new(move |made: &rt::CommandBuffer| {
+                    crate::pacing::gpu_ran(made.gpu_start_time(), made.gpu_end_time());
+                    failure.completed(made.error());
+                }),
             );
             let escaped = match self.escapes.get() {
                 Some(escapes) => self.kept.copies().escaped(escapes),

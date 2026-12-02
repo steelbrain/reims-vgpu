@@ -471,7 +471,10 @@ pub(crate) fn make_library<P: Platform>(
         Some(guest) if bytes.len() >= KEY_BESIDE_MIN => std::thread::scope(|scope| {
             let hashing = std::thread::Builder::new()
                 .name("reims-vgpu.graphics-key".into())
-                .spawn_scoped(scope, move || library_key(guest, bytes));
+                .spawn_scoped(scope, move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    library_key(guest, bytes)
+                });
             let made = device.new_library(bytes);
             let key = match hashing {
                 // The hash panics nowhere; a panic there unwinds here, as it would inline.

@@ -1793,7 +1793,10 @@ impl<P: Platform> ReleasePace<P> {
             let caches = Arc::clone(caches);
             std::thread::Builder::new()
                 .name(RELEASE_PACE_THREAD.into())
-                .spawn(move || ReleasePace::drain(&caches))
+                .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    ReleasePace::drain(&caches)
+                })
         };
         let Err(error) = spawned else {
             return;
@@ -7619,7 +7622,10 @@ impl<P: Platform> Caches<P> {
             let timer = Arc::clone(&timer);
             std::thread::Builder::new()
                 .name(SHAPE_AGE_THREAD.into())
-                .spawn(move || timer.run(&caches, &platform))
+                .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    timer.run(&caches, &platform)
+                })
         };
         if let Err(error) = spawned {
             log::warn!(

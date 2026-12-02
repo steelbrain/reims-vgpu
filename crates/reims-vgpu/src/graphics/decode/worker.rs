@@ -439,7 +439,10 @@ impl Shared {
         let shared = Arc::clone(self);
         std::thread::Builder::new()
             .name(format!("{}-{index}", self.name))
-            .spawn(move || work(&shared, index))
+            .spawn(move || {
+                reims_vgpu_vulkan::pacing::name_this_thread();
+                work(&shared, index)
+            })
             .map(drop)
     }
 }

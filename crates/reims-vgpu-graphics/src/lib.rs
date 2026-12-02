@@ -19,6 +19,7 @@
 //!   nothing to do.
 //! - [`clock`] is the device's clock, `HOST_TIME`'s, and [`clock::runtime`] places the
 //!   platform's GPU times on it before they reach the guest.
+//! - [`threads`] is what each thread the device starts runs first, which the host sets.
 //! - [`trip`] times a command buffer's completion's trip down to the guest and the guest's next
 //!   buffer's up, by stage: a diagnostic, off unless reims-vgpu turns it on.
 
@@ -32,6 +33,7 @@ pub mod managed;
 pub mod ops;
 pub mod region;
 mod ring;
+pub mod threads;
 // The trip line's histograms are a host diagnostic: cbindgen leaves the module out of the wire header.
 /// cbindgen:ignore
 pub mod trip;

@@ -9,6 +9,7 @@ mod app_data;
 mod clock;
 mod hints;
 mod lease;
+mod thread_times;
 mod threads;
 mod vm;
 
@@ -20,6 +21,7 @@ pub use threads::WindowsThreads;
 pub use vm::WindowsVm;
 
 pub(crate) use app_data::cache_directory;
+pub(crate) use thread_times::thread_times;
 #[cfg(test)]
 pub(crate) use vm::allocate_aliasable;
 #[cfg(test)]

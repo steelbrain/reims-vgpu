@@ -733,8 +733,9 @@ fn a_quiesce_ahead_of_the_exit_with_nothing_to_stop_answers_true() {
 }
 
 /// The write of the counts takes no handle and writes the process's degradation counts on stderr
-/// before it returns, again only where they changed since: in a child, since the counts are the
-/// process's
+/// before it returns, again only where they changed since; and the pacing line at a write from 2
+/// to 60 s after the one before it, over the span between the two, none sooner: in a child, since
+/// the counts are the process's
 #[test]
 fn a_write_of_the_counts_writes_their_line_before_it_returns() {
     const CODE: &str = "test-c-api-write-counts";
@@ -748,6 +749,9 @@ fn a_write_of_the_counts_writes_their_line_before_it_returns() {
         reims_vgpu_vulkan::answer::count_kind(CODE);
         rvg_write_counts();
         eprintln!("third write returned");
+        std::thread::sleep(std::time::Duration::from_millis(2_100));
+        rvg_write_counts();
+        eprintln!("fourth write returned");
         return;
     }
     let test = "graphics::tests::a_write_of_the_counts_writes_their_line_before_it_returns";
@@ -765,8 +769,22 @@ fn a_write_of_the_counts_writes_their_line_before_it_returns() {
     assert!(
         matches!(
             seen[..],
-            [one, "first write returned", "second write returned", two, "third write returned"]
+            [one, "first write returned", "second write returned", two, "third write returned",
+             "fourth write returned"]
                 if counted(one, 1) && counted(two, 2)
+        ),
+        "{stderr}"
+    );
+    let pacing: Vec<&str> = (stderr.lines())
+        .filter(|l| l.starts_with("reims-vgpu: pacing") || l.ends_with("returned"))
+        .collect();
+    assert!(
+        matches!(
+            pacing[..],
+            [.., "third write returned", line, "fourth write returned"]
+                if line.starts_with("reims-vgpu: pacing over 2.")
+                    && line.contains(" s: presents 0.0/s; gpu ")
+                    && line.contains("; cpu vcpu 0% (no threads), ours ")
         ),
         "{stderr}"
     );

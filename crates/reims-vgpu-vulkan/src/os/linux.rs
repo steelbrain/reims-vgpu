@@ -15,6 +15,7 @@ mod heap_trim;
 mod hints;
 mod import;
 mod lease;
+mod thread_times;
 mod threads;
 mod vm;
 
@@ -29,6 +30,7 @@ pub use heap_trim::make_ended;
 pub(crate) use import::{imports_need_files, several_dma_bufs_refused};
 pub(crate) use import::{learn_dma_buf_granule, views_need_files};
 pub use lease::{GuestMemoryLease, lease_guest_memory};
+pub(crate) use thread_times::{keep_thread_name, thread_times};
 pub use threads::LinuxThreads;
 pub use vm::{LinuxVm, RegionMemory};
 

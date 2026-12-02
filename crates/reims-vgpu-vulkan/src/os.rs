@@ -58,10 +58,19 @@ pub use compile_helper::{GuestRamHeld, hold_guest_ram};
 pub use host_os::RegionMemory;
 #[cfg(test)]
 pub(crate) use host_os::allocate_aliasable;
+/// The calling thread keeps its whole name for the pacing line, which Linux cuts at 15 bytes
+/// (`os/linux/thread_times.rs`).
+#[cfg(target_os = "linux")]
+pub(crate) use host_os::keep_thread_name;
 /// A compile-pool make ended after `took` of wall time: on Linux with glibc, a make of 250 ms or
 /// more is followed by a trim of the heap on a thread of its own, which hands back to Linux the
 /// memory the make's translation left free (`os/linux/heap_trim.rs`); nothing on other hosts.
 pub use host_os::make_ended;
+/// Each live thread of the process, its OS ID, name and CPU time, read at a host's ask for the
+/// pacing line (`crate::pacing`): from `/proc/self/task` on Linux, with the Mach thread info calls
+/// on macOS, and from a ToolHelp snapshot with `GetThreadTimes` on Windows
+/// (`os/<os>/thread_times.rs`).
+pub(crate) use host_os::thread_times;
 pub use host_os::{
     GuestMemoryLease, OsClock, OsThreads, OsVm, default_driver_sizes, default_registry_id,
     install_process_services, lease_guest_memory,

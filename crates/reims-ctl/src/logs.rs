@@ -1,7 +1,9 @@
 //! Bug reports: a zip of a VM's logs, its settings, the exact QEMU command, what the host is
 //! and vulkaninfo's whole report of it, in the downloads folder, for someone to attach to a
-//! report. A running VM's library is asked first for its degradation counts as they are then
-//! ([`ask_counts`]), so its QEMU log in the zip ends with them.
+//! report. A running VM's library is asked first for its degradation counts as they are then,
+//! twice, [`PACING_SPAN`] apart, before anything else of the report runs on the host
+//! ([`ask_pacing`]), so its QEMU log in the zip ends with them and its pacing line over those
+//! 10 s: what limits a slow app (docs/conventions.md, "The pacing line").
 
 use crate::gpu::GpuInfo;
 use crate::host::{Host, Os};
@@ -45,11 +47,24 @@ const DISPLAY_PATH: &str = "/machine/peripheral/gfx";
 /// counts into QEMU's log before QMP answers (vendor/qemu hw/display/reims-graphics-pci.c).
 const COUNTS_PROPERTY: &str = "x-write-counts";
 
+/// How far apart the report's two asks for the counts are: the span the library's pacing line
+/// covers, which it writes at the second.
+pub const PACING_SPAN: Duration = Duration::from_secs(10);
+
 pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
     let out = crate::paths::downloads_dir().join(format!("reims-ctl-{}-{stamp}.zip", vm.name()));
     let mut zip = Zip::create(&out)?;
     let prefix = format!("reims-ctl-{}-{stamp}", vm.name());
+    // First, before vulkaninfo loads the host's GPU, and so before the logs are read: the
+    // counts and the pacing line of the 10 s between the two asks.
+    let state = match runtime::pid(vm) {
+        Some(p) => format!(
+            "running, pid {p}\n{}\n",
+            ask_pacing(&vm.qmp_socket(), PACING_SPAN)
+        ),
+        None => "stopped\n".to_string(),
+    };
     let vulkaninfo = run_limited(Command::new("vulkaninfo"), VULKANINFO_LIMIT);
     let system = system_info(host, &runtime::warnings(vm, host), &vulkaninfo.end);
     zip.add(&format!("{prefix}/system.txt"), system.as_bytes())?;
@@ -67,11 +82,6 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
                 .as_bytes(),
         )?;
     }
-    // Before the logs are read, so that QEMU's ends with the counts as of the report.
-    let state = match runtime::pid(vm) {
-        Some(p) => format!("running, pid {p}\n{}\n", ask_counts(&vm.qmp_socket())),
-        None => "stopped\n".to_string(),
-    };
     zip.add(&format!("{prefix}/state.txt"), state.as_bytes())?;
     if let Ok(rd) = std::fs::read_dir(vm.logs_dir()) {
         let mut files: Vec<PathBuf> = rd
@@ -93,19 +103,44 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
 }
 
 /// Asks the VM on QMP's `socket` to write its library's degradation counts into its QEMU log now
-/// (reims-graphics-pci's [`COUNTS_PROPERTY`]): state.txt's line that says whether it did. A VM
-/// on VMware SVGA has no such property, and QMP says so.
+/// (reims-graphics-pci's [`COUNTS_PROPERTY`]), and, at an ask 2 to 60 s after another, its
+/// pacing line. A VM on VMware SVGA has no such property, and QMP says so.
+fn ask(socket: &Path) -> Result<()> {
+    let mut qmp = crate::qmp::Qmp::connect(socket, COUNTS_WAIT)?;
+    let set = json!({ "path": DISPLAY_PATH, "property": COUNTS_PROPERTY, "value": true });
+    qmp.execute("qom-set", Some(set)).map(drop)
+}
+
+/// [`ask`]s once: state.txt's line that says whether the library wrote its counts.
 fn ask_counts(socket: &Path) -> String {
-    let asked = crate::qmp::Qmp::connect(socket, COUNTS_WAIT).and_then(|mut qmp| {
-        let set = json!({ "path": DISPLAY_PATH, "property": COUNTS_PROPERTY, "value": true });
-        qmp.execute("qom-set", Some(set))
-    });
-    match asked {
-        Ok(_) => "degradation counts: the library wrote them into logs/qemu.log for this report, \
-                  where it had counted any"
+    match ask(socket) {
+        Ok(()) => "degradation counts: the library wrote them into logs/qemu.log for this report, \
+                   where it had counted any"
             .to_string(),
         Err(e) => format!("degradation counts: not written for this report: {e:#}"),
     }
+}
+
+/// [`ask`]s twice, `apart` apart, so the library writes its pacing line over the span between
+/// the two at the second: state.txt's lines that say whether it did. Where the first ask fails,
+/// the second is not made.
+fn ask_pacing(socket: &Path, apart: Duration) -> String {
+    let first = Instant::now();
+    if let Err(e) = ask(socket) {
+        return format!("degradation counts: not written for this report: {e:#}");
+    }
+    std::thread::sleep(apart.saturating_sub(first.elapsed()));
+    let counts = ask_counts(socket);
+    let pacing = if counts.contains("not written") {
+        "pacing: not written for this report".to_string()
+    } else {
+        format!(
+            "pacing: the library wrote its line over the {} s between two asks into \
+             logs/qemu.log, where its build writes one",
+            apart.as_secs()
+        )
+    };
+    format!("{counts}\n{pacing}")
 }
 
 fn read_tail(p: &Path, cap: u64) -> Result<Vec<u8>> {
@@ -670,6 +705,48 @@ mod tests {
         assert!(
             none.starts_with("degradation counts: not written for this report: connect to "),
             "{none}"
+        );
+    }
+
+    /// A running VM is asked twice, the span apart, so its library writes its pacing line over
+    /// the span at the second ask; a VM whose first ask fails is asked no more.
+    #[test]
+    fn a_running_vm_is_asked_twice_for_its_pacing() {
+        let env = crate::testenv::Env::new("report-pacing");
+        let socket = |name: &str| {
+            let runtime = crate::paths::runtime_dir();
+            let short = crate::paths::short_runtime_dir();
+            let name = format!("report-pacing-{name}-{}", std::process::id());
+            let s = crate::vm::qmp_socket_in(&env.root.join(&name), &name, &runtime, &short);
+            std::fs::create_dir_all(s.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&s);
+            s
+        };
+        let (written, refused) = (socket("written"), socket("refused"));
+        let asked = fake_qmp(&written, "{\"return\": {}}");
+        let no = "{\"error\": {\"class\": \"GenericError\", \
+                  \"desc\": \"Property 'vmware-svga.x-write-counts' not found\"}}";
+        let refusals = fake_qmp(&refused, no);
+        let apart = Duration::from_millis(300);
+        let started = Instant::now();
+        let wrote = ask_pacing(&written, apart);
+        assert!(started.elapsed() >= apart);
+        let not = ask_pacing(&refused, apart);
+        for s in [&written, &refused] {
+            let _ = std::fs::remove_file(s);
+        }
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        assert_eq!(refusals.lock().unwrap().len(), 1);
+        assert_eq!(
+            wrote,
+            "degradation counts: the library wrote them into logs/qemu.log for this report, where \
+             it had counted any\npacing: the library wrote its line over the 0 s between two asks \
+             into logs/qemu.log, where its build writes one"
+        );
+        assert_eq!(
+            not,
+            "degradation counts: not written for this report: QMP qom-set: Property \
+             'vmware-svga.x-write-counts' not found"
         );
     }
 

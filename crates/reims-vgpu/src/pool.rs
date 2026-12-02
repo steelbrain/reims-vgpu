@@ -941,7 +941,10 @@ impl Pool {
             let shared = Arc::clone(&shared);
             let source = Arc::clone(&source);
             (std::thread::Builder::new().name(name.into()))
-                .spawn(move || f(&shared, source.as_ref()))
+                .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    f(&shared, source.as_ref())
+                })
                 .ok()
         };
         let thread = spawn("reims-vgpu.graphics-pool", Shared::serve);

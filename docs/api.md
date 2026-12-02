@@ -235,7 +235,10 @@ counted"), at each reset of a device and at the process's exit, and when the hos
 library last wrote it. It takes no handle, since the counts are the process's, and waits for no
 thread of the library's. QEMU calls it, under the BQL, when its device's `x-write-counts` property
 is set to true over QMP, which `reims-ctl report` does on a running VM before it zips QEMU's log, so
-the zip has the counts as of the report.
+the zip has the counts as of the report. Where the call before it was 2 to 60 s earlier, a call
+also writes the pacing line of the span between them ([conventions.md](conventions.md), "The
+pacing line"), for which it reads each of the process's threads' CPU time; `reims-ctl report`
+calls it twice, 10 s apart.
 
 ### The window's lines
 

@@ -209,8 +209,19 @@ fn report_help() -> String {
          vm.toml, the VM's settings; launch.sh, the QEMU command reims-ctl runs; state.txt, \
          whether the VM runs and, if it does, whether its GPU wrote what it counted so far into \
          qemu.log for the report; and logs/, the end of each of its logs, where qemu.log says \
-         which commits of reims-vgpu and metal2vulkan the VM's GPU ran on.",
-        logs::VULKANINFO_LIMIT.as_secs()
+         which commits of reims-vgpu and metal2vulkan the VM's GPU ran on.\n\n\
+         For a running VM the report first watches it for {} s, so keep the slow app going \
+         meanwhile. qemu.log then ends with a `reims-vgpu: pacing` line about those seconds: \
+         how many frames a second the display showed and how far apart, how long the GPU worked \
+         on each frame and how busy it was, and how busy QEMU's threads were, in percent of one \
+         CPU core: the guest's virtual CPUs (vcpu), reims-vgpu's own (ours, by what they do), \
+         and the rest. If a vcpu thread is near 100% while the GPU and ours are low, the guest's \
+         own CPU work is what holds the app back; if the GPU's time per frame fills the time \
+         between frames, the GPU is; if one of ours is near 100%, reims-vgpu is. To see which \
+         app in the guest uses its CPUs, run `top -o cpu -l 2` in the guest's Terminal while \
+         it lags, and send its second sample with the zip.",
+        logs::VULKANINFO_LIMIT.as_secs(),
+        logs::PACING_SPAN.as_secs()
     )
 }
 
@@ -746,6 +757,12 @@ pub fn main(cli: Cli) -> Result<i32> {
         }
         Cmd::Report { name } => {
             let vm = Registry::load()?.open(&name)?;
+            if runtime::pid(&vm).is_some() {
+                println!(
+                    "watching {name} for {} s first: keep the slow app going",
+                    logs::PACING_SPAN.as_secs()
+                );
+            }
             let p = logs::bundle(&vm, host)?;
             println!("wrote {}", p.display());
             if !vm.config.logs.enabled {

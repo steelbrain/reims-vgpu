@@ -276,6 +276,30 @@ repeats the ones code cites.
     repeated since the last count: <n> more of <file>:<line>[ [<kind>]]
     (<target>: <the first line's message>); …` is how many lines of each
     kind the logger wrote at debug since its last such line.
+  - **The pacing line.** At a host's ask for the counts, after them, where
+    the ask before it was 2 to 60 s earlier (`reims-ctl report` asks
+    twice, 10 s apart), the library writes one line over the span
+    between the two asks (`reims_vgpu_vulkan::pacing`, whose doc says what
+    each field counts and how each OS's thread times are read):
+    `reims-vgpu: pacing over 10.0 s: presents 59.9/s, interval p50 16.7 ms
+    p99 17.9 ms; gpu per frame p50 4.1 ms p99 9.8 ms, busy 24%; cpu vcpu
+    112% (4 threads, busiest 98%), ours 79% (decoder 40% busiest 30%,
+    completion 12%, window 8%, video 0%, m2v-submit 10%, graphics-compile
+    9%), rest 20%`. Presents are each display's shows; the GPU's time is
+    the command buffers' own GPU timestamps, merged where they overlap, per
+    frame and as a share of the span; CPU is a percent of one core, of
+    QEMU's vCPU threads, of ours by role (and our other threads by name),
+    and of the rest of the process. Read it for a slow app, taken while it
+    lags, beside the guest's own `top -o cpu -l 2` (its second sample),
+    which names the guest's processes that use the vCPUs:
+    - **guest-CPU-bound**: the vCPU threads are pinned (one near 100% for
+      a single-threaded app), while the GPU's time and our threads are low;
+    - **GPU-side**: the GPU's time per frame fills the present interval,
+      and `busy` nears 100%;
+    - **ours on the CPU**: one of our threads is pinned, a role's busiest
+      near 100%.
+
+    A diagnostic, like the counts: nothing decides on it.
   - No line at info or above fires per present, frame, draw, command
     buffer, ring message, interrupt or other per-event path: such a line is
     debug or trace, under a target of its own where a tool counts it

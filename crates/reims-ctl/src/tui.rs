@@ -1717,7 +1717,12 @@ impl App {
         let Some(vm) = self.selected_vm() else { return };
         let host = self.host;
         let logs_on = vm.config.logs.enabled;
-        self.spawn(&vm.config.name.clone(), "writing a bug report", move |_| {
+        let doing = if runtime::pid(&vm).is_some() {
+            "watching it for 10 s, then writing a bug report"
+        } else {
+            "writing a bug report"
+        };
+        self.spawn(&vm.config.name.clone(), doing, move |_| {
             let p = logs::bundle(&vm, host)?;
             let mut s = format!("wrote {}", paths::tilde(&p));
             if !logs_on {
@@ -3148,7 +3153,9 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
   L           view its QEMU log in less: :n shows the serial console, / searches,
               F follows the log as it grows, q comes back
   b           write a bug report: its logs, settings, command, this host's details and
-              all vulkaninfo says of its Vulkan drivers, zipped into your Downloads folder
+              all vulkaninfo says of its Vulkan drivers, zipped into your Downloads folder.
+              A running VM is watched for 10 s first, for what holds a slow app back:
+              keep the app going meanwhile (reims-ctl help report says how to read it)
   d           delete it
   U           make it a new OpenCore image with the installed reims-util, presenting the
               same Mac, for its graphics: on reims-vgpu with the macOS drivers of its GPU

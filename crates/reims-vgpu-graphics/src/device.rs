@@ -1917,7 +1917,10 @@ impl Device {
         let control = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("reims-vgpu.graphics-control".to_owned())
-            .spawn(move || control.control_thread())
+            .spawn(move || {
+                crate::threads::started();
+                control.control_thread();
+            })
             .ok()?;
         for display in 0..shared.display_count() {
             let refresh = Arc::clone(&shared);
@@ -1925,9 +1928,10 @@ impl Device {
                 0 => "reims-vgpu.graphics-refresh".to_owned(),
                 _ => format!("reims-vgpu.graphics-refresh-{display}"),
             };
-            let started = std::thread::Builder::new()
-                .name(name)
-                .spawn(move || refresh.refresh_thread(display));
+            let started = std::thread::Builder::new().name(name).spawn(move || {
+                crate::threads::started();
+                refresh.refresh_thread(display);
+            });
             if started.is_err() {
                 shared.end();
                 return None;
@@ -3476,7 +3480,10 @@ impl Shared {
         let shared = self.weak_self.get().cloned().unwrap_or_default();
         let started = std::thread::Builder::new()
             .name(lanes::thread_name(index))
-            .spawn(move || serve_ring0(&lanes, &shared, index, key));
+            .spawn(move || {
+                crate::threads::started();
+                serve_ring0(&lanes, &shared, index, key);
+            });
         if let Err(e) = started {
             log::warn!(
                 target: "reims_vgpu_graphics",
@@ -4273,7 +4280,10 @@ impl Shared {
         let service = Arc::clone(&queue);
         let started = std::thread::Builder::new()
             .name(format!("reims-vgpu.graphics-queue-{:#x}", q.obj_id))
-            .spawn(move || me.queue_service(&service));
+            .spawn(move || {
+                crate::threads::started();
+                me.queue_service(&service);
+            });
         if started.is_err() {
             self.queues.lock().remove(&queue);
             self.unroute(&queue);

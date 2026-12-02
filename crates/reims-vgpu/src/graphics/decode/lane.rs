@@ -448,7 +448,10 @@ impl Lane {
             let lane = Arc::clone(self);
             let spawned = std::thread::Builder::new()
                 .name(format!("reims-vgpu.graphics-lane-{:#x}", self.queue))
-                .spawn(move || lane.serve());
+                .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    lane.serve()
+                });
             state = self.state.lock();
             if spawned.is_ok() {
                 continue;

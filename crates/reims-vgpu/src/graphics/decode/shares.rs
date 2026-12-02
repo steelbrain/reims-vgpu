@@ -491,7 +491,10 @@ impl Posts {
         let posts = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("reims-vgpu.graphics-shared-events".into())
-            .spawn(move || posts.run(epoch));
+            .spawn(move || {
+                reims_vgpu_vulkan::pacing::name_this_thread();
+                posts.run(epoch)
+            });
         if spawned.is_err() {
             // Tried again at the next post that finds no room.
             self.state.lock().running = false;

@@ -446,6 +446,7 @@ impl CompilePool {
             let spawned = std::thread::Builder::new()
                 .name(format!("{THREAD_PREFIX}{i}"))
                 .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
                     while let Some(queued) = next_compile(&shared) {
                         #[cfg(test)]
                         gate.pass();
