@@ -712,6 +712,56 @@ pub const RGFX_REG_POOL_BASE_HI: u32 = 0x048;
 pub const RGFX_REG_POOL_LENGTH_LO: u32 = 0x04c;
 /// `POOL_LENGTH_HI`, RO: as [`RGFX_REG_POOL_LENGTH_LO`], its high 32 bits.
 pub const RGFX_REG_POOL_LENGTH_HI: u32 = 0x050;
+/// `GUEST_BUNDLE`, WO: what the guest's accelerator found of its Metal bundle as WindowServer
+/// opened the display, once a boot, so the host can tell its user why a desktop runs without
+/// Metal: in bits 0 to 7 an `RGFX_GUEST_BUNDLE_*` (ours, another version's, none, or RgfxGate's
+/// install still under way), in bits 8 to 15 the wire version another version's bundle's marker
+/// names (0 where it names none the kext knows), in bits 16 to 23 RgfxGate's install pass, an
+/// `RGFX_GATE_*`, and in bits 24 to 31 the error its failed write gave (`errno`, 0 for none). It
+/// reads 0. A host that does not know it ignores the write, as at any offset it does not know, and
+/// the guest acts on nothing of it, so it needs no feature: a kext built before it never writes
+/// it, and a host then says nothing of the bundle.
+pub const RGFX_REG_GUEST_BUNDLE: u32 = 0x054;
+/// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
+/// and the accelerator registered for it.
+pub const RGFX_GUEST_BUNDLE_OURS: u32 = 1;
+/// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the bundle's executable is there without the
+/// marker of the kext's version, so the accelerator stays unregistered for the boot.
+pub const RGFX_GUEST_BUNDLE_OTHER_VERSION: u32 = 2;
+/// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: no bundle's executable is there, so the
+/// accelerator stays unregistered for the boot.
+pub const RGFX_GUEST_BUNDLE_ABSENT: u32 = 3;
+/// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: RgfxGate's install pass had not ended, so the
+/// accelerator stays unregistered for the boot.
+pub const RGFX_GUEST_BUNDLE_GATE_BUSY: u32 = 4;
+/// Where a [`RGFX_REG_GUEST_BUNDLE`] value's other version starts: bits 8 to 15.
+pub const RGFX_GUEST_BUNDLE_VERSION_SHIFT: u32 = 8;
+/// Where a [`RGFX_REG_GUEST_BUNDLE`] value's `RGFX_GATE_*` starts: bits 16 to 23.
+pub const RGFX_GUEST_BUNDLE_GATE_SHIFT: u32 = 16;
+/// Where a [`RGFX_REG_GUEST_BUNDLE`] value's `errno` starts: bits 24 to 31.
+pub const RGFX_GUEST_BUNDLE_ERRNO_SHIFT: u32 = 24;
+/// RgfxGate's install pass, as [`RGFX_REG_GUEST_BUNDLE`] gives it: no RgfxGate published one.
+pub const RGFX_GATE_NONE: u32 = 0;
+/// RgfxGate's install pass: under way still.
+pub const RGFX_GATE_RUNNING: u32 = 1;
+/// RgfxGate's install pass: ended without saying how, as an RgfxGate built before
+/// `RgfxGateInstallResult` does.
+pub const RGFX_GATE_UNTOLD: u32 = 2;
+/// RgfxGate's install pass: its own bundle was there already, written and tagged.
+pub const RGFX_GATE_PRESENT: u32 = 3;
+/// RgfxGate's install pass: it wrote its own bundle and tagged it.
+pub const RGFX_GATE_INSTALLED: u32 = 4;
+/// RgfxGate's install pass: its own bundle was there, and it tagged it.
+pub const RGFX_GATE_TAGGED: u32 = 5;
+/// RgfxGate's install pass: a write or the rename of its bundle failed, with the `errno`.
+pub const RGFX_GATE_FAILED: u32 = 6;
+/// RgfxGate's install pass: the Data volume did not mount while it waited, about 60 s.
+pub const RGFX_GATE_NO_DATA_VOLUME: u32 = 7;
+/// RgfxGate's install pass: none, in the installer or Recovery.
+pub const RGFX_GATE_SKIPPED: u32 = 8;
+/// RgfxGate's install pass: it could not start one (no thread, no VFS context, or on arm64 a
+/// kernel whose vnode layout it does not know).
+pub const RGFX_GATE_REFUSED: u32 = 9;
 /// What `MAGIC` reads: "RGFX", little-endian.
 pub const RGFX_MAGIC: u32 = 0x5846_4752;
 /// What `VERSION` reads: the wire's version, which every change a guest built before it would

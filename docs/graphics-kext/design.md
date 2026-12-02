@@ -2225,6 +2225,7 @@ sit in BAR0 from 0x800.
 | 0x038 | `HOST_TIME_LO` | RO | under `HOST_TIME`, the host's monotonic clock at the read in ns, low 32 bits, at the rate the guest's clock runs ("Refresh times"): the clock `VBLANK`s are stamped on; nothing is latched, so the guest reads `HI`, `LO`, `HI` and takes the second `HI` where `LO` is below 2^31, else the first; 0 where the guest did not take the feature |
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
+| 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -2254,7 +2255,9 @@ the scanout the firmware set up: a reset keeps the scanout (Reset, below).
 
 Every change a guest built before it would misread moves `RGFX_VERSION` on by
 one, in the same commit:
-- a register's offset, width or meaning;
+- a register's offset, width or meaning: the size table below pins each
+  register of BAR0 to its offset too, one `RGFX_WIRE_REGISTER` row a register,
+  which the same tests check;
 - an offset or a size in the region: the control rings, the device info, the
   scanout's room, the blocks' room, the cursor;
 - a message's or an op's number, layout or meaning, a ring's format, or a
@@ -2294,6 +2297,40 @@ boot, before the accelerator registers ("RgfxGate's install pass comes
 first", below), so the boot comes up accelerated, and where its pass fails
 WindowServer composites in software. The guest never runs a bundle of another
 version.
+
+**The guest's bundle, told to the host.** Each of those ends shows on the
+host, once a boot, so the host can tell its user why the desktop runs without
+Metal:
+- Kexts of another version leave the device at `VERSION`. Every kext since
+  the version check (2026-11-01) reads `MAGIC` and `VERSION` first, and on a
+  version of another build reads `VERSION` once more for its log line and
+  writes nothing; a kext of the host's version reads `REGION_SIZE_HI` right
+  after (`guest/kext/tests/start_order_test.sh` holds that order in
+  `ReimsGraphics::start` and `RgfxAccelerator::start`). The option ROM reads
+  `VERSION` before it resets the device. So a read of `VERSION` while the
+  device is started (`STATUS` 1, which the option ROM or Ambrosia's module
+  left), with no other register read or written in the 60 s after it, is a
+  driver that left the device at its version check; the host says so once a
+  reset (`Host::guest_driver_left`).
+- `GUEST_BUNDLE` (0x054, WO) is the accelerator's word on its bundle, written
+  once a boot as WindowServer's first connection settles the registration
+  (`RgfxAccelerator::settleBundle`): in bits 0 to 7 what it found,
+  `RGFX_GUEST_BUNDLE_OURS` (registered), `_OTHER_VERSION`, `_ABSENT` or
+  `_GATE_BUSY` (RgfxGate's pass had not ended); in bits 8 to 15 the version
+  another bundle's marker names (`wire-version-1` to `-15`), 0 where none; in
+  bits 16 to 23 RgfxGate's pass, an `RGFX_GATE_*`, from the number RgfxGate
+  publishes on IOResources as `RgfxGateInstallResult` once its pass has ended
+  (`RGFX_GATE_UNTOLD` where it published `RgfxGateInstallDone` and no result,
+  as an RgfxGate built before it does); in bits 24 to 31 the `errno` of
+  RgfxGate's failed write or rename, 0 for none. The host says so once a
+  boot where the bundle is not ours (`Host::guest_bundle`).
+
+`GUEST_BUNDLE` leaves the version where it is. No register of an earlier
+version sat at 0x054, a guest acts on nothing of it, and every host so far
+ignores a write at an offset it does not know (`Device::mmio_write`'s last
+arm): a guest built after it writes it to a host built before it for nothing,
+and a guest built before it never writes it, so a host built after it then
+says nothing of the bundle. The size table names it at version 3.
 
 **Negotiated features.** A change lands as a feature bit, and moves `VERSION`
 only where no negotiation can carry it.
