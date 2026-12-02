@@ -1565,6 +1565,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                         let default_samples = pass.default_raster_sample_count;
                         Some(RtObj::new(RtRenderEncoder::new(
                             encoder,
+                            self.device.rt().clone(),
                             mark,
                             kept,
                             targets,
