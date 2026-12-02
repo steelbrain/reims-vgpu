@@ -464,6 +464,7 @@ impl Display {
     /// the display sets where none has: [`Error::Stalled`] where a call
     /// that may wait for the GPU holds the display past it
     /// ([`super::calls`]).
+    #[track_caller]
     pub(crate) fn call<T>(&self, call: impl FnOnce(ffi::VADisplay) -> T) -> Result<T, Error> {
         self.inner
             .calls
@@ -472,6 +473,7 @@ impl Display {
     }
 
     /// [`Display::call`], by `deadline`.
+    #[track_caller]
     pub(crate) fn call_by<T>(
         &self,
         deadline: MonoTime,
@@ -482,6 +484,7 @@ impl Display {
 
     /// `call`, made on this thread now, where no call that may wait for
     /// the GPU holds the display: `None` where one does.
+    #[track_caller]
     pub(crate) fn try_call<T>(&self, call: impl FnOnce(ffi::VADisplay) -> T) -> Option<T> {
         self.inner.calls.try_call(call)
     }
@@ -492,6 +495,7 @@ impl Display {
     /// and what the call gives once it returns goes to `late`, there.
     /// Whatever the call uses must outlive it: each destroy the display
     /// makes ([`Display::release`]) is made behind it.
+    #[track_caller]
     pub(crate) fn wait_call<T: Send + 'static>(
         &self,
         what: &str,
@@ -502,6 +506,7 @@ impl Display {
     }
 
     /// [`Display::wait_call`], until `deadline`.
+    #[track_caller]
     pub(crate) fn wait_call_by<T: Send + 'static>(
         &self,
         deadline: MonoTime,
@@ -521,6 +526,7 @@ impl Display {
     /// `release`, a destroy or an unmap: made now where no call that may
     /// wait for the GPU holds the display, else behind it, on the call
     /// thread. Never waited for.
+    #[track_caller]
     pub(crate) fn release(&self, release: impl FnOnce(ffi::VADisplay) + Send + 'static) {
         self.inner.calls.release(release);
     }
@@ -571,6 +577,7 @@ impl Display {
     /// contexts and keeps what is held. While a decoder cache is held (`Display::cache_decoders`),
     /// the contexts kept when no context lives stay, within its bounds, and are destroyed once it
     /// goes.
+    #[track_caller]
     pub(crate) fn release_teardown(
         &self,
         kind: Teardown,

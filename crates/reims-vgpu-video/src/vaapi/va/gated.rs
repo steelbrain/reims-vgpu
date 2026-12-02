@@ -15,6 +15,7 @@
 //! call threads and kept work, which call NVDEC, NVENC and CUDA so: the gate is the process's
 //! one, whichever arm's driver loads.
 
+use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -65,7 +66,7 @@ impl Runtime for GatedRuntime {
         StdRuntime.wait_until(cv, rings, deadline)
     }
 
-    fn exit_step(&self) -> Option<ExitStep> {
+    fn exit_step_at(&self, _site: &'static Location<'static>) -> Option<ExitStep> {
         // Counted before the gate is read, as the host's gate counts: either the hook sees this
         // step, or this step sees the gate closed.
         IN_PROGRESS.fetch_add(1, Ordering::SeqCst);

@@ -5,6 +5,7 @@
 //! VideoToolbox decoder sees of NVIDIA's errors.
 
 use std::alloc::Layout;
+use std::panic::Location;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
@@ -334,8 +335,8 @@ impl Runtime for Naming {
         self.platform.wait_until(cv, rings, deadline)
     }
 
-    fn exit_step(&self) -> Option<ExitStep> {
-        self.platform.exit_step()
+    fn exit_step_at(&self, site: &'static Location<'static>) -> Option<ExitStep> {
+        self.platform.exit_step_at(site)
     }
 
     fn arm_exit(&self) {
