@@ -24,6 +24,22 @@
 //!   shader-write or atomic usage bound to a shader's slot and a resource declared for writing
 //!   can; an index, indirect or tessellation factor buffer, a blit's source, another texture
 //!   bound to a shader's slot and a resource declared for reading alone cannot.
+//! - **By the bytes a blit reaches** ([`Used::buffer_ranges`]): a blit's copy between buffers, a
+//!   fill of a buffer, and a copy between a buffer and a texture whose rows and images of the
+//!   texture's format say where its bytes lie (`super::blit`'s `buffer_image_ranges`) each note
+//!   the byte ranges of the copy they read or write, of any buffer over it (the copy's own, a
+//!   heap's in it, one pinned in it), joined where they touch, at most [`MAX_RANGES`] apart a
+//!   copy and command buffer; a sync goes through each range's 4 KiB chunks alone ("Compared a
+//!   chunk at a time"). Every other use reaches every byte, and syncs the whole of the copy: a
+//!   buffer bound to a shader's slot or declared with `useResource:`, whose shader may reach any
+//!   byte through its address; an index, indirect or tessellation factor buffer, whose bytes the
+//!   GPU reads where the arguments say as the work runs; a texture or a heap over the copy, an
+//!   attachment, a visibility result buffer, whose bytes no range names; a synchronize of a
+//!   buffer, which writes all of it; a copy between a buffer and a texture of a combined depth
+//!   and stencil format with no option, which names neither aspect's bytes; a range apart from
+//!   [`MAX_RANGES`] others; and an escaped copy (below). A copy of pages whose GPU writes are
+//!   dropped is written whole at each commit that uses it whatever its uses reach ("Writes
+//!   dropped"), and one of unchanging pages whole again at each completion ("Unchanging pages").
 //! - **Named to a device copy** ([`modified`]): a Managed buffer over a copy, on a GPU with memory
 //!   of its own, has a device copy of rt's, which rt fills from the copy with the ranges
 //!   `didModifyRange:` named, at the next commit of any command buffer, one that uses no object
@@ -511,29 +527,46 @@ impl Drop for Fresh {
     }
 }
 
-/// A copy a command buffer uses, with byte ranges relative to the start of its block.
+/// A copy a command buffer uses, and the bytes of it its uses can read and can write ([`Used`]),
+/// as ranges of the copy's bytes from its first, which is its block's.
 #[derive(Clone)]
 pub(super) struct CopyUse {
+    /// The copy.
     copied: Arc<Copied>,
+    /// The bytes its uses can read: a blit's sources' ranges, or every byte for any other use.
     reads: Ranges,
+    /// The bytes its uses can write: a blit's destinations' ranges, or every byte for any other
+    /// use that can write it; none where its uses can only read it.
     writes: Ranges,
 }
 
+/// The most byte ranges of a copy a command buffer's uses keep apart ([`Ranges`]): a range apart
+/// from that many takes every byte of the copy, so a sync goes through at most as many runs of
+/// chunks, plus one for the other side's.
 const MAX_RANGES: usize = 16;
 
+/// The bytes of a copy a command buffer's uses reach, for reading or for writing ([`CopyUse`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ranges {
+    /// These ranges of the copy's bytes, by start, no two overlapping or touching, at most
+    /// [`MAX_RANGES`] of them; none where no use reaches it so.
     Known(Vec<Range<usize>>),
+    /// Every byte of the copy: a use that names no range (the module's docs, "Synced for the
+    /// command buffers that use it"), or a range apart from [`MAX_RANGES`] others.
     All,
 }
 
 impl Ranges {
+    /// No bytes.
     const EMPTY: Self = Self::Known(Vec::new());
 
+    /// Whether it holds no byte.
     fn is_empty(&self) -> bool {
         matches!(self, Self::Known(ranges) if ranges.is_empty())
     }
 
+    /// Adds `bytes`, joined with each range it overlaps or touches; every byte, where it lies
+    /// apart from [`MAX_RANGES`] ranges already.
     fn add(&mut self, bytes: Range<usize>) {
         let Self::Known(ranges) = self else { return };
         let first = ranges.partition_point(|range| range.end < bytes.start);
@@ -605,6 +638,8 @@ impl Used {
         });
     }
 
+    /// Notes `note` of the command buffer's use of `copied`, its first or one more; a first that
+    /// reaches no byte is not kept.
     fn note(&self, copied: &Arc<Copied>, note: impl FnOnce(&mut CopyUse)) {
         let mut used = self.0.lock();
         match used.iter_mut().find(|u| Arc::ptr_eq(&u.copied, copied)) {
@@ -641,6 +676,8 @@ impl Used {
         self.add_ranges(copied, writes, buffer.rt().offset(), ranges);
     }
 
+    /// The command buffer reads, or writes where `writes`, `ranges` of the bytes from `offset` of
+    /// `copied`, clamped to its length, each joined with those noted before (`Ranges::add`).
     fn add_ranges(
         &self,
         copied: &Arc<Copied>,

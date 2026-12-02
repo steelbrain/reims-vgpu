@@ -146,17 +146,19 @@
 //! the device's linear image takes the texture, as over any Shared block of rt's. A buffer in the
 //! copy's block answers the pages as its `contents`, and a pinned buffer over the pages is a range
 //! of the block, as over a dma-buf's ([`KnownBlocks`]); such a pinned buffer holds the copy and
-//! syncs it as the copy's own buffer does, its GPU writes dropped where the copy's are. The
-//! copy is synced byte by byte: at each commit that uses it the bytes the CPU changed in the
-//! pages since they and the copy last agreed are written into the copy, and at each completion
-//! of a command buffer whose uses of it can write it, before its completed handlers run or a
-//! waiter returns, the bytes the GPU changed in the copy are written into the pages where the
-//! CPU did not change them since, a byte both changed keeping the CPU's. A Managed buffer's
-//! `didModifyRange:` over a copy, on a GPU where rt keeps a device copy, copies the range in as
-//! it is named (`super::copied`, "Named to a device copy"). The import's deallocator runs as
-//! the copy goes, after the objects over it and every command buffer that used it are gone
-//! (`super::copied`, "Released"); rt frees the block once no buffer over it and no command
-//! buffer that used it remains. Counted
+//! syncs it as the copy's own buffer does, its GPU writes dropped where the copy's are. The copy
+//! is synced byte by byte: at each commit that uses it the bytes the CPU changed in the pages
+//! since they and the copy last agreed are written into the copy, and at each completion of a
+//! command buffer whose uses of it can write it, before its completed handlers run or a waiter
+//! returns, the bytes the GPU changed in the copy are written into the pages where the CPU did not
+//! change them since, a byte both changed keeping the CPU's. A blit syncs only the byte ranges it
+//! reads or writes, rounded out to 4 KiB chunks, up to 16 ranges a copy and command buffer; every
+//! other use syncs the whole of the copy (`super::copied`, "By the bytes a blit reaches"). A
+//! Managed buffer's `didModifyRange:` over a copy, on a GPU where rt keeps a device copy, copies
+//! the range in as it is named (`super::copied`, "Named to a device copy"). The import's
+//! deallocator runs as the copy goes, after the objects over it and every command buffer that
+//! used it are gone (`super::copied`, "Released"); rt frees the block once no buffer over it and
+//! no command buffer that used it remains. Counted
 //! ([`IMPORTS_COPIED`]), the process's first with a line; a copy whose block rt refuses is rt's
 //! refusal of the pages, counted, and nil. Pages copied as rt
 //! refused both a dma-buf of theirs and their pointer, in either order, are counted as such too
@@ -5702,6 +5704,10 @@ mod tests {
         assert_eq!(read(out.contents(), 64), [0x22; 64]);
     }
 
+    /// On the GPU the test holds: copies between a texture and buffers over copies of host
+    /// pages, whose rows lie a page apart, sync the rows' bytes: the CPU's bytes of the source's
+    /// rows reach the texture, and the texture's rows reach the destination's pages, a byte the
+    /// CPU wrote just past a row kept.
     #[test]
     fn texture_blits_sync_only_the_buffer_rows_on_vulkan() -> Result<(), &'static str> {
         use crate::core::platform::types::{MtlOrigin, MtlSize};
