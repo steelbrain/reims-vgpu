@@ -1282,7 +1282,11 @@ mod tests {
     fn no_texture_write_rounding_mode_is_carried() {
         let p = Arc::new(FakePlatform::new());
         let caps = p.device().caps();
-        assert!(caps.write_rounding_modes.iter().all(|m| matches!(m, Ok(true))));
+        assert!(
+            caps.write_rounding_modes
+                .iter()
+                .all(|m| matches!(m, Ok(true)))
+        );
         for guest in [GuestArch::X86_64, GuestArch::Arm64] {
             let info = device_info(&caps, p.device().identity_caps(), 4, guest, None);
             assert_eq!(info.write_rounding_modes, [0, 0], "{guest:?}");
