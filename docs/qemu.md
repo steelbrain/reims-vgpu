@@ -1665,6 +1665,67 @@ in these runs whatever the device does, and DirectSound adds its 30 ms lead
 and 10 ms steps. So at this reserve a period's write waits about 100 ms to
 play, and the worst start of a run needed up to 58.0 ms of reserve.
 
+From vendor/qemu `364cd364` a dsound voice trims its rate to its guest's
+posts and its device's clock (read from code: `audio/dsound-ring.h`,
+`dsound_trim_*`; `audio/dsoundaudio.c`; `audio/mixeng.c`,
+`st_rate_set_out_mhz`; `audio/audio-mixeng-be.c`, `audio_pcm_hw_trim_out`):
+- A stream still starts 60 ms past the write cursor, which its first posts
+  need at any phase of the guest's grid. At each read with audio flowing the
+  voice takes its margin past the write cursor, and every 2 s it closes a
+  bucket with the margin's least.
+- The mixing engine resamples the guest's audio to the device's rate. The
+  voice moves that rate a little over or under its own: 1 Hz for each
+  millisecond the least of the last five buckets stands past the 15 ms it
+  keeps, so the margin comes down to 15 ms, and the device's drift taken off
+  too. The drift is the slope of the buckets' least margins, with what the
+  trim itself played out added back, over the last 60 s once 30 s are in.
+  The offset stays within 1000 ppm of the voice's rate: 44 Hz at 44.1 kHz,
+  1.7 cents of pitch.
+- The resampler goes on from where it stands when its rate moves, so the
+  audio has no step.
+- A gap keeps 10 ms more, up to 45 ms, and starts the buckets again; the
+  drift stays.
+- The trace event `dsound_trim` records each bucket: its least margin, the
+  drift in mHz, the margin kept and the offset.
+
+A first build of the trim moved DirectSound's own frequency
+(`IDirectSoundBuffer_SetFrequency`, with `DSBCAPS_CTRLFREQUENCY`), and it
+clicked. **Measured** on the mini (2026-12-02, job `m3-max-78976`): 33 to
+42 ms after each change of the frequency, of any size, the audio moved by 4
+to 19 us, a phase step of up to 0.12 rad at 997 Hz with no change in level.
+35 of the 56 changes at rest crossed the click threshold, 10.8 a minute.
+
+**Measured** on the mini (2026-12-02), as above: 200 s at rest, 200 s busy,
+then 840 s at rest with the device forced 10 Hz fast (+227 ppm). A scratch
+build of each vendor/qemu, never landed, set the buffer's DirectSound
+frequency 10 Hz over its own as the stream started, for the forced drift,
+and so had `DSBCAPS_CTRLFREQUENCY` in every phase. The hold is the fill
+ahead of a period's first frame at its write, from 60 s into each phase,
+median / p99:
+
+| vendor/qemu (job) | clicks a minute, rest / busy | hold at rest (ms) | hold busy (ms) | gaps in 834 s at +227 ppm |
+|---|---|---|---|---|
+| `da50fbf9` (`m3-max-78857`) | 0 / 0.93 | 106.7 / 129.3 | 104.6 / 127.3 | 3, 260 s apart |
+| `364cd364` (`m3-max-79145`) | 0 / 0 | 71.7 / 96.4 | 72.7 / 97.0 | 0 |
+
+In the drift phase the base clicked at each gap and 0.58 times a minute in
+all, and the trim not at all: it took the drift as 10.2 Hz, and the tone
+played 3 to 9 ppm off its own pitch where the base played it 227 ppm off.
+The margin's least past the write cursor was 14.7 ms at rest, 11.7 busy and
+11.8 in the drift phase. The base's three busy clicks were 20 ms each, the
+level down to 0.7 to 0.9 with no gap and a margin of at least 47 ms, like
+the unexplained skip of `m3-max-73700` above. A period now waits about
+72 ms to play, where a Linux host takes about 30 to 50 ms (below). Of the
+72 ms, 30 are DirectSound's lead of its write cursor, and the trim keeps
+15 ms past that at the margin's least, once each turn of the guest's grid.
+
+On a Linux host the guest's audio waits less before PipeWire takes it:
+23.8 ms at the median and 52.9 at p99 at rest, from a post's arrival to
+PipeWire's read of its first frame from its ring (job `m3-max-78884`,
+`homelab-gem10-1`, the same guest), with PipeWire's quantum of 256 frames at
+48 kHz (5.3 ms) after it. In a run where one more period sat queued in the
+device (`m3-max-78761`), it was 44.6 ms at the median.
+
 What the guest's players are told of that wait is a constant. The
 device's CoreAudio properties, read in the guest (2026-11-24, job
 `m3-max-73621`), are a device latency of 0 frames, a stream latency of 0, a
@@ -1675,8 +1736,9 @@ x86-64 code). virtio-snd gives the guest one latency figure,
 `virtio_snd_pcm_status.latency_bytes` in each completion: the bytes queued
 in the device and not yet taken by the mixing engine, 0 for at least 99% of
 the periods. `virtio_snd_pcm_info` has no latency field. So a player that
-lines its video up with the device's latency shows each frame about 100 ms
-before its sound on a Windows host. Telling it the true figure needs a
+lines its video up with the device's latency shows each frame about 72 ms
+before its sound on a Windows host, and about 30 to 50 ms before it on a
+Linux host. Telling it the true figure needs a
 guest component of ours that reports it ([known-issues.md](known-issues.md),
 "Sound comes after video on Windows").
 
