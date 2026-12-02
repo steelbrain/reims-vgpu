@@ -2687,7 +2687,7 @@ mod tests {
 
     /// A VM, `name`, of `graphics` (a settings line, or empty), whose variables name no screen
     /// whatever this process's are, with `env` over that.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn screenless_vm(name: &str, graphics: &str, env: &[(&str, &str)]) -> Vm {
         let mut config: vm::VmConfig = toml::from_str(&config(graphics)).unwrap();
         config.name = name.into();
@@ -2705,8 +2705,9 @@ mod tests {
     /// doctor fails on the desktop only where a VM would open a window and finds no screen: one
     /// on reims-vgpu's own device without REIMS_VGPU_WINDOW=0. VMs started headless, VMware
     /// SVGA's (QEMU's window, left out without a screen), one whose own variables name a screen,
-    /// and no VMs at all need no session of this process's.
-    #[cfg(unix)]
+    /// and no VMs at all need no session of this process's. On Linux, the one unix host whose
+    /// screen a VM's variables can name ([`crate::host::has_screen`]); a Mac's is its session's.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn doctor_wants_a_desktop_only_for_a_vms_window() {
         let check = |session, vms: &[Vm]| desktop_check(session, "found", "no session", vms);
