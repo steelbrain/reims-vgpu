@@ -200,7 +200,9 @@ public:
 	/// awaited fails: its completion handler is handed a CB_COMPLETE of status RGFX_CB_INTERNAL
 	/// and error kStoppedError, in seqno order, and its scheduled and submitted handlers are let
 	/// go unrun (the completion stands for them). A completion expected after the stop fails at
-	/// the next pump(), which reads nothing. Called by the completion thread (RgfxCompletionThread).
+	/// the next pump(), which reads nothing. Its room events (setRoomEvents) stop too, so a post
+	/// waiting for room on the queue's submission ring ends. Called by the completion thread
+	/// (RgfxCompletionThread).
 	void stop();
 
 	/// Whether stop() was called.

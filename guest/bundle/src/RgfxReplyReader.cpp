@@ -264,11 +264,16 @@ void RgfxReplyReader::close()
 
 void RgfxReplyReader::stop()
 {
+	std::shared_ptr<RgfxRingRoomEvents> room;
 	{
 		std::lock_guard<std::mutex> guard(m_lock);
 		m_closed = true;
 		m_stopped.store(true, std::memory_order_release);
+		room = m_room;
 	}
+	// A commit waiting for room on the queue's submission ring ends too.
+	if (room != nullptr)
+		room->stop();
 	pump();
 }
 

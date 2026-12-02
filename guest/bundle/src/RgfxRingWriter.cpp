@@ -410,9 +410,14 @@ bool RgfxRingWriter::post(uint32_t type, const void *message, uint32_t size, uin
 	if (!fits(size))
 		return false;
 	uint32_t sleepUs = 0;
+	// Where the host posts room records (SUBMIT_ROOM), a post waits for them.
+	RgfxRingRoomEvents *records = m_roomRecords ? m_room.get() : nullptr;
 	for (;;) {
+		// The device stopped: nothing goes on the ring, which may be gone from the process.
+		if (m_room && m_room->stopped())
+			return false;
 		// The room records so far, read before the look: one that comes after it ends the wait.
-		const uint64_t seen = m_room ? m_room->seen() : 0;
+		const uint64_t seen = records ? records->seen() : 0;
 		if (tryPost(type, message, size, out_seqno, nullptr, beforePublish, answered, stampAt, via))
 			return true;
 		if (via != nullptr && via->refused)
@@ -420,7 +425,7 @@ bool RgfxRingWriter::post(uint32_t type, const void *message, uint32_t size, uin
 		// Where the host posts room records, it is told a post waits, then the ring is looked
 		// at once more: either this look finds what the host took, or the host's next take finds
 		// the flag and posts a record.
-		if (m_room) {
+		if (records) {
 			store32(m_header + kProducerWaiting, 1);
 			fullFence();
 			if (tryPost(type, message, size, out_seqno, nullptr, beforePublish, answered, stampAt,
@@ -437,9 +442,11 @@ bool RgfxRingWriter::post(uint32_t type, const void *message, uint32_t size, uin
 		sleepUs = sleepUs == 0 ? 20 : std::min<uint32_t>(sleepUs * 2, 1000);
 		const auto from = std::chrono::steady_clock::now();
 		bool byRecord = false;
-		if (m_room)
-			byRecord = m_room->waitPast(
+		if (records)
+			byRecord = records->waitPast(
 			    seen, std::chrono::microseconds(whileWaiting ? sleepUs : kRoomBackstopUs));
+		else if (m_room)
+			m_room->waitPast(m_room->seen(), std::chrono::microseconds(sleepUs)); // or the stop
 		else
 			std::this_thread::sleep_for(std::chrono::microseconds(sleepUs));
 		noteSleep(from, byRecord);

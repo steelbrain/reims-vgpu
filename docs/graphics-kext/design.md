@@ -6740,8 +6740,12 @@ write-back, no naming), and every wait for it returns: `waitUntilCompleted`,
 `waitUntilScheduled`, `commitAndWaitUntilSubmitted`, the queue's `finish`,
 and its `commandBuffer` waiting for the slot the buffer held. A buffer
 committed after the stop fails at its commit the same way, with nothing put
-on its ring. Tested by `queue_tests`' `test_the_device_s_stop_ends_the_waits_for_its_buffers`
-and `shell_tests`' `test_completion_thread_stops`.
+on its ring. So does one whose commit waits for room on its queue's full
+ring: the reader stops the ring's room events, which end the wait
+(`RgfxRingRoomEvents`). Tested by `queue_tests`'
+`test_the_device_s_stop_ends_the_waits_for_its_buffers` and
+`test_the_device_s_stop_ends_a_commit_s_wait_for_room`, `serializer_tests`'
+`test_ring_post_ends_at_the_stop` and `shell_tests`' `test_completion_thread_stops`.
 
 **Enqueue order.** A queue's command buffers go on its submission ring in the
 order they were enqueued, whatever order they are committed in, as Metal runs

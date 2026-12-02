@@ -2328,6 +2328,44 @@ void test_ring_post_waits_for_the_room_record()
 	CHECK(room->seen() == before + 1);
 }
 
+// The device's stop ends a post's wait for room on a full ring: the queue's reader stops its room
+// events (RgfxReplyReader::stop), and the post answers false, having written nothing; a post after
+// the stop answers false at once, ringing no doorbell. So for a ring whose host posts room records
+// (SUBMIT_ROOM) and for one whose posts sleep between looks. (The wait went on for good: no room
+// comes once the device stopped, and the ring may be gone from the process.)
+void test_ring_post_ends_at_the_stop()
+{
+	constexpr uint32_t kData = 0x1000;
+	for (bool records : {true, false}) {
+		TestRing ring(kData);
+		RgfxRingWriter writer(ring.base(), kData, 1, TestRing::doorbell, nullptr);
+		TestRing completion(kData);
+		RgfxReplyReader reader(completion.base(), kData);
+		auto room = std::make_shared<RgfxRingRoomEvents>();
+		writer.setRoomEvents(room, records);
+		reader.setRoomEvents(room);
+		uint8_t msg[256] = {};
+		while (writer.tryPost(RGFX_CMD_COMMAND_BUFFER, msg, sizeof(msg), nullptr)) {
+		}
+		const uint64_t full = ring.producer();
+		std::atomic<int> answer{-1};
+		std::thread poster([&] {
+			answer = writer.post(RGFX_CMD_COMMAND_BUFFER, msg, sizeof(msg), nullptr) ? 1 : 0;
+		});
+		std::this_thread::sleep_for(std::chrono::milliseconds(30));
+		CHECK(answer.load() == -1); // waiting for room
+		reader.stop();
+		for (int i = 0; i < 5000 && answer.load() == -1; i++)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		CHECK(answer.load() == 0);
+		poster.join();
+		CHECK(ring.producer() == full);
+		const int rung = TestRing::doorbells.load();
+		CHECK(!writer.post(RGFX_CMD_COMMAND_BUFFER, msg, sizeof(msg), nullptr));
+		CHECK(TestRing::doorbells.load() == rung && ring.producer() == full);
+	}
+}
+
 // A writer's room line counts each sleep for room, those a room record ended apart, and their
 // time in all and at most; it is logged at the first sleep, then at most every interval, and once
 // more as the writer goes where sleeps came since the last line.
@@ -5690,6 +5728,7 @@ int main(int argc, char **argv)
 	test_ring_doorbell_asks_where_the_device_takes_them();
 	test_ring_post_waits_for_room();
 	test_ring_post_waits_for_the_room_record();
+	test_ring_post_ends_at_the_stop();
 	test_ring_room_sleeps_count_for_the_line();
 	test_command_buffer_encoder();
 	test_command_buffer_storage();

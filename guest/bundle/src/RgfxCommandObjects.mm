@@ -2614,20 +2614,26 @@ enum RgfxStage : unsigned {
 	}
 	if (!posted) {
 		// No block for it: the buffer fails as Metal's does when memory runs out. Behind a
-		// create the kext never took (its control ring stayed full, or the device stopped): it
+		// create the kext never took (its control ring stayed full, or the device stopped), or
+		// where the device stopped as it waited for room on its ring (RgfxRingWriter::post): it
 		// fails as a GPU recovery's victim does. Either way its handlers run off the committing
 		// thread.
-		static char site, heldSite;
-		if (!heldPosted && rgfxLogFirst(&heldSite))
+		static char site, heldSite, stoppedSite;
+		const bool stopped = _reader != nullptr && _reader->stopped();
+		if (stopped && rgfxLogFirst(&stoppedSite))
+			rgfxLogLine(@"RGFX: command buffer 0x%llx: the device stopped as it waited for room on "
+			            @"its queue's ring: it fails with MTLCommandBufferErrorInternal",
+			            (unsigned long long)[self rgfxObjId]);
+		else if (!stopped && !heldPosted && rgfxLogFirst(&heldSite))
 			rgfxLogLine(@"RGFX: command buffer 0x%llx: an object made before it never reached the "
 			            @"device: it fails with MTLCommandBufferErrorInternal",
 			            (unsigned long long)[self rgfxObjId]);
-		else if (heldPosted && rgfxLogFirst(&site))
+		else if (!stopped && heldPosted && rgfxLogFirst(&site))
 			rgfxLogLine(@"RGFX: command buffer 0x%llx: no region block for its %llu bytes: it fails "
 			            @"with MTLCommandBufferErrorOutOfMemory",
 			            (unsigned long long)[self rgfxObjId], (unsigned long long)messageBytes);
-		[self rgfxFailUnposted:heldPosted ? MTLCommandBufferErrorOutOfMemory
-		                                  : MTLCommandBufferErrorInternal];
+		[self rgfxFailUnposted:heldPosted && !stopped ? MTLCommandBufferErrorOutOfMemory
+		                                              : MTLCommandBufferErrorInternal];
 	}
 }
 

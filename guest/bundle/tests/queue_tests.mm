@@ -2408,6 +2408,41 @@ void test_the_device_s_stop_ends_the_waits_for_its_buffers()
 	}
 }
 
+// The device's stop ends a commit's wait for room on its queue's full ring (RgfxRingWriter::post,
+// whose room events the queue's reader stops): the commit returns, and the buffer fails as a GPU
+// recovery's victim, with nothing more put on the ring. (It waited for good: no room comes once
+// the device stopped, and the ring may be gone from the process.)
+void test_the_device_s_stop_ends_a_commit_s_wait_for_room()
+{
+	@autoreleasepool {
+		Queue q(true);
+		auto room = std::make_shared<RgfxRingRoomEvents>();
+		[q.queue sharedReplyReader]->setRoomEvents(room);
+		q.submitWriter.setRoomEvents(room, true);
+		Driven driven({&q});
+		uint8_t filler[256] = {};
+		while (q.submitWriter.tryPost(RGFX_CMD_COMMAND_BUFFER, filler, sizeof(filler), nullptr)) {
+		}
+		const uint64_t full = q.submit.producer();
+		id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+		dispatch_semaphore_t committed = dispatch_semaphore_create(0);
+		std::thread([cb, committed] {
+			@autoreleasepool {
+				[cb commit];
+			}
+			dispatch_semaphore_signal(committed);
+		}).detach();
+		CHECK(waitFor(committed, 0.05) != 0); // it waits for room
+
+		driven.kext->close(); // the device stops
+		CHECK(waitFor(committed, 5) == 0);
+		[cb waitUntilCompleted];
+		CHECK(cb.status == MTLCommandBufferStatusError &&
+		      cb.error.code == MTLCommandBufferErrorInternal);
+		CHECK(q.submit.producer() == full);
+	}
+}
+
 #if RgfxMakesResidencySets
 // The arm64 device's queue holds a residency set as many times as it was added, and its command
 // buffer holds the sets it uses, and those its render and compute encoders are given, until it
@@ -2956,6 +2991,7 @@ void rgfxQueueWaitTests(const char *self)
 {
 	g_self = self;
 	test_the_device_s_stop_ends_the_waits_for_its_buffers();
+	test_the_device_s_stop_ends_a_commit_s_wait_for_room();
 }
 
 void rgfxQueueLockTests(const char *self)
@@ -3098,6 +3134,7 @@ void rgfxQueueTests(const char *self)
 	test_queue_takes_its_descriptor();
 	test_finish_waits_for_committed_buffers();
 	test_the_device_s_stop_ends_the_waits_for_its_buffers();
+	test_the_device_s_stop_ends_a_commit_s_wait_for_room();
 #if RgfxMakesResidencySets
 	test_residency_sets_are_held_until_let_go();
 #endif
