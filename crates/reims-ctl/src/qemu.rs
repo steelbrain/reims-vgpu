@@ -148,6 +148,9 @@ pub struct Ctx {
     /// Whether QEMU takes `-smbios type=17`'s `memory_type`
     /// ([`crate::install::smbios_takes_memory_type`]).
     pub smbios_memory_type: bool,
+    /// The host CPU's brand string ([`crate::host::cpu_brand`]), which an x86-64 guest's CPU
+    /// gives as its own (`model-id`); None where the host gives none.
+    pub cpu_brand: Option<String>,
     /// Whether QEMU's own window can open ([`crate::host::has_screen`]).
     pub screen: bool,
     /// The option ROM of reims-vgpu's own device, which its `romfile` names
@@ -881,6 +884,7 @@ pub(crate) mod tests {
             nested_vmx: false,
             avx512_xstate: false,
             smbios_memory_type: true,
+            cpu_brand: None,
             screen: true,
             graphics_rom: "/d/firmware/ReimsGraphics-0123456789abcdef.rom".into(),
             arm64: None,
@@ -1599,6 +1603,58 @@ pub(crate) mod tests {
             )
         );
         assert!(!cpu(false).contains("vmx"));
+    }
+
+    /// The guest's CPU gives the host CPU's brand string as its own (`model-id`), its commas
+    /// doubled as QEMU's option syntax escapes them, after the flags reims-ctl gives and before
+    /// the VM's own, so a VM's `model-id=` there replaces it; the CPU's model and every flag are
+    /// the line a host with no brand string gets. An arm64 VM's CPU takes none.
+    #[test]
+    fn the_guests_cpu_names_the_hosts_brand() {
+        let cpu = |vm: &Vm, brand: Option<&str>| {
+            let c = Ctx {
+                avx512_xstate: true,
+                cpu_brand: brand.map(String::from),
+                ..ctx(linux())
+            };
+            let inv = invocation(vm, &c).unwrap();
+            let i = inv.args.iter().position(|x| x == "-cpu").unwrap();
+            inv.args[i + 1].clone()
+        };
+        let head = format!(
+            "{},kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,x-avx512-xstate=on",
+            default_cpu_model()
+        );
+        let flags = default_cpu_flags();
+        let vm = q35_vm();
+        assert_eq!(cpu(&vm, None), format!("{head},{flags}"));
+        assert_eq!(
+            cpu(&vm, Some("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics")),
+            format!("{head},model-id=AMD Ryzen 7 7840HS w/ Radeon 780M Graphics,{flags}")
+        );
+        assert_eq!(
+            cpu(&vm, Some("Vendor, Model 1")),
+            format!("{head},model-id=Vendor,, Model 1,{flags}")
+        );
+        let mut own = q35_vm();
+        own.config.q35.as_mut().unwrap().cpu_flags = format!("{flags},model-id=Mine");
+        assert_eq!(
+            cpu(&own, Some("13th Gen Intel(R) Core(TM) i9-13900H")),
+            format!("{head},model-id=13th Gen Intel(R) Core(TM) i9-13900H,{flags},model-id=Mine")
+        );
+        let arm = invocation(
+            &arm64_vm(),
+            &Ctx {
+                cpu_brand: Some("AMD Ryzen 7 7840HS".into()),
+                ..arm64_ctx(linux())
+            },
+        )
+        .unwrap();
+        assert!(
+            !arm.args.iter().any(|a| a.contains("model-id")),
+            "{:?}",
+            arm.args
+        );
     }
 
     /// QEMU's `x-avx512-xstate` only where each fact holds, asked in their order: KVM, the host's

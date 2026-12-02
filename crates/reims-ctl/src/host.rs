@@ -106,6 +106,37 @@ pub fn avx512_xstate_offsets() -> Option<[u32; 3]> {
     None
 }
 
+/// The host CPU's brand string, as CPUID's leaves 0x80000002 to 0x80000004 give it, without the
+/// spaces and NULs around it: "13th Gen Intel(R) Core(TM) i9-13900H", "AMD Ryzen 7 7840HS w/
+/// Radeon 780M Graphics". None on a host other than x86-64, or a CPU without the leaves.
+pub fn cpu_brand() -> Option<String> {
+    cpuid_brand()
+}
+
+#[cfg(target_arch = "x86_64")]
+fn cpuid_brand() -> Option<String> {
+    use std::arch::x86_64::__cpuid;
+    if __cpuid(0x8000_0000).eax < 0x8000_0004 {
+        return None;
+    }
+    let bytes: Vec<u8> = (0x8000_0002..=0x8000_0004)
+        .flat_map(|leaf| {
+            let r = __cpuid(leaf);
+            [r.eax, r.ebx, r.ecx, r.edx]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+        })
+        .collect();
+    let brand = String::from_utf8_lossy(&bytes);
+    let brand = brand.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!brand.is_empty()).then(|| brand.to_string())
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn cpuid_brand() -> Option<String> {
+    None
+}
+
 /// Whether a window can open for a QEMU run with `env` over this process's environment: it names
 /// a Wayland compositor or an X server. Without one, QEMU's GTK window ends QEMU as it starts,
 /// where the library's runs headless.
@@ -253,6 +284,20 @@ impl fmt::Display for Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The brand string is CPUID's, with the padding Intel's older CPUs put before it gone; a
+    /// host other than x86-64 has none.
+    #[test]
+    fn the_cpu_brand_is_cpuids_trimmed() {
+        let brand = cpuid_brand();
+        if cfg!(target_arch = "x86_64") {
+            let b = brand.expect("an x86-64 CPU names itself");
+            assert_eq!(b, b.trim(), "{b:?}");
+            assert!(!b.contains('\0'), "{b:?}");
+        } else {
+            assert_eq!(brand, None);
+        }
+    }
 
     /// Linux on x86-64 runs x86-64 guests on KVM in memfd RAM, and arm64 guests on vmapple under
     /// TCG; an arm64 Mac and arm64 Linux run arm64 guests on vmapple, under HVF and KVM; an Intel

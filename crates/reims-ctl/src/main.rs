@@ -23,6 +23,7 @@ mod opencore;
 mod os;
 mod paths;
 mod prebuilt;
+mod processor;
 mod qemu;
 mod qmp;
 mod reims_util;

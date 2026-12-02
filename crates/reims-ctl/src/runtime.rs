@@ -823,6 +823,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         nested_vmx: crate::host::kvm_nested_vmx(),
         avx512_xstate,
         smbios_memory_type,
+        cpu_brand: crate::host::cpu_brand(),
         screen,
         graphics_rom: graphics_rom(vm)?,
         arm64,
@@ -908,6 +909,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
             nested_vmx: crate::host::kvm_nested_vmx(),
             avx512_xstate,
             smbios_memory_type,
+            cpu_brand: crate::host::cpu_brand(),
             screen: crate::host::has_screen(&vm.config.extra_env),
             graphics_rom: graphics_rom(vm).unwrap_or_else(|_| crate::prebuilt::graphics_rom_path()),
             arm64: (vm.config.profile == Profile::VmappleArm64).then(|| qemu::Arm64Boot {
