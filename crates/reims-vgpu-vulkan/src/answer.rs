@@ -5,9 +5,10 @@
 //! - **Counts by code** ([`count_kind`], [`count_kind_by`], [`count_made`]): kinds the library
 //!   counts outside rt's own metrics, each under a code of its own, which the counts line
 //!   carries ([`degradation_counts`], [`write_counts`]): `reims-vgpu: degradation counts: <code>
-//!   <n>, ...`, written at a device's reset, at the process's exit ([`crate::exit_gate`]) and
+//!   <n>, ...`, written at a device's reset, at the process's exit ([`crate::exit_gate`]),
 //!   when the host asks (`reims-vgpu`'s `GraphicsDevice::write_counts`, the C API's
-//!   `rvg_write_counts`). It is the line a boot's degradations are read from
+//!   `rvg_write_counts`), and again every [`COUNTS_REWRITE`] where they changed
+//!   ([`write_changed_counts`]). It is the line a boot's degradations are read from
 //!   (docs/conventions.md). A kind's line is its caller's to log, once per kind.
 //! - **Out of host memory** (`out_of_host_memory`, on Linux and Windows): a map, a file or
 //!   memory the host refused for want of mappings, files, memory or commit charge where Metal's
@@ -393,6 +394,28 @@ pub fn write_counts() {
         crate::rt_platform::device::fold_metrics();
         crate::rt_platform::diag::write();
     }
+    write_counts_line();
+}
+
+/// How long, at least, the library waits before it writes its counts line again where the counts
+/// changed since it last wrote it ([`write_changed_counts`], on `reims-vgpu`'s thread of them):
+/// a process killed or crashed writes nothing at its end, so the last counts in its log are at
+/// most this old then, where a reset, an ask or the exit did not write them later.
+pub const COUNTS_REWRITE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Writes the counts line ([`counts_line`]), rt's metrics folded in first, where it changed
+/// since it was last written, and nothing else: the repeats' line and rt's diagnostic lines,
+/// which a reset, the exit and an ask write with it ([`write_counts`]), each say what came since
+/// the last of them, and stay theirs. What `reims-vgpu`'s thread of the counts writes every
+/// [`COUNTS_REWRITE`].
+pub fn write_changed_counts() {
+    crate::rt_platform::device::fold_metrics();
+    write_counts_line();
+}
+
+/// Writes the counts line where it changed since it was last written, in one write, so the line
+/// never interleaves with another thread's.
+fn write_counts_line() {
     let Some(line) = counts_line(&degradation_counts()) else {
         return;
     };
@@ -400,7 +423,6 @@ pub fn write_counts() {
     if *written == line {
         return;
     }
-    // One write, so the line never interleaves with another thread's.
     let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
     *written = line;
 }
@@ -421,6 +443,20 @@ mod tests {
         count_kind(code);
         count_kind(code);
         assert_eq!(counted(), Some((code.to_owned(), 2)));
+    }
+
+    /// The counts line written again where the counts changed carries the change: a kind
+    /// counted since the last line is in the next one, with its count ([`write_changed_counts`]).
+    #[test]
+    fn a_change_of_the_counts_is_written_again() {
+        let code = "test-written-again";
+        let written = |n: u64| COUNTS_WRITTEN.lock().contains(&format!("{code} {n}"));
+        count_kind(code);
+        write_changed_counts();
+        let once = written(1);
+        count_kind(code);
+        write_changed_counts();
+        assert_eq!((once, written(2)), (true, true));
     }
 
     /// A kind counted by code is among the kinds counted ([`counted_kinds`]) with how many times

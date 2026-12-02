@@ -257,7 +257,10 @@ answer it does nothing. QEMU's trace event `reims_graphics_end` names each end t
 
 The library writes its degradation counts on stderr, one line of every kind it counted since the
 process began ([conventions.md](conventions.md), "Each degradation is logged once per boot, then
-counted"), at each reset of a device and at the process's exit, and when the host asks:
+counted"), at each reset of a device and at the process's exit, again every minute where the
+counts changed since it last wrote them (on a thread of its own, which the process's first device
+starts; a host killed or crashed then has counts at most a minute old in its log), and when the
+host asks:
 `rvg_write_counts`, on any thread, writes them before it returns, where the line changed since the
 library last wrote it. It takes no handle, since the counts are the process's, and waits for no
 thread of the library's. QEMU calls it, under the BQL, when its device's `x-write-counts` property

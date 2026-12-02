@@ -282,7 +282,12 @@ repeats the ones code cites.
     read from its last such line. `reims-vgpu INFO reims_vgpu_vulkan::core::logging: lines
     repeated since the last count: <n> more of <file>:<line>[ [<kind>]]
     (<target>: <the first line's message>); …` is how many lines of each
-    kind the logger wrote at debug since its last such line.
+    kind the logger wrote at debug since its last such line. Besides, every
+    minute where the counts changed since the library last wrote them
+    (`answer::COUNTS_REWRITE`, on a thread the process's first device
+    starts), the counts line alone is written again, so a process killed or
+    crashed, which writes nothing at its end, leaves counts at most a minute
+    old in its log.
   - **The pacing line.** At a host's ask for the counts, after them, the
     library writes its build, `reims-vgpu: build <commit> on metal2vulkan
     <commit>`, and, where the ask before it was 2 to 60 s earlier

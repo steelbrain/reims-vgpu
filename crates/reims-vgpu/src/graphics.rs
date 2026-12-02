@@ -690,10 +690,39 @@ impl<P: ApiPlatform> std::fmt::Debug for GraphicsDevice<P> {
 }
 
 impl GraphicsDevice<DefaultPlatform> {
-    /// A device on the process's platform.
+    /// A device on the process's platform. The first one made starts the thread that writes the
+    /// process's degradation counts again as they change ([`start_counts_rewrite`]).
     pub fn new(config: GraphicsConfig) -> Result<GraphicsDevice, Error> {
+        start_counts_rewrite();
         GraphicsDevice::with_platform(DefaultPlatform::process(), config)
     }
+}
+
+/// Starts, once a process, the thread that writes its degradation counts line every
+/// [`reims_vgpu_vulkan::answer::COUNTS_REWRITE`] where the counts changed since the line was last
+/// written (`answer::write_changed_counts`), so that a host killed or crashed, which writes
+/// nothing at its end, leaves counts in its log at most that old (docs/api.md, "The degradation
+/// counts"). Each write is an entry ([`entry::run`]): once the process's exit began, the thread
+/// parks for good. On the process's own platform alone, as [`GraphicsDevice::new`] makes a
+/// device: a test's platform runs no such thread.
+fn start_counts_rewrite() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let made = std::thread::Builder::new()
+            .name("reims-vgpu.counts".into())
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(reims_vgpu_vulkan::answer::COUNTS_REWRITE);
+                    entry::run(|_| reims_vgpu_vulkan::answer::write_changed_counts());
+                }
+            });
+        if let Err(e) = made {
+            log::warn!(
+                target: "reims_vgpu::graphics",
+                "no thread to write the degradation counts again as they change: {e}"
+            );
+        }
+    });
 }
 
 impl<P: ApiPlatform> GraphicsDevice<P> {
