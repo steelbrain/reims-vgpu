@@ -16,10 +16,12 @@
 //!   ([`Imports`]), into the Shared buffer over the guest surface's pages that the session hands
 //!   over ([`GuestDecoder::lands_by_gpu`]): one copy a plane where the two pitches agree, else
 //!   one a row. A real Mac's decoder writes the guest's surface itself, so this is a copy a
-//!   picture more than a Mac makes: its bytes, the planes' rows, 3.1 MB a 1080p 8-bit picture.
+//!   picture more than a Mac makes: its bytes, the planes' rows, 3.1 MB a 1080p 8-bit picture
+//!   and 6.2 MB a 10-bit one. Each picture so copied is counted ([`GPU_COPIED`]), with the KiB
+//!   of its planes' rows ([`GPU_COPIED_KIB`]).
 //! - **The CPU's copy is the fallback**, through the host's view of the guest's pages, where
 //!   the session hands no buffer or the platform takes no import: counted
-//!   ([`CPU_COPY`], logged once a reason), so that a run that takes it shows.
+//!   ([`CPU_COPIED`], logged once a reason), so that a run that takes it shows.
 
 use std::sync::Arc;
 
@@ -37,8 +39,15 @@ use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::decode::{GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestOutput};
 
+/// The counts' code of a picture the GPU copied into the guest's surface (module doc).
+pub(crate) const GPU_COPIED: &str = "video-vt-pictures-gpu-copied";
+
+/// The counts' code of the KiB of the planes' rows the GPU copied (module doc), counted per
+/// picture.
+pub(crate) const GPU_COPIED_KIB: &str = "video-vt-gpu-copied-kib";
+
 /// The counts' code of a picture the CPU copied into the guest's surface (module doc).
-pub(crate) const CPU_COPY: &str = "video-vt-copied-by-cpu";
+pub(crate) const CPU_COPIED: &str = "video-vt-pictures-cpu-copied";
 
 /// The page an import of an IOSurface's memory is made in multiples of: Apple silicon's 16 KiB.
 const PAGE: usize = 16 * 1024;
@@ -234,6 +243,11 @@ impl PlaneCopy {
             .collect()
     }
 
+    /// The bytes it copies: its rows'.
+    pub(crate) fn bytes(&self) -> usize {
+        self.rows * self.row_bytes
+    }
+
     /// The end of its bytes in the source and in the destination.
     fn ends(&self) -> (usize, usize) {
         let span = |pitch: usize| (self.rows.saturating_sub(1)) * pitch + self.row_bytes;
@@ -329,15 +343,22 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
             Some(buffer) => (self.imports.of(&self.device, &surface, length)).and_then(|source| {
                 let queue = match &self.queue {
                     Some(queue) => queue,
-                    None => (self.queue.insert(self.device.new_command_queue().ok_or(
-                        "the pictures' copies: no command queue",
-                    )?)),
+                    None => {
+                        let made = self.device.new_command_queue();
+                        self.queue.insert(made.ok_or("the pictures' copies: no command queue")?)
+                    }
                 };
                 gpu_copy::<P>(queue, &source, buffer, &copies)
             }),
         };
         match by_gpu {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                let bytes: usize = copies.iter().map(PlaneCopy::bytes).sum();
+                reims_vgpu_vulkan::answer::count_kind(GPU_COPIED);
+                let kib = bytes.div_ceil(1024) as u64;
+                reims_vgpu_vulkan::answer::count_kind_by(GPU_COPIED_KIB, kib);
+                Ok(true)
+            }
             Err(why) => {
                 self.copied_by_cpu(why);
                 cpu_copy(&surface, output, &copies)?;
@@ -388,11 +409,11 @@ impl<P: Platform> VtGuestDecoder<P> {
 
     /// Notes `why` a picture was copied by the CPU: counted, logged once a reason.
     fn copied_by_cpu(&mut self, why: String) {
-        reims_vgpu_vulkan::answer::count_kind(CPU_COPY);
+        reims_vgpu_vulkan::answer::count_kind(CPU_COPIED);
         if !self.said.contains(&why) {
             log::warn!(
-                kind:% = CPU_COPY;
-                "hardware video: a VideoToolbox picture copied by the CPU ({CPU_COPY}; the rest \
+                kind:% = CPU_COPIED;
+                "hardware video: a VideoToolbox picture copied by the CPU ({CPU_COPIED}; the rest \
                  are counted): {why}"
             );
             self.said.push(why);

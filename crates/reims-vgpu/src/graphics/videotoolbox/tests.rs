@@ -16,8 +16,8 @@ use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange};
 use reims_vgpu_vulkan::core::raise::OnFault;
 
 use super::{
-    GuestDecoder as _, GuestOutput, Imports, PlaneCopy, VtGuestDecoder, declines, decoder_list,
-    plane_copies,
+    CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GuestDecoder as _, GuestOutput, Imports, PlaneCopy,
+    VtGuestDecoder, declines, decoder_list, plane_copies,
 };
 
 fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
@@ -115,6 +115,8 @@ fn planes_at_the_surfaces_pitch_copy_whole() {
     let copies = plane_copies(&source, &target, chroma * 3 / 2, chroma * 3 / 2).unwrap();
     let runs: Vec<_> = copies.iter().flat_map(PlaneCopy::runs).collect();
     assert_eq!(runs, [(0, 0, 1920 * 1080), (chroma, chroma, 1920 * 540)]);
+    let bytes: usize = copies.iter().map(PlaneCopy::bytes).sum();
+    assert_eq!(bytes, 3_110_400, "a 1080p 8-bit picture's rows");
 }
 
 /// Planes at another pitch than the surface's copy a row at a time, each row's texels alone,
@@ -289,9 +291,10 @@ fn guest_layout(
 /// picture copied by the CPU: in a surface laid out as VideoToolbox's (one copy a plane), and in
 /// one whose planes start elsewhere with rows 256 bytes wider (one copy a row). Every byte
 /// outside the planes' rows is as it was. With no buffer handed over, each picture lands as well
-/// by the CPU's copy, its reason said once.
+/// by the CPU's copy, its reason said once. Each picture is counted as the GPU's copy or the
+/// CPU's, the GPU's with its rows' KiB.
 #[test]
-#[ignore = "needs VideoToolbox's hardware decoder, the device's GPU and a stream: run on a Mac host"]
+#[ignore = "needs VideoToolbox's hardware decoder, the GPU and a stream: run on a Mac host"]
 fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
     let path = std::env::var("RVG_VT_STREAM").expect("RVG_VT_STREAM names a stream");
     let codec = if path.ends_with(".264") { Codec::H264 } else { Codec::Hevc };
@@ -409,5 +412,15 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
             drop(guest);
             drop(buffer);
         }
+        let count = |code| {
+            (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+                .find(|&(c, _)| c == code)
+                .map_or(0, |(_, n)| n)
+        };
+        let pictures = want.len() as u64;
+        let bytes: usize = (planes.iter()).map(|p| p.height * p.width * p.bytes_per_element).sum();
+        assert_eq!(count(GPU_COPIED), 2 * pictures, "the GPU's copies");
+        assert_eq!(count(GPU_COPIED_KIB), 2 * pictures * bytes.div_ceil(1024) as u64, "their KiB");
+        assert_eq!(count(CPU_COPIED), pictures, "the CPU's copies");
     });
 }
