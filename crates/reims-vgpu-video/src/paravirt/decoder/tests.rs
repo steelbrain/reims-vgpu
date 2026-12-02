@@ -585,6 +585,28 @@ fn a_skipped_picture_is_emitted_dropped_and_its_buffer_unused() {
     guest.next_of(b"dfrm");
 }
 
+/// A session counts each frame it emits by what it handed the guest, which its end line says:
+/// with the buffer its picture landed in, dropped with no picture decoded, or failed with a
+/// status; a session that emitted none says nothing.
+#[test]
+fn a_sessions_frames_are_counted_by_what_they_handed_the_guest() {
+    let mut emitted = Emitted::default();
+    assert_eq!(emitted.line(), None);
+    emitted.note(status::NO_ERROR, Some(GuestUuid([1; 16])));
+    emitted.note(status::NO_ERROR, None);
+    emitted.note(status::VIDEO_DECODER_BAD_DATA, None);
+    emitted.note(-6662, None);
+    let counted = Emitted {
+        landed: 1,
+        dropped: 1,
+        failed: 2,
+    };
+    assert_eq!(emitted, counted);
+    let line = emitted.line().expect("its end line");
+    let says = "1 frames emitted with their picture, 1 dropped with no picture decoded, 2 failed";
+    assert!(line.contains(says), "{line}");
+}
+
 #[test]
 fn a_buffer_the_guest_refuses_emits_the_frame_with_its_status() {
     let guest = Guest::new(Ok(Decoded::Landed));
