@@ -4,7 +4,8 @@
 //! **What a read draws.** The window's own draw ([`ScanoutDraw::encode_shown`]): the guest's
 //! scanout, or the IOSurface its display pipe presents, through the display's colour, into a
 //! texture of the display's mode, the size the guest is told (the window's size in pixels, or
-//! 1920 × 1080 without a window, sized to the display's scanout room on a device of several
+//! the config's headless mode without a window, `GraphicsConfig::headless_mode`, 1920 × 1080
+//! where it gives none, sized to the display's scanout room on a device of several
 //! displays: `reims-vgpu-graphics`' `display::offered_in_room`), placed and clipped as in a
 //! drawable of that size: a frame of the guest's smaller mode is drawn scaled over the whole
 //! texture (`sink`'s module doc, "Sizes"), as the window shows it. Where the

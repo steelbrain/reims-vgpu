@@ -341,13 +341,14 @@ pub struct RvgGraphicsDeviceConfig {
     pub struct_size: u32,
     /// NULL is a table with every callback absent.
     pub callbacks: *const RvgGraphicsCallbacks,
-    /// NULL is no window: the display offers 1920 x 1080 at 60 Hz and shows nothing. Otherwise
-    /// the library opens a window for the display, with its input as the window's callbacks,
-    /// sized for its mode (1920 x 1080 where it has none). The window keeps its size: the
-    /// display offers the guest one mode, the window's size in pixels at the refresh rate of the
-    /// host screen it opens on, and tells the guest when the person resizes it. The guest's
-    /// scanout is blitted out of the region into the window's drawables on the GPU at each of the
-    /// display's refreshes, at the screen's rate, while the display shows no presented surface.
+    /// NULL is no window: the display offers `headless_mode_width` x `headless_mode_height` at
+    /// 60 Hz and shows nothing. Otherwise the library opens a window for the display, with its
+    /// input as the window's callbacks, sized for its mode (1920 x 1080 where it has none). The
+    /// window keeps its size: the display offers the guest one mode, the window's size in pixels
+    /// at the refresh rate of the host screen it opens on, and tells the guest when the person
+    /// resizes it. The guest's scanout is blitted out of the region into the window's drawables
+    /// on the GPU at each of the display's refreshes, at the screen's rate, while the display
+    /// shows no presented surface.
     pub window: *const RvgWindowConfig,
     /// The guest's RAM, or NULL. With it, where the host's page is the guest's 4 KiB, or 16 KiB
     /// for a guest that lays its pages out in 16 KiB (`RGFX_FEATURE_PAGES_16K`), the GPU uses an
@@ -434,6 +435,15 @@ pub struct RvgGraphicsDeviceConfig {
     /// (RVG_ERR_HOST_RESOURCES): 1 where the GPU refuses host memory as a dma-buf (NVIDIA's
     /// driver, or a Linux host without udmabuf), which the create finds by importing one block.
     pub pool_host_memory: u32,
+    /// Where `window` is NULL, the mode each display offers the guest first, in pixels, as a
+    /// window config's `mode_width` gives the mode its window opens for: its width rounded down
+    /// to a multiple of 16 and its height to even, at 60 Hz (no host screen shows the display,
+    /// so none sets its rate), sized to each display's scanout room on a device of several. 0 in
+    /// either is 1920 x 1080, as a host built before this field, whose `struct_size` ends before
+    /// it, has. Unread where `window` is given: the window's size is then the mode.
+    pub headless_mode_width: u16,
+    /// As `headless_mode_width`.
+    pub headless_mode_height: u16,
 }
 
 // SAFETY: repr(C), a u32 first; pointers and u32s.
@@ -662,6 +672,7 @@ unsafe fn create(
         doorbell_pages,
         pool,
         pool_host_memory,
+        headless_mode: Some((c.headless_mode_width, c.headless_mode_height)),
     };
     match GraphicsDevice::with_platform(<Plat as reims_vgpu::ApiPlatform>::process(), config) {
         Ok(d) => {

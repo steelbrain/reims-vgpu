@@ -44,6 +44,8 @@ fn config(callbacks: &RvgGraphicsCallbacks) -> RvgGraphicsDeviceConfig {
         pool_physical_address: 0,
         pool_physical_length: 0,
         pool_host_memory: 0,
+        headless_mode_width: 0,
+        headless_mode_height: 0,
     }
 }
 
@@ -401,6 +403,38 @@ fn the_display_count_makes_the_displays() {
     let (multi, reads, _) = displays_of(&c);
     assert!(!multi);
     assert_eq!(reads[1], past);
+}
+
+/// A device with no window offers its config's headless mode, its width rounded down to a
+/// multiple of 16 and its height to even, as each display's read answers it, a share of the
+/// scanout's room on a device of several; 0 in either is 1920 x 1080, as it is for a config whose
+/// `struct_size` ends before the fields
+#[test]
+fn a_headless_device_offers_the_configs_headless_mode() {
+    let cb = RvgGraphicsCallbacks {
+        destroy: None,
+        ..callbacks()
+    };
+    let mut c = config(&cb);
+    let read = |c: &RvgGraphicsDeviceConfig| displays_of(c).1[0];
+    for ((w, h), size) in [
+        ((2560, 1441), (2560, 1440)),
+        ((1366, 768), (1360, 768)),
+        ((3840, 0), (1920, 1080)),
+        ((0, 0), (1920, 1080)),
+    ] {
+        (c.headless_mode_width, c.headless_mode_height) = (w, h);
+        assert_eq!(read(&c), (RVG_ERR_INVALID_ARGUMENT, size.0, size.1), "{w}x{h}");
+    }
+    // Two displays share the room, each offered the same mode where it fits.
+    (c.headless_mode_width, c.headless_mode_height) = (2560, 1440);
+    c.display_count = 2;
+    let (_, reads, _) = displays_of(&c);
+    assert_eq!(reads[0], reads[1]);
+    // A host built before the fields offers 1920 x 1080 whatever lies past its size.
+    c.display_count = 0;
+    c.struct_size = std::mem::offset_of!(RvgGraphicsDeviceConfig, headless_mode_width) as u32;
+    assert_eq!(read(&c), (RVG_ERR_INVALID_ARGUMENT, 1920, 1080));
 }
 
 /// A display count past `RVG_GRAPHICS_DISPLAYS_MAX`, and display windows not given exactly where

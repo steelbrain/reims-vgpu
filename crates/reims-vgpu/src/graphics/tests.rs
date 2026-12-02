@@ -98,6 +98,52 @@ fn a_headless_device_answers_its_guest() {
     assert_eq!(words, [1920, 1080, 60_000]);
 }
 
+/// A device without a window offers the guest first its config's headless mode (QEMU's
+/// `resolution`), its width rounded down to a multiple of 16 and its height to even as a window's
+/// size is, at 60 Hz, and reads back at it; a 0 in either is 1920 × 1080, as a config without one
+#[test]
+fn a_headless_device_offers_its_configs_headless_mode() {
+    for (asked, offered) in [
+        (Some((2560, 1441)), (2560, 1440)),
+        (Some((1366, 768)), (1360, 768)),
+        (Some((0, 1440)), (1920, 1080)),
+        (None, (1920, 1080)),
+    ] {
+        let raised = Arc::new(AtomicU32::new(0));
+        let config = GraphicsConfig {
+            callbacks: GraphicsCallbacks {
+                raise_interrupt: Some(Arc::new({
+                    let raised = Arc::clone(&raised);
+                    move |_| {
+                        raised.fetch_add(1, Ordering::SeqCst);
+                    }
+                })),
+                ..GraphicsCallbacks::default()
+            },
+            headless_mode: asked,
+            ..GraphicsConfig::default()
+        };
+        let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
+        ask_displays(&device);
+        eventually(|| raised.load(Ordering::SeqCst) > 0);
+        // SAFETY: the region is the device's, mapped while it lives; the device published the
+        // answer, DISPLAYS with its first mode 36 bytes in, before it raised.
+        let mode = unsafe {
+            let answer = device
+                .region_base()
+                .add(RGFX_CONTROL_COMPLETE_OFFSET as usize + 256 + 36);
+            std::slice::from_raw_parts(answer, 12).to_vec()
+        };
+        let words: Vec<u32> = mode
+            .chunks(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(words, [offered.0, offered.1, 60_000], "{asked:?}");
+        let mut dst = vec![0u8; offered.0 as usize * offered.1 as usize * 4];
+        assert_eq!(device.read_display(&mut dst), (offered, Ok(())), "{asked:?}");
+    }
+}
+
 /// The guest's ask for its displays on `device`'s control ring, with its completion armed: the
 /// device's control thread answers it and raises.
 fn ask_displays<P: ApiPlatform>(device: &GraphicsDevice<P>) {

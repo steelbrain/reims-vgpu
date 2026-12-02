@@ -28,7 +28,10 @@
 //! draws the guest's cursor into its image there itself, and the host's cursor is invisible over
 //! the image (`reims_vgpu_window::handle`'s module doc; `sink`, "The guest's cursor").
 //!
-//! **Without a window** the display offers 1920 × 1080 at 60 Hz first, and shows nothing.
+//! **Without a window** the display offers the config's headless mode first
+//! ([`GraphicsConfig::headless_mode`], QEMU's `resolution` property; 1920 × 1080 where it gives
+//! none), its width rounded down to a multiple of 16 and its height to even as a window's size is,
+//! at 60 Hz, and shows nothing. No host screen shows the display, so none sets its rate.
 //!
 //! **Several displays** ([`GraphicsConfig::display_count`], docs/graphics-kext/design.md,
 //! "Multiple displays"): each display has what display 0 has, its own window (display `i`'s on the
@@ -366,6 +369,13 @@ pub struct GraphicsConfig {
     /// would be the GPU's; [`Error::HostResources`] where the GPU refuses the first, at the
     /// device's start.
     pub pool_host_memory: bool,
+    /// The mode each display offers first where the device has no window ([`Self::window`]
+    /// `None`), `(width, height)` in pixels, as a window's [`WindowConfig::mode`] is the mode it
+    /// opens for: its width rounded down to a multiple of 16 and its height to even
+    /// (`geometry::offered_mode`), at 60 Hz, sized to each display's scanout room on a device of
+    /// several. `None` is 1920 × 1080, as a config made before the field has. Unread where the
+    /// device has a window, whose size is its displays' mode.
+    pub headless_mode: Option<(u16, u16)>,
 }
 
 /// The architecture of the macOS guest a graphics device serves ([`GraphicsConfig::guest_arch`]).
@@ -425,8 +435,8 @@ fn cache_budget(own_memory: u64, unified: bool) -> u64 {
     }
 }
 
-/// The mode a display offers before its window has a size, and without a window: no screen
-/// shows it, so it has no scale.
+/// The mode a display offers before its window has a size, and without a window where the config
+/// gives no headless mode: no screen shows it, so it has no scale.
 const FALLBACK_MODE: Mode = Mode {
     width: 1920,
     height: 1080,
@@ -1164,7 +1174,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 vt_seen: Arc::default(),
                 bundle_told: guest_drivers::Told::default(),
             });
-            // Display 0's window, then those of displays 1 and up, or none.
+            // Display 0's window, then those of displays 1 and up, or none at the headless mode.
+            let headless = headless_mode(config.headless_mode);
             let window_configs: Vec<Option<WindowConfig>> = match config.window {
                 Some(first) => std::iter::once(first)
                     .chain(config.display_windows)
@@ -1211,6 +1222,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         let shown = Arc::new(Shown::default());
                         let screen = HeadlessScreen {
                             shown: Arc::clone(&shown),
+                            mode: headless,
                         };
                         (Arc::new(screen), shown)
                     }
@@ -5357,11 +5369,30 @@ impl HostCursor {
 struct HeadlessScreen {
     /// The guest's scanout.
     shown: Arc<Shown>,
+    /// The mode it offers ([`headless_mode`]).
+    mode: Mode,
+}
+
+/// The mode a display without a window offers for the config's `headless_mode`
+/// ([`GraphicsConfig::headless_mode`]): its size as a window's first mode is
+/// (`geometry::offered_mode`, at least 1 by 1), [`FALLBACK_MODE`]'s where it gives none or a 0 in
+/// either, at [`FALLBACK_MODE`]'s 60 Hz and with no scale.
+fn headless_mode(asked: Option<(u16, u16)>) -> Mode {
+    let Some((width, height)) = asked.filter(|&(w, h)| w != 0 && h != 0) else {
+        return FALLBACK_MODE;
+    };
+    let (width, height) = geometry::offered_mode((u64::from(width), u64::from(height)));
+    let clamp = |v: u64| u32::try_from(v.max(1)).unwrap_or(u32::MAX);
+    Mode {
+        width: clamp(width),
+        height: clamp(height),
+        ..FALLBACK_MODE
+    }
 }
 
 impl Screen for HeadlessScreen {
     fn mode(&self) -> Mode {
-        FALLBACK_MODE
+        self.mode
     }
 
     fn scanout(&self, scanout: Option<Scanout>) {

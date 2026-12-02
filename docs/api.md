@@ -56,13 +56,15 @@ Every struct the host fills in, and every struct the library hands out, starts w
     zero, and is `RVG_ERR_UNSUPPORTED` otherwise. A host built against a newer header then works
     with an older library as long as it leaves the new fields at zero.
   - `RvgWindowConfig` and `RvgWindowCallbacks` are at their first version.
-    `RvgGraphicsDeviceConfig` is at its sixth: the second added `guest_arch`, and a host built
+    `RvgGraphicsDeviceConfig` is at its seventh: the second added `guest_arch`, and a host built
     before it, whose `struct_size` ends before that field, serves an x86-64 guest; the third added
     `doorbell_pages`, and a host built before it maps no doorbell pages; the fourth added
     `display_count` and `display_windows`, and a host built before it makes a device of one
     display; the fifth added `pool_physical_address` and `pool_physical_length`, and a host built
     before it has no pool; the sixth added `pool_host_memory`, and a host built before it has a
-    pool of the GPU's own memory. `RvgGraphicsCallbacks` is at its fifth: the second added
+    pool of the GPU's own memory; the seventh added `headless_mode_width` and
+    `headless_mode_height`, and a device without a window from a host built before it offers
+    1920 x 1080. `RvgGraphicsCallbacks` is at its fifth: the second added
     `route_doorbell`, and a host built before it routes no doorbell; the third added
     `route_doorbell_page`, and a host built before it routes none on a doorbell page; the fourth
     added `cursor_glyph_at`, `cursor_show_at` and `cursor_move_at`, and a host built before it is
@@ -394,7 +396,8 @@ Two items take the host's OS handles, and Windows has its own form of each, unde
 
 Everything a host can set that shapes what the library does, beside the guest's own input:
 - **The config**: the device's callbacks, how many displays it has (1 to 4), each display's window
-  (its callbacks and the mode it opens at),
+  (its callbacks and the mode it opens at), or with no window the mode its displays offer
+  (`headless_mode_width` and `_height`, at 60 Hz: no host screen shows them to set the rate),
   the guest's RAM with the files behind it, through which the GPU reaches an app's no-copy memory
   in the guest's own pages and, on a host GPU that shares the CPU's memory, set the device's
   `recommendedMaxWorkingSetSize` (three quarters of that RAM, at most the host GPU's answer), and the guest's architecture,
