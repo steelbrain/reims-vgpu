@@ -91,13 +91,16 @@ or has no player for them at all:
   guest on that card. An Intel Iris Xe decodes all of them, except 4:2:0
   video at 8 or 10 bits that uses HEVC's range extensions profiles, which we don't take from
   Intel's driver yet.
-- **JPEG decoding on arm64 guests.** macOS 14.6.1 and 26.6.2 look for Apple's own JPEG and scaler
-  hardware by name before they hand a photo or a Motion JPEG video to a GPU. Our virtual
+- **JPEG decoding.** On arm64 guests, macOS 14.6.1 and 26.6.2 look for Apple's own JPEG and
+  scaler hardware by name before they hand a photo or a Motion JPEG video to a GPU. Our virtual
   machines have neither, so they decode JPEG in software. Our virtual GPU decodes JPEG when
-  asked directly, but no app's route asks it.
+  asked directly, but no app's route asks it. Intel Mac guests decode and encode JPEG in
+  software too: macOS sends JPEG only to Apple's own JPEG hardware there as well, and the Intel
+  Mac we checked, a 2019 MacBook Pro, doesn't have it either.
 - **Some VP9 formats on arm64 guests.** arm64 guests decode VP9 on the host's GPU in the formats
   its driver decodes. On an Intel Iris Xe that's 4:2:0 at 8, 10 and 12 bits and 4:4:4 at 8, 10
-  and 12 bits, but no 4:2:2. On the AMD and NVIDIA GPUs we tested it's 4:2:0 at 8 and 10 bits.
+  and 12 bits, but no 4:2:2. On an NVIDIA RTX 3090 it's 4:2:0 at 8, 10 and 12 bits, and on the
+  AMD GPUs we tested 4:2:0 at 8 and 10 bits.
   arm64 macOS has no VP9 decoding of its own, so a stream in a format the host's GPU doesn't
   decode has no player in the guest. Our virtual GPU doesn't take two formats on any host: 4:4:0,
   and VP9's RGB colour space.

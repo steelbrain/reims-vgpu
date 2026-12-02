@@ -692,7 +692,7 @@ host.
 |---|---|---|
 | Iris Xe, iHD 26.3.5 | profile 1 at 4:4:4; profile 2 at 12 bits; profile 3 at 4:4:4, 10 and 12 bits | 4:2:2 at every depth: the decoders of profiles 1 and 3 make 4:2:2 render targets but list no 4:2:2 surfaces, as `VA-API's VP9Profile1 decoder writes [AYUV, XYUV], not YUY2`, and fail a 4:2:2 frame's decode into any surface (vaapi.md) |
 | RX 7900 XTX and Radeon 780M, radeonsi | none | profiles 1 and 3: `VA-API: the driver has no VP9Profile1 decoder`; profile 2 at 12 bits: no YUV420_12 render targets |
-| RTX 3090, NVDEC | profile 2 at 12 bits, which its caps of VP9 at 12 bits list (m3-max-77186; listed, not run) | profiles 1 and 3: `NVDEC does not decode VP9 profile 1 at 8 bits, chroma_format_idc 3`, and so on |
+| RTX 3090, NVDEC | profile 2 at 12 bits, which its caps of VP9 at 12 bits list (m3-max-77186), into P016, every frame libvpx's in its card test (m3-max-78301; no guest run) | profiles 1 and 3: `NVDEC does not decode VP9 profile 1 at 8 bits, chroma_format_idc 3`, and so on |
 
 The guest's pictures of our libvpx streams of the formats past profile 0 and profile 2 at 10 bits
 (`src/codec/vp9/tests` of the video crate: 352x288, 20 frames, two superframes each) equal

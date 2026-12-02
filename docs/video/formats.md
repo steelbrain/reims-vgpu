@@ -29,16 +29,23 @@ The key, for each cell:
 - **N*n***: not built, with its reason below.
 - **Q*n***: not studied.
 
+Each offered cell says how it was shown:
+- **a number** is the potluck job, m3-max-*n*, of a run in which the guest decoded or encoded the
+  format on that card. Where a column holds two cards, the card is named.
+- **listed, not run**: it rests on the driver's listing and the unit tests alone.
+- **card test *n***: the card's own decoder test on the host, in job m3-max-*n*, with no guest run.
+- **no run on file**: no doc or commit names a job of a run that showed it.
+
 ## x86-64 guests
 
 | format | dir | 780M, XTX (radeonsi) | Iris Xe (iHD) | RTX 3090 (NVDEC, NVENC) | UHD 630, Windows (vaon12) | Mac host |
 |---|---|---|---|---|---|---|
-| H.264 Constrained Baseline, Main, High, 4:2:0 8-bit | decode | offered | offered | offered | offered | N2 |
-| H.264 Constrained Baseline, Main, High | encode | offered | offered | offered | N1 | N2 |
+| H.264 Constrained Baseline, Main, High, 4:2:0 8-bit | decode | offered (780M: 78268) | offered (78259) | offered (78258) | offered (no run on file) | N2 |
+| H.264 Constrained Baseline, Main, High | encode | offered (XTX: 77530) | offered (77627) | offered (77609) | N1 | N2 |
 | H.264 High 10, 4:2:2, 4:4:4 | decode | none listed | none listed | none listed | none listed | N2 |
 | H.264 High 4:4:4, Stereo | encode | none listed | none listed | F5 | none listed | N2 |
-| HEVC Main, Main 10, Main Still Picture | decode | offered | offered | offered | offered | N2 |
-| HEVC Main, Main 10 | encode | offered | offered | offered where NVENC codes a frame in place | N1 | N2 |
+| HEVC Main, Main 10, Main Still Picture | decode | offered (780M: 78304, Main alone) | offered (no run on file) | offered (78305, Main alone) | offered (no run on file) | N2 |
+| HEVC Main, Main 10 | encode | offered (XTX: 77475) | offered (77476) | offered where NVENC codes a frame in place (77477) | N1 | N2 |
 | HEVC Main 12, 4:2:2, 4:4:4 (range extensions) | decode | none listed | F2 | F2 | Q3 | N2 |
 | HEVC range extensions, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | N2 |
 | VP9, every profile | decode | F3 | F3 | F3 | Q3 | N2 |
@@ -47,33 +54,42 @@ The key, for each cell:
 | AV1 | encode | F5 | none listed | none listed | none listed | N2 |
 | JPEG | decode, encode | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) | N2 |
 | MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | Q3 | N2 |
+| ProRes | decode, encode | none listed | none listed | none listed | none listed | N2 |
+
+The x86-64 guest's two encoders reach the device by different paths in AppleGVA. H.264 takes its
+path for an AMD GPU's driver (`h264.gva`, through our bundle's video driver). HEVC takes its path
+for an Intel GPU (`hevc.gva`), on the `IntelAccelerator` child the kext publishes where the host's
+HEVC encoder codes a frame in place (commit 319f54dabb; [bugs.md](bugs.md), B100 and B101). ProRes
+has no route on either guest: no lab card's driver lists it, and the guest's own ProRes codec runs
+in software.
 
 ## arm64 guests
 
 | format | dir | 780M, XTX (radeonsi) | Iris Xe (iHD) | RTX 3090 (NVDEC, NVENC) | UHD 630, Windows (vaon12) | Mac host |
 |---|---|---|---|---|---|---|
-| H.264 Constrained Baseline, Main, High, 4:2:0 8-bit | decode | offered | offered | offered | offered | N2 |
-| H.264 Constrained Baseline, Main, High | encode | offered | offered | offered | N1 | N2 |
+| H.264 Constrained Baseline, Main, High, 4:2:0 8-bit | decode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | offered (no run on file) | N2 |
+| H.264 Constrained Baseline, Main, High | encode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | N1 | N2 |
 | H.264 High 10, 4:2:2 | decode | none listed | none listed | none listed | none listed | N2 |
-| HEVC Main, Main 10, Main Still Picture | decode | offered | offered | offered | offered | N2 |
-| HEVC Main, Main 10 | encode | offered | offered | offered | N1 | N2 |
-| HEVC range extensions, 4:2:0 at 8 and 10 bits | decode | none listed | N3 | offered | Q3 | N2 |
-| HEVC Main 12 (4:2:0, 12 bits) | decode | none listed | offered | offered | Q3 | N2 |
-| HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered | none listed | Q3 | N2 |
-| HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered | offered | Q3 | N2 |
+| HEVC Main, Main 10, Main Still Picture | decode | offered (780M: 77412; XTX: 77361) | offered (77302, 77386) | offered (77315, 77410) | offered (no run on file) | N2 |
+| HEVC Main, Main 10 | encode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | N1 | N2 |
+| HEVC range extensions, 4:2:0 at 8 and 10 bits | decode | none listed | N3 | offered (listed, not run) | Q3 | N2 |
+| HEVC Main 12 (4:2:0, 12 bits) | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | Q3 | N2 |
+| HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | none listed | Q3 | N2 |
+| HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | Q3 | N2 |
 | HEVC Main 4:2:2 10 | encode | none listed | N4 | none listed | none listed | N2 |
 | HEVC 4:4:4, 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | N2 |
-| VP9 profile 0 (4:2:0, 8 bits) | decode | offered | offered | offered | Q3 | N2 |
-| VP9 profile 2 at 10 bits | decode | offered | offered | offered | Q3 | N2 |
-| VP9 profile 2 at 12 bits | decode | none listed | offered | offered (listed, not run) | Q3 | N2 |
-| VP9 profiles 1 and 3, 4:4:4 | decode | none listed | offered | none listed | Q3 | N2 |
+| VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | Q3 | N2 |
+| VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | Q3 | N2 |
+| VP9 profile 2 at 12 bits | decode | none listed | offered (77567, 77606) | offered (card test 78301) | Q3 | N2 |
+| VP9 profiles 1 and 3, 4:4:4 | decode | none listed | offered (77567, 77606) | none listed | Q3 | N2 |
 | VP9 profiles 1 and 3, 4:2:2 | decode | none listed | F8 | none listed | Q3 | N2 |
 | VP9 | encode | none listed | F5 | none listed | none listed | N2 |
-| AV1 Main (4:2:0, 8 and 10 bits) | decode | offered | offered | offered (F9) | Q3 | N2 |
+| AV1 Main (4:2:0, 8 and 10 bits) | decode | offered (780M: 77412; XTX: 77361) | offered (77386) | offered (77410, 77531; F9) | Q3 | N2 |
 | AV1 Professional, 4:2:0 at 12 bits (the XTX) | decode | F7 | none listed | none listed | Q3 | N2 |
 | AV1 | encode | F5 | none listed | none listed | none listed | N2 |
 | JPEG | decode, encode | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) | guest's own (F6) |
 | MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1, VP8 | decode | none listed | F5 | F5 | Q3 | N2 |
+| ProRes | decode, encode | none listed | none listed | none listed | none listed | N2 |
 
 ## Findings
 
