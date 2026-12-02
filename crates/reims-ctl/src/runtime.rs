@@ -75,6 +75,77 @@ pub fn running(vm: &Vm) -> bool {
     pid(vm).is_some()
 }
 
+/// A running VM that QEMU has paused because the host's disk is full. Each disk of a VM is
+/// QEMU's `-drive` (or `-blockdev`) on its AHCI or virtio device, whose write errors take
+/// QEMU's default, `werror=enospc`: a write that fails with ENOSPC stops the VM, and any other
+/// failure goes to the guest (`blk_error_action`; QEMU's NVMe device gives the guest every
+/// failure). QEMU's file driver reports a full file system as ENOSPC on Linux and macOS
+/// (file-posix); on Windows, vendor/qemu's file-win32 reports a failed write as EINVAL, or EIO
+/// through its native AIO, so there the guest's write fails and the VM runs on. While the VM is
+/// paused, QMP's `query-status` answers `io-error`, and `query-block` gives the disk with
+/// `io-status` `nospace` and the file QEMU writes for it. QMP's `cont` resumes the VM, and QEMU
+/// runs the failed writes again, which the guest never saw fail. Read from QEMU's code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskFull {
+    /// The file QEMU could not write, as `query-block` names it (a qcow2 disk's own image).
+    pub file: Option<String>,
+}
+
+impl DiskFull {
+    /// What the VM's state says of it: why it is paused, and what to do.
+    pub fn explain(&self, vm: &Vm) -> String {
+        let socket = crate::paths::tilde(&vm.qmp_socket());
+        let (what, free) = match &self.file {
+            Some(f) => (
+                crate::paths::tilde(Path::new(f)),
+                "free space on the disk that holds it",
+            ),
+            None => ("one of its disks".into(), "free space on the host's disk"),
+        };
+        format!(
+            "the host's disk is full, and QEMU could not write {what}. To go on, {free}, then \
+             resume the VM with QEMU's QMP command cont on its socket, {socket}: the guest \
+             carries on from where it stopped"
+        )
+    }
+}
+
+/// How long reims-ctl waits for a running VM's QMP socket to say whether QEMU paused it
+/// ([`disk_full`]).
+pub const PAUSE_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether QEMU has paused the running `vm` because the host's disk is full ([`DiskFull`]), as
+/// its QMP socket answers within `wait`: an error where it does not answer, as while another
+/// program's client is connected to it (qmp.rs).
+pub fn disk_full(vm: &Vm, wait: Duration) -> Result<Option<DiskFull>> {
+    let mut q = qmp::Qmp::connect(&vm.qmp_socket(), wait)?;
+    if q.execute("query-status", None)?["status"] != "io-error" {
+        return Ok(None);
+    }
+    Ok(full_disk(&q.execute("query-block", None)?))
+}
+
+/// The disk `query-block`'s answer, `blocks`, says found the host's disk full, if any.
+fn full_disk(blocks: &serde_json::Value) -> Option<DiskFull> {
+    let full = blocks
+        .as_array()?
+        .iter()
+        .find(|b| b["io-status"] == "nospace")?;
+    Some(DiskFull {
+        file: full["inserted"]["file"].as_str().map(str::to_string),
+    })
+}
+
+/// A VM's state, as its summary states it: running, with QEMU's pid `pid`, or paused because
+/// the host's disk is full (`full`), or stopped.
+pub fn state_line(vm: &Vm, pid: Option<i32>, full: Option<&DiskFull>) -> String {
+    match (pid, full) {
+        (Some(p), Some(f)) => format!("paused (pid {p}): {}", f.explain(vm)),
+        (Some(p), None) => format!("running (pid {p})"),
+        (None, _) => "stopped".into(),
+    }
+}
+
 /// What is wrong with the host or the VM's files for a start, if anything.
 pub fn preflight(vm: &Vm, host: Host) -> Result<()> {
     preflight_on(vm, host, &host_kernel)
@@ -2203,6 +2274,15 @@ mod tests {
     /// A QMP server at `sock` that greets, answers every command, and records each command but
     /// qmp_capabilities.
     fn fake_qmp(sock: &Path) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        fake_qmp_answering(sock, |_| json!({}))
+    }
+
+    /// [`fake_qmp`], answering each command but qmp_capabilities with what `answer` gives for
+    /// its name.
+    fn fake_qmp_answering(
+        sock: &Path,
+        answer: impl Fn(&str) -> serde_json::Value + Send + 'static,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
         use std::io::BufRead;
         let listener = crate::os::UnixListener::bind(sock).unwrap();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2214,14 +2294,80 @@ mod tests {
                 for line in reader.lines().map_while(Result::ok) {
                     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
                     let command = v["execute"].as_str().unwrap_or_default().to_string();
-                    if command != "qmp_capabilities" {
-                        record.lock().unwrap().push(command);
-                    }
-                    let _ = conn.write_all(b"{\"return\": {}}\n");
+                    let reply = if command == "qmp_capabilities" {
+                        json!({})
+                    } else {
+                        record.lock().unwrap().push(command.clone());
+                        answer(&command)
+                    };
+                    let mut bytes = serde_json::to_vec(&json!({ "return": reply })).unwrap();
+                    bytes.push(b'\n');
+                    let _ = conn.write_all(&bytes);
                 }
             }
         });
         seen
+    }
+
+    /// A VM that QEMU paused because the host's disk is full says so in its state, with the
+    /// file QEMU could not write and how to go on, as QMP answers for such a VM: `query-status`
+    /// `io-error`, and `query-block` the disk whose `io-status` is `nospace`. Once QEMU runs it
+    /// again, its state says it runs.
+    #[test]
+    fn a_vm_paused_on_a_full_host_disk_says_so() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-full-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let config = r#"
+            name = "t"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.qcow2"
+            [q35]
+            opencore = "opencore.qcow2"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+        "#;
+        let vm = Vm {
+            dir: d.clone(),
+            config: toml::from_str(config).unwrap(),
+        };
+        let file = "/vms/t/disk.qcow2";
+        let status = std::sync::Arc::new(std::sync::Mutex::new("io-error"));
+        let now = status.clone();
+        let asked = fake_qmp_answering(&vm.qmp_socket(), move |command| match command {
+            "query-status" => json!({ "running": false, "status": *now.lock().unwrap() }),
+            "query-block" => json!([
+                { "device": "opencore", "io-status": "ok",
+                  "inserted": { "file": "/vms/t/opencore.qcow2" } },
+                { "device": "disk", "io-status": "nospace", "inserted": { "file": file } },
+            ]),
+            _ => json!({}),
+        });
+        let mut qemu = test_qemu(&vm.pidfile(), 30);
+        let p = pid(&vm);
+        let paused = state_line(&vm, p, disk_full(&vm, PAUSE_WAIT).unwrap().as_ref());
+        *status.lock().unwrap() = "running";
+        let resumed = state_line(&vm, p, disk_full(&vm, PAUSE_WAIT).unwrap().as_ref());
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        let commands = asked.lock().unwrap().clone();
+        let _ = std::fs::remove_file(vm.qmp_socket());
+        std::fs::remove_dir_all(&d).unwrap();
+
+        let p = p.expect("the test QEMU's pid");
+        assert_eq!(
+            paused,
+            format!(
+                "paused (pid {p}): the host's disk is full, and QEMU could not write {}. To go \
+                 on, free space on the disk that holds it, then resume the VM with QEMU's QMP \
+                 command cont on its socket, {}: the guest carries on from where it stopped",
+                crate::paths::tilde(Path::new(file)),
+                crate::paths::tilde(&vm.qmp_socket())
+            )
+        );
+        assert_eq!(resumed, format!("running (pid {p})"));
+        assert_eq!(commands, ["query-status", "query-block", "query-status"]);
     }
 
     /// A stop timeout of 0 is no limit, as an SSH port of 0 is no forward: stop asks the guest

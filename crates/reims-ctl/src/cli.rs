@@ -817,21 +817,33 @@ pub fn script_comment(vm: &Vm) -> String {
     )
 }
 
+/// Whether QEMU has paused the running `vm` because the host's disk is full: None where it runs
+/// on, or its QMP socket does not answer in [`runtime::PAUSE_WAIT`].
+fn disk_full(vm: &Vm) -> Option<runtime::DiskFull> {
+    runtime::disk_full(vm, runtime::PAUSE_WAIT).ok().flatten()
+}
+
 fn list(json: bool) -> Result<()> {
     let reg = Registry::load()?;
     if json {
         let mut out = Vec::new();
         for e in &reg.vms {
-            let (state, pid) = match Vm::load(&e.dir) {
+            let (state, pid, why) = match Vm::load(&e.dir) {
                 Ok(vm) => match runtime::pid(&vm) {
-                    Some(p) => ("running", Some(p)),
-                    None => ("stopped", None),
+                    Some(p) => match disk_full(&vm) {
+                        Some(f) => ("paused", Some(p), Some(f.explain(&vm))),
+                        None => ("running", Some(p), None),
+                    },
+                    None => ("stopped", None, None),
                 },
-                Err(_) => ("broken", None),
+                Err(_) => ("broken", None, None),
             };
-            out.push(
-                serde_json::json!({ "name": e.name, "dir": e.dir, "state": state, "pid": pid }),
-            );
+            let mut v =
+                serde_json::json!({ "name": e.name, "dir": e.dir, "state": state, "pid": pid });
+            if let Some(why) = why {
+                v["why"] = why.into();
+            }
+            out.push(v);
         }
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -844,14 +856,19 @@ fn list(json: bool) -> Result<()> {
         "{:<20} {:<9} {:>5} {:>7} {:<11} DIR",
         "NAME", "STATE", "CPUS", "MEMORY", "GRAPHICS"
     );
+    // Why each paused VM is paused, below the table.
+    let mut paused = Vec::new();
     for e in &reg.vms {
         match Vm::load(&e.dir) {
             Ok(vm) => {
                 let c = &vm.config;
-                let state = if runtime::running(&vm) {
-                    "running"
-                } else {
+                let state = if !runtime::running(&vm) {
                     "stopped"
+                } else if let Some(f) = disk_full(&vm) {
+                    paused.push(format!("{} is paused: {}", e.name, f.explain(&vm)));
+                    "paused"
+                } else {
+                    "running"
                 };
                 println!(
                     "{:<20} {:<9} {:>5} {:>7} {:<11} {}",
@@ -865,6 +882,9 @@ fn list(json: bool) -> Result<()> {
             }
             Err(err) => println!("{:<20} {:<9} {err:#}", e.name, "broken"),
         }
+    }
+    for p in paused {
+        println!("\n{p}");
     }
     Ok(())
 }
@@ -1124,18 +1144,13 @@ fn delete(name: &str, keep_files: bool, yes: bool) -> Result<()> {
     Ok(())
 }
 
-/// Lines describing a VM, for `show` and the interface's details.
-pub fn describe(vm: &Vm, host: Host) -> Vec<(String, String)> {
+/// Lines describing a VM, for `show` and the interface's details: its state as QEMU's pid has
+/// it, paused where `full` says the host's disk is full ([`runtime::DiskFull`]).
+pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(String, String)> {
     let c = &vm.config;
     let mut v: Vec<(String, String)> = Vec::new();
     let mut add = |k: &str, val: String| v.push((k.into(), val));
-    add(
-        "state",
-        match runtime::pid(vm) {
-            Some(p) => format!("running (pid {p})"),
-            None => "stopped".into(),
-        },
-    );
+    add("state", runtime::state_line(vm, runtime::pid(vm), full));
     add("kind", c.profile.describe(host).into());
     add("directory", paths::tilde(&vm.dir));
     add("cpus", c.cpus.to_string());
@@ -1295,7 +1310,8 @@ pub fn describe(vm: &Vm, host: Host) -> Vec<(String, String)> {
 
 fn show(vm: &Vm, host: Host) {
     println!("{}", vm.name());
-    for (k, v) in describe(vm, host) {
+    let full = runtime::running(vm).then(|| disk_full(vm)).flatten();
+    for (k, v) in describe(vm, host, full.as_ref()) {
         println!("  {k:<13} {v}");
     }
 }
@@ -2459,7 +2475,7 @@ mod tests {
         register("t", &dir, &config(""));
         let capture = || Vm::load(&dir).unwrap().config.display.capture;
         let line = || {
-            describe(&Vm::load(&dir).unwrap(), Host::current())
+            describe(&Vm::load(&dir).unwrap(), Host::current(), None)
                 .into_iter()
                 .find(|(k, _)| k == "capture")
                 .map(|(_, v)| v)
@@ -2503,7 +2519,7 @@ mod tests {
         };
         let host = Host::current();
         let line = |vm: &Vm| {
-            describe(vm, host)
+            describe(vm, host, None)
                 .into_iter()
                 .find(|(k, _)| k.starts_with("display"))
                 .unwrap()
@@ -2549,7 +2565,7 @@ mod tests {
         vm.config.display.count = 2;
         vm.config.graphics = Some(vm::Graphics::VmwareSvga);
         assert!(
-            !describe(&vm, host)
+            !describe(&vm, host, None)
                 .iter()
                 .any(|(k, _)| k.starts_with("display"))
         );

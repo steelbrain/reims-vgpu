@@ -32,7 +32,7 @@ use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -114,6 +114,9 @@ struct VmRow {
     dir: PathBuf,
     vm: Result<Vm, String>,
     pid: Option<i32>,
+    /// Whether QEMU has paused the running VM because the host's disk is full, as its QMP
+    /// socket last answered (`probe_paused`).
+    paused: Option<runtime::DiskFull>,
 }
 
 /// A VM's state as a status line states it: the VM, and its QEMU's pid, or None where it is
@@ -155,6 +158,9 @@ enum Msg {
     /// Apple's catalog of IPSWs, read as the interface starts on an arm64 host, and as the first
     /// arm64 VM's form opens on another (ask_ipsws).
     Ipsws(Result<Vec<reims_restore::catalog::Entry>, String>),
+    /// Whether QEMU has paused a running VM, by its name and QEMU's pid, because the host's disk
+    /// is full, as its QMP socket answered, or why it did not answer (probe_paused).
+    Paused(String, i32, Result<Option<runtime::DiskFull>, String>),
 }
 
 enum Overlay {
@@ -300,6 +306,8 @@ struct App {
     /// says the state again once it is another (`restate`).
     stated: Option<Stated>,
     activity: BTreeMap<String, String>,
+    /// The VMs whose QMP socket a thread is asking whether QEMU paused them (probe_paused).
+    probing: BTreeSet<String>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     gpus: Option<Vec<GpuInfo>>,
@@ -350,6 +358,7 @@ impl App {
             status: None,
             stated: None,
             activity: BTreeMap::new(),
+            probing: BTreeSet::new(),
             tx,
             rx,
             gpus: None,
@@ -483,20 +492,29 @@ impl App {
     fn reload(&mut self) -> Result<()> {
         let reg = Registry::load()?;
         let selected = self.selected_name();
-        self.rows = reg
+        let rows = reg
             .vms
             .iter()
             .map(|e| {
                 let vm = Vm::load(&e.dir).map_err(|err| format!("{err:#}"));
                 let pid = vm.as_ref().ok().and_then(runtime::pid);
+                // As the last answer had it, while the same QEMU runs.
+                let paused = self
+                    .rows
+                    .iter()
+                    .find(|r| r.name == e.name && pid.is_some() && r.pid == pid)
+                    .and_then(|r| r.paused.clone());
                 VmRow {
                     name: e.name.clone(),
                     dir: e.dir.clone(),
                     vm,
                     pid,
+                    paused,
                 }
             })
             .collect();
+        self.rows = rows;
+        self.probe_paused();
         let idx = selected.and_then(|n| self.rows.iter().position(|r| r.name == n));
         self.table.select(match (idx, self.rows.is_empty()) {
             (_, true) => None,
@@ -511,8 +529,13 @@ impl App {
 
     fn refresh_state(&mut self) {
         for r in &mut self.rows {
-            r.pid = r.vm.as_ref().ok().and_then(runtime::pid);
+            let pid = r.vm.as_ref().ok().and_then(runtime::pid);
+            if pid != r.pid {
+                r.paused = None;
+            }
+            r.pid = pid;
         }
+        self.probe_paused();
         self.restate();
         // Devices plugged in or out show as they are.
         if let Some(Overlay::Usb { devices, .. }) = &mut self.overlay {
@@ -522,6 +545,27 @@ impl App {
             *found = disks::host_disks();
         }
         self.last_state = Instant::now();
+    }
+
+    /// Asks each running VM's QMP socket, on a thread of its own, whether QEMU has paused it
+    /// because the host's disk is full (Msg::Paused): one ask at a time for a VM, and one whose
+    /// socket does not answer, as while another program's client is connected to it (qmp.rs),
+    /// keeps what it last answered.
+    fn probe_paused(&mut self) {
+        for r in &self.rows {
+            let (Ok(vm), Some(pid)) = (&r.vm, r.pid) else {
+                continue;
+            };
+            if !self.probing.insert(r.name.clone()) {
+                continue;
+            }
+            let (vm, name, tx) = (vm.clone(), r.name.clone(), self.tx.clone());
+            std::thread::spawn(move || {
+                let answer =
+                    runtime::disk_full(&vm, runtime::PAUSE_WAIT).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(Msg::Paused(name, pid, answer));
+            });
+        }
     }
 
     fn selected_name(&self) -> Option<String> {
@@ -665,6 +709,17 @@ impl App {
 
     fn message(&mut self, m: Msg) {
         match m {
+            Msg::Paused(vm, pid, answer) => {
+                self.probing.remove(&vm);
+                if let Ok(full) = answer
+                    && let Some(r) = self
+                        .rows
+                        .iter_mut()
+                        .find(|r| r.name == vm && r.pid == Some(pid))
+                {
+                    r.paused = full;
+                }
+            }
             Msg::Progress(vm, id, s) => {
                 self.say(&format!("{vm}: {s}"), Level::Info);
                 if let Some(Overlay::Form(_, f)) = &mut self.overlay
@@ -2449,6 +2504,9 @@ impl App {
                 let (state, style) = match (self.activity.get(&r.name), r.pid, &r.vm) {
                     (Some(a), _, _) => (a.clone(), Style::new().fg(Color::Yellow)),
                     (None, _, Err(_)) => ("broken".into(), Style::new().fg(Color::Red)),
+                    (None, Some(_), _) if r.paused.is_some() => {
+                        ("paused: disk full".into(), Style::new().fg(Color::Red))
+                    }
                     (None, Some(_), _) => ("running".into(), Style::new().fg(Color::Green)),
                     (None, None, _) => ("stopped".into(), Style::new().dim()),
                 };
@@ -2520,7 +2578,7 @@ impl App {
                     Line::from(format!("directory {}", paths::tilde(&r.dir))),
                 ],
                 Ok(vm) => {
-                    let mut lines: Vec<Line> = describe(vm, self.host)
+                    let mut lines: Vec<Line> = describe(vm, self.host, r.paused.as_ref())
                         .into_iter()
                         .map(|(k, v)| {
                             Line::from(vec![
@@ -3902,6 +3960,7 @@ mod tests {
             dir,
             vm: Ok(vm),
             pid: None,
+            paused: None,
         }
     }
 
