@@ -198,6 +198,9 @@ NS_ASSUME_NONNULL_END
 - (NSUInteger)maxVertexSamplers;
 - (NSUInteger)maxFragmentTextures;
 - (NSUInteger)maxComputeTextures;
+// measured: macOS 27 Metal.framework's arm64 and x86-64 slices, _MTLDevice's, `Q16@0:8`: the
+// threadgroup memory the host's device info answers.
+- (NSUInteger)maxComputeThreadgroupMemory;
 - (NSUInteger)maxVertexAmplificationCount;
 - (BOOL)supportsPrimitiveType:(NSUInteger)primitiveType;
 // measured: macOS 27 Metal.framework's x86-64 slice, _MTLDevice's, `Q16@0:8` and `c16@0:8`:

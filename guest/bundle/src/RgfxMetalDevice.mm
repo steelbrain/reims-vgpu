@@ -1735,6 +1735,16 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
 	return _caps.valid() ? _caps.limit(kRgfxLimitMaxThreadgroupMemoryLength) : 32768;
 }
 
+// The SPI's threadgroup memory, from the device info, where Metal's base answered its feature
+// profile's 65536 whatever the host takes: for an x86-64 guest the device's
+// maxThreadgroupMemoryLength, as the AMD 5300M and the Intel 630 answer the two alike (65536
+// each, macOS 26.7.1, oracle_caps); for an arm64 guest the M3 Max's 65536 against its 32768 (the
+// host's device_info.rs, lane_limits).
+- (NSUInteger)maxComputeThreadgroupMemory
+{
+	return _caps.valid() ? _caps.limit(kRgfxLimitMaxComputeThreadgroupMemory) : 32768;
+}
+
 - (NSUInteger)maxArgumentBufferSamplerCount
 {
 	return _caps.size(kRgfxSizeMaxArgumentBufferSamplerCount);

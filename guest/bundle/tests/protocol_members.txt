@@ -528,7 +528,7 @@ maxComputeInlineDataSize base %base-spi
 maxComputeLocalMemorySizes base %base-spi
 maxComputeSamplers base %base-spi
 maxComputeTextures implemented
-maxComputeThreadgroupMemory base %base-spi
+maxComputeThreadgroupMemory implemented
 maxComputeThreadgroupMemoryAlignmentBytes base %base-spi
 maxConcurrentExecutingCompilationTasks base %base-spi
 maxConstantBufferArguments base %base-spi

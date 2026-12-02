@@ -865,6 +865,7 @@ void test_caps()
 	info.limits[kRgfxLimitIOSurfaceReadOnlyTextureAlignmentBytes] = 32;
 	info.limits[kRgfxLimitIOSurfaceTextureAlignmentBytes] = 128;
 	info.limits[kRgfxLimitMaxViewportCount] = 16; // last by position
+	info.limits[kRgfxLimitMaxComputeThreadgroupMemory] = 32752; // rt's told limit on a 32 KiB device
 	info.flags[kRgfxFlagAreRasterOrderGroupsSupported] = 1; // first by position
 	info.flags[kRgfxFlagSupportsTileShaders] = 1;           // last by position
 	// Longer than the 32 bytes the first layout held.
@@ -931,6 +932,7 @@ void test_caps()
 	CHECK(caps.limit(kRgfxLimitIOSurfaceTextureAlignmentBytes) == 128);
 	CHECK(caps.limit(kRgfxLimitLinearTextureAlignmentBytes) == 1024);
 	CHECK(caps.limit(kRgfxLimitMaxViewportCount) == 16);
+	CHECK(caps.limit(kRgfxLimitMaxComputeThreadgroupMemory) == 32752);
 	CHECK(caps.flag(kRgfxFlagAreRasterOrderGroupsSupported));
 	CHECK(caps.flag(kRgfxFlagSupportsTileShaders));
 	CHECK(!caps.flag(kRgfxFlagSupportsImageBlocks));
