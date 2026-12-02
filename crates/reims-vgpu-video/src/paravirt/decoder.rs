@@ -60,7 +60,9 @@
 //!   `RealTime` and `MaximizePowerEfficiency` (taken); `dcop` and `dset` answer them;
 //!   `Paravirtualized` is the guest's own, and a `dset` of it gets no reply; `dcan` answers
 //!   whether the decoder goes on with another format description; `dinv` drops the decoder;
-//!   `dfin`, `dmul` and `dsav` answer `kVTUnimplementedErr`.
+//!   `dfin` (FinishDelayedFrames) answers noErr, as every frame sent before it is out by then:
+//!   the session reads its messages in order, and a `dfrm` emits its frame or its failure
+//!   before the next message is read; `dmul` and `dsav` answer `kVTUnimplementedErr`.
 //!
 //! A message for a surface the session does not hold, and a surface lent with a message that
 //! takes none, is let go of at once (`rels`): the guest's kext holds each surface it lent until
@@ -402,7 +404,9 @@ impl Worker {
             b"dsts" => self.start_tiles(&message),
             b"dtil" => self.decode_tile(bytes, message.header(), surfaces),
             b"dtfi" => self.reply_status(&message, status::NO_ERROR),
-            b"dfin" | b"dsav" => self.reply_status(&message, status::UNIMPLEMENTED),
+            // Every frame sent before it is out (the module doc).
+            b"dfin" => self.reply_status(&message, status::NO_ERROR),
+            b"dsav" => self.reply_status(&message, status::UNIMPLEMENTED),
             _ => {
                 log::warn!("hardware video: an unknown decoder message {kind}");
                 self.reply_status(&message, status::UNIMPLEMENTED)

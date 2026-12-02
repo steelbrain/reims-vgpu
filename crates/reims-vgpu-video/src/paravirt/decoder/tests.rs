@@ -775,7 +775,41 @@ fn an_invalidated_decoder_answers_frames_with_no_decoder() {
         |_| {},
     );
     let (_, finished) = guest.next_of(b"dfin");
-    assert_eq!(status_of(&finished), Some(status::UNIMPLEMENTED));
+    assert_eq!(status_of(&finished), Some(0), "no frame is left to finish");
+}
+
+/// `dfin`, FinishDelayedFrames, sent while a frame decodes, is answered noErr once that frame
+/// is out: its `Demt`, the surface's release and its `dfrm` reply come first.
+#[test]
+fn a_finish_is_answered_once_every_frame_before_it_is_out() {
+    let guest = Guest::new(Ok(Decoded::Landed));
+    guest.start(&avcc(&SPS, 4));
+    guest.next_of(b"Dpba");
+    guest.next_of(b"dsta");
+    guest.frame(0, 0, &one_sample(&SAMPLE, None, false));
+    let (dbuf, _) = guest.next_of(b"Dbuf");
+    guest.send(
+        b"dfin",
+        MessageFlags::GUEST_EXPECTS_REPLY,
+        12,
+        Vec::new(),
+        |_| {},
+    );
+    assert!(
+        guest.quiet(),
+        "nothing answers the finish while the frame waits for its buffer"
+    );
+    guest.answer(&dbuf, 0, Some((GuestUuid([3; 16]), 5)));
+    let (demt, emitted) = guest.next_of(b"Demt");
+    assert_eq!(status_of(&emitted), Some(0));
+    guest.answer(&demt, 0, None);
+    assert_eq!(guest.next(), surface_release(&[5]));
+    let (_, reply) = guest.next_of(b"dfrm");
+    assert_eq!(status_of(&reply), Some(0));
+    let (header, finished) = guest.next_of(b"dfin");
+    assert_eq!(header.reply_id, 12);
+    assert_eq!(status_of(&finished), Some(0));
+    assert!(guest.quiet());
 }
 
 #[test]
