@@ -238,9 +238,11 @@ the degradation counts). After a true answer the exit gate's handler still runs 
 writes the counts.
 
 QEMU calls it, with a bound of 5 s, at the end of its cleanup (`qemu_cleanup`, through a notifier of
-its own run there, `qemu_add_cleanup_notifier`), on every quit that reaches it: a released device,
-a device kept by a shutdown action that pauses, a quit of a stopped VM, and a read of a display
-that kept it. That runs before `exit` itself, so before every exit handler. It lets the BQL go
+its own run there, `qemu_add_cleanup_notifier`), on every quit that reaches it: a device released at
+the VM's stop, and a device kept by a read of a display. The notifier first releases each device
+whose VM was not running at the quit (a VM paused or stopped before it, a shutdown action that
+pauses), so that its quiesce answers true too. That runs before `exit` itself, so before every exit
+handler. It lets the BQL go
 around the call, as around the release. On a false answer it runs what `exit` would run of QEMU's
 own: its exit notifiers (usb-host's return of host devices to their drivers, a tap's down script,
 the pidfile's removal), the terminal's restore where a chardev took stdio, and the flush of the C

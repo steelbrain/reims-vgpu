@@ -558,10 +558,14 @@ is its transport:
   handler tears the device down, BAR 2 out of the guest's address space
   first, so that the library's release of its last device lets go of the
   GPU device before the process exits (docs/api.md, "The process's exit").
-  A shutdown whose action pauses the VM (`-action shutdown=pause`,
-  `-no-shutdown`), and a quit of a VM stopped before it, keep the device to
-  the exit, as before. So does a quit while a read of a display (a
-  console's, above) still waits for its draw on the GPU: the teardown waits
+  A quit of a VM that was not running (paused by QMP's `stop` or by a full
+  disk, never started past `-S`, or paused by a shutdown whose action pauses,
+  `-action shutdown=pause` or `-no-shutdown`) stops no running VM, so no
+  VM-state handler hears it: the end of QEMU's cleanup tears such a device
+  down (the cleanup notifier, `reims_graphics_pci_cleanup`), and QEMU then
+  ends with `exit()`, as after a running VM's quit. A quit while a read of a
+  display (a console's, above) still waits for its draw on the GPU keeps the
+  device to the exit, and QEMU ends with `_exit`: the teardown waits
   for every display's read at most 5 s, under the BQL, as the reads use the
   device. A
   screendump still waiting for the read is answered first, with what the
