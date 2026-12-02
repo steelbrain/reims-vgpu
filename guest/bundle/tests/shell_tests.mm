@@ -2960,6 +2960,52 @@ static int dies_case(const char *name)
 		                                                           usage:MTLTextureUsageShaderRead];
 		(void)[buf newTextureWithDescriptor:desc offset:0 bytesPerRow:0];
 	}
+	// buffer-texture-buffer-rows-63, buffer-texture-rows-short, linear-texture-rows-short,
+	// linear-array-rows-short: rows of fewer bytes than their texels': a texture buffer of 4
+	// RGBA32Float texels with rows of 63 bytes, by the public form; a 256 x 4 RGBA8Unorm 2D texture
+	// with rows of 512 bytes by the public form and by the linear SPI; and a 256 x 4 x 2 linear 2D
+	// array of it.
+	if (std::strcmp(name, "buffer-texture-buffer-rows-63") == 0 ||
+	    std::strcmp(name, "buffer-texture-rows-short") == 0 ||
+	    std::strcmp(name, "linear-texture-rows-short") == 0 ||
+	    std::strcmp(name, "linear-array-rows-short") == 0) {
+		std::vector<uint8_t> memory(0x4000, 0);
+		RgfxBuffer *buf =
+		    [RgfxBuffer bufferOverHostMemoryWithContents:memory.data()
+		                                    regionOffset:0x10000
+		                                          length:memory.size()
+		                                         options:MTLResourceStorageModeShared
+		                                     deallocator:nil
+		                                          device:nil
+		                                      serializer:&fx.ser];
+		if (std::strcmp(name, "buffer-texture-buffer-rows-63") == 0) {
+			MTLTextureDescriptor *desc = [MTLTextureDescriptor
+			    textureBufferDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
+			                                     width:4
+			                           resourceOptions:MTLResourceStorageModeShared
+			                                     usage:MTLTextureUsageShaderRead];
+			(void)[buf newTextureWithDescriptor:desc offset:0 bytesPerRow:63];
+			return 0;
+		}
+		MTLTextureDescriptor *desc =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                       width:256
+		                                                      height:4
+		                                                   mipmapped:NO];
+		desc.storageMode = MTLStorageModeShared;
+		if (std::strcmp(name, "buffer-texture-rows-short") == 0) {
+			(void)[buf newTextureWithDescriptor:desc offset:0 bytesPerRow:512];
+			return 0;
+		}
+		if (std::strcmp(name, "linear-array-rows-short") == 0) {
+			desc.textureType = MTLTextureType2DArray;
+			desc.arrayLength = 2;
+		}
+		(void)[(id<RgfxMetalBufferInternals>)buf newLinearTextureWithDescriptor:desc
+		                                                                 offset:0
+		                                                            bytesPerRow:512
+		                                                          bytesPerImage:2048];
+	}
 	// buffer-texture-buffer-wide: a texture buffer of 2^28 + 1 R8Sint texels over a 4096-byte buffer,
 	// by the public form.
 	if (std::strcmp(name, "buffer-texture-buffer-wide") == 0) {
@@ -3490,8 +3536,10 @@ void test_buffer_texture_types_end_the_process()
 
 // A texture buffer over a buffer's bytes by the public form is made, at any offset, with rows of at
 // least its texels' bytes, its create carrying its type, offset and rows to the host; fewer bytes
-// a row answer nil, posting nothing, and none end the process with Metal's words, as the AMD 5300M
-// answers (measured under macOS 26.7.1, a scratch probe; dgpu-oracle.md Q11). One whose texels run
+// a row, 0 among them, end the process with Metal's words, as the AMD 5300M, the Intel 630 and the
+// M3 Max end it (oracle_aborts tbuf.rows.512 and .0; dgpu-oracle.md Q52), and so do a 2D
+// texture's by the public form and the linear SPI and a linear 2D array's, as the Intel and the M3
+// end them, where the AMD answers nil (public.rows, linear.rows, array.rows). One whose texels run
 // past the buffer's bytes is made and posts its create, as both Macs and the M3 Max make it, and
 // the host's platform makes it too; one past an Apple GPU's allocation of a buffer of 16 KiB or
 // more is nil, posting nothing, as the M3 Max and the host's platform answer it.
@@ -3500,6 +3548,15 @@ void test_buffer_texture_buffers()
 	checkDies("buffer-texture-buffer-rows-0",
 	          "_mtlValidateStrideTextureParameters: failed assertion `Texture Descriptor Validation\nLinear "
 	          "texture: bytesPerRow (0) must be greater or equal to (64) bytes\n'");
+	checkDies("buffer-texture-buffer-rows-63",
+	          "_mtlValidateStrideTextureParameters: failed assertion `Texture Descriptor Validation\nLinear "
+	          "texture: bytesPerRow (63) must be greater or equal to (64) bytes\n'");
+	for (const char *dies :
+	     {"buffer-texture-rows-short", "linear-texture-rows-short", "linear-array-rows-short"}) {
+		checkDies(dies, "_mtlValidateStrideTextureParameters: failed assertion `Texture Descriptor "
+		                "Validation\nLinear texture: bytesPerRow (512) must be greater or equal to "
+		                "(1024) bytes\n'");
+	}
 	// Past 2^28 texels it ends the process at the descriptor's validation, as every Mac measured
 	// does at each creator (oracle_texdesc --texbuf, Q24).
 	checkDies("buffer-texture-buffer-wide",
@@ -3565,8 +3622,6 @@ void test_buffer_texture_buffers()
 			}
 			CHECK([buf newTextureWithDescriptor:desc offset:16 bytesPerRow:4096] != nil);
 			drainRing(fx.ring);
-			CHECK([buf newTextureWithDescriptor:desc offset:0 bytesPerRow:63] == nil);
-			CHECK([buf newTextureWithDescriptor:desc offset:0 bytesPerRow:1] == nil);
 			// At the buffer's end it is made; past its 64 KiB, its allocation, nil.
 			CHECK([made count] == 3);
 			id<MTLTexture> last = [buf newTextureWithDescriptor:desc offset:memory.size() - 64 bytesPerRow:64];
