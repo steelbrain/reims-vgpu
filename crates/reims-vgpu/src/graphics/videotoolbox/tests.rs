@@ -118,8 +118,14 @@ fn destination(offset: usize, pitch: usize, width: u32, height: u32) -> PlaneLay
 #[test]
 fn planes_at_the_surfaces_pitch_copy_whole() {
     let chroma = 1920 * 1080;
-    let source = [source(0, 1920, 1920, 1080, 1), source(chroma, 1920, 960, 540, 2)];
-    let target = [destination(0, 1920, 1920, 1080), destination(chroma, 1920, 960, 540)];
+    let source = [
+        source(0, 1920, 1920, 1080, 1),
+        source(chroma, 1920, 960, 540, 2),
+    ];
+    let target = [
+        destination(0, 1920, 1920, 1080),
+        destination(chroma, 1920, 960, 540),
+    ];
     let copies = plane_copies(&source, &target, chroma * 3 / 2, chroma * 3 / 2).unwrap();
     let runs: Vec<_> = copies.iter().flat_map(PlaneCopy::runs).collect();
     assert_eq!(runs, [(0, 0, 1920 * 1080), (chroma, chroma, 1920 * 540)]);
@@ -241,7 +247,10 @@ fn parameter_set(codec: Codec, unit: &[u8]) -> bool {
 
 /// `units` in Annex B, each after a four-byte start code.
 fn annex_b(units: &[&[u8]]) -> Vec<u8> {
-    units.iter().flat_map(|unit| [&[0, 0, 0, 1], *unit].concat()).collect()
+    units
+        .iter()
+        .flat_map(|unit| [&[0, 0, 0, 1], *unit].concat())
+        .collect()
 }
 
 /// A picture's planes as VideoToolbox lays them out, and each plane's rows, its texels' bytes
@@ -305,10 +314,16 @@ fn guest_layout(
 #[ignore = "needs VideoToolbox's hardware decoder, the GPU and a stream: run on a Mac host"]
 fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
     let path = std::env::var("RVG_VT_STREAM").expect("RVG_VT_STREAM names a stream");
-    let codec = if path.ends_with(".264") { Codec::H264 } else { Codec::Hevc };
+    let codec = if path.ends_with(".264") {
+        Codec::H264
+    } else {
+        Codec::Hevc
+    };
     let stream = std::fs::read(&path).expect("the stream");
     let format = std::env::var("RVG_VT_FORMAT").unwrap_or_else(|_| "420v".to_owned());
-    let format = FourCc(u32::from_be_bytes(format.as_bytes().try_into().expect("4 bytes")));
+    let format = FourCc(u32::from_be_bytes(
+        format.as_bytes().try_into().expect("4 bytes"),
+    ));
     let sets: Vec<&[u8]> = (split_annex_b(&stream).into_iter())
         .filter(|unit| parameter_set(codec, unit))
         .collect();
@@ -317,7 +332,11 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
         Codec::Hevc => hevc::nal::access_units(&stream),
     }
     .into_iter()
-    .map(|au| (split_annex_b(au).into_iter()).filter(|unit| !parameter_set(codec, unit)).collect())
+    .map(|au| {
+        (split_annex_b(au).into_iter())
+            .filter(|unit| !parameter_set(codec, unit))
+            .collect()
+    })
     .filter(|units: &Vec<&[u8]>| !units.is_empty())
     .collect();
     let destination = Destination {
@@ -345,7 +364,9 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|_| {
         let device = platform.system_default_device().expect("an rt device");
-        let own: Vec<_> = (planes.iter()).map(|p| (p.offset, p.bytes_per_row, p)).collect();
+        let own: Vec<_> = (planes.iter())
+            .map(|p| (p.offset, p.bytes_per_row, p))
+            .collect();
         let mut at = 0x400;
         let wide: Vec<_> = (planes.iter())
             .map(|p| {
@@ -411,10 +432,17 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
                 }
                 let bytes = memory.pages.bytes();
                 let wrong = (0..len).find(|&i| bytes[i] != expected[i]);
-                assert_eq!(wrong, None, "{what}: picture {n}: the first byte unlike the read back");
+                assert_eq!(
+                    wrong, None,
+                    "{what}: picture {n}: the first byte unlike the read back"
+                );
             }
             match by_gpu {
-                true => assert_eq!(guest.said, Vec::<String>::new(), "{what}: copied by the CPU"),
+                true => assert_eq!(
+                    guest.said,
+                    Vec::<String>::new(),
+                    "{what}: copied by the CPU"
+                ),
                 false => assert_eq!(guest.said.len(), 1, "{what}: {:?}", guest.said),
             }
             drop(guest);
@@ -426,9 +454,15 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
                 .map_or(0, |(_, n)| n)
         };
         let pictures = want.len() as u64;
-        let bytes: usize = (planes.iter()).map(|p| p.height * p.width * p.bytes_per_element).sum();
+        let bytes: usize = (planes.iter())
+            .map(|p| p.height * p.width * p.bytes_per_element)
+            .sum();
         assert_eq!(count(GPU_COPIED), 2 * pictures, "the GPU's copies");
-        assert_eq!(count(GPU_COPIED_KIB), 2 * pictures * bytes.div_ceil(1024) as u64, "their KiB");
+        assert_eq!(
+            count(GPU_COPIED_KIB),
+            2 * pictures * bytes.div_ceil(1024) as u64,
+            "their KiB"
+        );
         assert_eq!(count(CPU_COPIED), pictures, "the CPU's copies");
     });
 }

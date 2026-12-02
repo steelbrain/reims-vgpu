@@ -183,7 +183,8 @@ unsafe extern "C" {
         buffer: IOSurfaceRef,
         plane_index: usize,
     ) -> *mut c_void;
-    pub(super) fn IOSurfaceGetBytesPerRowOfPlane(buffer: IOSurfaceRef, plane_index: usize) -> usize;
+    pub(super) fn IOSurfaceGetBytesPerRowOfPlane(buffer: IOSurfaceRef, plane_index: usize)
+    -> usize;
     pub(super) fn IOSurfaceGetHeightOfPlane(buffer: IOSurfaceRef, plane_index: usize) -> usize;
     pub(super) fn IOSurfaceGetWidthOfPlane(buffer: IOSurfaceRef, plane_index: usize) -> usize;
     pub(super) fn IOSurfaceGetBytesPerElementOfPlane(

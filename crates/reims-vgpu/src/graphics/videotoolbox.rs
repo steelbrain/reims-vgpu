@@ -92,22 +92,25 @@ fn codec_of(codec: u32) -> Option<Codec> {
 /// The decoder list's entries of `offers`: one a codec, its profiles in ascending order, at the
 /// codec's top level (H.264's 6.2, HEVC's 6.2), the host answering none.
 pub(crate) fn decoder_list(offers: &[Offer]) -> Vec<paravirt::Decoder> {
-    [(Codec::H264, paravirt::Codec::H264, 62), (Codec::Hevc, paravirt::Codec::Hevc, 186)]
-        .into_iter()
-        .filter_map(|(codec, listed, max_level)| {
-            let mut profiles: Vec<u32> = (offers.iter())
-                .filter(|o| o.codec == codec)
-                .map(|o| u32::from(o.profile_idc))
-                .collect();
-            profiles.sort_unstable();
-            profiles.dedup();
-            (!profiles.is_empty()).then_some(paravirt::Decoder {
-                codec: listed,
-                profiles,
-                max_level,
-            })
+    [
+        (Codec::H264, paravirt::Codec::H264, 62),
+        (Codec::Hevc, paravirt::Codec::Hevc, 186),
+    ]
+    .into_iter()
+    .filter_map(|(codec, listed, max_level)| {
+        let mut profiles: Vec<u32> = (offers.iter())
+            .filter(|o| o.codec == codec)
+            .map(|o| u32::from(o.profile_idc))
+            .collect();
+        profiles.sort_unstable();
+        profiles.dedup();
+        (!profiles.is_empty()).then_some(paravirt::Decoder {
+            codec: listed,
+            profiles,
+            max_level,
         })
-        .collect()
+    })
+    .collect()
 }
 
 /// Why `offers` decode none of `stream`, a stream of `codec`: no offer of its codec, profile,
@@ -344,7 +347,8 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
                     Some(queue) => queue,
                     None => {
                         let made = self.device.new_command_queue();
-                        self.queue.insert(made.ok_or("the pictures' copies: no command queue")?)
+                        self.queue
+                            .insert(made.ok_or("the pictures' copies: no command queue")?)
                     }
                 };
                 gpu_copy::<P>(queue, &source, buffer, &copies)
@@ -500,7 +504,8 @@ fn gpu_copy<P: Platform>(
     (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
         .map_err(|r| fault("its end", r))?
         .go_on();
-    cb.commit(OnFault::Return).map_err(|r| fault("its commit", r))?;
+    cb.commit(OnFault::Return)
+        .map_err(|r| fault("its commit", r))?;
     (cb.wait_until_completed(OnFault::Return)).map_err(|r| fault("its wait", r))?;
     if cb.status() != CommandBufferStatus::COMPLETED {
         let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
@@ -518,8 +523,8 @@ fn cpu_copy<P: Platform>(
 ) -> Result<(), VideoError> {
     let base = (surface.base_address())
         .ok_or_else(|| VideoError::Malfunction("an IOSurface with no base address".to_owned()))?;
-    let view = (output.memory.host_view())
-        .map_err(|error| VideoError::Malfunction(error.to_string()))?;
+    let view =
+        (output.memory.host_view()).map_err(|error| VideoError::Malfunction(error.to_string()))?;
     let length = output.memory.length();
     if (view.offset.checked_add(length)).is_none_or(|end| end > view.size) {
         return Err(VideoError::Malfunction(

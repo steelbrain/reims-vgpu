@@ -96,7 +96,8 @@ impl Decoder {
             )
         };
         checked("VTDecompressionSessionCreate", status)?;
-        let session = Cf::created(session).ok_or(VtError::new("VTDecompressionSessionCreate", -1))?;
+        let session =
+            Cf::created(session).ok_or(VtError::new("VTDecompressionSessionCreate", -1))?;
         Ok(Self {
             session,
             format,
@@ -154,28 +155,34 @@ fn format_description(codec: Codec, parameter_sets: &[&[u8]]) -> Result<Cf, VtEr
     let (call, status) = match codec {
         // SAFETY: `pointers` and `sizes` describe `parameter_sets`, which the call copies;
         // `format` takes the created description's retain.
-        Codec::H264 => ("CMVideoFormatDescriptionCreateFromH264ParameterSets", unsafe {
-            ffi::CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                ptr::null(),
-                pointers.len(),
-                pointers.as_ptr(),
-                sizes.as_ptr(),
-                4,
-                &raw mut format,
-            )
-        }),
+        Codec::H264 => (
+            "CMVideoFormatDescriptionCreateFromH264ParameterSets",
+            unsafe {
+                ffi::CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                    ptr::null(),
+                    pointers.len(),
+                    pointers.as_ptr(),
+                    sizes.as_ptr(),
+                    4,
+                    &raw mut format,
+                )
+            },
+        ),
         // SAFETY: as for H.264's; no extensions.
-        Codec::Hevc => ("CMVideoFormatDescriptionCreateFromHEVCParameterSets", unsafe {
-            ffi::CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-                ptr::null(),
-                pointers.len(),
-                pointers.as_ptr(),
-                sizes.as_ptr(),
-                4,
-                ptr::null(),
-                &raw mut format,
-            )
-        }),
+        Codec::Hevc => (
+            "CMVideoFormatDescriptionCreateFromHEVCParameterSets",
+            unsafe {
+                ffi::CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                    ptr::null(),
+                    pointers.len(),
+                    pointers.as_ptr(),
+                    sizes.as_ptr(),
+                    4,
+                    ptr::null(),
+                    &raw mut format,
+                )
+            },
+        ),
     };
     checked(call, status)?;
     Cf::created(format).ok_or(VtError::new(call, -1))
@@ -356,7 +363,11 @@ impl Surface {
     pub fn lock_read(&self) -> Result<SurfaceLock<'_>, VtError> {
         // SAFETY: a live surface; no seed asked.
         let status = unsafe {
-            ffi::IOSurfaceLock(self.0.as_ptr(), ffi::kIOSurfaceLockReadOnly, ptr::null_mut())
+            ffi::IOSurfaceLock(
+                self.0.as_ptr(),
+                ffi::kIOSurfaceLockReadOnly,
+                ptr::null_mut(),
+            )
         };
         checked("IOSurfaceLock", status)?;
         Ok(SurfaceLock(self))
@@ -371,7 +382,11 @@ impl Drop for SurfaceLock<'_> {
         // SAFETY: the surface this locked for reading, unlocked once. An unlock's failure leaves
         // nothing to do.
         let _ = unsafe {
-            ffi::IOSurfaceUnlock(self.0.0.as_ptr(), ffi::kIOSurfaceLockReadOnly, ptr::null_mut())
+            ffi::IOSurfaceUnlock(
+                self.0.0.as_ptr(),
+                ffi::kIOSurfaceLockReadOnly,
+                ptr::null_mut(),
+            )
         };
     }
 }
@@ -415,7 +430,10 @@ mod tests {
             for y in 0..plane.height {
                 // SAFETY: the row lies inside the locked surface's plane.
                 let bytes = unsafe {
-                    std::slice::from_raw_parts(base.add(plane.offset + y * plane.bytes_per_row), row)
+                    std::slice::from_raw_parts(
+                        base.add(plane.offset + y * plane.bytes_per_row),
+                        row,
+                    )
                 };
                 md5.update(bytes);
             }
@@ -431,7 +449,11 @@ mod tests {
     #[ignore = "needs VideoToolbox's hardware decoder and a stream: run on a Mac host"]
     fn a_stream_decodes_on_the_hardware_decoder_to_ffmpegs_frames() {
         let path = std::env::var("RVG_VT_STREAM").expect("RVG_VT_STREAM names a stream");
-        let codec = if path.ends_with(".264") { Codec::H264 } else { Codec::Hevc };
+        let codec = if path.ends_with(".264") {
+            Codec::H264
+        } else {
+            Codec::Hevc
+        };
         let stream = std::fs::read(&path).expect("the stream");
         let md5s: Vec<String> = std::fs::read_to_string(
             std::env::var("RVG_VT_MD5").expect("RVG_VT_MD5 names its frames' MD5s"),
@@ -442,7 +464,9 @@ mod tests {
         .filter_map(|line| line.rsplit(',').next().map(|md5| md5.trim().to_owned()))
         .collect();
         let format = std::env::var("RVG_VT_FORMAT").unwrap_or_else(|_| "420v".to_owned());
-        let format = FourCc(u32::from_be_bytes(format.as_bytes().try_into().expect("4 bytes")));
+        let format = FourCc(u32::from_be_bytes(
+            format.as_bytes().try_into().expect("4 bytes"),
+        ));
         let units = match codec {
             Codec::H264 => h264::nal::access_units(&stream),
             Codec::Hevc => hevc::nal::access_units(&stream),

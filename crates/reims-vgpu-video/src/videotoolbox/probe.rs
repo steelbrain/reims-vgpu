@@ -230,7 +230,10 @@ mod tests {
     fn the_hosts_answers_are_listed() {
         let offers = hardware_offers();
         eprintln!("hardware offers: {offers:?}");
-        assert!(offers.contains(&offer(Codec::H264, 100, 1, 8)), "H.264 High");
+        assert!(
+            offers.contains(&offer(Codec::H264, 100, 1, 8)),
+            "H.264 High"
+        );
         assert!(offers.contains(&offer(Codec::Hevc, 1, 1, 8)), "HEVC Main");
     }
 }
