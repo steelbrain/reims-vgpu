@@ -4655,7 +4655,7 @@ mod tests {
                                 pipeline_state: Some(&pipeline),
                             }
                         ),
-                        Ok(())
+                        Ok(crate::core::platform::Encoded::RECORDED)
                     );
                     let draw = VertexDraw {
                         buffer: Some(&buffer),
@@ -4666,8 +4666,14 @@ mod tests {
                         vertex_count: 3,
                     };
                     let draws = [draw, VertexDraw { offset: 16, ..draw }];
-                    assert_eq!(encoder.encode_draws(on, &draws), Ok(()));
-                    assert_eq!(encoder.encode(on, RenderCmd::EndEncoding), Ok(()));
+                    assert_eq!(
+                        encoder.encode_draws(on, &draws),
+                        Ok(crate::core::platform::Encoded::RECORDED)
+                    );
+                    assert_eq!(
+                        encoder.encode(on, RenderCmd::EndEncoding),
+                        Ok(crate::core::platform::Encoded::RECORDED)
+                    );
 
                     let receiver = id_at(encoder.rec_ptr()).ok_or("no encoder stream id")?;
                     let buffer = id_at(buffer.rec_ptr()).ok_or("no buffer stream id")?;

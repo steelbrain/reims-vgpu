@@ -1144,17 +1144,18 @@ impl RtObj<RtRenderEncoder> {
     /// buffer named for the command buffers in flight (`super::fault`), and the copy each lies
     /// over noted as it binds, a use that can write it, as a `setVertexBuffer:offset:atIndex:`
     /// notes it ([`note_copies`]). A refused bind or draw is reported once, as alone, and the
-    /// draws after it go one at a time. `None`, taking none of them, where the recorder records
-    /// (its tool path, off by default, records each call as sent alone), or the encoder ended,
-    /// has no pipeline state set or its names joined the list: the caller then sends them one at
-    /// a time ([`encode_each`]).
+    /// draws after it go one at a time. Answers recorded where rt recorded every bind and draw,
+    /// and refused where it refused any, as the commands one at a time answer. `None`, taking
+    /// none of them, where the recorder records (its tool path, off by default, records each call
+    /// as sent alone), or the encoder ended, has no pipeline state set or its names joined the
+    /// list: the caller then sends them one at a time ([`encode_each`]).
     fn batch_draws(
         &self,
         on: OnFault,
         draws: &[VertexDraw<'_, RtPlatform>],
-    ) -> Option<RaiseResult<()>> {
+    ) -> Option<RaiseResult<Encoded>> {
         if draws.is_empty() {
-            return Some(Ok(()));
+            return Some(Ok(Encoded::RECORDED));
         }
         if crate::recorder::on() {
             return None;
@@ -1197,7 +1198,8 @@ impl RtObj<RtRenderEncoder> {
                 if let Err(raise) = self.encode(on, draw.primitives()) {
                     return Some(Err(raise));
                 }
-                return Some(encode_each(self, on, &draws[i + 1..]));
+                // The bind was refused: so is the run, whatever the rest answer.
+                return Some(encode_each(self, on, &draws[i + 1..]).map(|_| Encoded::REFUSED));
             }
             if let Err(stop) = draw_primitives(
                 encoder,
@@ -1211,10 +1213,11 @@ impl RtObj<RtRenderEncoder> {
                 drop(open);
                 drop(held);
                 naming_functions(functions, || report(sel, Some(stop)));
-                return Some(encode_each(self, on, &draws[i + 1..]));
+                // The draw was refused: so is the run, whatever the rest answer.
+                return Some(encode_each(self, on, &draws[i + 1..]).map(|_| Encoded::REFUSED));
             }
         }
-        Some(Ok(()))
+        Some(Ok(Encoded::RECORDED))
     }
 }
 
@@ -1272,8 +1275,13 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
     }
 
     /// `batch_draws`'s, under one hold of the encoder, where it takes them; else one at a time
-    /// ([`encode_each`]).
-    fn encode_draws(&self, on: OnFault, draws: &[VertexDraw<'_, RtPlatform>]) -> RaiseResult<()> {
+    /// ([`encode_each`]). Answers recorded where rt recorded every command, refused where it
+    /// refused any.
+    fn encode_draws(
+        &self,
+        on: OnFault,
+        draws: &[VertexDraw<'_, RtPlatform>],
+    ) -> RaiseResult<Encoded> {
         match self.batch_draws(on, draws) {
             Some(answer) => answer,
             None => encode_each(self, on, draws),
@@ -1782,7 +1790,7 @@ mod tests {
                             pipeline_state: Some(&state),
                         },
                     ),
-                    Ok(())
+                    Ok(Encoded::RECORDED)
                 );
             }
             assert_eq!(
@@ -1790,7 +1798,7 @@ mod tests {
                     on,
                     RenderCmd::SetVisibilityResultMode { mode: 2, offset: 0 }
                 ),
-                Ok(())
+                Ok(Encoded::RECORDED)
             );
             if case == DrawBatchCase::Gap {
                 // Triangles still draw; the line in the middle hits rt's DrawKind::LineWidth.
@@ -1804,7 +1812,10 @@ mod tests {
                     .set_line_width(2.0);
             }
             if ended {
-                assert_eq!(encoder.encode(on, RenderCmd::EndEncoding), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, RenderCmd::EndEncoding),
+                    Ok(Encoded::RECORDED)
+                );
             }
             let before = codes.map(counted);
             let answer = if batch {
@@ -1812,14 +1823,17 @@ mod tests {
             } else {
                 encode_each(&encoder, on, draws)
             };
-            assert_eq!(answer, Ok(()));
+            let answer = answer.map_err(|_| "the draws raised")?;
             let refused = std::array::from_fn(|i| counted(codes[i]) - before[i]);
             let names = encoder.open.lock().borrow_mut().naming.names().cloned();
             if let Some(names) = &names {
                 assert_eq!(names.operands, operands.then(Operands::default));
             }
             if !ended {
-                assert_eq!(encoder.encode(on, RenderCmd::EndEncoding), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, RenderCmd::EndEncoding),
+                    Ok(Encoded::RECORDED)
+                );
             }
             assert_eq!(cb.commit(on), Ok(()));
             assert_eq!(cb.wait_until_completed(on), Ok(()));
@@ -1834,6 +1848,7 @@ mod tests {
                 samples,
                 refused,
                 names.map(|names| names.bound_buffers),
+                answer,
             ))
         };
 
@@ -1881,13 +1896,19 @@ mod tests {
                 }
                 _ => {}
             }
+            // The run answers refused where rt refused a bind or a draw of it.
+            let answer = match refused {
+                [0, 0, 0] => Encoded::RECORDED,
+                _ => Encoded::REFUSED,
+            };
             assert_eq!(
                 batch,
                 (
                     std::array::from_fn(|i| colour[i % 4]),
                     samples,
                     refused,
-                    Some(bound)
+                    Some(bound),
+                    answer
                 )
             );
             return Ok(());
@@ -1939,9 +1960,19 @@ mod tests {
         ] {
             let batch = render(draws, true, operands, no_pipeline, ended)?;
             assert_eq!(batch, render(draws, false, operands, no_pipeline, ended)?);
+            // The run answers refused where rt refused a bind or a draw of it.
+            let answer = match refusals {
+                0 => Encoded::RECORDED,
+                _ => Encoded::REFUSED,
+            };
             assert_eq!(
-                (batch.0, batch.1, batch.2[0]),
-                (std::array::from_fn(|i| colour[i % 4]), samples, refusals)
+                (batch.0, batch.1, batch.2[0], batch.4),
+                (
+                    std::array::from_fn(|i| colour[i % 4]),
+                    samples,
+                    refusals,
+                    answer
+                )
             );
         }
         Ok(())
@@ -2022,7 +2053,7 @@ mod tests {
                     pipeline_state: Some(&state)
                 }
             ),
-            Ok(())
+            Ok(Encoded::RECORDED)
         );
         let draws = [VertexDraw {
             buffer: Some(&buffer),
@@ -2034,10 +2065,13 @@ mod tests {
         }];
         assert_eq!(
             encoder.batch_draws(on, &draws),
-            Some(Ok(())),
+            Some(Ok(Encoded::RECORDED)),
             "taken as a batch"
         );
-        assert_eq!(encoder.encode(on, RenderCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, RenderCmd::EndEncoding),
+            Ok(Encoded::RECORDED)
+        );
         assert_eq!(commands.commit(on), Ok(()));
         assert_eq!(commands.wait_until_completed(on), Ok(()));
         assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
