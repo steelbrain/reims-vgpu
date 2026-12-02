@@ -2210,6 +2210,13 @@ impl<P: Platform> DrawnPresents<P> {
         self.hold = Some(hold);
     }
 
+    /// The number of the latest present shown when the draw began, whose surface or a later
+    /// one's it reads, and how many presents it took ([`present::Drawing::latest`]), for the
+    /// window's line of the shown frame's middle row (`sink`'s module doc).
+    pub(crate) fn latest(&self) -> (Option<u64>, u64) {
+        self.answers.drawing.latest()
+    }
+
     /// Lets go of what the draw holds as `command_buffer`, the draw, which reads the surface,
     /// runs, through its handlers. Called before its commit; where a handler is refused, or the
     /// buffer is never committed, what it holds goes as if it had finished.

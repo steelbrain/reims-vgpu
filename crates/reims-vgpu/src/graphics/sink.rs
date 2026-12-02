@@ -149,6 +149,20 @@
 //! ([`ScanoutDraw::encode_shown`], `read`), as its texture would hold what it held. The colour's
 //! table answers for itself (above): a frame whose table's draw was refused takes the colour's
 //! pass and is presented.
+//!
+//! **The shown frame's middle row.** Where the filter names [`SHOWN_PIXELS`] at debug, a window's
+//! draw of a presented surface copies the middle row of what it drew, inside the image's region,
+//! out of the drawable into a shared buffer of its own, in the draw's command buffer after the
+//! frame's pass and before the cursor's and the overlay's, and logs it on that target once the
+//! draw has finished ([`ScanoutDraw::encode_shown_row`]): the number of the latest present shown
+//! when the draw began and how many presents it took (`present::Drawing`), the IOSurface ID shown,
+//! the drawable's size, the row, and its pixels, two bits each, four to a byte from its high bits,
+//! in hex: 0 black (no channel over 64), 1 white (none under 192), 2 green (green at least 96 and
+//! 64 over red and over blue), 3 any other ([`row_classes`]). A harness reads from it which frame
+//! of a clip each present showed, and whether the guest's frame showed one at all. A drawable that
+//! is not BGRA8, a buffer, encoder or copy the platform refuses, or a draw that did not complete,
+//! gives a line that the row was not read. Whether the filter names the target is decided at the
+//! first draw: where it does not, a draw reads one flag and makes and encodes nothing of this.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -158,7 +172,9 @@ use reims_vgpu_graphics::region::Region;
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Encoded;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
-use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+use reims_vgpu_vulkan::core::platform::command::{
+    CommandBuffer as _, CommandQueue as _, CompletedInfo,
+};
 use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
@@ -575,6 +591,55 @@ const TRIANGLE_STRIP: u64 = 4;
 /// `MTLPixelFormatBGRA8Unorm` and its sRGB form, which copy into each other.
 const BGRA8_FORMATS: [u64; 2] = [80, 81];
 
+/// The target of the shown frame's middle-row lines, at debug, which the filter names to turn
+/// them on (the module doc, "The shown frame's middle row").
+pub(crate) const SHOWN_PIXELS: &str = "reims_vgpu::graphics::shown_pixels";
+
+/// Whether the window's draws read the shown frame's middle row: where the filter names
+/// [`SHOWN_PIXELS`] at debug and its lines are written, decided at the first draw (the module
+/// doc, "The shown frame's middle row").
+fn shown_pixels_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    #[cfg(test)]
+    if SHOWN_PIXELS_FORCED.load(Ordering::Relaxed) {
+        return true;
+    }
+    *ON.get_or_init(|| {
+        reims_vgpu_vulkan::core::logging::names(SHOWN_PIXELS, log::Level::Debug)
+            && log::log_enabled!(target: SHOWN_PIXELS, log::Level::Debug)
+    })
+}
+
+/// The tests' switch of [`shown_pixels_on`], which the filter they run under never names.
+#[cfg(test)]
+static SHOWN_PIXELS_FORCED: AtomicBool = AtomicBool::new(false);
+
+/// Each pixel of `row`, B, G, R and A bytes, as two bits, four to a byte from its high bits, in
+/// hex: 0 black (no channel over 64), 1 white (none under 192), 2 green (green at least 96 and 64
+/// over red and over blue), 3 any other. A last byte of fewer than four pixels is padded with 0.
+fn row_classes(row: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let class = |&[b, g, r, _]: &[u8; 4]| -> u8 {
+        if r.max(g).max(b) <= 64 {
+            0
+        } else if r.min(g).min(b) >= 192 {
+            1
+        } else if g >= 96 && g >= r.saturating_add(64) && g >= b.saturating_add(64) {
+            2
+        } else {
+            3
+        }
+    };
+    let (pixels, _) = row.as_chunks::<4>();
+    let mut out = String::with_capacity(pixels.len().div_ceil(4) * 2);
+    for four in pixels.chunks(4) {
+        let byte = (four.iter().zip([6u8, 4, 2, 0]))
+            .fold(0u8, |byte, (pixel, shift)| byte | (class(pixel) << shift));
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 impl<P: ApiPlatform> ScanoutDraw<P> {
     /// The draw over `region` on `platform`'s default device, sharing `shown` with the window's
     /// screen; `None` where the platform has no device, or refuses a queue. It imports nothing
@@ -877,6 +942,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 None => return None,
             };
             let (command_buffer, hold) = shown;
+            if hold.is_some() && shown_pixels_on() {
+                // Before the cursor's pass and the overlay's (the module doc, "The shown frame's
+                // middle row").
+                self.encode_shown_row(&command_buffer, texture, region, presents.latest());
+            }
             if let Some(hold) = hold {
                 // The surface's block stays until the draw has read it.
                 presents.reading(hold);
@@ -894,6 +964,97 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             }
             Some((command_buffer, presents))
         })
+    }
+
+    /// The middle row of what `command_buffer` drew into `texture` at `region`, copied into a
+    /// buffer of its own after it and logged on [`SHOWN_PIXELS`] once the draw has finished, with
+    /// `latest`, the number of the latest present shown when the draw began and how many it took
+    /// ([`DrawnPresents::latest`]); a line that the row was not read where the drawable is not
+    /// BGRA8, the platform refuses the buffer, the encoder or the copy, or the draw does not
+    /// complete (the module doc, "The shown frame's middle row").
+    fn encode_shown_row(
+        &self,
+        command_buffer: &P::CommandBuffer,
+        texture: &P::Texture,
+        region: PixelRect,
+        (latest, took): (Option<u64>, u64),
+    ) {
+        let (texture_width, texture_height) = (texture.width(), texture.height());
+        let x = region.x.min(texture_width);
+        let y = region.y.min(texture_height);
+        let width = region.width.min(texture_width - x);
+        let height = region.height.min(texture_height - y);
+        let row = y + height / 2;
+        let surface = self.presented.surface_id.load(Ordering::Acquire);
+        let latest = latest.map_or_else(|| "none".to_owned(), |n| n.to_string());
+        let head = format!(
+            "present {latest} ({took} taken), IOSurface {surface}, drawable \
+             {texture_width}x{texture_height}, row {row} from x {x}, {width} wide"
+        );
+        let not_read = |why: &str| log::debug!(target: SHOWN_PIXELS, "{head}: not read, {why}");
+        let format = texture.pixel_format();
+        if !BGRA8_FORMATS.contains(&format) {
+            not_read(&format!("the drawable's pixel format is {format}"));
+            return;
+        }
+        if width == 0 || height == 0 {
+            not_read("the region is empty");
+            return;
+        }
+        let length = width.saturating_mul(4);
+        let Ok(bytes) = usize::try_from(length) else {
+            not_read("the row is too long");
+            return;
+        };
+        let Some(buffer) = no_catch(self.device.new_buffer_of_length(OnFault::Die, length, 0))
+        else {
+            not_read("the platform refused its buffer");
+            return;
+        };
+        let Some(blit) = no_catch(command_buffer.blit_encoder(OnFault::Die)) else {
+            not_read("the platform refused its encoder");
+            return;
+        };
+        let blit = Open::new(blit, end_blit::<P>);
+        let copied = no_catch(blit.get().encode(
+            OnFault::Die,
+            BlitCmd::CopyTextureToBuffer {
+                source_texture: texture,
+                source_slice: 0,
+                source_level: 0,
+                source_origin: MtlOrigin::new(x, row, 0),
+                source_size: MtlSize::new(width, 1, 1),
+                destination_buffer: &buffer,
+                destination_offset: 0,
+                destination_bytes_per_row: length,
+                destination_bytes_per_image: length,
+            },
+        ))
+        .recorded();
+        blit.end();
+        if !copied {
+            not_read("the platform refused its copy");
+            return;
+        }
+        let read = move |info: CompletedInfo| {
+            if info.status != CommandBufferStatus::COMPLETED {
+                log::debug!(
+                    target: SHOWN_PIXELS,
+                    "{head}: not read, the draw ended {:?}", info.status
+                );
+                return;
+            }
+            let contents: *const u8 = buffer.contents().as_ptr();
+            if contents.is_null() {
+                log::debug!(target: SHOWN_PIXELS, "{head}: not read, its buffer has no contents");
+                return;
+            }
+            // SAFETY: the buffer is `bytes` bytes of shared memory, its contents mapped while it
+            // lives, and the draw that wrote them has finished.
+            let pixels = unsafe { std::slice::from_raw_parts(contents, bytes) };
+            log::debug!(target: SHOWN_PIXELS, "{head}: middle {}", row_classes(pixels));
+        };
+        no_catch(command_buffer.add_completed_handler(OnFault::Die, Box::new(read)));
     }
 
     /// The guest's `cursor` drawn into `texture` over the frame `command_buffer` drew there at
@@ -2178,6 +2339,151 @@ mod tests {
             .map(|c| c.args[0].as_obj())
             .collect();
         assert_eq!(copies, [Some(surface.id())]);
+    }
+
+    /// `copyFromTexture:…toBuffer:…`, the shown frame's middle row's copy.
+    const COPY_OUT: &str = "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:\
+                            toBuffer:destinationOffset:destinationBytesPerRow:\
+                            destinationBytesPerImage:";
+
+    /// With the shown frame's row on, a window's draw of a presented surface copies the middle
+    /// row it drew inside the image's region out of the drawable, after the frame's copy and
+    /// before the cursor's pass, into a buffer of its own, and once the draw has finished logs it
+    /// two bits a pixel, with the latest present's number, how many presents the draw took, and
+    /// the IOSurface ID shown; a draw that does not complete logs that the row was not read
+    #[test]
+    fn a_draw_of_a_presented_surface_logs_the_middle_row_it_drew_once_it_has_finished() {
+        const BEGIN: &str = "renderCommandEncoderWithDescriptor:";
+        let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
+        SHOWN_PIXELS_FORCED.store(true, Ordering::Relaxed);
+        let (platform, draw, presented, drawable) = rig();
+        let surface = texture(&draw, 80);
+        let _hold = show_held(&presented, &surface, true);
+        presented.surface_id.store(7, Ordering::Relaxed);
+        let made = keep_new_buffers(&platform, 8);
+        let region = PixelRect {
+            x: 8,
+            y: 4,
+            width: 16,
+            height: 20,
+        };
+        let cursor = drawn_cursor();
+        let log = platform.call_log();
+        for status in [CommandBufferStatus::COMPLETED, CommandBufferStatus::ERROR] {
+            let mark = log.mark();
+            let (command_buffer, presents) =
+                draw.encode(&drawable, region, Some(&cursor), None).unwrap();
+            let calls = log.since(mark);
+            let sels: Vec<_> = calls.iter().map(|c| c.sel).collect();
+            // The frame's copy follows the clear of the drawable around the region; the
+            // cursor's pass is the last.
+            let frame = sels.iter().position(|s| {
+                s.starts_with(
+                    "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture",
+                )
+            });
+            let row = sels
+                .iter()
+                .position(|s| *s == COPY_OUT)
+                .expect("the row's copy");
+            let pass = sels
+                .iter()
+                .rposition(|s| *s == BEGIN)
+                .expect("the cursor's pass");
+            assert!(
+                frame.expect("the frame's copy") < row && row < pass,
+                "{sels:?}"
+            );
+            let copy = &calls[row];
+            assert_eq!(copy.args[0].as_obj(), Some(drawable.id()));
+            assert_eq!(copy.args[3], Arg::val(&MtlOrigin::new(8, 14, 0)));
+            assert_eq!(copy.args[4], Arg::val(&MtlSize::new(16, 1, 1)));
+            assert_eq!(copy.args[7], Arg::U64(64));
+            let id = copy.args[5].as_obj().expect("the row's buffer");
+            {
+                let made = made.lock();
+                let buffer = made
+                    .iter()
+                    .find(|b| b.id() == id)
+                    .expect("the row's buffer");
+                assert_eq!(buffer.length(), 64);
+                // Four pixels each, B, G, R, A: black, white, the green of a picture of zeros,
+                // grey.
+                let pixels: Vec<u8> = [[0, 0, 0, 255], [255, 255, 255, 255], [0, 135, 0, 255]]
+                    .into_iter()
+                    .chain([[128, 128, 128, 255]])
+                    .flat_map(|p| [p; 4])
+                    .flatten()
+                    .collect();
+                let contents: *mut u8 = buffer.contents().as_ptr();
+                // SAFETY: the fake buffer's contents are its 64 bytes, which nothing else writes.
+                unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), contents, 64) };
+            }
+            presents.after(&command_buffer);
+            no_catch(command_buffer.commit(OnFault::Die));
+            assert!(platform.world().complete(
+                command_buffer.id(),
+                status,
+                None,
+                CompleteOn::Thread
+            ));
+        }
+        let lines: Vec<String> = (logs.take().into_iter())
+            .filter(|(level, target, _)| *level == log::Level::Debug && target == SHOWN_PIXELS)
+            .map(|(_, _, line)| line)
+            .collect();
+        let head = "present none (0 taken), IOSurface 7, drawable 64x32, row 14 from x 8, 16 wide";
+        assert_eq!(
+            lines,
+            [
+                format!("{head}: middle 0055aaff"),
+                format!(
+                    "{head}: not read, the draw ended {:?}",
+                    CommandBufferStatus::ERROR
+                ),
+            ]
+        );
+    }
+
+    /// With the shown frame's row off, as where the filter does not name its target, a window's
+    /// draw of a presented surface copies nothing out of the drawable, makes no buffer for it,
+    /// and adds no handler of its own: the one completed handler is the draw's hold of the
+    /// surface's block (`DrawnPresents::after`)
+    #[test]
+    fn with_the_shown_frame_s_row_off_a_draw_copies_and_makes_nothing_of_it() {
+        let (platform, draw, presented, drawable) = rig();
+        let surface = texture(&draw, 80);
+        let _hold = show_held(&presented, &surface, true);
+        let log = platform.call_log();
+        let mark = log.mark();
+        let (command_buffer, presents) = draw.encode(&drawable, WHOLE, None, None).unwrap();
+        presents.after(&command_buffer);
+        let sels: Vec<_> = log.since(mark).iter().map(|c| c.sel).collect();
+        assert!(!sels.contains(&COPY_OUT), "{sels:?}");
+        assert!(!sels.contains(&NEW_BUFFER), "{sels:?}");
+        let handlers = (sels.iter())
+            .filter(|s| s.starts_with("addCompletedHandler"))
+            .count();
+        assert_eq!(handlers, 1, "{sels:?}");
+    }
+
+    /// A row's pixels, two bits each, four to a byte from its high bits: black at most 64 in
+    /// every channel, white at least 192 in every one, green at least 96 and 64 over red and
+    /// over blue, anything else 3; a last byte of fewer pixels padded with 0
+    #[test]
+    fn a_row_s_pixels_are_two_bits_each_by_their_class() {
+        let row: Vec<u8> = [
+            [64, 64, 64, 0],
+            [192, 192, 192, 0],
+            [32, 96, 31, 0],
+            [33, 96, 32, 0],
+            [65, 0, 0, 0],
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(row_classes(&row), "1bc0");
+        assert_eq!(row_classes(&[]), "");
     }
 
     /// A cursor of a 4 × 4 glyph, its hot spot at (1, 1), at (10, 20) in a 64 × 32 mode.

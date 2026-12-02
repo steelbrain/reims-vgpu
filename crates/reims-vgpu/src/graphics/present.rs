@@ -1166,6 +1166,12 @@ impl Drawing {
     pub(crate) fn is_empty(&self) -> bool {
         self.took.is_empty() && self.reads.is_none()
     }
+
+    /// The number of the latest present shown when the draw began, where any was, and how many
+    /// presents the draw took: none where it draws again what an earlier draw took.
+    pub(crate) fn latest(&self) -> (Option<u64>, u64) {
+        (self.reads, self.took.end.saturating_sub(self.took.start))
+    }
 }
 
 impl<A> PresentAnswers<A> {
