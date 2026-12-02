@@ -871,6 +871,121 @@ mod tests {
         );
     }
 
+    /// What the installer says last (its `check_note`): how to check the host with the
+    /// reims-ctl it installed and, where the user's shell won't run that one as reims-ctl, what
+    /// puts the directory it installed into first on PATH, naming that directory. Cargo's home's
+    /// bin is put first by rustup's env file there (`$HOME/.cargo/env`, or CARGO_HOME's);
+    /// CARGO_INSTALL_ROOT's bin by nothing of rustup's, where the installer named the default
+    /// env file all the same. Where the shell runs it first, nothing. On Windows, a new window
+    /// has no CARGO_INSTALL_ROOT's bin on its PATH, so the check runs reims-ctl by its full path.
+    #[test]
+    fn the_installers_path_advice_names_the_directory_it_installed_into() {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR: run the tests with cargo");
+        let text =
+            std::fs::read_to_string(Path::new(&dir).join("../../scripts/install-ctl.sh")).unwrap();
+        let functions: String = ["shown", "check_note"]
+            .iter()
+            .map(|f| script_function(&text, f))
+            .collect();
+        // check_note for `bin` in a shell whose PATH was `start`, with `env` and the script's
+        // WINDOWS; what it writes to its standard output and error. Its cygpath writes /c/x/y as
+        // Windows writes it, C:\x\y.
+        let note = |windows: bool, env: &[(&str, &str)], bin: &str, start: &str| {
+            let mut bash = std::process::Command::new("bash");
+            bash.arg("-c")
+                .arg(format!(
+                    "set -euo pipefail\nwarn() {{ printf 'warning: %s\\n' \"$*\" >&2; }}\n\
+                     cygpath() {{ local p=\"${{2#/c}}\"; printf 'C:%s' \"${{p//\\//\\\\}}\"; }}\n\
+                     {functions}WINDOWS={} START_PATH=\"$1\"\ncheck_note \"$2\"\n",
+                    u8::from(windows)
+                ))
+                .arg("check_note")
+                .arg(start)
+                .arg(bin)
+                .env("HOME", "/home/u")
+                .env_remove("CARGO_HOME")
+                .env_remove("CARGO_INSTALL_ROOT")
+                // On Windows, MSYS2's bash, as the installer runs in.
+                .env("MSYSTEM", "CLANG64")
+                .env("CHERE_INVOKING", "1");
+            for (k, v) in env {
+                bash.env(k, v);
+            }
+            let out = bash.output().unwrap();
+            let err = String::from_utf8(out.stderr).unwrap();
+            assert!(out.status.success(), "{err}");
+            (String::from_utf8(out.stdout).unwrap(), err)
+        };
+        let checked = |bin: &str| format!("Check this host:\n  {bin} doctor\n");
+        let start = "/usr/bin:/bin";
+
+        let bin = "/opt/ctl/bin/reims-ctl";
+        assert_eq!(
+            note(false, &[("CARGO_INSTALL_ROOT", "/opt/ctl")], bin, start),
+            (
+                checked(bin) + "\n",
+                "warning: /opt/ctl/bin, CARGO_INSTALL_ROOT's bin, is not first on your PATH, and \
+                 a new terminal won't put it there: add it in your shell's profile, as with: \
+                 export PATH=\"/opt/ctl/bin:$PATH\"\n"
+                    .to_string()
+            )
+        );
+        let bin = "/home/u/.cargo/bin/reims-ctl";
+        assert_eq!(
+            note(false, &[], bin, start),
+            (
+                checked(bin) + "\n",
+                "warning: /home/u/.cargo/bin is not first on your PATH: open a new terminal, or \
+                 run: . \"$HOME/.cargo/env\"\n"
+                    .to_string()
+            )
+        );
+        let bin = "/opt/cargo/bin/reims-ctl";
+        assert_eq!(
+            note(false, &[("CARGO_HOME", "/opt/cargo")], bin, start),
+            (
+                checked(bin) + "\n",
+                "warning: /opt/cargo/bin is not first on your PATH: open a new terminal, or run: \
+                 . \"/opt/cargo/env\"\n"
+                    .to_string()
+            )
+        );
+        #[cfg(unix)]
+        {
+            let root = std::env::temp_dir().join(format!("reims-ctl-path-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("bin")).unwrap();
+            let ctl = crate::testenv::program(&root.join("bin/reims-ctl"), "#!/bin/sh\n");
+            let (root_s, ctl_s) = (root.to_str().unwrap(), ctl.to_str().unwrap());
+            let first = format!("{root_s}/bin:{start}");
+            let said = note(false, &[("CARGO_INSTALL_ROOT", root_s)], ctl_s, &first);
+            let _ = std::fs::remove_dir_all(&root);
+            assert_eq!(said, (checked(ctl_s), String::new()));
+        }
+
+        let window = "Check this host, in a new PowerShell or Windows Terminal window:\n";
+        assert_eq!(
+            note(
+                true,
+                &[("CARGO_INSTALL_ROOT", "C:\\ctl")],
+                "/c/ctl/bin/reims-ctl.exe",
+                start
+            ),
+            (
+                format!("{window}  & 'C:\\ctl\\bin\\reims-ctl.exe' doctor\n\n"),
+                "warning: C:\\ctl\\bin, CARGO_INSTALL_ROOT's bin, is on no PATH rustup set: add \
+                 it to your PATH (Windows' \"Edit environment variables for your account\") to \
+                 run reims-ctl by its name\n"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            note(true, &[], "/c/Users/u/.cargo/bin/reims-ctl.exe", start),
+            (format!("{window}  reims-ctl doctor\n"), String::new())
+        );
+    }
+
     /// The install's record is in the data directory, beside the QEMU builds it names: an
     /// install into a scratch data directory records itself there, and the user's record stays
     /// as it was, an earlier reims-ctl's in the config directory too, which the user's own

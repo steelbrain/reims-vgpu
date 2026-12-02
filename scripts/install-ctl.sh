@@ -944,23 +944,48 @@ else
   "$BIN" __record-install --repo "$ROOT" ${QEMU_DIR:+--qemu "$QEMU_DIR"} --commit "$COMMIT"
 fi
 
+# check_note BIN: how to check this host with BIN, the reims-ctl just installed, and where the
+# user's shell won't run BIN as reims-ctl, what puts its directory first on PATH. That directory
+# is Cargo's home's bin, which rustup's env file there puts first and which a new terminal has,
+# from the lines rustup added to the shell's profile (on Windows, from the user's PATH, where
+# rustup put it); or, where CARGO_INSTALL_ROOT names another, that one's bin, which nothing of
+# rustup's puts on PATH, so the user does.
+check_note() {
+  local dir home env
+  dir="$(dirname "$1")"
+  if [[ $WINDOWS == 1 ]]; then
+    echo "Check this host, in a new PowerShell or Windows Terminal window:"
+    if [[ -z ${CARGO_INSTALL_ROOT:-} ]]; then
+      echo "  reims-ctl doctor"
+    else
+      echo "  & '$(shown "$1")' doctor"
+      echo
+      warn "$(shown "$dir"), CARGO_INSTALL_ROOT's bin, is on no PATH rustup set: add it to your PATH (Windows' \"Edit environment variables for your account\") to run reims-ctl by its name"
+    fi
+    return 0
+  fi
+  # By its full path, which works before PATH finds reims-ctl.
+  echo "Check this host:"
+  printf '  %q doctor\n' "$1"
+  [[ "$(PATH="$START_PATH" command -v reims-ctl 2>/dev/null)" != "$1" ]] || return 0
+  echo
+  home="${CARGO_HOME:-$HOME/.cargo}"
+  if [[ $dir == "$home/bin" ]]; then
+    # As the user types it: their shell expands $HOME.
+    # shellcheck disable=SC2016
+    env='$HOME/.cargo/env'
+    [[ -z ${CARGO_HOME:-} ]] || env="$CARGO_HOME/env"
+    warn "$dir is not first on your PATH: open a new terminal, or run: . \"$env\""
+  else
+    warn "$dir, CARGO_INSTALL_ROOT's bin, is not first on your PATH, and a new terminal won't put it there: add it in your shell's profile, as with: export PATH=\"$dir:\$PATH\""
+  fi
+}
+
 echo
 printf '%sreims-ctl is installed.%s\n' "$green$bold" "$off"
 echo "  reims-ctl            the interactive interface: create, start and stop VMs"
 echo "  reims-ctl help       the same from a shell"
 [[ -z $QEMU_DIR ]] || echo "  QEMU                 $(shown "$QEMU_DIR")"
 echo
-if [[ $WINDOWS == 1 ]]; then
-  # rustup put cargo's bin on the user's PATH, which a new window has.
-  echo "Check this host, in a new PowerShell or Windows Terminal window:"
-  echo "  reims-ctl doctor"
-  exit 0
-fi
-mac_gpu_note
-# By its full path, which works before PATH finds reims-ctl.
-echo "Check this host:"
-printf '  %q doctor\n' "$BIN"
-if [[ "$(PATH="$START_PATH" command -v reims-ctl 2>/dev/null)" != "$BIN" ]]; then
-  echo
-  warn "$(dirname "$BIN") is not first on your PATH: open a new terminal, or run: . \"\$HOME/.cargo/env\""
-fi
+[[ $WINDOWS == 1 ]] || mac_gpu_note
+check_note "$BIN"
