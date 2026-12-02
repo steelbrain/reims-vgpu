@@ -1,7 +1,8 @@
 /*
  * RgfxVtService: the kext's VideoToolbox service (design.md, "Decided", 17), of the class
- * an arm64 guest's VideoToolboxParavirtualizationSupport looks for,
- * AppleVideoToolboxParavirtualizationDriver: where it finds one and opens it, the guest's
+ * VideoToolboxParavirtualizationSupport looks for in an arm64 guest, and in an x86-64 macOS 26
+ * guest (docs/video/devices.md), AppleVideoToolboxParavirtualizationDriver: where it finds one
+ * and opens it, the guest's
  * VideoToolbox counts itself as running in a guest and sends its host side `vtpv` messages, which
  * the service carries to the device as VT_MESSAGEs. It is a child of display 0's framebuffer,
  * published by it where the guest took VT_MESSAGES and the host's caps list a decoder, and
