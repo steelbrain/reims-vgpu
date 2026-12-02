@@ -433,11 +433,17 @@ mod tests {
             "(kept, renamed over, written over, gone)"
         );
         let note = replaced_note(Path::new("/opt/bin/reims-ctl"));
+        // The note shows the path in the host's own separators (`paths::tilde`).
+        let shown = if cfg!(windows) {
+            r"\opt\bin\reims-ctl"
+        } else {
+            "/opt/bin/reims-ctl"
+        };
         assert!(
-            note.starts_with(
-                "reims-ctl was updated since this one started (/opt/bin/reims-ctl holds another \
-                 build now): quit it and run reims-ctl again."
-            ),
+            note.starts_with(&format!(
+                "reims-ctl was updated since this one started ({shown} holds another build now): \
+                 quit it and run reims-ctl again."
+            )),
             "{note}"
         );
     }
