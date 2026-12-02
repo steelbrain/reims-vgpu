@@ -37,7 +37,31 @@ encoder on any GPU, whatever `vaon12` encodes (`open_on_rt` in
 Direct3D 12 texture, which an encoder's input would be written through. So on a Windows host the
 device lists no encoder, and the guest encodes in software, on every GPU.
 
-Each arm that declines says why in one line at info. A Mac has no video arm, on either platform.
+On a Mac host the device's video is VideoToolbox's arm (`graphics/videotoolbox.rs`), and it is
+an arm64 guest's alone: no x86-64 guest runs on a Mac host, so the arm writes no video caps and
+lists no encoder, and serves the guest's paravirtual decoders (`graphics/vt.rs`). VideoToolbox
+lists no profiles of its decoders, so the arm asks the host: for each stream it would list
+(H.264 Baseline, Main and High at 8 bits and High 10; HEVC Main, Main 10 and Main 4:2:2 10), it
+makes a session that requires the hardware decoder from parameter sets of its own
+(`reims_vgpu_video::videotoolbox::hardware_offers`), and lists each one the host makes, by
+profile, at its codec's top level, as the arms list VP9's. A stream of any other profile,
+chroma format or depth is declined at its session's start. The M3 Max's hardware decoder makes
+all seven (**measured**, macOS 27.0.1, potluck job m3-max-79934), and decodes each to ffmpeg's
+frames: `crates/reims-vgpu-video/tools/vt-check.sh`'s 24 streams, written with
+h264-check.sh's and hevc-check.sh's encoder options, matched ffmpeg's MD5s, or x265's
+reconstruction for the two CTB-16 streams ffmpeg's decode differs on (m3-max-80028).
+VideoToolbox decodes into IOSurfaces of its own pool and takes no memory of the caller's for its
+pictures (`VTDecompressionSession.h` and `VTDecompressionProperties.h` of the macOS 27.0 SDK
+name no such call, and the session's pixel buffer pool is read-only; **read**), so each picture
+lands in the guest's lent surface by one copy on the device's GPU, from a buffer over the
+IOSurface's pages into the Shared buffer over the surface's pages, at the guest's layout
+(the session asks VideoToolbox for the guest's own buffer attributes): one copy a plane where
+the pitches agree, else one a row. That copy is a known gap ([bugs.md](bugs.md), D29). The CPU's
+copy through the host's view of the guest's pages is the fallback, where the session hands no
+buffer or the platform takes no import, each picture counted as `video-vt-pictures-cpu-copied`
+and its reason logged once (`graphics::videotoolbox`'s module doc).
+
+Each arm that declines says why in one line at info.
 Where no arm takes the device, the host writes no video caps, and the guest is offered no
 codec: the kext names AppleGVA no video driver (`publishVideoCodecs`,
 `guest/kext/src/RgfxAccelerator.cpp`), so VideoToolbox answers that no codec decodes in hardware

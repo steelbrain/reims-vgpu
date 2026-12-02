@@ -206,7 +206,13 @@ repeats the ones code cites.
     planes from a host surface of another layout: VA-API's packed 4:2:2 and
     4:4:4 samples of HEVC's range extensions, and NVDEC's three 4:4:4
     planes where the GPU's gather does not take them; one CPU pass a
-    picture that a Mac does not make) and its
+    picture that a Mac does not make), its VideoToolbox video's on a Mac
+    host (`video-vt-pictures-gpu-copied`, a picture the GPU copied into
+    the guest's lent surface from VideoToolbox's IOSurface, and
+    `video-vt-gpu-copied-kib`, the KiB of its planes' rows: one GPU pass a
+    picture that a Mac does not make, docs/video/bugs.md D29; and
+    `video-vt-pictures-cpu-copied`, a picture the CPU copied there instead,
+    the GPU's copy not taken: the fallback, a degradation) and its
     decodes' (`video-landing-failure-carried`, a picture whose copy or
     draw into its output's caches failed after its command buffer
     completed at its decode, the session's next decode failing in its
