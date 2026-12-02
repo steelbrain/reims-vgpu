@@ -495,8 +495,10 @@
 //!   and a buffer that lacks the pages takes them as a fill of its shapes would ([`Reach::named`]);
 //!   a texture made over the buffer has it take them as it is made, on the transfer queue, before
 //!   the uses counted after it ([`Caches::texture_over`]). A command that names the buffer with no
-//!   begin having readied it reads the zeros of its memory's make, counted
-//!   ([`shapes::LACKING_NAMED`], [`Caches::memory_of`]); the bundle names the buffer only in
+//!   begin having readied it is met inside its encoder, where no copy can go before it: it is
+//!   dropped, the buffer's memory left unmade, and its command buffer fails with Metal's
+//!   `MTLCommandBufferErrorInternal`, counted ([`shapes::LACKING_NAMED`], [`Caches::memory_of`]),
+//!   where it read the zeros of the memory's make before; the bundle names the buffer only in
 //!   `TEXTURE_FROM_IOSURFACE` creates. A cache that lacks the pages never takes a shape's fill as
 //!   zeros ([`SurfaceCache::fills_zeros`]). A refill reads the pages as they are then, not as the
 //!   straight fill read them: where the CPU wrote them since without a read-write lock, the buffer,
@@ -2410,7 +2412,7 @@ pub(crate) struct CacheCounts {
     pub(crate) buffer_refilled_bytes: u64,
     pub(crate) buffer_refills_named: u64,
     /// Commands that named a cache's buffer that lacked the pages with no begin having readied
-    /// it, which read the zeros of its memory's make ([`shapes::LACKING_NAMED`]).
+    /// it, dropped, their command buffers failed ([`shapes::LACKING_NAMED`]).
     pub(crate) lacking_named: u64,
     /// Downloads, and the bytes they moved.
     pub(crate) downloads: u64,
@@ -2841,6 +2843,22 @@ fn zero_on<P: Platform>(
     cb.add_completion_seen_handler(ON, Box::new(move |_: CompletedInfo| fills.finished(value)))?;
     owed_commits.push(cb);
     Ok(Some(value))
+}
+
+/// What a command that names a cache's buffer itself finds of its memory
+/// ([`Caches::memory_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemoryOf {
+    /// It holds its memory, made now or before.
+    Made,
+    /// The platform refused it its memory: the command is dropped, and its command buffer fails
+    /// with Metal's `MTLCommandBufferErrorOutOfMemory` (the module doc, "Deferred memory").
+    Refused,
+    /// It lacks the pages its shapes took, its memory unmade, with no begin having readied it:
+    /// the command is dropped, and its command buffer fails with Metal's
+    /// `MTLCommandBufferErrorInternal`, where it read the zeros of the memory's make before
+    /// (the module doc, "Straight fills").
+    Lacks,
 }
 
 /// Makes the memory of `buffer`, a cache's, for `made_for`, where it was made deferred and its
@@ -6176,7 +6194,7 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Whether the block at `block`'s cache's buffer lacks the pages as a command names it, its
-    /// memory not made ([`Caches::memory_of`]): counted, for the make's zeros it reads
+    /// memory not made ([`Caches::memory_of`]): counted, for the command dropped
     /// ([`shapes::LACKING_NAMED`]).
     fn named_lacking(&mut self, block: u64) -> bool {
         let lacking = self.lacks(block);
@@ -9197,20 +9215,22 @@ impl<P: Platform> Caches<P> {
 
     /// Makes the memory of `buffer`, the buffer of the block at `block`'s cache itself, that a
     /// command buffer's walk names (`super::GraphicsDecoder::require_buffer`), where it is not
-    /// made yet (the module doc, "Deferred memory"): whether it holds its memory, `false` where
-    /// the platform refused it.
+    /// made yet (the module doc, "Deferred memory"): whether it holds its memory
+    /// ([`MemoryOf::Made`]), the platform refused it ([`MemoryOf::Refused`]), or it lacks the
+    /// pages, which nothing can copy into it before the command ([`MemoryOf::Lacks`]).
     ///
     /// A buffer whose memory is not made may lack the pages, which a fill copied into its shapes
     /// alone (the module doc, "Straight fills"), where no begin readied it: the begin of a buffer
     /// whose video ops name it makes its memory and has it take the pages
     /// ([`Reach::named`]), and a texture made over it has it take them as it is made
-    /// ([`Self::texture_over`]). The command then reads the zeros of the make, not the pages;
-    /// the buffer still lacks them, and the next copy through it takes them, over anything the
-    /// command wrote. Counted ([`shapes::LACKING_NAMED`], [`CacheCounts::lacking_named`]), its
-    /// first logged. The bundle never names such a buffer: its id goes out only in
-    /// `TEXTURE_FROM_IOSURFACE` creates, and `RgfxTexture.buffer` is nil for an IOSurface
-    /// texture, so no render, compute or blit op of the guest's names it.
-    pub(crate) fn memory_of(&self, block: Option<u64>, buffer: &P::Buffer) -> bool {
+    /// ([`Self::texture_over`]). Any other command that names it is met inside its encoder, where
+    /// no copy can go before it: it would read the zeros of the memory's make, not the pages. Its
+    /// memory is left unmade, the command dropped and its command buffer failed with Metal's
+    /// internal error by the caller, counted ([`shapes::LACKING_NAMED`],
+    /// [`CacheCounts::lacking_named`]), its first logged. The bundle never names such a buffer:
+    /// its id goes out only in `TEXTURE_FROM_IOSURFACE` creates, and `RgfxTexture.buffer` is nil
+    /// for an IOSurface texture, so no render, compute or blit op of the guest's names it.
+    pub(crate) fn memory_of(&self, block: Option<u64>, buffer: &P::Buffer) -> MemoryOf {
         if !buffer.memory_made()
             && let Some(block) = block
             && self.lock().named_lacking(block)
@@ -9220,13 +9240,17 @@ impl<P: Platform> Caches<P> {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = shapes::LACKING_NAMED;
                     "a command names the buffer of the IOSurface block at {block:#x}'s device \
-                     cache, which lacks the pages its shapes took, and reads the zeros of its \
-                     memory's make ({}; the rest are counted)",
+                     cache, which lacks the pages its shapes took: the command is dropped, and \
+                     its command buffer fails with the internal error ({}; the rest are counted)",
                     shapes::LACKING_NAMED
                 );
             }
+            return MemoryOf::Lacks;
         }
-        memory_of::<P>(buffer, MemoryFor::Command)
+        match memory_of::<P>(buffer, MemoryFor::Command) {
+            true => MemoryOf::Made,
+            false => MemoryOf::Refused,
+        }
     }
 
     /// A texture is about to be made over the buffer of the block at `block`'s cache itself: a

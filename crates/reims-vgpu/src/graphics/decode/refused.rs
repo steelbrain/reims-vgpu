@@ -129,8 +129,24 @@ pub(crate) fn out_of_memory(obj_id: u64) -> Raise {
     ))
 }
 
+/// The raise of a resolver that met `obj_id`, a buffer over a device cache's buffer itself that
+/// lacks its surface's pages, with no begin of its command buffer having readied it (the cache's
+/// module doc, "Straight fills"): the op that named it is dropped as for a refused object's
+/// ([`is_refused`]), as it would read the zeros of the buffer's memory's make, and the command
+/// buffer fails with Metal's internal error at its commit
+/// ([`super::GraphicsDecoder::require_buffer`]).
+#[cold]
+#[inline(never)]
+pub(crate) fn lacking_pages(obj_id: u64) -> Raise {
+    Raise::foreign(SITE).with_detail(format_args!(
+        "an op named object {obj_id:#x}, over a device cache's buffer that lacks its surface's \
+         pages"
+    ))
+}
+
 /// Whether `raise` is a resolver's of an object whose create the host refused ([`reference()`]),
-/// or of a cache's buffer refused its memory ([`out_of_memory()`]).
+/// or of a cache's buffer refused its memory ([`out_of_memory()`]) or lacking its pages
+/// ([`lacking_pages()`]).
 pub(crate) fn is_refused(raise: &Raise) -> bool {
     raise.origin() == Origin::Boundary(SITE)
 }

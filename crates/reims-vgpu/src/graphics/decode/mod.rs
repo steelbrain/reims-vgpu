@@ -273,7 +273,7 @@ pub(crate) use sequencer::Ticket;
 pub(crate) use surface_cache::LARGEST as surface_cache_largest;
 pub(crate) use surface_cache::shapes::ShapesLive;
 pub(crate) use surface_cache::{CacheLive, CachesLive, FillHook, FillWait};
-use surface_cache::{Caches, Failure};
+use surface_cache::{Caches, Failure, MemoryOf};
 pub(crate) use tables::TableCounts;
 use tables::{BytesKeep, Context, Entry, GuestBytes, LaidUse, QueueCounts, View};
 
@@ -2428,7 +2428,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                      the buffer ({} shapes, {} MiB, in {} copies, {} rows split at a piece's \
                      end); {} buffers took the pages after one, before a copy through them ({} \
                      MiB), {} of them for a texture over the buffer or a video op; {} commands \
-                     named a buffer that lacked them, reading zeros",
+                     named a buffer that lacked them, dropped",
                     d.straight, sh.straight_fills, sh.straight_bytes >> 20, sh.straight_copies,
                     sh.straight_split_rows, d.buffer_refills, d.buffer_refilled_bytes >> 20,
                     d.buffer_refills_named, d.lacking_named
@@ -7844,15 +7844,27 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Makes the memory of `buffer`, the buffer `id` names, whose entry is `entry`, where it is a
     /// device cache's buffer itself ([`Entry::over_cache`]) whose memory is not made yet (the
     /// cache's module doc, "Deferred memory"): where the platform refuses it, the raise is
-    /// [`refused::out_of_memory`]'s, which drops the op, and the command buffer fails
-    /// ([`Self::failed`]).
+    /// [`refused::out_of_memory`]'s, which drops the op, and the command buffer fails with
+    /// Metal's out-of-memory error ([`Self::failed`]); where the buffer lacks its surface's pages,
+    /// which no copy can bring before the op (the cache's module doc, "Straight fills"),
+    /// [`refused::lacking_pages`]'s, which drops it too, and the command buffer fails with
+    /// Metal's internal error.
     fn cache_memory(&self, id: u64, entry: &Entry<P>, buffer: &P::Buffer) -> RaiseResult<()> {
-        let block = entry.span.map(|(block, _)| block);
-        if !entry.over_cache || self.surface_caches.memory_of(block, buffer) {
+        if !entry.over_cache {
             return Ok(());
         }
-        self.fail(Failure::OutOfMemory);
-        Err(refused::out_of_memory(id))
+        let block = entry.span.map(|(block, _)| block);
+        match self.surface_caches.memory_of(block, buffer) {
+            MemoryOf::Made => Ok(()),
+            MemoryOf::Refused => {
+                self.fail(Failure::OutOfMemory);
+                Err(refused::out_of_memory(id))
+            }
+            MemoryOf::Lacks => {
+                self.fail(Failure::Internal);
+                Err(refused::lacking_pages(id))
+            }
+        }
     }
 
     /// The command buffer being walked fails at its commit as `failure` says, or as it failed

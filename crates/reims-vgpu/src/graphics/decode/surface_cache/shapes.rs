@@ -269,7 +269,8 @@ pub(crate) const UNPLACED_ZEROS: &str = "rt-shape-unplaced-zeros";
 
 /// The counts' code of a command that named a cache's buffer that lacked the pages its shapes
 /// took straight from them, with no begin having readied it (`SurfaceCaches`' module doc,
-/// "Straight fills"): it reads the zeros of the buffer's memory's make, not the pages
+/// "Straight fills"): it is dropped, and its command buffer fails with Metal's internal error,
+/// as it would read the zeros of the buffer's memory's make, not the pages
 /// (`Caches::memory_of`). The bundle never names such a buffer.
 pub(crate) const LACKING_NAMED: &str = "rt-shape-lacking-named";
 

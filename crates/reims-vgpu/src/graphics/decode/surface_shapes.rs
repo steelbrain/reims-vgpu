@@ -581,7 +581,10 @@ mod tests {
     fn buffer_made(r: &Rig) {
         let caches = r.dec.caches();
         let buffer = caches.buffer(BLOCK).unwrap();
-        assert!(r.dec.surface_caches.memory_of(None, buffer));
+        assert_eq!(
+            r.dec.surface_caches.memory_of(None, buffer),
+            surface_cache::MemoryOf::Made
+        );
     }
 
     /// Texture `obj_id` over buffer 10, of `format` and `size`.
@@ -1873,7 +1876,10 @@ mod tests {
         );
         assert_eq!(once, (0, 2 * page, 0), "the download's");
 
-        let mut r = shaped();
+        // A deferred block's cache, whose pages are not named, lacks none: the guest's blit that
+        // names its buffer makes its memory (one that lacks the pages is dropped instead,
+        // [`a_command_naming_a_buffer_that_lacks_the_pages_is_dropped_and_fails_its_buffer`]).
+        let (mut r, _) = placing_deferred();
         texture_image(&mut r, 21, 80, (32, 8));
         write_from(&mut r, 0x100, 21, (32, 8), 10);
         r.p.world().complete_all(CompleteOn::Caller);
@@ -2186,16 +2192,19 @@ mod tests {
     }
 
     /// A command that names a cache's buffer while it lacks the pages its shapes took, its
-    /// memory not made, reads the zeros of the memory's make, which the command's use makes:
-    /// nothing copies the pages into it first. It is counted (`rt-shape-lacking-named`), as the
-    /// guest's bundle names no cache's buffer in a command; the buffer lacks the pages still, so
-    /// the next copy through it, a download's, takes them first, over what the command wrote
+    /// memory not made, is dropped, where it read the zeros of the memory's make before: nothing
+    /// can copy the pages into the buffer ahead of it inside its encoder. Its command buffer fails
+    /// with Metal's internal error, and the buffer's memory stays unmade. It is counted
+    /// (`rt-shape-lacking-named`), as the guest's bundle names no cache's buffer in a command;
+    /// the buffer lacks the pages still, so the next copy through it, a download's, takes them
+    /// first
     #[test]
-    fn a_command_naming_a_buffer_that_lacks_the_pages_reads_its_makes_zeros() {
+    fn a_command_naming_a_buffer_that_lacks_the_pages_is_dropped_and_fails_its_buffer() {
+        use reims_vgpu_vulkan::core::testkit::impls::command::{FAIL_INTERNAL, FAIL_OUT_OF_MEMORY};
         use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
         let mut r = shaped();
         let (cache, pages) = (cache_id(&r), pages_id(&r));
-        let image = texture_image(&mut r, 21, 80, (32, 8));
+        texture_image(&mut r, 21, 80, (32, 8));
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
         r.p.world().complete_all(CompleteOn::Caller);
         assert_eq!(r.p.call_log().count(MAKE_MEMORY), 0, "filled straight");
@@ -2204,17 +2213,18 @@ mod tests {
         write_from(&mut r, 0x101, 21, (32, 8), 10);
         r.p.world().complete_all(CompleteOn::Caller);
         let calls = r.p.call_log().since(mark);
-        assert_eq!(r.p.call_log().count(MAKE_MEMORY), 1, "the command's");
-        assert!(
-            copies(&calls).is_empty(),
-            "nothing into it: the make's zeros"
+        assert_eq!(
+            r.p.call_log().count(MAKE_MEMORY),
+            0,
+            "no memory made for it"
         );
         let id = |a: &Arg| a.as_obj().map_or(0, |o| o.0);
-        let read = (calls.iter()).position(|c| c.sel == FILL && id(&c.args[0]) == cache);
         assert!(
-            read.is_some_and(|at| first(&calls, MAKE_MEMORY) < at),
-            "read after its make"
+            !(calls.iter()).any(|c| c.sel == FILL && id(&c.args[0]) == cache),
+            "the command dropped"
         );
+        let failed = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
+        assert_eq!((failed(FAIL_INTERNAL), failed(FAIL_OUT_OF_MEMORY)), (1, 0));
         assert_eq!(r.dec.caches().counts().lacking_named, 1);
         assert_eq!(counted(shapes::LACKING_NAMED) - was, 1);
 
@@ -2226,7 +2236,6 @@ mod tests {
             [(pages, cache), (cache, pages)],
             "the pages first"
         );
-        assert_eq!(written_back(&calls), [(image, cache, 0)]);
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(downloaded.load(Ordering::SeqCst));
         assert_eq!(r.dec.caches().counts().buffer_refills, 1);
@@ -4044,9 +4053,9 @@ mod tests {
     /// itself (here a blit from buffer 10, the buffer over the surface's pages) makes the next
     /// staged download move all of the surface's bytes, as the walk cannot tell what it wrote
     /// there; the one after, nothing but a shape written since, moves that shape's alone. The
-    /// buffer holds its memory from before the first fill here ([`buffer_made`]): one that lacks
-    /// the pages takes them at the next copy through it, over what the command wrote
-    /// ([`a_command_naming_a_buffer_that_lacks_the_pages_reads_its_makes_zeros`])
+    /// buffer holds its memory from before the first fill here ([`buffer_made`]): a command that
+    /// names one that lacks the pages is dropped
+    /// ([`a_command_naming_a_buffer_that_lacks_the_pages_is_dropped_and_fails_its_buffer`])
     #[test]
     fn a_writer_over_the_caches_buffer_makes_the_download_whole() {
         let mut r = shaped_staged();
