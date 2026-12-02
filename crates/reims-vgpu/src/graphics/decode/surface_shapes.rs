@@ -2680,6 +2680,141 @@ mod tests {
         assert_eq!((counts.unseen_taken, counts.unseen), (0, 1));
     }
 
+    /// Texture [`texture`] `obj_id` of `size` in `Depth32Float`, which takes no shape: it lies over
+    /// the cache's buffer itself (`shapes`, "Textures over the buffer").
+    fn over_buffer(r: &mut Rig, obj_id: u64, size: (u32, u32)) {
+        let before = r.dec.caches().counts().shapes.unshaped;
+        texture(r, obj_id, 252, size);
+        assert_eq!(r.dec.caches().counts().shapes.unshaped, before + 1);
+    }
+
+    /// While a texture over the cache's buffer itself lives, a write through a shape goes into
+    /// the buffer whole at the end of its encoder, after the writers' fence, with no other shape
+    /// of its plane to take it, so the next encoder reads it through that texture, as the Macs'
+    /// next encoders read a write made through another texture over the same memory (Q37);
+    /// counted. Once the texture is gone the write stays in the shape
+    #[test]
+    fn a_shapes_write_reaches_a_texture_over_the_buffer_at_its_encoders_end() {
+        let mut r = shaped();
+        let cache = cache_id(&r);
+        let a = texture_image(&mut r, 21, 80, (32, 8));
+        over_buffer(&mut r, 30, (32, 8));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        write(&mut r, 0x101, 21, (16, 4));
+        let calls = r.p.call_log().since(mark);
+        let (out, into) = overlaps(&calls, &[a]);
+        assert_eq!(out, [(a, texels(32, 8))], "the shape's whole extent");
+        assert!(into.is_empty());
+        assert_eq!(written_back(&calls), [(a, cache, 0)]);
+        let update = first(&calls, "updateFence:");
+        let wait = first(&calls, "waitForFence:");
+        assert!(update < wait && wait < first(&calls, TO_BUFFER));
+        assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 1);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        destroy(&mut r, 30);
+        let mark = r.p.call_log().mark();
+        write(&mut r, 0x102, 21, (16, 4));
+        let calls = r.p.call_log().since(mark);
+        assert!(
+            overlaps(&calls, &[a]).0.is_empty(),
+            "no texture over the buffer"
+        );
+        assert_eq!(r.dec.caches().counts().shapes.unshaped_out, 1);
+    }
+
+    /// While a texture over the cache's buffer itself lives, a command buffer that uses the cache
+    /// has the dirty shapes copied into the buffer before it runs, as a video one does, so its
+    /// reads through that texture see their writes: here a write no encoder's end copied, one the
+    /// walk did not see, taken as the block's one storage shape's
+    #[test]
+    fn a_dirty_shape_goes_into_the_buffer_before_a_buffer_a_texture_lies_over() {
+        let mut r = shaped();
+        let cache = cache_id(&r);
+        let a = texture_as_image(&mut r, 21, 80, (32, 8), 0x2);
+        over_buffer(&mut r, 30, (32, 8));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        writes_unseen(&mut r);
+        assert_eq!(r.dec.caches().counts().shapes.unseen_taken, 1);
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(a, cache, 0)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        // Clean now: the next command buffer copies nothing.
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x103, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        assert!(written_back(&calls).is_empty());
+    }
+
+    /// A write through a texture over the cache's buffer itself reaches the shapes over the bytes
+    /// it covers at the end of its encoder, after the writers' fence: each a guest texture
+    /// references takes the buffer's bytes there, counted, and an unreferenced one that holds no
+    /// write of its own goes, so the next encoder reads the write through any texture over the
+    /// plane (Q37). An encoder that only reads through it copies nothing
+    #[test]
+    fn a_write_through_a_texture_over_the_buffer_reaches_the_shapes_at_its_encoders_end() {
+        let mut r = shaped();
+        let cache = cache_id(&r);
+        let a = texture_image(&mut r, 21, 80, (32, 8));
+        let gone = texture_image(&mut r, 22, 80, (16, 4));
+        over_buffer(&mut r, 30, (32, 8));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        destroy(&mut r, 22);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        write(&mut r, 0x101, 30, (32, 8));
+        let calls = r.p.call_log().since(mark);
+        let filled: Vec<_> = (fills(&calls).into_iter())
+            .filter(|f| [a, gone].contains(&f.2))
+            .collect();
+        assert_eq!(filled, [(cache, 0, a)]);
+        let update = first(&calls, "updateFence:");
+        let wait = first(&calls, "waitForFence:");
+        let into_a = (calls.iter())
+            .position(|c| c.sel == FILL && c.args[5].as_obj().is_some_and(|o| o.0 == a))
+            .unwrap();
+        assert!(update < wait && wait < into_a);
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.unshaped_in, counts.overlap_dropped), (1, 1));
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        // A read through it: a copy out of it into the source buffer.
+        let mark = r.p.call_log().mark();
+        blit_with(&mut r, 0x102, false, read_op(30, (32, 8)));
+        let calls = r.p.call_log().since(mark);
+        assert!(fills(&calls).iter().all(|f| f.2 != a));
+        assert_eq!(r.dec.caches().counts().shapes.unshaped_in, 1);
+    }
+
+    /// A blit op that copies texture `obj_id` of `size` into buffer [`SOURCE`].
+    fn read_op(obj_id: u64, size: (u32, u32)) -> (u16, Vec<u8>) {
+        use reims_vgpu_graphics::ops::blit::{
+            RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, RgfxBlitOpCopyTextureToBuffer,
+        };
+        use zerocopy::IntoBytes as _;
+        let (width, height) = (u64::from(size.0), u64::from(size.1));
+        let m = RgfxBlitOpCopyTextureToBuffer {
+            source_texture_obj_id: obj_id,
+            destination_buffer_obj_id: SOURCE,
+            destination_bytes_per_row: width * 4,
+            destination_bytes_per_image: width * height * 4,
+            source_size_width: width,
+            source_size_height: height,
+            source_size_depth: 1,
+            ..RgfxBlitOpCopyTextureToBuffer::default()
+        };
+        (RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, m.as_bytes().to_vec())
+    }
+
     /// A command buffer whose work is video alone reads and writes the buffer, not the shapes'
     /// images: a dirty shape is copied into the buffer before it runs, and after it, where it may
     /// write the cache, every shape owes a fill, which the next command buffer that names the

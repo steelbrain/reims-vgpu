@@ -3380,6 +3380,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.over_caches.borrow_mut().clear();
         self.failed.set(Failure::None);
         self.encoder_shapes.borrow_mut().clear();
+        self.encoder_unshaped.borrow_mut().clear();
         self.slot_shapes.borrow_mut().clear();
         self.slot_pipeline.set(0);
         self.firsts.set((0, 0));
@@ -3950,11 +3951,13 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// The writers' fence ([`super::surface_cache::Caches::writes_fence`]) where the encoder being
     /// walked noted a use that may write a laid-out cache or its wide home ([`Self::note_laid`]),
-    /// or a shape whose plane has another ([`Self::note_shape`]), for it to update as it ends;
-    /// `None` where it noted none.
+    /// a shape whose plane has another or whose cache a texture over its buffer lies over
+    /// ([`Self::note_shape`]), or such a texture ([`Self::note_unshaped`]), for it to update as it
+    /// ends; `None` where it noted none.
     fn laid_writes_fence(&self, cb: &P::CommandBuffer) -> RaiseResult<Option<P::Fence>> {
         if !self.laid_uses.borrow().iter().any(|u| u.writes)
             && !(self.surface_caches).shares_plane(&self.encoder_shapes.borrow())
+            && self.encoder_unshaped.borrow().is_empty()
         {
             return Ok(None);
         }
@@ -4071,17 +4074,20 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// In the per-shape form, the encoder just ended in `cb` may have written the shapes its uses
-    /// noted ([`Self::note_shape`]): each other shape of their planes takes the write in `cb`
-    /// before the next encoder ([`super::surface_cache::Caches::reconcile_shapes`]), so it reads
-    /// the write through any texture over the plane, as the Macs' next encoders read it
+    /// noted ([`Self::note_shape`]), and the caches' buffers through the textures over them its
+    /// uses noted ([`Self::note_unshaped`]): each other shape of their planes takes the write in
+    /// `cb` before the next encoder ([`super::surface_cache::Caches::reconcile_shapes`]), and a
+    /// buffer a texture lies over takes the shapes' writes and gives the shapes its own, so it
+    /// reads the write through any texture over the plane, as the Macs' next encoders read it
     /// (docs/graphics-kext/dgpu-oracle.md, Q37).
     fn reconcile_shapes(&self, cb: &P::CommandBuffer) -> RaiseResult<()> {
         self.slots_end();
         let written = std::mem::take(&mut *self.encoder_shapes.borrow_mut());
-        if written.is_empty() {
+        let over = std::mem::take(&mut *self.encoder_unshaped.borrow_mut());
+        if written.is_empty() && over.is_empty() {
             return Ok(());
         }
-        self.fail(self.surface_caches.reconcile_shapes(cb, &written)?);
+        self.fail(self.surface_caches.reconcile_shapes(cb, &written, &over)?);
         Ok(())
     }
 

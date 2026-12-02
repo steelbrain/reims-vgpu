@@ -1525,6 +1525,11 @@ pub struct GraphicsDecoder<P: Platform> {
     /// and once, in the order the walk last noted them ([`Self::note_shape`]): at the encoder's
     /// end each other shape of their planes takes their write ([`Self::reconcile_shapes`]).
     encoder_shapes: RefCell<Vec<(u64, surface_cache::shapes::ShapeRef)>>,
+    /// In the per-shape form, the bytes of device caches' buffers, each by its block and once,
+    /// that the encoder being walked may write through textures over the buffers themselves
+    /// ([`Self::note_unshaped`]): at the encoder's end the shapes over them take the write
+    /// ([`Self::reconcile_shapes`]).
+    encoder_unshaped: RefCell<Vec<(u64, std::ops::Range<u64>)>>,
     /// In the per-shape form, the views of shapes' images bound at slots of the encoder being
     /// walked that their usage lets a shader write, each by its slot, while no pipeline bound
     /// with them may write the slot ([`Self::note_slot_shape`]); and the pipeline the encoder
@@ -1771,6 +1776,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             over_caches: RefCell::new(Vec::new()),
             failed: Cell::new(Failure::None),
             encoder_shapes: RefCell::new(Vec::new()),
+            encoder_unshaped: RefCell::new(Vec::new()),
             slot_shapes: RefCell::new(Vec::new()),
             slot_pipeline: Cell::new(0),
             laid_blit: Cell::new(false),
@@ -2422,7 +2428,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                      after a video write; {} unreferenced dropped ({} MiB), {} of them unused \
                      for {} s ({} MiB); {} binds written as their usage says, {} read as their \
                      slots say; {} textures over the buffer instead ({} \
-                     images and {} views refused); {} caches kept past the budget; {} blocks \
+                     images and {} views refused); {} shapes' writes copied into a buffer a \
+                     texture lies over, {} shapes that took a write made through one; {} caches \
+                     kept past the budget; {} blocks \
                      refused uncached; {} made beside a shape of the other kind, {} copies \
                      between the kinds ({} MiB); {} textures over a plain shape in another format \
                      given the storage shape, {} over a plain shape asking PixelFormatView, {} \
@@ -2435,7 +2443,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     sh.unseen, sh.unseen_taken, sh.video_owed, sh.dropped, sh.dropped_bytes >> 20, sh.aged,
                     surface_cache::shapes::UNREFERENCED_FOR.as_secs(), sh.aged_bytes >> 20,
                     sh.usage_writes, sh.slot_reads, sh.unshaped,
-                    sh.images_refused, sh.views_refused, sh.past_budget, sh.uncached_refused,
+                    sh.images_refused, sh.views_refused, sh.unshaped_out, sh.unshaped_in,
+                    sh.past_budget, sh.uncached_refused,
                     sh.order_case, sh.order_copies, sh.order_bytes >> 20, sh.format_storage,
                     sh.plain_format_views, sh.drawn_format_storage, sh.pages_copied
                 );
@@ -5150,13 +5159,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let span = self.span_of(m.buffer_obj_id);
                 // Over a cache's buffer, the texture writes the buffer itself.
                 let over_cache = self.over_cache_of(m.buffer_obj_id);
+                let len = texture_bytes(&m.desc, m.bytes_per_row, None);
                 if made.is_some() {
-                    let len = texture_bytes(&m.desc, m.bytes_per_row, None);
                     self.note_read_only_texture(span, m.buffer_obj_id, (m.offset, len), &m.desc);
                 }
                 match made {
                     Some(texture) => {
-                        let entry = Entry::of(ObjHandle::Texture(texture)).over(span);
+                        let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
+                        entry.unshaped =
+                            self.unshaped_hold(over_cache, span, &m.desc, m.offset, len);
                         self.store(m.obj_id, entry.over_cache(over_cache));
                         Ok(Ok(()))
                     }
@@ -5205,13 +5216,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let span = self.span_of(m.buffer_obj_id);
                 // Over a cache's buffer, the texture writes the buffer itself.
                 let over_cache = self.over_cache_of(m.buffer_obj_id);
+                let len = texture_bytes(&m.desc, m.bytes_per_row, Some(m.bytes_per_image));
                 if made.is_some() {
-                    let len = texture_bytes(&m.desc, m.bytes_per_row, Some(m.bytes_per_image));
                     self.note_read_only_texture(span, m.buffer_obj_id, (m.offset, len), &m.desc);
                 }
                 match made {
                     Some(texture) => {
-                        let entry = Entry::of(ObjHandle::Texture(texture)).over(span);
+                        let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
+                        entry.unshaped =
+                            self.unshaped_hold(over_cache, span, &m.desc, m.offset, len);
                         self.store(m.obj_id, entry.over_cache(over_cache));
                         Ok(Ok(()))
                     }
@@ -5414,6 +5427,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                         // One that is no view of a shape's image lies over the buffer, or the
                         // wide home its writes are copied into the buffer from.
                         entry.over_cache = shape.is_none() && self.over_cache_of(m.buffer_obj_id);
+                        entry.unshaped = self.unshaped_hold(
+                            entry.over_cache,
+                            span,
+                            &m.desc,
+                            at.0,
+                            at.1.saturating_mul(u64::from(m.desc.height)),
+                        );
                         entry.laid_use = laid_use;
                         entry.shape = shape;
                         entry.over_view = matches!(wide, Some((_, true)));
@@ -5784,6 +5804,26 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ([`Entry::over_cache`]).
     pub(super) fn over_cache_of(&self, obj_id: u64) -> bool {
         self.entry(obj_id).is_some_and(|e| e.over_cache)
+    }
+
+    /// In the per-shape form, the hold on its cache of a texture `desc` describes made over a
+    /// device cache's buffer itself (`over_cache`, the buffer's `span`), covering the `length`
+    /// bytes of the buffer at `offset` ([`surface_cache::Unshaped`]): while it lives, the buffer is
+    /// kept as current as the shapes. `None` for any other texture, and in the default form.
+    fn unshaped_hold(
+        &self,
+        over_cache: bool,
+        span: Option<(u64, u64)>,
+        desc: &RgfxTextureDescriptor,
+        offset: u64,
+        length: u64,
+    ) -> Option<surface_cache::Unshaped> {
+        let (true, Some((block, _))) = (over_cache, span) else {
+            return None;
+        };
+        let writes = desc.usage == 0 || u64::from(desc.usage) & TEXTURE_USAGE_WRITES != 0;
+        let bytes = offset..offset.saturating_add(length);
+        self.surface_caches.unshaped(block, writes, bytes)
     }
 
     /// A texture is about to be made over the buffer `obj_id` names: where that is a device
@@ -7707,6 +7747,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     self.note_shape(used, false);
                 }
                 self.note_over_cache(entry);
+                self.note_unshaped(entry, false);
                 Ok(h)
             }
             Some(Entry {
@@ -7753,6 +7794,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
                 self.note_slot_shape((stage, index), shape.as_ref());
                 self.note_over_cache(entry);
+                self.note_unshaped(entry, false);
                 Ok(Some(h))
             }
             Some(Entry {
@@ -7893,6 +7935,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             self.note_shape(used, true);
         }
         self.note_over_cache(entry);
+        self.note_unshaped(entry, true);
     }
 
     /// The video plane image the texture `id` names is a view of, where it is one (its shape a
@@ -8027,6 +8070,25 @@ impl<P: Platform> GraphicsDecoder<P> {
             encoder.push(again);
         } else {
             encoder.push((used.block, used.reference.clone_ref()));
+        }
+    }
+
+    /// In the per-shape form, notes the use of a texture over a device cache's buffer itself,
+    /// `entry` ([`Entry::unshaped`]), by the encoder being walked where it may write the buffer:
+    /// `written` (a blit's destination, a render pass's attachment) or, outside a blit encoder,
+    /// where the texture's usage lets a shader write it. Its bytes are noted once, for the
+    /// encoder's end to copy into the shapes over them ([`Self::reconcile_shapes`]).
+    fn note_unshaped(&self, entry: &Entry<P>, written: bool) {
+        let Some(u) = &entry.unshaped else {
+            return;
+        };
+        if !(written || (u.writes && !self.laid_blit.get())) {
+            return;
+        }
+        let noted = (u.block, u.span.clone());
+        let mut encoder = self.encoder_unshaped.borrow_mut();
+        if !encoder.contains(&noted) {
+            encoder.push(noted);
         }
     }
 

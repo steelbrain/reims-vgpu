@@ -798,6 +798,31 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// made copied the pages into the shapes' images alone (the module doc, "Straight fills").
     /// A copy through the buffer fills it from the pages first ([`refill`]), which ends it.
     lacks: bool,
+    /// In the per-shape form, what the guest's textures that lie over the buffer itself hold
+    /// ([`Unshaped`]): while one lives, the buffer is kept as current as the shapes (the module
+    /// doc of [`shapes`], "Textures over the buffer").
+    unshaped: Arc<()>,
+}
+
+impl<P: Platform> SurfaceCache<P> {
+    /// Whether a guest texture that lies over the buffer itself lives ([`Unshaped`]).
+    fn unshaped_live(&self) -> bool {
+        Arc::strong_count(&self.unshaped) > 1
+    }
+}
+
+/// A guest texture, or a view of one, that lies over a device cache's buffer itself in the
+/// per-shape form, not over a shape's image (one that took no shape, or one made over the buffer):
+/// its hold on the cache, which counts it live while its entry lives
+/// ([`SurfaceCache::unshaped_live`]), the block, whether its usage lets a shader write it, and the
+/// bytes of the buffer it covers.
+#[derive(Clone)]
+pub(crate) struct Unshaped {
+    pub(crate) block: u64,
+    pub(crate) writes: bool,
+    pub(crate) span: std::ops::Range<u64>,
+    #[allow(dead_code)] // held for its count alone
+    live: Arc<()>,
 }
 
 /// A cache's buffer's memory as the caches' budget counts it ([`SurfaceCache::held`]): a buffer
@@ -3540,6 +3565,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 shadow: ShapeTable::default(),
                 memory,
                 lacks: false,
+                unshaped: Arc::default(),
             },
         );
         let pages = Pages {
@@ -3810,6 +3836,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 shadow: ShapeTable::default(),
                 memory,
                 lacks: false,
+                unshaped: Arc::default(),
             },
         );
         if carries {
@@ -4451,6 +4478,12 @@ impl<P: Platform> SurfaceCaches<P> {
             || !self.dirty_since(block).is_empty()
     }
 
+    /// Whether a guest texture over the block at `block`'s cache's buffer itself lives
+    /// ([`SurfaceCache::unshaped_live`]).
+    fn unshaped_live(&self, block: u64) -> bool {
+        (self.by_block.get(&block)).is_some_and(|cache| cache.unshaped_live())
+    }
+
     /// Whether a command buffer whose decodes write the block at `block`'s surface whole
     /// (`decoded`) writes it into its cache's surface ([`exported::decodes_into`]).
     fn decodes_into_surface(&self, block: u64, decoded: Option<&[PagesPlane; 2]>) -> bool {
@@ -4530,7 +4563,9 @@ impl<P: Platform> SurfaceCaches<P> {
     /// make ([`Self::take_decoded`]): the use reads nothing of the cache, which the picture
     /// lands over. Where the buffer's work is `video` alone, which reads and writes the buffer,
     /// not the shapes' images, a shape's write the buffer lacks is copied into it first, as a
-    /// shape's fill copies it ([`Self::writes_back_first`]). Where the buffer's video ops read or
+    /// shape's fill copies it ([`Self::writes_back_first`]); and so it is where a guest texture
+    /// over the cache's buffer itself lives ([`SurfaceCache::unshaped_live`]), which the buffer's
+    /// work may read it through. Where the buffer's video ops read or
     /// write the cache's buffer (`named`, [`Reach::named`]) and it lacks the pages, it takes them
     /// first, as a fill of the shapes makes it take them (the module doc, "Straight fills").
     fn before_one(
@@ -4578,6 +4613,7 @@ impl<P: Platform> SurfaceCaches<P> {
             || (video
                 && !self.decodes_into_surface(block, decoded)
                 && self.writes_back_first(block))
+            || (self.unshaped_live(block) && self.writes_back_first(block))
             || takes_pages
         {
             self.counts.buffer_refills_named += u64::from(takes_pages);
@@ -4806,11 +4842,15 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Whether [`Self::reconcile_shapes`] of the shapes `written` of the block at `block`'s cache
     /// copies a write through the cache's buffer: another shape of a written one's plane takes
-    /// it.
+    /// it, or a guest texture over the buffer itself lives, which reads it there, or the encoder
+    /// may have written the buffer through one.
     fn reconciles_through_buffer(&self, block: u64, written: &[u64]) -> bool {
         let Some(cache) = self.by_block.get(&block) else {
             return false;
         };
+        if cache.unshaped_live() {
+            return true;
+        }
         let since = self.dirty_since(block);
         written.iter().any(|&id| {
             let Some(key) = cache.shapes.iter().find(|s| s.id() == id).map(|s| s.key) else {
@@ -4827,12 +4867,16 @@ impl<P: Platform> SurfaceCaches<P> {
     /// Whether a shape of `written`, each by its block, shares its plane with another shape of
     /// its cache that takes its write at the end of the encoder (rule 1,
     /// [`Self::reconcile_shapes`]): one a guest texture references or that holds a write of its
-    /// own, as `dirty_since` names one too.
+    /// own, as `dirty_since` names one too; or lies in a cache whose buffer takes it, as a guest
+    /// texture over the buffer itself lives ([`SurfaceCache::unshaped_live`]).
     fn shares_plane(&self, written: &[(u64, shapes::ShapeRef)]) -> bool {
         written.iter().any(|(block, shape)| {
             let Some(cache) = self.by_block.get(block) else {
                 return false;
             };
+            if cache.unshaped_live() {
+                return true;
+            }
             let id = shape.id();
             let Some(key) = cache.shapes.iter().find(|s| s.id() == id).map(|s| s.key) else {
                 return false;
@@ -4854,19 +4898,29 @@ impl<P: Platform> SurfaceCaches<P> {
     /// memory (docs/graphics-kext/dgpu-oracle.md, Q37); an unreferenced one that holds no write
     /// of its own (not dirty, and marked dirty by no command buffer behind a deferred copy) is
     /// dropped instead. An encoder that may have written two shapes of one plane is refused
-    /// ([`shapes::UNORDERED_WRITES`]), and the one noted last is taken as the plane's write. What
-    /// goes, for the caller to let go of with the lock let go of.
+    /// ([`shapes::UNORDERED_WRITES`]), and the one noted last is taken as the plane's write.
+    ///
+    /// While a guest texture over the cache's buffer itself lives
+    /// ([`SurfaceCache::unshaped_live`]), each written shape's whole extent goes into the buffer
+    /// too, counted ([`shapes::ShapeCounts::unshaped_out`]), so the encoders after it read the
+    /// write through that texture. Where the encoder may have written the buffer through one,
+    /// over the bytes `over`, the shapes those bytes overlap take them from the buffer after the
+    /// copies above, each that a guest texture references or that holds a write of its own,
+    /// counted ([`shapes::ShapeCounts::unshaped_in`]); the others are dropped (the module doc of
+    /// [`shapes`], "Textures over the buffer"). What goes, for the caller to let go of with the
+    /// lock let go of.
     fn reconcile_shapes(
         &mut self,
         cb: &P::CommandBuffer,
         block: u64,
-        written: &[u64],
+        (written, over): (&[u64], &[std::ops::Range<u64>]),
         failed: &mut Failure,
     ) -> RaiseResult<Vec<P::Texture>> {
         let since = self.dirty_since(block);
         let Some(cache) = self.by_block.get_mut(&block) else {
             return Ok(Vec::new());
         };
+        let to_buffer = cache.unshaped_live();
         let keys: Vec<(u64, ShapeKey)> = (written.iter())
             .filter_map(|&id| Some((id, cache.shapes.iter().find(|s| s.id() == id)?.key)))
             .collect();
@@ -4904,24 +4958,29 @@ impl<P: Platform> SurfaceCaches<P> {
                 })
                 .collect();
             let into: Vec<u64> = (others.iter()).filter(|o| o.1).map(|o| o.0).collect();
-            // The source's overlap goes into the buffer on the way: within its extent. Where the
-            // platform refuses the buffer's memory, no copy is made, and `failed` fails the
-            // command buffer with OutOfMemory (the module doc, "Deferred memory"); where it
-            // refuses a command of the copy, with the internal error ("Refused copies").
-            if !into.is_empty() && !cache.copy_through(MemoryFor::Reconcile) {
+            // The source's overlap goes into the buffer on the way: within its extent, or the
+            // whole of it while a texture over the buffer lives. Where the platform refuses the
+            // buffer's memory, no copy is made, and `failed` fails the command buffer with
+            // OutOfMemory (the module doc, "Deferred memory"); where it refuses a command of the
+            // copy, with the internal error ("Refused copies").
+            let through = !into.is_empty() || to_buffer;
+            if through && !cache.copy_through(MemoryFor::Reconcile) {
                 *failed = Failure::OutOfMemory;
             } else {
-                if !into.is_empty() {
+                if through {
                     cache.changed.add(key.span());
                 }
                 let copied = shapes::copy_overlaps::<P>(
                     cb,
                     &cache.device,
                     &cache.shapes,
-                    (source, &into),
+                    (source, &into, to_buffer),
                     self.fence.as_ref(),
                     &mut self.counts.shapes,
                 )?;
+                if to_buffer && copied.recorded() {
+                    self.counts.shapes.unshaped_out += 1;
+                }
                 if !copied.recorded() {
                     *failed = (*failed).max(Failure::Internal);
                     copy_refused(format_args!(
@@ -4941,6 +5000,91 @@ impl<P: Platform> SurfaceCaches<P> {
                 counts.overlap_dropped += 1;
                 gone.push(shape.image);
             }
+        }
+        if !over.is_empty() {
+            gone.extend(self.take_unshaped_write(cb, block, over, &since, failed)?);
+        }
+        Ok(gone)
+    }
+
+    /// An encoder just ended in `cb` may have written the bytes `over` of the block at `block`'s
+    /// cache's buffer through guest textures over the buffer itself: each shape that overlaps
+    /// them and that a guest texture references, or that holds a write of its own (dirty, or
+    /// marked dirty by a command buffer behind a deferred copy, `since`), or that is a plane
+    /// shape, takes the buffer's bytes in `cb`, after the writers' fence ([`Self::writes_fence`]),
+    /// so the encoders after it read the write through any texture over the plane; the other
+    /// shapes that overlap them go. Every write a shape held is in the buffer by then: the
+    /// buffer's begin copied the dirty shapes into it ([`Self::before_one`]), and each encoder's
+    /// end before it the shapes it wrote ([`Self::reconcile_shapes`]). Where the platform refused
+    /// the buffer's memory or the copy, `failed` fails the command buffer with OutOfMemory or the
+    /// internal error (the module doc, "Deferred memory" and "Refused copies"), and the shapes owe
+    /// a fill from the buffer. What goes, for the caller to let go of with the lock let go of.
+    fn take_unshaped_write(
+        &mut self,
+        cb: &P::CommandBuffer,
+        block: u64,
+        over: &[std::ops::Range<u64>],
+        since: &[u64],
+        failed: &mut Failure,
+    ) -> RaiseResult<Vec<P::Texture>> {
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return Ok(Vec::new());
+        };
+        let overlaps = |key: &ShapeKey| {
+            let span = key.span();
+            over.iter()
+                .any(|o| o.start < span.end && span.start < o.end)
+        };
+        let keep = |s: &shapes::Shape<P::Texture>| {
+            s.plane || s.referenced() || s.dirty || since.contains(&s.id())
+        };
+        let taking: Vec<u64> = (cache.shapes.iter())
+            .filter(|s| overlaps(&s.key) && keep(s))
+            .map(|s| s.id())
+            .collect();
+        if !taking.is_empty() && !cache.copy_through(MemoryFor::Reconcile) {
+            *failed = Failure::OutOfMemory;
+            for shape in (cache.shapes.iter_mut()).filter(|s| taking.contains(&s.id())) {
+                shape.owed = true;
+                shape.clean();
+            }
+        } else if !taking.is_empty() {
+            let copied = shapes::fill_after::<P>(
+                cb,
+                &cache.device,
+                &mut cache.shapes,
+                |s| taking.contains(&s.id()),
+                self.fence.as_ref(),
+                &mut self.counts.shapes,
+            )?;
+            self.counts.shapes.unshaped_in += taking.len() as u64;
+            if !copied.recorded() {
+                *failed = (*failed).max(Failure::Internal);
+                for shape in (cache.shapes.iter_mut()).filter(|s| taking.contains(&s.id())) {
+                    shape.owed = true;
+                    shape.clean();
+                }
+                copy_refused(format_args!(
+                    "the IOSurface block at {block:#x}: a write through a texture over its \
+                     cache's buffer, copied into its shapes"
+                ));
+            }
+        }
+        let dropping: Vec<u64> = (cache.shapes.iter())
+            .filter(|s| overlaps(&s.key) && !keep(s))
+            .map(|s| s.id())
+            .collect();
+        let mut gone = Vec::new();
+        for id in dropping {
+            let Some(shape) = cache.shapes.take_id(id) else {
+                continue;
+            };
+            self.cache_bytes = self.cache_bytes.saturating_sub(shape.bytes);
+            let counts = &mut self.counts.shapes;
+            counts.dropped += 1;
+            counts.dropped_bytes += shape.bytes;
+            counts.overlap_dropped += 1;
+            gone.push(shape.image);
         }
         Ok(gone)
     }
@@ -8518,6 +8662,28 @@ impl<P: Platform> Caches<P> {
         self.lock().has(block)
     }
 
+    /// In the per-shape form, the hold of a guest texture that lies over the buffer of the block
+    /// at `block`'s cache itself, covering `span` of it, its usage letting a shader write it where
+    /// `writes` ([`Unshaped`]); `None` in the default form and where the block has no cache.
+    pub(crate) fn unshaped(
+        &self,
+        block: u64,
+        writes: bool,
+        span: std::ops::Range<u64>,
+    ) -> Option<Unshaped> {
+        if !self.shaped() {
+            return None;
+        }
+        let state = self.lock();
+        let cache = state.by_block.get(&block)?;
+        Some(Unshaped {
+            block,
+            writes,
+            span,
+            live: Arc::clone(&cache.unshaped),
+        })
+    }
+
     /// Whether the block at `block`'s cache has its surface ([`exported`]): a decode that shows
     /// its planes whole lands its picture there rather than in the cache's buffer
     /// (`surface_targets`, on Windows `drawn_targets`, which count the landing; this does not).
@@ -8645,8 +8811,11 @@ impl<P: Platform> Caches<P> {
     }
 
     /// An encoder just ended in command buffer `cb` that may have written the shapes `written`,
-    /// each by its block, in the order its walk last noted them: each other shape of their planes
-    /// takes the write in `cb` ([`SurfaceCaches::reconcile_shapes`]). What goes is let go of with
+    /// each by its block, in the order its walk last noted them, and the bytes `over` of caches'
+    /// buffers, each by its block, through guest textures over the buffers themselves: each other
+    /// shape of their planes takes the write in `cb`, and a buffer a guest texture lies over
+    /// takes the shapes' writes and gives its own to the shapes
+    /// ([`SurfaceCaches::reconcile_shapes`]). What goes is let go of with
     /// no lock held, a refusal logged. A cache's buffer the copy goes through has its memory made
     /// with the lock let go of first ([`Self::make_memory`]). How the command buffer fails
     /// ([`Failure`]): with OutOfMemory where the platform refused one its memory (the module
@@ -8656,17 +8825,25 @@ impl<P: Platform> Caches<P> {
         &self,
         cb: &P::CommandBuffer,
         written: &[(u64, shapes::ShapeRef)],
+        over: &[(u64, std::ops::Range<u64>)],
     ) -> RaiseResult<Failure> {
-        let mut blocks: Vec<u64> = written.iter().map(|(block, _)| *block).collect();
+        let mut blocks: Vec<u64> = (written.iter().map(|(block, _)| *block))
+            .chain(over.iter().map(|(block, _)| *block))
+            .collect();
         blocks.sort_unstable();
         blocks.dedup();
-        let by_block: Vec<(u64, Vec<u64>)> = (blocks.into_iter())
+        #[allow(clippy::type_complexity)] // each block's shapes and bytes
+        let by_block: Vec<(u64, Vec<u64>, Vec<std::ops::Range<u64>>)> = (blocks.into_iter())
             .map(|block| {
                 let ids = (written.iter())
                     .filter(|(b, _)| *b == block)
                     .map(|(_, s)| s.id())
                     .collect();
-                (block, ids)
+                let spans = (over.iter())
+                    .filter(|(b, _)| *b == block)
+                    .map(|(_, span)| span.clone())
+                    .collect();
+                (block, ids, spans)
             })
             .collect();
         let mut gone = Vec::new();
@@ -8675,8 +8852,8 @@ impl<P: Platform> Caches<P> {
             let mut state = self.lock();
             // A write another shape takes goes through the cache's buffer.
             let buffers: Vec<P::Buffer> = (by_block.iter())
-                .filter_map(|(block, ids)| {
-                    if !state.reconciles_through_buffer(*block, ids) {
+                .filter_map(|(block, ids, spans)| {
+                    if spans.is_empty() && !state.reconciles_through_buffer(*block, ids) {
                         return None;
                     }
                     state.deferred_buffer(*block, MemoryFor::Reconcile, |_| true)
@@ -8687,8 +8864,8 @@ impl<P: Platform> Caches<P> {
                 self.make_memory(buffers, MemoryFor::Reconcile);
                 state = self.lock();
             }
-            for (block, ids) in &by_block {
-                gone.extend(state.reconcile_shapes(cb, *block, ids, &mut failure)?);
+            for (block, ids, spans) in &by_block {
+                gone.extend(state.reconcile_shapes(cb, *block, (ids, spans), &mut failure)?);
             }
         }
         if !gone.is_empty()

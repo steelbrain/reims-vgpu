@@ -66,6 +66,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use super::lane::Lane;
 use super::managed::ManagedCopy;
 use super::surface_cache::Repitched;
+use super::surface_cache::Unshaped;
 use super::surface_cache::shapes::ShapeUse;
 use super::surface_order::Marks;
 use super::video::PlanePlace;
@@ -211,6 +212,10 @@ pub(crate) struct Entry<P: Platform> {
     ///
     /// [`GraphicsDecoder::note_over_cache`]: super::GraphicsDecoder::note_over_cache
     pub(crate) over_cache: bool,
+    /// In the per-shape form, a texture or view over a device cache's buffer itself: its hold on
+    /// the cache, which keeps the buffer as current as the shapes while it lives, and what an
+    /// encoder's use of it may write ([`Unshaped`]); `None` for any other object.
+    pub(crate) unshaped: Option<Unshaped>,
     /// A no-copy buffer whose identity the guest may hand on with no message naming it, and
     /// whether it did ([`super::escape`]); `None` for any other object.
     pub(crate) escape: Option<super::escape::Escape>,
@@ -249,6 +254,7 @@ impl<P: Platform> Entry<P> {
             laid_use: None,
             shape: None,
             over_cache: false,
+            unshaped: None,
             escape: None,
             listed: None,
             shown_view: None,

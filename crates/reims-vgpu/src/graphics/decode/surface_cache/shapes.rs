@@ -83,6 +83,26 @@
 //! ([`ShapeTable::owe_all`], counted [`ShapeCounts::video_owed`]). A command buffer of video and
 //! other work writes the buffer unseen.
 //!
+//! **Textures over the buffer.** A guest texture that takes no shape (its format is no shape's,
+//! [`texel_bytes`], or the platform refused its shape's image or view), a view of one, or one
+//! made over the buffer, lies over the cache's buffer itself, as in the default form. Each holds
+//! its cache while it lives (`super::Unshaped`), and while one lives the buffer is kept as
+//! current as the shapes, so a read through it sees the shapes' writes and the shapes see a
+//! write through it, as the Macs' next encoders read a write made through another texture over
+//! the same memory (docs/graphics-kext/dgpu-oracle.md, Q37): a command buffer that uses the cache
+//! has its dirty shapes copied into the buffer before it runs, as a video one does
+//! (`SurfaceCaches::before_one`); at the end of each encoder that may have written a shape, rule
+//! 1's copy puts the shape's whole extent into the buffer, whether or not another shape takes it
+//! ([`copy_overlaps`], counted [`ShapeCounts::unshaped_out`]); and at the end of each encoder
+//! that may have written the buffer through such a texture (a blit's destination, a render
+//! pass's attachment, or, outside a blit encoder, one whose usage lets a shader write it), every
+//! shape over the bytes it covers that a guest texture references, or that holds a write of its
+//! own, takes them from the buffer, after those copies, and the others go
+//! (`SurfaceCaches::take_unshaped_write`, counted [`ShapeCounts::unshaped_in`]). A shape and such
+//! a texture written in one encoder keep the shape's write where both wrote. The copies cost
+//! only a cache a texture over its buffer holds; a shape written so is still marked dirty, and
+//! the next command buffer's begin copies it into the buffer again.
+//!
 //! **Fills.** A new shape owes its fill from the buffer. The first use of the surface, or present
 //! of it, that finds a shape owing one makes a fill of the shapes alone on the transfer queue,
 //! after the command buffers that used the cache, which copies the dirty shapes into the buffer
@@ -515,6 +535,11 @@ pub(crate) struct ShapeCounts {
     /// Such uses of a block with one storage shape, whose write is taken as that shape's
     /// ([`ShapeTable::take_unseen`]).
     pub(crate) unseen_taken: u64,
+    /// Shapes' writes copied whole into their cache's buffer at an encoder's end while a guest
+    /// texture over the buffer itself lived, and shapes that took a write made through one from
+    /// the buffer there (the module doc, "Textures over the buffer").
+    pub(crate) unshaped_out: u64,
+    pub(crate) unshaped_in: u64,
     /// Caches made past the caches' budget, which the per-shape form keeps all the same.
     pub(crate) past_budget: u64,
     /// Uncached blocks refused, the per-shape form taking none (`rt-surface-uncached-copied`).
@@ -1106,6 +1131,21 @@ pub(crate) fn fill<P: Platform>(
     pick: impl Fn(&Shape<P::Texture>) -> bool,
     counts: &mut ShapeCounts,
 ) -> RaiseResult<Encoded> {
+    fill_after::<P>(cb, buffer, table, pick, None, counts)
+}
+
+/// [`fill`], its encoder first waiting for `fence` where one is given: the writers'
+/// (`SurfaceCaches::writes_fence`), where the copy takes a write a guest encoder just made into
+/// the buffer through a texture over it (the module doc, "Textures over the buffer"). Refused, as
+/// [`fill`] is, where the platform refused the wait too.
+pub(crate) fn fill_after<P: Platform>(
+    cb: &P::CommandBuffer,
+    buffer: &P::Buffer,
+    table: &mut ShapeTable<P::Texture>,
+    pick: impl Fn(&Shape<P::Texture>) -> bool,
+    fence: Option<&P::Fence>,
+    counts: &mut ShapeCounts,
+) -> RaiseResult<Encoded> {
     const ON: OnFault = OnFault::Return;
     if !table.iter().any(&pick) {
         return Ok(Encoded::RECORDED);
@@ -1114,6 +1154,12 @@ pub(crate) fn fill<P: Platform>(
         return Ok(Encoded::REFUSED);
     };
     let mut whole = Encoded::RECORDED;
+    if let Some(fence) = fence {
+        fold(
+            &mut whole,
+            blit.encode(ON, BlitCmd::WaitForFence { fence })?,
+        );
+    }
     let mut copied = Vec::new();
     for shape in table.iter().filter(|s| pick(s)) {
         let key = shape.key;
@@ -1418,20 +1464,21 @@ pub(crate) fn write_back_on<P: Platform>(
 /// may have written, into each of its plane's shapes `into` ([`ShapeKey::overlap`]): in a blit
 /// encoder of its own, which first waits for `fence`, the writers'
 /// (`SurfaceCaches::writes_fence`), the source's texels that the others overlap go into
-/// `buffer`, the cache's, at their place; in a second, each of the others takes its overlap from
-/// there. Through the buffer, the copy moves bytes whatever the shapes' formats, as a fill does,
+/// `buffer`, the cache's, at their place, all of them where `whole` (a guest texture over the
+/// buffer lives, the module doc's "Textures over the buffer"); in a second, each of the others
+/// takes its overlap from there. Through the buffer, the copy moves bytes whatever the shapes' formats, as a fill does,
 /// and the buffer only takes a write early that the source, dirty, copies into it again. A
 /// texel of another shape that the source's rows cover only in part (one wider than the
 /// source's, at the end of its rows) keeps its bytes, counted in `counts`
-/// ([`ShapeCounts::straddled`]). Nothing where `into` names no shape or the table holds no
-/// `source`. Refused where the platform made no encoder or refused a command (`super`'s module
+/// ([`ShapeCounts::straddled`]). Nothing where `into` names no shape and not `whole`, or the
+/// table holds no `source`. Refused where the platform made no encoder or refused a command (`super`'s module
 /// doc, "Refused copies"); the other shapes take nothing where it refused the wait or the copy
 /// into the buffer.
 pub(crate) fn copy_overlaps<P: Platform>(
     cb: &P::CommandBuffer,
     buffer: &P::Buffer,
     table: &ShapeTable<P::Texture>,
-    (source, into): (u64, &[u64]),
+    (source, into, whole_source): (u64, &[u64], bool),
     fence: Option<&P::Fence>,
     counts: &mut ShapeCounts,
 ) -> RaiseResult<Encoded> {
@@ -1439,15 +1486,17 @@ pub(crate) fn copy_overlaps<P: Platform>(
     let Some(from) = table.iter().find(|s| s.id() == source) else {
         return Ok(Encoded::RECORDED);
     };
+    let key = from.key;
     let targets: Vec<&Shape<P::Texture>> = (table.iter())
         .filter(|s| s.id() != source && into.contains(&s.id()))
         .collect();
+    let all = whole_source.then(|| (key.width.saturating_mul(key.texel_bytes), key.height));
     let Some((bytes, rows)) = (targets.iter().map(|t| from.key.overlap(&t.key)))
+        .chain(all)
         .reduce(|(b, r), (bytes, rows)| (b.max(bytes), r.max(rows)))
     else {
         return Ok(Encoded::RECORDED);
     };
-    let key = from.key;
     let Some(blit) = cb.blit_encoder(ON)? else {
         return Ok(Encoded::REFUSED);
     };
@@ -1477,7 +1526,7 @@ pub(crate) fn copy_overlaps<P: Platform>(
     }
     fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
     // The others take nothing of a buffer the source's overlap did not reach.
-    if !whole.recorded() {
+    if !whole.recorded() || targets.is_empty() {
         return Ok(whole);
     }
     let Some(blit) = cb.blit_encoder(ON)? else {
@@ -2534,7 +2583,7 @@ mod tests {
             &cb,
             &buffer,
             &table,
-            (whole, &[wide, narrow]),
+            (whole, &[wide, narrow], false),
             None,
             &mut counts,
         );
@@ -2575,9 +2624,16 @@ mod tests {
         commit(cb);
         let cb = queue.command_buffer(ON).unwrap().unwrap();
         assert!(
-            copy_overlaps::<V>(&cb, &buffer, &table, (narrow, &[whole]), None, &mut counts)
-                .unwrap()
-                .recorded()
+            copy_overlaps::<V>(
+                &cb,
+                &buffer,
+                &table,
+                (narrow, &[whole], false),
+                None,
+                &mut counts
+            )
+            .unwrap()
+            .recorded()
         );
         commit(cb);
         let mut want = corner(&p, ROW, 16);
