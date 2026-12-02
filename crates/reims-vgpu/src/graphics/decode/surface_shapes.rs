@@ -1942,9 +1942,12 @@ mod tests {
     /// Where the platform refuses a shaped cache's buffer its memory, a guest's command that names
     /// the buffer (a blit's fill of buffer 10, over the cache) is dropped, and its command buffer
     /// fails with Metal's `MTLCommandBufferErrorOutOfMemory`, once; a download of the cache then
-    /// copies nothing through the buffer and is done, as the pages hold all the cache holds: no
-    /// work wrote its buffer, and no shape holds a write
+    /// copies nothing through the buffer and is done: no work wrote its buffer, and no shape
+    /// holds a write
     /// ([`a_download_whose_buffer_memory_is_refused_is_refused_while_a_shape_holds_a_write`]).
+    /// The cache is a deferred block's, whose pages are not named, so its buffer lacks none of
+    /// them: a command naming one that lacks them is dropped before its memory is asked
+    /// ([`a_command_naming_a_buffer_that_lacks_the_pages_is_dropped_and_fails_its_buffer`]).
     /// Nothing ends the process
     #[test]
     fn a_refused_cache_buffer_drops_the_command_naming_it_and_copies_nothing() {
@@ -1952,7 +1955,7 @@ mod tests {
         use reims_vgpu_vulkan::core::testkit::impls::command::FAIL_OUT_OF_MEMORY;
         use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
         use zerocopy::IntoBytes as _;
-        let mut r = shaped();
+        let (mut r, _) = placing_deferred();
         let cache = cache_id(&r);
         r.p.script().always(MAKE_MEMORY, Step::value(false));
         let fill = RgfxBlitOpFillBuffer {
