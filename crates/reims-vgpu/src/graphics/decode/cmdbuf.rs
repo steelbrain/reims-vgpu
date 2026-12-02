@@ -6266,6 +6266,207 @@ mod tests {
         (r, seen)
     }
 
+    /// A rig whose block at `BLOCK` is a cached 4:2:0 surface of 64 by 12 pixels, coded 64 by 16,
+    /// whose `SURFACE_PAGES` carries its layout as CoreVideo lays a decoder's output: luma from
+    /// byte 32 in rows of 64 bytes, its 12 rows extended by the coded picture's 4 before chroma's
+    /// at byte 1056, chroma's 6 rows extended to the surface's end; the cache laid out at the
+    /// GPU's 256-byte pitch where `repitched`, else in the pages' layout. With command queue 1,
+    /// the bitstream buffer 2, the H.264 session 40 of a fake host's video, buffer 6 over the
+    /// block and textures 7 and 8 over the whole of its planes, its zeros done.
+    fn coded_video(repitched: bool) -> (super::super::surface_pages::tests::Rig, Arc<VideoSeen>) {
+        use super::super::surface_pages::tests::{BLOCK, rig};
+        use reims_vgpu_graphics::wire::{
+            RGFX_STATUS_OK, RGFX_SURFACE_FACTS_OFFSET, RGFX_SURFACE_PAGES_CACHED,
+            RGFX_YCBCR_MATRIX_ITU_R_709_2, RgfxSurfaceFacts, RgfxSurfacePagesLayout,
+            RgfxSurfacePlaneLayout,
+        };
+
+        let mut r = rig(8);
+        let page = r.page;
+        if repitched {
+            r.p.world().lay_linear_rows(Some(256));
+        }
+        let mut layout = RgfxSurfacePagesLayout {
+            plane_count: 2,
+            ..Default::default()
+        };
+        layout.planes[0] = RgfxSurfacePlaneLayout {
+            offset: 32,
+            bytes_per_row: 64,
+            row_bytes: 64,
+            rows: 12,
+        };
+        layout.planes[1] = RgfxSurfacePlaneLayout {
+            offset: 1056,
+            bytes_per_row: 64,
+            row_bytes: 64,
+            rows: 6,
+        };
+        let flags = RGFX_SURFACE_PAGES_CACHED;
+        assert_eq!(
+            r.pages_laid_out(BLOCK, 0, &[(1, 1)], page, flags, Some(layout)),
+            RGFX_STATUS_OK
+        );
+        assert_eq!(r.dec.caches().repitched(BLOCK).is_some(), repitched);
+        let queue = RgfxQueueCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_QUEUE_CREATE,
+                size: size_of::<RgfxQueueCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 1,
+            ..RgfxQueueCreate::default()
+        };
+        let bitstream = RgfxBufferCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_BUFFER_CREATE,
+                size: size_of::<RgfxBufferCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 2,
+            length: 4096,
+            ..RgfxBufferCreate::default()
+        };
+        let session = RgfxVideoSessionCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_VIDEO_SESSION_CREATE,
+                size: size_of::<RgfxVideoSessionCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 40,
+            codec: RGFX_VIDEO_CODEC_H264,
+            direction: RGFX_VIDEO_DECODE,
+        };
+        let seen = Arc::new(VideoSeen::default());
+        r.dec
+            .set_video(Arc::new(FakeVideo(Arc::clone(&seen), r.p.device())));
+        for m in [queue.as_bytes(), bitstream.as_bytes(), session.as_bytes()] {
+            assert_eq!(r.dec.decode(&r.device, m).unwrap(), Ok(()));
+        }
+        assert_eq!(r.buffer(6, BLOCK, page), Ok(()));
+        r.dec.hold_resource_ids(0, 0);
+        let facts = RgfxSurfaceFacts {
+            surface_pixel_format: u32::from_be_bytes(*b"420v"),
+            plane_count: 2,
+            width: 64,
+            height: 12,
+            chroma_offset: 1056,
+            chroma_bytes_per_row: 64,
+            ycbcr_matrix: RGFX_YCBCR_MATRIX_ITU_R_709_2,
+            reserved_24: 0,
+        };
+        for mut t in [
+            surface_plane_texture(7, 0, 10, 32, 64, 12),
+            surface_plane_texture(8, 1, 30, 1056, 32, 6),
+        ] {
+            let at = RGFX_SURFACE_FACTS_OFFSET as usize;
+            t.header.size = (at + size_of::<RgfxSurfaceFacts>()) as u32;
+            let mut message = t.as_bytes().to_vec();
+            message.resize(at, 0);
+            message.extend_from_slice(facts.as_bytes());
+            assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+        }
+        r.p.world().complete_all(CompleteOn::Caller);
+        (r, seen)
+    }
+
+    /// The `COMMAND_BUFFER` `cb_obj_id` at `seqno` on queue 1 of [`coded_video`]'s rig: where
+    /// `output_rows` is given, one that writes its block at generation 0 and decodes into its
+    /// planes on session 40, its op saying the surface holds that many luma rows from the luma
+    /// plane's first and half as many chroma rows; else one that reads it at generation 1.
+    fn coded_video_use(cb_obj_id: u64, seqno: u64, output_rows: Option<u32>) -> Vec<u8> {
+        use super::super::surface_pages::tests::BLOCK;
+        use reims_vgpu_graphics::ops::{
+            RGFX_OP_SURFACE_USE, RGFX_SURFACE_USE_WRITES, RgfxOpSurfaceUse,
+        };
+
+        let surface_use = RgfxOpSurfaceUse {
+            block_offset: BLOCK,
+            cpu_gen: u64::from(output_rows.is_none()),
+            flags: output_rows.map_or(0, |_| RGFX_SURFACE_USE_WRITES),
+            reserved_14: 0,
+        };
+        let mut ops = op(RGFX_OP_SURFACE_USE, surface_use.as_bytes());
+        if let Some(output_rows) = output_rows {
+            let decode = RgfxVideoOpDecodeH264 {
+                bitstream_buffer_obj_id: 2,
+                bitstream_offset: 0,
+                bitstream_size: 100,
+                luma_texture_obj_id: 7,
+                chroma_texture_obj_id: 8,
+                output_rows,
+                ..RgfxVideoOpDecodeH264::default()
+            };
+            let pass = RgfxOpVideoPass { session_obj_id: 40 };
+            ops.extend(op(RGFX_OP_ENCODER_BEGIN_VIDEO, pass.as_bytes()));
+            ops.extend(op(RGFX_OP_VIDEO_DECODE_H264, decode.as_bytes()));
+            ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+        }
+        command_buffer_message(cb_obj_id, seqno, &ops)
+    }
+
+    /// A decode into a cached surface whose layout is known, whose op says the surface holds the
+    /// coded picture's rows past its crop (`output_rows`), has the cache's copies move those rows
+    /// from then on, as far as the surface holds rows for each plane: the download after it
+    /// copies the coded 16 luma rows and 8 chroma rows of a picture of 64 by 12 into the pages, as
+    /// a Mac's decoder writes them into the surface, not the crop's 12 and 6 alone; and a fill at a
+    /// newer CPU generation after it moves the same rows in, so the next copy out moves no row
+    /// the cache took from neither. In the pages' layout the rows follow on, one copy out, and a
+    /// fill copies every byte; laid out at the GPU's pitch, each row is copied between its place
+    /// in the pages and its place in the cache, the fill's among them. A decode whose op names no
+    /// rows past the crop (`output_rows` 0) leaves the crop's alone
+    /// ([`a_decoders_new_output_takes_no_fill_and_copies_out_its_planes_alone`])
+    #[test]
+    fn a_decodes_coded_rows_below_its_crop_reach_the_pages() {
+        use super::super::surface_pages::tests::BLOCK;
+
+        for repitched in [false, true] {
+            let (mut r, seen) = coded_video(repitched);
+            let cache = video_cache(&r);
+            assert_eq!(
+                r.dec
+                    .decode(&r.device, &coded_video_use(100, 1, Some(16)))
+                    .unwrap(),
+                Ok(()),
+                "repitched {repitched}"
+            );
+            assert_eq!(*seen.cached.lock(), [[true, true]], "into the cache");
+            r.p.world().complete_all(CompleteOn::Caller);
+            let mark = r.p.call_log().mark();
+            r.dec
+                .surface_download(&r.device, BLOCK, Box::new(|| {}), super::super::no_raise());
+            let (into, out) = cache_copies(&r, mark, cache);
+            r.p.world().complete_all(CompleteOn::Caller);
+            // Each plane's 16 and 8 rows, from its first in the cache: 64 bytes apart in the
+            // pages' layout, where they follow on, and 256 apart at the GPU's pitch, chroma's
+            // from the 4 KiB boundary past luma's 16.
+            let rows = |first: u64, pitch: u64, n: u64| (0..n).map(move |row| first + row * pitch);
+            let want: Vec<(u64, u64)> = match repitched {
+                false => vec![(32, (16 + 8) * 64)],
+                true => (rows(0, 256, 16).chain(rows(4096, 256, 8)))
+                    .map(|at| (at, 64))
+                    .collect(),
+            };
+            assert_eq!(
+                (into, out),
+                (0, want),
+                "repitched {repitched}: the coded rows copied out"
+            );
+
+            let mark = r.p.call_log().mark();
+            assert_eq!(
+                r.dec
+                    .decode(&r.device, &coded_video_use(101, 2, None))
+                    .unwrap(),
+                Ok(())
+            );
+            let (into, _) = cache_copies(&r, mark, cache);
+            r.p.world().complete_all(CompleteOn::Caller);
+            let want = if repitched { 16 + 8 } else { 1 };
+            assert_eq!(into, want, "repitched {repitched}: the fill's copies");
+        }
+    }
+
     /// The copies into `cache` since `mark`, and the copies out of it: each one's source offset
     /// and size, from the platform's buffer copies.
     fn cache_copies(

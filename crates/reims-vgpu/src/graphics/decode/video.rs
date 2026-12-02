@@ -1007,6 +1007,11 @@ fn decode_picture<P: Platform>(
     }
     let (luma, chroma) =
         objs.video_planes(tag, m.luma_texture_obj_id, m.chroma_texture_obj_id, true)?;
+    let planes = [
+        (m.luma_texture_obj_id, &luma),
+        (m.chroma_texture_obj_id, &chroma),
+    ];
+    objs.coded_rows(planes, m.output_rows);
     let decode = VideoDecode {
         bitstream,
         offset: m.bitstream_offset,
@@ -1435,6 +1440,35 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Some((block, [plane(luma), plane(chroma)]))
             })
             .collect()
+    }
+
+    /// The coded rows a decode into `planes` (its luma's and its chroma's, each with the texture
+    /// that names it) may write below each plane's own, `output_rows` luma rows and half as many
+    /// chroma rows from each plane's first (`OutputPlane::rows_held`), where the plane lies in
+    /// its surface's device cache's buffer: that cache's copies move them from now on, as far as
+    /// the surface holds rows for the plane
+    /// ([`Caches::decoded_rows`](super::surface_cache::Caches::decoded_rows)), so its pages take
+    /// the rows below the crop that the decode wrote, as a Mac's decoder writes them. A plane
+    /// whose picture lands in its cache's surface (`VideoPlane::surface`, on Windows
+    /// `VideoPlane::drawn`) writes none of the buffer.
+    pub(super) fn coded_rows(&self, planes: [(u64, &VideoPlane<'_, P>); 2], output_rows: u32) {
+        let output_rows = u64::from(output_rows);
+        let rows = [output_rows, output_rows.div_ceil(2)];
+        for ((id, plane), rows) in planes.into_iter().zip(rows) {
+            #[cfg(unix)]
+            let apart = plane.surface.is_some();
+            #[cfg(windows)]
+            let apart = plane.drawn.is_some();
+            if !plane.cached || apart || rows <= plane.height {
+                continue;
+            }
+            let Some(place) = self.entry(id).and_then(|e| e.place) else {
+                continue;
+            };
+            if let Some((block, _)) = self.span_of(place.buffer_obj_id) {
+                (self.surface_caches).decoded_rows(block, place.in_surface, rows);
+            }
+        }
     }
 
     /// The blocks whose device caches' buffers the decodes `decodes` write and the encodes

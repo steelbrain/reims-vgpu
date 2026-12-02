@@ -91,7 +91,11 @@
 //!   the CPU's memory, or on a GPU of its own memory the cached or deferred block's own
 //!   `SURFACE_PAGES`), or whose first fill a decode took as met (Fill, above, the layout its
 //!   planes' textures give), copies the surface's texels alone, each plane's rows' bytes
-//!   ([`texel_spans`]): the bytes beside them, between rows or outside the planes, are the guest's
+//!   ([`texel_spans`]), a plane's rows its own and, from a decode into the cache's buffer on, the
+//!   coded rows below them the decode may write, as far as the surface holds rows for the plane
+//!   (a picture's past its crop, CoreVideo's extended pixels: a 1080p `420v` output's rows 1080
+//!   to 1087; [`SurfaceCache::decoded_rows`]), which a Mac's decoder writes into the surface:
+//!   the bytes beside them, between rows or outside the planes, are the guest's
 //!   CPU's alone, as no texture's texel lies there and the device makes no buffer over an
 //!   IOSurface, so they stay as it wrote them, whatever a render over the cache leaves in its
 //!   own. A fill copies every byte in, but into a cache laid out at the GPU's pitch, which holds
@@ -146,7 +150,8 @@
 //!   runtime's copy of its own (metal2vulkan's shadow, which each command buffer copies in before
 //!   its use: a texture over a cache in the pages' layout at another pitch than the GPU's is
 //!   one). Every copy between the cache and the pages, a fill's among them, moves each row's
-//!   texels between its place in the pages and its place in the cache ([`Repitched::cut`]): by
+//!   texels between its place in the pages and its place in the cache ([`Repitched::cut`]), the
+//!   coded rows a decode into the cache may write among them from that decode on, as above: by
 //!   the pages' runs, each part at its own byte of the cache, in one copy; through the view or a
 //!   copied cache's staging, a copy for each row, or for rows that follow on at both ends. The
 //!   bytes between the pages' rows and outside the planes stay the guest's CPU's alone, as above.
@@ -674,7 +679,13 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// its planes' rows, [`texel_spans`]): a copy out of the cache copies those alone, so the bytes
     /// of the pages beside them, between rows or outside the planes, stay as the guest's CPU
     /// wrote them, whatever the cache holds there. `None` copies all of the surface's bytes.
+    /// The rows are [`Self::layout`]'s, the coded rows a decode may write below a plane's own
+    /// among them.
     texels: Option<Vec<Range<u64>>>,
+    /// The surface's planes, where [`Self::texels`] holds their rows: as the kext laid it out, or
+    /// a decode wrote it whole. Each plane's `rows` are those its copies move: its own, and the
+    /// coded rows below them a decode into the cache may write ([`Self::decoded_rows`]).
+    layout: Option<Vec<PagesPlane>>,
     /// The CPU's generation of the surface the cache holds; `None` until its first fill.
     generation: Option<u64>,
     /// The writes of the host's devices over the pages its last fill read ([`Watched::writes`]):
@@ -1070,6 +1081,48 @@ impl<P: Platform> SurfaceCache<P> {
     fn pages_hold_all(&self) -> bool {
         self.moves_none_out()
             || (!self.device.memory_made() && !self.shapes.iter().any(|s| s.dirty))
+    }
+
+    /// A decode into the cache's buffer may write `rows` rows of the plane whose rows hold the
+    /// surface's byte `offset`, `bytes_per_row` apart, from that byte's row on: its picture's
+    /// coded rows, past its crop's (`OutputPlane::rows_held`). The cache's copies, both ways,
+    /// move them from now on, as far as the surface holds rows for the plane ([`held_rows`]):
+    /// the pages take the rows the decode wrote below the crop, as a Mac's decoder writes them
+    /// into the surface, and a fill after it brings the pages' own there. A decode that lands
+    /// the crop alone (a copy of it, not the hardware's write in place) leaves those rows as the
+    /// cache held them: the pages' from a fill since the first such decode, else the zeros of
+    /// the cache's make. Whether they move more rows than before; none where the layout is
+    /// unknown, as the copies then move all of the surface's bytes.
+    fn decoded_rows(&mut self, (offset, bytes_per_row): (u64, u64), rows: u64) -> bool {
+        let length = self.length;
+        let Some(layout) = &mut self.layout else {
+            return false;
+        };
+        let holds = |p: &PagesPlane| {
+            (offset.checked_sub(p.offset)).is_some_and(|from| {
+                p.bytes_per_row == bytes_per_row
+                    && bytes_per_row != 0
+                    && from / bytes_per_row < p.rows
+                    && from % bytes_per_row < p.row_bytes
+            })
+        };
+        let Some(at) = layout.iter().position(holds) else {
+            return false;
+        };
+        let plane = layout[at];
+        let row = (offset - plane.offset) / bytes_per_row;
+        let to = row
+            .saturating_add(rows)
+            .min(held_rows(layout, &plane, length));
+        if to <= plane.rows {
+            return false;
+        }
+        layout[at].rows = to;
+        self.texels = Some(texel_spans(layout));
+        if let Some(laid) = &mut self.repitched {
+            Arc::make_mut(laid).decoded(plane.offset, bytes_per_row, to);
+        }
+        true
     }
 
     /// The host's copies of the shapes `ids` into the cache's buffer are encoded, each its whole
@@ -2516,6 +2569,9 @@ pub(crate) struct CacheCounts {
     pub(crate) aligned: u64,
     /// Caches made laid out at the GPU's pitch ([`Repitched`]).
     pub(crate) repitched: u64,
+    /// Decodes into a cache's buffer whose coded rows below a plane's own its copies then moved
+    /// that they did not before ([`Caches::decoded_rows`]).
+    pub(crate) coded_rows: u64,
     /// Wide homes made (the module doc, "Wider than the plane"): over the pages' view, and
     /// stand-ins; and the copies of texels between a cache and its wide home, at a command
     /// buffer's begin or an encoder's end.
@@ -3434,6 +3490,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 planes: layout.as_ref().map_or(0, Vec::len),
                 texels: layout.as_deref().map(texel_spans),
                 surface: exported::CacheSurface::new(video, layout.as_deref()),
+                layout,
                 generation: None,
                 host_read: 0,
                 written: false,
@@ -3701,6 +3758,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 planes: layout.as_ref().map_or(0, Vec::len),
                 texels: layout.as_deref().map(texel_spans),
                 surface: exported::CacheSurface::new(video, layout.as_deref()),
+                layout,
                 // A carrying block holds no generation until its first fill, as a new cache.
                 generation: (!carries).then_some(0),
                 host_read: 0,
@@ -5068,6 +5126,7 @@ impl<P: Platform> SurfaceCaches<P> {
         if cache.texels.is_none() {
             cache.texels = Some(texel_spans(planes));
             cache.planes = planes.len();
+            cache.layout = Some(planes.to_vec());
         }
         self.owed.remove(&block);
         self.counts.decode_firsts += 1;
@@ -8311,6 +8370,17 @@ impl<P: Platform> Caches<P> {
         self.lock().repitched(block)
     }
 
+    /// A decode into the buffer of the block at `block`'s cache may write `rows` rows of the
+    /// plane whose rows hold the surface's byte `place.0`, `place.1` apart, from that byte's row
+    /// on: the cache's copies move them from now on, as far as the surface holds rows for the
+    /// plane ([`SurfaceCache::decoded_rows`]). Counted where they move more rows than before
+    /// ([`CacheCounts::coded_rows`]).
+    pub(crate) fn decoded_rows(&self, block: u64, place: (u64, u64), rows: u64) {
+        let mut state = self.lock();
+        let more = (state.by_block.get_mut(&block)).is_some_and(|c| c.decoded_rows(place, rows));
+        state.counts.coded_rows += u64::from(more);
+    }
+
     /// The block at `block`'s wide home, made where it has none ([`SurfaceCaches::wide_home`]).
     pub(crate) fn wide_home(
         &self,
@@ -9957,6 +10027,9 @@ pub(crate) struct CachePlane {
     /// The rows the cache holds for it, before the next plane's: the rows the surface holds for
     /// it ([`held_rows`]), its own and those below them.
     pub(crate) rows: u64,
+    /// The rows its copies move from its first, at most [`Self::rows`]: its own, and the coded
+    /// rows below them a decode into the cache may write ([`Repitched::decoded`]).
+    pub(crate) moved: u64,
 }
 
 /// The rows the surface of `length` bytes laid out as `planes` holds for `plane`, one of them,
@@ -10006,8 +10079,9 @@ const PLANE_START: u64 = 4096;
 /// row between its place in the pages and its place in the cache ([`Self::cut`]), the bytes
 /// between rows and outside the planes staying the guest's CPU's in the pages, as no texture's
 /// texel lies there. Each plane has the room there for the rows the surface holds below its own
-/// ([`held_rows`]), which no copy moves, so that a decode into the cache writes a picture's coded
-/// rows past its crop's (`VideoPlane::rows_room`), as it does in the surface's own layout.
+/// ([`held_rows`]), so that a decode into the cache writes a picture's coded rows past its crop's
+/// (`VideoPlane::rows_room`), as it does in the surface's own layout; its copies move those a
+/// decode into the cache may write, from that decode on ([`Self::decoded`]), and no others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Repitched {
     /// The planes, in the surface's plane order.
@@ -10043,6 +10117,7 @@ impl Repitched {
                 offset: at,
                 bytes_per_row: rows,
                 rows: held,
+                moved: p.rows,
             });
             at = at
                 .checked_add(rows.checked_mul(held)?)?
@@ -10064,11 +10139,24 @@ impl Repitched {
         self.length
     }
 
-    /// The bytes of the surface's texels, which the cache holds.
+    /// The bytes of the surface's texels, which the cache holds, with the coded rows below them
+    /// its copies move ([`CachePlane::moved`]).
     fn texel_bytes(&self) -> u64 {
         (self.planes.iter())
-            .map(|c| c.surface.rows * c.surface.row_bytes)
+            .map(|c| c.moved * c.surface.row_bytes)
             .sum()
+    }
+
+    /// The copies of the plane whose rows start at the surface's byte `offset`, `bytes_per_row`
+    /// apart, move its first `rows` rows from now on, where that is more than they moved, as far
+    /// as the cache holds the plane's rows ([`CachePlane::rows`]): those a decode into the cache
+    /// may write, its picture's coded rows past its crop's ([`SurfaceCache::decoded_rows`]).
+    fn decoded(&mut self, offset: u64, bytes_per_row: u64, rows: u64) {
+        let plane = (self.planes.iter_mut())
+            .find(|c| c.surface.offset == offset && c.surface.bytes_per_row == bytes_per_row);
+        if let Some(c) = plane {
+            c.moved = c.moved.max(rows.min(c.rows));
+        }
     }
 
     /// The planes, in the surface's plane order.
@@ -10115,13 +10203,13 @@ impl Repitched {
         Some(c.rows - row)
     }
 
-    /// Each row of the surface's planes: its texels' bytes in the surface and its first byte in
-    /// the cache, in the surface's order.
+    /// Each row of the surface's planes its copies move ([`CachePlane::moved`]): its texels'
+    /// bytes in the surface and its first byte in the cache, in the surface's order.
     fn rows(&self) -> Vec<(Range<u64>, u64)> {
         let mut rows: Vec<(Range<u64>, u64)> = (self.planes.iter())
             .flat_map(|c| {
                 let p = c.surface;
-                (0..p.rows).map(move |row| {
+                (0..c.moved).map(move |row| {
                     let start = p.offset + row * p.bytes_per_row;
                     (start..start + p.row_bytes, c.offset + row * c.bytes_per_row)
                 })
@@ -15704,6 +15792,7 @@ pub(super) mod tests {
                 offset: 0,
                 bytes_per_row: 768,
                 rows: 3,
+                moved: 3,
             }]
         );
         assert_eq!(laid.length(), 4096);
@@ -15816,6 +15905,41 @@ pub(super) mod tests {
         // A surface that ends with its planes' rows leaves them none.
         let tight = laid_at(&planes, rows_at(256)).unwrap();
         assert_eq!(tight.rows_from(2_088_992, 1920), Some(540));
+    }
+
+    /// A laid-out plane's copies move the coded rows a decode into the cache may write below its
+    /// own, from that decode on, as far as the cache holds rows for the plane: the 1080p `420v`
+    /// surface's move 1088 luma rows and 544 chroma rows once a decode's are recorded, each coded
+    /// row to its place; a record past the plane's room moves its room's rows, and one of fewer
+    /// rows than its copies move leaves them as they were
+    #[test]
+    fn a_laid_out_planes_copies_move_the_coded_rows_a_decode_may_write() {
+        let planes = [
+            plane(32, 1920, 1920, 1080),
+            plane(2_088_992, 1920, 1920, 540),
+        ];
+        let mut laid = Repitched::of(&planes, 3_136_352, rows_at(256)).unwrap();
+        let moved = |laid: &Repitched| laid.planes().iter().map(|c| c.moved).collect::<Vec<_>>();
+        assert_eq!(moved(&laid), [1080, 540], "the planes' own rows");
+        laid.decoded(32, 1920, 1088);
+        laid.decoded(2_088_992, 1920, 544);
+        assert_eq!(moved(&laid), [1088, 544]);
+        assert_eq!(laid.texel_bytes(), (1088 + 544) * 1920);
+        let last = 32 + 1087 * 1920;
+        assert_eq!(
+            laid.cut([(last..last + 1920, 0)]),
+            [(0, 1087 * 2048, 1920)],
+            "the last coded luma row, to its place"
+        );
+        laid.decoded(32, 1920, 2000);
+        laid.decoded(2_088_992, 1920, 100);
+        assert_eq!(moved(&laid), [1088, 544], "the luma plane's room; no fewer");
+        laid.decoded(2_088_992 + 1920, 1920, 1000);
+        assert_eq!(
+            moved(&laid),
+            [1088, 544],
+            "a byte at no plane's first: none"
+        );
     }
 
     /// A laid-out cache's copies move each row's texels between its place in the surface and its
