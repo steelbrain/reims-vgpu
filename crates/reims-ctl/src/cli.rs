@@ -1989,9 +1989,9 @@ fn doctor_on(
             line(ok, "desktop session", detail);
         }
         // The Windows Hypervisor Platform, the GPUs, the sound devices and the desktop, for the
-        // x86-64 VMs Windows runs.
+        // x86-64 and arm64 VMs Windows runs.
         #[cfg(windows)]
-        crate::host::Os::Windows if profile == Profile::Q35X86_64 => windows_checks(&mut line),
+        crate::host::Os::Windows => windows_checks(host, &vms, &mut line),
         crate::host::Os::Linux
         | crate::host::Os::Mac
         | crate::host::Os::Windows
@@ -2065,17 +2065,35 @@ fn needs_kvm(host: Host, vms: &[Vm]) -> bool {
     vms.iter().any(|vm| kvm(vm.config.profile))
 }
 
+/// Whether a VM this Windows host runs needs WHPX: one of `vms` whose profile runs on WHPX, or,
+/// with no VMs yet, the default profile (`q35-x86_64`). Arm64 VMs run on TCG without WHPX.
+#[cfg(windows)]
+fn needs_whpx(host: Host, vms: &[Vm]) -> bool {
+    let whpx = |p: Profile| p.accel(host) == "whpx";
+    if vms.is_empty() {
+        return host.default_profile().is_some_and(whpx);
+    }
+    vms.iter().any(|vm| whpx(vm.config.profile))
+}
+
 /// doctor's checks of a Windows host, each a `line`.
 #[cfg(windows)]
-fn windows_checks(line: &mut dyn FnMut(bool, &str, String)) {
+fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, String)) {
     let whpx = crate::os::whpx_present();
+    let required = needs_whpx(host, vms);
     line(
-        whpx == Some(true),
+        whpx == Some(true) || !required,
         "hypervisor platform",
         match whpx {
             Some(true) => "on, with a hypervisor running".into(),
+            Some(false) if !required => {
+                "on, with no hypervisor running; arm64 VMs run on TCG without it".into()
+            }
             Some(false) => "on, but it answers that no hypervisor runs: turn virtualization \
                             (VT-x or AMD-V) on in the PC's firmware settings"
+                .into(),
+            None if !required => "off; arm64 VMs run on TCG without it (x86-64 VMs need Windows \
+                                  Hypervisor Platform)"
                 .into(),
             None => "off, and VMs need it: run scripts\\install.ps1, or turn on Windows \
                      Hypervisor Platform in Windows Features (optionalfeatures), then restart"

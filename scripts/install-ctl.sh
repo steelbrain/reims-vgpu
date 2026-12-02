@@ -133,9 +133,9 @@ case "$OS/$ARCH" in
     # the prefix's bin, as reims-ctl runs them (qemu/current/bin); and no
     # guest agent, which reims-ctl does not use and whose Windows build needs
     # windmc, which none of the packages below provides.
-    QEMU_CONFIGURE=(--target-list=x86_64-softmmu --enable-whpx --disable-sdl --enable-gtk --enable-slirp
-      --enable-libusb --disable-guest-agent --bindir=bin)
-    QEMU_BINARIES=(qemu-system-x86_64.exe)
+    QEMU_CONFIGURE=(--target-list=x86_64-softmmu,aarch64-softmmu --enable-whpx --disable-sdl --enable-gtk --enable-slirp
+      --enable-libusb --enable-gnutls --disable-guest-agent --bindir=bin)
+    QEMU_BINARIES=(qemu-system-x86_64.exe qemu-system-aarch64.exe)
     ;;
   Darwin/arm64)
     PLATFORM=macos-arm64
@@ -392,7 +392,7 @@ dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 n
 # build tools and the libraries it links; and libva and Mesa, whose VA-API driver
 # on Direct3D 12 (vaon12) decodes the reims-graphics device's video.
 msys2_pkgs=(git curl diffutils make
-  mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,zstd,libva,mesa})
+  mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,gnutls,dtc,zstd,libva,mesa})
 case "$OS $distro_id $distro_like " in
   Darwin*) ;;
   MINGW* | MSYS*)
@@ -787,7 +787,7 @@ if [[ $SKIP_QEMU == 0 ]]; then
     # device's video starts (so ldd lists none of them): libva looks for the
     # driver beside itself.
     {
-      for exe in "$QEMU_BINARY" qemu-img.exe "$HELPER"; do
+      for exe in "${QEMU_BINARIES[@]}" qemu-img.exe "$HELPER"; do
         ldd "$STAGE$PREFIX/bin/$exe" | awk '$3 ~ "^/clang64/" { print $3 }'
       done
       for dll in libva libva_win32 vaon12_drv_video; do
@@ -891,14 +891,23 @@ fi
 }
 [[ -z $OLD_BIN ]] || put_back "$BIN" "$OLD_BIN"
 [[ -x "$BIN" ]] || die "cargo install left no $(shown "$BIN")"
-# reims-restore beside it, where arm64 VMs run (every host but Windows): an arm64 VM's first boot
+# reims-restore beside it, where arm64 VMs run: an arm64 VM's first boot
 # makes macOS's Data volume and resets the VM, and its finish-eacs makes the VM start again, as
 # reims-ctl create says.
-if [[ $WINDOWS == 0 ]]; then
-  say "Installing reims-restore (cargo install)"
-  (cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/ctl-target" cargo install --locked --force --quiet --path crates/reims-restore)
-  [[ -x "$(dirname "$BIN")/reims-restore" ]] || die "cargo install left no $(dirname "$BIN")/reims-restore"
+say "Installing reims-restore (cargo install)"
+RESTORE_BIN="$(dirname "$BIN")/reims-restore"
+OLD_RESTORE=""
+if [[ $WINDOWS == 1 ]]; then
+  RESTORE_BIN="$(dirname "$BIN")/reims-restore.exe"
+  OLD_RESTORE=$(set_aside "$RESTORE_BIN") || die "could not rename $(shown "$RESTORE_BIN") aside for the install, as Windows needs for a program that may be running"
 fi
+(cd "$ROOT" && CARGO_TARGET_DIR="$CACHE/ctl-target" cargo install --locked --force --quiet --path crates/reims-restore) || {
+  s=$?
+  [[ -z $OLD_RESTORE ]] || put_back "$RESTORE_BIN" "$OLD_RESTORE"
+  exit "$s"
+}
+[[ -z $OLD_RESTORE ]] || put_back "$RESTORE_BIN" "$OLD_RESTORE"
+[[ -x "$RESTORE_BIN" ]] || die "cargo install left no $(shown "$RESTORE_BIN")"
 if [[ $WINDOWS == 1 ]]; then
   # reims-ctl, a Windows program, takes Windows paths; its update runs this
   # script in this bash. It installs reims-util beside itself where its commit

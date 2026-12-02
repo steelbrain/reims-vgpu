@@ -1500,8 +1500,8 @@ mod tests {
         let mut spec = arm64_spec(&env);
         spec.name = "w".into();
         spec.dir = Some(env.root.join("vms/w"));
-        let e = create_with(spec, windows, &mut |_| {}, &Fake::Succeeds, &cancel).unwrap_err();
-        assert_eq!(e.to_string(), crate::host::UNSUPPORTED);
+        let vm = create_with(spec, windows, &mut |_| {}, &Fake::Succeeds, &cancel).unwrap();
+        assert_eq!(vm.config.profile, Profile::VmappleArm64);
     }
 
     /// A failed or stopped restore leaves no VM: its directory goes, with what the restore wrote,
@@ -1683,13 +1683,19 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.starts_with("an IPSW makes an arm64 VM"), "{e}");
-        let win = Host {
-            os: crate::host::Os::Windows,
+        let intel_mac = Host {
+            os: crate::host::Os::Mac,
             arch: crate::host::Arch::X86_64,
         };
-        let e = create_with(arm64_spec(&env), win, &mut |_| {}, &Fake::Succeeds, &cancel)
-            .unwrap_err()
-            .to_string();
+        let e = create_with(
+            arm64_spec(&env),
+            intel_mac,
+            &mut |_| {},
+            &Fake::Succeeds,
+            &cancel,
+        )
+        .unwrap_err()
+        .to_string();
         assert_eq!(e, crate::host::UNSUPPORTED);
         assert!(!dir.exists());
     }

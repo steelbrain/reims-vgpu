@@ -24,7 +24,7 @@ use std::fmt;
 
 /// What reims-ctl tells a host it runs no VMs on, for a create or a start there.
 pub const UNSUPPORTED: &str = "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, \
-                               and arm64 VMs on arm64 Macs, arm64 Linux and Linux on x86-64";
+                               and arm64 VMs on arm64 Macs, arm64 Linux, and x86-64 Linux and Windows";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
@@ -155,8 +155,7 @@ pub enum Profile {
 impl Profile {
     pub fn supported_on(host: Host) -> &'static [Profile] {
         match (host.os, host.arch) {
-            (Os::Linux, Arch::X86_64) => &[Profile::Q35X86_64, Profile::VmappleArm64],
-            (Os::Windows, Arch::X86_64) => &[Profile::Q35X86_64],
+            (Os::Linux | Os::Windows, Arch::X86_64) => &[Profile::Q35X86_64, Profile::VmappleArm64],
             (Os::Mac | Os::Linux, Arch::Aarch64) => &[Profile::VmappleArm64],
             _ => &[],
         }
@@ -187,6 +186,7 @@ impl Profile {
         match self {
             Profile::Q35X86_64 if cfg!(windows) => "qemu-system-x86_64.exe",
             Profile::Q35X86_64 => "qemu-system-x86_64",
+            Profile::VmappleArm64 if cfg!(windows) => "qemu-system-aarch64.exe",
             Profile::VmappleArm64 => "qemu-system-aarch64",
         }
     }
@@ -233,7 +233,7 @@ impl Profile {
     /// [`crate::qemu`]'s module doc), and its section committed whole on Windows. The arm64
     /// machine's memfd is allocated as the guest touches it.
     pub fn ram_whole_at_start(self, host: Host) -> bool {
-        self == Profile::Q35X86_64 && (self.memfd_ram(host) || self.section_ram(host))
+        self.section_ram(host) || (self == Profile::Q35X86_64 && self.memfd_ram(host))
     }
 
     /// Whether a Vulkan GPU can be chosen: the library runs on the host's Vulkan GPUs on Linux
@@ -307,7 +307,14 @@ mod tests {
         assert_eq!(arm.accel_arg(arm_linux), "kvm");
         assert!(arm.memfd_ram(arm_linux) && arm.gpu_choice(arm_linux));
         assert!(arm.describe(arm_linux).ends_with("KVM)"));
-        assert_eq!(arm.qemu_binary(), "qemu-system-aarch64");
+        assert_eq!(
+            arm.qemu_binary(),
+            if cfg!(windows) {
+                "qemu-system-aarch64.exe"
+            } else {
+                "qemu-system-aarch64"
+            }
+        );
         for (os, arch) in [
             (Os::Mac, Arch::X86_64),
             (Os::Windows, Arch::Aarch64),
@@ -326,12 +333,20 @@ mod tests {
             arch: Arch::X86_64,
         };
         let q35 = Profile::Q35X86_64;
-        assert_eq!(Profile::supported_on(windows), [q35]);
+        let arm = Profile::VmappleArm64;
+        assert_eq!(Profile::supported_on(windows), [q35, arm]);
+        assert_eq!(windows.default_profile(), Some(q35));
         assert_eq!(q35.accel(windows), "whpx");
         assert!(q35.section_ram(windows) && !q35.memfd_ram(windows));
         assert!(q35.ram_whole_at_start(windows));
         assert!(q35.gpu_choice(windows));
         assert!(q35.describe(windows).ends_with("WHPX)"));
+        assert_eq!(arm.accel(windows), "tcg");
+        assert_eq!(arm.accel_arg(windows), "tcg,thread=multi");
+        assert!(arm.section_ram(windows) && !arm.memfd_ram(windows));
+        assert!(arm.ram_whole_at_start(windows));
+        assert!(arm.gpu_choice(windows));
+        assert!(arm.describe(windows).ends_with("emulated by TCG)"));
         assert_eq!(windows.to_string(), "Windows on x86-64");
     }
 
