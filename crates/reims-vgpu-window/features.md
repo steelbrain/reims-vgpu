@@ -96,7 +96,9 @@ Unset or unparsable values give the defaults below.
   display's gamma and colour matrix, and no CPU copy. With the colour at
   identity the pass is a GPU copy into the drawable, of the guest's scanout
   or of a presented surface in the drawable's format (BGRA8, with or without
-  sRGB); otherwise it is a draw of the display's present or colour shaders.
+  sRGB), where the frame is the size of the image's place; otherwise it is a
+  draw of the display's present or colour shaders, which scale a frame of
+  another size to its place.
   The window makes no other copy of the frame: the pass writes the image of a
   swapchain over the window's layer, which is the drawable, as on Linux.
   `manual`
@@ -123,8 +125,8 @@ Unset or unparsable values give the defaults below.
 - After that, and always when borderless, a guest mode change re-fits the
   image at once; the window keeps its size.
   `test: geometry::a_mode_change_refits_the_image`, `manual`
-- A window that keeps its size (the reims-graphics display's, whose guest
-  takes the window's size in pixels as its mode) never follows the guest's
+- A window that keeps its size (the reims-graphics display's, whose guest is
+  offered the window's size in pixels first) never follows the guest's
   mode: it opens sized for the first mode offered, and from then on a guest
   mode change re-fits the image, as after the person's resize. `manual`
 - That guest is offered the window's pixels with the width rounded down to
@@ -143,6 +145,30 @@ Unset or unparsable values give the defaults below.
   where its pixels halve exactly, and a guest given a 3841 × 2161 mode
   never brought its display up, HiDPI or not.
   `test: geometry::a_drawable_offers_a_mode_a_multiple_of_16_wide_drawn_unscaled`
+- After that mode, which it prefers, that guest is offered the smaller modes
+  of its ratio at a Mac's steps: 7/8, 3/4, 1/2, 15/32, 5/12 and 3/8 of its
+  width, the modes of its own ratio a MacBook Pro 16-inch (2019) lists below
+  its 3072 × 1920 panel's, each rounded down to a multiple of 16 pixels wide
+  and its height to even, none below 800 × 600 (the smallest that Mac lists
+  for its desktop), at most eight modes in all, every one at the screen's
+  refresh rate. A 3840 × 2160 window is offered 3360 × 1890, 2880 × 1620,
+  1920 × 1080, 1792 × 1008, 1600 × 900 and 1440 × 810 after its own. At a
+  smaller mode the window keeps its size, and the guest's frame is drawn
+  scaled to fill it, filtered linearly: a mode whose height is less than
+  two rows from the window's ratio fills the window, stretched by less than
+  those two rows, where a fit would leave a row or more of black; the
+  pointer lands on the guest pixel drawn under it, and the guest's cursor is
+  drawn at the image's scale. The guest is told the same scale at every
+  mode, and at the window's own mode the frame is drawn as before.
+  `test: reims-vgpu-graphics::display::a_display_offers_its_screen_s_ratio_at_a_mac_s_steps`,
+  `test: reims-vgpu-graphics::display::no_smaller_mode_is_below_the_floor`,
+  `test: geometry::a_smaller_mode_of_the_window_s_ratio_fills_it`,
+  `test: reims-vgpu::graphics::sink::a_frame_of_another_size_than_its_place_is_sampled_over_it`,
+  `test: reims-vgpu::graphics::sink::on_vulkan_a_smaller_frame_fills_its_place`,
+  `test: reims-vgpu::graphics::sink::at_the_display_s_first_mode_every_draw_is_as_before`,
+  `manual` (choose a smaller mode in the guest's Displays settings: the
+  window keeps its size, the image fills it, and a click lands under the
+  pointer)
 - That guest is told the scale of the screen the window was last drawn on,
   and its display is as dense as that screen, 110 pixels per inch a point
   of it. An arm64 guest runs at 1x on a screen at 1x and HiDPI on one above
@@ -567,7 +593,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
 - The picture: one GPU pass from the guest's frame into the swapchain's
   image, with the display's gamma and colour matrix, in sRGB: a GPU copy
   where the colour is at identity and the frame is the guest's scanout or a
-  surface in the image's format, else a draw, as above; the window makes no
+  surface in the image's format, the size of the image's place, else a draw,
+  which scales a smaller mode to fill the window, as above; the window makes no
   other copy of it where the compositor composites on the guest's GPU.
   Where it composites on another GPU (a GPU in an eGPU enclosure or an x4
   slot beside the screen's), the swapchain is still the guest's GPU's, and
@@ -604,7 +631,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: sdl::shell::a_resize_within_a_point_of_the_asked_size_is_the_library_s`,
   `manual`
 - A window that keeps its size (the reims-graphics display's) never follows
-  the guest's mode, as on macOS. `manual`
+  the guest's mode, as on macOS: at a smaller mode it keeps its size and
+  the image fills it, as above. `manual`
 - A resize's end, on a Windows host: once the person lets go of the edge,
   the window takes the next smaller size that is a multiple of 16 pixels
   wide and even high, the size whose pixels the guest is offered whole, so
