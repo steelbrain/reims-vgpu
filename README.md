@@ -139,8 +139,10 @@ yet, whichever GPU you have, so the guest encodes video in software there.
 
    Apple offers only the current macOS to download, so an older one needs an IPSW you have. The
    download is kept for your next VM. The VM's first boot makes macOS's Data volume and then
-   resets the VM, which won't start again until you finish it: stop it, run
-   `reims-restore finish-eacs` with the VM's folder, and the next start goes to Setup Assistant.
+   resets the VM, which won't start again until you finish it: stop it and run
+   `reims-restore finish-eacs` with the VM's folder. If it says the VM needs one more first boot,
+   start it, and after that boot stop it and finish again. Once it finishes, the next start goes
+   to Setup Assistant.
 
 ### Day to day
 

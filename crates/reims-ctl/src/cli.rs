@@ -377,7 +377,8 @@ fn create_examples_on(host: Host) -> String {
 
     # An IPSW of your own, read where it is: Apple offers only the current macOS to download.
     # macOS makes its Data volume at the VM's first boot and then resets the VM: after that
-    # boot, reims-restore finish-eacs DIR makes it ready for Setup Assistant
+    # boot, reims-restore finish-eacs DIR makes it ready for Setup Assistant, or asks for one
+    # more first boot
     reims-ctl create mac --ipsw {ipsw}",
         installer = path("~/Downloads/BaseSystem.dmg"),
         old_disk = path("~/vms/old/disk.qcow2"),

@@ -20,8 +20,10 @@ Linux, and under TCG on x86-64 Linux. `scripts/install-ctl.sh` builds the
 `qemu-system-aarch64` it runs on each of those hosts, beside
 `qemu-system-x86_64` on x86-64 Linux. Each VM needs one boot before it is
 ready: macOS makes its Data volume at its first boot and resets the VM, and
-`reims-restore finish-eacs DIR` then makes it bootable for Setup Assistant
-(`crates/reims-restore/docs/design.md`, "The Data volume, by EACS").
+`reims-restore finish-eacs DIR` then makes it bootable for Setup Assistant,
+or, where that boot failed or left its request for the Data volume behind,
+readies it for one more first boot (`crates/reims-restore/docs/design.md`,
+"The Data volume, by EACS").
 
 No test runs QEMU, so a VM boot is the only check of QEMU's side of the
 API ([lessons.md](lessons.md)). Each measurement below names its host and

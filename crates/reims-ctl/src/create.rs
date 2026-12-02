@@ -437,12 +437,15 @@ fn make_vmapple(
 
 /// What the VM's first boot asks of the create after the restore: one boot, in which macOS makes
 /// its Data volume by EACS and resets the VM, and then reims-restore's finish step, which
-/// reims-ctl doesn't run, so it names the step left.
+/// reims-ctl doesn't run, so it names the step left. The finish can ask for one more first boot,
+/// where that boot failed or left EACS's request behind (reims-restore's `finish_eacs`).
 fn first_boot(dir: &Path, progress: &mut dyn FnMut(&str)) {
     progress(&format!(
-        "one step is left: macOS makes its Data volume at the VM's first boot and then resets \
-         the VM, which doesn't boot again until it is finished; after that boot, stop the VM, \
-         run `reims-restore finish-eacs {}`, and the next start goes to Setup Assistant",
+        "the VM's first boot is left: macOS makes its Data volume at it and then resets the VM, \
+         which doesn't boot again until it is finished; after that boot, stop the VM and run \
+         `reims-restore finish-eacs {}`. Where it says the VM needs one more first boot, start \
+         it again and finish again after that boot; once it finishes, the next start goes to \
+         Setup Assistant",
         paths::tilde(dir)
     ));
 }
@@ -1412,7 +1415,7 @@ mod tests {
         let dir = paths::tilde(&env.root.join("vms/t"));
         let left: Vec<&String> = steps
             .iter()
-            .filter(|s| s.starts_with("one step is left"))
+            .filter(|s| s.starts_with("the VM's first boot is left"))
             .collect();
         assert_eq!(left.len(), 1, "{steps:?}");
         assert!(
@@ -1425,7 +1428,9 @@ mod tests {
             .position(|s| s == "restored macOS 27.2.1 (26B131)");
         assert_eq!(
             at.map(|i| i + 1),
-            steps.iter().position(|s| s.starts_with("one step is left"))
+            steps
+                .iter()
+                .position(|s| s.starts_with("the VM's first boot is left"))
         );
         assert!(Registry::load().unwrap().open("t").is_ok());
     }

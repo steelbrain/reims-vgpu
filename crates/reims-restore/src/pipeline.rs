@@ -808,9 +808,10 @@ fn eacs_request_left(disk: &Path) -> Result<Option<String>> {
 }
 
 /// After a first boot whose EACS failed: puts the VM back as the restore left it, the disk from
-/// [`EACS_DISK`] and the auxiliary storage from [`EACS_AUX`], for another first boot, and counts
-/// the failed boot in [`EACS_TRIES`]; after [`EACS_MAX_TRIES`] failed boots it leaves the VM as
-/// it is. Either way it returns an error that says which, and what to do next.
+/// [`EACS_DISK`] and the auxiliary storage from [`EACS_AUX`], for another first boot, counts the
+/// failed boot in [`EACS_TRIES`] and starts [`EACS_AGAIN`]'s count over; after
+/// [`EACS_MAX_TRIES`] failed boots it leaves the VM as it is. Either way it returns an error that
+/// says which, and what to do next.
 fn start_again(dir: &Path) -> Result<()> {
     let tries = dir.join(EACS_TRIES);
     let failed = std::fs::read_to_string(&tries)
@@ -847,6 +848,12 @@ fn start_again(dir: &Path) -> Result<()> {
     let restored = std::fs::read(dir.join(EACS_AUX))
         .with_context(|| format!("read {}", dir.join(EACS_AUX).display()))?;
     put_aux(dir, &restored)?;
+    // The disk is the restore's again, so no boot since has left EACS's request on it: the count
+    // of those starts over.
+    let again = dir.join(EACS_AGAIN);
+    if again.exists() {
+        std::fs::remove_file(&again).with_context(|| format!("remove {}", again.display()))?;
+    }
     std::fs::write(&tries, format!("{failed}\n"))
         .with_context(|| format!("write {}", tries.display()))?;
     bail!(
@@ -1289,6 +1296,8 @@ mod tests {
     fn finishing_eacs_after_a_failed_first_boot_starts_the_vm_again() {
         let (d, restored) = failed_first_boot();
         for t in 1..EACS_MAX_TRIES {
+            // A boot before this one left EACS's request, on the disk the restore's replaces.
+            std::fs::write(d.join(EACS_AGAIN), b"1\n").unwrap();
             let e = finish_eacs(&d).unwrap_err().to_string();
             assert!(e.contains(&format!("try {t} of {EACS_MAX_TRIES}")), "{e}");
             assert_eq!(std::fs::read(d.join(DISK)).unwrap(), b"the restored disk");
@@ -1299,6 +1308,7 @@ mod tests {
             for f in [EACS_DISK, EACS_ISC, EACS_AUX] {
                 assert!(d.join(f).is_file(), "{f} is kept for the next try");
             }
+            assert!(!d.join(EACS_AGAIN).exists(), "its count starts over");
             fail_first_boot(&d, &restored);
         }
         let e = finish_eacs(&d).unwrap_err().to_string();

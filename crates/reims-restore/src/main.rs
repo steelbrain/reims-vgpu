@@ -60,7 +60,8 @@ enum Command {
         ecid: Option<u64>,
     },
     /// After a VM's first boot: macOS makes its Data volume at that boot and resets the VM, which
-    /// then doesn't start; this makes it bootable again, for Setup Assistant.
+    /// then doesn't start; this makes it bootable again, for Setup Assistant, or, where that boot
+    /// failed or left its request for the Data volume behind, ready for one more first boot.
     FinishEacs {
         /// The VM's directory.
         dir: PathBuf,
@@ -155,8 +156,9 @@ fn restore(ipsw: PathBuf, dir: PathBuf, disk_gib: u64, ecid: Option<u64>) -> Res
     );
     println!(
         "macOS {} makes its Data volume at the VM's first boot, then resets the VM, which \
-         then doesn't start. Once it has, run `reims-restore finish-eacs {}`; the next boot \
-         goes to Setup Assistant.",
+         then doesn't start. Once it has, run `reims-restore finish-eacs {}`. Where it says the \
+         VM needs one more first boot, boot it again and finish again; once it finishes, the \
+         next boot goes to Setup Assistant.",
         done.version,
         job.dir.display()
     );
