@@ -549,7 +549,7 @@ fn write_planes(
     let deadline = wait::current(display);
     let (decoded, ran) = runs_after_the_decode(
         || frame.surface.sync_by(deadline),
-        |issued: &mut dyn FnMut()| import.run(frame.surface.id(), x, y, w, deadline, || issued()),
+        |issued: &mut dyn FnMut()| import.run(frame.surface.id(), x, y, w, deadline, issued),
         decoded_now,
     );
     if let Err(Error::Stalled(_)) = &ran {
