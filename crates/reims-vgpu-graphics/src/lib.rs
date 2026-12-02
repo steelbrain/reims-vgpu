@@ -41,7 +41,7 @@ mod wake;
 pub mod wire;
 
 pub use device::{
-    CompleteAnswer, CompletionPoster, Device, DoorbellAt, Host, PointerLink, PoolAnswer,
+    CompleteAnswer, CompletionPoster, Device, DoorbellAt, GuestBundle, Host, PointerLink, PoolAnswer,
     PresentAnswer, PrivateAnswer, QueueClaim, REGION_SIZE, RingDegradation, SLOW_ANSWER_NS, Spot,
     Then, VtAnswer, VtLink, VtMessage, VtSurface, raise_elsewhere,
 };

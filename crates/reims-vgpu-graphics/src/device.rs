@@ -249,10 +249,12 @@ use crate::ring::{Consumer, Message, Posted, Producer, RingAt, sized};
 use crate::trip;
 use crate::wake::{self, Doorbell, RawDoorbell, Wake};
 use crate::wire::*;
+pub use guest_drivers::GuestBundle;
 
 mod backlog;
 mod desktop;
 mod gate;
+mod guest_drivers;
 mod guest_times;
 mod lanes;
 mod vt;
@@ -963,6 +965,21 @@ pub trait Host: Send + Sync + 'static {
     fn answer_slow(&self, kind: u32, took_ns: u64) {
         let _ = (kind, took_ns);
     }
+
+    /// A driver of the guest read `VERSION` while the device was started (`STATUS` 1, as the
+    /// option ROM or Ambrosia's module leaves it), and read or wrote no other register in the 60 s
+    /// after: it left the device at its version check, as a kext of another wire version does, so
+    /// the guest runs on the firmware's framebuffer, without Metal (docs/graphics-kext/design.md,
+    /// "The guest's bundle, told to the host"). Called at most once a reset, on display 0's
+    /// refresh thread. The default does nothing.
+    fn guest_driver_left(&self) {}
+
+    /// The guest's accelerator wrote `GUEST_BUNDLE`: what it found of its Metal bundle as
+    /// WindowServer opened the display, and RgfxGate's install pass, once a boot. Called on the
+    /// writing thread, inside the write; it waits for nothing. The default does nothing.
+    fn guest_bundle(&self, bundle: GuestBundle) {
+        let _ = bundle;
+    }
 }
 
 /// How long after its make a ring-0 answer given through a [`CompleteAnswer`], a [`PoolAnswer`] or
@@ -1103,6 +1120,8 @@ pub(crate) struct Shared {
     /// submission ring held, so the control thread sees it before any message published after
     /// the reset.
     reset_owed: AtomicBool,
+    /// A driver that leaves the device at `VERSION` ([`Host::guest_driver_left`]).
+    version_watch: guest_drivers::VersionWatch,
     /// Set at the device's end.
     ending: AtomicBool,
     /// The control thread's own wake.
@@ -1874,6 +1893,7 @@ impl Device {
             driver_features: AtomicU64::new(0),
             epoch: AtomicU64::new(0),
             reset_owed: AtomicBool::new(false),
+            version_watch: guest_drivers::VersionWatch::default(),
             ending: AtomicBool::new(false),
             wake: Wake::new()?,
             doorbell: OnceLock::new(),
@@ -2007,7 +2027,17 @@ impl Device {
                 (0, 0)
             }
         };
-        match u32::try_from(offset).unwrap_or(u32::MAX) {
+        let at = u32::try_from(offset).unwrap_or(u32::MAX);
+        match at {
+            RGFX_REG_MAGIC => {}
+            RGFX_REG_VERSION => self.shared.version_watch.version_read(
+                self.shared.started(),
+                self.shared.epoch.load(Ordering::Acquire),
+                now_ns(),
+            ),
+            _ => self.shared.other_access(),
+        }
+        match at {
             RGFX_REG_MAGIC => RGFX_MAGIC,
             RGFX_REG_VERSION => RGFX_VERSION,
             RGFX_REG_FEATURES_LO => (self.shared.offered() & 0xffff_ffff) as u32,
@@ -2038,12 +2068,18 @@ impl Device {
     /// commands; `DRIVER_FEATURES_LO` and `_HI` take, before `STATUS` 1, the bits written that the
     /// host offers and knows; `DOORBELL` with a ring's id wakes its consumer;
     /// `DOORBELL_PAGE_BIND` binds a doorbell page to a context where the driver took
-    /// [`RGFX_FEATURE_DOORBELL_PAGES`]. Other values and offsets (`CONSUMED` among them) are
-    /// ignored. A reset waits for the message the control
+    /// [`RGFX_FEATURE_DOORBELL_PAGES`]; `GUEST_BUNDLE` tells the host what the accelerator found
+    /// of its Metal bundle ([`Host::guest_bundle`]). Other values and offsets (`CONSUMED` among
+    /// them) are ignored. A reset waits for the message the control
     /// thread is taking from the ring, and no write waits for the host's decoder.
     pub fn mmio_write(&self, offset: u64, value: u32) {
+        self.shared.other_access();
         match u32::try_from(offset).unwrap_or(u32::MAX) {
             RGFX_REG_STATUS if value == RGFX_STATUS_RESET => self.reset(),
+            RGFX_REG_GUEST_BUNDLE => self
+                .shared
+                .host
+                .guest_bundle(GuestBundle::from_register(value)),
             RGFX_REG_DRIVER_FEATURES_LO => self.shared.take_driver_features(0, value),
             RGFX_REG_DRIVER_FEATURES_HI => self.shared.take_driver_features(32, value),
             RGFX_REG_STATUS if value == RGFX_STATUS_DRIVER_READY => {
@@ -2079,7 +2115,10 @@ impl Device {
     /// allocates nothing.
     pub fn mmio_write_taking(&self, offset: u64, value: u32) {
         match u32::try_from(offset).unwrap_or(u32::MAX) {
-            RGFX_REG_DOORBELL => self.shared.ring_taking(u64::from(value)),
+            RGFX_REG_DOORBELL => {
+                self.shared.other_access();
+                self.shared.ring_taking(u64::from(value));
+            }
             _ => self.mmio_write(offset, value),
         }
     }
@@ -2608,12 +2647,41 @@ impl Shared {
         self.status.load(Ordering::Acquire) == RGFX_STATUS_DRIVER_READY
     }
 
+    /// A register access other than a read of `MAGIC` or `VERSION`: a driver that read `VERSION`
+    /// went on ([`guest_drivers::VersionWatch`]). Where it ends a watched read, it says at info how
+    /// long after that read it came, which bounds [`guest_drivers::LEFT_AFTER`]'s margin.
+    fn other_access(&self) {
+        if let Some(gap) = self.version_watch.other_access(now_ns) {
+            log::info!(
+                target: "reims_vgpu_graphics",
+                "the guest's driver went on {} us after its read of VERSION",
+                gap / 1000
+            );
+        }
+    }
+
+    /// At `now`, on display 0's refresh: tells the host once a reset of a driver that left the
+    /// device at its read of `VERSION` ([`Host::guest_driver_left`]).
+    fn watch_version_leave(&self, now: u64) {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        if self.version_watch.left(self.started(), epoch, now) {
+            log::info!(
+                target: "reims_vgpu_graphics",
+                "the guest's driver read VERSION and touched no other register for {} s: it left \
+                 the device",
+                guest_drivers::LEFT_AFTER.as_secs()
+            );
+            self.host.guest_driver_left();
+        }
+    }
+
     /// The reset (the module doc). It waits for the message the control thread is taking, and
     /// for a take of a queue's ring or a post onto one under way, none of which waits for the
     /// host; the host is told on the control thread ([`Self::tell_reset`]).
     fn reset(&self) {
         self.status.store(RGFX_STATUS_RESET, Ordering::Release);
         self.driver_features.store(0, Ordering::Release);
+        self.version_watch.reset();
         // No page is any context's: the kext binds them again as its contexts open.
         for page in &self.pages {
             page.store(0, Ordering::Release);
@@ -5117,6 +5185,9 @@ impl Shared {
         let Some(display) = self.displays.get(id as usize) else {
             return;
         };
+        if id == 0 {
+            self.watch_version_leave(now);
+        }
         let epoch = self.epoch.load(Ordering::Acquire);
         let mode = self.offered_mode(display);
         let seen = id < self.displays_seen();

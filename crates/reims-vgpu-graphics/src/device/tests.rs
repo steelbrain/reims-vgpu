@@ -6026,3 +6026,160 @@ fn private_messages_go_to_the_decoder_where_the_driver_did_not_take_private_bloc
         [(RGFX_CMD_PRIVATE_TAKE, 0, 0), (RGFX_CMD_PRIVATE_GIVE, 0, 0)]
     );
 }
+
+/// A host that records what the device tells it of the guest's drivers: how many drivers left at
+/// `VERSION` ([`Host::guest_driver_left`]) and each `GUEST_BUNDLE` ([`Host::guest_bundle`]).
+#[derive(Clone, Default)]
+struct DriversHost {
+    left: Arc<AtomicU32>,
+    bundles: Arc<Mutex<Vec<GuestBundle>>>,
+}
+
+impl Host for DriversHost {
+    fn raise_interrupt(&self, _vector: u32) {}
+    fn guest_driver_left(&self) {
+        self.left.fetch_add(1, Ordering::SeqCst);
+    }
+    fn guest_bundle(&self, bundle: GuestBundle) {
+        self.bundles.lock().push(bundle);
+    }
+}
+
+/// `secs` seconds after now, on the device's clock.
+fn secs_on(secs: u64) -> u64 {
+    now_ns() + secs * 1_000_000_000
+}
+
+/// A driver that reads `VERSION` after the firmware started the device (`STATUS` 1), and reads
+/// or writes no other register in the 60 s after, left at its version check, as a kext of another
+/// wire version does: it reads `MAGIC`, `VERSION`, and `VERSION` again for its log line. The host
+/// is told on display 0's refresh once those 60 s have passed, not before, and once a reset: the
+/// next boot's, after the host's reset of the device and the firmware's start, is told again.
+#[test]
+fn a_driver_that_leaves_at_version_is_told_once_a_reset() {
+    let host = DriversHost::default();
+    let rig = Rig::with_host(Box::new(host.clone()));
+    let left = || host.left.load(Ordering::SeqCst);
+    let read = |offset: u32| rig.device.mmio_read(offset.into());
+    let refresh = |secs: u64| rig.device.shared.refresh(0, secs_on(secs));
+    // The option ROM: its reads come before its reset and start.
+    read(RGFX_REG_MAGIC);
+    read(RGFX_REG_VERSION);
+    read(RGFX_REG_REGION_SIZE_LO);
+    rig.start();
+    // The old kext's framebuffer and accelerator.
+    for _ in 0..2 {
+        read(RGFX_REG_MAGIC);
+        read(RGFX_REG_VERSION);
+        read(RGFX_REG_VERSION);
+    }
+    refresh(59);
+    assert_eq!(left(), 0, "not before 60 s");
+    refresh(61);
+    assert_eq!(left(), 1);
+    refresh(200);
+    read(RGFX_REG_VERSION);
+    refresh(61);
+    assert_eq!(left(), 1, "once a reset");
+    // The guest's reboot: QEMU resets the device, and the firmware starts it again.
+    rig.device.reset();
+    rig.start();
+    read(RGFX_REG_MAGIC);
+    read(RGFX_REG_VERSION);
+    refresh(61);
+    assert_eq!(left(), 2);
+    assert!(host.bundles.lock().is_empty());
+}
+
+/// A driver of the host's version goes on after `VERSION`, its framebuffer reading
+/// `REGION_SIZE_HI` and its accelerator `REGION_SIZE_HI` too, as each one's start does
+/// (`start_order_test.sh`), and is never told as one that left, however long the refreshes run;
+/// nor is a read of `VERSION` while the device is not started, as the option ROM's and Ambrosia's
+/// module's are, before their reset, nor one the host's reset of the device ends.
+#[test]
+fn a_driver_that_goes_on_after_version_is_not_told() {
+    let host = DriversHost::default();
+    let rig = Rig::with_host(Box::new(host.clone()));
+    let left = || host.left.load(Ordering::SeqCst);
+    let read = |offset: u32| rig.device.mmio_read(offset.into());
+    let refresh = |secs: u64| rig.device.shared.refresh(0, secs_on(secs));
+    // Not started: the firmware's reads.
+    read(RGFX_REG_MAGIC);
+    read(RGFX_REG_VERSION);
+    refresh(120);
+    assert_eq!(left(), 0);
+    rig.start();
+    // The framebuffer: on at once to the region's size, then its reset and start.
+    read(RGFX_REG_MAGIC);
+    read(RGFX_REG_VERSION);
+    read(RGFX_REG_REGION_SIZE_HI);
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    rig.start();
+    // The accelerator, after the framebuffer's start.
+    read(RGFX_REG_MAGIC);
+    read(RGFX_REG_VERSION);
+    read(RGFX_REG_REGION_SIZE_HI);
+    refresh(120);
+    assert_eq!(left(), 0);
+    // A write after the read counts as going on as well, and so does a doorbell.
+    read(RGFX_REG_VERSION);
+    rig.device.mmio_write(RGFX_REG_GUEST_BUNDLE.into(), RGFX_GUEST_BUNDLE_OURS);
+    read(RGFX_REG_VERSION);
+    rig.device
+        .mmio_write_taking(RGFX_REG_DOORBELL.into(), RGFX_CONTROL_RING_ID);
+    refresh(120);
+    assert_eq!(left(), 0);
+    // The host's reset ends a watched read: the device is no longer started.
+    read(RGFX_REG_VERSION);
+    rig.device.reset();
+    refresh(120);
+    assert_eq!(left(), 0);
+}
+
+/// `GUEST_BUNDLE` hands the host what the accelerator found, each field from its bits, at each
+/// write, and reads 0.
+#[test]
+fn guest_bundle_tells_the_host_what_the_accelerator_found() {
+    let host = DriversHost::default();
+    let rig = Rig::with_host(Box::new(host.clone()));
+    let write = |value: u32| {
+        rig.device
+            .mmio_write(RGFX_REG_GUEST_BUNDLE.into(), value);
+    };
+    write(
+        RGFX_GUEST_BUNDLE_OTHER_VERSION
+            | 2 << RGFX_GUEST_BUNDLE_VERSION_SHIFT
+            | RGFX_GATE_NO_DATA_VOLUME << RGFX_GUEST_BUNDLE_GATE_SHIFT,
+    );
+    write(
+        RGFX_GUEST_BUNDLE_OTHER_VERSION
+            | RGFX_GATE_FAILED << RGFX_GUEST_BUNDLE_GATE_SHIFT
+            | 28 << RGFX_GUEST_BUNDLE_ERRNO_SHIFT,
+    );
+    write(RGFX_GUEST_BUNDLE_OURS | RGFX_GATE_PRESENT << RGFX_GUEST_BUNDLE_GATE_SHIFT);
+    assert_eq!(
+        *host.bundles.lock(),
+        [
+            GuestBundle {
+                found: RGFX_GUEST_BUNDLE_OTHER_VERSION,
+                version: 2,
+                gate: RGFX_GATE_NO_DATA_VOLUME,
+                errno: 0,
+            },
+            GuestBundle {
+                found: RGFX_GUEST_BUNDLE_OTHER_VERSION,
+                version: 0,
+                gate: RGFX_GATE_FAILED,
+                errno: 28,
+            },
+            GuestBundle {
+                found: RGFX_GUEST_BUNDLE_OURS,
+                version: 0,
+                gate: RGFX_GATE_PRESENT,
+                errno: 0,
+            },
+        ]
+    );
+    assert_eq!(rig.device.mmio_read(RGFX_REG_GUEST_BUNDLE.into()), 0);
+}

@@ -184,6 +184,7 @@ mod device_info;
 #[cfg(windows)]
 mod drawn;
 mod fault_walk;
+mod guest_drivers;
 #[cfg(any(target_os = "linux", test))]
 mod gather;
 #[cfg(target_os = "linux")]
@@ -4462,6 +4463,17 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     fn raise_interrupt(&self, vector: u32) {
         if let Some(f) = &self.callbacks.raise_interrupt {
             f(vector);
+        }
+    }
+
+    fn guest_driver_left(&self) {
+        guest_drivers::write(&guest_drivers::left_line());
+    }
+
+    fn guest_bundle(&self, bundle: reims_vgpu_graphics::GuestBundle) {
+        log::info!(target: "reims_vgpu::graphics", "the guest's accelerator found {bundle:?}");
+        if let Some(line) = guest_drivers::bundle_line(bundle) {
+            guest_drivers::write(&line);
         }
     }
 
