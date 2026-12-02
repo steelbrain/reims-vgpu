@@ -98,6 +98,13 @@
 //! leaves a table undrawn. A new colour,
 //! another read or another drawable format makes the table again. A colour with a matrix, a
 //! surface of another format or size, or a drawable of another format, take the pass.
+//! Where the platform refuses the table's draw at encode, its pass or a command of it
+//! ([`Encoded`]; on the Vulkan platform, counted where it stopped, and the command buffer still
+//! completes), the table holds nothing drawn: that draw takes the colour's pass, and the refusal
+//! is kept in the table's place, for its colour, read and drawable format, logged once and
+//! counted (`display-table-refused`). Each draw for them takes the pass, and the table is drawn
+//! again only for another colour, read or drawable format (or after the device's recovery): no
+//! frame goes through a table whose draw was refused.
 //!
 //! **The import.** The buffer covers the scanout's pages only: the host pages from the one its
 //! first row starts in to the one `stride × height` bytes on ends in, kept to the region. It is
@@ -180,6 +187,10 @@ mod cursor;
 /// the display's view of the surface's texture (the module doc, "The display's view"), counted
 /// per draw.
 pub(crate) const VIEW_REFUSED_CODE: &str = "display-view-refused";
+/// The code of a colour's table whose draw the platform refused at encode, kept for its colour,
+/// read and drawable format, whose draws take the colour's pass (the module doc, "The colour as
+/// a table"), counted once for each.
+pub(crate) const TABLE_REFUSED_CODE: &str = "display-table-refused";
 
 /// `MTLLoadActionDontCare`.
 const LOAD_ACTION_DONT_CARE: u64 = 0;
@@ -325,6 +336,14 @@ fn end_render<P: Platform>(encoder: &P::RenderEncoder) -> RaiseResult<()> {
     (encoder.encode(OnFault::Die, RenderCmd::EndEncoding)).map(Encoded::go_on)
 }
 
+/// Folds `encoded`, the platform's answer to a pass or a command of a draw, into `recorded`, the
+/// draw's: refused once any is.
+fn fold(recorded: &mut Encoded, encoded: Encoded) {
+    if !encoded.recorded() {
+        *recorded = Encoded::REFUSED;
+    }
+}
+
 /// A blit encoder's end.
 pub(super) fn end_blit<P: Platform>(encoder: &P::BlitEncoder) -> RaiseResult<()> {
     (encoder.encode(OnFault::Die, BlitCmd::EndEncoding)).map(Encoded::go_on)
@@ -390,12 +409,12 @@ enum TableSource {
 }
 
 /// The colour's table last drawn (the module doc): what it is for, the colour's count of
-/// changes, what it reads and the drawable's pixel format; the table; and whether a command
-/// buffer that drew it has completed.
+/// changes, what it reads and the drawable's pixel format; then the table and whether a command
+/// buffer that drew it has completed, or `None` where the platform refused its draw at encode,
+/// kept for what it is for.
 struct ColorTable<P: Platform> {
     made_for: (u64, TableSource, u64),
-    texture: P::Texture,
-    drawn: Arc<AtomicBool>,
+    made: Option<(P::Texture, Arc<AtomicBool>)>,
 }
 
 /// Where a draw through the colour reads the scanout (`displayPipeColorScanoutFragment`'s
@@ -1276,7 +1295,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         at: PixelRect,
     ) -> Option<()> {
         let table = self.color_table(command_buffer, changes, color, read, texture, at);
-        self.encode_color_draw(
+        let mut recorded = Encoded::RECORDED;
+        let drawn = self.encode_color_draw(
             command_buffer,
             changes,
             color,
@@ -1284,13 +1304,20 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             table.as_ref(),
             texture,
             at,
-        )
+            &mut recorded,
+        );
+        // The frame's pass goes on past a refused command, as before.
+        recorded.go_on();
+        drawn
     }
 
     /// The colour's table for drawing `read` into `drawable` over `at` through `color`, the
     /// colour of `changes` changes, drawn into `command_buffer` first where no command buffer
     /// that drew it has completed; `None` where the draw takes the pass (the module doc), or the
-    /// platform refuses the table, its ramp or its draw.
+    /// platform refuses the table, its ramp or its draw. Where the platform refuses the table's
+    /// draw at encode, its pass or a command of it, the refusal is kept in the table's place for
+    /// what it is for, logged and counted ([`TABLE_REFUSED_CODE`]), and every draw for that takes
+    /// the pass with no table drawn.
     fn color_table(
         &self,
         command_buffer: &P::CommandBuffer,
@@ -1322,20 +1349,21 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         let made_for = (changes, source, format);
         let mut kept = self.color_table.lock();
         let (texture, drawn) = match kept.as_ref() {
-            Some(table) if table.made_for == made_for => {
-                if table.drawn.load(Ordering::Acquire) {
-                    return Some(table.texture.clone_ref());
+            Some(table) if table.made_for == made_for => match &table.made {
+                // Its draw was refused: the pass, until the table is for something else.
+                None => return None,
+                Some((texture, drawn)) if drawn.load(Ordering::Acquire) => {
+                    return Some(texture.clone_ref());
                 }
-                (table.texture.clone_ref(), Arc::clone(&table.drawn))
-            }
+                Some((texture, drawn)) => (texture.clone_ref(), Arc::clone(drawn)),
+            },
             _ => {
                 let texture = self.new_texture(format, values, TABLE_USAGE, Some(PRIVATE))?;
                 name_role::<P>(Role::ColorTable, HostObject::Texture(&texture));
                 let drawn = Arc::new(AtomicBool::new(false));
                 *kept = Some(ColorTable {
                     made_for,
-                    texture: texture.clone_ref(),
-                    drawn: Arc::clone(&drawn),
+                    made: Some((texture.clone_ref(), Arc::clone(&drawn))),
                 });
                 (texture, drawn)
             }
@@ -1347,7 +1375,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             width: values,
             height: 1,
         };
-        match source {
+        let mut recorded = Encoded::RECORDED;
+        let encoded = match source {
             TableSource::Scanout => {
                 let ramp = self.scanout_ramp()?;
                 self.encode_color_draw(
@@ -1358,7 +1387,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     None,
                     &texture,
                     whole,
-                )?;
+                    &mut recorded,
+                )
             }
             TableSource::Surface(surface) => {
                 let ramp = self.ramp(surface)?;
@@ -1370,9 +1400,15 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                     None,
                     &texture,
                     whole,
-                )?;
+                    &mut recorded,
+                )
             }
+        };
+        if !recorded.recorded() {
+            self.table_refused(made_for);
+            return None;
         }
+        encoded?;
         no_catch(command_buffer.add_completed_handler(
             OnFault::Die,
             Box::new(move |info| {
@@ -1382,6 +1418,30 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             }),
         ));
         Some(texture)
+    }
+
+    /// Keeps the platform's refusal of the draw of the colour's table for `made_for` in the
+    /// table's place, where no table for something else took it meanwhile, logged and counted
+    /// ([`TABLE_REFUSED_CODE`]): the draws for it take the colour's pass from now on (the module
+    /// doc, "The colour as a table").
+    fn table_refused(&self, made_for: (u64, TableSource, u64)) {
+        let mut kept = self.color_table.lock();
+        if !kept.as_ref().is_some_and(|t| t.made_for == made_for) {
+            return;
+        }
+        *kept = Some(ColorTable {
+            made_for,
+            made: None,
+        });
+        drop(kept);
+        reims_vgpu_vulkan::answer::count_kind(TABLE_REFUSED_CODE);
+        // Once per boot; later ones at debug, counted (`core::logging`).
+        log::warn!(
+            target: "reims_vgpu::graphics", kind:% = TABLE_REFUSED_CODE;
+            "the platform refused the draw of the display colour's table: the display is drawn \
+             through the colour's pass until its colour, what it shows or the window's format \
+             changes ({TABLE_REFUSED_CODE})"
+        );
     }
 
     /// A texture of `format`, `width` × 1 pixels, of `usage` and `options`, on the sink's
@@ -1455,10 +1515,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// Encodes into `command_buffer` a render pass that clears `texture` to black where `at` does
     /// not cover it ([`pass_load`]) and draws `read` over `at`, through `table`, the colour's table, where it is given, else through
     /// `color`, the colour of `changes` changes, by the colour's pass; `None`, with no pass
-    /// encoded, where the platform refuses the colour's pipeline or buffers.
+    /// encoded, where the platform refuses the colour's pipeline or buffers, or the pass, which
+    /// with each command's answer it folds into `recorded` ([`fold`]).
     #[expect(
         clippy::too_many_arguments,
-        reason = "one pass, of the colour's or its table's"
+        reason = "one pass, of the colour's or its table's, and its answer"
     )]
     fn encode_color_draw(
         &self,
@@ -1469,6 +1530,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         table: Option<&P::Texture>,
         texture: &P::Texture,
         at: PixelRect,
+        recorded: &mut Encoded,
     ) -> Option<()> {
         let converter = self.converter()?;
         let source = match (read, table) {
@@ -1507,10 +1569,11 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 ..ColorAttachmentSet::default()
             },
         ));
-        let encoder = Open::new(
-            no_catch(command_buffer.render_encoder(OnFault::Die, &pass))?,
-            end_render::<P>,
-        );
+        let Some(encoder) = no_catch(command_buffer.render_encoder(OnFault::Die, &pass)) else {
+            fold(recorded, Encoded::REFUSED);
+            return None;
+        };
+        let encoder = Open::new(encoder, end_render::<P>);
         #[expect(clippy::as_conversions, reason = "pixel counts far below 2^52")]
         let viewport = MtlViewport {
             origin_x: at.x as f64,
@@ -1582,7 +1645,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                 vertex_count: 4,
             });
             for cmd in cmds {
-                no_catch(encoder.get().encode(OnFault::Die, cmd)).go_on();
+                fold(recorded, no_catch(encoder.get().encode(OnFault::Die, cmd)));
             }
         }
         encoder.end();
@@ -2851,7 +2914,8 @@ mod tests {
         );
         assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 1);
         let table = (draw.color_table.lock().as_ref())
-            .map(|t| t.texture.clone_ref())
+            .and_then(|t| t.made.as_ref())
+            .map(|(texture, _)| texture.clone_ref())
             .unwrap();
         assert_eq!(
             (table.width(), table.height(), table.pixel_format()),
@@ -2930,6 +2994,76 @@ mod tests {
         assert!(fragment_textures(&platform, mark).is_empty());
     }
 
+    /// Where the platform refuses the draw of the colour's table at encode (the fake's nil for
+    /// its draw), the table holds nothing drawn: that frame takes the colour's pass, its buffers
+    /// bound and no table sampled, and the refusal is kept for the colour, counted once
+    /// (`display-table-refused`). Once the command buffer has completed, each draw of that colour
+    /// still takes the pass, with no table drawn and nothing more counted; a new colour draws a
+    /// new table, and the frame through it
+    #[test]
+    fn a_table_whose_draw_is_refused_takes_the_pass_until_the_colour_changes() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        let (platform, draw, presented, drawable) = rig();
+        let log = platform.call_log();
+        let refused = || {
+            (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+                .find(|(code, _)| code == "display-table-refused")
+                .map_or(0, |(_, n)| n)
+        };
+        let indices = |mark| {
+            (fragment_buffers(&platform, mark).iter())
+                .map(|(i, _)| *i)
+                .collect::<Vec<_>>()
+        };
+        let before = refused();
+        let post: Table = Arc::from(vec![[0.0, 0.0, 0.0, 0.0], [0.5, 0.25, 1.0, 0.0]]);
+        set_color(&presented, 1, [None, None, None, Some(post)]);
+
+        // The table's draw, the first, refused: the frame by the colour's pass.
+        platform.script().push(DRAW, Step::Nil);
+        let mark = log.mark();
+        let (first, _) = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
+        assert_eq!(
+            count_since(&platform, mark, DRAW),
+            2,
+            "the table's, then the frame's"
+        );
+        assert!(
+            fragment_textures(&platform, mark).is_empty(),
+            "a frame through a table whose draw was refused"
+        );
+        assert_eq!(indices(mark), [0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5]);
+        assert_eq!(refused(), before + 1);
+
+        // Its command buffer completed: the pass alone, with no table drawn.
+        platform.world().set_auto_complete(Some(CompleteOn::Caller));
+        first.commit(OnFault::Die).unwrap();
+        for _ in 0..2 {
+            let mark = log.mark();
+            let _ = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
+            assert_eq!(count_since(&platform, mark, DRAW), 1, "the pass alone");
+            assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 0);
+            assert!(fragment_textures(&platform, mark).is_empty());
+            assert_eq!(indices(mark), [0, 1, 2, 3, 4, 5]);
+        }
+        assert_eq!(refused(), before + 1, "counted once for the colour");
+
+        // A new colour: a new table, and the frame through it.
+        let plane: Table = Arc::from(vec![[1.0, 1.0, 1.0, 0.0], [0.0, 0.0, 0.0, 0.0]]);
+        set_color(&presented, 2, [Some(plane), None, None, None]);
+        let mark = log.mark();
+        let _ = draw.encode(&drawable, WHOLE, None, None).expect("a draw");
+        assert_eq!(count_since(&platform, mark, DRAW), 2);
+        assert_eq!(count_since(&platform, mark, NEW_TEXTURE), 1);
+        let textures = fragment_textures(&platform, mark);
+        assert_eq!(
+            textures.iter().map(|(_, i)| *i).collect::<Vec<_>>(),
+            [1],
+            "the frame through the new table"
+        );
+        assert_eq!(refused(), before + 1);
+    }
+
     /// A presented surface takes the colour's table where its format is 8-bit or 10-bit unorm
     /// and it is drawn at its own size: the table, of 256 or 1024 entries, is drawn from a ramp
     /// of the surface's format (made once for each format, its width the table's, pixel k value
@@ -2981,7 +3115,8 @@ mod tests {
                 .map(|(_, r)| r.clone_ref())
                 .unwrap();
             let table = (draw.color_table.lock().as_ref())
-                .map(|t| t.texture.clone_ref())
+                .and_then(|t| t.made.as_ref())
+                .map(|(texture, _)| texture.clone_ref())
                 .unwrap();
             assert_eq!(
                 (ramp.width(), ramp.height(), ramp.pixel_format()),
@@ -3621,7 +3756,8 @@ mod tests {
                 let through = read(&passed);
                 let looked_up = read(&tabled);
                 assert!(
-                    (tabled.color_table.lock().as_ref()).is_some_and(|t| t.made_for.0 == changes),
+                    (tabled.color_table.lock().as_ref())
+                        .is_some_and(|t| t.made_for.0 == changes && t.made.is_some()),
                     "{name}, colour {i}: no table drawn"
                 );
                 let differ = (through.iter().zip(&looked_up)).position(|(a, b)| a != b);

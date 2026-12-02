@@ -237,7 +237,10 @@ repeats the ones code cites.
     last frame, or a read of it that answered black, because the platform
     refused the display's view of the texture it shows, or the texture over
     the scanout's pixels a draw that scales the scanout samples:
-    `graphics/sink.rs`, "The display's view" and "Sizes"), and the guest's slow answers'
+    `graphics/sink.rs`, "The display's view" and "Sizes"; `display-table-refused`,
+    a colour's table whose draw the platform refused, kept for its colour,
+    read and drawable format, whose draws took the colour's pass: "The
+    colour as a table"), and the guest's slow answers'
     (`slow-answer-over-make`, a ring-0 answer that went on its ring a frame,
     16.7 ms, or more after the device read its command, during which a make
     of rt's pool ran, and `slow-answer-over-make-max-ns` the longest;
