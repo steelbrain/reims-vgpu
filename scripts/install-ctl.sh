@@ -900,6 +900,10 @@ if [[ $WINDOWS == 0 ]]; then
   [[ -x "$(dirname "$BIN")/reims-restore" ]] || die "cargo install left no $(dirname "$BIN")/reims-restore"
 fi
 if [[ $WINDOWS == 1 ]]; then
+  # The opt-in wired iPad session runs these helpers from the data directory.
+  # Python, PyUSB and the signed driver are needed only by users of that command.
+  install -d "$DATA/scripts/windows-ipad"
+  install -m 644 -t "$DATA/scripts/windows-ipad" "$ROOT/scripts/windows-ipad/"{forward.py,usb_redir.py,usb_device.py,usb_hub.py,driver_pipe.py,driver-session.ps1}
   # reims-ctl, a Windows program, takes Windows paths; its update runs this
   # script in this bash. It installs reims-util beside itself where its commit
   # is not the one reims-ctl names, while another reims-ctl may be running one

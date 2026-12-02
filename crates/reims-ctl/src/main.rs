@@ -13,6 +13,7 @@ mod form;
 mod gpu;
 mod host;
 mod install;
+mod ipad;
 mod ipsw;
 mod logs;
 mod macos;

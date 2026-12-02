@@ -108,11 +108,20 @@ pub enum Cmd {
     },
     /// List the GPUs a VM can be given (Linux and Windows)
     Gpus,
-    /// List this host's USB devices, and give a VM some or take them back (Linux)
+    /// Give a VM USB devices on Linux, or an iPad for one session on Windows
     #[command(after_help = usb_help())]
     Usb {
         /// The VM whose devices to show or change (without one, this host's devices)
         name: Option<String>,
+        /// Start a foreground iPad session on Windows
+        #[arg(value_enum, requires = "name", conflicts_with_all = ["add", "remove"])]
+        action: Option<UsbAction>,
+        /// Folder containing libusb0.sys and libusb0.dll (or REIMS_CTL_IPAD_DRIVER_DIR)
+        #[arg(long, requires = "action", value_name = "DIR")]
+        driver_dir: Option<PathBuf>,
+        /// Windows Python with PyUSB (or REIMS_CTL_IPAD_PYTHON, default: python)
+        #[arg(long, requires = "action", value_name = "EXE")]
+        python: Option<PathBuf>,
         /// Give the VM this device (repeatable)
         #[arg(long, value_name = "DEVICE")]
         add: Vec<String>,
@@ -177,6 +186,11 @@ pub enum Cmd {
         #[arg(long)]
         shell: Option<PathBuf>,
     },
+}
+
+#[derive(Clone, clap::ValueEnum)]
+pub enum UsbAction {
+    Ipad,
 }
 
 const START_HELP: &str = "\
@@ -250,6 +264,14 @@ VM must be stopped; reims-ctl update installs the reims-util this reims-ctl need
 
 /// `usb --help`'s account of passthrough, with the udev rule the install adds.
 fn usb_help() -> String {
+    if cfg!(windows) {
+        return "Start a Windows x86-64 VM, then connect one iPad (7th generation) over USB.\n\n  \
+            reims-ctl usb NAME ipad --driver-dir DIR\n\n\
+            Use an ordinary PowerShell window. DIR holds the signed 64-bit libusb-win32 driver \
+            and DLL. Keep this window open while macOS uses the iPad. Ctrl+C ends the session \
+            and waits for Windows to regain the device."
+            .into();
+    }
     format!(
         "\
 DEVICE is a device's number in the list, its ID (1050:0407), its port (3-2.1) or a word of its \
@@ -718,7 +740,22 @@ pub fn main(cli: Cli) -> Result<i32> {
             None => downloads(),
             Some(DownloadsCmd::Delete { names, yes }) => delete_downloads(&names, yes)?,
         },
-        Cmd::Usb { name, add, remove } => usb(host, name.as_deref(), &add, &remove)?,
+        Cmd::Usb {
+            name,
+            action,
+            add,
+            remove,
+            driver_dir,
+            python,
+        } => match action {
+            Some(UsbAction::Ipad) => crate::ipad::run(
+                host,
+                name.as_deref().context("name the VM to give the iPad to")?,
+                driver_dir,
+                python,
+            )?,
+            None => usb(host, name.as_deref(), &add, &remove)?,
+        },
         Cmd::Disks { name, add, remove } => disks(host, name.as_deref(), &add, &remove)?,
         Cmd::Logs {
             name,
@@ -2184,6 +2221,28 @@ fn plural(n: usize, what: &str) -> String {
 mod tests {
     use super::*;
     use crate::testenv::Env;
+
+    #[test]
+    fn ipad_session_is_explicit_and_keeps_the_linux_usb_syntax() {
+        let usb = |args: &[&str]| {
+            Cli::try_parse_from(["reims-ctl", "usb"].into_iter().chain(args.iter().copied()))
+        };
+        assert!(matches!(usb(&["ipad", "--add", "1"]).unwrap().command,
+            Some(Cmd::Usb { name: Some(n), .. }) if n == "ipad"));
+        assert!(
+            usb(&[
+                "Tahoe",
+                "ipad",
+                "--driver-dir",
+                "drivers",
+                "--python",
+                "python3"
+            ])
+            .is_ok()
+        );
+        assert!(usb(&["Tahoe", "ipad", "--add", "1"]).is_err());
+        assert!(usb(&["Tahoe", "--driver-dir", "drivers"]).is_err());
+    }
 
     /// doctor's kernel line fails on Linux 7.1, naming the 7.2 a VM on reims-vgpu's GPU needs,
     /// and is ok on 7.3: on arm64 Linux, where doctor probes no GPU.
