@@ -226,6 +226,9 @@ pub(crate) struct ScanoutDraw<P: Platform> {
     page: u64,
     /// The pages under the scanout last drawn, as a no-copy buffer (the module doc).
     import: Mutex<Option<ScanoutImport<P>>>,
+    /// The route the last draw of what the display shows took, with the frame's size and its
+    /// place's, for the debug line that names each change ([`Self::note_route`]).
+    route: Mutex<Option<(&'static str, (u64, u64), (u64, u64))>>,
     /// What the window shows.
     shown: Arc<Shown>,
     /// The surface the display pipe shows, if any, in place of the scanout.
@@ -581,6 +584,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             region: Arc::clone(region),
             page,
             import: Mutex::new(None),
+            route: Mutex::new(None),
             shown: Arc::clone(shown),
             presented: Arc::clone(presented),
             made_at,
@@ -946,6 +950,26 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         encoder.end();
     }
 
+    /// A debug line where the draw of what the display shows takes another `route` than the
+    /// last, or draws a `frame` of another size, or into a `place` of another size: a copy, or a
+    /// pass that samples the frame (the module doc, "Sizes"). The window's draws and the host's
+    /// reads of the display each name theirs.
+    fn note_route(&self, route: &'static str, frame: (u64, u64), place: PixelRect) {
+        let now = Some((route, frame, (place.width, place.height)));
+        let mut last = self.route.lock();
+        if *last != now {
+            *last = now;
+            log::debug!(
+                target: "reims_vgpu::graphics",
+                "the display draws a {}x{} frame into a {}x{} place: {route}",
+                frame.0,
+                frame.1,
+                place.width,
+                place.height
+            );
+        }
+    }
+
     /// A command buffer of the sink's queue with what the display shows drawn into `texture` at
     /// `region`, as [`Self::encode`] draws it, not committed, and the hold of the block of the
     /// presented surface it reads, where it draws one: the caller keeps it until the buffer has
@@ -977,9 +1001,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             // A copy where the surface is its place's size, else a pass that samples it over
             // the place (the module doc, "Sizes").
             let unscaled = (surface.width(), surface.height()) == (region.width, region.height);
+            let frame = (surface.width(), surface.height());
             let drawn = if color.is_none() && copied && unscaled {
+                self.note_route("a presented surface, copied", frame, region);
                 self.encode_surface(&surface, texture, region)
             } else {
+                self.note_route("a presented surface, sampled", frame, region);
                 // A pass samples the surface through the display's view of it (the module doc,
                 // "The display's view").
                 let Some(read) = view.of(&surface) else {
@@ -1011,18 +1038,23 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             return Some((command_buffer, None));
         }
         let scanout = (*self.shown.scanout.lock())?;
-        let unscaled =
-            (u64::from(scanout.width), u64::from(scanout.height)) == (region.width, region.height);
+        let frame = (u64::from(scanout.width), u64::from(scanout.height));
+        let unscaled = frame == (region.width, region.height);
         let command_buffer = if unscaled {
             match &color {
                 Some((changes, color)) => {
+                    self.note_route("the scanout, drawn through its colour", frame, region);
                     self.encode_scanout_colored(*changes, color, texture, region)
                 }
-                None => self.encode_scanout(texture, region),
+                None => {
+                    self.note_route("the scanout, copied", frame, region);
+                    self.encode_scanout(texture, region)
+                }
             }
         } else {
             // Of another size than its place: a pass samples it over the place (the module doc,
             // "Sizes"), through a texture over its pixels.
+            self.note_route("the scanout, sampled", frame, region);
             let read = self.scanout_texture(&scanout)?;
             match &color {
                 Some((changes, color)) => {
