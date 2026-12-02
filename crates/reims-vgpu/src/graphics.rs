@@ -203,6 +203,8 @@ mod trip;
 mod vaapi;
 mod video_choice;
 mod video_host;
+#[cfg(target_os = "macos")]
+mod videotoolbox;
 mod vt;
 #[cfg(any(target_os = "linux", windows))]
 mod vt_encode;
@@ -1138,7 +1140,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         decoder.lent_views(),
                         gpu_device.clone_ref(),
                     );
-                    let mut decoders = vt_decoders(&caps);
+                    let mut decoders =
+                        (video.guest_decoder_list()).unwrap_or_else(|| vt_decoders(&caps));
                     decoders.extend(video.guest_av1().map(|_| av1::vt_decoder()));
                     let (decoders, encoders) =
                         vt_lists(config.guest_arch, decoders, video.guest_encoders());

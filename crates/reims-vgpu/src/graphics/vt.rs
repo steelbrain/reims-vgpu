@@ -235,10 +235,13 @@ impl<P: Platform> VtDecoder<P> {
             Ok(view) => view,
             Err(why) => return Err(self.failed(status::VIDEO_DECODER_MALFUNCTION, why)),
         };
-        // A buffer over an 8-bit 4:4:4 surface's pages, for a decoder whose GPU writes them.
+        // A buffer over the surface's pages, for a decoder whose GPU writes every picture, or
+        // over an 8-bit 4:4:4 surface's, for one whose GPU writes those.
         let four_four_four = PixelFormat::from_fourcc(layout.pixel_format)
             .is_some_and(|format| format.is_4_4_4() && format.bit_depth() == 8);
-        let buffer = match four_four_four && self.decoder.lands_4_4_4_by_gpu() {
+        let by_gpu = self.decoder.lands_by_gpu()
+            || (four_four_four && self.decoder.lands_4_4_4_by_gpu());
+        let buffer = match by_gpu {
             false => None,
             true => {
                 match buffer.get_or_insert_with(|| self.views.buffer_over(&self.device, view)) {

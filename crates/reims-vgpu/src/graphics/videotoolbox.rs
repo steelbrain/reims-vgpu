@@ -1,0 +1,524 @@
+//! VideoToolbox's hardware decoders as a Mac host's video arm ([`open`]): the decoders of an
+//! arm64 guest's paravirtual VideoToolbox sessions (`super::vt`), on the host's own VideoToolbox
+//! (`reims_vgpu_video::videotoolbox`).
+//!
+//! - **What it offers** is what the host answers: each profile, depth and chroma format whose
+//!   session that requires the hardware decoder VideoToolbox makes
+//!   ([`reims_vgpu_video::videotoolbox::hardware_offers`]), listed to the guest by profile
+//!   ([`VtVideo::guest_decoder_list`]) at its codec's top level, as the arms list VP9's, the
+//!   host answering no level. A stream of any other profile, depth or chroma format is declined
+//!   at its session's start ([`VtVideo::guest_declines`]). The device's video caps list nothing:
+//!   no x86-64 guest runs on a Mac host, and its video driver alone reads them.
+//! - **A picture lands by one GPU copy.** VideoToolbox decodes into IOSurfaces of its own pool,
+//!   laid out as the guest's buffer attributes ask (`Dpba`: its format, rows aligned to 64 bytes
+//!   and planes to 256), so each plane's rows lie at the guest surface's pitch. The device's GPU
+//!   copies each plane from a buffer over the IOSurface's pages, the platform's import of them
+//!   ([`Imports`]), into the Shared buffer over the guest surface's pages that the session hands
+//!   over ([`GuestDecoder::lands_by_gpu`]): one copy a plane where the two pitches agree, else
+//!   one a row. A real Mac's decoder writes the guest's surface itself, so this is a copy a
+//!   picture more than a Mac makes: its bytes, the planes' rows, 3.1 MB a 1080p 8-bit picture.
+//! - **The CPU's copy is the fallback**, through the host's view of the guest's pages, where
+//!   the session hands no buffer or the platform takes no import: counted
+//!   ([`CPU_COPY`], logged once a reason), so that a run that takes it shows.
+
+use std::sync::Arc;
+
+use reims_vgpu_graphics::wire::{RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RgfxVideoCodecCaps};
+use reims_vgpu_video::core::backend::BackendError as VideoError;
+use reims_vgpu_video::paravirt::{self, Stream};
+use reims_vgpu_video::videotoolbox::{self as vt, Codec, Decoder, Destination, Offer};
+use reims_vgpu_vulkan::core::host::HostPtr;
+use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
+use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange, Platform};
+use reims_vgpu_vulkan::core::raise::OnFault;
+
+use super::decode::{GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestOutput};
+
+/// The counts' code of a picture the CPU copied into the guest's surface (module doc).
+pub(crate) const CPU_COPY: &str = "video-vt-copied-by-cpu";
+
+/// The page an import of an IOSurface's memory is made in multiples of: Apple silicon's 16 KiB.
+const PAGE: usize = 16 * 1024;
+
+/// The guest's buffer attributes' row and plane alignments (`paravirt`'s `Dpba`).
+const BYTES_PER_ROW_ALIGNMENT: u32 = 64;
+const PLANE_ALIGNMENT: u32 = 256;
+
+/// How many IOSurfaces' imports a decoder keeps: VideoToolbox's pool lends a few again and again.
+const IMPORTS_KEPT: usize = 8;
+
+/// The host's VideoToolbox as its video arm, for `device`'s GPU copies.
+pub(crate) struct VtVideo<P: Platform> {
+    offers: Vec<Offer>,
+    device: P::Device,
+}
+
+/// The arm, where the host's VideoToolbox decodes anything the arm offers in hardware; `None`,
+/// said at info, where it decodes none.
+pub(crate) fn open<P: Platform>(device: &P::Device) -> Option<Arc<dyn GraphicsVideo<P>>> {
+    let offers = vt::hardware_offers();
+    if offers.is_empty() {
+        log::info!("hardware video: VideoToolbox decodes no H.264 or HEVC stream in hardware here");
+        return None;
+    }
+    log::info!("hardware video: VideoToolbox decodes in hardware: {offers:?}");
+    Some(Arc::new(VtVideo::<P> {
+        offers,
+        device: device.clone_ref(),
+    }))
+}
+
+/// The codec of the device's number `codec`, where VideoToolbox decodes it here.
+fn codec_of(codec: u32) -> Option<Codec> {
+    match codec {
+        RGFX_VIDEO_CODEC_H264 => Some(Codec::H264),
+        RGFX_VIDEO_CODEC_HEVC => Some(Codec::Hevc),
+        _ => None,
+    }
+}
+
+/// The decoder list's entries of `offers`: one a codec, its profiles in ascending order, at the
+/// codec's top level (H.264's 6.2, HEVC's 6.2), the host answering none.
+pub(crate) fn decoder_list(offers: &[Offer]) -> Vec<paravirt::Decoder> {
+    [(Codec::H264, paravirt::Codec::H264, 62), (Codec::Hevc, paravirt::Codec::Hevc, 186)]
+        .into_iter()
+        .filter_map(|(codec, listed, max_level)| {
+            let mut profiles: Vec<u32> = (offers.iter())
+                .filter(|o| o.codec == codec)
+                .map(|o| u32::from(o.profile_idc))
+                .collect();
+            profiles.sort_unstable();
+            profiles.dedup();
+            (!profiles.is_empty()).then_some(paravirt::Decoder {
+                codec: listed,
+                profiles,
+                max_level,
+            })
+        })
+        .collect()
+}
+
+/// Why `offers` decode none of `stream`, a stream of `codec`: no offer of its codec, chroma
+/// format and depths, at its profile or, a stream of a profile the host lists none of, at any.
+pub(crate) fn declines(offers: &[Offer], codec: Codec, stream: &Stream) -> Option<String> {
+    let format = |o: &&Offer| {
+        o.codec == codec
+            && o.chroma_format_idc == stream.chroma_format_idc
+            && o.bit_depth == stream.luma_bits
+            && o.bit_depth == stream.chroma_bits
+    };
+    let taken: Vec<&Offer> = offers.iter().filter(format).collect();
+    if taken.is_empty() {
+        return Some(format!(
+            "the host's VideoToolbox decodes no {codec:?} stream of chroma format {} at {} and {} \
+             bits in hardware",
+            stream.chroma_format_idc, stream.luma_bits, stream.chroma_bits
+        ));
+    }
+    None
+}
+
+impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
+    /// None: no x86-64 guest runs on a Mac host (module doc).
+    fn caps(&self) -> Vec<RgfxVideoCodecCaps> {
+        Vec::new()
+    }
+
+    fn session(&self, _codec: u32, _direction: u32) -> Option<Arc<dyn GraphicsVideoSession<P>>> {
+        None
+    }
+
+    fn guest_decoder(&self, codec: u32) -> Option<Box<dyn GuestDecoder<P>>> {
+        let codec = codec_of(codec)?;
+        Some(Box::new(VtGuestDecoder::<P> {
+            codec,
+            device: self.device.clone_ref(),
+            session: None,
+            imports: Imports::default(),
+            said: Vec::new(),
+        }))
+    }
+
+    fn guest_decodes(&self) -> bool {
+        true
+    }
+
+    fn guest_declines(&self, codec: u32, stream: &Stream) -> Option<String> {
+        match codec_of(codec) {
+            Some(codec) => declines(&self.offers, codec, stream),
+            None => Some("the host's VideoToolbox decodes no such codec here".to_owned()),
+        }
+    }
+
+    fn guest_decoder_list(&self) -> Option<Vec<paravirt::Decoder>> {
+        Some(decoder_list(&self.offers))
+    }
+}
+
+/// A session's VideoToolbox decoder, made for its parameter sets and the surfaces it lands in.
+struct Session {
+    decoder: Decoder,
+    parameter_sets: Vec<u8>,
+    destination: Destination,
+}
+
+/// A decoder of a guest's session: its VideoToolbox session, made at the first decode and again
+/// at new parameter sets or another kind of surface, and the imports of the IOSurfaces its
+/// pictures land in.
+struct VtGuestDecoder<P: Platform> {
+    codec: Codec,
+    device: P::Device,
+    session: Option<Session>,
+    imports: Imports<P>,
+    /// The reasons a picture was copied by the CPU, each logged once.
+    said: Vec<String>,
+}
+
+/// The imports of IOSurfaces' memory, by their `IOSurfaceID` and base address, the newest last.
+struct Imports<P: Platform>(Vec<(u32, usize, P::Buffer)>);
+
+impl<P: Platform> Default for Imports<P> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+/// The error `error` of VideoToolbox's is to the arm: `kVTVideoDecoderBadDataErr` (-12909) a
+/// sample's bad data, a session VideoToolbox will not make (-12906, -12910, -12911) a stream it
+/// does not take, anything else its malfunction.
+fn video_error(error: vt::VtError) -> VideoError {
+    match error.status {
+        -12909 => VideoError::BadData(error.to_string()),
+        -12906 | -12910 | -12911 => VideoError::Unsupported(error.to_string()),
+        _ => VideoError::Malfunction(error.to_string()),
+    }
+}
+
+/// One plane's copy: its first byte in the source and the destination, their pitches, the bytes
+/// of each row and the rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlaneCopy {
+    pub(crate) source: usize,
+    pub(crate) source_pitch: usize,
+    pub(crate) destination: usize,
+    pub(crate) destination_pitch: usize,
+    pub(crate) row_bytes: usize,
+    pub(crate) rows: usize,
+}
+
+impl PlaneCopy {
+    /// Its copies, each (source offset, destination offset, bytes): one from its first row's
+    /// first byte to its last row's last where the pitches agree, else one a row.
+    pub(crate) fn runs(&self) -> Vec<(usize, usize, usize)> {
+        if self.rows == 0 || self.row_bytes == 0 {
+            return Vec::new();
+        }
+        if self.source_pitch == self.destination_pitch {
+            let bytes = (self.rows - 1) * self.source_pitch + self.row_bytes;
+            return vec![(self.source, self.destination, bytes)];
+        }
+        (0..self.rows)
+            .map(|row| {
+                (
+                    self.source + row * self.source_pitch,
+                    self.destination + row * self.destination_pitch,
+                    self.row_bytes,
+                )
+            })
+            .collect()
+    }
+
+    /// The end of its bytes in the source and in the destination.
+    fn ends(&self) -> (usize, usize) {
+        let span = |pitch: usize| (self.rows.saturating_sub(1)) * pitch + self.row_bytes;
+        (
+            self.source + span(self.source_pitch),
+            self.destination + span(self.destination_pitch),
+        )
+    }
+}
+
+/// The copies of a picture whose planes lie as `source` (VideoToolbox's IOSurface's: offset,
+/// pitch, width in elements, rows and bytes an element) into a guest surface laid out as
+/// `destination`, inside `source_length` and `destination_length` bytes; `Err` says why not.
+pub(crate) fn plane_copies(
+    source: &[vt::SurfacePlane],
+    destination: &[reims_vgpu_video::core::surfaces::PlaneLayout],
+    source_length: usize,
+    destination_length: usize,
+) -> Result<Vec<PlaneCopy>, String> {
+    if source.len() != destination.len() || source.is_empty() {
+        return Err(format!(
+            "a picture of {} planes for a surface of {}",
+            source.len(),
+            destination.len()
+        ));
+    }
+    source
+        .iter()
+        .zip(destination)
+        .map(|(s, d)| {
+            let row_bytes = s.width * s.bytes_per_element;
+            let copy = PlaneCopy {
+                source: s.offset,
+                source_pitch: s.bytes_per_row,
+                destination: d.offset,
+                destination_pitch: d.bytes_per_row,
+                row_bytes,
+                rows: s.height.min(d.height as usize),
+            };
+            let (source_end, destination_end) = copy.ends();
+            if row_bytes > s.bytes_per_row || row_bytes > d.bytes_per_row {
+                return Err(format!("rows of {row_bytes} bytes pass a plane's pitch"));
+            }
+            if source_end > source_length || destination_end > destination_length {
+                return Err("a plane passes its memory".to_owned());
+            }
+            Ok(copy)
+        })
+        .collect()
+}
+
+impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
+    fn decode(
+        &mut self,
+        parameter_sets: &[u8],
+        au: &[u8],
+        output: &GuestOutput<'_, P>,
+    ) -> Result<bool, VideoError> {
+        let destination = Destination {
+            pixel_format: output.layout.pixel_format,
+            width: output.layout.width,
+            height: output.layout.height,
+            bytes_per_row_alignment: BYTES_PER_ROW_ALIGNMENT,
+            plane_alignment: PLANE_ALIGNMENT,
+        };
+        let session = self.session(parameter_sets, destination)?;
+        let units = reims_vgpu_video::codec::encode::nal::split_annex_b(au);
+        let Some(picture) = session.decoder.decode(&units).map_err(video_error)? else {
+            return Ok(false);
+        };
+        if picture.pixel_format() != output.layout.pixel_format {
+            return Err(VideoError::Unsupported(format!(
+                "a '{}' picture for a '{}' surface",
+                picture.pixel_format(),
+                output.layout.pixel_format
+            )));
+        }
+        let surface = (picture.surface())
+            .ok_or_else(|| VideoError::Malfunction("a picture in no IOSurface".to_owned()))?;
+        let planes = (surface.planes())
+            .ok_or_else(|| VideoError::Malfunction("an IOSurface's planes".to_owned()))?;
+        let length = surface.alloc_size().div_ceil(PAGE) * PAGE;
+        let copies = plane_copies(
+            &planes,
+            &output.layout.planes,
+            surface.alloc_size(),
+            output.memory.length(),
+        )
+        .map_err(VideoError::Unsupported)?;
+        let _lock = surface.lock_read().map_err(video_error)?;
+        let by_gpu = match output.buffer {
+            None => Err("the session handed no buffer over the guest's surface".to_owned()),
+            Some(buffer) => {
+                (self.imports.of(&self.device, &surface, length)).and_then(|source| {
+                    gpu_copy::<P>(&self.device, &source, buffer, &copies)
+                })
+            }
+        };
+        match by_gpu {
+            Ok(()) => Ok(true),
+            Err(why) => {
+                self.copied_by_cpu(why);
+                cpu_copy(&surface, output, &copies)?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Every picture, by the GPU's copy into the guest's pages (module doc).
+    fn lands_by_gpu(&self) -> bool {
+        true
+    }
+}
+
+impl<P: Platform> VtGuestDecoder<P> {
+    /// The session for `parameter_sets` (Annex B; empty: the last's) landing in `destination`:
+    /// the one made, or a new one.
+    fn session(
+        &mut self,
+        parameter_sets: &[u8],
+        destination: Destination,
+    ) -> Result<&mut Session, VideoError> {
+        let same = |s: &Session| {
+            s.destination == destination
+                && (parameter_sets.is_empty() || s.parameter_sets == parameter_sets)
+        };
+        if !self.session.as_ref().is_some_and(same) {
+            let sets = match parameter_sets.is_empty() {
+                true => (self.session.take())
+                    .map(|s| s.parameter_sets)
+                    .ok_or_else(|| VideoError::BadData("no parameter sets yet".to_owned()))?,
+                false => parameter_sets.to_vec(),
+            };
+            self.session = None;
+            let units = reims_vgpu_video::codec::encode::nal::split_annex_b(&sets);
+            let decoder =
+                Decoder::new(self.codec, &units, &destination, true).map_err(video_error)?;
+            self.session = Some(Session {
+                decoder,
+                parameter_sets: sets,
+                destination,
+            });
+        }
+        self.session
+            .as_mut()
+            .ok_or_else(|| VideoError::Malfunction("no session".to_owned()))
+    }
+
+    /// Notes `why` a picture was copied by the CPU: counted, logged once a reason.
+    fn copied_by_cpu(&mut self, why: String) {
+        reims_vgpu_vulkan::answer::count_kind(CPU_COPY);
+        if !self.said.contains(&why) {
+            log::warn!(
+                kind:% = CPU_COPY;
+                "hardware video: a VideoToolbox picture copied by the CPU ({CPU_COPY}; the rest \
+                 are counted): {why}"
+            );
+            self.said.push(why);
+        }
+    }
+}
+
+impl<P: Platform> Imports<P> {
+    /// The import of `surface`'s `length` bytes from its base address, made now or kept from an
+    /// earlier picture in it; `Err` says why there is none.
+    fn of(
+        &mut self,
+        device: &P::Device,
+        surface: &vt::Surface,
+        length: usize,
+    ) -> Result<P::Buffer, String> {
+        let base = (surface.base_address()).ok_or("an IOSurface with no base address")?;
+        let key = (surface.id(), base.as_ptr() as usize);
+        if let Some(at) = (self.0.iter()).position(|&(id, at, _)| (id, at) == key) {
+            let kept = self.0.remove(at);
+            let buffer = kept.2.clone_ref();
+            self.0.push(kept);
+            return Ok(buffer);
+        }
+        let hold = (surface.retain()).ok_or("an IOSurface that would not be retained")?;
+        // SAFETY: the surface's memory is mapped from its base address for its allocation,
+        // rounded up to the page, while the surface lives, which the deallocator holds until the
+        // platform runs it, once the buffer has gone.
+        let bytes = unsafe { HostRange::new(HostPtr::from_ptr(base.as_ptr()), length as u64) };
+        let made = device.new_buffer_over_host_memory(
+            OnFault::Return,
+            bytes,
+            0,
+            Some(Box::new(move || drop(hold))),
+        );
+        let buffer = match made {
+            Ok(Some(buffer)) => buffer,
+            Ok(None) => return Err("the platform refused an import of the IOSurface".to_owned()),
+            Err(raise) => return Err(format!("the import of the IOSurface: {raise:?}")),
+        };
+        if self.0.len() == IMPORTS_KEPT {
+            self.0.remove(0);
+        }
+        self.0.push((key.0, key.1, buffer.clone_ref()));
+        Ok(buffer)
+    }
+}
+
+/// Copies `copies` from `source` into `destination` on `device`'s GPU, and waits for the copy.
+fn gpu_copy<P: Platform>(
+    device: &P::Device,
+    source: &P::Buffer,
+    destination: &P::Buffer,
+    copies: &[PlaneCopy],
+) -> Result<(), String> {
+    let fault = |what: &str, raise| format!("the picture's copy: {what}: {raise:?}");
+    let queue = device.new_command_queue().ok_or("the picture's copy: no command queue")?;
+    let cb = (queue.command_buffer(OnFault::Return))
+        .map_err(|r| fault("its command buffer", r))?
+        .ok_or("the picture's copy: no command buffer")?;
+    let blit = (cb.blit_encoder(OnFault::Return))
+        .map_err(|r| fault("its blit encoder", r))?
+        .ok_or("the picture's copy: no blit encoder")?;
+    for copy in copies {
+        for (from, to, size) in copy.runs() {
+            let recorded = (blit.encode(
+                OnFault::Return,
+                BlitCmd::CopyBufferToBuffer {
+                    source_buffer: Some(source),
+                    source_offset: from as u64,
+                    destination_buffer: Some(destination),
+                    destination_offset: to as u64,
+                    size: size as u64,
+                },
+            ))
+            .map_err(|r| fault("a copy", r))?
+            .recorded();
+            if !recorded {
+                (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
+                    .map_err(|r| fault("its end", r))?
+                    .go_on();
+                return Err("the platform refused the picture's copy".to_owned());
+            }
+        }
+    }
+    (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
+        .map_err(|r| fault("its end", r))?
+        .go_on();
+    cb.commit(OnFault::Return).map_err(|r| fault("its commit", r))?;
+    (cb.wait_until_completed(OnFault::Return)).map_err(|r| fault("its wait", r))?;
+    if cb.status() != CommandBufferStatus::COMPLETED {
+        let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
+        return Err(format!("the picture's copy failed {error}"));
+    }
+    Ok(())
+}
+
+/// Copies `copies` from `surface`, locked for reading, into `output`'s pages by the CPU, through
+/// the host's view of them.
+fn cpu_copy<P: Platform>(
+    surface: &vt::Surface,
+    output: &GuestOutput<'_, P>,
+    copies: &[PlaneCopy],
+) -> Result<(), VideoError> {
+    let base = (surface.base_address())
+        .ok_or_else(|| VideoError::Malfunction("an IOSurface with no base address".to_owned()))?;
+    let view = (output.memory.host_view())
+        .map_err(|error| VideoError::Malfunction(error.to_string()))?;
+    let length = output.memory.length();
+    if (view.offset.checked_add(length)).is_none_or(|end| end > view.size) {
+        return Err(VideoError::Malfunction(
+            "the host's view is shorter than the surface".to_owned(),
+        ));
+    }
+    for copy in copies {
+        for (from, to, size) in copy.runs() {
+            // SAFETY: `from..from + size` lies inside the surface's allocation and `to..to +
+            // size` inside the guest surface's `length` bytes (`plane_copies`' checks), which
+            // lie inside the view (checked above), which `view.hold` keeps mapped; the surface
+            // is locked for reading, and the guest's kext holds its surface lent, its pages
+            // wired, until the host's `rels`, sent once this returns.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    base.as_ptr().add(from),
+                    view.first.as_ptr().add(view.offset + to),
+                    size,
+                );
+            }
+        }
+    }
+    drop(view);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

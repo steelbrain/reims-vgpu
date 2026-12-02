@@ -129,6 +129,12 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
     fn guest_decodes(&self) -> bool {
         false
     }
+    /// The decoders VideoToolbox's paravirtual decoder list names, where the arm answers them
+    /// itself; `None`, the default, where they are [`Self::caps`]' decode entries'
+    /// (`graphics::vt_decoders`).
+    fn guest_decoder_list(&self) -> Option<Vec<reims_vgpu_video::paravirt::Decoder>> {
+        None
+    }
     /// Why a decoder of `codec` from [`Self::guest_decoder`] decodes none of `stream`'s pictures,
     /// a stream the codec crate's decoder takes, for VideoToolbox's session of it to be refused
     /// at its start (`reims_vgpu_video::paravirt::Backend::declines`); `None` where it decodes
@@ -204,6 +210,14 @@ pub trait GuestDecoder<P: Platform>: Send {
     /// the device's over the surface's pages ([`GuestOutput::buffer`]), which its caller then
     /// makes for a 4:4:4 surface: false, the default, where none is to be made.
     fn lands_4_4_4_by_gpu(&self) -> bool {
+        false
+    }
+
+    /// Whether the device's GPU writes every picture of its into the surface, of any format,
+    /// through a buffer of the device's over the surface's pages ([`GuestOutput::buffer`]),
+    /// which its caller then makes for each surface: false, the default, where only
+    /// [`GuestDecoder::lands_4_4_4_by_gpu`]'s are.
+    fn lands_by_gpu(&self) -> bool {
         false
     }
 
@@ -289,7 +303,8 @@ pub struct GuestOutput<'a, P: Platform> {
     /// Its memory, the surface's first byte its first.
     pub memory: &'a dyn DeviceMemory,
     /// A Shared buffer of the device's over its pages, the surface's first byte its first, for
-    /// the device's GPU to write them in place, where the decoder lands 4:4:4 pictures so
+    /// the device's GPU to write them in place, where the decoder lands every picture so
+    /// ([`GuestDecoder::lands_by_gpu`]), or lands 4:4:4 pictures so
     /// ([`GuestDecoder::lands_4_4_4_by_gpu`]) and the surface is 4:4:4; `None` otherwise, and
     /// where the device made none.
     pub buffer: Option<&'a P::Buffer>,

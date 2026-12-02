@@ -346,6 +346,12 @@ impl Surface {
         }
     }
 
+    /// A second hold of it, for another owner: one more retain.
+    pub fn retain(&self) -> Option<Surface> {
+        // SAFETY: a live surface, retained once more for the new hold to release.
+        unsafe { Cf::retained(self.0.as_ptr()) }.map(Surface)
+    }
+
     /// Locks it for reading, until the lock goes.
     pub fn lock_read(&self) -> Result<SurfaceLock<'_>, VtError> {
         // SAFETY: a live surface; no seed asked.

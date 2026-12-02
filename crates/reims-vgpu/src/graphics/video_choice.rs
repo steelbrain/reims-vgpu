@@ -6,6 +6,8 @@
 //! 2. VA-API, on the device's render node, whatever its vendor (Linux: `super::vaapi`), or on
 //!    Windows on its DXGI adapter, over Mesa's VA-on-D3D12 driver (`super::vaapi::open_on_rt`),
 //!    by the LUID Vulkan answers for the device, where each picture lands by the CPU's copy.
+//! 3. On macOS, the host's own VideoToolbox (`super::videotoolbox`), for an arm64 guest's
+//!    paravirtual decoders alone, each picture landing by the GPU's copy.
 //!
 //! On Linux, VA-API decodes and encodes: its encoders' inputs are written by the GPU, else
 //! uploaded by the CPU (`super::vaapi::open_on_rt`, `PlatformRules::encodes`). On Windows it
@@ -43,6 +45,10 @@ pub(crate) fn rt_graphics_video(
     }
     #[cfg(any(target_os = "linux", windows))]
     if let Some(video) = super::vaapi::open_on_rt(device, Arc::clone(&runtime)) {
+        return Some(video);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(video) = super::videotoolbox::open::<reims_vgpu_vulkan::RtPlatform>(device) {
         return Some(video);
     }
     let _ = (device, runtime);
