@@ -63,9 +63,19 @@ pub enum Cmd {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Start a VM: a window opens for each of its displays
+    /// Start a VM: a window opens for each of its displays, or none with --headless
     #[command(after_help = START_HELP)]
-    Start { name: String },
+    Start {
+        name: String,
+        /// Open no window for this start: `reims-ctl view NAME` shows the VM's screen
+        ///
+        /// Open no window for this start, for a VM used through `reims-ctl view NAME` alone, on
+        /// this host or over SSH. Each of its displays offers macOS the VM's resolution at
+        /// 60 Hz: no screen of this host shows the guest, so there is no screen's rate to
+        /// follow. Nothing is saved: the next start without it opens the windows again.
+        #[arg(long)]
+        headless: bool,
+    },
     /// Shut a VM down; if the guest has not shut down when the timeout ends, power it off
     Stop {
         name: String,
@@ -192,6 +202,10 @@ pub enum Cmd {
 }
 
 const START_HELP: &str = "\
+With --headless, no window opens, and reims-ctl view NAME shows the VM's screen in a terminal; \
+reims-ctl show, reims-ctl list and the VM's pane in reims-ctl say it runs headless until it \
+stops.
+
 On Linux, the VM's QEMU runs in a systemd user unit of its own, reims-ctl-NAME.scope, so it gets \
 a share of the CPU of its own beside other work, a build in the terminal that started it among \
 it; systemctl --user status reims-ctl-NAME.scope shows it. Where no systemd user manager \
@@ -212,11 +226,11 @@ show as 8 cores, and says Unknown where Apple has no name for that many in the f
 and i7 are named at 2 to 8 CPUs, Core i9 at 5 to 8, Core i3 at 2 to 4, and a Xeon at 1 to 16.";
 
 const VIEW_HELP: &str = "\
-For a VM on a host with no screen, to set macOS up before it has screen sharing or remote \
-login. The screen is drawn with the terminal's graphics (kitty's, iTerm2's or sixel; half-block \
-characters where it has none), over SSH as well, and the terminal's keys, mouse and pasted text \
-go to the guest as a US keyboard's and a tablet's. On a VM with several displays it shows the \
-first.
+For a VM started headless (reims-ctl start NAME --headless) or on a host with no screen, to \
+set macOS up before it has screen sharing or remote login, and to use it. The screen is drawn \
+with the terminal's graphics (kitty's, iTerm2's or sixel; half-block characters where it has \
+none), over SSH as well, and the terminal's keys, mouse and pasted text go to the guest as a US \
+keyboard's and a tablet's. On a VM with several displays it shows the first.
 
 Ctrl-] disconnects; the VM keeps running. Alt+key is Cmd+key. The Cmd, Opt, Ctrl and Shift \
 buttons on the top row hold that key for the next key or click.";
@@ -559,7 +573,8 @@ pub struct CreateArgs {
     pub displays: Option<u32>,
     /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points,
     /// which its display follows; the guest starts a HiDPI desktop by itself on a display whose
-    /// window is at least 3840 pixels wide, and offers one in its Displays settings from 2880
+    /// window is at least 3840 pixels wide, and offers one in its Displays settings from 2880;
+    /// on a headless start (start --headless), each display's mode
     #[arg(long)]
     pub resolution: Option<String>,
     /// Borderless windows that fill their screens, one for each display
@@ -611,7 +626,8 @@ pub struct SetArgs {
     /// OpenCore may start it
     #[arg(long)]
     pub disk_controller: Option<String>,
-    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points
+    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points;
+    /// on a headless start (start --headless), each display's mode
     #[arg(long)]
     pub resolution: Option<String>,
     /// Borderless windows that fill their screens, one for each display
@@ -680,7 +696,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             keep_files,
             yes,
         } => delete(&name, keep_files, yes)?,
-        Cmd::Start { name } => {
+        Cmd::Start { name, headless } => {
             let mut vm = Registry::load()?.open(&name)?;
             let first = runtime::prepare(&mut vm, &mut |p| println!("{name}: {p}"));
             for w in first
@@ -690,7 +706,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             {
                 eprintln!("warning: {w}");
             }
-            let started = runtime::start(&vm, host, &mut |p| println!("{name}: {p}"))?;
+            let started = runtime::start(&vm, host, headless, &mut |p| println!("{name}: {p}"))?;
             if let Some(n) = &started.note {
                 eprintln!("warning: {n}");
             }
@@ -874,20 +890,23 @@ fn list(json: bool) -> Result<()> {
     if json {
         let mut out = Vec::new();
         for e in &reg.vms {
-            let (state, pid, why) = match Vm::load(&e.dir) {
+            let (state, pid, why, headless) = match Vm::load(&e.dir) {
                 Ok(vm) => match runtime::pid(&vm) {
                     Some(p) => match disk_full(&vm) {
-                        Some(f) => ("paused", Some(p), Some(f.explain(&vm))),
-                        None => ("running", Some(p), None),
+                        Some(f) => ("paused", Some(p), Some(f.explain(&vm)), false),
+                        None => ("running", Some(p), None, runtime::started_headless(&vm)),
                     },
-                    None => ("stopped", None, None),
+                    None => ("stopped", None, None, false),
                 },
-                Err(_) => ("broken", None, None),
+                Err(_) => ("broken", None, None, false),
             };
             let mut v =
                 serde_json::json!({ "name": e.name, "dir": e.dir, "state": state, "pid": pid });
             if let Some(why) = why {
                 v["why"] = why.into();
+            }
+            if headless {
+                v["headless"] = true.into();
             }
             out.push(v);
         }
@@ -902,8 +921,8 @@ fn list(json: bool) -> Result<()> {
         "{:<20} {:<9} {:>5} {:>7} {:<11} DIR",
         "NAME", "STATE", "CPUS", "MEMORY", "GRAPHICS"
     );
-    // Why each paused VM is paused, below the table.
-    let mut paused = Vec::new();
+    // Why each paused VM is paused, and how to see a headless one's screen, below the table.
+    let mut notes = Vec::new();
     for e in &reg.vms {
         match Vm::load(&e.dir) {
             Ok(vm) => {
@@ -911,9 +930,15 @@ fn list(json: bool) -> Result<()> {
                 let state = if !runtime::running(&vm) {
                     "stopped"
                 } else if let Some(f) = disk_full(&vm) {
-                    paused.push(format!("{} is paused: {}", e.name, f.explain(&vm)));
+                    notes.push(format!("{} is paused: {}", e.name, f.explain(&vm)));
                     "paused"
                 } else {
+                    if runtime::started_headless(&vm) {
+                        notes.push(format!(
+                            "{} runs headless, with no window: reims-ctl view {} shows its screen",
+                            e.name, e.name
+                        ));
+                    }
                     "running"
                 };
                 println!(
@@ -929,8 +954,8 @@ fn list(json: bool) -> Result<()> {
             Err(err) => println!("{:<20} {:<9} {err:#}", e.name, "broken"),
         }
     }
-    for p in paused {
-        println!("\n{p}");
+    for n in notes {
+        println!("\n{n}");
     }
     Ok(())
 }
@@ -1050,7 +1075,7 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         for w in runtime::prepare(&mut vm, &mut |p| println!("{name}: {p}")) {
             eprintln!("warning: {w}");
         }
-        let started = runtime::start(&vm, host, &mut |p| println!("{name}: {p}"))?;
+        let started = runtime::start(&vm, host, false, &mut |p| println!("{name}: {p}"))?;
         if let Some(n) = &started.note {
             eprintln!("warning: {n}");
         }
@@ -1064,13 +1089,14 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
 
 /// What a start from the command line says of the VM's window after its pid
 /// ([`runtime::Started::window`]): nothing where it shows the screen or where none opens here, as
-/// on a host where no window can open; else why it shows none, as reims-vgpu said (a GPU that
-/// presents to no window system of the desktop), or that it has not shown yet, and the command
-/// that shows the screen in the terminal.
+/// on a host where no window can open; else that it runs headless, why it shows none, as
+/// reims-vgpu said (a GPU that presents to no window system of the desktop), or that it has not
+/// shown yet, and the command that shows the screen in the terminal.
 fn window_line(name: &str, window: &runtime::StartWindow) -> Option<String> {
     let view = format!("`reims-ctl view {name}` shows its screen in the terminal");
     match window {
         runtime::StartWindow::Open | runtime::StartWindow::None(None) => None,
+        runtime::StartWindow::Headless => Some(format!("{name}: headless, with no window: {view}")),
         runtime::StartWindow::None(Some(why)) => Some(format!("{name}: no window: {why}; {view}")),
         runtime::StartWindow::NotShown => {
             Some(format!("{name}: its window has not shown yet; {view}"))
@@ -2270,7 +2296,7 @@ fn desktop_check(session: bool, found: &str, missing: &str, vms: &[Vm]) -> (bool
             false,
             format!(
                 "{missing}, and {} open{} a window, which needs a desktop session: start {} from \
-                 one, or headless (reims-ctl set NAME --env REIMS_VGPU_WINDOW=0)",
+                 one, or headless (reims-ctl start NAME --headless)",
                 blind.join(", "),
                 if blind.len() == 1 { "s" } else { "" },
                 if blind.len() == 1 { "it" } else { "them" },
@@ -2294,14 +2320,19 @@ mod tests {
     use crate::testenv::Env;
 
     /// A start from the command line says nothing more of a window that shows, or of one no
-    /// window system lets open; it says why none shows where reims-vgpu said, and that it has not
-    /// shown yet, each with the command that shows the screen in the terminal
+    /// window system lets open; it says that it runs headless, why none shows where reims-vgpu
+    /// said, and that it has not shown yet, each with the command that shows the screen in the
+    /// terminal
     #[test]
     fn a_start_says_why_its_window_shows_nothing() {
         use runtime::StartWindow;
         assert_eq!(window_line("t", &StartWindow::Open), None);
         assert_eq!(window_line("t", &StartWindow::None(None)), None);
         let view = "`reims-ctl view t` shows its screen in the terminal";
+        assert_eq!(
+            window_line("t", &StartWindow::Headless),
+            Some(format!("t: headless, with no window: {view}"))
+        );
         assert_eq!(
             window_line("t", &StartWindow::None(Some("this GPU cannot".into()))),
             Some(format!("t: no window: this GPU cannot; {view}"))
@@ -2473,6 +2504,37 @@ mod tests {
         match Cli::try_parse_from(argv).unwrap().command {
             Some(Cmd::Set(a)) => *a,
             _ => unreachable!(),
+        }
+    }
+
+    /// `start --headless` is the start's alone, off unless given; its help names the viewer, the
+    /// 60 Hz each display offers and why, and that nothing is saved.
+    #[test]
+    fn start_takes_headless_for_that_start() {
+        let headless = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().command {
+            Some(Cmd::Start { name, headless }) => (name, headless),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            headless(&["reims-ctl", "start", "t", "--headless"]),
+            ("t".to_string(), true)
+        );
+        assert_eq!(
+            headless(&["reims-ctl", "start", "t"]),
+            ("t".to_string(), false)
+        );
+        let mut cli = <Cli as clap::CommandFactory>::command();
+        let start = cli.find_subcommand_mut("start").unwrap();
+        let help = start.render_long_help().to_string();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for said in [
+            "--headless",
+            "reims-ctl view NAME",
+            "60 Hz",
+            "no screen of this host shows the guest",
+            "Nothing is saved",
+        ] {
+            assert!(help.contains(said), "{said:?} not in {help}");
         }
     }
 
@@ -2667,7 +2729,10 @@ mod tests {
             detail.starts_with("no session, and w opens a window, which needs a desktop session"),
             "{detail}"
         );
-        assert!(detail.contains("REIMS_VGPU_WINDOW=0"), "{detail}");
+        assert!(
+            detail.contains("reims-ctl start NAME --headless"),
+            "{detail}"
+        );
         let (ok, detail) = check(false, &[windowed, screenless_vm("x", "", &[])]);
         assert!(!ok && detail.contains("w, x open a window"), "{detail}");
     }

@@ -511,8 +511,9 @@ is its transport:
   shrunk to 1744x981 points, the guest at 3662x2039 (**measured**). Its
   input is queued for a BH and reaches the guest's tablet and keyboard
   through its display's console. Closing any window asks first, and its
-  Turn Off powers the VM off. With no window (`REIMS_VGPU_WINDOW=0`, or
-  another display of QEMU's), each display offers the guest the
+  Turn Off powers the VM off. With no window (`REIMS_VGPU_WINDOW=0`, which
+  `reims-ctl start NAME --headless` gives QEMU for that start, or another
+  display of QEMU's), each display offers the guest the
   `resolution` property's size as its mode, its width rounded down to a
   multiple of 16 and its height to even, at 60 Hz (the config's
   `headless_mode_width` and `_height`).

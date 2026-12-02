@@ -197,14 +197,39 @@ pub fn resume(vm: &Vm) -> Result<String> {
     ))
 }
 
-/// A VM's state, as its summary states it: running, with QEMU's pid `pid`, or paused because
-/// the host's disk is full (`full`), or stopped.
+/// A VM's state, as its summary states it: running, with QEMU's pid `pid`, headless where its
+/// start was ([`started_headless`]), with the command that shows its screen; or paused because
+/// the host's disk is full (`full`); or stopped.
 pub fn state_line(vm: &Vm, pid: Option<i32>, full: Option<&DiskFull>) -> String {
     match (pid, full) {
         (Some(p), Some(f)) => format!("paused (pid {p}): {}", f.explain(vm)),
+        (Some(p), None) if started_headless(vm) => format!(
+            "running headless (pid {p}), with no window: reims-ctl view {} shows its screen",
+            vm.name()
+        ),
         (Some(p), None) => format!("running (pid {p})"),
         (None, _) => "stopped".into(),
     }
+}
+
+/// The line a headless start ([`qemu::headless`]) writes into its QEMU log's head, before the
+/// command ([`started_headless`]).
+const HEADLESS_START: &str = "headless: no window opens; reims-ctl view shows the screen";
+
+/// Whether the QEMU log `log`, read from its start, is a headless start's: its head, before the
+/// first `----`, has the line such a start writes ([`HEADLESS_START`]).
+fn headless_in(log: impl std::io::BufRead) -> bool {
+    log.lines()
+        .map_while(std::result::Result::ok)
+        .take_while(|l| l.trim() != "----")
+        .any(|l| l == HEADLESS_START)
+}
+
+/// Whether `vm`'s last start was headless, as the head of its QEMU log says ([`headless_in`]):
+/// each start begins a log of its own. False where the log cannot be read.
+pub fn started_headless(vm: &Vm) -> bool {
+    std::fs::File::open(vm.qemu_log())
+        .is_ok_and(|f| headless_in(std::io::BufReader::new(f).take(1 << 20)))
 }
 
 /// What is wrong with the host or the VM's files for a start, if anything.
@@ -825,6 +850,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         smbios_memory_type,
         cpu_brand: crate::host::cpu_brand(),
         screen,
+        headless: false,
         graphics_rom: graphics_rom(vm)?,
         arm64,
     })
@@ -911,6 +937,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
             smbios_memory_type,
             cpu_brand: crate::host::cpu_brand(),
             screen: crate::host::has_screen(&vm.config.extra_env),
+            headless: false,
             graphics_rom: graphics_rom(vm).unwrap_or_else(|_| crate::prebuilt::graphics_rom_path()),
             arm64: (vm.config.profile == Profile::VmappleArm64).then(|| qemu::Arm64Boot {
                 ambrosia: crate::ambrosia::path(),
@@ -1227,9 +1254,12 @@ pub enum StartWindow {
     /// It shows the VM's screen: QEMU's own window opened, or the library's presented its first
     /// frame.
     Open,
-    /// None shows the screen: the start opens none here (`None`: no window system, or kept
-    /// headless), or the library said why (`Some`, its words).
+    /// None shows the screen: the start opens none here (`None`: no window system), or the
+    /// library said why (`Some`, its words).
     None(Option<String>),
+    /// None opens: the start is headless ([`qemu::headless`]), and `reims-ctl view` shows the
+    /// screen.
+    Headless,
     /// The library's window had not shown within [`WINDOW_WAIT`].
     NotShown,
 }
@@ -1321,9 +1351,15 @@ fn refind_gpu(
     }
 }
 
-/// Starts the VM, and returns QEMU's pid once QMP answers. A start Windows refused the VM's RAM
-/// runs once more after a wait ([`retry_after`]), telling `progress`.
-pub fn start(vm: &Vm, host: Host, progress: &mut dyn FnMut(&str)) -> Result<Started> {
+/// Starts the VM, and returns QEMU's pid once QMP answers; headless, with no window, where
+/// `headless` ([`Ctx::headless`]). A start Windows refused the VM's RAM runs once more after a
+/// wait ([`retry_after`]), telling `progress`.
+pub fn start(
+    vm: &Vm,
+    host: Host,
+    headless: bool,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Started> {
     if let Some(p) = pid(vm) {
         bail!("{} already runs (pid {p})", vm.name());
     }
@@ -1343,7 +1379,10 @@ pub fn start(vm: &Vm, host: Host, progress: &mut dyn FnMut(&str)) -> Result<Star
         crate::ambrosia::image()?;
         trim_aux(vm)?;
     }
-    let ctx = context(vm, host)?;
+    let ctx = Ctx {
+        headless,
+        ..context(vm, host)?
+    };
     let inv = qemu::invocation(vm, &ctx)?;
     let launch = launch(vm.name(), UserManager::current());
     if let Launch::Scope(unit) = &launch
@@ -1377,6 +1416,9 @@ pub fn start(vm: &Vm, host: Host, progress: &mut dyn FnMut(&str)) -> Result<Star
             vm.name(),
             now_stamp("%Y-%m-%d %H:%M:%S %z")
         )?;
+        if qemu::headless(vm, &ctx) {
+            writeln!(log, "{HEADLESS_START}")?;
+        }
         match (&launch, &note) {
             (Launch::Scope(unit), _) => writeln!(log, "in the systemd user scope {unit}")?,
             (_, Some(n)) => writeln!(log, "warning: {n}")?,
@@ -1742,6 +1784,9 @@ pub fn tail(path: &Path, n: usize) -> String {
 /// as the library's lines in QEMU's log since the start say ([`window_said`]), waited for up to
 /// [`WINDOW_WAIT`] while QEMU runs, telling `progress` once that it waits.
 fn start_window(vm: &Vm, ctx: &Ctx, progress: &mut dyn FnMut(&str)) -> StartWindow {
+    if qemu::headless(vm, ctx) {
+        return StartWindow::Headless;
+    }
     if !qemu::opens_window(vm, ctx) {
         return StartWindow::None(None);
     }
@@ -2920,6 +2965,41 @@ mod tests {
             let _ = std::fs::remove_file(self.vm.qmp_socket());
             let _ = std::fs::remove_dir_all(&self.vm.dir);
         }
+    }
+
+    /// A running VM whose start was headless says so in its state, with the command that shows
+    /// its screen, as its QEMU log's head says ([`started_headless`]); one whose log has no such
+    /// head, or the line only after its `----`, among QEMU's own lines, runs as any other.
+    #[test]
+    fn a_headless_start_says_so_in_the_vm_s_state() {
+        let f = FakeQemu::new("headless", "running", false);
+        let p = pid(&f.vm).expect("the test QEMU's pid");
+        let name = f.vm.name().to_string();
+        std::fs::create_dir_all(f.vm.logs_dir()).unwrap();
+        let head = format!("reims-ctl 0.1.0 started {name} at now\n");
+        let log = |text: &str| std::fs::write(f.vm.qemu_log(), text).unwrap();
+
+        log(&format!(
+            "{head}{HEADLESS_START}\nqemu-system-x86_64 -display none\n----\nqemu: up\n"
+        ));
+        assert!(started_headless(&f.vm));
+        assert_eq!(
+            state_line(&f.vm, Some(p), None),
+            format!(
+                "running headless (pid {p}), with no window: reims-ctl view {name} shows its screen"
+            )
+        );
+        log(&format!(
+            "{head}qemu-system-x86_64 -display none\n----\n{HEADLESS_START}\n"
+        ));
+        assert!(!started_headless(&f.vm));
+        assert_eq!(
+            state_line(&f.vm, Some(p), None),
+            format!("running (pid {p})")
+        );
+        std::fs::remove_file(f.vm.qemu_log()).unwrap();
+        assert!(!started_headless(&f.vm));
+        assert_eq!(state_line(&f.vm, None, None), "stopped");
     }
 
     /// A VM that QEMU paused because the host's disk is full says so in its state, with the

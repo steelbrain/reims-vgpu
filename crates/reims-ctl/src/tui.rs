@@ -1257,7 +1257,7 @@ impl App {
             let mut vm = vm;
             let mut said = Vec::new();
             let warned = runtime::prepare(&mut vm, &mut |s| said.push(s.to_string()));
-            let started = runtime::start(&vm, host, p)?;
+            let started = runtime::start(&vm, host, false, p)?;
             let mut s = started_line(vm.name(), started.pid, &started.window);
             for n in said.iter().chain(&warned).chain(&started.note) {
                 s.push_str("; ");
@@ -2801,7 +2801,8 @@ fn capture_field(on: bool) -> Field {
 const RESOLUTION_HELP: &str = "The size each window opens at, WIDTHxHEIGHT in the desktop's \
      points, shrunk to fit the screen; the guest takes the window's size in pixels, and follows \
      it as you resize it. It starts a HiDPI desktop by itself on a display whose window is at \
-     least 3840 pixels wide.";
+     least 3840 pixels wide. On a headless start (reims-ctl start NAME --headless) it is each \
+     display's mode.";
 
 /// The choice of a VM's displays on reims-vgpu, at `current`.
 fn displays_field(current: u32) -> Field {
@@ -2996,6 +2997,10 @@ fn started_line(name: &str, pid: i32, window: &StartWindow) -> String {
     let view = VmCommand::View.key();
     match window {
         StartWindow::Open => format!("{name}: running (pid {pid}); its window is open"),
+        StartWindow::Headless => format!(
+            "{name}: running headless (pid {pid}), with no window; {view} shows its screen in \
+             this terminal"
+        ),
         StartWindow::None(None) => format!(
             "{name}: running (pid {pid}) without a window; {view} shows its screen in this terminal"
         ),
@@ -3124,7 +3129,9 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               which first; there an arm64 VM is emulated by TCG, several times slower
   s           start it. An x86-64 VM's About This Mac names this host's processor family,
               Core i3 to i9 or Xeon (a Core Ultra 7 or a Ryzen 7 as Core i7), its cores
-              the VM's CPUs rounded up to a power of two (reims-ctl start --help says more)
+              the VM's CPUs rounded up to a power of two (reims-ctl start --help says more).
+              reims-ctl start NAME --headless starts it with no window, for a VM used
+              through v alone (reims-ctl help start)
   x           stop it: the guest is asked to shut down, and powered off if it has not
               when its shutdown timeout ends (edit e to change it)
   R           resume it, where QEMU paused it because this host's disk is full (its state
@@ -3150,7 +3157,8 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
   c           show the QEMU command it runs, to write as launch.sh (w) or copy (y):
               run it yourself, without reims-ctl
   v           show a running VM's screen here, in the terminal, and use its keyboard and
-              mouse from here: for a host with no screen, over SSH too. Ctrl-] comes back
+              mouse from here: for a host with no screen or a VM started headless, over SSH
+              too. Ctrl-] comes back
   l           turn its logs on or off
   L           view its QEMU log in less: :n shows the serial console, / searches,
               F follows the log as it grows, q comes back
@@ -4682,13 +4690,17 @@ mod tests {
     }
 
     /// A start's line says the VM's window is open only once it shows the VM's screen, and
-    /// otherwise that it runs without one, with reims-vgpu's reason where it gave one, or that
-    /// its window has not shown yet, and which key shows its screen here.
+    /// otherwise that it runs headless or without one, with reims-vgpu's reason where it gave
+    /// one, or that its window has not shown yet, and which key shows its screen here.
     #[test]
     fn a_start_says_whether_its_window_opened() {
         assert_eq!(
             started_line("t", 42, &StartWindow::Open),
             "t: running (pid 42); its window is open"
+        );
+        assert_eq!(
+            started_line("t", 42, &StartWindow::Headless),
+            "t: running headless (pid 42), with no window; v shows its screen in this terminal"
         );
         assert_eq!(
             started_line("t", 42, &StartWindow::None(None)),

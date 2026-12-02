@@ -4,8 +4,9 @@
 //!
 //! Every VM gets:
 //! - on reims-vgpu's own device, the library's window for each of its displays: `-display none`
-//!   with `REIMS_VGPU_WINDOW` unset (`0` would keep the device headless), never a window of
-//!   QEMU's own;
+//!   with `REIMS_VGPU_WINDOW` unset, never a window of QEMU's own; a headless start
+//!   (`reims-ctl start --headless`, [`Ctx::headless`]) gives it `0`, which keeps the device
+//!   headless, each display offering the guest the resolution as its mode;
 //! - a QMP socket (`-qmp`), through which reims-ctl stops the VM;
 //! - QEMU's pid file;
 //! - user networking with virtio-net, and an optional SSH port forward; with networking off,
@@ -81,7 +82,7 @@
 //!   window's and the GPU's variables are left out, and QEMU's own window, GTK's (`-display
 //!   gtk`), shows the display. Where QEMU's environment names no Wayland compositor or X server,
 //!   GTK's window would end QEMU as it starts, so it is `-display none` there, and the guest runs
-//!   headless, as on the library's window.
+//!   headless, as on the library's window; a headless start is `-display none` too.
 //!
 //! The arm64 machine, `vmapple-arm64` ([`vmapple`]), is QEMU's `vmapple`, with the command line
 //! Ambrosia's boot check boots arm64 guests on (firmware/ambrosia/check-boot.sh, docs/qemu.md
@@ -153,6 +154,9 @@ pub struct Ctx {
     pub cpu_brand: Option<String>,
     /// Whether QEMU's own window can open ([`crate::host::has_screen`]).
     pub screen: bool,
+    /// Whether the start is headless (`reims-ctl start --headless`): it opens no window, and
+    /// `reims-ctl view` alone shows the guest's screen ([`headless`]).
+    pub headless: bool,
     /// The option ROM of reims-vgpu's own device, which its `romfile` names
     /// ([`crate::prebuilt::graphics_rom`]).
     pub graphics_rom: PathBuf,
@@ -261,6 +265,12 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
         env.retain(|(ek, _)| ek != k);
         unset.retain(|u| u != k);
         env.push((k.clone(), v.clone()));
+    }
+    // A headless start keeps the device headless whatever the VM's own variables give.
+    if library && ctx.headless {
+        env.retain(|(k, _)| k != "REIMS_VGPU_WINDOW");
+        unset.retain(|u| u != "REIMS_VGPU_WINDOW");
+        env.push(("REIMS_VGPU_WINDOW".into(), "0".into()));
     }
     Ok(Invocation {
         program: ctx.qemu.clone(),
@@ -725,18 +735,29 @@ pub fn sound_note(backend: &str, devices: crate::os::SoundDevices) -> Option<Str
     }
 }
 
-/// Whether a start of `vm` in `ctx` opens a window on the host: QEMU's own, GTK's, for VMware
-/// SVGA where it can open ([`Ctx::screen`]); the library's on reims-vgpu's own device unless the
-/// VM's variables give `REIMS_VGPU_WINDOW=0`, on a Mac, where it is AppKit's, and elsewhere where
+/// Whether a start of `vm` in `ctx` is headless, with no window to open: a headless start
+/// ([`Ctx::headless`]), or one on reims-vgpu's own device whose VM's variables give
+/// `REIMS_VGPU_WINDOW=0`.
+pub fn headless(vm: &Vm, ctx: &Ctx) -> bool {
+    let env = &vm.config.extra_env;
+    ctx.headless
+        || (vm.config.graphics().library()
+            && env.get("REIMS_VGPU_WINDOW").is_some_and(|v| v == "0"))
+}
+
+/// Whether a start of `vm` in `ctx` opens a window on the host: none where it is headless
+/// ([`headless`]); else QEMU's own, GTK's, for VMware SVGA where it can open ([`Ctx::screen`]);
+/// the library's on reims-vgpu's own device on a Mac, where it is AppKit's, and elsewhere where
 /// a window can open, without which the library opens none and the guest runs headless
 /// (crates/reims-vgpu-window/features.md, "On Linux").
 pub fn opens_window(vm: &Vm, ctx: &Ctx) -> bool {
+    if headless(vm, ctx) {
+        return false;
+    }
     if !vm.config.graphics().library() {
         return ctx.screen;
     }
-    let env = &vm.config.extra_env;
-    let headless = env.get("REIMS_VGPU_WINDOW").is_some_and(|v| v == "0");
-    !headless && (ctx.host.os == Os::Mac || ctx.screen)
+    ctx.host.os == Os::Mac || ctx.screen
 }
 
 fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
@@ -745,7 +766,7 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     if !c.network.enabled {
         push(&["-nic", "none"]);
     }
-    let qemu_window = !c.graphics().library() && ctx.screen;
+    let qemu_window = !c.graphics().library() && ctx.screen && !ctx.headless;
     push(&["-display", if qemu_window { "gtk" } else { "none" }]);
     if c.logs.enabled {
         push(&["-serial", &format!("file:{}", vm.serial_log().display())]);
@@ -894,6 +915,7 @@ pub(crate) mod tests {
             smbios_memory_type: true,
             cpu_brand: None,
             screen: true,
+            headless: false,
             graphics_rom: "/d/firmware/ReimsGraphics-0123456789abcdef.rom".into(),
             arm64: None,
         }
@@ -2160,6 +2182,46 @@ pub(crate) mod tests {
         vm.config.graphics = Some(Graphics::VmwareSvga);
         assert!(opens_window(&vm, &ctx(linux())));
         assert!(!opens_window(&vm, &headless(linux())));
+    }
+
+    /// A headless start (`reims-ctl start --headless`) opens no window on any host: on
+    /// reims-vgpu's own device QEMU gets `REIMS_VGPU_WINDOW=0`, over a value the VM's own
+    /// variables give, and VMware SVGA's QEMU `-display none` where its window could open.
+    #[test]
+    fn a_headless_start_opens_no_window() {
+        let started = |host| Ctx {
+            headless: true,
+            ..ctx(host)
+        };
+        let mut vm = q35_vm();
+        for host in [linux(), mac()] {
+            assert!(headless(&vm, &started(host)) && !opens_window(&vm, &started(host)));
+            let inv = invocation(&vm, &started(host)).unwrap();
+            let env: BTreeMap<_, _> = inv.env.iter().cloned().collect();
+            assert_eq!(env["REIMS_VGPU_WINDOW"], "0");
+            assert!(!inv.unset.contains(&"REIMS_VGPU_WINDOW".to_string()));
+            assert!(has(&inv.args, &["-display", "none"]));
+        }
+        assert!(!headless(&vm, &ctx(linux())));
+        vm.config
+            .extra_env
+            .insert("REIMS_VGPU_WINDOW".into(), "1".into());
+        let inv = invocation(&vm, &started(linux())).unwrap();
+        let window: Vec<_> = inv
+            .env
+            .iter()
+            .filter(|(k, _)| k == "REIMS_VGPU_WINDOW")
+            .collect();
+        assert_eq!(
+            window,
+            [&("REIMS_VGPU_WINDOW".to_string(), "0".to_string())]
+        );
+        vm.config.extra_env.clear();
+        vm.config.graphics = Some(Graphics::VmwareSvga);
+        assert!(headless(&vm, &started(linux())) && !opens_window(&vm, &started(linux())));
+        let inv = invocation(&vm, &started(linux())).unwrap();
+        assert!(has(&inv.args, &["-display", "none"]), "{:?}", inv.args);
+        assert!(inv.env.is_empty(), "{:?}", inv.env);
     }
 
     /// reims-vgpu's own device, with the ROM reims-ctl carries, on a machine that leaves its BAR
