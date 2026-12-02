@@ -26,8 +26,13 @@
 //! the same order.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::Duration;
 
+use reims_vgpu_graphics::icb::{
+    RGFX_ICB_OP_DISPATCH_THREADGROUPS, RGFX_ICB_OP_DRAW, RGFX_ICB_OP_KERNEL_BUFFER,
+    RGFX_ICB_OP_VERTEX_BUFFER, RgfxIcbBuffer, RgfxIcbDispatch, RgfxIcbDraw, RgfxIcbRecord,
+};
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_COMMIT_ORDER, RGFX_OP_ENCODER_BEGIN_BLIT,
     RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
@@ -38,31 +43,48 @@ use reims_vgpu_graphics::ops::{
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_ARGUMENT_LAYOUT, RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE,
-    RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
-    RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_HANDLE_CREATE,
-    RGFX_CMD_FUNCTION_TABLE_CREATE, RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
-    RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_LIBRARY_CREATE,
-    RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_PAGES_BUFFER_ADDRESS,
-    RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE,
-    RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE,
-    RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT,
-    RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_TEXTURE_CREATE,
-    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN,
-    RGFX_EVT_CB_SCHEDULED, RGFX_STATUS_OK, RgfxBufferAtOffset, RgfxBufferCreate, RgfxCbScheduled,
-    RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxHeapCreate, RgfxLibraryCreate,
-    RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate, RgfxQueueCreate,
-    RgfxRenderPipelineCreate, RgfxSharedEventCreate, RgfxTextureCreate, RgfxTextureDescriptor,
-    RgfxTextureFromBuffer,
+    RGFX_CMD_BUFFER_MANAGED_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+    RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMMAND_BUFFER,
+    RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_EVENT_CREATE,
+    RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE,
+    RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+    RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
+    RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
+    RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_MANAGED_BUFFER_CREATE,
+    RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
+    RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_QUEUE_CREATE,
+    RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET,
+    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
+    RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME,
+    RGFX_CMD_SURFACE_PAGES, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER,
+    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW, RGFX_CONTEXT_ALLOCATIONS_OFFSET,
+    RGFX_CURSOR_SPAN, RGFX_EVT_CB_SCHEDULED, RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS,
+    RGFX_MANAGED_TEXTURE_LINEAR, RGFX_STATUS_OK, RGFX_SURFACE_NO_WRITERS,
+    RGFX_SURFACE_PAGES_PRIVATE, RGFX_TEXTURE_VIEW_SUBRANGE, RGFX_TEXTURE_VIEW_SWIZZLE,
+    RGFX_YCBCR_MATRIX_NONE, RgfxBufferAtOffset, RgfxBufferCreate, RgfxBufferManagedAtOffset,
+    RgfxBufferOverHostMemory, RgfxBufferOverPages, RgfxBufferOverSurfacePages, RgfxCbScheduled,
+    RgfxColorAttachmentDesc, RgfxComputePipelineCreate, RgfxFunctionHandleCreate,
+    RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory,
+    RgfxHeapOverPages, RgfxIcbCreate, RgfxIcbWrite, RgfxLibraryCreate, RgfxLibraryFromRegion,
+    RgfxLibraryLookup, RgfxLinkedFunction, RgfxManagedBufferCreate, RgfxManagedTextureCreate,
+    RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate, RgfxPageRun,
+    RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRenderPipelineCreate, RgfxSharedEventCreate,
+    RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate, RgfxTextureDescriptor,
+    RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxTextureView,
 };
+use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
+use reims_vgpu_vulkan::core::memory::map::MemoryMap;
 use reims_vgpu_vulkan::core::platform::Platform;
+use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::Mutex;
-use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
+use reims_vgpu_vulkan::core::testkit::{FakePlatform, GuestRam};
 use zerocopy::{FromBytes, IntoBytes};
 
 use super::shares::ListenSink;
 use super::{DecodeError, GraphicsDecoder, ObjHandle, Sinks, refusing};
+use crate::pool::{BlockSource, HostBlocks, Pool as SharedPool, PoolConfig, PoolHost, PoolLedger};
 
 /// SplitMix64 (Steele, Lea and Flood, 2014): small, fast and seedable.
 struct Rng(u64);
@@ -98,17 +120,71 @@ const REGION_SIZE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + BLOCK_SIZE + RGFX_CUR
 
 /// The objects `setup` makes: queue 1, buffers 2 and 3, textures 4 and 5 (resource ids 4 and 5),
 /// event 6, shared event 7, fence 8, library 9 (bytes the fake platform takes as a library, whose
-/// every function name it finds) and placement heap 10 ([`HEAP_SIZE`] bytes, Private). A fuzzed
-/// create takes the ids after them.
-const OBJECTS: u64 = 10;
+/// every function name it finds), placement heap 10 ([`HEAP_SIZE`] bytes, Private), and 11 to 21,
+/// which the seeded messages name ([`seeded`]). A fuzzed create takes the ids after them.
+const OBJECTS: u64 = 21;
 
 /// The library and the heap `setup` makes, which the seeded creates name ([`seeded`]).
 const LIBRARY: u64 = 9;
 const HEAP: u64 = 10;
 const HEAP_SIZE: u64 = 1 << 20;
 
-/// `MTLResourceStorageModePrivate`, the heap's storage and its buffers'.
+/// The keyed library ([`keyed_library`]), which a `LIBRARY_LOOKUP` of its key finds.
+const KEYED: u64 = 11;
+/// A compute pipeline of the library's `cmain`, a visible function table of it of
+/// [`TABLE_ENTRIES`] entries, and a function handle of it.
+const PIPELINE: u64 = 12;
+const TABLE: u64 = 13;
+const TABLE_ENTRIES: u64 = 4;
+const HANDLE: u64 = 14;
+/// Indirect command buffers of [`ICB_COMMANDS`] commands: of dispatches, one kernel buffer bound,
+/// and of draws, one vertex and one fragment buffer bound.
+const COMPUTE_ICB: u64 = 15;
+const RENDER_ICB: u64 = 16;
+const ICB_COMMANDS: u64 = 4;
+/// A buffer over the first [`PAGES_BUFFER_PAGES`] pages of the pages block of one run, and a heap
+/// of one heap page ([`HEAP_PAGE`]) over that block's guest RAM.
+const PAGES_BUFFER: u64 = 17;
+const PAGES_BUFFER_PAGES: u64 = 4;
+const PAGES_HEAP: u64 = 18;
+/// A Shared heap and a Shared buffer over the context's block, [`MEMORY_SIZE`] bytes each: a
+/// `Managed` buffer's CPU copy lies in the heap, and a `Managed` object's is the buffer.
+const MEMORY_HEAP: u64 = 19;
+const MEMORY_BUFFER: u64 = 20;
+/// A buffer over the IOSurface block's pages ([`SURFACE_BUFFER_PAGES`] of the host's), which a
+/// texture over the surface lies over.
+const SURFACE_BUFFER: u64 = 21;
+const SURFACE_BUFFER_PAGES: u64 = 4;
+
+/// `MTLResourceStorageModePrivate`, the heap's storage and its buffers', and
+/// `MTLResourceStorageModeManaged`, the seeded `Managed` objects'.
 const PRIVATE: u32 = 0x20;
+const MANAGED: u32 = 0x10;
+
+/// Where `setup` lays out the context's block: a library's bytes, which a `LIBRARY_FROM_REGION`
+/// takes, and the word its ack is written to; two pages blocks, of one run of guest RAM and of
+/// two, and an IOSurface's block, each [`PAGES_BLOCK_SIZE`] bytes; and the bytes the heap and the
+/// buffer over host memory lie over.
+const LIBRARY_BYTES: u64 = BLOCK + 0x8_0000;
+const LIBRARY_ACK: u64 = BLOCK + 0x8_f000;
+const ONE_RUN: u64 = BLOCK + 0xa_0000;
+const TWO_RUNS: u64 = BLOCK + 0xa_4000;
+const SURFACE: u64 = BLOCK + 0xa_8000;
+const PAGES_BLOCK_SIZE: u64 = 0x2000;
+const MEMORY_HEAP_AT: u64 = BLOCK + 0xc_0000;
+const MEMORY_BUFFER_AT: u64 = BLOCK + 0xd_0000;
+const MEMORY_SIZE: u64 = 0x1_0000;
+
+/// The guest RAM behind the decoder's memory map: its first byte, and its pages, of the host's
+/// page. The pages blocks' runs and the IOSurface's are pages of it.
+const RAM: u64 = 0x10_0000;
+const RAM_PAGES: u64 = 20;
+
+/// The bytes of the context's block of the pool ([`FuzzPool`]).
+const POOL_TAKE: u64 = 0x1_0000;
+
+/// Metal's heap page: a heap over the guest's own memory takes whole ones.
+const HEAP_PAGE: u64 = super::HEAP_PAGE;
 
 /// A word of a fuzzed message or op: one of the values the wire's fields take, or an edge past
 /// them, or any.
@@ -163,14 +239,31 @@ fn header(r#type: u32, size: usize) -> RgfxMsgHeader {
 /// The record a decoder hands its sinks, kept in order.
 type Seen = Arc<Mutex<Vec<(&'static str, u64)>>>;
 
-/// A decoder for context 0, which holds its block of the region and resource-id chunk 0, with
-/// `setup`'s objects made, and command buffers that complete at their commit; what its sinks were
-/// handed, by kind and command buffer.
+/// A decoder for context 0, which holds its block of the region and resource-id chunk 0, over
+/// guest RAM, with `setup`'s objects made and its block laid out for them, and command buffers
+/// that complete at their commit; what its sinks were handed, by kind and command buffer.
 fn setup() -> (Arc<FakePlatform>, GraphicsDecoder<FakePlatform>, Seen) {
+    let (p, dec, seen, _) = setup_over(None);
+    (p, dec, seen)
+}
+
+/// What the seeded messages name beside `setup`'s objects: the host's page, and the context's
+/// block of the pool, its pool offset and GPU address, where the decoder has a pool.
+struct Made {
+    page: u64,
+    pool: Option<(u64, u64)>,
+}
+
+/// [`setup`], the decoder taking `pool`, of which the context holds a block, where there is one.
+fn setup_over(
+    pool: Option<&FuzzPool>,
+) -> (Arc<FakePlatform>, GraphicsDecoder<FakePlatform>, Seen, Made) {
     let p = Arc::new(FakePlatform::new());
     p.world().set_auto_complete(Some(CompleteOn::Thread));
     let region = Arc::new(Region::new(REGION_SIZE as usize).unwrap());
     region.grant(CONTEXT, BLOCK, BLOCK_SIZE);
+    let (keyed, key) = keyed_library();
+    assert!(region.write(LIBRARY_BYTES, keyed));
     let mut dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), region);
     let seen: Seen = Arc::default();
     let s = Arc::clone(&seen);
@@ -182,6 +275,20 @@ fn setup() -> (Arc<FakePlatform>, GraphicsDecoder<FakePlatform>, Seen) {
     dec.set_signal_sink(Arc::new(|_| {}));
     dec.set_context(Some(CONTEXT));
     dec.hold_resource_ids(CONTEXT, 0);
+    // The guest's RAM, which the views of its pages keep while they live.
+    let page = p.vm().page_size();
+    let ram = GuestRam::with_range(RAM, RAM_PAGES * page).unwrap();
+    p.fake_vm().adopt(&ram);
+    let mut desc = MemoryMapDescriptor::new();
+    for r in ram.ranges() {
+        desc.add_range(GuestPhysicalRange {
+            physical_address: r.physical_address,
+            physical_length: r.physical().physical_length,
+            host_address: r.host(),
+        });
+    }
+    let map = MemoryMap::new(Arc::clone(&p), &desc).unwrap();
+    dec.set_guest_memory(map, Arc::new(ram));
     let device = p.device();
     let mut made = |bytes: &[u8]| {
         assert_eq!(dec.decode(&device, bytes).unwrap(), Ok(()));
@@ -267,7 +374,231 @@ fn setup() -> (Arc<FakePlatform>, GraphicsDecoder<FakePlatform>, Seen) {
         }
         .as_bytes(),
     );
-    (p, dec, seen)
+    // Two pages blocks, of one run of the guest's pages and of two, and an IOSurface's block,
+    // each run given as its first page and its count.
+    let pages = |block: u64, runs: &[(u64, u64)], flags: u32| {
+        let runs: Vec<RgfxPageRun> = (runs.iter())
+            .map(|&(at, n)| RgfxPageRun {
+                address: RAM + at * page,
+                length: n * page,
+            })
+            .collect();
+        let m = RgfxSurfacePages {
+            header: header(RGFX_CMD_SURFACE_PAGES, size_of::<RgfxSurfacePages>()),
+            context: CONTEXT,
+            run_count: runs.len() as u32,
+            block_offset: block,
+            block_size: PAGES_BLOCK_SIZE,
+            runs_offset: block,
+            length: runs.iter().map(|r| r.length).sum(),
+        };
+        let answer = dec.surface_pages(&device, &m, &runs, flags);
+        assert_eq!(answer, RGFX_STATUS_OK, "the block at {block:#x}");
+    };
+    pages(ONE_RUN, &[(0, 8)], RGFX_SURFACE_PAGES_PRIVATE);
+    pages(TWO_RUNS, &[(8, 2), (11, 2)], RGFX_SURFACE_PAGES_PRIVATE);
+    pages(SURFACE, &[(14, SURFACE_BUFFER_PAGES)], 0);
+    let mut made = |bytes: &[u8]| {
+        let kind = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        assert_eq!(dec.decode(&device, bytes).unwrap(), Ok(()), "{kind:#x}");
+    };
+    let mut library = RgfxLibraryCreate {
+        header: header(RGFX_CMD_LIBRARY_CREATE, 0),
+        obj_id: KEYED,
+        byte_length: keyed.len() as u64,
+        flags: RGFX_LIBRARY_FLAG_KEYED,
+        key: *key,
+        ..RgfxLibraryCreate::default()
+    }
+    .as_bytes()
+    .to_vec();
+    library.extend_from_slice(keyed);
+    made(&sized(library));
+    made(&compute_pipeline(PIPELINE));
+    // MTLIndirectCommandTypeConcurrentDispatch, and MTLIndirectCommandTypeDraw, with the vertex,
+    // fragment and kernel buffers they bind.
+    let icbs = [(COMPUTE_ICB, 0x20, [0, 0, 1]), (RENDER_ICB, 1, [1, 1, 0])];
+    for (obj_id, command_types, binds) in icbs {
+        made(
+            RgfxIcbCreate {
+                header: header(RGFX_CMD_ICB_CREATE, size_of::<RgfxIcbCreate>()),
+                obj_id,
+                max_command_count: ICB_COMMANDS,
+                command_types,
+                max_vertex_buffer_bind_count: binds[0],
+                max_fragment_buffer_bind_count: binds[1],
+                max_kernel_buffer_bind_count: binds[2],
+                ..RgfxIcbCreate::default()
+            }
+            .as_bytes(),
+        );
+    }
+    made(
+        RgfxBufferOverPages {
+            header: header(RGFX_CMD_BUFFER_OVER_PAGES, size_of::<RgfxBufferOverPages>()),
+            obj_id: PAGES_BUFFER,
+            gpu_address: 0,
+            block_offset: ONE_RUN,
+            block_size: PAGES_BLOCK_SIZE,
+            offset: 0,
+            length: PAGES_BUFFER_PAGES * page,
+            options: 0,
+            reserved_44: 0,
+        }
+        .as_bytes(),
+    );
+    made(
+        RgfxHeapOverPages {
+            header: header(RGFX_CMD_HEAP_OVER_PAGES, size_of::<RgfxHeapOverPages>()),
+            obj_id: PAGES_HEAP,
+            gpu_address: 0,
+            block_offset: ONE_RUN,
+            block_size: PAGES_BLOCK_SIZE,
+            size_bytes: HEAP_PAGE,
+            options: 0,
+            heap_type: 1, // MTLHeapTypePlacement
+        }
+        .as_bytes(),
+    );
+    made(
+        RgfxHeapOverHostMemory {
+            header: header(
+                RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+                size_of::<RgfxHeapOverHostMemory>(),
+            ),
+            obj_id: MEMORY_HEAP,
+            gpu_address: 0,
+            region_offset: MEMORY_HEAP_AT,
+            size_bytes: MEMORY_SIZE,
+            options: 0,
+            heap_type: 1, // MTLHeapTypePlacement
+        }
+        .as_bytes(),
+    );
+    made(
+        RgfxBufferOverHostMemory {
+            header: header(
+                RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+                size_of::<RgfxBufferOverHostMemory>(),
+            ),
+            obj_id: MEMORY_BUFFER,
+            gpu_address: 0,
+            region_offset: MEMORY_BUFFER_AT,
+            length: MEMORY_SIZE,
+            options: 0,
+            reserved_34: 0,
+        }
+        .as_bytes(),
+    );
+    made(
+        RgfxBufferOverSurfacePages {
+            header: header(
+                RGFX_CMD_BUFFER_OVER_SURFACE_PAGES,
+                size_of::<RgfxBufferOverSurfacePages>(),
+            ),
+            obj_id: SURFACE_BUFFER,
+            block_offset: SURFACE,
+            block_size: 0x1000,
+            length: SURFACE_BUFFER_PAGES * page,
+            options: 0,
+            reserved_34: 0,
+        }
+        .as_bytes(),
+    );
+    for m in [
+        function_table(TABLE, TABLE_ENTRIES),
+        function_handle(HANDLE),
+    ] {
+        let answer = dec.function_pointer_state(&m).unwrap().unwrap();
+        assert_eq!(answer.status, RGFX_STATUS_OK);
+    }
+    let pool = pool.map(|pool| {
+        dec.set_pool(pool.ledger.clone());
+        pool.take()
+    });
+    (p, dec, seen, Made { page, pool })
+}
+
+/// The guest's Shared pool, over the process's own memory ([`HostBlocks`]), on a clock that stands
+/// still, so no piece goes back: one for a run of cases, each of which takes a block of it for its
+/// context ([`Self::take`]) and gives it back at its end ([`Self::give_back`]).
+struct FuzzPool {
+    ledger: PoolLedger,
+    pool: SharedPool,
+    /// The pieces the pool asked the host to add, which the take adds.
+    adds: mpsc::Receiver<u64>,
+}
+
+impl FuzzPool {
+    fn new() -> FuzzPool {
+        let (added, adds) = mpsc::channel();
+        let host = PoolHost {
+            add: Arc::new(move |at, _, _| {
+                let _ = added.send(at);
+            }),
+            remove: Arc::new(|_, _| {}),
+        };
+        let range = PoolConfig {
+            physical_address: 52 << 30,
+            physical_length: 4 << 30,
+        };
+        let source: Arc<dyn BlockSource> = Arc::new(HostBlocks::new());
+        let now = Box::new(|| MonoTime::from_nanos(0));
+        let pool = SharedPool::new(range, host, now, source).expect("a pool");
+        FuzzPool {
+            ledger: pool.ledger(),
+            pool,
+            adds,
+        }
+    }
+
+    /// A block of [`POOL_TAKE`] bytes for the context: its pool offset and its GPU address. The
+    /// pieces the pool asks the host to add meanwhile are added.
+    fn take(&self) -> (u64, u64) {
+        let (taken, takes) = mpsc::channel();
+        let answer = Box::new(move |block| {
+            let _ = taken.send(block);
+        });
+        self.ledger.take(CONTEXT, POOL_TAKE, answer).unwrap();
+        // A minute at most.
+        for _ in 0..6000 {
+            while let Ok(at) = self.adds.try_recv() {
+                self.pool.added(at).unwrap();
+            }
+            match takes.recv_timeout(Duration::from_millis(10)) {
+                Ok(block) => {
+                    let block = block.expect("a block of the pool");
+                    return (block.offset, block.gpu_address);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(e) => panic!("the pool's take ended unanswered: {e}"),
+            }
+        }
+        panic!("the pool answered no take in a minute");
+    }
+
+    /// The context's block given back, once the case's decoder let go of what lies over it.
+    fn give_back(&self) {
+        self.ledger.free(&self.ledger.context_closed(CONTEXT));
+    }
+}
+
+/// The keyed library's bytes, a `.metallib` whose functions' hashes cover its bitcode, and its
+/// key, which the device vouches for and keeps the library under.
+fn keyed_library() -> &'static (Vec<u8>, [u8; 32]) {
+    static KEYED_LIBRARY: OnceLock<(Vec<u8>, [u8; 32])> = OnceLock::new();
+    KEYED_LIBRARY.get_or_init(|| {
+        let bitcode = b"vertex-bitcode fragment-bitcode";
+        let bytes = super::test_metallib(
+            bitcode,
+            &[
+                (0, 15, super::test_sha(&bitcode[..15])),
+                (15, 16, super::test_sha(&bitcode[15..])),
+            ],
+        );
+        let key = super::test_key(&bytes).expect("the keyed library's key");
+        (bytes, key)
+    })
 }
 
 /// `m` padded to whole words, its header's size its length.
@@ -278,24 +609,57 @@ fn sized(mut m: Vec<u8>) -> Vec<u8> {
     m
 }
 
-/// The creates whose fuzzed bytes the decoder refuses before they make anything: a texture's
-/// resource id and pixel format, a heap's placement and a pipeline's functions and their names
-/// are rarely right at random. The fuzz seeds its messages with them well-formed ([`seeded`]),
-/// over `setup`'s objects, so each is carried out, and later messages are mutated from them.
-const SEEDED: [u32; 6] = [
+/// The messages whose fuzzed bytes the decoder refuses before they carry anything out: a
+/// texture's resource id and pixel format, a heap's placement, a pipeline's functions and their
+/// names, a library's bytes and key, and the objects, guest pages, surface and pool a message
+/// names are rarely right at random. The fuzz seeds its messages with them well-formed
+/// ([`seeded`]), over `setup`'s objects, so each is carried out, and later messages are mutated
+/// from them.
+const SEEDED: [u32; 21] = [
     RGFX_CMD_TEXTURE_CREATE,
     RGFX_CMD_BUFFER_AT_OFFSET,
     RGFX_CMD_TEXTURE_FROM_BUFFER,
     RGFX_CMD_RENDER_PIPELINE_CREATE,
     RGFX_CMD_COMPUTE_PIPELINE_CREATE,
     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
+    // Over the guest's own memory: its pages, its surfaces and its pool.
+    RGFX_CMD_BUFFER_OVER_PAGES,
+    RGFX_CMD_HEAP_OVER_PAGES,
+    RGFX_CMD_PAGES_BUFFER_ADDRESS,
+    RGFX_CMD_MANAGED_TEXTURE_CREATE,
+    RGFX_CMD_BUFFER_MANAGED_AT_OFFSET,
+    RGFX_CMD_MANAGED_BUFFER_CREATE,
+    RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+    RGFX_CMD_HEAP_OVER_POOL,
+    RGFX_CMD_LIBRARY_FROM_REGION,
+    RGFX_CMD_LIBRARY_LOOKUP,
+    RGFX_CMD_TEXTURE_VIEW,
+    RGFX_CMD_ICB_WRITE,
+    RGFX_CMD_FUNCTION_HANDLE_CREATE,
+    RGFX_CMD_FUNCTION_TABLE_CREATE,
+    RGFX_CMD_FUNCTION_TABLE_SET,
 ];
 
-/// A well-formed create of one of [`SEEDED`], of an object after `setup`'s: a 2D BGRA8 texture
-/// (its resource id its object's), a Private buffer at a page of the heap, a texture over the
-/// first of buffer 2's bytes, or a render, compute or mesh pipeline of the library's functions.
-fn seeded(rng: &mut Rng) -> Vec<u8> {
+/// A well-formed message of one of [`SEEDED`], its create of an object after `setup`'s:
+/// - a 2D BGRA8 texture (its resource id its object's), a Private buffer at a page of the heap,
+///   a texture over the first of buffer 2's bytes, or a render, compute or mesh pipeline of the
+///   library's functions;
+/// - a buffer over pages of either pages block, at the guest's GPU address or the host's; a heap
+///   over either, in the guest's RAM or the block's view; the pages buffer's GPU address; a
+///   `Managed` texture or buffer whose CPU copy is the buffer over host memory or over pages, and
+///   a `Managed` buffer in the heap over host memory or over pages; a texture over the IOSurface's
+///   buffer, or buffer 2, with the surface's facts or without; a heap over a part of the
+///   context's block of the pool;
+/// - a library of the keyed library's bytes in the region, all of them or their first chunk,
+///   keyed or not, and one of its key; a view of texture 4 or 5 in its format, whole, of its first
+///   level and slice, or swizzled; a vertex buffer and a draw, or a kernel buffer and a dispatch,
+///   encoded into a command of an indirect command buffer; and a function handle, a function
+///   table, and a set of entries of the table to the handle or to none.
+fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
     let obj_id = OBJECTS + 1 + rng.below(6);
+    let page = made.page;
+    // A GPU address the guest picked.
+    let address = 0x3_0000_0000 + obj_id * 0x10_0000;
     let desc = |width, height, usage| RgfxTextureDescriptor {
         pixel_format: 80, // BGRA8Unorm
         texture_type: 2,  // 2D
@@ -311,18 +675,6 @@ fn seeded(rng: &mut Rng) -> Vec<u8> {
     let mut colors = [RgfxColorAttachmentDesc::default(); 8];
     colors[0].pixel_format = 80;
     colors[0].write_mask = 0xf;
-    // Each name in the tail, at its offset from the message's start.
-    let tail = |head: usize, names: &[&[u8]]| {
-        let mut at = head as u32;
-        let spans: Vec<(u32, u32)> = (names.iter())
-            .map(|name| {
-                let span = (at, name.len() as u32);
-                at += name.len() as u32;
-                span
-            })
-            .collect();
-        (spans, names.concat())
-    };
     let r#type = SEEDED[rng.below(SEEDED.len() as u64) as usize];
     let mut m = sized(match r#type {
         RGFX_CMD_TEXTURE_CREATE => RgfxTextureCreate {
@@ -378,23 +730,8 @@ fn seeded(rng: &mut Rng) -> Vec<u8> {
             m.extend_from_slice(&names);
             m
         }
-        RGFX_CMD_COMPUTE_PIPELINE_CREATE => {
-            let head = size_of::<RgfxComputePipelineCreate>();
-            let (spans, names) = tail(head, &[b"cmain"]);
-            let mut m = RgfxComputePipelineCreate {
-                header: header(r#type, 0),
-                obj_id,
-                function_library_obj_id: LIBRARY,
-                name_offset: spans[0].0,
-                name_len: spans[0].1,
-                ..RgfxComputePipelineCreate::default()
-            }
-            .as_bytes()
-            .to_vec();
-            m.extend_from_slice(&names);
-            m
-        }
-        _ => {
+        RGFX_CMD_COMPUTE_PIPELINE_CREATE => compute_pipeline(obj_id),
+        RGFX_CMD_MESH_RENDER_PIPELINE_CREATE => {
             let head = size_of::<RgfxMeshRenderPipelineCreate>();
             let (spans, names) = tail(head, &[b"mmain", b"fmain"]);
             let mut m = RgfxMeshRenderPipelineCreate {
@@ -416,9 +753,341 @@ fn seeded(rng: &mut Rng) -> Vec<u8> {
             m.extend_from_slice(&names);
             m
         }
+        RGFX_CMD_BUFFER_OVER_PAGES => RgfxBufferOverPages {
+            header: header(r#type, 0),
+            obj_id,
+            gpu_address: if rng.one_in(2) { 0 } else { address },
+            block_offset: if rng.one_in(2) { ONE_RUN } else { TWO_RUNS },
+            block_size: PAGES_BLOCK_SIZE,
+            offset: page * rng.below(2),
+            length: page * (1 + rng.below(2)),
+            options: 0,
+            reserved_44: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_HEAP_OVER_PAGES => RgfxHeapOverPages {
+            header: header(r#type, 0),
+            obj_id,
+            gpu_address: if rng.one_in(2) { 0 } else { address },
+            block_offset: if rng.one_in(2) { ONE_RUN } else { TWO_RUNS },
+            block_size: PAGES_BLOCK_SIZE,
+            size_bytes: HEAP_PAGE,
+            options: 0,
+            heap_type: 1, // MTLHeapTypePlacement
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_PAGES_BUFFER_ADDRESS => RgfxPagesBufferAddress {
+            header: header(r#type, 0),
+            // The pages buffer, or one a seeded create may have made.
+            obj_id: if rng.one_in(4) { obj_id } else { PAGES_BUFFER },
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_MANAGED_TEXTURE_CREATE => RgfxManagedTextureCreate {
+            header: header(r#type, 0),
+            obj_id,
+            gpu_address: 0,
+            resource_id: obj_id,
+            cpu_buffer_obj_id: if rng.one_in(2) {
+                MEMORY_BUFFER
+            } else {
+                PAGES_BUFFER
+            },
+            bytes_per_block: 4,
+            block_width: 1,
+            block_height: 1,
+            flags: RGFX_MANAGED_TEXTURE_LINEAR,
+            desc: RgfxTextureDescriptor {
+                options: MANAGED,
+                ..desc(32, 32, 1) // ShaderRead
+            },
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_BUFFER_MANAGED_AT_OFFSET => RgfxBufferManagedAtOffset {
+            header: header(r#type, 0),
+            obj_id,
+            gpu_address: 0,
+            heap_obj_id: if rng.one_in(2) {
+                MEMORY_HEAP
+            } else {
+                PAGES_HEAP
+            },
+            offset: 0x1000 * rng.below(HEAP_PAGE / 0x1000),
+            length: 0x1000,
+            options: MANAGED,
+            reserved_3c: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_MANAGED_BUFFER_CREATE => RgfxManagedBufferCreate {
+            header: header(r#type, 0),
+            obj_id,
+            gpu_address: 0,
+            cpu_buffer_obj_id: if rng.one_in(2) {
+                MEMORY_BUFFER
+            } else {
+                PAGES_BUFFER
+            },
+            length: 0x1000 * (1 + rng.below(4)),
+            options: MANAGED,
+            reserved_34: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_CMD_TEXTURE_FROM_IOSURFACE => {
+            let mut m = RgfxTextureFromIOSurface {
+                header: header(r#type, 0),
+                obj_id,
+                resource_id: obj_id,
+                buffer_obj_id: if rng.one_in(4) { 2 } else { SURFACE_BUFFER },
+                offset: 0,
+                bytes_per_row: 64 * 4,
+                iosurface_id: 1 + rng.below(64) as u32,
+                plane: 0,
+                desc: desc(64, 64, 1), // ShaderRead
+                writers_offset: RGFX_SURFACE_NO_WRITERS,
+            }
+            .as_bytes()
+            .to_vec();
+            // The surface's facts follow the message's fields, or nothing does.
+            if rng.one_in(2) {
+                let facts = RgfxSurfaceFacts {
+                    surface_pixel_format: u32::from_be_bytes(*b"BGRA"),
+                    plane_count: 0,
+                    width: 64,
+                    height: 64,
+                    chroma_offset: 0,
+                    chroma_bytes_per_row: 0,
+                    ycbcr_matrix: RGFX_YCBCR_MATRIX_NONE,
+                    reserved_24: 0,
+                };
+                m.extend_from_slice(facts.as_bytes());
+            }
+            m
+        }
+        RGFX_CMD_HEAP_OVER_POOL => {
+            let (at, gpu_address) = made.pool.unwrap_or_default();
+            let offset = HEAP_PAGE * rng.below(POOL_TAKE / HEAP_PAGE);
+            RgfxHeapOverHostMemory {
+                header: header(r#type, 0),
+                obj_id,
+                gpu_address: if rng.one_in(2) {
+                    0
+                } else {
+                    gpu_address + offset
+                },
+                region_offset: at + offset,
+                size_bytes: HEAP_PAGE,
+                options: 0,
+                heap_type: 1, // MTLHeapTypePlacement
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_CMD_LIBRARY_FROM_REGION => {
+            let (bytes, key) = keyed_library();
+            let length = bytes.len() as u64;
+            let keyed = rng.one_in(2);
+            RgfxLibraryFromRegion {
+                header: header(r#type, 0),
+                obj_id,
+                region_offset: LIBRARY_BYTES,
+                // All of the library in one chunk, or its first chunk.
+                byte_length: if rng.one_in(4) { length / 2 } else { length },
+                total_length: length,
+                chunk_offset: 0,
+                ack_offset: LIBRARY_ACK,
+                ack_value: rng.next(),
+                flags: if keyed { RGFX_LIBRARY_FLAG_KEYED } else { 0 },
+                reserved_4c: 0,
+                key: if keyed { *key } else { [0; 32] },
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_CMD_LIBRARY_LOOKUP => {
+            let (bytes, key) = keyed_library();
+            RgfxLibraryLookup {
+                header: header(r#type, 0),
+                obj_id,
+                slice_size: bytes.len() as u64,
+                key: *key,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_CMD_TEXTURE_VIEW => {
+            let subrange = RGFX_TEXTURE_VIEW_SUBRANGE;
+            let flags = [0, subrange, subrange | RGFX_TEXTURE_VIEW_SWIZZLE][rng.below(3) as usize];
+            let ranged = u32::from(flags != 0);
+            RgfxTextureView {
+                header: header(r#type, 0),
+                obj_id,
+                parent_obj_id: 4 + rng.below(2),
+                resource_id: obj_id,
+                pixel_format: 80, // BGRA8Unorm
+                flags,
+                texture_type: 2 * ranged, // 2D
+                level_start: 0,
+                level_count: ranged,
+                slice_start: 0,
+                slice_count: ranged,
+                // Blue, green, red and alpha (`MTLTextureSwizzle`), red's lowest.
+                swizzle: if flags & RGFX_TEXTURE_VIEW_SWIZZLE != 0 {
+                    u32::from_le_bytes([4, 3, 2, 5])
+                } else {
+                    0
+                },
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_CMD_ICB_WRITE => {
+            let command_index = rng.below(ICB_COMMANDS) as u32;
+            let record = |op: u16, body: &[u8]| {
+                let size = (size_of::<RgfxIcbRecord>() + body.len()) as u16;
+                let head = RgfxIcbRecord {
+                    op,
+                    size,
+                    command_index,
+                };
+                [head.as_bytes(), body].concat()
+            };
+            let buffer = RgfxIcbBuffer {
+                obj_id: 2,
+                offset: 64 * rng.below(4),
+                index: 0,
+                reserved_14: 0,
+            };
+            let render = rng.one_in(2);
+            let icb = if render { RENDER_ICB } else { COMPUTE_ICB };
+            let mut m = RgfxIcbWrite {
+                header: header(r#type, 0),
+                obj_id: icb,
+            }
+            .as_bytes()
+            .to_vec();
+            if render {
+                let draw = RgfxIcbDraw {
+                    primitive_type: 3, // MTLPrimitiveTypeTriangle
+                    vertex_start: 0,
+                    vertex_count: 3,
+                    instance_count: 1,
+                    base_instance: 0,
+                    reserved_14: 0,
+                };
+                m.extend(record(RGFX_ICB_OP_VERTEX_BUFFER, buffer.as_bytes()));
+                m.extend(record(RGFX_ICB_OP_DRAW, draw.as_bytes()));
+            } else {
+                let dispatch = RgfxIcbDispatch {
+                    grid: [1, 1, 1],
+                    threadgroup: [32, 1, 1],
+                };
+                m.extend(record(RGFX_ICB_OP_KERNEL_BUFFER, buffer.as_bytes()));
+                m.extend(record(
+                    RGFX_ICB_OP_DISPATCH_THREADGROUPS,
+                    dispatch.as_bytes(),
+                ));
+            }
+            m
+        }
+        RGFX_CMD_FUNCTION_HANDLE_CREATE => function_handle(obj_id),
+        RGFX_CMD_FUNCTION_TABLE_CREATE => function_table(obj_id, 1 + rng.below(2 * TABLE_ENTRIES)),
+        RGFX_CMD_FUNCTION_TABLE_SET => {
+            let first = rng.below(TABLE_ENTRIES);
+            let count = 1 + rng.below(TABLE_ENTRIES - first);
+            let mut m = RgfxFunctionTableSet {
+                header: header(r#type, 0),
+                obj_id: TABLE,
+                first,
+                count,
+            }
+            .as_bytes()
+            .to_vec();
+            for _ in 0..count {
+                let handle = if rng.one_in(4) { 0 } else { HANDLE };
+                m.extend_from_slice(&handle.to_le_bytes());
+            }
+            m
+        }
+        _ => unreachable!("{:#x} is none of SEEDED", r#type),
     });
     m[8..16].copy_from_slice(&rng.below(1 << 20).to_le_bytes());
     m
+}
+
+/// Each name, at its offset from a message's start past its `head` bytes, and the names' bytes,
+/// back to back.
+fn tail(head: usize, names: &[&[u8]]) -> (Vec<(u32, u32)>, Vec<u8>) {
+    let mut at = head as u32;
+    let spans = (names.iter())
+        .map(|name| {
+            let span = (at, name.len() as u32);
+            at += name.len() as u32;
+            span
+        })
+        .collect();
+    (spans, names.concat())
+}
+
+/// A `COMPUTE_PIPELINE_CREATE` of object `obj_id`, of the library's `cmain`.
+fn compute_pipeline(obj_id: u64) -> Vec<u8> {
+    let head = size_of::<RgfxComputePipelineCreate>();
+    let (spans, names) = tail(head, &[b"cmain"]);
+    let mut m = RgfxComputePipelineCreate {
+        header: header(RGFX_CMD_COMPUTE_PIPELINE_CREATE, 0),
+        obj_id,
+        function_library_obj_id: LIBRARY,
+        name_offset: spans[0].0,
+        name_len: spans[0].1,
+        ..RgfxComputePipelineCreate::default()
+    }
+    .as_bytes()
+    .to_vec();
+    m.extend_from_slice(&names);
+    sized(m)
+}
+
+/// A `FUNCTION_HANDLE_CREATE` of object `obj_id`: the compute pipeline's handle of the library's
+/// `fmain`.
+fn function_handle(obj_id: u64) -> Vec<u8> {
+    let head = size_of::<RgfxFunctionHandleCreate>();
+    let (spans, names) = tail(head, &[b"fmain"]);
+    let mut m = RgfxFunctionHandleCreate {
+        header: header(RGFX_CMD_FUNCTION_HANDLE_CREATE, 0),
+        obj_id,
+        pipeline_obj_id: PIPELINE,
+        function: RgfxLinkedFunction {
+            library_obj_id: LIBRARY,
+            name_offset: spans[0].0,
+            name_len: spans[0].1,
+            list: RGFX_LINKED_FUNCTIONS,
+            ..RgfxLinkedFunction::default()
+        },
+    }
+    .as_bytes()
+    .to_vec();
+    m.extend_from_slice(&names);
+    sized(m)
+}
+
+/// A `FUNCTION_TABLE_CREATE` of object `obj_id`: a visible function table of the compute
+/// pipeline's, of `entries` entries.
+fn function_table(obj_id: u64, entries: u64) -> Vec<u8> {
+    RgfxFunctionTableCreate {
+        header: header(
+            RGFX_CMD_FUNCTION_TABLE_CREATE,
+            size_of::<RgfxFunctionTableCreate>(),
+        ),
+        obj_id,
+        pipeline_obj_id: PIPELINE,
+        function_count: entries,
+    }
+    .as_bytes()
+    .to_vec()
 }
 
 /// The wire's constants (reims-vgpu-graphics's `wire`), whose `pub const RGFX_CMD_…: u32` lines
@@ -907,19 +1576,20 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Every message a context sends the decoder, in sequences of up to 48 over its objects, half of
-/// them mutated from those it carried out before and one in four of the rest a well-formed
-/// create ([`seeded`]), carried out as ring 0 carries it out ([`carry_out`]), is answered with a
-/// result: none panics. Each type the fuzz picks is reached, and each seeded create is carried
-/// out.
+/// Every message a context sends the decoder, in sequences of up to 48 over its objects, its guest
+/// pages, its IOSurface and its block of the pool, half of them mutated from those it carried out
+/// before and one in four of the rest a well-formed message of a type random bytes rarely carry
+/// out ([`seeded`]), carried out as ring 0 carries it out ([`carry_out`]), is answered with a
+/// result: none panics. Each type the fuzz picks is reached, and each seeded type is carried out.
 #[test]
 fn no_message_a_context_sends_ends_the_host() {
     let (seed, cases) = run("messages", 384);
     let mut outcomes = Outcomes::default();
+    let pool = FuzzPool::new();
     for case in cases.clone() {
         let case_seed = mix(seed ^ case);
         let mut rng = Rng(case_seed);
-        let (p, mut dec, _) = setup();
+        let (p, mut dec, _, made) = setup_over(Some(&pool));
         let device = p.device();
         // The case's messages the decoder carried out, which later ones are mutated from.
         let mut taken: Vec<Vec<u8>> = Vec::new();
@@ -928,7 +1598,7 @@ fn no_message_a_context_sends_ends_the_host() {
                 let from = rng.below(taken.len() as u64) as usize;
                 mutated(&mut rng, &taken[from])
             } else if rng.one_in(4) {
-                seeded(&mut rng)
+                seeded(&mut rng, &made)
             } else {
                 message(&mut rng)
             };
@@ -946,6 +1616,9 @@ fn no_message_a_context_sends_ends_the_host() {
                 taken.push(m);
             }
         }
+        // What lies over the context's block of the pool goes with the decoder, before the block.
+        drop(dec);
+        pool.give_back();
     }
     outcomes.print("messages");
     // The generator reaches every type it picks.
@@ -958,14 +1631,14 @@ fn no_message_a_context_sends_ends_the_host() {
             unreached.is_empty(),
             "types the messages never took: {unreached:?}"
         );
-        // And carries out each create it seeds.
+        // And carries out each type it seeds.
         let unmade: Vec<String> = (SEEDED.iter())
             .filter(|t| outcomes.0.get(t).is_none_or(|[done, _, _]| *done == 0))
             .map(|t| format!("{t:#x}"))
             .collect();
         assert!(
             unmade.is_empty(),
-            "creates the messages never carried out: {unmade:?}"
+            "seeded types the messages never carried out: {unmade:?}"
         );
     }
 }
