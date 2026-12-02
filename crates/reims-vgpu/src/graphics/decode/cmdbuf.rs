@@ -6907,6 +6907,111 @@ mod tests {
         assert_eq!(r.dec.caches().counts().user_waits, 1);
     }
 
+    /// An encode's wait for an early copy of its source's cache into its pages waits for no copy
+    /// behind a writer begun after its own command buffer: such a writer may wait on the GPU for
+    /// the encode's buffer (another queue's buffer that waits for a shared event the encode's
+    /// buffer signals once the frame is encoded, and then draws the next frame into the source),
+    /// so its copy lands only after the encode's walk, and a wait for it would last until a reset
+    /// of the device. Here the source is read back (a write, then a lock's download), the encode's
+    /// buffer is begun, and queue 3's writer of the source, begun after it, is committed before
+    /// the encode's walk, its early copy behind it in flight: the encode's walk goes on
+    #[test]
+    fn an_encode_waits_for_no_early_copy_behind_a_writer_begun_after_its_buffer() {
+        use super::super::surface_pages::tests::BLOCK;
+        use reims_vgpu_graphics::ops::{
+            RGFX_OP_SURFACE_USE, RGFX_SURFACE_USE_WRITES, RgfxOpSurfaceUse,
+        };
+
+        let (mut r, seen) = cached_video_whole();
+        with_encode_session(&mut r);
+        let queue = RgfxQueueCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_QUEUE_CREATE,
+                size: size_of::<RgfxQueueCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 3,
+            ..RgfxQueueCreate::default()
+        };
+        assert_eq!(r.dec.decode(&r.device, queue.as_bytes()).unwrap(), Ok(()));
+        // A write, then the lock's download, which copies it, the only one since the cache's
+        // last copy: the source is read back, its next lone writer copied out behind it.
+        assert_eq!(
+            r.dec
+                .decode(&r.device, &writes_cached_video(100, 1, false))
+                .unwrap(),
+            Ok(())
+        );
+        r.p.world().complete_all(CompleteOn::Caller);
+        let done = Arc::new(AtomicBool::new(false));
+        let set = Arc::clone(&done);
+        r.dec.surface_download(
+            &r.device,
+            BLOCK,
+            Box::new(move || set.store(true, Ordering::SeqCst)),
+            super::super::no_raise(),
+        );
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(done.load(Ordering::SeqCst), "the lock's download");
+        let device = r.p.device();
+        let mut first = r.dec.sender(None, super::super::Sinks::default());
+        let mut second = r.dec.sender(None, super::super::Sinks::default());
+        let encoding = encodes_cached_video(300, 2, 0);
+        let encode = (first
+            .begin_taken(&device, &encoding, Some(1), false)
+            .unwrap())
+        .expect("the encode is begun");
+        let writes = RgfxOpSurfaceUse {
+            block_offset: BLOCK,
+            cpu_gen: 0,
+            flags: RGFX_SURFACE_USE_WRITES,
+            reserved_14: 0,
+        };
+        let mut writer =
+            command_buffer_message(400, 1, &op(RGFX_OP_SURFACE_USE, writes.as_bytes()));
+        let (mut m, _) = RgfxCommandBuffer::read_from_prefix(&writer).unwrap();
+        m.queue_obj_id = 3;
+        writer[..size_of::<RgfxCommandBuffer>()].copy_from_slice(m.as_bytes());
+        let wrote = (second
+            .begin_taken(&device, &writer, Some(3), false)
+            .unwrap())
+        .expect("the writer is begun");
+        let early = r.dec.caches().counts().early;
+        let done = second.finish_command_buffer(&device, &writer, wrote);
+        assert_eq!(done.unwrap(), Ok(()));
+        second.end_message();
+        assert_eq!(
+            r.dec.caches().counts().early,
+            early + 1,
+            "the writer's early copy, in flight"
+        );
+        std::thread::scope(|scope| {
+            let (device, first, encoding) = (&device, &mut first, &encoding);
+            let walk = scope.spawn(move || {
+                let done = first
+                    .finish_command_buffer(device, encoding, encode)
+                    .unwrap();
+                first.end_message();
+                done
+            });
+            let walked = crate::graphics::tests::eventually(|| walk.is_finished());
+            if !walked {
+                // The writer's end, and its copy's landing, which the GPU reaches only after the
+                // encode's buffer, end the wait, so the test ends.
+                r.p.world().complete_all(CompleteOn::Caller);
+            }
+            let done = walk.join().unwrap();
+            assert!(
+                walked,
+                "the encode's walk waited for the early copy behind the writer begun after its \
+                 buffer: {done:?}"
+            );
+            assert_eq!(done, Ok(()));
+        });
+        assert_eq!(*seen.encodes.lock(), [0], "the encode is handed over");
+        r.p.world().complete_all(CompleteOn::Caller);
+    }
+
     /// A lock's download of a decode's output asked after the decode's completion went at its
     /// decode copies the cache out once the decode's buffer has ended: its copy waits on the GPU
     /// for the value the decode's buffer signals at its end, with no wait of its own added.
