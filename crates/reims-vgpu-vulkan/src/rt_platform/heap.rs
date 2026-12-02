@@ -464,7 +464,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
                     return Ok(None);
                 }
             };
-            let placed = (true, self.copied.clone(), false);
+            let placed = (true, self.copied.clone());
             let buffer = buffer::buffer_of(&self.device, made, self.options, placed, None);
             Ok(Some(buffer))
         });

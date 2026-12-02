@@ -24,6 +24,12 @@
 //!   shader-write or atomic usage bound to a shader's slot and a resource declared for writing
 //!   can; an index, indirect or tessellation factor buffer, a blit's source, another texture
 //!   bound to a shader's slot and a resource declared for reading alone cannot.
+//! - **Named to a device copy** ([`modified`]): a Managed buffer over a copy, on a GPU with memory
+//!   of its own, has a device copy of rt's, which rt fills from the copy with the ranges
+//!   `didModifyRange:` named, at the next commit of any command buffer, one that uses no object
+//!   over the copy among them. So each range named is copied in as it is named, before rt hears
+//!   of it, and a command buffer committed after it reads the CPU's bytes, as Metal owes, on any
+//!   queue; a commit's own sync of the copy then takes only what its uses reach.
 //! - **And for every command buffer of its process once it escaped** ([`Used::escaped`]): a copy
 //!   under an object whose identity left the guest's Metal with no message naming it (core's
 //!   `EscapedCopies`: a buffer's `gpuAddress` read, written by an argument encoder, under a
@@ -617,7 +623,12 @@ impl Used {
         }
     }
 
-    /// A blit reads or writes these buffer-relative byte ranges.
+    /// The command buffer's blit reads `ranges` of `buffer`'s bytes, or writes them where
+    /// `writes`: those ranges of its copy, where it lies over one, from the buffer's offset in
+    /// its block, the copy's first byte being the block's, whether the buffer is the copy's own,
+    /// a heap's in it or a pinned buffer in it. A Managed buffer's device copy, where rt keeps
+    /// one, takes the bytes named to it from the copy at the next commit of any command buffer,
+    /// which [`modified`] copied in as they were named.
     pub(super) fn buffer_ranges(
         &self,
         buffer: &RtBuffer,
@@ -627,14 +638,6 @@ impl Used {
         let Some(copied) = buffer.copied() else {
             return;
         };
-        // A Managed buffer with a separate GPU copy uploads any pending `didModifyRange:` ranges
-        // from its Shared backing at commit time, even if this blit touches a different page.
-        if buffer.copied_alias() || buffer.gpu_copy_apart() {
-            if ranges.into_iter().any(|bytes| !bytes.is_empty()) {
-                self.add(Some(copied), writes);
-            }
-            return;
-        }
         self.add_ranges(copied, writes, buffer.rt().offset(), ranges);
     }
 
@@ -793,6 +796,34 @@ pub(super) fn copy_in(copies: &[CopyUse]) {
         tally.note(&u.copied, u.copied.copy_in(chunks), (&clock, at));
     }
     tally.count(true);
+    synced(IN_BYTES_CODE, tally.written, &clock, began);
+}
+
+/// A Managed buffer at `offset` in `copied`'s block, of which rt keeps a device copy, named
+/// `bytes` of its own changed (`didModifyRange:`): the chunks of the pages they reach are copied in
+/// now ([`Copied::copy_in`]), before rt is told, as at a commit that reads them, and counted as a
+/// commit's copy in is, as no commit. rt copies the bytes named from the copy into its device copy
+/// at the next commit of any command buffer, which need not use the copy (the module's docs,
+/// "Named to a device copy").
+pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
+    let at = |byte: u64| {
+        offset
+            .saturating_add(byte)
+            .min(copied.len.to_u64())
+            .to_usize()
+    };
+    let bytes = at(bytes.start)..at(bytes.end);
+    if bytes.is_empty() {
+        return;
+    }
+    let mut named = Ranges::EMPTY;
+    named.add(bytes);
+    let clock = crate::os::OsClock::new();
+    let began = clock.now_mono();
+    let mut tally = Tally::default();
+    let copied_in = copied.copy_in(named.chunks(&Ranges::EMPTY, copied.len));
+    tally.note(copied, copied_in, (&clock, began));
+    tally.count(false);
     synced(IN_BYTES_CODE, tally.written, &clock, began);
 }
 
