@@ -26,6 +26,15 @@
 //! the planes' acquire from the other API's queue family, recorded ahead of every command buffer
 //! committed after it, with the contract of an exported block's (`super::export`, "The acquire").
 //!
+//! **Its records.** A recording ([`crate::recorder`]) holds the surface as metal2vulkan's replay
+//! format's exported surface: its make on the device
+//! ([`NEW_EXPORTED_SURFACE`](crate::recorder::NEW_EXPORTED_SURFACE)), the surface the object
+//! its result names, then each plane's texture on it
+//! ([`SURFACE_PLANE`](crate::recorder::SURFACE_PLANE)), each export
+//! ([`EXPORT_SURFACE`](crate::recorder::EXPORT_SURFACE)), each acquire of what the other API
+//! wrote ([`SURFACE_WRITES_DONE`](crate::recorder::SURFACE_WRITES_DONE)), and the surface's
+//! `release` as its memory's last reference goes.
+//!
 //! **Refusals.** Where rt makes no surface the call answers `None`, counted
 //! ([`SURFACE_REFUSED_CODE`]), the process's first with a line naming rt's error and the spec,
 //! and the caller keeps the planes in images of its own.
@@ -36,6 +45,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use metal2vulkan_runtime as rt;
 
+use crate::core::num::ToU64 as _;
 use crate::core::platform::resource::{
     ExportedMemory, ExportedSurface, SurfaceDesc, SurfaceHandle, SurfaceMemory, SurfacePlaneLayout,
 };
@@ -123,13 +133,41 @@ fn refused(desc: &SurfaceDesc<'_>, why: &dyn std::fmt::Display) {
 }
 
 /// The exported surface `desc` names on `device` (the module's docs); `None` where rt makes none,
-/// counted, or a plane's texture is not one rt takes.
+/// counted, or a plane's texture is not one rt takes. Recorded as the module's docs say ("Its
+/// records"): the make, then each plane's texture.
 pub(super) fn exported_surface(
     device: &RtObj<RtDevice>,
     desc: &SurfaceDesc<'_>,
 ) -> Option<ExportedSurface<RtPlatform>> {
+    let recorded_call = crate::recorder::rec_call!(
+        crate::recorder::NEW_EXPORTED_SURFACE,
+        device,
+        desc.handle,
+        desc.pitch_multiple,
+        desc.start_multiple,
+        desc.planes
+    );
+    let recorded_answer = crate::recorder::run(|| surface_memory(device, desc));
+    crate::recorder::rec_done!(recorded_call, recorded_answer);
+    let memory = recorded_answer?;
     let sel = "newExportedSurface (a plane)";
-    let mut textures = Vec::with_capacity(desc.planes.len());
+    let planes = (memory.surface.planes().iter().enumerate())
+        .map(|(at, plane)| {
+            let texture = plane_texture(desc, at)?;
+            texture::exported_plane(device, &memory, at.to_u64(), sel, &texture, plane.clone())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(ExportedSurface {
+        planes,
+        memory: Arc::new(memory),
+    })
+}
+
+/// rt's surface of `desc` on `device`, as its memory: `None` where rt makes none, counted.
+fn surface_memory(
+    device: &RtObj<RtDevice>,
+    desc: &SurfaceDesc<'_>,
+) -> Option<RtObj<RtSurfaceMemory>> {
     let mut specs = Vec::with_capacity(desc.planes.len());
     for (at, plane) in desc.planes.iter().enumerate() {
         let Some(texture) = plane_texture(desc, at) else {
@@ -148,7 +186,6 @@ pub(super) fn exported_surface(
             index: None,
             rows_below: plane.rows_below,
         });
-        textures.push(texture);
     }
     let spec = rt::SurfaceSpec {
         handle: rt_handle(desc.handle),
@@ -182,50 +219,59 @@ pub(super) fn exported_surface(
             false
         }
     };
-    let planes = (surface.planes().iter().zip(&textures))
-        .map(|(plane, texture)| texture::surface_plane(device, sel, texture, plane.clone()))
-        .collect::<Option<Vec<_>>>()?;
     let layout = (export.planes.iter())
         .map(|p| SurfacePlaneLayout {
             offset: p.offset,
             row_pitch: p.row_pitch,
         })
         .collect();
-    let memory = RtSurfaceMemory {
+    Some(RtObj::new(RtSurfaceMemory {
         surface,
         fd: export.export.handle,
         handle: desc.handle,
         size: export.export.size,
         in_place,
         layout,
-    };
-    Some(ExportedSurface {
-        planes,
-        memory: Arc::new(memory),
-    })
+    }))
 }
 
-impl SurfaceMemory for RtSurfaceMemory {
+impl SurfaceMemory for RtObj<RtSurfaceMemory> {
     /// The memory, once its planes are the other API's to write: rt's surface make leaves the
     /// planes' move out of the undefined layout to its next submission, which may discard what
     /// the memory holds, so the other API takes the memory only after that move
-    /// (`Surface::wait_until_ready`, at once for the copy form).
+    /// (`Surface::wait_until_ready`, at once for the copy form). Recorded as the surface's
+    /// [`EXPORT_SURFACE`](crate::recorder::EXPORT_SURFACE).
     fn export(&self) -> Result<ExportedMemory, String> {
-        (self.surface.wait_until_ready())
-            .map_err(|error| format!("the surface's ready wait: {error}"))?;
-        let fd =
-            (self.fd.try_clone()).map_err(|error| format!("a new fd of the surface: {error}"))?;
-        Ok(ExportedMemory {
-            fd,
-            allocation_size: self.size,
-            offset: 0,
-            length: self.size,
-            dedicated: !(self.in_place && self.handle == SurfaceHandle::OpaqueFd),
-        })
+        let recorded_call = crate::recorder::rec_call!(crate::recorder::EXPORT_SURFACE, self);
+        let recorded_answer = crate::recorder::run(|| -> Result<ExportedMemory, String> {
+            (self.surface.wait_until_ready())
+                .map_err(|error| format!("the surface's ready wait: {error}"))?;
+            let fd = (self.fd.try_clone())
+                .map_err(|error| format!("a new fd of the surface: {error}"))?;
+            Ok(ExportedMemory {
+                fd,
+                allocation_size: self.size,
+                offset: 0,
+                length: self.size,
+                dedicated: !(self.in_place && self.handle == SurfaceHandle::OpaqueFd),
+            })
+        });
+        crate::recorder::rec_done!(recorded_call, recorded_answer);
+        recorded_answer
     }
 
+    /// rt's acquire of the planes (the module's docs, "The acquire"). Recorded as the surface's
+    /// [`SURFACE_WRITES_DONE`](crate::recorder::SURFACE_WRITES_DONE), with no bytes of the
+    /// picture.
     fn external_writes_done(&self) -> Result<(), String> {
-        (self.surface.external_writes_done()).map_err(|error| error.to_string())
+        let no_bytes: Option<&[u8]> = None;
+        let recorded_call =
+            crate::recorder::rec_call!(crate::recorder::SURFACE_WRITES_DONE, self, no_bytes);
+        let recorded_answer = crate::recorder::run(|| -> Result<(), String> {
+            (self.surface.external_writes_done()).map_err(|error| error.to_string())
+        });
+        crate::recorder::rec_done!(recorded_call, recorded_answer);
+        recorded_answer
     }
 
     fn handle(&self) -> SurfaceHandle {

@@ -1,5 +1,6 @@
 //! The memory a recording holds, on the rt platform: what reaches the stream as `m2v.write`
-//! records around commits ([`super::before_commit`]), for the buffers of the guest's blocks.
+//! records around commits ([`super::before_commit`]), for the buffers of the guest's blocks; and
+//! the records of an exported surface, whose memory another API writes.
 //! The recorder is the process's, started once, so each test records in a child copy of the
 //! test binary of its own ([`in_recording_child`]).
 
@@ -351,6 +352,109 @@ fn on_vulkan_rt_a_buffer_in_reused_block_space_holds_the_equal_bytes_an_earlier_
     in_recording_child(test, |streams| {
         let d = rt_device();
         a_reused_block_space_holds_the_equal_bytes::<RtPlatform>(&d, streams);
+    });
+}
+
+/// An exported surface is recorded as metal2vulkan's replay format's (`rt_platform::surface`,
+/// "Its records"), in its calls' order: its make on the device, `[handle, pitchMultiple,
+/// startMultiple, planes]`, each plane a map of its texture's format, size and usage and its rows
+/// below, its result the surface; each plane's texture on the surface, `[plane]`, each a texture
+/// of its own; the export, with no arguments; a picture landed, `[planes]` nil, as the stream
+/// holds none of its bytes; and the surface's `release`, once its memory's last reference goes.
+/// A dma-buf surface of a 4:2:0 picture's two planes, on the GPU the test holds; where its device
+/// makes none, the test says so and checks nothing.
+#[cfg(unix)]
+#[test]
+fn on_vulkan_rt_an_exported_surface_is_recorded_as_the_replay_format_s() {
+    use super::{EXPORT_SURFACE, NEW_EXPORTED_SURFACE, SURFACE_PLANE, SURFACE_WRITES_DONE};
+    use crate::core::platform::resource::{SurfaceDesc, SurfaceHandle, SurfacePlaneDesc};
+    let test = "recorder::memory_tests::\
+                on_vulkan_rt_an_exported_surface_is_recorded_as_the_replay_format_s";
+    in_recording_child(test, |streams| {
+        let d = rt_device();
+        // R8Unorm and RG8Unorm, sampled and rendered, each with the room below its rows a
+        // video cache asks: a multiple of 64 luma rows, 32 chroma.
+        let plane = |pixel_format, width, height, rows_below| SurfacePlaneDesc {
+            pixel_format,
+            width,
+            height,
+            usage: 0x1 | 0x4,
+            rows_below,
+        };
+        let planes = [plane(10, 64, 36, 28), plane(30, 32, 18, 14)];
+        let desc = SurfaceDesc {
+            handle: SurfaceHandle::DmaBuf,
+            pitch_multiple: 256,
+            start_multiple: 256,
+            planes: &planes,
+        };
+        let made = (d.new_exported_surface(OnFault::Return, &desc)).expect("never a raise");
+        let Some(surface) = made else {
+            eprintln!("recorder-test: the device makes no dma-buf surface: nothing recorded");
+            return;
+        };
+        drop(surface.memory.export().expect("the export"));
+        (surface.memory.external_writes_done()).expect("the acquire");
+        drop(surface);
+
+        let call = |r: &Record| match r {
+            Record::Call(c) => Some(c.clone()),
+            _ => None,
+        };
+        let made_at = |records: &[Record]| place(records, NEW_EXPORTED_SURFACE, 0);
+        let records = records_once(streams, |records| {
+            let Some(at) = made_at(records) else {
+                return false;
+            };
+            let id = call(&records[at]).map_or(0, |c| c.result);
+            (records[at..].iter().filter_map(call))
+                .any(|c| c.selector == "release" && c.receiver == id)
+        });
+        let at = made_at(&records).expect("the surface's make");
+        let surface = call(&records[at]).map_or(0, |c| c.result);
+        assert_ne!(surface, 0, "the surface an object");
+        // The calls from the make on, but the releases of other objects (the planes').
+        let ours: Vec<format::Call> = (records[at..].iter().filter_map(call))
+            .filter(|c| c.selector != "release" || c.receiver == surface)
+            .collect();
+        let make = &ours[0];
+        assert_ne!(make.receiver, 0, "on the device");
+        let map = |p: &SurfacePlaneDesc| {
+            Value::Map(vec![
+                ("pixelFormat".to_owned(), Value::Uint(p.pixel_format)),
+                ("width".to_owned(), Value::Uint(p.width)),
+                ("height".to_owned(), Value::Uint(p.height)),
+                ("usage".to_owned(), Value::Uint(p.usage)),
+                ("rowsBelow".to_owned(), Value::Uint(u64::from(p.rows_below))),
+            ])
+        };
+        assert_eq!(
+            make.args,
+            [
+                Value::Str("DmaBuf".to_owned()),
+                Value::Uint(256),
+                Value::Uint(256),
+                Value::List(planes.iter().map(map).collect()),
+            ]
+        );
+        let shape = |c: &format::Call| (c.selector.clone(), c.receiver, c.args.clone());
+        let rest: Vec<_> = ours[1..].iter().map(shape).collect();
+        assert_eq!(
+            rest,
+            [
+                (SURFACE_PLANE.to_owned(), surface, vec![Value::Uint(0)]),
+                (SURFACE_PLANE.to_owned(), surface, vec![Value::Uint(1)]),
+                (EXPORT_SURFACE.to_owned(), surface, vec![]),
+                (SURFACE_WRITES_DONE.to_owned(), surface, vec![Value::Nil]),
+                ("release".to_owned(), surface, vec![]),
+            ],
+            "{ours:?}"
+        );
+        let textures = [ours[1].result, ours[2].result];
+        assert!(
+            textures[0] != 0 && textures[1] != 0 && textures[0] != textures[1],
+            "each plane a texture of its own: {textures:?}"
+        );
     });
 }
 

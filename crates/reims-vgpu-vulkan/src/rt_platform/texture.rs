@@ -727,13 +727,14 @@ pub(super) fn set_purgeable(held: &AtomicU64, state: u64) -> u64 {
     }
 }
 
-/// The plane texture `plane` of an exported surface rt made (`super::surface`), of `desc`, for
-/// `sel`: a texture with no index of its own, the image under the textures made as its views, as
-/// [`RtObj::new_texture_for_views`]'s is. On Windows, a plane of a surface over Direct3D 11
-/// textures (`super::d3d11_surface`). A recording holds it as it holds an image for views
+/// The plane texture `plane` of a surface over Direct3D 11 textures (`super::d3d11_surface`), of
+/// `desc`, for `sel`: a texture with no index of its own, the image under the textures made as
+/// its views, as [`RtObj::new_texture_for_views`]'s is; an exported surface's plane is
+/// [`exported_plane`]. A recording holds it as it holds an image for views
 /// (`recorded_image`): the device's `newTextureWithDescriptor:` of a descriptor of `desc` marked
 /// outside the guest's texture indices, so the views, copies and commands that name the plane
 /// name its stream id. What the other API writes into the plane is not in the stream.
+#[cfg(windows)]
 pub(super) fn surface_plane(
     device: &RtObj<RtDevice>,
     sel: &'static str,
@@ -745,6 +746,29 @@ pub(super) fn surface_plane(
     recorded_image(device, desc, || {
         answered(device, sel, desc, options, None, Ok(plane), diag)
     })
+}
+
+/// [`surface_plane`]'s texture, as a recording holds an exported surface's plane
+/// (`super::surface`, "Its records"): the surface's
+/// [`SURFACE_PLANE`](crate::recorder::SURFACE_PLANE) of plane `at`, whose result the views,
+/// copies and commands that name the plane name. What the other API writes into the plane is
+/// not in the stream.
+#[cfg(unix)]
+pub(super) fn exported_plane<S: Send + Sync + 'static>(
+    device: &RtObj<RtDevice>,
+    surface: &RtObj<S>,
+    at: u64,
+    sel: &'static str,
+    desc: &TextureDesc,
+    plane: rt::Texture,
+) -> Option<RtObj<RtTexture>> {
+    let options = desc.resource_options.unwrap_or(0);
+    let diag = |shape: &Shape| Made::new(Call::SurfaceImage, shape);
+    let recorded_call = crate::recorder::rec_call!(crate::recorder::SURFACE_PLANE, surface, at);
+    let recorded_answer =
+        crate::recorder::run(|| answered(device, sel, desc, options, None, Ok(plane), diag));
+    crate::recorder::rec_done!(recorded_call, recorded_answer);
+    recorded_answer
 }
 
 /// An image for views, or a surface's plane (`surface_plane`), as a recording holds it: the

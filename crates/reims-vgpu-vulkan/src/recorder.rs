@@ -13,13 +13,13 @@
 //!   Metal has no call for; an encoder's command is its enum's selector. The receiver and every
 //!   object an argument names are the objects' stream ids, which the recorder gives each object
 //!   as a call makes it (`State::register`) and never gives again, a texture of the platform's
-//!   own (its images for views and surfaces' planes) as any other `newTextureWithDescriptor:`,
-//!   of a descriptor whose
-//!   `m2v.textureDescriptor` map holds [`OUTSIDE`] (`outside: true`) so a player places it
-//!   outside the guest's texture indices, and a buffer whose memory the platform makes at its
-//!   first use (the rt platform's `new_deferred_buffer_of_length`, an IOSurface device cache's in
-//!   the per-shape form) as the `newBufferWithLength:options:` of its length and options; an
-//!   object's last reference going (`RtObj`'s drop) is its `release` record.
+//!   own (its images for views, and the planes of a surface over Direct3D 11 textures) as any
+//!   other `newTextureWithDescriptor:`, of a descriptor whose `m2v.textureDescriptor` map holds
+//!   [`OUTSIDE`] (`outside: true`) so a player places it outside the guest's texture indices, and a
+//!   buffer whose memory the platform makes at its first use (the rt platform's
+//!   `new_deferred_buffer_of_length`, an IOSurface device cache's in the per-shape form) as the
+//!   `newBufferWithLength:options:` of its length and options; an object's last reference going
+//!   (`RtObj`'s drop) is its `release` record.
 //! - **The device's identity.** Right after the record that made a device, an
 //!   [`IDENTITY`] record on it answers what decides how a player makes its resources: the
 //!   device's `name`, which the guest's device info gives, and `hasUnifiedMemory`, by which a
@@ -118,7 +118,12 @@
 //!   memory (`external_write_done`: the host's video landing a picture in a surface's device
 //!   cache) is an [`EXTERNAL_WRITE_DONE`] record on the buffer, with no arguments, queued as the
 //!   call returns, as any call's: the point from which the device's reads of the buffer see those
-//!   writes, which the stream does not hold.
+//!   writes, which the stream does not hold. An exported surface, whose planes another API
+//!   writes (`exported_surface`: the IOSurface device caches' surfaces the host's video lands its
+//!   pictures in), is the replay format's: a [`NEW_EXPORTED_SURFACE`] record on the device, a
+//!   [`SURFACE_PLANE`] record on the surface for each plane's texture, an [`EXPORT_SURFACE`]
+//!   record for each export and a [`SURFACE_WRITES_DONE`] record for each picture landed, with
+//!   none of its bytes, and the surface's `release` as its memory's last reference goes.
 //! - **The calling thread captures; the writer shapes.** Each call's record is queued, owned,
 //!   under one lock as the call returns, so the stream's order keeps each thread's, with what
 //!   only the call's moment has: its objects' ids, the bytes it consumes and the memory a commit
@@ -226,6 +231,8 @@ pub const FIXES: &[&str] = &[
     "deferred-buffer-makes",
     // the commit that adds this name: the rt platform's memory, as the Vulkan platform's
     "rt-memory",
+    // the commit that adds this name: each exported surface's make, planes, exports and landings
+    "exported-surfaces",
 ];
 
 /// The stats file's lines that name the recorder's build: its commit ([`crate::stamp::commit`]), the display
@@ -1260,6 +1267,28 @@ pub fn buffer_escaped(b: &dyn Any, kind: u64) {
 /// reads them: a player refills what lies over the buffer there. A refused acquire (a buffer not
 /// made exportable) is recorded all the same, as any call's refusal.
 pub const EXTERNAL_WRITE_DONE: &str = "m2v.externalWriteDone";
+
+/// The selector of an exported surface's make (metal2vulkan's replay format, "Surfaces and the
+/// guest's RAM"): the rt platform's `exported_surface`, on the device, with the arguments
+/// `[handle, pitchMultiple, startMultiple, planes]`, each plane a map of its texture's
+/// `pixelFormat`, `width`, `height` and `usage` and its `rowsBelow`; its result the surface,
+/// whose memory's last reference going is its `release`, or nil where rt made none.
+pub const NEW_EXPORTED_SURFACE: &str = "m2v.newExportedSurface";
+
+/// The selector of an exported surface's plane texture: on the surface, `[plane]`, its result the
+/// texture, which the views, copies and commands of the plane name.
+pub const SURFACE_PLANE: &str = "m2v.surfacePlane";
+
+/// The selector of an exported surface's export, on the surface, with no arguments, recorded as
+/// the call returns: the surface was ready for the other API's writes, and the other API had its
+/// handle.
+pub const EXPORT_SURFACE: &str = "m2v.exportSurface";
+
+/// The selector of the acquire of a picture another API wrote into an exported surface, on the
+/// surface, `[planes]`, recorded as the call returns, as [`EXTERNAL_WRITE_DONE`] is of a buffer's:
+/// the host's video makes it once the picture landed, before every command that reads it. The
+/// picture's bytes are not in the stream: `planes` is nil.
+pub const SURFACE_WRITES_DONE: &str = "m2v.surfaceWritesDone";
 
 /// An object's last reference went, at `ptr`: its `release` record, after every record queued
 /// before it. Its pointer is no longer the object's at once, and memory reached through it is
@@ -5117,11 +5146,11 @@ mod tests {
         );
     }
 
-    /// An rt exported surface's planes are each a `newTextureWithDescriptor:` on the device of a
-    /// descriptor whose `m2v.textureDescriptor` map ends with [`OUTSIDE`] `true`, as an image for
-    /// views is; the stream names a plane as the receiver of the view made of it and as the
-    /// source of a copy out of it, and counts no object it could not name. On a device that
-    /// exports no surface nothing is made, and nothing tested.
+    /// An rt exported surface's planes are each a [`SURFACE_PLANE`] of its index on the surface,
+    /// which a [`NEW_EXPORTED_SURFACE`] on the device made; the stream names a plane as the
+    /// receiver of the view made of it and as the source of a copy out of it, and counts no
+    /// object it could not name. On a device that exports no surface nothing is made, and
+    /// nothing tested.
     #[cfg(unix)]
     #[test]
     fn on_vulkan_an_rt_surface_s_planes_are_named_where_they_are_used() {
@@ -5138,8 +5167,6 @@ mod tests {
                 use crate::core::platform::types::{MtlOrigin, MtlSize};
                 use crate::core::raise::OnFault;
                 const VIEW: &str = "newTextureViewWithPixelFormat:";
-                const MADE: &str = "newTextureWithDescriptor:";
-                const DESCRIPTOR: &str = "m2v.textureDescriptor";
                 let platform = crate::rt_platform::RtPlatform::new();
                 assert!(on(), "the child does not record");
                 let registry_id = platform
@@ -5214,26 +5241,17 @@ mod tests {
                 let (calls, _) = recorded(streams, |calls| copies(calls) == planes.len());
                 assert_eq!(copies(&calls), planes.len(), "{calls:?}");
                 let device_id = id_at(device.rec_ptr()).expect("the device's stream id");
-                for plane in &surface.planes {
+                let surface_made = (calls.iter())
+                    .find(|c| c.selector == NEW_EXPORTED_SURFACE)
+                    .unwrap_or_else(|| panic!("nothing made the surface: {calls:?}"));
+                assert_eq!(surface_made.receiver, device_id, "{surface_made:?}");
+                for (at, plane) in (0_u64..).zip(&surface.planes) {
                     let id = id_at(plane.rec_ptr()).expect("the plane's stream id");
                     let made = (calls.iter())
-                        .find(|c| c.selector == MADE && c.result == id)
+                        .find(|c| c.selector == SURFACE_PLANE && c.result == id)
                         .unwrap_or_else(|| panic!("nothing made plane {id}: {calls:?}"));
-                    assert_eq!(made.receiver, device_id, "{made:?}");
-                    let Some(&Value::Object(descriptor)) = made.args.first() else {
-                        panic!("no descriptor named: {made:?}");
-                    };
-                    let record = (calls.iter())
-                        .find(|c| c.selector == DESCRIPTOR && c.result == descriptor)
-                        .unwrap_or_else(|| panic!("nothing made descriptor {descriptor}"));
-                    let Some(Value::Map(pairs)) = record.args.first() else {
-                        panic!("a descriptor's map: {record:?}");
-                    };
-                    assert_eq!(
-                        pairs.last(),
-                        Some(&(OUTSIDE.to_owned(), Value::Bool(true))),
-                        "{record:?}"
-                    );
+                    assert_eq!(made.receiver, surface_made.result, "{made:?}");
+                    assert_eq!(made.args, [Value::Uint(at)], "{made:?}");
                     assert!(
                         calls.iter().any(|c| c.selector == VIEW && c.receiver == id),
                         "no view of plane {id}: {calls:?}"
