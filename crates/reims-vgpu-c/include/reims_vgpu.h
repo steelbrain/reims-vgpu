@@ -725,7 +725,7 @@ RvgStatus rvg_graphics_device_create(const RvgGraphicsDeviceConfig *config,
 // host's lock (QEMU's BQL) held or not: waits for nothing. Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_pool_added(RvgGraphicsDevice *device, uint64_t physical_address);
 
 // The host took the pool's piece at `physical_address` out of the guest's address space, and no
@@ -736,7 +736,7 @@ RvgStatus rvg_graphics_device_pool_added(RvgGraphicsDevice *device, uint64_t phy
 // Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_pool_removed(RvgGraphicsDevice *device, uint64_t physical_address);
 
 // Asks for at least `length` more bytes of the guest's Shared pool now, ahead of the guest's own
@@ -747,7 +747,7 @@ RvgStatus rvg_graphics_device_pool_removed(RvgGraphicsDevice *device, uint64_t p
 // for nothing. Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_pool_grow(RvgGraphicsDevice *device, uint64_t length);
 
 // The range of guest physical addresses the device's Shared pool took, of those its config gave
@@ -888,7 +888,7 @@ void rvg_graphics_device_doorbell_write(RvgGraphicsDevice *device, uint64_t offs
 // Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_set_doorbell(RvgGraphicsDevice *device, int32_t fd);
 #endif
 
@@ -902,7 +902,7 @@ RvgStatus rvg_graphics_device_set_doorbell(RvgGraphicsDevice *device, int32_t fd
 // already. Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_set_doorbell(RvgGraphicsDevice *device, void *event);
 #endif
 
@@ -933,8 +933,8 @@ void rvg_graphics_device_reset(RvgGraphicsDevice *device);
 // and the mode is only asked. One read runs at a time. On any thread. Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle; `dst` is NULL or holds `dst_length` writable bytes;
-// `width` and `height` are each NULL or writable.
+// `device` is NULL or a live graphics device handle; `dst` is NULL or holds `dst_length`
+// writable bytes; `width` and `height` are each NULL or writable.
 RvgStatus rvg_graphics_device_read_display(RvgGraphicsDevice *device,
                                            uint8_t *dst,
                                            size_t dst_length,
@@ -957,8 +957,8 @@ RvgDisplayCoord rvg_graphics_device_cursor_position(const RvgGraphicsDevice *dev
 // Reads of one display run one at a time. On any thread. Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle; `dst` is NULL or holds `dst_length` writable bytes;
-// `width` and `height` are each NULL or writable.
+// `device` is NULL or a live graphics device handle; `dst` is NULL or holds `dst_length`
+// writable bytes; `width` and `height` are each NULL or writable.
 RvgStatus rvg_graphics_device_read_display_at(RvgGraphicsDevice *device,
                                               uint32_t display,
                                               uint8_t *dst,

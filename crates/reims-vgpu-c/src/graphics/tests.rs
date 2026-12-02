@@ -121,6 +121,44 @@ fn a_headless_graphics_device_lives_and_ends() {
 
 /// A config the library refuses for its size runs no destroy; NULL config and out-pointer are
 /// refused
+/// A NULL device is RVG_ERR_INVALID_ARGUMENT from every function that answers a status, as the
+/// header's preamble says (a function without a status ends the process instead,
+/// `c_harness_null_handle_aborts`): the pool's functions, the doorbell's, and the display reads,
+/// which write nothing to the destination and a size of 0 by 0
+#[test]
+fn a_null_device_is_an_invalid_argument_where_a_status_answers() {
+    let d = std::ptr::null_mut();
+    let (_, open, _kept) = doorbells();
+    let mut dst = [0u8; 16];
+    // SAFETY: a NULL device, which each takes, and a live destination, sizes and doorbell.
+    unsafe {
+        assert_eq!(
+            rvg_graphics_device_pool_added(d, 0),
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            rvg_graphics_device_pool_removed(d, 0),
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            rvg_graphics_device_pool_grow(d, 1 << 21),
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            rvg_graphics_device_set_doorbell(d, open),
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        let (mut w, mut h) = (7, 7);
+        let read = rvg_graphics_device_read_display(d, dst.as_mut_ptr(), dst.len(), &mut w, &mut h);
+        assert_eq!((read, w, h), (RVG_ERR_INVALID_ARGUMENT, 0, 0));
+        let (mut w, mut h) = (7, 7);
+        let read =
+            rvg_graphics_device_read_display_at(d, 1, dst.as_mut_ptr(), dst.len(), &mut w, &mut h);
+        assert_eq!((read, w, h), (RVG_ERR_INVALID_ARGUMENT, 0, 0));
+    }
+    assert_eq!(dst, [0; 16]);
+}
+
 #[test]
 fn refused_graphics_configs() {
     let cb = callbacks();

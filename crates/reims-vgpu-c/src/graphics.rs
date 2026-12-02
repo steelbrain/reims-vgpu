@@ -704,7 +704,7 @@ fn pool_remove(table: &Arc<Table>, f: RvgGraphicsPoolRemoveFn) -> Option<PoolRem
 /// host's lock (QEMU's BQL) held or not: waits for nothing. Calls back: never.
 ///
 /// # Safety
-/// `device` is a live graphics device handle.
+/// `device` is NULL or a live graphics device handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rvg_graphics_device_pool_added(
     device: *mut RvgGraphicsDevice,
@@ -712,11 +712,7 @@ pub unsafe extern "C" fn rvg_graphics_device_pool_added(
 ) -> RvgStatus {
     ffi::export(|| {
         // SAFETY: the caller's contract.
-        unsafe {
-            pool_call(device, "rvg_graphics_device_pool_added", |d| {
-                d.pool_added(physical_address)
-            })
-        }
+        unsafe { pool_call(device, |d| d.pool_added(physical_address)) }
     })
 }
 
@@ -728,7 +724,7 @@ pub unsafe extern "C" fn rvg_graphics_device_pool_added(
 /// Calls back: never.
 ///
 /// # Safety
-/// `device` is a live graphics device handle.
+/// `device` is NULL or a live graphics device handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rvg_graphics_device_pool_removed(
     device: *mut RvgGraphicsDevice,
@@ -736,11 +732,7 @@ pub unsafe extern "C" fn rvg_graphics_device_pool_removed(
 ) -> RvgStatus {
     ffi::export(|| {
         // SAFETY: the caller's contract.
-        unsafe {
-            pool_call(device, "rvg_graphics_device_pool_removed", |d| {
-                d.pool_removed(physical_address)
-            })
-        }
+        unsafe { pool_call(device, |d| d.pool_removed(physical_address)) }
     })
 }
 
@@ -752,7 +744,7 @@ pub unsafe extern "C" fn rvg_graphics_device_pool_removed(
 /// for nothing. Calls back: never.
 ///
 /// # Safety
-/// `device` is a live graphics device handle.
+/// `device` is NULL or a live graphics device handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rvg_graphics_device_pool_grow(
     device: *mut RvgGraphicsDevice,
@@ -760,11 +752,7 @@ pub unsafe extern "C" fn rvg_graphics_device_pool_grow(
 ) -> RvgStatus {
     ffi::export(|| {
         // SAFETY: the caller's contract.
-        unsafe {
-            pool_call(device, "rvg_graphics_device_pool_grow", |d| {
-                d.pool_grow(length)
-            })
-        }
+        unsafe { pool_call(device, |d| d.pool_grow(length)) }
     })
 }
 
@@ -796,17 +784,19 @@ pub unsafe extern "C" fn rvg_graphics_device_pool_range(
 }
 
 /// The body of the pool's functions inside their `ffi::export`: `call` on the device, its answer
-/// as a status.
+/// as a status; RVG_ERR_INVALID_ARGUMENT for a NULL `device`, as for every function that answers
+/// a status.
 ///
 /// # Safety
-/// `device` is a live graphics device handle.
+/// `device` is NULL or a live graphics device handle.
 unsafe fn pool_call(
     device: *mut RvgGraphicsDevice,
-    name: &'static str,
     call: impl FnOnce(&GraphicsDevice<Plat>) -> Result<(), reims_vgpu::Error>,
 ) -> RvgStatus {
     // SAFETY: the caller's contract.
-    let d = unsafe { live(device, name) };
+    let Some(d) = (unsafe { handle::get(device) }) else {
+        return RVG_ERR_INVALID_ARGUMENT;
+    };
     match call(&d.device) {
         Ok(()) => RVG_OK,
         Err(e) => status(e),
@@ -1006,7 +996,7 @@ pub unsafe extern "C" fn rvg_graphics_device_doorbell_write(
 /// Calls back: never.
 ///
 /// # Safety
-/// `device` is a live graphics device handle.
+/// `device` is NULL or a live graphics device handle.
 #[cfg(not(windows))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rvg_graphics_device_set_doorbell(
@@ -1028,7 +1018,7 @@ pub unsafe extern "C" fn rvg_graphics_device_set_doorbell(
 /// already. Calls back: never.
 ///
 /// # Safety
-/// `device` is a live graphics device handle.
+/// `device` is NULL or a live graphics device handle.
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rvg_graphics_device_set_doorbell(
@@ -1042,13 +1032,16 @@ pub unsafe extern "C" fn rvg_graphics_device_set_doorbell(
 }
 
 /// The body of `rvg_graphics_device_set_doorbell` on each OS, inside its `ffi::export`:
-/// `doorbell` is its `fd`, or on Windows its `event`.
+/// `doorbell` is its `fd`, or on Windows its `event`; RVG_ERR_INVALID_ARGUMENT for a NULL
+/// `device`, as for every function that answers a status.
 ///
 /// # Safety
-/// `device` is a live graphics device handle.
+/// `device` is NULL or a live graphics device handle.
 unsafe fn set_doorbell(device: *mut RvgGraphicsDevice, doorbell: RawDoorbell) -> RvgStatus {
     // SAFETY: the caller's contract.
-    let d = unsafe { live(device, "rvg_graphics_device_set_doorbell") };
+    let Some(d) = (unsafe { handle::get(device) }) else {
+        return RVG_ERR_INVALID_ARGUMENT;
+    };
     if d.device.set_doorbell(doorbell) {
         RVG_OK
     } else {
@@ -1091,8 +1084,8 @@ pub unsafe extern "C" fn rvg_graphics_device_reset(device: *mut RvgGraphicsDevic
 /// and the mode is only asked. One read runs at a time. On any thread. Calls back: never.
 ///
 /// # Safety
-/// `device` is a live graphics device handle; `dst` is NULL or holds `dst_length` writable bytes;
-/// `width` and `height` are each NULL or writable.
+/// `device` is NULL or a live graphics device handle; `dst` is NULL or holds `dst_length`
+/// writable bytes; `width` and `height` are each NULL or writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rvg_graphics_device_read_display(
     device: *mut RvgGraphicsDevice,
@@ -1103,15 +1096,7 @@ pub unsafe extern "C" fn rvg_graphics_device_read_display(
 ) -> RvgStatus {
     ffi::export(|| {
         // SAFETY: the caller's contract.
-        unsafe {
-            read_display(
-                "rvg_graphics_device_read_display",
-                device,
-                0,
-                (dst, dst_length),
-                (width, height),
-            )
-        }
+        unsafe { read_display(device, 0, (dst, dst_length), (width, height)) }
     })
 }
 
@@ -1142,8 +1127,8 @@ pub unsafe extern "C" fn rvg_graphics_device_cursor_position(
 /// Reads of one display run one at a time. On any thread. Calls back: never.
 ///
 /// # Safety
-/// `device` is a live graphics device handle; `dst` is NULL or holds `dst_length` writable bytes;
-/// `width` and `height` are each NULL or writable.
+/// `device` is NULL or a live graphics device handle; `dst` is NULL or holds `dst_length`
+/// writable bytes; `width` and `height` are each NULL or writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rvg_graphics_device_read_display_at(
     device: *mut RvgGraphicsDevice,
@@ -1155,33 +1140,33 @@ pub unsafe extern "C" fn rvg_graphics_device_read_display_at(
 ) -> RvgStatus {
     ffi::export(|| {
         // SAFETY: the caller's contract.
-        unsafe {
-            read_display(
-                "rvg_graphics_device_read_display_at",
-                device,
-                display,
-                (dst, dst_length),
-                (width, height),
-            )
-        }
+        unsafe { read_display(device, display, (dst, dst_length), (width, height)) }
     })
 }
 
-/// The body of `rvg_graphics_device_read_display` and `rvg_graphics_device_read_display_at`
-/// (`call`), inside their `ffi::export`: display `display` into `dst` and its length, its size
-/// out through `size`'s width and height.
+/// The body of `rvg_graphics_device_read_display` and `rvg_graphics_device_read_display_at`,
+/// inside their `ffi::export`: display `display` into `dst` and its length, its size out through
+/// `size`'s width and height. For a NULL `device`, RVG_ERR_INVALID_ARGUMENT, as for every
+/// function that answers a status, with nothing written to `dst` and a size of 0 by 0, as for a
+/// display past the device's count.
 ///
 /// # Safety
 /// As rvg_graphics_device_read_display_at's.
 unsafe fn read_display(
-    call: &'static str,
     device: *mut RvgGraphicsDevice,
     display: u32,
     (dst, dst_length): (*mut u8, usize),
     (width, height): (*mut u32, *mut u32),
 ) -> RvgStatus {
     // SAFETY: the caller's contract.
-    let d = unsafe { live(device, call) };
+    let Some(d) = (unsafe { handle::get(device) }) else {
+        // SAFETY: the caller's contract.
+        unsafe {
+            handle::write_out(width, 0);
+            handle::write_out(height, 0);
+        }
+        return RVG_ERR_INVALID_ARGUMENT;
+    };
     let mut none: [u8; 0] = [];
     let dst: &mut [u8] = if dst.is_null() {
         &mut none
