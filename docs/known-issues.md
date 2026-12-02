@@ -32,6 +32,30 @@ reims-ctl set mac --env MESA_VK_DEVICE_SELECT=1002:15bf
 GPU on your host, the VM gets the first GPU Vulkan lists. A Mac has one GPU, so there's nothing to
 pick there.
 
+## About This Mac can say "Unknown" for the processor
+
+On an Intel Mac guest, About This Mac names your host's processor the way Apple names the
+processors of Intel Macs: its family, with the number of cores in front, such as "Quad-Core Intel
+Core i7". It counts your VM's CPUs rounded up to a power of two, so a VM with 3 CPUs shows
+"Quad-Core" and one with 5, 6 or 7 shows "8-Core". System Information's "Total Number of Cores"
+still shows how many CPUs the VM has. macOS only has names for the core counts Apple's Macs had,
+so where none of them had that many cores in your processor's family, About This Mac says
+"Unknown" instead. It shows a name for:
+
+- Core i3 with 2 to 4 CPUs;
+- Core i5 and Core i7 with 2 to 8 CPUs;
+- Core i9 with 5 to 8 CPUs;
+- Xeon with 1 to 16 CPUs: Xeon up to 4, and Xeon W from 5.
+
+So a VM with 10 CPUs on a Core i7 host, or 4 CPUs on a Core i9 host, shows "Unknown". To see the
+name, give the VM a count from the list, such as `reims-ctl set mac --cpus 8`. A new VM gets half
+your host's CPUs, at least 2 and at most 8.
+
+macOS has names for Intel processors only. On an AMD host, About This Mac shows the Intel family
+of the same rank: a Ryzen 7 shows as a Core i7, and a Threadripper or an EPYC as a Xeon. A newer
+Intel Core Ultra 7 shows as a Core i7 too. In the guest, `sysctl machdep.cpu.brand_string` still
+reads your processor's own name.
+
 ## Video on Windows
 
 We've found three bugs when a guest plays 4K H.264 video on a Windows host. We test that on an
