@@ -2013,6 +2013,7 @@ dependencies = [
  "clap",
  "crc32fast",
  "flate2",
+ "getrandom 0.4.3",
  "libc",
  "plist",
  "png",

@@ -18,6 +18,8 @@ anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive", "env", "wrap_help"] }
 crc32fast = "1.5.2"
 flate2 = "1.1.10"
+# A new VM's random MAC (vm.rs), from the OS's random source, as reims-restore takes its nonces.
+getrandom = "0.4.3"
 # An x86-64 VM's OpenCore config.plist, for the Mac it presents (opencore.rs).
 plist = "1.10.1"
 # The viewer's frames for the kitty and iTerm2 image protocols (view/encode.rs).
