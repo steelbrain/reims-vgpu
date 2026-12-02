@@ -144,7 +144,7 @@ fn cpuid_brand() -> Option<String> {
 /// Whether a window can open for a QEMU run with `env` over this process's environment: it names
 /// a Wayland compositor or an X server. Without one, QEMU's GTK window ends QEMU as it starts,
 /// where the library's runs headless.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn has_screen(env: &BTreeMap<String, String>) -> bool {
     ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()
@@ -152,6 +152,15 @@ pub fn has_screen(env: &BTreeMap<String, String>) -> bool {
             Some(s) => !s.is_empty(),
             None => std::env::var_os(v).is_some_and(|s| !s.is_empty()),
         })
+}
+
+/// Whether a window can open for a QEMU run: on a Mac, this process's security session reaches
+/// the window server, as a signed-in user's does and an SSH login's does not
+/// ([`crate::os::session_has_graphics`]). A VM's variables name no screen there: AppKit reads
+/// neither X's nor Wayland's.
+#[cfg(target_os = "macos")]
+pub fn has_screen(_env: &BTreeMap<String, String>) -> bool {
+    crate::os::session_has_graphics()
 }
 
 /// Whether a window can open for a QEMU run: on Windows, this process's window station is the
@@ -414,7 +423,7 @@ pub(crate) mod tests {
         assert_eq!(windows.to_string(), "Windows on x86-64");
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn a_vms_environment_decides_its_screen_over_this_process() {
         let env = |v: &str| {
@@ -422,5 +431,22 @@ pub(crate) mod tests {
         };
         assert!(has_screen(&env(":0")));
         assert!(!has_screen(&env("")));
+    }
+
+    /// On a Mac a window opens on the window server of this process's security session, which a
+    /// signed-in user's session reaches and an SSH login's does not: X's and Wayland's variables,
+    /// which AppKit reads none of, decide nothing there.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_has_a_screen_by_its_session_not_by_x_or_wayland() {
+        let env = |v: &str| {
+            BTreeMap::from(["WAYLAND_DISPLAY", "DISPLAY"].map(|k| (k.to_string(), v.to_string())))
+        };
+        assert_eq!(has_screen(&env(":0")), has_screen(&env("")));
+        assert_eq!(has_screen(&env("")), has_screen(&BTreeMap::new()));
+        assert_eq!(
+            has_screen(&BTreeMap::new()),
+            crate::os::session_has_graphics()
+        );
     }
 }
