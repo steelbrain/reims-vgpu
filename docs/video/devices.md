@@ -134,6 +134,12 @@ RTX 3090 and a Radeon 780M, potluck jobs m3-max-77800, m3-max-77801 and m3-max-7
   request for an output buffer (`Dbuf`) went unanswered. Each frame of an H.264 or HEVC encode
   came back −19092 too. What fails is not known.
 
+With no service, the same guest on the 780M lists AppleGVA's `h264.gva` and `hevc.gva` among its
+hardware decoders and encoders, decodes H.264 and HEVC and HEIC's tiles and encodes H.264 and
+HEVC on the host, and its hardware H.264 and HEVC decodes equal the software decoder's pictures
+(**measured** 2026-12-02, potluck job m3-max-77840). It has no AV1 or VP9 decoder: a session of
+either fails −12906, whether it requires hardware or not.
+
 The service was offered to x86-64 guests on the strength of a run under WHPX: on an x86-64
 macOS 26.7.1 guest (iMac20,1, on an Intel Core Ultra 5 225H, `vaon12` on Mesa 26.3.1),
 `VTIsHardwareDecodeSupported` answered true for `avc1`, `hvc1` and `av01`, and Safari played
