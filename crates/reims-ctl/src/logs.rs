@@ -3,7 +3,9 @@
 //! report. A running VM's library is asked first for its degradation counts as they are then,
 //! twice, [`PACING_SPAN`] apart, before anything else of the report runs on the host
 //! ([`ask_pacing`]), so its QEMU log in the zip ends with them, its build, and its pacing line over
-//! those 10 s: what limits a slow app (docs/conventions.md, "The pacing line"). system.txt's head
+//! those 10 s: what limits a slow app (docs/conventions.md, "The pacing line"). A stopped VM's
+//! state.txt says why it stopped, and whether the counts its log holds are as of the run's end
+//! ([`stopped_state`]): a QEMU killed or crashed wrote none at its end. system.txt's head
 //! names reims-ctl's build, the library's as the VM's QEMU log names it, and the install's, and
 //! says so where they differ ([`builds`]).
 
@@ -66,7 +68,7 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
             "running, pid {p}\n{}\n",
             ask_pacing(&vm.qmp_socket(), PACING_SPAN)
         ),
-        None => "stopped\n".to_string(),
+        None => stopped_state(&runtime::tail(&vm.qemu_log(), usize::MAX)),
     };
     let vulkaninfo = run_limited(Command::new("vulkaninfo"), VULKANINFO_LIMIT);
     let library = read_tail(&vm.qemu_log(), LOG_CAP)
@@ -153,6 +155,36 @@ fn ask_pacing(socket: &Path, apart: Duration) -> String {
     };
     format!("{counts}\n{pacing}")
 }
+
+/// state.txt's lines for a VM that is not running, whose QEMU log ends with `log`: why it
+/// stopped ([`runtime::stopped`]), and whether the library's degradation counts in the log are as
+/// of the run's end, which they are where QEMU exited, as the library writes them at the
+/// process's exit; where it was killed, crashed or a fatal error ended it, the log's last are
+/// from earlier in the run, or there are none. Only "stopped" for a run whose end its log does
+/// not tell (an earlier reims-ctl's start).
+fn stopped_state(log: &str) -> String {
+    let Some(s) = runtime::stopped(log) else {
+        return "stopped\n".to_string();
+    };
+    let counted = runtime::last_run_has(log, COUNTS_LINE);
+    let counts = match (s.exited, counted) {
+        (true, _) => {
+            "degradation counts: as of the run's end: the library writes them into logs/qemu.log \
+             as QEMU exits, where it had counted any"
+        }
+        (false, true) => {
+            "degradation counts: not as of the run's end, which wrote none: logs/qemu.log's last \
+             are from earlier in the run"
+        }
+        (false, false) => {
+            "degradation counts: none in logs/qemu.log from this run, whose end wrote none"
+        }
+    };
+    format!("stopped: {}\n{counts}\n", s.why)
+}
+
+/// How the library's line of its degradation counts starts (docs/conventions.md).
+const COUNTS_LINE: &str = "reims-vgpu: degradation counts: ";
 
 /// The library's build as a VM's QEMU log names it ([`library_build`]): the commit it was built
 /// from and the metal2vulkan commit it was built on.
@@ -760,6 +792,48 @@ mod tests {
             }
         });
         seen
+    }
+
+    /// A stopped VM's state.txt says why it stopped, and whether the degradation counts in its
+    /// QEMU log are as of the run's end: they are where QEMU exited, as the library writes them
+    /// at its exit; where QEMU was killed or crashed, the log's last are from earlier in the run,
+    /// or there are none. A run whose end its log does not tell says "stopped" alone.
+    #[test]
+    fn a_stopped_vms_state_says_whether_its_counts_are_as_of_its_end() {
+        let run = |trace: &str, lines: &str| {
+            format!(
+                "reims-ctl 0.1.0 started t at 2026-12-02 11:00:00 -0800\n#!/bin/sh\n\
+                 exec qemu-system-x86_64 \\\n  -name t{trace}\n----\n{lines}"
+            )
+        };
+        let traced = " \\\n  -trace qemu_system_shutdown_request";
+        let counts = "reims-vgpu: degradation counts: rt-refused-x 2\n";
+        let shut = format!("{counts}qemu_system_shutdown_request reason=6\n{counts}");
+        assert_eq!(
+            stopped_state(&run(traced, &shut)),
+            "stopped: its guest shut down\n\
+             degradation counts: as of the run's end: the library writes them into \
+             logs/qemu.log as QEMU exits, where it had counted any\n"
+        );
+        let killed =
+            "stopped: QEMU ended without shutting it down, as it does when killed or when it \
+             crashes\n";
+        assert_eq!(
+            stopped_state(&run(traced, counts)),
+            format!(
+                "{killed}degradation counts: not as of the run's end, which wrote none: \
+                 logs/qemu.log's last are from earlier in the run\n"
+            )
+        );
+        assert_eq!(
+            stopped_state(&run(traced, "")),
+            format!(
+                "{killed}degradation counts: none in logs/qemu.log from this run, whose end \
+                 wrote none\n"
+            )
+        );
+        assert_eq!(stopped_state(&run("", counts)), "stopped\n");
+        assert_eq!(stopped_state(""), "stopped\n");
     }
 
     /// A running VM is asked to write its library's degradation counts with a qom-set of its

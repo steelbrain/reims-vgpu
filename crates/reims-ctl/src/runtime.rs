@@ -250,6 +250,11 @@ fn last_run(log: &str) -> (Vec<&str>, Vec<&str>) {
     }
 }
 
+/// Whether a line of the last run in `log`, a VM's QEMU log ([`last_run`]), holds `text`.
+pub fn last_run_has(log: &str, text: &str) -> bool {
+    last_run(log).1.iter().any(|l| l.contains(text))
+}
+
 /// reims-vgpu's fatal line in `log`, a VM's QEMU log, since the VM's start ([`last_run`]).
 pub fn fatal_line(log: &str) -> Option<String> {
     last_run(log)
@@ -264,7 +269,23 @@ pub fn stopped_why(vm: &Vm) -> Option<String> {
     stop_reason(&tail(&vm.qemu_log(), usize::MAX))
 }
 
-/// Why a VM whose QEMU log ends with `log` stopped, as its last run tells ([`last_run`]):
+/// How a VM's last run ended, as its QEMU log tells ([`stopped`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stopped {
+    /// Why it stopped, as a stopped VM's state says it.
+    pub why: String,
+    /// Whether QEMU exited, as it does on an ask to shut the VM down (a signal's among them),
+    /// with the library's exit and the lines it writes there: its degradation counts. Not where
+    /// it was killed, crashed or reims-vgpu's fatal error ended it.
+    pub exited: bool,
+}
+
+/// Why a VM whose QEMU log ends with `log` stopped ([`stopped`]).
+pub fn stop_reason(log: &str) -> Option<String> {
+    stopped(log).map(|s| s.why)
+}
+
+/// How a VM whose QEMU log ends with `log` stopped, as its last run tells ([`last_run`]):
 /// reims-vgpu's fatal line where the library wrote one; else the cause of the last ask to shut
 /// it down that QEMU traced ([`qemu::SHUTDOWN_TRACE`]), by QAPI's ShutdownCause
 /// (qapi/run-state.json): its guest's shutdown (`guest-shutdown`, 6, as a stop's keys or power
@@ -274,9 +295,12 @@ pub fn stopped_why(vm: &Vm) -> Option<String> {
 /// QEMU traced no ask, that QEMU ended without one, as it does when it is killed or crashes.
 /// None where the run's command did not ask for the trace (a start of an earlier reims-ctl), and
 /// where the log holds no run.
-pub fn stop_reason(log: &str) -> Option<String> {
+pub fn stopped(log: &str) -> Option<Stopped> {
     if let Some(fatal) = fatal_line(log) {
-        return Some(fatal);
+        return Some(Stopped {
+            why: fatal,
+            exited: false,
+        });
     }
     let (command, run) = last_run(log);
     let traced = command
@@ -293,7 +317,7 @@ pub fn stop_reason(log: &str) -> Option<String> {
         l.find("terminating on signal")
             .map(|i| l[i..].trim_end().to_string())
     });
-    Some(match (cause, signal) {
+    let why = match (cause, &signal) {
         (Some(6), _) => "its guest shut down".into(),
         (Some(5), _) => "its window was closed".into(),
         (Some(2), _) => {
@@ -308,6 +332,10 @@ pub fn stop_reason(log: &str) -> Option<String> {
             "QEMU ended without shutting it down, as it does when killed or when it crashes".into()
         }
         (None, None) => return None,
+    };
+    Some(Stopped {
+        why,
+        exited: cause.is_some() || signal.is_some(),
     })
 }
 
@@ -2911,6 +2939,15 @@ mod tests {
             run(traced, "")
         );
         assert_eq!(stop_reason(&twice).as_deref(), Some(killed));
+        // Whether QEMU exited, writing the library's counts at its exit.
+        let exited = |lines: &str| stopped(&run(traced, lines)).map(|s| s.exited);
+        assert_eq!(exited("qemu_system_shutdown_request reason=5\n"), Some(true));
+        assert_eq!(exited(signal), Some(true));
+        assert_eq!(exited(""), Some(false));
+        assert_eq!(
+            exited("reims-vgpu: fatal: display.pipeline.no_library\n"),
+            Some(false)
+        );
         // A run of an earlier reims-ctl, and no run.
         assert_eq!(stop_reason(&run("", "")), None);
         assert_eq!(stop_reason(&run("", signal)).as_deref(), Some(signalled));
