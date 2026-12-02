@@ -14277,6 +14277,71 @@ fn a_lent_surfaces_run_table_gives_its_runs() {
     assert_eq!(own.runs, [(0x10_0000, 0x4000)]);
 }
 
+/// A lent surface's run table is read only as far as its entries hold the surface's bytes, a page
+/// of the table at a time (`RUN_TABLE_READ`), however much guest RAM the table's runs name: each
+/// read is given the table's runs from its first byte on, across the runs, and a table whose
+/// entries end before they hold the surface's bytes is refused once its runs are read.
+#[test]
+fn a_lent_surface_s_run_table_is_read_only_as_far_as_its_entries_hold_its_bytes() {
+    // The table's two runs, of 512 KiB each, at two places in guest RAM.
+    const FIRST: u64 = 0x9000_0000;
+    const SECOND: u64 = 0xa000_0000;
+    const HALF: u64 = 0x8_0000;
+    let surface = |length: u64| VtSurface {
+        surface: RgfxVtSurface {
+            lend: 3,
+            length,
+            run_count: 2 | RGFX_VT_SURFACE_RUN_TABLE,
+            ..RgfxVtSurface::default()
+        },
+        runs: vec![(FIRST, HALF), (SECOND, HALF)],
+        table: true,
+    };
+    // 300 entries of a page each, 4800 bytes, past the table's first page; zeros after them.
+    let pieces: Vec<(u64, u64)> = (0..300).map(|i| (0x10_0000 + i * 0x2000, 0x1000)).collect();
+    let mut table: Vec<u8> = (pieces.iter())
+        .flat_map(|&(address, length)| RgfxPageRun { address, length }.as_bytes().to_vec())
+        .collect();
+    table.resize(usize::try_from(2 * HALF).unwrap(), 0);
+    // The second page of entries at the second run's start too, for a table of a page and then
+    // that run.
+    table.copy_within(0x1000..0x2000, usize::try_from(HALF).unwrap());
+    let asked = std::cell::Cell::new(0u64);
+    let read = |runs: &[(u64, u64)], n: u64| {
+        asked.set(asked.get() + n);
+        let mut bytes = Vec::new();
+        for &(address, length) in runs {
+            let at = if address >= SECOND {
+                address - SECOND + HALF
+            } else {
+                address - FIRST
+            };
+            let at = usize::try_from(at).unwrap();
+            bytes.extend_from_slice(&table[at..at + usize::try_from(length).unwrap()]);
+        }
+        bytes.truncate(usize::try_from(n).unwrap());
+        Some(bytes)
+    };
+    // Two entries' surface: the table's first page alone is read.
+    let resolved = with_table_runs(surface(0x2000), read).unwrap();
+    assert_eq!(resolved.runs, pieces[..2]);
+    assert_eq!(asked.replace(0), 0x1000);
+    // All 300 entries: the table's second page holds the last 44, and nothing past it is read.
+    let resolved = with_table_runs(surface(300 * 0x1000), read).unwrap();
+    assert_eq!(resolved.runs, pieces);
+    assert_eq!(asked.replace(0), 0x2000);
+    // A read past the first run goes on in the second, from its first byte.
+    let mut whole = surface(0);
+    whole.runs = vec![(FIRST, 0x1000), (SECOND, HALF)];
+    whole.surface.length = 300 * 0x1000;
+    let resolved = with_table_runs(whole, read).unwrap();
+    assert_eq!(resolved.runs, pieces);
+    assert_eq!(asked.replace(0), 0x2000);
+    // A surface of more bytes than the entries hold meets an empty entry in the second page.
+    assert!(with_table_runs(surface(300 * 0x1000 + 1), read).is_none());
+    assert_eq!(asked.replace(0), 0x2000);
+}
+
 /// The host offers `VT_MESSAGES` where VideoToolbox's paravirtual path lists a decoder, and not
 /// where it lists none: a host whose video arm lands no picture in the guest's surfaces.
 #[test]

@@ -4973,33 +4973,50 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     }
 }
 
+/// How many bytes of a lent surface's run table are read at a time ([`with_table_runs`]): a
+/// page's entries, so the table is read no more than a page past the entries that hold the
+/// surface's bytes, however much guest RAM its runs name. A multiple of an entry's size, so no
+/// entry lies across two reads.
+const RUN_TABLE_READ: u64 = 0x1000;
+
 /// `surface` with its own runs: where its record has a run table
 /// ([`RGFX_VT_SURFACE_RUN_TABLE`](reims_vgpu_graphics::wire::RGFX_VT_SURFACE_RUN_TABLE)), the
 /// table's entries, in order, as many as hold the surface's `length` bytes, of the table's bytes
-/// as `read` gives them (the first `n` bytes the runs hold, as the decoder's `guest_bytes` reads
-/// them). `None` where the table does not read, an entry is empty, or the
-/// entries do not hold `length` bytes.
+/// as `read` gives them (the first `n` bytes the runs it is given hold, as the decoder's
+/// `guest_bytes` reads them), [`RUN_TABLE_READ`] bytes at a time from the table's start, each
+/// read given the table's runs from its first byte on, until the entries read hold `length`
+/// bytes. `None` where a read of the table fails, an entry is empty, or the table's entries do
+/// not hold `length` bytes.
 fn with_table_runs(
     mut surface: VtSurface,
-    read: impl FnOnce(&[(u64, u64)], u64) -> Option<Vec<u8>>,
+    mut read: impl FnMut(&[(u64, u64)], u64) -> Option<Vec<u8>>,
 ) -> Option<VtSurface> {
     if !surface.table {
         return Some(surface);
     }
     let held = (surface.runs.iter()).try_fold(0u64, |sum, &(_, n)| sum.checked_add(n))?;
-    let table = read(&surface.runs, held)?;
     let mut runs = Vec::new();
-    let mut sum = 0u64;
-    for entry in table.as_chunks::<{ size_of::<RgfxPageRun>() }>().0 {
-        if sum >= surface.surface.length {
+    let (mut sum, mut read_to) = (0u64, 0u64);
+    // The first read is made whatever the surface's length, so a table that does not read is
+    // refused.
+    loop {
+        let n = RUN_TABLE_READ.min(held - read_to);
+        let piece = read(&runs_from(&surface.runs, read_to), n)?;
+        read_to += n;
+        for entry in piece.as_chunks::<{ size_of::<RgfxPageRun>() }>().0 {
+            if sum >= surface.surface.length {
+                break;
+            }
+            let run = RgfxPageRun::read_from_bytes(entry).ok()?;
+            if run.length == 0 {
+                return None;
+            }
+            sum = sum.checked_add(run.length)?;
+            runs.push((run.address, run.length));
+        }
+        if sum >= surface.surface.length || read_to == held {
             break;
         }
-        let run = RgfxPageRun::read_from_bytes(entry).ok()?;
-        if run.length == 0 {
-            return None;
-        }
-        sum = sum.checked_add(run.length)?;
-        runs.push((run.address, run.length));
     }
     (sum >= surface.surface.length).then(|| {
         // Diagnostics: the first surface of a boot whose runs came in a run table.
@@ -5017,6 +5034,22 @@ fn with_table_runs(
         surface.table = false;
         surface
     })
+}
+
+/// `runs` from their `from`th byte on ([`with_table_runs`]): all of them where `from` is 0.
+fn runs_from(runs: &[(u64, u64)], mut from: u64) -> Vec<(u64, u64)> {
+    let mut rest = Vec::with_capacity(runs.len());
+    for &(address, length) in runs {
+        if from == 0 {
+            rest.push((address, length));
+        } else if from >= length {
+            from -= length;
+        } else {
+            rest.push((address.saturating_add(from), length - from));
+            from = 0;
+        }
+    }
+    rest
 }
 
 /// A surface a `VT_MESSAGE` lent, as the device read it: its record and its runs of guest RAM,
