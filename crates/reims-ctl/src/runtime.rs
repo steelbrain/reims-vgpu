@@ -2798,9 +2798,6 @@ mod tests {
         assert!(runs);
     }
 
-    /// A stop timeout of 0 is no limit, as an SSH port of 0 is no forward: stop asks the guest
-    /// to shut down, waits for it and powers nothing off. Where nothing reaches the guest, it
-    /// ends with an error rather than wait for good.
     /// A QMP socket's directory is made the user's alone, and one others may write into is
     /// refused: one made 0755 by an earlier reims-ctl is taken as it is
     #[cfg(unix)]
@@ -2829,6 +2826,9 @@ mod tests {
         assert!(not_dir.is_err(), "{not_dir:?}");
     }
 
+    /// A stop timeout of 0 is no limit, as an SSH port of 0 is no forward: stop asks the guest
+    /// to shut down, waits for it and powers nothing off. Where nothing reaches the guest, it
+    /// ends with an error rather than wait for good.
     #[test]
     fn a_stop_timeout_of_0_waits_for_the_guest() {
         let d = std::env::temp_dir().join(format!("reims-ctl-stop-{}", std::process::id()));
