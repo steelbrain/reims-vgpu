@@ -20,6 +20,7 @@ mod create_waits;
 mod displays;
 mod full_ring;
 mod prepass;
+mod reset_chain;
 mod settle;
 mod stage;
 mod trail;
