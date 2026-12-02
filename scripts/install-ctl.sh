@@ -134,7 +134,7 @@ case "$OS/$ARCH" in
     # guest agent, which reims-ctl does not use and whose Windows build needs
     # windmc, which none of the packages below provides.
     QEMU_CONFIGURE=(--target-list=x86_64-softmmu --enable-whpx --disable-sdl --enable-gtk --enable-slirp
-      --enable-libusb --disable-guest-agent --bindir=bin)
+      --enable-libusb --enable-usb-redir --disable-guest-agent --bindir=bin)
     QEMU_BINARIES=(qemu-system-x86_64.exe)
     ;;
   Darwin/arm64)
@@ -392,7 +392,7 @@ dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 n
 # build tools and the libraries it links; and libva and Mesa, whose VA-API driver
 # on Direct3D 12 (vaon12) decodes the reims-graphics device's video.
 msys2_pkgs=(git curl diffutils make
-  mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,zstd,libva,mesa})
+  mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,usbredir,zstd,libva,mesa})
 case "$OS $distro_id $distro_like " in
   Darwin*) ;;
   MINGW* | MSYS*)
@@ -795,6 +795,10 @@ if [[ $SKIP_QEMU == 0 ]]; then
         ldd "/clang64/bin/$dll.dll" | awk '$3 ~ "^/clang64/" { print $3 }'
       done
     } | sort -u | while read -r dll; do cp "$dll" "$STAGE$PREFIX/bin/"; done
+    # Run with the DLLs in the staged install, as QEMU starts outside MSYS2.
+    if ! PATH= "$STAGE$PREFIX/bin/$QEMU_BINARY" -device help | grep -F '"usb-redir"' >/dev/null; then
+      die "the staged Windows QEMU cannot load its usb-redir device"
+    fi
   else
     DESTDIR="$STAGE" ninja -C "$BUILD" install >/dev/null
     cp "$DIST/bin/$HELPER" "$STAGE$PREFIX/bin/"

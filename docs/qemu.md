@@ -1259,8 +1259,8 @@ where it runs from no checkout, brings MSYS2's packages up to date
 CLANG64 shell. That installs its MSYS2 packages with pacman and, where
 there is no rustup, rustup with the `x86_64-pc-windows-gnullvm` host, whose
 builds link with CLANG64's clang and lld; it builds the library's dist tree
-and QEMU (WHPX, GTK, slirp, libusb, no guest agent), copies the CLANG64
-DLLs QEMU and qemu-img load beside them, and installs reims-ctl and
+and QEMU (WHPX, GTK, slirp, libusb and usbredir, no guest agent), copies the
+CLANG64 DLLs QEMU and qemu-img load beside them, and installs reims-ctl and
 reims-util into `%USERPROFILE%\.cargo\bin`. `install.toml` records the
 MSYS2 bash the install ran in, and `reims-ctl update` runs the script there,
 with `MSYSTEM=CLANG64`. Whatever rustup's default host, the script builds
@@ -1269,7 +1269,9 @@ with `rust-toolchain.toml`'s channel for the `x86_64-pc-windows-gnullvm` host
 where it is missing, leaving the user's default as it was: with Windows'
 usual default host, `x86_64-pc-windows-msvc`, xtask, the build scripts,
 reims-ctl and reims-util would build for MSVC, which links only with Visual
-Studio's `link.exe`.
+Studio's `link.exe`. QEMU's `usb-redir` device connects a guest USB port
+to a chardev speaking the usbredir protocol. The Windows build gets the
+parser from MSYS2's `mingw-w64-clang-x86_64-usbredir` package.
 
 With `REIMS_INSTALL_SKIP_HOST_CHECKS=1` in its environment, install.ps1
 skips the hypervisor platform's step, its check and its turning on, and
