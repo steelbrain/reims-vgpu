@@ -294,7 +294,7 @@ fn a_hide_whose_cursor_stays_put_under_the_tablet_is_no_games() {
     hidden_places(&mut rig, true);
     moved(&mut rig, cursor_of(0, 2922, 1952, true));
     moved(&mut rig, cursor_of(0, 2922, 1952, false));
-    for at in [(2500, 1500), (2600, 1550), (2700, 1600)] {
+    for _ in 0..3 {
         link.tablet_moved(0);
         assert_eq!(look(&mut rig), 0);
         assert_eq!(link.cursor_hidden_for(), None, "never a game's");

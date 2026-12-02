@@ -281,7 +281,11 @@ fn a_one_display_window_s_pointer_asks_where_the_hidden_cursor_goes() {
         (look.header.r#type, look.display),
         (RGFX_EVT_POINTER_LOOK, 0)
     );
-    assert_eq!(*told.lock(), [(20, 30)], "the position goes on to the tablet");
+    assert_eq!(
+        *told.lock(),
+        [(20, 30)],
+        "the position goes on to the tablet"
+    );
 }
 
 /// A window's pointer on a device of several displays tells a guest that took `POINTER_OVER`
