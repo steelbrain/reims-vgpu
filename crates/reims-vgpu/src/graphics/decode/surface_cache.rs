@@ -6012,7 +6012,9 @@ impl<P: Platform> SurfaceCaches<P> {
     /// copies").
     fn fill_not_made(&mut self, block: u64, what: &str, why: &str) {
         self.failed = self.failed.max(Failure::Internal);
-        copy_refused(format_args!("the IOSurface block at {block:#x}: {what} ({why})"));
+        copy_refused(format_args!(
+            "the IOSurface block at {block:#x}: {what} ({why})"
+        ));
     }
 
     /// Fills the block at `block`'s shapes that owe a fill from its cache's buffer on the transfer

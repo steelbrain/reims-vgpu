@@ -1512,7 +1512,10 @@ mod tests {
         let (done, refused) = download_answered(&r, BLOCK);
         r.p.world().complete_all(CompleteOn::Caller);
         assert_eq!(r.p.script().pending(), 0, "no command buffer");
-        assert!(copies(&r.p.call_log().since(mark)).is_empty(), "nothing copied");
+        assert!(
+            copies(&r.p.call_log().since(mark)).is_empty(),
+            "nothing copied"
+        );
         assert!(refused.load(Ordering::SeqCst), "refused");
         assert!(!done.load(Ordering::SeqCst), "never done");
         assert_eq!(counted("surface-copy-refused"), before + 1);
@@ -1520,7 +1523,11 @@ mod tests {
         let (done, refused) = download_answered(&r, BLOCK);
         let calls = r.p.call_log().since(mark);
         assert_eq!(written_back(&calls), [(image, cache, 0)]);
-        assert_eq!(copies(&calls).last(), Some(&(cache, pages)), "into the pages");
+        assert_eq!(
+            copies(&calls).last(),
+            Some(&(cache, pages)),
+            "into the pages"
+        );
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
     }
@@ -1556,7 +1563,11 @@ mod tests {
         let (done, refused) = download_answered(&r, BLOCK);
         let calls = r.p.call_log().since(mark);
         assert_eq!(written_back(&calls), [(image, cache, 0)]);
-        assert_eq!(copies(&calls).last(), Some(&(cache, pages)), "into the pages");
+        assert_eq!(
+            copies(&calls).last(),
+            Some(&(cache, pages)),
+            "into the pages"
+        );
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
     }
