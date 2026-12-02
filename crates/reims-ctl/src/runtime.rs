@@ -615,7 +615,7 @@ const DRIVERS_LEFT: &str = "reims-vgpu: guest drivers left: ";
 const BUNDLE_NOT_USED: &str = "reims-vgpu: guest bundle not used: ";
 const BUNDLE_USED: &str = "reims-vgpu: guest bundle used: ";
 
-/// What the library's guest drivers' lines in QEMU's log say of a run ([`guest_drivers_said`]).
+/// What the library's guest drivers' lines in QEMU's log say of a run ([`guest_drivers_in`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuestDrivers {
     /// The guest's graphics driver left the device: its kexts are of another build.
@@ -639,15 +639,6 @@ impl GuestDrivers {
     }
 }
 
-/// What the library's guest drivers' lines in `log`, QEMU's log, say since the start's `----`.
-pub fn guest_drivers_said(log: &str) -> GuestDrivers {
-    let mut said = GuestDrivers::default();
-    for line in log.lines() {
-        said.take(line);
-    }
-    said
-}
-
 /// What a read of a QEMU log has found so far ([`guest_drivers_in`]).
 struct LogRead {
     /// The log's first line, which names its start's time: another means the log was rotated.
@@ -660,8 +651,8 @@ struct LogRead {
 static LOG_READS: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, LogRead>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// [`guest_drivers_said`] of the QEMU log at `path`, read whole once and then from where the last
-/// read ended, as QEMU writes on: the lines come early in a boot, and the log may grow long
+/// What the library's guest drivers' lines in the QEMU log at `path` say since its start's `----`,
+/// read whole once and then from where the last read ended, as QEMU writes on: the lines come early in a boot, and the log may grow long
 /// after them. A log rotated since (another first line, or shorter) is read again from its start.
 fn guest_drivers_in(path: &Path) -> GuestDrivers {
     let Ok(mut f) = std::fs::File::open(path) else {
@@ -674,13 +665,11 @@ fn guest_drivers_in(path: &Path) -> GuestDrivers {
     let mut reads = LOG_READS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let read = reads
-        .entry(path.to_path_buf())
-        .or_insert_with(|| LogRead {
-            head: head.clone(),
-            at: 0,
-            said: GuestDrivers::default(),
-        });
+    let read = reads.entry(path.to_path_buf()).or_insert_with(|| LogRead {
+        head: head.clone(),
+        at: 0,
+        said: GuestDrivers::default(),
+    });
     if read.head != head || read.at > len {
         *read = LogRead {
             head,
@@ -1952,6 +1941,15 @@ mod tests {
                              host's wire version, 3, on this boot, so macOS draws its desktop \
                              with Metal again\n";
 
+    /// What the library's guest drivers' lines in `log`, QEMU's log, say since the start's `----`.
+    fn guest_drivers_said(log: &str) -> GuestDrivers {
+        let mut said = GuestDrivers::default();
+        for line in log.lines() {
+            said.take(line);
+        }
+        said
+    }
+
     /// The guest drivers' lines of a run count from its start's `----`: kexts that left, and the
     /// last bundle line, where it said the bundle was not used; a later boot's line that it was
     /// used again clears that. A healthy run's log says nothing.
@@ -1997,9 +1995,11 @@ mod tests {
         let running = guest_drivers_advice("t", &left, true, true);
         assert_eq!(
             running,
-            ["t's macOS runs reims-vgpu's drivers of another build than this reims-ctl's, so it \
+            [
+                "t's macOS runs reims-vgpu's drivers of another build than this reims-ctl's, so it \
               draws its desktop in software, without Metal. To give it this reims-ctl's, stop it, \
-              then press U in reims-ctl or run reims-ctl update-opencore t."]
+              then press U in reims-ctl or run reims-ctl update-opencore t."
+            ]
         );
         let stopped = guest_drivers_advice("t", &left, false, true);
         assert!(
@@ -2059,7 +2059,11 @@ mod tests {
         let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
         let (first, rest) = LEFT_LINE.split_at(20);
         f.write_all(first.as_bytes()).unwrap();
-        assert_eq!(guest_drivers_in(&log), GuestDrivers::default(), "half a line");
+        assert_eq!(
+            guest_drivers_in(&log),
+            GuestDrivers::default(),
+            "half a line"
+        );
         f.write_all(rest.as_bytes()).unwrap();
         assert!(guest_drivers_in(&log).left);
         f.write_all(b"reims-vgpu INFO x: on\n").unwrap();

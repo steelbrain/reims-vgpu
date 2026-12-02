@@ -337,7 +337,7 @@ fn guest_kexts_in(
 /// may, which no start makes again: a new image would not carry over what else the user put in
 /// it. None where it holds them, holds other builds of them, or lists reims-vgpu's own kexts of an
 /// older set, as the image of a VM an older reims-ctl made does after an update, which the VM's
-/// next start makes again with these ([`holds_other_guest_kexts`]); None also where the VM is on
+/// next start makes again with these ([`older_guest_kexts`]); None also where the VM is on
 /// another device, or the image cannot be read.
 pub fn missing_guest_kexts(vm: &Vm) -> Option<String> {
     if vm.config.graphics() != Graphics::ReimsVgpu {
@@ -399,12 +399,6 @@ pub enum OlderKexts {
     Builds,
     /// An older set, without these of this one's.
     Set(Vec<&'static str>),
-}
-
-/// Whether a VM on reims-vgpu's own GPU device has an OpenCore image an older reims-ctl made
-/// ([`older_guest_kexts`]), which a start makes again.
-pub fn holds_other_guest_kexts(vm: &Vm) -> bool {
-    older_guest_kexts(vm).is_some()
 }
 
 /// Whether a VM's OpenCore image has OpenCore load any of the guest's kexts for reims-vgpu's own
@@ -1551,7 +1545,7 @@ pub(crate) mod tests {
         let ours = lilu.clone() + &entry("A.kext") + &entry("B.kext");
         std::fs::write(dir.join("opencore.img"), image(plist(&ours).as_bytes())).unwrap();
         let mut v = Vm::load(&dir).unwrap();
-        assert!(holds_other_guest_kexts(&v) && !holds_unused_guest_kexts(&v));
+        assert!(older_guest_kexts(&v).is_some() && !holds_unused_guest_kexts(&v));
         let mut said = Vec::new();
         let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
         assert!(warned.is_empty(), "{warned:?}");
@@ -1565,7 +1559,7 @@ pub(crate) mod tests {
         assert_eq!(q.opencore, Path::new("opencore.qcow2"));
         std::fs::remove_file(&args).unwrap();
         // Lacking them, as the image the stand-in reims-util made does, it stays.
-        assert!(!holds_other_guest_kexts(&v));
+        assert!(older_guest_kexts(&v).is_none());
         let mut said = Vec::new();
         crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
         assert!(said.is_empty() && !args.exists(), "{said:?}");
@@ -1614,7 +1608,7 @@ pub(crate) mod tests {
         for kexts in [pre_graft, enabled("B.kext"), disabled_loader.to_string()] {
             let image = image_of(&[("EFI/OC/config.plist", plist(&kexts).as_bytes())]);
             let (mut v, args) = older_set_vm(&env, &dir, &image);
-            assert!(holds_other_guest_kexts(&v), "{kexts}");
+            assert!(older_guest_kexts(&v).is_some(), "{kexts}");
             assert_eq!(missing_guest_kexts(&v), None, "{kexts}");
             let mut said = Vec::new();
             let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
@@ -1652,7 +1646,7 @@ pub(crate) mod tests {
         ] {
             let image = image_of(&[("EFI/OC/config.plist", plist(&kexts).as_bytes())]);
             let (mut v, args) = older_set_vm(&env, &dir, &image);
-            assert!(!holds_other_guest_kexts(&v), "{kexts}");
+            assert!(older_guest_kexts(&v).is_none(), "{kexts}");
             let mut said = Vec::new();
             let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
             assert!(warned.is_empty() && said.is_empty(), "{warned:?} {said:?}");
@@ -1698,7 +1692,7 @@ pub(crate) mod tests {
             std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
             settings
         );
-        assert!(holds_other_guest_kexts(&Vm::load(&dir).unwrap()));
+        assert!(older_guest_kexts(&Vm::load(&dir).unwrap()).is_some());
         // The next start, its reims-util whole, makes the new image.
         env.set("REIMS_CTL_UTIL", &util);
         let mut v = Vm::load(&dir).unwrap();
@@ -1853,7 +1847,7 @@ pub(crate) mod tests {
             for other in [&b"\xcf\xfa\xed\xfe an older a"[..], &same_size[..]] {
                 let v = on_reims_vgpu(&dir, &as_made(image_with_set(other, &more)), format);
                 assert!(
-                    !holds_guest_kexts(&v) && holds_other_guest_kexts(&v),
+                    !holds_guest_kexts(&v) && older_guest_kexts(&v).is_some(),
                     "{format:?}"
                 );
             }
@@ -1930,13 +1924,13 @@ pub(crate) mod tests {
         };
         let older = image_with_set(b"\xcf\xfa\xed\xfe an older a", &[]);
         let v = on_reims_vgpu(&dir, &qcow2(&older), ImageFormat::Qcow2);
-        assert!(holds_other_guest_kexts(&v) && made_for_other_graphics(&v));
+        assert!(older_guest_kexts(&v).is_some() && made_for_other_graphics(&v));
         assert_eq!(missing_guest_kexts(&v), None);
         assert_eq!(of_drivers(&v), Vec::<String>::new());
         // Lacking A.kext but loading B.kext of the set, an older set: not warned of either.
         let older = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
         let v = on_reims_vgpu(&dir, &qcow2(&older), ImageFormat::Qcow2);
-        assert!(holds_other_guest_kexts(&v) && made_for_other_graphics(&v));
+        assert!(older_guest_kexts(&v).is_some() && made_for_other_graphics(&v));
         assert_eq!(missing_guest_kexts(&v), None);
         assert_eq!(of_drivers(&v), Vec::<String>::new());
         // Listing none of them, it is warned of, with how to make it again.
@@ -1949,7 +1943,7 @@ pub(crate) mod tests {
             "{said}"
         );
         assert_eq!(of_drivers(&v), [said]);
-        assert!(!holds_other_guest_kexts(&v) && made_for_other_graphics(&v));
+        assert!(older_guest_kexts(&v).is_none() && made_for_other_graphics(&v));
     }
 
     /// An image holds the guest's kexts where OpenCore loads each, in the set's order, with
