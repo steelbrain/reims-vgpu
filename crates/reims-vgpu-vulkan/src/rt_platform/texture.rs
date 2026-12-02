@@ -730,7 +730,7 @@ pub(super) fn set_purgeable(held: &AtomicU64, state: u64) -> u64 {
 /// The plane texture `plane` of a surface over Direct3D 11 textures (`super::d3d11_surface`), of
 /// `desc`, for `sel`: a texture with no index of its own, the image under the textures made as
 /// its views, as [`RtObj::new_texture_for_views`]'s is; an exported surface's plane is
-/// [`exported_plane`]. A recording holds it as it holds an image for views
+/// `exported_plane` (Unix hosts). A recording holds it as it holds an image for views
 /// (`recorded_image`): the device's `newTextureWithDescriptor:` of a descriptor of `desc` marked
 /// outside the guest's texture indices, so the views, copies and commands that name the plane
 /// name its stream id. What the other API writes into the plane is not in the stream.
@@ -748,7 +748,7 @@ pub(super) fn surface_plane(
     })
 }
 
-/// [`surface_plane`]'s texture, as a recording holds an exported surface's plane
+/// `surface_plane`'s texture (Windows hosts), as a recording holds an exported surface's plane
 /// (`super::surface`, "Its records"): the surface's
 /// [`SURFACE_PLANE`](crate::recorder::SURFACE_PLANE) of plane `at`, whose result the views,
 /// copies and commands that name the plane name. What the other API writes into the plane is
