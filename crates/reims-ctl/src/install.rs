@@ -350,7 +350,10 @@ mod tests {
             &d.join("qemu"),
             "#!/bin/sh\ncase \" $* \" in *\" -smbios type=17,memory_type=26 \"*) exit 0 ;; esac\nexit 1\n",
         );
-        let answers = (smbios_takes_memory_type(&takes), smbios_takes_error_correction(&takes));
+        let answers = (
+            smbios_takes_memory_type(&takes),
+            smbios_takes_error_correction(&takes),
+        );
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(answers, (true, false), "(memory_type, error_correction)");
     }
