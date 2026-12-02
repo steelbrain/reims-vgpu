@@ -167,9 +167,8 @@ fn a_pictures_coded_rows_below_its_crop_are_copied_from_its_scratch() {
     ];
     let coded = ScratchLayout::of(1920, 1088, 8).expect("a scratch");
     assert_eq!((coded.height, coded.chroma_at), (1088, 2048 * 1088));
-    let rows = |fills: [PlaneFill; 2]| {
-        fills.map(|f| (f.bound, f.at, f.plane.rows, f.plane.coded_rows))
-    };
+    let rows =
+        |fills: [PlaneFill; 2]| fills.map(|f| (f.bound, f.at, f.plane.rows, f.plane.coded_rows));
     let fills = plane_copies(coded, (1920, 1080), held).expect("the copies");
     assert_eq!(
         rows(fills),
@@ -474,20 +473,21 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
                 },
                 "the cache's fill",
             );
-            let output = |offset: u64, row_bytes: u64, w: u64, (rows, held): (u64, u64)| OutputPlane {
-                buffer: cache.clone_ref(),
-                offset,
-                bytes_per_row: pitch,
-                row_bytes,
-                width: w,
-                height: rows,
-                rows_held: held,
-                cached: true,
-                host: None,
-                pages: None,
-                cache: None,
-                surface: None,
-            };
+            let output =
+                |offset: u64, row_bytes: u64, w: u64, (rows, held): (u64, u64)| OutputPlane {
+                    buffer: cache.clone_ref(),
+                    offset,
+                    bytes_per_row: pitch,
+                    row_bytes,
+                    width: w,
+                    height: rows,
+                    rows_held: held,
+                    cached: true,
+                    host: None,
+                    pages: None,
+                    cache: None,
+                    surface: None,
+                };
             let luma = output(luma_at, luma_bytes, width, (height, held));
             let chroma = output(
                 chroma_at,

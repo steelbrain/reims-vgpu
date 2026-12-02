@@ -1454,7 +1454,14 @@ fn a_pictures_coded_rows_below_its_crop_are_staged_for_its_caches() {
             },
         ]
     };
-    let at = |args: &[Arg]| (args[1].clone(), args[2].clone(), args[3].clone(), args[4].clone());
+    let at = |args: &[Arg]| {
+        (
+            args[1].clone(),
+            args[2].clone(),
+            args[3].clone(),
+            args[4].clone(),
+        )
+    };
     // The staged chroma plane starts past the luma's 68 rows, on 256 bytes.
     let chroma_at = (68 * 128u64).next_multiple_of(256);
     for (rows, copied) in [(70, 68), (64, 64)] {
@@ -1487,7 +1494,11 @@ fn a_pictures_coded_rows_below_its_crop_are_staged_for_its_caches() {
     let staged = bytes(stage.buffer.as_ref().unwrap());
     assert!(staged[..68 * 128].iter().all(|&x| x == 9));
     let chroma_at = usize::try_from(chroma_at).unwrap();
-    assert!(staged[chroma_at..chroma_at + 34 * 128].iter().all(|&x| x == 9));
+    assert!(
+        staged[chroma_at..chroma_at + 34 * 128]
+            .iter()
+            .all(|&x| x == 9)
+    );
 }
 
 /// A picture short of its planes lands with zeros in the rest of each plane's crop, in the
