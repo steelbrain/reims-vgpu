@@ -87,15 +87,19 @@
 //!   stream of the range extensions decodes where the driver's decoder of its chroma format and
 //!   depth takes it (`declines_range_extensions`, from the driver's own answers: the profile, its
 //!   render-target format, its surfaces' FOURCC and sizes; the VA crate's
-//!   `range_extensions_decoder`), into the guest's two-plane format of the stream
+//!   `range_extensions_decoders`), into the guest's two-plane format of the stream
 //!   (`PixelFormat::of`). Per host surface: P012 (4:2:0 at 12 bits) is read back and copied into
-//!   `tv20`/`tf20` as it is, the two laid out alike; the packed ones are split into the surface's
-//!   two planes, luma and interleaved Cb and Cr: YUY2 into `422v`/`422f`, Y210 into `x422`/`xf22`,
-//!   Y212 into `tv22`/`tf22`, Y410 into `x444`/`xf44` (its 10-bit fields moved to the top of 16
-//!   bits), Y412 into `tv44`/`tf44`, and XYUV into `444v`/`444f`, on Linux by the runtime device's
-//!   GPU where the import check passed XYUV (`xyuv`). The rest are read back and split by the
-//!   CPU, each picture counted (`video-pictures-cpu-converted`). Every other stream that is not
-//!   4:2:0 Main or Main 10 is refused at its session's start, naming why.
+//!   `tv20`/`tf20` as it is, the two laid out alike, and so is P012 of a 10-bit stream into
+//!   `x420`/`xf20`, where the driver's Main 12 decoder makes those streams' surfaces in P012
+//!   alone, as iHD's does; P012 of an 8-bit stream is read back and narrowed by the CPU into
+//!   `420v`/`420f`, each sample's top byte, each picture counted; the packed ones are split into
+//!   the surface's two planes, luma and interleaved Cb and Cr: YUY2 into `422v`/`422f`, Y210
+//!   into `x422`/`xf22`, Y212 into `tv22`/`tf22`, Y410 into `x444`/`xf44` (its 10-bit fields
+//!   moved to the top of 16 bits), Y412 into `tv44`/`tf44`, and XYUV into `444v`/`444f`, on Linux
+//!   by the runtime device's GPU where the import check passed XYUV (`xyuv`). The rest are read
+//!   back and split by the CPU, each picture counted (`video-pictures-cpu-converted`). Every
+//!   other stream that is not 4:2:0 Main or Main 10 is refused at its session's start, naming
+//!   why.
 //!   VP9 decodes there alone (`Vp9Decoder`, each sample a frame or a superframe whole): profile 0
 //!   and profile 2 at 10 bits where the driver lists them, landing as H.264's and HEVC's 4:2:0
 //!   pictures do; and profile 2 at 12 bits and profiles 1 and 3, 4:2:2 and 4:4:4 at their depths,
@@ -152,7 +156,7 @@ use reims_vgpu_video::vaapi::{
     TargetCodec, TargetFor, VideoEncoder, Vp9Decoder, encoder_support,
 };
 use reims_vgpu_video::vaapi::{
-    Fourcc, SurfaceCapabilities, range_extensions_decoder, rt_format_names, vp9_decoder,
+    Fourcc, SurfaceCapabilities, range_extensions_decoders, rt_format_names, vp9_decoder,
 };
 #[cfg(unix)]
 use reims_vgpu_video::vaapi::{TARGET_ALIGNMENT, TargetChecks, TargetPlane, TargetShape};
@@ -783,17 +787,25 @@ fn sizes_of(config: &ConfigCapabilities, surfaces: Option<&SurfaceCapabilities>)
 
 /// Why the driver decodes none of an HEVC range extensions `stream`'s pictures into the surfaces
 /// the VA crate's decoder lands them from, `None` where it decodes them: on the decoder among
-/// `configs` of the profile of the stream's chroma format and depth (`range_extensions_decoder`),
+/// `configs` of the profile of the stream's chroma format and depth (`range_extensions_decoders`),
 /// of its render targets and its surfaces' FOURCC, within its sizes.
 fn declines_range_extensions(configs: &[ConfigCapabilities], stream: &Stream) -> Option<String> {
     let (chroma, bits) = (stream.chroma_format_idc, stream.luma_bits);
-    let Some((profile, rt_format, fourcc)) = range_extensions_decoder(chroma, bits) else {
+    let decoders = range_extensions_decoders(chroma, bits);
+    let Some(&first) = decoders.first() else {
         return Some(format!(
             "{NAME} decodes HEVC's range extensions of 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 \
              bits, not chroma_format_idc {chroma} at {bits}"
         ));
     };
-    declines_on(configs, (profile, rt_format, fourcc), "HEVC", stream)
+    // The decoder takes the first of them whose surfaces the driver lists: P012 for a 4:2:0
+    // stream of 8 or 10 bits where Main 12 makes no NV12 or P010 surfaces.
+    let mut why = declines_on(configs, first, "HEVC", stream)?;
+    for &decoder in &decoders[1..] {
+        let next = declines_on(configs, decoder, "HEVC", stream)?;
+        why = format!("{why}; {next}");
+    }
+    Some(why)
 }
 
 /// Why VA-API's decoders take none of a VP9 `stream`'s pictures, `None` where they take them.
@@ -1819,6 +1831,9 @@ impl<P: Platform> VaGuestDecoder<P> {
             reims_vgpu_vulkan::answer::count_kind(CONVERTED_CODE);
         } else {
             back.copy_into(y, uv).map_err(video_error)?;
+            if frame.copy_converts() {
+                reims_vgpu_vulkan::answer::count_kind(CONVERTED_CODE);
+            }
         }
         drop(view);
         Ok(true)

@@ -728,6 +728,7 @@ pub(crate) struct ContextShape {
     profile: Profile,
     attribs: Vec<(ffi::VAConfigAttribType, u32)>,
     format: SurfaceFormat,
+    bits: u8,
     width: u32,
     height: u32,
     references: u32,
@@ -812,14 +813,15 @@ impl Context {
     }
 
     /// A decoder's context, on a config of `profile`, the entrypoint `VLD` and `attribs`, and
-    /// the pool of surfaces of `format`, `width` by `height`, that its decoder decodes into. The
+    /// the pool of surfaces of `format`, holding samples of `bits` (`SurfacePool::new_of_depth`),
+    /// `width` by `height`, that its decoder decodes into. The
     /// pool makes no surface until a picture needs one (`SurfacePool::get`), so the context has
     /// no render targets, and a decoder whose every picture is decoded into a target over the
     /// caller's memory makes no surface at all. On Windows the context is kept on drop, with its
     /// config and its pool, while another context lives or a decoder cache's idle epoch holds it
     /// (`Display::cache_decoders`), and taken back, with them, by a decoder of its shape
     /// (`ContextShape`): the same profile and attributes, the
-    /// same format and size, and the same `references`, the count the picture parameters carry
+    /// same format, depth and size, and the same `references`, the count the picture parameters carry
     /// that the driver sizes its decoder by (H.264's `num_ref_frames`, HEVC's
     /// `sps_max_dec_pic_buffering_minus1`). So beside a live context a decoder of a shape kept
     /// makes no config, pool or context, and one let go destroys none
@@ -842,7 +844,7 @@ impl Context {
         display: &Display,
         profile: Profile,
         attribs: &mut [ffi::VAConfigAttrib],
-        format: SurfaceFormat,
+        (format, bits): (SurfaceFormat, u8),
         (width, height): (u32, u32),
         references: u32,
     ) -> Result<(Self, SurfacePool), Error> {
@@ -851,6 +853,7 @@ impl Context {
             profile,
             attribs: attribs.iter().map(|a| (a.type_, a.value)).collect(),
             format,
+            bits,
             width,
             height,
             references,
@@ -870,7 +873,8 @@ impl Context {
         #[cfg(unix)]
         let _ = references;
         let config = Config::new(display, profile, Entrypoint::VLD, attribs)?;
-        let pool = SurfacePool::new(display, format, width, height, made_with_context())?;
+        let pool =
+            SurfacePool::new_of_depth(display, format, bits, width, height, made_with_context())?;
         let mut targets = pool.ids();
         #[cfg_attr(unix, allow(unused_mut))]
         let mut context = Self::new(display, config, width, height, &mut targets)?;

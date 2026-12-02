@@ -297,7 +297,7 @@ impl Accelerator for VaH264 {
             &self.display,
             profile,
             &mut attribs,
-            SurfaceFormat::Nv12,
+            (SurfaceFormat::Nv12, 8),
             (width, height),
             references,
         )?;

@@ -202,6 +202,9 @@ pub(crate) struct SurfacePool {
 struct PoolInner {
     display: Display,
     format: SurfaceFormat,
+    /// The bits of the samples its surfaces hold: `format`'s depth, or fewer where a stream of
+    /// fewer bits decodes into surfaces of a wider format ([`SurfacePool::new_of_depth`]).
+    bits: u8,
     width: u32,
     height: u32,
     state: Mutex<PoolState>,
@@ -300,9 +303,24 @@ impl SurfacePool {
         height: u32,
         count: usize,
     ) -> Result<Self, Error> {
+        Self::new_of_depth(display, format, format.bit_depth(), width, height, count)
+    }
+
+    /// [`Self::new`], its surfaces holding samples of `bits`, at most `format`'s depth, each at
+    /// the top of the format's: HEVC Main 12's P012 surfaces holding a stream of 8 or 10 bits,
+    /// where the driver's decoder makes those streams' render targets in P012 alone.
+    pub(crate) fn new_of_depth(
+        display: &Display,
+        format: SurfaceFormat,
+        bits: u8,
+        width: u32,
+        height: u32,
+        count: usize,
+    ) -> Result<Self, Error> {
         let inner = Arc::new(PoolInner {
             display: display.clone_ref(),
             format,
+            bits: bits.min(format.bit_depth()),
             width,
             height,
             state: Mutex::new(PoolState::default()),
@@ -892,6 +910,12 @@ impl Surface {
     /// What the surface holds.
     pub(crate) fn format(&self) -> SurfaceFormat {
         self.pool.format
+    }
+
+    /// The bits of the samples it holds, at the top of its format's: its format's depth, or
+    /// fewer for a pool of a stream of fewer bits ([`SurfacePool::new_of_depth`]).
+    pub(crate) fn bits(&self) -> u8 {
+        self.pool.bits
     }
 
     /// Its width and height: its pool's, the decoded (coded) picture's.

@@ -58,7 +58,7 @@ mod tests {
             &display,
             Profile::H264_HIGH,
             &mut [],
-            SurfaceFormat::Nv12,
+            (SurfaceFormat::Nv12, 8),
             (128, 128),
             1,
         )

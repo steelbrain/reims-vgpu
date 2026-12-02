@@ -300,7 +300,7 @@ impl Accelerator for VaVp9 {
             &self.display,
             profile,
             &mut attribs,
-            surfaces,
+            (surfaces, surfaces.bit_depth()),
             (format.width, format.height),
             references,
         )?;

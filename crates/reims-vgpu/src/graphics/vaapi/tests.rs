@@ -186,9 +186,11 @@ fn a_profile_whose_config_decodes_none_of_its_formats_is_left_out() {
 
 /// An HEVC range extensions stream decodes where the driver's decoder of its chroma format and
 /// depth writes that decoder's surfaces of the stream's render targets at its size, as iHD's
-/// answers on an Iris Xe (Main 4:4:4's AYUV and XYUV, Main 12's P012 and P016, Main 4:2:2 10's
-/// YUY2 and Y210 of 4:2:2 and 4:2:2 10-bit render targets, Main 4:4:4 12's Y412, each up to
-/// 16384x16384; potluck job m3-max-77223), and is declined, naming why, everywhere else
+/// answers on an Iris Xe (Main 4:4:4's AYUV and XYUV, Main 12's P012 and P016 of 4:2:0 render
+/// targets at 8, 10 and 12 bits, Main 4:2:2 10's YUY2 and Y210 of 4:2:2 and 4:2:2 10-bit render
+/// targets, Main 4:4:4 12's Y412, each up to 16384x16384; potluck jobs m3-max-77223 and
+/// m3-max-78771): a 4:2:0 stream of 8 or 10 bits on Main 12's P012 there, its NV12 or P010 not
+/// listed. It is declined, naming why, everywhere else
 #[test]
 fn an_hevc_range_extensions_stream_decodes_on_its_profiles_decoder_of_its_surfaces_alone() {
     use reims_vgpu_video::paravirt::Codec as StreamCodec;
@@ -219,7 +221,7 @@ fn an_hevc_range_extensions_stream_decodes_on_its_profiles_decoder_of_its_surfac
         iris(
             Profile::HEVC_MAIN12,
             vec![Fourcc::P012, named(b"P016")],
-            0x0000_1000,
+            0x0000_1111,
         ),
         iris(
             Profile::HEVC_MAIN422_10,
@@ -232,6 +234,8 @@ fn an_hevc_range_extensions_stream_decodes_on_its_profiles_decoder_of_its_surfac
         stream(3, 8, 1920, 1080),
         stream(3, 8, 16384, 16),
         stream(1, 12, 1920, 1080),
+        stream(1, 10, 1920, 1080),
+        stream(1, 8, 1366, 766),
         stream(2, 8, 1920, 1080),
         stream(2, 10, 1920, 1080),
         stream(3, 12, 1920, 1080),
@@ -246,10 +250,6 @@ fn an_hevc_range_extensions_stream_decodes_on_its_profiles_decoder_of_its_surfac
         (
             stream(3, 10, 1920, 1080),
             "VA-API: the driver has no HEVCMain444_10 decoder",
-        ),
-        (
-            stream(1, 10, 1920, 1080),
-            "VA-API: the driver's HEVCMain12 decoder has no YUV420_10 render targets",
         ),
         (
             stream(3, 14, 1920, 1080),
@@ -279,6 +279,23 @@ fn an_hevc_range_extensions_stream_decodes_on_its_profiles_decoder_of_its_surfac
     assert_eq!(
         declines_range_extensions(&packed_alone, &stream(3, 8, 1920, 1080)).as_deref(),
         Some("VA-API's HEVCMain444 decoder writes [AYUV], not XYUV")
+    );
+    let p016_alone = [iris(
+        Profile::HEVC_MAIN12,
+        vec![named(b"P016")],
+        0x0000_1111,
+    )];
+    assert_eq!(
+        declines_range_extensions(&p016_alone, &stream(1, 10, 1920, 1080)).as_deref(),
+        Some(
+            "VA-API's HEVCMain12 decoder writes [P016], not P010; VA-API's HEVCMain12 decoder \
+             writes [P016], not P012"
+        )
+    );
+    let twelve_alone = [iris(Profile::HEVC_MAIN12, vec![Fourcc::P012], 0x0000_1000)];
+    assert_eq!(
+        declines_range_extensions(&twelve_alone, &stream(1, 8, 1920, 1080)),
+        None
     );
     let no_4_4_4 = [iris(Profile::HEVC_MAIN444, vec![Fourcc::XYUV], RT_YUV420)];
     assert_eq!(
