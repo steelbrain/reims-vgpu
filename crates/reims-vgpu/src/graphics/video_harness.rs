@@ -5,7 +5,9 @@
 //!
 //! - **Its streams** are our own ([`Stream`]): libvpx's VP9 profile 0 stream of ffmpeg's
 //!   `testsrc2`, with each frame's MD5 over its NV12 planes as `vpxdec` decodes it, which the
-//!   video crate's VP9 tests read too. Never a guest's.
+//!   video crate's VP9 tests read too; and, for a Mac host's arm, which decodes no VP9, x264's
+//!   H.264 High stream of the same source, with each frame's MD5 as ffmpeg decodes it
+//!   ([`Stream::h264_high`]). Never a guest's.
 //! - **What it records** ([`Record`]): each message the guest sends the session and each the
 //!   session sends the guest (kind, frame, status, buffer, the surfaces lent and let go of
 //!   (`rels`)), at its time on the run's clock; each point a delay was asked at ([`Hit`]); and
@@ -21,12 +23,15 @@
 //!   ([`Schedule::seeded`]), or from `RVG_VIDEO_SEED` alone where it is set, read only here; a
 //!   failure prints `RVG_VIDEO_SEED=<seed>` and the schedule, which replays the same delays at
 //!   the same calls.
-//! - **Two legs**: on a card ([`card`], `#[ignore]`d, a VA-API or NVIDIA host's), the real arm on
-//!   the rt platform, its device the run's clock; and with none ([`fake`], in the default suite),
+//! - **Two legs**: on a card ([`card`], `#[ignore]`d, a VA-API or NVIDIA host's; `card_vt`, a
+//!   Mac host's, VideoToolbox's arm), the real arm on the rt platform, its device the run's
+//!   clock; and with none ([`fake`], in the default suite),
 //!   the fake platform and a fake arm on the platform's virtual clock, where a delay of seconds
 //!   is a step of the clock. Each point has a seeded test on the fake leg.
 
 use std::fmt::Write as _;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc;
@@ -47,9 +52,13 @@ use reims_vgpu_video::video_delay::{self, Hit, Point, Schedule};
 use reims_vgpu_video_conformance::md5::Md5;
 
 use super::GuestSurface;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::decode::surface_pages::costs::{RAM, Ram};
 
 #[cfg(target_os = "linux")]
 mod card;
+#[cfg(target_os = "macos")]
+mod card_vt;
 mod fake;
 
 /// How long, in real time, the guest waits for each message of the host's before the run fails:
@@ -84,12 +93,24 @@ const VP9P0_IVF: &[u8] = include_bytes!("../../../reims-vgpu-video/src/codec/vp9
 /// Its frames' MD5s over their NV12 planes as `vpxdec` decodes them, one a line.
 const VP9P0_MD5: &str = include_str!("../../../reims-vgpu-video/src/codec/vp9/tests/vp9p0.md5");
 
+/// x264's H.264 High stream: 640x360, 30 frames of ffmpeg's `testsrc2`, one IDR picture and no B
+/// slices, so its decode order is its output order, in Annex B (ffmpeg 9.0.2's libx264, x264
+/// core 165 r3222: `-profile:v high -pix_fmt yuv420p -crf 23`, `bframes=0:keyint=30`).
+#[cfg(target_os = "macos")]
+const H264_HIGH: &[u8] = include_bytes!("video_harness/streams/high-640x360.264");
+/// Each picture's MD5 of [`H264_HIGH`], over its NV12 planes as ffmpeg's decoder writes them
+/// (`-pix_fmt nv12 -f framemd5`), in decode order.
+#[cfg(target_os = "macos")]
+const H264_HIGH_MD5: &str = include_str!("video_harness/streams/high-640x360.md5");
+
 /// A stream the harness plays: our own, never a guest's.
 pub(super) struct Stream {
     pub(super) name: &'static str,
+    /// Its codec, which names its format description and its record's box.
+    codec: Codec,
     pub(super) width: u32,
     pub(super) height: u32,
-    /// Its `vpcC`.
+    /// Its configuration record: VP9's `vpcC`, H.264's `avcC`.
     record: Vec<u8>,
     pub(super) samples: Vec<Vec<u8>>,
     /// Each picture's MD5 over its NV12 planes (luma rows, then chroma rows, each row's samples
@@ -105,10 +126,35 @@ impl Stream {
         assert_eq!(samples.len(), md5s.len(), "a picture of each sample");
         Stream {
             name: "vp9p0 (libvpx, testsrc2, 640x360)",
+            codec: Codec::Vp9,
             width: 640,
             height: 360,
             // Profile 0, level 3.1, 8 bits, 4:2:0 colocated, video range, BT.709.
             record: vec![1, 0, 0, 0, 0, 31, 0x82, 1, 1, 1, 0, 0],
+            samples,
+            md5s,
+        }
+    }
+
+    /// [`H264_HIGH`], its MD5s [`H264_HIGH_MD5`]'s: its `avcC` of its parameter sets, and each
+    /// access unit's NAL units but those, each behind a four-byte length, as a sample carries
+    /// them.
+    #[cfg(target_os = "macos")]
+    pub(super) fn h264_high() -> Stream {
+        use reims_vgpu_video::codec::encode::{Codec as Encoded, record::Record};
+        use reims_vgpu_video::codec::h264::nal::access_units;
+        let mut record = Record::of_annex_b(Encoded::H264, H264_HIGH).expect("its parameter sets");
+        let samples: Vec<Vec<u8>> = (access_units(H264_HIGH).into_iter())
+            .map(|unit| record.sample_data(unit, false).expect("a sample"))
+            .collect();
+        let md5s: Vec<String> = H264_HIGH_MD5.lines().map(str::to_owned).collect();
+        assert_eq!(samples.len(), md5s.len(), "a picture of each sample");
+        Stream {
+            name: "high-640x360 (x264, testsrc2, 640x360)",
+            codec: Codec::H264,
+            width: 640,
+            height: 360,
+            record: record.current().to_vec(),
             samples,
             md5s,
         }
@@ -124,8 +170,12 @@ impl Stream {
 
     /// Its format description, as a guest's VideoToolbox writes one.
     fn description(&self) -> Vec<u8> {
+        let (name, record_box): (&[u8], &[u8; 4]) = match self.codec {
+            Codec::H264 => (b"\x05H.264", b"avcC"),
+            _ => (b"\x03VP9", b"vpcC"),
+        };
         let mut bytes = vec![0, 0, 0, 0];
-        bytes.extend_from_slice(b"vp09");
+        bytes.extend_from_slice(&self.codec.fourcc().to_be_bytes());
         bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0xff, 0xff]);
         bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
         bytes.extend_from_slice(&[0, 0, 2, 0, 0, 0, 2, 0]);
@@ -133,12 +183,12 @@ impl Stream {
         bytes.extend_from_slice(&(self.height as u16).to_be_bytes());
         bytes.extend_from_slice(&[0, 0x48, 0, 0, 0, 0x48, 0, 0]);
         bytes.extend_from_slice(&[0, 0, 0, 0, 0, 1]);
-        let mut name = [0; 32];
-        name[..4].copy_from_slice(b"\x03VP9");
-        bytes.extend_from_slice(&name);
+        let mut compressor = [0; 32];
+        compressor[..name.len()].copy_from_slice(name);
+        bytes.extend_from_slice(&compressor);
         bytes.extend_from_slice(&[0, 24, 0xff, 0xff]);
         bytes.extend_from_slice(&(self.record.len() as u32 + 8).to_be_bytes());
-        bytes.extend_from_slice(b"vpcC");
+        bytes.extend_from_slice(record_box);
         bytes.extend_from_slice(&self.record);
         bytes.extend_from_slice(&[0, 0, 0, 0]);
         let size = bytes.len() as u32;
@@ -222,6 +272,37 @@ pub(super) trait GuestBytes {
     fn fill(&self, pa: u64, len: usize, byte: u8);
 }
 
+/// A card leg's guest RAM, read and written through its mapping.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) struct CardBytes(pub(super) Rc<Ram>);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl CardBytes {
+    /// The `len` bytes at guest-physical `pa`, in the RAM's mapping.
+    fn at(&self, pa: u64, len: usize) -> *mut u8 {
+        let offset = pa.checked_sub(RAM).expect("an address of the RAM");
+        assert!(offset + len as u64 <= RAM_BYTES, "bytes of the RAM");
+        // SAFETY: inside the RAM's mapping, as checked above.
+        unsafe { self.0.at.add(offset as usize) }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl GuestBytes for CardBytes {
+    fn read(&self, pa: u64, len: usize) -> Vec<u8> {
+        let mut bytes = vec![0; len];
+        // SAFETY: `len` bytes of the RAM's mapping, which `self.0` keeps mapped; a device may
+        // write them meanwhile, as a guest's own read may see.
+        unsafe { std::ptr::copy_nonoverlapping(self.at(pa, len), bytes.as_mut_ptr(), len) };
+        bytes
+    }
+
+    fn fill(&self, pa: u64, len: usize, byte: u8) {
+        // SAFETY: as above.
+        unsafe { std::ptr::write_bytes(self.at(pa, len), byte, len) };
+    }
+}
+
 /// What a leg gives a run: the host its session opens on, the run's clock, a step of that clock
 /// while the guest waits, and the guest's RAM, whose first [`RAM_BYTES`] from `ram` hold the
 /// surfaces.
@@ -243,15 +324,22 @@ pub(super) struct Rig {
     pub(super) leg: String,
 }
 
-/// The host of a rig: VP9 profile 0 the one decoder its list names, the sessions on `backend`.
+/// The host of a rig: one decoder of `codec` its list names, the profile and level of the
+/// harness's stream of it (H.264 High (100) to level 5.2, VP9 profile 0 to level 6.2), the
+/// sessions on `backend`.
 pub(super) fn host_of(
+    codec: Codec,
     backend: Arc<dyn reims_vgpu_video::paravirt::Backend>,
     runtime: Arc<dyn Runtime>,
 ) -> Host {
+    let (profiles, max_level) = match codec {
+        Codec::H264 => (vec![100], 52),
+        _ => (vec![0], 62),
+    };
     let decoders = vec![Decoder {
-        codec: Codec::Vp9,
-        profiles: vec![0],
-        max_level: 62,
+        codec,
+        profiles,
+        max_level,
     }];
     Host::with_backend(decoders, backend, runtime)
 }
@@ -547,7 +635,10 @@ impl<'a> Guest<'a> {
             1,
             Vec::new(),
             |m| {
-                m.s32(names::CODEC, i32::from_be_bytes(*b"vp09"));
+                m.s32(
+                    names::CODEC,
+                    i32::from_be_bytes(stream.codec.fourcc().to_be_bytes()),
+                );
                 m.u32(names::VERSION, 6);
             },
         );

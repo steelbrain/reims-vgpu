@@ -23,6 +23,7 @@ use reims_vgpu_video::core::device_memory::HostView;
 use reims_vgpu_video::core::device_wait::{DEVICE_WAIT, Lingering, Unfinished, poll_until};
 use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::core::surfaces::SurfaceLayout;
+use reims_vgpu_video::paravirt::Codec;
 use reims_vgpu_video::video_delay::{self, Delay, Point, Schedule};
 use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
 use reims_vgpu_vulkan::core::memory::map::MemoryMap;
@@ -242,7 +243,7 @@ fn rig() -> (Rig, Box<dyn Any>) {
         runtime: Arc::clone(&runtime),
     });
     let backend = VtBackend::new(video, dec.lent_views(), p.device(), Arc::clone(&runtime));
-    let host = host_of(Arc::new(backend), Arc::clone(&runtime));
+    let host = host_of(Codec::Vp9, Arc::new(backend), Arc::clone(&runtime));
     let clock = Arc::clone(&p);
     let seen = std::cell::Cell::new(0);
     let step = move |horizon| {

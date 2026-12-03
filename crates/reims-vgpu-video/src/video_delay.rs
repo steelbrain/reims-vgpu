@@ -21,12 +21,14 @@ pub use off::{Delay, at};
 pub use on::{Delay, Hit, Installed, Schedule, at, install};
 
 /// A named point where a schedule may delay the work in hand. Each is a class: every site of its
-/// kind, in each hardware arm (VA-API's and NVDEC's) and each session.
+/// kind, in each hardware arm (VA-API's, NVDEC's and VideoToolbox's) and each session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Point {
     /// The wait for the hardware's write into memory the guest reads: VA-API's video processing
     /// into an import of a guest buffer or a device cache, NVDEC's copies into registered guest
-    /// pages or a device cache. The device's work is answered done only once the delay has
+    /// pages or a device cache, the device's GPU copy of a Mac host's VideoToolbox picture into a
+    /// lent surface's pages (reims-vgpu's `graphics::videotoolbox`, whose wait has no deadline,
+    /// so a delay only holds it longer). The device's work is answered done only once the delay has
     /// passed since the arm began the write, by the arm's own wait and by the question
     /// `Lingering` asks of the work kept past its deadline alike, as a device that is that slow
     /// answers.

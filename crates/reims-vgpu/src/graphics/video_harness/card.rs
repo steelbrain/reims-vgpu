@@ -15,48 +15,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reims_vgpu_graphics::region::Region;
+use reims_vgpu_video::paravirt::Codec;
 use reims_vgpu_video::video_delay::{Point, Schedule};
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::memory::map::MemoryMap as CoreMemoryMap;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform as _};
 
 use super::super::decode::GraphicsDecoder;
-use super::super::decode::surface_pages::costs::{RAM, Ram, guest_ram};
+use super::super::decode::surface_pages::costs::{RAM, guest_ram};
 use super::super::video_choice::tested_gpu::{Arm, check_rt};
 use super::super::vt::VtBackend;
 use super::{
-    GuestBytes, RAM_BYTES, Rig, Run, Stream, Verdict, failed_decodes_said_once_a_kind, host_of,
-    run, seeds,
+    CardBytes, RAM_BYTES, Rig, Run, Stream, Verdict, failed_decodes_said_once_a_kind, host_of, run,
+    seeds,
 };
 use crate::platform::ApiPlatform as _;
-
-/// The card leg's guest RAM, read and written through its mapping.
-struct CardBytes(Rc<Ram>);
-
-impl CardBytes {
-    /// The `len` bytes at guest-physical `pa`, in the RAM's mapping.
-    fn at(&self, pa: u64, len: usize) -> *mut u8 {
-        let offset = pa.checked_sub(RAM).expect("an address of the RAM");
-        assert!(offset + len as u64 <= RAM_BYTES, "bytes of the RAM");
-        // SAFETY: inside the RAM's mapping, as checked above.
-        unsafe { self.0.at.add(offset as usize) }
-    }
-}
-
-impl GuestBytes for CardBytes {
-    fn read(&self, pa: u64, len: usize) -> Vec<u8> {
-        let mut bytes = vec![0; len];
-        // SAFETY: `len` bytes of the RAM's mapping, which `self.0` keeps mapped; a device may
-        // write them meanwhile, as a guest's own read may see.
-        unsafe { std::ptr::copy_nonoverlapping(self.at(pa, len), bytes.as_mut_ptr(), len) };
-        bytes
-    }
-
-    fn fill(&self, pa: u64, len: usize, byte: u8) {
-        // SAFETY: as above.
-        unsafe { std::ptr::write_bytes(self.at(pa, len), byte, len) };
-    }
-}
 
 /// A rig on the rt platform's device and `arm`, and what it keeps alive; the test fails where
 /// the rt device's GPU runs no `arm`, as [`check_rt`] says.
@@ -92,7 +65,7 @@ fn rig(arm: Arm) -> (Rig, Box<dyn Any>) {
         device.clone_ref(),
         Arc::clone(&runtime),
     );
-    let host = host_of(Arc::new(backend), Arc::clone(&runtime));
+    let host = host_of(Codec::Vp9, Arc::new(backend), Arc::clone(&runtime));
     let name = &device.facts().name;
     let rig = Rig {
         host,

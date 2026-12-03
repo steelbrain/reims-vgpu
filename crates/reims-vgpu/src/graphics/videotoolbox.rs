@@ -668,7 +668,10 @@ enum Uncopied {
     Failed(String),
 }
 
-/// Copies `copies` from `source` into `destination` on `queue`, and waits for the copy.
+/// Copies `copies` from `source` into `destination` on `queue`, and waits for the copy: a test's
+/// slow device holds it done until its delay has passed since the commit
+/// ([`Point::WriteWait`](reims_vgpu_video::video_delay::Point::WriteWait)), none in any other
+/// build.
 fn gpu_copy<P: Platform>(
     queue: &P::CommandQueue,
     source: &P::Buffer,
@@ -710,8 +713,10 @@ fn gpu_copy<P: Platform>(
         .go_on();
     cb.commit(OnFault::Return)
         .map_err(|r| Uncopied::Declined(fault("its commit", r)))?;
+    let delay = reims_vgpu_video::video_delay::at(reims_vgpu_video::video_delay::Point::WriteWait);
     (cb.wait_until_completed(OnFault::Return))
         .map_err(|r| Uncopied::Failed(fault("its wait", r)))?;
+    delay.wait();
     if cb.status() != CommandBufferStatus::COMPLETED {
         let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
         return Err(Uncopied::Failed(format!(
