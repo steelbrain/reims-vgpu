@@ -5349,6 +5349,10 @@ impl paravirt::Link for GuestLink {
         }
         sent
     }
+
+    fn count(&self, code: &'static str) {
+        reims_vgpu_vulkan::answer::count_kind(code);
+    }
 }
 
 /// The lends of the guest's surfaces that `VT_MESSAGE`s gave the host, counted in the degradation

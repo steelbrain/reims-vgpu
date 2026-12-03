@@ -51,6 +51,12 @@ pub trait LentSurface: Send + Sync + std::fmt::Debug {
 pub trait Link: Send + Sync {
     /// Sends `message`, a `vtpv` message or a `rels` box; false where it was not sent.
     fn send(&self, message: &[u8]) -> bool;
+
+    /// Counts one more of the degradation of code `code` a session met (`super::MESSAGE_UNREAD`,
+    /// `super::ENCODER_PROPERTY_REFUSED`), in the device's degradation counts
+    /// (docs/conventions.md, "Each degradation is logged once per boot, then counted"). Nothing
+    /// by default.
+    fn count(&self, _code: &'static str) {}
 }
 
 /// The `rels` box that tells the guest the host holds these surfaces no longer: a big-endian size
@@ -129,6 +135,14 @@ impl Shared {
         }
         let link = self.link.lock().clone();
         link.is_some_and(|link| link.send(message))
+    }
+
+    /// Counts one more of `code` on the last link, where there is one ([`Link::count`]).
+    pub(crate) fn count(&self, code: &'static str) {
+        let link = self.link.lock().clone();
+        if let Some(link) = link {
+            link.count(code);
+        }
     }
 
     /// Ends the session's exchange with the guest, as the device's reset does: nothing more is

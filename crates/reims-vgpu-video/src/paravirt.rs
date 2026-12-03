@@ -72,3 +72,13 @@ impl WireError {
         }
     }
 }
+
+/// The code a session counts each message of the guest's it cannot read under ([`Link::count`]),
+/// its line logged once a boot for each kind of [`WireError`]: the message is carried out no
+/// further.
+pub const MESSAGE_UNREAD: &str = "vt-message-unread";
+
+/// The code an encoder session counts each property set under that its running encoder cannot
+/// take ([`Link::count`]), its line logged once a boot for each property: the set is answered
+/// the encoder's status, and the property keeps its earlier value.
+pub const ENCODER_PROPERTY_REFUSED: &str = "vt-encoder-property-refused";

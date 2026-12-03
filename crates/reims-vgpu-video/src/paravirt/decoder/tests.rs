@@ -35,11 +35,19 @@ fn avcc(sps: &[u8], length_size: u8) -> Vec<u8> {
     record
 }
 
-struct FakeLink(Mutex<mpsc::Sender<Vec<u8>>>);
+/// A link that sends to the test, and keeps the codes the session counted on it.
+struct FakeLink(Mutex<mpsc::Sender<Vec<u8>>>, Counted);
+
+/// The codes a session counted on its link, in order.
+type Counted = Arc<Mutex<Vec<&'static str>>>;
 
 impl Link for FakeLink {
     fn send(&self, message: &[u8]) -> bool {
         self.0.lock().send(message.to_vec()).is_ok()
+    }
+
+    fn count(&self, code: &'static str) {
+        self.1.lock().push(code);
     }
 }
 
@@ -237,6 +245,8 @@ struct Guest {
     dropped: Arc<AtomicUsize>,
     /// The session's codec, as its descriptions name it.
     codec: [u8; 4],
+    /// The codes the session counted on its link.
+    counted: Counted,
 }
 
 impl Guest {
@@ -332,9 +342,10 @@ impl Guest {
             max_level,
         }];
         let (sender, sent) = mpsc::channel();
+        let counted = Counted::default();
         let guest = Self {
             host: Host::with_backend(decoders, backend, StdRuntime::shared()),
-            link: Arc::new(FakeLink(Mutex::new(sender))),
+            link: Arc::new(FakeLink(Mutex::new(sender), Arc::clone(&counted))),
             sent,
             uuid: GuestUuid([0x5a; 16]),
             calls,
@@ -342,6 +353,7 @@ impl Guest {
             fail_opens,
             dropped,
             codec: fourcc,
+            counted,
         };
         let answer = guest.send(
             b"+dec",
@@ -570,6 +582,22 @@ fn a_start_sends_the_buffer_attributes_then_its_reply() {
         Some(status::VIDEO_DECODER_BAD_DATA),
         "a second start"
     );
+}
+
+/// Each message the session cannot read is counted on its link ([`MESSAGE_UNREAD`]), and carried
+/// out no further: two starts with no format description, before one with it, which starts.
+#[test]
+fn each_message_the_session_cannot_read_is_counted_on_its_link() {
+    let guest = Guest::new(Ok(Decoded::Landed));
+    for _ in 0..2 {
+        let flags = MessageFlags::GUEST_EXPECTS_REPLY;
+        guest.send(b"dsta", flags, 2, Vec::new(), |_| {});
+    }
+    guest.start(&avcc(&SPS, 4));
+    guest.next_of(b"Dpba");
+    let (_, reply) = guest.next_of(b"dsta");
+    assert_eq!(status_of(&reply), Some(0), "the start with its description");
+    assert_eq!(*guest.counted.lock(), [MESSAGE_UNREAD; 2]);
 }
 
 #[test]

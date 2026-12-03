@@ -96,7 +96,6 @@ use crate::codec::vp9::{self, config::VpCodecConfiguration};
 use crate::core::backend::{Chroma, PixelFormat};
 use crate::core::fourcc::FourCc;
 use crate::core::runtime::Runtime;
-use crate::paravirt::WireError;
 use crate::paravirt::host::Codec;
 use crate::paravirt::image_description::{
     AV1_CONFIGURATION, AVC_CONFIGURATION, HEVC_CONFIGURATION, ImageDescription, VP_CONFIGURATION,
@@ -109,6 +108,7 @@ use crate::paravirt::plist::Value;
 use crate::paravirt::sample_buffer::{SampleBuffer, SerializedFormatDescription};
 use crate::paravirt::session::{GuestReply, Job, Late, LentSurface, Link, Session, Shared};
 use crate::paravirt::status::{self, OsStatus};
+use crate::paravirt::{MESSAGE_UNREAD, WireError};
 use crate::video_delay::{self, Point};
 
 /// How long a `Dbuf` waits for the guest's buffer.
@@ -433,7 +433,12 @@ impl Worker {
                 self.handle(&job.bytes, &mut surfaces)
             };
             if let Err(error) = handled {
-                log::warn!("hardware video: a VideoToolbox message the host cannot read: {error}");
+                self.shared.count(MESSAGE_UNREAD);
+                log::warn!(
+                    kind:% = error;
+                    "hardware video: a VideoToolbox message the host cannot read: {error} \
+                     ({MESSAGE_UNREAD}; the rest are counted)"
+                );
             }
             // What a message lent and the session did not keep goes back.
             self.shared.let_go(&surfaces);

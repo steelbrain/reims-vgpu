@@ -23,11 +23,19 @@ const SLICE: [u8; 6] = [0, 0, 0, 2, 0x65, 0x88];
 /// The ID this host's AVC encoder is listed by: Apple's hardware encoder's.
 const LISTED: &str = "com.apple.videotoolbox.videoencoder.ave.avc";
 
-struct FakeLink(Mutex<mpsc::Sender<Vec<u8>>>);
+/// A link that sends to the test, and keeps the codes the session counted on it.
+struct FakeLink(Mutex<mpsc::Sender<Vec<u8>>>, Counted);
+
+/// The codes a session counted on its link, in order.
+type Counted = Arc<Mutex<Vec<&'static str>>>;
 
 impl Link for FakeLink {
     fn send(&self, message: &[u8]) -> bool {
         self.0.lock().send(message.to_vec()).is_ok()
+    }
+
+    fn count(&self, code: &'static str) {
+        self.1.lock().push(code);
     }
 }
 
@@ -222,6 +230,8 @@ struct Guest {
     dropped: Arc<AtomicUsize>,
     /// The codec its `+enc` names.
     codec: [u8; 4],
+    /// The codes the session counted on its link.
+    counted: Counted,
 }
 
 impl Guest {
@@ -268,14 +278,16 @@ impl Guest {
             dropped: Arc::clone(&dropped),
         });
         let (sender, sent) = mpsc::channel();
+        let counted = Counted::default();
         let guest = Self {
             host: Host::default().with_encoders(encoders, backend, StdRuntime::shared()),
-            link: Arc::new(FakeLink(Mutex::new(sender))),
+            link: Arc::new(FakeLink(Mutex::new(sender), Arc::clone(&counted))),
             sent,
             uuid: GuestUuid([0x5e; 16]),
             calls,
             dropped,
             codec,
+            counted,
         };
         assert_eq!(guest.create(Some(listed)), 0, "the create is taken");
         guest
@@ -855,6 +867,36 @@ fn a_set_reaches_the_running_encoder_and_a_refused_one_is_undone() {
         m.property_list(names::PROPERTY_VALUE, Some(&Value::Boolean(false)));
     });
     assert!(guest.quiet(), "the guest's own property gets no reply");
+}
+
+/// Each message the session cannot read is counted on its link ([`MESSAGE_UNREAD`]): two sets
+/// with no key and one whose key is no string. So is each set the running encoder cannot take
+/// ([`ENCODER_PROPERTY_REFUSED`]).
+#[test]
+fn unread_messages_and_refused_sets_are_counted_on_the_link() {
+    let guest = Guest::new(Mode::AtOnce(0), Err(status::PARAMETER));
+    for key in [None, None, Some(Value::Integer(5))] {
+        guest.request(b"eset", 3, Vec::new(), |m| {
+            if let Some(key) = &key {
+                m.property_list(names::PROPERTY_KEY, Some(key));
+            }
+        });
+    }
+    guest.started(64, 48);
+    assert_eq!(*guest.counted.lock(), [MESSAGE_UNREAD; 3]);
+    guest.request(b"eset", 4, Vec::new(), |m| {
+        m.property_list(names::PROPERTY_KEY, Some(&Value::string("AverageBitRate")));
+        m.property_list(names::PROPERTY_VALUE, Some(&Value::Integer(2_000_000)));
+    });
+    let (_, refused) = guest.next_of(b"eset");
+    assert_eq!(status_of(&refused), Some(status::PARAMETER));
+    let want = [
+        MESSAGE_UNREAD,
+        MESSAGE_UNREAD,
+        MESSAGE_UNREAD,
+        ENCODER_PROPERTY_REFUSED,
+    ];
+    assert_eq!(*guest.counted.lock(), want);
 }
 
 #[test]

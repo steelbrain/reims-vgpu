@@ -75,7 +75,7 @@ use crate::paravirt::sample_buffer::{
 };
 use crate::paravirt::session::{Job, LentSurface, Link, Session, Shared};
 use crate::paravirt::status::{self, OsStatus};
-use crate::paravirt::{WireError, names};
+use crate::paravirt::{ENCODER_PROPERTY_REFUSED, MESSAGE_UNREAD, WireError, names};
 
 use self::properties::{PARAVIRTUALIZED, Properties};
 
@@ -270,7 +270,12 @@ impl Worker {
                 self.handle(&job.bytes, &mut surfaces)
             };
             if let Err(error) = handled {
-                log::warn!("hardware video: a VideoToolbox message the host cannot read: {error}");
+                self.shared.count(MESSAGE_UNREAD);
+                log::warn!(
+                    kind:% = error;
+                    "hardware video: a VideoToolbox message the host cannot read: {error} \
+                     ({MESSAGE_UNREAD}; the rest are counted)"
+                );
             }
             // What a message lent and the session did not keep goes back.
             self.shared.let_go(&surfaces);
@@ -418,7 +423,12 @@ impl Worker {
             None => Some(status::PROPERTY_NOT_SUPPORTED),
         };
         if let Some(status) = refused {
-            log::warn!("hardware video: the encoder cannot take {key} now ({status})");
+            self.shared.count(ENCODER_PROPERTY_REFUSED);
+            log::warn!(
+                kind:% = key;
+                "hardware video: the encoder cannot take {key} now ({status}) \
+                 ({ENCODER_PROPERTY_REFUSED}; the rest are counted)"
+            );
             self.properties.restore(earlier);
             return status;
         }
