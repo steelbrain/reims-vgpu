@@ -53,7 +53,7 @@
 //! and the M3, dgpu-oracle.md Q2). The bundle knows the shape alone ([`in_place_shape`], its
 //! `rgfxManagedLiesOverCopy`), so a texture of that shape whose texture over its buffer the
 //! platform refuses, two copies too, reads its CPU copy, as the last synchronize left it; that is
-//! logged.
+//! counted, and logged ([`MANAGED_TEXTURE_TWO_COPIES`]).
 //!
 //! **Where the platform refuses a buffer, or a texture's GPU copy**, the create is refused, as
 //! Metal's answers nil. Metal answers no `Managed` resource nil for want of the GPU's memory alone:
@@ -118,6 +118,16 @@ pub(crate) const MANAGED_AT_COPY_UNKEPT: &str = "managed-at-copy-unkept";
 /// Whether a create counted as [`MANAGED_AT_COPY_UNKEPT`] was logged: its line is logged the
 /// first time alone, the rest counted (docs/conventions.md).
 static AT_COPY_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// The degradation code of an `UPLOADS_WRITTEN` record the host drops, of an object that is no
+/// `Managed` buffer or of bytes past one, its command buffer running on: counted per record
+/// ([`log_upload_dropped`]).
+const UPLOADS_WRITTEN_DROPPED: &str = "uploads-written-dropped";
+
+/// The degradation code of a `Managed` texture of a shape that lies over its CPU copy, on a GPU
+/// that shares the CPU's memory, whose texture over its CPU copy's buffer the platform refused,
+/// so that it is two copies: counted per create ([`log_two_copies_on_unified_memory`]).
+const MANAGED_TEXTURE_TWO_COPIES: &str = "managed-texture-two-copies";
 
 /// `MTLStorageModeManaged`.
 pub(super) const STORAGE_MODE_MANAGED: u64 = 1;
@@ -295,40 +305,39 @@ fn in_place_shape(create: &RgfxManagedTextureCreate) -> bool {
         && d.sample_count <= 1
 }
 
-/// Logs, the first time, an `UPLOADS_WRITTEN` record the host drops: `what` it does wrong.
+/// Counts an `UPLOADS_WRITTEN` record the host drops ([`UPLOADS_WRITTEN_DROPPED`]), and logs it
+/// once a boot for each kind of `what` it does wrong (docs/conventions.md).
 fn log_upload_dropped(w: &RgfxUploadWritten, what: &str) {
-    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        log::warn!(
-            target: "reims_vgpu::graphics",
-            "an UPLOADS_WRITTEN record of object {:#x}, {} bytes, {what}: dropped, and its \
-             command buffer runs (logged once)",
-            w.buffer_obj_id,
-            w.length
-        );
-    }
+    reims_vgpu_vulkan::answer::count_kind(UPLOADS_WRITTEN_DROPPED);
+    log::warn!(
+        target: "reims_vgpu::graphics", kind:% = what;
+        "an UPLOADS_WRITTEN record of object {:#x}, {} bytes, {what}: dropped, and its command \
+         buffer runs ({UPLOADS_WRITTEN_DROPPED}; the rest are counted)",
+        w.buffer_obj_id,
+        w.length
+    );
 }
 
-/// Logs, the first time, a `Managed` texture of a shape that lies over its CPU copy on a GPU that
-/// shares the CPU's memory, whose texture over its CPU copy's buffer the platform refused: it is
-/// two copies, and the guest, which knows the shape alone, reads its CPU copy, which shows the
-/// GPU's writes only after a `synchronizeTexture:` (the module doc).
+/// Counts a `Managed` texture of a shape that lies over its CPU copy on a GPU that shares the
+/// CPU's memory, whose texture over its CPU copy's buffer the platform refused
+/// ([`MANAGED_TEXTURE_TWO_COPIES`]), and logs it once a boot (docs/conventions.md): it is two
+/// copies, and the guest, which knows the shape alone, reads its CPU copy, which shows the GPU's
+/// writes only after a `synchronizeTexture:` (the module doc).
 fn log_two_copies_on_unified_memory(create: &RgfxManagedTextureCreate) {
-    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        let d = &create.desc;
-        log::warn!(
-            target: "reims_vgpu::graphics",
-            "Managed texture {:#x} ({}x{}, {} slices, format {}): the platform made no texture \
-             over its CPU copy on unified memory, so it is two copies, and the guest's getBytes: \
-             of it reads the GPU's writes only after a synchronizeTexture: (logged once)",
-            create.obj_id,
-            d.width,
-            d.height,
-            d.array_length,
-            d.pixel_format
-        );
-    }
+    reims_vgpu_vulkan::answer::count_kind(MANAGED_TEXTURE_TWO_COPIES);
+    let d = &create.desc;
+    log::warn!(
+        target: "reims_vgpu::graphics",
+        "Managed texture {:#x} ({}x{}, {} slices, format {}): the platform made no texture over \
+         its CPU copy on unified memory, so it is two copies, and the guest's getBytes: of it \
+         reads the GPU's writes only after a synchronizeTexture: ({MANAGED_TEXTURE_TWO_COPIES}; \
+         the rest are counted)",
+        create.obj_id,
+        d.width,
+        d.height,
+        d.array_length,
+        d.pixel_format
+    );
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
@@ -705,7 +714,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// by the buffer's commit, at once, as the buffer's own chunks are used by no command buffer
     /// committed before it (the module doc). A buffer whose create the host refused holds
     /// nothing to bring over ([`super::refused`]). A record of an object that is no `Managed`
-    /// buffer, or of bytes past one, is dropped (logged once), and so is one the platform raises
+    /// buffer, or of bytes past one, is dropped (counted), and so is one the platform raises
     /// at (logged), as a range message the host refuses or cannot carry out is, and the buffer
     /// runs, as it would behind such a message, the same whether or not it was answered at its
     /// doorbell before its begin. The records carried out are counted as the buffer's upload
@@ -3101,6 +3110,75 @@ mod tests {
             ["newTextureWithDescriptor:"]
         );
         assert!(r.dec.managed_copy(31).unwrap().cpu.is_some());
+    }
+
+    /// The lines at WARN that `f` writes, the logger's hook set for them.
+    fn warned(f: impl FnOnce()) -> Vec<String> {
+        use reims_vgpu_vulkan::core::logging;
+        use reims_vgpu_vulkan::core::sync::Mutex;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        f();
+        logging::clear_hook();
+        lines.lock().clone()
+    }
+
+    /// Each `UPLOADS_WRITTEN` record the host drops is counted ([`UPLOADS_WRITTEN_DROPPED`]),
+    /// and logged at WARN once a boot for each kind of wrong, the rest at debug: two of no
+    /// `Managed` buffer (a `Shared` buffer's, and no object's) and one past its buffer make two
+    /// lines, and the record carried out none.
+    #[test]
+    fn dropped_upload_records_are_each_counted_and_logged_once_a_kind() {
+        let before = crate::platform::counted(UPLOADS_WRITTEN_DROPPED);
+        let lines = warned(|| {
+            let mut r = rig(false);
+            assert_eq!(r.buffer(10, BLOCKS, 0x1000, MANAGED), Ok(()));
+            assert_eq!(r.buffer(12, BLOCKS + 0x1000, 0x1000, 0), Ok(()));
+            let w = |buffer_obj_id, length| RgfxUploadWritten {
+                buffer_obj_id,
+                length,
+            };
+            let records = [w(12, 0x10), w(10, 0x1001), w(13, 0x10), w(10, 0x10)];
+            r.dec.uploads_written(&records);
+        });
+        let dropped = crate::platform::counted(UPLOADS_WRITTEN_DROPPED) - before;
+        assert_eq!(dropped, 3);
+        let said = (lines.iter())
+            .filter(|line| line.contains("an UPLOADS_WRITTEN record"))
+            .count();
+        assert_eq!(said, 2, "{lines:?}");
+    }
+
+    /// Each `Managed` 2D array on unified memory that the platform makes two copies, as the fake
+    /// does, is counted ([`MANAGED_TEXTURE_TWO_COPIES`]), and logged at WARN once a boot, the
+    /// rest at debug.
+    #[test]
+    fn two_copies_on_unified_memory_are_each_counted_and_logged_once() {
+        let before = crate::platform::counted(MANAGED_TEXTURE_TWO_COPIES);
+        let lines = warned(|| {
+            let mut r = rig(true);
+            let array = RgfxTextureDescriptor {
+                texture_type: 3,
+                array_length: 3,
+                ..rgba(48, 16, 1)
+            };
+            for n in 0..2 {
+                let at = BLOCKS + 0x1_0000 + n * 0x2_0000;
+                assert_eq!(r.buffer(20 + 2 * n, at, 0x1_0000, 0), Ok(()));
+                assert_eq!(r.texture(21 + 2 * n, 20 + 2 * n, array), Ok(()));
+            }
+        });
+        let two_copies = crate::platform::counted(MANAGED_TEXTURE_TWO_COPIES) - before;
+        assert_eq!(two_copies, 2);
+        let said = (lines.iter())
+            .filter(|line| line.contains("so it is two copies"))
+            .count();
+        assert_eq!(said, 1, "{lines:?}");
     }
 
     /// Where the platform refuses a `Managed` buffer, or a texture's GPU copy, on a GPU of its own
