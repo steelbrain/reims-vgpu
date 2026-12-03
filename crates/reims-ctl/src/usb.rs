@@ -742,7 +742,8 @@ mod tests {
     /// refused, saying what the host uses it for and to unmount or eject it first; one whose
     /// disk nothing uses goes through, as does one chosen but not plugged in. Each disk's
     /// `block` entry leads to its device below its USB device's port, as Linux's sysfs does; a
-    /// disk on another bus is on no USB device.
+    /// disk on another bus is on no USB device, and one behind a hub is on its own device, not
+    /// on another device on that hub.
     #[cfg(unix)]
     #[test]
     fn a_usb_device_holding_a_disk_the_host_uses_is_refused() {
@@ -779,6 +780,13 @@ mod tests {
             "8:32",
             "8:33",
         );
+        // Behind a hub at port 2-3: its path passes the hub's port too.
+        disk(
+            "sdd",
+            &format!("{usb}/2-3/2-3.4/2-3.4:1.0/host8/8:0:0:0"),
+            "8:48",
+            "8:49",
+        );
         disk(
             "nvme0n1",
             "pci0000:00/0000:00:1d.0/nvme/nvme0",
@@ -793,7 +801,7 @@ mod tests {
             swaps: vec![],
         };
         let disks = crate::disks::read_disks(&sys, &by_id, &used);
-        assert_eq!(disks.len(), 3, "{disks:?}");
+        assert_eq!(disks.len(), 4, "{disks:?}");
         let device = |port: &str, product: u16| HostDevice {
             vendor: 0x0781,
             product,
@@ -803,7 +811,12 @@ mod tests {
             name: "SanDisk Ultra Fit".into(),
             kinds: vec!["storage"],
         };
-        let devices = [device("2-1", 0x5583), device("2-2", 0x5584)];
+        let devices = [
+            device("2-1", 0x5583),
+            device("2-2", 0x5584),
+            device("2-3.1", 0x5585),
+            device("2-3.4", 0x5586),
+        ];
         let mounted = choice_of(&devices[0], &devices);
         let free = choice_of(&devices[1], &devices);
         let sdb = disks.iter().find(|k| k.kernel == "sdb").unwrap();
@@ -824,12 +837,14 @@ mod tests {
             name: String::new(),
         };
         refuse_in_use(&[&absent], &devices, &sys, &disks).unwrap();
-        // The host's NVMe disk, mounted at /, is on neither.
-        for d in &devices {
+        // The host's NVMe disk, mounted at /, is on none. The disk behind the hub is on the
+        // device at 2-3.4 alone, not on the one beside it at 2-3.1.
+        let want: [&[&str]; 4] = [&["sdb"], &["sdc"], &[], &["sdd"]];
+        for (d, want) in devices.iter().zip(want) {
             let on: Vec<&str> = (disks_on(d, &sys, &disks).iter())
                 .map(|k| k.kernel.as_str())
                 .collect();
-            assert_eq!(on, [if d.port == "2-1" { "sdb" } else { "sdc" }]);
+            assert_eq!(on, want, "{}", d.port);
         }
     }
 
