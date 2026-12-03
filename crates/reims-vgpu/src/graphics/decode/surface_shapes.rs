@@ -3671,6 +3671,177 @@ mod tests {
         assert!(r.dec.surface_caches.surface_targets(OTHER).is_some());
     }
 
+    /// The planes of a recording on an RTX 3090 (m3-max-81235, a macOS 26.7.2 guest's screen
+    /// recording, 2026-12-02): a 3648x2038 NV12 picture, its luma 3648x2038 `R8` and its chroma
+    /// 1824x1019 `RG8`, each row 3648 bytes, the planes' rows allocated to 2048 and 1024, the
+    /// chroma's from the luma's 2048th row.
+    #[cfg(unix)]
+    fn recording_planes() -> [PagesPlane; 2] {
+        let luma = PagesPlane {
+            offset: 0,
+            bytes_per_row: 3648,
+            row_bytes: 3648,
+            rows: 2038,
+        };
+        let chroma = PagesPlane {
+            offset: 3648 * 2048,
+            rows: 1019,
+            ..luma
+        };
+        [luma, chroma]
+    }
+
+    /// [`shaped`]'s rig over a cache made exportable for the host's video (NVDEC's and NVENC's,
+    /// an opaque fd), laid out as [`recording_planes`], whose platform makes the planes' surface:
+    /// buffer 10 is the cache; and the images its decoder makes ([`take_shapes`]).
+    #[cfg(unix)]
+    fn recording_shaped() -> (Rig, Made) {
+        use reims_vgpu_graphics::wire::{
+            RGFX_SURFACE_PAGES_CACHED, RgfxSurfacePagesLayout, RgfxSurfacePlaneLayout,
+        };
+        let mut layout = RgfxSurfacePagesLayout {
+            plane_count: 2,
+            ..Default::default()
+        };
+        for (laid, plane) in layout.planes.iter_mut().zip(recording_planes()) {
+            *laid = RgfxSurfacePlaneLayout {
+                offset: plane.offset,
+                bytes_per_row: plane.bytes_per_row,
+                row_bytes: plane.row_bytes,
+                rows: plane.rows,
+            };
+        }
+        let page = rig(1).page;
+        let pages = (3648 * (2048 + 1024)).div_ceil(page);
+        let mut r = rig(pages + 1);
+        let made = take_shapes(&r);
+        r.dec.set_exportable_caches();
+        r.p.world().give_exported_surfaces(true);
+        r.dec.hold_resource_ids(0, 1);
+        let flags = RGFX_SURFACE_PAGES_CACHED;
+        let length = pages * page;
+        let answer = r.pages_laid_out(BLOCK, 0, &[(1, pages)], length, flags, Some(layout));
+        assert_eq!(answer, RGFX_STATUS_OK);
+        queues(&mut r);
+        assert_eq!(r.buffer(10, BLOCK, length), Ok(()));
+        (r, made)
+    }
+
+    /// Texture `obj_id` over buffer 10 that shows plane `plane` of [`recording_planes`] whole in
+    /// pixel format `format` (named `name`), declaring `usage`: the image its view is of. The
+    /// rig's device describes every pixel format with the plane's texel bytes from then on.
+    #[cfg(unix)]
+    fn recording_texture(
+        r: &mut Rig,
+        obj_id: u64,
+        plane: u32,
+        (format, name): (u32, &str),
+        usage: u32,
+    ) -> u64 {
+        use reims_vgpu_graphics::wire::RgfxTextureFromIOSurface;
+        use reims_vgpu_vulkan::core::platform::types::PixelFormatInfo;
+        use zerocopy::{FromBytes as _, IntoBytes as _};
+        let texel = u64::from(plane + 1);
+        let info = PixelFormatInfo {
+            name: Some(name.into()),
+            block_bytes: texel,
+            block_width: 1,
+            block_height: 1,
+            block_depth: 1,
+            ..PixelFormatInfo::default()
+        };
+        r.p.script().clear();
+        (r.p.script()).always("MTLPixelFormatGetInfoForDevice()", Step::value(info));
+        let laid = recording_planes()[plane as usize];
+        let size = ((laid.row_bytes / texel) as u32, laid.rows as u32);
+        let bytes = surface_texture_as(obj_id, 10, format, size, (usage, 0));
+        let mut m = RgfxTextureFromIOSurface::read_from_bytes(&bytes).unwrap();
+        m.offset = laid.offset;
+        m.bytes_per_row = laid.bytes_per_row;
+        m.plane = plane;
+        let mark = r.p.call_log().mark();
+        assert_eq!(r.dec.decode(&r.device, m.as_bytes()).unwrap(), Ok(()));
+        views(&r.p.call_log().since(mark))[0].0
+    }
+
+    /// A video cache's surface's planes are asked writable (`ShaderRead | ShaderWrite |
+    /// RenderTarget | PixelFormatView`), and a texture over a plane whole that writes it in a
+    /// format of the plane's texel size, as a recording's colour conversion writes its NV12
+    /// through `R8Uint` and `RG8Uint` textures, is a view of the plane's image, as a texture that
+    /// only reads it is: the decoder makes no image of its own, so no shape lies beside the plane
+    /// and no copy between two follows a write. A writer that comes before any reader makes the
+    /// surface. A write through it leaves the plane dirty, so a download writes the plane back. A
+    /// texture that declares `ShaderAtomic`, which the planes are not asked, takes the storage
+    /// shape of its extent still
+    #[cfg(unix)]
+    #[test]
+    fn a_write_texture_over_a_video_plane_is_a_view_of_the_plane() {
+        use reims_vgpu_vulkan::core::testkit::impls::device::EXPORTED_SURFACE_PLANE;
+        const R8_UNORM: (u32, &str) = (10, "MTLPixelFormatR8Unorm");
+        const R8_UINT: (u32, &str) = (13, "MTLPixelFormatR8Uint");
+        const RG8_UNORM: (u32, &str) = (30, "MTLPixelFormatRG8Unorm");
+        const RG8_UINT: (u32, &str) = (33, "MTLPixelFormatRG8Uint");
+        const RG8_SINT: (u32, &str) = (34, "MTLPixelFormatRG8Sint");
+        let (mut r, made) = recording_shaped();
+        let cache = cache_id(&r);
+
+        // The writer first (`ShaderRead | ShaderWrite | RenderTarget`): the surface is made,
+        // its planes asked writable.
+        let mark = r.p.call_log().mark();
+        let luma_writer = recording_texture(&mut r, 21, 0, R8_UINT, 0x7);
+        let asked: Vec<Vec<u64>> = (r.p.call_log().since(mark).iter())
+            .filter(|c| c.sel == EXPORTED_SURFACE_PLANE)
+            .map(|c| c.args.iter().map(|a| a.as_u64().unwrap_or(0)).collect())
+            .collect();
+        assert_eq!(
+            asked,
+            [vec![10, 3648, 2038, 0x17], vec![30, 1824, 1019, 0x17]],
+            "the planes, of R8Unorm and RG8Unorm, asked writable"
+        );
+        let luma = recording_texture(&mut r, 22, 0, R8_UNORM, 0x1);
+        assert_eq!(luma_writer, luma, "the writer is a view of the luma plane");
+        let chroma = recording_texture(&mut r, 23, 1, RG8_UNORM, 0x1);
+        let chroma_writer = recording_texture(&mut r, 24, 1, RG8_UINT, 0x2);
+        assert_eq!(
+            chroma_writer, chroma,
+            "the writer is a view of the chroma plane"
+        );
+        assert_ne!(chroma, luma);
+        assert!(made.lock().is_empty(), "no image of the decoder's own");
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (counts.surfaces, counts.planes_made, counts.order_case),
+            (1, 2, 0)
+        );
+
+        // A write through the luma writer lands in the plane: no copy into another shape.
+        write(&mut r, 0x101, 21, (64, 16));
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.order_copies, counts.overlap_copies), (0, 0));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let mark = r.p.call_log().mark();
+        let downloaded = download(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(
+            written_back(&calls),
+            [(luma, cache, 0)],
+            "the luma plane is dirty"
+        );
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(downloaded.load(Ordering::SeqCst));
+
+        // `ShaderWrite | ShaderAtomic`: the storage shape of the chroma plane's extent, of the
+        // Unknown usage, beside the plane.
+        let atomic = recording_texture(&mut r, 25, 1, RG8_SINT, 0x22);
+        assert_ne!(atomic, chroma, "a storage shape's image");
+        assert_eq!(
+            made.lock().as_slice(),
+            [(34, 0)],
+            "the storage shape's image"
+        );
+        assert_eq!(r.dec.caches().counts().shapes.order_case, 1);
+    }
+
     /// A decode over a new video cache's planes waits for no fill of them: the decode takes the
     /// surface's first fill as met, the planes' among it, so its op's wait on its thread for the
     /// cache's last fill ends at once, and the hardware's picture lands over planes that took no
