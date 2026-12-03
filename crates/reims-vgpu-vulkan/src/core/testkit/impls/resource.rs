@@ -1177,6 +1177,10 @@ pub struct PipelineModel {
     pub common: ResourceCommon,
     /// A compute pipeline's `staticThreadgroupMemoryLength`.
     pub static_threadgroup_memory_length: u64,
+    /// The name of the function a compute pipeline was made from by
+    /// `newComputePipelineStateWithFunction:error:`, whose stand-in its dispatches run
+    /// ([`crate::core::testkit::stand_in`]); `None` for any other pipeline.
+    pub function: Option<String>,
     /// A mesh render pipeline's answers, in the order of [`MeshLimits`]'s fields (all 0 for any
     /// other pipeline).
     pub mesh: MeshLimits,

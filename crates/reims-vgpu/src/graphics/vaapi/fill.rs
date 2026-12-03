@@ -140,6 +140,75 @@ pub(super) struct FillPlane {
     pub(super) tiling: u32,
 }
 
+/// `videoEncodeFill` on the CPU (`shaders.metal`), the fake platform's stand-in for it
+/// (`reims_vgpu_vulkan::core::testkit::stand_in`), so that a fill or a copy on the fake platform
+/// writes the bytes the kernel would. Each thread of the grid, word `x` of row `y`, writes that
+/// word of the plane its arguments name (buffer 2, [`FillPlane::bytes`]) from the source (buffer
+/// 0) into the input (buffer 1) as the kernel does: past a row's bytes its last `unit` repeated,
+/// or with no margin (`unit` 0) the row's last word keeping the input's bytes past the row.
+#[cfg(test)]
+pub(super) fn fill_stand_in(d: &reims_vgpu_vulkan::core::testkit::Dispatch) {
+    let argument = |n: u64| d.load_u32(2, 4 * n);
+    let [
+        first,
+        source_pitch,
+        row_bytes,
+        rows,
+        unit,
+        coded_words,
+        coded_rows,
+        pitch_words,
+        tiling,
+    ] = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(argument);
+    let byte = |at: u32| (d.load_u32(0, u64::from(at & !3)) >> ((at & 3) * 8)) & 0xff;
+    let word_at = |x: u32, y: u32| {
+        if tiling == TILING_LINEAR {
+            return y.wrapping_mul(pitch_words).wrapping_add(x);
+        }
+        let tile = (y >> 5).wrapping_mul(pitch_words >> 5).wrapping_add(x >> 5);
+        tile.wrapping_mul(1024) + ((x & 31) >> 2) * 128 + (y & 31) * 4 + (x & 3)
+    };
+    let [threads_x, threads_y, _] = d.threads();
+    let (across, down) = (
+        u32::try_from(threads_x.min(u64::from(coded_words))).unwrap_or(coded_words),
+        u32::try_from(threads_y.min(u64::from(coded_rows))).unwrap_or(coded_rows),
+    );
+    for y in 0..down {
+        let row = first.wrapping_add(y.min(rows.saturating_sub(1)).wrapping_mul(source_pitch));
+        for word in 0..across {
+            let x = word * 4;
+            let to = 4 * u64::from(word_at(word, y));
+            let value = if x + 4 <= row_bytes {
+                (0..4).fold(0, |v, i| v | byte(row + x + i) << (i * 8))
+            } else if unit == 0 {
+                let bytes = row_bytes.saturating_sub(x).min(4);
+                let value = (0..bytes).fold(0, |v, i| v | byte(row + x + i) << (i * 8));
+                let kept = u32::MAX.checked_shl(bytes * 8).unwrap_or(0);
+                (d.load_u32(1, to) & kept) | value
+            } else {
+                let last = row_bytes - unit;
+                (0..4).fold(0, |v, i| {
+                    let at = x + i;
+                    let from = if at < row_bytes {
+                        at
+                    } else {
+                        last + (at - row_bytes) % unit
+                    };
+                    v | byte(row + from) << (i * 8)
+                })
+            };
+            d.store_u32(1, to, value);
+        }
+    }
+}
+
+/// Has the fake platform of `world` run [`fill_stand_in`] for each dispatch of
+/// `videoEncodeFill`.
+#[cfg(test)]
+pub(super) fn stand_in_fills(world: &reims_vgpu_vulkan::core::testkit::World) {
+    world.stand_in(FILL_KERNEL, fill_stand_in);
+}
+
 /// `VideoFillPlane`'s `tiling` of a linear input.
 pub(super) const TILING_LINEAR: u32 = 0;
 /// `VideoFillPlane`'s `tiling` of an input in Intel's Y tiles.

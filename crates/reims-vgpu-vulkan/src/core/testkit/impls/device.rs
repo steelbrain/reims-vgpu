@@ -555,16 +555,18 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         &self,
         compute_function: Option<&<FakePlatform as Platform>::Function>,
     ) -> Result<Option<<FakePlatform as Platform>::ComputePipeline>, NsErrorText> {
+        let function = compute_function.and_then(|f| match &f.state().model {
+            Model::Names(names) => names.first().cloned(),
+            _ => None,
+        });
         fatal(self.make_or_error(
             Policy::Fatal,
             "newComputePipelineStateWithFunction:error:",
             vec![Arg::opt(compute_function)],
             |w| {
-                Some(new_pipeline::<kind::ComputePipeline>(
-                    w,
-                    Space::COMPUTE_PIPELINE,
-                    None,
-                ))
+                let made = new_pipeline::<kind::ComputePipeline>(w, Space::COMPUTE_PIPELINE, None);
+                made.with_model_mut(|m: &mut PipelineModel| m.function.clone_from(&function));
+                Some(made)
             },
         ))
     }

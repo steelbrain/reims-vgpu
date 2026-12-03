@@ -376,6 +376,68 @@ fn stand_in_scratch(
     }
 }
 
+/// A copy on the fake platform, with `videoEncodeFill`'s stand-in (`fill::stand_in_fills`),
+/// writes what the kernel would: each plane's rows of a 1366x8 picture from its scratch, at the
+/// output's offsets and pitch, and keeps the output's bytes past each row, which the kernel's last
+/// word of a row takes from the output as it was (an NV12 row 2 bytes past a word).
+#[test]
+fn a_copy_on_the_fake_platform_writes_the_kernels_bytes() {
+    use reims_vgpu_vulkan::core::testkit::CompleteOn;
+    const KEPT: u8 = 0xab;
+    let platform = FakePlatform::new();
+    super::super::fill::stand_in_fills(platform.world());
+    platform.world().set_auto_complete(Some(CompleteOn::Caller));
+    let device = platform.device();
+    let pipeline = Arc::new(Pipeline::<FakePlatform>::new(&device));
+    let made = pipeline
+        .get()
+        .expect("the fake makes the kernel's pipeline");
+    let runtime: Arc<dyn Runtime> = Arc::new(reims_vgpu_video::core::runtime::StdRuntime);
+    let mut copier = ScratchCopier::new(pipeline, runtime);
+    let layout = ScratchLayout::of(1366, 8, 8).expect("a scratch");
+    let mut scratch = stand_in_scratch(&device, layout);
+    scratch.buffer = (device.new_buffer_of_length(OnFault::Return, layout.length, 0))
+        .expect("no raise")
+        .expect("a buffer with host bytes");
+    let source: Vec<u8> = (0..layout.length).map(|i| (i * 7 + 3) as u8).collect();
+    // SAFETY: the scratch's host bytes, `layout.length` of them.
+    unsafe {
+        let at = scratch.buffer.contents().as_ptr::<u8>();
+        std::ptr::copy_nonoverlapping(source.as_ptr(), at, source.len());
+    }
+    let chroma_at = 32 + 1376 * 8;
+    let length = chroma_at + 1376 * 4;
+    let outputs = [
+        plane(length, 32, 1376, 1366, 8),
+        plane(length, chroma_at, 1376, 1366, 4),
+    ];
+    let fills = plane_copies(layout, (1366, 8), outputs).expect("the copies");
+    let output = (device.new_buffer_of_length(OnFault::Return, length, 0))
+        .expect("no raise")
+        .expect("a buffer");
+    let output_at = output.contents().as_ptr::<u8>();
+    // SAFETY: the output's `length` host bytes.
+    unsafe { std::ptr::write_bytes(output_at, KEPT, length as usize) };
+    let from = scratch.buffer.clone_ref();
+    copier.scratch = Some(scratch);
+    let written = copier.copy_from(&made, &from, [&output, &output], &fills);
+    assert!(matches!(written, Ok(None)), "{written:?}");
+    let mut expected = vec![KEPT; length as usize];
+    for (at, from, rows) in [(32, 0, 8), (chroma_at, layout.chroma_at, 4)] {
+        for y in 0..rows {
+            let (to, from) = ((at + 1376 * y) as usize, (from + 1536 * y) as usize);
+            expected[to..to + 1366].copy_from_slice(&source[from..from + 1366]);
+        }
+    }
+    // SAFETY: as above.
+    let got = unsafe { std::slice::from_raw_parts(output_at, length as usize) };
+    let first = got.iter().zip(&expected).position(|(g, e)| g != e);
+    assert_eq!(
+        first, None,
+        "the output's first byte other than the kernel's"
+    );
+}
+
 /// A rig of the copier's tests of a copy that fails once submitted, on the stand-in device: a
 /// session's copier, the kernel's pipeline, and the copies of a 64x48 picture from its scratch
 /// into an output's planes.

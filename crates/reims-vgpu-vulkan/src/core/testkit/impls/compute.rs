@@ -6,6 +6,7 @@
 use super::super::calllog::Arg;
 use super::super::objects::{Fk, Model, kind};
 use super::super::platform::FakePlatform;
+use super::super::stand_in::Change;
 use super::encoders::{Lengths, answered, compute_kept, compute_refusal, with_encoder};
 use super::res_ids;
 use crate::core::platform::compute::*;
@@ -79,6 +80,25 @@ impl Fk<kind::ComputeEncoder> {
     /// that one ([`CommandBufferModel::failed`]).
     ///
     /// [`CommandBufferModel::failed`]: super::super::objects::CommandBufferModel::failed
+    /// Keeps what a recorded command changes of its dispatches' stand-ins' bindings, and a
+    /// dispatch of a function a stand-in names for its command buffer to run at its completion
+    /// ([`super::super::stand_in`]).
+    fn stand_in_change(&self, change: Change) {
+        let world = self.world();
+        let (pending, made_by) = match &mut self.state().model {
+            Model::ComputeEncoder(m) => (change.apply(&mut m.stand_in, world), m.made_by),
+            _ => return,
+        };
+        let Some(pending) = pending else {
+            return;
+        };
+        if let Some(cb) = world.find(made_by)
+            && let Model::CommandBuffer(m) = &mut cb.obj().state().model
+        {
+            m.stand_ins.push(pending);
+        }
+    }
+
     fn fail_its_command_buffer(&self) {
         let made_by = match &self.state().model {
             Model::ComputeEncoder(m) => m.made_by,
@@ -129,6 +149,7 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
     /// refused where the Vulkan platform refuses it by what the encoder keeps
     /// ([`super::encoders`]).
     fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
+        let change = Change::of(&cmd);
         let lengths = Lengths::compute(&cmd);
         let (refusal, kept) = (
             with_encoder(self, |m| compute_refusal(m, &cmd, lengths)),
@@ -368,7 +389,13 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
                 self.compute_act(Policy::Caught, "waitForFence:", vec![Arg::obj(fence)])
             }
         }?;
-        Ok(answered(self, refusal, kept, encoded))
+        let encoded = answered(self, refusal, kept, encoded);
+        if encoded.recorded()
+            && let Some(change) = change
+        {
+            self.stand_in_change(change);
+        }
+        Ok(encoded)
     }
 
     /// NO, as the Vulkan platform answers: it builds no command predication, so none is open

@@ -98,6 +98,8 @@ pub struct EncoderModel {
     /// Its pass's attachments that name a texture, by colour index, [`DEPTH`] and [`STENCIL`],
     /// and whether each names a resolve texture.
     pub attachments: BTreeMap<u64, bool>,
+    /// What a compute encoder's dispatches' stand-ins read ([`super::super::stand_in`]).
+    pub(crate) stand_in: super::super::stand_in::Bindings,
 }
 
 impl EncoderModel {

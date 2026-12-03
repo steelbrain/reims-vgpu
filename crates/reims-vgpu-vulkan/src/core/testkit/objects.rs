@@ -393,6 +393,9 @@ pub struct CommandBufferModel {
     pub submission: Vec<ScheduledHandler>,
     /// `encodeSignalEvent:value:`s, applied at completion.
     pub signal_on_complete: Vec<(AnyHandle, u64)>,
+    /// The dispatches of its compute encoders that a stand-in runs at its completion, in the
+    /// order recorded ([`super::stand_in`]).
+    pub(crate) stand_ins: Vec<super::stand_in::Pending>,
     /// `encodeSignalEventScheduled:value:`s, applied at commit.
     pub signal_on_schedule: Vec<(AnyHandle, u64)>,
     /// The detail of the death the platform's read of the buffer dies with as each completed
@@ -1062,6 +1065,8 @@ pub struct World {
     ///
     /// [`GpuDevice::copies_guest_ram`]: crate::core::platform::device::GpuDevice::copies_guest_ram
     guest_ram_copies: AtomicBool,
+    /// The kernels' stand-ins, by function name ([`World::stand_in`]).
+    stand_ins: Mutex<Vec<(String, super::stand_in::StandIn)>>,
     /// Whether the devices' `GpuDevice::new_exported_surface` makes a surface
     /// ([`World::give_exported_surfaces`]).
     exported_surfaces: AtomicBool,
@@ -1220,6 +1225,7 @@ impl World {
             notifications: Mutex::new(Vec::new()),
             splits: AtomicBool::new(false),
             guest_ram_copies: AtomicBool::new(false),
+            stand_ins: Mutex::new(Vec::new()),
             exported_surfaces: AtomicBool::new(false),
             exported_surfaces_copied: AtomicBool::new(false),
             recoveries: AtomicU64::new(0),
@@ -1456,6 +1462,28 @@ impl World {
     /// [`GpuDevice::copies_guest_ram`]: crate::core::platform::device::GpuDevice::copies_guest_ram
     pub fn copies_guest_ram(&self) -> bool {
         self.guest_ram_copies.load(Ordering::SeqCst)
+    }
+
+    /// Has each dispatch of a pipeline of the function named `function` run `run` on the CPU
+    /// when its command buffer completes ([`super::stand_in`]), in place of any stand-in the
+    /// function had. None at first: a dispatch writes nothing.
+    pub fn stand_in(
+        &self,
+        function: &str,
+        run: impl Fn(&super::stand_in::Dispatch) + Send + Sync + 'static,
+    ) {
+        let mut stand_ins = self.stand_ins.lock();
+        stand_ins.retain(|(name, _)| name != function);
+        stand_ins.push((function.to_owned(), Arc::new(run)));
+    }
+
+    /// The stand-in of the function named `function`, where a test registered one.
+    pub(crate) fn stand_in_of(&self, function: &str) -> Option<super::stand_in::StandIn> {
+        self.stand_ins
+            .lock()
+            .iter()
+            .find(|(name, _)| name == function)
+            .map(|(_, run)| Arc::clone(run))
     }
 
     /// Has the devices make an exported surface (`GpuDevice::new_exported_surface`, on Unix
@@ -2129,7 +2157,7 @@ pub fn complete_obj(
     error: Option<NsErrorText>,
     on: CompleteOn,
 ) {
-    let (handlers, signals, read_dies, gpu_times_ns, status, error) = {
+    let (handlers, signals, read_dies, gpu_times_ns, status, error, stand_ins) = {
         let mut s = cb.state.lock();
         let Model::CommandBuffer(m) = &mut s.model else {
             return;
@@ -2151,8 +2179,16 @@ pub fn complete_obj(
             m.gpu_times_ns,
             status,
             error,
+            std::mem::take(&mut m.stand_ins),
         )
     };
+    // The stand-ins' writes land before anything that learns of the completion: its events, its
+    // waiters and its completed handlers; none where it ended in an error.
+    if status == CommandBufferStatus::COMPLETED {
+        for pending in stand_ins {
+            pending.run();
+        }
+    }
     for (ev, v) in &signals {
         signal_event(ev.obj(), *v);
     }
