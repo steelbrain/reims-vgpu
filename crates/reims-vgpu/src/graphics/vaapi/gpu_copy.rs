@@ -22,11 +22,15 @@
 //!   its first byte and its chroma plane right after the luma's rows, the crop's and the coded
 //!   rows below it that the output's luma plane holds as far as the decoded picture has them, at
 //!   one pitch, the even width's bytes rounded up to 256 (`TARGET_ALIGNMENT`), as the arm's
-//!   dma-buf caches lie where the driver writes them in place. It is made as zeros, waited for,
-//!   before the driver first writes it, so that the platform's fill of a new buffer's zeros,
-//!   ahead of its next command buffer, comes before that write. No guest message names it and no
-//!   guest maps it: it holds what the driver wrote of the session's last picture, and the host
-//!   reads nothing of it but the rows the kernel copies.
+//!   dma-buf caches lie where the driver writes them in place. Its rows' bytes past the crop's
+//!   samples are read by no one (`GuestTarget::with_padding_unobserved`), so a driver that writes
+//!   rows of whole alignments alone (iHD's) writes a row whose samples are not, a 1366-wide
+//!   picture's, out to its next alignment there, inside the pitch, where a guest's buffer or
+//!   cache declines it. It is made as zeros, waited for, before the driver first writes it, so
+//!   that the platform's fill of a new buffer's zeros, ahead of its next command buffer, comes
+//!   before that write. No guest message names it and no guest maps it: it holds what the driver
+//!   wrote of the session's last picture, and the host reads nothing of it but the rows the
+//!   kernel copies.
 //! - **A picture** is written into the scratch by the driver's video processing (the VA crate's
 //!   `Frame::write_to_guest`, as the first way writes a cache, through the scratch's memory as
 //!   [`CacheBytes`]), acquired (`Buffer::external_write_done`), then copied by the platform
@@ -532,7 +536,9 @@ impl<P: Platform> ScratchCopier<P> {
             return Ok(Err("no scratch".to_owned()));
         };
         let start = self.runtime.now();
-        let written = match GuestTarget::new(&plan.surface, &scratch.bytes) {
+        // The scratch's rows past the crop's samples are read by no one (module doc).
+        let target = GuestTarget::new(&plan.surface, &scratch.bytes);
+        let written = match target.map(GuestTarget::with_padding_unobserved) {
             Ok(target) => frame.write_to_guest(&target, imports)?,
             Err(why) => return Ok(Err(format!("the scratch's target: {why}"))),
         };

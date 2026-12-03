@@ -9,8 +9,11 @@
 //!   again, as large as both, for a larger one: a picture's pixels from its first byte, four bytes
 //!   each, in rows of the even width's bytes rounded up to 256 (`TARGET_ALIGNMENT`), so that a
 //!   driver that writes an import's rows of whole alignments alone, from the dma-buf's first byte
-//!   (iHD's, docs/video/bugs.md U26), takes it. It is made as zeros, waited for, before the driver
-//!   first writes it, as `gpu_copy`'s scratch is. No guest message names it and no guest maps it.
+//!   (iHD's, docs/video/bugs.md U26), takes it: its rows' bytes past the crop's pixels are read by
+//!   no one (`PackedTarget::with_padding_unobserved`), so such a driver writes a row whose pixels
+//!   are not whole alignments out to its next one there, inside the pitch. It is made as zeros,
+//!   waited for, before the driver first writes it, as `gpu_copy`'s scratch is. No guest message
+//!   names it and no guest maps it.
 //! - **A picture** is written into the scratch by the driver's video processing
 //!   (`Frame::write_4_4_4_to`), its crop's even width and height from the crop's first pixel,
 //!   through the scratch's memory as [`CacheBytes`]; acquired (`Buffer::external_write_done`);
@@ -21,8 +24,7 @@
 //! - **Refusals** come before anything is written into the surface, and the picture is then read
 //!   back and split by the CPU, the reason logged once a decoder: no buffer over the surface, a
 //!   crop the kernel does not write (`gather::gathers`), the driver's decline of the scratch
-//!   (rows of a width whose bytes are not whole alignments, where it writes those alone; an odd
-//!   size past the decoded picture), a pass whose command the platform refused, and the
+//!   (an odd size past the decoded picture), a pass whose command the platform refused, and the
 //!   platform's refusal of a command of a new scratch's zero fill (`gather::zero_fill`), which
 //!   keeps no scratch, for the next picture to make one again. The device's refusal to make the
 //!   scratch, or to acquire it, ends the route for the decoder ([`Gathered::Ended`],
@@ -232,8 +234,9 @@ impl<P: Platform> XyuvGathers<P> {
         let Ok(pitch) = usize::try_from(scratch.pitch) else {
             return declined("a scratch past the address space");
         };
+        // The scratch's rows past the crop's pixels are read by no one.
         let target = match PackedTarget::new(&scratch.bytes, 0, pitch, even) {
-            Ok(target) => target,
+            Ok(target) => target.with_padding_unobserved(),
             Err(why) => return Ok(Gathered::Declined(format!("the scratch's target: {why}"))),
         };
         match frame.write_4_4_4_to(&target, imports) {

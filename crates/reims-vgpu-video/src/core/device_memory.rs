@@ -289,6 +289,7 @@ pub struct GuestTarget<'a> {
     width: u32,
     height: u32,
     planes: [TargetPlane; 2],
+    padding_unobserved: bool,
 }
 
 impl fmt::Debug for GuestTarget<'_> {
@@ -300,6 +301,7 @@ impl fmt::Debug for GuestTarget<'_> {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("planes", &self.planes)
+            .field("padding_unobserved", &self.padding_unobserved)
             .finish()
     }
 }
@@ -386,7 +388,26 @@ impl<'a> GuestTarget<'a> {
             width: layout.width,
             height: layout.height,
             planes,
+            padding_unobserved: false,
         })
+    }
+
+    /// The same target, the bytes of each row past its samples, up to its pitch, the host's and
+    /// read by no one, so that a device may write them, as a driver that writes rows out to whole
+    /// alignments writes them (the VA crate's `ImportWrite::whole_rows`). A guest's buffer never
+    /// says so, its padding the guest's to read; a scratch of the host's that is read nowhere but
+    /// inside its samples' rows does.
+    pub fn with_padding_unobserved(self) -> Self {
+        Self {
+            padding_unobserved: true,
+            ..self
+        }
+    }
+
+    /// Whether the bytes of its rows past their samples are the host's and read by no one
+    /// ([`GuestTarget::with_padding_unobserved`]).
+    pub fn padding_unobserved(&self) -> bool {
+        self.padding_unobserved
     }
 
     /// The memory the planes lie in.

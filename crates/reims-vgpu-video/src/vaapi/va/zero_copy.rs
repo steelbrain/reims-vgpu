@@ -269,6 +269,7 @@ pub struct PackedTarget<'a> {
     plane: TargetPlane,
     width: u32,
     height: u32,
+    padding_unobserved: bool,
 }
 
 impl std::fmt::Debug for PackedTarget<'_> {
@@ -279,6 +280,7 @@ impl std::fmt::Debug for PackedTarget<'_> {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("plane", &self.plane)
+            .field("padding_unobserved", &self.padding_unobserved)
             .finish()
     }
 }
@@ -323,7 +325,17 @@ impl<'a> PackedTarget<'a> {
             },
             width,
             height,
+            padding_unobserved: false,
         })
+    }
+
+    /// The same target, the bytes of each row past its pixels, up to its pitch, the host's and
+    /// read by no one, as [`GuestTarget::with_padding_unobserved`] says of a guest target's.
+    pub fn with_padding_unobserved(self) -> Self {
+        Self {
+            padding_unobserved: true,
+            ..self
+        }
     }
 
     /// Its width in pixels.
@@ -351,6 +363,9 @@ pub(crate) struct ImportPlanes<'a> {
     /// Luma, or the packed pixels.
     first: TargetPlane,
     chroma: Option<TargetPlane>,
+    /// Whether the bytes of its rows past their samples are the host's and read by no one
+    /// ([`GuestTarget::with_padding_unobserved`]).
+    padding_unobserved: bool,
 }
 
 impl<'a> From<&GuestTarget<'a>> for ImportPlanes<'a> {
@@ -361,6 +376,7 @@ impl<'a> From<&GuestTarget<'a>> for ImportPlanes<'a> {
             size: (target.width(), target.height()),
             first: luma,
             chroma: Some(chroma),
+            padding_unobserved: target.padding_unobserved(),
         }
     }
 }
@@ -372,6 +388,7 @@ impl<'a> From<&PackedTarget<'a>> for ImportPlanes<'a> {
             size: (target.width, target.height),
             first: target.plane,
             chroma: None,
+            padding_unobserved: target.padding_unobserved,
         }
     }
 }
@@ -499,6 +516,30 @@ pub(crate) fn write_packed(
     )
 }
 
+/// Why `write`, the driver's, declines rows of `samples` bytes of samples into `target`'s
+/// planes (a 4:2:0 frame's chroma rows as long as its luma's), or `None` where it writes them. A
+/// driver that writes rows of whole alignments alone ([`ImportWrite::whole_rows`], iHD's) writes
+/// a row whose samples are not whole alignments out to its next whole alignment, the bytes past
+/// the samples zeroed (`super::import_check`'s module doc): into the row's padding, which in a
+/// guest's buffer is the guest's to read. So only a target whose padding is the host's and read
+/// by no one ([`GuestTarget::with_padding_unobserved`]) takes such rows, and only where each of
+/// its planes' pitches holds a row so written.
+fn rows_declined(write: ImportWrite, target: &ImportPlanes<'_>, samples: usize) -> Option<String> {
+    let alignment = write.alignment;
+    if !write.whole_rows || samples.is_multiple_of(alignment) {
+        return None;
+    }
+    let written = samples.checked_next_multiple_of(alignment);
+    let held = |plane: &TargetPlane| written.is_some_and(|written| written <= plane.bytes_per_row);
+    if target.padding_unobserved && target.each().all(held) {
+        return None;
+    }
+    Some(format!(
+        "rows of {samples} bytes of samples: the driver writes rows of whole {alignment} bytes \
+         alone"
+    ))
+}
+
 /// A frame's write by video processing (`write_planes`), in its order: `run` issues the runs
 /// right behind the frame's decode, before the decode is waited for, so that the GPU starts them
 /// as it finishes the decode rather than once the CPU has heard of it, and calls the closure it
@@ -571,11 +612,8 @@ fn write_planes(
     }
     let samples = (usize::try_from(width).unwrap_or(usize::MAX))
         .saturating_mul(format.first_plane_bytes_per_pixel());
-    if write.whole_rows && !samples.is_multiple_of(alignment) {
-        return Ok(declined(format!(
-            "rows of {samples} bytes of samples: the driver writes rows of whole {alignment} \
-             bytes alone"
-        )));
+    if let Some(why) = rows_declined(write, &target, samples) {
+        return Ok(declined(why));
     }
     let rect = frame.rect;
     let (Ok(x), Ok(y), Ok(w), Ok(_)) = (
@@ -1342,6 +1380,90 @@ mod tests {
         }
         assert_eq!(gcd(3840, PAGE), 256);
         assert_eq!(gcd(1344, PAGE), 64);
+    }
+
+    /// A driver that writes rows of whole alignments alone (iHD's) is given rows of samples that
+    /// are not whole alignments only in a target whose rows' padding no one reads, and only where
+    /// each plane's pitch holds a row written out to its next alignment ([`rows_declined`]): a
+    /// guest's buffer is declined them, the GPU copier's scratch and the XYUV route's take them.
+    /// Rows of whole alignments, and a driver that writes any rows, go into either.
+    #[test]
+    fn rows_written_out_to_whole_alignments_go_only_into_padding_no_one_reads() {
+        use crate::core::device_memory::{MemoryIdentity, MemoryLife};
+        use crate::core::fourcc::FourCc;
+        use crate::core::surfaces::{PlaneLayout, SurfaceLayout};
+
+        struct Bytes(MemoryLife, usize);
+        impl DeviceMemory for Bytes {
+            fn identity(&self) -> MemoryIdentity {
+                self.0.identity()
+            }
+            fn length(&self) -> usize {
+                self.1
+            }
+        }
+        let memory = Bytes(MemoryLife::new(), 1 << 23);
+        // A 1366x766 picture's 4:2:0 planes at one pitch, the chroma's whole rows after the
+        // luma's, as the GPU copier lays out its scratch.
+        let nv12 = |format: &[u8; 4], pitch: usize| SurfaceLayout {
+            pixel_format: FourCc::new(*format),
+            width: 1366,
+            height: 766,
+            planes: vec![
+                PlaneLayout {
+                    offset: 0,
+                    bytes_per_row: pitch,
+                    width: 1366,
+                    height: 766,
+                },
+                PlaneLayout {
+                    offset: pitch * 766,
+                    bytes_per_row: pitch,
+                    width: 683,
+                    height: 383,
+                },
+            ],
+            bytes_per_row: 0,
+        };
+        let target = |format: &[u8; 4], pitch: usize| {
+            GuestTarget::new(&nv12(format, pitch), &memory).expect("a target")
+        };
+        let whole_rows = ImportWrite {
+            alignment: 64,
+            whole_rows: true,
+        };
+        let declined = |write: ImportWrite, target: &GuestTarget<'_>, samples: usize| {
+            rows_declined(write, &ImportPlanes::from(target), samples)
+        };
+        let guests = "rows of 1366 bytes of samples: the driver writes rows of whole 64 bytes \
+                      alone";
+
+        // A guest's buffer: the padding is the guest's to read.
+        assert_eq!(
+            declined(whole_rows, &target(b"420v", 1536), 1366).as_deref(),
+            Some(guests)
+        );
+        // The host's scratch at the GPU copier's pitch, the even width's bytes rounded up to 256:
+        // rows written out to 1408 bytes fit, 8-bit and 10-bit.
+        let scratch = target(b"420v", 1536).with_padding_unobserved();
+        assert_eq!(declined(whole_rows, &scratch, 1366), None);
+        let scratch_10 = target(b"x420", 3072).with_padding_unobserved();
+        assert_eq!(declined(whole_rows, &scratch_10, 2732), None);
+        // A pitch that holds the samples and not the row written out past them.
+        let narrow = target(b"420v", 1376).with_padding_unobserved();
+        assert_eq!(declined(whole_rows, &narrow, 1366).as_deref(), Some(guests));
+        // Rows of whole alignments, and a driver that writes any rows: anywhere.
+        assert_eq!(declined(whole_rows, &target(b"420v", 1536), 1344), None);
+        assert_eq!(declined(ImportWrite::at(64), &target(b"420v", 1536), 1366), None);
+
+        // XYUV's packed pixels, four bytes each: 5464 bytes a row, written out to 5504.
+        let packed = |pitch: usize| PackedTarget::new(&memory, 0, pitch, (1366, 766)).expect("one");
+        let packed_declined = |target: &PackedTarget<'_>| {
+            rows_declined(whole_rows, &ImportPlanes::from(target), 1366 * 4)
+        };
+        assert!(packed_declined(&packed(5632)).is_some());
+        assert_eq!(packed_declined(&packed(5632).with_padding_unobserved()), None);
+        assert!(packed_declined(&packed(5480).with_padding_unobserved()).is_some());
     }
 
     /// Where the driver writes rows of whole alignments, every strip of a 4:2:0 frame starts its

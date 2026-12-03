@@ -1257,7 +1257,10 @@ said:
   graphics arm writes the frame so into a scratch of its device's, whose
   GPU then splits it into the guest's surface (`graphics::vaapi::xyuv`).
   On iHD, which writes rows of whole 64 bytes alone, a picture whose row of
-  pixels is not (1366 wide: 5464 bytes) is declined and split by the CPU.
+  pixels is not (1366 wide: 5464 bytes) is written out to the next 64
+  bytes, inside the scratch's pitch, whose padding no one reads
+  (`PackedTarget::with_padding_unobserved`); a guest's buffer is declined
+  such rows.
   What it saves (**measured**, the Iris Xe of an i9-13900H, iHD 26.3.5,
   2026-11-23, `xyuv`'s ignored test over 40 pictures of x265's main444-360p
   and main444-720p-fade, each byte-equal to the CPU's split): the calling

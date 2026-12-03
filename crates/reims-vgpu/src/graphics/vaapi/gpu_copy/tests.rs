@@ -889,8 +889,9 @@ fn on_va_api(
 /// kernel into the output's planes) into a dma-buf device cache laid out as CoreVideo lays a
 /// surface out, is the CPU's copy of the same picture byte for byte ([`copy_as_the_cpu`]). The
 /// first [`PICTURES`] pictures of each H.264 and HEVC stream in `RVG_VA_STREAMS`'s directories, 8
-/// and 10 bits; a picture the copier declines is counted and named, and a stream the decoder
-/// refuses is left at its refusal. Each copied picture is counted under [`COPIED_CODE`], and the
+/// and 10 bits; a picture the copier declines is counted and named, none for the scratch's rows
+/// ([`no_scratch_declined_for_its_rows`]), and a stream the decoder refuses is left at its
+/// refusal. Each copied picture is counted under [`COPIED_CODE`], and the
 /// copier's time for it, from the driver's write to the copy's end, is printed by size and
 /// sample.
 #[test]
@@ -951,7 +952,19 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
         }
         assert!(pictures > 0, "no picture copied: {declined:?}");
         assert_eq!(counted(), before + pictures as u64);
+        no_scratch_declined_for_its_rows(&declined);
     });
+}
+
+/// No picture of `declined` was declined for the scratch's rows: their padding is read by no
+/// one (`GuestTarget::with_padding_unobserved`) and their pitch holds a row the driver writes
+/// out to whole alignments, so a driver that writes those alone (iHD's) takes a picture of any
+/// even width, a 1366-wide one's among them.
+fn no_scratch_declined_for_its_rows(declined: &[String]) {
+    let rows: Vec<_> = (declined.iter())
+        .filter(|why| why.contains("into its scratch: rows of"))
+        .collect();
+    assert!(rows.is_empty(), "the scratch declined for its rows: {rows:?}");
 }
 
 /// A picture copied by the session's copier into a surface an arm64 guest lent
@@ -962,9 +975,9 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
 /// the same picture into it byte for byte (`ReadBack::copy_into`, the crop alone, as
 /// `VaGuestDecoder`'s third way writes it), every other byte of the surface as its fill left it.
 /// The first [`PICTURES`] pictures of each H.264 and HEVC stream in `RVG_VA_STREAMS`'s
-/// directories, 8 and 10 bits; a picture the copier declines is named (a 12-bit one), and a
-/// stream the decoder refuses is left at its refusal. Each copied picture is counted under
-/// `vt::GPU_COPIED`.
+/// directories, 8 and 10 bits; a picture the copier declines is named (a 12-bit one), none for
+/// the scratch's rows ([`no_scratch_declined_for_its_rows`]), and a stream the decoder refuses is
+/// left at its refusal. Each copied picture is counted under `vt::GPU_COPIED`.
 #[test]
 #[ignore = "needs a VA-API GPU and the conformance suite's streams: run on the VA-API host"]
 fn a_picture_copied_by_the_gpu_into_a_lent_surface_is_the_cpus_copy() {
@@ -1061,6 +1074,7 @@ fn a_picture_copied_by_the_gpu_into_a_lent_surface_is_the_cpus_copy() {
         );
         assert!(pictures > 0, "no picture copied: {declined:?}");
         assert_eq!(counted(), before + pictures);
+        no_scratch_declined_for_its_rows(&declined);
     });
 }
 

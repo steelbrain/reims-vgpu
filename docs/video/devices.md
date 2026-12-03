@@ -131,12 +131,13 @@ at any pitch. With the 2048-byte rows of a 1080p 8-bit picture, rt refused 92 of
 textures over the lent pages in place for their pitch (`rt-shape-in-place-refused-pitch`) and
 made 22 in place in a boot, where the 64-byte rows' boot made 118 and refused none for its pitch
 (**measured** on the M3 Max, macOS 27.0.1, m3-max-85387 and m3-max-85316;
-`graphics/videotoolbox.rs`, "Its output buffers"). Where a driver declines a buffer in place all the
-same, as iHD does rows that are not whole 64 bytes (a 1366-wide picture's), the session's copier
-lands a 4:2:0 picture on Linux: the driver's video processing writes it into a scratch of the
-session's, and the GPU copies its crop into the buffer through a buffer of the device's over its
-pages (`graphics/vaapi/gpu_copy.rs`), counted as `video-vt-pictures-gpu-copied`; the CPU copies it
-only where that declines too, counted as `video-vt-pictures-cpu-copied`, each reason logged once a
+`graphics/videotoolbox.rs`, "Its output buffers"). Where a driver declines a buffer in place all
+the same, as iHD does rows that are not whole 64 bytes (a 1366-wide picture's), the session's
+copier lands a 4:2:0 picture on Linux: the driver's video processing writes it into a scratch of
+the session's, whose rows' padding no one reads, so that iHD writes such rows there, and the GPU
+copies its crop into the buffer through a buffer of the device's over its pages
+(`graphics/vaapi/gpu_copy.rs`), counted as `video-vt-pictures-gpu-copied`; the CPU copies it only
+where that declines too, counted as `video-vt-pictures-cpu-copied`, each reason logged once a
 decoder.
 
 VP9 reaches the host by this route alone. Its caps entry (codec 3, `RGFX_VIDEO_CODEC_VP9`) lists

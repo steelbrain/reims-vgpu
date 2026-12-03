@@ -99,7 +99,9 @@ pub struct ImportWrite {
     pub alignment: usize,
     /// Whether that holds only for rows of samples of whole alignments, the luma plane at the
     /// dma-buf's first byte and the chroma plane whole rows of its pitch after it (module docs:
-    /// iHD).
+    /// iHD). A row of other samples such a driver writes out to its next whole alignment, the
+    /// bytes past them zeroed, which only a target whose rows' padding no one reads takes
+    /// (`GuestTarget::with_padding_unobserved`).
     pub whole_rows: bool,
 }
 

@@ -156,9 +156,10 @@ fn thread_cpu() -> Duration {
 /// plane past it on 64 bytes, rows of the width's bytes rounded up to 16, as CoreVideo lays a
 /// surface out. The HEVC 4:4:4 streams in `RVG_VA_STREAMS`'s directories, their first
 /// `RVG_XYUV_PICTURES` pictures (30 by default); a picture the route declines is counted and
-/// named. Each picture's CPU time on this thread and its wall time are printed for both ways:
-/// the GPU's, from the driver's write to the pass's end, and the CPU's, its read back and split.
-/// Where the import check refused XYUV, the route is none and the test says so.
+/// named, none for the scratch's rows. Each picture's CPU time on this thread and its wall time
+/// are printed for both ways: the GPU's, from the driver's write to the pass's end, and the CPU's,
+/// its read back and split. Where the import check refused XYUV, the route is none and the test
+/// says so.
 #[test]
 #[ignore = "needs a VA-API GPU and HEVC 4:4:4 streams: run on the VA-API host"]
 #[allow(clippy::disallowed_methods)] // a measurement: the wall clock's time
@@ -304,6 +305,13 @@ fn a_4_4_4_picture_written_by_the_gpu_is_the_cpus_split() {
         }
         assert!(pictures > 0, "no picture written: {declined:?}");
         assert_eq!(counted(), before + pictures as u64);
+        // The scratch's rows past the crop's pixels are read by no one, and its pitch holds a row
+        // written out to whole alignments: a driver that writes those alone (iHD's) takes a
+        // picture of any even width, a 1366-wide one's among them.
+        let rows: Vec<_> = (declined.iter())
+            .filter(|why| why.contains("into its scratch: rows of"))
+            .collect();
+        assert!(rows.is_empty(), "the scratch declined for its rows: {rows:?}");
     });
 }
 
