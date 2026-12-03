@@ -63,6 +63,7 @@ fn rig() -> (Rig, Box<dyn Any>) {
         bytes: Box::new(CardBytes(Rc::clone(&ram))),
         ram: RAM,
         page,
+        luma_at: 0,
         leg: format!("VideoToolbox on {name}, the rt platform, real time"),
     };
     (rig, Box::new((dec, ram, device, platform)))
