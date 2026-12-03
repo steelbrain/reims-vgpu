@@ -1453,7 +1453,7 @@ mod tests {
             dir: Some(dir.clone()),
             profile: Some(Profile::Q35X86_64),
             disk: Some(DiskSource::Existing {
-                path: image,
+                path: image.clone(),
                 mode: ImportMode::Copy,
             }),
             ..Spec::new("t")
