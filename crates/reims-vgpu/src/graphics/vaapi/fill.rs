@@ -1231,7 +1231,10 @@ pub(super) fn encode_planes<P: Platform>(
     for (n, fill) in fills.iter().enumerate() {
         let bytes = fill.plane.bytes();
         // SAFETY: the buffer's host bytes, two planes' arguments apart at least, hold each plane's
-        // 36 at its multiple of 256; and no GPU work reads them: the fill before was waited for.
+        // 36 at its multiple of 256; and no GPU work reads them: a filler's fill before was
+        // waited for (a filler whose fill failed fills no more, `encode`'s `Fills`), and a
+        // copier's copy before was waited for or ended in an error, or its wait failed and the
+        // copier took its arguments out of use (`gpu_copy`'s module doc).
         unsafe {
             std::ptr::copy_nonoverlapping(
                 bytes.as_ptr(),

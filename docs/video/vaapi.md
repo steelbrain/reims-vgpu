@@ -535,8 +535,14 @@ answers for its device, `rt_platform::HostGpu`). The arm
      or pitch is off a word. Each picture copied so counts
      `video-pictures-gpu-copied`, and its crop's KiB
      `video-gpu-copied-kib`, and its session counts it landed `in a device
-     cache, staged by the hardware and copied`. On Windows the platform's
-     copier declines every picture, each counted as
+     cache, staged by the hardware and copied`. A copy that failed once
+     submitted fails its picture; where its wait failed, its scratch and
+     arguments are kept out of use while the session lives, and at a
+     second such copy the session's GPU copies end, counted once as
+     `video-gpu-copies-ended`, its later pictures landing the third way.
+     rt's wait never fails (it returns once the copy finished, a lost
+     device ending the copy in an error), so on rt this bound is a guard.
+     On Windows the platform's copier declines every picture, each counted as
      `rt-video-gpu-copy-declined` (reims-vgpu's
      `src/graphics/vaapi/rt_windows.rs`): rt imports no image of the shared
      texture yet, so each lands the third way ([bugs.md](bugs.md), B94);

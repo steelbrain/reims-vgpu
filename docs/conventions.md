@@ -239,8 +239,11 @@ repeats the ones code cites.
     failing; `video-nvdec-gathers-ended` and `video-xyuv-gathers-ended`, a
     VideoToolbox decoder whose 4:4:4 writes by the GPU ended at a second
     pass whose wait failed, or on the XYUV route a second driver's write
-    that stalled, its later 4:4:4 pictures copied by the CPU), its VA-API
-    encodes'
+    that stalled, its later 4:4:4 pictures copied by the CPU;
+    `video-gpu-copies-ended`, a VA-API decode session whose GPU copies of
+    its pictures from a scratch into their device caches ended at a second
+    copy whose wait failed, its later pictures copied by the CPU), its
+    VA-API encodes'
     (`video-encode-quality-level-adjusted`, a session whose driver refused
     the quality level asked and coded at the nearest it takes, or at its
     own: one a session), VideoToolbox's paravirtual path's (`vt-lends`,

@@ -812,8 +812,9 @@ fn staged_len<P: Platform>(p: &OutputPlane<P>) -> u64 {
 /// buffer left where the route holds it and used no more. A GPU that keeps failing so holds two
 /// such buffers, not one more a picture. A pass or copy whose wait returned and which ended in an
 /// error is done: its buffer is used again, and nothing is kept. The staging buffers of the host's
-/// video sessions ([`Stage`]), the 4:4:4 gatherer's arguments (`super::gather`) and the decoders'
-/// 4:4:4 scratches (`super::nvidia`, `super::vaapi`'s `xyuv`) are kept so.
+/// video sessions ([`Stage`]), the 4:4:4 gatherer's arguments (`super::gather`), the decoders'
+/// 4:4:4 scratches (`super::nvidia`, `super::vaapi`'s `xyuv`), and the scratches and arguments of
+/// the VA-API decode sessions' GPU copies (`super::vaapi`'s `gpu_copy`) are kept so.
 pub(crate) struct OutOfUse<T> {
     /// The buffer kept out of use.
     kept: Option<T>,

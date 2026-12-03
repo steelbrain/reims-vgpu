@@ -1,6 +1,8 @@
 use reims_vgpu_video::core::fourcc::FourCc;
+use reims_vgpu_vulkan::core::platform::ObjId;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::types::NsRange;
+use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
 use super::*;
 
@@ -264,6 +266,227 @@ fn a_crop_that_does_not_fill_its_planes_rows_on_words_is_declined() {
     declined(short, (1920, 1080));
 }
 
+/// A scratch of the copier's on the stand-in device `device`, laid out as `layout`, which no
+/// picture is written into: its buffer the device's, its memory's descriptor `/dev/null`'s.
+fn stand_in_scratch(
+    device: &<FakePlatform as Platform>::Device,
+    layout: ScratchLayout,
+) -> Scratch<FakePlatform> {
+    let buffer = device
+        .new_buffer_of_length(OnFault::Return, layout.length, STORAGE_PRIVATE)
+        .expect("no raise")
+        .expect("a buffer");
+    let file = std::fs::File::open("/dev/null").expect("/dev/null");
+    let life = MemoryLife::new();
+    let bytes = CacheBytes {
+        memory: Arc::new(CacheMemory {
+            dma_buf: file.into(),
+            size: layout.length,
+            offset: 0,
+            cache: CacheOf::Buffer(buffer.clone_ref()),
+            last: Mutex::new(None),
+        }),
+        identity: life.identity(),
+    };
+    Scratch {
+        layout,
+        buffer,
+        bytes,
+        _life: life,
+    }
+}
+
+/// A rig of the copier's tests of a copy that fails once submitted, on the stand-in device: a
+/// session's copier, the kernel's pipeline, and the copies of a 64x48 picture from its scratch
+/// into an output's planes.
+struct Rig {
+    device: <FakePlatform as Platform>::Device,
+    copier: ScratchCopier<FakePlatform>,
+    pipeline: <FakePlatform as Platform>::ComputePipeline,
+    output: <FakePlatform as Platform>::Buffer,
+    layout: ScratchLayout,
+    fills: [PlaneFill; 2],
+}
+
+impl Rig {
+    fn new(platform: &FakePlatform) -> Self {
+        let device = platform.device();
+        let pipeline = Arc::new(Pipeline::<FakePlatform>::new(&device));
+        let made = pipeline
+            .get()
+            .expect("the fake makes the kernel's pipeline");
+        let runtime: Arc<dyn Runtime> = Arc::new(reims_vgpu_video::core::runtime::StdRuntime);
+        let copier = ScratchCopier::new(pipeline, runtime);
+        let output = (device.new_buffer_of_length(OnFault::Return, 1 << 16, 0))
+            .expect("no raise")
+            .expect("a buffer");
+        let layout = ScratchLayout::of(64, 48, 8).expect("a scratch");
+        let outputs = [
+            plane(1 << 16, 0, 64, 64, 48),
+            plane(1 << 16, 64 * 48, 64, 64, 24),
+        ];
+        let fills = plane_copies(layout, (64, 48), outputs).expect("the copies");
+        Self {
+            device,
+            copier,
+            pipeline: made,
+            output,
+            layout,
+            fills,
+        }
+    }
+
+    /// The picture's copy from the copier's scratch, a new one where it has none, as the next
+    /// picture's makes one (`ScratchCopier::scratch_for`).
+    fn copy(&mut self) -> Result<Option<String>, String> {
+        if self.copier.scratch.is_none() {
+            self.copier.scratch = Some(stand_in_scratch(&self.device, self.layout));
+        }
+        let scratch = self.copier.scratch.as_ref().expect("a scratch");
+        let source = scratch.buffer.clone_ref();
+        let destinations = [&self.output, &self.output];
+        (self.copier)
+            .copy_from(&self.pipeline, &source, destinations, &self.fills)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The identities of the copier's scratch and arguments, where it holds them.
+    fn held(&self) -> (Option<ObjId>, Option<ObjId>) {
+        (
+            self.copier.scratch.as_ref().map(|s| s.buffer.id()),
+            self.copier.arguments.as_ref().map(|a| a.id()),
+        )
+    }
+}
+
+/// The stand-in device's answer to a wait on a lost device.
+fn lost_wait() -> reims_vgpu_vulkan::core::testkit::Step {
+    reims_vgpu_vulkan::core::testkit::Step::Raise {
+        name: "NSInternalInconsistencyException".to_owned(),
+        reason: "the device is lost".to_owned(),
+    }
+}
+
+/// The sessions a process counted under the GPU copies' ending ([`ENDED_CODE`]), so far.
+fn ended_count() -> u64 {
+    (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+        .find(|&(code, _)| code == ENDED_CODE)
+        .map_or(0, |(_, n)| n)
+}
+
+const NEW_BUFFER: &str = "newBufferWithLength:options:";
+
+/// A copy whose wait fails once it was submitted (on the rt platform, a lost device), which the
+/// GPU may run still, reading its scratch and the kernel's arguments, fails its picture; both are
+/// kept out of use while the session lives, and the next picture's copy makes a new scratch and
+/// new arguments and is waited for as any.
+#[test]
+fn a_copy_whose_wait_fails_keeps_its_scratch_and_arguments_out_of_use() {
+    use reims_vgpu_vulkan::core::testkit::CompleteOn;
+    let platform = FakePlatform::new();
+    let mut rig = Rig::new(&platform);
+    platform.world().set_auto_complete(Some(CompleteOn::Caller));
+    platform.script().push("waitUntilCompleted", lost_wait());
+    let failed = rig.copy();
+    assert!(
+        matches!(&failed, Err(why) if why.contains("its wait: ")),
+        "{failed:?}"
+    );
+    assert_eq!(platform.call_log().count("commit"), 1, "the copy submitted");
+    assert_eq!(
+        rig.held(),
+        (None, None),
+        "its scratch and arguments out of use"
+    );
+    assert!(
+        rig.copier.out_of_use.keeps(),
+        "kept while the session lives"
+    );
+    assert_eq!(rig.copier.declines(), None, "the session's copies go on");
+
+    let made = platform.call_log().count(NEW_BUFFER);
+    assert_eq!(rig.copy(), Ok(None));
+    assert_eq!(platform.call_log().count("commit"), 2);
+    assert_eq!(
+        platform.call_log().count(NEW_BUFFER) - made,
+        2,
+        "a new scratch and new arguments"
+    );
+    assert!(matches!(rig.held(), (Some(_), Some(_))));
+}
+
+/// A second copy whose wait fails ends the session's GPU copies (module doc): its picture fails,
+/// its scratch and arguments are kept where they lie, the first copy's kept too, the ending is
+/// counted once ([`ENDED_CODE`]), and each later picture is declined, for the CPU to copy it.
+#[test]
+fn a_second_copy_whose_wait_fails_ends_the_session_s_gpu_copies() {
+    use reims_vgpu_vulkan::core::testkit::CompleteOn;
+    let platform = FakePlatform::new();
+    let mut rig = Rig::new(&platform);
+    platform.world().set_auto_complete(Some(CompleteOn::Caller));
+    let before = ended_count();
+    for _ in 0..2 {
+        platform.script().push("waitUntilCompleted", lost_wait());
+    }
+    assert!(rig.copy().is_err());
+    assert_eq!(ended_count(), before);
+    let failed = rig.copy();
+    assert!(
+        matches!(&failed, Err(why) if why.contains("its wait: ")),
+        "{failed:?}"
+    );
+    assert!(
+        matches!(rig.held(), (Some(_), Some(_))),
+        "the second copy's scratch and arguments where they lie"
+    );
+    assert!(rig.copier.out_of_use.keeps(), "the first's kept");
+    let declines = rig.copier.declines().expect("the session's copies ended");
+    assert!(
+        declines.starts_with("the GPU's copies ended: ") && declines.contains("its wait: "),
+        "{declines}"
+    );
+    assert_eq!(ended_count(), before + 1, "the ending counted");
+    for _ in 0..3 {
+        rig.copier.park("its wait: lost later");
+    }
+    assert_eq!(ended_count(), before + 1, "counted once");
+    assert_eq!(rig.copier.declines().as_deref(), Some(declines.as_str()));
+}
+
+/// A copy whose wait returned and which ended in an error is done on the GPU: its picture fails,
+/// and the next picture's copy takes its scratch and arguments again, nothing kept out of use and
+/// nothing made, however many end so.
+#[test]
+fn a_copy_that_ends_in_an_error_takes_its_scratch_and_arguments_again() {
+    use crate::graphics::tests::completing;
+    let platform = FakePlatform::new();
+    let mut rig = Rig::new(&platform);
+    let first = completing(&platform, |_| false, || rig.copy());
+    assert_eq!(first, Ok(None));
+    let held = rig.held();
+    let made = platform.call_log().count(NEW_BUFFER);
+    completing(
+        &platform,
+        |_| true,
+        || {
+            for n in 0..3 {
+                let failed = rig.copy();
+                assert!(
+                    matches!(&failed, Err(why) if why.contains("the copy failed")),
+                    "copy {n}: {failed:?}"
+                );
+                assert_eq!(rig.held(), held, "copy {n}: its scratch and arguments kept");
+                assert!(!rig.copier.out_of_use.keeps(), "copy {n}");
+                assert_eq!(rig.copier.declines(), None, "copy {n}");
+            }
+        },
+    );
+    assert_eq!(completing(&platform, |_| false, || rig.copy()), Ok(None));
+    assert_eq!(rig.held(), held);
+    assert_eq!(platform.call_log().count(NEW_BUFFER), made, "nothing made");
+    assert_eq!(platform.call_log().count("commit"), 5, "each submitted");
+}
+
 /// `length` bytes, each a pattern of its index that no two nearby bytes share.
 fn pattern(length: usize) -> Vec<u8> {
     (0..length)
@@ -379,35 +602,145 @@ fn on_rt_the_kernel_copies_a_pictures_crop_from_its_scratch_and_nothing_else() {
     });
 }
 
-/// A picture the driver decoded into a surface of its own, copied by the session's copier
-/// ([`ScratchCopier`]: written by the driver's video processing into its scratch, then by the
-/// kernel into the output's planes) into a dma-buf device cache laid out as CoreVideo lays a
-/// surface out (each plane 32 bytes into its memory's multiple of 256, rows of the width's bytes
-/// rounded up to 16, as no driver writes them in place, and the luma's rows rounded up to 16, the
-/// coded rows below the crop among them), is the CPU's copy of the same picture byte for byte
-/// (`ReadBack::copy_coded_into`), the cache read back by a blit: each plane's crop rows and the
-/// coded rows below them that it holds, and every other byte of the cache as its fill left it. The first [`PICTURES`] pictures of each H.264 and HEVC stream in
-/// `RVG_VA_STREAMS`'s directories, 8 and 10 bits; a picture the copier declines is counted and
-/// named, and a stream the decoder refuses is left at its refusal. Each copied picture is counted
-/// under [`COPIED_CODE`], and the copier's time for it, from the driver's write to the copy's end,
-/// is printed by size and sample.
-#[test]
-#[ignore = "needs a VA-API GPU and the conformance suite's streams: run on the VA-API host"]
-fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
-    use reims_vgpu_video::vaapi::Display;
+/// A picture's copy by `copier` into a dma-buf device cache laid out as CoreVideo lays a surface
+/// out (each plane 32 bytes into its memory's multiple of 256, rows of the width's bytes rounded
+/// up to 16, as no driver writes them in place, and the luma's rows rounded up to 16, the coded
+/// rows below the crop among them), filled with [`UNTOUCHED`] first, on the rt device `device`,
+/// the driver's writes of the video's memory through `writes`. Where the copier wrote `frame`,
+/// the cache, read back by a blit, is the CPU's copy of the same picture byte for byte
+/// (`ReadBack::copy_coded_into`, the landing's third way): each plane's crop rows and the coded
+/// rows below them that it holds, and every other byte of the cache as its fill left it; `what`
+/// names the picture where it is not. Answers the copier's answer.
+fn copy_as_the_cpu(
+    device: &<reims_vgpu_vulkan::RtPlatform as Platform>::Device,
+    copier: &mut ScratchCopier<reims_vgpu_vulkan::RtPlatform>,
+    writes: &GuestWrites,
+    frame: &Frame,
+    what: &str,
+) -> Result<DeviceWrite, BackendError> {
     use reims_vgpu_vulkan::RtPlatform;
 
-    use super::super::tests::{
-        PICTURES, UNTOUCHED, each_picture, plane_rows, usize_of, va_streams,
-    };
+    use super::super::tests::{UNTOUCHED, plane_rows, usize_of};
 
     const PAGE: u64 = 4096;
-    let counted = || {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(code, _)| code == COPIED_CODE)
-            .map_or(0, |(_, n)| n)
+    let queue = device.new_command_queue().expect("a queue");
+    let blit_and_wait = |cmd: BlitCmd<'_, RtPlatform>, what: &str| {
+        let cb = (queue.command_buffer(OnFault::Return))
+            .expect("no raise")
+            .expect("a command buffer");
+        let blit = (cb.blit_encoder(OnFault::Return))
+            .expect("no raise")
+            .expect("a blit encoder");
+        blit.encode(OnFault::Return, cmd).expect(what).go_on();
+        blit.encode(OnFault::Return, BlitCmd::EndEncoding)
+            .expect("its end")
+            .go_on();
+        cb.commit(OnFault::Return).expect("the commit");
+        cb.wait_until_completed(OnFault::Return).expect("the wait");
+        assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
     };
-    let streams = va_streams();
+    let sample: u64 = if frame.bit_depth() > 8 { 2 } else { 1 };
+    let (width, height) = (u64::from(frame.width()), u64::from(frame.height()));
+    let (luma_bytes, chroma_bytes) = (width * sample, width.div_ceil(2) * 2 * sample);
+    let chroma_rows = height.div_ceil(2);
+    let pitch = (width.next_multiple_of(2) * sample).next_multiple_of(16);
+    let luma_at = 32;
+    // The rows the planes hold, the coded rows below the crop among them.
+    let held = height.next_multiple_of(16);
+    let chroma_at = luma_at + pitch * held;
+    let len = (chroma_at + pitch * (held / 2)).next_multiple_of(PAGE);
+    let cache = (device.new_dma_buf_buffer_of_length_padding_unobserved(
+        OnFault::Return,
+        len,
+        STORAGE_PRIVATE,
+        Some(luma_at),
+    ))
+    .expect("no raise")
+    .expect("a dma-buf cache");
+    blit_and_wait(
+        BlitCmd::FillBuffer {
+            buffer: &cache,
+            range: NsRange {
+                location: 0,
+                length: len,
+            },
+            value: UNTOUCHED,
+        },
+        "the cache's fill",
+    );
+    let output = |offset: u64, row_bytes: u64, w: u64, (rows, held): (u64, u64)| OutputPlane {
+        buffer: cache.clone_ref(),
+        offset,
+        bytes_per_row: pitch,
+        row_bytes,
+        width: w,
+        height: rows,
+        rows_held: held,
+        cached: true,
+        host: None,
+        pages: None,
+        cache: None,
+        image: None,
+        surface: None,
+    };
+    let luma = output(luma_at, luma_bytes, width, (height, held));
+    let chroma = output(
+        chroma_at,
+        chroma_bytes,
+        width.div_ceil(2),
+        (chroma_rows, held / 2),
+    );
+    let copied = copier.copy(frame, writes, &luma, &chroma);
+    if !matches!(copied, Ok(DeviceWrite::Written)) {
+        return copied;
+    }
+    let back = (device.new_buffer_of_length(OnFault::Return, len, 0))
+        .expect("no raise")
+        .expect("a buffer to read the cache back into");
+    blit_and_wait(
+        BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&cache),
+            source_offset: 0,
+            destination_buffer: Some(&back),
+            destination_offset: 0,
+            size: len,
+        },
+        "the copy back",
+    );
+    let mut cpu = vec![UNTOUCHED; usize_of(len)];
+    let (y, uv) = cpu.split_at_mut(usize_of(chroma_at));
+    (frame.read_back().expect("the read back"))
+        .copy_coded_into(
+            plane_rows(&mut y[usize_of(luma_at)..], pitch, held, luma_bytes),
+            plane_rows(uv, pitch, held / 2, chroma_bytes),
+        )
+        .expect("the CPU's copy");
+    // SAFETY: the read-back buffer's `len` bytes, which the blit finished writing before its
+    // command buffer completed, and which nothing writes meanwhile.
+    let gpu = unsafe { std::slice::from_raw_parts(back.contents().as_ptr::<u8>(), usize_of(len)) };
+    if let Some(first) = (0..gpu.len()).find(|&i| gpu[i] != cpu[i]) {
+        panic!(
+            "{what}, {width}x{height} at {sample}-byte samples, rows of {pitch}, luma at \
+             {luma_at}, chroma at {chroma_at}: byte {first} is {:#x} by the GPU's copy and {:#x} \
+             by the CPU's",
+            gpu[first], cpu[first]
+        );
+    }
+    copied
+}
+
+/// The rt device, a VA display on its GPU and the driver's writes of the video's memory through
+/// it, for the VA-API host's tests of the copier, in `run`.
+fn on_va_api(
+    run: impl FnOnce(
+        &<reims_vgpu_vulkan::RtPlatform as Platform>::Device,
+        &reims_vgpu_video::vaapi::Display,
+        &GuestWrites,
+        Arc<dyn Runtime>,
+    ),
+) {
+    use reims_vgpu_video::vaapi::Display;
+
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|_| {
         let device = platform.system_default_device().expect("an rt device");
@@ -421,24 +754,34 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
         let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
         let display = Display::open(&node, Arc::clone(&runtime)).expect("a VA display");
         let writes = GuestWrites::new(&display);
-        let mut copier =
-            ScratchCopier::<RtPlatform>::new(Arc::new(Pipeline::new(&device)), runtime);
-        let queue = device.new_command_queue().expect("a queue");
-        let blit_and_wait = |cmd: BlitCmd<'_, RtPlatform>, what: &str| {
-            let cb = (queue.command_buffer(OnFault::Return))
-                .expect("no raise")
-                .expect("a command buffer");
-            let blit = (cb.blit_encoder(OnFault::Return))
-                .expect("no raise")
-                .expect("a blit encoder");
-            blit.encode(OnFault::Return, cmd).expect(what).go_on();
-            blit.encode(OnFault::Return, BlitCmd::EndEncoding)
-                .expect("its end")
-                .go_on();
-            cb.commit(OnFault::Return).expect("the commit");
-            cb.wait_until_completed(OnFault::Return).expect("the wait");
-            assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
-        };
+        run(&device, &display, &writes, runtime);
+    });
+}
+
+/// A picture the driver decoded into a surface of its own, copied by the session's copier
+/// ([`ScratchCopier`]: written by the driver's video processing into its scratch, then by the
+/// kernel into the output's planes) into a dma-buf device cache laid out as CoreVideo lays a
+/// surface out, is the CPU's copy of the same picture byte for byte ([`copy_as_the_cpu`]). The
+/// first [`PICTURES`] pictures of each H.264 and HEVC stream in `RVG_VA_STREAMS`'s directories, 8
+/// and 10 bits; a picture the copier declines is counted and named, and a stream the decoder
+/// refuses is left at its refusal. Each copied picture is counted under [`COPIED_CODE`], and the
+/// copier's time for it, from the driver's write to the copy's end, is printed by size and
+/// sample.
+#[test]
+#[ignore = "needs a VA-API GPU and the conformance suite's streams: run on the VA-API host"]
+fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
+    use reims_vgpu_vulkan::RtPlatform;
+
+    use super::super::tests::{PICTURES, each_picture, va_streams};
+
+    let counted = || {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(code, _)| code == COPIED_CODE)
+            .map_or(0, |(_, n)| n)
+    };
+    let streams = va_streams();
+    on_va_api(|device, display, writes, runtime| {
+        let mut copier = ScratchCopier::<RtPlatform>::new(Arc::new(Pipeline::new(device)), runtime);
         let before = counted();
         let (mut pictures, mut declined) = (0usize, Vec::new());
         // By (width, height, sample bytes): pictures, and their least, total and most times.
@@ -446,61 +789,9 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
         let mut each = |stream: &std::path::Path, id: u64, frame: &Frame| -> bool {
             let sample: u64 = if frame.bit_depth() > 8 { 2 } else { 1 };
             let (width, height) = (u64::from(frame.width()), u64::from(frame.height()));
-            let (luma_bytes, chroma_bytes) = (width * sample, width.div_ceil(2) * 2 * sample);
-            let chroma_rows = height.div_ceil(2);
-            let pitch = (width.next_multiple_of(2) * sample).next_multiple_of(16);
-            let luma_at = 32;
-            // The rows the planes hold, the coded rows below the crop among them.
-            let held = height.next_multiple_of(16);
-            let chroma_at = luma_at + pitch * held;
-            let len = (chroma_at + pitch * (held / 2)).next_multiple_of(PAGE);
-            let cache = (device.new_dma_buf_buffer_of_length_padding_unobserved(
-                OnFault::Return,
-                len,
-                STORAGE_PRIVATE,
-                Some(luma_at),
-            ))
-            .expect("no raise")
-            .expect("a dma-buf cache");
-            blit_and_wait(
-                BlitCmd::FillBuffer {
-                    buffer: &cache,
-                    range: NsRange {
-                        location: 0,
-                        length: len,
-                    },
-                    value: UNTOUCHED,
-                },
-                "the cache's fill",
-            );
-            let output =
-                |offset: u64, row_bytes: u64, w: u64, (rows, held): (u64, u64)| OutputPlane {
-                    buffer: cache.clone_ref(),
-                    offset,
-                    bytes_per_row: pitch,
-                    row_bytes,
-                    width: w,
-                    height: rows,
-                    rows_held: held,
-                    cached: true,
-                    host: None,
-                    pages: None,
-                    cache: None,
-                    image: None,
-                    surface: None,
-                };
-            let luma = output(luma_at, luma_bytes, width, (height, held));
-            let chroma = output(
-                chroma_at,
-                chroma_bytes,
-                width.div_ceil(2),
-                (chroma_rows, held / 2),
-            );
             let total = copier.total;
-            match copier
-                .copy(frame, &writes, &luma, &chroma)
-                .expect("the copy")
-            {
+            let what = format!("{} picture {id}", stream.display());
+            match copy_as_the_cpu(device, &mut copier, writes, frame, &what).expect("the copy") {
                 DeviceWrite::Written => {
                     let took = copier.total - total;
                     let (n, [least, sum, most]) = (times.entry((width, height, sample)))
@@ -509,51 +800,14 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
                     (*least, *sum, *most) = ((*least).min(took), *sum + took, (*most).max(took));
                 }
                 DeviceWrite::Declined(why) => {
-                    declined.push(format!("{} picture {id}: {why}", stream.display()));
+                    declined.push(format!("{what}: {why}"));
                     return false;
                 }
             }
-            let back = (device.new_buffer_of_length(OnFault::Return, len, 0))
-                .expect("no raise")
-                .expect("a buffer to read the cache back into");
-            blit_and_wait(
-                BlitCmd::CopyBufferToBuffer {
-                    source_buffer: Some(&cache),
-                    source_offset: 0,
-                    destination_buffer: Some(&back),
-                    destination_offset: 0,
-                    size: len,
-                },
-                "the copy back",
-            );
-            let mut cpu = vec![UNTOUCHED; usize_of(len)];
-            let (y, uv) = cpu.split_at_mut(usize_of(chroma_at));
-            (frame.read_back().expect("the read back"))
-                .copy_coded_into(
-                    plane_rows(&mut y[usize_of(luma_at)..], pitch, held, luma_bytes),
-                    plane_rows(uv, pitch, held / 2, chroma_bytes),
-                )
-                .expect("the CPU's copy");
-            // SAFETY: the read-back buffer's `len` bytes, which the blit finished writing
-            // before its command buffer completed, and which nothing writes meanwhile.
-            let gpu = unsafe {
-                std::slice::from_raw_parts(back.contents().as_ptr::<u8>(), usize_of(len))
-            };
-            if let Some(first) = (0..gpu.len()).find(|&i| gpu[i] != cpu[i]) {
-                panic!(
-                    "{} picture {id}, {width}x{height} at {sample}-byte samples, rows of \
-                     {pitch}, luma at {luma_at}, chroma at {chroma_at}: byte {first} is {:#x} \
-                     by the GPU's copy and {:#x} by the CPU's",
-                    stream.display(),
-                    gpu[first],
-                    cpu[first]
-                );
-            }
-            drop((luma, chroma, cache, back));
             pictures += 1;
             true
         };
-        let refused = each_picture(&display, &streams, PICTURES, false, &mut each);
+        let refused = each_picture(display, &streams, PICTURES, false, &mut each);
         eprintln!(
             "{pictures} pictures of {} streams copied by the GPU as by the CPU; declined: \
              {declined:?}; refused: {refused:?}",
@@ -571,5 +825,150 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
         }
         assert!(pictures > 0, "no picture copied: {declined:?}");
         assert_eq!(counted(), before + pictures as u64);
+    });
+}
+
+/// On the VA-API host, a picture whose copy's wait fails (here the test's, once the copy is done:
+/// `ScratchCopier::fail_next_wait`) fails, with no copy of the CPU's, its scratch and arguments
+/// kept out of use, and the next picture's copy makes new ones and is the CPU's copy; at a
+/// second, the session's GPU copies end, counted once ([`ENDED_CODE`]), and each later picture
+/// is declined, for the CPU to copy it, its make no more tried: the CPU's copy of such a
+/// picture is the GPU's copy of it byte for byte, a new session's copier writing it
+/// ([`copy_as_the_cpu`]). The first stream in `RVG_VA_STREAMS`'s directories whose first
+/// pictures the copier takes.
+#[test]
+#[ignore = "needs a VA-API GPU and a stream: run on the VA-API host"]
+fn a_picture_whose_copy_s_wait_fails_fails_and_a_second_ends_the_session_s_gpu_copies() {
+    use reims_vgpu_vulkan::RtPlatform;
+
+    use super::super::tests::{each_picture, va_streams};
+
+    let streams = va_streams();
+    on_va_api(|device, display, writes, runtime| {
+        let pipeline = Arc::new(Pipeline::new(device));
+        let mut copier =
+            ScratchCopier::<RtPlatform>::new(Arc::clone(&pipeline), Arc::clone(&runtime));
+        let before = ended_count();
+        let mut step = 0;
+        let mut each = |stream: &std::path::Path, id: u64, frame: &Frame| -> bool {
+            let what = format!("{} picture {id}, step {step}", stream.display());
+            if matches!(step, 0 | 2) {
+                copier.fail_next_wait();
+            }
+            let copied = copy_as_the_cpu(device, &mut copier, writes, frame, &what);
+            match step {
+                0 | 2 => {
+                    let failed = copied.expect_err(&what).to_string();
+                    assert!(
+                        failed.contains("a wait the test failed"),
+                        "{what}: {failed}"
+                    );
+                }
+                1 => assert!(
+                    matches!(copied, Ok(DeviceWrite::Written)),
+                    "{what}: {copied:?}"
+                ),
+                _ => {
+                    let why = match copied {
+                        Ok(DeviceWrite::Declined(why)) => why,
+                        other => panic!("{what}: {other:?}"),
+                    };
+                    assert!(why.starts_with("the GPU's copies ended: "), "{what}: {why}");
+                    let mut fresh = ScratchCopier::<RtPlatform>::new(
+                        Arc::clone(&pipeline),
+                        Arc::clone(&runtime),
+                    );
+                    let copied = copy_as_the_cpu(device, &mut fresh, writes, frame, &what);
+                    assert!(
+                        matches!(copied, Ok(DeviceWrite::Written)),
+                        "{what}: {copied:?}"
+                    );
+                }
+            }
+            match step {
+                0 => {
+                    assert!(
+                        copier.scratch.is_none() && copier.arguments.is_none(),
+                        "{what}"
+                    );
+                    assert!(copier.out_of_use.keeps() && copier.declines().is_none());
+                    assert_eq!(ended_count(), before, "{what}");
+                }
+                2 => {
+                    assert!(
+                        copier.scratch.is_some() && copier.arguments.is_some(),
+                        "{what}"
+                    );
+                    assert!(copier.declines().is_some(), "{what}");
+                    assert_eq!(ended_count(), before + 1, "{what}");
+                }
+                _ => {}
+            }
+            step += 1;
+            true
+        };
+        let refused = each_picture(display, &streams[..1], 5, false, &mut each);
+        assert_eq!(step, 5, "pictures: refused {refused:?}");
+        assert_eq!(ended_count(), before + 1, "counted once");
+    });
+}
+
+/// On the VA-API host, a picture whose copy's wait returned and which ended in an error (here
+/// the test's, once the copy is done: `ScratchCopier::fail_next_copy`) fails, with no copy of
+/// the CPU's; the GPU is done with it, so the next picture's copy takes its scratch and arguments
+/// again, nothing kept out of use, and is the CPU's copy ([`copy_as_the_cpu`]). The first stream
+/// in `RVG_VA_STREAMS`'s directories.
+#[test]
+#[ignore = "needs a VA-API GPU and a stream: run on the VA-API host"]
+fn a_picture_whose_copy_ends_in_an_error_fails_and_its_scratch_is_taken_again() {
+    use reims_vgpu_vulkan::RtPlatform;
+
+    use super::super::tests::{each_picture, va_streams};
+
+    let streams = va_streams();
+    on_va_api(|device, display, writes, runtime| {
+        let mut copier = ScratchCopier::<RtPlatform>::new(Arc::new(Pipeline::new(device)), runtime);
+        let held = |copier: &ScratchCopier<RtPlatform>| {
+            (
+                copier.scratch.as_ref().map(|s| s.buffer.id()),
+                copier.arguments.as_ref().map(|a| a.id()),
+            )
+        };
+        let mut step = 0;
+        let mut first = None;
+        let mut each = |stream: &std::path::Path, id: u64, frame: &Frame| -> bool {
+            let what = format!("{} picture {id}, step {step}", stream.display());
+            if step == 1 {
+                copier.fail_next_copy();
+            }
+            let copied = copy_as_the_cpu(device, &mut copier, writes, frame, &what);
+            if step == 1 {
+                let failed = copied.expect_err(&what).to_string();
+                assert!(
+                    failed.contains("a copy the test failed"),
+                    "{what}: {failed}"
+                );
+            } else {
+                assert!(
+                    matches!(copied, Ok(DeviceWrite::Written)),
+                    "{what}: {copied:?}"
+                );
+            }
+            let now = held(&copier);
+            assert!(matches!(now, (Some(_), Some(_))), "{what}");
+            assert_eq!(
+                *first.get_or_insert(now),
+                now,
+                "{what}: its scratch and arguments"
+            );
+            assert!(
+                !copier.out_of_use.keeps() && copier.declines().is_none(),
+                "{what}"
+            );
+            step += 1;
+            true
+        };
+        let refused = each_picture(display, &streams[..1], 3, false, &mut each);
+        assert_eq!(step, 3, "pictures: refused {refused:?}");
     });
 }
