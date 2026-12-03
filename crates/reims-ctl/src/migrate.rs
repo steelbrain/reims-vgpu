@@ -79,11 +79,17 @@ fn state_file() -> PathBuf {
     paths::config_dir().join("migrations.toml")
 }
 
-fn load() -> State {
-    std::fs::read_to_string(state_file())
-        .ok()
-        .and_then(|t| toml::from_str(&t).ok())
-        .unwrap_or_default()
+/// The migrations' record: none run where there is no file. An error where there is one this
+/// build can't read, or can't read as the record: taken for none run, every migration would run
+/// again on each VM, at every run, since its save is refused over the file
+/// ([`crate::record::old_text`]).
+fn load() -> Result<State> {
+    let file = state_file();
+    match std::fs::read_to_string(&file) {
+        Ok(text) => toml::from_str(&text).with_context(|| format!("parse {}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Err(e) => Err(e).with_context(|| format!("read {}", file.display())),
+    }
 }
 
 /// Writes `state` over its file as it is, keeping what another build of reims-ctl wrote there in
@@ -304,12 +310,16 @@ fn plan_of(n: u32, vm: &Vm, running: bool) -> Plan {
 /// Runs the migrations this reims-ctl carries that have not run, on every VM in the registry,
 /// telling `say` what each did. Where none has run yet and there are VMs, the first line says the
 /// update worked. A record that can't be written is told, and the migrations run again next time.
+/// One that can't be read is told, and none runs until it can be.
 pub fn run(say: &mut dyn FnMut(&str)) {
-    if load().done >= CURRENT {
+    if load().is_ok_and(|state| state.done >= CURRENT) {
         return;
     }
     let Some(_lock) = lock() else { return };
-    let mut state = load();
+    let mut state = match load() {
+        Ok(state) => state,
+        Err(e) => return say(&format!("reims-ctl's update of its VMs waits: {e:#}")),
+    };
     if state.done >= CURRENT {
         return;
     }
@@ -364,12 +374,14 @@ pub fn run(say: &mut dyn FnMut(&str)) {
 }
 
 /// At a start of a stopped VM, a migration that waited while it ran, now, telling `progress`.
+/// None where the migrations' record can't be read, which [`run`] tells.
 pub fn at_start(vm: &mut Vm, progress: &mut dyn FnMut(&str)) {
-    if !load().deferred.iter().any(|d| same_dir(d, &vm.dir)) {
+    let deferred = |state: State| state.deferred.iter().any(|d| same_dir(d, &vm.dir));
+    if !load().is_ok_and(deferred) {
         return;
     }
     let Some(_lock) = lock() else { return };
-    let mut state = load();
+    let Ok(mut state) = load() else { return };
     let before = state.deferred.len();
     state.deferred.retain(|d| !same_dir(d, &vm.dir));
     if state.deferred.len() == before || save(&state).is_err() {
@@ -647,6 +659,29 @@ mod tests {
         crate::record::assert_unreadable_refused(&state_file(), &|| save(&state));
     }
 
+    /// A migrations' record this build can't read, one that isn't UTF-8 or that isn't the record
+    /// (a `done` that isn't a number), is not taken for none run: no migration runs, the run says
+    /// why, naming the file, and the record is left byte for byte.
+    #[test]
+    fn a_migrations_record_this_build_cannot_read_runs_none() {
+        let _env = crate::testenv::Env::new("unreadable-migrations-run");
+        let file = state_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let held: [&[u8]; 2] = [b"done = \"\xff\"\n", b"done = \"six\"\n"];
+        for held in held {
+            std::fs::write(&file, held).unwrap();
+            let mut said = Vec::new();
+            run(&mut |s| said.push(s.to_string()));
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(
+                said[0].starts_with("reims-ctl's update of its VMs waits: "),
+                "{said:?}"
+            );
+            assert!(said[0].contains("migrations.toml"), "{said:?}");
+            assert_eq!(std::fs::read(&file).unwrap(), held);
+        }
+    }
+
     /// Migration 1 is for an x86-64 VM whose settings name no graphics, stopped; one whose
     /// settings name graphics, as its user chose (apple-gfx among them, migration 3's), is left
     /// be.
@@ -889,7 +924,7 @@ mod tests {
                 .exists()
         );
         assert!(!env.root.join("fresh/opencore.img.pre-migration-2").exists());
-        assert_eq!(load().done, CURRENT);
+        assert_eq!(load().unwrap().done, CURRENT);
         let mut said = Vec::new();
         run(&mut |s| said.push(s.to_string()));
         assert!(said.is_empty(), "{said:?}");
@@ -959,7 +994,7 @@ mod tests {
             + "\n[notes]\nskipped = [\"b\"]\n";
         assert!(newer.contains("started = "), "{newer}");
         std::fs::write(&file, &newer).unwrap();
-        let mut state = load();
+        let mut state = load().unwrap();
         assert_eq!(state.done, 3);
         state.done = 4;
         save(&state).unwrap();
@@ -1120,15 +1155,15 @@ mod tests {
             said.iter().any(|line| line.starts_with("busy is running")),
             "{said:?}"
         );
-        assert_eq!(load().deferred, vec![dir.clone()]);
-        assert_eq!(load().done, CURRENT);
+        assert_eq!(load().unwrap().deferred, vec![dir.clone()]);
+        assert_eq!(load().unwrap().done, CURRENT);
         assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), before);
         assert!(!args.exists());
         process.kill().unwrap();
         process.wait().unwrap();
         std::fs::remove_file(pidfile).unwrap();
         at_start(&mut v, &mut |_| {});
-        assert!(load().deferred.is_empty());
+        assert!(load().unwrap().deferred.is_empty());
         assert_eq!(plan_of(4, &v, false), Plan::Skip);
         assert!(dir.join("opencore.img.pre-migration-4").exists());
         assert!(
@@ -1446,7 +1481,7 @@ mod tests {
         let mut said = Vec::new();
         run(&mut |s| said.push(s.to_string()));
         assert!(said.is_empty(), "{said:?}");
-        assert_eq!(load().done, CURRENT);
+        assert_eq!(load().unwrap().done, CURRENT);
         let _ = std::fs::remove_file(state_file());
 
         // Three VMs: two whose settings name no graphics, one of them running, and one its user
@@ -1482,7 +1517,7 @@ mod tests {
             "{said:?}"
         );
         assert!(!said.iter().any(|s| s.starts_with("chosen")), "{said:?}");
-        let state = load();
+        let state = load().unwrap();
         assert_eq!(state.done, CURRENT);
         assert_eq!(state.deferred, vec![env.root.join("busy")]);
         let mut said = Vec::new();
@@ -1501,7 +1536,7 @@ mod tests {
             said[0].starts_with("on reims-vgpu's own GPU device"),
             "{said:?}"
         );
-        assert!(load().deferred.is_empty());
+        assert!(load().unwrap().deferred.is_empty());
         let mut said = Vec::new();
         at_start(&mut v, &mut |s| said.push(s.to_string()));
         assert!(said.is_empty(), "{said:?}");
