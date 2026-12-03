@@ -6334,6 +6334,94 @@ mod tests {
         complete_staged(&r);
     }
 
+    /// A `BLOCK_RELEASE` of the block, taken while a make in place copies its pages out and back,
+    /// is answered only once the bytes are back: the guest takes the pages back at the answer,
+    /// and the make's copy back would write the bytes it saved over what the guest then writes
+    /// there. Counted as a begin's wait (`shapes`, "The hold")
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the release on a thread of its own
+    fn a_release_inside_a_make_in_place_is_answered_after_its_span() {
+        let mut r = shaped_staged();
+        let sibling = Mutex::new(Some((r.dec.sibling(), r.device.clone_ref())));
+        let inside = Arc::new(AtomicBool::new(true));
+        let answered = Arc::new(AtomicBool::new(false));
+        let thread = LockThread::default();
+        let (seen, done, started) = (
+            Arc::clone(&inside),
+            Arc::clone(&answered),
+            Arc::clone(&thread),
+        );
+        let made = in_place_restoring(&r, move || {
+            let Some((dec, device)) = sibling.lock().take() else {
+                return;
+            };
+            let set = Arc::clone(&done);
+            *started.lock() = Some(std::thread::spawn(move || {
+                dec.block_released(
+                    &device,
+                    BLOCK,
+                    0,
+                    || (),
+                    Box::new(move || set.store(true, Ordering::SeqCst)),
+                    no_raise(),
+                );
+            }));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            seen.store(done.load(Ordering::SeqCst), Ordering::SeqCst);
+        });
+        // `writable_at`'s create, whose texture a release answered inside the span leaves with
+        // no cache to lie in.
+        let message = surface_texture_as(25, 10, 80, (32, 8), (0x2, 0));
+        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+        join_lock(&thread);
+        assert!(
+            !inside.load(Ordering::SeqCst),
+            "the release waited for the span"
+        );
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "made in place");
+        assert!(answered.load(Ordering::SeqCst), "answered after it");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.hold_spans, shapes.hold_begin_waits), (1, 1));
+        assert_eq!(shapes.hold_begin_gave_up, 0);
+    }
+
+    /// A `SURFACE_PAGES` that names the block's pages again, taken while a make in place copies
+    /// them out and back, is begun only once the bytes are back: the guest takes the old pages
+    /// back at its answer (`shapes`, "The hold")
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the naming on a thread of its own
+    fn a_naming_of_the_pages_inside_a_make_in_place_waits_for_its_span() {
+        let mut r = shaped_staged();
+        let sibling = Mutex::new(Some(r.dec.sibling()));
+        let inside = Arc::new(AtomicBool::new(true));
+        let thread = LockThread::default();
+        let (seen, started) = (Arc::clone(&inside), Arc::clone(&thread));
+        let made = in_place_restoring(&r, move || {
+            let Some(dec) = sibling.lock().take() else {
+                return;
+            };
+            let waited = Arc::new(AtomicBool::new(false));
+            let done = Arc::clone(&waited);
+            *started.lock() = Some(std::thread::spawn(move || {
+                dec.wait_copies_into(BLOCK, &[]);
+                done.store(true, Ordering::SeqCst);
+            }));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            seen.store(waited.load(Ordering::SeqCst), Ordering::SeqCst);
+        });
+        writable_at(&mut r, 25, 0);
+        join_lock(&thread);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "made in place");
+        assert!(
+            !inside.load(Ordering::SeqCst),
+            "the naming waited for the span"
+        );
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.hold_spans, shapes.hold_begin_waits), (1, 1));
+        assert_eq!(shapes.hold_begin_gave_up, 0);
+        complete_staged(&r);
+    }
+
     /// A command buffer begun and not finished that uses the surface (whatever its work: a
     /// shader's, a copy's, a video op's that lands a picture there) refuses a make in place over
     /// the pages as `busy`, nothing copied out or back, as its work may meet the make's copies.

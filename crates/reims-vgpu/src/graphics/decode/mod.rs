@@ -2166,7 +2166,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         status.unwrap_or(RGFX_STATUS_REFUSED)
     }
 
-    /// Waits, before the `SURFACE_PAGES` of the block at `block` over `runs` is begun, for every
+    /// Waits, before the `SURFACE_PAGES` of the block at `block` over `runs` is begun, while a
+    /// make in place copies the block's pages as they were named out and back
+    /// ([`surface_cache::Caches::wait_unmade_block`]), then for every
     /// copy of a device cache into those pages asked and not yet landed
     /// ([`surface_cache::Caches::wait_copies_into`]), [`PAGES_COPY_WAIT`] at most: a released
     /// block's, which the kext's new block over a surface's pages waits for, ending first only at
@@ -2174,6 +2176,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// new block's buffers lie over the pages, so the copy would land over what they write. One
     /// still in flight past the wait is logged, and the block goes on.
     pub(crate) fn wait_copies_into(&self, block: u64, runs: &[RgfxPageRun]) {
+        // A make in place over the block's pages as they were named ends first: the guest may
+        // take them back once this is answered.
+        self.surface_caches.wait_unmade_block(block);
         if runs.is_empty() {
             return;
         }

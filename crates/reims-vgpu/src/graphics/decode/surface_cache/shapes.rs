@@ -274,8 +274,10 @@
 //!   the make was decided), which a download inside the span would copy into them ([`HOLD_BUSY`]).
 //!   Else the block is marked made until the span ends, and a begin that uses it (a use it
 //!   names, a block its work reaches, a present's fill) waits for that before it counts the use
-//!   or fills the cache, at most `HOLD_BEGIN_BOUND`, counted ([`HOLD_BEGIN_WAITS`],
-//!   [`HOLD_BEGIN_WAIT_NS`], past the bound [`HOLD_BEGIN_WAITS_GAVE_UP`]).
+//!   or fills the cache, as do the block's `BLOCK_RELEASE` and a `SURFACE_PAGES` naming it again
+//!   before they are answered, at whose answer the guest takes the pages back: at most
+//!   `HOLD_BEGIN_BOUND`, counted ([`HOLD_BEGIN_WAITS`], [`HOLD_BEGIN_WAIT_NS`], past the bound
+//!   [`HOLD_BEGIN_WAITS_GAVE_UP`]).
 //!   A video landing runs in a command buffer, which the wait holds back; a download finds
 //!   nothing to copy, as a block free of all of those holds no write the pages lack.
 //!
@@ -529,8 +531,8 @@ pub(crate) const IN_PLACE_MAKE_NS_MOST: &str = "rt-shape-in-place-make-ns-most";
 /// the pages' bytes out and back under it, their spans' nanoseconds in all and the longest, and
 /// those a CPU lock waited on; the makes it refused as a CPU lock moved the surface's generation
 /// once the hold word was raised, and as the cache was in use or a copy of its pages in flight;
-/// the begins that waited for a make over the pages of a block they use, their waits'
-/// nanoseconds in all, and those that went on past the bound.
+/// the begins, releases and namings of pages again that waited for a make over the pages of a
+/// block they name, their waits' nanoseconds in all, and those that went on past the bound.
 pub(crate) const HOLD_SPANS: &str = "rt-shape-hold-spans";
 pub(crate) const HOLD_SPAN_NS: &str = "rt-shape-hold-span-ns";
 pub(crate) const HOLD_SPAN_NS_MOST: &str = "rt-shape-hold-span-ns-most";
@@ -1001,9 +1003,9 @@ pub(crate) struct ShapeCounts {
     /// descriptor before, with no import of the pages asked ([`IN_PLACE_KNOWN_REFUSALS`]).
     pub(crate) in_place_known: u64,
     /// The hold's spans, their nanoseconds in all and the longest, and those a CPU lock waited
-    /// on; its refusals as a lock moved the generation, and as the cache was in use; the begins
-    /// that waited for a make, their nanoseconds in all, and those that went on past the bound
-    /// (the module doc, "The hold").
+    /// on; its refusals as a lock moved the generation, and as the cache was in use; the begins,
+    /// releases and namings of pages again that waited for a make, their nanoseconds in all, and
+    /// those that went on past the bound (the module doc, "The hold").
     pub(crate) hold_spans: u64,
     pub(crate) hold_span_ns: u64,
     pub(crate) hold_span_most_ns: u64,

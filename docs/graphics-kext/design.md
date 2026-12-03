@@ -2421,8 +2421,10 @@ only where no negotiation can carry it.
     begun and not finished or committed and not ended, a copy into the pages
     or a fill out of them is in flight, or the pages lack a write the cache
     holds (one that ended since the make was decided, which a download inside
-    the span would copy into them), and a begin that uses the block waits for
-    the span's end.
+    the span would copy into them). A begin that uses the block, the block's
+    `BLOCK_RELEASE` and a `SURFACE_PAGES` that names its pages again wait for
+    the span's end: at the answer of either of the last two the guest takes
+    the pages back.
   - A `TEXTURE_FROM_BUFFER` or `LINEAR_TEXTURE_FROM_BUFFER` over a buffer a
     `BUFFER_OVER_PAGES` made (the host's refusal of it among them) is answered
     by a `COMPLETE` of `OK` once carried out, the texture made or refused. The
