@@ -15998,3 +15998,45 @@ fn rt_s_window_has_a_sink_on_vulkan() {
     assert!(scanout_sink(&platform, &region, &shown, &presented).is_some());
     assert_eq!(refused(), before);
 }
+
+/// Each dynamic library's create answered other than OK is counted
+/// ([`DYNAMIC_LIBRARY_CREATE_FAILED`]), and logged at WARN once a boot for each status: two
+/// refused and one not found make two lines. Each `VT_MESSAGE` the device refuses is counted
+/// ([`VT_MESSAGE_REFUSED`]), and logged at WARN once a boot for each reason: two of one and one
+/// of another make two lines.
+#[test]
+fn failed_dynamic_libraries_and_refused_vt_messages_are_each_counted_and_logged_once_a_kind() {
+    use crate::platform::counted;
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let libraries = counted(DYNAMIC_LIBRARY_CREATE_FAILED);
+    let messages = counted(VT_MESSAGE_REFUSED);
+    for (seqno, status) in [
+        (1, RGFX_STATUS_REFUSED),
+        (2, RGFX_STATUS_REFUSED),
+        (3, RGFX_STATUS_NOT_FOUND),
+    ] {
+        let create = RGFX_CMD_DYNAMIC_LIBRARY_CREATE;
+        dynamic_library_failed(create, seqno, obj(1, 10 + seqno), status);
+    }
+    for why in [
+        "its runs lie outside the guest RAM the host maps",
+        "its runs lie outside the guest RAM the host maps",
+        "a surface's run table lies outside the guest RAM the host maps",
+    ] {
+        vt_message_refused(0x40, why);
+    }
+    logging::clear_hook();
+    assert_eq!(counted(DYNAMIC_LIBRARY_CREATE_FAILED), libraries + 3);
+    assert_eq!(counted(VT_MESSAGE_REFUSED), messages + 3);
+    let lines = lines.lock().clone();
+    let said = |what: &str| (lines.iter()).filter(|line| line.contains(what)).count();
+    assert_eq!(said("a dynamic library create"), 2, "{lines:?}");
+    assert_eq!(said("a VT_MESSAGE of"), 2, "{lines:?}");
+}

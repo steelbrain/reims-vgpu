@@ -4402,11 +4402,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             return;
         };
         if status != RGFX_STATUS_OK {
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "a dynamic library create (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) was \
-                 answered status {status}"
-            );
+            dynamic_library_failed(ty, seqno, obj_id, status);
         }
         poster.post(complete(seqno, status).as_bytes());
     }
@@ -5169,7 +5165,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         count_lent(lends.len());
         // Refused: the lends go back, as for a message the device could not read.
         let refuse = |why: &str, answer: VtAnswer| {
-            log::warn!(target: "reims_vgpu::graphics", "a VT_MESSAGE of {length} bytes: {why}");
+            vt_message_refused(length, why);
             if !lends.is_empty() {
                 let release = paravirt::surface_release(&lends);
                 if link.send(&release) {
@@ -5376,6 +5372,21 @@ const VT_LENDS_GIVEN_BACK: &str = "vt-lends-given-back";
 /// them, sent or not, so the guest's kext holds each to its stop, and a walk's counts line with
 /// one is a leak of the kext's 64, whatever sessions were open as it was written.
 const VT_LENDS_DROPPED_HELD: &str = "vt-lends-dropped-held";
+
+/// The `VT_MESSAGE`s the device refused, whose bytes or surfaces lie outside the guest RAM the
+/// host maps, each answered `RGFX_VT_STATUS_MALFORMED` ([`vt_message_refused`]).
+const VT_MESSAGE_REFUSED: &str = "vt-message-refused";
+
+/// Counts a `VT_MESSAGE` of `length` bytes the device refused for `why`
+/// ([`VT_MESSAGE_REFUSED`]), and logs it once a boot for each kind of reason
+/// (docs/conventions.md).
+fn vt_message_refused(length: u64, why: &str) {
+    reims_vgpu_vulkan::answer::count_kind(VT_MESSAGE_REFUSED);
+    log::warn!(
+        target: "reims_vgpu::graphics", kind:% = why;
+        "a VT_MESSAGE of {length} bytes: {why} ({VT_MESSAGE_REFUSED}; the rest are counted)"
+    );
+}
 
 /// Counts `lends` lends a `VT_MESSAGE` gave the host ([`VT_LENDS`]).
 fn count_lent(lends: usize) {
@@ -6356,6 +6367,35 @@ fn pipeline_create_kind(ty: u32) -> &'static str {
         RGFX_CMD_RENDER_PIPELINE_CREATE => "render",
         RGFX_CMD_MESH_RENDER_PIPELINE_CREATE => "mesh render",
         _ => "compute",
+    }
+}
+
+/// The dynamic libraries' creates answered other than `RGFX_STATUS_OK`
+/// ([`dynamic_library_failed`]).
+const DYNAMIC_LIBRARY_CREATE_FAILED: &str = "dynamic-library-create-failed";
+
+/// Counts a dynamic library's create, of message type `ty`, `seqno` and object `obj_id`, answered
+/// `status`, not `RGFX_STATUS_OK` ([`DYNAMIC_LIBRARY_CREATE_FAILED`]), and logs it once a boot
+/// for each status (docs/conventions.md).
+fn dynamic_library_failed(ty: u32, seqno: u64, obj_id: u64, status: u32) {
+    reims_vgpu_vulkan::answer::count_kind(DYNAMIC_LIBRARY_CREATE_FAILED);
+    let name = status_name(status);
+    log::warn!(
+        target: "reims_vgpu::graphics", kind:% = name;
+        "a dynamic library create (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) was answered \
+         {name} ({status}) ({DYNAMIC_LIBRARY_CREATE_FAILED}; the rest are counted)"
+    );
+}
+
+/// The name of `COMPLETE`'s status `status` (`RGFX_STATUS_*`) where it is one a create is
+/// answered with, for a line's kind.
+fn status_name(status: u32) -> &'static str {
+    match status {
+        RGFX_STATUS_OK => "OK",
+        RGFX_STATUS_INVALID_ARGUMENT => "INVALID_ARGUMENT",
+        RGFX_STATUS_NOT_FOUND => "NOT_FOUND",
+        RGFX_STATUS_REFUSED => "REFUSED",
+        _ => "another status",
     }
 }
 
