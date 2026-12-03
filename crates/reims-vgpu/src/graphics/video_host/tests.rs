@@ -1256,6 +1256,72 @@ fn a_copy_into_caches_whose_wait_returns_unfinished_is_kept_out_of_use_and_a_sec
     );
 }
 
+/// What a lost device leaves of a session's staged pictures on the rt platform, where it ends the
+/// copies into the caches in an error, which the device, never recovered, does at each later one
+/// (`OutOfUse`): each picture fails to land, counted ([`HANDED_FAILED_CODE`]), its failure logged
+/// once a kind (the library's logger, which counts the rest), and nothing is kept out of use or
+/// made a picture, one staging buffer for them all: the error path, never the park path. A GPU
+/// copy's from a scratch (`vaapi`'s `gpu_copy`) that ends in an error fails its picture's landing
+/// the same way.
+#[test]
+fn a_session_whose_copies_end_in_errors_logs_once_counts_each_and_keeps_nothing() {
+    use crate::graphics::tests::completing;
+    use reims_vgpu_vulkan::core::logging;
+    let counted = |code: &str| {
+        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            .find(|(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let lines = Arc::new(reims_vgpu_vulkan::core::sync::Mutex::new(
+        Vec::<String>::new(),
+    ));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let s = session(&p, vec![], &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let cache = buffer(&p, 16384, PRIVATE);
+    let (failed, made) = (counted(HANDED_FAILED_CODE), p.call_log().count(NEW_BUFFER));
+    completing(
+        &p,
+        |_| true,
+        || {
+            for value in 1..=4 {
+                let decoded =
+                    (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+                assert_eq!(decoded.value, value);
+                assert!(event_of(&s).wait_until_signaled_value(value, 10_000));
+                assert!(
+                    decoded.landed.as_deref().is_some_and(Landed::failed),
+                    "picture {value} did not land"
+                );
+            }
+        },
+    );
+    logging::clear_hook();
+    assert_eq!(
+        counted(HANDED_FAILED_CODE) - failed,
+        4,
+        "each picture counted"
+    );
+    assert_eq!(s.counts.lock().failed, 4);
+    assert_eq!(
+        p.call_log().count(NEW_BUFFER) - made,
+        1,
+        "one staging buffer for every picture"
+    );
+    let logged: Vec<String> = (lines.lock().iter())
+        .filter(|line| line.contains("a picture did not land: "))
+        .cloned()
+        .collect();
+    assert_eq!(logged.len(), 1, "its first logged: {logged:?}");
+    drop(s);
+}
+
 /// Values are signalled in decode order, each once its picture landed: a decode that answers no
 /// picture is signalled in its turn, behind a picture still landing.
 #[test]
