@@ -456,6 +456,16 @@ impl<P: Platform> MadeLibrary<P> {
     }
 }
 
+#[cfg(test)]
+impl<P: Platform> LibraryJob<P> {
+    /// Gives the creates that wait for the library none, as its make's refusal does
+    /// (`finish_library`), and leaves it being made: a create prepared after this takes it as
+    /// being made and resolves it to none, as one prepared before the make was refused does.
+    pub(crate) fn refuse_in_place(&self) {
+        self.slot.fill(None);
+    }
+}
+
 /// The middle step of a library create, with no lock held: the key checked and the library made
 /// from the bytes, unchanged. The platform's make needs nothing of the key, so the key is hashed
 /// beside it, on a thread of its own, where the bytes are at least [`KEY_BESIDE_MIN`], and
