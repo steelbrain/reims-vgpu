@@ -230,14 +230,17 @@
 //! `RGFX_SURFACE_USE_REFILL` shows its unlock, whose fill takes the newer bytes first; a GPU's
 //! write marks it dirty until a copy out takes it. A move the platform refuses leaves the shape on
 //! its own image for good, counted by why ([`MOVED_IN_PLACE_REFUSED`]), as does a refused
-//! retarget of its views (`retarget`), and so does a move to an image Metal would not view as each
-//! of the shape's textures, declined as `retarget` before the platform is asked for the image or
-//! its views: Metal views an image whose usage is neither Unknown nor holds `PixelFormatView` in
-//! its own format and its sRGB sibling alone, and one that does in the colour formats of its
-//! texel's size, and the textures' formats are kept with their usages ([`ShapeTable::formats`],
-//! `super::surface_shapes`'s `takes_view`); a move whose cache changed while its image was made, the
-//! lock let go of, or whose shape a texture of a usage the image lacks was made over meanwhile,
-//! lets the image go and is tried again at a later begin, at most [`MOVE_TRIES`]
+//! retarget of its views (`retarget`). The move's image is made so that Metal views it as each of
+//! the shape's textures, whose formats are kept with their usages ([`ShapeTable::formats`]): Metal
+//! views an image whose usage is neither Unknown nor holds `PixelFormatView` in its own format and
+//! its sRGB sibling alone, and one that does in the colour formats of its texel's size, so the
+//! image takes `PixelFormatView` beside the textures' usages where one is in another such format,
+//! as Metal makes each texture over an IOSurface in its own format whatever its usage
+//! (`super::surface_shapes`'s `move_usage`); a shape Metal views no image of its format so as each
+//! of is declined as `retarget` before the platform is asked for the image or its views. A move
+//! whose cache changed while its image was made, the lock let go of, or whose shape a texture of
+//! a usage the image lacks, `PixelFormatView` for another format among them, was made over
+//! meanwhile, lets the image go and is tried again at a later begin, at most [`MOVE_TRIES`]
 //! times, then refused as `raced`, counted ([`MOVED_IN_PLACE_RACED`]): a shape's image in place
 //! is made once at its make, or at its moves' few tries, never once a frame. A begin makes at
 //! most [`MOVES_A_BEGIN`] a block. A straight download of a shape not in place is counted by the why

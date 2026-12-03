@@ -529,6 +529,22 @@ pub(super) fn takes_view(image_format: u64, image_usage: u64, format: u64) -> bo
     views_without_usage(image_format, format) || (flagged && views_with_usage(image_format, format))
 }
 
+/// The usage of the image in place of format `image_format` that a move makes for a shape whose
+/// textures declared `usage` together and took `formats`, so that Metal views it as each of them,
+/// as the move makes each texture a view of it (`shapes`, "In place"): `usage` where Metal does
+/// ([`takes_view`]), else `usage` with `PixelFormatView` where Metal then does, a texture in
+/// another colour format of the texel's size among them; `None` where Metal views no image of
+/// that format so. Metal makes each texture over an IOSurface over its bytes in the format the
+/// texture names, whatever its usage, and the views of one image in place stand for them.
+pub(super) fn move_usage(image_format: u64, usage: u64, formats: &[u64]) -> Option<u64> {
+    let takes = |usage: u64| (formats.iter()).all(|&f| takes_view(image_format, usage, f));
+    if takes(usage) {
+        return Some(usage);
+    }
+    let flagged = usage | TEXTURE_USAGE_PIXEL_FORMAT_VIEW;
+    takes(flagged).then_some(flagged)
+}
+
 /// Whether the texture `m` asks takes storage (`shapes`, "The shape"), and so may be written
 /// where it is bound: its usage is Unknown or holds `ShaderWrite` or `ShaderAtomic`.
 fn takes_storage(m: &RgfxTextureFromIOSurface) -> bool {
@@ -7238,12 +7254,14 @@ mod tests {
     /// A move in place makes each texture over the shape a view of an image of the textures'
     /// usages together, which Metal views in another format only where that usage holds
     /// `PixelFormatView` (or is Unknown): in the image's own format and its sRGB sibling alone
-    /// otherwise. A `BGRA8Unorm` storage shape that an `R32Uint` texture of no
-    /// `PixelFormatView` usage also took is not moved: the move is declined as `retarget`, as
-    /// a refused retarget is, before the platform is asked for the image or the views, and the
-    /// shape keeps its own image (`shapes`, "In place")
+    /// otherwise. Metal makes each texture over an IOSurface in its own format whatever its
+    /// usage, so a `BGRA8Unorm` storage shape that an `R32Uint` texture of no `PixelFormatView`
+    /// usage also took moves in place to an image of `PixelFormatView` beside the textures'
+    /// `ShaderRead` and `ShaderWrite`, each texture's view made a view of it, with nothing
+    /// declined; a later `R32Uint` texture over the shape is a view of that image, which takes
+    /// it, and does not move the shape off it (`shapes`, "In place")
     #[test]
-    fn a_move_whose_image_lacks_pixel_format_view_for_a_texture_in_another_format_is_declined() {
+    fn a_move_takes_pixel_format_view_for_a_texture_in_another_format_of_its_texel_s_size() {
         let mut r = shaped_staged_deferred();
         let made = in_place(&r, |_| None);
         let code = "rt-shape-moved-in-place-refused-retarget";
@@ -7259,14 +7277,37 @@ mod tests {
         use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
         complete_staged(&r);
         let calls = r.p.call_log().since(mark);
-        assert!(made.lock().is_empty(), "no image asked: {:?}", made.lock());
-        assert!(retargets(&calls).is_empty(), "no retarget asked");
-        assert_eq!(counted(code) - was, 1);
+        assert_eq!(*made.lock(), [(0x13, 0, 128)], "PixelFormatView beside 0x3");
+        assert_eq!(retargets(&calls).len(), 2, "both views");
+        assert_eq!(counted(code) - was, 0);
         let shapes = r.dec.caches().counts().shapes;
         assert_eq!(
             (shapes.moved_in_place, shapes.moved_in_place_refused),
-            (0, 1)
+            (1, 0)
         );
+
+        let later = texture_as_image(&mut r, 27, 53, (32, 8), 0x1);
+        assert_ne!(later, own, "a view of the image in place");
+        assert_eq!(r.dec.caches().counts().shapes.moved_widened, 0);
+    }
+
+    /// The usage of a move's image keeps Metal's rules for views of a texture: the textures'
+    /// usage where Metal views an image of it in each of their formats (its own, its sRGB
+    /// sibling, or any where the usage is Unknown or holds `PixelFormatView`), that usage with
+    /// `PixelFormatView` where a format is another uncompressed colour format of the texel's
+    /// size, and none where one is of another size or no colour format (`shapes`, "In place")
+    #[test]
+    fn a_moves_image_takes_pixel_format_view_only_for_metals_views_of_its_texel_s_size() {
+        // BGRA8Unorm, BGRA8Unorm_sRGB, R32Uint, RGBA8Unorm, RGBA16Float, Depth32Float.
+        assert_eq!(move_usage(80, 0x3, &[80]), Some(0x3));
+        assert_eq!(move_usage(80, 0x3, &[80, 81]), Some(0x3));
+        assert_eq!(move_usage(80, 0x3, &[80, 53]), Some(0x13));
+        assert_eq!(move_usage(80, 0x1, &[80, 81, 70]), Some(0x11));
+        assert_eq!(move_usage(80, 0x13, &[80, 53]), Some(0x13));
+        assert_eq!(move_usage(80, 0, &[80, 53]), Some(0));
+        assert_eq!(move_usage(80, 0x3, &[80, 115]), None);
+        assert_eq!(move_usage(80, 0x3, &[80, 252]), None);
+        assert_eq!(move_usage(80, 0x3, &[80, 53, 115]), None);
     }
 
     /// The other side of Metal's rule a move in place keeps: a texture over the shape in the
