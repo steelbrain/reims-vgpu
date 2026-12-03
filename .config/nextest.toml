@@ -57,6 +57,14 @@ threads-required = "num-test-threads"
 [test-groups]
 vulkan-devices = { max-threads = 3 }
 
+# The NVIDIA legs end a test that runs past five minutes, so a stuck test fails the leg by name
+# instead of holding it to the job's limit. On an RTX 3090 (driver 620.70.06, 2026-12-02), seven
+# GPU tests in flight stalled together after 2,033 had passed, and the leg was killed at its
+# 10-minute limit with six processes that would not die (m3-max-80466). A test that stays inside the
+# driver may still not die: the timeout bounds the leg, not the driver.
+[profile.nvidia]
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 # The measurements that run alone (above, the same list) stay out of the group, so that what they
 # wait for is every test in flight rather than the group's three.
 [[profile.nvidia.overrides]]
