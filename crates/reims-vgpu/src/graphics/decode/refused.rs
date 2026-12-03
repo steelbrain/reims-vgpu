@@ -37,7 +37,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET,
@@ -59,23 +58,21 @@ use super::read;
 /// The site of [`reference()`]'s raise.
 const SITE: &str = "rgfx.decode.refused";
 
-/// What an id whose posted create the host refused stands for: the create's message type, and
-/// whether a use of it was logged.
+/// The degradation code of a use of an object whose posted create the host refused: what named
+/// it is dropped, counted per use ([`Refused::used`]).
+pub(crate) const REFUSED_OBJECT_NAMED: &str = "refused-object-named";
+
+/// What an id whose posted create the host refused stands for: the create's message type.
 #[derive(Debug)]
 pub(crate) struct Refused {
     /// The create's message type (`RGFX_CMD_*`).
     pub(crate) kind: u32,
-    /// Whether a use of it was logged: the first is, at WARN, and no other.
-    logged: AtomicBool,
 }
 
 impl Refused {
     /// The object a create of message type `kind` would have made.
     pub(crate) fn of(kind: u32) -> Self {
-        Refused {
-            kind,
-            logged: AtomicBool::new(false),
-        }
+        Refused { kind }
     }
 
     /// Whether the create was a shared event's.
@@ -83,16 +80,17 @@ impl Refused {
         self.kind == RGFX_CMD_SHARED_EVENT_CREATE
     }
 
-    /// Notes a use of `obj_id`, which stands for it: the first is logged.
+    /// Notes a use of `obj_id`, which stands for it: counted ([`REFUSED_OBJECT_NAMED`]), and
+    /// logged once a boot, the rest at debug (docs/conventions.md).
     pub(crate) fn used(&self, obj_id: u64) {
-        if !self.logged.swap(true, Ordering::Relaxed) {
-            log::warn!(
-                target: "reims_vgpu::graphics",
-                "object {obj_id:#x}, whose create (type {:#x}) the host refused, is named: what \
-                 names it is dropped, and its command buffers go on",
-                self.kind
-            );
-        }
+        reims_vgpu_vulkan::answer::count_kind(REFUSED_OBJECT_NAMED);
+        log::warn!(
+            target: "reims_vgpu::graphics",
+            "object {obj_id:#x}, whose create (type {:#x}) the host refused, is named: what names \
+             it is dropped, and its command buffers go on ({REFUSED_OBJECT_NAMED}; the rest are \
+             counted)",
+            self.kind
+        );
     }
 
     /// The raise of a resolver that met it, named by `obj_id` ([`reference()`]).
@@ -409,6 +407,37 @@ mod tests {
         got: RaiseResult<Option<T>>,
     ) -> RaiseResult<Option<T>> {
         Ok(bind!(marks, slot, got))
+    }
+
+    /// Each use of a refused object is counted ([`REFUSED_OBJECT_NAMED`]), and logged at WARN
+    /// once a boot, the rest at debug: three uses of two objects make one line.
+    #[test]
+    fn each_use_of_a_refused_object_is_counted_and_logged_once() {
+        use reims_vgpu_vulkan::core::logging;
+        use reims_vgpu_vulkan::core::sync::Mutex;
+        use std::sync::Arc;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let before = crate::platform::counted(REFUSED_OBJECT_NAMED);
+        let (buffer, texture) = (
+            Refused::of(RGFX_CMD_BUFFER_CREATE),
+            Refused::of(RGFX_CMD_TEXTURE_CREATE),
+        );
+        buffer.used(5);
+        buffer.used(5);
+        assert!(is_refused(&texture.reference(6)));
+        logging::clear_hook();
+        assert_eq!(crate::platform::counted(REFUSED_OBJECT_NAMED) - before, 3);
+        let lines = lines.lock().clone();
+        let said = (lines.iter())
+            .filter(|line| line.contains("the host refused, is named"))
+            .count();
+        assert_eq!(said, 1, "{lines:?}");
     }
 
     /// A binding of a refused object binds nil and marks its slot; a binding of another object, or
