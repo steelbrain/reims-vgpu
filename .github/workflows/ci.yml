@@ -81,7 +81,7 @@ jobs:
       - name: Bound the cache
         if: ${{ !cancelled() }}
         run: &bound |
-          kib=$(du -sk target crates/*/target 2>/dev/null | awk '{s += $1} END {print s + 0}')
+          kib=$({ du -sk target crates/*/target 2>/dev/null || true; } | awk '{s += $1} END {print s + 0}')
           echo "target directories: $((kib / 1024)) MiB, bound ${CACHE_TARGET_MAX_GIB} GiB"
           if [ "$GITHUB_REF" = refs/heads/development ] && [ "$kib" -gt $((CACHE_TARGET_MAX_GIB * 1024 * 1024)) ]; then
             rm -rf target crates/*/target
