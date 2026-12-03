@@ -6803,7 +6803,12 @@ said):
 
 - **The token is the capability.** The bundle makes a shared texture's handles
   over one IOSurface of its own, a page that holds no texels (the token), made
-  at the texture's first handle and kept while the texture lives. A process
+  at the texture's first handle and kept while the texture lives. Its creation
+  properties name the device's `registryID` under `kMetalRegistryID`: Metal's
+  handle made over a surface answers the device of that ID, in the process
+  and once NSXPC has carried it to another, and ends the process for a
+  surface that names no device's ID or another's (measured: `oracle_shtex`
+  made, the 5300M). A process
   reaches an IOSurface by its ID only where it holds it (IOSurfaceRoot's
   lookup in the caller's task), whether it made it or NSXPC carried it a
   handle, so the token proves the caller may open the texture. Two calls on
