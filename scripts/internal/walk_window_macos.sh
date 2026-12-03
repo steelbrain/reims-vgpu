@@ -211,7 +211,7 @@ wait_for "Close other GPU-heavy apps"
 # ---------------------------------------------------------------- boot 1
 boot windowed || exit 1
 
-step O1 "One window opened by itself (QEMU runs with -display none), titled \"Reims vGPU — click to capture input\" (tests: handle::a_window_s_title_is_reims_vgpu_and_its_port, capture::the_title_says_whether_input_is_captured)."
+step O1 "One window opened by itself (QEMU runs with -display none), titled \"Reims vGPU - click to capture input\" (tests: handle::a_window_s_title_is_reims_vgpu_and_its_port, capture::the_title_says_whether_input_is_captured)."
 step O2 "The VM is an app: a Dock icon, a ⌘Tab entry, and a menu bar with Quit, Hide and Hide Others, and a Window menu with Minimize, Zoom, Full Screen and Release Input."
 step O3 "The window opened at 1920x1080 points (the device's default resolution), a guest pixel per host point, shrunk to fit the screen's visible area where it does not fit (not at half size), and the guest's desktop fills it at its pixels: HiDPI on a Retina screen, so it looks like the window's size in points, and sharp (tests: geometry::a_new_window_*, geometry::the_layout_carries_the_screen_s_scale)."
 step P6 "Through the boot the window kept the size it opened at: Ambrosia's console and the kernel's progress showed in it, fitted, and the desktop came up filling it, with no resize of the window (tests: geometry::a_mode_change_refits_the_image)."
@@ -310,7 +310,7 @@ ended chosen
 
 # ---------------------------------------------------------------- boot 4
 boot nocapture REIMS_VGPU_WINDOW_CAPTURE=0 || exit 1
-step N1 "Capture off: the title ends \"— input capture off\", and names no click and no keys to release (tests: capture::capture_off_never_captures)."
+step N1 "Capture off: the title ends \"- input capture off\", and names no click and no keys to release (tests: capture::capture_off_never_captures)."
 step N2 "Click into the image and move around: the guest's pointer follows over the image, and the host's pointer leaves the window at every edge for the title bar, the menu bar, the Dock and other windows; nothing holds it. A drag begun in a guest window goes on outside the image, stops at its edge in the guest, and drops there when the button comes up (tests: capture::capture_off_sends_the_pointer_outside_the_image_only_in_a_drag, native::macos::input::capture_off_sends_keys_and_the_pointer_over_the_image_and_holds_nothing)."
 step N3 "With the window in front, keys reach the guest's TextEdit or Terminal, ⌘ shortcuts too (⌘A selects all in the guest, the VM's menu does not flash); ⌘Tab and ⌘Space stay the Mac's; ⌃⌥⌘ releases nothing and the title stays as it was."
 step N4 "After clicks into the image, drag an edge and a corner of the window: it resizes as in P5."

@@ -1508,7 +1508,7 @@ mod tests {
         );
         assert_eq!(
             logic.capture.title_suffix(HostOs::MacOs),
-            " \u{2014} input capture off"
+            " - input capture off"
         );
     }
 

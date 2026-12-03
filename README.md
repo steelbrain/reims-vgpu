@@ -188,7 +188,7 @@ VM off at once, as if its power were cut, and Cancel keeps it running.
 
 If you'd rather the window never capture anything, turn off **Capture input** in the VM's
 settings (`e` in `reims-ctl`, or `reims-ctl set <vm> --capture false`; it applies at the VM's
-next start). The title then ends "— input capture off". Clicks and keys still reach the guest
+next start). The title then ends "- input capture off". Clicks and keys still reach the guest
 while its window is in front, but nothing is grabbed or held: the pointer moves out of the window
 freely, and the host keeps its own shortcuts, such as Alt+Tab or ⌘Tab. On a Mac, other ⌘
 shortcuts go to the guest, ⌘Q among them, so quit the VM from the menu or by closing its window.

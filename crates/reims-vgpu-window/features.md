@@ -387,9 +387,10 @@ Unset or unparsable values give the defaults below.
   `test: capture::losing_focus_releases`,
   `test: native::macos::input::losing_focus_lifts_every_key_and_releases`,
   `test: native::macos::hotkeys::the_hot_keys_come_back_when_the_last_holder_lets_go`
-- The title says whether input is captured: " — click to capture input"
+- The title says whether input is captured: " - click to capture input"
   while not, and how to release it while it is.
-  `test: capture::the_title_says_whether_input_is_captured`, `manual`
+  `test: capture::the_title_says_whether_input_is_captured`,
+  `test: capture::every_title_is_ascii_but_macos_s_chord`, `manual`
 - Uncaptured, ⌘ shortcuts drive the host's menu, and other keys go to the
   guest. `test: capture::uncaptured_command_goes_to_the_host`,
   `test: native::macos::input::uncaptured_command_keys_go_to_the_menu`
@@ -412,7 +413,7 @@ Unset or unparsable values give the defaults below.
   itself (Super, Alt+Tab, the Windows key) stays its own. A game gets the
   absolute pointer alone: the guest's mouse is never driven, so a camera
   that turns by the mouse's motion stops where the pointer reaches the
-  image's edge. The title ends " — input capture off" on every host.
+  image's edge. The title ends " - input capture off" on every host.
   `test: capture::capture_off_never_captures`,
   `test: capture::capture_off_sends_the_pointer_outside_the_image_only_in_a_drag`,
   `test: env::capture_is_on_unless_turned_off`,

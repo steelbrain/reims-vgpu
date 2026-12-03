@@ -70,19 +70,26 @@ pub enum HostOs {
 
 /// What the title says while captured on `host`: that input is captured, and the release chord in
 /// the names `host` gives its keys.
+///
+/// Every suffix is ASCII on Linux and Windows, as the window's title before it is
+/// (`handle::title`): SDL sets an X11 window's `WM_NAME` through `XmbTextListToTextProperty`, in
+/// the process's locale, which is C under QEMU, so a character past ASCII, an em dash among them,
+/// reaches the window manager as other bytes, or, where the locale has no such character, SDL
+/// sets neither `WM_NAME` nor `_NET_WM_NAME`. macOS's ⌃⌥⌘ stay: AppKit, and SDL's window on
+/// macOS, take the title as UTF-8.
 pub fn captured_suffix(host: HostOs) -> &'static str {
     match host {
-        HostOs::MacOs => " \u{2014} input captured (press \u{2303}\u{2325}\u{2318} to release)",
-        HostOs::Linux => " \u{2014} input captured (press Ctrl+Alt+Super to release)",
-        HostOs::Windows => " \u{2014} input captured (press Ctrl+Alt+Win to release)",
+        HostOs::MacOs => " - input captured (press \u{2303}\u{2325}\u{2318} to release)",
+        HostOs::Linux => " - input captured (press Ctrl+Alt+Super to release)",
+        HostOs::Windows => " - input captured (press Ctrl+Alt+Win to release)",
     }
 }
 
 /// What the title says while not captured, on every OS: that a click captures.
-pub(crate) const UNCAPTURED_SUFFIX: &str = " \u{2014} click to capture input";
+pub(crate) const UNCAPTURED_SUFFIX: &str = " - click to capture input";
 
 /// What the title says with capture off, on every OS: that nothing captures.
-pub(crate) const OFF_SUFFIX: &str = " \u{2014} input capture off";
+pub(crate) const OFF_SUFFIX: &str = " - input capture off";
 
 impl Capture {
     /// Not captured, capture on.
@@ -329,7 +336,7 @@ mod tests {
         let mut capture = Capture::new();
         assert_eq!(
             capture.title_suffix(HostOs::MacOs),
-            " \u{2014} click to capture input"
+            " - click to capture input"
         );
         capture.click_in_image(true);
         assert!(capture.title_suffix(HostOs::MacOs).contains("captured"));
@@ -356,16 +363,40 @@ mod tests {
         capture.click_in_image(true);
         assert_eq!(
             capture.title_suffix(HostOs::MacOs),
-            " \u{2014} input captured (press \u{2303}\u{2325}\u{2318} to release)"
+            " - input captured (press \u{2303}\u{2325}\u{2318} to release)"
         );
         assert_eq!(
             capture.title_suffix(HostOs::Linux),
-            " \u{2014} input captured (press Ctrl+Alt+Super to release)"
+            " - input captured (press Ctrl+Alt+Super to release)"
         );
         assert_eq!(
             capture.title_suffix(HostOs::Windows),
-            " \u{2014} input captured (press Ctrl+Alt+Win to release)"
+            " - input captured (press Ctrl+Alt+Win to release)"
         );
+    }
+
+    /// Every title the window sets is ASCII on Linux and Windows, where SDL sets it: the window's
+    /// title for any port, then the suffix of each capture state (not captured, captured, capture
+    /// off); on macOS, only the release chord's ⌃⌥⌘ are past ASCII ([`captured_suffix`])
+    #[test]
+    fn every_title_is_ascii_but_macos_s_chord() {
+        for host in [HostOs::MacOs, HostOs::Linux, HostOs::Windows] {
+            let mut on = Capture::new();
+            let mut suffixes = vec![on.title_suffix(host)];
+            on.click_in_image(true);
+            suffixes.push(on.title_suffix(host));
+            suffixes.push(Capture::with_setting(false).title_suffix(host));
+            for port in [0, 1, 7] {
+                for suffix in &suffixes {
+                    let title = format!("{}{suffix}", crate::handle::title(port));
+                    let past = match host {
+                        HostOs::MacOs => title.replace("\u{2303}\u{2325}\u{2318}", ""),
+                        HostOs::Linux | HostOs::Windows => title.clone(),
+                    };
+                    assert!(past.is_ascii(), "{host:?}: {title:?}");
+                }
+            }
+        }
     }
 
     /// With capture off, a click into the image is sent but captures nothing: the pointer is
@@ -397,7 +428,7 @@ mod tests {
         for host in [HostOs::MacOs, HostOs::Linux, HostOs::Windows] {
             assert_eq!(
                 capture.title_suffix(host),
-                " \u{2014} input capture off",
+                " - input capture off",
                 "{host:?}"
             );
         }
