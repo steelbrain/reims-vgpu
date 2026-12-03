@@ -881,11 +881,11 @@ fn write_record(file: &Path, s: &Snapshot) -> Result<()> {
     write_whole(file, &toml::to_string_pretty(s)?)
 }
 
-/// Writes `text` to `file` whole: into a file beside it, which then takes its place.
+/// Writes `text` to `file` whole: into a file of this save's own beside it, which then takes its
+/// place ([`crate::record::replace`]), so two saves at once leave one's text, never a mix.
 fn write_whole(file: &Path, text: &str) -> Result<()> {
-    let tmp = file.with_extension("toml.tmp");
-    std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
-    std::fs::rename(&tmp, file).with_context(|| format!("write {}", file.display()))
+    crate::record::replace(file, text.as_bytes())
+        .with_context(|| format!("write {}", file.display()))
 }
 
 // ------------------------------------------------------------------ edits in place
@@ -990,17 +990,20 @@ fn read_journal(vm: &Vm) -> Result<Option<Journal>> {
 }
 
 /// Writes the journal so that it is on the disk before the step it names starts: through a file
-/// beside it, synced, then renamed over it, and its directory synced.
+/// of this write's own beside it ([`crate::record::beside`]), synced, then renamed over it, and
+/// its directory synced. The file beside it is removed where the write or the rename fails.
 fn write_journal(vm: &Vm, j: &Journal) -> Result<()> {
     use std::io::Write;
     let f = journal_file(vm);
-    let tmp = f.with_extension("tmp");
-    let mut h = std::fs::File::create(&tmp).with_context(|| format!("write {}", tmp.display()))?;
-    h.write_all(toml::to_string(j)?.as_bytes())
-        .and_then(|()| h.sync_all())
-        .with_context(|| format!("write {}", tmp.display()))?;
-    drop(h);
-    std::fs::rename(&tmp, &f).with_context(|| format!("write {}", f.display()))?;
+    let text = toml::to_string(j)?;
+    let tmp = crate::record::beside(&f);
+    let written = std::fs::File::create(&tmp)
+        .and_then(|mut h| h.write_all(text.as_bytes()).and_then(|()| h.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, &f));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("write {}", f.display()));
+    }
     sync_dir(&vm.dir.join(DIR));
     Ok(())
 }

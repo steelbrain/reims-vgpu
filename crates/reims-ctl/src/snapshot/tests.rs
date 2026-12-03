@@ -188,7 +188,9 @@ fn register(vm: &Vm) {
     .unwrap();
 }
 
-/// The files in `dir` a restore or take left beside the VM's, or in `snapshots` half made.
+/// The files in `dir` a restore or take left beside the VM's, or in `snapshots` half made, and
+/// any a save left beside a file it wrote whole ([`crate::record::left_beside`]): the VM's
+/// settings, the restore's journal and each snapshot's record.
 fn leftovers(vm: &Vm) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(&vm.dir)
         .unwrap()
@@ -196,11 +198,22 @@ fn leftovers(vm: &Vm) -> Vec<String> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.contains(NEW) || n.contains(OLD))
         .collect();
+    let mut written = vec![vm.dir.join(CONFIG_FILE), journal_file(vm)];
     if let Ok(d) = std::fs::read_dir(vm.dir.join(DIR)) {
+        for e in d.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                v.push(name);
+            } else {
+                written.push(e.path().join(RECORD));
+            }
+        }
+    }
+    for f in written {
         v.extend(
-            d.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.starts_with('.')),
+            crate::record::left_beside(&f)
+                .iter()
+                .map(|p| p.display().to_string()),
         );
     }
     v
@@ -304,6 +317,7 @@ fn a_snapshot_keeps_and_restores_a_vms_disk_files_and_settings() {
     assert_eq!(Vm::load(&vm.dir).unwrap().config.cpus, 2);
     // Renamed, then deleted: its internal snapshot and its directory go.
     rename(&vm, &two.name, "two").unwrap();
+    assert_eq!(leftovers(&vm), Vec::<String>::new());
     let gone = delete(&vm, "two", &mut |_| {}).unwrap();
     assert!(
         gone.starts_with("t: deleted the snapshot \"two\", freeing "),
@@ -347,6 +361,7 @@ fn a_snapshot_keeps_and_restores_a_vms_disk_files_and_settings() {
         assert_eq!(r.file, record);
     }
     assert_eq!(std::fs::read(&record).unwrap(), bytes);
+    assert_eq!(crate::record::left_beside(&record), Vec::<PathBuf>::new());
 }
 
 /// A take whose second disk's internal snapshot fails leaves no snapshot: the first disk's is
