@@ -912,4 +912,65 @@ mod tests {
         }
         assert_eq!(p.call_log().count(FILL), 3, "every fill sent");
     }
+
+    /// A texture over a buffer is made where the Vulkan platform makes one: 2D of one level,
+    /// rows a whole number of texels apart and at least a row, from an offset of whole texels,
+    /// every texel inside the buffer (RGBA8Unorm's of 4 bytes); one of another shape, off the
+    /// texels or past the buffer is nil, and its call is still sent. The tiled form takes more
+    /// than one level by the same rows
+    #[test]
+    fn a_texture_over_a_buffer_off_its_texels_or_past_the_buffer_is_nil() {
+        const SEL: &str = "newTextureWithDescriptor:offset:bytesPerRow:";
+        let p = FakePlatform::new();
+        let d = p.device();
+        let b = d
+            .new_buffer_of_length(OnFault::Die, 0x1000, 0)
+            .unwrap()
+            .unwrap();
+        let over = |desc: TextureDesc, offset: u64, bytes_per_row: u64| {
+            let td = p.texture_descriptor(&desc);
+            (b.new_texture(OnFault::Die, &td, offset, bytes_per_row)
+                .unwrap())
+            .is_some()
+        };
+        let plain = TextureDesc {
+            width: 16,
+            height: 16,
+            ..TextureDesc::default()
+        };
+        // 16 rows of 64 bytes, 256 apart: 15 * 256 + 64 bytes from the offset.
+        assert!(over(plain, 0, 256));
+        assert!(over(plain, 0x1000 - 15 * 256 - 64, 256));
+        let array = TextureDesc {
+            texture_type: 3,
+            array_length: 2,
+            ..plain
+        };
+        let levels = TextureDesc {
+            mipmap_level_count: 2,
+            ..plain
+        };
+        let refused = [
+            (plain, 0, 60),
+            (plain, 2, 256),
+            (plain, 0, 258),
+            (plain, 0x1000 - 15 * 256 - 60, 256),
+            (array, 0, 256),
+            (levels, 0, 256),
+        ];
+        for (desc, offset, bytes_per_row) in refused {
+            assert!(
+                !over(desc, offset, bytes_per_row),
+                "{desc:?} {offset:#x} {bytes_per_row}"
+            );
+        }
+        assert_eq!(
+            p.call_log().count(SEL),
+            2 + refused.len(),
+            "every make sent"
+        );
+        let levels = p.texture_descriptor(&levels);
+        assert!(b.new_tiled_texture(&levels, 0, 256).unwrap().is_some());
+        assert!(b.new_tiled_texture(&levels, 0x100, 256).unwrap().is_none());
+    }
 }

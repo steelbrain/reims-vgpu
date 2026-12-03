@@ -7319,9 +7319,10 @@ fn texture_from_buffer(obj_id: u64, resource_id: u64, buffer: u64) -> Vec<u8> {
     .to_vec()
 }
 
-/// A `LINEAR_TEXTURE_FROM_BUFFER` of a 2D array is made over its buffer by the platform's linear
-/// form, with the offset, the bytes per row and the bytes per image the guest asked, and lies in
-/// the buffer's block as a texture over a buffer does
+/// A `LINEAR_TEXTURE_FROM_BUFFER` is made over its buffer by the platform's linear form, with the
+/// offset, the bytes per row and the bytes per image the guest asked, and lies in the buffer's
+/// block as a texture over a buffer does. It is 2D: the Vulkan platform makes no linear 2D array,
+/// and answers nil for one, as the fake does
 #[test]
 fn a_linear_texture_is_made_by_the_platform_s_linear_form() {
     let raised = Arc::new(AtomicU32::new(0));
@@ -7347,10 +7348,9 @@ fn a_linear_texture_is_made_by_the_platform_s_linear_form() {
         bytes_per_row: 256,
         bytes_per_image: 0x4000,
         desc: RgfxTextureDescriptor {
-            texture_type: 3,
+            texture_type: 2,
             width: 16,
             height: 16,
-            array_length: 3,
             ..create.desc
         },
     };

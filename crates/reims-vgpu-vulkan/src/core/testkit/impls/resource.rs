@@ -51,7 +51,52 @@ impl Fk<kind::Buffer> {
     pub(super) fn modelled_length(&self) -> Option<u64> {
         self.buffer(|m| Some(m.length))
     }
+
+    /// Whether the Vulkan platform refuses a texture of `d` over the buffer's bytes from
+    /// `offset`, rows `bytes_per_row` apart (metal2vulkan-runtime's `check_over` and
+    /// `over_texel`; over more than one level, where `tiled`, the platform's
+    /// `tiled::bad_layout`), its texels sized as the runtime sizes them ([`texel_unit`]): a shape
+    /// or format it makes none over a buffer of (other than 2D of one level, sample and slice, or
+    /// a texture buffer; one level of a format of other than one colour texel a block), rows or
+    /// an offset off its texels, rows closer than a row, or texels past the buffer. False for a
+    /// buffer of no model or a format the fake does not size.
+    fn over_refused(&self, d: &TexDesc, offset: u64, bytes_per_row: u64, tiled: bool) -> bool {
+        let (Some(length), Some((texel, block, color))) =
+            (self.modelled_length(), texel_unit(d.pixel_format))
+        else {
+            return false;
+        };
+        let past = |row: u64, rows: u64| {
+            let end = (rows.max(1) - 1)
+                .checked_mul(bytes_per_row)
+                .and_then(|span| span.checked_add(row))
+                .and_then(|span| span.checked_add(offset));
+            end.is_none_or(|end| end > length)
+        };
+        if d.texture_type == TEXTURE_TYPE_BUFFER {
+            let row = d.width.saturating_mul(texel);
+            return bytes_per_row < row || past(row, 1);
+        }
+        let one = d.mipmap_level_count == 1 && d.sample_count == 1 && d.array_length == 1;
+        let levels = tiled && d.mipmap_level_count > 1;
+        if d.texture_type != TEXTURE_TYPE_2D
+            || !(one || levels)
+            || (one && (!color || block != [1, 1]))
+        {
+            return true;
+        }
+        let row = d.width.div_ceil(block[0]).saturating_mul(texel);
+        !bytes_per_row.is_multiple_of(texel)
+            || bytes_per_row < row
+            || !offset.is_multiple_of(texel)
+            || past(row, d.height.div_ceil(block[1]))
+    }
 }
+
+/// `MTLTextureType2D`.
+const TEXTURE_TYPE_2D: u64 = 2;
+/// `MTLTextureTypeTextureBuffer`.
+const TEXTURE_TYPE_BUFFER: u64 = 9;
 
 impl Fk<kind::Texture> {
     /// `f` of the texture's model; the default of `T` for a texture a test made with no model.
@@ -245,6 +290,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
         let desc = descriptor.desc();
         let parent = self.erase();
+        let refused = self.over_refused(&desc, offset, bytes_per_row, false);
         self.make(
             Policy::Caught,
             "newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:",
@@ -254,7 +300,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
                 Arg::U64(bytes_per_row),
                 Arg::U64(bytes_per_image),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!refused).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 
@@ -267,6 +313,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
         let desc = descriptor.desc();
         let parent = self.erase();
+        let refused = self.over_refused(&desc, offset, bytes_per_row, false);
         self.make(
             Policy::On(on),
             "newTextureWithDescriptor:offset:bytesPerRow:",
@@ -275,7 +322,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
                 Arg::U64(offset),
                 Arg::U64(bytes_per_row),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!refused).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 
@@ -287,6 +334,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
         let desc = descriptor.desc();
         let parent = self.erase();
+        let refused = self.over_refused(&desc, offset, bytes_per_row, true);
         self.make(
             Policy::Caught,
             "newTiledTextureWithDescriptor:offset:bytesPerRow:",
@@ -295,7 +343,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
                 Arg::U64(offset),
                 Arg::U64(bytes_per_row),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!refused).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 

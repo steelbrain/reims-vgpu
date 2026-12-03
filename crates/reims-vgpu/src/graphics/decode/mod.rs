@@ -9902,12 +9902,13 @@ mod tests {
             resource_id: 0x43,
             buffer_obj_id: 17,
             offset: 0,
-            bytes_per_row: 1920 * 4,
+            bytes_per_row: 64 * 4,
+            // Inside the buffer's 64 KiB, as the Vulkan platform takes one.
             desc: RgfxTextureDescriptor {
                 pixel_format: 80,
                 texture_type: 2,
-                width: 1920,
-                height: 1200,
+                width: 64,
+                height: 32,
                 depth: 1,
                 mipmap_level_count: 1,
                 array_length: 1,
