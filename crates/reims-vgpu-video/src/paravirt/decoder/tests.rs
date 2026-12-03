@@ -1721,6 +1721,42 @@ fn a_tile_lands_its_region_in_the_surface_it_lends_then_is_emitted_and_let_go() 
     assert!(guest.quiet());
 }
 
+/// The guest's close of a session (`-dec`; its kext sends `-uui` for each session of a client
+/// that died) whose thread waits for the guest's buffer (`Dbuf`) ends that wait at once, as the
+/// device's reset does ([`Host::end_sessions`]). The session's decoder is dropped well inside the
+/// buffer's wait, nothing more of the session reaches the guest, and the frame the guest sent
+/// behind it is never decoded. A closed session's thread left waiting sent the guest the frame's
+/// failure past the buffer's wait, waited out its emit's 10 s for a guest that had closed it,
+/// then asked a buffer for the frame behind it: an arm64 guest's HEVC player that quit with a
+/// frame in flight saw a frame of 11.1 s and two buffer requests time out.
+#[test]
+fn a_guests_close_ends_the_sessions_wait_for_its_buffer_at_once() {
+    let guest = Guest::new(Ok(Decoded::Landed));
+    guest.start(&avcc(&SPS, 4));
+    guest.next_of(b"Dpba");
+    guest.next_of(b"dsta");
+    guest.frame(0, 0, &one_sample(&SAMPLE, None, false));
+    guest.frame(1, 0, &one_sample(&SAMPLE, None, false));
+    guest.next_of(b"Dbuf");
+    let closed = std::time::Instant::now();
+    let answer = guest.send(b"-dec", MessageFlags::GUEST_EXPECTS_REPLY, 3, Vec::new(), |_| {});
+    assert_eq!(answer.status, 0, "the close is taken");
+    while guest.dropped.load(Ordering::SeqCst) == 0 && closed.elapsed() < 4 * BUFFER_REPLY_WAIT {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ended = closed.elapsed();
+    assert!(
+        ended < BUFFER_REPLY_WAIT / 2,
+        "the session's decoder dropped {ended:?} after the close"
+    );
+    let after = guest.sent.recv_timeout(BUFFER_REPLY_WAIT + Duration::from_millis(500));
+    assert!(
+        after.is_err(),
+        "nothing of the closed session reaches the guest: {after:02x?}"
+    );
+    assert!(guest.calls.lock().is_empty(), "no frame decoded past the close");
+}
+
 /// The device's reset ends a session whose tile is decoding ([`Host::end_sessions`]): the
 /// reset's wait ([`Host::sessions_left`]) does not end while that decode may still write the
 /// guest's surface, and ends once it has. Past the wait nothing of the session writes the guest's
