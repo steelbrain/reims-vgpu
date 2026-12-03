@@ -65,7 +65,10 @@ on Mesa's KosmicKrisp, from Homebrew's `mesa`) and QEMU on it, installs QEMU int
 release, which `reims-ctl` checks against the hash it pins. `vendor/qemu` is
 fetched from its public repository (`steelbrain/qemu-reims-vgpu`), at the commit this checkout
 pins, and Cargo fetches metal2vulkan from its public repository, at the commit the workspace's
-`Cargo.toml` names. `reims-ctl doctor` checks the host and the install.
+`Cargo.toml` names. On Linux it also writes `~/.local/share/applications/reims-vgpu.desktop`, a
+hidden app entry for the VMs' windows, so GNOME can remember your answer when it asks whether a
+window may take its shortcuts; it leaves alone a file there it didn't write.
+`reims-ctl doctor` checks the host and the install.
 
 On Windows, open PowerShell and run:
 
