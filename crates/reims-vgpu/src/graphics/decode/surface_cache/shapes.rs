@@ -1470,7 +1470,7 @@ impl<T> ShapeTable<T> {
         let Some(shape) = self.shapes.iter().find(|s| s.id() == id) else {
             return Vec::new();
         };
-        let mut formats = shape.formats.clone();
+        let mut formats = self.formats(id).to_vec();
         let plain = (self.promotable(&shape.key))
             .and_then(|(plain, _)| self.shapes.iter().find(|s| s.id() == plain));
         for &format in plain.map_or(&[][..], |p| p.formats.as_slice()) {

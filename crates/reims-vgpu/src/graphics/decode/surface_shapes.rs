@@ -1636,7 +1636,7 @@ mod tests {
             );
             assert_eq!(
                 promotion_views(&calls),
-                [(storage, plain_format)],
+                [(storage, u64::from(plain_format))],
                 "{pair:?}: a view of the storage image in the plain image's format"
             );
             let copies = texture_copies(&calls);
