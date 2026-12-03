@@ -1625,3 +1625,63 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
         }
     }
 }
+
+/// An encode's settings are held to their profile's own config's rate controls, not the
+/// entry's, which lists those of any of the codec's configs: on a driver whose H.264 High config
+/// lists CQP, CBR and VBR and whose Main config lists CQP alone, CBR and VBR are refused for Main
+/// as they are checked, and taken for High; a rate held to a hard limit is taken for Main, whose
+/// constant QP the VA crate's own rate control picks; and a config that lists no rate control
+/// takes none.
+#[test]
+fn a_rate_control_is_held_to_its_profiles_own_config() {
+    let with = |profile, rate_control| {
+        let mut s = support(profile, 4096, 4096);
+        s.capabilities.rate_control = rate_control;
+        s
+    };
+    let supports = [
+        with(
+            EncodeProfile::H264High,
+            Some(VA_RC_CQP | VA_RC_CBR | VA_RC_VBR),
+        ),
+        with(EncodeProfile::H264Main, Some(VA_RC_CQP)),
+        with(EncodeProfile::H264ConstrainedBaseline, None),
+    ];
+    let asked = |rate_control, flags| RgfxVideoEncodeSettings {
+        rate_control,
+        flags,
+        ..settings(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_MAIN)
+    };
+    let takes = |profile, rate_control, flags| {
+        profile_takes_rate(&supports, profile, &asked(rate_control, flags)).is_ok()
+    };
+    for rate in [
+        RGFX_VIDEO_RATE_CQP,
+        RGFX_VIDEO_RATE_CBR,
+        RGFX_VIDEO_RATE_VBR,
+    ] {
+        assert!(
+            takes(EncodeProfile::H264High, rate, 0),
+            "High, rate control {rate}"
+        );
+    }
+    assert!(takes(EncodeProfile::H264Main, RGFX_VIDEO_RATE_CQP, 0));
+    for rate in [RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_VBR] {
+        assert!(
+            !takes(EncodeProfile::H264Main, rate, 0),
+            "Main, rate control {rate}"
+        );
+        assert!(
+            takes(EncodeProfile::H264Main, rate, RGFX_VIDEO_ENCODE_HARD_LIMIT),
+            "Main, rate control {rate} held to a hard limit"
+        );
+    }
+    for rate in [RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_CBR] {
+        for flags in [0, RGFX_VIDEO_ENCODE_HARD_LIMIT] {
+            assert!(
+                !takes(EncodeProfile::H264ConstrainedBaseline, rate, flags),
+                "Constrained Baseline, rate control {rate}, flags {flags:#x}"
+            );
+        }
+    }
+}

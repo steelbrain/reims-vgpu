@@ -7,11 +7,13 @@
 //!   it encodes a profile (the VA crate's `encoder_support`), with those profiles, the sizes their
 //!   configs and surfaces give, NV12 sources (and P010 for HEVC Main 10), and the references
 //!   their configs take. Its rate controls ([`encode_caps`]) are those `VAConfigAttribRateControl`
-//!   lists of CQP, CBR and VBR, and no B-frames: the encoder keeps frames in display order. It
-//!   codes a frame in place of the last one (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`): the VA crate's
-//!   encoder holds its last picture back from its stream until the next frame, and codes the
-//!   frame again in its place (`VideoEncoder::encode_in_place`). A frame coded in place that
-//!   fails, or is refused, starts the stream again: the next frame is an IDR picture.
+//!   lists of CQP, CBR and VBR for any of its profiles, and an encode's settings are held to their
+//!   profile's own as they are checked ([`profile_takes_rate`]); no B-frames: the encoder keeps
+//!   frames in display order. It codes a frame in place of the last one
+//!   (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`): the VA crate's encoder holds its last picture back from
+//!   its stream until the next frame, and codes the frame again in its place
+//!   (`VideoEncoder::encode_in_place`). A frame coded in place that fails, or is refused, starts
+//!   the stream again: the next frame is an IDR picture.
 //! - **The settings** ([`settings_of`]) map onto the VA crate's: the profile, size and colour; a
 //!   VBR with no peak peaks at 1.05 times its average; `quality` 0 to 100 onto `VAConfigAttribEncQualityRange`'s levels, the fastest to
 //!   1, the best. A change of what makes a new sequence makes a new encoder, whose first access
@@ -215,6 +217,40 @@ pub(super) fn encode_caps(
         flags: RGFX_VIDEO_ENCODE_CAP_IN_PLACE,
         reserved_0c: 0,
     }
+}
+
+/// Whether the config of `profile`, one of `supports`, takes the rate control `settings` ask
+/// for: the entry lists the rate controls any of the codec's configs lists ([`encode_caps`]), but
+/// each profile's encoder is made on its own config, which the VA crate's encoder holds a stream
+/// to as it is made, so an encode's settings are held to it when they are checked, and refused
+/// there, as VideoToolbox refuses a property its encoder does not take as it is set, rather than
+/// failing every frame. A rate held to a hard limit (`RGFX_VIDEO_ENCODE_HARD_LIMIT`) is taken by
+/// a config that codes at a constant QP, whose QP the VA crate's own rate control picks then.
+fn profile_takes_rate(
+    supports: &[EncoderSupport],
+    profile: EncodeProfile,
+    settings: &RgfxVideoEncodeSettings,
+) -> Result<(), String> {
+    let listed = (supports.iter())
+        .find(|s| s.profile == profile)
+        .and_then(|s| s.capabilities.rate_control)
+        .unwrap_or(0);
+    let mode = match settings.rate_control {
+        RGFX_VIDEO_RATE_CQP => VA_RC_CQP,
+        RGFX_VIDEO_RATE_CBR => VA_RC_CBR,
+        RGFX_VIDEO_RATE_VBR => VA_RC_VBR,
+        other => return Err(format!("rate control {other}")),
+    };
+    let held_by_ours = settings.flags & RGFX_VIDEO_ENCODE_HARD_LIMIT != 0
+        && mode != VA_RC_CQP
+        && listed & VA_RC_CQP != 0;
+    if listed & mode == 0 && !held_by_ours {
+        return Err(format!(
+            "rate control {} of {profile:?}, which its config does not list ({listed:#x})",
+            settings.rate_control
+        ));
+    }
+    Ok(())
 }
 
 /// A rate in bits a second as the VA crate's settings take it: a u32's largest past one, and at
@@ -557,6 +593,7 @@ impl<P: Platform> HostEncoder<P> for VaEncoder<P> {
             )
             .into());
         }
+        profile_takes_rate(&self.supports, profile, settings)?;
         Ok(())
     }
 
