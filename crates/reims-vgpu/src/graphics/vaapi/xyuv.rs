@@ -154,6 +154,19 @@ pub(super) struct XyuvGathers<P: Platform> {
     longest: Duration,
 }
 
+/// Counts a decoder's XYUV route ended for `why`, a second 4:4:4 picture whose write may run
+/// still ([`ENDED_CODE`]): the first of each kind of `why` logged, the rest at debug
+/// (docs/conventions.md).
+fn route_ended(why: &str) {
+    reims_vgpu_vulkan::answer::count_kind(ENDED_CODE);
+    log::warn!(
+        kind:% = why;
+        "hardware video: {NAME}: a second 4:4:4 picture whose write may run still: a VideoToolbox \
+         decoder's 4:4:4 pictures are split by the CPU from now on ({ENDED_CODE}; the rest are \
+         counted): {why}"
+    );
+}
+
 impl<P: Platform> XyuvGathers<P> {
     /// A decoder's route on `pipeline`'s device, timed on `runtime`'s clock: nothing is made
     /// before its first picture.
@@ -266,8 +279,8 @@ impl<P: Platform> XyuvGathers<P> {
 
     /// Keeps the scratch out of use for `why`, a pass whose wait failed or a driver's write that
     /// stalled, either perhaps running still; or, where one is kept already or the gatherer
-    /// `ended`, ends the route, the scratch kept where it lies (module doc): counted
-    /// ([`ENDED_CODE`]), the first logged. An ended route keeps and ends nothing more.
+    /// `ended`, ends the route, the scratch kept where it lies (module doc), counted
+    /// ([`route_ended`]). An ended route keeps and ends nothing more.
     fn park(&mut self, why: &str, ended: bool) {
         if self.out_of_use.ended().is_some() {
             return;
@@ -277,13 +290,7 @@ impl<P: Platform> XyuvGathers<P> {
             false => self.out_of_use.park(&mut self.scratch, why),
         };
         if let Err(why) = parked {
-            reims_vgpu_vulkan::answer::count_kind(ENDED_CODE);
-            log::warn!(
-                kind:% = ENDED_CODE;
-                "hardware video: {NAME}: a second 4:4:4 picture whose write may run still: a \
-                 VideoToolbox decoder's 4:4:4 pictures are split by the CPU from now on \
-                 ({ENDED_CODE}; the rest are counted): {why}"
-            );
+            route_ended(&why);
         }
     }
 

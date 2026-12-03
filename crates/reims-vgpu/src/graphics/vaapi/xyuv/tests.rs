@@ -608,3 +608,32 @@ fn a_picture_whose_pass_ends_in_an_error_fails_and_its_scratch_is_taken_again() 
     );
     assert_eq!(ended, 0, "nothing ended");
 }
+
+/// Each decoder whose XYUV route ends is counted ([`ENDED_CODE`]), and the first of each kind of
+/// why is logged at WARN, the rest at debug (docs/conventions.md): two whys of two kinds twice
+/// each make two lines.
+#[test]
+fn each_end_of_the_route_is_counted_and_logged_once_a_kind() {
+    use reims_vgpu_vulkan::core::logging;
+    use reims_vgpu_vulkan::core::sync::Mutex;
+    use std::sync::Arc;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let before = crate::platform::counted(ENDED_CODE);
+    for _ in 0..2 {
+        route_ended("its wait failed: the device was lost");
+        route_ended("the driver's write into the scratch stalled");
+    }
+    logging::clear_hook();
+    assert_eq!(crate::platform::counted(ENDED_CODE) - before, 4);
+    let lines = lines.lock().clone();
+    let said = (lines.iter())
+        .filter(|line| line.contains("a second 4:4:4 picture whose write may run still"))
+        .count();
+    assert_eq!(said, 2, "{lines:?}");
+}
