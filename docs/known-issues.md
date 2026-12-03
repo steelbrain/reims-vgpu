@@ -223,6 +223,15 @@ was the driver's allocation. On a Radeon RX 550, an app waited 65 ms, 64.4 ms of
 We measured these before a change to how QEMU handles such a request, and we'll update them once
 we've measured again. The driver's part stays either way. We don't know of a workaround yet.
 
+## Preview and Quick Look quit when they show a 3D model on an Apple silicon guest
+
+On an Apple silicon (arm64) guest running macOS 27, opening a 3D model, such as a `.usdz` file, in
+Preview makes Preview quit, and previewing one with Quick Look makes the preview quit. macOS draws
+part of the model's lighting into a texture format that Metal lets programs write only on a GPU
+that reports an Apple GPU family. Our virtual GPU doesn't report one, because it reports a family
+only once it can do everything that family promises. Intel Mac guests aren't affected: Preview
+shows 3D models there.
+
 ## A macOS debug kernel may not start on an AMD host
 
 On a Linux host whose CPU has AVX-512, such as a Zen 4 Ryzen, `reims-ctl` turns on AVX-512's
