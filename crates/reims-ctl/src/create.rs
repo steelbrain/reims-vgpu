@@ -461,21 +461,38 @@ struct Claim {
     made: bool,
     /// The marker, locked while the claim lives: the OS lets go of the lock as the process
     /// ends, however it ends (flock on Unix, LockFileEx on Windows, on a descriptor or handle no
-    /// child inherits).
+    /// child keeps past its exec). On Unix a child forked meanwhile by another thread holds the
+    /// lock on until it execs, which [`left_by_interrupted`] waits out.
     _marker: std::fs::File,
 }
 
+/// How long a create waits for the lock on a marker another holds before it takes the marker
+/// for a running create's ([`left_by_interrupted`]). flock's lock is the open file's, which a
+/// fork shares: a lock let go by a claim's end, or by its process's, is held on by each child
+/// that another thread of that process forked before, until the child execs, a few
+/// milliseconds on a busy host. A running create's directory is refused this much later.
+const LOCK_LET_GO: Duration = Duration::from_secs(1);
+
 /// The marker of what an interrupted create left in `dir`, locked: `None` where `dir` holds no
-/// marker, or a running create holds it, or the marker cannot be opened (on Windows, one that
-/// a finished create removed while its handle stays open), or the filesystem takes no lock.
+/// marker, or a running create holds it still after [`LOCK_LET_GO`], or the marker cannot be
+/// opened (on Windows, one that a finished create removed while its handle stays open), or the
+/// filesystem takes no lock.
 fn left_by_interrupted(dir: &Path) -> Option<std::fs::File> {
     let marker = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(dir.join(CREATING))
         .ok()?;
-    marker.try_lock().ok()?;
-    Some(marker)
+    let since = Instant::now();
+    loop {
+        match marker.try_lock() {
+            Ok(()) => return Some(marker),
+            Err(std::fs::TryLockError::WouldBlock) if since.elapsed() < LOCK_LET_GO => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 /// Refuses `dir` for a new VM where it holds anything but what an interrupted create left,
@@ -1437,6 +1454,30 @@ mod tests {
         assert!(d.join("theirs").exists());
         std::fs::remove_file(d.join("theirs")).unwrap();
         assert!(!claim(&d, &mut |_| {}).unwrap().made);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A claim's lock outlives the claim while a child forked meanwhile holds the marker open,
+    /// until the child execs (flock's lock is the open file's, which the fork shares): the next
+    /// create waits for it, and takes what the ended create left. A clone of the marker's
+    /// descriptor, let go 100 ms after the claim ends, stands in for the child.
+    #[test]
+    fn a_lock_a_forked_child_holds_on_is_waited_out() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let first = claim(&d, &mut |_| {}).unwrap();
+        std::fs::write(d.join("disk.qcow2"), b"made").unwrap();
+        let child = first._marker.try_clone().unwrap();
+        drop(first);
+        let exec = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(child);
+        });
+        assert!(check_free(&d).is_ok());
+        let second = claim(&d, &mut |_| {}).unwrap();
+        assert!(!d.join("disk.qcow2").exists());
+        exec.join().unwrap();
+        drop(second);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
