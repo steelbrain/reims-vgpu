@@ -1075,16 +1075,8 @@ pub fn trim_aux(vm: &Vm) -> Result<()> {
             bytes.len()
         );
     }
-    let mut tmp = trimmed.as_os_str().to_os_string();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    let tmp = std::path::PathBuf::from(tmp);
-    let written =
-        std::fs::write(&tmp, &bytes[AUX_HEADER..]).and_then(|()| std::fs::rename(&tmp, &trimmed));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("write {}", trimmed.display()));
-    }
-    Ok(())
+    crate::record::replace(&trimmed, &bytes[AUX_HEADER..])
+        .with_context(|| format!("write {}", trimmed.display()))
 }
 
 /// The invocation `start` would run, with QEMU's real path where it is installed. Refused, as

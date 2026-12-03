@@ -105,19 +105,11 @@ fn image_from_zip(zip: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Writes `bytes` to `file` through a file beside it renamed into place, so a reader never sees
-/// it half-written.
+/// it half-written ([`crate::record::replace`]).
 fn write(file: &Path, bytes: &[u8]) -> Result<()> {
     let dir = file.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    let mut tmp = file.as_os_str().to_os_string();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, file));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("write {}", file.display()));
-    }
-    Ok(())
+    crate::record::replace(file, bytes).with_context(|| format!("write {}", file.display()))
 }
 
 /// `bytes`' SHA-256, in lowercase hex.

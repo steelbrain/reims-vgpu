@@ -405,17 +405,6 @@ fn hash<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
     format!("{h:016x}")
 }
 
-/// A name for a file or directory written beside its place, apart from every other writer's.
-fn beside(place: &Path) -> PathBuf {
-    let t = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let mut name = place.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}-{t}.tmp", std::process::id()));
-    place.with_file_name(name)
-}
-
 /// `rom` in `dir`, as [`rom_file`] names it.
 fn rom_in(dir: &Path, rom: &[u8]) -> Result<PathBuf> {
     file_in(dir, "ReimsGraphics", "rom", rom)
@@ -428,12 +417,7 @@ fn file_in(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf> {
         return Ok(file);
     }
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    let tmp = beside(&file);
-    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &file));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("write {}", file.display()));
-    }
+    crate::record::replace(&file, bytes).with_context(|| format!("write {}", file.display()))?;
     Ok(file)
 }
 
@@ -460,7 +444,7 @@ fn kexts_in(dir: &Path, set: &[Kext]) -> Result<Vec<PathBuf>> {
     if whole(&place) {
         return Ok(bundles(&place));
     }
-    let tmp = beside(&place);
+    let tmp = crate::record::beside(&place);
     let write = || -> std::io::Result<()> {
         for k in set {
             for (p, b) in k.files {
@@ -478,7 +462,7 @@ fn kexts_in(dir: &Path, set: &[Kext]) -> Result<Vec<PathBuf>> {
     // One that is not whole, left by an earlier write that stopped, goes aside first; one a writer
     // at once with this one renamed into place first is whole, and stays.
     if place.exists() && !whole(&place) {
-        let old = beside(&place);
+        let old = crate::record::beside(&place);
         if std::fs::rename(&place, &old).is_ok() {
             let _ = std::fs::remove_dir_all(&old);
         }
