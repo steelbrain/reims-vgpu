@@ -2739,7 +2739,51 @@ fn over_cause_why(cause: rt::OverCause) -> &'static str {
     }
 }
 
+/// The whys ([`over_cause_why`]) of rt's causes of a texture over a buffer that is not in place
+/// which come from the device's queries of the descriptor alone (pixel format, usage and size) and
+/// the kind of memory the buffer's bytes lie in: each holds for every buffer of that kind at every
+/// place, so a caller may keep it per descriptor and kind of memory and import no further buffer
+/// to ask (rt's `Buffer::texture_copy_cause`). Its other causes (spilled, pitch, alignment,
+/// render-reach, image-memory) depend on the buffer and its place.
+const KIND_ONLY_WHYS: [&str; 7] = [
+    "host-memory",
+    "dma-buf",
+    "dma-bufs",
+    "dedicated",
+    "surface",
+    "linear",
+    "linear-features",
+];
+
+/// The kind of memory every import of the host's pages lies in where rt takes it, known before
+/// the import ([`import_pages`]): off Linux, the pages' pointer (rt's `import_host_memory`), named
+/// `host-memory`, as an in-place refusal's kind is ([`RtObj::<RtBuffer>::kind_only_memory`]).
+/// `None` on Linux, where each import's way is chosen at it: a dma-buf, several, or the pointer
+/// ("Dma-bufs of the pages"). A pointer rt refuses is imported as a copy, a block of rt's own,
+/// whose kind is `own`.
+pub fn pages_memory_kind() -> Option<&'static str> {
+    (!cfg!(target_os = "linux")).then_some("host-memory")
+}
+
 impl RtObj<RtBuffer> {
+    /// The kind of memory this buffer's bytes lie in, as [`pages_memory_kind`] names it, where
+    /// `why`, its refusal of a texture in place ([`Self::new_texture_in_place_for_views`]), is one
+    /// of rt's causes that hold for every buffer of that kind ([`KIND_ONLY_WHYS`]): `own` in a
+    /// copy of the host's pages, a block of rt's own (`super::copied`), else the pages' pointer's
+    /// kind where the platform imports every one so. `None` for any other why, where the kind is
+    /// chosen at each import (Linux), or where rt holds no buffer yet.
+    pub fn kind_only_memory(&self, why: &'static str) -> Option<&'static str> {
+        if !KIND_ONLY_WHYS.contains(&why) {
+            return None;
+        }
+        let pointer = pages_memory_kind()?;
+        let made = self.rt.get()?;
+        Some(match super::copied::of(made.block()) {
+            Some(_) => "own",
+            None => pointer,
+        })
+    }
+
     /// The texture `sel` makes of `descriptor` over the buffer's bytes from `offset`, rows
     /// `bytes_per_row` apart (`super::texture::make_over`), which keeps what bytes of the buffer
     /// it lies over (`RtTexture::over`), and its diagnostics where it lies in the buffer

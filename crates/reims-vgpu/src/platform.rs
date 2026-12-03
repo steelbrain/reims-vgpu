@@ -44,15 +44,31 @@ pub type ViewImports<P> = Arc<
 >;
 
 /// Why the platform made no shape's image in place over its surface's pages
-/// ([`ApiPlatform::shape_image_in_place`]): a short name, lowercase words joined by hyphens, which
-/// the caches count the refusal under (`rt-shape-in-place-refused-<why>`). The rt platform's are
-/// rt's own causes of a texture over host memory that is not in place.
+/// ([`ApiPlatform::shape_image_in_place`]), and where the refusal holds for every buffer of a kind
+/// of memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InPlaceRefused(pub &'static str);
+pub struct InPlaceRefused {
+    /// A short name, lowercase words joined by hyphens, which the caches count the refusal under
+    /// (`rt-shape-in-place-refused-<why>`). The rt platform's are rt's own causes of a texture
+    /// over host memory that is not in place.
+    pub why: &'static str,
+    /// The kind of memory the refused buffer's bytes lie in, as
+    /// [`ApiPlatform::pages_memory_kind`] names it, where the refusal comes from the descriptor
+    /// and that kind alone, so it holds for a texture of the same descriptor over any buffer of
+    /// that kind at any place: the caches then ask no further import of it
+    /// (`graphics::decode::surface_cache`'s `shapes`, "In place"). `None` where it depends on
+    /// the buffer or its place, or the kind is not known.
+    pub memory: Option<&'static str>,
+}
 
 impl InPlaceRefused {
     /// The platform makes no image in place: the default.
-    pub const UNBUILT: InPlaceRefused = InPlaceRefused("unbuilt");
+    pub const UNBUILT: InPlaceRefused = InPlaceRefused::of("unbuilt");
+
+    /// A refusal for `why` that depends on the buffer or its place.
+    pub const fn of(why: &'static str) -> InPlaceRefused {
+        InPlaceRefused { why, memory: None }
+    }
 }
 
 /// What the API asks of a platform beyond core's: the process's instance, its GPU device, a
@@ -142,6 +158,17 @@ pub trait ApiPlatform: Platform {
     fn shapes_in_place(&self, device: &Self::Device) -> bool {
         let _ = device;
         false
+    }
+
+    /// The kind of memory every import of a surface's pages the platform makes on `device` lies
+    /// in, known before the import, where it makes them all one way: the kind a refusal of a
+    /// shape's image in place names ([`InPlaceRefused::memory`]), which the caches keep a
+    /// refusal of a descriptor by, so that a later shape of that descriptor imports no pages only
+    /// to be refused. `None` where the kind is chosen at each import, as by default: no refusal is
+    /// kept.
+    fn pages_memory_kind(&self, device: &Self::Device) -> Option<&'static str> {
+        let _ = device;
+        None
     }
 
     /// A shape's image of `desc` on `device` in place over its surface's pages

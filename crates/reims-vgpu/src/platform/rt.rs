@@ -172,9 +172,17 @@ impl ApiPlatform for RtPlatform {
         device.rt().has_unified_memory()
     }
 
+    /// The kind of memory the platform's imports of the host's pages lie in where it makes them
+    /// all by the pages' pointer (`reims_vgpu_vulkan::rt_platform::pages_memory_kind`).
+    fn pages_memory_kind(&self, device: &<Self as Platform>::Device) -> Option<&'static str> {
+        let _ = device;
+        reims_vgpu_vulkan::rt_platform::pages_memory_kind()
+    }
+
     /// rt's texture over the import's buffer in place alone, an image for views
     /// (`RtObj::<RtBuffer>::new_texture_in_place_for_views`): refused with rt's why where rt would
-    /// make it any other way.
+    /// make it any other way, and the kind of memory the refusal holds for where rt's cause comes
+    /// from the descriptor and that kind alone (`RtObj::<RtBuffer>::kind_only_memory`).
     fn shape_image_in_place(
         &self,
         device: &<Self as Platform>::Device,
@@ -184,7 +192,12 @@ impl ApiPlatform for RtPlatform {
         bytes_per_row: u64,
     ) -> Result<<Self as Platform>::Texture, InPlaceRefused> {
         let _ = device;
-        (over.new_texture_in_place_for_views(desc, offset, bytes_per_row)).map_err(InPlaceRefused)
+        (over.new_texture_in_place_for_views(desc, offset, bytes_per_row)).map_err(|why| {
+            InPlaceRefused {
+                why,
+                memory: over.kind_only_memory(why),
+            }
+        })
     }
 
     /// The first of the host's video arms that takes the device (`graphics::video_choice`): on

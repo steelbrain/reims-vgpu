@@ -628,6 +628,7 @@ use super::surface_order::Marks;
 use super::surface_pages::{PagesRefusal, SurfaceView, Unmade, buffer_over};
 use super::worker::{Job, Worker};
 use crate::device_writes::{self, Watcher};
+use crate::platform::InPlaceRefused;
 
 mod exported;
 pub(crate) mod shapes;
@@ -3071,6 +3072,14 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// The platform's clock, which the shapes' clock follows in the per-shape form, for the age
     /// rule ([`shapes::UNREFERENCED_FOR`]; [`Caches::set_shapes`]).
     shape_now: Option<Now>,
+    /// The kind of memory every import of the pages for a shape in place lies in, where the
+    /// platform names it before the import (`ApiPlatform::pages_memory_kind`,
+    /// [`Caches::set_in_place`]): what the refusals in place are kept by.
+    pages_memory: Option<&'static str>,
+    /// The refusals in place that hold for every buffer of [`Self::pages_memory`]'s kind, by the
+    /// image's descriptor, the oldest first, at most [`shapes::KNOWN_REFUSALS`]
+    /// ([`Self::keep_refusal`]).
+    known_refusals: VecDeque<(KnownKind, &'static str)>,
     /// What each new cache's shapes tell as one comes to wait for the age rule: its timer's nudge
     /// ([`Caches::start_age_timer`]), where it runs.
     shape_idle: Option<shapes::Idle>,
@@ -3504,6 +3513,8 @@ impl<P: Platform> SurfaceCaches<P> {
             shaped: false,
             shape_clock: 0,
             shape_now: None,
+            pages_memory: None,
+            known_refusals: VecDeque::new(),
             shape_idle: None,
             aged_at: 0,
             aged: Vec::new(),
@@ -5778,6 +5789,40 @@ impl<P: Platform> SurfaceCaches<P> {
                  ({why}); it takes the platform's own image ({code}; the rest are counted)"
             );
         }
+    }
+
+    /// The why the platform refused an image of `desc` in place for over a buffer of the kind of
+    /// memory every import of the pages lies in, where that refusal holds for every such buffer
+    /// and is kept ([`Self::keep_refusal`]): a make or move of `desc` is then refused before any
+    /// import, counted ([`shapes::IN_PLACE_KNOWN_REFUSALS`]). `None` where none is kept, or the
+    /// platform names no kind before the import.
+    fn known_refusal(&mut self, desc: &TextureDesc) -> Option<&'static str> {
+        let kind = known_kind(desc, self.pages_memory?);
+        let (_, why) = (self.known_refusals.iter()).find(|(k, _)| *k == kind)?;
+        let why = *why;
+        self.counts.shapes.in_place_known += 1;
+        reims_vgpu_vulkan::answer::count_kind(shapes::IN_PLACE_KNOWN_REFUSALS);
+        Some(why)
+    }
+
+    /// Keeps `refused`, the platform's refusal of an image of `desc` in place (the module doc of
+    /// [`shapes`], "In place"), where it holds for every buffer of the kind of memory every import
+    /// of the pages lies in (`InPlaceRefused::memory`, rt's `Buffer::texture_copy_cause`): no
+    /// later make or move of `desc` imports the pages to be refused so again. The oldest goes past
+    /// [`shapes::KNOWN_REFUSALS`]. Nothing for a refusal that depends on the buffer or its place,
+    /// or over a buffer of another kind (on rt, a copy of the pages rt refused the pointer of).
+    fn keep_refusal(&mut self, desc: &TextureDesc, refused: InPlaceRefused) {
+        let Some(memory) = self.pages_memory.filter(|&m| refused.memory == Some(m)) else {
+            return;
+        };
+        let kind = known_kind(desc, memory);
+        if (self.known_refusals.iter()).any(|(k, _)| *k == kind) {
+            return;
+        }
+        if self.known_refusals.len() >= shapes::KNOWN_REFUSALS {
+            self.known_refusals.pop_front();
+        }
+        self.known_refusals.push_back((kind, refused.why));
     }
 
     /// A make of an image in place over the pages took `ns` nanoseconds (the module doc of
@@ -8500,6 +8545,23 @@ fn in_place_refused_code(why: &str) -> (&'static str, bool) {
     why_code(shapes::IN_PLACE_REFUSED, why)
 }
 
+/// A descriptor whose refusal in place is kept ([`SurfaceCaches::keep_refusal`]): the image's
+/// pixel format, usage, width and height, and the kind of memory of the buffer it was refused
+/// over, by which rt's causes that hold for every buffer of a kind come (its
+/// `Buffer::texture_copy_cause`).
+type KnownKind = (u64, u64, u64, u64, &'static str);
+
+/// [`KnownKind`] of `desc` over memory of the `memory` kind.
+fn known_kind(desc: &TextureDesc, memory: &'static str) -> KnownKind {
+    (
+        desc.pixel_format,
+        desc.usage,
+        desc.width,
+        desc.height,
+        memory,
+    )
+}
+
 /// The counts' code `<prefix>-<why>`, made once a code and kept for the process (the counts keep
 /// codes as `&'static str`), and whether it is met for the first time: its line is logged the
 /// first time alone, the rest counted (docs/conventions.md). The whys are bounded: the caches'
@@ -8631,7 +8693,7 @@ pub(crate) type InPlaceMaker<P> = Arc<
             &TextureDesc,
             u64,
             u64,
-        ) -> Result<<P as Platform>::Texture, crate::platform::InPlaceRefused>
+        ) -> Result<<P as Platform>::Texture, InPlaceRefused>
         + Send
         + Sync,
 >;
@@ -9272,10 +9334,14 @@ impl<P: Platform> Caches<P> {
     }
 
     /// Makes each new shape's image in place over its surface's pages where it may, by `maker`,
-    /// from now on ([`shapes`]' "In place"): set once, at the device's make, after
-    /// [`Self::set_shapes`] and before any cache; a second is ignored.
-    pub(crate) fn set_in_place(&self, maker: InPlaceMaker<P>) {
-        let _ = self.in_place_maker.set(maker);
+    /// from now on ([`shapes`]' "In place"), every import of the pages lying in the `memory` kind
+    /// where the platform names it before the import (`ApiPlatform::pages_memory_kind`), which
+    /// the refusals that hold for every buffer of that kind are kept by: set once, at the
+    /// device's make, after [`Self::set_shapes`] and before any cache; a second is ignored.
+    pub(crate) fn set_in_place(&self, maker: InPlaceMaker<P>, memory: Option<&'static str>) {
+        if self.in_place_maker.set(maker).is_ok() {
+            self.lock().pages_memory = memory;
+        }
     }
 
     /// Whether the caches take the per-shape form ([`Self::set_shapes`]).
@@ -9479,7 +9545,8 @@ impl<P: Platform> Caches<P> {
     /// of, as the image is ([`Self::make_in_place`]). `Ok` with the shape where it was made, or
     /// the cache held it meanwhile, `Ok(None)` where the block lost its cache meanwhile; `Err`
     /// with the why where it is not made in place, counted by why, for the caller to make it as
-    /// before; `None` where no make in place is asked here.
+    /// before, with no import where the platform refused its descriptor so before
+    /// ([`SurfaceCaches::known_refusal`]); `None` where no make in place is asked here.
     fn in_place_shape(
         &self,
         device: &P::Device,
@@ -9489,17 +9556,22 @@ impl<P: Platform> Caches<P> {
         ask: InPlaceAsk,
     ) -> Option<Result<Option<Held<P::Texture>>, &'static str>> {
         let maker = self.in_place_maker.get()?;
+        let narrowed = TextureDesc {
+            usage: ask.usage,
+            ..*desc
+        };
         let source = {
             let mut st = self.lock();
             if let Some(why) = st.not_in_place(block, &key, ask.generation) {
                 st.refuse_in_place(block, why);
                 return Some(Err(why));
             }
-            st.by_block.get(&block)?.in_place.source()?
-        };
-        let narrowed = TextureDesc {
-            usage: ask.usage,
-            ..*desc
+            let source = st.by_block.get(&block)?.in_place.source()?;
+            if let Some(why) = st.known_refusal(&narrowed) {
+                st.refuse_in_place(block, why);
+                return Some(Err(why));
+            }
+            source
         };
         let (image, import) =
             match self.make_in_place(maker, device, block, source, &narrowed, &key) {
@@ -9546,7 +9618,8 @@ impl<P: Platform> Caches<P> {
     /// for the caller to keep ([`SurfaceCaches::keep_import`]) or let go of. The make is timed
     /// and counted, refused or not ([`SurfaceCaches::count_in_place_make`]). `Err` with the why
     /// where there is no import (`no-import`, logged) or the platform refused the image (its why),
-    /// the import then let go of.
+    /// the import then let go of, and the refusal kept where it holds for every buffer of its
+    /// kind of memory ([`SurfaceCaches::keep_refusal`]).
     fn make_in_place(
         &self,
         maker: &InPlaceMaker<P>,
@@ -9590,8 +9663,9 @@ impl<P: Platform> Caches<P> {
         match made {
             Ok(image) => Ok((image, import)),
             Err(refused) => {
+                st.keep_refusal(desc, refused);
                 st.let_go.push(import);
-                Err(refused.0)
+                Err(refused.why)
             }
         }
     }
@@ -9620,6 +9694,10 @@ impl<P: Platform> Caches<P> {
                 usage: moving.usage,
                 ..super::surface_shapes::shape_image_desc(moving.from.pixel_format(), &moving.key)
             };
+            if let Some(why) = state.known_refusal(&desc) {
+                state.refuse_move(block, &moving, &desc, why);
+                continue;
+            }
             let source = match &moving.source {
                 Ok(import) => Ok(import.clone_ref()),
                 Err(unmade) => Err(Arc::clone(unmade)),

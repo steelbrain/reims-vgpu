@@ -147,10 +147,16 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// Makes each new shape's image in place over its surface's pages where it may, by `maker`,
-    /// from now on (`surface_cache::shapes`, "In place"): set once, at the device's make, after
+    /// from now on (`surface_cache::shapes`, "In place"), every import of the pages lying in the
+    /// `memory` kind where the platform names it before the import
+    /// (`ApiPlatform::pages_memory_kind`): set once, at the device's make, after
     /// [`Self::set_surface_shapes`] and before any surface is named.
-    pub(crate) fn set_surface_in_place(&self, maker: InPlaceMaker<P>) {
-        self.surface_caches.set_in_place(maker);
+    pub(crate) fn set_surface_in_place(
+        &self,
+        maker: InPlaceMaker<P>,
+        memory: Option<&'static str>,
+    ) {
+        self.surface_caches.set_in_place(maker, memory);
     }
 
     /// Runs the shapes' age rule on a timer of its own from now on, the platform's clock its
@@ -530,6 +536,7 @@ mod tests {
     use super::super::surface_pages::tests::{BLOCK, Rig, one_plane, rig};
     use super::*;
     use crate::platform::ApiPlatform as _;
+    use crate::platform::InPlaceRefused;
     use reims_vgpu_vulkan::core::testkit::Step;
     use reims_vgpu_vulkan::core::testkit::impls::resource::{RETARGET, TEXTURE_SLOT_WRITES};
 
@@ -5807,31 +5814,137 @@ mod tests {
 
     /// The rig's decoder makes each new shape's image in place over its pages where it may
     /// (`shapes`, "In place"), the fake's texture over the import's buffer standing in for one,
-    /// or refuses a make at a byte of the surface for the why `refuse` answers there: each make
-    /// asked, in order.
+    /// or refuses a make at a byte of the surface for the why `refuse` answers there, a why that
+    /// depends on the buffer or its place: each make asked, in order.
     fn in_place(r: &Rig, refuse: fn(u64) -> Option<&'static str>) -> InPlaceMade {
-        use crate::platform::InPlaceRefused;
+        in_place_of(r, None, move |offset, _| {
+            refuse(offset).map(InPlaceRefused::of)
+        })
+    }
+
+    /// [`in_place`]'s, every import of the pages lying in the `memory` kind of memory
+    /// (`ApiPlatform::pages_memory_kind`), and a make at a byte of the surface of a descriptor
+    /// refused as `refuse` answers there.
+    fn in_place_of(
+        r: &Rig,
+        memory: Option<&'static str>,
+        refuse: impl Fn(u64, &TextureDesc) -> Option<InPlaceRefused> + Send + Sync + 'static,
+    ) -> InPlaceMade {
         let p = Arc::clone(&r.p);
         let made = InPlaceMade::default();
         let kept = Arc::clone(&made);
-        r.dec.set_surface_in_place(Arc::new(
-            move |_: &<FakePlatform as Platform>::Device,
-                  over: &<FakePlatform as Platform>::Buffer,
-                  desc: &TextureDesc,
-                  offset: u64,
-                  bytes_per_row: u64| {
-                kept.lock().push((desc.usage, offset, bytes_per_row));
-                if let Some(why) = refuse(offset) {
-                    return Err(InPlaceRefused(why));
-                }
-                let descriptor = p.texture_descriptor(desc);
-                match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
-                    Ok(Some(image)) => Ok(image),
-                    _ => Err(InPlaceRefused("fake")),
-                }
-            },
-        ));
+        r.dec.set_surface_in_place(
+            Arc::new(
+                move |_: &<FakePlatform as Platform>::Device,
+                      over: &<FakePlatform as Platform>::Buffer,
+                      desc: &TextureDesc,
+                      offset: u64,
+                      bytes_per_row: u64| {
+                    kept.lock().push((desc.usage, offset, bytes_per_row));
+                    if let Some(refused) = refuse(offset, desc) {
+                        return Err(refused);
+                    }
+                    let descriptor = p.texture_descriptor(desc);
+                    match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                        Ok(Some(image)) => Ok(image),
+                        _ => Err(InPlaceRefused::of("fake")),
+                    }
+                },
+            ),
+            memory,
+        );
         made
+    }
+
+    /// The imports of a surface's pages in `calls`: the platform's no-copy buffers over them,
+    /// each a buffer of a descriptor that sets `noCopy`.
+    fn imports(calls: &[Call]) -> usize {
+        let no_copy = |c: &&Call| format!("{:?}", c.args).contains("no_copy: true");
+        (calls.iter())
+            .filter(|c| c.sel == "newBufferWithDescriptor:")
+            .filter(no_copy)
+            .count()
+    }
+
+    /// A refusal in place that holds for every buffer of the kind of memory every import of the
+    /// pages lies in (on rt, a cause that rt's `Buffer::texture_copy_cause` names as the
+    /// descriptor's and that kind's alone, here `host-memory`) is kept by the image's
+    /// descriptor: a later make of the same descriptor, at another place, is refused for the
+    /// same why with no import of the pages and nothing asked of the platform, counted by why
+    /// and among the refusals so known. One of another descriptor still imports the pages and
+    /// asks (`shapes`, "In place")
+    #[test]
+    fn a_descriptor_refused_for_its_kind_of_memory_imports_no_pages_again() {
+        let mut r = shaped_staged();
+        let host = InPlaceRefused {
+            why: "host-memory",
+            memory: Some("host-memory"),
+        };
+        let made = in_place_of(&r, Some("host-memory"), move |_, desc| {
+            (desc.height == 8).then_some(host)
+        });
+        let code = "rt-shape-in-place-refused-host-memory";
+        let (was, known_was) = (counted(code), counted(shapes::IN_PLACE_KNOWN_REFUSALS));
+        let mark = r.p.call_log().mark();
+        writable_at(&mut r, 25, 0);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 1, "the first imports");
+        let mark = r.p.call_log().mark();
+        writable_at(&mut r, 26, 2048);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(
+            imports(&calls),
+            0,
+            "no import for the descriptor refused so"
+        );
+        assert_eq!(made.lock().len(), 1, "the platform asked once");
+        assert_eq!(
+            calls.iter().filter(|c| c.sel == IMAGE).count(),
+            1,
+            "the platform's own image"
+        );
+        assert_eq!(counted(code) - was, 2);
+        assert_eq!(counted(shapes::IN_PLACE_KNOWN_REFUSALS) - known_was, 1);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (
+                shapes.in_place_refused,
+                shapes.in_place_known,
+                shapes.in_place
+            ),
+            (2, 1, 0)
+        );
+
+        // Another descriptor, 16 by 4, imports the pages and is made in place.
+        let mark = r.p.call_log().mark();
+        texture_as_image(&mut r, 27, 80, (16, 4), 0x2);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 1, "asked");
+        assert_eq!(made.lock().len(), 2);
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
+    }
+
+    /// A refusal in place that depends on the buffer or its place (here `pitch`), and one over a
+    /// buffer of another kind of memory than every import of the pages lies in (here `own`, as on
+    /// rt a copy of pages whose pointer it refused), is not kept: a later make of the same
+    /// descriptor imports the pages and asks the platform again (`shapes`, "In place")
+    #[test]
+    fn a_refusal_of_a_place_or_of_another_memory_is_asked_again() {
+        let pitch = InPlaceRefused::of("pitch");
+        let copy = InPlaceRefused {
+            why: "linear",
+            memory: Some("own"),
+        };
+        for refused in [pitch, copy] {
+            let mut r = shaped_staged();
+            let made = in_place_of(&r, Some("host-memory"), move |_, _| Some(refused));
+            writable_at(&mut r, 25, 0);
+            let mark = r.p.call_log().mark();
+            writable_at(&mut r, 26, 2048);
+            let calls = r.p.call_log().since(mark);
+            assert_eq!(imports(&calls), 1, "{refused:?}: imported again");
+            assert_eq!(made.lock().len(), 2, "{refused:?}: asked again");
+            let shapes = r.dec.caches().counts().shapes;
+            assert_eq!((shapes.in_place_refused, shapes.in_place_known), (2, 0));
+        }
     }
 
     /// Where the platform makes a shape's image in place over its pages, a new shape asks for one

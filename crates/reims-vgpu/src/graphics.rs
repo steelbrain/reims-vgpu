@@ -1089,16 +1089,26 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 // has each new shape ask for one first (`ApiPlatform::shapes_in_place`,
                 // `decode::surface_cache::shapes`, "In place").
                 if in_place.shapes_in_place(&gpu_device) {
+                    let memory = in_place.pages_memory_kind(&gpu_device);
                     let platform = in_place;
-                    decoder.set_surface_in_place(Arc::new(
-                        move |device: &P::Device,
-                              over: &P::Buffer,
-                              desc: &TextureDesc,
-                              offset: u64,
-                              bytes_per_row: u64| {
-                            platform.shape_image_in_place(device, over, desc, offset, bytes_per_row)
-                        },
-                    ));
+                    decoder.set_surface_in_place(
+                        Arc::new(
+                            move |device: &P::Device,
+                                  over: &P::Buffer,
+                                  desc: &TextureDesc,
+                                  offset: u64,
+                                  bytes_per_row: u64| {
+                                platform.shape_image_in_place(
+                                    device,
+                                    over,
+                                    desc,
+                                    offset,
+                                    bytes_per_row,
+                                )
+                            },
+                        ),
+                        memory,
+                    );
                 }
                 // Their age rule runs on a timer too, so the shapes no texture references go
                 // while the guest uses no surface (`decode::surface_cache::shapes`, "The bound").

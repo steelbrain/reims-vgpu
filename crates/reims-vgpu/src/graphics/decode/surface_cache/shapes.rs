@@ -233,7 +233,14 @@
 //! times, then refused as `raced`, counted ([`MOVED_IN_PLACE_RACED`]): a shape's image in place
 //! is made once at its make, or at its moves' few tries, never once a frame. A begin makes at
 //! most [`MOVES_A_BEGIN`] a block. A straight download of a shape not in place is counted by the why
-//! its make was refused for ([`DOWNLOADS_REFUSED`]). The make's time is counted, a move's among
+//! its make was refused for ([`DOWNLOADS_REFUSED`]). A refusal that holds for every buffer of a
+//! kind of memory (`InPlaceRefused::memory`: on rt, the causes that come from the descriptor and
+//! that kind alone, which rt's `Buffer::texture_copy_cause` names) is kept by the image's pixel
+//! format, usage, width and height and that kind, where it is the kind every import of the pages
+//! lies in (`ApiPlatform::pages_memory_kind`): a later make or move of that descriptor is refused
+//! for the same why before any import of the pages, counted by why and among the refusals so
+//! known ([`IN_PLACE_KNOWN_REFUSALS`]). The caches keep [`KNOWN_REFUSALS`] of them, the oldest
+//! going first. The make's time is counted, a move's among
 //! them ([`IN_PLACE_MAKE_NS`]): on rt,
 //! over host memory on a device of one memory, it moves the image home in a submission of its own
 //! before it returns, so the bytes the guest's CPU wrote before the make and after its return are
@@ -501,6 +508,17 @@ pub(crate) const MOVED_IN_PLACE_REFUSED: &str = "rt-shape-moved-in-place-refused
 /// The counts' code of the moves in place whose cache changed while their image was made, let
 /// go of (the module doc, "In place"); a shape's move is tried [`MOVE_TRIES`] times at most.
 pub(crate) const MOVED_IN_PLACE_RACED: &str = "rt-shape-moved-in-place-raced";
+
+/// The counts' code of the makes and moves in place refused before an import of the pages, for a
+/// why the platform gave an image of the same descriptor over the same kind of memory, which
+/// holds for every buffer of that kind at every place (the module doc, "In place"); each counted
+/// under its why too.
+pub(crate) const IN_PLACE_KNOWN_REFUSALS: &str = "rt-shape-in-place-known-refusals";
+
+/// The descriptors whose refusal in place the caches keep, with the kind of memory and the why
+/// (the module doc, "In place"): past it the oldest goes, and a make of its descriptor asks the
+/// platform again.
+pub(crate) const KNOWN_REFUSALS: usize = 64;
 
 /// The tries of a shape's move in place whose cache changed while its image was made, after
 /// which it keeps its own image for good, refused as `raced` (the module doc, "In place"): so
@@ -911,6 +929,9 @@ pub(crate) struct ShapeCounts {
     pub(crate) moved_in_place_refused: u64,
     /// Moves in place whose cache changed while their image was made ([`MOVED_IN_PLACE_RACED`]).
     pub(crate) moved_in_place_raced: u64,
+    /// Makes and moves in place refused for a why the platform gave a shape of the same
+    /// descriptor before, with no import of the pages asked ([`IN_PLACE_KNOWN_REFUSALS`]).
+    pub(crate) in_place_known: u64,
 }
 
 /// What an entry's shapes hold now, for the host's summary (`crate::graphics::summary::kept`),
