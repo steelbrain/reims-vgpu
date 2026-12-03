@@ -164,7 +164,12 @@ pub fn out_of_host_memory_count() -> u64 {
 /// it makes a no-copy buffer (`no-copy-buffers`) and the guest notes that one's identity escaped,
 /// by the act that noted it (`buffer-escaped-gpu-address`, `-argument-encoder`, `-resource-id`,
 /// `-residency-set`), one over a copy of its pages counted too (`buffer-escaped-read-only-pages`),
-/// with each command buffer begun of a process that holds such a copy (`escaped-copy-commits`),
+/// with each command buffer begun of a process that holds such a copy (`escaped-copy-commits`), and
+/// as its decoder drops what names an object whose posted create the host refused
+/// (`refused-object-named`) or an `UPLOADS_WRITTEN` record (`uploads-written-dropped`), makes a
+/// `Managed` texture two copies on unified memory (`managed-texture-two-copies`), answers a dynamic
+/// library's create other than OK (`dynamic-library-create-failed`) and makes no function handle
+/// (`function-handle-unmade`),
 /// and as its VA-API video on the rt platform on Windows lands a picture by the CPU's copy, the
 /// GPU's copy declined (`rt-video-gpu-copy-declined`), and draws a picture into a cache's planes
 /// over Direct3D 11 textures there (`video-pictures-drawn`, and their crops' KiB,
@@ -186,13 +191,22 @@ pub fn out_of_host_memory_count() -> u64 {
 /// planes' rows' KiB, `video-vt-gpu-copied-kib`) or on the CPU (`video-vt-pictures-cpu-copied`),
 /// and as its video session's picture does not land after its command buffer completed at its
 /// decode, the session's next decode failing in its stead
-/// (`video-landing-failure-carried`), and as its video's GPU work ends at a second wait that
-/// failed, a session's staging (`video-staging-ended`), a VideoToolbox decoder's 4:4:4 writes
-/// (`video-nvdec-gathers-ended`, `video-xyuv-gathers-ended`) or a VA-API decode session's GPU
-/// copies (`video-gpu-copies-ended`), and as its decoder counts where a decode op's picture lands
-/// in a device cache made for the host's video, and why (`video-landing-surface-*`,
-/// `video-landing-buffer-*`: `reims-vgpu`'s `surface_cache::exported`, "The landing record");
-/// the rt platform's surfaces over Direct3D 11 textures on
+/// (`video-landing-failure-carried`), or, at the session's last decode, never told
+/// (`video-landing-failure-untold`), or fails to land while the hardware's work ran past its
+/// deadline, held until the device is done with it (`video-landing-stall-held`), with the planes of
+/// a failed picture whose cache's acquire the platform refused (`video-cache-acquire-refused`), and
+/// as its video's GPU work ends at a second wait that failed, a session's staging
+/// (`video-staging-ended`), a VideoToolbox decoder's 4:4:4 writes (`video-nvdec-gathers-ended`,
+/// `video-xyuv-gathers-ended`) or a VA-API decode session's GPU copies (`video-gpu-copies-ended`),
+/// and as its decoder counts where a decode op's picture lands in a device cache made for the
+/// host's video, and why (`video-landing-surface-*`, `video-landing-buffer-*`: `reims-vgpu`'s
+/// `surface_cache::exported`, "The landing record"), and as its NVENC encodes upload a frame whose
+/// GPU copy the platform refused (`video-nvenc-copy-refused`), and as VideoToolbox's paravirtual
+/// path refuses a `VT_MESSAGE` (`vt-message-refused`), a session reads no message
+/// (`vt-message-unread`), a decode or an encode fails (`vt-decode-failed`, `vt-encode-failed`),
+/// such a decode's answer is held for a stalled write (`vt-decode-stall-held`), the arm makes no
+/// encoder (`vt-encoder-open-failed`) and a running encoder takes no property set
+/// (`vt-encoder-property-refused`); the rt platform's surfaces over Direct3D 11 textures on
 /// Windows, made (`rt-d3d11-surfaces`) and refused (`rt-refused-d3d11-surface`); and the objects
 /// made, live at once and imported by the kind of make ([`MadeCodes`], [`count_made`]), and, on a
 /// platform that keeps a pin only in its known blocks, the pins not kept by the kind of object

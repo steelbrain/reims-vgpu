@@ -178,6 +178,16 @@ repeats the ones code cites.
     protocol error; one of a context closed before it came is owed
     nothing, and not counted), and
     `decode-faulted`, those a raise kept it from, each kind's first logged;
+    `refused-object-named`, each use of an object whose posted create the
+    host refused, what named it dropped (`graphics/decode/refused.rs`);
+    `uploads-written-dropped`, an `UPLOADS_WRITTEN` record of no `Managed`
+    buffer, or past one, dropped, its command buffer running on, and
+    `managed-texture-two-copies`, a `Managed` texture of a shape that lies
+    over its CPU copy, on unified memory, that the platform made two copies
+    (`graphics/decode/managed.rs`); `dynamic-library-create-failed`, a
+    dynamic library's create answered other than `RGFX_STATUS_OK`;
+    `function-handle-unmade`, a `FUNCTION_HANDLE_CREATE` whose function the
+    platform made none of, answered refused;
     `read-only-pages-buffers`, the no-copy buffers it made
     over pages their process maps read-only, and `read-only-pages-kib`,
     their bytes' sum in KiB, rounded up: a copy of each on every host,
@@ -232,7 +242,14 @@ repeats the ones code cites.
     decodes' (`video-landing-failure-carried`, a picture whose copy or
     draw into its output's caches failed after its command buffer
     completed at its decode, the session's next decode failing in its
-    stead; and each picture a decode handed the guest, by its class:
+    stead; `video-landing-failure-untold`, such a picture of the session's
+    last decode, with no next decode to fail in its stead, so the guest is
+    never told; `video-landing-stall-held`, a picture that failed to land
+    while the hardware's work ran past its deadline, its failure held until
+    the device is done with the work; `video-cache-acquire-refused`, a plane
+    of a picture that failed to land whose device cache's acquire the
+    platform refused; and each picture a decode handed the guest, by its
+    class:
     `video-pictures-handed-landed`, one that landed in its output,
     `video-pictures-handed-failed`, one that failed to land or whose
     decode was refused at its take, and `video-pictures-handed-undecoded`,
@@ -252,13 +269,26 @@ repeats the ones code cites.
     VA-API encodes'
     (`video-encode-quality-level-adjusted`, a session whose driver refused
     the quality level asked and coded at the nearest it takes, or at its
-    own: one a session), VideoToolbox's paravirtual path's (`vt-lends`,
+    own: one a session), its NVENC encodes' (`video-nvenc-copy-refused`, a
+    frame whose GPU copy into NVENC's input the platform refused, uploaded
+    by the CPU), VideoToolbox's paravirtual path's (`vt-lends`,
     the lends of the guest's surfaces its `VT_MESSAGE`s gave the host,
     `vt-lends-live-most`, the most the host held at once, and
     `vt-lends-given-back`, those the host's sent `rels` gave back: no
     degradation, `graphics.rs`'s `VT_LENDS`; and `vt-lends-dropped-held`,
     those the host dropped with no `rels` naming them, which the guest's
-    kext holds to its stop: a leak of its 64 lends), the rt
+    kext holds to its stop: a leak of its 64 lends; `vt-message-refused`, a
+    `VT_MESSAGE` whose bytes or surfaces lie outside the guest RAM the host
+    maps, answered malformed; `vt-message-unread`, a message a session could
+    not read, carried out no further; `vt-decode-failed` and
+    `vt-encode-failed`, a decode or an encode that failed, the guest
+    answered its status; `vt-decode-stall-held`, such a decode that failed
+    while the hardware's work into the guest's surface ran past its
+    deadline, its answer held until the device is done with the work;
+    `vt-encoder-open-failed`, an encoder session the arm made no encoder
+    for, refused at its start; and `vt-encoder-property-refused`, a property
+    set the running encoder cannot take, answered its status, the property
+    keeping its value: `graphics/vt.rs`, `paravirt`), the rt
     platform's on Windows (`rt-d3d11-surfaces`, the surfaces over Direct3D
     11 textures it made, and `rt-refused-d3d11-surface`, those it refused),
     and the contexts' Private
