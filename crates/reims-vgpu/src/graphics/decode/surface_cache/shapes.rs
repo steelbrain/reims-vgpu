@@ -227,8 +227,12 @@
 //! after the shape's last copy moves the generation, which stays unsettled until a use carrying
 //! `RGFX_SURFACE_USE_REFILL` shows its unlock, whose fill takes the newer bytes first; a GPU's
 //! write marks it dirty until a copy out takes it. A move the platform refuses leaves the shape on
-//! its own image for good, counted by why ([`MOVED_IN_PLACE_REFUSED`]); a begin makes at most
-//! [`MOVES_A_BEGIN`] a block. A straight download of a shape not in place is counted by the why
+//! its own image for good, counted by why ([`MOVED_IN_PLACE_REFUSED`]), as does a refused
+//! retarget of its views (`retarget`); a move whose cache changed while its image was made, the
+//! lock let go of, lets the image go and is tried again at a later begin, at most [`MOVE_TRIES`]
+//! times, then refused as `raced`, counted ([`MOVED_IN_PLACE_RACED`]): a shape's image in place
+//! is made once at its make, or at its moves' few tries, never once a frame. A begin makes at
+//! most [`MOVES_A_BEGIN`] a block. A straight download of a shape not in place is counted by the why
 //! its make was refused for ([`DOWNLOADS_REFUSED`]). The make's time is counted, a move's among
 //! them ([`IN_PLACE_MAKE_NS`]): on rt,
 //! over host memory on a device of one memory, it moves the image home in a submission of its own
@@ -492,6 +496,15 @@ pub(crate) const WIDENED_UNSHAPED: &str = "rt-shape-widened-unshaped";
 pub(crate) const MOVED_IN_PLACE: &str = "rt-shape-moved-in-place";
 pub(crate) const MOVED_IN_PLACE_BYTES: &str = "rt-shape-moved-in-place-bytes";
 pub(crate) const MOVED_IN_PLACE_REFUSED: &str = "rt-shape-moved-in-place-refused";
+
+/// The counts' code of the moves in place whose cache changed while their image was made, let
+/// go of (the module doc, "In place"); a shape's move is tried [`MOVE_TRIES`] times at most.
+pub(crate) const MOVED_IN_PLACE_RACED: &str = "rt-shape-moved-in-place-raced";
+
+/// The tries of a shape's move in place whose cache changed while its image was made, after
+/// which it keeps its own image for good, refused as `raced` (the module doc, "In place"): so
+/// no shape's move makes an image a frame.
+pub(crate) const MOVE_TRIES: u8 = 3;
 
 /// The prefix of the counts' codes of the straight downloads of shapes not in place, by the why
 /// their make was not (`rt-shape-downloads-refused-<why>`; the module doc, "In place").
@@ -895,6 +908,8 @@ pub(crate) struct ShapeCounts {
     pub(crate) moved_in_place: u64,
     pub(crate) moved_in_place_bytes: u64,
     pub(crate) moved_in_place_refused: u64,
+    /// Moves in place whose cache changed while their image was made ([`MOVED_IN_PLACE_RACED`]).
+    pub(crate) moved_in_place_raced: u64,
 }
 
 /// What an entry's shapes hold now, for the host's summary (`crate::graphics::summary::kept`),
@@ -976,6 +991,9 @@ pub(crate) struct Shape<T> {
     /// Why it was not made in place over the surface's pages, where it was asked
     /// ([`ShapeTable::refused`]): one of [`MOVABLE`] lets a later begin move it there.
     refused: Option<&'static str>,
+    /// Its moves in place whose cache changed while their image was made
+    /// ([`ShapeTable::move_raced`]).
+    move_tries: u8,
 }
 
 /// A plain shape's image promoted into a storage shape, held while a texture made over the plain
@@ -1242,6 +1260,7 @@ impl<T> ShapeTable<T> {
             in_place: None,
             asked: None,
             refused: None,
+            move_tries: 0,
         });
         (reference, again)
     }
@@ -1280,6 +1299,18 @@ impl<T> ShapeTable<T> {
     pub(crate) fn refused(&mut self, id: u64, why: &'static str) {
         if let Some(shape) = self.shapes.iter_mut().find(|s| s.id() == id) {
             shape.refused = Some(why);
+        }
+    }
+
+    /// A move in place of the shape `id` found its cache changed once its image was made: its
+    /// tries so far ([`MOVE_TRIES`]).
+    pub(crate) fn move_raced(&mut self, id: u64) -> u8 {
+        match self.shapes.iter_mut().find(|s| s.id() == id) {
+            Some(shape) => {
+                shape.move_tries = shape.move_tries.saturating_add(1);
+                shape.move_tries
+            }
+            None => 0,
         }
     }
 
@@ -2195,6 +2226,44 @@ mod tests {
         assert_eq!(texel_bytes(130, &info(8, true)), None, "compressed");
         assert_eq!(texel_bytes(500, &info(1, false)), None, "two-plane YCbCr");
         assert_eq!(texel_bytes(80, &info(0, false)), None, "no bytes");
+    }
+
+    /// A shape refused in place at its make for a why that may pass is movable, with a texture
+    /// made over it, of its textures' usages together, Unknown taking every one; its move tried
+    /// [`MOVE_TRIES`] times and then refused for good is not, nor is one the platform refused
+    #[test]
+    fn a_shape_refused_for_a_passing_why_is_movable_until_refused_for_good() {
+        let mut table: ShapeTable<u32> = ShapeTable::default();
+        let plain = ShapeKey {
+            storage: false,
+            ..key(32, 4)
+        };
+        let (a, _) = table.insert(plain, 1, true, 0);
+        let (b, _) = table.insert(key(16, 4), 2, true, 0);
+        let all = |_: &ShapeKey| true;
+        table.refused(a.id(), "no-pages");
+        assert!(!table.any_movable(), "no texture made over it yet");
+        table.asked(a.id(), 0x1);
+        table.asked(a.id(), 0x4);
+        assert_eq!(
+            table.movable(all).map(|(id, _, _, usage)| (id, usage)),
+            Some((a.id(), 0x5))
+        );
+        table.asked(b.id(), 0x2);
+        table.asked(b.id(), 0);
+        table.refused(b.id(), "pitch");
+        assert_eq!(table.movable(|k| *k == key(16, 4)), None, "the platform's why");
+        for tries in 1..=MOVE_TRIES {
+            assert_eq!(table.move_raced(a.id()), tries);
+        }
+        table.refused(a.id(), "raced");
+        assert!(!table.any_movable());
+        table.refused(b.id(), "behind");
+        assert_eq!(
+            table.movable(all).map(|(id, _, _, usage)| (id, usage)),
+            Some((b.id(), 0)),
+            "Unknown takes every use"
+        );
     }
 
     /// A promotion moves a plain shape's references and write into the storage shape of its

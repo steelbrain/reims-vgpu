@@ -5809,8 +5809,8 @@ impl<P: Platform> SurfaceCaches<P> {
     /// cache holds, and the shape taken out as at a promotion, its references the new shape's
     /// and its image held, its bytes still the caches', until no texture made over it before
     /// lives ([`shapes::ShapeTable::promote`]); counted. `Err` with `image`, for the caller to
-    /// let go of with no lock held, where the cache changed meanwhile or the platform refused the
-    /// retarget.
+    /// let go of with no lock held, and why: `raced` where the cache changed meanwhile
+    /// ([`Self::move_raced`]), `retarget` where the platform refused the retarget.
     ///
     /// [`Texture::retarget_views`]: reims_vgpu_vulkan::core::platform::resource::Texture::retarget_views
     fn move_in_place(
@@ -5819,19 +5819,19 @@ impl<P: Platform> SurfaceCaches<P> {
         moving: &Moving<P>,
         image: P::Texture,
         generation: u64,
-    ) -> Result<(), P::Texture> {
+    ) -> Result<(), (P::Texture, &'static str)> {
         if self.promotion_idle(block).is_err() {
-            return Err(image);
+            return Err((image, "raced"));
         }
         let dirty_since = !self.dirty_since(block).is_empty();
         let now = self.tick_shapes();
         let Some(cache) = self.by_block.get_mut(&block) else {
-            return Err(image);
+            return Err((image, "raced"));
         };
         let same = |key: &ShapeKey| *key == moving.key;
         let still = (cache.shapes.movable(same)).is_some_and(|(id, ..)| id == moving.id);
         if !still || (cache.not_in_place(&moving.key, Some(generation), dirty_since)).is_some() {
-            return Err(image);
+            return Err((image, "raced"));
         }
         let onto = image.clone_ref();
         let (reference, _) = cache
@@ -5840,7 +5840,8 @@ impl<P: Platform> SurfaceCaches<P> {
         let new = reference.id();
         drop(reference);
         if moving.from.retarget_views(&onto).is_none() {
-            return Err(cache.shapes.take_id(new).map_or(onto, |shape| shape.image));
+            let image = cache.shapes.take_id(new).map_or(onto, |shape| shape.image);
+            return Err((image, "retarget"));
         }
         cache.shapes.promote(moving.id, new, true);
         let bytes = moving.key.bytes();
@@ -5850,6 +5851,19 @@ impl<P: Platform> SurfaceCaches<P> {
         reims_vgpu_vulkan::answer::count_kind(shapes::MOVED_IN_PLACE);
         reims_vgpu_vulkan::answer::count_kind_by(shapes::MOVED_IN_PLACE_BYTES, bytes);
         Ok(())
+    }
+
+    /// A move in place of the shape `moving` names of the block at `block`'s cache found the cache
+    /// changed once its image of `desc` was made ([`Self::move_in_place`]): counted
+    /// ([`shapes::MOVED_IN_PLACE_RACED`]), and, at its [`shapes::MOVE_TRIES`]th, refused for good
+    /// as `raced` ([`Self::refuse_move`]).
+    fn move_raced(&mut self, block: u64, moving: &Moving<P>, desc: &TextureDesc) {
+        self.counts.shapes.moved_in_place_raced += 1;
+        reims_vgpu_vulkan::answer::count_kind(shapes::MOVED_IN_PLACE_RACED);
+        let tries = (self.by_block.get_mut(&block)).map_or(0, |c| c.shapes.move_raced(moving.id));
+        if tries >= shapes::MOVE_TRIES {
+            self.refuse_move(block, moving, desc, "raced");
+        }
     }
 
     /// The platform made no image of `desc` in place for the shape `moving` names of the block at
@@ -9585,7 +9599,11 @@ impl<P: Platform> Caches<P> {
                     continue;
                 }
             };
-            if let Err(image) = state.move_in_place(block, &moving, image, u.cpu_gen) {
+            if let Err((image, why)) = state.move_in_place(block, &moving, image, u.cpu_gen) {
+                match why {
+                    "retarget" => state.refuse_move(block, &moving, &desc, why),
+                    _ => state.move_raced(block, &moving, &desc),
+                }
                 state.unlocked(|| let_go_of_shapes(block, vec![image]));
                 return;
             }
