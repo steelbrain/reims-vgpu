@@ -92,3 +92,19 @@ filter = '''
   | package(reims-vgpu-c)
 '''
 test-group = "vulkan-devices"
+
+# GitHub CI's profile (.github/workflows/ci.yml, docs/development.md "CI"), whose runners have no
+# GPU: every test but those that make an rt device. They are the tests the nvidia profile's
+# `vulkan-devices` group holds (above), and reims-vgpu's tests named `on_rt_`, which make one too.
+# Measured on Linux with no Vulkan driver (homelab-um870, 2026-12-03, at 5cb932953e): 218 of the
+# 3,439 tests that are not ignored failed, each of them one of these. CI runs these with the
+# profile's filter turned over (`--profile ci --ignore-default-filter -E 'not default()'`) on
+# Mesa's lavapipe, in a job of its own.
+[profile.ci]
+default-filter = '''
+    not (
+        (package(reims-vgpu-vulkan) & !(binary_id(reims-vgpu-vulkan) & test(/^core::/)))
+      | (package(reims-vgpu) & (test(/on_vulkan/) | test(/(^|::)on_rt_/)))
+      | package(reims-vgpu-c)
+    )
+'''
