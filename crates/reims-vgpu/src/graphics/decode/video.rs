@@ -40,6 +40,18 @@
 //! (`super::super::video_host::CARRIED_CODE`, counted as a degradation). Where the session ends
 //! before another decode, its last picture's among them, no command buffer is left to fail, and
 //! the guest is never told (`super::super::video_host::UNTOLD_CODE`, counted and logged).
+//!
+//! **A walk that faults after a hand-off.** Once the session has answered a decode's or an
+//! encode's value, its work runs whatever becomes of the command buffer: the landing writes the
+//! output's pages, an encode reads its source in place. A later op of the buffer that faults (the
+//! cache's note of the decode, the wait's encode, any op after them) leaves the buffer
+//! uncommitted, and its stand-in carries the guest's event ops alone; so each such work is noted
+//! as the session answers ([`HandOff`]), and the stand-in waits for its value at its place among
+//! those ops ([`GraphicsDecoder::stand_in_for_failed`]), or, where no stand-in is made, the
+//! failure's post waits for it on the CPU, up to [`HAND_OFF_WAIT`]
+//! ([`GraphicsDecoder::wait_for_hand_offs`]). The guest is told of the failure once the host's
+//! work on its surfaces is done, as it would be of the buffer's completion, and a reset's settle,
+//! which waits for the stand-in, waits for the work too.
 
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
@@ -68,7 +80,6 @@ use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::event::EventRef;
-#[cfg(windows)]
 use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 #[cfg(unix)]
@@ -82,6 +93,34 @@ use zerocopy::FromBytes;
 use super::surface_order::{DecodeLanding, Landing};
 use super::worker::Worker;
 use super::{Entry, GraphicsDecoder, ObjHandle, bad_reference, op_fault};
+
+/// The longest a failure's post waits on the CPU for the work its command buffer's sessions took
+/// ([`GraphicsDecoder::wait_for_hand_offs`]): 15 s, the hardware's deadline
+/// (`reims_vgpu_video::core::device_wait::DEVICE_WAIT`) and the hold of a stalled landing after
+/// it (`super::super::video_host::STALL_HOLD`), past which the process has died.
+pub(super) const HAND_OFF_WAIT: std::time::Duration =
+    reims_vgpu_video::core::device_wait::DEVICE_WAIT
+        .saturating_add(super::super::video_host::STALL_HOLD);
+
+/// Work of a video op that its session took ([`decode_op`], [`encode_op`]; the module docs, "A
+/// walk that faults after a hand-off"): from the session's answer on, the session writes the
+/// output or reads the source until its event reaches the value.
+pub(super) struct HandOff<P: Platform> {
+    /// The session, held as the walk's encoder holds it, let go of on the video worker.
+    session: SessionHold<P>,
+    /// The value the session's event reaches once the work is done.
+    pub(super) value: u64,
+    /// How many of the command buffer's event ops come before its op in stream order, as a
+    /// stand-in reads them (`super::cmdbuf`'s `event_ops`).
+    pub(super) events_before: usize,
+}
+
+impl<P: Platform> HandOff<P> {
+    /// The session's event, which reaches [`Self::value`] once the work is done.
+    pub(super) fn event(&self) -> EventRef<'_, P> {
+        self.session.session().event()
+    }
+}
 
 /// How long a video op waits on the CPU for the host's own work on its surface's device cache
 /// before the log names the wait (diagnostics only): it waits on after
@@ -932,14 +971,15 @@ pub(super) fn decode_op<P: Platform>(
     tag: u16,
     payload: &[u8],
     objs: &GraphicsDecoder<P>,
-    session: &Arc<dyn GraphicsVideoSession<P>>,
+    hold: &SessionHold<P>,
     cb: &P::CommandBuffer,
     (landings, decodes): (&mut Vec<Arc<Landed>>, &mut Vec<Arc<dyn Landing>>),
 ) -> RaiseResult<bool> {
     if let Some(codec) = encode_codec(tag) {
-        encode_op(tag, codec, payload, objs, session, cb)?;
+        encode_op(tag, codec, payload, objs, hold, cb)?;
         return Ok(true);
     }
+    let session = hold.session();
     let Some(read) = DecodeOp::read(tag, payload) else {
         return Ok(false);
     };
@@ -963,6 +1003,8 @@ pub(super) fn decode_op<P: Platform>(
             return Err(fault);
         }
     };
+    // The session writes the output from here, whatever becomes of the buffer.
+    objs.hand_off(hold, done.value);
     // The guest's decodes in flight, this one among them, as many as the spare surfaces of the
     // caches over Direct3D 11 textures an ask keeps (`surface_cache`'s `exported`).
     #[cfg(windows)]
@@ -1058,9 +1100,10 @@ fn encode_op<P: Platform>(
     codec: u32,
     payload: &[u8],
     objs: &GraphicsDecoder<P>,
-    session: &Arc<dyn GraphicsVideoSession<P>>,
+    hold: &SessionHold<P>,
     cb: &P::CommandBuffer,
 ) -> RaiseResult<()> {
+    let session = hold.session();
     let fault =
         |what: std::fmt::Arguments<'_>| op_fault(format_args!("video op {tag:#06x}: {what}"));
     let (m, rest) = RgfxVideoOpEncode::read_from_prefix(payload)
@@ -1129,11 +1172,56 @@ fn encode_op<P: Platform>(
     // source among them.
     objs.wait_for_order_on_cpu();
     let value = session.encode(&encode)?;
+    // The session reads the source from here, whatever becomes of the buffer.
+    objs.hand_off(hold, value);
     cb.encode_wait(Some(session.event()), value)?;
     Ok(())
 }
 
 impl<P: Platform> GraphicsDecoder<P> {
+    /// Notes the work of the video op the walk is at that `session` took, whose event reaches
+    /// `value` once it is done ([`HandOff`]), at its place among the buffer's event ops.
+    fn hand_off(&self, session: &SessionHold<P>, value: u64) {
+        self.handed_off.borrow_mut().push(HandOff {
+            session: session.another(),
+            value,
+            events_before: self.events_walked.get(),
+        });
+    }
+
+    /// Waits on the CPU, up to [`HAND_OFF_WAIT`] in all, for the work the sessions took of the
+    /// message's command buffer, whose walk failed and for which no stand-in waits
+    /// ([`Self::stand_in_for_failed`]): the caller posts the buffer's failure once it returns
+    /// (the module docs, "A walk that faults after a hand-off"). Work not done by then, or whose
+    /// event is a plain one, which the CPU cannot read, is logged, and the failure goes all the
+    /// same; past the bound the stalled landing's hold has ended the process.
+    pub(crate) fn wait_for_hand_offs(&self) {
+        use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
+        let handed = std::mem::take(&mut *self.handed_off.borrow_mut());
+        if handed.is_empty() {
+            return;
+        }
+        let clock = self.platform.clock();
+        let until = clock.now_mono().saturating_add(HAND_OFF_WAIT);
+        for h in &handed {
+            let left = until.saturating_duration_since(clock.now_mono());
+            let millis = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+            let done = match h.event() {
+                EventRef::Shared(event) => event.wait_until_signaled_value(h.value, millis),
+                EventRef::Event(_) => false,
+            };
+            if !done {
+                log::warn!(
+                    target: "reims_vgpu::graphics",
+                    "a command buffer whose walk failed after its video work was taken: the \
+                     failure goes before the session's event was seen at {} (the work may still \
+                     touch its surfaces)",
+                    h.value
+                );
+            }
+        }
+    }
+
     /// The host's hardware video, which `VIDEO_SESSION_CREATE` makes its sessions on.
     pub(crate) fn set_video(&mut self, video: Arc<dyn GraphicsVideo<P>>) {
         // Set once, at the device's make.

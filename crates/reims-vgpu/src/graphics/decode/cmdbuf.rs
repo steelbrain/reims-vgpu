@@ -2725,13 +2725,16 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// faulted at an op: one naming an object its process does not hold among them; what names
     /// an object whose create the host refused is dropped instead, [`refused`]), as a buffer Metal
     /// could not run still finishes: a command buffer on its queue holding the buffer's event ops
-    /// alone, each wait and signal of an event its process holds, in stream order. Its completion
-    /// posts the shared event values signalled and then the buffer's failure ([`cb_failed`]), so
-    /// the failure comes in its queue's order, once the buffers committed before it finish, and
-    /// nothing waiting for one of its values, on the GPU or in the guest, waits for good.
-    /// `Ok(false)` where there is none, and the caller posts the failure at once: a message too
-    /// short to name its queue, and a queue the process does not hold or that makes no command
-    /// buffer.
+    /// alone, each wait and signal of an event its process holds, in stream order, and, at its
+    /// place among them, a wait for each video op's work its walk handed a session before it
+    /// failed ([`video::HandOff`]), which writes or reads the guest's surfaces whatever becomes of
+    /// the buffer. Its completion posts the shared event values signalled and then the buffer's
+    /// failure ([`cb_failed`]), so the failure comes in its queue's order, once the buffers
+    /// committed before it finish and the work handed off is done, and nothing waiting for one of
+    /// its values, on the GPU or in the guest, waits for good. `Ok(false)` where there is none,
+    /// and the caller posts the failure at once, once the work handed off is done
+    /// ([`GraphicsDecoder::wait_for_hand_offs`]): a message too short to name its queue, and a
+    /// queue the process does not hold or that makes no command buffer.
     pub(crate) fn stand_in_for_failed(
         &self,
         device: &P::Device,
@@ -2769,8 +2772,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         let in_flight = InFlight::new(&counts.in_flight, &counts.out);
         let mut events = EventOps::default();
         let carried = event_ops(ops);
-        // A signal before a wait the stand-in carries is reached before the stand-in's end
-        // ([`Signals`]).
+        // The work its walk handed sessions, in stream order: each waited for after the event ops
+        // before it.
+        let handed = self.handed_off.borrow();
+        let mut handed_waits = handed.iter().peekable();
+        // A signal before a wait the stand-in carries, a hand-off's among them, is reached before
+        // the stand-in's end ([`Signals`]).
         let last_wait = carried.iter().rposition(|(signal, op)| {
             !signal
                 && matches!(
@@ -2778,7 +2785,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                     Some(ObjHandle::Event(_) | ObjHandle::SharedEvent(_))
                 )
         });
+        let last_handed = handed.last().map(|h| h.events_before);
         for (at, (signal, op)) in carried.into_iter().enumerate() {
+            while let Some(h) = handed_waits.next_if(|h| h.events_before <= at) {
+                cb.encode_wait(Some(h.event()), h.value)?;
+            }
             let (event, shared) = match self.named(op.event_obj_id) {
                 Some(ObjHandle::Event(e)) => (EventRef::Event(e), None),
                 Some(ObjHandle::SharedEvent(e)) => (EventRef::Shared(e), Some(e)),
@@ -2794,7 +2805,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             if signal {
                 cb.encode_signal(Some(event), op.value)?;
                 if let Some(shared) = shared {
-                    let mid = last_wait.is_some_and(|wait| wait > at);
+                    let mid = last_wait.is_some_and(|wait| wait > at)
+                        || last_handed.is_some_and(|before| before > at);
                     self.note_signal(&mut events, shared, op, mid)?;
                 }
             } else {
@@ -2802,6 +2814,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 events.waits.push((op.event_obj_id, op.value));
             }
         }
+        for h in handed_waits {
+            cb.encode_wait(Some(h.event()), h.value)?;
+        }
+        drop(handed);
         // It holds its queue as the buffer would have.
         let (_, held) = hold(counts, !events.waits.is_empty());
         if let Some(held) = &held {
@@ -2833,6 +2849,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         if let Some(signal) = &signal_committed {
             signal.note();
         }
+        // Its waits hold the work handed off: none is left for the failure's post to wait for.
+        self.handed_off.borrow_mut().clear();
         Ok(true)
     }
 
@@ -3378,6 +3396,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.slot_shapes.borrow_mut().clear();
         self.slot_pipeline.set(0);
         self.firsts.set((0, 0));
+        self.events_walked.set(0);
     }
 
     /// [`Self::walk_ops`]' walk of `ops`, the whole of a command buffer's op stream or a range
@@ -4103,12 +4122,16 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
             match op_group(tag) {
                 RGFX_OP_GROUP_FRAMING => {
+                    let event = matches!(tag, RGFX_OP_SIGNAL_EVENT | RGFX_OP_WAIT_EVENT);
                     // An event's wait or signal: the part it goes into is observed.
-                    if matches!(tag, RGFX_OP_SIGNAL_EVENT | RGFX_OP_WAIT_EVENT)
-                        && let Some(s) = split.as_mut()
-                    {
+                    if event && let Some(s) = split.as_mut() {
                         s.events = true;
                         s.paced = false;
+                    }
+                    // Counted as a stand-in reads the buffer's event ops ([`event_ops`]), for
+                    // where a video op's hand-off lies among them ([`video::HandOff`]).
+                    if event && RgfxOpEvent::read_from_prefix(body).is_ok() {
+                        self.events_walked.set(self.events_walked.get() + 1);
                     }
                     self.framing_op((tag, body, &ops[len..]), cb, encoder, events)?;
                     if tag == RGFX_OP_ENCODER_END {
@@ -4173,7 +4196,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                         return Err(no_encoder(tag, "video"));
                     };
                     let landings = (&mut events.landings, &mut events.decodes);
-                    match video::decode_op(tag, body, self, session.session(), cb, landings) {
+                    match video::decode_op(tag, body, self, session, cb, landings) {
                         Ok(true) => {}
                         Ok(false) => return Err(unknown_op(tag)),
                         Err(raise) => contain(raise)?,
@@ -5987,6 +6010,138 @@ mod tests {
             0,
             "the session's, the landing's to set"
         );
+    }
+
+    /// A command buffer whose walk faults after its session took a decode is stood in for by a
+    /// buffer that waits for the session's value at the decode's place among the buffer's event
+    /// ops (`video::HandOff`): after the signal before it, which is reached before the stand-in's
+    /// end and so goes to the guest as the event reaches it, and before the signal after it. The
+    /// session's work, the output's landing, runs whatever becomes of the buffer, so the buffer's
+    /// failure comes once the stand-in completes, behind that wait: here, once the session's event
+    /// reached the value and the fake's GPU then completed the stand-in.
+    #[test]
+    fn a_stand_in_waits_for_the_decode_its_walk_handed_off() {
+        let (p, mut dec) = setup();
+        let device = p.device();
+        let seen = decode_setup(&p, &mut dec);
+        let event = RgfxSharedEventCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
+                size: size_of::<RgfxSharedEventCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 70,
+            initial_value: 0,
+        };
+        assert_eq!(dec.decode(&device, event.as_bytes()).unwrap(), Ok(()));
+        let posted = Arc::new(Mutex::new(Vec::<(u32, u64, u64)>::new()));
+        let signals = Arc::clone(&posted);
+        dec.set_signal_sink(Arc::new(move |m| {
+            signals.lock().push((m.header.r#type, m.obj_id, m.value));
+        }));
+        let completions = Arc::clone(&posted);
+        dec.set_completion_sink(Arc::new(move |m| {
+            completions
+                .lock()
+                .push((m.header.r#type, m.cb_obj_id, u64::from(m.status)));
+        }));
+        // A signal of 70 to 2, the decode, a signal of 70 to 3, and a wait for event 99, which
+        // the process does not hold: the walk faults there, after the session took the decode.
+        let mut ops = event_op(RGFX_OP_SIGNAL_EVENT, 70, 2);
+        ops.extend(decode_ops());
+        ops.extend(event_op(RGFX_OP_SIGNAL_EVENT, 70, 3));
+        ops.extend(event_op(RGFX_OP_WAIT_EVENT, 99, 1));
+        let message = command_buffer_message(150, 70, &ops);
+        assert!(dec.decode(&device, &message).is_err());
+        assert_eq!(seen.decodes.lock().len(), 1, "the session took the decode");
+        let mark = p.call_log().mark();
+        assert!(dec.stand_in_for_failed(&device, &message).unwrap());
+        let session = seen.events.lock()[0].clone_ref();
+        let Some(ObjHandle::SharedEvent(guests)) = dec.object(70) else {
+            panic!("no shared event 70");
+        };
+        let guests = guests.clone_ref();
+        let event_calls: Vec<(&str, Vec<Arg>)> = (p.call_log().since(mark).into_iter())
+            .filter(|c| {
+                matches!(
+                    c.sel,
+                    "encodeSignalEvent:value:" | "encodeWaitForEvent:value:"
+                )
+            })
+            .map(|c| (c.sel, c.args))
+            .collect();
+        let at = |event: &<FakePlatform as Platform>::SharedEvent, value: u64| {
+            vec![
+                Arg::Obj(Some(EventRef::<FakePlatform>::Shared(event).id())),
+                Arg::U64(value),
+            ]
+        };
+        assert_eq!(
+            event_calls,
+            [
+                ("encodeSignalEvent:value:", at(&guests, 2)),
+                ("encodeWaitForEvent:value:", at(&session, 1)),
+                ("encodeSignalEvent:value:", at(&guests, 3)),
+            ],
+            "the stand-in's waits and signals, in the buffer's order"
+        );
+        let asked = (p.call_log().sels_since(mark).into_iter())
+            .filter(|sel| *sel == "notifyListener:atValue:block:")
+            .count();
+        assert_eq!(
+            asked, 1,
+            "the signal to 2, before the decode's wait, as the event reaches it"
+        );
+        assert!(
+            posted.lock().is_empty(),
+            "nothing posted while the decode's work runs"
+        );
+        // The landing done: the session's event reaches the decode's value, and the stand-in
+        // completes behind it, with the buffer's failure.
+        session.set_signaled_value(1).unwrap();
+        p.world().complete_all(CompleteOn::Caller);
+        let posted = posted.lock();
+        assert!(
+            posted.contains(&(RGFX_EVT_EVENT_SIGNALLED, 70, 3)),
+            "{posted:?}"
+        );
+        assert_eq!(
+            posted.last(),
+            Some(&(RGFX_EVT_CB_COMPLETE, 150, u64::from(RGFX_CB_INTERNAL))),
+            "{posted:?}"
+        );
+    }
+
+    /// Where no stand-in is made for a command buffer whose walk faulted after its session took
+    /// a decode (here its queue makes no command buffer), the failure, posted at once, waits on
+    /// the CPU for the session's value first ([`GraphicsDecoder::wait_for_hand_offs`]): it goes
+    /// once the landing is done. What was waited for once is not waited for again.
+    #[test]
+    fn a_failure_with_no_stand_in_waits_for_the_decode_its_walk_handed_off() {
+        let (p, mut dec) = setup();
+        let device = p.device();
+        let seen = decode_setup(&p, &mut dec);
+        let mut ops = decode_ops();
+        ops.extend(event_op(RGFX_OP_WAIT_EVENT, 99, 1));
+        let message = command_buffer_message(151, 71, &ops);
+        assert!(dec.decode(&device, &message).is_err());
+        assert_eq!(seen.decodes.lock().len(), 1, "the session took the decode");
+        p.script().push("commandBuffer", Step::Nil);
+        assert!(!dec.stand_in_for_failed(&device, &message).unwrap());
+        let session = seen.events.lock()[0].clone_ref();
+        let seen_at_post = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                session.set_signaled_value(1).unwrap();
+            });
+            dec.wait_for_hand_offs();
+            session.signaled_value()
+        });
+        assert_eq!(
+            seen_at_post, 1,
+            "the session's value, reached before the post"
+        );
+        assert!(dec.handed_off.borrow().is_empty(), "waited for once");
     }
 
     /// A plane of a buffer over host memory in a block of the region reaches the host's video as

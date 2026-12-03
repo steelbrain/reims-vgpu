@@ -1565,6 +1565,15 @@ pub struct GraphicsDecoder<P: Platform> {
     /// The shapes of its command buffer's pre-pass that no compile thread took, which the walk
     /// makes at its first dispatch ([`prepass`], "The walk makes the rest").
     untaken: RefCell<Option<prepass::Untaken<P>>>,
+    /// The work of its command buffer's video ops that their sessions took, in stream order, from
+    /// the moment each session answered its value ([`video::HandOff`]): what a stand-in for the
+    /// buffer, where its walk faulted after them, waits for at their places
+    /// ([`Self::stand_in_for_failed`]), and the failure's post where none is made
+    /// ([`Self::wait_for_hand_offs`]).
+    handed_off: RefCell<Vec<video::HandOff<P>>>,
+    /// How many of its command buffer's event ops (`WAIT_EVENT`, `SIGNAL_EVENT`) its walk has
+    /// passed: where each hand-off lies among them ([`video::HandOff::events_before`]).
+    events_walked: Cell<usize>,
 }
 
 /// The slice of a wait for a lock within the time `within` answers left ([`taken_within`]).
@@ -1807,6 +1816,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             work_names: RefCell::new(None),
             firsts: Cell::new((0, 0)),
             untaken: RefCell::new(None),
+            handed_off: RefCell::new(Vec::new()),
+            events_walked: Cell::new(0),
         }
     }
 
@@ -1855,6 +1866,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.order_waits.get_mut().clear();
         self.work_names.get_mut().take();
         self.untaken.get_mut().take();
+        self.handed_off.get_mut().clear();
+        self.events_walked.set(0);
     }
 
     /// The walk about to run makes `untaken`, its pre-pass's shapes no compile thread took, at

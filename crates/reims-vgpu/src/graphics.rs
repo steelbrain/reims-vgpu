@@ -3421,6 +3421,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                         refusing(|| decoder.stand_in_for_failed(&self.device, message)),
                         Ok(true)
                     );
+                // Posted at once, the failure still comes after the video work its walk handed
+                // off, which writes or reads the guest's surfaces.
+                if !matches!(outcome, Ok(Ok(()))) && !stood_in {
+                    decoder.wait_for_hand_offs();
+                }
                 (outcome, stood_in, answers)
             };
             let (outcome, stood_in, answers) = outcome;
@@ -3816,8 +3821,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                         refusing(|| decoder.stand_in_for_failed(&control.device, &message)),
                         Ok(true)
                     );
-                // A failure posted below comes after the commits of the buffers before it.
+                // A failure posted below comes after the video work its walk handed off, which
+                // writes or reads the guest's surfaces, and after the commits of the buffers
+                // before it.
                 if !matches!(outcome, Ok(Ok(()))) && !stood_in {
+                    decoder.wait_for_hand_offs();
                     decoder.wait_turn();
                 }
                 let turn = decoder.take_turn();
