@@ -84,9 +84,8 @@ impl Install {
         std::fs::create_dir_all(file.parent().unwrap())?;
         let old = crate::record::old_text(&file)?;
         let text = crate::record::text_over(self, &file, old.as_deref(), &[])?;
-        let tmp = file.with_extension("toml.tmp");
-        std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &file).with_context(|| format!("write {}", file.display()))?;
+        crate::record::replace(&file, text.as_bytes())
+            .with_context(|| format!("write {}", file.display()))?;
         let old = paths::config_install_file();
         if let Ok(text) = std::fs::read_to_string(&old)
             && let Ok(i) = toml::from_str::<Install>(&text)

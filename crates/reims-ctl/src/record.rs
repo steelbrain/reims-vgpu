@@ -12,6 +12,10 @@
 //! A file this build cannot edit so is never written over: the save is refused ([`Refused`]),
 //! and the file stays as it is. So is one it cannot read: a save reads the file as it is with
 //! [`old_text`], which takes only a file that is not there for no file.
+//!
+//! A save writes the record's text into a file of its own beside it and renames that over it
+//! ([`replace`]): a reader never meets the record half-written, and of two saves at once, from
+//! two processes or two threads, the last rename leaves its whole text, never a mix of the two.
 
 use anyhow::Result;
 use serde::Serialize;
@@ -75,6 +79,51 @@ where
         }
         .into()
     })
+}
+
+/// A name for a file or directory written beside `place` and then renamed into it, apart from
+/// every other writer's: `.<name>.<pid>-<n>.tmp`, `n` counting the names this process gave. Two
+/// writers sharing one name would write into one file, each truncating what the other wrote,
+/// and the first rename would install it while the second still writes.
+pub fn beside(place: &Path) -> PathBuf {
+    static GIVEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = GIVEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = std::ffi::OsString::from(".");
+    name.push(place.file_name().unwrap_or_default());
+    name.push(format!(".{}-{n}.tmp", std::process::id()));
+    place.with_file_name(name)
+}
+
+/// Writes `bytes` over `file` through a file of its own beside it ([`beside`]), renamed over
+/// `file` once written, so `file` holds either what it held or all of `bytes`; the file beside
+/// it is removed where the write or the rename fails.
+pub fn replace(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = beside(file);
+    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// The files written beside `place` ([`beside`]) that are there still: none once every save
+/// ended, as each renames its own or removes it.
+#[cfg(test)]
+pub fn left_beside(place: &Path) -> Vec<PathBuf> {
+    let mut head = std::ffi::OsString::from(".");
+    head.push(place.file_name().unwrap_or_default());
+    head.push(".");
+    let head = head.to_string_lossy().into_owned();
+    let Ok(entries) = std::fs::read_dir(place.parent().unwrap_or(Path::new("."))) else {
+        return Vec::new();
+    };
+    (entries.flatten())
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with(&head) && name.ends_with(".tmp")
+        })
+        .collect()
 }
 
 /// The text of `file`, a record's, as it is now, for a save over it ([`text_over`]): `None` where

@@ -951,10 +951,8 @@ impl Vm {
         let file = self.dir.join(CONFIG_FILE);
         let old = crate::record::old_text(&file)?;
         let text = crate::record::text_over(&self.config, &file, old.as_deref(), &RETIRED)?;
-        let tmp = self.dir.join(format!(".{CONFIG_FILE}.tmp"));
-        std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &file).with_context(|| format!("write {}", file.display()))?;
-        Ok(())
+        crate::record::replace(&file, text.as_bytes())
+            .with_context(|| format!("write {}", file.display()))
     }
 
     pub fn name(&self) -> &str {
@@ -1116,14 +1114,10 @@ impl Registry {
     pub fn save(&self) -> Result<()> {
         let file = paths::registry_file();
         std::fs::create_dir_all(file.parent().unwrap())?;
-        let tmp = file.with_extension("toml.tmp");
         let old = crate::record::old_text(&file)?;
-        std::fs::write(
-            &tmp,
-            crate::record::text_over(self, &file, old.as_deref(), &[])?,
-        )?;
-        std::fs::rename(&tmp, &file)?;
-        Ok(())
+        let text = crate::record::text_over(self, &file, old.as_deref(), &[])?;
+        crate::record::replace(&file, text.as_bytes())
+            .with_context(|| format!("write {}", file.display()))
     }
 
     pub fn find(&self, name: &str) -> Option<&Entry> {
@@ -1767,7 +1761,7 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("not refused: {e:#}"));
         assert_eq!(refused.file, file);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
-        assert!(!dir.join(format!(".{CONFIG_FILE}.tmp")).exists());
+        assert_eq!(crate::record::left_beside(&file), Vec::<PathBuf>::new());
     }
 
     /// A save over settings whose file is there and this build can't read, as one that isn't
@@ -1781,8 +1775,9 @@ pub(crate) mod tests {
             dir: dir.clone(),
             config: x86_64_config(),
         };
-        crate::record::assert_unreadable_refused(&dir.join(CONFIG_FILE), &|| vm.save());
-        assert!(!dir.join(format!(".{CONFIG_FILE}.tmp")).exists());
+        let file = dir.join(CONFIG_FILE);
+        crate::record::assert_unreadable_refused(&file, &|| vm.save());
+        assert_eq!(crate::record::left_beside(&file), Vec::<PathBuf>::new());
     }
 
     /// The registry's save over a file this build can't read, as one that isn't UTF-8 or that its
@@ -1793,6 +1788,63 @@ pub(crate) mod tests {
         let mut reg = Registry::default();
         reg.add("a", Path::new("/vms/a")).unwrap();
         crate::record::assert_unreadable_refused(&paths::registry_file(), &|| reg.save());
+    }
+
+    /// Two saves of the registry at once, as two reims-ctl open make them, here from two threads,
+    /// each saving a list of its own over and over: every read of the file meanwhile is one list
+    /// whole, never a mix of the two or a cut, and every save succeeds; the last rename wins.
+    #[test]
+    fn two_saves_of_the_registry_at_once_leave_one_list_whole() {
+        let _env = crate::testenv::Env::new("registry-two-saves");
+        let list = |name: &str| {
+            let mut reg = Registry::default();
+            // Many VMs, so that a write takes a while.
+            for n in 0..200 {
+                let dir = PathBuf::from(format!("/vms/{name}{n}"));
+                reg.add(&format!("{name}{n}"), &dir).unwrap();
+            }
+            reg
+        };
+        let lists = [list("a"), list("b")];
+        lists[0].save().unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let (failed, torn) = std::thread::scope(|s| {
+            let savers = lists.each_ref().map(|reg| {
+                s.spawn(move || {
+                    (0..300)
+                        .filter_map(|_| reg.save().err().map(|e| format!("{e:#}")))
+                        .collect::<Vec<String>>()
+                })
+            });
+            // How many reads were not one list whole, and the first few.
+            let reader = s.spawn(|| {
+                let mut torn = (0, Vec::new());
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let why = match Registry::load() {
+                        Ok(read) if lists.contains(&read) => continue,
+                        Ok(read) => format!("a list of {} VMs", read.vms.len()),
+                        Err(e) => format!("{e:#}"),
+                    };
+                    torn.0 += 1;
+                    if torn.1.len() < 3 {
+                        torn.1.push(why);
+                    }
+                }
+                torn
+            });
+            let failed: Vec<String> = savers
+                .into_iter()
+                .flat_map(|t| t.join().unwrap())
+                .collect();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            (failed, reader.join().unwrap())
+        });
+        assert_eq!(failed, Vec::<String>::new(), "saves that failed");
+        assert_eq!(torn, (0, Vec::<String>::new()), "reads not one list");
+        assert_eq!(
+            crate::record::left_beside(&paths::registry_file()),
+            Vec::<PathBuf>::new()
+        );
     }
 
     /// The registry's save keeps what a newer reims-ctl wrote into it: a key of its own, a key in
