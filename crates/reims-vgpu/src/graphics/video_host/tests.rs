@@ -430,6 +430,17 @@ fn land_in(
 /// A decode hands the decoder its parameter sets, then its access unit in place in the
 /// bitstream's buffer; one with no parameter sets hands the access unit alone. Each answers the
 /// next value, signalled once its picture landed.
+/// A decode session's event is a shared event, which a failure's post can wait on for the work a
+/// walk handed the session (`decode::video`'s `wait_for_hand_offs`): VA-API's and NVDEC's
+/// sessions, Windows' among them, are this type.
+#[test]
+fn a_decode_session_s_event_is_shared() {
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let s = session(&p, vec![], &log);
+    assert!(matches!(s.event(), EventRef::Shared(_)));
+}
+
 #[test]
 fn a_decode_hands_its_parameter_sets_then_its_access_unit_in_place() {
     let p = FakePlatform::new();

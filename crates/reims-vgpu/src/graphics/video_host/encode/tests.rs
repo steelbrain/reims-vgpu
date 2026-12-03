@@ -231,6 +231,17 @@ fn source(p: &FakePlatform) -> FakeBuffer {
 /// Each encode answers the next value, signalled once its access unit is in the bitstream's
 /// buffer at its offset and its result after it; the frame reads its source in place, and the
 /// settings reach the encoder with the frame that carries them.
+/// An encode session's event is a shared event, which a failure's post can wait on for the work a
+/// walk handed the session (`decode::video`'s `wait_for_hand_offs`): VA-API's and NVENC's
+/// sessions, Windows' among them, are this type.
+#[test]
+fn an_encode_session_s_event_is_shared() {
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let s = session(&p, vec![], &log);
+    assert!(matches!(s.event(), EventRef::Shared(_)));
+}
+
 #[test]
 fn an_encode_writes_its_access_unit_then_its_result_then_signals() {
     let p = FakePlatform::new();

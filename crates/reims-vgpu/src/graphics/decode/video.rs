@@ -1219,6 +1219,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             let millis = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
             let done = match h.event() {
                 EventRef::Shared(event) => event.wait_until_signaled_value(h.value, millis),
+                // Only a test fake reaches this: every session the host makes answers a shared
+                // event (`video_host`'s `HostVideoSession` and `HostEncodeSession`, whose tests
+                // pin it).
                 EventRef::Event(_) => false,
             };
             if !done {
