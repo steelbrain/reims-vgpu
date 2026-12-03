@@ -554,6 +554,54 @@ fn the_hand_written_spss_read_as_they_say() {
     assert!(!H264Sps::parse(&INTERLACED_SPS).unwrap().frame_mbs_only_flag);
 }
 
+/// The row alignment `Dpba` asks, over a table of sizes and depths: the six the guest probe
+/// measured, a 766-row stream, an odd height, and the least and largest the decoders offer. Each
+/// is the least of 512 to 4096 at which the luma plane's rows are whole pages, so that the chroma
+/// plane, on the page after them, lies whole rows after the luma, as iHD writes it, in rows of a
+/// multiple of 256, as radeonsi imports them; and the memory it costs over the 64-byte rows
+/// asked before is as the doc of [`output_row_alignment`] says.
+#[test]
+fn output_rows_are_the_least_alignment_that_makes_the_luma_whole_pages() {
+    // (width, height, sample bytes, alignment, rows over the 64-byte rows' at most)
+    let table: [(u32, u32, u32, u32, f64); 11] = [
+        (1920, 1080, 1, 512, 1.07),
+        (3840, 2160, 1, 512, 1.07),
+        (1280, 720, 1, 512, 1.2),
+        (1920, 1080, 2, 512, 1.07),
+        (3840, 2160, 2, 512, 1.0),
+        (1280, 720, 2, 512, 1.0),
+        (1366, 766, 1, 1024, 1.46),
+        (1366, 766, 2, 2048, 1.49),
+        (1921, 1081, 1, 4096, 2.11),
+        (64, 64, 1, 512, 8.0),
+        (8192, 4352, 2, 512, 1.0),
+    ];
+    for (width, height, sample, alignment, most) in table {
+        let what = format!("{width}x{height} at {sample} bytes a sample");
+        let picked = output_row_alignment(width, height, sample);
+        assert_eq!(picked, alignment, "{what}");
+        let rows = u64::from(width * sample).next_multiple_of(u64::from(picked));
+        assert!(rows.is_multiple_of(256), "{what}: rows of {rows}");
+        assert!(
+            (rows * u64::from(height)).is_multiple_of(4096),
+            "{what}: the luma's rows are whole pages"
+        );
+        for less in OUTPUT_ROW_ALIGNMENTS.into_iter().filter(|&a| a < picked) {
+            let rows = u64::from(width * sample).next_multiple_of(u64::from(less));
+            assert!(
+                !(rows * u64::from(height)).is_multiple_of(4096),
+                "{what}: {less} would do"
+            );
+        }
+        let before = u64::from(width * sample).next_multiple_of(64);
+        let over = rows as f64 / before as f64;
+        assert!(
+            over <= most,
+            "{what}: rows {over:.2} times the 64-byte rows'"
+        );
+    }
+}
+
 #[test]
 fn a_start_sends_the_buffer_attributes_then_its_reply() {
     let guest = Guest::new(Ok(Decoded::Landed));
@@ -570,6 +618,15 @@ fn a_start_sends_the_buffer_attributes_then_its_reply() {
     assert_eq!(
         attributes.get("IOSurfaceProperties"),
         Some(&Value::Dictionary(Vec::new()))
+    );
+    // Rows of 512 bytes and planes on a page: a layout the host's drivers write in place.
+    assert_eq!(
+        attributes.get("BytesPerRowAlignment"),
+        Some(&Value::Integer(512))
+    );
+    assert_eq!(
+        attributes.get("PlaneAlignment"),
+        Some(&Value::Integer(4096))
     );
     let (header, reply) = guest.next_of(b"dsta");
     assert!(header.flags.contains(MessageFlags::REPLY_TO_GUEST));
@@ -1207,6 +1264,15 @@ fn a_tile_session_sends_its_requirements_then_its_reply() {
         "420v"
     );
     assert_eq!(attributes.get("Width"), None, "the guest sizes its buffers");
+    // Rows of 512 bytes and planes on a page, as `Dpba` asks.
+    assert_eq!(
+        attributes.get("BytesPerRowAlignment"),
+        Some(&Value::Integer(512))
+    );
+    assert_eq!(
+        attributes.get("PlaneAlignment"),
+        Some(&Value::Integer(4096))
+    );
     let tiles = plist_of(&requirements, names::TILE_REQUIREMENTS);
     for (key, value) in [
         ("MaximumTileWidth", 8192),

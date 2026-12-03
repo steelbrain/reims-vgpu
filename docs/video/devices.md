@@ -89,6 +89,17 @@ outside the host decoder's sizes" and "HEVC's range extensions on arm64 guests",
 x86-64 kext carries the same service, but the host lists an x86-64 guest no paravirtual decoder
 or encoder, so it publishes none ("VideoToolbox's paravirtual path on x86-64 guests", below).
 
+A decoder session's `Dpba` asks the guest's output buffers for planes on a page and rows of the
+least of 512, 1024, 2048 and 4096 bytes that makes the luma plane's rows whole pages
+(`output_row_alignment` in `paravirt/decoder.rs`, which says what it costs), and a tile session's
+`TDrs` for planes on a page and rows of 512. So the chroma plane lies whole rows after the luma,
+and radeonsi and iHD write each picture into the buffer in place, by their video processing
+([vaapi.md](vaapi.md), zero copy). The 64-byte rows and 256-byte planes asked before put the
+luma plane 512 bytes into the buffer's first page, as the guest's CoreVideo lays it out
+(**measured** in an arm64 macOS 26 guest, 2026-12-03, m3-max-84840), which iHD writes no picture
+into: on the Iris Xe every picture of H.264 at 1080p and HEVC at 1080p and 4K, 8 and 10 bits,
+was copied by the CPU.
+
 VP9 reaches the host by this route alone. Its caps entry (codec 3, `RGFX_VIDEO_CODEC_VP9`) lists
 profile 0, into NV12, where the arm decodes VP9 at 8 bits, and profile 2, into P010, where it
 decodes VP9 at 10 (`vp9_caps` in `graphics/vaapi.rs` and `graphics/nvidia.rs`), at the arm's sizes
