@@ -826,7 +826,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// them ([`fold_options`]): memory of its own for a shared or managed heap.
     fn new_heap(&self, desc: &HeapDesc) -> RaiseResult<HeapMade<FakePlatform>> {
         let opts = fold_options(&desc.options);
-        let (size, pinned) = (desc.size, desc.pinned_gpu_address);
+        let (size, pinned, heap_type) = (desc.size, desc.pinned_gpu_address, desc.heap_type);
         let heap = self.make(
             Policy::Caught,
             "newHeapWithDescriptor:",
@@ -840,6 +840,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                 };
                 Some(w.new_obj::<kind::Heap>(Model::Heap(HeapModel {
                     size,
+                    heap_type,
                     options: opts,
                     gpu_address: (w.kept_pin(pinned)).unwrap_or_else(|| w.alloc_gpu_va(size)),
                     mem,
@@ -864,7 +865,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         deallocator: Option<NoCopyDeallocator>,
     ) -> RaiseResult<HeapMade<FakePlatform>> {
         let opts = fold_options(&desc.options);
-        let (size, pinned) = (desc.size, desc.pinned_gpu_address);
+        let (size, pinned, heap_type) = (desc.size, desc.pinned_gpu_address, desc.heap_type);
         let heap = self.make(
             Policy::Caught,
             "newHeapWithDescriptor:",
@@ -876,6 +877,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             |w| {
                 Some(w.new_obj::<kind::Heap>(Model::Heap(HeapModel {
                     size,
+                    heap_type,
                     options: opts,
                     gpu_address: (w.kept_pin(pinned)).unwrap_or_else(|| w.alloc_gpu_va(size)),
                     mem: None,

@@ -703,4 +703,56 @@ mod tests {
             "every make sent"
         );
     }
+
+    /// A placement heap places a resource of its modes: a texture whose descriptor sets other
+    /// modes, a buffer of other modes or off 256 bytes, and any resource of an automatic heap,
+    /// are nil, as the Vulkan platform answers them; a descriptor that sets no options takes the
+    /// heap's
+    #[test]
+    fn a_heap_places_only_resources_of_its_modes_and_type() {
+        use crate::core::platform::resource::Heap;
+        let p = FakePlatform::new();
+        let heap = |heap_type: i64| {
+            let desc = HeapDesc {
+                size: 0x1_0000,
+                heap_type,
+                options: vec![OptionSet::ResourceOptions(2 << 4)],
+                pinned_gpu_address: None,
+            };
+            p.device().new_heap(&desc).unwrap().heap.unwrap()
+        };
+        let (placement, automatic) = (heap(1), heap(0));
+        let texture = |options: Option<u64>| {
+            p.texture_descriptor(&TextureDesc {
+                width: 64,
+                height: 64,
+                resource_options: options,
+                ..TextureDesc::default()
+            })
+        };
+        let private = Some(2 << 4);
+        for (options, made) in [(None, true), (private, true), (Some(0), false)] {
+            let t = placement.new_texture(&texture(options), 0).unwrap();
+            assert_eq!(t.is_some(), made, "{options:?}");
+        }
+        assert!(
+            automatic
+                .new_texture(&texture(private), 0)
+                .unwrap()
+                .is_none()
+        );
+        for (options, offset, made) in [(2 << 4, 0x100, true), (0, 0, false), (2 << 4, 0x80, false)]
+        {
+            let b = placement
+                .new_buffer_of_length(0x100, options, offset)
+                .unwrap();
+            assert_eq!(b.is_some(), made, "{options:#x} at {offset:#x}");
+        }
+        assert!(
+            automatic
+                .new_buffer_of_length(0x100, 2 << 4, 0)
+                .unwrap()
+                .is_none()
+        );
+    }
 }

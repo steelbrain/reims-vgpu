@@ -21,6 +21,15 @@ use crate::core::platform::{Handle as _, HostRange, ObjId, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::testkit::script::{Policy, Step};
 
+/// `MTLHeapTypePlacement`.
+const HEAP_TYPE_PLACEMENT: i64 = 1;
+/// The CPU cache and storage modes of resource options, bits 0 to 7, which a heap's resources
+/// share with it.
+const HEAP_MODES: u64 = 0xff;
+/// The alignment of a buffer's offset in a heap, in bytes, below which the Vulkan platform places
+/// none (its `PLACEMENT_ALIGNMENT`).
+const HEAP_BUFFER_ALIGNMENT: u64 = 256;
+
 /// The name the fake logs and scripts [`Buffer::make_memory`] of a deferred buffer whose memory
 /// is not made under: no selector of Metal's names it.
 pub const MAKE_MEMORY: &str = "makeMemory (deferred buffer)";
@@ -539,6 +548,13 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
             Model::Heap(m) => (m.mem.as_ref().map(|r| r.addr()), m.gpu_address, m.size),
             _ => (None, 0, 0),
         };
+        // Placed as the Vulkan platform places one (its `misplaced`): in a placement heap, of
+        // the heap's modes, at a multiple of 256 bytes; else nil.
+        let misplaced = self.heap(|m| {
+            m.heap_type != HEAP_TYPE_PLACEMENT
+                || (options ^ m.options) & HEAP_MODES != 0
+                || !offset.is_multiple_of(HEAP_BUFFER_ALIGNMENT)
+        });
         let heap = self.erase();
         self.make(
             Policy::Caught,
@@ -546,7 +562,7 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
             vec![Arg::U64(length), Arg::U64(options), Arg::U64(offset)],
             |w| {
                 // A buffer past the heap's end is refused, nil, as the Vulkan platform refuses it.
-                if offset.checked_add(length).is_none_or(|end| end > size) {
+                if misplaced || offset.checked_add(length).is_none_or(|end| end > size) {
                     return None;
                 }
                 let contents = base.map_or(HostPtr::NULL, |b| b.wrapping_add(offset));
@@ -572,13 +588,21 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
         let desc = descriptor.desc();
         let parent = self.erase();
-        // Placed as the Vulkan platform places one (metal2vulkan-runtime's `HeapTexturePlace`):
-        // inside the heap, at a multiple of its alignment, all its bytes before the heap's end, by
-        // the fake's size and alignment (`heapTextureSizeAndAlignWithDescriptor:`); else nil.
+        // Placed as the Vulkan platform places one (metal2vulkan-runtime's `HeapTexturePlace`,
+        // the platform's `misplaced`): in a placement heap, of the heap's modes where the
+        // descriptor sets its options, inside the heap, at a multiple of its alignment, all its
+        // bytes before the heap's end, by the fake's size and alignment
+        // (`heapTextureSizeAndAlignWithDescriptor:`); else nil.
         let fit = super::device::heap_texture_fit(&desc);
+        let asked = descriptor.options_if_set();
         let misplaced = self.heap(|m| {
             let past = offset.checked_add(fit.size).is_none_or(|end| end > m.size);
-            offset >= m.size || past || !offset.is_multiple_of(fit.align)
+            let other_mode = asked.is_some_and(|asked| (asked ^ m.options) & HEAP_MODES != 0);
+            m.heap_type != HEAP_TYPE_PLACEMENT
+                || other_mode
+                || offset >= m.size
+                || past
+                || !offset.is_multiple_of(fit.align)
         });
         self.make(
             Policy::Caught,

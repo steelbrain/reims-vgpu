@@ -244,6 +244,7 @@ impl Platform for FakePlatform {
                     ..TexDesc::default()
                 },
                 reported_rotation: None,
+                options_set: false,
             })))
     }
 

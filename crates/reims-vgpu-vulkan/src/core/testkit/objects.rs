@@ -319,6 +319,9 @@ pub struct TextureModel {
 pub struct HeapModel {
     /// `size`.
     pub size: u64,
+    /// `type` (`MTLHeapType`): a placement heap (1) places a resource at the offset its make
+    /// names; an automatic one (0) places none there.
+    pub heap_type: i64,
     /// `resourceOptions`.
     pub options: u64,
     /// `gpuAddress`.
@@ -335,6 +338,7 @@ impl std::fmt::Debug for HeapModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HeapModel")
             .field("size", &self.size)
+            .field("heap_type", &self.heap_type)
             .field("options", &self.options)
             .field("gpu_address", &self.gpu_address)
             .field("mem", &self.mem)

@@ -8784,11 +8784,13 @@ fn heap_create_of(obj_id: u64, options: u32) -> Vec<u8> {
     .to_vec()
 }
 
-/// A `TEXTURE_CREATE` of texture `obj_id` at `offset` in heap `heap`, at `resource_id`.
+/// A `TEXTURE_CREATE` of texture `obj_id` at `offset` in heap `heap`, at `resource_id`: of the
+/// Private storage of [`heap_create`]'s heap, as a texture placed in a heap takes its modes.
 fn heap_texture_create(obj_id: u64, resource_id: u64, heap: u64, offset: u64) -> Vec<u8> {
     let mut m = RgfxTextureCreate::read_from_bytes(&texture_create(obj_id, resource_id)).unwrap();
     m.heap_obj_id = heap;
     m.heap_offset = offset;
+    m.desc.options = HEAP_PRIVATE;
     m.as_bytes().to_vec()
 }
 

@@ -31,12 +31,16 @@ pub struct TextureDescriptorModel {
     /// What `rotation` answers in place of the rotation set
     /// ([`Fk::set_reported_rotation`]).
     pub reported_rotation: Option<u64>,
+    /// Whether `setResourceOptions:` set its resource options, by whose modes a heap takes a
+    /// texture of it ([`Fk::options_if_set`]).
+    pub options_set: bool,
 }
 
 impl TextureDescriptor<FakePlatform> for Fk<kind::TextureDescriptor> {
     fn set_resource_options(&self, resource_options: u64) {
         self.set_logged("setResourceOptions:", vec![Arg::U64(resource_options)]);
         self.with_desc(|d| d.resource_options = resource_options);
+        self.with_model_mut(|m: &mut TextureDescriptorModel| m.options_set = true);
     }
 
     fn set_rotation(&self, rotation: u64) {
@@ -91,6 +95,14 @@ impl Fk<kind::TextureDescriptor> {
         self.with_model(|m: &TextureDescriptorModel| m.desc)
     }
 
+    /// Its resource options, where `setResourceOptions:` set them; `None` where they are
+    /// Metal's default, which a heap takes whatever its modes.
+    pub fn options_if_set(&self) -> Option<u64> {
+        self.with_model(|m: &TextureDescriptorModel| {
+            m.options_set.then_some(m.desc.resource_options)
+        })
+    }
+
     /// Changes what the descriptor holds.
     fn with_desc(&self, f: impl FnOnce(&mut TexDesc)) {
         self.with_model_mut(|m: &mut TextureDescriptorModel| f(&mut m.desc));
@@ -109,6 +121,7 @@ impl Fk<kind::TextureDescriptor> {
         self.set_logged("setPixelFormat:", vec![Arg::U64(desc.pixel_format)]);
         if let Some(v) = desc.resource_options {
             self.set_logged("setResourceOptions:", vec![Arg::U64(v)]);
+            self.with_model_mut(|m: &mut TextureDescriptorModel| m.options_set = true);
         }
         self.with_desc(|d| {
             d.texture_type = desc.texture_type;
