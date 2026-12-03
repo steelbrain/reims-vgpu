@@ -2226,6 +2226,7 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers, each used with no take ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"); a write is ignored |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -2335,6 +2336,14 @@ arm): a guest built after it writes it to a host built before it for nothing,
 and a guest built before it never writes it, so a host built after it then
 says nothing of the bundle. The size table names it at version 3.
 
+`FEATURES_EXT` (0x058, RO) leaves the version where it is too. No register of
+an earlier version sat at 0x058, and every host so far reads 0 at an offset it
+does not know (`Device::mmio_read`), so a guest built after it reads no offer
+from a host built before it, and a guest built before it never reads it and
+sends none of the messages its bits name. QEMU's `reims-graphics-pci` passes
+every read below the MSI-X table (`RVG_GRAPHICS_MSIX_OFFSET`, 0x800) to the
+library, 0x058 among them. The size table names it at version 3.
+
 **Negotiated features.** A change lands as a feature bit, and moves `VERSION`
 only where no negotiation can carry it.
 - The host offers its bits in `FEATURES_LO` and `FEATURES_HI`. Bits 0-2
@@ -2352,6 +2361,18 @@ only where no negotiation can carry it.
   `STATUS` 0 or the host's) clears the set. A guest that never writes it (the
   option ROM, a kext built before the registers) gets the wire as it was, and
   a host built before them reads them as 0, so its guest takes nothing.
+- Bits 64-95 are `FEATURES_EXT`'s, offered and never taken: a guest that
+  sees one may send the messages it names, and the host carries out nothing
+  else for a guest that does, so a guest that never reads the register, or a
+  host before it that reads 0 there, keeps the wire as it was. Bit 64,
+  `FEATURES_EXT`'s bit 0, is `SHARED_TEXTURE_NAMES`: ring 0 carries
+  `SHARED_TEXTURE_CREATE` (574) from a process, and `SHARED_TEXTURE_NAME`,
+  `_IMPORT` and `_UNNAME` (575 to 577) from the accelerator kext ("Shared
+  textures across processes"). Every host offers it. The accelerator reads
+  the register at each `Features` call and each export and import, sets its
+  own feature bit 1 << 21 `SharedTextures` only where the bit is offered, and
+  refuses both calls where it is not; the bundle makes no shared texture
+  without the kext's bit.
 - A feature with a mode per queue rides `QUEUE_CREATE`'s tail,
   `RgfxQueueCreateFlags` (`flags`, `RGFX_QUEUE_*`) after its 56 bytes. The kext
   sends the tail only with a flag set. A flag whose feature the guest did not
@@ -3008,11 +3029,15 @@ the kext posts for the buffer's context before the process learns of the block,
 after the surface's `SURFACE_PAGES` was answered: what the buffer reads of the
 surface the host made there, and the buffer names none of the other process's
 objects, so it waits for its own context's share and for none of the other
-process's messages. Textures do not cross processes, and a shared event crosses
-only by its name ("Shared events across processes"): the process that makes an
-event of another's posts its own `SHARED_EVENT_IMPORT`, an object message of
-its context's, which its buffers that name the event wait for, and the kext's
-`SHARED_EVENT_UNNAME` is context 0's, which no buffer is. A
+process's messages. A shared texture and a shared event each cross only by
+their names ("Shared textures across processes", "Shared events across
+processes"): the process that opens another's texture has the kext post its
+`SHARED_TEXTURE_IMPORT`, an object message of its context's, whose answer it
+waits for before it has the texture, so a buffer that names the texture
+follows it; the process that makes an event of another's posts its own
+`SHARED_EVENT_IMPORT`, an object message of its context's, which its buffers
+that name the event wait for; and the kext's `SHARED_TEXTURE_UNNAME` and
+`SHARED_EVENT_UNNAME` are context 0's, which no buffer is. A
 display command (`GET_DISPLAYS` to `SET_DISPLAY_POWER`), a `SURFACE_DOWNLOAD`
 or a `PIPELINE_ANSWERS` holds up no buffer: none reads what they make. A
 present waits for the writers
@@ -6753,6 +6778,91 @@ behind a GPU wait by then, and a platform takes back no committed buffer:
 running it is the only end that holds nothing for good, so its writes land
 where a Mac's never do.
 
+**Shared textures across processes.** A process hands its shared texture
+(`newSharedTextureWithDescriptor:`) to another as Metal's do: by its handle
+(`newSharedTextureHandle`), Metal's own `MTLSharedTextureHandle`, which NSXPC
+carries; the other process opens it (`newSharedTextureWithHandle:`). Both are
+the one host texture, which each process's GPU work reads and writes with no
+copy. What Metal answers was measured on the M3 Max under macOS 27 and on the
+AMD 5300M and the Intel 630 under macOS 26.7.1
+(`guest/bundle/tools/oracle/oracle_shtex.m`, alike on all three but where
+said):
+- the creator makes a Private texture, answers nil for Shared, Managed and
+  Memoryless before it validates anything else, and otherwise answers as the
+  plain creator does, format by format (nil for RGBA16Float_XR on the 5300M
+  and the M3, which the 630 makes; the device answers as its guest's model);
+- each handle is a new object, labelled as the texture, over the same
+  IOSurface, and the texture's `iosurface` stays nil;
+- the opened texture has the texture's shape, the handle's label and its own
+  `gpuResourceID`, is shareable, and its handles carry the same IOSurface; it
+  keeps the texels once the creator's texture is gone, and a handle that
+  outlived the texture still opens it;
+- a view of a shared or an opened texture is not shareable and has no handle;
+- a keyed archiver refuses a handle, and a nil handle is answered nil by the
+  5300M and the M3 (the 630 ends the process; the device answers nil).
+
+- **The token is the capability.** The bundle makes a shared texture's handles
+  over one IOSurface of its own, a page that holds no texels (the token), made
+  at the texture's first handle and kept while the texture lives. A process
+  reaches an IOSurface by its ID only where it holds it (IOSurfaceRoot's
+  lookup in the caller's task), whether it made it or NSXPC carried it a
+  handle, so the token proves the caller may open the texture. Two calls on
+  the accelerator's own client name and open textures by it
+  (`RgfxSharedTextureNames.hpp`, `RgfxSharedTextures.cpp`):
+  `SharedTextureExport` (23), once a token, has the kext name the caller's texture device-wide,
+  `SHARED_TEXTURE_NAME`, a name from 1 the kext never gives again, answered
+  `COMPLETE`; `SharedTextureImport` (24), by any process that holds the token,
+  has the kext open the name as the caller's new texture at the id and
+  resource id the bundle picked, `SHARED_TEXTURE_IMPORT`, answered
+  `SHARED_TEXTURE` with the texture's descriptor, which the new texture
+  answers. Each looks the token up in the caller's task and names the
+  caller's context, an id of which it takes alone, and the kext posts through
+  the caller's own client of that context, so a process names and opens
+  textures in no context but its own. `Submit` refuses the three messages:
+  only the kext builds them.
+- **One storage, a view per holder.** `SHARED_TEXTURE_CREATE` has the host
+  make the texture's storage itself, of the platform's own address and
+  resource index, which no context holds, and the sender's texture as a view
+  over all of it at the resource id the sender picked; each process that
+  opens the name gets a view of its own, at its own resource id
+  (`decode::shared_textures`). A holder's id and resource id are its own
+  context's, gone at its destroy or its context's close. The opened texture
+  answers the descriptor the wire carries (type, format, sizes, levels,
+  slices, samples, usage, the storage, cache and hazard modes, and swizzle),
+  and Metal's defaults for `allowGPUOptimizedContents` and `compressionType`.
+- **The token holds the name, the name holds the storage.** The kext watches
+  each named token through a device cache of its own on it. As IOSurface tells
+  it a client of the token went, it looks, outside IOSurface's lock, whether
+  anything but the kext still holds the token: a process's client of it, or a
+  mach port or an XPC object carrying it, each counted in the surface's
+  references. Once nothing does, no process can reach the token again, and
+  the kext posts `SHARED_TEXTURE_UNNAME`. A token whose clients all went while
+  a port carried it is looked at again at each later export. The storage goes
+  once its last view and its last name have, so a handle in flight opens the
+  texture after its creator is gone, as Metal's does. At the device's stop the
+  kext forgets every name, which the host forgot at its reset.
+- **Bounded.** The kext holds at most 1024 names at once, device-wide
+  (`kRgfxSharedTextureNamesMax`): an export past it is refused
+  (`kIOReturnNoResources`), counted, and logged at the first and at each power
+  of two after, and the bundle's handle is nil.
+- **Negotiated.** The host offers the four messages in `FEATURES_EXT` bit 0,
+  `SHARED_TEXTURE_NAMES` ("Negotiated features"), the kext sets
+  1 << 21 `SharedTextures` only where it is offered, and the bundle takes the
+  two calls only with that bit (`rgfxOfferedTextureShare`). A guest set on a
+  host before it, or on a kext before it, answers nil from the three creators
+  and sends none of the messages, as before. `supportsSharedTextureHandles`
+  answers YES where the bundle takes the calls, as Metal's devices answer,
+  and NO elsewhere.
+- **Residual: what the handle's IOSurface holds.** Metal's handle carries the
+  texture's own IOSurface; ours carries the token, a page with nothing in it.
+  No public API reads a handle's IOSurface. A view of a shared texture
+  likewise answers a nil `iosurface`, where Metal's views answer a surface of
+  their own; that is undocumented, and no guest framework is shown to rely on
+  it.
+- **Not built: `newSharedTextureWithHandle:withResourceIndex:`**, the SPI form
+  at a resource index the caller picks: unsupported, nil. The device picks
+  every resource id itself.
+
 **Who takes the completions.** Every queue raises the device's one vector,
 the control ring's. The accelerator kext maps each queue's completion-ring
 header into the kernel at its `QUEUE_CREATE`. The vector's interrupt source is
@@ -8121,6 +8231,8 @@ Map 1:
 | 17 | `PoolGive` | 1 << 15 `Pool` | gives a pool block back: out of the process, then its `POOL_GIVE` |
 | 18 | `PrivateTake` | 1 << 17 `PrivateBlocks` | a block of GPU addresses for the Private objects of the process's context, once the host answers its `PRIVATE_TAKE`, however long that takes ("Private blocks"); one input, the bytes, and two outputs, the block's GPU address and length |
 | 22 | `PrivateGive` | 1 << 17 `PrivateBlocks` | gives a Private block back: its `PRIVATE_GIVE`, with the block's GPU address and length; 22 rather than 19, as macOS 12's web-content sandbox refuses 19 to 21 |
+| 23 | `SharedTextureExport` | 1 << 21 `SharedTextures` | names the caller's shared texture device-wide by its token IOSurface, which the caller holds; three inputs, the context, the texture's id and the token's IOSurfaceID, and one output, the device's status ("Shared textures across processes") |
+| 24 | `SharedTextureImport` | 1 << 21 `SharedTextures` | opens the texture a token the caller holds names as the caller's new texture; four inputs, the context, the new texture's id and resource id and the token's IOSurfaceID, one output, the device's status, and the texture's descriptor (`RgfxTextureDescriptor`, 48 bytes) out |
 | 0x100 | `OpenContext` | 1 << 5 `ContextSpan` (its sixth output), 1 << 12 `DoorbellPage` (its seventh) | the context and its window; five outputs, six with its GPU addresses' span, or seven with its doorbell page's address in the process, 0 for none ("BAR4: the doorbell pages") |
 | 0x101 | `Alloc` | 1 << 7 `WriteCombined` (its third input), 1 << 14 `ZeroedBlocks` (the block reads zero) | a region block; 2 inputs, or 3 with the byte its write-combined part starts at |
 | 0x102 | `Free` | | frees a block |
@@ -8139,7 +8251,7 @@ the accelerator, which the bundle opens for each event it hands out: 10 and 11
 are its own selectors, numbered apart from the accelerator's own so that a call
 on a connection of another kind finds none of that number there.
 
-The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 6 `SharedEvents`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 13 `CpuPats`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages` and 1 << 20 `SoleHolderPages`, `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `CpuPats` only on x86-64, and `Pool` and `PoolAddresses` only where the device has a pool; no other bit yet.
+The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 6 `SharedEvents`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 13 `CpuPats`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages` and 1 << 21 `SharedTextures`, `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `CpuPats` only on x86-64, `Pool` and `PoolAddresses` only where the device has a pool, and `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`; no other bit yet.
 
 Where the device offers no `POOL` (an arm64 guest on a Windows host), the kext sets no `Pool`
 bit, selector 16 answers `kIOReturnUnsupported`, and its processes keep the
