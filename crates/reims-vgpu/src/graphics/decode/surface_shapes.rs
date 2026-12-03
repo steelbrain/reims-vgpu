@@ -4661,7 +4661,10 @@ mod tests {
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(done.load(Ordering::SeqCst), "answered");
         let calls = r.p.call_log().since(mark);
-        assert!(copies_out(&calls, cache).is_empty(), "none out of the buffer");
+        assert!(
+            copies_out(&calls, cache).is_empty(),
+            "none out of the buffer"
+        );
         assert_eq!(
             written_back(&calls),
             [(image, pages, 0)],
@@ -4683,7 +4686,11 @@ mod tests {
         let mark = r.p.call_log().mark();
         use_surfaces(&mut r, 2, 0x101, &[(BLOCK, 0, false)]);
         let calls = r.p.call_log().since(mark);
-        assert_eq!(copies(&calls), [(pages, cache)], "the pages into the buffer first");
+        assert_eq!(
+            copies(&calls),
+            [(pages, cache)],
+            "the pages into the buffer first"
+        );
         assert_eq!(fills(&calls), [(cache, 0, new)]);
         assert_eq!(r.dec.caches().counts().buffer_refills, 1);
     }
@@ -4725,10 +4732,17 @@ mod tests {
         assert!(released.load(Ordering::SeqCst), "answered");
         let calls = r.p.call_log().since(mark);
         assert_eq!(written_back(&calls), [(image, pages, 0)], "straight");
-        assert!(copies_out(&calls, cache).is_empty(), "none out of the buffer");
+        assert!(
+            copies_out(&calls, cache).is_empty(),
+            "none out of the buffer"
+        );
         let shapes = r.dec.caches().counts().shapes;
         assert_eq!(
-            (shapes.written_back, shapes.downloaded, shapes.downloaded_bytes),
+            (
+                shapes.written_back,
+                shapes.downloaded,
+                shapes.downloaded_bytes
+            ),
             (0, 1, 32 * 8 * 4)
         );
     }
@@ -4752,20 +4766,24 @@ mod tests {
         let mark = r.p.call_log().mark();
         let done = download(&r, BLOCK);
         let calls = r.p.call_log().since(mark);
-        assert!(copies_out(&calls, cache).is_empty(), "none out of the buffer");
+        assert!(
+            copies_out(&calls, cache).is_empty(),
+            "none out of the buffer"
+        );
         let back = written_back(&calls);
         assert_eq!(back.len(), 1, "{back:?}");
         let (image, piece, at) = back[0];
-        assert_eq!((image, at), (first, 0), "the shape at its place in the piece");
+        assert_eq!(
+            (image, at),
+            (first, 0),
+            "the shape at its place in the piece"
+        );
         assert_ne!(piece, cache, "into a piece, not the buffer");
         buffer_bytes(&r, piece, Some(0xc3));
         complete_staged(&r);
         assert!(done.load(Ordering::SeqCst), "answered");
         let pages = ram_bytes(&r, 1, length, None);
-        assert!(
-            pages[..1024].iter().all(|&b| b == 0xc3),
-            "the shape's rows"
-        );
+        assert!(pages[..1024].iter().all(|&b| b == 0xc3), "the shape's rows");
         assert_eq!(
             pages[1024..],
             before[1024..],

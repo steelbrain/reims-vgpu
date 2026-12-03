@@ -7432,7 +7432,10 @@ impl<P: Platform> SurfaceCaches<P> {
         };
         let dirty: &dyn Fn(&shapes::Shape<P::Texture>) -> bool = &|s| s.dirty;
         let downloaded: Vec<u64> = match straight {
-            true => (cache.shapes.iter()).filter(|s| s.dirty).map(|s| s.id()).collect(),
+            true => (cache.shapes.iter())
+                .filter(|s| s.dirty)
+                .map(|s| s.id())
+                .collect(),
             false => Vec::new(),
         };
         let (back, mut whole) = match back {
@@ -7582,7 +7585,9 @@ impl<P: Platform> SurfaceCaches<P> {
             // again (the module doc, "Refused copies").
             if whole {
                 cache.written = false;
-                cache.shapes.downloaded(&downloaded, &mut self.counts.shapes);
+                cache
+                    .shapes
+                    .downloaded(&downloaded, &mut self.counts.shapes);
                 // A home over the pages takes the cache's texels with them.
                 if let Some(home) = cache.wide.as_mut().filter(|home| home.pages) {
                     home.stale = false;

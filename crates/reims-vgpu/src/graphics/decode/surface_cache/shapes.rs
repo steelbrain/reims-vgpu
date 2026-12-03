@@ -1738,7 +1738,8 @@ pub(crate) fn download_into<P: Platform>(
         while y < key.height {
             let start = (key.offset).saturating_add(y.saturating_mul(key.bytes_per_row));
             let end = start.saturating_add(row);
-            let target = (targets.iter()).find(|(_, held, _)| held.start <= start && end <= held.end);
+            let target =
+                (targets.iter()).find(|(_, held, _)| held.start <= start && end <= held.end);
             let Some(&(buffer, ref held, at)) = target else {
                 took = Encoded::REFUSED;
                 break;
