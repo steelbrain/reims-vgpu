@@ -42,7 +42,7 @@ use reims_vgpu_graphics::ops::{
     RGFX_OP_GUEST_TIMES, RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER,
     RGFX_OP_SURFACE_USE, RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT, RGFX_PASS_FLAG_RT_SIZE,
     RGFX_PASS_FLAG_VISIBILITY_RESULT, RgfxCommandBuffer, RgfxOpHeader,
-    RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassVisibility,
+    RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassVisibility, RgfxUploadWritten,
 };
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
@@ -3056,7 +3056,9 @@ fn seeded_blit(rng: &mut Rng, tag: u16) -> Vec<u8> {
 /// A stream the decoder carries out whole: an encoder of one of [`SEEDED_GROUPS`] (a render pass
 /// over texture 4 whose visibility results go to buffer 3, a compute or a blit pass) holding one
 /// to eight of its ops, each well-formed ([`seeded_op`]), every op's `len` its own; a render or a
-/// compute pass sets its pipeline first, as the guest's do before they draw or dispatch.
+/// compute pass sets its pipeline first, as the guest's do before they draw or dispatch. One in
+/// two streams starts with an `UPLOADS_WRITTEN` ([`seeded_uploads`]), before its encoder, as the
+/// bundle puts it.
 fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
     use reims_vgpu_graphics::ops::compute::RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE;
     use reims_vgpu_graphics::ops::render::RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE;
@@ -3091,7 +3093,11 @@ fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
         3 => (RGFX_OP_ENCODER_BEGIN_BLIT, Vec::new(), None),
         _ => unreachable!("group {group} is none of SEEDED_GROUPS"),
     };
-    let mut ops = exact(begin, body);
+    let mut ops = Vec::new();
+    if rng.one_in(2) {
+        ops.extend(exact(RGFX_OP_UPLOADS_WRITTEN, seeded_uploads(rng)));
+    }
+    ops.extend(exact(begin, body));
     if let Some(tag) = first {
         ops.extend(exact(tag, seeded_op(rng, tag)));
     }
@@ -3103,6 +3109,20 @@ fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
     }
     ops.extend(exact(RGFX_OP_ENCODER_END, Vec::new()));
     ops
+}
+
+/// The body of a well-formed `UPLOADS_WRITTEN`: one or two records of the bytes the buffer's
+/// encoders put in the `Managed` buffer from its start, none to all of them.
+fn seeded_uploads(rng: &mut Rng) -> Vec<u8> {
+    (0..1 + rng.below(2))
+        .flat_map(|_| {
+            let written = RgfxUploadWritten {
+                buffer_obj_id: MANAGED_BUFFER,
+                length: rng.below(MANAGED_BUFFER_SIZE + 1),
+            };
+            written.as_bytes().to_vec()
+        })
+        .collect()
 }
 
 /// A fuzzed op stream. Half of them start with the guest's times of fuzzed stamps
@@ -3469,6 +3489,7 @@ fn no_command_buffer_ends_the_host_or_goes_unanswered() {
     if cases.end - cases.start >= COMMAND_BUFFER_CASES {
         let unmade: Vec<String> = (SEEDED_GROUPS.iter())
             .flat_map(|&group| seeded_tags(group))
+            .chain([RGFX_OP_UPLOADS_WRITTEN])
             .filter(|tag| ops_seen.get(tag).is_none_or(|[in_done, _]| *in_done == 0))
             .map(|tag| format!("{tag:#06x}"))
             .collect();
