@@ -29,6 +29,7 @@
 //! outcomes and records, in the same order.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
@@ -3786,12 +3787,22 @@ type Run = (Vec<&'static str>, Vec<String>, Vec<(&'static str, u64)>);
 /// each message gets the same outcome, and the decoder posts the same records in the same order,
 /// each buffer's `CB_SUBMITTED` once. One buffer in eight first waits for event 6 or shared event
 /// 7, and none of those is answered: the answer takes only a buffer that waits for no event.
+///
+/// From a waiting buffer's commit on, the platform takes no buffer's work until a later step, as
+/// Metal schedules a buffer that waits only once its event is signalled; one other buffer in three
+/// holds the platform's take as well, as a platform may take a buffer's work after its commit. The
+/// held work is taken at one step in four, and at the case's end, then completed. No buffer is
+/// answered behind one of its queue that waits and is not yet scheduled, and an answer behind a
+/// buffer of its queue that owes its `CB_SCHEDULED` posts no `CB_SCHEDULED` of its own.
 #[test]
 fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
     let (seed, cases) = run("answers", 256);
     let mut answered = 0;
     // Buffers that wait for an event, offered to the answer.
     let mut waiting = 0;
+    // Buffers offered to the answer behind a waiting buffer of their queue not yet scheduled, and
+    // buffers answered behind one of their queue that owes its `CB_SCHEDULED`.
+    let (mut behind_held, mut behind_owed) = (0u64, 0u64);
     // Answered buffers whose `CB_SUBMITTED`, and whose `CB_SCHEDULED`, the ring refused.
     let mut refused = [0u64; 2];
     for case in cases.clone() {
@@ -3803,7 +3814,14 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
             let device = p.device();
             let from = p.call_log().mark();
             let mut outcomes = Vec::new();
+            // Whether the platform holds the work of the buffers committed since a hold began.
+            let mut held = false;
             for i in 0..1 + rng.below(8) {
+                if held && rng.one_in(4) {
+                    p.world().release_submissions();
+                    p.world().complete_all(CompleteOn::Caller);
+                    held = false;
+                }
                 if rng.one_in(3) {
                     let m = message(&mut rng);
                     outcomes.push(format!("{:?}", refusing(|| dec.decode(&device, &m))));
@@ -3848,9 +3866,14 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
                 // in both runs, so they draw the same cases.
                 let takes = [!rng.one_in(4), !rng.one_in(4)];
                 if answering {
+                    let counts = dec.queue_counts(1);
+                    let queue_held = counts.is_some_and(|c| c.held.load(Ordering::Acquire) > 0);
+                    let owed = counts.is_some_and(|c| c.line.owes());
                     let posted = Arc::clone(&seen);
                     let refusal = std::cell::Cell::new(None);
                     let refused_at = &refusal;
+                    let scheduled_offered = std::cell::Cell::new(false);
+                    let offered_at = &scheduled_offered;
                     let yes = dec
                         .decoders()
                         .answer_at_doorbell(CONTEXT, &m, move |bytes| {
@@ -3858,6 +3881,7 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
                             let m = RgfxCbScheduled::read_from_bytes(bytes).unwrap();
                             let (r#type, cb_obj_id) = (m.header.r#type, m.cb_obj_id);
                             let scheduled = r#type == RGFX_EVT_CB_SCHEDULED;
+                            offered_at.set(offered_at.get() || scheduled);
                             if !takes[usize::from(scheduled)] {
                                 refused_at.set(Some(usize::from(scheduled)));
                                 return false;
@@ -3876,6 +3900,23 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
                         "case {case} (RGFX_FUZZ_SEED's mix {case_seed:#x}): a buffer that waits \
                          for an event was answered at the doorbell"
                     );
+                    behind_held += u64::from(queue_held);
+                    behind_owed += u64::from(yes && owed);
+                    assert!(
+                        !(yes && queue_held),
+                        "case {case} (RGFX_FUZZ_SEED's mix {case_seed:#x}): a buffer behind a \
+                         waiting one of its queue not yet scheduled was answered at the doorbell"
+                    );
+                    assert!(
+                        !(yes && owed && scheduled_offered.get()),
+                        "case {case} (RGFX_FUZZ_SEED's mix {case_seed:#x}): an answer posted a \
+                         CB_SCHEDULED ahead of one a buffer before it on its queue owes"
+                    );
+                }
+                let hold = waits || rng.one_in(3);
+                if hold && !held {
+                    p.world().hold_submissions();
+                    held = true;
                 }
                 let begun = refusing(|| dec.begin_taken(&device, &m, Some(queue), false));
                 let outcome = match begun {
@@ -3887,6 +3928,10 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
                     && matches!(refusing(|| dec.stand_in_for_failed(&device, &m)), Ok(true));
                 dec.end_message();
                 outcomes.push(format!("{outcome:?} {stood_in}"));
+            }
+            if held {
+                p.world().release_submissions();
+                p.world().complete_all(CompleteOn::Caller);
             }
             // What the answer kept on the queue, where its buffer was never begun, is let go of.
             let queue_left = matches!(dec.named(1), Some(ObjHandle::CommandQueue(_)));
@@ -3909,7 +3954,9 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
     }
     println!(
         "answers: {answered} buffers answered, the ring refusing the CB_SUBMITTED of {} and the \
-         CB_SCHEDULED of {}; {waiting} that wait for an event offered, none answered",
+         CB_SCHEDULED of {}; {waiting} that wait for an event offered, none answered; \
+         {behind_held} offered behind a waiting one not yet scheduled, none answered; \
+         {behind_owed} answered behind one that owes its CB_SCHEDULED",
         refused[0], refused[1]
     );
     if cases.end - cases.start > 100 {
@@ -3927,6 +3974,12 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
         assert!(
             waiting > 0,
             "no buffer that waits for an event of {} cases was offered to the answer",
+            cases.end
+        );
+        assert!(
+            behind_held > 0 && behind_owed > 0,
+            "of {} cases, {behind_held} buffers were offered to the answer behind a waiting one \
+             not yet scheduled, and {behind_owed} answered behind one that owes its CB_SCHEDULED",
             cases.end
         );
     }
