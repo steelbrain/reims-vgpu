@@ -6,8 +6,8 @@
 #
 #   make BUNDLE_DIR=<signed reims-graphics.bundle dir>   build/RgfxGate.kext
 #   make test                                            native tests of the matching and preference logic,
-#                                                        the tree removal, the HEVC driver link, the pass's
-#                                                        decisions, the AVX-512
+#                                                        the tree removal, the install's order of steps,
+#                                                        the HEVC driver link, the pass's decisions, the AVX-512
 #                                                        state copy, and when the payload is made again
 #   make sigproof                                        build/xstate_sigproof-x86_64, the guest's own proof
 #                                                        of what a thread keeps across signals and thread
@@ -88,7 +88,7 @@ $(BUILD)/obj/RgfxGateHooks.o: src/RgfxGateHooks.cpp src/RgfxGate.hpp src/rgfx_ma
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/obj/RgfxGateInstall.o: src/RgfxGateInstall.cpp src/RgfxGate.hpp src/RgfxGatePrefs.hpp src/RgfxGateFile.hpp src/rgfx_tree.h src/rgfx_pass.h ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h $(PAYLOAD)
+$(BUILD)/obj/RgfxGateInstall.o: src/RgfxGateInstall.cpp src/RgfxGate.hpp src/RgfxGatePrefs.hpp src/RgfxGateFile.hpp src/rgfx_tree.h src/rgfx_place.h src/rgfx_pass.h ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h $(PAYLOAD)
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@
 
@@ -132,6 +132,8 @@ test: sigproof
 	$(BUILD)/obj/gva_pref_test
 	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/tree_test.cpp -o $(BUILD)/obj/tree_test
 	$(BUILD)/obj/tree_test
+	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/place_test.cpp -o $(BUILD)/obj/place_test
+	$(BUILD)/obj/place_test
 	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/alias_test.cpp -o $(BUILD)/obj/alias_test
 	$(BUILD)/obj/alias_test
 	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/pass_test.cpp -o $(BUILD)/obj/pass_test

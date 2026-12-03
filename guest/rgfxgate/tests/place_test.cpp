@@ -1,0 +1,321 @@
+// Native tests of the order of the boot-time install's steps on a full system
+// (src/rgfx_place.h): the install, the placement, and what each leaves where
+// Metal looks for the bundle when a step fails or a pass ends early. Over real
+// directories in a scratch directory, with the calls a user process has in
+// place of the kext's VNOP calls, each of which a test can make fail. Build and
+// run with `make test`.
+#include "rgfx_place.h"
+#include "rgfx_tree.h"
+
+#include <cassert>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+std::string scratch;
+std::string container, bundle, stage, placeDir, placed;
+
+std::string read(const std::string &path) {
+	FILE *f = fopen(path.c_str(), "r");
+	if (f == nullptr)
+		return "";
+	char buf[64] = {};
+	const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+	fclose(f);
+	return std::string(buf, n);
+}
+
+void write(const std::string &path, const char *text) {
+	FILE *f = fopen(path.c_str(), "w");
+	assert(f != nullptr);
+	fputs(text, f);
+	fclose(f);
+}
+
+// The tree walk's file system (rgfx_tree.h), for removeTree.
+struct TreeFs {
+	RgfxNodeKind kind(const char *path) {
+		struct stat st;
+		if (lstat(path, &st) != 0)
+			return kRgfxNodeAbsent;
+		return S_ISDIR(st.st_mode) ? kRgfxNodeDir : kRgfxNodeFile;
+	}
+	bool first(const char *dir, char *name, size_t cap) {
+		DIR *d = opendir(dir);
+		if (d == nullptr)
+			return false;
+		bool found = false;
+		while (struct dirent *e = readdir(d)) {
+			if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+				continue;
+			if (strlen(e->d_name) < cap) {
+				strcpy(name, e->d_name);
+				found = true;
+			}
+			break;
+		}
+		closedir(d);
+		return found;
+	}
+	void remove(const char *path, RgfxNodeKind kind) {
+		if (kind == kRgfxNodeDir)
+			rmdir(path);
+		else
+			unlink(path);
+	}
+};
+
+// rgfx_place.h's file system. `version` is what the next stage writes; each
+// fail flag makes that call fail as the kernel's would, changing nothing (the
+// stage's after writing part of the tree, as a full volume stops it).
+struct PosixPlace {
+	const char *version = "new";
+	bool failStage = false, failUnlink = false, failSwap = false, failMoveBack = false,
+	     failSymlink = false;
+	std::vector<RgfxPlaceNote> notes;
+
+	RgfxPlaceNode node(const char *path) {
+		struct stat st;
+		if (lstat(path, &st) != 0)
+			return kRgfxPlaceAbsent;
+		return S_ISDIR(st.st_mode) ? kRgfxPlaceDir : S_ISLNK(st.st_mode) ? kRgfxPlaceLink : kRgfxPlaceOther;
+	}
+	bool unlink(const char *path) {
+		if (!failUnlink)
+			::unlink(path);
+		return node(path) == kRgfxPlaceAbsent;
+	}
+	bool rename(const char *from, const char *to, bool swap) {
+		if (swap && failSwap)
+			return false;
+		if (failMoveBack && placed == from && bundle == to)
+			return false;
+		return swap ? renamex_np(from, to, RENAME_SWAP) == 0 : ::rename(from, to) == 0;
+	}
+	int symlink(const char *path, const char *target) {
+		if (failSymlink)
+			return ENOSPC;
+		return ::symlink(target, path) == 0 ? 0 : errno;
+	}
+	void removeTree(const char *root) {
+		char p[1024];
+		snprintf(p, sizeof(p), "%s", root);
+		TreeFs fs;
+		rgfx_tree_remove(fs, p, sizeof(p));
+	}
+	bool ensureDir(const char *path) {
+		mkdir(path, 0755);
+		return node(path) == kRgfxPlaceDir;
+	}
+	bool stage(const char *root) {
+		if (mkdir(root, 0755) != 0)
+			return false;
+		const std::string r = root;
+		if (mkdir((r + "/Contents").c_str(), 0755) != 0 || mkdir((r + "/Contents/MacOS").c_str(), 0755) != 0)
+			return false;
+		write(r + "/Contents/Info.plist", version);
+		if (failStage)
+			return false;
+		write(r + "/Contents/MacOS/exec", version);
+		return true;
+	}
+	void tagLink(const char *) {}
+	void tagDir(const char *) {}
+	void note(RgfxPlaceNote what, int) { notes.push_back(what); }
+
+	bool noted(RgfxPlaceNote what) const {
+		for (RgfxPlaceNote n : notes)
+			if (n == what)
+				return true;
+		return false;
+	}
+};
+
+// One pass on a full system as RgfxGateInstall.cpp's doInstall runs it: the
+// install, then the placement whatever the install's outcome.
+bool pass(PosixPlace &fs) {
+	const bool ok = rgfx_install(fs, container.c_str(), bundle.c_str(), stage.c_str(), placed.c_str());
+	rgfx_place(fs, placeDir.c_str(), bundle.c_str(), placed.c_str());
+	return ok;
+}
+
+// What Metal finds at the bundle's path, the link followed: the whole tree's
+// version, or "" where there is no whole tree.
+std::string found() {
+	const std::string plist = read(bundle + "/Contents/Info.plist");
+	const std::string exec = read(bundle + "/Contents/MacOS/exec");
+	return !exec.empty() && exec == plist ? exec : "";
+}
+
+bool isLink(const std::string &path) {
+	struct stat st;
+	return lstat(path.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
+}
+
+bool absent(const std::string &path) {
+	struct stat st;
+	return lstat(path.c_str(), &st) != 0;
+}
+
+// A placed system with the `version` bundle: a first install and its placement.
+void placedSystem(const char *version) {
+	PosixPlace fs;
+	fs.version = version;
+	assert(pass(fs));
+	assert(isLink(bundle) && found() == version);
+}
+
+void reset() {
+	char p[1024];
+	snprintf(p, sizeof(p), "%s/sys", scratch.c_str());
+	TreeFs fs;
+	assert(rgfx_tree_remove(fs, p, sizeof(p)));
+	mkdir(p, 0755);
+	mkdir((scratch + "/sys/System").c_str(), 0755);
+}
+
+} // namespace
+
+int main() {
+	char tmpl[] = "/tmp/rgfx-place-test.XXXXXX";
+	assert(mkdtemp(tmpl) != nullptr);
+	scratch = tmpl;
+	container = scratch + "/sys/GPUBundles";
+	bundle = container + "/reims-graphics.bundle";
+	stage = bundle + ".new";
+	placeDir = scratch + "/sys/System/ai.aneesiqbal.reims-graphics";
+	placed = placeDir + "/reims-graphics.bundle";
+
+	// A first install: the tree goes in, then to its place, linked from the bundle's path.
+	reset();
+	placedSystem("old");
+	assert(read(placed + "/Contents/MacOS/exec") == "old" && absent(stage));
+
+	// A failed stage on a placed system (a full volume): the old bundle stays where Metal
+	// looks, placed and linked again, and the half-staged tree is gone.
+	reset();
+	placedSystem("old");
+	{
+		PosixPlace fs;
+		fs.failStage = true;
+		assert(!pass(fs));
+		assert(found() == "old");
+		assert(isLink(bundle) && read(placed + "/Contents/MacOS/exec") == "old");
+		assert(absent(stage));
+	}
+
+	// An update on a placed system: the new tree is placed and linked, and nothing else stays.
+	{
+		PosixPlace fs;
+		assert(pass(fs));
+		assert(isLink(bundle) && found() == "new");
+		assert(fs.noted(kRgfxNoteTreeBack) && fs.noted(kRgfxNotePlaced));
+		assert(absent(stage));
+	}
+
+	// A pass that finds the bundle current only tags the link.
+	{
+		PosixPlace fs;
+		rgfx_place(fs, placeDir.c_str(), bundle.c_str(), placed.c_str());
+		assert(fs.noted(kRgfxNoteLinkInPlace) && isLink(bundle) && found() == "new");
+	}
+
+	// A failed swap on a placed system: the same.
+	reset();
+	placedSystem("old");
+	{
+		PosixPlace fs;
+		fs.failSwap = true;
+		assert(!pass(fs));
+		assert(found() == "old" && isLink(bundle) && absent(stage));
+	}
+
+	// A link that cannot be removed: nothing is staged and the placement stays as it was.
+	reset();
+	placedSystem("old");
+	{
+		PosixPlace fs;
+		fs.failUnlink = true;
+		assert(!pass(fs));
+		assert(fs.noted(kRgfxNoteLinkStays) && !fs.noted(kRgfxNoteTreeBack));
+		assert(found() == "old" && isLink(bundle) && absent(stage));
+	}
+
+	// A placed tree that cannot move back: the link is made again and nothing is staged.
+	reset();
+	placedSystem("old");
+	{
+		PosixPlace fs;
+		fs.failMoveBack = true;
+		assert(!pass(fs));
+		assert(fs.noted(kRgfxNoteTreeNotBack));
+		assert(found() == "old" && isLink(bundle) && absent(stage));
+	}
+
+	// A link that cannot be made: the tree moves back to the bundle's path, whole.
+	reset();
+	{
+		PosixPlace fs;
+		fs.failSymlink = true;
+		assert(pass(fs));
+		assert(fs.noted(kRgfxNoteLinkFailed));
+		assert(!isLink(bundle) && found() == "new" && absent(placed));
+	}
+
+	// A pass that ended between the placement's move and its link: nothing at the bundle's path,
+	// the tree in its place. A placement alone leaves that tree; the next install moves it back,
+	// swaps the new tree in, and places that.
+	reset();
+	placedSystem("old");
+	assert(::unlink(bundle.c_str()) == 0);
+	{
+		PosixPlace fs;
+		rgfx_place(fs, placeDir.c_str(), bundle.c_str(), placed.c_str());
+		assert(fs.noted(kRgfxNoteNothingToPlace) && read(placed + "/Contents/MacOS/exec") == "old");
+		assert(pass(fs));
+		assert(fs.noted(kRgfxNoteTreeBack) && isLink(bundle) && found() == "new");
+	}
+
+	// A pass that ended with a staged tree left: the next install clears it first.
+	reset();
+	placedSystem("old");
+	{
+		PosixPlace left;
+		left.failStage = true;
+		left.version = "partial";
+		assert(!left.stage(stage.c_str()));
+		PosixPlace fs;
+		assert(pass(fs));
+		assert(found() == "new" && absent(stage));
+	}
+
+	// A system never placed (a tree at the bundle's path): the update swaps it as before, then
+	// places the new tree.
+	reset();
+	{
+		PosixPlace fs;
+		fs.version = "old";
+		assert(rgfx_install(fs, container.c_str(), bundle.c_str(), stage.c_str(), placed.c_str()));
+		assert(!isLink(bundle) && found() == "old");
+		PosixPlace up;
+		assert(pass(up));
+		assert(isLink(bundle) && found() == "new" && absent(stage));
+	}
+
+	char p[1024];
+	snprintf(p, sizeof(p), "%s", scratch.c_str());
+	TreeFs fs;
+	assert(rgfx_tree_remove(fs, p, sizeof(p)));
+	printf("place_test: all checks passed\n");
+	return 0;
+}
