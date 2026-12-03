@@ -5414,9 +5414,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let made = image.clone_ref();
         let order_case = cache.shapes.holds_other_kind(&key);
         let (reference, again) = match (in_place, cleared) {
-            (Some(usage), _) => {
-                (cache.shapes).insert_in_place(key, image, usage, self.shape_clock)
-            }
+            (Some(usage), _) => (cache.shapes).insert_in_place(key, image, usage, self.shape_clock),
             (None, true) => (cache.shapes).insert_cleared(key, image, true, self.shape_clock),
             (None, false) => cache.shapes.insert(key, image, true, self.shape_clock),
         };
@@ -5696,7 +5694,12 @@ impl<P: Platform> SurfaceCaches<P> {
     /// Why a new shape `key` of the block at `block`'s cache would not lie in place over the pages
     /// now ([`SurfaceCache::not_in_place`]), the surface's CPU generation `generation` as its
     /// block's header holds it; `None` where it may. `Some("no-cache")` where the block has none.
-    fn not_in_place(&self, block: u64, key: &ShapeKey, generation: Option<u64>) -> Option<&'static str> {
+    fn not_in_place(
+        &self,
+        block: u64,
+        key: &ShapeKey,
+        generation: Option<u64>,
+    ) -> Option<&'static str> {
         let dirty_since = !self.dirty_since(block).is_empty();
         match self.by_block.get(&block) {
             Some(cache) => cache.not_in_place(key, generation, dirty_since),
@@ -5755,7 +5758,10 @@ impl<P: Platform> SurfaceCaches<P> {
         let Some(cache) = self.by_block.get_mut(&block) else {
             return Err(image);
         };
-        let Some(shape) = cache.shapes.iter().find(|s| s.id() == id && s.in_place.is_some())
+        let Some(shape) = cache
+            .shapes
+            .iter()
+            .find(|s| s.id() == id && s.in_place.is_some())
         else {
             return Err(image);
         };
@@ -5763,7 +5769,10 @@ impl<P: Platform> SurfaceCaches<P> {
         let onto = image.clone_ref();
         let (reference, _) = cache.shapes.insert(key, image, true, now);
         let new = reference.id();
-        let copied = matches!(self.copy_promoted(device, block, (&from, &onto), &key), Ok(true));
+        let copied = matches!(
+            self.copy_promoted(device, block, (&from, &onto), &key),
+            Ok(true)
+        );
         if !copied || from.retarget_views(&onto).is_none() {
             drop(reference);
             let taken = (self.by_block.get_mut(&block)).and_then(|c| c.shapes.take_id(new));
@@ -9275,7 +9284,7 @@ impl<P: Platform> Caches<P> {
         };
         let narrowed = TextureDesc {
             usage: ask.usage,
-            ..desc.clone()
+            ..*desc
         };
         let start = now.as_ref().map(|now| now());
         let made = maker(device, &import, &narrowed, key.offset, key.bytes_per_row);

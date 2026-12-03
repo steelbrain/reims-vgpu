@@ -293,7 +293,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         // An in-place image that does not take the texture's usage, or its format, moves to an
         // image of its kind's usage (`shapes`, "In place").
         if let Some(in_place) = caches.in_place_usage(block, &held.0)
-            && widens(in_place, u64::from(d.usage), held.1.pixel_format(), pixel_format)
+            && widens(
+                in_place,
+                u64::from(d.usage),
+                held.1.pixel_format(),
+                pixel_format,
+            )
         {
             let shape = held.0.clone_ref();
             drop(held);
@@ -5527,7 +5532,10 @@ mod tests {
         complete_staged(&r);
         assert!(done.load(Ordering::SeqCst), "answered");
         assert!(written_back(&calls).is_empty(), "no write-back");
-        assert!(copies_out(&calls, cache).is_empty(), "nothing out of the buffer");
+        assert!(
+            copies_out(&calls, cache).is_empty(),
+            "nothing out of the buffer"
+        );
         let shapes = r.dec.caches().counts().shapes;
         assert_eq!(
             (
@@ -5555,8 +5563,14 @@ mod tests {
         complete_staged(&r);
         let calls = r.p.call_log().since(mark);
         let filled: Vec<u64> = fills(&calls).into_iter().map(|(_, _, to)| to).collect();
-        assert!(filled.contains(&other), "the other shape filled: {filled:?}");
-        assert!(!filled.contains(&image), "not the shape in place: {filled:?}");
+        assert!(
+            filled.contains(&other),
+            "the other shape filled: {filled:?}"
+        );
+        assert!(
+            !filled.contains(&image),
+            "not the shape in place: {filled:?}"
+        );
     }
 
     /// A surface whose CPU generation a read-write lock moved takes no shape in place until a
@@ -5606,7 +5620,10 @@ mod tests {
         );
         assert_eq!(counted(code) - was, 1);
         let shapes = r.dec.caches().counts().shapes;
-        assert_eq!((shapes.in_place, shapes.in_place_refused, shapes.made), (0, 1, 1));
+        assert_eq!(
+            (shapes.in_place, shapes.in_place_refused, shapes.made),
+            (0, 1, 1)
+        );
     }
 
     /// A texture whose usage the in-place image of its shape lacks (a render target, over an
