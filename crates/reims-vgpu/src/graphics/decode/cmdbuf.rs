@@ -9827,8 +9827,10 @@ mod tests {
             }
         };
         let texels = |bytes: &[u8]| {
-            (bytes.chunks_exact(4))
-                .filter(|t| *t == [0x11, 0x22, 0x33, 0xff])
+            let (texels, _) = bytes.as_chunks::<4>();
+            texels
+                .iter()
+                .filter(|t| **t == [0x11, 0x22, 0x33, 0xff])
                 .count() as u64
         };
         let bytes = read(&mut dec, obj(2, 20));
