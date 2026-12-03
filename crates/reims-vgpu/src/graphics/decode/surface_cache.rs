@@ -5811,6 +5811,8 @@ impl<P: Platform> SurfaceCaches<P> {
     /// lives ([`shapes::ShapeTable::promote`]); counted. `Err` with `image`, for the caller to
     /// let go of with no lock held, where the cache changed meanwhile or the platform refused the
     /// retarget.
+    ///
+    /// [`Texture::retarget_views`]: reims_vgpu_vulkan::core::platform::resource::Texture::retarget_views
     fn move_in_place(
         &mut self,
         block: u64,
