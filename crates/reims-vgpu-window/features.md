@@ -787,9 +787,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   the window then grabs the keyboard, so the compositor's own shortcuts
   (Super, Alt+Tab) reach the guest, and holds the pointer over the image, as
   on macOS: SDL's mouse rect, in whole points rounded out, which the
-  compositor's pointer constraints keep on Wayland and XFixes barriers on
-  X11 (where SDL has no mouse rect, its mouse grab holds the pointer in the
-  whole window), except past an edge where the guest placed another display
+  compositor's pointer constraints keep on Wayland; on X11, where SDL keeps
+  the rect with XFixes barriers, which XWayland holds no pointer at, SDL's
+  mouse grab holds the pointer in the whole window too, a mouse and an
+  absolute device alike (and alone where SDL has no mouse rect), except
+  past an edge where the guest placed another display
   and while it drives the guest's mouse in a game (Pointer, above); the
   window stays resizable, its resize edges being the
   compositor's, outside its surface and beyond the hold; Ctrl+Alt+Super
@@ -805,7 +807,10 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: capture::the_title_names_the_release_chord_in_the_host_s_keys`,
   `test: sdl::shell::the_end_lets_go_of_the_grab_and_the_holds`,
   `test: sdl::shell::the_pointer_is_held_over_the_image_in_whole_points`,
-  `manual` (the grab and the hold)
+  `test: sdl::shell::on_x11_the_captured_pointer_is_held_by_the_grab_too`,
+  `manual` (the grab and the hold; through X11 under a Wayland compositor, a
+  mouse moved hard toward each edge and corner, and a tablet's pen or other
+  absolute device, stay inside the window while captured)
 - Scrolling: the wheel's notches, or, where the host takes smooth
   scrolling, its lines at 10 points each, in no gesture (SDL gives no
   phases); the guest gets the device's own direction.
