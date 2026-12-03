@@ -157,4 +157,30 @@ NSError *writeError(int posix, NSString *path, bool madeFile)
 	return YES;
 }
 
+// --- MTLDynamicLibrarySPI ---------------------------------------------------------------
+// Members of Metal's dynamic-library SPI that the AMD 5300M's and the Intel 630's dynamic
+// libraries both answer, from Metal's own _MTLDynamicLibrary (measured with respondsToSelector:,
+// macOS 26.7.1, tools/oracle/oracle_spi_members.m ask); serializeToURL:options:error: is a
+// forwarder (RgfxSpiForwarders.mm).
+
+// The description Metal's dynamic library gives: the object's own description, then its label,
+// its install name and the path of the file it was read from, each on a line of its own, indented
+// by `indent` + 4 spaces, with "<none>" for a label or a path it has none of (measured: both x86
+// Macs, of one made of a library and of one read back from its file, at indents 0 and 4, with and
+// without a label).
+- (NSString *)formattedDescription:(NSUInteger)indent
+{
+	NSString *pad = [@"\n" stringByPaddingToLength:indent + 5 withString:@" " startingAtIndex:0];
+	NSString *label = self.label, *path = _library.rgfxURL.path;
+	return [NSString stringWithFormat:@"%@%@label = %@ %@installName = %@ %@loadPath = %@", [super description],
+	                                  pad, label ?: @"<none>", pad, self.installName, pad, path ?: @"<none>"];
+}
+
+// NO, as both x86 Macs' dynamic libraries answer (measured: macOS 26.7.1, oracle_spi_members ask
+// answers): the device validates no shader.
+- (BOOL)shaderValidationEnabled
+{
+	return NO;
+}
+
 @end

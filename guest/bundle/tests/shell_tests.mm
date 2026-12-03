@@ -6465,6 +6465,68 @@ void test_dynamic_library_routing()
 	[[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
 }
 
+// The members of Metal's dynamic-library SPI a dynamic library answers as both x86 Macs' do
+// (measured: macOS 26.7.1, the AMD 5300M and the Intel 630): its description at an indent, its
+// label, install name and the path of the file it was read from on lines of their own, "<none>"
+// for a label or path it has none of; serializeToURL:options:error: with options 0 as
+// serializeToURL:error:, the same file and the same "Invalid URL"; shaderValidationEnabled NO.
+void test_dynamic_library_spi()
+{
+	Answering &a = *new Answering();
+	a.ser.setCarriesDynamicLibraries(true);
+	const std::vector<uint8_t> bytes = linkedMetallib("@executable_path/liba.metallib", {});
+	uint32_t status = 0;
+	RgfxDynamicLibrary *made = [RgfxDynamicLibrary dynamicLibraryOfLibrary:linkedLibrary(a.ser, bytes)
+	                                                                device:nil
+	                                                            serializer:&a.ser
+	                                                                status:&status];
+	RgfxLibrary *fromFile = linkedLibrary(a.ser, bytes);
+	[fromFile rgfxSetMadeFromURL:[NSURL fileURLWithPath:@"/var/tmp/rgfx-dylib/liba.metallib"]];
+	RgfxDynamicLibrary *read = [RgfxDynamicLibrary dynamicLibraryOfLibrary:fromFile
+	                                                                device:nil
+	                                                            serializer:&a.ser
+	                                                                status:&status];
+	CHECK(made != nil && read != nil);
+	auto described = [](id library, NSUInteger indent) {
+		return reinterpret_cast<NSString *(*)(id, SEL, NSUInteger)>(objc_msgSend)(
+		    library, sel_registerName("formattedDescription:"), indent);
+	};
+	NSString *install = @"installName = @executable_path/liba.metallib";
+	CHECK([described(made, 0) isEqualToString:[NSString stringWithFormat:@"%@\n    label = <none> \n    %@ \n    loadPath = <none>",
+	                                                                     made.description, install]]);
+	CHECK([described(made, 4) isEqualToString:[NSString stringWithFormat:@"%@\n        label = <none> \n        %@ \n        loadPath = <none>",
+	                                                                     made.description, install]]);
+	made.label = @"a label";
+	CHECK([described(made, 0) isEqualToString:[NSString stringWithFormat:@"%@\n    label = a label \n    %@ \n    loadPath = <none>",
+	                                                                     made.description, install]]);
+	CHECK([described(read, 0) isEqualToString:[NSString stringWithFormat:@"%@\n    label = <none> \n    %@ \n    loadPath = /var/tmp/rgfx-dylib/liba.metallib",
+	                                                                     read.description, install]]);
+
+	auto serialize = [](id library, NSURL *url, NSError **error) {
+		return reinterpret_cast<BOOL (*)(id, SEL, NSURL *, NSUInteger, NSError **)>(objc_msgSend)(
+		    library, sel_registerName("serializeToURL:options:error:"), url, 0, error);
+	};
+	NSString *dir = [NSTemporaryDirectory()
+	    stringByAppendingPathComponent:[NSString stringWithFormat:@"rgfx-dylib-spi-%d", getpid()]];
+	CHECK([[NSFileManager defaultManager] createDirectoryAtPath:dir
+	                                withIntermediateDirectories:YES
+	                                                 attributes:nil
+	                                                      error:nil]);
+	NSURL *plain = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"plain.metallib"]];
+	NSURL *withOptions = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"options.metallib"]];
+	NSError *error = nil;
+	CHECK([made serializeToURL:plain error:&error] && error == nil);
+	CHECK(serialize(made, withOptions, &error) && error == nil);
+	CHECK([[NSData dataWithContentsOfURL:withOptions] isEqualToData:[NSData dataWithContentsOfURL:plain]]);
+	NSURL *gone = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"gone/lib.metallib"]];
+	CHECK(!serialize(made, gone, &error));
+	CHECK([error.domain isEqualToString:MTLDynamicLibraryDomain] && error.code == MTLDynamicLibraryErrorInvalidFile &&
+	      [error.localizedDescription isEqualToString:@"Invalid URL"]);
+	[[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+
+	CHECK(!reinterpret_cast<BOOL (*)(id, SEL)>(objc_msgSend)(made, sel_registerName("shaderValidationEnabled")));
+}
+
 // A compute pipeline names the dynamic libraries its kernel links: the descriptor's preloaded
 // ones first, then the library each install name its libraries name loads, which the device reads
 // from the file it names (from the executable's directory, or the directory of the file of the
@@ -23333,6 +23395,7 @@ int main(int argc, char **argv)
 		test_compute_pipeline_routing();
 		test_metallib_linkage();
 		test_dynamic_library_routing();
+		test_dynamic_library_spi();
 		test_compute_pipeline_libraries();
 		test_function_constants_resolve_as_metal();
 		test_unspecialised_linked_functions_refuse_the_pipeline();

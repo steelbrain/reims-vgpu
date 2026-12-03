@@ -1569,7 +1569,7 @@ binaryData pending %dylib-spi
 debugInstrumentationData pending %dylib-spi
 exportedFunctions pending %dylib-spi
 exportedVariables pending %dylib-spi
-formattedDescription: pending %dylib-spi
+formattedDescription: implemented
 globalConstantsBase absent %spi-neither
 globalConstantsSize absent %spi-neither
 importedLibraries pending %dylib-spi
@@ -1578,12 +1578,12 @@ libraryPath pending %dylib-spi
 libraryUUID pending %dylib-spi
 reflectionData pending %dylib-spi
 relocations pending %dylib-spi
-serializeToURL:options:error: pending %dylib-spi
+serializeToURL:options:error: implemented
 setDebugInstrumentationData: pending %dylib-spi
 setGlobalConstantsBase: absent %spi-neither (though 26.7.1's MTLDynamicLibrarySPI declares it required)
 setGlobalConstantsSize: absent %spi-neither (though 26.7.1's MTLDynamicLibrarySPI declares it required)
 setRelocations: pending %dylib-spi
-shaderValidationEnabled pending %dylib-spi
+shaderValidationEnabled metal NO, as both x86 Macs' dynamic libraries answer (measured: macOS 26.7.1, tools/oracle/oracle_spi_members.m ask answers): the device validates no shader
 [RgfxEvent]
 enableBarrier implemented
 setEnableBarrier: implemented

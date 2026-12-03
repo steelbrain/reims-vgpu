@@ -12,7 +12,10 @@
 //     be looked up. The device makes no pipeline library (newPipelineLibraryWithFilePath:error: is
 //     unsupported), so the answer is made as the other member makes it.
 //   - options: of an archive's adds and of serializeToURL:options:error:, which the public
-//     members, taking none, fill and write the archive without.
+//     members, taking none, fill and write the archive without; and of a dynamic library's
+//     serializeToURL:options:error:, which, with options 0, writes the same file as
+//     serializeToURL:error: and fails into a directory that is not there with its same "Invalid
+//     URL" (measured: the AMD 5300M's and the Intel 630's dynamic libraries, macOS 26.7.1).
 //   - resourceIndex: and resourceIndices: ask for a resource's place in a table of resources the
 //     device does not keep: the view or pipeline is made as the public member makes it.
 //   - timeout: bounds the wait, which the public member's does not.
@@ -24,6 +27,7 @@
 #import "RgfxBlockCall.h"
 #import "RgfxCommandObjects.h"
 #import "RgfxComputePipelineState.h"
+#import "RgfxDynamicLibrary.h"
 #import "RgfxFunction.h"
 #import "RgfxGLFunction.h"
 #import "RgfxHeap.h"
@@ -265,6 +269,18 @@
 	(void)options;
 	return [self addMeshRenderPipelineFunctionsWithDescriptor:descriptor error:error];
 }
+
+- (BOOL)serializeToURL:(NSURL *)url options:(NSUInteger)options error:(__autoreleasing NSError **)error
+{
+	(void)options;
+	return [self serializeToURL:url error:error];
+}
+
+@end
+
+// --- MTLDynamicLibrarySPI --------------------------------------------------------
+
+@implementation RgfxDynamicLibrary (RgfxSpiForwarders)
 
 - (BOOL)serializeToURL:(NSURL *)url options:(NSUInteger)options error:(__autoreleasing NSError **)error
 {
