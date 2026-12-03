@@ -14,7 +14,8 @@
 # from its Annex B form, in display order; every frame's NV12 MD5 must
 # equal ffmpeg's. Decode order must give the same frames. A stream the
 # decoder must refuse (any whose SPS allows fields, as Apple's decoder
-# refuses them) must fail with "interlaced".
+# refuses them) must fail with "interlaced"; refused.txt names them beside
+# the streams (lib.sh's `refusals`).
 #
 # Long-term references, memory management operations 2 to 6, frame number
 # gaps and 2-byte lengths, which x264 does not write, come from
@@ -237,8 +238,10 @@ fi
 # the GPU.
 encode high-1080p-interlaced 1920x1080 10 "" "--profile high --preset fast --tff"
 encode high-1080p-fakeint 1920x1080 30 "" "--profile high --preset fast --fake-interlaced --bframes 2"
+why='interlaced: '
+refusals "high-1080p-interlaced.264|0|$why" "high-1080p-fakeint.264|0|$why"
 for name in high-1080p-interlaced high-1080p-fakeint; do
-  refused "$name" "$out/$name.mp4" '^h264-framemd5: interlaced: '
+  refused "$name" "$out/$name.mp4" "^h264-framemd5: $why"
 done
 
 exit "$failed"

@@ -1,6 +1,7 @@
 //! The plane draws on the default adapter, against `vaGetImage`'s read back of each picture,
 //! and the zeros their targets owe.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::null_mut;
@@ -14,7 +15,7 @@ use super::super::d3d12::{
     Com, Device, Guid, Hresult, SharedTexture, check, default_adapter_device_references,
     default_adapter_device_references_once_let_go, guid, process_gpu_memory_settled,
 };
-use super::super::display::Display;
+use super::super::display::{Display, Error};
 use super::super::frame::{Frame, PlaneRows};
 use super::super::h264::H264Decoder;
 use super::super::hevc::HevcDecoder;
@@ -39,6 +40,45 @@ fn streams() -> Vec<PathBuf> {
     streams.sort();
     assert!(!streams.is_empty(), "no streams in {dirs:?}");
     streams
+}
+
+/// The streams [`marked`] names, by file name.
+#[derive(Default)]
+struct Marked {
+    /// Each with the pictures it decodes before its refusal, and what the refusal says.
+    refused: HashMap<String, (usize, String)>,
+    range_extensions: HashSet<String>,
+}
+
+/// What the conformance suite's scripts write beside the streams, in each directory
+/// `RVG_VA_STREAMS` lists (`tools/lib.sh`'s `refusals`, and `tools/hevc-check.sh`): the streams
+/// the decoder refuses on every host (`refused.txt`), and the range extensions' streams
+/// (`range-extensions.txt`). A directory without those files names none.
+fn marked() -> Marked {
+    let dirs =
+        std::env::var_os("RVG_VA_STREAMS").expect("RVG_VA_STREAMS: the streams' directories");
+    let mut marked = Marked::default();
+    for dir in std::env::split_paths(&dirs) {
+        let read = |name: &str| match std::fs::read_to_string(dir.join(name)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("{}: {error}", dir.join(name).display()),
+        };
+        for line in read("refused.txt").lines().filter(|line| !line.is_empty()) {
+            let mut fields = line.splitn(3, '|');
+            let (Some(stream), Some(before), Some(says)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                panic!("refused.txt: a line of three fields, not {line:?}");
+            };
+            let before = before.parse().expect("refused.txt: the pictures before a refusal");
+            marked.refused.insert(stream.to_owned(), (before, says.to_owned()));
+        }
+        let names = read("range-extensions.txt");
+        let names = names.lines().filter(|line| !line.is_empty());
+        marked.range_extensions.extend(names.map(str::to_owned));
+    }
+    marked
 }
 
 /// `frame`'s crop as `vaGetImage` reads it back: the luma's rows and the chroma's, each row's
@@ -89,11 +129,16 @@ fn times(draws: &[Duration]) -> String {
 }
 
 /// Every picture of each H.264 and HEVC stream of `RVG_VA_STREAMS`, 8 and 10 bits, drawn into
-/// targets of its crop's size, made before its first picture, holds exactly what `vaGetImage`
-/// reads back of its crop, the luma's samples and the chroma's pairs, as the CPU's copy writes
-/// them; the draws, made before the first stream, say how long they took to make, and each
-/// stream how long its targets took and its draws did, the first apart from the rest. Run
-/// holding the GPU, on vaon12 on the default adapter.
+/// targets of its crop's size and depth, made before the first picture of that size and depth,
+/// holds exactly what `vaGetImage` reads back of its crop, the luma's samples and the chroma's
+/// pairs, as the CPU's copy writes them; the draws, made before the first stream, say how long
+/// they took to make, and each stream how long its targets took and its draws did, the first
+/// apart from the rest. A stream the suite's scripts name as refused ([`marked`]) must be refused
+/// as they say, after the pictures they say, which are drawn; it is named and counted. The range
+/// extensions' streams are left out, named and counted: the decoders land Main and Main 10
+/// pictures alone. Any other refusal fails, as does a run with no picture drawn. A leading
+/// picture the HEVC decoder skips is no refusal. Run holding the GPU, on vaon12 on the default
+/// adapter.
 #[test]
 #[ignore = "needs vaon12 and test streams: run on the Windows host"]
 fn each_picture_drawn_into_its_targets_is_what_get_image_reads_back() {
@@ -107,12 +152,19 @@ fn each_picture_drawn_into_its_targets_is_what_get_image_reads_back() {
         "d3d11: the draws made in {:.3} ms",
         clock.elapsed_since(made).as_secs_f64() * 1e3
     );
+    let marked = marked();
     let (mut pictures, mut differ) = (0usize, Vec::new());
+    let (mut refused, mut left_out) = (Vec::new(), Vec::new());
     for stream in streams() {
         let name = stream
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if marked.range_extensions.contains(&name) {
+            left_out.push(name);
+            continue;
+        }
+        let refusal = marked.refused.get(&name);
         let file = std::fs::read(&stream).expect("a stream");
         let hevc = name.ends_with(".265");
         let units = if hevc {
@@ -131,6 +183,12 @@ fn each_picture_drawn_into_its_targets_is_what_get_image_reads_back() {
             frame.sync().expect("the decode");
             let texture = frame.texture().expect("a picture in a shared texture");
             let size = (frame.width(), frame.height());
+            if (targets.as_ref())
+                .is_some_and(|to| to.size() != size || to.is_10_bit() != texture.is_10_bit())
+            {
+                // A stream that changes its pictures' size or depth.
+                targets = None;
+            }
             let to = targets.get_or_insert_with(|| {
                 let start = clock.now();
                 let made = draw
@@ -145,7 +203,6 @@ fn each_picture_drawn_into_its_targets_is_what_get_image_reads_back() {
                 );
                 made
             });
-            assert_eq!(to.size(), size, "one size a stream");
             let start = clock.now();
             draw.draw(&texture, frame.crop_origin(), to, size, frame.deadline())
                 .expect("the draw");
@@ -161,29 +218,61 @@ fn each_picture_drawn_into_its_targets_is_what_get_image_reads_back() {
             }
             pictures += 1;
         };
+        // The stream's pictures, and the refusal that stopped it.
+        let (mut decoded, mut stopped) = (0usize, None);
         for (id, unit) in units.iter().enumerate() {
             let id = u64::try_from(id).expect("an id");
             let frames = match (&mut h264, &mut h265) {
                 (Some(decoder), _) => decoder.decode(unit, id),
                 (_, Some(decoder)) => decoder.decode(unit, id),
                 _ => unreachable!("a decoder"),
+            };
+            match frames {
+                Ok(frames) => {
+                    decoded += frames.len();
+                    frames.iter().for_each(&mut land);
+                }
+                Err(Error::HevcBitstream(crate::codec::hevc::Error::SkippedLeadingPicture)) => {}
+                Err(error) => {
+                    stopped = Some(error);
+                    break;
+                }
             }
-            .expect("a decode");
-            frames.iter().for_each(&mut land);
         }
-        let flushed = match (&mut h264, &mut h265) {
-            (Some(decoder), _) => decoder.flush(),
-            (_, Some(decoder)) => decoder.flush(),
-            _ => unreachable!("a decoder"),
+        match (stopped, refusal) {
+            (None, None) => {
+                let flushed = match (&mut h264, &mut h265) {
+                    (Some(decoder), _) => decoder.flush(),
+                    (_, Some(decoder)) => decoder.flush(),
+                    _ => unreachable!("a decoder"),
+                }
+                .expect("the flush");
+                flushed.iter().for_each(&mut land);
+            }
+            (None, Some((_, says))) => {
+                panic!("{name}: decoded whole, where the suite's scripts say it is refused: {says}")
+            }
+            (Some(error), Some((before, says)))
+                if decoded == *before && error.to_string().contains(says.as_str()) =>
+            {
+                refused.push(format!("{name}: after {decoded} pictures: {error}"));
+            }
+            (Some(error), _) => panic!("{name}: a decode after {decoded} pictures: {error}"),
         }
-        .expect("the flush");
-        flushed.iter().for_each(&mut land);
         drop(land);
         eprintln!("d3d11: {name}: {}", times(&draws));
     }
     eprintln!(
         "d3d11: {pictures} pictures drawn, {} differ: {differ:?}",
         differ.len()
+    );
+    eprintln!(
+        "d3d11: {} streams refused as the suite's scripts say: {refused:?}",
+        refused.len()
+    );
+    eprintln!(
+        "d3d11: {} range extensions streams left out: {left_out:?}",
+        left_out.len()
     );
     assert!(pictures > 0);
     assert!(differ.is_empty(), "{differ:?}");

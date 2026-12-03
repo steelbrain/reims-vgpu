@@ -22,7 +22,9 @@
 # format and depth (Main 12, Main 4:2:2 10, Main 4:2:2 12, Main 4:4:4,
 # Main 4:4:4 10 and Main 4:4:4 12) with their render targets and the
 # surfaces the VA crate decodes them into (examples/vaapi-probe), and are
-# refused, naming the driver's profile, where it does not.
+# refused, naming the driver's profile, where it does not. refused.txt and
+# range-extensions.txt name the streams refused on every host and the range
+# extensions' streams beside them.
 #
 # x265's own reconstruction (--recon) is a second reference. ffmpeg n9.0.2's
 # software decode differs from it on some CTB-16 streams with SAO and
@@ -389,6 +391,22 @@ kvazaar_refusals=(
 kvazaar_partial=(
   "kvz-720p-ref15|1280x720|30|testsrc2|--preset fast --gop 0 --ref 15 --level 4.1|9|VA-API takes 8"
 )
+# Beside the streams, for the tests that decode them: the refusals above
+# (lib.sh's `refusals`), and the range extensions' streams, decoded or
+# refused as the driver lists their decoders, a file name a line.
+lines=()
+for entry in "${kvazaar_refusals[@]}"; do
+  IFS='|' read -r name _ _ _ _ why <<<"$entry"
+  lines+=("$name.265|0|$why")
+done
+for entry in "${kvazaar_partial[@]}"; do
+  IFS='|' read -r name _ _ _ _ good why <<<"$entry"
+  lines+=("$name.265|$good|$why")
+done
+refusals "${lines[@]}"
+for entry in "${rext_streams[@]}"; do
+  echo "${entry%%|*}.265"
+done > "$out/range-extensions.txt"
 
 echo "hevc-check on $node, $(date -Is), $(hostname), $(x265 --version 2>&1 | grep -m1 -o 'version [^ ]*'), $(kvazaar --version 2>&1 | head -n1)"
 for csp_bits in 420/8 420/10 420/12 422/8 422/10 422/12 444/8 444/10 444/12; do

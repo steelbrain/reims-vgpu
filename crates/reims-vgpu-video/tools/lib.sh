@@ -76,6 +76,15 @@ run() {
   return 1
 }
 
+# refusals LINE...: writes `$out/refused.txt`, the streams of the script
+# the decoder refuses on every host, a LINE each: the Annex B stream's file
+# name, the pictures it decodes before its refusal, and what the refusal
+# says, `|` apart. It lies beside the streams for the tests that decode
+# them (`vaapi::va::d3d11`'s), which a copy of the streams carries with it.
+refusals() {
+  printf '%s\n' "$@" > "$out/refused.txt"
+}
+
 # refused LABEL INPUT PATTERN: PASS where `$tool NODE INPUT` fails with a
 # line matching PATTERN (grep -E) in its log, INPUT.log; FAIL where it
 # decodes or fails otherwise, counted in `failed`.
