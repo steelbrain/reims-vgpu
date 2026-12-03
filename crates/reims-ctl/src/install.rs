@@ -54,12 +54,22 @@ fn is_empty(p: &Path) -> bool {
 }
 
 impl Install {
-    /// The data directory's record, else an earlier reims-ctl's in the config directory.
-    pub fn load() -> Option<Install> {
-        let text = std::fs::read_to_string(paths::install_file())
-            .or_else(|_| std::fs::read_to_string(paths::config_install_file()))
-            .ok()?;
-        toml::from_str(&text).ok()
+    /// The data directory's record, else, where it has none, an earlier reims-ctl's in the config
+    /// directory; `None` where neither is there. An error where one is there that this build
+    /// can't read, or can't read as the record: taken for none, the data directory's would give
+    /// the config directory's, an earlier install's, in its place, or no install at all.
+    pub fn load() -> Result<Option<Install>> {
+        for file in [paths::install_file(), paths::config_install_file()] {
+            match std::fs::read_to_string(&file) {
+                Ok(text) => {
+                    let read = toml::from_str(&text);
+                    return read.map(Some).with_context(|| format!("parse {}", file.display()));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("read {}", file.display())),
+            }
+        }
+        Ok(None)
     }
 
     /// Writes the record into the data directory, over its file as it is, keeping what another
@@ -1080,23 +1090,23 @@ mod tests {
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();
         std::fs::write(&old, toml::to_string_pretty(&record("aaaaaaa")).unwrap()).unwrap();
         let old_text = std::fs::read(&old).unwrap();
-        assert_eq!(Install::load().unwrap().commit, "aaaaaaa");
+        assert_eq!(Install::load().unwrap().unwrap().commit, "aaaaaaa");
 
         let scratch = env.root.join("scratch");
         env.set("REIMS_CTL_DATA_DIR", &scratch);
         record("bbbbbbb").save().unwrap();
         assert!(scratch.join("install.toml").is_file());
-        assert_eq!(Install::load().unwrap().commit, "bbbbbbb");
+        assert_eq!(Install::load().unwrap().unwrap().commit, "bbbbbbb");
         assert_eq!(std::fs::read(&old).unwrap(), old_text);
 
         env.set("REIMS_CTL_DATA_DIR", &own);
-        assert_eq!(Install::load().unwrap().commit, "aaaaaaa");
+        assert_eq!(Install::load().unwrap().unwrap().commit, "aaaaaaa");
         record("ccccccc").save().unwrap();
         assert!(!old.exists());
         assert!(own.join("install.toml").is_file());
-        assert_eq!(Install::load().unwrap().commit, "ccccccc");
+        assert_eq!(Install::load().unwrap().unwrap().commit, "ccccccc");
         env.set("REIMS_CTL_DATA_DIR", &scratch);
-        assert_eq!(Install::load().unwrap().commit, "bbbbbbb");
+        assert_eq!(Install::load().unwrap().unwrap().commit, "bbbbbbb");
     }
 
     /// The install's save over a record this build can't read, as one that isn't UTF-8 or that its
@@ -1112,6 +1122,35 @@ mod tests {
             shell: PathBuf::new(),
         };
         crate::record::assert_unreadable_refused(&paths::install_file(), &|| record.save());
+    }
+
+    /// An install's record this build can't read, one that isn't UTF-8 or that isn't the record,
+    /// is not taken for none: its load is an error naming the file, not an earlier reims-ctl's
+    /// record in the config directory nor no install, and the file is left byte for byte.
+    #[test]
+    fn an_install_record_this_build_cannot_read_is_not_taken_for_none() {
+        let env = crate::testenv::Env::new("unreadable-install-load");
+        let record = Install {
+            repo: env.root.join("repo"),
+            commit: "aaaaaaa".into(),
+            qemu: paths::qemu_root().join("20261118-000000-aaaaaaa"),
+            installed_at: String::new(),
+            shell: PathBuf::new(),
+        };
+        let old = paths::config_install_file();
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, toml::to_string_pretty(&record).unwrap()).unwrap();
+        let file = paths::install_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let held: [&[u8]; 2] = [b"commit = \"\xff\"\n", b"commit = 7\n"];
+        for held in held {
+            std::fs::write(&file, held).unwrap();
+            let e = format!("{:#}", Install::load().unwrap_err());
+            assert!(e.contains(&file.display().to_string()), "{e}");
+            assert_eq!(std::fs::read(&file).unwrap(), held);
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(Install::load().unwrap(), Some(record));
     }
 
     /// The install's record keeps what a newer reims-ctl wrote into it: a key of its own and a
@@ -1135,7 +1174,7 @@ mod tests {
             + "\n[library]\nmetal2vulkan = \"0123abc\"\n";
         assert!(newer.contains("channel = "), "{newer}");
         std::fs::write(&file, &newer).unwrap();
-        let mut i = Install::load().unwrap();
+        let mut i = Install::load().unwrap().unwrap();
         assert_eq!(i, record);
         i.commit = "bbbbbbb".into();
         i.save().unwrap();

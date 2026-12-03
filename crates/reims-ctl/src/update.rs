@@ -83,7 +83,7 @@ pub enum Outcome {
 /// the install is already the latest commit of that branch ([`current`]), it says so and builds
 /// nothing; scripts/install-ctl.sh run by hand builds it again.
 pub fn update(channel: Option<Channel>) -> Result<Outcome> {
-    let i = Install::load().with_context(|| {
+    let i = Install::load()?.with_context(|| {
         format!(
             "no install record: run {} in your reims-vgpu checkout once, and reims-ctl update \
              can use it from then on",

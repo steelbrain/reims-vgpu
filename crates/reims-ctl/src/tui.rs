@@ -1444,15 +1444,22 @@ impl App {
     }
 
     fn ask_update(&mut self) {
-        let Some(i) = install::Install::load() else {
-            self.say(
-                &format!(
-                    "no install record: run {} in your reims-vgpu checkout once",
-                    install::INSTALL_SCRIPT
-                ),
-                Level::Error,
-            );
-            return;
+        let i = match install::Install::load() {
+            Ok(Some(i)) => i,
+            Ok(None) => {
+                self.say(
+                    &format!(
+                        "no install record: run {} in your reims-vgpu checkout once",
+                        install::INSTALL_SCRIPT
+                    ),
+                    Level::Error,
+                );
+                return;
+            }
+            Err(e) => {
+                self.say(&format!("{e:#}"), Level::Error);
+                return;
+            }
         };
         let running = self.rows.iter().filter(|r| r.pid.is_some()).count();
         let mut note = if running > 0 {

@@ -530,7 +530,10 @@ fn system_info(
     vulkaninfo: &End,
     library: Option<&LibraryBuild>,
 ) -> String {
-    let install = crate::install::Install::load();
+    let (install, unread) = match crate::install::Install::load() {
+        Ok(install) => (install, None),
+        Err(e) => (None, Some(format!("{e:#}"))),
+    };
     let mut s = String::new();
     let mut section = |title: &str, body: String| {
         s.push_str(&format!("== {title}\n{body}\n\n"));
@@ -548,6 +551,9 @@ fn system_info(
         ),
     );
     section("warnings", warnings_list(warnings));
+    if let Some(why) = unread {
+        section("install", why);
+    }
     if let Some(i) = install {
         section(
             "install",

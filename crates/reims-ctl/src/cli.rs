@@ -2023,7 +2023,7 @@ fn doctor_on(
         );
     }
     match install::Install::load() {
-        Some(i) => line(
+        Ok(Some(i)) => line(
             true,
             "checkout",
             format!(
@@ -2033,7 +2033,7 @@ fn doctor_on(
                 update::following(&i.repo)
             ),
         ),
-        None => line(
+        Ok(None) => line(
             false,
             "checkout",
             format!(
@@ -2041,6 +2041,7 @@ fn doctor_on(
                 install::INSTALL_SCRIPT
             ),
         ),
+        Err(e) => line(false, "checkout", format!("{e:#}")),
     }
     // The kernel a VM on reims-vgpu's GPU needs, under any accelerator; then KVM and the
     // library's needs, for the x86-64 VMs Linux runs; KVM alone for the arm64 VMs arm64 Linux
