@@ -1199,6 +1199,38 @@ mod tests {
         assert_eq!(counts.format_storage, 0, "any view of storage");
     }
 
+    /// A promoted plain image stays, its bytes still the caches', while a texture made over it
+    /// before the promotion lives, whose view keeps the image's memory (`shapes`' "Promotion"); a
+    /// texture of its extent made after views the storage image and keeps nothing of it. The
+    /// image goes, the caches' bytes falling by its own, at the first begin that uses the cache
+    /// once that texture went, counted
+    #[test]
+    fn a_promoted_plain_image_is_counted_until_its_last_texture_from_before_goes() {
+        use reims_vgpu_vulkan::core::platform::ObjId;
+        let (mut r, _) = shaped_made();
+        let plain = texture_as_image(&mut r, 21, 80, (32, 8), 0x5);
+        let storage = texture_as_image(&mut r, 25, 80, (32, 8), 0x2);
+        assert_eq!(r.dec.caches().counts().shapes.promotions, 1);
+        assert_eq!(texture_as_image(&mut r, 26, 80, (32, 8), 0x5), storage);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        let alive = |r: &Rig| r.p.world().find(ObjId(plain)).is_some();
+        let held = r.dec.caches().live().cache_bytes;
+        assert!(alive(&r), "texture 21's view keeps it");
+
+        destroy(&mut r, 21);
+        assert!(alive(&r));
+        assert_eq!(r.dec.caches().live().cache_bytes, held, "until a begin");
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(!alive(&r), "let go of");
+        let image = 32 * 8 * 4;
+        assert_eq!(r.dec.caches().live().cache_bytes, held - image);
+        let counts = r.dec.caches().counts().shapes;
+        let gone = (counts.promoted_let_go, counts.promoted_let_go_bytes);
+        assert_eq!(gone, (1, image));
+    }
+
     /// A texture that takes storage over a plane whose plain shape of its extent a live texture
     /// references, while a write through the plain texture is in flight, leaves the promotion
     /// owed (condition 1, `shapes`' "Promotion"): the next begin that uses the cache, once the

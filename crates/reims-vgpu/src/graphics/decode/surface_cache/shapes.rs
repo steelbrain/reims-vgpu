@@ -56,7 +56,13 @@
 //! storage image at its own resource index, its object, index and `gpuResourceID` unchanged
 //! (`Texture::retarget_views`); and drops the plain shape, whose references the storage shape
 //! takes ([`ShapeTable::promote`]): each names the storage shape from then on, and the storage
-//! shape holds the plain one's write, dirty where it was. A refused copy or retarget leaves both
+//! shape holds the plain one's write, dirty where it was. The plain image goes once no texture
+//! made over it before the promotion lives: each such texture's view keeps the plain image's
+//! memory for its own life, as a read of its texture another thread began before the retarget
+//! may still use it (`reims_vgpu_vulkan::rt_platform::texture`'s "Retargets"). Till then the
+//! storage shape holds the image and counts its bytes with its own, so the caches' bytes fall
+//! as it goes: at the next begin that uses the cache, or with the storage shape
+//! ([`ShapeTable::let_go_of_held`]). A refused copy or retarget leaves both
 //! shapes, counted ([`PROMOTIONS_REFUSED`]). While the process records
 //! (`reims_vgpu_vulkan::recorder`), whose stream holds no retarget, none is asked: the two shapes
 //! stay, rule 1 keeping them current in the stream as it does without promotions, counted
@@ -700,6 +706,10 @@ pub(crate) struct ShapeCounts {
     pub(crate) promotions_refused: u64,
     pub(crate) promotions_unrecorded: u64,
     pub(crate) promoted_at_make: u64,
+    /// The plain images promoted that went once no texture made over them before their
+    /// promotion lived, and their bytes (the module doc, "Promotion").
+    pub(crate) promoted_let_go: u64,
+    pub(crate) promoted_let_go_bytes: u64,
     /// Textures over a plain shape in a format neither the shape's nor its sRGB sibling, which
     /// took the storage shape of their extent ([`FORMAT_STORAGE`]).
     pub(crate) format_storage: u64,
@@ -783,6 +793,9 @@ pub(crate) struct Shape<T> {
     /// The identities of the plain shapes promoted into it, whose references are its own
     /// ([`ShapeTable::promote`]).
     took: Vec<Arc<Tag>>,
+    /// The images of the plain shapes promoted into it that a texture made over them before
+    /// their promotion may still keep, whose bytes `bytes` counts (the module doc, "Promotion").
+    held: Vec<HeldImage<T>>,
     /// Written since it was last copied into the buffer (rule 3).
     pub(crate) dirty: bool,
     /// Owes a fill from the buffer before anything reads it (a new shape, rule 2; or the buffer
@@ -807,7 +820,22 @@ pub(crate) struct Shape<T> {
     used: u64,
 }
 
+/// A plain shape's image promoted into a storage shape, held while a texture made over the plain
+/// shape before the promotion lives (the module doc, "Promotion"): its bytes, and the plain
+/// shape's identity, whose references are those textures'.
+pub(crate) struct HeldImage<T> {
+    image: T,
+    bytes: u64,
+    tag: Arc<Tag>,
+}
+
 impl<T> Shape<T> {
+    /// Its image, and the plain images promoted into it that it holds (the module doc,
+    /// "Promotion"): what goes with it.
+    pub(crate) fn into_images(self) -> impl Iterator<Item = T> {
+        std::iter::once(self.image).chain(self.held.into_iter().map(|held| held.image))
+    }
+
     /// How many guest textures reference it, those of the plain shapes promoted into it among
     /// them.
     pub(crate) fn references(&self) -> usize {
@@ -935,9 +963,10 @@ impl<T> ShapeTable<T> {
     /// module doc, "Promotion"), its views made the storage image's and, where `copied`, its
     /// image copied into the storage one's: the storage shape takes its references, so each
     /// names the storage shape from now on, and its write: dirty where it is, and owing no fill
-    /// where `copied`. The plain shape, taken out, for the caller to let its image go; `None`
-    /// where the table holds either not.
-    pub(crate) fn promote(&mut self, plain: u64, storage: u64, copied: bool) -> Option<Shape<T>> {
+    /// where `copied`. The plain shape's image the storage shape holds, its bytes counted with
+    /// the storage shape's, until no texture made over it before now references it
+    /// ([`Self::let_go_of_held`]). Its bytes; `None` where the table holds either not.
+    pub(crate) fn promote(&mut self, plain: u64, storage: u64, copied: bool) -> Option<u64> {
         let at = self.shapes.iter().position(|s| s.id() == plain)?;
         if !self.shapes.iter().any(|s| s.id() == storage) {
             return None;
@@ -952,7 +981,33 @@ impl<T> ShapeTable<T> {
         gone.tag.into.store(storage, Ordering::Release);
         into.took.push(Arc::clone(&gone.tag));
         into.took.extend(gone.took.iter().cloned());
-        Some(gone)
+        into.bytes += gone.bytes;
+        into.held.push(HeldImage {
+            image: gone.image,
+            bytes: gone.bytes,
+            tag: gone.tag,
+        });
+        into.held.extend(gone.held);
+        Some(gone.bytes)
+    }
+
+    /// The plain images its shapes hold since their promotion that no texture made over them
+    /// before it references any more, taken out with their bytes, which leave their storage
+    /// shapes' (the module doc, "Promotion"). A plain shape's references only fall: none is made
+    /// of a shape no texture references.
+    pub(crate) fn let_go_of_held(&mut self) -> Vec<(T, u64)> {
+        let mut gone = Vec::new();
+        for shape in self.shapes.iter_mut().filter(|s| !s.held.is_empty()) {
+            let (going, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut shape.held)
+                .into_iter()
+                .partition(|held| held.tag.refs.load(Ordering::Acquire) == 0);
+            shape.held = kept;
+            for held in going {
+                shape.bytes = shape.bytes.saturating_sub(held.bytes);
+                gone.push((held.image, held.bytes));
+            }
+        }
+        gone
     }
 
     /// Adds the shape of `key`, its image `image`, owing a fill from the buffer where `owed`,
@@ -984,6 +1039,7 @@ impl<T> ShapeTable<T> {
             bytes: key.bytes(),
             tag,
             took: Vec::new(),
+            held: Vec::new(),
             dirty: false,
             owed,
             video: false,
@@ -1793,8 +1849,10 @@ mod tests {
     /// A promotion moves a plain shape's references and write into the storage shape of its
     /// extent: each reference names the storage shape from then on and counts among its
     /// references, the storage shape is dirty where the plain one was and owes no fill where the
-    /// plain one's image was copied into it, and the plain shape goes. A plane shape, and a plain
-    /// shape of another extent, is not promotable
+    /// plain one's image was copied into it, and the plain shape goes. The storage shape holds
+    /// the plain image, its bytes counted with its own, until the plain shape's last reference
+    /// goes, then gives it up. A plane shape, and a plain shape of another extent, is not
+    /// promotable
     #[test]
     fn a_promotion_moves_a_plain_shapes_references_and_write_into_the_storage_shape() {
         let mut table: ShapeTable<u32> = ShapeTable::default();
@@ -1823,10 +1881,9 @@ mod tests {
         );
         assert_eq!(table.promoting(plain_id, storage_id), Some((&1, &3, true)));
 
-        let gone = table
-            .promote(plain_id, storage_id, true)
-            .expect("both held");
-        assert_eq!(gone.image, 1);
+        let bytes = plain_key.bytes();
+        let held = table.promote(plain_id, storage_id, true);
+        assert_eq!(held, Some(bytes), "its image held");
         assert_eq!(
             plain.id(),
             storage_id,
@@ -1835,9 +1892,26 @@ mod tests {
         let into = table.iter().find(|s| s.id() == storage_id).unwrap();
         assert_eq!((into.dirty, into.owed, into.references()), (true, false, 2));
         assert!(into.promoted());
+        assert_eq!(
+            into.bytes,
+            2 * bytes,
+            "the plain image's bytes counted with it"
+        );
+        assert!(table.let_go_of_held().is_empty(), "its texture lives");
+        let later = plain.clone_ref();
         drop(plain);
+        assert!(table.let_go_of_held().is_empty(), "a reference lives");
+        drop(later);
         let into = table.iter().find(|s| s.id() == storage_id).unwrap();
         assert_eq!(into.references(), 1);
+        assert_eq!(
+            table.let_go_of_held(),
+            [(1, bytes)],
+            "its last reference gone"
+        );
+        let into = table.iter().find(|s| s.id() == storage_id).unwrap();
+        assert_eq!(into.bytes, bytes);
+        assert!(into.promoted(), "its references still name it");
         assert_eq!(table.iter().count(), 2);
         assert_eq!(table.promotable(&key(32, 4)), None, "promoted once");
         drop((other, storage));

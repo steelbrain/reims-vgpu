@@ -2458,12 +2458,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                      all and {} ms at the longest; {} begins waited for its users on the CPU ({} \
                      us in all, {} us at the longest, {} past the wait), {} refused, {} not asked \
                      while the process records; {} plain textures given a promoted extent's \
-                     storage shape at their make",
+                     storage shape at their make; {} plain images let go of once no texture made \
+                     over them before their promotion lived ({} MiB)",
                     sh.promotions, sh.promotion_bytes >> 20, sh.promotions_owed,
                     sh.promotion_owed_ns / 1_000_000, sh.promotion_owed_most_ns / 1_000_000,
                     sh.promotion_waits, sh.promotion_wait_ns / 1_000,
                     sh.promotion_wait_most_ns / 1_000, sh.promotion_waits_over,
-                    sh.promotions_refused, sh.promotions_unrecorded, sh.promoted_at_make
+                    sh.promotions_refused, sh.promotions_unrecorded, sh.promoted_at_make,
+                    sh.promoted_let_go, sh.promoted_let_go_bytes >> 20
                 );
             }
             if let Some(line) = surface_cache::planes_line(&sh) {
