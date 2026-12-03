@@ -23,7 +23,8 @@
 //! group decodes, is never carried out. A quarter of its streams are seeded (`seeded_stream`): an
 //! encoder of a seeded group whose ops are each well-formed over `setup`'s objects, which the
 //! decoder carries out, as fuzzed ones rarely all are. It prints, by op tag, how many ops were in
-//! buffers carried out, and fails where an op of a seeded group never was. The answer target checks
+//! buffers carried out. Before its cases it sends each op of a seeded group in a seeded stream of
+//! its own (`seeded_stream_of`), and fails where one is not carried out. The answer target checks
 //! that a command buffer answered on a doorbell's thread is carried out as one its queue's thread
 //! takes unanswered: the same platform calls in the same order, so the same commits, and the same
 //! outcomes and records, in the same order.
@@ -3282,6 +3283,20 @@ fn seeded_blit(rng: &mut Rng, tag: u16) -> Vec<u8> {
 /// two streams starts with an `UPLOADS_WRITTEN` ([`seeded_uploads`]), before its encoder, as the
 /// bundle puts it.
 fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
+    // A group as often as it has ops, so each op is seeded in about as many streams as any
+    // other; a video op five times as often, as its stream holds it alone, where another
+    // group's holds four and a half of its ops on average.
+    let tags: Vec<u16> = (SEEDED_GROUPS.into_iter().flat_map(seeded_tags))
+        .flat_map(|tag| std::iter::repeat_n(tag, if tag >> 12 == 4 { 5 } else { 1 }))
+        .collect();
+    let drawn = tags[rng.below(tags.len() as u64) as usize];
+    seeded_stream_of(rng, drawn, false)
+}
+
+/// [`seeded_stream`]'s stream for op `drawn` of [`SEEDED_GROUPS`]: an encoder of its group, a
+/// video one of its codec and direction. Where `holds`, it starts with an `UPLOADS_WRITTEN`, and
+/// past the pipeline's op holds `drawn` alone.
+fn seeded_stream_of(rng: &mut Rng, drawn: u16, holds: bool) -> Vec<u8> {
     use reims_vgpu_graphics::ops::compute::RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE;
     use reims_vgpu_graphics::ops::render::RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE;
     let exact = |tag: u16, mut body: Vec<u8>| {
@@ -3291,13 +3306,6 @@ fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
         v.extend_from_slice(&body);
         v
     };
-    // A group as often as it has ops, so each op is seeded in about as many streams as any
-    // other; a video op five times as often, as its stream holds it alone, where another
-    // group's holds four and a half of its ops on average.
-    let tags: Vec<u16> = (SEEDED_GROUPS.into_iter().flat_map(seeded_tags))
-        .flat_map(|tag| std::iter::repeat_n(tag, if tag >> 12 == 4 { 5 } else { 1 }))
-        .collect();
-    let drawn = tags[rng.below(tags.len() as u64) as usize];
     let group = drawn >> 12;
     let (begin, body, first) = match group {
         1 => {
@@ -3326,12 +3334,15 @@ fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
         }
     };
     let mut ops = Vec::new();
-    if rng.one_in(2) {
+    if holds || rng.one_in(2) {
         ops.extend(exact(RGFX_OP_UPLOADS_WRITTEN, seeded_uploads(rng)));
     }
     ops.extend(exact(begin, body));
     if let Some(tag) = first {
         ops.extend(exact(tag, seeded_op(rng, tag)));
+    }
+    if holds {
+        ops.extend(exact(drawn, seeded_op(rng, drawn)));
     }
     // A video encoder's ops are all of its session's codec and direction: the drawn op's.
     let tags = if group == 4 {
@@ -3339,7 +3350,8 @@ fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
     } else {
         seeded_tags(group)
     };
-    for _ in 0..1 + rng.below(8) {
+    let more = if holds { 0 } else { 1 + rng.below(8) };
+    for _ in 0..more {
         let tag = tags[rng.below(tags.len() as u64) as usize];
         let body = seeded_op(rng, tag);
         ops.extend(exact(tag, body));
@@ -3459,6 +3471,19 @@ fn command_buffer_on(rng: &mut Rng, queue: u64, seqno: u64, cb_obj_id: u64, ops:
     } else {
         ops.len() as u64
     };
+    let queue = if rng.one_in(16) { word(rng) } else { queue };
+    command_buffer_as(queue, seqno, cb_obj_id, op_bytes, ops)
+}
+
+/// A `COMMAND_BUFFER` on queue `queue_obj_id`, at `seqno` on its ring, of command buffer
+/// `cb_obj_id`, its `op_bytes` given, carrying `ops`.
+fn command_buffer_as(
+    queue_obj_id: u64,
+    seqno: u64,
+    cb_obj_id: u64,
+    op_bytes: u64,
+    ops: &[u8],
+) -> Vec<u8> {
     let m = RgfxCommandBuffer {
         header: RgfxMsgHeader {
             seqno,
@@ -3467,7 +3492,7 @@ fn command_buffer_on(rng: &mut Rng, queue: u64, seqno: u64, cb_obj_id: u64, ops:
                 RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
             )
         },
-        queue_obj_id: if rng.one_in(16) { word(rng) } else { queue },
+        queue_obj_id,
         cb_obj_id,
         op_bytes,
     };
@@ -3635,10 +3660,34 @@ const COMMAND_BUFFER_CASES: u64 = 768;
 
 /// Every command buffer a context sends is answered with a result, none panicking: one carried
 /// out gets exactly one completion from the decoder, and one not carried out none, which the
-/// device then posts; and a stream holding an op no group decodes is not carried out
+/// device then posts; a stream holding an op no group decodes is not carried out; and each op the
+/// streams seed is carried out, in a stream of its group as the guest sends it
 #[test]
 fn no_command_buffer_ends_the_host_or_goes_unanswered() {
     let (seed, cases) = run("command buffers", COMMAND_BUFFER_CASES);
+    // Each seeded op, at any seed and any number of cases: in a stream of its group that holds it
+    // and an `UPLOADS_WRITTEN` ([`seeded_stream_of`]), the one buffer of a setup of its own, its
+    // message as the guest sends it.
+    let mut rng = Rng(mix(!seed));
+    for tag in SEEDED_GROUPS.into_iter().flat_map(seeded_tags) {
+        let (p, mut dec, seen) = setup();
+        let device = p.device();
+        let ops = seeded_stream_of(&mut rng, tag, true);
+        let m = command_buffer_as(1, 0, OBJECTS + 1, ops.len() as u64, &ops);
+        let outcome = refusing(|| dec.decode(&device, &m));
+        let completes = (seen.lock().iter())
+            .filter(|&&(kind, cb)| kind == "complete" && cb == OBJECTS + 1)
+            .count();
+        let name = (named_tags().iter())
+            .find(|&&(t, _)| t == tag)
+            .map_or("", |&(_, name)| name);
+        assert!(
+            matches!(outcome, Ok(Ok(()))) && completes == 1,
+            "the seeded op {tag:#06x} ({name}), in a stream of its group, was decoded {outcome:?} \
+             and completed {completes} times (RGFX_FUZZ_SEED's mix {seed:#x}): {}",
+            hex(&m)
+        );
+    }
     let mut carried = 0;
     let mut outcomes = Outcomes::default();
     // By op tag: the ops in buffers carried out, and in every buffer whose stream frames.
@@ -3721,26 +3770,12 @@ fn no_command_buffer_ends_the_host_or_goes_unanswered() {
         "command buffers' ops, by tag (in buffers carried out/in all): {}",
         counts.join(", ")
     );
-    // The generator reaches the walk's end often enough to check its answers, and, in a run of
-    // the default's cases or more, carries out each op it seeds: a seeded op lies in about one
-    // buffer in a hundred, which a run of fewer cases may miss by chance.
+    // The generator reaches the walk's end often enough to check its answers.
     if cases.end - cases.start > 100 {
         assert!(
             carried > 0,
             "no command buffer of {} cases was carried out",
             cases.end
-        );
-    }
-    if cases.end - cases.start >= COMMAND_BUFFER_CASES {
-        let unmade: Vec<String> = (SEEDED_GROUPS.iter())
-            .flat_map(|&group| seeded_tags(group))
-            .chain([RGFX_OP_UPLOADS_WRITTEN])
-            .filter(|tag| ops_seen.get(tag).is_none_or(|[in_done, _]| *in_done == 0))
-            .map(|tag| format!("{tag:#06x}"))
-            .collect();
-        assert!(
-            unmade.is_empty(),
-            "seeded ops the command buffers never carried out: {unmade:?}"
         );
     }
 }
