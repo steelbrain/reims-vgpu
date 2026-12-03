@@ -146,9 +146,9 @@ host (measured 2026-11-16).
 ### VideoToolbox's paravirtual path on x86-64 guests
 
 x86-64 macOS 26's VideoToolbox carries the same paravirtual support as arm64's
-(`VideoToolboxParavirtualizationSupport` in its dyld shared cache, which looks for
-`AppleVideoToolboxParavirtualizationDriver`), though its kernel collections carry no code of
-Apple's kext of that class. The x86-64 kext carries the service too, as the arm64e kext does,
+(`VideoToolboxParavirtualizationSupport`, which looks for
+`AppleVideoToolboxParavirtualizationDriver`), though x86-64 macOS ships no kext of
+Apple's of that class. The x86-64 kext carries the service too, as the arm64e kext does,
 above, from macOS 14 (`rgfxVtServesRelease`): it takes `RGFX_FEATURE_VT_MESSAGES` and
 `RGFX_FEATURE_VT_RING`, and a VT_MESSAGE's VT_STATUS answers its waiter. But the host lists an
 x86-64 guest no paravirtual decoder or encoder (`vt_lists` in `graphics.rs`), so the device offers
@@ -207,7 +207,7 @@ up to 8192x4352`, radeonsi's on the RX 7900 XTX). The
 decoder list names `av01` with profile 0 at level 19, AV1's 6.3, the top level Apple's own AV1
 decoder lists (`VTCopyAV1DecoderCapabilitiesDictionary` on an M3 Max, macOS 27.0.1, measured
 2026-11-27: `VTMaxDecodeLevel` 19 for profiles 0, 1 and 2). The device's caps list no AV1, as
-the x86-64 guest's video driver, AppleGVA, decodes none (its strings name no AV1), so AV1's
+the x86-64 guest's video driver, AppleGVA, decodes none, so AV1's
 number among an arm's codecs, `HOST_VIDEO_CODEC_AV1` (`graphics/av1.rs`), is the host's own
 and reaches no guest: the wire, the caps and the option ROM are unchanged, and the host offers
 an x86-64 guest no AV1 decoder. The route serves arm64 macOS 14.6.1 as it does 26.6.2: on an

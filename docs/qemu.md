@@ -1758,8 +1758,8 @@ device's CoreAudio properties, read in the guest (2026-11-24, job
 `m3-max-73621`), are a device latency of 0 frames, a stream latency of 0, a
 safety offset of 100 frames (2.08 ms at 48 kHz) and an IO buffer of 512
 frames. Apple's HAL plug-in for the device (`AppleVirtIOSound.driver`) sets
-both safety offsets to 100 frames and no latency at all (read from its
-x86-64 code). virtio-snd gives the guest one latency figure,
+both safety offsets to 100 frames and no latency at all.
+virtio-snd gives the guest one latency figure,
 `virtio_snd_pcm_status.latency_bytes` in each completion: the bytes queued
 in the device and not yet taken by the mixing engine, 0 for at least 99% of
 the periods. `virtio_snd_pcm_info` has no latency field. So a player that
@@ -2045,9 +2045,8 @@ whose sink is the dummy `auto_null` (homelab-um790's Radeon 780M,
   on the usb-tablet at its Allow button).
 - A host with no source (um870, ms01) runs no capture cycles.
 
-Why, read from the code of AppleVirtIOSound's HAL plug-in (the x86_64
-slice of macOS 27.0.1's `AppleVirtIOSound.driver`, disassembled for this
-and not committed): the plug-in makes one Core Audio device of each
+Why: AppleVirtIOSound's HAL plug-in (`AppleVirtIOSound.driver`, macOS
+27.0.1) makes one Core Audio device of each
 virtio-snd device, with all of its streams, and starts them together. It
 posts an input stream's receive buffers at the stream's start (four) and
 again at each one's completion while its ring buffer has room, and a
@@ -2104,9 +2103,8 @@ available`), vendor/qemu 1422502b with the stream traces of 87729d88,
   the output device alone, its stream with nothing posted at each stop, and
   the daemon lived (m3-max-25414).
 
-Why, read from the code of 11.7.11's AppleVirtIOSound HAL plug-in (74.120.4)
-and of its `AppleVirtIO` kext (both disassembled for this and not
-committed): each receive buffer's completion block holds a pointer to the
+Why, in 11.7.11's AppleVirtIOSound HAL plug-in (74.120.4) and its
+`AppleVirtIO` kext: each receive buffer's completion block holds a pointer to the
 input stream's ring. The plug-in's `stopStream` frees an input ring at once,
 because the ring counts data in flight only for output, and then sends STOP
 and RELEASE. The kext completes every stream message as a success, passing
@@ -2860,8 +2858,7 @@ syndrome (ISV=0), and the redistributor is KVM's in-kernel vGIC, so neither
 KVM nor QEMU's ISV=0 emulator completes it: the guest takes an external
 abort and panics early in its boot. The patch writes the same values to the
 same two registers with two plain stores; `x8` keeps its value rather than
-growing by 128, and the next instruction overwrites it (**read**, in the
-kernelcaches below).
+growing by 128, and the next instruction overwrites it.
 Those four instructions are in `com.apple.kernel`'s `__TEXT_EXEC` once in
 each VirtualMac2,1 kernelcache of macOS 13.6, 14.0, 14.6.1, 15.0, 15.6.1,
 26.0, 26.6.2, 27.0.1 and 27.2.1 (**measured**, 2026-11-23), so the patch
@@ -3011,8 +3008,8 @@ its blocks there as the pool grows.
 `vmapple` gives a guest no Neural Engine. Virtualization.framework gives
 its macOS guests a virtio one: the guest's AppleNeuralEngine sends compile,
 load and evaluate requests to the host through
-`AppleVirtIONeuralEngineDevice.kext` (`_ANEVirtualClient`, read from
-AppleNeuralEngine's strings in macOS 27.0.1, which ships the kext), and the
+`AppleVirtIONeuralEngineDevice.kext` (`_ANEVirtualClient`; macOS
+27.0.1 ships the kext), and the
 host's Neural Engine runs the models. `vendor/qemu` has no such device. A
 host with no Neural Engine would have to run the guest's models itself.
 
@@ -3052,8 +3049,8 @@ stream alone and one with an input stream alone. They follow the GPU, at the
 slots QEMU picks, and there is no HDA, since Ambrosia plays no boot chime.
 arm64 macOS's `AppleVirtIO` kext has `AppleVirtIOSound`, matching virtio
 device type 0x19 (`IOVirtIOPrimaryMatch` `0x00191af4`), and its
-`AppleVirtIOPCITransport` matches every `0x1af4` PCI device (**read**, from
-the VirtualMac2,1 kernelcaches of 14.0 and 27.2.1).
+`AppleVirtIOPCITransport` matches every `0x1af4` PCI device (on 14.0 and
+27.2.1).
 
 macOS 27's virtio PCI transport never starts a device whose capability list
 runs from high offsets to low, as QEMU links it, so on `vmapple` the

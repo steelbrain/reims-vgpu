@@ -47,7 +47,7 @@ host; one that passes run again alone is not a failure.
 
 A claim about Metal, a driver or the hardware is tagged:
 - **measured**: run, and the text says how, on which host and OS;
-- **read**: from the code, ours or a driver's;
+- **read**: from the code, ours or an open-source driver's, or what a public header or SDK states;
 - **cited**: from an external source, named where it is used;
 - **unknown**: not established.
 

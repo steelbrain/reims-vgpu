@@ -1930,7 +1930,7 @@ m3-max-21029, the AMD and the Intel, macOS 26.7.1).
 | a queue's add and remove of sets, twice, of one never added, of none, then its command buffers | taken; they complete |
 | a command buffer's use of sets, twice, of an empty set, of a set of uncommitted adds, after its commit | taken; it completes |
 | `useResidencySet:`, `useResidencySets:count:` on a render, compute and blit encoder | answered; a set and nil taken on the render and compute encoders, which complete |
-| a `CAMetalLayer`'s `residencySet` | a set of the device, empty, then holding the texture of each drawable `nextDrawable` answers; QuartzCore sends it `addAllocation:`, `removeAllocation:` and `commit` alone (its commits send `allocatedSize`, `setCurrentGeneration:` and `setExpiredGeneration:`, from IOGPU). QuartzCore makes it when the layer's device is set, labelled "CAMetalLayer.residencySet", and only for a device that answers `supportsFamily:` of Apple6 YES *(read from code: QuartzCore, macOS 27.0.1)* |
+| a `CAMetalLayer`'s `residencySet` | a set of the device, empty, then holding the texture of each drawable `nextDrawable` answers; QuartzCore sends it `addAllocation:`, `removeAllocation:` and `commit` alone (its commits send `allocatedSize`, `setCurrentGeneration:` and `setExpiredGeneration:`, from IOGPU). QuartzCore makes it when the layer's device is set, labelled "CAMetalLayer.residencySet", and only for a device that answers `supportsFamily:` of Apple6 YES *(unmeasured: QuartzCore, macOS 27.0.1)* |
 | a nil allocation added or removed, alone or in a list | ends the process (SIGSEGV) |
 | `containsAllocation:` of nil | NO |
 | an allocation of no device (an NSObject adopting `MTLAllocation`) | taken, counted and listed, 0 bytes; the commit ends the process (SIGSEGV) in one run of two |
@@ -2439,7 +2439,7 @@ MTLAssetUpgraderD prints for them: the archive reader's 0 Invalid, 1 Legacy, 2 C
 
 Every Mac answers an object, and no Mac answers nil *(class 3)*. Its values are each GPU's own
 compiler target and versions: an answer that describes the device, which is the device's own and
-not a pick between the Macs'. What it is read for (read from macOS 27's Metal and MTLAssetUpgraderD):
+not a pick between the Macs'. What it is read for (macOS 27's Metal and MTLAssetUpgraderD):
 - Metal's loader (`+[MTLLoader sliceIDForDevice:legacyDriverVersion:airntDriverVersion:]`) makes
   the slice it looks for in a binary archive or a dynamic library of `cpuType` and `subType`, and
   ends the process where the answer is nil. MTLAssetUpgraderD, told of an app installed, asks
@@ -2550,10 +2550,10 @@ references or not. Times are ms from the commit, medians of 5 runs; a kernel ran
 So the call writes a command into the buffer's stream for the kernel, which sets the shared event
 as its queue's submission reaches it: in the stream's order, behind every wait before it on the
 queue, the buffer's own and an earlier buffer's, and ahead of the buffer's GPU work, its
-scheduling and any wait after it (read from code: macOS 27.0.1's IOGPU, which reserves a kernel
+scheduling and any wait after it (macOS 27.0.1's IOGPU reserves a kernel
 command for it in the buffer's storage, where a wait is one too).
 
-Who sends it (read from code, macOS 27.0.1's shared cache): MPSGraph, from one place,
+Who sends it (macOS 27.0.1): MPSGraph, from one place,
 `GPU::ANERegionCallOpHandler::encodeAsynchronousWithSharedEvents`, the op that runs a graph's
 region on the Neural Engine, with no `respondsToSelector:` check. An arm64 guest has no Neural
 Engine (docs/qemu.md, "arm64 guests: the Neural Engine"), so no recorded run reached it. CMImaging

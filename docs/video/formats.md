@@ -140,14 +140,14 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
     e6a0ceb632 and bd2a54f3f0.
   - **On x86-64 guests**, VideoToolbox's JPEG decoder and encoder are the same two plug-ins as on
     arm64 (`JPEGVideoDecoder` and `JPEGVideoEncoder`, built for x86_64 and arm64e). They load only
-    where the registry holds `AppleJPEGNumCores`, and they need no `IOGVA` key. The shared cache's
-    other hardware JPEG paths, ImageIO's `AppleJPEGReadPlugin` and `VPA_HWJPEG_*`, name
+    where the registry holds `AppleJPEGNumCores`, and they need no `IOGVA` key. macOS's
+    other hardware JPEG paths, ImageIO's `AppleJPEGReadPlugin` and `VPA_HWJPEG_*`, use
     `AppleJPEGDriver`. On an Intel MacBook Pro of 2019 running macOS 26.7.1, the registry has no
     `AppleJPEGDriver` service and no `IOGVA` key for JPEG, so a real Intel Mac also decodes JPEG in
-    software. The one user of AppleGVA's JPEG decoder that the read found is a USB camera's MJPEG
+    software. The only user of AppleGVA's JPEG decoder known here is a USB camera's MJPEG
     decode (`UVCFrameProcessorMJPEGDecodeGVA`), which first asks `AVFJPG_GetJPEGDecodeAvailability`.
-    No route here brings a camera to a guest. Evidence: the read of that Mac's plug-ins, registry
-    and shared cache in potluck job m3-max-78260, read only and not run in a guest.
+    No route here brings a camera to a guest. Evidence: that Mac's registry,
+    in potluck job m3-max-78260.
 - **F7. AV1 beyond 4:2:0 at 8 and 10 bits.** The guest's AV1 decoder takes 4:2:0 at 8 and 10
   bits. A 12-bit picture would lose two bits on its way to the guest, and macOS in a VM has no AV1
   decoder of its own ([known-issues.md](../known-issues.md)).

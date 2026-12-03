@@ -1626,7 +1626,7 @@ Stages:
       (`guest/kext/src/RgfxAccelerator.cpp`, `nameProviderForVideo`).
     - **macOS 11 keeps small H.264 pictures off the hardware.** AppleGVA's
       H.264 decoder on 11 declines a picture of at most 480×320 pixels
-      (153,600) where the session plays video (read from AppleGVA's code,
+      (153,600) where the session plays video (AppleGVA
       108.7.2). Its session create fails with
       −12913 (`kVTVideoDecoderNotAvailableNowErr`), which
       `VTIsHardwareDecodeSupported` still counts as supported. AppleGVA logs
@@ -1875,7 +1875,7 @@ Stages:
       command fails: a schedule that answers 5 reaches the client as
       `kVTVideoDecoderMalfunctionErr` (-12911). It takes every query of a
       decode for its completion, reading neither its status nor its error
-      word (read from AppleGVA's code on macOS 26.7.1), and a detail word, a
+      word (macOS 26.7.1), and a detail word, a
       failed query call, and the statuses 0 and 3 alike deliver the picture
       as decoded (measured on the guest with the RTX 5080). So a command the
       driver cannot resolve or send (no output surface, refused parameter
@@ -1889,7 +1889,7 @@ Stages:
       a failed schedule nor any query answer tried, and a picture whose
       schedule failed is not decoded at all (measured on the guest with the
       RTX 5080, 2026-11-07); its pipelines schedule their commands one at a
-      time and keep no decode's result (read from its code). So an H.264
+      time and keep no decode's result. So an H.264
       schedule waits for no verdict, and an H.264 picture the host fails
       reaches the client as decoded ([D25](../video/bugs.md)). What the
       driver can tell before a picture, the coded size AppleGVA gives each
@@ -1942,8 +1942,8 @@ Stages:
     for its decoders and encoders, and registers each one the host lists as
     `paravirtualized:<ID>`, hardware-accelerated; its own
     `ParavirtualizedVideoDecoder` and `ParavirtualizedVideoEncoder` then run
-    each session as messages to the host (read from VideoToolbox and the
-    support framework, macOS 27.0.1 arm64e). Apple's VMs carry those
+    each session as messages to the host (macOS 27.0.1
+    on arm64). Apple's VMs carry those
     messages over a virtio device of their own; ours carry them over the
     device's rings, and `reims_vgpu_video::paravirt` reads and writes them
     on the host.
@@ -1964,8 +1964,8 @@ Stages:
       framebuffer publishes a service of that class (`RgfxVtService.hpp`),
       whose user client answers
       the framework's five selectors as Apple's kext of that class does
-      (read from `AppleVideoToolboxParavirtualization.kext` 15.0.0, the
-      macOS 27.2.1 arm64e VM kernel collection): 0 sizes the message buffer
+      (`AppleVideoToolboxParavirtualization.kext` 15.0.0, in
+      macOS 27.2.1's arm64e VMs): 0 sizes the message buffer
       (at most 10 MiB) and answers its capacity and the user addresses of
       the buffer and of the host-message queue, an IOSharedDataQueue the
       kext maps into the process; 1 and 2 register and deregister a 16-byte
@@ -3284,7 +3284,7 @@ The kext knows WindowServer's client by two tests at its open: the opening
 process is named `WindowServer`, and it holds the entitlement
 `com.apple.private.graphics-restart-no-kill`
 (`IOUserClient::copyClientEntitlement`). WindowServer holds that entitlement on
-macOS 26.7.1 and 27, read from its signature (`com.apple.WindowServer`,
+macOS 26.7.1 and 27 (`com.apple.WindowServer`,
 a platform binary). With SIP on, AMFI refuses any `com.apple.private`
 entitlement to a binary Apple did not sign. So a process that only takes
 WindowServer's name fails the second test. The direct tests, the process's
@@ -3857,7 +3857,7 @@ published size (measured): it runs at 1x on a 1x screen and HiDPI above 1x
 at every size. x86-64 macOS starts a display HiDPI on a default mode of at
 least 3840 × 2160, from 3800 pixels wide where its EDID is 32 inches across
 or more, and, where the display is built in, on a default mode of at least
-2048 × 1536 at more than 160 pixels per inch (read from macOS 26.7.2's
+2048 × 1536 at more than 160 pixels per inch (macOS 26.7.2's
 CoreDisplay). The x86-64 framebuffer says its display is built in
 (`kIOConnectionBuiltIn`, as a Mac's own panel is), and its EDID is at most
 20 inches across, so on a screen at 1.5x or more (above 160 pixels per inch)
@@ -4532,8 +4532,8 @@ The device control (`RgfxDeviceControl`, the AGDC) lists every display's
 framebuffer in its attribute 0x980 and answers 0x925, 0x711 and 0x986 for each
 display by its index (`RgfxAgdcDisplays.hpp`): IOPresentment builds a
 framebuffer's display pipe only where 0x980 lists it, and CoreDisplay shows
-nothing on a framebuffer without one (read from macOS 26.7.1's IOPresentment,
-`ioPresentmentPopulateIOFramebufferEntries`; measured on 26.7.2: with display 0
+nothing on a framebuffer without one (macOS 26.7.1;
+measured on 26.7.2: with display 0
 alone listed, display 1 stayed black, WindowServer logging "Unable to find
 display pipe for IOFB service"). With one display the control answers as it did
 before (`tests/agdc_displays_test.cpp`). Each display pipe client works on the
@@ -4575,12 +4575,12 @@ takes before it asks for the next (`dfr`, `AppleTV` and `external`) waits until
 the next display's service has matched, so it is in the process's batch by
 the time the process asks for it. The arm64e class overrides
 `copyProperty(const char *)` for it, the overload a process's property read
-asks first (read from 14.6.1's and 27.0.1's kernels). The kernel's own reads never wait, nor does a read of any
+asks first (14.6.1 and 27.0.1). The kernel's own reads never wait, nor does a read of any
 other key; the hold and the window together end well inside the process's 30
 seconds. The window opens only where heads started, at two displays or more.
 
 The window also keeps the displays' order. A process's notification hands it
-the services waiting for it last first (read from 27.0.1's kernel), and the
+the services waiting for it last first (27.0.1), and the
 first service a process takes is its main display, the one with the menu bar
 and the Dock, at the left. With both services waiting, an arm64 15.6.1 guest
 took display 1's first in one of two boots (m3-max-34945). So the release
@@ -4590,9 +4590,9 @@ deadline has passed. A process waiting for the services then finds them one
 at a time, in display order, and display 0 is its main display, as on x86-64.
 
 The window rests on the order in which WindowServer reads those keys: of each
-service it takes, before it asks for the next. That order was read from
-27.0.1's framework alone; 14.6.1's framework was not read (its guest has no
-disassembler), only its kernel's read path and WindowServer's log. A release
+service it takes, before it asks for the next. That order holds for
+27.0.1's framework; for 14.6.1's it is not established, beyond what
+WindowServer logs. A release
 whose framework reads none of the three keys before it asks for the next
 service gets nothing from the window: it can take fewer services than it
 counted nodes in its one batch, and then drives those displays and leaves the
@@ -4746,12 +4746,10 @@ it.
   bundle for every count), so it needs Ambrosia 0.1.3 or later.
 - A2, the arm64 services. How IOMobileFramebuffer.framework pairs the displays
   it counted with services, and what a second service of one kext needs for
-  WindowServer to drive it (its index, its UUID, its swaps and cursor): read
-  from macOS 14.6.1's and 27.0.1's framework (`iomfb_populate_all_display_infos`
-  and the service matching) and from how AppleParavirtGPU publishes a display
-  per port, kept local and never committed, then checked by a boot of arm64 14
-  with two displays under TCG. Read from 27.0.1 (the framework, and the kernel
-  collection's IOMobileGraphicsFamily and AppleParavirtGPU):
+  WindowServer to drive it (its index, its UUID, its swaps and cursor), on
+  macOS 14.6.1 and 27.0.1, beside how AppleParavirtGPU publishes a display
+  per port, checked by a boot of arm64 14
+  with two displays under TCG. On 27.0.1:
   - The framework pairs by count alone. It counts the children of `/arm-io`
     whose `device_type` is `display-subsystem` or `ext-display-subsystem`,
     with an AppleParavirtGPU's `DisplayPortCount` where a child's
@@ -4776,13 +4774,12 @@ it.
     index, its UUID from its own display's serial, its own swap queue and
     clients (the class's, per instance) and its own cursor plane, layer 1.
   On 14.6.1, IOMobileFramebufferLegacy's start ends with the same virtual
-  `registerService(0)` (read from its kernel collection), and WindowServer
+  `registerService(0)`, and WindowServer
   logs the same steps of the framework's wait: a populate thread that waits
   for as many framebuffers as it counted (`pthread_dependency_wait_np expect:
   1`) and runs its run loop "for 30 seconds" (a boot of arm64 14.6.1 at two
-  displays with display 0's node alone, potluck job m3-max-34581). The guest's
-  `dyld_info` has no disassembler there, so the framework's code itself was
-  read on 27.0.1 alone.
+  displays with display 0's node alone, potluck job m3-max-34581). What the
+  framework does beyond that log is established on 27.0.1 alone.
 - A3, the pointer on arm64: X1's question on an arm64 guest, found on mma64's
   first boot of arm64 14 with two displays, as X1 is. Measured on arm64 14.6.1
   under TCG with two displays, display 1 at (1920, 0) of the guest's
@@ -6952,8 +6949,8 @@ variants) holds back its queue's later buffers until each of those drawables
 reports its present scheduled, as Metal's queue does. Metal's base command
 buffer asks the drawable for that report (`addPresentScheduledHandler:`,
 CoreAnimation's), and its queue submits up to and including the presenting
-buffer, then waits for one report a present before it submits more (read from
-code, macOS 27). On the MBP16's AMD 5300M and Intel 630 (macOS 26.7.1), with a
+buffer, then waits for one report a present before it submits more (macOS
+27). On the MBP16's AMD 5300M and Intel 630 (macOS 26.7.1), with a
 drawable that reported 200 ms after its present, a buffer committed right
 behind the presenting one was scheduled and ran at 200.7 to 210.5 ms, against
 0.3 to 1.3 ms with an immediate report, and both commits returned in 0.03 ms.
@@ -6965,8 +6962,8 @@ unposted, as behind a buffer not yet committed, and the report posts them, on
 a thread of its own. A report that came first counts, so a drawable with no
 layer on screen, which CoreAnimation reports at once, holds nothing. A
 CAMetalDrawable reports once its layer's image queue has taken the present,
-which WindowServer paces (CoreAnimation's `layer_collectable_signal`, the
-layer's next drawable or flush, or after 1.1 s, read from code), so a GPU-bound
+which WindowServer paces (its collectable signal: the
+layer's next drawable or flush, or after 1.1 s), so a GPU-bound
 app's frames reach the GPU paced by what WindowServer takes. The report comes
 after the presenting buffer is scheduled, where its present is made, and the
 next frame waits for it. Metal schedules a buffer that waits for nothing within
@@ -7918,7 +7915,7 @@ accelerator that names an `IOGLBundleName`, and runs its kernels through the
 same renderer.
 
 **The renderer's settings.** The renderer picks a set of per-vendor settings
-for a device when it makes its first context, read from its code (macOS
+for a device when it makes its first context (macOS
 27.0.1, both slices): by the device's `vendorName`, "AMD" or "ATI" (AMD's
 settings only where the device's class is the one of AMD's older Metal driver,
 NVIDIA's otherwise), "NVIDIA" or "Intel"; for any other vendor by
@@ -7957,8 +7954,8 @@ that answers none ("Unknown GPU!!"). Among what the settings decide:
   other set.
 
 Apple7's settings and Apple5's are the same but for that point size: both
-answer each of the settings above as Apple's (read from the five settings
-records and the code that copies them, macOS 27.0.1's arm64e slice). So the
+answer each of the settings above as Apple's (macOS 27.0.1's arm64e
+slice). So the
 narrowest answers that give a device the Apple settings are a `vendorName`
 that holds none of "AMD", "ATI", "NVIDIA" and "Intel" and `supportsFamily:`
 of Apple5; "Apple" without Apple5 or Apple7 ends every process that makes a
@@ -8286,8 +8283,8 @@ guest, for window-backed and layer-backed `NSOpenGLView`s alike:
   composites the window from them (screen dumps show the frames). It opens
   no user client of the accelerator for the window.
 
-The rules are IOGPU's, read from IOGPUFamily's x86_64 code in the 26.7.1
-KDK: the mode and shape checks, the request bits a drawable's mode gives,
+The rules are IOGPU's, on macOS 26.7.1:
+the mode and shape checks, the request bits a drawable's mode gives,
 the eleven buffer slots and their formats, and when buffers are made again.
 Not served, each answering `kIOReturnUnsupported`:
 - surface modes of IOGPU's shared buffers (0x700000);
