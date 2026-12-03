@@ -4773,6 +4773,13 @@ impl<P: Platform> SurfaceCaches<P> {
             || !self.dirty_since(block).is_empty()
     }
 
+    /// Whether a command buffer's encodes, which read the block at `block` alone where
+    /// `encodes_alone`, read its cache's surface's planes with nothing written back first: every
+    /// write the buffer lacks is a plane's ([`exported`]'s "Encodes").
+    fn encodes_read_planes(&self, block: u64, encodes_alone: bool) -> bool {
+        encodes_alone && self.encode_reads_planes(block) && self.writes_back_planes_alone(block)
+    }
+
     /// Whether a guest texture over the block at `block`'s cache's buffer itself lives
     /// ([`SurfaceCache::unshaped_live`]).
     fn unshaped_live(&self, block: u64) -> bool {
@@ -4877,12 +4884,21 @@ impl<P: Platform> SurfaceCaches<P> {
     /// work may read it through. Where the buffer's video ops read or
     /// write the cache's buffer (`named`, [`Reach::named`]) and it lacks the pages, it takes them
     /// first, as a fill of the shapes makes it take them (the module doc, "Straight fills").
+    /// Where they read it by encodes alone (`encoded`, an encode names it, and the use writes
+    /// nothing) and the encodes read the cache's surface's planes, every write the buffer lacks
+    /// being a plane's, nothing is written back first ([`exported`]'s "Encodes").
     fn before_one(
         &mut self,
         device: &P::Device,
         cb: &P::CommandBuffer,
         u: &RgfxOpSurfaceUse,
-        (decoded, video, decodes, named): (Option<&[PagesPlane; 2]>, bool, bool, bool),
+        (decoded, video, decodes, named, encoded): (
+            Option<&[PagesPlane; 2]>,
+            bool,
+            bool,
+            bool,
+            bool,
+        ),
     ) -> (Option<Count>, RaiseResult<(bool, Option<u64>)>) {
         let block = u.block_offset;
         if let Some(planes) = decoded {
@@ -4922,7 +4938,9 @@ impl<P: Platform> SurfaceCaches<P> {
         } else if self.owes_shape_fill(block)
             || (video
                 && !self.decodes_into_surface(block, decoded)
-                && self.writes_back_first(block))
+                && self.writes_back_first(block)
+                && !self
+                    .encodes_read_planes(block, encoded && u.flags & RGFX_SURFACE_USE_WRITES == 0))
             || (self.unshaped_live(block) && self.writes_back_first(block))
             || takes_pages
         {
@@ -10499,7 +10517,8 @@ impl<P: Platform> Caches<P> {
             let decoded = decoded_of(u.block_offset);
             let video = reach.video && !reach.work;
             let named = named.contains(&u.block_offset);
-            let reaches = (decoded, video, reach.video, named);
+            let encoded = (reach.named.iter()).any(|&(b, encoded)| b == u.block_offset && encoded);
+            let reaches = (decoded, video, reach.video, named, encoded);
             // The fill the use makes or asks, if any, takes it ([`SurfaceCaches::asker`]).
             state.asker = asker.cloned();
             let (count, follows) = state.before_one(device, cb, u, reaches);

@@ -325,6 +325,7 @@ fn planes<'a>(
         pages: None,
         cache: None,
         rows_room: None,
+        image: None,
         #[cfg(unix)]
         surface: None,
         #[cfg(windows)]
@@ -1369,6 +1370,7 @@ fn a_staged_plane_copies_whole_or_by_rows() {
         host: None,
         pages: None,
         cache: None,
+        image: None,
         #[cfg(unix)]
         surface: None,
         #[cfg(windows)]

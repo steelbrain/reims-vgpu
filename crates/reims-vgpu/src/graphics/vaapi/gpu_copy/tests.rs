@@ -486,6 +486,7 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
                     host: None,
                     pages: None,
                     cache: None,
+                    image: None,
                     surface: None,
                 };
             let luma = output(luma_at, luma_bytes, width, (height, held));

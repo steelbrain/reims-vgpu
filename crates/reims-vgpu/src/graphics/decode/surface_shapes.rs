@@ -3983,11 +3983,72 @@ mod tests {
         }
     }
 
+    /// Texture `obj_id` over buffer 10 that shows plane `plane` of [`recording_planes`] whole as
+    /// a video encoder's source, its luma (`R8Unorm`) or its chroma (`RG8Unorm`), its message
+    /// carrying the surface's facts, as the guest's video driver's does: an encode through it
+    /// shows the plane whole (`video::whole_plane`). The rig's device describes every pixel format
+    /// with the plane's texel bytes from then on.
+    #[cfg(unix)]
+    fn encode_texture(r: &mut Rig, obj_id: u64, plane: u32) {
+        use super::super::surface_cache::tests::with_facts;
+        use reims_vgpu_graphics::wire::RgfxTextureFromIOSurface;
+        use reims_vgpu_vulkan::core::platform::types::PixelFormatInfo;
+        use zerocopy::{FromBytes as _, IntoBytes as _};
+        let texel = u64::from(plane + 1);
+        let info = PixelFormatInfo {
+            name: Some(["MTLPixelFormatR8Unorm", "MTLPixelFormatRG8Unorm"][plane as usize].into()),
+            block_bytes: texel,
+            block_width: 1,
+            block_height: 1,
+            block_depth: 1,
+            ..PixelFormatInfo::default()
+        };
+        r.p.script().clear();
+        (r.p.script()).always("MTLPixelFormatGetInfoForDevice()", Step::value(info));
+        let [luma, chroma] = recording_planes();
+        let laid = [luma, chroma][plane as usize];
+        let size = ((laid.row_bytes / texel) as u32, laid.rows as u32);
+        let bytes = surface_texture_as(obj_id, 10, [10, 30][plane as usize], size, (1, 0));
+        let mut m = RgfxTextureFromIOSurface::read_from_bytes(&bytes).unwrap();
+        m.offset = laid.offset;
+        m.bytes_per_row = laid.bytes_per_row;
+        m.plane = plane;
+        let surface = (luma.row_bytes as u32, luma.rows as u32);
+        let message = with_facts(
+            m.as_bytes().to_vec(),
+            surface,
+            (chroma.offset, chroma.bytes_per_row),
+        );
+        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+    }
+
+    /// The ids of the luma plane's image and the chroma's an encode of [`BLOCK`]'s planes reads
+    /// ([`super::super::surface_cache::Caches::encode_planes`]), and those of its op's planes,
+    /// through textures 31 and 32 ([`encode_texture`]), where it does; `None` each where it reads
+    /// the cache's buffer.
+    #[cfg(unix)]
+    fn encode_images(r: &Rig) -> (Option<[u64; 2]>, Option<[u64; 2]>) {
+        use reims_vgpu_vulkan::core::platform::Handle as _;
+        let asked = (r.dec.surface_caches.encode_planes(BLOCK)).map(|i| i.map(|t| t.id().0));
+        let (luma, chroma) = r.dec.video_planes(0, 31, 32, false).unwrap();
+        let op = match (luma.image, chroma.image) {
+            (Some(luma), Some(chroma)) => Some([luma.id().0, chroma.id().0]),
+            (None, None) => None,
+            (luma, chroma) => panic!(
+                "one plane's image alone: luma's {}, chroma's {}",
+                luma.is_some(),
+                chroma.is_some()
+            ),
+        };
+        (asked, op)
+    }
+
     /// A command buffer of encodes alone over a video cache whose writes the cache's buffer
-    /// lacks are its planes' alone, as a recording's colour conversion leaves them, writes
-    /// nothing back first: the encode reads the planes (`surface_cache::exported`, "Encodes"), so
+    /// lacks are its planes' alone, as a recording's colour conversion leaves them each frame
+    /// once the buffer took the pages, writes nothing back first: the encode reads the planes (`surface_cache::exported`, "Encodes"), so
     /// its op waits on the CPU for no fill of the cache. A shape beside the planes that holds a
-    /// write the buffer lacks has it written back first, as before
+    /// write the buffer lacks has it written back first, as before, and the encode reads the
+    /// planes all the same
     #[cfg(unix)]
     #[test]
     fn an_encode_of_a_video_cache_whose_planes_alone_are_written_writes_nothing_back() {
@@ -3996,8 +4057,10 @@ mod tests {
         const RG8_UINT: (u32, &str) = (33, "MTLPixelFormatRG8Uint");
         const RG8_SINT: (u32, &str) = (34, "MTLPixelFormatRG8Sint");
         let (mut r, _made) = recording_shaped();
-        recording_texture(&mut r, 21, 0, R8_UINT, 0x7);
-        recording_texture(&mut r, 22, 1, RG8_UINT, 0x7);
+        let luma = recording_texture(&mut r, 21, 0, R8_UINT, 0x7);
+        let chroma = recording_texture(&mut r, 22, 1, RG8_UINT, 0x7);
+        encode_texture(&mut r, 31, 0);
+        encode_texture(&mut r, 32, 1);
         write(&mut r, 0x101, 21, (64, 16));
         write(&mut r, 0x102, 22, (64, 16));
         r.p.world().complete_all(CompleteOn::Caller);
@@ -4020,12 +4083,30 @@ mod tests {
             r.p.world().complete_all(CompleteOn::Caller);
             calls
         };
+        // The first video op over the cache's buffer has it take the pages, the planes' writes
+        // with them (the module doc, "Straight fills"), once.
+        let calls = run(&mut r);
+        assert!(
+            !written_back(&calls).is_empty(),
+            "the buffer takes the pages"
+        );
+        // The next frame's colour conversion writes the planes again.
+        write(&mut r, 0x104, 21, (64, 16));
+        write(&mut r, 0x105, 22, (64, 16));
+        r.p.world().complete_all(CompleteOn::Caller);
         let calls = run(&mut r);
         assert!(
             written_back(&calls).is_empty(),
             "nothing written back first"
         );
         assert!(fills(&calls).is_empty(), "nothing filled");
+        let planes = Some([luma, chroma]);
+        assert_eq!(
+            encode_images(&r),
+            (planes, planes),
+            "the encode reads the planes"
+        );
+        assert_eq!(r.dec.caches().counts().shapes.video_fill_waits, 0);
 
         // A storage shape beside the chroma plane, written: written back first.
         let atomic = recording_texture(&mut r, 25, 1, RG8_SINT, 0x22);
@@ -4037,6 +4118,78 @@ mod tests {
             back.contains(&atomic),
             "the storage shape's write: {back:?}"
         );
+        assert_eq!(
+            encode_images(&r),
+            (planes, planes),
+            "the planes all the same"
+        );
+    }
+
+    /// An encode over a video cache whose begin defers the cache's fill, as a command buffer
+    /// still uses the cache and a shape beside the planes holds a write the buffer lacks, reads
+    /// the cache's buffer, which the fill makes whole, and its op waits for that fill: the
+    /// planes are read only where no fill of the cache is asked and not made
+    /// (`surface_cache::exported`, "Encodes")
+    #[cfg(unix)]
+    #[test]
+    fn an_encode_behind_a_deferred_fill_of_its_cache_waits_for_it_and_reads_the_buffer() {
+        use super::super::surface_cache::Reach;
+        const R8_UINT: (u32, &str) = (13, "MTLPixelFormatR8Uint");
+        const RG8_UINT: (u32, &str) = (33, "MTLPixelFormatRG8Uint");
+        const RG8_SINT: (u32, &str) = (34, "MTLPixelFormatRG8Sint");
+        let (mut r, _made) = recording_shaped();
+        recording_texture(&mut r, 21, 0, R8_UINT, 0x7);
+        recording_texture(&mut r, 22, 1, RG8_UINT, 0x7);
+        let atomic = recording_texture(&mut r, 25, 1, RG8_SINT, 0x22);
+        write(&mut r, 0x101, 21, (64, 16));
+        write(&mut r, 0x103, 25, (16, 16));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let queue = r.device.new_command_queue().unwrap();
+        // A reader of the cache, begun and not finished.
+        let reader = queue.command_buffer(ON).unwrap().unwrap();
+        let (_, read) = (r.dec.surface_caches)
+            .before(&r.device, &reader, &reading(BLOCK, 0), &NO_REACH)
+            .unwrap();
+        let encode = Reach {
+            video: true,
+            named: vec![(BLOCK, true)],
+            ..Reach::default()
+        };
+        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let mark = r.p.call_log().mark();
+        let (_, uses) = (r.dec.surface_caches)
+            .before(&r.device, &cb, &reading(BLOCK, 0), &encode)
+            .unwrap();
+        assert!(
+            written_back(&r.p.call_log().since(mark)).is_empty(),
+            "the write-back is deferred"
+        );
+        assert_eq!(r.dec.surface_caches.encode_planes(BLOCK).map(|_| ()), None);
+        // The op, on its thread, with the reader not finished: the fill is not made.
+        let mut short = || true;
+        let now = || reims_vgpu_vulkan::core::platform::os::clock::MonoTime::from_nanos(0);
+        assert!(
+            !(r.dec.surface_caches).wait_filled(BLOCK, u64::MAX, &mut short, &now),
+            "the op waits for the fill"
+        );
+        assert_eq!(r.dec.caches().counts().shapes.video_fill_waits, 1);
+        let mark = r.p.call_log().mark();
+        (r.dec.surface_caches)
+            .finish(&r.device, 1, None, &reader, read.unwrap(), || {
+                reader.commit(ON)
+            })
+            .unwrap();
+        let back: Vec<u64> = (written_back(&r.p.call_log().since(mark)).iter())
+            .map(|w| w.0)
+            .collect();
+        assert!(
+            back.contains(&atomic),
+            "the fill, made at the reader's finish, writes the storage shape back: {back:?}"
+        );
+        (r.dec.surface_caches)
+            .finish(&r.device, 2, None, &cb, uses.unwrap(), || cb.commit(ON))
+            .unwrap();
+        r.p.world().complete_all(CompleteOn::Caller);
     }
 
     /// A decode over a new video cache's planes waits for no fill of them: the decode takes the

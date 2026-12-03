@@ -516,6 +516,7 @@ fn each_profile_encodes_through_a_session_and_decodes_back_on_nvdec() {
                 pages: None,
                 cache: None,
                 rows_room: None,
+                image: None,
                 #[cfg(unix)]
                 surface: None,
             };
@@ -775,6 +776,7 @@ fn frames_coded_in_place_decode_back_on_nvdec() {
                 pages: None,
                 cache: None,
                 rows_room: None,
+                image: None,
                 #[cfg(unix)]
                 surface: None,
             };
@@ -986,6 +988,7 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                 pages: None,
                 cache: None,
                 rows_room: None,
+                image: None,
                 #[cfg(unix)]
                 surface: None,
             };

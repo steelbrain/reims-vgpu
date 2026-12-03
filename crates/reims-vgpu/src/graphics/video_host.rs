@@ -126,9 +126,9 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 #[cfg(unix)]
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
-use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 #[cfg(unix)]
 use reims_vgpu_vulkan::core::platform::resource::ExportedMemory;
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
@@ -185,6 +185,23 @@ pub(crate) const CONVERTED_CODE: &str = "video-pictures-cpu-converted";
 /// answer to its quality is (`vaapi::encode`'s `said_quality`). A quality is a hint of speed
 /// against quality, so the guest's stream is coded as asked in every other way.
 pub(crate) const QUALITY_ADJUSTED_CODE: &str = "video-encode-quality-level-adjusted";
+
+/// The code of an encode's frame read from its source's plane images, its cache's surface's
+/// ([`OutputPlane::image`]), rather than its cache's buffer: by NVENC's filler's copy, VA-API's
+/// fill kernel or a staging copy for an upload, one count a frame, per process.
+pub(crate) const ENCODE_FILLS_FROM_PLANE_CODE: &str = "video-encode-fills-from-plane";
+
+/// The bytes of one texel of a plane image of a video cache's surface, by its pixel format
+/// (`MTLPixelFormatR8Unorm`, `RG8Unorm`, `R16Unorm` and `RG16Unorm`, and their `Uint` twins);
+/// `None` for any other.
+pub(crate) fn plane_texel_bytes(pixel_format: u64) -> Option<u64> {
+    match pixel_format {
+        10 | 13 => Some(1),
+        20 | 23 | 30 | 33 => Some(2),
+        60 | 63 => Some(4),
+        _ => None,
+    }
+}
 
 /// The code of a decode's picture handed to the guest that landed in its output (the module
 /// docs, "What each decode hands the guest"), counted per process.
@@ -289,6 +306,10 @@ pub(crate) struct OutputPlane<P: Platform> {
     /// made for the host's video ([`VideoPlane::cache`]); of the cache's surface, where the plane
     /// lands there (`surface`).
     pub(crate) cache: Option<MemoryIdentity>,
+    /// The plane's image in its cache's surface, where the plane is an encode's source that
+    /// reads the surface's planes ([`VideoPlane::image`]): the frame there, which a fill or a
+    /// staging copy reads rather than `buffer`, whose bytes then lack the guest's writes.
+    pub(crate) image: Option<P::Texture>,
     /// Where the plane lands in its cache's surface ([`VideoPlane::surface`]): the plane there,
     /// which `offset`, `bytes_per_row`, `rows_held` and `cache` then say of, in the surface's
     /// memory rather than the buffer.
@@ -983,6 +1004,37 @@ impl<P: Platform> Stage<P> {
                 }
                 continue;
             }
+            // Out of its cache, an encode's source read from its plane image is copied from the
+            // image, staged at the plane's own pitch: its cache's buffer lacks the guest's writes
+            // (`surface_cache::exported`'s "Encodes").
+            if let Some(texture) = plane.image.as_ref().filter(|_| !into) {
+                let texel = plane_texel_bytes(texture.pixel_format())
+                    .filter(|&t| plane.row_bytes.is_multiple_of(t))
+                    .ok_or_else(|| {
+                        format!(
+                            "the copy {way} a device cache: a plane image of format {}",
+                            texture.pixel_format()
+                        )
+                    })?;
+                let copy = BlitCmd::CopyTextureToBuffer {
+                    source_texture: texture,
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: MtlOrigin::default(),
+                    source_size: MtlSize::new(plane.row_bytes / texel, plane.height, 1),
+                    destination_buffer: buffer,
+                    destination_offset: at,
+                    destination_bytes_per_row: plane.bytes_per_row,
+                    destination_bytes_per_image: plane.bytes_per_row.saturating_mul(plane.height),
+                };
+                let copied = (blit.encode(OnFault::Return, copy))
+                    .map_err(|r| fault("a copy out of a surface's plane", r))?
+                    .recorded();
+                if !copied {
+                    return refused(&blit);
+                }
+                continue;
+            }
             // Into its cache, a plane takes the rows below its crop the CPU wrote too; out of it,
             // an encode's source, its crop's alone.
             let rows = match into {
@@ -1113,6 +1165,7 @@ fn output_plane<P: Platform>(plane: &VideoPlane<'_, P>, rows: u64) -> RaiseResul
             host: None,
             pages: None,
             cache: Some(target.identity.clone()),
+            image: None,
             surface: Some(target.clone_ref()),
         });
     }
@@ -1132,6 +1185,7 @@ fn output_plane<P: Platform>(plane: &VideoPlane<'_, P>, rows: u64) -> RaiseResul
             host: None,
             pages: None,
             cache: Some(target.identity.clone()),
+            image: None,
             drawn: Some(target.clone_ref()),
         });
     }
@@ -1147,6 +1201,7 @@ fn output_plane<P: Platform>(plane: &VideoPlane<'_, P>, rows: u64) -> RaiseResul
         host,
         pages: plane.pages.clone(),
         cache: plane.cache.clone(),
+        image: None,
         #[cfg(unix)]
         surface: None,
         #[cfg(windows)]
@@ -1193,6 +1248,7 @@ fn output_plane_of<P: Platform>(
         host,
         pages: plane.pages.clone(),
         cache: plane.cache.clone(),
+        image: plane.image.as_ref().map(|image| image.clone_ref()),
         #[cfg(unix)]
         surface: None,
         #[cfg(windows)]

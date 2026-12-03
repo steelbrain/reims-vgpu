@@ -704,6 +704,9 @@ impl<P: Platform> Stage<P> {
             rows: [0; 2],
         };
         self.copy_with_caches(luma, chroma, staged, false)?;
+        if luma.image.is_some() || chroma.image.is_some() {
+            reims_vgpu_vulkan::answer::count_kind(super::ENCODE_FILLS_FROM_PLANE_CODE);
+        }
         Ok(staged)
     }
 }

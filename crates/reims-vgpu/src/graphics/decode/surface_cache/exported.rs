@@ -54,6 +54,19 @@
 //! plane takes the storage shape of its extent, which rule 1 keeps current with the plane by
 //! copies, counted (`rt-shape-order-case`, `rt-shape-order-copies`; docs/video/bugs.md D31).
 //!
+//! **Encodes.** An encode whose luma and chroma textures show the planes whole reads the
+//! surface's planes, the images (`Caches::encode_planes`), where the cache has its surface,
+//! neither plane owes a fill or waits for one, and no guest texture over the cache's buffer
+//! lives: rule 1 keeps the planes current with every shape of theirs at each encoder's end, so
+//! they hold the frame. Its command buffer, of video alone, writes nothing back first where every
+//! write the buffer lacks is a plane's (`SurfaceCaches::writes_back_planes_alone`) and its video
+//! ops read the block by encodes alone (an encode names it and its use writes nothing): the
+//! buffer stays without the planes' writes, which a later copy out of the cache writes back as
+//! before, and the encode's op waits on the CPU for no fill of the cache. A write the buffer
+//! lacks of another shape is written back first, as before, and the encode reads the planes all
+//! the same. Elsewhere the encode reads the buffer, as on Windows, whose encodes read the buffer
+//! always: the buffer then holds the newer bytes, or takes them in the fill the op waits for.
+//!
 //! A decode whose luma and chroma textures show the planes whole is given the surface's planes
 //! (`Caches::surface_targets`), and its picture lands there, by the hardware or by a copy into
 //! the plane images: its command buffer leaves the plane shapes holding the picture and every
@@ -565,6 +578,33 @@ pub(super) fn planes_filled<P: Platform>(surface: &CacheSurface<P>) {
 
 #[cfg(unix)]
 impl<P: Platform> SurfaceCaches<P> {
+    /// Whether an encode of the block at `block`'s cache reads its surface's planes (module doc,
+    /// "Encodes"): the cache has its surface, neither plane shape owes a fill or waits for one
+    /// asked and not made, and no guest texture over the cache's buffer itself lives, which
+    /// writes the buffer rather than a shape.
+    pub(super) fn encode_reads_planes(&self, block: u64) -> bool {
+        let Some(cache) = self.by_block.get(&block) else {
+            return false;
+        };
+        let Some(made) = cache.surface.made.as_ref() else {
+            return false;
+        };
+        let current =
+            |key: &ShapeKey| (cache.shapes.iter()).any(|s| s.plane && s.key == *key && !s.owed);
+        made.keys.iter().all(current) && !self.fill_deferred(block) && !cache.unshaped_live()
+    }
+
+    /// Whether every write the block at `block`'s cache's buffer lacks is a plane shape's: each
+    /// dirty shape, and each shape the deferred copies asked of it note dirty, is one of its
+    /// surface's planes (module doc, "Encodes").
+    pub(super) fn writes_back_planes_alone(&self, block: u64) -> bool {
+        let Some(cache) = self.by_block.get(&block) else {
+            return false;
+        };
+        (cache.shapes.iter()).all(|s| !s.dirty || s.plane)
+            && (self.dirty_since(block).iter()).all(|&id| cache.shapes.plane_of(id).is_some())
+    }
+
     /// [`Caches::writable_plane`]'s find, under the caches' lock, for a texture that takes
     /// storage of the shape `key` declaring `usage`: the plane shape of `key`'s extent of the
     /// block at `block`'s cache, where its image takes every use `usage` declares, used now: a
@@ -735,6 +775,21 @@ impl<P: Platform> Caches<P> {
             );
         }
         found
+    }
+
+    /// The planes of the block at `block`'s surface, luma's image and chroma's, where an encode of
+    /// it reads them ([`SurfaceCaches::encode_reads_planes`]; module doc, "Encodes"): rule 1 keeps
+    /// them current with every shape of their planes at each encoder's end, so they hold the frame
+    /// whether the encode's begin wrote them back or not. `None` otherwise, for the encode to read
+    /// the cache's buffer, which then holds the newer bytes, or takes them in the fill the op
+    /// waits for.
+    pub(crate) fn encode_planes(&self, block: u64) -> Option<[P::Texture; 2]> {
+        let state = self.state.lock();
+        if !state.encode_reads_planes(block) {
+            return None;
+        }
+        let made = state.by_block.get(&block)?.surface.made.as_ref()?;
+        Some([made.planes[0].clone_ref(), made.planes[1].clone_ref()])
     }
 
     /// The plane image a texture that takes storage, of the shape `key` over the block at
@@ -970,6 +1025,18 @@ impl<P: Platform> CacheSurface<P> {
 
 #[cfg(windows)]
 impl<P: Platform> SurfaceCaches<P> {
+    /// Whether an encode reads the block at `block`'s surface's planes, as on Unix hosts: never on
+    /// Windows, whose encodes read the cache's buffer (module doc, "Encodes").
+    pub(super) fn encode_reads_planes(&self, _block: u64) -> bool {
+        false
+    }
+
+    /// Whether every write the block's buffer lacks is a plane shape's, as on Unix hosts: taken
+    /// as not on Windows, where no encode reads the planes.
+    pub(super) fn writes_back_planes_alone(&self, _block: u64) -> bool {
+        false
+    }
+
     /// The Direct3D 11 textures under the planes of the blocks `counts` names whose caches still
     /// hold their make's zeros where a decode took their first fill as met
     /// ([`super::SurfaceCache::zeros`]) as a command buffer that used them finishes, and that
@@ -1105,6 +1172,12 @@ impl<P: Platform> Caches<P> {
             );
         }
         found
+    }
+
+    /// The planes an encode of the block at `block` reads, as on Unix hosts: none on Windows,
+    /// whose encodes read the cache's buffer (module doc, "Encodes").
+    pub(crate) fn encode_planes(&self, _block: u64) -> Option<[P::Texture; 2]> {
+        None
     }
 
     /// The plane image a texture that takes storage views where it writes a plane whole, as on

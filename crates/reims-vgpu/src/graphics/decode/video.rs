@@ -642,6 +642,10 @@ pub struct VideoPlane<'a, P: Platform> {
     ///
     /// [`Repitched::rows_from`]: super::surface_cache::Repitched::rows_from
     pub rows_room: Option<u64>,
+    /// The plane's image in its cache's surface, where the op is an encode that reads the
+    /// surface's planes (`surface_cache::exported`'s "Encodes"): the frame there, which the
+    /// encode reads rather than the buffer. `None` otherwise.
+    pub image: Option<P::Texture>,
     /// Where the plane's cache keeps its planes in a surface of the platform's
     /// ([`super::surface_cache`]'s `exported`) and the op is a decode that shows them whole: the
     /// plane there, which the picture lands in rather than the buffer.
@@ -1257,6 +1261,17 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .map_or([None, None], |targets| targets.map(Some)),
             None => [None, None],
         };
+        // An encode of both planes whole, in one cache, reads its surface's planes where the
+        // cache answers them, after the waits ([`super::surface_cache::Caches::encode_planes`]).
+        let encoded_whole = !decode
+            && luma_place.whole == Some(0)
+            && chroma_place.whole == Some(1)
+            && luma_place.buffer_obj_id == chroma_place.buffer_obj_id;
+        let [luma_image, chroma_image] = match luma_cache.filter(|_| encoded_whole) {
+            Some(block) => (self.surface_caches.encode_planes(block))
+                .map_or([None, None], |images| images.map(Some)),
+            None => [None, None],
+        };
         // A surface gone during the waits leaves the picture to the buffer.
         #[cfg(unix)]
         let landed_apart = luma_surface.is_some();
@@ -1282,6 +1297,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .flatten(),
             cache: cache.and_then(|block| self.surface_caches.identity(block)),
             rows_room: rows_room(&place, cache),
+            image: None,
             #[cfg(unix)]
             surface: None,
             #[cfg(windows)]
@@ -1291,10 +1307,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         return Ok((
             VideoPlane {
                 surface: luma_surface,
+                image: luma_image,
                 ..plane(luma_place, luma, luma_cache)
             },
             VideoPlane {
                 surface: chroma_surface,
+                image: chroma_image,
                 ..plane(chroma_place, chroma, chroma_cache)
             },
         ));
@@ -1302,10 +1320,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         Ok((
             VideoPlane {
                 drawn: luma_drawn,
+                image: luma_image,
                 ..plane(luma_place, luma, luma_cache)
             },
             VideoPlane {
                 drawn: chroma_drawn,
+                image: chroma_image,
                 ..plane(chroma_place, chroma, chroma_cache)
             },
         ))

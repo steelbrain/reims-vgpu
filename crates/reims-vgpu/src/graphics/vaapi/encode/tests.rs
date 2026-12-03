@@ -826,6 +826,7 @@ fn a_frame_filled_by_the_gpu_encodes_as_the_uploaded_frame_byte_for_byte() {
                             host: Some(at.wrapping_add(offset)),
                             pages: None,
                             cache: None,
+                            image: None,
                             surface: None,
                         };
                         let luma_plane = plane(first, u64::from(height), u64::from(width));

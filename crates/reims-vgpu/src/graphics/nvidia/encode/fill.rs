@@ -19,6 +19,13 @@
 //!   release that ends each submission using an exported block: `rt_platform::export`, "The
 //!   hand-over"), and the copy is waited for before NVENC maps the input, as the upload is.
 //!   Nothing reads the input through the device: the next frame's copy writes it anew.
+//!   A plane an encode reads from its image, its cache's surface's (`OutputPlane::image`;
+//!   `surface_cache::exported`'s "Encodes"), is one copy of the image's rows into the input at
+//!   its pitch (`copyFromTexture:...toBuffer:`), counted as `video-encode-fills-from-plane`: the
+//!   cache's buffer then lacks the guest's writes. NVENC's input takes no margin and no tiling
+//!   (the input's layout above, registered as `NV_ENC_BUFFER_FORMAT_NV12` or `YUV420_10BIT`,
+//!   linear at the pitch, by `NvencEncoder::encode_device`), so the image's rows are all it
+//!   takes.
 //! - **Refusals** ([`Filled::Declined`]) come before anything is submitted, and the frame is
 //!   uploaded instead; an input the device or CUDA refuses to make is not tried again in the
 //!   session. A copy that failed once submitted is an error: its input is kept out of
@@ -41,11 +48,13 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
-use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
+use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::raise::OnFault;
 
-use super::super::super::video_host::{BackendError, OutputPlane};
+use super::super::super::video_host::{
+    BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, plane_texel_bytes,
+};
 use super::super::{ENCODE_NAME, STORAGE_PRIVATE};
 
 /// The alignment of the input's rows where the source's pitch is not taken: 256 bytes.
@@ -327,6 +336,36 @@ fn copy_frame<P: Platform>(
         Err(raise) => return Copied::Declined(format!("its blit encoder: {raise}")),
     };
     for &(plane, at, rows) in copies {
+        // A plane read from its image, its cache's surface's (`OutputPlane::image`), is one copy
+        // of the image's rows at the input's pitch: the cache's buffer lacks the guest's writes.
+        if let Some(texture) = &plane.image {
+            let Some(texel) = (plane_texel_bytes(texture.pixel_format()))
+                .filter(|&t| row_bytes.is_multiple_of(t) && pitch.is_multiple_of(t))
+            else {
+                return Copied::Declined(format!(
+                    "a plane image of format {}",
+                    texture.pixel_format()
+                ));
+            };
+            let copy = BlitCmd::CopyTextureToBuffer {
+                source_texture: texture,
+                source_slice: 0,
+                source_level: 0,
+                source_origin: MtlOrigin::default(),
+                source_size: MtlSize::new(row_bytes / texel, rows, 1),
+                destination_buffer: destination,
+                destination_offset: at,
+                destination_bytes_per_row: pitch,
+                destination_bytes_per_image: pitch * rows,
+            };
+            match blit.encode(OnFault::Return, copy) {
+                Ok(encoded) if encoded.recorded() => continue,
+                Ok(_) => return Copied::Refused("a copy out of a plane image".to_owned()),
+                Err(raise) => {
+                    return Copied::Declined(format!("a copy out of a plane image: {raise}"));
+                }
+            }
+        }
         for (from, to, size) in row_copies(plane, at, rows, pitch, row_bytes) {
             let copy = BlitCmd::CopyBufferToBuffer {
                 source_buffer: Some(&plane.buffer),
@@ -356,7 +395,12 @@ fn copy_frame<P: Platform>(
             let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
             Copied::Failed(format!("the copy failed {error}"))
         }
-        Ok(()) => Copied::Written,
+        Ok(()) => {
+            if copies.iter().any(|(plane, _, _)| plane.image.is_some()) {
+                reims_vgpu_vulkan::answer::count_kind(ENCODE_FILLS_FROM_PLANE_CODE);
+            }
+            Copied::Written
+        }
     }
 }
 
@@ -413,7 +457,7 @@ impl<P: Platform> Drop for Filler<P> {
 
 #[cfg(test)]
 mod tests {
-    use reims_vgpu_vulkan::core::testkit::FakePlatform;
+    use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform};
 
     use super::*;
 
@@ -435,6 +479,7 @@ mod tests {
             host: None,
             pages: None,
             cache: None,
+            image: None,
             #[cfg(unix)]
             surface: None,
         }
@@ -470,6 +515,84 @@ mod tests {
         assert_eq!(next, Copied::Written);
         assert_eq!(p.call_log().count(COPY), 3, "the next frame's two copies");
         assert_eq!(p.call_log().count("commit"), 1);
+    }
+
+    /// An encode's plane read from its image, its cache's surface's (`OutputPlane::image`), is
+    /// one copy of the image's rows into the input at the input's pitch, the frame's texels of
+    /// each, and none of the plane's buffer, which lacks the guest's writes; the frame is written,
+    /// and counted. An image whose texels the row does not divide into declines the frame, for it
+    /// to be uploaded from the image.
+    #[test]
+    fn a_plane_read_from_its_image_is_one_copy_of_the_images_rows() {
+        use reims_vgpu_vulkan::core::platform::values::TextureDesc;
+        use reims_vgpu_vulkan::core::testkit::CompleteOn;
+        const FROM_TEXTURE: &str = "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:\
+            sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:";
+        const FROM_BUFFER: &str = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:";
+        let p = FakePlatform::new();
+        p.world().set_auto_complete(Some(CompleteOn::Caller));
+        let queue = (p.device().new_command_queue()).expect("the fake makes queues");
+        let input = (p.device().new_buffer_of_length(OnFault::Return, 1 << 16, 0))
+            .ok()
+            .flatten()
+            .expect("the fake makes buffers");
+        let image = |format, width| {
+            let made = p.texture_descriptor(&TextureDesc {
+                pixel_format: format,
+                width,
+                height: 4,
+                ..TextureDesc::default()
+            });
+            (p.device().new_texture(OnFault::Return, &made))
+                .ok()
+                .flatten()
+                .expect("the fake makes textures")
+        };
+        let (y, uv) = (image(10, 112), image(30, 56));
+        let luma = OutputPlane {
+            image: Some(y.clone_ref()),
+            ..plane(&p, 0, 128)
+        };
+        let chroma = OutputPlane {
+            image: Some(uv.clone_ref()),
+            ..plane(&p, 0, 128)
+        };
+        let copies = [(&luma, 0, 4), (&chroma, 4 * 128, 2)];
+        let mark = p.call_log().mark();
+        let written = copy_frame::<FakePlatform>(&queue, &input, &copies, 128, 100);
+        assert_eq!(written, Copied::Written);
+        let calls = p.call_log().since(mark);
+        let from: Vec<_> = (calls.iter())
+            .filter(|c| c.sel == FROM_TEXTURE)
+            .map(|c| {
+                (
+                    c.args[0].as_obj(),
+                    c.args[4].clone(),
+                    c.args[6].as_u64(),
+                    c.args[7].as_u64(),
+                )
+            })
+            .collect();
+        let size = |w, h| Arg::val(&MtlSize::new(w, h, 1));
+        assert_eq!(
+            from,
+            [
+                (Some(y.id()), size(100, 4), Some(0), Some(128)),
+                (Some(uv.id()), size(50, 2), Some(512), Some(128)),
+            ]
+        );
+        assert!(
+            !calls.iter().any(|c| c.sel == FROM_BUFFER),
+            "nothing of the buffers"
+        );
+
+        let odd = OutputPlane {
+            image: Some(image(20, 56)),
+            ..plane(&p, 0, 128)
+        };
+        let declined =
+            copy_frame::<FakePlatform>(&queue, &input, &[(&odd, 0, 4), (&odd, 512, 2)], 128, 99);
+        assert!(matches!(declined, Copied::Declined(_)), "{declined:?}");
     }
 
     /// A plane at the input's pitch is one copy, from its first row to its last row's last byte;
