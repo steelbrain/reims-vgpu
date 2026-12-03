@@ -2742,6 +2742,8 @@ void test_shared_textures()
 	RgfxSerializer ser(writer, ids);
 	ShareStandIn kext;
 	const RgfxTextureShareLink link = kext.link();
+	// This Mac's own device: a handle's token names its registryID, as Metal's handle asks.
+	id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
 	const bool handles =
 	    [MTLSharedTextureHandle instancesRespondToSelector:@selector(initWithIOSurface:label:)] &&
 	    [MTLSharedTextureHandle instancesRespondToSelector:@selector(ioSurface)];
@@ -2758,7 +2760,7 @@ void test_shared_textures()
 
 	MTLTextureDescriptor *td = sharedDescriptor(MTLStorageModePrivate);
 	RgfxTexture *t = [RgfxTexture sharedTextureWithDescriptor:td
-	                                                   device:nil
+	                                                   device:metal
 	                                               serializer:&ser
 	                                                    share:&link];
 	CHECK(t != nil);
@@ -2775,7 +2777,7 @@ void test_shared_textures()
 	MTLSharedTextureHandle *h1 = [t newSharedTextureHandle];
 	MTLSharedTextureHandle *h2 = [t newSharedTextureHandle];
 	CHECK(h1 != nil && h2 != nil && h1 != h2);
-	CHECK([h1.label isEqualToString:@"shtex-label"]);
+	CHECK([h1.label isEqualToString:@"shtex-label"] && h1.device.registryID == metal.registryID);
 	CHECK(kext.exports == 1 && kext.exportedTexture == t.rgfxObjId);
 	IOSurfaceRef token = [h1 ioSurface];
 	CHECK(token != nullptr && [h2 ioSurface] == token &&
@@ -2785,7 +2787,7 @@ void test_shared_textures()
 	// Opened from a handle: the kext's descriptor, the handle's label.
 	kext.importDesc = create.desc;
 	RgfxTexture *o = [RgfxTexture textureFromSharedHandle:h1
-	                                               device:nil
+	                                               device:metal
 	                                           serializer:&ser
 	                                                share:&link];
 	CHECK(o != nil && kext.imports == 1);
@@ -2812,7 +2814,7 @@ void test_shared_textures()
 	// A refused name: no handle, asked again at the next.
 	MTLTextureDescriptor *ud = sharedDescriptor(MTLStorageModePrivate);
 	RgfxTexture *u = [RgfxTexture sharedTextureWithDescriptor:ud
-	                                                   device:nil
+	                                                   device:metal
 	                                               serializer:&ser
 	                                                    share:&link];
 	(void)expectMessage<RgfxSharedTextureCreate>(control, RGFX_CMD_SHARED_TEXTURE_CREATE);
@@ -2823,6 +2825,15 @@ void test_shared_textures()
 	CHECK(uh != nil && kext.exports == 3 && kext.exportedTexture == u.rgfxObjId &&
 	      IOSurfaceGetID([uh ioSurface]) == kext.exportedSurface &&
 	      kext.exportedSurface != IOSurfaceGetID(token));
+
+	// A texture whose device answers no registryID has no token, so no handle.
+	MTLTextureDescriptor *nd = sharedDescriptor(MTLStorageModePrivate);
+	RgfxTexture *n = [RgfxTexture sharedTextureWithDescriptor:nd
+	                                                   device:nil
+	                                               serializer:&ser
+	                                                    share:&link];
+	(void)expectMessage<RgfxSharedTextureCreate>(control, RGFX_CMD_SHARED_TEXTURE_CREATE);
+	CHECK(n != nil && [n newSharedTextureHandle] == nil && kext.exports == 3);
 
 	// A view of a shared texture, or of an opened one, is not shareable and has no handle, as
 	// Metal's (oracle_shtex views).
@@ -2864,11 +2875,11 @@ void test_shared_textures_on_a_host_without_them()
 	                                        device:nil
 	                                    serializer:&ser
 	                                         share:share] == nil);
+	id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
 	IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef) @{
-		(id)kIOSurfaceWidth : @1,
-		(id)kIOSurfaceHeight : @1,
-		(id)kIOSurfaceBytesPerElement : @4,
+		(id)kIOSurfaceBytesPerElement : @1,
 		(id)kIOSurfaceAllocSize : @4096,
+		@"kMetalRegistryID" : @(metal.registryID),
 	});
 	CHECK(surface != nullptr);
 	MTLSharedTextureHandle *handle =

@@ -1254,10 +1254,12 @@ bool rgfxTexturePastLength(MTLTextureDescriptor *d, uint64_t maxLength)
 	// A shared texture's (sharedTextureWithDescriptor:, textureFromSharedHandle:): the kext's
 	// calls, borrowed from the device as the serializer is; its token, made at its first handle,
 	// or the handle's for one opened, kept while the texture lives; and whether the kext named the
-	// texture by it. Under @synchronized(self) once made. Null and NO for any other texture.
+	// texture by it, under _shareLock once made (a lock of the texture's own: an app may hold the
+	// texture's runtime lock, tests/bundle_sync_check.sh). Null and NO for any other texture.
 	const RgfxTextureShareLink *_share;
 	IOSurfaceRef _shareToken;
 	BOOL _shareNamed;
+	std::mutex _shareLock;
 }
 
 namespace {
@@ -1560,17 +1562,26 @@ const RgfxTextureShareLink *rgfxOfferedTextureShare(uint64_t kextFeatures,
 }
 
 namespace {
-// A shared texture's token: an IOSurface of a page that holds no texels. The process holds it
-// while the texture or a handle of it lives, and any process the handle reaches holds it once
-// NSXPC carries the handle there, which is what lets the kext open the texture for it
-// (RgfxSharedTextureNames.hpp in the kext).
-IOSurfaceRef rgfxNewShareToken()
+// A shared texture's token: an IOSurface of a page that holds no texels, made for `device`. The
+// process holds it while the texture or a handle of it lives, and any process the handle reaches
+// holds it once NSXPC carries the handle there, which is what lets the kext open the texture for
+// it (RgfxSharedTextureNames.hpp in the kext). Its creation properties name the device's
+// registryID under kMetalRegistryID: Metal's handle made over a surface (initWithIOSurface:label:)
+// answers the device of that ID, there and once NSXPC has carried it to another process, and
+// ends the process for a surface that names no device's ID or another's (measured:
+// tools/oracle/oracle_shtex.m made, the AMD 5300M under macOS 26.7.1). Null for a device of no
+// registryID.
+IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 {
+	const uint64_t registryID = [device respondsToSelector:@selector(registryID)]
+	                                ? device.registryID
+	                                : 0;
+	if (registryID == 0)
+		return nullptr;
 	NSDictionary *properties = @{
-		(id)kIOSurfaceWidth : @1,
-		(id)kIOSurfaceHeight : @1,
-		(id)kIOSurfaceBytesPerElement : @4,
+		(id)kIOSurfaceBytesPerElement : @1,
 		(id)kIOSurfaceAllocSize : @4096,
+		@"kMetalRegistryID" : @(registryID),
 	};
 	return IOSurfaceCreate((__bridge CFDictionaryRef)properties);
 }
@@ -1583,18 +1594,17 @@ IOSurfaceRef rgfxNewShareToken()
 {
 	if (_share == nullptr)
 		return nullptr;
-	@synchronized(self) {
-		if (_shareNamed)
-			return _shareToken;
-		if (_shareToken == nullptr)
-			_shareToken = rgfxNewShareToken();
-		if (_shareToken == nullptr)
-			return nullptr;
-		const uint32_t status =
-		    _share->exportTexture(_share->context, self.rgfxObjId, IOSurfaceGetID(_shareToken));
-		_shareNamed = status == RGFX_STATUS_OK;
-		return _shareNamed ? _shareToken : nullptr;
-	}
+	std::lock_guard<std::mutex> hold(_shareLock);
+	if (_shareNamed)
+		return _shareToken;
+	if (_shareToken == nullptr)
+		_shareToken = rgfxNewShareToken(self.device);
+	if (_shareToken == nullptr)
+		return nullptr;
+	const uint32_t status =
+	    _share->exportTexture(_share->context, self.rgfxObjId, IOSurfaceGetID(_shareToken));
+	_shareNamed = status == RGFX_STATUS_OK;
+	return _shareNamed ? _shareToken : nullptr;
 }
 
 - (instancetype)initWithObjId:(uint64_t)objId
