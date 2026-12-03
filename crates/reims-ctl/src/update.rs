@@ -541,17 +541,22 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_names_a_replaced_running_binary_deleted() {
+        use std::os::unix::process::CommandExt;
         let d = std::env::temp_dir().join(format!("reims-ctl-replaced-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let bin = d.join("sleeper");
+        // Run as `sleep` whatever the copy is named: where /bin/sleep is uutils' one binary of every
+        // utility (Ubuntu 26.04's coreutils), it picks the utility by argv[0], and as `sleeper` it
+        // ran no sleep: the child was gone before this test read its /proc entry, on GitHub's
+        // ubuntu-26.04 runner (2026-12-03).
         std::fs::copy("/bin/sleep", &bin).unwrap();
         // The copy's write handle is closed, but another test's child forked while it was open
         // holds it until that child execs, and an exec of a file open for writing fails with
         // ETXTBSY: spawn again until that child has let go of it.
         let busy = std::time::Instant::now();
         let mut child = loop {
-            match Command::new(&bin).arg("30").spawn() {
+            match Command::new(&bin).arg0("sleep").arg("30").spawn() {
                 Err(e)
                     if e.raw_os_error() == Some(libc::ETXTBSY)
                         && busy.elapsed() < std::time::Duration::from_secs(10) =>
