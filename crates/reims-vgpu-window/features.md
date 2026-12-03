@@ -774,6 +774,10 @@ runtime's own device. The switches above apply, and `resolution=` too.
   closing the window on Windows; the title names the chord while the grab
   holds the window's keyboard or a game's lock holds the pointer. The
   window's end lets the grab go. Win+L and Ctrl+Alt+Del stay Windows' own.
+  On GNOME, its own Super+Escape, the key its question names, also gives
+  the shell its shortcuts back until the window next gains the keyboard;
+  SDL passes over the inhibitor's `inactive` event, so the title keeps
+  naming the release chord meanwhile.
   `test: grab::the_keyboard_grab_is_held_with_no_click_but_on_macos`,
   `test: grab::the_release_chord_gives_the_shell_its_keys_until_the_next_focus`,
   `test: native::sdl_thread::input::the_release_chord_gives_the_keyboard_back_until_the_window_next_gains_it`,
@@ -785,7 +789,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   host: the 12 chords reach the guest, a click elsewhere leaves, the
   release chord gives the shell its keys, regaining focus grabs again;
   GNOME asks once whether the window may take its shortcuts, the answer
-  kept for the installed app's entry)
+  kept for the installed app's entry, and Super+Escape gives GNOME its
+  shortcuts until the window is focused again)
 - Scrolling: the wheel's notches, or, where the host takes smooth
   scrolling, its lines at 10 points each, in no gesture (SDL gives no
   phases); the guest gets the device's own direction.
