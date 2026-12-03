@@ -6463,6 +6463,77 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
     }
 
+    /// A shape whose image is made in place with the caches' lock let go of, while the kext names
+    /// the block again over other pages (a new surface there, its `SURFACE_PAGES` taken on another
+    /// thread than the texture's make), lies in no cache: the block's new cache takes neither the
+    /// image nor the import of the old pages it lies over, as where the block lost its cache
+    /// meanwhile (`shapes`, "In place")
+    #[test]
+    fn a_make_in_place_over_a_block_named_again_meanwhile_keeps_nothing_of_it() {
+        let mut r = shaped_staged();
+        let page = r.page;
+        let (into_window, in_window) = std::sync::mpsc::channel::<()>();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let (into_window, gone) = (Mutex::new(into_window), Mutex::new(gone));
+        let p = Arc::clone(&r.p);
+        r.dec.set_surface_in_place(
+            Arc::new(
+                move |_: &<FakePlatform as Platform>::Device,
+                      over: &<FakePlatform as Platform>::Buffer,
+                      desc: &TextureDesc,
+                      offset: u64,
+                      bytes_per_row: u64| {
+                    into_window.lock().send(()).unwrap();
+                    gone.lock().recv().unwrap();
+                    let descriptor = p.texture_descriptor(desc);
+                    match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                        Ok(Some(image)) => Ok(image),
+                        _ => Err(InPlaceRefused::of("fake")),
+                    }
+                },
+            ),
+            None,
+        );
+        let (caches, p, device) = (
+            Arc::clone(&r.dec.surface_caches),
+            Arc::clone(&r.p),
+            r.device.clone_ref(),
+        );
+        std::thread::scope(|scope| {
+            let made = scope.spawn(move || {
+                let key = ShapeKey {
+                    plane: 0,
+                    offset: 0,
+                    bytes_per_row: 128,
+                    width: 32,
+                    height: 8,
+                    texel_bytes: 4,
+                    storage: true,
+                };
+                let image = shape_image_desc(80, &key);
+                let ask = InPlaceAsk {
+                    usage: 0x2,
+                    generation: Some(0),
+                };
+                let held = caches.shape(&*p, &device, BLOCK, key, (&image, ask));
+                held.and_then(|(shape, _)| caches.in_place_usage(BLOCK, &shape))
+            });
+            in_window.recv().unwrap();
+            assert_eq!(
+                r.pages_cached(BLOCK, &[(3, 2)], 2 * page, true),
+                RGFX_STATUS_OK,
+                "named again over other pages"
+            );
+            go.send(()).unwrap();
+            assert_eq!(
+                made.join().unwrap(),
+                None,
+                "no shape in place over the old pages"
+            );
+        });
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 0);
+    }
+
     /// A command buffer whose video ops name a cache's buffer readies it at its begin: its
     /// memory made, and the pages taken where it lacks them (`surface_cache`'s module doc,
     /// "Straight fills"). A write through a shape in place over the pages, by a command buffer of

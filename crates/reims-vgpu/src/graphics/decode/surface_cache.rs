@@ -9588,7 +9588,8 @@ impl<P: Platform> Caches<P> {
     /// ([`shapes`]' "In place"), its image of `desc` but of the usage the texture declares
     /// (`ask`): the pages' import made first where the cache holds none, with the lock let go
     /// of, as the image is ([`Self::make_in_place`]). `Ok` with the shape where it was made, or
-    /// the cache held it meanwhile, `Ok(None)` where the block lost its cache meanwhile; `Err`
+    /// the cache held it meanwhile, `Ok(None)` where the block lost its cache meanwhile, or holds
+    /// another one, of pages named since, which the image does not lie over; `Err`
     /// with the why where it is not made in place, counted by why, for the caller to make it as
     /// before, with no import where the platform refused its descriptor so before
     /// ([`SurfaceCaches::known_refusal`]); `None` where no make in place is asked here.
@@ -9605,18 +9606,19 @@ impl<P: Platform> Caches<P> {
             usage: ask.usage,
             ..*desc
         };
-        let source = {
+        let (source, pages) = {
             let mut st = self.lock();
             if let Some(why) = st.not_in_place(block, &key, ask.generation) {
                 st.refuse_in_place(block, why);
                 return Some(Err(why));
             }
-            let source = st.by_block.get(&block)?.in_place.source()?;
+            let cache = st.by_block.get(&block)?;
+            let (source, pages) = (cache.in_place.source()?, cache.in_place.unmade.clone());
             if let Some(why) = st.known_refusal(&narrowed) {
                 st.refuse_in_place(block, why);
                 return Some(Err(why));
             }
-            source
+            (source, pages)
         };
         let (image, import) =
             match self.make_in_place(maker, device, block, source, &narrowed, &key) {
@@ -9627,8 +9629,18 @@ impl<P: Platform> Caches<P> {
                 }
             };
         let mut st = self.lock();
-        // Looked at again: the cache may have changed with the lock let go of.
-        match st.find_shape(block, &key) {
+        // Looked at again: the cache may have changed with the lock let go of, or the block may
+        // hold another cache, of pages named since, which the image does not lie over.
+        let same_pages =
+            (st.by_block.get(&block)).is_some_and(|cache| match (&cache.in_place.unmade, &pages) {
+                (Some(now), Some(then)) => Arc::ptr_eq(now, then),
+                (now, then) => now.is_none() && then.is_none(),
+            });
+        let found = match same_pages {
+            true => st.find_shape(block, &key),
+            false => None,
+        };
+        match found {
             None => {
                 st.let_go.push(import);
                 drop(st);
