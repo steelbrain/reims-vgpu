@@ -18,6 +18,7 @@
 #include "RgfxTrace.hpp"
 
 #include <IOKit/IOLib.h>
+#include <libkern/c++/OSData.h>
 #include <libkern/libkern.h>
 #include <kern/thread_call.h>
 
@@ -26,8 +27,12 @@ namespace {
 struct SharedTextureState {
 	IOLock *lock;
 	RgfxShtexTable table;
-	// The accelerator ID IOSurface knows this table's device caches by, apart from the ID of the
-	// caches the kext keeps for CPU locks, and the key it was made for.
+	// What IOSurface knows this table's device caches by, apart from the accelerator the caches
+	// of CPU locks are known by: an object of the kext's own, held for the kernel's life, and the
+	// accelerator ID made for it. It is an object because the cache's making may cast the
+	// accelerator it is given to IORegistryEntry (RgfxIOSurfaceKPI.hpp); one that is no registry
+	// entry gives the cache no registry ID.
+	OSObject *cacheKey;
 	uint32_t cacheId;
 	// The sweep (sweepTokens) and whether it is to let go of every entry (the device stopped).
 	thread_call_t sweep;
@@ -36,8 +41,6 @@ struct SharedTextureState {
 };
 SharedTextureState state = {};
 bool starting = false;
-// What IOSurface knows this table's device caches by: an address of the kext's own.
-char cacheKey;
 // The last name the export gave, 0 at the kext's start: one device, so one count.
 UInt64 gSharedTextureNames = 0;
 
@@ -61,11 +64,13 @@ bool startState(RgfxAccelerator *accel)
 	auto *entries = root ? static_cast<RgfxShtexEntry *>(IOMalloc(bytes)) : nullptr;
 	if (entries)
 		bzero(entries, bytes);
-	thread_call_t sweep = entries ? thread_call_allocate(&sweepTokens, nullptr) : nullptr;
+	OSData *key = entries ? OSData::withCapacity(1) : nullptr;
+	thread_call_t sweep = key ? thread_call_allocate(&sweepTokens, nullptr) : nullptr;
 	IOLock *lock = sweep ? IOLockAlloc() : nullptr;
 	if (!lock) {
 		if (sweep)
 			thread_call_free(sweep);
+		OSSafeReleaseNULL(key);
 		if (entries)
 			IOFree(entries, bytes);
 		IOLog("RGFX: shared textures: no table: every export is refused\n");
@@ -75,7 +80,8 @@ bool startState(RgfxAccelerator *accel)
 	accel->retain();
 	state.accelerator = accel;
 	state.table = RgfxShtexTable{entries, 0, kRgfxSharedTextureNamesMax, 0};
-	state.cacheId = rgfxIOSurfaceRootAcceleratorID(root, &cacheKey);
+	state.cacheKey = key;
+	state.cacheId = rgfxIOSurfaceRootAcceleratorID(root, key);
 	state.sweep = sweep;
 	__atomic_store_n(&state.lock, lock, __ATOMIC_RELEASE);
 	return true;
@@ -232,10 +238,10 @@ IOReturn RgfxAccelerator::exportSharedTexture(RgfxAcceleratorUserClient *client,
 	bool posted = false;
 	IOReturn r = client->exportSharedTexture(ctx, objId, name, status, &posted);
 	const bool named = r == kIOReturnSuccess && *status == RGFX_STATUS_OK;
-	// The token's device cache, of this table's own ID, which tells the kext as each client of
-	// the token goes; made out of every lock of the kext's.
-	RgfxDeviceCache *cache = named ? rgfxIOSurfaceDeviceCache(surface, &cacheKey, state.cacheId, 0)
-	                               : nullptr;
+	// The token's device cache, of this table's own key and ID, which tells the kext as each
+	// client of the token goes; made out of every lock of the kext's.
+	RgfxDeviceCache *cache =
+	    named ? rgfxIOSurfaceDeviceCache(surface, state.cacheKey, state.cacheId, 0) : nullptr;
 	if (cache)
 		rgfxDeviceCacheSetControl(cache, this, &tokenControl);
 	RgfxShtexEntry gone;

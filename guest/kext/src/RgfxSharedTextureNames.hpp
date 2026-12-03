@@ -18,13 +18,14 @@
 //
 // The name holds the host's texture while any task holds the token: a process's client of it,
 // or a mach port or an XPC object carrying it to another process (IOSurface counts each in the
-// surface's references). The kext watches the token through a device cache of its own on it, of
-// its own accelerator ID, apart from the caches it keeps for surfaces' CPU locks: IOSurface calls
-// the cache's control function at each client's going (op 5), and the kext then looks, out of
-// that call, whether anything but the kext still holds the token (rgfxShtexUnheld). Once nothing
-// does, no process can reach the token again, and the kext lets go of the name
-// (SHARED_TEXTURE_UNNAME). A token whose clients all went while a port still carried it is looked
-// at again at each later export, so a port dropped unread lets its name go then.
+// surface's references). The kext watches the token through a device cache of its own on it,
+// known by an object and an accelerator ID of the kext's own, apart from the caches it keeps for
+// surfaces' CPU locks: IOSurface calls the cache's control function at each client's going (op
+// 5), and the kext then looks, out of that call, whether anything but the kext still holds the
+// token (rgfxShtexUnheld). Once nothing does, no process can reach the token again, and the kext
+// lets go of the name (SHARED_TEXTURE_UNNAME). A token whose clients all went while a port still
+// carried it is looked at again at each later export, so a port dropped unread lets its name go
+// then.
 //
 // The table holds at most kRgfxSharedTextureNamesMax names at once, device-wide: an export past
 // it is refused (kRgfxShtexFull, which the kext answers kIOReturnNoResources and counts), and the

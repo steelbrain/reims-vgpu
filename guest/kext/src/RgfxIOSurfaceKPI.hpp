@@ -92,8 +92,11 @@ uint32_t rgfxIOSurfaceRootAcceleratorID(void *root, void *accelerator)
     __asm__("__ZN13IOSurfaceRoot27generateUniqueAcceleratorIDEPv");
 // IOSurface::deviceCacheForAccelerator(void*, unsigned int, unsigned int): the surface's device
 // cache for `accelerator` of `acceleratorId`, made at the first call; `third` is 0 from both
-// drivers measured.
-RgfxDeviceCache *rgfxIOSurfaceDeviceCache(OSObject *surface, void *accelerator,
+// drivers measured. `accelerator` is an OSObject, which the cache's making may cast to
+// IORegistryEntry: a pointer to anything else took the guest's kernel down at the first export
+// of a shared texture (our walks, macOS 26.7.2 on x86-64, a panic in the cast under
+// IOSurfaceDeviceCache::init, and macOS 27.0.1 on arm64).
+RgfxDeviceCache *rgfxIOSurfaceDeviceCache(OSObject *surface, OSObject *accelerator,
                                           uint32_t acceleratorId, uint32_t third)
     __asm__("__ZN9IOSurface25deviceCacheForAcceleratorEPvjj");
 // IOSurface::getClientRetainCount() const: the surface's clients, one for each process's
