@@ -5870,7 +5870,8 @@ impl<P: Platform> SurfaceCaches<P> {
         self.counts.shapes.moved_in_place_refused += 1;
         let (code, _) = why_code(shapes::MOVED_IN_PLACE_REFUSED, why);
         reims_vgpu_vulkan::answer::count_kind(code);
-        let (format, width, height, usage) = (desc.pixel_format, desc.width, desc.height, desc.usage);
+        let (format, width, height, usage) =
+            (desc.pixel_format, desc.width, desc.height, desc.usage);
         if first_move_kind(why, (format, width, height, usage)) {
             log::info!(
                 target: "reims_vgpu::graphics", kind:% = code;
@@ -8478,7 +8479,9 @@ fn why_code(prefix: &'static str, why: &str) -> (&'static str, bool) {
 /// height and usage), is the first of its kind for the process: each kind is logged once, of
 /// the first [`MOVE_KINDS_LOGGED`] kinds (docs/conventions.md).
 fn first_move_kind(why: &'static str, kind: (u64, u64, u64, u64)) -> bool {
-    static KINDS: Mutex<Vec<(&'static str, (u64, u64, u64, u64))>> = Mutex::new(Vec::new());
+    /// A refused move's why, and its image's pixel format, width, height and usage.
+    type MoveKind = (&'static str, (u64, u64, u64, u64));
+    static KINDS: Mutex<Vec<MoveKind>> = Mutex::new(Vec::new());
     let mut kinds = KINDS.lock();
     if kinds.len() >= MOVE_KINDS_LOGGED || kinds.contains(&(why, kind)) {
         return false;
