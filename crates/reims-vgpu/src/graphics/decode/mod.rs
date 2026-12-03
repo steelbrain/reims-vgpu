@@ -1112,7 +1112,7 @@ pub(crate) struct Shared<P: Platform> {
     views_age: OnceLock<surface_pages::age::AgeStop>,
     /// The life of each block of the region a video decode's output lay in, by its offset, as the
     /// host's video devices take its memory: made at the first such decode and ended at the
-    /// block's `BLOCK_RELEASE` ([`video`]).
+    /// block's `BLOCK_RELEASE` or the device's reset ([`video`], [`GraphicsDecoder::reset`]).
     block_lives: Mutex<HashMap<u64, MemoryLife>>,
     /// When what the surface views did was last logged, or the decoder made, in the platform
     /// clock's nanoseconds ([`views_log_due`]).
@@ -4483,9 +4483,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// as at its close ([`Self::drop_context`]), the lowest context first, then what the decoder
     /// keeps beside them for the guest's processes: the surfaces' names, the libraries' chunks,
     /// makes and cache, the blocks' views of their surfaces' pages and their device caches
-    /// (dropped uncopied: the pages are the rebooted guest's again), the queues' counts, and every
-    /// context's close, chunks of the texture resource ids and drains (their answers are owed
-    /// to no one). Each release is made in a refusal scope. The decoder then holds what one just
+    /// (dropped uncopied: the pages are the rebooted guest's again), the lives of the region's
+    /// blocks the host's video took (a block granted after is a new mapping), the queues' counts,
+    /// and every context's close, chunks of the texture resource ids and drains (their answers
+    /// are owed to no one). Each release is made in a refusal scope. The decoder then holds what one just
     /// made holds, so a texture's resource id and a sampler's are free for the guest's next use,
     /// as on a new device. The contexts dropped, in order, and how many objects went.
     ///
@@ -4523,6 +4524,12 @@ impl<P: Platform> GraphicsDecoder<P> {
             );
         }
         shared.surface_views.lock().reset();
+        // And every life of a block of the region: the kext grants the blocks afresh, of other
+        // sizes at the same offsets, and a life kept across would give a block granted after it
+        // the identity of a mapping of another length, for which a device keeps its imports (an
+        // NVIDIA registration of the old block's pages alone).
+        let lives = std::mem::take(&mut *shared.block_lives.lock());
+        drop(lives);
         self.surface_caches.reset();
         shared.surface_order.lock().reset();
         shared.shares.reset();

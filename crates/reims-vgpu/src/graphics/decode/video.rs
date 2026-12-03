@@ -1720,6 +1720,13 @@ impl<P: Platform> GraphicsDecoder<P> {
 
 #[cfg(test)]
 mod tests {
+    use reims_vgpu_graphics::wire::{
+        RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RgfxBufferOverHostMemory, RgfxMsgHeader,
+    };
+    use reims_vgpu_vulkan::core::num::ToUsize as _;
+    use zerocopy::IntoBytes;
+
+    use super::super::surface_pages::tests::{BLOCK, Rig, rig};
     use super::*;
 
     /// Metal's answer for a format, its flags and its four words from +0x18, as metal2vulkan's
@@ -1824,5 +1831,55 @@ mod tests {
         assert_eq!(rate_past_first_frame(vbr(1_000), cqp(10)), vbr(1_000));
         assert!(same_rate_mode(vbr(1_000), vbr(2_000)));
         assert!(!same_rate_mode(vbr(1_000), cqp(10)));
+    }
+
+    /// The pages of a buffer over a region block, as a decode's plane takes them: the block's own
+    /// memory, of the block's size, and of the block's life ([`PlanePages`]).
+    fn block_pages(r: &mut Rig, obj_id: u64, block_size: u64) -> PlanePages {
+        r.dec.region.grant(0, BLOCK, block_size);
+        let m = RgfxBufferOverHostMemory {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+                size: 0,
+                seqno: 0,
+            },
+            obj_id,
+            region_offset: BLOCK,
+            length: r.page,
+            ..RgfxBufferOverHostMemory::default()
+        };
+        assert_eq!(r.dec.decode(&r.device, m.as_bytes()).unwrap(), Ok(()));
+        let Some(ObjHandle::Buffer(buffer)) = r.dec.object(obj_id) else {
+            panic!("no buffer {obj_id:#x}");
+        };
+        r.dec.plane_pages(obj_id, buffer).expect("the block's pages")
+    }
+
+    /// The device's reset ends the life of each region block a decode's plane took: the kext
+    /// grants the blocks afresh, of other sizes at the same offsets, and a block granted after it
+    /// is a new mapping, of its own identity and size, for which no device's import of the old
+    /// one is taken (an NVIDIA registration of the old block's pages alone, which a plane past
+    /// them would be copied beyond).
+    #[test]
+    fn a_reset_ends_the_lives_of_the_region_s_blocks() {
+        let mut r = rig(8);
+        let page = r.page;
+        let before = block_pages(&mut r, 10, 2 * page);
+        let old = before.memory.identity();
+        assert!(old.is_live());
+        assert_eq!(before.memory.length(), (2 * page).to_usize());
+        r.dec.reset(&r.device);
+        assert!(!old.is_live(), "the reset ends the block's life");
+        // As the device's reset does, after the decoder's.
+        r.dec.region.revoke_all();
+        let after = block_pages(&mut r, 11, 4 * page);
+        let new = after.memory.identity();
+        assert!(new.is_live());
+        assert_ne!(
+            new.key(),
+            old.key(),
+            "a block granted after the reset is a new mapping"
+        );
+        assert_eq!(after.memory.length(), (4 * page).to_usize());
     }
 }
