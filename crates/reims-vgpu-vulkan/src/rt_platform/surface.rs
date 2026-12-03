@@ -52,6 +52,7 @@ use crate::core::platform::values::TextureDesc;
 
 use super::descriptor::rt_texture_descriptor;
 use super::device::RtDevice;
+use super::unbuilt::classed;
 use super::{RtObj, RtPlatform, texture};
 
 /// The log target of the surfaces' lines.
@@ -121,6 +122,13 @@ fn refused(desc: &SurfaceDesc<'_>, why: &dyn std::fmt::Display) {
          stay in images of their own, and the host's video lands its pictures another way \
          ({SURFACE_REFUSED_CODE}), counted from here"
     );
+}
+
+/// Counts rt's refusal `error` of the surface `desc` as [`refused`] does, the error said with its
+/// class first, which is then its line's kind ([`classed`]): two errors of one class that differ
+/// by a value are one kind.
+fn refused_by_rt(desc: &SurfaceDesc<'_>, error: &rt::Error) {
+    refused(desc, &classed(error));
 }
 
 /// Counts the surface `desc` rt made in the copy form for `reason` ([`SURFACES_COPIED_CODE`]);
@@ -199,7 +207,7 @@ fn surface_memory(
     let (surface, export) = match device.rt().new_exported_surface(&spec) {
         Ok(made) => made,
         Err(error) => {
-            refused(desc, &error);
+            refused_by_rt(desc, &error);
             return None;
         }
     };
@@ -239,7 +247,7 @@ impl SurfaceMemory for RtObj<RtSurfaceMemory> {
         let recorded_call = crate::recorder::rec_call!(crate::recorder::EXPORT_SURFACE, self);
         let recorded_answer = crate::recorder::run(|| -> Result<ExportedMemory, String> {
             (self.surface.wait_until_ready())
-                .map_err(|error| format!("the surface's ready wait: {error}"))?;
+                .map_err(|error| format!("the surface's ready wait: {}", classed(&error)))?;
             let fd = (self.fd.try_clone())
                 .map_err(|error| format!("a new fd of the surface: {error}"))?;
             Ok(ExportedMemory {
@@ -331,6 +339,42 @@ mod tests {
         let refusals = said("metal2vulkan-runtime makes none (");
         let copies = said("metal2vulkan-runtime made it in the copy form (");
         assert_eq!((refusals, copies), (2, 2), "{lines:?}");
+    }
+
+    /// rt's refusals of one class that differ by a value, a pixel format, are one kind: the
+    /// first logged at WARN, the next at debug, both counted
+    #[test]
+    fn rt_s_refusals_of_one_class_are_one_kind() {
+        use crate::core::logging;
+        use crate::core::sync::Mutex;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let before = counted(SURFACE_REFUSED_CODE);
+        let desc = SurfaceDesc {
+            handle: SurfaceHandle::DmaBuf,
+            pitch_multiple: 1,
+            start_multiple: 1,
+            planes: &[],
+        };
+        let format = |pixel_format| rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format });
+        refused_by_rt(&desc, &format(rt::PixelFormat::BGRA8Unorm));
+        refused_by_rt(&desc, &format(rt::PixelFormat::Depth32Float));
+        logging::clear_hook();
+        assert_eq!(counted(SURFACE_REFUSED_CODE) - before, 2);
+        let lines = lines.lock().clone();
+        let said: Vec<_> = (lines.iter())
+            .filter(|line| line.contains("metal2vulkan-runtime makes none ("))
+            .collect();
+        assert_eq!(said.len(), 1, "{lines:?}");
+        assert!(
+            said[0].contains("(TextureFormat; no texture of BGRA8Unorm "),
+            "{said:?}"
+        );
     }
 
     /// A 4:2:0 picture's two planes of `formats` (luma's, then chroma's at half its size each
