@@ -8134,6 +8134,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 cache
                     .shapes
                     .downloaded(&downloaded, &mut self.counts.shapes);
+                // Its shapes in place are the pages, which hold every byte the buffer holds now:
+                // they owe no fill (the module doc of [`shapes`], "In place").
+                cache.shapes.in_place_took_pages();
                 // A home over the pages takes the cache's texels with them.
                 if let Some(home) = cache.wide.as_mut().filter(|home| home.pages) {
                     home.stale = false;

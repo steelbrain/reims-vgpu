@@ -256,8 +256,9 @@
 //! inside the make's own call is rt's known gap.
 //!
 //! An in-place shape's image is the pages: a fill from the pages passes it by, as it holds them
-//! already, and a write through it is in the pages, so no download or write-back copies it. At the
-//! end of the command buffer that wrote it, its cache's buffer lacks the pages
+//! already, a copy of the buffer into the pages leaves it holding the buffer's bytes, owing no
+//! fill from the buffer, and a write through it is in the pages, so no download or write-back
+//! copies it. At the end of the command buffer that wrote it, its cache's buffer lacks the pages
 //! (`super::SurfaceCache`'s `lacks`), so a copy through the buffer takes them first ("Straight
 //! fills"), counted ([`IN_PLACE_WRITES`]); where the buffer holds bytes the pages lack then, the
 //! shape is marked dirty instead, as any shape, and its write goes into the buffer before the
@@ -1407,8 +1408,8 @@ impl<T> ShapeTable<T> {
         self.shapes.iter().any(|s| s.in_place.is_some())
     }
 
-    /// A fill from the pages was made: each in-place shape holds them, owing no fill (the module
-    /// doc, "In place").
+    /// A fill from the pages, or a copy of the buffer into them, was made: each in-place shape
+    /// holds them, owing no fill (the module doc, "In place").
     pub(crate) fn in_place_took_pages(&mut self) {
         for shape in self.shapes.iter_mut().filter(|s| s.in_place.is_some()) {
             shape.owed = false;

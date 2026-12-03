@@ -6154,6 +6154,46 @@ mod tests {
         complete_staged(&r);
     }
 
+    /// A copy of the cache into its pages leaves its shapes in place holding the buffer's bytes,
+    /// as their images are the pages: one that owed a fill from the buffer (a write the buffer
+    /// took, here an unseen write through the block's one storage shape) owes none after it, so
+    /// no later use copies the buffer over the pages again, which would land over what the
+    /// guest's CPU wrote there since (`shapes`, "In place"). The copy here goes through the
+    /// buffer, straight downloads turned off, as one does where the cache cannot download
+    /// straight
+    #[test]
+    fn a_copy_out_leaves_the_shapes_in_place_owing_no_fill() {
+        let mut r = shaped_staged();
+        r.dec.surface_caches.set_no_straight_downloads();
+        let made = in_place_of(&r, None, |_, desc| {
+            (desc.width == 32).then(|| InPlaceRefused::of("pitch"))
+        });
+        let plain = texture_as_image(&mut r, 21, 80, (16, 8), 0x1);
+        texture_as_image(&mut r, 25, 80, (32, 8), 0x2);
+        assert_eq!(made.lock().len(), 2, "both asked");
+        assert_eq!(
+            r.dec.caches().counts().shapes.in_place,
+            1,
+            "the plain shape in place"
+        );
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        writes_unseen(&mut r);
+        let downloaded = download(&r, BLOCK);
+        complete_staged(&r);
+        assert!(downloaded.load(Ordering::SeqCst), "answered");
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        let filled = fills(&calls);
+        assert!(
+            !filled.iter().any(|&(_, _, image)| image == plain),
+            "no fill over the pages: {filled:?}"
+        );
+        complete_staged(&r);
+    }
+
     /// [`shaped_staged`]'s rig over a deferred block of two pages (`surface_cache`'s module doc,
     /// "Deferred blocks"), a surface the CPU has not locked: its pages, whose bytes are set (from
     /// page 1), are not named until [`attach_pages`].
