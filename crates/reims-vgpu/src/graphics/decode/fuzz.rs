@@ -3781,13 +3781,16 @@ type Run = (Vec<&'static str>, Vec<String>, Vec<(&'static str, u64)>);
 /// queue's thread begins unanswered. Over sequences of up to eight command buffers of queue 1,
 /// half of which ask for their `CB_SUBMITTED`, with the context's other messages between them, run
 /// once with each buffer begun as the queue's thread begins it (`begin_taken`) and once with each
-/// offered to the answer first, the platform sees the same calls in the same order (so the same
-/// commits, in the same order), each message gets the same outcome, and the decoder posts the
-/// same records in the same order, each buffer's `CB_SUBMITTED` once.
+/// offered to the answer first, its ring refusing one record in four as a busy or full ring does,
+/// the platform sees the same calls in the same order (so the same commits, in the same order),
+/// each message gets the same outcome, and the decoder posts the same records in the same order,
+/// each buffer's `CB_SUBMITTED` once.
 #[test]
 fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
     let (seed, cases) = run("answers", 256);
     let mut answered = 0;
+    // Answered buffers whose `CB_SUBMITTED`, and whose `CB_SCHEDULED`, the ring refused.
+    let mut refused = [0u64; 2];
     for case in cases.clone() {
         let case_seed = mix(seed ^ case);
         let mut run_case = |answering: bool| -> Run {
@@ -3817,23 +3820,32 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
                 if queue != 1 {
                     continue;
                 }
+                // Whether the ring takes the answer's `CB_SUBMITTED` and its `CB_SCHEDULED`, drawn
+                // in both runs, so they draw the same cases.
+                let takes = [!rng.one_in(4), !rng.one_in(4)];
                 if answering {
                     let posted = Arc::clone(&seen);
+                    let refusal = std::cell::Cell::new(None);
+                    let refused_at = &refusal;
                     let yes = dec
                         .decoders()
                         .answer_at_doorbell(CONTEXT, &m, move |bytes| {
                             // A CB_SUBMITTED or a CB_SCHEDULED, which share a layout.
                             let m = RgfxCbScheduled::read_from_bytes(bytes).unwrap();
                             let (r#type, cb_obj_id) = (m.header.r#type, m.cb_obj_id);
-                            let kind = if r#type == RGFX_EVT_CB_SCHEDULED {
-                                "scheduled"
-                            } else {
-                                "submitted"
-                            };
+                            let scheduled = r#type == RGFX_EVT_CB_SCHEDULED;
+                            if !takes[usize::from(scheduled)] {
+                                refused_at.set(Some(usize::from(scheduled)));
+                                return false;
+                            }
+                            let kind = if scheduled { "scheduled" } else { "submitted" };
                             posted.lock().push((kind, cb_obj_id));
                             true
                         });
                     answered += u64::from(yes);
+                    if let (true, Some(record)) = (yes, refusal.get()) {
+                        refused[record] += 1;
+                    }
                 }
                 let begun = refusing(|| dec.begin_taken(&device, &m, Some(queue), false));
                 let outcome = match begun {
@@ -3865,10 +3877,21 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
              platform or the guest sees"
         );
     }
+    println!(
+        "answers: {answered} buffers answered, the ring refusing the CB_SUBMITTED of {} and the \
+         CB_SCHEDULED of {}",
+        refused[0], refused[1]
+    );
     if cases.end - cases.start > 100 {
         assert!(
             answered > 0,
             "no command buffer of {} cases was answered",
+            cases.end
+        );
+        assert!(
+            refused.iter().all(|&n| n > 0),
+            "no answered buffer of {} cases had its CB_SUBMITTED, or its CB_SCHEDULED, refused: \
+             {refused:?}",
             cases.end
         );
     }
