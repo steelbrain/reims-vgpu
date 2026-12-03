@@ -9644,6 +9644,208 @@ mod tests {
         assert!(bytes.iter().all(|&b| b == 0x5a));
     }
 
+    /// On the rt platform, through the decoder: process 1 makes a shared texture, names it, and
+    /// clears it in a render pass; process 2 opens it from the name and copies it into a buffer of
+    /// its own, which then holds process 1's colour in every texel, with no copy of the texture:
+    /// both textures are views over one storage. Process 1 then closes, and process 2's copy
+    /// after it reads the colour still.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: real-time waits for the GPU's work
+    fn on_vulkan_a_shared_texture_drawn_in_one_process_reads_in_another() {
+        use std::time::{Duration, Instant};
+
+        use reims_vgpu_graphics::ops::blit::{
+            RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, RgfxBlitOpCopyTextureToBuffer,
+        };
+        use reims_vgpu_graphics::wire::{
+            RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_SHARED_TEXTURE_IMPORT,
+            RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_STATUS_OK,
+            RgfxSharedTextureCreate, RgfxSharedTextureImport, RgfxSharedTextureName,
+        };
+        use reims_vgpu_vulkan::RtPlatform;
+        use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+
+        use crate::platform::ApiPlatform as _;
+
+        const W: u64 = 64;
+        const H: u64 = 32;
+        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        // A platform of the test's own, whose device goes before the process exits.
+        let platform = crate::rt_test_end::platform();
+        let device = platform.metal_device(None).unwrap();
+        let mut dec = GraphicsDecoder::<RtPlatform>::new(
+            Arc::clone(&platform),
+            Arc::new(crate::platform::test_region(&*platform, 0x10000)),
+        );
+        let completed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&completed);
+        dec.set_completion_sink(Arc::new(move |m| sink.lock().push((m.cb_obj_id, m.status))));
+        let obj = |context: u64, n: u64| (context << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
+        let header = |r#type: u32, size: usize| RgfxMsgHeader {
+            r#type,
+            size: size as u32,
+            seqno: 0,
+        };
+        dec.hold_resource_ids(1, 0);
+        dec.hold_resource_ids(2, 1);
+        let queue = |dec: &mut GraphicsDecoder<RtPlatform>, obj_id| {
+            let queue = RgfxQueueCreate {
+                header: header(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>()),
+                obj_id,
+                ..RgfxQueueCreate::default()
+            };
+            assert_eq!(dec.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
+        };
+        let wait = |cb: u64| {
+            let start = Instant::now();
+            loop {
+                if let Some(&(_, status)) = completed.lock().iter().find(|(id, _)| *id == cb) {
+                    return status;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "{cb:#x} never finished"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        // Process 1: its queue, the shared texture (BGRA8, ShaderRead | RenderTarget, Private),
+        // its name, and a render pass that clears it.
+        dec.set_context(Some(1));
+        queue(&mut dec, obj(1, 1));
+        let create = RgfxSharedTextureCreate {
+            header: header(
+                RGFX_CMD_SHARED_TEXTURE_CREATE,
+                size_of::<RgfxSharedTextureCreate>(),
+            ),
+            obj_id: obj(1, 10),
+            resource_id: 3,
+            desc: RgfxTextureDescriptor {
+                pixel_format: 80,
+                texture_type: 2,
+                width: W as u32,
+                height: H as u32,
+                depth: 1,
+                mipmap_level_count: 1,
+                array_length: 1,
+                sample_count: 1,
+                usage: 5,
+                options: 0x20,
+                ..RgfxTextureDescriptor::default()
+            },
+        };
+        assert_eq!(dec.decode(&device, create.as_bytes()).unwrap(), Ok(()));
+        let named = RgfxSharedTextureName {
+            header: header(
+                RGFX_CMD_SHARED_TEXTURE_NAME,
+                size_of::<RgfxSharedTextureName>(),
+            ),
+            obj_id: obj(1, 10),
+            name: 7,
+        };
+        assert_eq!(dec.name_shared_texture(named.as_bytes()).1, RGFX_STATUS_OK);
+        let mut pass = RgfxRenderPassDesc {
+            color_count: 1,
+            flags: RGFX_PASS_FLAG_RT_SIZE,
+            render_target_width: W as u32,
+            render_target_height: H as u32,
+            ..RgfxRenderPassDesc::default()
+        }
+        .as_bytes()
+        .to_vec();
+        // BGRA8 bytes 11 22 33 ff: red 0x33, green 0x22, blue 0x11, alpha 1.
+        let color = [0x33, 0x22, 0x11, 0xff].map(|c: u32| (f64::from(c) / 255.0).to_bits());
+        pass.extend_from_slice(
+            RgfxRenderPassColorAttachment {
+                texture_obj_id: obj(1, 10),
+                clear_color_bits: color,
+                load_action: 2,
+                store_action: 1,
+                ..RgfxRenderPassColorAttachment::default()
+            }
+            .as_bytes(),
+        );
+        let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &pass);
+        ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+        let clear = command_buffer_on(obj(1, 1), obj(1, 20), &ops);
+        assert_eq!(dec.decode(&device, &clear).unwrap(), Ok(()));
+        assert_eq!(wait(obj(1, 20)), RGFX_CB_OK);
+
+        // Process 2: its queue, a Shared buffer, and the texture opened from the name.
+        dec.set_context(Some(2));
+        queue(&mut dec, obj(2, 1));
+        let length = W * H * 4;
+        let buffer = RgfxBufferCreate {
+            header: header(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>()),
+            obj_id: obj(2, 11),
+            length,
+            ..RgfxBufferCreate::default()
+        };
+        assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
+        let import = RgfxSharedTextureImport {
+            header: header(
+                RGFX_CMD_SHARED_TEXTURE_IMPORT,
+                size_of::<RgfxSharedTextureImport>(),
+            ),
+            obj_id: obj(2, 10),
+            name: 7,
+            resource_id: 65,
+        };
+        let answer = dec
+            .import_shared_texture(import.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer.status, RGFX_STATUS_OK);
+        assert_eq!(answer.desc, create.desc);
+        let read = |dec: &mut GraphicsDecoder<RtPlatform>, cb: u64| -> Vec<u8> {
+            let copy = RgfxBlitOpCopyTextureToBuffer {
+                source_texture_obj_id: obj(2, 10),
+                destination_buffer_obj_id: obj(2, 11),
+                source_size_width: W,
+                source_size_height: H,
+                source_size_depth: 1,
+                destination_bytes_per_row: W * 4,
+                destination_bytes_per_image: length,
+                ..RgfxBlitOpCopyTextureToBuffer::default()
+            };
+            let mut ops = op(RGFX_OP_ENCODER_BEGIN_BLIT, &[]);
+            ops.extend(op(RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER, copy.as_bytes()));
+            ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+            let read = command_buffer_on(obj(2, 1), cb, &ops);
+            assert_eq!(dec.decode(&device, &read).unwrap(), Ok(()));
+            assert_eq!(wait(cb), RGFX_CB_OK);
+            let Some(ObjHandle::Buffer(out)) = dec.object(obj(2, 11)) else {
+                panic!("no buffer");
+            };
+            // SAFETY: a Shared buffer of `length` bytes, read after the copy into it finished.
+            unsafe {
+                std::slice::from_raw_parts(out.contents().as_ptr::<u8>(), length as usize).to_vec()
+            }
+        };
+        let texels = |bytes: &[u8]| {
+            (bytes.chunks_exact(4))
+                .filter(|t| *t == [0x11, 0x22, 0x33, 0xff])
+                .count() as u64
+        };
+        let bytes = read(&mut dec, obj(2, 20));
+        assert_eq!(texels(&bytes), W * H, "first texels {:02x?}", &bytes[..16]);
+
+        // Process 1 closes: process 2's texture reads its colour still.
+        dec.set_context(None);
+        dec.drop_context(&device, 1);
+        dec.set_context(Some(2));
+        let bytes = read(&mut dec, obj(2, 21));
+        assert_eq!(
+            texels(&bytes),
+            W * H,
+            "after the close {:02x?}",
+            &bytes[..16]
+        );
+        dec.set_context(None);
+        dec.drop_context(&device, 2);
+    }
+
     /// On the rt platform, through the decoder: process 1's command buffer binds a texture and a
     /// sampler state at the platform's own indices to a compute encoder, behind a wait for a
     /// shared event its name keeps past the process's close. The close's worker lets go of the

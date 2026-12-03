@@ -74,13 +74,15 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS,
     RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET,
     RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT,
-    RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CONTEXT_OBJ_ID_SHIFT,
+    RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT,
+    RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CONTEXT_OBJ_ID_SHIFT,
     RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX,
     RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_EVT_ICB_STATE, RGFX_EVT_RATE_MAP_ANSWER,
-    RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE, RGFX_FEATURE_BUFFER_ESCAPED,
-    RGFX_FEATURE_CB_SUBMITTED, RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR,
-    RGFX_FEATURE_DISPLAY_COLOR, RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE,
-    RGFX_FEATURE_DOORBELL_ASKS, RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES,
+    RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE, RGFX_EVT_SHARED_TEXTURE,
+    RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED, RGFX_FEATURE_COMMIT_ORDER,
+    RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR, RGFX_FEATURE_DISPLAY_POWER,
+    RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS, RGFX_FEATURE_DOORBELL_PAGES,
+    RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HEAP_OVER_PAGES,
     RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES,
     RGFX_FEATURE_IMPORT_ADDRESSES, RGFX_FEATURE_IMPORT_ADDRESSES_LATER,
@@ -109,7 +111,7 @@ use reims_vgpu_graphics::wire::{
     RgfxEventSignalled, RgfxFunctionPointerState, RgfxHeapOverPages, RgfxIcbState,
     RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun, RgfxPipelineAnswersQuery, RgfxPoolGive,
     RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake, RgfxRateMapAnswer, RgfxRateMapState,
-    RgfxSamplerState, RgfxScheduledAsk, RgfxSharedEventName, RgfxSurfacePages,
+    RgfxSamplerState, RgfxScheduledAsk, RgfxSharedEventName, RgfxSharedTexture, RgfxSurfacePages,
     RgfxSurfacePagesLayout, RgfxVideoCaps,
 };
 use reims_vgpu_graphics::{
@@ -3245,6 +3247,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 self.share_event(poster, message);
                 return;
             }
+            RGFX_CMD_SHARED_TEXTURE_NAME
+            | RGFX_CMD_SHARED_TEXTURE_IMPORT
+            | RGFX_CMD_SHARED_TEXTURE_UNNAME => {
+                self.share_texture(poster, message);
+                return;
+            }
             RGFX_CMD_COMMAND_BUFFER => {
                 if !foreign_queue(poster, message) {
                     self.begin_command_buffer(poster, bytes.into_owned(), claim);
@@ -4125,6 +4133,57 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         }
     }
 
+    /// A shared texture's name, import or unname from ring 0, the kext's for a process that hands
+    /// its texture to another or opens one another process handed it, and for the handle it named
+    /// gone (`decode::shared_textures`), a name and an import answered at once through `poster`:
+    /// a name's `COMPLETE`, an import's `SHARED_TEXTURE`. An import the platform raises or dies at
+    /// is answered `NOT_FOUND`, as one it refuses, and makes nothing.
+    fn share_texture(&self, poster: &CompletionPoster, message: &[u8]) {
+        let (ty, seqno, obj_id) = message_identity(message);
+        if ty == RGFX_CMD_SHARED_TEXTURE_UNNAME {
+            let decoder = (self.decoders).sender(Some(0), Sinks::default());
+            entry::run(|_| decoder.unname_shared_texture(message));
+            return;
+        }
+        let decoder =
+            (self.decoders).sender(Some(sender_context(poster, message)), Sinks::default());
+        if ty == RGFX_CMD_SHARED_TEXTURE_NAME {
+            let (seqno, status) = entry::run(|_| decoder.name_shared_texture(message));
+            log::debug!(
+                target: "reims_vgpu::graphics",
+                "shared texture {obj_id:#x} named for other processes: status {status}"
+            );
+            if let Some(seqno) = seqno {
+                poster.post(complete(seqno, status).as_bytes());
+            }
+            return;
+        }
+        let answer = entry::run(|_| refusing(|| decoder.import_shared_texture(message)));
+        let answer = answer.unwrap_or_else(|raise| {
+            log::warn!(
+                target: "reims_vgpu::graphics", kind:% = raise;
+                "a shared texture's import (seqno {seqno}, object {obj_id:#x}) faulted: {raise}"
+            );
+            Some(RgfxSharedTexture {
+                header: RgfxMsgHeader {
+                    r#type: RGFX_EVT_SHARED_TEXTURE,
+                    size: size_of::<RgfxSharedTexture>() as u32,
+                    seqno,
+                },
+                status: RGFX_STATUS_NOT_FOUND,
+                ..RgfxSharedTexture::default()
+            })
+        });
+        if let Some(answer) = answer {
+            log::debug!(
+                target: "reims_vgpu::graphics",
+                "shared texture {obj_id:#x} opened from another process's: status {}",
+                answer.status
+            );
+            poster.post(answer.as_bytes());
+        }
+    }
+
     /// A rasterization rate map's create or reset from ring 0, answered at once through `poster`
     /// with the map's state (`RATE_MAP_STATE`), the map stored under its id before the answer
     /// (`decode::rate_map`). A create or reset the platform raises or dies at is answered refused,
@@ -4918,6 +4977,11 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
 
     fn features_with_16k_pages(&self) -> u64 {
         self.features_16k
+    }
+
+    /// Shared textures' names (`decode::shared_textures`), which every host carries out.
+    fn features_ext(&self) -> u32 {
+        RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
     }
 
     fn deferred_budget(&self) -> u64 {

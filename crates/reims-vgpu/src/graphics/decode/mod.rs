@@ -117,9 +117,9 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_QUEUE_CREATE,
     RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_RESOURCE_ID_CHUNK, RGFX_CMD_RESOURCE_ID_SMALL_CHUNK,
     RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_SET_VALUE,
-    RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_DID_MODIFY_DATA, RGFX_CMD_TEXTURE_FROM_BUFFER,
-    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW,
-    RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_COMPUTE_PIPELINE_OPENCL_MODE,
+    RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_DID_MODIFY_DATA,
+    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION,
+    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_COMPUTE_PIPELINE_OPENCL_MODE,
     RGFX_COMPUTE_PIPELINE_SUPPORT_ICB, RGFX_COMPUTE_PIPELINE_TG_MULTIPLE_OF_EXEC_WIDTH,
     RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_CURSOR_SPAN,
     RGFX_EVT_PIPELINE_REFLECTION, RGFX_EVT_SAMPLER_STATE, RGFX_EVT_SIZE_AND_ALIGN,
@@ -228,6 +228,7 @@ mod rate_map;
 mod refused;
 mod render;
 mod sequencer;
+mod shared_textures;
 pub(crate) mod shares;
 mod split;
 mod surface_cache;
@@ -1153,6 +1154,9 @@ pub(crate) struct Shared<P: Platform> {
     /// The names of the shared events other processes made events of their own from, and their
     /// holders, which each holder's values go to ([`shares`]).
     shares: Arc<shares::Shares<P>>,
+    /// The storages of the textures other processes opened from a handle, their names and
+    /// holders ([`shared_textures`]).
+    shared_textures: shared_textures::SharedTextures<P>,
     /// The budget of the queues' lanes' extra threads ([`lane`]).
     lanes: Arc<lane::Budget>,
     /// The threads that walk chunks of a command buffer beside the rest of its walk
@@ -1710,6 +1714,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             commit_cancel: commit_order::Cancel::default(),
             release_queue: OnceLock::new(),
             shares: Arc::default(),
+            shared_textures: shared_textures::SharedTextures::default(),
             lanes,
             helpers,
             handed: prepass::Handed::default(),
@@ -4193,6 +4198,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         let queues = self.shared.surface_order.lock().queues_of(context);
         // Its holds of shared events other processes hold too: those stay as they are.
         let held_on = self.shared.shares.close(context);
+        // Its views of shared textures' storages: a storage another process or a name holds
+        // stays.
+        self.shared.shared_textures.close(context);
         if let Some(state) = self.context_state(context) {
             // Its events first, while its table holds them: a view open on it, a walk's, keeps
             // what the removal retires out of its answer until the view closes.
@@ -4447,6 +4455,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.reset();
         shared.surface_order.lock().reset();
         shared.shares.reset();
+        shared.shared_textures.reset();
         (contexts, dropped)
     }
 
@@ -4646,6 +4655,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                         m.obj_id
                     );
                 }
+                // A shared texture's view: its hold of the storage goes ([`shared_textures`]).
+                self.shared.shared_textures.forget(m.obj_id);
                 self.remove(m.obj_id);
                 Ok(Ok(()))
             }
@@ -4881,6 +4892,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 self.replace_region(message, drain)
             }
             RGFX_CMD_TEXTURE_VIEW => self.texture_view(device, message),
+            RGFX_CMD_SHARED_TEXTURE_CREATE => self.shared_texture_create(device, message),
             RGFX_CMD_TEXTURE_DID_MODIFY_DATA => {
                 let drain = self.command_buffer_drain();
                 self.texture_did_modify_data(message, drain)

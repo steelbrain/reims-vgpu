@@ -66,7 +66,8 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
     RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
     RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
-    RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SURFACE_PAGES,
+    RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT,
+    RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_SURFACE_PAGES,
     RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
     RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE,
     RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RGFX_EVT_CB_SCHEDULED,
@@ -1771,7 +1772,7 @@ fn arm_types(source: &'static str, opens: &str, indent: usize) -> Vec<u32> {
 /// The types ring 0 carries out through the decoder's own calls outside `decode`, as
 /// `GraphicsControl::handle_stage3` routes them: the queries and creates it answers at once, and
 /// the creates the ICB worker answers ([`carry_out`]).
-const ANSWERED: [u32; 15] = [
+const ANSWERED: [u32; 18] = [
     RGFX_CMD_LIBRARY_LOOKUP,
     RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
     RGFX_CMD_ARGUMENT_LAYOUT,
@@ -1787,6 +1788,9 @@ const ANSWERED: [u32; 15] = [
     RGFX_CMD_SHARED_EVENT_NAME,
     RGFX_CMD_SHARED_EVENT_IMPORT,
     RGFX_CMD_SHARED_EVENT_UNNAME,
+    RGFX_CMD_SHARED_TEXTURE_NAME,
+    RGFX_CMD_SHARED_TEXTURE_IMPORT,
+    RGFX_CMD_SHARED_TEXTURE_UNNAME,
 ];
 
 /// The type `GraphicsControl::handle_stage3` routes to no decoder: a `PIPELINE_ANSWERS`, which
@@ -1855,6 +1859,12 @@ fn carry_out(
         }
         RGFX_CMD_SHARED_EVENT_UNNAME => {
             sender.unname_shared_event(m);
+            Ok(())
+        }
+        RGFX_CMD_SHARED_TEXTURE_NAME => of(Some(sender.name_shared_texture(m).1)),
+        RGFX_CMD_SHARED_TEXTURE_IMPORT => of(sender.import_shared_texture(m)?.map(|a| a.status)),
+        RGFX_CMD_SHARED_TEXTURE_UNNAME => {
+            sender.unname_shared_texture(m);
             Ok(())
         }
         RGFX_CMD_RATE_MAP_CREATE | RGFX_CMD_RATE_MAP_RESET => {
