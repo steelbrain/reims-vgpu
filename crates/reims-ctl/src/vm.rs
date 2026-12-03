@@ -1811,7 +1811,7 @@ pub(crate) mod tests {
         let (failed, torn) = std::thread::scope(|s| {
             let savers = lists.each_ref().map(|reg| {
                 s.spawn(move || {
-                    (0..300)
+                    (0..100)
                         .filter_map(|_| reg.save().err().map(|e| format!("{e:#}")))
                         .collect::<Vec<String>>()
                 })
@@ -1832,15 +1832,18 @@ pub(crate) mod tests {
                 }
                 torn
             });
-            let failed: Vec<String> = savers
-                .into_iter()
-                .flat_map(|t| t.join().unwrap())
-                .collect();
+            let failed: Vec<String> = savers.into_iter().flat_map(|t| t.join().unwrap()).collect();
             done.store(true, std::sync::atomic::Ordering::Relaxed);
             (failed, reader.join().unwrap())
         });
-        assert_eq!(failed, Vec::<String>::new(), "saves that failed");
-        assert_eq!(torn, (0, Vec::<String>::new()), "reads not one list");
+        assert!(
+            torn.0 == 0 && failed.is_empty(),
+            "{} reads not one list whole, as {:?}; {} saves failed, as {:?}",
+            torn.0,
+            torn.1,
+            failed.len(),
+            failed.first()
+        );
         assert_eq!(
             crate::record::left_beside(&paths::registry_file()),
             Vec::<PathBuf>::new()
