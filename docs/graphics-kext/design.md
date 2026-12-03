@@ -2435,24 +2435,22 @@ only where no negotiation can carry it.
     sleeping lock, which finds it answering no more) or the lock's thread is
     aborted (`rgfxHoldSleep`). The host lowers the word on every exit of a make
     whose span it opened: rt's `after`, or, where the make fails or unwinds past
-    it, the fence's own drop (`HoldFence`). A lock waits 1 s in all at most
-    (`kRgfxHoldWaitMostMs`), then goes on with the word still raised, the first
-    such lock of a boot logged (`RGFX: WARN: a CPU lock of IOSurface <id> by
-    <process>[<pid>] goes on after <ms> ms with its hold word raised past the
-    lock's 1000 ms bound`) and each counted. The bound is about 15 times the
-    longest span guests' walks measured, 63.9 ms on an Iris Xe and 33.0 ms on a
-    UHD 630, as long as they are while the make shares its batch with the
-    guest's command buffers. A real span over 1 s, possible only while rt shares
-    its batch with a guest command buffer of over 1 s, could lose that lock's
-    write. The host also keeps its own writers of the pages out of the span: a
-    make refuses (`busy`) where a command buffer that uses the cache is begun
-    and not finished or committed and not ended, a copy into the pages or a fill
-    out of them is in flight, or the pages lack a write the cache holds (one
-    that ended since the make was decided, which a download inside the span
-    would copy into them). A begin that uses the block, the block's
-    `BLOCK_RELEASE` and a `SURFACE_PAGES` that names its pages again wait for
-    the span's end: at the answer of either of the last two the guest takes the
-    pages back.
+    it, the fence's own drop (`HoldFence`). So a lock waits as long as the
+    host's span lasts, with no bound of its own: a lock that went on with the
+    word raised would lose its writes to the span's copy back, and no process
+    can hold the word up, as only the kext and the host write it. PLACEHOLDER,
+    the figure to come from the orchestrator: the longest span a guest's walk
+    measured on an Iris Xe at metal2vulkan's pin S (14c37cc76d), where rt's
+    restoring make no longer shares its batch with the guest's command buffers,
+    is __ ms (m3-max-_____), the longest a lock waits on the hold there. The
+    host also keeps its own writers of the pages out of the span: a make refuses
+    (`busy`) where a command buffer that uses the cache is begun and not
+    finished or committed and not ended, a copy into the pages or a fill out of
+    them is in flight, or the pages lack a write the cache holds (one that ended
+    since the make was decided, which a download inside the span would copy into
+    them). A begin that uses the block, the block's `BLOCK_RELEASE` and a
+    `SURFACE_PAGES` that names its pages again wait for the span's end: at the
+    answer of either of the last two the guest takes the pages back.
   - A `TEXTURE_FROM_BUFFER` or `LINEAR_TEXTURE_FROM_BUFFER` over a buffer a
     `BUFFER_OVER_PAGES` made (the host's refusal of it among them) is answered
     by a `COMPLETE` of `OK` once carried out, the texture made or refused. The

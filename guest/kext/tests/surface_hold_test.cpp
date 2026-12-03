@@ -3,9 +3,8 @@
 // word; admits the answered flag only for a texture over a buffer where it took the hold; posts
 // such a create as an ask its context's close waits for. The hold word lies in the block's own
 // part, past every byte the kext maps into a holder's window and before the runs, where the host
-// finds it: no user client can store into it. A lock waits on a raised word at most
-// kRgfxHoldWaitMostMs in all; a lock on a raised hold word marks it waited and waits until the
-// host lowers it, as a host thread does here around a span of its own, and ends its wait with the
+// finds it: no user client can store into it. A lock on a raised hold word marks it waited and
+// waits until the host lowers it, however long that takes, as a host thread does here around a span of its own, and ends its wait with the
 // word still raised where the device stops or the thread is aborted; and a lock whose surface
 // takes a new block while it waits moves its generation in the new block's header before it waits
 // on that block's word. Built for the x86-64 kext's values and, as surface_hold_arm64_test, for
@@ -288,37 +287,20 @@ int main()
 		      "a device that answers: the lock waits for the word");
 	}
 
-	// A word raised for good (a process that holds the surface, whose header it maps writable,
-	// stored RAISED there): the lock waits kRgfxHoldWaitMostMs in all, then goes on, the word
-	// still raised. Each wait passes 1 ms on the lock's clock; one past 5000 gives up, so a lock
-	// with no bound ends too.
+	// A word the host holds raised for long: the lock waits it out, with no bound of its own, and
+	// goes on once the host lowers it. Each wait passes 1 ms on the lock's clock.
 	word = RGFX_SURFACE_HOLD_RAISED;
 	waits = 0;
 	uint64_t clockMs = 0;
-	const RgfxHoldWaited bounded = rgfxHoldWait(
-	    at,
-	    [&clockMs] {
-		    clockMs++;
-		    return clockMs < 5000;
-	    },
-	    [&clockMs] { return clockMs; }, kRgfxHoldWaitMostMs, &waits);
-	check(bounded == RgfxHoldWaited::kPastBound, "past the bound, the lock goes on");
-	check(waits == kRgfxHoldWaitMostMs, "after the bound's waits, and no more");
-	check((word & RGFX_SURFACE_HOLD_RAISED) != 0, "the word is left as it was");
-	// A word lowered before the bound: lowered, not past it.
-	word = RGFX_SURFACE_HOLD_RAISED;
-	waits = 0;
-	clockMs = 0;
 	check(rgfxHoldWait(
 	          at,
 	          [&clockMs, &word] {
-		          if (++clockMs == 999)
+		          if (++clockMs == 5000)
 			          word = 0;
 		          return true;
 	          },
-	          [&clockMs] { return clockMs; }, kRgfxHoldWaitMostMs, &waits) ==
-	              RgfxHoldWaited::kLowered &&
-	          waits == 999,
-	      "a span inside the bound is waited out");
+	          &waits) == RgfxHoldWaited::kLowered &&
+	          waits == 5000,
+	      "a span of 5 s is waited out");
 	return 0;
 }

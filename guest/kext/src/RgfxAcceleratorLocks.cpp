@@ -171,13 +171,10 @@ struct LockState {
 	uint32_t holdWaiting;
 	uint64_t holdLocks;
 	uint64_t holdWaits;
-	// Under `lock`: the read-write locks that went on past kRgfxHoldWaitMostMs with their word
-	// still raised (RgfxSurfaceHold.hpp).
-	uint64_t holdPastBound;
 };
 LockState state = {nullptr, {nullptr, 0, kMaxUses, nullptr, 0, kMaxQueues}, nullptr, 0, 0, 0,
                    kRetireWaitMs, 0, {nullptr, 0, kMaxCached}, 0, 0, 0, {}, false, 0, {0, 0},
-                   0, 0, 0, 0};
+                   0, 0, 0};
 
 // Under state.lock: where the table of cached surfaces grows and is full, it doubles
 // (rgfxCacheGrow). Where the memory is not there, it stays as it is, and the add finds no room,
@@ -645,8 +642,6 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 			if (held == RgfxHoldWaited::kGaveUp)
 				waitedFor = "the host's hold of its pages, its thread aborted or the device "
 				            "stopped";
-			else if (held == RgfxHoldWaited::kPastBound)
-				waitedFor = "its hold word raised past the lock's 1000 ms bound";
 		}
 	}
 	IOLockUnlock(state.lock);
@@ -669,14 +664,12 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 // answers no more or the thread was aborted. After each sleep the lock waits where rgfxHoldWordNow says: a block
 // gone holds no hold, and a new block of the surface takes the lock's generation (its CPU
 // generation moved as the lock moved the old one's, with the lock's seeds, `seeds` and
-// `unlockSeed`) before the lock reads its word. How the wait ended: lowered, given up (the thread
-// aborted, or the device stopped), or past kRgfxHoldWaitMostMs with the word still raised,
-// counted (`holdPastBound`).
+// `unlockSeed`) before the lock reads its word. It waits as long as the host's span lasts. How the
+// wait ended: lowered, or given up (the thread aborted, or the device stopped).
 RgfxHoldWaited holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word, bool seeds,
                         uint32_t unlockSeed)
 {
 	uint32_t waits = 0;
-	const uint64_t began = mach_absolute_time();
 	state.holdWaiting++;
 	const auto wakes = []() { return state.wakes; };
 	const auto up = [accel]() {
@@ -704,15 +697,12 @@ RgfxHoldWaited holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t 
 		                       });
 	};
 	const RgfxHoldWaited ended = rgfxHoldWait(
-	    word, [&]() { return rgfxHoldSleep(wakes, up, sleepOnce, rewatch); },
-	    [began]() { return msSince(began); }, kRgfxHoldWaitMostMs, &waits);
+	    word, [&]() { return rgfxHoldSleep(wakes, up, sleepOnce, rewatch); }, &waits);
 	state.holdWaiting--;
 	if (waits) {
 		state.holdLocks++;
 		state.holdWaits += waits;
 	}
-	if (ended == RgfxHoldWaited::kPastBound)
-		state.holdPastBound++;
 	return ended;
 }
 

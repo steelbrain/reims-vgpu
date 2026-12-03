@@ -37,16 +37,6 @@
 // posted.
 constexpr uint32_t kRgfxHoldWaitMs = 1;
 
-// The bound on a lock's whole wait on a raised hold word, in milliseconds, past which the lock
-// goes on with the word still raised (rgfxHoldWait's kPastBound). The host's span took 0.65 ms on
-// an M3 Max and 3.5 ms on an Iris Xe for a 1080p image in its seam's tests, and up to 63.9 ms on
-// the Iris Xe (m3-max-83207) and 33.0 ms on the UHD 630 (m3-max-83316) in guests' walks, where
-// the make that copies the bytes out and back shares its batch and signal with the guest's
-// command buffers of the same submission: 1 s is about 15 times the walks' worst. Past the
-// bound, a span the host raised that long (only while its make shares its batch with a guest
-// command buffer of over 1 s) loses that lock's writes to the pages inside it.
-constexpr uint32_t kRgfxHoldWaitMostMs = 1000;
-
 // The bits of FEATURES_EXT `offered` the kext takes in DRIVER_FEATURES_EXT: SURFACE_HOLD (bit 2),
 // with its word in the block's own part. Bit 1, the hold with its word in the block's header,
 // which hosts built before the word moved offer, is never taken, so such a host gives this kext
@@ -95,8 +85,6 @@ enum class RgfxHoldWaited : uint32_t {
 	kLowered,
 	// `wait` gave up: the thread was aborted, or the device stopped.
 	kGaveUp,
-	// The word stayed raised for the whole bound (kRgfxHoldWaitMostMs).
-	kPastBound,
 };
 
 // One wait of a lock on a raised hold word (rgfxHoldWait's `wait`), under the locks' lock, which
@@ -120,14 +108,14 @@ inline bool rgfxHoldSleep(Wakes wakes, Up up, Sleep sleep, Rewatch rewatch)
 }
 
 // A read-write lock's side of the hold, once it stored the surface's new CPU generation: a full
-// fence, then, while `word` is raised, RGFX_SURFACE_HOLD_WAITED set beside it and `wait()` called,
-// which sleeps until woken or kRgfxHoldWaitMs passes, may point `word` at where the word lies
-// now, and answers false where the lock is to go on without the word lowered; and where
-// `elapsedMs()`, the milliseconds since the lock began to wait, reaches `mostMs` with the word
-// still raised, the lock goes on (kPastBound). `*waits` counts the calls.
-template <typename Wait, typename Elapsed>
-inline RgfxHoldWaited rgfxHoldWait(volatile uint32_t *&word, Wait wait, Elapsed elapsedMs,
-                                   uint64_t mostMs, uint32_t *waits)
+// fence, then, while `word` is raised, RGFX_SURFACE_HOLD_WAITED set beside it and `wait()` called
+// (rgfxHoldSleep), which sleeps until woken or kRgfxHoldWaitMs passes, may point `word` at where
+// the word lies now, and answers false where the lock is to go on without the word lowered.
+// `*waits` counts the calls. The lock waits as long as the host's span lasts: only the kext and
+// the host write the word, and the host lowers it on every exit of a make whose span it opened,
+// so a lock that went on with it raised would lose its writes to the span's copy back.
+template <typename Wait>
+inline RgfxHoldWaited rgfxHoldWait(volatile uint32_t *&word, Wait wait, uint32_t *waits)
 {
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	while ((__atomic_load_n(word, __ATOMIC_SEQ_CST) & RGFX_SURFACE_HOLD_RAISED) != 0) {
@@ -135,21 +123,11 @@ inline RgfxHoldWaited rgfxHoldWait(volatile uint32_t *&word, Wait wait, Elapsed 
 		// Lowered meanwhile: the host's swap read no WAITED, so no wake comes, and none is needed.
 		if ((__atomic_load_n(word, __ATOMIC_SEQ_CST) & RGFX_SURFACE_HOLD_RAISED) == 0)
 			break;
-		if (elapsedMs() >= mostMs)
-			return RgfxHoldWaited::kPastBound;
 		(*waits)++;
 		if (!wait())
 			return RgfxHoldWaited::kGaveUp;
 	}
 	return RgfxHoldWaited::kLowered;
-}
-
-// rgfxHoldWait with no bound on the whole wait, for a caller that keeps none of its own: the
-// native test's spans, which it lowers itself.
-template <typename Wait>
-inline RgfxHoldWaited rgfxHoldWait(volatile uint32_t *&word, Wait wait, uint32_t *waits)
-{
-	return rgfxHoldWait(word, wait, [] { return uint64_t{0}; }, UINT64_MAX, waits);
 }
 
 // Where a read-write lock that waits on its cached block's raised hold word `word` (rgfxHoldWait)
