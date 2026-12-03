@@ -233,10 +233,10 @@ jobs:
       - name: Find metal2vulkan's lavapipe image
         id: image
         run: |
-          manifest=$(cargo metadata --format-version 1 --locked |
+          manifest=$(cargo metadata --format-version 1 |
             python3 -I -c 'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "metal2vulkan-runtime"))')
           dir=$(dirname "$(dirname "$(dirname "$manifest")")")/scripts/lavapipe-image
-          [ -x "$dir/lavapipe-image" ] || { echo "::error::no lavapipe image in $dir"; exit 1; }
+          [ -f "$dir/lavapipe-image" ] || { echo "::error::no lavapipe image in $dir"; exit 1; }
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
           echo "pin=$(sha256sum < "$dir/pin" | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - name: Restore the image's downloads
@@ -249,7 +249,7 @@ jobs:
         timeout-minutes: 90
         env:
           IMAGE: ${{ steps.image.outputs.dir }}
-        run: '"$IMAGE/lavapipe-image" ensure'
+        run: bash "$IMAGE/lavapipe-image" ensure
       - name: Save the image's downloads
         if: steps.downloads.outputs.cache-hit != 'true' && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -263,7 +263,7 @@ jobs:
           IMAGE: ${{ steps.image.outputs.dir }}
         run: |
           # shellcheck disable=SC2016 # the container's bash expands them
-          "$IMAGE/lavapipe-image" run --read "$GITHUB_WORKSPACE" \
+          bash "$IMAGE/lavapipe-image" run --read "$GITHUB_WORKSPACE" \
             --read "$RUNNER_TEMP/tests.tar.zst" --env LP_NUM_THREADS=1 -- \
             bash -c 'ulimit -c 0 && exec cargo-nextest nextest run --archive-file "$1" --workspace-remap "$2" --profile ci --ignore-default-filter -E "not default()" --no-fail-fast' \
             bash "$RUNNER_TEMP/tests.tar.zst" "$GITHUB_WORKSPACE"
