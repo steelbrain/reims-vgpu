@@ -456,11 +456,12 @@ pub(crate) const UNPLACED_UNFILLED: &str = "rt-shape-unplaced-unfilled";
 pub(crate) const ZERO_TAKEN: &str = "rt-shape-zero-taken";
 pub(crate) const UNPLACED_ZEROS: &str = "rt-shape-unplaced-zeros";
 
-/// The counts' code of a command that named a cache's buffer that lacked the pages its shapes
-/// took straight from them, with no begin having readied it (`SurfaceCaches`' module doc,
-/// "Straight fills"): it is dropped, and its command buffer fails with Metal's internal error,
-/// as it would read the zeros of the buffer's memory's make, not the pages
-/// (`Caches::memory_of`). The bundle never names such a buffer.
+/// The counts' code of a command that named a cache's buffer that lacked the pages' bytes its
+/// shapes took, with no begin having readied it: straight from the pages, its memory not made
+/// (`SurfaceCaches`' module doc, "Straight fills"), or into them, its memory made or not
+/// ("Straight downloads"). It is dropped, and its command buffer fails with Metal's internal
+/// error, as it would read the zeros of the buffer's memory's make, or the buffer's older bytes,
+/// not the pages (`Caches::memory_of`). The bundle never names such a buffer.
 pub(crate) const LACKING_NAMED: &str = "rt-shape-lacking-named";
 
 /// The counts' codes of the shapes made in place over their surface's pages, and their bytes

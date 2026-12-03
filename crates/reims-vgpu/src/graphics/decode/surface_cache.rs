@@ -520,11 +520,14 @@
 //!   begin having readied it is met inside its encoder, where no copy can go before it: it is
 //!   dropped, the buffer's memory left unmade, and its command buffer fails with Metal's
 //!   `MTLCommandBufferErrorInternal`, counted ([`shapes::LACKING_NAMED`], [`Caches::memory_of`]),
-//!   where it read the zeros of the memory's make before; the bundle names the buffer only in
-//!   `TEXTURE_FROM_IOSURFACE` creates. A cache that lacks the pages never takes a shape's fill as
-//!   zeros ([`SurfaceCache::fills_zeros`]). A refill reads the pages as they are then, not as the
-//!   straight fill read them: where the CPU wrote them since without a read-write lock, the buffer,
-//!   and a copy out of all of it after a refill, holds those later bytes beside the shapes' writes.
+//!   where it read the zeros of the memory's make before; so is one that names a buffer whose
+//!   memory is made and that lacks the pages, as a straight download leaves it ("Straight
+//!   downloads"), with no fill asked to bring them, where it read the buffer's older bytes
+//!   before. The bundle names the buffer only in `TEXTURE_FROM_IOSURFACE` creates. A cache that
+//!   lacks the pages never takes a shape's fill as zeros ([`SurfaceCache::fills_zeros`]). A refill
+//!   reads the pages as they are then, not as the straight fill read them: where the CPU wrote
+//!   them since without a read-write lock, the buffer, and a copy out of all of it after a refill,
+//!   holds those later bytes beside the shapes' writes.
 //!   The straight fills, the shapes they filled, their bytes, copies and split rows, and the
 //!   refills, are on the caches' straight fills line.
 //!
@@ -544,7 +547,8 @@
 //!   out of the buffer moves one GPU copy more of each byte (the write-back, then the copy out),
 //!   and makes the buffer's memory where it holds none. The shapes then hold no write the next
 //!   copy out must take, and the buffer lacks the pages ([`SurfaceCache::lacks`]), as after a
-//!   straight fill: a copy through it takes them first. The shapes copied and their bytes are
+//!   straight fill: a copy through it takes them first, and a command that names it is dropped
+//!   ([`Caches::memory_of`]), its memory made or not. The shapes copied and their bytes are
 //!   counted ([`shapes::DOWNLOADS`], [`shapes::DOWNLOAD_BYTES`]), the copies through pieces among
 //!   the staged downloads too (`rt-downloads-cache-view`). A shape in place over its pages
 //!   ([`shapes`]' "In place") is never dirty, as its write is in them: the straight download is
@@ -833,8 +837,11 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// and copied through it since ([`BufferMemory`]).
     memory: BufferMemory,
     /// The buffer lacks the pages' bytes its shapes hold: a fill made while its memory was not
-    /// made copied the pages into the shapes' images alone (the module doc, "Straight fills").
-    /// A copy through the buffer fills it from the pages first ([`refill`]), which ends it.
+    /// made copied the pages into the shapes' images alone (the module doc, "Straight fills"), a
+    /// download copied its dirty shapes into the pages alone, its memory made or not ("Straight
+    /// downloads"), or a shape in place over the pages took a write there ([`shapes`]' "In
+    /// place"). A copy through the buffer fills it from the pages first ([`refill`]), which ends
+    /// it; a command that names it meanwhile is dropped ([`Caches::memory_of`]).
     lacks: bool,
     /// In the per-shape form, what the guest's textures that lie over the buffer itself hold
     /// ([`Unshaped`]): while one lives, the buffer is kept as current as the shapes (the module
@@ -2757,7 +2764,8 @@ pub(crate) struct CacheCounts {
     pub(crate) buffer_refilled_bytes: u64,
     pub(crate) buffer_refills_named: u64,
     /// Commands that named a cache's buffer that lacked the pages with no begin having readied
-    /// it, dropped, their command buffers failed ([`shapes::LACKING_NAMED`]).
+    /// it, its memory made or not, dropped, their command buffers failed
+    /// ([`shapes::LACKING_NAMED`]).
     pub(crate) lacking_named: u64,
     /// Downloads, and the bytes they moved.
     pub(crate) downloads: u64,
@@ -7282,11 +7290,12 @@ impl<P: Platform> SurfaceCaches<P> {
         self.fill_shapes(device, block).map(|_| ())
     }
 
-    /// Whether the block at `block`'s cache's buffer lacks the pages as a command names it, its
-    /// memory not made ([`Caches::memory_of`]): counted, for the command dropped
-    /// ([`shapes::LACKING_NAMED`]).
-    fn named_lacking(&mut self, block: u64) -> bool {
-        let lacking = self.lacks(block);
+    /// Whether the block at `block`'s cache's buffer lacks the pages as a command names it
+    /// ([`Caches::memory_of`]): where its memory is `made`, with no fill asked and not made to
+    /// bring them ([`Self::fill_deferred`]), which the command's buffer waits for on the GPU.
+    /// Counted, for the command dropped ([`shapes::LACKING_NAMED`]).
+    fn named_lacking(&mut self, block: u64, made: bool) -> bool {
+        let lacking = self.lacks(block) && !(made && self.fill_deferred(block));
         self.counts.lacking_named += u64::from(lacking);
         lacking
     }
@@ -10961,29 +10970,32 @@ impl<P: Platform> Caches<P> {
     /// ([`MemoryOf::Made`]), the platform refused it ([`MemoryOf::Refused`]), or it lacks the
     /// pages, which nothing can copy into it before the command ([`MemoryOf::Lacks`]).
     ///
-    /// A buffer whose memory is not made may lack the pages, which a fill copied into its shapes
-    /// alone (the module doc, "Straight fills"), where no begin readied it: the begin of a buffer
-    /// whose video ops name it makes its memory and has it take the pages
-    /// ([`Reach::named`]), and a texture made over it has it take them as it is made
-    /// ([`Self::texture_over`]). Any other command that names it is met inside its encoder, where
-    /// no copy can go before it: it would read the zeros of the memory's make, not the pages. Its
-    /// memory is left unmade, the command dropped and its command buffer failed with Metal's
-    /// internal error by the caller, counted ([`shapes::LACKING_NAMED`],
-    /// [`CacheCounts::lacking_named`]), its first logged. The bundle never names such a buffer:
-    /// its id goes out only in `TEXTURE_FROM_IOSURFACE` creates, and `RgfxTexture.buffer` is nil
-    /// for an IOSurface texture, so no render, compute or blit op of the guest's names it.
+    /// A buffer may lack the pages ([`SurfaceCache::lacks`]): one whose memory is not made, which
+    /// a fill copied into its shapes alone (the module doc, "Straight fills"), and one whose
+    /// memory is made, whose shapes' writes a download copied straight into the pages ("Straight
+    /// downloads"). The begin of a buffer whose video ops name it makes its memory and has it take
+    /// the pages ([`Reach::named`]), and a texture made over it has it take them as it is made
+    /// ([`Self::texture_over`]); a fill so asked and not made yet keeps a buffer whose memory is
+    /// made, as the command's buffer waits for it on the GPU. Any other command that names a
+    /// buffer that lacks them is met inside its encoder, where no copy can go before it: it would
+    /// read the zeros of the memory's make, or the buffer's older bytes, not the pages. The memory
+    /// is left as it is, the command dropped and its command buffer failed with Metal's internal
+    /// error by the caller, counted ([`shapes::LACKING_NAMED`], [`CacheCounts::lacking_named`]),
+    /// its first logged. The bundle never names such a buffer: its id goes out only in
+    /// `TEXTURE_FROM_IOSURFACE` creates, and `RgfxTexture.buffer` is nil for an IOSurface texture,
+    /// so no render, compute or blit op of the guest's names it.
     pub(crate) fn memory_of(&self, block: Option<u64>, buffer: &P::Buffer) -> MemoryOf {
-        if !buffer.memory_made()
-            && let Some(block) = block
-            && self.lock().named_lacking(block)
+        if let Some(block) = block
+            && self.lock().named_lacking(block, buffer.memory_made())
         {
             reims_vgpu_vulkan::answer::count_kind(shapes::LACKING_NAMED);
             if !LACKING_LOGGED.swap(true, Ordering::Relaxed) {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = shapes::LACKING_NAMED;
                     "a command names the buffer of the IOSurface block at {block:#x}'s device \
-                     cache, which lacks the pages its shapes took: the command is dropped, and \
-                     its command buffer fails with the internal error ({}; the rest are counted)",
+                     cache, which lacks the pages' bytes its shapes took: the command is dropped, \
+                     and its command buffer fails with the internal error ({}; the rest are \
+                     counted)",
                     shapes::LACKING_NAMED
                 );
             }

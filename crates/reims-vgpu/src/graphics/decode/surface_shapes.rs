@@ -2682,6 +2682,59 @@ mod tests {
         assert_eq!(r.dec.caches().counts().buffer_refills, 1);
     }
 
+    /// A straight download leaves a buffer whose memory is made without the shape's write the
+    /// pages took (`surface_cache`'s module doc, "Straight downloads"): a command that names it
+    /// then, with no fill asked to bring the pages, is dropped as one naming a buffer whose
+    /// memory is not made is, where it read the buffer's older bytes before. Its command buffer
+    /// fails with Metal's internal error, counted (`rt-shape-lacking-named`). Its early copy, the
+    /// writer's after a download (`surface_cache`'s `SurfaceCaches::early_copies`), goes through
+    /// the buffer, which takes the pages first
+    #[test]
+    fn a_command_naming_a_made_buffer_a_straight_download_left_lacking_is_dropped() {
+        use reims_vgpu_vulkan::core::testkit::impls::command::{FAIL_INTERNAL, FAIL_OUT_OF_MEMORY};
+        let mut r = shaped();
+        buffer_made(&r);
+        let (cache, pages) = (cache_id(&r), pages_id(&r));
+        let image = texture_image(&mut r, 25, 80, (32, 8));
+        write(&mut r, 0x100, 25, (32, 8));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let mark = r.p.call_log().mark();
+        let downloaded = download(&r, BLOCK);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(downloaded.load(Ordering::SeqCst));
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(image, pages, 0)], "straight");
+        assert!(
+            copies_out(&calls, cache).is_empty(),
+            "none out of the buffer"
+        );
+        assert!(r.dec.caches().buffer(BLOCK).unwrap().memory_made());
+
+        // The guest's blit from buffer 10 into the shape's texture: the shape is clean and owes
+        // no fill, so the begin copies nothing into the buffer ahead of it.
+        let was = counted(shapes::LACKING_NAMED);
+        let mark = r.p.call_log().mark();
+        write_from(&mut r, 0x101, 25, (32, 8), 10);
+        r.p.world().complete_all(CompleteOn::Caller);
+        let calls = r.p.call_log().since(mark);
+        let id = |a: &Arg| a.as_obj().map_or(0, |o| o.0);
+        assert!(
+            !(calls.iter()).any(|c| c.sel == FILL && id(&c.args[0]) == cache),
+            "the command dropped"
+        );
+        let failed = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
+        assert_eq!((failed(FAIL_INTERNAL), failed(FAIL_OUT_OF_MEMORY)), (1, 0));
+        let counts = r.dec.caches().counts();
+        assert_eq!(counts.lacking_named, 1);
+        assert_eq!(counted(shapes::LACKING_NAMED) - was, 1);
+        assert_eq!(
+            copies(&calls),
+            [(pages, cache), (cache, pages)],
+            "the early copy takes the pages first"
+        );
+        assert_eq!((counts.early, counts.buffer_refills), (1, 1));
+    }
+
     /// A texture over a cache's buffer itself (`TEXTURE_FROM_BUFFER` of buffer 10) made while
     /// the buffer lacks the pages its shapes took makes the buffer's memory and copies the pages
     /// into it, so the texture reads the surface, counted among the buffers that took them for a

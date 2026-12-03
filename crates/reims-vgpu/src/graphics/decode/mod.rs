@@ -8040,9 +8040,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// cache's module doc, "Deferred memory"): where the platform refuses it, the raise is
     /// [`refused::out_of_memory`]'s, which drops the op, and the command buffer fails with
     /// Metal's out-of-memory error ([`Self::failed`]); where the buffer lacks its surface's pages,
-    /// which no copy can bring before the op (the cache's module doc, "Straight fills"),
-    /// [`refused::lacking_pages`]'s, which drops it too, and the command buffer fails with
-    /// Metal's internal error.
+    /// its memory made or not, which no copy can bring before the op (the cache's module doc,
+    /// "Straight fills" and "Straight downloads"), [`refused::lacking_pages`]'s, which drops it
+    /// too, and the command buffer fails with Metal's internal error.
     fn cache_memory(&self, id: u64, entry: &Entry<P>, buffer: &P::Buffer) -> RaiseResult<()> {
         if !entry.over_cache {
             return Ok(());
