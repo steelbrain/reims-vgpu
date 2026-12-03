@@ -28,7 +28,11 @@
 //     of a constant or of an expression of them) is left out, one at an index or of a count
 //     constants compute is at that index and of that count, and one the AIR marks
 //     `air.arg_unused`, or the specialised code does not use, is not used (isUsed and isActive
-//     0);
+//     0); a predicate that reads a constant the function has no value of is evaluated with it
+//     unknown, and the argument kept only where the predicate is true all the same (k || true); a
+//     function made by name (newFunctionWithName:, no values) keeps no argument under a predicate,
+//     lists one at an index constants compute at 0xFFFFFFFF, and its uses are the AIR's
+//     (RgfxPipelineReflection.mm's specialise, measured);
 //   - a constant buffer's alignment is 32, a device or threadgroup buffer's its pointee's; on an
 //     Apple GPU (rgfxAppleGPU, the arm64 guest's device) a constant buffer's is its pointee's too,
 //     but at least 4, the M3 Max's answer (tools/pipeline_reflection_check Apple, macOS 27.0.1),
@@ -72,9 +76,9 @@
 // before):
 //   - a function no library of ours made, or whose library kept no bytes (Core Image's link,
 //     stitching), or whose module the reader does not follow;
-//   - an argument at a binding index or of a count function constants compute, or under a
-//     predicate, where the function has no value of a constant it needs, or the module's code is
-//     not one the reader follows;
+//   - an argument at a binding index or of a count function constants compute, where the function
+//     has no value of a constant it needs (a count, made by name), or the module's code is not one
+//     the reader follows;
 //   - a binding, member, built-in or type of a kind no x86 Mac's answer was measured for, a
 //     kernel's imageblock among them on an x86 Mac's device (neither x86 Mac makes a pipeline of
 //     one), and on an Apple GPU's one of an implicit layout (the M3 Max makes no pipeline of it).
@@ -127,11 +131,13 @@ struct RgfxStageReflection {
 // the `count` function constant values at `values`, the descriptor's `buffers` (in buffer index
 // order) first, named `prefix.0` on: false where they are not made (the file's comment), with
 // `*why` saying why. `appleGPU` asks for an Apple GPU's answers where they differ from an x86
-// Mac's.
+// Mac's; `byName` for a function made by name, which no values specialise (RgfxFunction's
+// rgfxUnspecialised).
 bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry &entry,
                                 const RgfxFunctionConstant *_Nullable values, uint32_t count, NSString *prefix,
                                 const std::vector<RgfxDescriptorBuffer> &buffers, RgfxStageReflection &out,
-                                NSString *__strong _Nullable *_Nonnull why, bool appleGPU = false);
+                                NSString *__strong _Nullable *_Nonnull why, bool appleGPU = false,
+                                bool byName = false);
 
 // Metal's refusal of the entry point `entry` of the module `module` (rgfxReadAirEntries) specialised
 // by the `count` function constant values at `values`, where they put two of its present arguments

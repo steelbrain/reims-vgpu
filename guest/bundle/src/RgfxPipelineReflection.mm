@@ -1239,11 +1239,26 @@ bool predicateValue(const RgfxAirEntries &module, const std::string &name, const
 }
 
 // `n` as the function's constant `values` specialise it (`spec`: what rgfxAirSpecialise answered,
-// null where the module's code was not read): `kept` false where its predicate leaves it out; its
-// index and count where constants compute them; `unused` too where the specialised code does not
-// use it. False, with `*why`, where a value it needs is not known.
+// null where the module's code was not read; for a function made by name, `byName`, the globals
+// rgfxAirUnspecialisedGlobals answered, and no body): `kept` false where its predicate leaves it
+// out; its index and count where constants compute them; `unused` too where the specialised code
+// does not use it. A predicate is evaluated with each constant the function has no value of
+// unknown, three-valued, as the module's initialisers compute it (RgfxAirArguments.hpp: false &&
+// x is false, true || x true, !x unknown): the argument is kept only where it is true, and left out
+// where it is false or unknown; where the module's code is not read, the predicate is the value of
+// the constant it names, unknown where the function has none. A function made by name knows no
+// constant and no constant's being defined, so it keeps no argument under a predicate of
+// constants; an index constants compute is 0xFFFFFFFF there. False, with `*why`, where an index or
+// a count a specialised function needs is not known.
+// measured (oracle predref, macbook-pro-2019 on macOS 26.7.1, the AMD Radeon Pro 5300M; libraries
+// of the same functions compiled at run time and built for macOS 11 and 26 answer alike): a
+// function's reflectionWithOptions: and its pipelines' reflection leave out an argument under
+// `[[function_constant(k)]]` where the values lack k, and one under !k or k && j (j true) or k || j
+// (j false), and keep one under k || j (j true), `is_function_constant_defined(k) ? k : true` and
+// !k (k false); a function made by name lists none under a predicate, that last one among them,
+// and lists one at `[[buffer(kIndex)]]` at 0xFFFFFFFF.
 bool specialise(RgfxAirNode &n, const RgfxAirSpecialisation *spec, const RgfxAirEntries &module,
-                const RgfxFunctionConstant *values, uint32_t count, bool &kept, NSString *__strong *why)
+                const RgfxFunctionConstant *values, uint32_t count, bool byName, bool &kept, NSString *__strong *why)
 {
 	auto global = [&](uint64_t g, int64_t &v) {
 		if (spec == nullptr)
@@ -1258,13 +1273,10 @@ bool specialise(RgfxAirNode &n, const RgfxAirSpecialisation *spec, const RgfxAir
 	if (n.predicated) {
 		int64_t v = 0;
 		bool on = false;
-		if (global(n.predicateGlobal, v)) {
+		if (global(n.predicateGlobal, v))
 			on = v != 0;
-		} else if (!predicateValue(module, n.predicate, values, count, on)) {
-			*why = [NSString stringWithFormat:@"an argument's predicate %s is no constant of the function's values",
-			                                  n.predicate.c_str()];
-			return false;
-		}
+		else if (!predicateValue(module, n.predicate, values, count, on))
+			on = false; // unknown
 		n.predicated = false;
 		kept = on;
 		if (!kept)
@@ -1272,7 +1284,9 @@ bool specialise(RgfxAirNode &n, const RgfxAirSpecialisation *spec, const RgfxAir
 	}
 	int64_t v = 0;
 	if (n.indexIsGlobal) {
-		if (!global(n.indexGlobal, v) || v < 0 || v > INT32_MAX) {
+		if (byName && !global(n.indexGlobal, v)) {
+			v = static_cast<int64_t>(kNoIndex);
+		} else if (!global(n.indexGlobal, v) || v < 0 || v > INT32_MAX) {
 			*why = @"an argument's binding index is computed from function constants the function has no value of";
 			return false;
 		}
@@ -1473,7 +1487,7 @@ NSError *RgfxOverlappingArgumentError(const RgfxAirEntries &module, const RgfxAi
 bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry &entry,
                                 const RgfxFunctionConstant *values, uint32_t count, NSString *prefix,
                                 const std::vector<RgfxDescriptorBuffer> &buffers, RgfxStageReflection &out,
-                                NSString *__strong *why, bool appleGPU)
+                                NSString *__strong *why, bool appleGPU, bool byName)
 {
 	const Classes &c = classes();
 	if (c.missing != nil) {
@@ -1485,15 +1499,18 @@ bool RgfxStageReflectionOfEntry(const RgfxAirEntries &module, const RgfxAirEntry
 	NSMutableArray *bindings = [NSMutableArray array];
 	NSMutableArray *builtIns = [NSMutableArray array];
 	// The function as its constants' values specialise it: its nodes' indices, counts and
-	// predicates where constants compute them, and which arguments its specialised code uses.
+	// predicates where constants compute them, and which arguments its specialised code uses. A
+	// function made by name is not specialised: its constants' globals are those no constant
+	// decides, and which arguments it uses the AIR's.
 	RgfxAirSpecialisation spec;
-	const bool specialised = rgfxAirSpecialise(module, entry, values, count, spec);
+	const bool specialised = byName ? rgfxAirUnspecialisedGlobals(module, spec.globals)
+	                                : rgfxAirSpecialise(module, entry, values, count, spec);
 	std::vector<RgfxAirNode> nodes;
 	nodes.reserve(entry.arguments.size());
 	for (const RgfxAirNode &n : entry.arguments) {
 		RgfxAirNode s = n;
 		bool kept = true;
-		if (!specialise(s, specialised ? &spec : nullptr, module, values, count, kept, why))
+		if (!specialise(s, specialised ? &spec : nullptr, module, values, count, byName, kept, why))
 			return false;
 		if (kept)
 			nodes.push_back(std::move(s));
@@ -1653,7 +1670,7 @@ bool RgfxSpecialiseStageAttributes(const RgfxAirEntries &module, const RgfxAirEn
 			continue;
 		RgfxAirNode s = n;
 		bool kept = true;
-		if (!specialise(s, specialised ? &spec : nullptr, module, values, count, kept, why))
+		if (!specialise(s, specialised ? &spec : nullptr, module, values, count, false, kept, why))
 			return false;
 		fates[s.index] = Fate{kept, !s.unused};
 	}

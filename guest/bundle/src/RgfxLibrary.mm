@@ -960,6 +960,7 @@ rgfxDeclaredConstants(const std::vector<RgfxConstantDecl> &decls)
 	std::map<std::string, RgfxConstantValue> byName;
 	readConstantValues(constantValues, byIndex, byName);
 	std::vector<RgfxFunctionConstant> constants;
+	std::vector<uint32_t> unvalued; // required constants given no value
 	// The function's constants: its table entry's; where its entry names none, those its module
 	// declares (rgfxAirConstantsOf:into:, none where it declares none), and unknown where they did
 	// not read; where the table did not read, those its shadow's function declares (Metal's own
@@ -994,7 +995,7 @@ rgfxDeclaredConstants(const std::vector<RgfxConstantDecl> &decls)
 	if (decls != nullptr) {
 		// The values resolved against the function's own constants, as Metal resolves them.
 		RgfxConstantMismatch mismatch;
-		if (!rgfxResolveConstants(*decls, byIndex, byName, constants, &mismatch)) {
+		if (!rgfxResolveConstants(*decls, byIndex, byName, constants, &mismatch, &unvalued)) {
 			const RgfxConstantDecl &d = (*decls)[mismatch.decl];
 			NSString *what = [NSString
 			    stringWithFormat:@"Function %@: constant %s (%u) is of type %s but value found has type %s",
@@ -1065,8 +1066,10 @@ rgfxDeclaredConstants(const std::vector<RgfxConstantDecl> &decls)
 	}
 	id<MTLFunction> fn = [self rgfxFunctionNamed:name constants:constants];
 	// Its shadow is made with the same values, should a stitch or a link need it.
-	if ([(id)fn isKindOfClass:[RgfxFunction class]])
+	if ([(id)fn isKindOfClass:[RgfxFunction class]]) {
 		[(RgfxFunction *)fn rgfxSetShadowConstantValues:constantValues];
+		[(RgfxFunction *)fn rgfxSetUnvaluedConstants:unvalued];
+	}
 	return fn;
 }
 

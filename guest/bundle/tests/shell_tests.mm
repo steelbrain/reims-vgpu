@@ -8511,6 +8511,145 @@ void test_pipeline_reflection_from_air()
 	CHECK(number(mesh, @"postVertexDumpStride") == 0 && [ask(mesh, @"vertexBindings") count] == 0);
 }
 
+// A function's own reflection (reflectionWithOptions:, which RealityKit's usdz preview asks of its
+// functions on macOS 11) and its pipelines' where arguments are under function constants it has no
+// value of, made by name and with values that lack some constants (tests/predicated_arguments.metal,
+// RGFX_PREDICATED_ARGUMENTS): the arguments Metal lists, in order, of their types and at their
+// indices (measured: oracle predref, macbook-pro-2019 on macOS 26.7.1, the AMD Radeon Pro 5300M,
+// over these functions compiled at run time and built for macOS 11 and for 26 alike). Made by name,
+// a function lists no argument under a predicate, `is_function_constant_defined(kA) ? kA : true`'s
+// among them, and one at an index a constant computes at 0xFFFFFFFF, every one used. With values
+// that lack kA (a required constant left without a value, whose 0 the host's compile takes) a
+// predicate is evaluated with kA unknown: an argument is kept where it is true all the same (kA ||
+// kB with kB true, the default above) and left out where it is not (kA, !kA, kA && kB, kA || kB
+// with kB false). Which arguments the values leave unused is not checked: Metal's compiler removes
+// code that branches on a constant of no value (positions unused there), which the bundle's reader
+// does not (it answers them used).
+void test_function_reflection_of_predicated_arguments()
+{
+	Fixture fx(0x80000); // the library's bytes fit
+	const char *path = getenv("RGFX_PREDICATED_ARGUMENTS");
+	CHECK(path != nullptr);
+	if (path == nullptr)
+		return;
+	NSData *bytes = [NSData dataWithContentsOfFile:@(path)];
+	CHECK(bytes != nil);
+	uint32_t status = 0;
+	RgfxLibrary *lib = [RgfxLibrary libraryWithData:bytes.bytes
+	                                         length:bytes.length
+	                                            key:nullptr
+	                                         device:nil
+	                                     serializer:&fx.ser
+	                                         status:&status];
+	CHECK(lib != nil);
+	[lib rgfxSetSource:dispatch_data_create(bytes.bytes, bytes.length, nil, ^{
+		     (void)bytes;
+	     })
+	       shadowMaker:^id<MTLLibrary>(dispatch_data_t) {
+		       return nil;
+	       }];
+	auto ask = [](id object, NSString *member) -> id {
+		return ((id (*)(id, SEL))objc_msgSend)(object, NSSelectorFromString(member));
+	};
+	auto number = [](id object, NSString *member) {
+		return ((NSUInteger(*)(id, SEL))objc_msgSend)(object, NSSelectorFromString(member));
+	};
+	auto flag = [](id object, NSString *member) {
+		return ((BOOL (*)(id, SEL))objc_msgSend)(object, NSSelectorFromString(member));
+	};
+	// Each binding's name, type and index, in order; "nil" for no reflection.
+	auto listed = [&](id reflection, NSString *member) -> std::string {
+		if (reflection == nil)
+			return "nil";
+		std::string out;
+		for (id b in (NSArray *)ask(reflection, member))
+			out += std::string([ask(b, @"name") UTF8String]) + ":" + std::to_string(number(b, @"type")) + "@" +
+			       std::to_string(number(b, @"index")) + " ";
+		return out;
+	};
+	auto own = [&](id<MTLFunction> f) -> id {
+		if (f == nil)
+			return nil;
+		return ((id (*)(id, SEL, NSUInteger))objc_msgSend)(f, NSSelectorFromString(@"reflectionWithOptions:"), 3);
+	};
+	// The values of a taking: kA and kB, 1 true, 0 false, -1 none.
+	auto valuesOf = [](int a, int b) {
+		MTLFunctionConstantValues *v = [MTLFunctionConstantValues new];
+		const bool yes = true, no = false;
+		if (a >= 0)
+			[v setConstantValue:a ? &yes : &no type:MTLDataTypeBool withName:@"kA"];
+		if (b >= 0)
+			[v setConstantValue:b ? &yes : &no type:MTLDataTypeBool withName:@"kB"];
+		return v;
+	};
+	auto expect = [&](const char *what, const std::string &got, const char *want) {
+		if (got != want)
+			fprintf(stderr, "test_function_reflection_of_predicated_arguments: %s: %s, Metal lists %s\n", what,
+			        got.c_str(), want);
+		return got == want;
+	};
+
+	// Made by name.
+	const std::string kMax = std::to_string(0xFFFFFFFFu);
+	const struct {
+		const char *function, *want;
+	} kByName[] = {{"v_pred", "positions:0@0 "}, {"f_pred", "base:0@0 "}, {"k_pred", "out:0@0 "},
+	               {"v_dflt", "positions:0@0 "}, {"k_expr", "out:0@0 "}};
+	for (const auto &c : kByName)
+		CHECK(expect(c.function, listed(own([lib newFunctionWithName:@(c.function)]), @"bindings"), c.want));
+	id index = own([lib newFunctionWithName:@"k_index"]);
+	CHECK(expect("k_index", listed(index, @"bindings"), ("out:0@0 at:0@" + kMax + " after:0@" + kMax + " ").c_str()));
+	for (id b in (NSArray *)ask(index, @"bindings"))
+		CHECK(flag(b, @"isUsed") && flag(b, @"isActive"));
+
+	// With values that lack some constants: (kA, kB) as valuesOf takes them.
+	const struct {
+		int a, b;
+		const char *function, *want;
+	} kLacking[] = {
+	    {-1, -1, "v_pred", "positions:0@0 "},
+	    {-1, -1, "f_pred", "base:0@0 "},
+	    {-1, -1, "k_pred", "out:0@0 "},
+	    {-1, -1, "v_dflt", "positions:0@0 extra:0@1 "},
+	    {-1, -1, "k_expr", "out:0@0 "},
+	    {-1, 1, "v_pred", "positions:0@0 tint:0@2 "},
+	    {-1, 1, "f_pred", "base:0@0 tint:0@1 "},
+	    {-1, 1, "k_pred", "out:0@0 more:0@2 "},
+	    {-1, 1, "v_dflt", "positions:0@0 extra:0@1 "},
+	    {-1, 1, "k_expr", "out:0@0 either:0@1 "},
+	    {-1, 0, "k_expr", "out:0@0 "},
+	    {1, -1, "v_pred", "positions:0@0 extra:0@1 tex:2@0 "},
+	    {1, -1, "f_pred", "base:0@0 detail:2@0 smp:3@0 "},
+	    {1, -1, "k_pred", "out:0@0 in:0@1 "},
+	    {1, -1, "v_dflt", "positions:0@0 extra:0@1 "},
+	    {1, -1, "k_expr", "out:0@0 either:0@1 "},
+	    {0, -1, "k_expr", "out:0@0 notA:0@3 "},
+	    // And with both: kA alone false, both true.
+	    {0, 1, "v_pred", "positions:0@0 tint:0@2 "},
+	    {1, 1, "k_expr", "out:0@0 either:0@1 both:0@2 "},
+	};
+	for (const auto &c : kLacking) {
+		NSError *err = nil;
+		id<MTLFunction> f = [lib newFunctionWithName:@(c.function) constantValues:valuesOf(c.a, c.b) error:&err];
+		CHECK(f != nil && err == nil);
+		const std::string what = std::string(c.function) + " kA=" + std::to_string(c.a) + " kB=" + std::to_string(c.b);
+		CHECK(expect(what.c_str(), listed(own(f), @"bindings"), c.want));
+	}
+	// A pipeline of such values lists the same arguments (the oracle made each one).
+	const MTLPipelineOption both = MTLPipelineOptionBindingInfo | MTLPipelineOptionBufferTypeInfo;
+	NSError *err = nil;
+	id compute = RgfxComputePipelineReflectionOf(
+	    [lib newFunctionWithName:@"k_pred" constantValues:valuesOf(-1, 1) error:&err], nil, both);
+	CHECK(expect("k_pred's pipeline kB=1", listed(compute, @"bindings"), "out:0@0 more:0@2 "));
+	id render = RgfxRenderPipelineReflectionOf([lib newFunctionWithName:@"v_pred" constantValues:valuesOf(1, -1) error:&err],
+	                                           nil,
+	                                           [lib newFunctionWithName:@"f_pred" constantValues:valuesOf(1, -1) error:&err],
+	                                           both);
+	CHECK(expect("v_pred's pipeline kA=1", listed(render, @"vertexBindings"), "positions:0@0 extra:0@1 tex:2@0 "));
+	CHECK(expect("f_pred's pipeline kA=1", listed(render, @"fragmentBindings"), "base:0@0 detail:2@0 smp:3@0 "));
+	drainRing(fx.ring);
+}
+
 } // namespace
 
 // Stand-ins of macOS 11.7.11's reflection classes that differ from macOS 13's and later, each of
@@ -23569,6 +23708,7 @@ int main(int argc, char **argv)
 		test_constants_carried_where_air_constants_do_not_read();
 		test_stitchable_reflection_from_air();
 		test_pipeline_reflection_from_air();
+		test_function_reflection_of_predicated_arguments();
 		test_pipeline_reflection_before_macos13();
 		test_library_members_as_metal();
 		test_library_type_and_install_name();

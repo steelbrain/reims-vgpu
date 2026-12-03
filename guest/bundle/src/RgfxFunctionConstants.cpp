@@ -307,9 +307,12 @@ bool rgfxReadStageAttributes(const uint8_t *bytes, size_t length, uint64_t offse
 bool rgfxResolveConstants(const std::vector<RgfxConstantDecl> &decls,
                           const std::map<uint32_t, RgfxConstantValue> &byIndex,
                           const std::map<std::string, RgfxConstantValue> &byName,
-                          std::vector<RgfxFunctionConstant> &out, RgfxConstantMismatch *mismatch)
+                          std::vector<RgfxFunctionConstant> &out, RgfxConstantMismatch *mismatch,
+                          std::vector<uint32_t> *unvalued)
 {
 	out.clear();
+	if (unvalued != nullptr)
+		unvalued->clear();
 	for (size_t i = 0; i < decls.size(); i++) {
 		const RgfxConstantDecl &d = decls[i];
 		const RgfxConstantValue *v = nullptr;
@@ -327,10 +330,14 @@ bool rgfxResolveConstants(const std::vector<RgfxConstantDecl> &decls,
 				mismatch->valueType = v->type;
 			}
 			out.clear();
+			if (unvalued != nullptr)
+				unvalued->clear();
 			return false;
 		}
 		if (v == nullptr && !d.required)
 			continue; // not defined
+		if (v == nullptr && unvalued != nullptr)
+			unvalued->push_back(d.index);
 		RgfxFunctionConstant k = {};
 		k.index = d.index;
 		k.data_type = d.type;

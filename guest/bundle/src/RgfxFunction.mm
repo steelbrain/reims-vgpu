@@ -21,6 +21,7 @@
 
 #include <CommonCrypto/CommonDigest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -114,6 +115,7 @@ bool isRendererPluginData(NSData *data)
 	uint64_t _libraryObjId;
 	std::string _name;                          // the entry point, owned
 	std::vector<RgfxFunctionConstant> _constants; // specialisation constants, owned
+	std::vector<uint32_t> _unvalued;              // required ones given no value (0 in _constants)
 	MTLFunctionType _type;                        // the stage, from the library's table
 	BOOL _haveType;
 	RgfxBitCodeHash _hash;                        // the bitcode hash, from the library's table
@@ -205,6 +207,21 @@ bool isRendererPluginData(NSData *data)
 - (uint32_t)rgfxConstantCount
 {
 	return static_cast<uint32_t>(_constants.size());
+}
+
+- (void)rgfxSetUnvaluedConstants:(const std::vector<uint32_t> &)indices
+{
+	_unvalued = indices;
+}
+
+- (std::vector<RgfxFunctionConstant>)rgfxValuedConstants
+{
+	std::vector<RgfxFunctionConstant> out;
+	out.reserve(_constants.size());
+	for (const RgfxFunctionConstant &k : _constants)
+		if (std::find(_unvalued.begin(), _unvalued.end(), k.index) == _unvalued.end())
+			out.push_back(k);
+	return out;
 }
 
 - (void)rgfxSetFunctionType:(MTLFunctionType)type

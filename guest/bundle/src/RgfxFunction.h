@@ -76,6 +76,15 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable const RgfxFunctionConstant *)rgfxConstants;
 - (uint32_t)rgfxConstantCount;
 
+/// Sets the indices of the required constants the process gave no value (the library's
+/// rgfxResolveConstants): their records among rgfxConstants hold 0, which the host's compile takes,
+/// where Metal's reflection of the function takes them as constants of no value.
+- (void)rgfxSetUnvaluedConstants:(const std::vector<uint32_t> &)indices;
+
+/// The constants the process gave values: rgfxConstants less those rgfxSetUnvaluedConstants:
+/// names, which the function's reflection is specialised by (RgfxPipelineReflectionOf.mm).
+- (std::vector<RgfxFunctionConstant>)rgfxValuedConstants;
+
 /// Sets the stage `functionType` answers: the library reads it from the .metallib's
 /// function list. A function made without it answers the placeholder stage.
 - (void)rgfxSetFunctionType:(MTLFunctionType)type;

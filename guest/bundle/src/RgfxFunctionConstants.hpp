@@ -93,11 +93,14 @@ struct RgfxConstantMismatch {
 
 /// Resolves the values set at each index (`byIndex`) and under each name (`byName`) against the
 /// function's constants `decls`, as Metal does (the file's comment): `out` gets one wire record
-/// for each constant given a value, required ones without a value given 0. Answers false where a
-/// value's type is not its constant's, with `*mismatch` naming the first such constant.
+/// for each constant given a value, required ones without a value given 0, whose indices
+/// `*unvalued` gets where it is not null (Metal's reflection of the function takes them as
+/// constants of no value: RgfxPipelineReflection.mm's specialise). Answers false where a value's
+/// type is not its constant's, with `*mismatch` naming the first such constant.
 bool rgfxResolveConstants(const std::vector<RgfxConstantDecl> &decls,
                           const std::map<uint32_t, RgfxConstantValue> &byIndex,
                           const std::map<std::string, RgfxConstantValue> &byName,
-                          std::vector<RgfxFunctionConstant> &out, RgfxConstantMismatch *mismatch);
+                          std::vector<RgfxFunctionConstant> &out, RgfxConstantMismatch *mismatch,
+                          std::vector<uint32_t> *unvalued = nullptr);
 
 #endif // RGFX_FUNCTION_CONSTANTS_HPP_

@@ -2667,6 +2667,19 @@ private:
 		case Code::Op::BinOp:
 		case Code::Op::Cmp: {
 			const Val a = operand(0), b = operand(1);
+			// An integer `and` with 0 and an `or` with all ones: that, whatever the other operand
+			// holds (false && x, true || x).
+			if (in.op == Code::Op::BinOp && (in.code == 10 || in.code == 11)) {
+				for (const Val *k : {&a, &b}) {
+					if (k->kind != Val::Const || k->s.isFloat || k->s.width == 0 || k->s.width > 64)
+						continue;
+					const uint64_t ones = k->s.width < 64 ? (1ull << k->s.width) - 1 : ~0ull;
+					if (in.code == 10 && k->s.bits == 0)
+						return integer(k->s.width, 0);
+					if (in.code == 11 && k->s.bits == ones)
+						return integer(k->s.width, ones);
+				}
+			}
 			if (a.kind == Val::Over || b.kind == Val::Over)
 				return over();
 			if (a.kind == Val::Top || b.kind == Val::Top)
@@ -3255,6 +3268,17 @@ bool rgfxAirConstantGlobals(const RgfxAirEntries &module, const RgfxFunctionCons
 	if (module.code == nullptr)
 		return false;
 	Specialiser s(*module.code, values, count, false, true);
+	s.initialise();
+	constantGlobalsOf(s, out);
+	return true;
+}
+
+bool rgfxAirUnspecialisedGlobals(const RgfxAirEntries &module, std::map<uint64_t, int64_t> &out)
+{
+	out.clear();
+	if (module.code == nullptr)
+		return false;
+	Specialiser s(*module.code, nullptr, 0, true);
 	s.initialise();
 	constantGlobalsOf(s, out);
 	return true;
