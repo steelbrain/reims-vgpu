@@ -1499,6 +1499,21 @@ hardware's in one stream and reading both with ffmpeg's `trace_headers`
   the driver reports a depth of 0; `bitstream_restriction_flag` became 0.
 - HEVC at 96x64: our 136x128 became 192x128, with a wider window.
 
+radeonsi's UVD encoder (an RX 550, Polaris 12, Mesa 26.2.6) writes an SPS of
+its own too, from the one packed: the frontend parses ours into the
+sequence's description (`picture_hevc_enc.c`), and `radeon_uvd_enc_write_sps`
+writes the picture's size rounded up to a width of 64 and a height of 16,
+with the conformance window ours carried (**read**). So a 1080-row SPS with
+no window came out as 1088 rows with none, and 1368 columns with a window of
+2 as 1408 with the same 2: 1920x1088 and 1406x768 shown, where VCN (a Radeon
+780M) adds the window and iHD (an Iris Xe) writes ours as it is (**measured**,
+2026-12-03, m3-max-85404, m3-max-85407, m3-max-85406 and m3-max-85439 to
+85441). ffmpeg n9.0.2's `hevc_vaapi` showed 1920x1080 and 1366x768 on all
+three: it codes at the alignment the driver states (above, "Small and odd
+sizes"), as ours now does, and the window the driver keeps covers the
+rounding. `the_sps_the_driver_writes_shows_the_asked_rectangle`, a card test,
+reads back the SPS each driver writes.
+
 The colour, range and timing that the VUI carries came through: ffprobe
 reads them back. Whether the driver parses our packed sets or builds its
 own from the parameter buffers is not measured. So the configuration
@@ -1550,10 +1565,21 @@ picture: the first sample carries the record it belongs with, and
   guest's stream is coded as it asked in every other way.
 - **Small and odd sizes.** Below the driver's minimum (128x128, HEVC
   130x128) the picture is padded up to it. Every size is padded to the
-  coded size (16 for H.264, the minimum CB for HEVC) by repeating the last
-  column and row, and the SPS crops back to the picture (frame cropping, or
-  the conformance window). Odd widths and heights are refused, since 4:2:0
-  cannot crop by one; 4:2:2's are refused alike.
+  coded size by repeating the last column and row, and the SPS crops back
+  to the picture (frame cropping, or the conformance window). The coded
+  size is a multiple of the codec's block (16 for H.264, the minimum CB
+  for HEVC) and of the alignment the driver states for the config's
+  surfaces (`VASurfaceAttribAlignmentSize`, which va.h calls "an add-on
+  requirement to surface_width and surface_height"), the wider of the two
+  in each dimension. radeonsi states 64x16 for HEVC and 16x16 for H.264 on
+  an RX 550 and a Radeon 780M, and iHD none on an Iris Xe (**measured**,
+  2026-12-03, m3-max-85418, m3-max-85437 and m3-max-85417), so 1920x1080
+  HEVC is coded at 1920x1088 there with a window of 8 rows, and 1366x766 at
+  1408x768. The surfaces the encoder makes, and the inputs it imports, are
+  of the coded size, and an upload or the GPU's fill repeats the last
+  column and row into the margin (`surfaces.rs`; `super::fill` in
+  reims-vgpu), so no undefined byte is coded. Odd widths and heights are
+  refused, since 4:2:0 cannot crop by one; 4:2:2's are refused alike.
 - **Upload.** The first frame tries `vaDeriveImage`, then falls back to
   `vaPutImage` through an image. radeonsi derives NV12 and P010 encode
   surfaces on both nodes. On 1080p H.264 CQP, Derive ran 231.5 fps on Navi

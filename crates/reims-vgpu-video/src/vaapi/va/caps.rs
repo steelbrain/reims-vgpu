@@ -273,6 +273,10 @@ pub struct SurfaceCapabilities {
     pub max_height: Option<u32>,
     /// `VASurfaceAttribMemoryType`: `VA_SURFACE_ATTRIB_MEM_TYPE_*` bits.
     pub memory_types: Option<u32>,
+    /// `VASurfaceAttribAlignmentSize`: the width and height in pixels a
+    /// surface's are multiples of, where the driver states them. va.h calls
+    /// it "an add-on requirement to surface_width and surface_height".
+    pub alignment: Option<(u32, u32)>,
 }
 
 /// Everything a driver reports, as [`Display::capabilities`] reads it.
@@ -617,6 +621,9 @@ impl Display {
                 ffi::VASurfaceAttribMinHeight => caps.min_height = Some(unsigned),
                 ffi::VASurfaceAttribMaxHeight => caps.max_height = Some(unsigned),
                 ffi::VASurfaceAttribMemoryType => caps.memory_types = Some(unsigned),
+                ffi::VASurfaceAttribAlignmentSize => {
+                    caps.alignment = Some((1 << (unsigned & 0xf), 1 << ((unsigned >> 4) & 0xf)));
+                }
                 _ => {}
             }
         }

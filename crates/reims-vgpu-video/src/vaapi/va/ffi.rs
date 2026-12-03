@@ -118,6 +118,9 @@ pub(crate) const VASurfaceAttribMinHeight: VASurfaceAttribType = 4;
 pub(crate) const VASurfaceAttribMaxHeight: VASurfaceAttribType = 5;
 pub(crate) const VASurfaceAttribMemoryType: VASurfaceAttribType = 6;
 pub(crate) const VASurfaceAttribExternalBufferDescriptor: VASurfaceAttribType = 7;
+/// The log2 of the width's alignment in pixels in bits 0 to 3, of the
+/// height's in bits 4 to 7 (va.h, libva 2.21 and later).
+pub(crate) const VASurfaceAttribAlignmentSize: VASurfaceAttribType = 10;
 
 pub(crate) const VA_SURFACE_ATTRIB_SETTABLE: u32 = 0x2;
 
@@ -1275,6 +1278,7 @@ mod tests {
             VASurfaceAttribMaxHeight,
             VASurfaceAttribMemoryType,
             VASurfaceAttribExternalBufferDescriptor,
+            VASurfaceAttribAlignmentSize,
             VA_SURFACE_ATTRIB_SETTABLE,
             VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
             VA_EXPORT_SURFACE_READ_ONLY,

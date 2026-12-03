@@ -433,6 +433,7 @@ int main(void)
     C(VASurfaceAttribMaxHeight);
     C(VASurfaceAttribMemoryType);
     C(VASurfaceAttribExternalBufferDescriptor);
+    C(VASurfaceAttribAlignmentSize);
     C(VA_SURFACE_ATTRIB_SETTABLE);
     C(VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2);
     C(VA_EXPORT_SURFACE_READ_ONLY);

@@ -68,6 +68,12 @@ pub struct DriverLimits {
     pub max_width: u32,
     /// The tallest surface it encodes.
     pub max_height: u32,
+    /// What the coded width is a multiple of beside the codec's own
+    /// block, a power of two: 1 where the driver states nothing.
+    pub width_alignment: u32,
+    /// What the coded height is a multiple of beside the codec's own
+    /// block, a power of two: 1 where the driver states nothing.
+    pub height_alignment: u32,
     /// HEVC's tools, resolved from what the driver allows and requires.
     pub hevc_tools: Option<hevc::Tools>,
 }
@@ -522,13 +528,14 @@ impl<A: Accelerator> Encoder<A> {
         let intra_period = s.key_frame_interval.unwrap_or(0);
         // The coded size: the settings' raised to the driver's least and
         // rounded up to `to`, and what the SPS crops off it.
+        // The codec's block, or the driver's alignment where it is wider.
         let coded = |to: u32| {
-            let size = |value: u32, least: u32| {
-                let coded = align(value.max(least), to)?;
+            let size = |value: u32, least: u32, alignment: u32| {
+                let coded = align(value.max(least), to.max(alignment))?;
                 Some((coded, coded.checked_sub(value)?))
             };
-            size(s.width, limits.min_width)
-                .zip(size(s.height, limits.min_height))
+            size(s.width, limits.min_width, limits.width_alignment)
+                .zip(size(s.height, limits.min_height, limits.height_alignment))
                 .ok_or_else(|| Unsupported::overflow("the coded size"))
         };
         let (headers, coded_size) = match s.profile.codec() {
@@ -1447,6 +1454,8 @@ pub mod tests {
             min_height: 128,
             max_width: 4096,
             max_height: 4096,
+            width_alignment: 1,
+            height_alignment: 1,
             hevc_tools: Some(hevc::Tools {
                 log2_min_cb_size: 3,
                 log2_ctb_size: 6,
@@ -1702,6 +1711,63 @@ pub mod tests {
         let record = first[0].configuration.clone().unwrap_or_default();
         assert_eq!(record[3], 51);
         assert_eq!(&encoder.configuration()[..], &record[..]);
+        Ok(())
+    }
+
+    /// The coded size of an encoder of `profile` at `width` x `height`, under a driver that
+    /// states the alignment `(width, height)`, and the rectangle its SPS shows, as a decoder's
+    /// parser reads it.
+    fn shown(
+        profile: Profile,
+        (width, height): (u32, u32),
+        alignment: (u32, u32),
+    ) -> Result<((u32, u32), (u32, u32, u32, u32)), Unsupported> {
+        let limits = DriverLimits {
+            width_alignment: alignment.0,
+            height_alignment: alignment.1,
+            ..limits()
+        };
+        let encoder = Encoder::new(
+            Fake::default(),
+            EncoderSettings::new(profile, width, height),
+            &limits,
+        )?;
+        let rect = match &encoder.headers {
+            Headers::Hevc { sps, .. } => crate::codec::hevc::sps::Sps::parse(&sps.sps_nal()?)
+                .expect("our SPS parses")
+                .crop_rect(),
+            Headers::H264 { sps, .. } => crate::codec::h264::sps::Sps::parse(&sps.to_nal()?)
+                .expect("our SPS parses")
+                .crop_rect(),
+        };
+        Ok((encoder.coded_size(), rect))
+    }
+
+    /// The coded size is a multiple of the codec's block and of the alignment the driver
+    /// states, and the SPS's window (HEVC) or crop (H.264) takes the rest off: a decoder shows
+    /// the asked rectangle. With none stated, the codec's block alone, as before.
+    #[test]
+    fn the_coded_size_follows_the_drivers_alignment_and_the_sps_shows_the_asked_size()
+    -> Result<(), Unsupported> {
+        // radeonsi's answers for HEVC (64x16) and H.264 (16x16) on an RX 550 and a Radeon 780M
+        // (m3-max-85418, m3-max-85437); iHD states none (m3-max-85417).
+        let cases = [
+            (Profile::HevcMain, (1920, 1080), (64, 16), (1920, 1088)),
+            (Profile::HevcMain10, (1920, 1080), (64, 16), (1920, 1088)),
+            (Profile::HevcMain, (1366, 768), (64, 16), (1408, 768)),
+            (Profile::HevcMain, (1366, 766), (64, 16), (1408, 768)),
+            (Profile::HevcMain, (1920, 1080), (1, 1), (1920, 1080)),
+            (Profile::HevcMain, (1366, 766), (1, 1), (1368, 768)),
+            (Profile::H264High, (1920, 1080), (16, 16), (1920, 1088)),
+            (Profile::H264High, (1366, 766), (16, 16), (1376, 768)),
+            (Profile::H264High, (1366, 766), (1, 1), (1376, 768)),
+        ];
+        for (profile, size, alignment, coded) in cases {
+            let at = format!("{profile:?} at {size:?}, the driver's alignment {alignment:?}");
+            let (got, rect) = shown(profile, size, alignment)?;
+            assert_eq!(got, coded, "{at}: the coded size");
+            assert_eq!(rect, (0, 0, size.0, size.1), "{at}: what the SPS shows");
+        }
         Ok(())
     }
 

@@ -238,6 +238,11 @@ fn limits(
         min_height: surfaces.min_height.unwrap_or(1),
         max_width: caps.max_width.or(surfaces.max_width).unwrap_or(u32::MAX),
         max_height: caps.max_height.or(surfaces.max_height).unwrap_or(u32::MAX),
+        // va.h's add-on requirement on the surface size. radeonsi's UVD
+        // encoder codes the size rounded up to it and keeps the SPS's
+        // window, so the window must already cover the rounding.
+        width_alignment: surfaces.alignment.map_or(1, |(width, _)| width),
+        height_alignment: surfaces.alignment.map_or(1, |(_, height)| height),
         hevc_tools: match codec {
             Codec::Hevc => Some(hevc_tools(caps)?),
             Codec::H264 => None,
