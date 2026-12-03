@@ -421,6 +421,7 @@ fn make(
         _ => Vec::new(),
     };
     let (rt, lease) = naming_functions(named, || taking.made(sel, made))?;
+    super::precision::noted(sel, rt.precision_notes());
     let written = written_slots(rt.texture_accesses());
     Ok(RtObj::new(RtComputePipeline {
         rt,

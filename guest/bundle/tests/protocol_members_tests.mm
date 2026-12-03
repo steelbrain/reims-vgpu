@@ -41,15 +41,19 @@
 // kind text", ARCH arm64 or x86_64, is read only where BUNDLE is of that architecture: a member
 // the two bundles answer differently has a line for each.
 //
-// RELEASES (tests/protocol_members_releases.txt): one line per member that some guest macOS from
-// 11 to 26 carries in an MTL* protocol and the Mac's Metal does not, "Protocol selector
-// required|optional releases"; its header says how the list is made. Each class of ours that
-// adopts the protocol (or its public counterpart) has the member, which the register classifies
-// as any other.
+// RELEASES (tests/protocol_members_releases.txt): one line per member that some macOS releases
+// carry in an MTL* protocol and others do not, "Protocol selector required|optional releases",
+// the releases those that carry it; its header says how the list is made. Where the Mac's Metal
+// lacks the member, each class of ours that adopts the protocol (or its public counterpart) has
+// it, which the register classifies as any other; where the Mac runs a release the line names
+// (its major version), the Mac's protocol has it and it is walked already. A member a line adds
+// for releases all newer than the Mac's, listed 'base', is not checked against the Mac's base,
+// which, of an older release, does not carry it; the run says how many.
 //
 // It fails on: a member the register does not list; a register line no class has; a kind the
 // code contradicts (above); a kind other than implemented with no text; a RELEASES line whose
-// member the Mac's protocol has (it is walked already), or whose protocol the Mac's Metal lacks.
+// member the Mac's protocol has though the Mac runs none of its releases (it is walked already),
+// or whose protocol the Mac's Metal lacks.
 #import <Foundation/Foundation.h>
 
 #include <dlfcn.h>
@@ -444,6 +448,9 @@ struct Member {
 	std::string protocol;
 	bool required = false;
 	IMP imp = nullptr;
+	// RELEASES added it, and every release its line names is newer than the Mac's: the Mac's own
+	// base, of an older release, does not carry it, so a 'base' line is not checked against it.
+	bool newerThanMac = false;
 };
 
 Class definingClass(Class cls, SEL sel)
@@ -521,8 +528,39 @@ Member memberOf(Class cls, SEL sel, const std::string &protocol, bool required)
 	return m;
 }
 
+// The major versions `releases`, a RELEASES line's list ("11.7.11 12.7.6"), names.
+std::vector<long> releaseMajors(const std::string &releases)
+{
+	std::vector<long> majors;
+	std::istringstream in(releases);
+	std::string release;
+	while (in >> release)
+		majors.push_back(strtol(release.c_str(), nullptr, 10));
+	return majors;
+}
+
+long macMajor()
+{
+	return [NSProcessInfo processInfo].operatingSystemVersion.majorVersion;
+}
+
+// Whether `releases` names a release of the Mac's own major version.
+bool namesMacRelease(const std::string &releases)
+{
+	const std::vector<long> majors = releaseMajors(releases);
+	return std::find(majors.begin(), majors.end(), macMajor()) != majors.end();
+}
+
+// Whether every release `releases` names is newer than the Mac's.
+bool allNewerThanMac(const std::string &releases)
+{
+	const std::vector<long> majors = releaseMajors(releases);
+	return !majors.empty() &&
+	       std::all_of(majors.begin(), majors.end(), [](long m) { return m > macMajor(); });
+}
+
 // The members RELEASES lists, added to each class of ours whose walked protocols (`walked`, by
-// class) hold the line's protocol or its public counterpart.
+// class) hold the line's protocol or its public counterpart, where the Mac's protocol lacks them.
 void addReleaseMembers(const std::string &path,
                        const std::map<std::string, std::set<std::string>> &walked,
                        std::map<std::string, Member> &out)
@@ -562,7 +600,9 @@ void addReleaseMembers(const std::string &path,
 		const bool onMac = protocol_getMethodDescription(p, s, YES, YES).name != nullptr ||
 		                   protocol_getMethodDescription(p, s, NO, YES).name != nullptr;
 		if (onMac) {
-			fail(where + ": the Mac's " + protocol + " has " + sel + ": drop the line");
+			if (!namesMacRelease(releases))
+				fail(where + ": the Mac's " + protocol + " has " + sel + ", and the Mac runs none of " +
+				     trim(releases) + ": drop the line");
 			continue;
 		}
 		const std::string base =
@@ -574,7 +614,8 @@ void addReleaseMembers(const std::string &path,
 			if (names.count(protocol) == 0 && names.count(base) == 0)
 				continue;
 			adopters++;
-			const Member m = memberOf(objc_getClass(cls.c_str()), s, protocol, required == "required");
+			Member m = memberOf(objc_getClass(cls.c_str()), s, protocol, required == "required");
+			m.newerThanMac = allNewerThanMac(releases);
 			auto it = out.find(m.key);
 			if (it == out.end() || (m.required && !it->second.required))
 				out[m.key] = m;
@@ -807,6 +848,7 @@ int main(int argc, char **argv)
 		std::map<std::string, std::vector<std::string>> proposals; // by class
 		std::map<std::string, int> kinds;
 		std::vector<std::string> gaps;
+		int newerBase = 0; // 'base' members of releases newer than the Mac's, not checked here
 		for (const auto &[key, m] : members) {
 			const auto bodyIt = bodies.find(key);
 			const Body *body = bodyIt == bodies.end() ? nullptr : &bodyIt->second;
@@ -844,6 +886,10 @@ int main(int argc, char **argv)
 			kinds[e.kind]++;
 			const std::string as = what + " is listed '" + e.kind + "'";
 			if (e.kind == "base" || e.kind == "absent" || e.kind == "pending") {
+				if (e.kind == "base" && m.state == "absent" && m.newerThanMac) {
+					newerBase++;
+					continue;
+				}
 				if (m.state != (e.kind == "pending" ? "absent" : e.kind))
 					fail(as + ", but " +
 					     (m.state == "ours" ? "a class of ours answers it" :
@@ -894,6 +940,10 @@ int main(int argc, char **argv)
 			summary += " " + k + " " + std::to_string(n) + ",";
 		if (!summary.empty())
 			summary.pop_back();
+		if (newerBase > 0)
+			printf("protocol_members_tests: %d 'base' members of releases newer than this Mac's "
+			       "not checked: its base does not carry them\n",
+			       newerBase);
 		printf("protocol_members_tests: %zu members of %d classes' Metal protocols:%s; %d "
 		       "failures\n",
 		       members.size(), walked, summary.c_str(), g_failures);

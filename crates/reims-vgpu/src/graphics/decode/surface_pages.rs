@@ -355,10 +355,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use reims_vgpu_graphics::wire::{
+    RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_BUFFER,
     RGFX_EVT_COMPLETE, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK,
     RGFX_STATUS_REFUSED, RGFX_SURFACE_PAGES_PLANES, RgfxBufferOverPages,
-    RgfxBufferOverSurfacePages, RgfxHeapOverPages, RgfxMsgHeader, RgfxPageRun, RgfxPagesAnswer,
-    RgfxPagesBufferAddress, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxTextureDescriptor,
+    RgfxBufferOverSurfacePages, RgfxHeapOverPages, RgfxLinearTextureFromBuffer, RgfxMsgHeader,
+    RgfxPageRun, RgfxPagesAnswer, RgfxPagesBufferAddress, RgfxSurfacePages, RgfxSurfacePagesLayout,
+    RgfxTextureDescriptor, RgfxTextureFromBuffer,
 };
 use reims_vgpu_video::core::device_memory::{DeviceMemory, HostView, MemoryIdentity, MemoryLife};
 #[cfg(target_os = "linux")]
@@ -3138,6 +3140,37 @@ impl<P: Platform> super::GraphicsDecoder<P> {
         )
     }
 
+    /// Whether a `TEXTURE_FROM_BUFFER` or `LINEAR_TEXTURE_FROM_BUFFER` `message` is answered by a
+    /// `COMPLETE` once carried out (`RGFX_FEATURE_EXT_SURFACE_HOLD`, "Answered creates over
+    /// pages"): the guest's driver took the hold, and the buffer it names is one a
+    /// `BUFFER_OVER_PAGES` of the sender's made, the host's refusal of it among them, whose
+    /// create the guest waits for then.
+    pub(crate) fn answers_create(&self, message: &[u8]) -> bool {
+        if !self.surface_caches.hold_taken() {
+            return false;
+        }
+        let buffer = match super::read::<RgfxMsgHeader>(message).map(|h| h.r#type) {
+            Some(RGFX_CMD_TEXTURE_FROM_BUFFER) => {
+                super::read::<RgfxTextureFromBuffer>(message).map(|m| m.buffer_obj_id)
+            }
+            Some(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER) => {
+                super::read::<RgfxLinearTextureFromBuffer>(message).map(|m| m.buffer_obj_id)
+            }
+            _ => None,
+        };
+        let Some(entry) = buffer.and_then(|id| self.entry(id)) else {
+            return false;
+        };
+        match (&entry.handle, entry.escape.as_ref().map(|e| e.over())) {
+            (super::ObjHandle::Refused(refused), _) => refused.kind == RGFX_CMD_BUFFER_OVER_PAGES,
+            (
+                super::ObjHandle::Buffer(_),
+                Some(super::escape::NoCopy::Pages | super::escape::NoCopy::ReadOnlyPages),
+            ) => true,
+            _ => false,
+        }
+    }
+
     /// `HEAP_OVER_PAGES`: a Shared heap over the pages of a pages block of the sender's (the
     /// module doc), in place, as a `HEAP_OVER_HOST_MEMORY` is over the region: its memory is the
     /// `size_bytes` from the pages' first byte, rounded up to Metal's 16 KiB page, where the
@@ -3326,6 +3359,20 @@ impl<P: Platform> OwnPages<P> {
                 .checked_add(len)
                 .is_some_and(|end| end <= self.length)
     }
+}
+
+/// The counts' codes of the creates of a texture over a pages buffer the host answered once
+/// carried out, as the guest's driver took the hold and waits for them
+/// ([`super::GraphicsDecoder::answers_create`]): how many, and their nanoseconds in all from the
+/// message's take to its answer.
+pub(crate) const CREATES_ANSWERED: &str = "rt-pages-texture-creates-answered";
+pub(crate) const CREATES_ANSWERED_NS: &str = "rt-pages-texture-creates-answered-ns";
+
+/// A create of a texture over a pages buffer answered `ns` nanoseconds after its take: counted
+/// ([`CREATES_ANSWERED`], [`CREATES_ANSWERED_NS`]).
+pub(crate) fn count_create_answered(ns: u64) {
+    reims_vgpu_vulkan::answer::count_kind(CREATES_ANSWERED);
+    reims_vgpu_vulkan::answer::count_kind_by(CREATES_ANSWERED_NS, ns);
 }
 
 pub(crate) mod age;

@@ -34,8 +34,9 @@ namespace {
 // Logs, the first time `cls` hands `cmd` to a shadow, that Metal's own function answered it.
 void logAnsweredByShadow(Class cls, SEL cmd)
 {
-	static std::mutex lock;
-	static std::set<std::pair<Class, SEL>> logged;
+	// Never destroyed: any thread may ask while the process exits.
+	static std::mutex &lock = *new std::mutex();
+	static std::set<std::pair<Class, SEL>> &logged = *new std::set<std::pair<Class, SEL>>();
 	{
 		std::lock_guard<std::mutex> hold(lock);
 		if (!logged.insert({cls, cmd}).second)
@@ -47,8 +48,9 @@ void logAnsweredByShadow(Class cls, SEL cmd)
 // Logs, once per reason, that a kernel's function of OpenCL mode was not made.
 void logClOnce(const std::string &why)
 {
-	static std::mutex lock;
-	static std::set<std::string> said;
+	// Never destroyed: any thread may make a function while the process exits.
+	static std::mutex &lock = *new std::mutex();
+	static std::set<std::string> &said = *new std::set<std::string>();
 	{
 		std::lock_guard<std::mutex> hold(lock);
 		if (!said.insert(why).second)

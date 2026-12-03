@@ -391,8 +391,8 @@ std::shared_ptr<const FunctionTable> functionTableOf(const uint8_t *bytes, size_
 	if (key == nullptr)
 		return read();
 	typedef std::array<uint8_t, 32> Key;
-	static std::mutex lock;
 	// Never destroyed: a library may be made or freed on any thread while the process exits.
+	static std::mutex &lock = *new std::mutex();
 	static auto *kept = new std::map<Key, std::shared_ptr<const FunctionTable>>();
 	Key k;
 	std::memcpy(k.data(), key, k.size());
@@ -670,8 +670,9 @@ static bool rgfxMetallibIsDynamic(const uint8_t *bytes, size_t length)
 
 bool rgfxAirUnreadFirstLog(const std::string &name)
 {
-	static std::mutex lock;
-	static std::set<std::string> logged;
+	// Never destroyed: a library may be read on any thread while the process exits.
+	static std::mutex &lock = *new std::mutex();
+	static std::set<std::string> &logged = *new std::set<std::string>();
 	std::lock_guard<std::mutex> hold(lock);
 	return logged.insert(name).second;
 }

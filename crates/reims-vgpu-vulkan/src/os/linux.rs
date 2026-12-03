@@ -30,7 +30,7 @@ pub(crate) use device_lend::{dma_bufs_of_host, through_dma_bufs};
 #[cfg(target_env = "gnu")]
 pub use heap_trim::make_ended;
 #[cfg(test)]
-pub(crate) use import::{imports_need_files, several_dma_bufs_refused};
+pub(crate) use import::{FreshImports, imports_need_files, several_dma_bufs_refused};
 pub(crate) use import::{learn_dma_buf_granule, views_need_files};
 pub use lease::{GuestMemoryLease, lease_guest_memory};
 pub(crate) use thread_times::{keep_thread_name, thread_times};

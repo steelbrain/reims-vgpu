@@ -6,6 +6,7 @@
 use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 use reims_vgpu_vulkan::os::GuestRamFile;
+use reims_vgpu_vulkan::rt_platform::RestoreFence;
 use reims_vgpu_vulkan::{RtPlatform, rt_platform};
 
 use super::*;
@@ -188,11 +189,11 @@ impl ApiPlatform for RtPlatform {
         device: &<Self as Platform>::Device,
         over: &<Self as Platform>::Buffer,
         desc: &TextureDesc,
-        offset: u64,
-        bytes_per_row: u64,
+        (offset, bytes_per_row): (u64, u64),
+        fence: &mut dyn RestoreFence,
     ) -> Result<<Self as Platform>::Texture, InPlaceRefused> {
         let _ = device;
-        (over.new_texture_in_place_for_views(desc, offset, bytes_per_row)).map_err(|why| {
+        (over.new_texture_in_place_for_views(desc, offset, bytes_per_row, fence)).map_err(|why| {
             InPlaceRefused {
                 why,
                 memory: over.kind_only_memory(why),

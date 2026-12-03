@@ -371,7 +371,8 @@ NSDictionary<NSString *, id> *gTestStandIns; // the stand-ins themselves, or nil
 
 const Classes &classes()
 {
-	static const Classes c = lookUpClasses(nil);
+	// Never destroyed: a pipeline may be reflected on any thread while the process exits.
+	static const Classes &c = *new Classes(lookUpClasses(nil));
 	return gTestClassSet != nullptr ? *gTestClassSet : c;
 }
 
@@ -1322,7 +1323,7 @@ NSArray *listOf(NSMutableArray *a)
 
 void RgfxPipelineReflectionUseClassesForTests(NSDictionary<NSString *, id> *standIns)
 {
-	static Classes set;
+	static Classes &set = *new Classes(); // never destroyed, as classes()'s
 	if (standIns == nil) {
 		gTestClassSet = nullptr;
 		gTestStandIns = nil;

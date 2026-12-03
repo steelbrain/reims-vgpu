@@ -156,7 +156,22 @@ impl<P: Platform> GraphicsDecoder<P> {
         maker: InPlaceMaker<P>,
         memory: Option<&'static str>,
     ) {
-        self.surface_caches.set_in_place(maker, memory);
+        let region = std::sync::Arc::clone(&self.shared.region);
+        self.surface_caches.set_in_place(maker, memory, region);
+    }
+
+    /// Whether the guest's driver took `SURFACE_HOLD`, as it starts
+    /// (`reims_vgpu_graphics::Host::driver_ready`): where it did not, no shape is made in place
+    /// by a make that copies the pages' bytes out and back (`surface_cache::shapes`, "The hold").
+    pub(crate) fn set_surface_hold(&self, taken: bool) {
+        self.surface_caches.set_hold(taken);
+    }
+
+    /// Wakes the guest's CPU locks waiting on a cached surface's hold word through `wake`, given
+    /// the block's region offset, once a make lowers it (`surface_cache::shapes`, "The hold"):
+    /// set once, as the device is made.
+    pub(crate) fn set_surface_hold_wake(&self, wake: super::surface_cache::HoldWake) {
+        self.surface_caches.set_hold_wake(wake);
     }
 
     /// Runs the shapes' age rule on a timer of its own from now on, the platform's clock its
@@ -518,6 +533,7 @@ fn takes_storage(m: &RgfxTextureFromIOSurface) -> bool {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
 
     use reims_vgpu_graphics::wire::{RGFX_STATUS_CACHE, RGFX_STATUS_OK};
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
@@ -537,11 +553,12 @@ mod tests {
     use reims_vgpu_vulkan::core::platform::values::PagesPlane;
     use reims_vgpu_vulkan::core::sync::Mutex;
 
+    use super::super::no_raise;
     use super::super::surface_cache::tests::{
         NO_REACH, blit_with, blits_with, buffer_bytes, cache_id, cached, complete_round,
-        complete_staged, copies, counted, download, download_answered, encoder_with, pages_id,
-        queues, ram_bytes, reading, release, surface_texture, surface_texture_as, surface_textures,
-        use_flagged, use_surfaces,
+        complete_staged, copies, counted, download, download_answered, encoder_message,
+        encoder_with, pages_id, queues, ram_bytes, reading, release, surface_texture,
+        surface_texture_as, surface_textures, surfaces_message, use_flagged, use_surfaces,
     };
     use super::super::surface_pages::tests::{BLOCK, Rig, one_plane, rig};
     use super::*;
@@ -549,6 +566,7 @@ mod tests {
     use crate::platform::InPlaceRefused;
     use reims_vgpu_vulkan::core::testkit::Step;
     use reims_vgpu_vulkan::core::testkit::impls::resource::{RETARGET, TEXTURE_SLOT_WRITES};
+    use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
     const ON: OnFault = OnFault::Return;
 
@@ -5680,6 +5698,35 @@ mod tests {
         assert_eq!(r.dec.caches().counts().synchronized, 1);
     }
 
+    /// A guest's `synchronizeTexture:slice:level:` of a texture whose shape lies in place over
+    /// the surface's pages, after the blit that wrote it, lands none of the shape's rows in the
+    /// pages through a staging piece: the image is the pages, which hold the write already, and
+    /// the host's CPU moves a piece's bytes into the pages only once the command buffer
+    /// completes, so it would land the bytes as of the synchronize over what the buffer's later
+    /// work wrote through the image. The rig's image in place is a buffer of the fake's own, not
+    /// its RAM, so a landing shows in the pages as the piece's bytes, as the test sets them
+    /// (`shapes`, "In place")
+    #[test]
+    fn a_synchronize_of_a_shape_in_place_lands_none_of_its_rows() {
+        let mut r = shaped_staged();
+        let made = in_place(&r, |_| None);
+        let cache = cache_id(&r);
+        let length = 2 * r.page;
+        let before = ram_bytes(&r, 1, length, None);
+        let (calls, _, write, end) = write_and_sync(&mut r, false);
+        assert_eq!(made.lock().len(), 1, "its shape in place");
+        let out = copies_out(&calls[write..end], cache);
+        for &(piece, ..) in &out {
+            buffer_bytes(&r, piece, Some(0xc3));
+        }
+        complete_staged(&r);
+        let after = ram_bytes(&r, 1, length, None);
+        let landed = (after.iter().zip(&before)).filter(|(a, b)| a != b).count();
+        assert_eq!(landed, 0, "the pages took a piece's bytes: {out:?}");
+        assert!(out.is_empty(), "no piece takes the shape's rows: {out:?}");
+        assert_eq!(r.dec.caches().counts().synchronized, 1);
+    }
+
     /// A staged download after a writer that wrote nothing the host copied into the cache's
     /// buffer (the block's one shape plain, which no shader writes, so a writer whose walk saw
     /// it write no shape wrote none) moves nothing and makes no staging buffer, counted, and is
@@ -5834,7 +5881,8 @@ mod tests {
 
     /// [`in_place`]'s, every import of the pages lying in the `memory` kind of memory
     /// (`ApiPlatform::pages_memory_kind`), and a make at a byte of the surface of a descriptor
-    /// refused as `refuse` answers there.
+    /// refused as `refuse` answers there. The guest's driver took the hold (`shapes`, "The
+    /// hold"); the fake copies no byte out and back, so runs no fence.
     fn in_place_of(
         r: &Rig,
         memory: Option<&'static str>,
@@ -5843,13 +5891,14 @@ mod tests {
         let p = Arc::clone(&r.p);
         let made = InPlaceMade::default();
         let kept = Arc::clone(&made);
+        r.dec.set_surface_hold(true);
         r.dec.set_surface_in_place(
             Arc::new(
                 move |_: &<FakePlatform as Platform>::Device,
                       over: &<FakePlatform as Platform>::Buffer,
                       desc: &TextureDesc,
-                      offset: u64,
-                      bytes_per_row: u64| {
+                      (offset, bytes_per_row): (u64, u64),
+                      _: &mut dyn RestoreFence| {
                     kept.lock().push((desc.usage, offset, bytes_per_row));
                     if let Some(refused) = refuse(offset, desc) {
                         return Err(refused);
@@ -5864,6 +5913,144 @@ mod tests {
             memory,
         );
         made
+    }
+
+    /// The rig's decoder makes each new shape's image in place over its pages as rt makes one
+    /// over host memory's import on a device of one memory: the image made, the bytes under it
+    /// copied out of the surface's pages (the rig's RAM from page 1), and those bytes copied back
+    /// over the pages once the image is home (rt's restore, `rt-over-copies-host-memory-restore`;
+    /// metal2vulkan-runtime's `Buffer::new_texture` docs: "A host write to those bytes from
+    /// another thread while the make runs may be lost"). `window` runs between the copy out and
+    /// the copy back: the seam a test parks the make in. The make runs its fence around the two
+    /// copies as rt runs it (rt's `RestoreFence`): `before` ahead of the copy out, a refusal
+    /// making nothing, and `after` once the bytes are back. The guest's driver took the hold
+    /// (`shapes`, "The hold"). Each make asked, in order ([`in_place`]).
+    fn in_place_restoring(r: &Rig, window: impl Fn() + Send + Sync + 'static) -> InPlaceMade {
+        in_place_restoring_with(r, || {}, window)
+    }
+
+    /// [`in_place_restoring`]'s, `ahead` run as each make has its image and before its fence's
+    /// `before`: where the guest's or the host's work meets the make between its decision and the
+    /// hold.
+    fn in_place_restoring_with(
+        r: &Rig,
+        ahead: impl Fn() + Send + Sync + 'static,
+        window: impl Fn() + Send + Sync + 'static,
+    ) -> InPlaceMade {
+        use super::super::surface_pages::tests::RAM;
+        use reims_vgpu_vulkan::core::num::ToUsize as _;
+        let p = Arc::clone(&r.p);
+        let pages = r.ram.host_addr(RAM + r.page).unwrap().as_ptr::<u8>() as usize;
+        let made = InPlaceMade::default();
+        let kept = Arc::clone(&made);
+        r.dec.set_surface_hold(true);
+        r.dec.set_surface_in_place(
+            Arc::new(
+                move |_: &<FakePlatform as Platform>::Device,
+                      over: &<FakePlatform as Platform>::Buffer,
+                      desc: &TextureDesc,
+                      (offset, bytes_per_row): (u64, u64),
+                      fence: &mut dyn RestoreFence| {
+                    kept.lock().push((desc.usage, offset, bytes_per_row));
+                    let descriptor = p.texture_descriptor(desc);
+                    let image = match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                        Ok(Some(image)) => image,
+                        _ => return Err(InPlaceRefused::of("fake")),
+                    };
+                    ahead();
+                    fence.before().map_err(InPlaceRefused::of)?;
+                    let length = over.length().to_usize();
+                    let start = offset.to_usize().min(length);
+                    let end = (start + (desc.height * bytes_per_row).to_usize()).min(length);
+                    // SAFETY: the surface's pages in the rig's RAM, as long as the import over
+                    // them, which no work of the test's uses now.
+                    let bytes = unsafe { std::slice::from_raw_parts(pages as *const u8, length) };
+                    let saved = bytes[start..end].to_vec();
+                    window();
+                    // SAFETY: as above.
+                    let bytes = unsafe { std::slice::from_raw_parts_mut(pages as *mut u8, length) };
+                    bytes[start..end].copy_from_slice(&saved);
+                    fence.after();
+                    Ok(image)
+                },
+            ),
+            None,
+        );
+        made
+    }
+
+    /// The thread a guest's lock runs on ([`lock_and_write`]), until joined.
+    type LockThread = Arc<Mutex<Option<std::thread::JoinHandle<()>>>>;
+
+    /// Joins the guest's lock `thread` started ([`lock_and_write`]), where it was.
+    fn join_lock(thread: &LockThread) {
+        if let Some(thread) = thread.lock().take() {
+            thread.join().expect("the guest's lock");
+        }
+    }
+
+    /// The guest's read-write lock of the rig's surface, as the kext takes one of a surface its
+    /// GPU wrote nothing of since its pages last took the cache, which asks the host nothing,
+    /// where the guest's driver took the hold (`shapes`, "The hold"), on a thread of its own: the
+    /// surface's CPU generation moved to `generation` in [`BLOCK`]'s header, a full fence, then,
+    /// while the block's hold word is raised, `RGFX_SURFACE_HOLD_WAITED` set beside it and the
+    /// word looked at again; then the first KiB of the surface (from page 1 of the rig's RAM)
+    /// written with `value` by the CPU, and unlocked, which asks nothing either. The closure
+    /// starts the lock and returns once it wrote, or waits on the hold: callable from the make's
+    /// window ([`in_place_restoring`]). The thread, for [`join_lock`].
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the guest's lock on a thread of its own
+    fn lock_and_write(
+        r: &Rig,
+        generation: u64,
+        value: u8,
+    ) -> (impl Fn() + Send + Sync + 'static, LockThread) {
+        use super::super::surface_cache::CPU_GEN_OFFSET;
+        use super::super::surface_pages::tests::RAM;
+        use reims_vgpu_graphics::wire::{
+            RGFX_SURFACE_HOLD_OFFSET, RGFX_SURFACE_HOLD_RAISED, RGFX_SURFACE_HOLD_WAITED,
+        };
+        use std::sync::atomic::{AtomicU32, AtomicU64};
+        let base = r.dec.region.base() as usize;
+        let pages = r.ram.host_addr(RAM + r.page).unwrap().as_ptr::<u8>() as usize;
+        let thread = LockThread::default();
+        let started = Arc::clone(&thread);
+        let wrote = Arc::new(AtomicBool::new(false));
+        let start = move || {
+            // SAFETY: the block's header in the rig's region, whose u64 at 16 and u32 at 8 the
+            // host reads and writes atomically alone, as the guest does.
+            let (gen_at, hold_at) = unsafe {
+                (
+                    AtomicU64::from_ptr((base + (BLOCK + CPU_GEN_OFFSET) as usize) as *mut u64),
+                    AtomicU32::from_ptr(
+                        (base + (BLOCK + RGFX_SURFACE_HOLD_OFFSET) as usize) as *mut u32,
+                    ),
+                )
+            };
+            let done = Arc::clone(&wrote);
+            let lock = std::thread::spawn(move || {
+                gen_at.store(generation, Ordering::SeqCst);
+                std::sync::atomic::fence(Ordering::SeqCst);
+                while hold_at.load(Ordering::SeqCst) & RGFX_SURFACE_HOLD_RAISED != 0 {
+                    hold_at.fetch_or(RGFX_SURFACE_HOLD_WAITED, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                }
+                // SAFETY: the rig's RAM, a KiB from page 1 of it, which no other work of the
+                // test's uses now.
+                unsafe { std::ptr::write_bytes(pages as *mut u8, value, 1024) };
+                done.store(true, Ordering::SeqCst);
+            });
+            *started.lock() = Some(lock);
+            let waits = || hold_at.load(Ordering::SeqCst) & RGFX_SURFACE_HOLD_WAITED != 0;
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !wrote.load(Ordering::SeqCst) && !waits() {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the guest's lock went nowhere"
+                );
+                std::thread::yield_now();
+            }
+        };
+        (start, thread)
     }
 
     /// The imports of a surface's pages in `calls`: the platform's no-copy buffers over them,
@@ -6051,6 +6238,476 @@ mod tests {
         writable_at(&mut r, 26, 2048);
         assert_eq!(*made.lock(), [(0x2, 2048, 128)]);
         assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
+    }
+
+    /// A guest that makes a texture over a surface and then locks the surface, writes it and
+    /// unlocks it keeps its write, though the host's make of the texture's shape in place over
+    /// the pages, which the guest's call does not wait for, copies the bytes out and back as the
+    /// guest locks: Metal touches no byte of a surface at a texture's make. The lock asks the
+    /// host nothing, as the GPU wrote nothing of the surface since its pages last took the cache;
+    /// it waits on the block's hold word, raised for the span, and writes once the bytes are back
+    /// (`shapes`, "The hold")
+    #[test]
+    fn a_write_under_a_lock_inside_a_make_in_place_is_kept() {
+        let mut r = shaped_staged();
+        let (window, lock) = lock_and_write(&r, 1, 0x5a);
+        let written = Arc::new(AtomicBool::new(false));
+        let wrote = Arc::clone(&written);
+        let made = in_place_restoring(&r, move || {
+            window();
+            wrote.store(true, Ordering::SeqCst);
+        });
+        let woken = Arc::new(Mutex::new(Vec::new()));
+        let wakes = Arc::clone(&woken);
+        r.dec
+            .set_surface_hold_wake(Arc::new(move |block| wakes.lock().push(block)));
+        writable_at(&mut r, 25, 0);
+        join_lock(&lock);
+        assert_eq!(*woken.lock(), [BLOCK], "the waiting lock woken");
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "made in place");
+        assert!(
+            written.load(Ordering::SeqCst),
+            "the guest locked inside the make"
+        );
+        let bytes = ram_bytes(&r, 1, 1024, None);
+        let kept = bytes.iter().filter(|&&b| b == 0x5a).count();
+        assert_eq!(kept, 1024, "the guest's write kept: {:x?}", &bytes[..8]);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.in_place, shapes.hold_spans, shapes.hold_waited),
+            (1, 1, 1),
+            "made under the hold, which the lock waited on"
+        );
+        assert_eq!(hold_word(&r), 0, "lowered");
+    }
+
+    /// A read-write lock the guest took after the make was decided and before the hold was
+    /// raised moved the surface's CPU generation, which the hold reads once raised: the make is
+    /// refused as `unsettled`, nothing copied out or back, the word lowered, and the guest's
+    /// write stays (`shapes`, "The hold")
+    #[test]
+    fn a_lock_ahead_of_the_hold_refuses_the_make_in_place() {
+        use super::super::surface_cache::CPU_GEN_OFFSET;
+        use super::super::surface_pages::tests::RAM;
+        let mut r = shaped_staged();
+        let region = Arc::clone(&r.dec.region);
+        let pages = r.ram.host_addr(RAM + r.page).unwrap().as_ptr::<u8>() as usize;
+        let windows = Arc::new(AtomicU64::new(0));
+        let opened = Arc::clone(&windows);
+        let made = in_place_restoring_with(
+            &r,
+            move || {
+                assert!(region.write(BLOCK + CPU_GEN_OFFSET, &1u64.to_le_bytes()));
+                // SAFETY: the rig's RAM, a KiB from page 1 of it, which no other work uses now.
+                unsafe { std::ptr::write_bytes(pages as *mut u8, 0x5a, 1024) };
+            },
+            move || {
+                opened.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        let code = "rt-shape-in-place-refused-unsettled";
+        let was = counted(code);
+        writable_at(&mut r, 25, 0);
+        assert_eq!(made.lock().len(), 1, "asked");
+        assert_eq!(windows.load(Ordering::SeqCst), 0, "nothing copied out");
+        assert_eq!(counted(code) - was, 1);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.in_place, shapes.hold_unsettled, shapes.hold_spans),
+            (0, 1, 0)
+        );
+        assert_eq!(hold_word(&r), 0, "lowered");
+        let bytes = ram_bytes(&r, 1, 1024, None);
+        assert!(bytes.iter().all(|&b| b == 0x5a), "the guest's write stays");
+    }
+
+    /// A begin of a command buffer that uses the surface, taken while a make in place copies its
+    /// pages out and back, counts its use only once the bytes are back: its work never meets the
+    /// make's copies. Counted, with its wait (`shapes`, "The hold")
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the begin on a thread of its own
+    fn a_begin_inside_a_make_in_place_waits_for_its_span() {
+        let mut r = shaped_staged();
+        let sibling = Mutex::new(Some((r.dec.sibling(), r.device.clone_ref())));
+        let inside = Arc::new(AtomicBool::new(false));
+        let thread = LockThread::default();
+        let (seen, started) = (Arc::clone(&inside), Arc::clone(&thread));
+        let message = surfaces_message(1, 0x101, &[(BLOCK, 0, false)], false);
+        let made = in_place_restoring(&r, move || {
+            let Some((mut dec, device)) = sibling.lock().take() else {
+                return;
+            };
+            let message = message.clone();
+            let begun = Arc::new(AtomicBool::new(false));
+            let done = Arc::clone(&begun);
+            *started.lock() = Some(std::thread::spawn(move || {
+                assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+                done.store(true, Ordering::SeqCst);
+            }));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            seen.store(begun.load(Ordering::SeqCst), Ordering::SeqCst);
+        });
+        writable_at(&mut r, 25, 0);
+        join_lock(&thread);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "made in place");
+        assert!(
+            !inside.load(Ordering::SeqCst),
+            "the begin waited for the span"
+        );
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.in_place, shapes.hold_spans, shapes.hold_begin_waits),
+            (1, 1, 1)
+        );
+        assert_eq!(shapes.hold_begin_gave_up, 0);
+        complete_staged(&r);
+    }
+
+    /// A `BLOCK_RELEASE` of the block, taken while a make in place copies its pages out and back,
+    /// is answered only once the bytes are back: the guest takes the pages back at the answer,
+    /// and the make's copy back would write the bytes it saved over what the guest then writes
+    /// there. Counted as a begin's wait (`shapes`, "The hold")
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the release on a thread of its own
+    fn a_release_inside_a_make_in_place_is_answered_after_its_span() {
+        let mut r = shaped_staged();
+        let sibling = Mutex::new(Some((r.dec.sibling(), r.device.clone_ref())));
+        let inside = Arc::new(AtomicBool::new(true));
+        let answered = Arc::new(AtomicBool::new(false));
+        let thread = LockThread::default();
+        let (seen, done, started) = (
+            Arc::clone(&inside),
+            Arc::clone(&answered),
+            Arc::clone(&thread),
+        );
+        let made = in_place_restoring(&r, move || {
+            let Some((dec, device)) = sibling.lock().take() else {
+                return;
+            };
+            let set = Arc::clone(&done);
+            *started.lock() = Some(std::thread::spawn(move || {
+                dec.block_released(
+                    &device,
+                    BLOCK,
+                    0,
+                    || (),
+                    Box::new(move || set.store(true, Ordering::SeqCst)),
+                    no_raise(),
+                );
+            }));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            seen.store(done.load(Ordering::SeqCst), Ordering::SeqCst);
+        });
+        // `writable_at`'s create, whose texture a release answered inside the span leaves with
+        // no cache to lie in.
+        let message = surface_texture_as(25, 10, 80, (32, 8), (0x2, 0));
+        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+        join_lock(&thread);
+        assert!(
+            !inside.load(Ordering::SeqCst),
+            "the release waited for the span"
+        );
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "made in place");
+        assert!(answered.load(Ordering::SeqCst), "answered after it");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.hold_spans, shapes.hold_begin_waits), (1, 1));
+        assert_eq!(shapes.hold_begin_gave_up, 0);
+    }
+
+    /// A `SURFACE_PAGES` that names the block's pages again, taken while a make in place copies
+    /// them out and back, is begun only once the bytes are back: the guest takes the old pages
+    /// back at its answer (`shapes`, "The hold")
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the naming on a thread of its own
+    fn a_naming_of_the_pages_inside_a_make_in_place_waits_for_its_span() {
+        let mut r = shaped_staged();
+        let sibling = Mutex::new(Some(r.dec.sibling()));
+        let inside = Arc::new(AtomicBool::new(true));
+        let thread = LockThread::default();
+        let (seen, started) = (Arc::clone(&inside), Arc::clone(&thread));
+        let made = in_place_restoring(&r, move || {
+            let Some(dec) = sibling.lock().take() else {
+                return;
+            };
+            let waited = Arc::new(AtomicBool::new(false));
+            let done = Arc::clone(&waited);
+            *started.lock() = Some(std::thread::spawn(move || {
+                dec.wait_copies_into(BLOCK, &[]);
+                done.store(true, Ordering::SeqCst);
+            }));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            seen.store(waited.load(Ordering::SeqCst), Ordering::SeqCst);
+        });
+        writable_at(&mut r, 25, 0);
+        join_lock(&thread);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "made in place");
+        assert!(
+            !inside.load(Ordering::SeqCst),
+            "the naming waited for the span"
+        );
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.hold_spans, shapes.hold_begin_waits), (1, 1));
+        assert_eq!(shapes.hold_begin_gave_up, 0);
+        complete_staged(&r);
+    }
+
+    /// A make in place's span is counted as the platform's time from the raise of the hold word
+    /// to the fence's second call, and the fence's own time in its two calls apart: here the
+    /// platform's copies take 7 ms on the shapes' clock and the fence none
+    /// (`shapes`, "The hold")
+    #[test]
+    fn a_span_counts_the_platform_s_time_apart_from_the_fence_s() {
+        let mut r = shaped_staged();
+        let world = Arc::clone(r.p.world());
+        let made = in_place_restoring(&r, move || {
+            world.clock.advance(std::time::Duration::from_millis(7));
+        });
+        writable_at(&mut r, 25, 0);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "made in place");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (
+                shapes.hold_spans,
+                shapes.hold_span_ns,
+                shapes.hold_span_most_ns
+            ),
+            (1, 7_000_000, 7_000_000)
+        );
+        assert_eq!((shapes.hold_fence_ns, shapes.hold_fence_most_ns), (0, 0));
+        complete_staged(&r);
+    }
+
+    /// A command buffer begun and not finished that uses the surface (whatever its work: a
+    /// shader's, a copy's, a video op's that lands a picture there) refuses a make in place over
+    /// the pages as `busy`, nothing copied out or back, as its work may meet the make's copies.
+    /// The shape takes the platform's own image, and the next begin once the buffer has finished
+    /// moves it in place (`shapes`, "The hold")
+    #[test]
+    fn a_command_buffer_in_flight_refuses_the_make_in_place_until_it_ends() {
+        let mut r = shaped_staged();
+        let made = in_place_restoring(&r, || {});
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        let code = "rt-shape-in-place-refused-busy";
+        let was = counted(code);
+        writable_at(&mut r, 25, 0);
+        assert_eq!(made.lock().len(), 1, "asked");
+        assert_eq!(counted(code) - was, 1);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.in_place, shapes.hold_busy, shapes.hold_spans),
+            (0, 1, 0)
+        );
+        assert_eq!(hold_word(&r), 0, "never raised");
+
+        complete_staged(&r);
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.moved_in_place, shapes.hold_spans),
+            (1, 1),
+            "moved once idle"
+        );
+    }
+
+    /// A copy of the cache into the surface's pages in flight (a download of a shader's write)
+    /// refuses a make in place over them as `busy`: the copy would land between the make's copy of
+    /// the bytes out and its copy of them back, which would lose it. Here the copy lands inside
+    /// the make's span where the make goes on; refused, it lands after, and the pages keep it
+    /// (`shapes`, "The hold").
+    #[test]
+    fn a_copy_into_the_pages_in_flight_refuses_the_make_in_place() {
+        let mut r = shaped_staged();
+        r.dec.surface_caches.set_no_straight_downloads();
+        let cache = cache_id(&r);
+        writable_at(&mut r, 25, 0);
+        writable_at(&mut r, 26, 2048);
+        shader_writes(&mut r, 0x100, 25);
+        complete_staged(&r);
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        let out = copies_out(&r.p.call_log().since(mark), cache);
+        assert_eq!(out.len(), 1, "a staged copy out: {out:?}");
+        buffer_bytes(&r, out[0].0, Some(0xc3));
+        let p = Arc::clone(&r.p);
+        let lands_out = r.dec.caches().lands_out();
+        let made = in_place_restoring(&r, move || {
+            for _ in 0..1000 {
+                p.world().complete_all(CompleteOn::Caller);
+                lands_out.flush();
+                if p.world().committed().is_empty() {
+                    return;
+                }
+            }
+        });
+        let code = "rt-shape-in-place-refused-busy";
+        let was = counted(code);
+        writable_pitched(&mut r, 27, 0, 256);
+        assert_eq!(made.lock().len(), 1, "asked");
+        assert_eq!(counted(code) - was, 1);
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 0);
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        let bytes = ram_bytes(&r, 1, 2 * r.page, None);
+        assert!(
+            bytes[..1024].iter().all(|&b| b == 0xc3),
+            "the copy's bytes: {:x?}",
+            &bytes[..8]
+        );
+    }
+
+    /// A command buffer that writes the cache, begun once a make in place over the pages was
+    /// decided and ended before the make's fence, leaves the cache holding a write the pages
+    /// lack: the fence refuses the make as `busy`, as a download inside the span would copy the
+    /// write into the pages and the make's copy of the bytes back would undo it, while the host
+    /// holds the pages as having it. Here the download lands inside the span where the make goes
+    /// on; refused, it lands after, and the pages keep the write (`shapes`, "The hold").
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the sibling's begin on a thread of its own
+    fn a_write_ended_ahead_of_the_hold_refuses_the_make_in_place() {
+        use reims_vgpu_graphics::ops::RGFX_OP_ENCODER_BEGIN_COMPUTE;
+        let mut r = shaped_staged();
+        r.dec.surface_caches.set_no_straight_downloads();
+        let cache = cache_id(&r);
+        writable_at(&mut r, 25, 0);
+        let sibling = Arc::new(Mutex::new(Some((r.dec.sibling(), r.device.clone_ref()))));
+        let message = encoder_message(
+            0x100,
+            true,
+            RGFX_OP_ENCODER_BEGIN_COMPUTE,
+            &[bind_pipeline(31), bind_texture(25, 0)],
+        );
+        let (p, lands_out) = (Arc::clone(&r.p), r.dec.caches().lands_out());
+        let land = move || {
+            for _ in 0..1000 {
+                p.world().complete_all(CompleteOn::Caller);
+                lands_out.flush();
+                if p.world().committed().is_empty() {
+                    return;
+                }
+            }
+        };
+        let (begin_on, land_ahead) = (Arc::clone(&sibling), land.clone());
+        let ahead = move || {
+            let Some((mut dec, device)) = begin_on.lock().take() else {
+                return;
+            };
+            let message = message.clone();
+            let begin = std::thread::spawn(move || {
+                assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+                (dec, device)
+            });
+            *begin_on.lock() = Some(begin.join().expect("the sibling's begin"));
+            land_ahead();
+        };
+        let (download_on, p) = (Arc::clone(&sibling), Arc::clone(&r.p));
+        let downloaded = Arc::new(AtomicBool::new(false));
+        let inside = Arc::clone(&downloaded);
+        let window = move || {
+            let guard = download_on.lock();
+            let Some((dec, device)) = guard.as_ref() else {
+                return;
+            };
+            let mark = p.call_log().mark();
+            let set = Arc::clone(&inside);
+            dec.surface_download(
+                device,
+                BLOCK,
+                Box::new(move || set.store(true, Ordering::SeqCst)),
+                no_raise(),
+            );
+            if let Some(&(staging, ..)) = copies_out(&p.call_log().since(mark), cache).first() {
+                fill_buffer(&p, staging, 0xc3);
+            }
+            drop(guard);
+            land();
+        };
+        let made = in_place_restoring_with(&r, ahead, window);
+        let code = "rt-shape-in-place-refused-busy";
+        let was = counted(code);
+        writable_pitched(&mut r, 27, 0, 256);
+        assert_eq!(made.lock().len(), 1, "asked");
+        if !downloaded.load(Ordering::SeqCst) {
+            let mark = r.p.call_log().mark();
+            let done = download(&r, BLOCK);
+            let out = copies_out(&r.p.call_log().since(mark), cache);
+            assert_eq!(out.len(), 1, "a staged copy out: {out:?}");
+            buffer_bytes(&r, out[0].0, Some(0xc3));
+            complete_staged(&r);
+            assert!(done.load(Ordering::SeqCst), "answered");
+        }
+        complete_staged(&r);
+        let bytes = ram_bytes(&r, 1, 2 * r.page, None);
+        assert!(
+            bytes[..1024].iter().all(|&b| b == 0xc3),
+            "the write's bytes: {:x?}",
+            &bytes[..8]
+        );
+        assert_eq!(counted(code) - was, 1);
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 0);
+    }
+
+    /// Fills the live Shared buffer `id`'s bytes with `value`, as the GPU's copy into it would.
+    fn fill_buffer(p: &FakePlatform, id: u64, value: u8) {
+        use reims_vgpu_vulkan::core::num::ToUsize as _;
+        use reims_vgpu_vulkan::core::platform::ObjId;
+        use reims_vgpu_vulkan::core::testkit::objects::kind;
+        let buffer = (p.world().find(ObjId(id)))
+            .and_then(|o| o.cast::<kind::Buffer>())
+            .expect("a live buffer");
+        let (contents, length) = (buffer.contents(), buffer.length());
+        assert!(!contents.is_null(), "a Shared buffer");
+        // SAFETY: a live Shared buffer's `length` bytes, which no work of the test's uses now.
+        unsafe { std::ptr::write_bytes(contents.as_ptr::<u8>(), value, length.to_usize()) };
+    }
+
+    /// A guest's driver that did not take the hold (`SURFACE_HOLD`, a kext built before it) gets
+    /// no shape made in place where the platform's makes copy the pages' bytes out and back: where
+    /// every import of the pages lies in host memory the platform names before the import (rt off
+    /// Linux), none is asked; where the kind is chosen at each import, the first make over a
+    /// block's import runs its fence, which refuses it, and none is asked over that block after.
+    /// Each shape takes the platform's own image, refused as `no-lock-hold`, for good
+    /// (`shapes`, "The hold")
+    #[test]
+    fn a_driver_without_the_hold_gets_no_shape_made_in_place_where_makes_restore() {
+        let code = "rt-shape-in-place-refused-no-lock-hold";
+
+        // Every import in host memory named before it: none asked.
+        let mut r = shaped_staged();
+        let made = in_place_of(&r, Some("host-memory"), |_, _| None);
+        r.dec.set_surface_hold(false);
+        let was = counted(code);
+        writable_at(&mut r, 25, 0);
+        assert!(made.lock().is_empty(), "none asked");
+        assert_eq!(counted(code) - was, 1);
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 0);
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        assert!(made.lock().is_empty(), "nor moved");
+
+        // The kind chosen at each import: the first make's fence refuses it.
+        let mut r = shaped_staged();
+        let windows = Arc::new(AtomicU64::new(0));
+        let opened = Arc::clone(&windows);
+        let made = in_place_restoring(&r, move || {
+            opened.fetch_add(1, Ordering::SeqCst);
+        });
+        r.dec.set_surface_hold(false);
+        let was = counted(code);
+        writable_at(&mut r, 25, 0);
+        texture_as_image(&mut r, 26, 80, (16, 4), 0x2);
+        assert_eq!(made.lock().len(), 1, "the first asked alone");
+        assert_eq!(windows.load(Ordering::SeqCst), 0, "nothing copied out");
+        assert_eq!(counted(code) - was, 2);
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 0);
+        assert_eq!(hold_word(&r), 0, "never raised");
+    }
+
+    /// The hold word of [`BLOCK`]'s header (`shapes`, "The hold").
+    fn hold_word(r: &Rig) -> u32 {
+        use reims_vgpu_graphics::wire::RGFX_SURFACE_HOLD_OFFSET;
+        let bytes = (r.dec.region.read(BLOCK + RGFX_SURFACE_HOLD_OFFSET, 4)).unwrap();
+        u32::from_le_bytes(bytes.try_into().unwrap())
     }
 
     /// A make the platform refuses leaves the shape on the platform's own image, as before,
@@ -6297,6 +6954,43 @@ mod tests {
         assert_eq!(made.lock().len(), 1, "moved once");
     }
 
+    /// A guest that locks a surface, writes it and unlocks it while the begin of a command buffer
+    /// that uses the surface moves its shape in place over the pages keeps its write, though the
+    /// move's make copies the bytes out and back as the guest locks. The lock asks the host
+    /// nothing, as the pages took the GPU's write before the move; it waits on the block's hold
+    /// word, raised for the span, and writes once the bytes are back (`shapes`, "The hold")
+    #[test]
+    fn a_write_under_a_lock_inside_a_move_in_place_is_kept() {
+        let mut r = shaped_staged_deferred();
+        let (window, lock) = lock_and_write(&r, 1, 0x5a);
+        let written = Arc::new(AtomicBool::new(false));
+        let wrote = Arc::clone(&written);
+        let made = in_place_restoring(&r, move || {
+            window();
+            wrote.store(true, Ordering::SeqCst);
+        });
+        written_before_its_pages(&mut r);
+        assert!(made.lock().is_empty(), "no make asked before the pages");
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        join_lock(&lock);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "moved in place");
+        assert!(
+            written.load(Ordering::SeqCst),
+            "the guest locked inside the move"
+        );
+        let bytes = ram_bytes(&r, 1, 1024, None);
+        let kept = bytes.iter().filter(|&&b| b == 0x5a).count();
+        assert_eq!(kept, 1024, "the guest's write kept: {:x?}", &bytes[..8]);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.moved_in_place, shapes.hold_spans, shapes.hold_waited),
+            (1, 1, 1),
+            "moved under the hold, which the lock waited on"
+        );
+        assert_eq!(hold_word(&r), 0, "lowered");
+    }
+
     /// A guest's write to the pages after the download that lets a shape move in place, under a
     /// read-write lock that moves the surface's CPU generation, holds the move: the begin whose
     /// use carries `RGFX_SURFACE_USE_REFILL` at the new generation fills the shape's own image
@@ -6446,8 +7140,8 @@ mod tests {
                 move |device: &<FakePlatform as Platform>::Device,
                       over: &<FakePlatform as Platform>::Buffer,
                       desc: &TextureDesc,
-                      offset: u64,
-                      bytes_per_row: u64| {
+                      (offset, bytes_per_row): (u64, u64),
+                      _: &mut dyn RestoreFence| {
                     kept.lock().push((desc.usage, offset, bytes_per_row));
                     // A guest texture over texture 25's storage shape, made meanwhile, declaring
                     // `ShaderRead` beside the `ShaderWrite` the image is made of: what its make
@@ -6525,8 +7219,8 @@ mod tests {
                 move |device: &<FakePlatform as Platform>::Device,
                       over: &<FakePlatform as Platform>::Buffer,
                       desc: &TextureDesc,
-                      offset: u64,
-                      bytes_per_row: u64| {
+                      (offset, bytes_per_row): (u64, u64),
+                      _: &mut dyn RestoreFence| {
                     kept.lock().push((desc.usage, offset, bytes_per_row));
                     if let Some(id) = id.lock().take() {
                         let other = p.own_texture(device, desc).expect("another image");
@@ -6582,8 +7276,8 @@ mod tests {
                 move |_: &<FakePlatform as Platform>::Device,
                       over: &<FakePlatform as Platform>::Buffer,
                       desc: &TextureDesc,
-                      offset: u64,
-                      bytes_per_row: u64| {
+                      (offset, bytes_per_row): (u64, u64),
+                      _: &mut dyn RestoreFence| {
                     into_window.lock().send(()).unwrap();
                     gone.lock().recv().unwrap();
                     let descriptor = p.texture_descriptor(desc);

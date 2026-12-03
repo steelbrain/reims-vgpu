@@ -103,6 +103,56 @@ fn libvpx_streams_decode_to_libvpx_frames() {
     }
 }
 
+/// Each frame of profile 0, of profile 2 at 10 bits, and of the stream whose
+/// inter frames change size, is libvpx's on a kept 1920x1088 decoder of its bit
+/// depth, taken rather than made (`nvdec::decoder`): reconfigured to the
+/// stream's size as it is taken, its smaller frames mapped as on a decoder made
+/// for the stream.
+#[test]
+#[ignore = "needs an NVIDIA GPU that decodes VP9 profiles 0 and 2: run on the NVIDIA host"]
+fn libvpx_streams_on_a_kept_larger_decoder_decode_to_libvpx_frames() {
+    use std::sync::atomic::Ordering;
+
+    use crate::nvidia::nvdec::decoder::{Decoder, DecoderSpec, MAX_SURFACES, TAKEN};
+    use crate::nvidia::nvdec::{ChromaFormat, NvdecCodec};
+
+    let gpu = gpu();
+    // Keeps a 1920x1088 decoder of `bit_depth`; the count of decoders taken after it.
+    let keep = |bit_depth| {
+        let spec = DecoderSpec {
+            codec: NvdecCodec::Vp9,
+            chroma: ChromaFormat::Yuv420,
+            bit_depth,
+            width: 1920,
+            height: 1088,
+            surfaces: MAX_SURFACES,
+        };
+        drop(Decoder::new(Arc::clone(&gpu), &spec).expect("a decoder"));
+        TAKEN.load(Ordering::Relaxed)
+    };
+    let check =
+        |name: &str, file: &[u8], md5s: &str, bit_depth, size: &dyn Fn(usize) -> (u32, u32)| {
+            let taken = keep(bit_depth);
+            let (got, _) = decoded_md5s(&gpu, file, size);
+            assert!(
+                TAKEN.load(Ordering::Relaxed) > taken,
+                "{name}: the kept decoder taken"
+            );
+            let want: Vec<&str> = md5s.lines().collect();
+            assert_eq!(got.len(), want.len(), "{name}: frames");
+            for (frame, (got, want)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(got, want, "{name}: frame {frame}, {:?}", size(frame));
+            }
+        };
+    check("profile 0", PROFILE_0_IVF, PROFILE_0_MD5, 8, &|_| {
+        (640, 360)
+    });
+    check("profile 2", PROFILE_2_IVF, PROFILE_2_MD5, 10, &|_| {
+        (640, 360)
+    });
+    check("resize", RESIZE_IVF, RESIZE_MD5, 8, &resize_size);
+}
+
 /// Each frame of the stream whose inter frames change size is libvpx's, at its
 /// own size: the frames after each change predict from frames of the size
 /// before, which NVDEC scales, as it names them by their surfaces in one

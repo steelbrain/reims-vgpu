@@ -345,6 +345,7 @@ include = [
     "RgfxStencilDescriptor",
     "RgfxSurfaceDownload",
     "RgfxSurfaceFacts",
+    "RgfxSurfaceHoldLowered",
     "RgfxSurfaceOrderWait",
     "RgfxSurfacePages",
     "RgfxSurfacePagesCache",

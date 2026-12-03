@@ -18,6 +18,7 @@
 #include "RgfxSharedEventUserClient.hpp"
 #include "RgfxSharedTextureNames.hpp"
 #include "RgfxSubmitGate.hpp"
+#include "RgfxSurfaceHold.hpp"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -426,7 +427,8 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		if (!owner->poolMemory())
 			kext &= ~static_cast<uint64_t>(kRgfxKextFeaturePool |
 			                               kRgfxKextFeaturePoolAddresses);
-		out[1] = rgfxShtexKextWord(kext, owner->featureExt());
+		out[1] = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
+		                          owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
 		out[2] = kRgfxSelectorMap;
 		return kIOReturnSuccess;
 	}
@@ -612,15 +614,20 @@ static bool lastLibraryChunk(const UInt8 *message, UInt64 size)
 // kept so, and a kept answer whose equal create the device then refuses is forgotten.
 IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 {
+	const uint64_t flags = a->scalarInputCount >= 1 ? a->scalarInput[0] : 0;
 	// The context as it is now, read under the list lock that releaseContext closes it under,
-	// to tell after the post whether it closed meanwhile (rgfxSubmitDestroysBehind).
+	// to tell after the post whether it closed meanwhile (rgfxSubmitDestroysBehind). An answered
+	// create is an ask (rgfxSubmitOpen), which the close waits for: it goes before the context's
+	// CONTEXT_CLOSE, never after it, where the host would answer it no more.
+	bool asked = false;
 	IOLockLock(listLock);
-	const bool open = hasContext;
+	const bool open = rgfxSubmitOpen(asks, hasContext, flags, &asked);
 	const UInt32 ctx = context;
 	IOLockUnlock(listLock);
-	const uint64_t flags = a->scalarInputCount >= 1 ? a->scalarInput[0] : 0;
+	Ask ask = {this, asked};
 	const bool sharedAsked = (flags & kRgfxSubmitShared) != 0;
 	const bool deferAsked = (flags & kRgfxSubmitDeferred) != 0;
+	const bool answeredAsked = (flags & kRgfxSubmitAnswered) != 0;
 	// One output, and the flags alone, or a shared create's: its key after the flags and two
 	// outputs, not deferred besides.
 	const bool shaped =
@@ -628,7 +635,8 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 	                      !deferAsked
 	                : a->scalarInputCount <= 1 && a->scalarOutputCount == 1;
 	if (!open || !shaped ||
-	    (flags & ~uint64_t{kRgfxSubmitDeferred | kRgfxSubmitShared}) != 0)
+	    (flags & ~uint64_t{kRgfxSubmitDeferred | kRgfxSubmitShared | kRgfxSubmitAnswered}) != 0 ||
+	    (answeredAsked && (deferAsked || sharedAsked)))
 		return kIOReturnBadArgument;
 	IOMemoryDescriptor *desc = a->structureInputDescriptor;
 	UInt64 size = desc ? desc->getLength() : a->structureInputSize;
@@ -658,7 +666,8 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 	const bool pipeline = rgfxSubmitIsPipelineCreate(type);
 	if (r == kIOReturnSuccess &&
 	    (!rgfxSubmitAdmitted(type) || (objId >> RGFX_CONTEXT_OBJ_ID_SHIFT) != ctx ||
-	     ((deferAsked || sharedAsked) && !pipeline)))
+	     ((deferAsked || sharedAsked) && !pipeline) ||
+	     (answeredAsked && !rgfxSubmitAnsweredAdmitted(type, owner->surfaceHold()))))
 		r = kIOReturnBadArgument;
 	// An OBJECT_DESTROY of one of the client's command queues is the one accepted message that
 	// changes the kext's own tracking: the kext watches the queue's completion ring and lists it.
@@ -696,7 +705,10 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 	// COMPLETE of a library create or lookup (a library's last region chunk is its create), of a
 	// dynamic library create, of an argument layout, whose layout the device writes into the
 	// client's block before it, or of a pages buffer's address query, an RgfxPagesAnswer
-	// (IMPORT_ADDRESSES_LATER), which makes nothing, so none is destroyed behind it.
+	// (IMPORT_ADDRESSES_LATER), which makes nothing, so none is destroyed behind it; and the
+	// COMPLETE of a texture over a pages buffer posted answered (kRgfxSubmitAnswered), which the
+	// device gives once the texture is made, so the process writes the buffer only after the make
+	// (RgfxSurfaceHold.hpp).
 	UInt32 replyType = 0;
 	if (pipeline)
 		replyType = RGFX_EVT_PIPELINE_REFLECTION;
@@ -715,7 +727,8 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 	else if (type == RGFX_CMD_LIBRARY_CREATE || type == RGFX_CMD_LIBRARY_LOOKUP ||
 	         type == RGFX_CMD_ARGUMENT_LAYOUT || type == RGFX_CMD_DYNAMIC_LIBRARY_CREATE ||
 	         type == RGFX_CMD_PAGES_BUFFER_ADDRESS ||
-	         (type == RGFX_CMD_LIBRARY_FROM_REGION && lastLibraryChunk(message, size)))
+	         (type == RGFX_CMD_LIBRARY_FROM_REGION && lastLibraryChunk(message, size)) ||
+	         answeredAsked)
 		replyType = RGFX_EVT_COMPLETE;
 	UInt8 reply[ReimsGraphics::kLifecycleReplyMax];
 	UInt32 replyLength = 0;

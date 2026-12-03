@@ -276,6 +276,9 @@ pub(crate) use surface_cache::LARGEST as surface_cache_largest;
 pub(crate) use surface_cache::shapes::ShapesLive;
 pub(crate) use surface_cache::{CacheLive, CachesLive, FillHook, FillWait};
 use surface_cache::{Caches, Failure, MemoryOf};
+#[cfg(test)]
+pub(crate) use surface_pages::CREATES_ANSWERED;
+pub(crate) use surface_pages::count_create_answered;
 pub(crate) use tables::TableCounts;
 use tables::{BytesKeep, Context, Entry, GuestBytes, LaidUse, QueueCounts, View};
 
@@ -1750,6 +1753,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         GraphicsDecoder::on(shared, None, Sinks::default())
     }
 
+    /// Another handle on the decoder's state, for a message of any context's with no records'
+    /// sinks: a test's second thread of the host's.
+    #[cfg(test)]
+    pub(crate) fn sibling(&self) -> Self {
+        GraphicsDecoder::on(Arc::clone(&self.shared), None, Sinks::default())
+    }
+
     /// A handle on `shared` for a message of `context`'s, its records going to `sinks`.
     fn on(shared: Arc<Shared<P>>, context: Option<u32>, sinks: Sinks) -> Self {
         GraphicsDecoder {
@@ -2156,7 +2166,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         status.unwrap_or(RGFX_STATUS_REFUSED)
     }
 
-    /// Waits, before the `SURFACE_PAGES` of the block at `block` over `runs` is begun, for every
+    /// Waits, before the `SURFACE_PAGES` of the block at `block` over `runs` is begun, while a
+    /// make in place copies the block's pages as they were named out and back
+    /// ([`surface_cache::Caches::wait_unmade_block`]), then for every
     /// copy of a device cache into those pages asked and not yet landed
     /// ([`surface_cache::Caches::wait_copies_into`]), [`PAGES_COPY_WAIT`] at most: a released
     /// block's, which the kext's new block over a surface's pages waits for, ending first only at
@@ -2164,6 +2176,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// new block's buffers lie over the pages, so the copy would land over what they write. One
     /// still in flight past the wait is logged, and the block goes on.
     pub(crate) fn wait_copies_into(&self, block: u64, runs: &[RgfxPageRun]) {
+        // A make in place over the block's pages as they were named ends first: the guest may
+        // take them back once this is answered.
+        self.surface_caches.wait_unmade_block(block);
         if runs.is_empty() {
             return;
         }

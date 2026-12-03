@@ -88,35 +88,40 @@ struct Op {
 	}
 };
 
+// OUTLIVING QUEUES. A test's queue can outlive the test: the block that runs a command buffer's
+// record on the queue's completion queue holds the queue until it returns, which can be after the
+// test's wait woke on the record and the test returned. The queue's end then posts its barrier
+// fences' destroys through its serialiser and gives its blocks back to its region, so what a
+// test's queue borrows (its rings, id space, serialiser and region) is never freed, as the device
+// never frees its serialiser. Freed with the test, the serialiser's lock was taken after its
+// destructor, on the completion queue's thread, and the run ended at "mutex lock failed: Invalid
+// argument".
+
 // A queue as the device makes one: its create on a control ring, its command buffers on a
 // submission ring, the host's completions on a completion ring, and an 8 MiB region for its
-// blocks.
+// blocks. The rings, the serialiser and the region are never freed, as the device's are not
+// (OUTLIVING QUEUES, above).
 struct QueueFixture {
-	TestRing control;
-	RgfxRingWriter controlWriter;
-	RgfxIdSpace ids;
-	RgfxSerializer ser;
-	TestRing submit;
-	RgfxRingWriter submitWriter;
-	TestRing completion;
-	RgfxReplyReader reader;
-	std::vector<uint8_t> mem;
-	RgfxRegion region;
+	TestRing &control = *new TestRing(0x8000);
+	RgfxRingWriter &controlWriter = *new RgfxRingWriter(
+	    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
+	RgfxIdSpace &ids = *new RgfxIdSpace();
+	RgfxSerializer &ser = *new RgfxSerializer(controlWriter, ids);
+	TestRing &submit = *new TestRing(0x8000);
+	RgfxRingWriter &submitWriter =
+	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
+	TestRing &completion = *new TestRing(0x8000);
+	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
+	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(0x800000, 0);
+	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
 	RgfxCommandQueue *queue;
 
 	explicit QueueFixture(id<MTLDevice> device = nil)
-	    : control(0x8000),
-	      controlWriter(control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell,
-	                    nullptr),
-	      ids(), ser(controlWriter, ids), submit(0x8000),
-	      submitWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr),
-	      completion(0x8000), reader(completion.base(), completion.dataSize), mem(0x800000, 0),
-	      region(mem.data(), mem.size())
 	{
 		control.setConsumerIdle(1);
 		submit.setConsumerIdle(1);
-		// The factory's autoreleased reference drains here, so the fixture's own is the queue's
-		// last one, let go before its serialiser.
+		// The factory's autoreleased reference drains here, so the queue lives no longer than the
+		// fixture's reference and its command buffers' records.
 		@autoreleasepool {
 			queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
 			                                 submitOffset:0
@@ -854,20 +859,22 @@ struct RefusingKext {
 // test_held_creates checks each kind held).
 void test_commit_behind_an_untaken_buffer_fails()
 {
-	TestRing control(0x8000);
-	RgfxRingWriter direct(control.base(), control.dataSize, RGFX_CONTROL_RING_ID,
-	                      TestRing::doorbell, nullptr);
-	RefusingKext kext{&direct};
-	RgfxRingWriter writer(&RefusingKext::submit, &kext, 0x4000);
+	// Never freed (OUTLIVING QUEUES).
+	TestRing &control = *new TestRing(0x8000);
+	RgfxRingWriter &direct = *new RgfxRingWriter(control.base(), control.dataSize,
+	                                             RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
+	RefusingKext &kext = *new RefusingKext{&direct};
+	RgfxRingWriter &writer = *new RgfxRingWriter(&RefusingKext::submit, &kext, 0x4000);
 	writer.setBatch(&RefusingKext::batch, 4096, 600ull * 1000000000);
-	RgfxIdSpace ids;
-	RgfxSerializer ser(writer, ids);
-	TestRing submit(0x8000);
-	RgfxRingWriter submitWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
-	TestRing completion(0x8000);
-	RgfxReplyReader reader(completion.base(), completion.dataSize);
-	std::vector<uint8_t> mem(0x800000, 0);
-	RgfxRegion region(mem.data(), mem.size());
+	RgfxIdSpace &ids = *new RgfxIdSpace();
+	RgfxSerializer &ser = *new RgfxSerializer(writer, ids);
+	TestRing &submit = *new TestRing(0x8000);
+	RgfxRingWriter &submitWriter =
+	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
+	TestRing &completion = *new TestRing(0x8000);
+	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
+	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(0x800000, 0);
+	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
 	control.setConsumerIdle(1);
 	submit.setConsumerIdle(1);
 	@autoreleasepool {
@@ -991,22 +998,24 @@ void test_commit_behind_an_untaken_buffer_fails()
 // after the stop fails the same way: never dropped while later work runs.
 void test_commit_behind_an_untaken_write_fails()
 {
-	TestRing control(0x10000);
-	RgfxRingWriter direct(control.base(), control.dataSize, RGFX_CONTROL_RING_ID,
-	                      TestRing::doorbell, nullptr);
-	RefusingKext kext{&direct};
-	RgfxRingWriter writer(&RefusingKext::submit, &kext, 0x4000);
+	// Never freed (OUTLIVING QUEUES).
+	TestRing &control = *new TestRing(0x10000);
+	RgfxRingWriter &direct = *new RgfxRingWriter(control.base(), control.dataSize,
+	                                             RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
+	RefusingKext &kext = *new RefusingKext{&direct};
+	RgfxRingWriter &writer = *new RgfxRingWriter(&RefusingKext::submit, &kext, 0x4000);
 	writer.setBatch(&RefusingKext::batch, 4096, 600ull * 1000000000);
-	RgfxIdSpace ids;
-	RgfxSerializer ser(writer, ids);
+	RgfxIdSpace &ids = *new RgfxIdSpace();
+	RgfxSerializer &ser = *new RgfxSerializer(writer, ids);
 	ser.setCarriesTextureDidModifyData(true);
 	ser.setCarriesFunctionPointers(true);
-	TestRing submit(0x8000);
-	RgfxRingWriter submitWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
-	TestRing completion(0x8000);
-	RgfxReplyReader reader(completion.base(), completion.dataSize);
-	std::vector<uint8_t> mem(0x800000, 0);
-	RgfxRegion region(mem.data(), mem.size());
+	TestRing &submit = *new TestRing(0x8000);
+	RgfxRingWriter &submitWriter =
+	    *new RgfxRingWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
+	TestRing &completion = *new TestRing(0x8000);
+	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
+	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(0x800000, 0);
+	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
 	control.setConsumerIdle(1);
 	submit.setConsumerIdle(1);
 	@autoreleasepool {
@@ -1311,24 +1320,26 @@ void test_doorbell_page_rings_at_its_first_byte()
 void test_commit_hands_its_publish_to_the_held()
 {
 	for (int withFeature = 0; withFeature < 2; withFeature++) {
-		TestRing control(0x8000);
-		RgfxRingWriter direct(control.base(), control.dataSize, RGFX_CONTROL_RING_ID,
-		                      TestRing::doorbell, nullptr);
-		TestRing submit(0x8000);
-		PublishingKext kext{&direct, &control, &submit, false, {}, 0, 0};
-		RgfxRingWriter writer(&PublishingKext::submitOne, &kext, 0x4000);
+		// Never freed (OUTLIVING QUEUES).
+		TestRing &control = *new TestRing(0x8000);
+		RgfxRingWriter &direct = *new RgfxRingWriter(
+		    control.base(), control.dataSize, RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
+		TestRing &submit = *new TestRing(0x8000);
+		PublishingKext &kext = *new PublishingKext{&direct, &control, &submit, false, {}, 0, 0};
+		RgfxRingWriter &writer = *new RgfxRingWriter(&PublishingKext::submitOne, &kext, 0x4000);
 		writer.setBatch(&PublishingKext::batch, 4096, 600ull * 1000000000);
 		if (withFeature)
 			writer.setBatchPublish(&PublishingKext::batchPublish);
 		CHECK(writer.publishesQueues() == (withFeature != 0));
-		RgfxIdSpace ids;
-		RgfxSerializer ser(writer, ids);
-		RgfxRingWriter submitWriter(submit.base(), submit.dataSize, PublishingKext::kQueueRing,
-		                            &PublishingKext::doorbell, &kext);
-		TestRing completion(0x8000);
-		RgfxReplyReader reader(completion.base(), completion.dataSize);
-		std::vector<uint8_t> mem(0x800000, 0);
-		RgfxRegion region(mem.data(), mem.size());
+		RgfxIdSpace &ids = *new RgfxIdSpace();
+		RgfxSerializer &ser = *new RgfxSerializer(writer, ids);
+		RgfxRingWriter &submitWriter =
+		    *new RgfxRingWriter(submit.base(), submit.dataSize, PublishingKext::kQueueRing,
+		                        &PublishingKext::doorbell, &kext);
+		TestRing &completion = *new TestRing(0x8000);
+		RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
+		std::vector<uint8_t> &mem = *new std::vector<uint8_t>(0x800000, 0);
+		RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
 		control.setConsumerIdle(1);
 		submit.setConsumerIdle(RGFX_CONSUMER_ASLEEP);
 		@autoreleasepool {
@@ -1462,22 +1473,24 @@ void test_commit_hands_its_publish_to_the_held()
 void test_commit_counts_only_the_held_it_posted()
 {
 	CHECK(rgfxMutexesFairShare());
-	TestRing control(0x8000);
-	RgfxRingWriter direct(control.base(), control.dataSize, RGFX_CONTROL_RING_ID,
-	                      TestRing::doorbell, nullptr);
-	TestRing submit(0x8000);
-	PublishingKext kext{&direct, &control, &submit, false, {}, 0, 0};
-	RgfxRingWriter writer(&PublishingKext::submitOne, &kext, 0x4000);
+	// Never freed (OUTLIVING QUEUES).
+	TestRing &control = *new TestRing(0x8000);
+	RgfxRingWriter &direct = *new RgfxRingWriter(control.base(), control.dataSize,
+	                                             RGFX_CONTROL_RING_ID, TestRing::doorbell, nullptr);
+	TestRing &submit = *new TestRing(0x8000);
+	PublishingKext &kext = *new PublishingKext{&direct, &control, &submit, false, {}, 0, 0};
+	RgfxRingWriter &writer = *new RgfxRingWriter(&PublishingKext::submitOne, &kext, 0x4000);
 	writer.setBatch(&PublishingKext::batch, 4096, 600ull * 1000000000);
 	writer.setBatchPublish(&PublishingKext::batchPublish);
-	RgfxIdSpace ids;
-	RgfxSerializer ser(writer, ids);
-	RgfxRingWriter submitWriter(submit.base(), submit.dataSize, PublishingKext::kQueueRing,
-	                            &PublishingKext::doorbell, &kext);
-	TestRing completion(0x8000);
-	RgfxReplyReader reader(completion.base(), completion.dataSize);
-	std::vector<uint8_t> mem(0x800000, 0);
-	RgfxRegion region(mem.data(), mem.size());
+	RgfxIdSpace &ids = *new RgfxIdSpace();
+	RgfxSerializer &ser = *new RgfxSerializer(writer, ids);
+	RgfxRingWriter &submitWriter =
+	    *new RgfxRingWriter(submit.base(), submit.dataSize, PublishingKext::kQueueRing,
+	                        &PublishingKext::doorbell, &kext);
+	TestRing &completion = *new TestRing(0x8000);
+	RgfxReplyReader &reader = *new RgfxReplyReader(completion.base(), completion.dataSize);
+	std::vector<uint8_t> &mem = *new std::vector<uint8_t>(0x800000, 0);
+	RgfxRegion &region = *new RgfxRegion(mem.data(), mem.size());
 	control.setConsumerIdle(1);
 	submit.setConsumerIdle(RGFX_CONSUMER_ASLEEP);
 	RgfxTextureDescriptor desc = {};

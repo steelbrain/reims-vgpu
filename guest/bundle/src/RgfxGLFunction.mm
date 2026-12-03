@@ -47,8 +47,9 @@ char kStageInKey;
 // Logs `why` once, after `what`.
 void logOnce(const char *what, const std::string &why)
 {
-	static std::mutex lock;
-	static std::set<std::string> said;
+	// Never destroyed: a variant may be made on any thread while the process exits.
+	static std::mutex &lock = *new std::mutex();
+	static std::set<std::string> &said = *new std::set<std::string>();
 	{
 		std::lock_guard<std::mutex> hold(lock);
 		if (!said.insert(std::string(what) + why).second)
@@ -76,7 +77,7 @@ constexpr uint64_t kMemoCap = 32ull << 20;
 // lowering cannot run.
 const std::string &loweringIdentity()
 {
-	static std::string identity;
+	static std::string &identity = *new std::string(); // never destroyed, as logOnce's
 	static std::once_flag once;
 	std::call_once(once, [] {
 		std::string why;

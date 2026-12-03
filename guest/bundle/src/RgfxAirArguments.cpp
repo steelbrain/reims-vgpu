@@ -1755,7 +1755,8 @@ bool airType(const Module &m, uint64_t id, unsigned depth, RgfxAirType &out)
 	if (t == "air.struct_type") {
 		const std::string *name = node->ops.size() >= 6 ? mdString(m, node->ops[4]) : nullptr;
 		// A struct of no size has none (`metal::_atomic<float>`, where an argument points to it).
-		static const Module::Md kNoFields;
+		// Never destroyed: a library may be read on any thread while the process exits.
+		static const Module::Md &kNoFields = *new Module::Md();
 		const Module::Md *fields = node->ops.size() < 6         ? nullptr
 		                           : node->ops[5] == UINT64_MAX ? &kNoFields
 		                                                        : mdNode(m, node->ops[5]);
@@ -2951,7 +2952,8 @@ private:
 // None (kNoBuiltin) for one of two integers, of vectors or of any other name.
 uint8_t conversionOf(const std::string &name)
 {
-	static const std::string kPrefix = "air.convert.";
+	// Never destroyed: a library may be read on any thread while the process exits.
+	static const std::string &kPrefix = *new std::string("air.convert.");
 	if (name.compare(0, kPrefix.size(), kPrefix) != 0)
 		return RgfxAirCode::kNoBuiltin;
 	std::vector<std::string> parts;

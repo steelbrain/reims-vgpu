@@ -177,8 +177,8 @@ bool keyOfFile(std::mutex &lock, std::map<RgfxFileIdentity, Key> &kept,
 bool rgfxLibraryKeyOfFile(const RgfxFileIdentity &file, const uint8_t *bytes, size_t length,
                           uint8_t key[32])
 {
-	static std::mutex lock;
 	// Never destroyed: a library may be loaded on any thread while the process exits.
+	static std::mutex &lock = *new std::mutex();
 	static auto *kept = new std::map<RgfxFileIdentity, Key>();
 	return keyOfFile(lock, *kept, &rgfxLibraryKey, file, bytes, length, key);
 }
@@ -186,7 +186,8 @@ bool rgfxLibraryKeyOfFile(const RgfxFileIdentity &file, const uint8_t *bytes, si
 bool rgfxLibraryWholeKeyOfFile(const RgfxFileIdentity &file, const uint8_t *bytes, size_t length,
                                uint8_t key[32])
 {
-	static std::mutex lock;
+	// Never destroyed, as rgfxLibraryKeyOfFile's.
+	static std::mutex &lock = *new std::mutex();
 	static auto *kept = new std::map<RgfxFileIdentity, Key>();
 	return keyOfFile(lock, *kept, &rgfxLibraryWholeKey, file, bytes, length, key);
 }

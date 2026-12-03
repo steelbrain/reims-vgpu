@@ -42,10 +42,12 @@ constexpr uint64_t kRgfxKextFeatureRegionWriteCombined =
 // the region's among them, before the register's store for the device. On arm64 the region's
 // release stores and fences order them for the guest's CPUs alone (inner shareable), and the
 // device is no CPU of the guest's, so the register's store takes a DMB OSHST first, as Linux's
-// writel does. x86-64 keeps every store in order, and takes nothing.
+// writel does. x86-64 keeps every store in order, and takes nothing. Built for the CPU the code
+// runs on, as the register accesses below are: the arm64e kext's, and not the native tests that
+// take arm64's values on an x86-64 Mac, whose compiler has no DMB.
 inline void rgfxRegisterWriteBarrier()
 {
-#if RGFX_GUEST_ARM64
+#if defined(__aarch64__)
 	__builtin_arm_dmb(2); // DMB OSHST
 #endif
 }

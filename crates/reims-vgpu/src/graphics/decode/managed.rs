@@ -2239,6 +2239,84 @@ mod tests {
         }
     }
 
+    /// The host's half of the answered creates' pairing with the bundle's: where the guest's
+    /// driver took the hold, a texture over the buffer a `BUFFER_OVER_PAGES` made is answered once
+    /// carried out, the host's refusal of that `BUFFER_OVER_PAGES` among them, and one over any
+    /// other buffer is not: a `Managed` buffer over that buffer (the bundle's `Managed` no-copy
+    /// buffer over pages, whose own id the texture names), one placed in a heap over a pages
+    /// block, or one over the region. The bundle posts a create to wait for exactly where the
+    /// buffer is the one its `BUFFER_OVER_PAGES` made (`RgfxBuffer`'s `rgfxOverPagesItself`,
+    /// pinned by `guest/bundle/tests/shell_tests.mm`'s `test_no_copy_buffers_in_place`), and its
+    /// kext waits for the answer with no deadline: were the two rules to differ, the creating
+    /// thread would wait for good
+    #[test]
+    fn the_creates_answered_are_those_over_a_buffer_over_pages_alone() {
+        use reims_vgpu_graphics::wire::{
+            RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_BUFFER,
+            RgfxLinearTextureFromBuffer, RgfxTextureFromBuffer,
+        };
+        let (mut r, ram, page) = pages_rig();
+        r.dec.set_surface_hold(true);
+        let copies = shared_copies(&mut r, &ram, page);
+        assert_eq!(copies.map(|(id, _)| id), [30, 41, 50]);
+        assert_eq!(r.send(&managed_over(60, 50, 0x300, MANAGED)), Ok(()));
+        // A `BUFFER_OVER_PAGES` the host refuses: no byte of the view.
+        let refused = RgfxBufferOverPages {
+            header: header(RGFX_CMD_BUFFER_OVER_PAGES),
+            obj_id: 70,
+            gpu_address: 0x5_0000_0000,
+            block_offset: pages::BLOCK,
+            block_size: 0x2000,
+            offset: 0,
+            length: 0,
+            options: 0,
+            reserved_44: 0,
+        };
+        // Carried out as ring 0 carries each message out, so its id stands refused.
+        let outcome = r.dec.decode_refusing(&r.device, refused.as_bytes());
+        assert_eq!(outcome.unwrap(), Err(DecodeError::Refused));
+        let over = |buffer_obj_id: u64| RgfxTextureFromBuffer {
+            header: header(RGFX_CMD_TEXTURE_FROM_BUFFER),
+            obj_id: 90,
+            resource_id: 1,
+            buffer_obj_id,
+            offset: 0,
+            bytes_per_row: 256,
+            desc: RgfxTextureDescriptor::default(),
+        };
+        let linear = |buffer_obj_id: u64| RgfxLinearTextureFromBuffer {
+            header: header(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER),
+            obj_id: 91,
+            resource_id: 2,
+            buffer_obj_id,
+            offset: 0,
+            bytes_per_row: 256,
+            bytes_per_image: 0x1000,
+            desc: RgfxTextureDescriptor::default(),
+        };
+        for (buffer, answered) in [
+            (50, true),
+            (70, true),
+            (60, false),
+            (30, false),
+            (41, false),
+        ] {
+            assert_eq!(
+                r.dec.answers_create(over(buffer).as_bytes()),
+                answered,
+                "a texture over buffer {buffer}"
+            );
+            assert_eq!(
+                r.dec.answers_create(linear(buffer).as_bytes()),
+                answered,
+                "a linear texture over buffer {buffer}"
+            );
+        }
+        // Where the driver did not take the hold, none.
+        r.dec.set_surface_hold(false);
+        assert!(!r.dec.answers_create(over(50).as_bytes()));
+    }
+
     /// A `MANAGED_BUFFER_CREATE`'s deallocator, which the Vulkan platform runs from rt's release
     /// of its import of the bytes, lets go of no handle of the platform's: the CPU copy's buffer
     /// it holds, its last hold once the guest destroyed the copy, goes on the surface worker after

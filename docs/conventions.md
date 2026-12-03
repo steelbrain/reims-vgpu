@@ -146,6 +146,15 @@ repeats the ones code cites.
     Metal's call answers where it fails, each kind's first on a line of
     stderr naming the call, and counted: `rt-unbuilt-<piece>` and
     `rt-refused-<kind>` (`rt_platform::unbuilt`).
+  - rt's precision notes, where what the device makes can answer
+    otherwise than Metal on the host's GPU, which rt records at the make
+    and never decides at a draw, are read at each make of a pipeline,
+    sampler or depth-stencil state, a texture and a render encoder's pass,
+    and counted under rt's own code of each note,
+    `metal2vulkan-degrade-<note>` (its `PrecisionNote::code`), each
+    code's first on a line of stderr naming the call
+    (`rt_platform::precision`). Nothing is read or counted at a draw or
+    a dispatch.
   - At each reset of the device, at the process's exit and when the host
     asks for them (`rvg_write_counts`, which QEMU's device calls when its
     `x-write-counts` property is set, as `reims-ctl report` does on a
@@ -153,7 +162,8 @@ repeats the ones code cites.
     on stderr, sorted by code, is every kind relayed or counted since the
     process began: the platform's (`rt-unbuilt-<piece>`,
     `rt-refused-<kind>`, `rt-refused-texture-format-<n>` and the other
-    `rt-…` codes), `out-of-host-memory`, and the reims-graphics device's completion
+    `rt-…` codes, and rt's precision notes, `metal2vulkan-degrade-<note>`),
+    `out-of-host-memory`, and the reims-graphics device's completion
     rings' (`control-ring-full`, `control-ring-post-waited`,
     `vblank-dropped`, `vt-ring-full`, `queue-ring-full`,
     `queue-ring-post-waited`) and its

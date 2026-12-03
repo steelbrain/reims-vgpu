@@ -722,12 +722,22 @@ pub const RGFX_REG_POOL_LENGTH_HI: u32 = 0x050;
 /// the guest acts on nothing of it, so it needs no feature: a kext built before it never writes
 /// it, and a host then says nothing of the bundle.
 pub const RGFX_REG_GUEST_BUNDLE: u32 = 0x054;
-/// `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers, each of which the guest uses with no
-/// take: a guest that sees one may send the messages it names, and the host carries out nothing
+/// `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers. The guest uses each with no take,
+/// but those [`RGFX_REG_DRIVER_FEATURES_EXT`] takes ([`RGFX_FEATURE_EXT_SURFACE_HOLD`]): a guest
+/// that sees one of the others may send the messages it names, and the host carries out nothing
 /// else for a guest that does, so a guest that never reads it gets the wire it had before. It
-/// reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`] where the host offers it; 0 from a host older
-/// than it, as at any offset a host does not know. A write is ignored.
+/// reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`] and [`RGFX_FEATURE_EXT_SURFACE_HOLD`] where the
+/// host offers them; 0 from a host older than it, as at any offset a host does not know. A write
+/// is ignored.
 pub const RGFX_REG_FEATURES_EXT: u32 = 0x058;
+/// `DRIVER_FEATURES_EXT`, RW: the feature bits 64 to 95 the guest's driver took of those
+/// `FEATURES_EXT` offers that are taken ([`RGFX_FEATURE_EXT_SURFACE_HOLD`]). A write takes the
+/// bits written that `FEATURES_EXT` offers and that are taken, and a read answers the bits taken.
+/// As at `DRIVER_FEATURES_LO`, a write while `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is
+/// ignored, and a reset clears it. A guest that never writes it (the option ROM, a kext built
+/// before it) gets the wire it had before; a host older than it reads 0 there and ignores a
+/// write, as at any offset it does not know.
+pub const RGFX_REG_DRIVER_FEATURES_EXT: u32 = 0x05c;
 /// `FEATURES_EXT` bit 0, feature bit 64, `SHARED_TEXTURE_NAMES`: ring 0 carries
 /// [`RGFX_CMD_SHARED_TEXTURE_CREATE`], a process's texture another process may open
 /// (`newSharedTextureWithDescriptor:`), and the messages the accelerator kext posts for its handle:
@@ -735,6 +745,45 @@ pub const RGFX_REG_FEATURES_EXT: u32 = 0x058;
 /// by which another process's new texture is the same host texture, and
 /// [`RGFX_CMD_SHARED_TEXTURE_UNNAME`]. Every host offers it.
 pub const RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES: u32 = 1 << 0;
+/// `FEATURES_EXT` bit 1, feature bit 65, `SURFACE_HOLD`, taken in
+/// [`RGFX_REG_DRIVER_FEATURES_EXT`]. A host whose GPU's memory is its own (a device of one
+/// memory) may make an image in place over guest pages it imports by their pointer by copying the
+/// bytes under the image out and back around the image's first layout move, so a CPU write of
+/// those bytes between the two copies is lost. Where the guest took it:
+/// - **A cached surface's hold word.** The header of the block of a surface with a device cache
+///   ([`RGFX_SURFACE_PAGES_CACHED`]) holds a 32-bit word at [`RGFX_SURFACE_HOLD_OFFSET`], which
+///   the kext stores 0 into as it caches the block. Before such a make over the block's pages
+///   the host raises it ([`RGFX_SURFACE_HOLD_RAISED`]), and after a full fence reads the
+///   surface's CPU generation in the header again: where it moved since the host decided on the
+///   make, the host lowers the word and makes nothing in place. Once the bytes are back it stores
+///   0 there. A read-write CPU lock stores the new generation, and after a full fence reads the
+///   word: while it is raised, the lock sets [`RGFX_SURFACE_HOLD_WAITED`] beside it and waits,
+///   looking again at the device's next vector or within 1 ms. So either the host reads the
+///   lock's generation and makes nothing in place, or the lock goes on once the bytes are back.
+///   A read-only lock waits for nothing.
+/// - **Answered creates over pages.** A [`RGFX_CMD_TEXTURE_FROM_BUFFER`] or
+///   [`RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER`] over a buffer a [`RGFX_CMD_BUFFER_OVER_PAGES`]
+///   made (the host's refusal of it among them) is answered by an [`RGFX_EVT_COMPLETE`] of
+///   [`RGFX_STATUS_OK`] once carried out, the texture made or refused, and the guest's create
+///   waits for that answer, so the creating thread writes the buffer only after the make. Every
+///   such create is answered: the host answers a pages block before it imports the block's
+///   pages, and on Linux the import alone finds whether it goes by the pages' pointer, the kind
+///   of import a make copies out and back.
+///
+/// A guest that does not take it gets no image made so over a cached surface's pages, and no
+/// answer. The host offers it where its GPU's memory is its own. The x86-64 and arm64e kexts
+/// take it.
+pub const RGFX_FEATURE_EXT_SURFACE_HOLD: u32 = 1 << 1;
+/// Where a cached surface's block header holds its hold word
+/// ([`RGFX_FEATURE_EXT_SURFACE_HOLD`]), a `u32`: the header's bytes 8 to 11, which no process
+/// writes for a block whose surface has a device cache.
+pub const RGFX_SURFACE_HOLD_OFFSET: u64 = 8;
+/// The hold word's bit the host raises around a make that copies the pages' bytes out and back
+/// ([`RGFX_FEATURE_EXT_SURFACE_HOLD`]).
+pub const RGFX_SURFACE_HOLD_RAISED: u32 = 1 << 0;
+/// The hold word's bit a read-write CPU lock sets beside [`RGFX_SURFACE_HOLD_RAISED`] while it
+/// waits ([`RGFX_FEATURE_EXT_SURFACE_HOLD`]), which the host counts.
+pub const RGFX_SURFACE_HOLD_WAITED: u32 = 1 << 1;
 /// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 /// and the accelerator registered for it.
 pub const RGFX_GUEST_BUNDLE_OURS: u32 = 1;
@@ -1746,6 +1795,12 @@ pub const RGFX_EVT_PRIVATE_BLOCK: u32 = 0x411;
 /// [`RGFX_CMD_SHARED_TEXTURE_IMPORT`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the
 /// shape the storage was made in; otherwise the shape is zeros.
 pub const RGFX_EVT_SHARED_TEXTURE: u32 = 0x412;
+/// Event `SURFACE_HOLD_LOWERED` ([`RgfxSurfaceHoldLowered`], on the control completion ring,
+/// `seqno` 0), where the guest took [`RGFX_FEATURE_EXT_SURFACE_HOLD`]: the host lowered the hold
+/// word of the cached surface's block at `block_offset` after a read-write CPU lock set
+/// [`RGFX_SURFACE_HOLD_WAITED`] beside it, so the lock looks at the word again. Posted with no
+/// wait: one the ring has no room for is dropped, and the lock looks again within 1 ms.
+pub const RGFX_EVT_SURFACE_HOLD_LOWERED: u32 = 0x413;
 
 /// A command buffer's status in [`RgfxCbComplete`]: finished with no error.
 pub const RGFX_CB_OK: u32 = 0;
@@ -2205,6 +2260,19 @@ pub struct RgfxDisplayChanged {
     pub display: u32,
     /// Pads the message to a multiple of 8; 0.
     pub reserved_14: u32,
+}
+
+/// `SURFACE_HOLD_LOWERED`: the host lowered a cached surface's hold word that a lock waited on
+/// ([`RGFX_EVT_SURFACE_HOLD_LOWERED`]).
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxSurfaceHoldLowered {
+    /// [`RGFX_EVT_SURFACE_HOLD_LOWERED`], `seqno` 0.
+    pub header: RgfxMsgHeader,
+    /// The region offset of the surface's block.
+    pub block_offset: u64,
 }
 
 /// `VBLANK`: the display's host screen refreshed.

@@ -21,6 +21,7 @@ use reims_vgpu_vulkan::core::platform::values::{PagesAccess, TextureDesc};
 use reims_vgpu_vulkan::core::raise::OnFault;
 use reims_vgpu_vulkan::core::rt::{Executor, Job, SerialQueue};
 use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::rt_platform::RestoreFence;
 
 use crate::memory::MemoryMap;
 
@@ -175,18 +176,21 @@ pub trait ApiPlatform: Platform {
     /// ([`ApiPlatform::shapes_in_place`]): a texture over `over`, a buffer over the host's import
     /// of the pages, whose texels are the pages' bytes from `offset`, rows `bytes_per_row` apart,
     /// read and written there by every use with no copy, the bytes the guest's CPU wrote there
-    /// before the make and after its return kept. Refused where the platform would make it any
-    /// other way, with its why ([`InPlaceRefused`]): the caller then makes the shape's image as
-    /// before. Refused as [`InPlaceRefused::UNBUILT`] by default.
+    /// before the make and after its return kept. A make that copies the bytes out and back
+    /// around the image's first layout move runs `fence` around that span, in which a write of
+    /// them is lost, and is refused with the fence's why where it refuses
+    /// (`reims_vgpu_vulkan::rt_platform::RestoreFence`). Refused where the platform would make it
+    /// any other way, with its why ([`InPlaceRefused`]): the caller then makes the shape's image
+    /// as before. Refused as [`InPlaceRefused::UNBUILT`] by default.
     fn shape_image_in_place(
         &self,
         device: &Self::Device,
         over: &Self::Buffer,
         desc: &TextureDesc,
-        offset: u64,
-        bytes_per_row: u64,
+        (offset, bytes_per_row): (u64, u64),
+        fence: &mut dyn RestoreFence,
     ) -> Result<Self::Texture, InPlaceRefused> {
-        let _ = (device, over, desc, offset, bytes_per_row);
+        let _ = (device, over, desc, offset, bytes_per_row, fence);
         Err(InPlaceRefused::UNBUILT)
     }
 

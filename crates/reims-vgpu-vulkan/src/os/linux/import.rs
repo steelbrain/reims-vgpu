@@ -170,6 +170,43 @@ pub(crate) fn learn_dma_buf_granule(granule: Option<u64>) {
     );
 }
 
+/// One test at a time across the process's threads holds the settings ([`FreshImports`]).
+#[cfg(test)]
+static FRESH_IMPORTS: Mutex<()> = Mutex::new(());
+
+/// The process's settings of views mapped from their files ([`IMPORTS_NEED_FILES`],
+/// [`SEVERAL_DMA_BUFS_REFUSED`]), which their first causes set for good, cleared while it lives,
+/// as a process starts, and set back as they were as it drops, one at a time across the process's
+/// threads. A test whose views or imports read them, or whose imports set them, holds one first:
+/// the tests that ran before it in the process change nothing it checks, and it changes nothing
+/// a later one checks.
+#[cfg(test)]
+pub(crate) struct FreshImports {
+    was: (bool, bool),
+    _one: crate::core::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl FreshImports {
+    /// The settings cleared, as a process starts them, once no other test holds them.
+    pub(crate) fn hold() -> Self {
+        let one = FRESH_IMPORTS.lock();
+        let was = (
+            IMPORTS_NEED_FILES.swap(false, Ordering::Relaxed),
+            SEVERAL_DMA_BUFS_REFUSED.swap(false, Ordering::Relaxed),
+        );
+        FreshImports { was, _one: one }
+    }
+}
+
+#[cfg(test)]
+impl Drop for FreshImports {
+    fn drop(&mut self) {
+        IMPORTS_NEED_FILES.store(self.was.0, Ordering::Relaxed);
+        SEVERAL_DMA_BUFS_REFUSED.store(self.was.1, Ordering::Relaxed);
+    }
+}
+
 /// Whether a view of several runs of pages made now is mapped through dma-bufs: udmabuf is the
 /// process's, and no device of it needs imported pages mapped from their files (`super::vm`'s
 /// module docs, "Views through dma-bufs").

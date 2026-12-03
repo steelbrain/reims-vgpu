@@ -355,6 +355,10 @@ impl Room {
 /// ring.
 const MIN_QUEUE_RING_DATA: u64 = 4096;
 
+/// The feature bits 64 to 95 a `DRIVER_FEATURES_EXT` write may take, of those `FEATURES_EXT`
+/// offers: the `RGFX_FEATURE_EXT_*` that are taken, where the others are used with no take.
+pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD;
+
 /// The feature bits whose meaning the host knows, which a `DRIVER_FEATURES` write may take:
 /// `RGFX_FEATURE_*`, bits 0 to 9 and 11 to 63.
 const KNOWN_FEATURES: u64 = (RGFX_FEATURE_SURFACE_PAGES
@@ -528,13 +532,14 @@ pub trait Host: Send + Sync + 'static {
     fn pool_taken(&self) {}
 
     /// The guest's driver wrote `STATUS` `DRIVER_READY`: `taken` is the feature bits it took
-    /// (`DRIVER_FEATURES`), which hold from now to the next reset, for the host's decoder to
-    /// carry out those whose messages it reads differently where they are taken
-    /// ([`RGFX_FEATURE_MANAGED_AT_COPY`]). Called on the writing thread, inside the write, before
+    /// (`DRIVER_FEATURES`), and `taken_ext` those of bits 64 to 95 (`DRIVER_FEATURES_EXT`), which
+    /// hold from now to the next reset, for the host's decoder to carry out those whose messages
+    /// it reads differently where they are taken ([`RGFX_FEATURE_MANAGED_AT_COPY`],
+    /// [`RGFX_FEATURE_EXT_SURFACE_HOLD`]). Called on the writing thread, inside the write, before
     /// the device takes any message after it, at each write that makes the driver ready: once a
     /// boot, and again after a reset. It waits for nothing. The default does nothing.
-    fn driver_ready(&self, taken: u64) {
-        let _ = taken;
+    fn driver_ready(&self, taken: u64, taken_ext: u32) {
+        let _ = (taken, taken_ext);
     }
 
     /// `POOL_TAKE`, where the guest took [`RGFX_FEATURE_POOL`]: context `take.context` asks for a
@@ -627,7 +632,8 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// The feature bits 64 to 95 the host carries out, which `FEATURES_EXT` reads: the
-    /// `RGFX_FEATURE_EXT_*` a guest uses with no take. The default is none, for a host with no
+    /// `RGFX_FEATURE_EXT_*` a guest uses with no take, and those it takes in
+    /// `DRIVER_FEATURES_EXT` ([`TAKEN_EXT_FEATURES`]). The default is none, for a host with no
     /// stage-3 decoder.
     fn features_ext(&self) -> u32 {
         0
@@ -1140,6 +1146,9 @@ pub(crate) struct Shared {
     /// `DRIVER_FEATURES`: the feature bits the guest's driver took, each one the host offers and
     /// knows ([`KNOWN_FEATURES`]); 0 from a reset to the driver's write.
     driver_features: AtomicU64,
+    /// `DRIVER_FEATURES_EXT`: the feature bits 64 to 95 the guest's driver took, each one the host
+    /// offers that is taken ([`TAKEN_EXT_FEATURES`]); 0 from a reset to the driver's write.
+    driver_features_ext: AtomicU32,
     /// Moved on at each reset: work begun before one drops what it would send.
     epoch: AtomicU64,
     /// A reset the host has not been told of yet ([`Host::device_reset`]): set with the control
@@ -1969,6 +1978,7 @@ impl Device {
             region,
             status: AtomicU32::new(RGFX_STATUS_RESET),
             driver_features: AtomicU64::new(0),
+            driver_features_ext: AtomicU32::new(0),
             epoch: AtomicU64::new(0),
             reset_owed: AtomicBool::new(false),
             version_watch: guest_drivers::VersionWatch::default(),
@@ -2146,6 +2156,7 @@ impl Device {
             RGFX_REG_POOL_LENGTH_LO => (pool().1 & 0xffff_ffff) as u32,
             RGFX_REG_POOL_LENGTH_HI => (pool().1 >> 32) as u32,
             RGFX_REG_FEATURES_EXT => self.shared.host.features_ext(),
+            RGFX_REG_DRIVER_FEATURES_EXT => self.shared.driver_features_ext.load(Ordering::Acquire),
             _ => 0,
         }
     }
@@ -2169,12 +2180,14 @@ impl Device {
                 .guest_bundle(GuestBundle::from_register(value)),
             RGFX_REG_DRIVER_FEATURES_LO => self.shared.take_driver_features(0, value),
             RGFX_REG_DRIVER_FEATURES_HI => self.shared.take_driver_features(32, value),
+            RGFX_REG_DRIVER_FEATURES_EXT => self.shared.take_driver_features_ext(value),
             RGFX_REG_STATUS if value == RGFX_STATUS_DRIVER_READY => {
                 // The features are fixed from here (`take_driver_features`): the host has them
                 // before the first message the device takes.
                 if !self.shared.started() {
                     let taken = self.shared.driver_features.load(Ordering::Acquire);
-                    self.shared.host.driver_ready(taken);
+                    let taken_ext = self.shared.driver_features_ext.load(Ordering::Acquire);
+                    self.shared.host.driver_ready(taken, taken_ext);
                 }
                 self.shared
                     .status
@@ -2238,6 +2251,14 @@ impl Device {
         true
     }
 
+    /// The handle the host wakes the guest's CPU locks waiting on a surface's hold word through
+    /// ([`HoldWaker::lowered`]).
+    pub fn hold_waker(&self) -> HoldWaker {
+        HoldWaker {
+            shared: Arc::downgrade(&self.shared),
+        }
+    }
+
     /// The handle a display's window tells the guest of the host's pointer through
     /// ([`PointerLink::pointer_at`]).
     pub fn pointer_link(&self) -> PointerLink {
@@ -2249,6 +2270,32 @@ impl Device {
     /// The host's reset of the device, as `STATUS` 0 (the module doc).
     pub fn reset(&self) {
         self.shared.reset();
+    }
+}
+
+/// What tells the guest's CPU locks that the host lowered a cached surface's hold word they wait
+/// on ([`RGFX_FEATURE_EXT_SURFACE_HOLD`]), from any library thread that makes an image in place.
+#[derive(Clone)]
+pub struct HoldWaker {
+    shared: Weak<Shared>,
+}
+
+impl HoldWaker {
+    /// Posts a [`RGFX_EVT_SURFACE_HOLD_LOWERED`] of the block at `block_offset` onto the control
+    /// completion ring, which raises its vector, waiting for nothing: where another thread posts
+    /// onto the ring, an answer is handed over before it, or the ring has no room, nothing is
+    /// posted, and the lock looks at the word again within 1 ms. Nothing where the device has
+    /// ended or is not started.
+    pub fn lowered(&self, block_offset: u64) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let event = RgfxSurfaceHoldLowered {
+            header: event_header(RGFX_EVT_SURFACE_HOLD_LOWERED),
+            block_offset,
+        };
+        let epoch = shared.epoch.load(Ordering::Acquire);
+        let _ = shared.post_on(&sized(&event), epoch, false);
     }
 }
 
@@ -2792,6 +2839,7 @@ impl Shared {
     fn reset(&self) {
         self.status.store(RGFX_STATUS_RESET, Ordering::Release);
         self.driver_features.store(0, Ordering::Release);
+        self.driver_features_ext.store(0, Ordering::Release);
         self.version_watch.reset();
         // No page is any context's: the kext binds them again as its contexts open.
         for page in &self.pages {
@@ -3510,6 +3558,17 @@ impl Shared {
         {
             self.host.pool_taken();
         }
+    }
+
+    /// `DRIVER_FEATURES_EXT` written `value`: the bits of it the host offers in `FEATURES_EXT`
+    /// that are taken ([`TAKEN_EXT_FEATURES`]), in place of those taken before. Ignored once the
+    /// driver is ready, as [`Self::take_driver_features`] is.
+    fn take_driver_features_ext(&self, value: u32) {
+        if self.status.load(Ordering::Acquire) == RGFX_STATUS_DRIVER_READY {
+            return;
+        }
+        let taken = value & self.host.features_ext() & TAKEN_EXT_FEATURES;
+        self.driver_features_ext.store(taken, Ordering::Release);
     }
 
     /// The `RGFX_QUEUE_*` flags a `QUEUE_CREATE` may ask for: those the host carries out

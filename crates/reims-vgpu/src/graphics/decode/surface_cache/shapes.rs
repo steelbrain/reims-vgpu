@@ -249,11 +249,51 @@
 //! for the same why before any import of the pages, counted by why and among the refusals so
 //! known ([`IN_PLACE_KNOWN_REFUSALS`]). The caches keep [`KNOWN_REFUSALS`] of them, the oldest
 //! going first. The make's time is counted, a move's among
-//! them ([`IN_PLACE_MAKE_NS`]): on rt,
-//! over host memory on a device of one memory, it moves the image home in a submission of its own
-//! before it returns, so the bytes the guest's CPU wrote before the make and after its return are
-//! kept, as Metal touches no byte at a texture's make; a write by another of the guest's threads
-//! inside the make's own call is rt's known gap.
+//! them ([`IN_PLACE_MAKE_NS`]).
+//!
+//! **The hold.** On rt, over host memory's import on a device of one memory, a make in place
+//! copies the bytes under its image out, moves the image home and copies them back, in a
+//! submission it waits for before it returns: a write to those pages inside that span is lost,
+//! one before it or after the return kept, as Metal touches no byte at a texture's make. The make
+//! runs the caches' fence around the span (`HoldFence`, rt's `RestoreFence`), which keeps the
+//! span's writers out:
+//! - the guest's CPU, through the block's hold word (`RGFX_SURFACE_HOLD_OFFSET` in the cached
+//!   block's header), where its driver took `RGFX_FEATURE_EXT_SURFACE_HOLD`: the fence raises the
+//!   word, then, after a full fence, reads the surface's CPU generation, and refuses the make as
+//!   `unsettled` where a read-write lock moved it since the make was decided; a read-write lock
+//!   stores the generation, then, after a full fence, reads the word, and while it is raised sets
+//!   `RGFX_SURFACE_HOLD_WAITED` and waits, so one of the two sees the other's write. The fence
+//!   lowers the word once the bytes are back, and where a lock waited, posts
+//!   `RGFX_EVT_SURFACE_HOLD_LOWERED`, whose vector wakes it. Counted: the spans, their time in
+//!   all and the longest, the platform's from the raise to the fence's second call, the fence's
+//!   own time in its two calls, its waits for the caches' lock among it, in all and the longest,
+//!   those a lock waited on, and the refusals ([`HOLD_SPANS`], [`HOLD_SPAN_NS`],
+//!   [`HOLD_SPAN_NS_MOST`], [`HOLD_FENCE_NS`], [`HOLD_FENCE_NS_MOST`], [`HOLD_WAITED`],
+//!   [`HOLD_UNSETTLED`]);
+//! - the device's own writers and readers of the pages: the fence refuses the make as `busy`
+//!   where a command buffer begun and not finished uses the cache, a committed one has not ended
+//!   on the GPU, a copy of the cache waits for command buffers, a copy into its pages or a fill
+//!   out of them is in flight, or the pages lack a byte the cache holds (a write that ended since
+//!   the make was decided), which a download inside the span would copy into them ([`HOLD_BUSY`]).
+//!   Else the block is marked made until the span ends, and a begin that uses it (a use it
+//!   names, a block its work reaches, a present's fill) waits for that before it counts the use
+//!   or fills the cache, as do the block's `BLOCK_RELEASE` and a `SURFACE_PAGES` naming it again
+//!   before they are answered, at whose answer the guest takes the pages back: at most
+//!   `HOLD_BEGIN_BOUND`, counted ([`HOLD_BEGIN_WAITS`], [`HOLD_BEGIN_WAIT_NS`], past the bound
+//!   [`HOLD_BEGIN_WAITS_GAVE_UP`]).
+//!   A video landing runs in a command buffer, which the wait holds back; a download finds
+//!   nothing to copy, as a block free of all of those holds no write the pages lack.
+//!
+//! Both refusals may pass ([`MOVABLE`]): the shape takes the platform's own image and moves in
+//! place at a later begin, a move so refused tried again as one that raced. Where the guest's
+//! driver did not take the hold, a make that would copy the bytes out and back is declined as
+//! `no-lock-hold` and the shape takes the platform's own image for good: before any import where
+//! every import of the pages lies in host memory (`ApiPlatform::pages_memory_kind`, off Linux),
+//! and on Linux once a make over the block's import ran the fence. The hold does not see a write
+//! to the pages inside the span by a guest thread holding no read-write lock, nor one by anything
+//! but the guest's CPUs (another device's DMA): such a write is lost, where a Mac keeps it. A
+//! read-only lock waits for nothing, so a read under it inside the span may see the bytes rt
+//! leaves undefined there.
 //!
 //! An in-place shape's image is the pages: a fill from the pages passes it by, as it holds them
 //! already, a copy of the buffer into the pages leaves it holding the buffer's bytes, owing no
@@ -266,7 +306,10 @@
 //! write waits for that write's command buffer, as for any (Decided 14). A fill from the buffer
 //! that a shape owes (a write the buffer took, rule 1's and the video's) copies into the image, so
 //! into the pages, as a GPU's write lands in a Mac's surface. Rule 1 and the promotions treat an
-//! in-place image as any.
+//! in-place image as any. A staged copy into the pages (a download's, a release's, a
+//! synchronize's, `super::SurfaceCache`'s `past_in_place`) moves none of the rows of a shape in
+//! place that owes no fill, which hold their bytes already: its CPU copy lands once the GPU's copy
+//! has ended, and a write through the image after that would otherwise be undone by it.
 //!
 //! **Plane shapes.** A cache of a two-plane surface the host's video writes keeps its planes in
 //! a surface the platform exports (`super::exported`): each plane's whole extent is a plane
@@ -490,6 +533,26 @@ pub(crate) const IN_PLACE_BYTES: &str = "rt-shape-in-place-bytes";
 pub(crate) const IN_PLACE_MAKE_NS: &str = "rt-shape-in-place-make-ns";
 pub(crate) const IN_PLACE_MAKE_NS_MOST: &str = "rt-shape-in-place-make-ns-most";
 
+/// The counts' codes of the hold (the module doc, "The hold"): the makes in place that copied
+/// the pages' bytes out and back under it, their spans' nanoseconds in all and the longest (the
+/// platform's: from the raise to the fence's `after`), the fence's own nanoseconds in its two
+/// calls in all and the longest (its waits for the caches' lock among them), and those a CPU
+/// lock waited on; the makes it refused as a CPU lock moved the surface's generation
+/// once the hold word was raised, and as the cache was in use or a copy of its pages in flight;
+/// the begins, releases and namings of pages again that waited for a make over the pages of a
+/// block they name, their waits' nanoseconds in all, and those that went on past the bound.
+pub(crate) const HOLD_SPANS: &str = "rt-shape-hold-spans";
+pub(crate) const HOLD_SPAN_NS: &str = "rt-shape-hold-span-ns";
+pub(crate) const HOLD_SPAN_NS_MOST: &str = "rt-shape-hold-span-ns-most";
+pub(crate) const HOLD_FENCE_NS: &str = "rt-shape-hold-fence-ns";
+pub(crate) const HOLD_FENCE_NS_MOST: &str = "rt-shape-hold-fence-ns-most";
+pub(crate) const HOLD_WAITED: &str = "rt-shape-hold-waited";
+pub(crate) const HOLD_UNSETTLED: &str = "rt-shape-hold-unsettled";
+pub(crate) const HOLD_BUSY: &str = "rt-shape-hold-busy";
+pub(crate) const HOLD_BEGIN_WAITS: &str = "rt-shape-hold-begin-waits";
+pub(crate) const HOLD_BEGIN_WAIT_NS: &str = "rt-shape-hold-begin-wait-ns";
+pub(crate) const HOLD_BEGIN_WAITS_GAVE_UP: &str = "rt-shape-hold-begin-waits-gave-up";
+
 /// The prefix of the counts' codes of the shapes not made in place, a code a why
 /// (`rt-shape-in-place-refused-<why>`): the platform's own whys, and the caches' (the module
 /// doc, "In place").
@@ -541,8 +604,16 @@ pub(crate) const DOWNLOADS_REFUSED: &str = "rt-shape-downloads-refused";
 /// The whys of the caches' own for a shape not made in place over its pages that may pass while
 /// the shape lives, for which a begin moves it there once they have (the module doc, "In
 /// place"): the cache's layout (pages it carries until its pages are named), a texture over its
-/// buffer, its pages not named yet, its CPU generation not settled, and a write the pages lack.
-pub(crate) const MOVABLE: [&str; 5] = ["layout", "over-buffer", "no-pages", "unsettled", "behind"];
+/// buffer, its pages not named yet, its CPU generation not settled, a write the pages lack, and
+/// the hold's refusal of a make while the cache was in use ("The hold").
+pub(crate) const MOVABLE: [&str; 6] = [
+    "layout",
+    "over-buffer",
+    "no-pages",
+    "unsettled",
+    "behind",
+    "busy",
+];
 
 /// The moves in place a begin makes at most for a block (the module doc, "In place"): a bound on
 /// its work, as each move's image is made with the caches' lock let go of.
@@ -941,6 +1012,21 @@ pub(crate) struct ShapeCounts {
     /// Makes and moves in place refused for a why the platform gave a shape of the same
     /// descriptor before, with no import of the pages asked ([`IN_PLACE_KNOWN_REFUSALS`]).
     pub(crate) in_place_known: u64,
+    /// The hold's spans, their nanoseconds in all and the longest, the fence's own nanoseconds
+    /// in all and the longest, and those a CPU lock waited on; its refusals as a lock moved the generation, and as the cache was in use; the begins,
+    /// releases and namings of pages again that waited for a make, their nanoseconds in all, and
+    /// those that went on past the bound (the module doc, "The hold").
+    pub(crate) hold_spans: u64,
+    pub(crate) hold_span_ns: u64,
+    pub(crate) hold_span_most_ns: u64,
+    pub(crate) hold_fence_ns: u64,
+    pub(crate) hold_fence_most_ns: u64,
+    pub(crate) hold_waited: u64,
+    pub(crate) hold_unsettled: u64,
+    pub(crate) hold_busy: u64,
+    pub(crate) hold_begin_waits: u64,
+    pub(crate) hold_begin_wait_ns: u64,
+    pub(crate) hold_begin_gave_up: u64,
 }
 
 /// What an entry's shapes hold now, for the host's summary (`crate::graphics::summary::kept`),

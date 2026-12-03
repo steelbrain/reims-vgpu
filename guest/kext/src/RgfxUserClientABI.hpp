@@ -454,6 +454,10 @@ enum {
 	// Post a pipeline create without waiting where an equal create's answer is kept, by its
 	// pipeline key (kRgfxKextFeatureSharedPipelines).
 	kRgfxSubmitShared = 1 << 1,
+	// Post a TEXTURE_FROM_BUFFER or LINEAR_TEXTURE_FROM_BUFFER over a pages buffer and wait for
+	// the device's COMPLETE, which it gives once the texture is made where the kext took
+	// RGFX_FEATURE_EXT_SURFACE_HOLD (kRgfxKextFeatureAnsweredCreates; RgfxSurfaceHold.hpp).
+	kRgfxSubmitAnswered = 1 << 2,
 	// The scalars a kRgfxSubmitShared key takes: 32 bytes.
 	kRgfxSubmitKeyWords = 4,
 };
@@ -519,6 +523,10 @@ enum {
 	// SharedTextureExport, 23, and SharedTextureImport, 24, set only where the device offers
 	// RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES in FEATURES_EXT; the x86-64 and arm64e kexts.
 	kRgfxKextFeatureSharedTextures = 1 << 21,
+	// Submit's (0x105) answered flag, kRgfxSubmitAnswered, set only where the kext took
+	// RGFX_FEATURE_EXT_SURFACE_HOLD in DRIVER_FEATURES_EXT (RgfxSurfaceHold.hpp): the bundle
+	// posts each texture over a pages buffer with it; the x86-64 and arm64e kexts.
+	kRgfxKextFeatureAnsweredCreates = 1 << 22,
 };
 
 // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

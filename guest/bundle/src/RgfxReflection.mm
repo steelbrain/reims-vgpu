@@ -54,7 +54,8 @@ struct Classes {
 
 const Classes &classes()
 {
-	static Classes c;
+	// Never destroyed: a function may be reflected on any thread while the process exits.
+	static Classes &c = *new Classes();
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
 		const struct {

@@ -23,6 +23,15 @@ Where the device computes a value, the value is the device's. The bounds below w
 before the platform ran on rt, on the drivers each names, against Metal's answers; none has been
 measured again on rt, except a row that names its rt run.
 
+rt records where what it makes can answer otherwise than Metal, as precision notes fixed at the
+make: a pipeline state's (of its functions' operations), a sampler's, a depth-stencil state's, a
+texture's and a pass's. The platform counts each note at each make that carries it, under rt's
+code of the note, `metal2vulkan-degrade-<note>`, and logs each code's first
+(`rt_platform::precision`, docs/conventions.md), so a boot's counts line names every note its
+objects carried. rt's notes of commands (a draw's lines, depth bias and visibility counts, a blit's
+mipmaps, an upload of float depth) are not counted. metal2vulkan's `docs/API.md` describes each
+code.
+
 | The device's answer | Bound against Metal's |
 |---|---|
 | The device's sampler (filter, footprint, level, anisotropy, sRGB, comparisons) | linear filter 1 code, sRGB 1.83; the rest unmeasured |

@@ -65,8 +65,9 @@ bool fillFunctionRef(RgfxFunctionRef &fr, id<MTLFunction> fn)
 /// The arguments of a stage with no function, which binds nothing: one for every pipeline.
 const std::shared_ptr<const RgfxAirFunction> &noStageArguments()
 {
-	static const std::shared_ptr<const RgfxAirFunction> none =
-	    std::make_shared<const RgfxAirFunction>();
+	// Never destroyed: a pipeline may be made on any thread while the process exits.
+	static const std::shared_ptr<const RgfxAirFunction> &none =
+	    *new std::shared_ptr<const RgfxAirFunction>(std::make_shared<const RgfxAirFunction>());
 	return none;
 }
 

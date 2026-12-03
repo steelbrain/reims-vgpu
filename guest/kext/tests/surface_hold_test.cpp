@@ -1,0 +1,221 @@
+// The native test of RgfxSurfaceHold.hpp: the kext takes SURFACE_HOLD alone of FEATURES_EXT, says
+// so in its own word, admits the answered flag only for a texture over a buffer where it took the
+// hold, posts such a create as an ask its context's close waits for, a lock waits on a raised
+// word at most kRgfxHoldWaitMostMs in all, and a lock on a raised hold word marks it waited and waits until the host lowers it, as a
+// host thread does here around a span of its own; and a lock whose surface takes a new block
+// while it waits moves its generation in the new block's header before it waits on that block's
+// word.
+#include "RgfxSurfaceHold.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+
+namespace {
+void check(bool ok, const char *what)
+{
+	if (!ok) {
+		std::fprintf(stderr, "surface_hold_test: FAILED: %s\n", what);
+		std::exit(1);
+	}
+}
+} // namespace
+
+int main()
+{
+	// The take: SURFACE_HOLD alone, as offered.
+	check(rgfxDriverFeaturesExt(0) == 0, "nothing offered, nothing taken");
+	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES) ==
+	          RGFX_FEATURE_EXT_SURFACE_HOLD,
+	      "the hold alone of the offer: the names are used with no take");
+	check(rgfxDriverFeaturesExt(~0u) == RGFX_FEATURE_EXT_SURFACE_HOLD, "no unknown bit taken");
+
+	// The kext's word: the answered creates only where the hold was taken.
+	check(rgfxHoldKextWord(0, RGFX_FEATURE_EXT_SURFACE_HOLD) == kRgfxKextFeatureAnsweredCreates,
+	      "taken: answered");
+	check(rgfxHoldKextWord(kRgfxKextFeatureAnsweredCreates, 0) == 0, "not taken: none");
+
+	// The flag: a texture over a buffer, where the kext took the hold.
+	check(rgfxSubmitAnsweredAdmitted(RGFX_CMD_TEXTURE_FROM_BUFFER, true), "a texture over a buffer");
+	check(rgfxSubmitAnsweredAdmitted(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, true), "a linear one");
+	check(!rgfxSubmitAnsweredAdmitted(RGFX_CMD_TEXTURE_FROM_BUFFER, false), "no hold taken");
+	check(!rgfxSubmitAnsweredAdmitted(RGFX_CMD_BUFFER_OVER_PAGES, true), "nothing else");
+
+	// An answered Submit is an ask of its context: a close that begins while it sits between its
+	// read of the context's state and its post waits for it, so its create goes before the
+	// context's CONTEXT_CLOSE, which the host would answer it no more after; a plain one is not.
+	{
+		RgfxAskGate gate = {};
+		bool asked = false;
+		const bool open = rgfxSubmitOpen(gate, true, kRgfxSubmitAnswered, &asked);
+		// The close begins after the Submit read its context open, before its post.
+		rgfxAskClose(gate);
+		check(!rgfxAskDrained(gate), "the close waits for the answered create's post and answer");
+		check(open && asked, "answered: open, an ask begun");
+		bool late = true;
+		check(!rgfxSubmitOpen(gate, true, kRgfxSubmitAnswered, &late) && !late,
+		      "none begins once the close began");
+		check(rgfxAskEnd(gate) && rgfxAskDrained(gate), "its end lets the close go on");
+		RgfxAskGate plain = {};
+		bool plainAsked = true;
+		check(rgfxSubmitOpen(plain, true, 0, &plainAsked) && !plainAsked, "plain: open, no ask");
+		rgfxAskClose(plain);
+		check(rgfxAskDrained(plain), "the close waits for no plain create");
+		check(!rgfxSubmitOpen(plain, false, 0, &plainAsked), "plain: closed");
+		RgfxAskGate shut = {};
+		check(!rgfxSubmitOpen(shut, false, kRgfxSubmitAnswered, &asked) && !asked,
+		      "answered: a closed context begins nothing");
+	}
+
+	// A word never raised: no wait, the word untouched.
+	volatile uint32_t word = 0;
+	volatile uint32_t *at = &word;
+	uint32_t waits = 0;
+	check(rgfxHoldWait(at, [] { return true; }, &waits) == RgfxHoldWaited::kLowered &&
+	          waits == 0 && word == 0,
+	      "a lowered word: no wait");
+
+	// A word the host raised: the lock marks it waited and waits until the host lowers it, and
+	// the host's lowering swap reads the mark.
+	word = RGFX_SURFACE_HOLD_RAISED;
+	std::atomic<uint32_t> seen{0};
+	std::thread host([&] {
+		while ((__atomic_load_n(&word, __ATOMIC_SEQ_CST) & RGFX_SURFACE_HOLD_WAITED) == 0)
+			std::this_thread::yield();
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		seen = __atomic_exchange_n(&word, 0u, __ATOMIC_SEQ_CST);
+	});
+	waits = 0;
+	const auto start = std::chrono::steady_clock::now();
+	const RgfxHoldWaited ended = rgfxHoldWait(
+	    at,
+	    [] {
+		    std::this_thread::sleep_for(std::chrono::milliseconds(kRgfxHoldWaitMs));
+		    return true;
+	    },
+	    &waits);
+	host.join();
+	check(ended == RgfxHoldWaited::kLowered, "lowered");
+	check(waits >= 1, "waited");
+	check(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(5),
+	      "until the host lowered it");
+	check(seen == (RGFX_SURFACE_HOLD_RAISED | RGFX_SURFACE_HOLD_WAITED),
+	      "the host's swap read the lock's mark");
+
+	// A wait that points the word elsewhere (its block gone): the lock goes on there.
+	word = RGFX_SURFACE_HOLD_RAISED;
+	waits = 0;
+	static volatile uint32_t gone = 0;
+	check(rgfxHoldWait(
+	          at,
+	          [&at] {
+		          at = &gone;
+		          return true;
+	          },
+	          &waits) == RgfxHoldWaited::kLowered &&
+	          waits == 1,
+	      "a word that went is no hold");
+	at = &word;
+
+	// After a sleep, where the lock waits (rgfxHoldWordNow): its own block's word, with no
+	// generation moved; nothing once the block went; a new block's word once the lock's
+	// generation moved in the new block's header.
+	{
+		volatile uint32_t own = RGFX_SURFACE_HOLD_RAISED, other = 0;
+		static volatile uint32_t none = 0;
+		int moved = 0;
+		const auto move = [&moved] { moved++; };
+		check(rgfxHoldWordNow(&own, &own, &none, move) == &own && moved == 0,
+		      "its own block's word: no generation moved");
+		check(rgfxHoldWordNow(&own, nullptr, &none, move) == &none && moved == 0,
+		      "a block gone: nothing to wait on");
+		check(rgfxHoldWordNow(&own, &other, &none, move) == &other && moved == 1,
+		      "a new block's word, the lock's generation moved there first");
+	}
+
+	// A lock that sleeps on its block's raised word while the surface's block goes and another
+	// is cached, whose word the host raises for a make: the lock's generation goes into the new
+	// block's header before the lock reads the new word, and the lock waits until the host
+	// lowers it, so the host either reads the generation at its fence or keeps the lock's
+	// writes out of its span.
+	{
+		std::atomic<volatile uint32_t *> table{nullptr};
+		volatile uint32_t oldWord = RGFX_SURFACE_HOLD_RAISED, newWord = RGFX_SURFACE_HOLD_RAISED;
+		volatile uint64_t newGen = 0;
+		static volatile uint32_t none = 0;
+		volatile uint32_t *on = &oldWord;
+		std::atomic<uint64_t> genAtLowering{0};
+		std::thread newHost([&] {
+			while ((__atomic_load_n(&newWord, __ATOMIC_SEQ_CST) & RGFX_SURFACE_HOLD_WAITED) == 0)
+				std::this_thread::yield();
+			genAtLowering = __atomic_load_n(&newGen, __ATOMIC_SEQ_CST);
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			__atomic_exchange_n(&newWord, 0u, __ATOMIC_SEQ_CST);
+		});
+		uint32_t sleeps = 0;
+		const auto start = std::chrono::steady_clock::now();
+		const RgfxHoldWaited ended = rgfxHoldWait(
+		    on,
+		    [&] {
+			    std::this_thread::sleep_for(std::chrono::milliseconds(kRgfxHoldWaitMs));
+			    // The first sleep: the old block went (its word lowered as its span ended), and
+			    // the surface's new block is cached.
+			    if (sleeps++ == 0) {
+				    __atomic_store_n(&oldWord, 0u, __ATOMIC_SEQ_CST);
+				    table = &newWord;
+			    }
+			    on = rgfxHoldWordNow(on, table.load(), &none,
+			                         [&] { __atomic_store_n(&newGen, 7ull, __ATOMIC_RELEASE); });
+			    return true;
+		    },
+		    &waits);
+		newHost.join();
+		check(ended == RgfxHoldWaited::kLowered, "a new block's word: lowered");
+		check(newGen == 7, "the lock's generation in the new block's header");
+		check(genAtLowering == 7, "stored before the lock marked the new word waited");
+		check(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(5),
+		      "waited until the host lowered the new block's word");
+	}
+
+	// A wait that gives up (the thread aborted, the device stopped): the lock goes on.
+	word = RGFX_SURFACE_HOLD_RAISED;
+	waits = 0;
+	check(rgfxHoldWait(at, [] { return false; }, &waits) == RgfxHoldWaited::kGaveUp && waits == 1,
+	      "given up");
+
+	// A word raised for good (a process that holds the surface, whose header it maps writable,
+	// stored RAISED there): the lock waits kRgfxHoldWaitMostMs in all, then goes on, the word
+	// still raised. Each wait passes 1 ms on the lock's clock; one past 5000 gives up, so a lock
+	// with no bound ends too.
+	word = RGFX_SURFACE_HOLD_RAISED;
+	waits = 0;
+	uint64_t clockMs = 0;
+	const RgfxHoldWaited bounded = rgfxHoldWait(
+	    at,
+	    [&clockMs] {
+		    clockMs++;
+		    return clockMs < 5000;
+	    },
+	    [&clockMs] { return clockMs; }, kRgfxHoldWaitMostMs, &waits);
+	check(bounded == RgfxHoldWaited::kPastBound, "past the bound, the lock goes on");
+	check(waits == kRgfxHoldWaitMostMs, "after the bound's waits, and no more");
+	check((word & RGFX_SURFACE_HOLD_RAISED) != 0, "the word is left as it was");
+	// A word lowered before the bound: lowered, not past it.
+	word = RGFX_SURFACE_HOLD_RAISED;
+	waits = 0;
+	clockMs = 0;
+	check(rgfxHoldWait(
+	          at,
+	          [&clockMs, &word] {
+		          if (++clockMs == 999)
+			          word = 0;
+		          return true;
+	          },
+	          [&clockMs] { return clockMs; }, kRgfxHoldWaitMostMs, &waits) ==
+	              RgfxHoldWaited::kLowered &&
+	          waits == 999,
+	      "a span inside the bound is waited out");
+	return 0;
+}

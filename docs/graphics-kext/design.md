@@ -2231,7 +2231,8 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
-| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers, each used with no take ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"); a write is ignored |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 1, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; a write is ignored |
+| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 1, `SURFACE_HOLD`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -2349,6 +2350,12 @@ sends none of the messages its bits name. QEMU's `reims-graphics-pci` passes
 every read below the MSI-X table (`RVG_GRAPHICS_MSIX_OFFSET`, 0x800) to the
 library, 0x058 among them. The size table names it at version 3.
 
+`DRIVER_FEATURES_EXT` (0x05c, RW) leaves it there too, for the same reasons: no
+register sat at 0x05c, a host before it reads 0 there and ignores a write, and
+a guest before it never writes it and takes nothing of bits 64-95. Its event,
+`SURFACE_HOLD_LOWERED`, goes only to a guest that took `SURFACE_HOLD`. The
+size table names both at version 3.
+
 **Negotiated features.** A change lands as a feature bit, and moves `VERSION`
 only where no negotiation can carry it.
 - The host offers its bits in `FEATURES_LO` and `FEATURES_HI`. Bits 0-2
@@ -2366,10 +2373,17 @@ only where no negotiation can carry it.
   `STATUS` 0 or the host's) clears the set. A guest that never writes it (the
   option ROM, a kext built before the registers) gets the wire as it was, and
   a host built before them reads them as 0, so its guest takes nothing.
-- Bits 64-95 are `FEATURES_EXT`'s, offered and never taken: a guest that
-  sees one may send the messages it names, and the host carries out nothing
-  else for a guest that does, so a guest that never reads the register, or a
-  host before it that reads 0 there, keeps the wire as it was. Bit 64,
+- Bits 64-95 are `FEATURES_EXT`'s. Each but those `DRIVER_FEATURES_EXT`
+  (0x05c) takes is used with no take: a guest that sees one may send the
+  messages it names, and the host carries out nothing else for a guest that
+  does, so a guest that never reads the register, or a host before it that
+  reads 0 there, keeps the wire as it was. A taken one is written into
+  `DRIVER_FEATURES_EXT` with `DRIVER_FEATURES_LO` and `_HI`, before `STATUS`
+  1, and read back; the kext logs and sets on its service
+  `RgfxFeaturesExtOffered` and `RgfxFeaturesExtTaken`. A host before the
+  register reads 0 there and ignores the write, so its guest takes nothing.
+  Bit 65, `FEATURES_EXT`'s bit 1, is `SURFACE_HOLD`, taken ("The surface
+  hold", below). Bit 64,
   `FEATURES_EXT`'s bit 0, is `SHARED_TEXTURE_NAMES`: ring 0 carries
   `SHARED_TEXTURE_CREATE` (574) from a process, and `SHARED_TEXTURE_NAME`,
   `_IMPORT` and `_UNNAME` (575 to 577) from the accelerator kext ("Shared
@@ -2378,6 +2392,74 @@ only where no negotiation can carry it.
   own feature bit 1 << 21 `SharedTextures` only where the bit is offered, and
   refuses both calls where it is not; the bundle makes no shared texture
   without the kext's bit.
+- **The surface hold.** A host whose GPU shares the CPU's memory may make an
+  image in place over guest pages it imports by their pointer (metal2vulkan's
+  runtime does, over a host-memory import on a device of one memory) by
+  copying the bytes under the image out and back around the image's first
+  layout move, so a CPU write of those bytes between the two copies is lost.
+  The host offers `SURFACE_HOLD` there, and makes such an image over a cached
+  surface's pages only for a guest that took it; the x86-64 and arm64e kexts
+  take it. Where taken:
+  - The header of a cached surface's block (`RGFX_SURFACE_PAGES_CACHED`)
+    holds a 32-bit hold word at byte 8 (`RGFX_SURFACE_HOLD_OFFSET`), which no
+    process writes for such a block and the kext stores 0 into as it caches
+    the block. Around the span, the host raises it
+    (`RGFX_SURFACE_HOLD_RAISED`), and after a full fence reads the surface's
+    CPU generation at byte 16: where it moved since the host decided on the
+    make, the host lowers the word and makes nothing in place, the shape
+    taking the host's own image until a later begin moves it. Once the bytes
+    are back it stores 0, and where a lock waited, posts
+    `SURFACE_HOLD_LOWERED` (0x413, the block's offset) on ring 0's
+    completion ring, whose vector wakes the lock. A read-write CPU lock (the
+    device cache's op 2) stores the new generation, and after a full fence
+    reads the word: while it is raised, it sets `RGFX_SURFACE_HOLD_WAITED`
+    beside it and sleeps, until the device's next vector or 1 ms
+    (`RgfxSurfaceHold.hpp`). So either the host reads the lock's generation, or
+    the lock goes on once the bytes are back. A read-only lock waits for
+    nothing. A lock waits 1 s in all at most (`kRgfxHoldWaitMostMs`), then
+    goes on with the word still raised, the first such lock of a boot logged
+    (`RGFX: WARN: a CPU lock of IOSurface <id> by <process>[<pid>] goes on
+    after <ms> ms with its hold word raised past the lock's 1000 ms bound`)
+    and each counted: the word lies in the block's header, which every process
+    holding the surface maps writable, so a process that stored `RAISED` there
+    would otherwise hold another's read-write locks of the surface for as long
+    as it kept the word up, where a Mac's locks wait for no other process.
+    The bound is about 15 times the longest span guests' walks measured,
+    63.9 ms on an Iris Xe and 33.0 ms on a UHD 630, as long as they are while
+    the make shares its batch with the guest's command buffers. A real span
+    over 1 s, possible only while rt shares its batch with a guest command
+    buffer of over 1 s, could lose that lock's write. The host also keeps its own writers of the pages out of the
+    span: a make refuses (`busy`) where a command buffer that uses the cache is
+    begun and not finished or committed and not ended, a copy into the pages
+    or a fill out of them is in flight, or the pages lack a write the cache
+    holds (one that ended since the make was decided, which a download inside
+    the span would copy into them). A begin that uses the block, the block's
+    `BLOCK_RELEASE` and a `SURFACE_PAGES` that names its pages again wait for
+    the span's end: at the answer of either of the last two the guest takes
+    the pages back.
+  - A `TEXTURE_FROM_BUFFER` or `LINEAR_TEXTURE_FROM_BUFFER` over a buffer a
+    `BUFFER_OVER_PAGES` made (the host's refusal of it among them) is answered
+    by a `COMPLETE` of `OK` once carried out, the texture made or refused. The
+    bundle posts such a create through the kext's Submit with
+    `kRgfxSubmitAnswered`, which waits for the answer, so the creating thread
+    writes the buffer only after the make. Every such create is answered,
+    whether or not its pages' import goes by their pointer, the kind of import
+    a make copies out and back: the host answers a pages block before it
+    imports its pages (`IMPORT_ADDRESSES_LATER`), and on Linux the import alone
+    finds which kind it is. The kext posts such a create as an ask of its
+    context, which the context's close waits for, so the create goes onto the
+    ring before the context's `CONTEXT_CLOSE`: the host answers it from the
+    context's objects, and past the close would find no buffer to answer it
+    by, the creating thread then waiting until its process ends.
+    A texture over a Managed buffer over pages is not answered.
+  The hold leaves a write to the pages inside the span by a guest thread
+  holding no read-write lock, or by another thread during an answered create,
+  and a write by anything but the guest's CPUs (another device's DMA): such
+  a write is lost there, where a Mac keeps it. A guest that does not take the
+  hold gets no image made so over a cached surface's pages (refused
+  `no-lock-hold`: up front where every import of the pages is by pointer, as
+  on a Mac host; on Linux once a make over the block's import would copy) and
+  no answered create.
 - A feature with a mode per queue rides `QUEUE_CREATE`'s tail,
   `RgfxQueueCreateFlags` (`flags`, `RGFX_QUEUE_*`) after its 56 bytes. The kext
   sends the tail only with a flag set. A flag whose feature the guest did not
@@ -7847,8 +7929,13 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   before (above), and places whichever tree is there afterwards: the new one,
   or after a failed write the old one, which stays whole throughout. A link
   that cannot be removed, or a tree that cannot move back, leaves the placement
-  as it was and stages nothing. A pass that finds the link in place only tags
-  it again. The steps' order is `guest/rgfxgate/src/rgfx_place.h`'s, which
+  as it was and stages nothing. The writes go below the VFS, which skips its
+  read-only check, so the steps make it themselves: where the place's path
+  resolves to a read-only volume (no firmlink to the Data volume), nothing is
+  written there and the tree stays at `/Library/GPUBundles`, and a placed tree
+  on such a volume does not move back, so the install stages nothing. A pass
+  that finds the link in place only tags it again. The steps' order is
+  `guest/rgfxgate/src/rgfx_place.h`'s, which
   `tests/place_test.cpp` runs over real directories. A base system keeps the
   tree in `/Library/GPUBundles`. Placement admits reads
   only: on arm64 the 3D-preview service then reads and maps the bundle, and its
@@ -8283,7 +8370,7 @@ the accelerator, which the bundle opens for each event it hands out: 10 and 11
 are its own selectors, numbered apart from the accelerator's own so that a call
 on a connection of another kind finds none of that number there.
 
-The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 6 `SharedEvents`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 13 `CpuPats`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages` and 1 << 21 `SharedTextures`, `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `CpuPats` only on x86-64, `Pool` and `PoolAddresses` only where the device has a pool, and `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`; no other bit yet.
+The kext sets 1 << 0 `PagesBlock`, 1 << 1 `SubmitBatch`, 1 << 4 `DeferredAnswers`, 1 << 5 `ContextSpan`, 1 << 6 `SharedEvents`, 1 << 7 `WriteCombined`, 1 << 8 `PagesChunked`, 1 << 9 `SharedPipelines`, 1 << 10 `SurfaceSeeds`, 1 << 11 `QueuePublish`, 1 << 12 `DoorbellPage`, 1 << 13 `CpuPats`, 1 << 14 `ZeroedBlocks`, 1 << 15 `Pool`, 1 << 16 `PoolAddresses`, 1 << 17 `PrivateBlocks`, 1 << 18 `ImportAddresses`, 1 << 19 `UnchangingPages`, 1 << 20 `SoleHolderPages`, 1 << 21 `SharedTextures` and 1 << 22 `AnsweredCreates` (Submit's `kRgfxSubmitAnswered`, 1 << 2), `SurfaceSeeds` only where the release's IOSurface exports its unlock seed, `CpuPats` only on x86-64, `Pool` and `PoolAddresses` only where the device has a pool, `SharedTextures` only where `FEATURES_EXT` offers `SHARED_TEXTURE_NAMES`, and `AnsweredCreates` only where the framebuffer took `SURFACE_HOLD` in `DRIVER_FEATURES_EXT` ("The surface hold"); no other bit yet.
 
 Where the device offers no `POOL` (an arm64 guest on a Windows host), the kext sets no `Pool`
 bit, selector 16 answers `kIOReturnUnsupported`, and its processes keep the

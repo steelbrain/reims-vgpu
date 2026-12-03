@@ -15690,6 +15690,14 @@ void test_no_copy_buffers_past_max_buffer_length_are_nil()
 // the host alone; read-only Managed memory, a null pointer and bytes in the region never ask for
 // a block, and a block not given (for read-only memory, by a kext without READ_ONLY_PAGES), or
 // one the region does not hold, falls back to the shadow.
+//
+// A texture over such a buffer is posted to wait for the device's answer (RgfxTexture's
+// rgfxTextureWithDescriptor:buffer:, where the kext took the hold) exactly where the buffer is
+// the one its BUFFER_OVER_PAGES made (rgfxOverPagesItself), Shared or read-only, and over no
+// Managed one, its shadow's or one over a BUFFER_OVER_PAGES' buffer, nor one never over pages: the
+// host answers exactly those (the_creates_answered_are_those_over_a_buffer_over_pages_alone in
+// crates/reims-vgpu/src/graphics/decode/managed.rs), and the kext waits for the answer with no
+// deadline, so were the two rules to differ, the creating thread would wait for good.
 void test_no_copy_buffers_in_place()
 {
 	@autoreleasepool {
@@ -15751,6 +15759,8 @@ void test_no_copy_buffers_in_place()
 		CHECK(blocks.allocated.empty()); // no block of its own
 		auto create = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
 		CHECK(create.obj_id == b.rgfxObjId && create.length == 0x14000);
+		// The buffer its BUFFER_OVER_PAGES made: a texture over it is posted to wait for its answer.
+		CHECK([b rgfxOverPagesItself]);
 		CHECK(create.block_offset == pages.offset && create.block_size == pages.size);
 		CHECK(create.offset == 0x123 && create.gpu_address == b.gpuAddress);
 		CHECK(b.gpuAddress % 0x1000 == 0x123 && b.gpuAddress >= RGFX_CONTEXT_VA_BASE);
@@ -15793,6 +15803,9 @@ void test_no_copy_buffers_in_place()
 		auto madeWhole =
 		    expectMessage<RgfxManagedBufferCreateWhole>(f.control, RGFX_CMD_MANAGED_BUFFER_CREATE);
 		const RgfxManagedBufferCreate &made = madeWhole.create;
+		// A Managed buffer over the BUFFER_OVER_PAGES' buffer, of its own id: no texture over it
+		// waits for an answer, which the host gives for none.
+		CHECK(![managed rgfxOverPagesItself]);
 		CHECK(made.obj_id == managed.rgfxObjId && made.cpu_buffer_obj_id == over.obj_id &&
 		      made.length == 0x2000);
 		// The app's own bytes: nothing said of them.
@@ -15903,6 +15916,7 @@ void test_no_copy_buffers_in_place()
 			auto mm = expectMessage<RgfxManagedBufferCreateWhole>(f.control,
 			                                                      RGFX_CMD_MANAGED_BUFFER_CREATE);
 			CHECK(mm.create.obj_id == m.rgfxObjId && mm.create.cpu_buffer_obj_id == copy);
+			CHECK(![m rgfxOverPagesItself]);
 			CHECK(mm.zero.zero_from == 0x1000);
 			buffer = m.rgfxObjId;
 		}
@@ -15933,6 +15947,7 @@ void test_no_copy_buffers_in_place()
 			auto mm = expectMessage<RgfxManagedBufferCreateWhole>(f.control,
 			                                                      RGFX_CMD_MANAGED_BUFFER_CREATE);
 			CHECK(mm.create.obj_id == m.rgfxObjId && mm.create.cpu_buffer_obj_id == over.obj_id);
+			CHECK(![m rgfxOverPagesItself]);
 			CHECK(mm.create.gpu_address == over.gpu_address && m.gpuAddress == over.gpu_address &&
 			      m.gpuAddress % 0x1000 == 0x123);
 			CHECK(f.ids.privatePicksLive() == picksBefore);
@@ -15956,6 +15971,7 @@ void test_no_copy_buffers_in_place()
 			                                                  device:nil
 			                                              serializer:&f.ser];
 			CHECK(shadowed != nil && [shadowed rgfxShadow] != nullptr && pages.asked.size() == 1);
+			CHECK(![shadowed rgfxOverPagesItself]);
 			drainRing(f.control);
 		}
 		drainRing(f.control);
@@ -15969,6 +15985,7 @@ void test_no_copy_buffers_in_place()
 		RgfxBuffer *placed = noCopy(const_cast<uint8_t *>(inRegion.ptr), 0x1000, shared);
 		CHECK(placed != nil && [placed rgfxShadow] == nullptr);
 		CHECK(pages.asked.empty());
+		CHECK(![own rgfxOverPagesItself] && ![placed rgfxOverPagesItself]);
 		drainRing(f.control);
 
 		// Read-only Shared memory: a read-only block of exactly its bytes, and a BUFFER_OVER_PAGES
@@ -15985,6 +16002,7 @@ void test_no_copy_buffers_in_place()
 		      std::get<1>(pages.asked[0]) == 0x2000 && !std::get<2>(pages.asked[0]));
 		auto over = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
 		CHECK(over.obj_id == readOnly.rgfxObjId && over.length == 0x2000 && over.offset == 0x40);
+		CHECK([readOnly rgfxOverPagesItself]);
 		CHECK(over.block_offset == pages.offset && over.gpu_address == readOnly.gpuAddress);
 		CHECK(over.options == (roOptions | (1u << 24)));
 		CHECK(readOnly.storageMode == MTLStorageModeShared &&

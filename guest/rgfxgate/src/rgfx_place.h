@@ -22,6 +22,9 @@
 //   bool stage(const char *root);            // the whole bundle built and tagged under root
 //   void tagLink(const char *path);          // the link's storage class and restricted flag
 //   void tagDir(const char *path);           // a directory's, the container's and the place's
+//   bool writable(const char *path);         // whether the volume path resolves to (its nearest
+//       existing ancestor's, where it does not exist) takes writes: the kext's writes go below
+//       the VFS, which skips the read-only check, so the steps ask before writing in the place
 //   void note(RgfxPlaceNote what, int err);  // a line of the install's log
 #pragma once
 
@@ -41,6 +44,8 @@ enum RgfxPlaceNote {
 	kRgfxNoteTreeBack,         // the placed tree is back at the bundle's path for the install
 	kRgfxNoteTreeNotBack,      // the placed tree did not move back: the link is made again, no install
 	kRgfxNoteStagedOverLink,   // a link at the bundle's path when the staged tree was to go in: no rename
+	kRgfxNotePlaceReadOnly,    // the place is on a read-only volume: the tree stays at the bundle's path
+	kRgfxNotePlacedReadOnly,   // the placed tree is on a read-only volume: it does not move back, no install
 };
 
 // Undo the placement before an install writes at the bundle's path: remove the
@@ -49,10 +54,18 @@ enum RgfxPlaceNote {
 // fails leaves it there. A placed tree with nothing at the bundle's path (a
 // pass that ended between placing's move and its link) moves back the same
 // way. False, with the placement as it was, where the link cannot be removed
-// or the tree cannot move back: the install then stages nothing.
+// or the tree cannot move back, a placed tree on a read-only volume among
+// them: the install then stages nothing.
 template <typename Fs>
 static inline bool rgfx_unplace(Fs &fs, const char *bundle, const char *placed) {
-	const bool linked = fs.node(bundle) == kRgfxPlaceLink;
+	const RgfxPlaceNode at = fs.node(bundle);
+	const bool linked = at == kRgfxPlaceLink;
+	// A placed tree that would move back from a read-only volume: nothing changes,
+	// the link included, before any write.
+	if ((linked || at == kRgfxPlaceAbsent) && fs.node(placed) == kRgfxPlaceDir && !fs.writable(placed)) {
+		fs.note(kRgfxNotePlacedReadOnly, 0);
+		return false;
+	}
 	if (linked && (!fs.unlink(bundle) || fs.node(bundle) != kRgfxPlaceAbsent)) {
 		fs.note(kRgfxNoteLinkStays, 0);
 		return false;
@@ -104,7 +117,9 @@ static inline bool rgfx_install(Fs &fs, const char *container, const char *bundl
 // Put the tree at `bundle` in its place: move it to `placed`, in `placeDir`,
 // and make a link at `bundle` naming it. A link already at `bundle` is only
 // tagged again; with no tree at `bundle`, nothing moves, and a tree at `placed`
-// stays. Where the link cannot be made, the tree moves back to `bundle`.
+// stays. Where `placeDir` is on a read-only volume, nothing is written there
+// and the tree stays at `bundle`. Where the link cannot be made, the tree moves
+// back to `bundle`.
 template <typename Fs>
 static inline void rgfx_place(Fs &fs, const char *placeDir, const char *bundle, const char *placed) {
 	const RgfxPlaceNode at = fs.node(bundle);
@@ -115,6 +130,10 @@ static inline void rgfx_place(Fs &fs, const char *placeDir, const char *bundle, 
 	}
 	if (at != kRgfxPlaceDir) {
 		fs.note(kRgfxNoteNothingToPlace, 0);
+		return;
+	}
+	if (!fs.writable(placeDir)) {
+		fs.note(kRgfxNotePlaceReadOnly, 0);
 		return;
 	}
 	if (!fs.ensureDir(placeDir)) {

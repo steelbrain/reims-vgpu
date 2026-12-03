@@ -16,7 +16,7 @@ namespace {
 
 std::atomic<uint64_t> g_traceIds{0};
 
-std::mutex g_lock;
+std::mutex &g_lock = *new std::mutex(); // never destroyed: a thread may ask while the process exits
 std::set<std::pair<const void *, const void *>> *g_unrecognized; // (class, selector) pairs
 
 } // namespace

@@ -195,6 +195,7 @@ pub fn new_sampler_state(device: &RtObj<RtDevice>, desc: &SamplerDesc) -> Option
     match device.rt().new_sampler_state(&descriptor, index) {
         Ok(made) => {
             super::diag::sampler(&descriptor);
+            super::precision::noted(SAMPLER, made.precision_note());
             Some(RtObj::new(RtSampler {
                 rt: made,
                 device: device.clone_ref(),
@@ -218,7 +219,11 @@ pub fn new_depth_stencil_state(
     desc: &DepthStencilDesc,
 ) -> Option<RtObj<rt::DepthStencilState>> {
     match rt_depth_stencil_descriptor(desc) {
-        Ok(descriptor) => Some(RtObj::new(device.rt().new_depth_stencil_state(&descriptor))),
+        Ok(descriptor) => {
+            let made = device.rt().new_depth_stencil_state(&descriptor);
+            super::precision::noted(DEPTH_STENCIL, made.precision_note());
+            Some(RtObj::new(made))
+        }
         Err(why) => refused_metal(DEPTH_STENCIL, &why),
     }
 }

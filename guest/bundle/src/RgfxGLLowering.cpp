@@ -91,7 +91,8 @@ bool symbol(void *handle, const char *name, F &out, std::string &why)
 
 Libraries &libraries()
 {
-	static Libraries libs;
+	// Never destroyed: a shader may be lowered on any thread while the process exits.
+	static Libraries &libs = *new Libraries();
 	static std::once_flag once;
 	std::call_once(once, [] {
 		const std::string version = compilerVersion();
@@ -1788,7 +1789,7 @@ std::string imageUUID(const void *address)
 
 bool RgfxGLLoweringIdentity(std::string &identity, std::string &why)
 {
-	static std::string text;
+	static std::string &text = *new std::string(); // never destroyed, as libraries()'s
 	static std::once_flag once;
 	Libraries &l = libraries();
 	if (!l.loaded) {
@@ -1838,7 +1839,7 @@ bool RgfxLowerGLIR(const uint8_t *ir, size_t irLength, const uint8_t *plugin, si
 		why = l.why;
 		return false;
 	}
-	static std::mutex serial;
+	static std::mutex &serial = *new std::mutex(); // never destroyed, as libraries()'s
 	std::lock_guard<std::mutex> hold(serial);
 	Ref context = l.contextCreate();
 	void *returnData = nullptr;

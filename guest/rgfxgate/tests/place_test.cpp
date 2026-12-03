@@ -78,10 +78,14 @@ struct TreeFs {
 // rgfx_place.h's file system. `version` is what the next stage writes; each
 // fail flag makes that call fail as the kernel's would, changing nothing (the
 // stage's after writing part of the tree, as a full volume stops it).
+// `readOnly`, where set, is a directory whose volume answers read-only: as the
+// kext's writes below the VFS, this file system's writes there still succeed,
+// so only the steps' own check keeps them out.
 struct PosixPlace {
 	const char *version = "new";
 	bool failStage = false, failUnlink = false, failSwap = false, failMoveBack = false,
 	     failSymlink = false;
+	std::string readOnly;
 	std::vector<RgfxPlaceNote> notes;
 
 	RgfxPlaceNode node(const char *path) {
@@ -131,6 +135,10 @@ struct PosixPlace {
 	}
 	void tagLink(const char *) {}
 	void tagDir(const char *) {}
+	bool writable(const char *path) {
+		const std::string p = path;
+		return readOnly.empty() || (p != readOnly && p.compare(0, readOnly.size() + 1, readOnly + "/") != 0);
+	}
 	void note(RgfxPlaceNote what, int) { notes.push_back(what); }
 
 	bool noted(RgfxPlaceNote what) const {
@@ -310,6 +318,35 @@ int main() {
 		PosixPlace up;
 		assert(pass(up));
 		assert(isLink(bundle) && found() == "new" && absent(stage));
+	}
+
+	// The place on a read-only volume (its path not firmlinked to the Data volume): nothing is
+	// written there, and the tree stays at the bundle's path, whole.
+	reset();
+	{
+		PosixPlace fs;
+		fs.readOnly = scratch + "/sys/System";
+		assert(pass(fs));
+		assert(fs.noted(kRgfxNotePlaceReadOnly) && !fs.noted(kRgfxNotePlaced));
+		assert(!isLink(bundle) && found() == "new" && absent(placeDir) && absent(stage));
+		// The next pass, the bundle current, still writes nothing there.
+		PosixPlace again;
+		again.readOnly = fs.readOnly;
+		rgfx_place(again, placeDir.c_str(), bundle.c_str(), placed.c_str());
+		assert(again.noted(kRgfxNotePlaceReadOnly) && !isLink(bundle) && absent(placeDir));
+	}
+
+	// A placed tree whose volume answers read-only: it does not move back, the link stays, and
+	// nothing is staged; the old bundle stays where Metal looks.
+	reset();
+	placedSystem("old");
+	{
+		PosixPlace fs;
+		fs.readOnly = scratch + "/sys/System";
+		assert(!pass(fs));
+		assert(fs.noted(kRgfxNotePlacedReadOnly) && !fs.noted(kRgfxNoteTreeBack));
+		assert(found() == "old" && isLink(bundle) && read(placed + "/Contents/MacOS/exec") == "old");
+		assert(absent(stage));
 	}
 
 	char p[1024];

@@ -75,6 +75,11 @@ pub use host_os::make_ended;
 /// on macOS, and from a ToolHelp snapshot with `GetThreadTimes` on Windows
 /// (`os/<os>/thread_times.rs`).
 pub(crate) use host_os::thread_times;
+/// Whether views are mapped from their files for the imports of their pages, and whether those
+/// more than one dma-buf holds are, on Linux, and those settings cleared for a test while it
+/// holds them (`os/linux/import.rs`).
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use host_os::{FreshImports, imports_need_files, several_dma_bufs_refused};
 pub use host_os::{
     GuestMemoryLease, OsClock, OsThreads, OsVm, default_driver_sizes, default_registry_id,
     install_process_services, lease_guest_memory,
@@ -95,10 +100,6 @@ pub(crate) use host_os::{PAGE, mapped, writable};
 /// (`os/linux/device_lend.rs`).
 #[cfg(target_os = "linux")]
 pub(crate) use host_os::{dma_bufs_of_host, through_dma_bufs};
-/// Whether views are mapped from their files for the imports of their pages, and whether those
-/// more than one dma-buf holds are, on Linux (`os/linux/import.rs`).
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use host_os::{imports_need_files, several_dma_bufs_refused};
 /// The settings, from the rt platform's device as it is made and at rt's first refusal of a
 /// view's one dma-buf, of views mapped from their files for the imports of their pages, on Linux
 /// (`os/linux/import.rs`).
