@@ -88,13 +88,14 @@ code instead, `rt-refused-texture-format-<n>`; a pipeline state's imageblock len
 declares for each (`Error::basis`, metal2vulkan-runtime's `error/basis.rs`;
 `RtRefusal::of_basis`): `rt-refused-metal` counts those of Metal's own rules, documented or
 measured, with the platform's own refusals of Metal's, and a heap texture's place that Metal's
-own rule refuses too. No refusal of rt's declares the device's basis, and rt's limits and gaps
+own rule refuses too, as a pass attachment's slice past its texture's (`Refusal::AttachmentPlace`,
+which Metal's validation layer refuses on an M3 Max, as metal2vulkan measured). No refusal of rt's
+declares the device's basis, and rt's limits and gaps
 keep their own codes whatever their basis. `rt-refused-ours` counts those rt declares its own
 (a gap, cap or deadline of rt's, or the misuse of an extension of rt's): among them an indirect
 argument offset without the arguments' bytes after it (`Refusal::IndirectArgumentsPastEnd`; an
 offset off a multiple of 4 is Metal's documented refusal, `Refusal::IndirectOffset`, counted as
-Metal's), a pass attachment's slice past its texture's
-(`Refusal::AttachmentPlace`), a buffer offset set on an empty slot (`Refusal::NoBufferAtIndex`),
+Metal's), a buffer offset set on an empty slot (`Refusal::NoBufferAtIndex`),
 a Managed buffer's modified range past its end (`Refusal::ModifiedRange`), a wait in a
 scheduled handler or on rt's own thread (`Refusal::InScheduledHandler`,
 `Refusal::WaitOnOwnThread`), a sampler state placed at an index the guest did not reserve

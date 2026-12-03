@@ -3080,7 +3080,8 @@ mod tests {
     /// slices clears and stores both slices, and a draw whose vertex function writes no
     /// `[[render_target_array_index]]` renders into slice 0 alone. The length is counted nowhere.
     /// A length of 2 from the texture's last slice, which leaves the pass no second slice, is
-    /// rt's refusal on a rule of its own (`Refusal::AttachmentPlace`): nil, counted.
+    /// Metal's refusal (`Refusal::AttachmentPlace`, which Metal's validation layer refuses on an
+    /// M3 Max, as metal2vulkan measured): nil, counted as Metal's, not as rt's own.
     #[test]
     fn a_layered_pass_renders_each_slice_on_vulkan() {
         let platform = RtPlatform::new();
@@ -3092,8 +3093,12 @@ mod tests {
             made.expect("a command buffer")
         };
         let done = CommandBufferStatus::COMPLETED;
-        let (ours, unbuilt) = (RtRefusal::Ours.code(), Unbuilt::RenderPass.code());
-        let before = (counted(ours), counted(unbuilt));
+        let (metal, ours, unbuilt) = (
+            RtRefusal::Refused.code(),
+            RtRefusal::Ours.code(),
+            Unbuilt::RenderPass.code(),
+        );
+        let before = (counted(ours), counted(unbuilt), counted(metal));
         // `MTLTextureType2DArray` of 2 slices, `RGBA8Unorm`, shader read and render target usage.
         let target = device.new_texture(
             on,
@@ -3179,10 +3184,10 @@ mod tests {
         assert_eq!(counted(unbuilt), before.1);
 
         // Two slices from slice 1, the last.
-        assert_eq!(counted(ours), before.0);
+        assert_eq!(counted(metal), before.2);
         let refused = made().render_encoder(on, &layered(1, opaque(1.0, 0.0, 0.0), 2));
         assert!(matches!(refused, Ok(None)));
-        assert_eq!(counted(ours), before.0 + 1);
+        assert_eq!((counted(metal), counted(ours)), (before.2 + 1, before.0));
     }
 
     /// A pass whose colour attachment, a 4-sample texture, resolves into its resolve texture

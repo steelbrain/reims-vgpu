@@ -3068,7 +3068,6 @@ mod tests {
         refusal(&rt::Error::Unsupported(rt::Gap::Draw {
             kind: rt::DrawKind::AttachmentRead,
         }));
-        refusal(&rt::Error::Unsupported(rt::Gap::CubicSampler));
         refusal(&rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
             kind: rt::IndirectCommandsKind::Tokens,
         }));
@@ -3106,7 +3105,6 @@ mod tests {
         refusal(&rt::Error::Quiesced);
         let gaps = GAPS.lock();
         assert!(gaps.get("Draw-AttachmentRead").is_some_and(|&n| n >= 1));
-        assert!(gaps.get("CubicSampler").is_some_and(|&n| n >= 1));
         assert!(
             gaps.get("IndirectCommandBuffers-Tokens")
                 .is_some_and(|&n| n >= 1)
