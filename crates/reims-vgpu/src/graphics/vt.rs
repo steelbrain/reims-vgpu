@@ -518,10 +518,11 @@ impl<P: Platform> BackendEncoder for VtEncoder<P> {
 /// while work the hardware began, which may still write the guest's surface, ran past its
 /// deadline and is kept until the device is done with it ([`kept_since`]; NVDEC's copies into the
 /// surface's registered pages, VA-API's video processing into its import). That answer waits on
-/// `clock` until the device is done, counted ([`VT_DECODE_STALL_HELD`]) and logged once a boot,
-/// up to `within`; past it, the process dies ([`hold_while_kept`]). The session gives the surface
-/// back to the guest only with the answer, so no write of the hardware's lands in it once it is
-/// the guest's again, and a device reset's wait for the session's message in hand outlasts them.
+/// `clock` until the device is done, counted ([`VT_DECODE_STALL_HELD`]) and logged once a boot
+/// for each kind of its error, up to `within`; past it, the process dies ([`hold_while_kept`]).
+/// The session gives the surface back to the guest only with the answer, so no write of the
+/// hardware's lands in it once it is the guest's again, and a device reset's wait for the
+/// session's message in hand outlasts them.
 fn answered_once_written<T>(
     clock: &dyn Runtime,
     since: KeptMark,
@@ -533,7 +534,7 @@ fn answered_once_written<T>(
     {
         reims_vgpu_vulkan::answer::count_kind(VT_DECODE_STALL_HELD);
         log::warn!(
-            kind:% = VT_DECODE_STALL_HELD;
+            kind:% = error;
             "hardware video: a VideoToolbox decode failed ({error}) while the hardware's work, \
              which may still write the guest's surface, ran past its deadline: its answer, and \
              the surface's return to the guest, wait until the device is done, up to {within:?}, \
@@ -826,6 +827,44 @@ mod tests {
         assert!(waited >= DONE_AFTER, "{waited:?}");
         assert_eq!(answer, Ok(Err(VideoError::Malfunction(STALLED.to_owned()))));
         assert_eq!(counted(VT_DECODE_STALL_HELD), held + 1);
+    }
+
+    /// Each decode answered only once its stalled write is done is counted
+    /// ([`VT_DECODE_STALL_HELD`]), and the first of each kind of its error is logged at WARN, the
+    /// rest at debug (docs/conventions.md): two errors of two kinds twice each make two lines.
+    #[test]
+    fn each_held_stall_is_counted_and_logged_once_a_kind() {
+        use reims_vgpu_vulkan::core::logging;
+        use reims_vgpu_vulkan::core::sync::Mutex;
+
+        let runtime = StdRuntime::shared();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let held = counted(VT_DECODE_STALL_HELD);
+        let within = Duration::from_secs(10);
+        for _ in 0..2 {
+            for bad in [STALLED, "the hardware's copies ran past their deadline"] {
+                let done = Arc::new(AtomicBool::new(false));
+                let since = KeptMark::here();
+                let _ = stalled(&done);
+                let decoded = Err::<bool, _>(VideoError::Malfunction(bad.to_owned()));
+                let answer = done_while(&done, || {
+                    answered_once_written(&*runtime, since, within, decoded)
+                });
+                assert!(answer.is_err(), "{answer:?}");
+            }
+        }
+        logging::clear_hook();
+        assert_eq!(counted(VT_DECODE_STALL_HELD), held + 4);
+        let lines = lines.lock().clone();
+        let said = (lines.iter())
+            .filter(|line| line.contains("ran past its deadline: its answer"))
+            .count();
+        assert_eq!(said, 2, "{lines:?}");
     }
 
     /// One whose write the device is not done with within the hold ends the process, at a fault

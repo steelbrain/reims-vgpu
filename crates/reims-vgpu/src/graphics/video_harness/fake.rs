@@ -398,6 +398,45 @@ fn a_stalled_writes_surface_goes_back_only_once_the_write_is_done() {
     played.assert_kept();
 }
 
+/// Audit 3406: each decode answered only once its stalled write is done is counted
+/// (`vt-decode-stall-held`), and said at WARN once for each kind of its error, the rest at debug:
+/// two sessions' stalled writes, whose decodes fail alike, make one WARN line and one at debug.
+/// The fake's stalled writes fail of one kind alone, so the kinds apart are `super::vt`'s test
+/// (`each_held_stall_is_counted_and_logged_once_a_kind`).
+#[test]
+fn each_held_stall_is_counted_and_said_once_a_kind() {
+    use reims_vgpu_vulkan::core::logging;
+    use reims_vgpu_vulkan::core::sync::Mutex;
+
+    use super::super::vt::VT_DECODE_STALL_HELD;
+
+    const SAID: &str = "ran past its deadline: its answer, and the surface's return";
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Debug,
+        Box::new(move |level, _, message| {
+            if message.contains(SAID) {
+                seen.lock().push((level, message.to_owned()));
+            }
+        }),
+    ));
+    let before = crate::platform::counted(VT_DECODE_STALL_HELD);
+    let (rig, _keep) = rig();
+    let stream = stream();
+    for _ in 0..2 {
+        let schedule = Schedule::new().with(Point::WriteWait, 0, Duration::from_secs(6));
+        let played = run(&rig, &stream, Some(2), schedule);
+        played.assert_kept();
+    }
+    logging::clear_hook();
+    let held = crate::platform::counted(VT_DECODE_STALL_HELD) - before;
+    let lines = lines.lock().clone();
+    let levels: Vec<log::Level> = lines.iter().map(|(level, _)| *level).collect();
+    assert_eq!(held, 2, "{lines:?}");
+    assert_eq!(levels, [log::Level::Warn, log::Level::Debug], "{lines:?}");
+}
+
 /// Audit 3406: each decode a stalled write fails is counted (`vt-decode-failed`), and said at
 /// WARN once for each class of its reason, the rest at debug: the stalled write's own failure,
 /// and the two later decodes the arm then fails at once, of another class.
