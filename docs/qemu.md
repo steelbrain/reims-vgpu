@@ -146,6 +146,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | the window opens at the `resolution` property's size, 1920x1080 without it | `9bf62d84` |
 | `resolution` takes one size for every display or a comma-separated list of one per display (`2560x1440,,1920x1080` on QEMU's line), each window's first size or, without a window, each display's mode (the config's `headless_modes`); another count of sizes than `displays` is refused at realize | `1d614106` |
 | the `displays` property, 1 to 4 (1 by default, others refused at realize): display i is head i, with a console, a window under `-display none` and a cursor of its own; console i reads display i (`rvg_graphics_device_read_display_at`), so QMP's `screendump` of head i saves it ("The reims-graphics device", below) | `010bf827` |
+| a window's pointer at its display's last column or row goes to the guest's tablet as the tablet's maximum, on every display and both axes (`reims_pointer_axis`, `hw/display/reims-pointer.h`): QEMU scales [0, size] over the tablet's range, so the pixel itself, size - 1, put a macOS guest's cursor at 2014.92 of 2016 pixels, never in the last column, and the maximum puts it at 2015.98, on that display with another beside it ("The reims-graphics device", below); `tests/unit/test-reims-pointer.c` checks the values. A contributor's PR 24 (the first two commits) also gave a hidden Dock relative pulses through a second, motion-only `usb-mouse` (`dock-pressure`) and the maximum to one display's x alone (`tablet-right-edge-head`), both opt-in; the last two commits remove both, as the tablet alone showed every Dock the pulses did | `ba62be0d`, `72759d28`, `3ea8ab3b`, `2f7c68a7` |
 | the device's `x-write-counts` property: a set to true over QMP (`qom-set`, on `/machine/peripheral/gfx` as reims-ctl names the device) has the library write its degradation counts into QEMU's log then (`rvg_write_counts`), where they changed since it last wrote them; `reims-ctl report` sets it on a running VM before it zips the VM's logs | `b057a987` |
 | file-backed guest RAM (the memfd of `reims-ctl`'s VMs) mapped 2 MiB-aligned on Linux, as anonymous RAM is | `5e83e90dc2` |
 | shared file-backed guest RAM of base pages (the memfd of `reims-ctl`'s VMs) collapsed into huge pages (`MADV_COLLAPSE`) once its prealloc has run, with a line saying how much of it the collapse put on them; the device's realize fails on a Linux host below 7.2, naming its release ("Linux hosts: guest RAM's pages and the kernel's release", below) | `695ad62c`, `458f4b7b` |
@@ -520,7 +521,15 @@ is its transport:
   macOS 26.7.2 guest ran 2688x1512; `2560x1440` and the default opened it
   shrunk to 1744x981 points, the guest at 3662x2039 (**measured**). Its
   input is queued for a BH and reaches the guest's tablet and keyboard
-  through its display's console. Closing any window asks first, and its
+  through its display's console. The pointer at the image's last column or
+  row reaches the tablet at its maximum, which puts the guest's cursor in
+  the display's last pixel: measured with capture off on macOS 26 guests,
+  the pixel itself put it at 2014.92 of 2016 and 1258.94 of 1260 (x86-64
+  26.7.2, potluck job m3-max-84927) and at 1007.43 of 1008 points (arm64,
+  m3-max-84982), and the maximum at 2015.98, 1259.98 and 1007.98
+  (m3-max-84928, m3-max-84980, m3-max-84983). The guest scales the tablet
+  over the display its cursor is on, so the maximum on a display with
+  another beside it leaves the cursor on its own (m3-max-84980). Closing any window asks first, and its
   Turn Off powers the VM off. With no window (`REIMS_VGPU_WINDOW=0`, which
   `reims-ctl start NAME --headless` gives QEMU for that start, or another
   display of QEMU's), each display offers the guest its size of the
