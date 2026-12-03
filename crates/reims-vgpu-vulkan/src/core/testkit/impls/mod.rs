@@ -11,7 +11,9 @@
 //! - [`Fk::act`] for `RaiseResult<()>` actions and [`Fk::thr`] for `RaiseResult<T>` queries;
 //! - [`Fk::get_logged`] for a getter and [`Fk::set_logged`] for a setter that never raise (a
 //!   scripted raise there dies at the send, as `send_get` does);
-//! - [`Fk::make`] and [`Fk::make_or_error`] for creators (nil, `NSError`, raise, crash).
+//! - [`Fk::make`] and [`Fk::make_or_error`] for creators (nil, `NSError`, raise, crash), and
+//!   [`Fk::make_unless_refused`] for one the Vulkan platform refuses unless the script answers a
+//!   value.
 
 pub mod blit;
 pub mod command;
@@ -34,7 +36,7 @@ use super::objects::{
     AnyHandle, BufferModel, FAKE_MAX_BYTES, Fk, Kind, Model, ResourceCommon, Space, TexDesc,
     TextureModel, World, kind,
 };
-use super::script::Policy;
+use super::script::{Policy, Step};
 use crate::core::host::HostPtr;
 use crate::core::platform::Handle;
 use crate::core::platform::blit::ResourceRef;
@@ -123,6 +125,29 @@ impl<K: Kind> Fk<K> {
         let step = self.call(sel, args);
         let w = self.world().clone();
         step.create(policy, sel, || init(&w).map(|c| self.adopt(c)))
+    }
+
+    /// A creator the Vulkan platform refuses where `refused`: nil once its call is logged and its
+    /// script's raise or death taken, unless the script answers a value for it, which a test of
+    /// what follows a make the platform refuses scripts to make one anyway; else as [`Fk::make`].
+    pub fn make_unless_refused<C: Kind>(
+        &self,
+        policy: Policy,
+        sel: &'static str,
+        args: Vec<Arg>,
+        refused: bool,
+        init: impl FnOnce(&Arc<World>) -> Option<Fk<C>>,
+    ) -> RaiseResult<Option<Fk<C>>> {
+        let step = self.call(sel, args);
+        let made = !refused || matches!(step, Step::Value(_));
+        let w = self.world().clone();
+        step.create(policy, sel, || {
+            if made {
+                init(&w).map(|c| self.adopt(c))
+            } else {
+                None
+            }
+        })
     }
 
     /// A creator with an `NSError **`.
@@ -491,7 +516,7 @@ mod tests {
         pipeline.set_static_threadgroup_memory_length(0x20);
         assert_eq!(pipeline.static_threadgroup_memory_length(), 0x20);
         let icb = d
-            .new_indirect_command_buffer(&IcbDesc::default(), 4, 0)
+            .new_indirect_command_buffer(&super::icb::made_desc(1, 1), 4, 0)
             .unwrap()
             .unwrap();
         icb.set_size(9);
@@ -672,6 +697,66 @@ mod tests {
         let table = pipeline.new_visible_function_table(3).unwrap().unwrap();
         assert_eq!(table.entries(), vec![None; 3]);
         assert_eq!(table.allocated_size(), 256 + 8 * 3);
+    }
+
+    /// An indirect command buffer the Vulkan platform refuses is nil, its call still sent: one of a
+    /// resource index, of command types other than one draw kind alone (every draw kind, plain and
+    /// indexed draws together, a compute one), of commands that set their own pipeline state or
+    /// draw with the encoder's buffers, of 32 vertex or fragment buffers, or of no commands. One
+    /// in the platform's form, of 31 of each, is made, of each draw kind alone, and so is a
+    /// refused one where the script answers a value for it
+    #[test]
+    fn an_icb_the_platform_refuses_is_nil_unless_scripted() {
+        use super::icb::{DRAW_INDEXED, made_desc};
+        use crate::core::platform::icb::IndirectCommandBuffer;
+        const SEL: &str = "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:";
+        let p = FakePlatform::new();
+        let d = p.device();
+        let form = made_desc(31, 31);
+        assert_eq!(form.command_types, DRAW_INDEXED);
+        let with = |change: fn(&mut IcbDesc)| {
+            let mut desc = form;
+            change(&mut desc);
+            desc
+        };
+        let refused = [
+            (with(|d| d.resource_index = Some(3)), 4),
+            (with(|d| d.command_types = 0xf), 4),
+            (with(|d| d.command_types = 3), 4),
+            (with(|d| d.command_types = 0x20), 4),
+            (with(|d| d.inherit_pipeline_state = false), 4),
+            (with(|d| d.inherit_buffers = true), 4),
+            (with(|d| d.max_vertex_buffer_bind_count = 32), 4),
+            (with(|d| d.max_fragment_buffer_bind_count = 32), 4),
+            (form, 0),
+        ];
+        for (desc, count) in refused {
+            let made = d.new_indirect_command_buffer(&desc, count, 0).unwrap();
+            assert!(made.is_none(), "{desc:?} of {count}");
+        }
+        assert_eq!(p.call_log().count(SEL), refused.len(), "every make sent");
+        let made = d.new_indirect_command_buffer(&form, 4, 0).unwrap().unwrap();
+        assert_eq!(made.size(), 4);
+        for command_types in [1, 4, 8] {
+            let desc = IcbDesc {
+                command_types,
+                ..form
+            };
+            let made = d.new_indirect_command_buffer(&desc, 4, 0).unwrap();
+            assert!(made.is_some(), "{command_types}");
+        }
+        p.script().push(SEL, Step::value(()));
+        let (compute, count) = refused[3];
+        let made = d
+            .new_indirect_command_buffer(&compute, count, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(made.size(), 4);
+        assert!(
+            d.new_indirect_command_buffer(&compute, count, 0)
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// A texture placed in a heap is made where the Vulkan platform places one: at a multiple of

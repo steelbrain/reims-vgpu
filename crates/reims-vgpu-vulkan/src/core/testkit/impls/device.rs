@@ -927,17 +927,21 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         )
     }
 
-    /// The value's resource index is the ICB's forced index.
+    /// The value's resource index is the ICB's forced index. Nil where the Vulkan platform
+    /// refuses the buffer ([`super::icb::the_platform_refuses`]), unless the script answers a
+    /// value for it.
     fn new_indirect_command_buffer(
         &self,
         desc: &IcbDesc,
         max_count: u64,
         options: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Icb>> {
-        self.make(
+        let refused = super::icb::the_platform_refuses(desc, max_count);
+        self.make_unless_refused(
             Policy::Caught,
             "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
             vec![Arg::val(desc), Arg::U64(max_count), Arg::U64(options)],
+            refused,
             |w| {
                 Some(w.new_obj::<kind::Icb>(Model::Icb(IcbModel {
                     common: common(w, Some((Space::ICB, desc.resource_index))),

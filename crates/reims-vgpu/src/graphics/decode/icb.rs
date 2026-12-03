@@ -1817,10 +1817,20 @@ mod tests {
     type Dec = GraphicsDecoder<FakePlatform>;
     type Device = <FakePlatform as Platform>::Device;
 
-    /// `MTLIndirectCommandTypeDraw | DrawIndexed | DrawPatches | DrawIndexedPatches`.
-    const RENDER_TYPES: u32 = 0xf;
-    /// `MTLIndirectCommandTypeConcurrentDispatch | ConcurrentDispatchThreads`.
+    /// `MTLIndirectCommandTypeDrawIndexed`, the one type the Vulkan platform's buffers hold.
+    const RENDER_TYPES: u32 = 2;
+    /// `MTLIndirectCommandTypeConcurrentDispatch | ConcurrentDispatchThreads`, which the Vulkan
+    /// platform refuses: a buffer of them is made where the script answers its make
+    /// ([`made_anyway`]).
     const COMPUTE_TYPES: u32 = 0x60;
+    /// The platform's indirect command buffer creator.
+    const MAKE: &str = "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:";
+
+    /// Scripts the next indirect command buffer's make to be made, though the Vulkan platform
+    /// refuses it, a compute one, so the decoder's handling of what follows stays covered.
+    fn made_anyway(p: &FakePlatform) {
+        p.script().push(MAKE, Step::value(()));
+    }
     const RENDER_PIPELINE: u64 = 100;
     const COMPUTE_PIPELINE: u64 = 101;
     const RENDER_ICB: u64 = 50;
@@ -1837,7 +1847,9 @@ mod tests {
             max_command_count: count,
             options: 0x200,
             command_types,
-            flags: RGFX_ICB_INHERIT_DEPTH_STENCIL_STATE | RGFX_ICB_INHERIT_CULL_MODE,
+            flags: RGFX_ICB_INHERIT_PIPELINE_STATE
+                | RGFX_ICB_INHERIT_DEPTH_STENCIL_STATE
+                | RGFX_ICB_INHERIT_CULL_MODE,
             max_vertex_buffer_bind_count: 2,
             max_fragment_buffer_bind_count: 1,
             max_kernel_buffer_bind_count: 3,
@@ -1920,6 +1932,9 @@ mod tests {
             assert_eq!(dec.decode(&device, b.as_bytes()).unwrap(), Ok(()));
         }
         for (id, types) in [(RENDER_ICB, RENDER_TYPES), (COMPUTE_ICB, COMPUTE_TYPES)] {
+            if types == COMPUTE_TYPES {
+                made_anyway(&p);
+            }
             let m = create(id, 1, types, 8);
             assert_eq!(dec.decode(&device, m.as_bytes()).unwrap(), Ok(()));
         }
@@ -1955,13 +1970,14 @@ mod tests {
         assert_eq!((answer.header.seqno, answer.status), (4, RGFX_STATUS_OK));
         assert_ne!(answer.gpu_resource_id, 0);
         let expected = IcbDesc {
-            command_types: 0xf,
+            command_types: 2,
             max_vertex_buffer_bind_count: 2,
             max_fragment_buffer_bind_count: 1,
             max_kernel_buffer_bind_count: 3,
             max_kernel_threadgroup_memory_bind_count: 31,
             max_scissor_rect_count: 1,
             max_viewport_count: 1,
+            inherit_pipeline_state: true,
             inherit_depth_stencil_state: true,
             inherit_cull_mode: true,
             ..IcbDesc::default()
@@ -1979,6 +1995,7 @@ mod tests {
         assert_eq!(stored.gpu_resource_id(), answer.gpu_resource_id);
         assert_eq!(stored.size(), 16);
         dec.end_message();
+        made_anyway(&p);
         let second = dec
             .icb_state(&device, create(22, 5, COMPUTE_TYPES, 4).as_bytes())
             .unwrap()
@@ -3123,6 +3140,9 @@ mod tests {
         let (p, mut dec) = setup_over(Arc::clone(&region));
         let device = p.device();
         for (id, types) in [(RENDER_ICB_2, RENDER_TYPES), (COMPUTE_ICB_2, COMPUTE_TYPES)] {
+            if types == COMPUTE_TYPES {
+                made_anyway(&p);
+            }
             let m = create(id, 1, types, 8);
             assert_eq!(dec.decode(&device, m.as_bytes()).unwrap(), Ok(()));
         }

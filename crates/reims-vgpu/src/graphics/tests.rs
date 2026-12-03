@@ -11566,6 +11566,7 @@ fn icb_through_the_rings(slots: bool) {
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END, RgfxComputePassDesc, RgfxOpHeader,
     };
+    use reims_vgpu_vulkan::core::testkit::Step;
     let raised = Arc::new(AtomicU32::new(0));
     let (device, platform) = headless_on(&raised);
     assert_ne!(
@@ -11626,6 +11627,12 @@ fn icb_through_the_rings(slots: bool) {
         .to_vec(),
     );
     let icb = obj(context, 50);
+    // A buffer of dispatches, which the Vulkan platform refuses: made as the script answers, so
+    // the rings' handling of what follows stays covered.
+    platform.script().push(
+        "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
+        Step::value(()),
+    );
     guest.send(
         &device,
         RgfxIcbCreate {
@@ -11825,7 +11832,8 @@ fn icb_device(raised: &Arc<AtomicU32>) -> (GraphicsDevice<FakePlatform>, Arc<Fak
     (device, platform)
 }
 
-/// An `ICB_CREATE` of 4 dispatches, one kernel buffer bound, as indirect command buffer `obj_id`.
+/// An `ICB_CREATE` of 4 indexed draws, each inheriting its pipeline state and binding one vertex
+/// buffer, a buffer the Vulkan platform makes, as indirect command buffer `obj_id`.
 fn icb_create(obj_id: u64) -> Vec<u8> {
     RgfxIcbCreate {
         header: RgfxMsgHeader {
@@ -11835,8 +11843,9 @@ fn icb_create(obj_id: u64) -> Vec<u8> {
         },
         obj_id,
         max_command_count: 4,
-        command_types: 0x20,
-        max_kernel_buffer_bind_count: 1,
+        command_types: 2, // MTLIndirectCommandTypeDrawIndexed
+        flags: RGFX_ICB_INHERIT_PIPELINE_STATE,
+        max_vertex_buffer_bind_count: 1,
         ..RgfxIcbCreate::default()
     }
     .as_bytes()

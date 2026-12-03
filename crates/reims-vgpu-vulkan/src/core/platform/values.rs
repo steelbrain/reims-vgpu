@@ -1414,6 +1414,11 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        // A resource index, which the Vulkan platform refuses: made as the script answers.
+        p.script().push(
+            "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
+            Step::value(()),
+        );
         let icb = d
             .new_indirect_command_buffer(
                 &IcbDesc {

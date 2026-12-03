@@ -509,16 +509,24 @@ fn setup_over(
     library.extend_from_slice(keyed);
     made(&sized(library));
     made(&compute_pipeline(PIPELINE));
-    // MTLIndirectCommandTypeConcurrentDispatch, and MTLIndirectCommandTypeDraw, with the vertex,
-    // fragment and kernel buffers they bind.
-    let icbs = [(COMPUTE_ICB, 0x20, [0, 0, 1]), (RENDER_ICB, 1, [1, 1, 0])];
+    // MTLIndirectCommandTypeConcurrentDispatch, which the Vulkan platform refuses, made as the
+    // script answers, and MTLIndirectCommandTypeDrawIndexed, in the platform's form; each command
+    // inheriting its pipeline state, with the vertex, fragment and kernel buffers they bind.
+    let icbs = [(COMPUTE_ICB, 0x20, [0, 0, 1]), (RENDER_ICB, 2, [1, 1, 0])];
     for (obj_id, command_types, binds) in icbs {
+        if command_types == 0x20 {
+            p.script().push(
+                "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
+                reims_vgpu_vulkan::core::testkit::Step::value(()),
+            );
+        }
         made(
             RgfxIcbCreate {
                 header: header(RGFX_CMD_ICB_CREATE, size_of::<RgfxIcbCreate>()),
                 obj_id,
                 max_command_count: ICB_COMMANDS,
                 command_types,
+                flags: reims_vgpu_graphics::wire::RGFX_ICB_INHERIT_PIPELINE_STATE,
                 max_vertex_buffer_bind_count: binds[0],
                 max_fragment_buffer_bind_count: binds[1],
                 max_kernel_buffer_bind_count: binds[2],

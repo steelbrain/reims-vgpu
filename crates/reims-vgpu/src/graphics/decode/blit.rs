@@ -593,9 +593,9 @@ mod tests {
     use reims_vgpu_vulkan::core::platform::Handle;
     use reims_vgpu_vulkan::core::platform::command::{CommandBuffer, CommandQueue};
     use reims_vgpu_vulkan::core::platform::device::GpuDevice;
-    use reims_vgpu_vulkan::core::platform::values::IcbDesc;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
     use reims_vgpu_vulkan::core::testkit::calllog::Arg;
+    use reims_vgpu_vulkan::core::testkit::impls::icb::made_desc;
     use zerocopy::IntoBytes;
 
     use super::super::ObjHandle;
@@ -671,7 +671,7 @@ mod tests {
         // ICB blit ops have objects to name.
         for id in [7, 8] {
             let icb = device
-                .new_indirect_command_buffer(&IcbDesc::default(), 16, 0)
+                .new_indirect_command_buffer(&made_desc(1, 1), 16, 0)
                 .unwrap()
                 .unwrap();
             assert_eq!(
