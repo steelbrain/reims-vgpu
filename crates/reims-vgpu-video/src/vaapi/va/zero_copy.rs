@@ -1454,7 +1454,10 @@ mod tests {
         assert_eq!(declined(whole_rows, &narrow, 1366).as_deref(), Some(guests));
         // Rows of whole alignments, and a driver that writes any rows: anywhere.
         assert_eq!(declined(whole_rows, &target(b"420v", 1536), 1344), None);
-        assert_eq!(declined(ImportWrite::at(64), &target(b"420v", 1536), 1366), None);
+        assert_eq!(
+            declined(ImportWrite::at(64), &target(b"420v", 1536), 1366),
+            None
+        );
 
         // XYUV's packed pixels, four bytes each: 5464 bytes a row, written out to 5504.
         let packed = |pitch: usize| PackedTarget::new(&memory, 0, pitch, (1366, 766)).expect("one");
@@ -1462,7 +1465,10 @@ mod tests {
             rows_declined(whole_rows, &ImportPlanes::from(target), 1366 * 4)
         };
         assert!(packed_declined(&packed(5632)).is_some());
-        assert_eq!(packed_declined(&packed(5632).with_padding_unobserved()), None);
+        assert_eq!(
+            packed_declined(&packed(5632).with_padding_unobserved()),
+            None
+        );
         assert!(packed_declined(&packed(5480).with_padding_unobserved()).is_some());
     }
 

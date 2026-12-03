@@ -964,7 +964,10 @@ fn no_scratch_declined_for_its_rows(declined: &[String]) {
     let rows: Vec<_> = (declined.iter())
         .filter(|why| why.contains("into its scratch: rows of"))
         .collect();
-    assert!(rows.is_empty(), "the scratch declined for its rows: {rows:?}");
+    assert!(
+        rows.is_empty(),
+        "the scratch declined for its rows: {rows:?}"
+    );
 }
 
 /// A picture copied by the session's copier into a surface an arm64 guest lent

@@ -311,7 +311,10 @@ fn a_4_4_4_picture_written_by_the_gpu_is_the_cpus_split() {
         let rows: Vec<_> = (declined.iter())
             .filter(|why| why.contains("into its scratch: rows of"))
             .collect();
-        assert!(rows.is_empty(), "the scratch declined for its rows: {rows:?}");
+        assert!(
+            rows.is_empty(),
+            "the scratch declined for its rows: {rows:?}"
+        );
     });
 }
 
