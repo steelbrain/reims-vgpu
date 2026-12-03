@@ -662,7 +662,14 @@ qemu_executables() {
     lsof -nP -a -c qemu -d txt -Fn 2>/dev/null | sed -n 's/^n//p' || true
     return 0
   fi
-  readlink /proc/[0-9]*/exe 2>/dev/null || true
+  # One readlink a process: uutils' readlink, Ubuntu 26.04's, stops at the
+  # first operand it cannot read, /proc/1/exe for a user, and so named no
+  # running QEMU (the prune test on GitHub's ubuntu-26.04 runner, 2026-12-03);
+  # GNU's goes on to the next.
+  local exe
+  for exe in /proc/[0-9]*/exe; do
+    readlink "$exe" 2>/dev/null || true
+  done
 }
 
 # prune_qemu DIR: removes the QEMU builds in DIR but the three newest and those
