@@ -268,7 +268,7 @@ pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> 
     if runtime::running(vm) {
         bail!("{name} is running: stop it first");
     }
-    if let Some(other) = runtime::running_on_image(vm) {
+    if let Some(other) = runtime::running_on_image(vm)? {
         bail!("{other} is running on {name}'s OpenCore image: stop it first");
     }
     let config = read_file(&image, format, CONFIG_PLIST)?
@@ -620,7 +620,7 @@ pub fn renew(
     if runtime::running(vm) {
         bail!("{name} is running: stop it first");
     }
-    if let Some(other) = runtime::running_on_image(vm) {
+    if let Some(other) = runtime::running_on_image(vm)? {
         bail!("{other} is running on {name}'s OpenCore image: stop it first");
     }
     let q = vm

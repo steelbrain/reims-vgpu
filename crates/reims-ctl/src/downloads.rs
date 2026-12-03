@@ -10,7 +10,6 @@
 
 use crate::ipsw;
 use crate::paths;
-use crate::vm::{Registry, Vm};
 use anyhow::{Context, Result, bail};
 use reims_restore::catalog;
 use std::path::{Path, PathBuf};
@@ -111,7 +110,7 @@ pub fn delete(name: &str) -> Result<String> {
         .into_iter()
         .find(|i| i.name() == name)
         .with_context(|| format!("no download is named {name}: reims-ctl downloads lists them"))?;
-    if let Some(vm) = used_by(&item.path) {
+    if let Some(vm) = used_by(&item.path, name)? {
         bail!("{vm} boots from {name}: take it out first (reims-ctl eject {vm}), or delete {vm}");
     }
     if being_downloaded(&item.path) {
@@ -122,17 +121,17 @@ pub fn delete(name: &str) -> Result<String> {
     Ok(format!("deleted {name}, freeing {}", size(item.bytes)))
 }
 
-/// The VM that boots from `path`, its installer, if any.
-fn used_by(path: &Path) -> Option<String> {
+/// The VM that boots from `path`, the download named `name`, its installer, if any; an error
+/// where that can't be told ([`crate::runtime::other_using`]).
+fn used_by(path: &Path, name: &str) -> Result<Option<String>> {
     let same = |p: &Path| match (p.canonicalize(), path.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => p == path,
     };
-    let reg = Registry::load().ok()?;
-    reg.vms.iter().find_map(|e| {
-        let vm = Vm::load(&e.dir).ok()?;
-        let installer = vm.config.q35.as_ref()?.installer.as_deref()?;
-        same(&vm.path(installer)).then(|| e.name.clone())
+    let whether = format!("a VM boots from {name}");
+    crate::runtime::other_using(None, &whether, |vm| {
+        let installer = vm.config.q35.as_ref().and_then(|q| q.installer.as_deref());
+        installer.is_some_and(|i| same(&vm.path(i)))
     })
 }
 
@@ -161,6 +160,7 @@ fn being_downloaded(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vm::{Registry, Vm};
 
     #[test]
     fn each_download_says_what_it_is() {
@@ -183,6 +183,27 @@ mod tests {
         assert_eq!(what("notes.txt"), "a file reims-ctl didn't download");
         assert_eq!(size(25_595_954_706), "25.6 GB");
         assert_eq!(size(950_000_000), "950 MB");
+    }
+
+    /// A download isn't deleted where the list of VMs can't be read, since it may name a VM that
+    /// boots from it: the refusal names the list's error.
+    #[test]
+    fn a_download_is_kept_where_the_list_of_vms_can_t_be_read() {
+        let _env = crate::testenv::Env::new("downloads-unread");
+        let [inst, _] = dirs();
+        std::fs::create_dir_all(&inst).unwrap();
+        let offline = "macOS-Tahoe-26.6.2-25G83-offline-installer.img";
+        std::fs::write(inst.join(offline), b"o").unwrap();
+        let list = paths::registry_file();
+        std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+        std::fs::write(&list, b"[[vm]\n").unwrap();
+        let e = format!("{:#}", delete(offline).unwrap_err());
+        let said = format!(
+            "can't tell whether a VM boots from {offline}: the list of VMs can't be read (parse {}",
+            list.display()
+        );
+        assert!(e.starts_with(&said), "{e}");
+        assert!(inst.join(offline).exists());
     }
 
     /// The list holds both directories' files, but no hidden one; delete removes one, but not

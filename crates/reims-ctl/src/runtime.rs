@@ -1124,32 +1124,66 @@ pub fn now_stamp(fmt: &str) -> String {
 
 /// Another VM that runs on `vm`'s disk, which both use in place. QEMU on Linux would refuse the
 /// second's start on its lock of the image; on macOS QEMU locks no image, and both would write
-/// the disk.
-fn running_on_disk(vm: &Vm) -> Option<String> {
+/// the disk. An error where that can't be told ([`other_using`]).
+fn running_on_disk(vm: &Vm) -> Result<Option<String>> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let disk = real(&vm.disk());
-    let reg = crate::vm::Registry::load().ok()?;
-    reg.vms
-        .iter()
-        .filter(|e| e.name != vm.name())
-        .filter_map(|e| Vm::load(&e.dir).ok())
-        .find(|other| real(&other.disk()) == disk && pid(other).is_some())
-        .map(|other| other.name().to_string())
+    let whether = format!("another VM runs on {}'s disk", vm.name());
+    other_using(Some(vm.name()), &whether, |other| {
+        real(&other.disk()) == disk && pid(other).is_some()
+    })
 }
 
 /// Another VM that runs on `vm`'s OpenCore image, which a VM's settings name by hand: a new image
-/// [`crate::opencore::renew`] makes replaces the file it boots from.
-pub fn running_on_image(vm: &Vm) -> Option<String> {
+/// [`crate::opencore::renew`] makes replaces the file it boots from. An error where that can't
+/// be told ([`other_using`]).
+pub fn running_on_image(vm: &Vm) -> Result<Option<String>> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let image = |v: &Vm| v.config.q35.as_ref().map(|q| real(&v.path(&q.opencore)));
-    let ours = image(vm)?;
-    let reg = crate::vm::Registry::load().ok()?;
-    reg.vms
-        .iter()
-        .filter(|e| e.name != vm.name())
-        .filter_map(|e| Vm::load(&e.dir).ok())
-        .find(|other| image(other).as_ref() == Some(&ours) && pid(other).is_some())
-        .map(|other| other.name().to_string())
+    let Some(ours) = image(vm) else {
+        return Ok(None);
+    };
+    let whether = format!("another VM runs on {}'s OpenCore image", vm.name());
+    other_using(Some(vm.name()), &whether, |other| {
+        image(other).as_ref() == Some(&ours) && pid(other).is_some()
+    })
+}
+
+/// The first VM in the list of VMs, but the one named `except`, for which `uses` holds, by the
+/// list's name: what a guard over a VM's files asks, which refuses where it can't tell. An error
+/// saying it can't tell `whether` where the list can't be read (a list that isn't there names
+/// none), or where no VM it reads is one and a VM whose settings don't read runs, its pid file
+/// naming a running QEMU: what that VM uses can't be known.
+pub fn other_using(
+    except: Option<&str>,
+    whether: &str,
+    uses: impl Fn(&Vm) -> bool,
+) -> Result<Option<String>> {
+    let reg = match crate::vm::Registry::load() {
+        Ok(reg) => reg,
+        Err(e) => bail!("can't tell whether {whether}: the list of VMs can't be read ({e:#})"),
+    };
+    let mut unread = None;
+    for e in reg.vms.iter().filter(|e| Some(e.name.as_str()) != except) {
+        match Vm::load(&e.dir) {
+            Ok(other) if uses(&other) => return Ok(Some(e.name.clone())),
+            Ok(_) => {}
+            Err(err) => {
+                if unread.is_none()
+                    && let Some(p) = pid_at(&crate::vm::pidfile_in(&e.dir))
+                {
+                    unread = Some(format!(
+                        "{} runs (pid {p}), and its settings can't be read ({err:#})",
+                        e.name
+                    ));
+                }
+            }
+        }
+    }
+    match unread {
+        Some(why) => bail!("can't tell whether {whether}: {why}"),
+        None => Ok(None),
+    }
 }
 
 /// Readies the VM's directory for a run of QEMU: its logs rotated, and the QMP socket's
@@ -1534,7 +1568,7 @@ pub fn start(
     if let Some(p) = pid(vm) {
         bail!("{} already runs (pid {p})", vm.name());
     }
-    if let Some(other) = running_on_disk(vm) {
+    if let Some(other) = running_on_disk(vm)? {
         bail!(
             "{other} is running on {}'s disk, {}: stop it first. Two VMs on one disk corrupt it",
             vm.name(),
@@ -2963,6 +2997,94 @@ mod tests {
         let _ = qemu.wait();
         let e = format!("{:#}", r.unwrap_err());
         assert!(e.starts_with("a is running on b's disk"), "{e}");
+    }
+
+    /// VMs a and b in the list of VMs, both on one disk and one OpenCore image, each used in
+    /// place, as loaded.
+    fn two_on_one_disk(env: &crate::testenv::Env) -> Vec<Vm> {
+        let (disk, image) = (env.root.join("disk.img"), env.root.join("opencore.qcow2"));
+        std::fs::write(&disk, "").unwrap();
+        std::fs::write(&image, "").unwrap();
+        let mut reg = crate::vm::Registry::default();
+        let mut vms = Vec::new();
+        for name in ["a", "b"] {
+            let dir = env.root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let config = format!(
+                r#"
+                name = "{name}"
+                profile = "q35-x86_64"
+                cpus = 2
+                memory_mib = 4096
+                disk = "{}"
+                [q35]
+                opencore = "{}"
+                firmware_code = "OVMF_CODE.fd"
+                firmware_vars = "OVMF_VARS.fd"
+                "#,
+                crate::testenv::toml_path(&disk),
+                crate::testenv::toml_path(&image)
+            );
+            std::fs::write(dir.join(crate::vm::CONFIG_FILE), config).unwrap();
+            reg.add(name, &dir).unwrap();
+            vms.push(Vm::load(&dir).unwrap());
+        }
+        reg.save().unwrap();
+        vms
+    }
+
+    /// The guards against two VMs on one disk or one OpenCore image refuse where the list of
+    /// VMs can't be read, naming its error, since it may name a VM that runs there; a list that
+    /// isn't there names none.
+    #[test]
+    fn the_in_use_guards_refuse_where_the_list_of_vms_can_t_be_read() {
+        let env = crate::testenv::Env::new("guards-unread-list");
+        let vms = two_on_one_disk(&env);
+        let list = crate::paths::registry_file();
+        std::fs::write(&list, b"[[vm]\n").unwrap();
+        for (r, what) in [
+            (running_on_disk(&vms[1]), "disk"),
+            (running_on_image(&vms[1]), "OpenCore image"),
+        ] {
+            let e = format!("{:#}", r.unwrap_err());
+            let said = format!(
+                "can't tell whether another VM runs on b's {what}: the list of VMs can't be read \
+                 (parse {}",
+                list.display()
+            );
+            assert!(e.starts_with(&said), "{e}");
+        }
+        std::fs::remove_file(&list).unwrap();
+        assert_eq!(running_on_disk(&vms[1]).unwrap(), None);
+        assert_eq!(running_on_image(&vms[1]).unwrap(), None);
+    }
+
+    /// A VM whose settings don't read holds the guards against two VMs on one disk or one
+    /// OpenCore image back while its pid file names a running QEMU, as its disk and image can't
+    /// be known; stopped, it holds nothing back.
+    #[test]
+    fn a_vm_whose_settings_don_t_read_holds_the_guards_back_only_while_it_runs() {
+        let env = crate::testenv::Env::new("guards-unread-vm");
+        let vms = two_on_one_disk(&env);
+        std::fs::write(vms[0].dir.join(crate::vm::CONFIG_FILE), b"name = \n").unwrap();
+        assert_eq!(running_on_disk(&vms[1]).unwrap(), None);
+        assert_eq!(running_on_image(&vms[1]).unwrap(), None);
+        let mut qemu = test_qemu(&vms[0].pidfile(), 30);
+        let found = [
+            (running_on_disk(&vms[1]), "disk"),
+            (running_on_image(&vms[1]), "OpenCore image"),
+        ];
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        for (r, what) in found {
+            let e = format!("{:#}", r.unwrap_err());
+            let said = format!(
+                "can't tell whether another VM runs on b's {what}: a runs (pid {}), and its \
+                 settings can't be read (",
+                qemu.id()
+            );
+            assert!(e.starts_with(&said), "{e}");
+        }
     }
 
     /// A stopped VM's state says why it stopped, as the last run in its QEMU log tells: the
