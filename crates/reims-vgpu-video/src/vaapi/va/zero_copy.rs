@@ -77,7 +77,9 @@
 //! frame fails as a malfunction, never declined to the CPU's copy, which
 //! would write the buffer too, and the import is kept until the GPU is done
 //! with each strip. The frame's pool is stalled with it
-//! (`super::surface`).
+//! (`super::surface`). For the same reason, a frame whose run into a strip
+//! fails to issue is declined only once the runs into the strips before it
+//! are done, or fails with them past the deadline.
 
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
@@ -668,8 +670,13 @@ impl GuestImport {
     /// One run from `source`'s region of `width` columns and the frame's
     /// rows at (`x`, `y`) into each strip, `between` once they are all
     /// issued, then a wait for their dma-bufs' fences and their syncs, until
-    /// `deadline`: then the frame is in the guest's pages. `between` is not
-    /// called where a run's issue fails.
+    /// `deadline`: then the frame is in the guest's pages. Where a run's issue
+    /// fails, `between` is not called and the runs issued before it are
+    /// waited for all the same, its error the answer once they are done, so
+    /// that a frame declined to the CPU's copy has no run of its in flight
+    /// (module docs). A run past the deadline answers [`Error::Stalled`]
+    /// whatever else failed; a wait's other error is the answer once every
+    /// run issued is waited for.
     fn run(
         &self,
         source: ffi::VASurfaceID,
@@ -682,66 +689,106 @@ impl GuestImport {
         let Some(shared) = &self.context else {
             return Err(Error::Unsupported("an import with no context".into()));
         };
-        let context = &shared.context;
         let _running = self.running.lock();
         let issue = shared.issue.lock();
+        let mut failed = None;
+        let mut issued = 0;
         for strip in &self.strips {
-            let (Some(top), Ok(rows)) = (
-                i16::try_from(strip.top)
-                    .ok()
-                    .and_then(|top| y.checked_add(top)),
-                u16::try_from(strip.rows),
-            ) else {
-                return Err(Error::Unsupported(
-                    "a strip past a video-processing region".into(),
-                ));
-            };
-            let from = vpp::VARectangle {
-                x,
-                y: top,
-                width,
-                height: rows,
-            };
-            let to = vpp::VARectangle {
-                x: 0,
-                y: 0,
-                width,
-                height: rows,
-            };
-            let mut params = vpp::VAProcPipelineParameterBuffer::zeroed();
-            params.surface = source;
-            params.surface_region = &from;
-            params.output_region = &to;
-            // The same standard and range both sides: a plain copy.
-            params.surface_color_standard = vpp::VAProcColorStandardBT709;
-            params.output_color_standard = vpp::VAProcColorStandardBT709;
-            let buffer = super::buffer::Buffer::with_value(
-                &self.display,
-                context.id,
-                vpp::VAProcPipelineParameterBufferType,
-                &params,
-            )?;
-            super::buffer::render_picture(&self.display, context.id, strip.surface, &[&[&buffer]])?;
+            let issued_now = self.issue(&shared.context, strip, source, (x, y), width);
+            #[cfg(test)]
+            tests::note(if issued_now.is_ok() {
+                "issued"
+            } else {
+                "refused"
+            });
+            if let Err(error) = issued_now {
+                failed = Some(error);
+                break;
+            }
+            issued += 1;
         }
         drop(issue);
-        between();
+        let issued = &self.strips[..issued];
+        if failed.is_none() {
+            between();
+        }
         // The runs' fences, waited for with no lock of the driver's held,
         // so that the display's other calls go on meanwhile (`fence.rs`).
         #[cfg(unix)]
         super::fence::wait_for_writes(
             &**self.display.runtime(),
             deadline,
-            (self.strips.iter()).map(|strip| strip.dma_buf.as_fd()),
+            (issued.iter()).map(|strip| strip.dma_buf.as_fd()),
         );
-        for strip in &self.strips {
-            wait::wait_for(
+        for strip in issued {
+            match wait::wait_for(
                 &self.display,
                 Work::Surface(strip.surface),
                 deadline,
                 "a write into a guest buffer in time",
-            )?;
+            ) {
+                Ok(()) => {}
+                Err(Error::Stalled(what)) => return Err(Error::Stalled(what)),
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
+            }
+            #[cfg(test)]
+            tests::note("waited");
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// The run into `strip` from `source`'s region of `width` columns at
+    /// (`x`, `y`) and the strip's rows, issued on `context`.
+    fn issue(
+        &self,
+        context: &Context,
+        strip: &Strip,
+        source: ffi::VASurfaceID,
+        (x, y): (i16, i16),
+        width: u16,
+    ) -> Result<(), Error> {
+        #[cfg(test)]
+        if let Some(error) = tests::refused_issue() {
+            return Err(error);
+        }
+        let (Some(top), Ok(rows)) = (
+            i16::try_from(strip.top)
+                .ok()
+                .and_then(|top| y.checked_add(top)),
+            u16::try_from(strip.rows),
+        ) else {
+            return Err(Error::Unsupported(
+                "a strip past a video-processing region".into(),
+            ));
+        };
+        let from = vpp::VARectangle {
+            x,
+            y: top,
+            width,
+            height: rows,
+        };
+        let to = vpp::VARectangle {
+            x: 0,
+            y: 0,
+            width,
+            height: rows,
+        };
+        let mut params = vpp::VAProcPipelineParameterBuffer::zeroed();
+        params.surface = source;
+        params.surface_region = &from;
+        params.output_region = &to;
+        // The same standard and range both sides: a plain copy.
+        params.surface_color_standard = vpp::VAProcColorStandardBT709;
+        params.output_color_standard = vpp::VAProcColorStandardBT709;
+        let buffer = super::buffer::Buffer::with_value(
+            &self.display,
+            context.id,
+            vpp::VAProcPipelineParameterBufferType,
+            &params,
+        )?;
+        super::buffer::render_picture(&self.display, context.id, strip.surface, &[&[&buffer]])
     }
 }
 
@@ -1067,7 +1114,32 @@ impl Strip {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
     use super::*;
+
+    thread_local! {
+        /// Set by a test: the issue of a strip's run, counted from 0 on its
+        /// thread ([`RAN`]'s), that is refused.
+        static REFUSED_ISSUE: Cell<Option<usize>> = const { Cell::new(None) };
+
+        /// What [`GuestImport::run`] did on a test's thread, in order: each
+        /// strip's run issued or refused, and each run waited for.
+        static RAN: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Notes `what` a run did, on this thread ([`RAN`]).
+    pub(super) fn note(what: &'static str) {
+        RAN.with_borrow_mut(|ran| ran.push(what));
+    }
+
+    /// The error of the issue about to be made, where it is the one this
+    /// thread's test refuses ([`REFUSED_ISSUE`]).
+    pub(super) fn refused_issue() -> Option<Error> {
+        let at = RAN.with_borrow(|ran| ran.iter().filter(|&&what| what != "waited").count());
+        (REFUSED_ISSUE.get() == Some(at))
+            .then(|| Error::Unsupported(format!("a test refused the issue of run {at}")))
+    }
 
     /// Strips cover the frame's rows once, top to bottom, each starting and
     /// ending on a chroma row, no more of them than asked for
@@ -1452,5 +1524,108 @@ mod tests {
         let again = import(&a);
         assert_eq!(contexts.held(), 2);
         check("an import on the size's new context", &again, &a);
+    }
+
+    /// A frame whose run into its second strip fails to issue is declined to
+    /// the CPU's copy only once the run into its first, issued before it, is
+    /// done ([`GuestImport::run`]): that run's wait comes before the decline,
+    /// which gives the issue's error, and the decode is not told done.
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "needs a VA-API driver that decodes H.264 at 4K, on its GPU: run on a VA-API host"]
+    fn a_run_that_fails_to_issue_is_declined_once_the_runs_before_it_are_done() {
+        use super::super::import_check::TrialMemory;
+        use super::super::teardown::{SIZE, Stream, display};
+        use crate::core::fourcc::FourCc;
+        use crate::core::surfaces::{PlaneLayout, SurfaceLayout};
+
+        let display = display();
+        let Some(stream) = Stream::new(&display) else {
+            return;
+        };
+        let mut decoder = stream.decoder(&display);
+        let mut frames = Vec::new();
+        for (id, sample) in stream.samples.iter().enumerate() {
+            frames = decoder
+                .decode(sample, u64::try_from(id).expect("an id"))
+                .expect("a decode");
+            if !frames.is_empty() {
+                break;
+            }
+        }
+        let frame = frames.first().expect("a decoded frame");
+        let format = frame.surface.format();
+        let import_write = display.writes_imports(format).expect("imports written");
+        // Rows of 3840 bytes, a multiple of every alignment a driver's imports
+        // take, and the chroma plane at a page, whole rows after the luma.
+        let pitch = SIZE.0 as usize;
+        let chroma_at = pitch * SIZE.1 as usize;
+        let plane = |offset: usize, w: u32, h: u32| PlaneLayout {
+            offset,
+            bytes_per_row: pitch,
+            width: w,
+            height: h,
+        };
+        let layout = SurfaceLayout {
+            pixel_format: FourCc::new(*b"420v"),
+            width: SIZE.0,
+            height: SIZE.1,
+            planes: vec![
+                plane(0, SIZE.0, SIZE.1),
+                plane(chroma_at, SIZE.0 / 2, SIZE.1 / 2),
+            ],
+            bytes_per_row: 0,
+        };
+        let size = (chroma_at + pitch * SIZE.1 as usize / 2).next_multiple_of(PAGE);
+        let memory = TrialMemory::new(size).expect("the target's memory");
+        let target = GuestTarget::new(&layout, &memory).expect("a target");
+        // The buffer's import in two strips, made before the write asks for it.
+        let imports = imports(&display);
+        let planes = ImportPlanes::from(&target);
+        let import = (imports.imports.get_or_make(
+            &memory.identity(),
+            Variant::of(&planes, format, SIZE),
+            || {
+                let contexts = Some(&imports.contexts);
+                GuestImport::new(
+                    &display,
+                    planes,
+                    format,
+                    SIZE,
+                    import_write,
+                    Some(2),
+                    contexts,
+                )
+            },
+            || "the buffer's mapping went".to_owned(),
+        ))
+        .expect("an import in two strips");
+        assert_eq!(import.strips.len(), 2, "strips");
+        let first = Work::Surface(import.strips[0].surface);
+        drop(import);
+        REFUSED_ISSUE.set(Some(1));
+        RAN.with_borrow_mut(Vec::clear);
+        let mut told = false;
+        let wrote = write(frame, &target, &imports, SIZE, &mut || told = true);
+        let done = first.ask_now(&display);
+        REFUSED_ISSUE.set(None);
+        match wrote.expect("an answer") {
+            DeviceWrite::Declined(why) => assert!(
+                why.contains("a test refused the issue of run 1"),
+                "declined: {why}"
+            ),
+            DeviceWrite::Written => panic!("written, its second strip's run refused"),
+        }
+        assert_eq!(
+            RAN.with_borrow(Vec::clone),
+            ["issued", "refused", "waited"],
+            "the first strip's run waited for before the decline"
+        );
+        assert_eq!(
+            done,
+            Some(ffi::VA_STATUS_SUCCESS),
+            "the first strip's run done at the decline"
+        );
+        assert!(!told, "the decode told done with a run refused");
     }
 }
