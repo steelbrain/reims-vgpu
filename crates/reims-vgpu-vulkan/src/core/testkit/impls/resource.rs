@@ -545,11 +545,11 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
             "newBufferWithLength:options:offset:",
             vec![Arg::U64(length), Arg::U64(options), Arg::U64(offset)],
             |w| {
-                let fits = offset.checked_add(length).is_some_and(|e| e <= size);
-                let contents = match base {
-                    Some(b) if fits => b.wrapping_add(offset),
-                    _ => HostPtr::NULL,
-                };
+                // A buffer past the heap's end is refused, nil, as the Vulkan platform refuses it.
+                if offset.checked_add(length).is_none_or(|end| end > size) {
+                    return None;
+                }
+                let contents = base.map_or(HostPtr::NULL, |b| b.wrapping_add(offset));
                 let b = new_buffer(
                     w,
                     length,

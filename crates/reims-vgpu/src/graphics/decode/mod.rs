@@ -5118,11 +5118,19 @@ impl<P: Platform> GraphicsDecoder<P> {
                         at: m.offset,
                         length: m.length,
                     }),
-                    (None, Some((at, _))) => Some(GuestBytes {
-                        ram: None,
-                        at: at + m.offset,
-                        length: m.length,
-                    }),
+                    // The guest's offset from the heap's block, summed checked: the platform
+                    // refuses a buffer past its heap's end before here, and the decoder does not
+                    // lean on that to keep the sum from overflowing.
+                    (None, Some((at, _))) => {
+                        let Some(at) = at.checked_add(m.offset) else {
+                            return Ok(Err(DecodeError::Refused));
+                        };
+                        Some(GuestBytes {
+                            ram: None,
+                            at,
+                            length: m.length,
+                        })
+                    }
                     (None, None) => None,
                 };
                 let entry = Entry::of(ObjHandle::Buffer(buffer))
