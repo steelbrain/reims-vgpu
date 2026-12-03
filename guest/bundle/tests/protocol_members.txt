@@ -35,7 +35,7 @@
 %gl-function Metal's own function of GL IR answers it, the same for every shader (measured: macOS 26.7.1, the Intel 630's device: the name __main, MTLPatchTypeNone, a control point count of 0, no vertex or stage input attributes, no function constants, no options)
 %gl-spi Metal's function of GL IR answers it, the same for both shaders asked (measured: macOS 26.7.1, the Intel 630's device, tools/gl_probe.m -s, the functions of a vertex and a fragment shader; each is a function of a library, _MTLFunctionInternal)
 %fnptr-spi the x86 Macs' answer is not measured: oracle_spi_members makes no function handle or visible function table, and no class of ours answers it
-%dylib-spi the x86 Macs' answer is not measured: oracle_spi_members makes no dynamic library, and no class of ours answers it
+%dylib-spi both x86 Macs' dynamic libraries answer it, from Metal's own base class, _MTLDynamicLibrary, not their drivers' (measured with respondsToSelector:, macOS 26.7.1, the AMD 5300M and the Intel 630, tools/oracle/oracle_spi_members.m ask, job m3-max-81768), and no class of ours answers it yet: what it answers there, and whether the device answers it, is not yet decided
 %spi-neither an SPI member neither the AMD 5300M's nor the Intel 630's objects of the kind answer (measured with respondsToSelector:, macOS 26.7.1, tools/oracle/oracle_spi_members.m), so a caller that sends it to an x86 Mac's object asks first
 %spi-differ an SPI member one of the AMD 5300M's and the Intel 630's objects of the kind answers and the other does not (measured with respondsToSelector:, macOS 26.7.1, tools/oracle/oracle_spi_members.m), so a caller that sends it to an x86 Mac's object asks first
 %cb-base Metal's base command buffer, _MTLCommandBuffer, and its IOAccel subclass, MTLIOAccelCommandBuffer (read from code: macOS 27.0.1's Metal on the M3 Max; src/RgfxCommandObjects.mm, MTLCommandBufferSPI); that the AMD 5300M's and the Intel 630's buffers answer from these classes, not from their own, is to be measured with oracle_spi_members' answering class
@@ -1568,8 +1568,8 @@ debugInstrumentationData pending %dylib-spi
 exportedFunctions pending %dylib-spi
 exportedVariables pending %dylib-spi
 formattedDescription: pending %dylib-spi
-globalConstantsBase pending %dylib-spi
-globalConstantsSize pending %dylib-spi
+globalConstantsBase absent %spi-neither
+globalConstantsSize absent %spi-neither
 importedLibraries pending %dylib-spi
 importedSymbols pending %dylib-spi
 libraryPath pending %dylib-spi
@@ -1578,8 +1578,8 @@ reflectionData pending %dylib-spi
 relocations pending %dylib-spi
 serializeToURL:options:error: pending %dylib-spi
 setDebugInstrumentationData: pending %dylib-spi
-setGlobalConstantsBase: pending %dylib-spi
-setGlobalConstantsSize: pending %dylib-spi
+setGlobalConstantsBase: absent %spi-neither (though 26.7.1's MTLDynamicLibrarySPI declares it required)
+setGlobalConstantsSize: absent %spi-neither (though 26.7.1's MTLDynamicLibrarySPI declares it required)
 setRelocations: pending %dylib-spi
 shaderValidationEnabled pending %dylib-spi
 [RgfxEvent]
