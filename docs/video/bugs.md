@@ -228,7 +228,19 @@ Bugs in drivers, libraries and tools that our code or our checks work around.
   repro in three forms (sets predicted in the header, named from the SPS, coded outright) is
   written (the upstream folder's 158) and not filed. Ours: nothing to fix within VA-API's
   fields. A guest's stream with such headers decodes wrong on a UVD card, every call
-  succeeding. x265 4.3 and kvazaar 2.3.2 write no such headers, since their SPSs carry no sets.
+  succeeding. x265 4.3 and kvazaar 2.3.2 write no such headers, since their SPSs carry no sets,
+  and neither does our own encoder (`codec::encode::hevc`: `num_short_term_ref_pic_sets` 0,
+  each slice header coding its own set outright).
+  - Over the real streams we hold, no header can predict its set. Those are the suite's 57
+    streams that `hevc-craft` did not write, and the 5 the arm64 guests' walks decode (the
+    `a64carry` carries). Together they hold 4,057 independent slice segments, 3,922 of whose
+    headers code their own set, every SPS carrying no sets (`hevc-info`'s `st-sets` 0;
+    m3-max-85321 and m3-max-85322, 2026-12-03). Our logs say nothing of a guest's other
+    streams' syntax.
+  - So no workaround is built. The form that could be ours rewrites each such slice header
+    with the same set coded outright, on every VA-API device, with `st_rps_bits` and the data
+    offset following. The first real stream that carries a predicted slice-header set is
+    the trigger for it.
 
 ## Untested, or tested by unit tests only
 
