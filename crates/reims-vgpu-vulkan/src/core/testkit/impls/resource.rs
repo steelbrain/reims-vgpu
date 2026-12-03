@@ -572,11 +572,19 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
         let desc = descriptor.desc();
         let parent = self.erase();
+        // Placed as the Vulkan platform places one (metal2vulkan-runtime's `HeapTexturePlace`):
+        // inside the heap, at a multiple of its alignment, all its bytes before the heap's end, by
+        // the fake's size and alignment (`heapTextureSizeAndAlignWithDescriptor:`); else nil.
+        let fit = super::device::heap_texture_fit(&desc);
+        let misplaced = self.heap(|m| {
+            let past = offset.checked_add(fit.size).is_none_or(|end| end > m.size);
+            offset >= m.size || past || !offset.is_multiple_of(fit.align)
+        });
         self.make(
             Policy::Caught,
             "newTextureWithDescriptor:offset:",
             vec![Arg::obj(descriptor), Arg::U64(offset)],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!misplaced).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 

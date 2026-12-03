@@ -8818,7 +8818,7 @@ fn a_create_the_platform_refuses_makes_nothing() {
     guest.send(&device, buffer_create(obj(3, 2)));
     guest.send(
         &device,
-        heap_texture_create(obj(3, 5), first + 2, obj(3, 9), 0x1000),
+        heap_texture_create(obj(3, 5), first + 2, obj(3, 9), 0x4000),
     );
     carried_out_of(&device, &mut guest, 3);
     assert_eq!(
@@ -8830,7 +8830,7 @@ fn a_create_the_platform_refuses_makes_nothing() {
     guest.send(&device, buffer_create(obj(3, 4)));
     guest.send(
         &device,
-        heap_texture_create(obj(3, 6), first + 3, obj(3, 9), 0x1000),
+        heap_texture_create(obj(3, 6), first + 3, obj(3, 9), 0x4000),
     );
     carried_out_of(&device, &mut guest, 3);
     assert_eq!(

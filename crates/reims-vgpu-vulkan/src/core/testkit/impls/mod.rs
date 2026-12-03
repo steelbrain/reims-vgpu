@@ -660,4 +660,47 @@ mod tests {
         assert_eq!(table.entries(), vec![None; 3]);
         assert_eq!(table.allocated_size(), 256 + 8 * 3);
     }
+
+    /// A texture placed in a heap is made where the Vulkan platform places one: at a multiple of
+    /// the fake's alignment, 16 KiB, with all its bytes inside the heap. One off the alignment,
+    /// past the heap's end, at an offset past it or whose end overflows is nil, as the platform
+    /// answers it, and its call is still sent
+    #[test]
+    fn a_heap_texture_off_its_alignment_or_past_its_heap_is_nil() {
+        use crate::core::platform::resource::Heap;
+        const SEL: &str = "newTextureWithDescriptor:offset:";
+        let p = FakePlatform::new();
+        let desc = HeapDesc {
+            size: 0x1_0000,
+            heap_type: 1,
+            options: vec![OptionSet::ResourceOptions(0)],
+            pinned_gpu_address: None,
+        };
+        let heap = p.device().new_heap(&desc).unwrap().heap.unwrap();
+        // 64 x 64 texels of 4 bytes: 16 KiB, one block of the fake's.
+        let td = p.texture_descriptor(&TextureDesc {
+            width: 64,
+            height: 64,
+            pixel_format: 80,
+            ..TextureDesc::default()
+        });
+        for offset in [0, 0x4000, 0xc000] {
+            assert!(
+                heap.new_texture(&td, offset).unwrap().is_some(),
+                "{offset:#x}"
+            );
+        }
+        let refused = [0x1000, 0x4004, 0x1_0000, 0x1_4000, u64::MAX - 0x3fff];
+        for offset in refused {
+            assert!(
+                heap.new_texture(&td, offset).unwrap().is_none(),
+                "{offset:#x}"
+            );
+        }
+        assert_eq!(
+            p.call_log().count(SEL),
+            3 + refused.len(),
+            "every make sent"
+        );
+    }
 }

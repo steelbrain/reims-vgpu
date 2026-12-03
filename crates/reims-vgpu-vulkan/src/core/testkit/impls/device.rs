@@ -217,17 +217,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         desc: &<FakePlatform as Platform>::TextureDescriptor,
     ) -> RaiseResult<SizeAndAlign> {
         let t = desc.desc();
-        let bytes = [t.height, t.depth, t.array_length, t.sample_count, 4]
-            .iter()
-            .fold(t.width, |a, b| a.wrapping_mul(*b));
         self.thr(
             Policy::Caught,
             "heapTextureSizeAndAlignWithDescriptor:",
             vec![Arg::obj(desc)],
-            || SizeAndAlign {
-                size: num::align_up_wrapping(bytes, 0x4000),
-                align: 0x4000,
-            },
+            || heap_texture_fit(&t),
         )
     }
 
@@ -1189,6 +1183,19 @@ pub const FAKE_OWN_MEMORY: u64 = 0xcf5c_2c000;
 /// The fake device's memory heaps, summed ([`GpuDevice::memory_heaps_total`]): 24 GiB less
 /// 1 MiB, off the pool's 2 MiB granule, so the pool's range is seen rounded up.
 pub const FAKE_MEMORY_HEAPS: u64 = (24 << 30) - (1 << 20);
+
+/// The fake's size and alignment of a texture of `t` placed in a heap
+/// (`heapTextureSizeAndAlignWithDescriptor:`): 4 bytes a texel of each sample, slice and plane
+/// of its depth, in blocks of 16 KiB, at a 16 KiB alignment.
+pub(super) fn heap_texture_fit(t: &super::super::objects::TexDesc) -> SizeAndAlign {
+    let bytes = [t.height, t.depth, t.array_length, t.sample_count, 4]
+        .iter()
+        .fold(t.width, |a, b| a.wrapping_mul(*b));
+    SizeAndAlign {
+        size: num::align_up_wrapping(bytes, 0x4000),
+        align: 0x4000,
+    }
+}
 
 /// The fake device's alignment of a linear BGRA8 image's rows ([`GpuDevice::linear_row_alignment`]):
 /// 256 bytes, as the Vulkan platform's runtime answers on Mesa's RADV, apart from Metal's 16.
