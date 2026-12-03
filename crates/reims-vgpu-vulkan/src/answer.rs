@@ -226,6 +226,8 @@ pub fn out_of_host_memory_count() -> u64 {
 /// as its video's GPU work ends at a second wait that failed, a session's staging
 /// (`video-staging-ended`), a VideoToolbox decoder's 4:4:4 writes (`video-nvdec-gathers-ended`,
 /// `video-xyuv-gathers-ended`) or a VA-API decode session's GPU copies (`video-gpu-copies-ended`),
+/// and as its NVDEC decodes copy by the CPU a picture whose plane ran past what CUDA's
+/// registration of its memory pinned (`video-pictures-past-registration`),
 /// and as its decoder counts where a decode op's picture lands in a device cache made for the
 /// host's video, and why (`video-landing-surface-*`, `video-landing-buffer-*`: `reims-vgpu`'s
 /// `surface_cache::exported`, "The landing record"), and as its NVENC encodes upload a frame whose

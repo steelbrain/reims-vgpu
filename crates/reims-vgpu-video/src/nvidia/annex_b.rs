@@ -374,6 +374,34 @@ pub struct MemoryPlane<'a> {
     pub rows: u32,
 }
 
+/// Why a picture was not written into memory by the GPU's copies
+/// ([`AnnexBPicture::write_into`]).
+#[derive(Debug)]
+pub struct Unwritten {
+    /// Why, for the log.
+    pub why: String,
+    /// A plane ran past the bytes the registration kept for its memory's
+    /// identity pinned: a registration of an earlier mapping of that
+    /// identity, of another length. Refused before any copy, which would
+    /// have reached pages CUDA did not pin, so nothing was written.
+    pub past_registration: bool,
+}
+
+impl From<String> for Unwritten {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            past_registration: false,
+        }
+    }
+}
+
+impl std::fmt::Display for Unwritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
 /// A plane of the GPU's own memory a picture is written into by a copy within the GPU
 /// ([`AnnexBPicture::write_into_device`]): `rows` rows of `row_bytes`, `bytes_per_row` apart,
 /// from `offset` into `buffer`.
@@ -572,8 +600,9 @@ impl AnnexBPicture {
     /// done by its deadline, which keeps `hold` and the registrations until
     /// the GPU is done. The inner `Err` says why the
     /// memory could not be written so: a view CUDA does not register, a
-    /// plane past its memory, or a copy that failed, after which the planes
-    /// may hold part of the picture.
+    /// plane past its memory or past what its registration pinned
+    /// ([`Unwritten::past_registration`]), both before any copy, or a copy
+    /// that failed, after which the planes may hold part of the picture.
     ///
     /// # Safety
     ///
@@ -586,9 +615,9 @@ impl AnnexBPicture {
         luma: MemoryPlane<'_>,
         chroma: MemoryPlane<'_>,
         hold: Box<dyn Any + Send>,
-    ) -> Result<Result<(), String>, Error> {
+    ) -> Result<Result<(), Unwritten>, Error> {
         if let Some(why) = self.refuse_two_planes() {
-            return Ok(Err(why));
+            return Ok(Err(why.into()));
         }
         let gpu = self.picture.gpu();
         let mut written: Vec<Box<dyn Any + Send>> = vec![hold];
@@ -596,7 +625,7 @@ impl AnnexBPicture {
         for plane in [luma, chroma] {
             let registration = match crate::nvidia::zero_copy::registered(gpu, plane.memory) {
                 Ok(registration) => registration,
-                Err(why) => return Ok(Err(why)),
+                Err(why) => return Ok(Err(why.into())),
             };
             let place = (
                 plane.offset,
@@ -606,11 +635,25 @@ impl AnnexBPicture {
             );
             let end = match plane_end(place, plane.memory.length()) {
                 Ok(end) => end,
-                Err(why) => return Ok(Err(why)),
+                Err(why) => return Ok(Err(why.into())),
             };
+            // The registration is the one kept for the memory's identity,
+            // made for the mapping of that identity it first met: a plane
+            // past what it pinned is never copied.
+            let pinned = registration.pinned();
+            if end > pinned {
+                return Ok(Err(Unwritten {
+                    why: format!(
+                        "the registration kept for a plane's memory pinned {pinned} bytes, and \
+                         the plane runs to {end}"
+                    ),
+                    past_registration: true,
+                }));
+            }
             destinations.push(Destination {
-                // SAFETY: the offset is inside the memory (just checked),
-                // which lies inside the registered view from its first byte.
+                // SAFETY: the plane's rows are inside the memory and inside
+                // the bytes its registration pinned from its first byte (both
+                // just checked).
                 at: Memory::Host(unsafe { registration.first().as_ptr().add(plane.offset) }),
                 len: end - plane.offset,
                 bytes_per_row: plane.bytes_per_row,
@@ -634,7 +677,7 @@ impl AnnexBPicture {
         };
         match copied {
             Ok(Ok(())) => Ok(Ok(())),
-            Ok(Err(error)) => Ok(Err(format!("the GPU's copy failed: {error}"))),
+            Ok(Err(error)) => Ok(Err(format!("the GPU's copy failed: {error}").into())),
             Err(error) => Err(self.failures.noted(error)),
         }
     }

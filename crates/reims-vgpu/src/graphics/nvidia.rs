@@ -123,7 +123,7 @@ use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::nvidia::{
     AnnexBCodec, AnnexBDecoder, AnnexBPicture, ChromaFormat, DecodeCapabilities, DevicePlane,
     EncodeProfileSupport, Gpu, GpuSelector, ImportedBuffer, MemoryPlane, NvdecCodec, ReadPlane,
-    SurfaceFormat, decode_capabilities, encode_profiles,
+    SurfaceFormat, Unwritten, decode_capabilities, encode_profiles,
 };
 use reims_vgpu_video::paravirt::{Encoder, EncoderConfig, Stream};
 use reims_vgpu_vulkan::core::platform::Handle as _;
@@ -180,6 +180,14 @@ const SCRATCH_PITCH: u64 = 256;
 /// pictures copied by the CPU. A failure path: counted, its first logged (docs/conventions.md,
 /// "Each degradation is logged once per boot, then counted").
 pub(crate) const GATHERS_ENDED_CODE: &str = "video-nvdec-gathers-ended";
+
+/// The code of a picture whose plane ran past the bytes CUDA's registration kept for its memory's
+/// identity pinned (`Unwritten::past_registration`): a registration of an earlier mapping of the
+/// identity, of another length, which the GPU's copy would have written past. Never written by
+/// the GPU, the picture is copied by the CPU. A guard (the device's reset ends the identities of
+/// the region's blocks, whose offsets the kext grants afresh): counted, its first logged
+/// (docs/conventions.md, "Each degradation is logged once per boot, then counted").
+pub(crate) const PAST_REGISTRATION_CODE: &str = "video-pictures-past-registration";
 
 /// The video of each platform device, by its registry ID, while one lives: an `NvidiaVideo` of
 /// the device's platform.
@@ -1083,8 +1091,8 @@ impl<P: Platform> NvdecPicture<P> {
         let written = unsafe { (self.picture).write_into(size, luma_plane, chroma_plane, hold) };
         match written? {
             Ok(()) => Ok(true),
-            Err(why) => {
-                self.decline(&why);
+            Err(unwritten) => {
+                self.decline(&unwritten_why(unwritten));
                 Ok(false)
             }
         }
@@ -1201,6 +1209,21 @@ fn gathers_ended(why: &str) {
          4:4:4 pictures are copied by the CPU from now on ({GATHERS_ENDED_CODE}; the rest are \
          counted): {why}"
     );
+}
+
+/// Why `unwritten` left a picture to the CPU's copy, counted as [`PAST_REGISTRATION_CODE`] where a
+/// plane ran past its registration, the first such logged, the rest at debug (docs/conventions.md).
+fn unwritten_why(unwritten: Unwritten) -> String {
+    if unwritten.past_registration {
+        reims_vgpu_vulkan::answer::count_kind(PAST_REGISTRATION_CODE);
+        log::warn!(
+            kind = PAST_REGISTRATION_CODE;
+            "hardware video: {NAME}: a picture copied by the CPU, not by the GPU past what CUDA \
+             pinned ({PAST_REGISTRATION_CODE}; the rest are counted): {}",
+            unwritten.why
+        );
+    }
+    unwritten.why
 }
 
 impl<P: Platform> Gathers<P> {
@@ -1366,7 +1389,8 @@ impl<P: Platform> NvGuestDecoder<P> {
             // inside its memory), which the guest's kext holds lent, its pages wired, until the
             // host's `rels`, sent once this returns, and which nothing of the host's writes
             // meanwhile; the registration the write keeps holds the view of its pages mapped.
-            unsafe { picture.write_into(size, luma, chroma, Box::new(())) }.map_err(video_error)?
+            let written = unsafe { picture.write_into(size, luma, chroma, Box::new(())) };
+            written.map_err(video_error)?.map_err(unwritten_why)
         };
         match written {
             Ok(()) => return Ok(true),

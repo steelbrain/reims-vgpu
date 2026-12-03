@@ -42,7 +42,7 @@ mod zero_copy;
 
 pub use annex_b::{
     AnnexBCodec, AnnexBDecoder, AnnexBPicture, Bitstreams, DevicePlane, MemoryPlane, ReadBack,
-    ReadPlane,
+    ReadPlane, Unwritten,
 };
 pub use cuda::{DeviceInfo, Gpu, GpuSelector};
 pub use dl::LoadError;

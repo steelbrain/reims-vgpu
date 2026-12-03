@@ -303,6 +303,11 @@ repeats the ones code cites.
     `video-gpu-copies-ended`, a VA-API decode session whose GPU copies of
     its pictures from a scratch into their device caches ended at a second
     copy whose wait failed, its later pictures copied by the CPU), its
+    NVDEC decodes' (`video-pictures-past-registration`, a picture whose
+    plane ran past the bytes CUDA's registration kept for its memory's
+    identity pinned, a registration of an earlier mapping of another
+    length: never written by the GPU, copied by the CPU; a guard, since the
+    device's reset ends the identities of the region's blocks), its
     VA-API encodes'
     (`video-encode-quality-level-adjusted`, a session whose driver refused
     the quality level asked and coded at the nearest it takes, or at its

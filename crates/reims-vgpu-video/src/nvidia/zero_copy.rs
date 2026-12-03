@@ -12,7 +12,9 @@
 //! registered it. The first decoders made make the process's, on their
 //! runtime, whose thread drops a registration once its mapping goes. It is
 //! unregistered when the mapping goes, before the hold that keeps the view
-//! mapped is dropped.
+//! mapped is dropped. A write through a kept registration is refused where
+//! a plane runs past the bytes it pinned ([`Registration::pinned`]), which a
+//! memory of the identity longer than the mapping registered reaches.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -96,6 +98,13 @@ impl Registration {
     pub(crate) fn first(&self) -> NonNull<u8> {
         // SAFETY: the offset is inside the view (checked at registration).
         unsafe { self.view.first.add(self.view.offset) }
+    }
+
+    /// The bytes registered from [`Self::first`] on: the view's, past its
+    /// offset. A memory of the same identity met later may be longer (a
+    /// mapping of another length), and its bytes past these are not pinned.
+    pub(crate) fn pinned(&self) -> usize {
+        self.view.size - self.view.offset
     }
 }
 

@@ -97,6 +97,35 @@ impl DeviceMemory for PagesMemory {
     }
 }
 
+/// A mapping of the pages, `len` bytes from their first, under an identity
+/// the test chooses: two of one identity and two lengths are a region's
+/// block granted afresh, of another size, where the old block's life was
+/// kept.
+struct Span {
+    identity: MemoryIdentity,
+    pages: Arc<Pages>,
+    len: usize,
+}
+
+impl DeviceMemory for Span {
+    fn identity(&self) -> MemoryIdentity {
+        self.identity.clone()
+    }
+
+    fn length(&self) -> usize {
+        self.len
+    }
+
+    fn host_view(&self) -> Result<HostView, SurfaceError> {
+        Ok(HostView {
+            first: self.pages.first,
+            size: self.len,
+            offset: 0,
+            hold: Box::new(Arc::clone(&self.pages)),
+        })
+    }
+}
+
 /// Each picture of NVENC's H.264 and HEVC at 1080p, its access units with
 /// the parameter sets before each IDR picture, reaches NVDEC in place, and
 /// lands by the GPU in registered memory at a pitch of its own, its rows
@@ -191,6 +220,86 @@ fn access_units_decode_in_place_and_land_by_the_gpu_as_they_read_back() {
             "{codec:?}"
         );
     }
+}
+
+/// A plane past the bytes the registration kept for its memory's identity
+/// pinned is never copied: a picture written into a mapping longer than the
+/// one its identity was registered for, its chroma past the registered
+/// pages, is refused before any copy ([`Unwritten::past_registration`]),
+/// and every byte of the pages is as it was.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_plane_past_its_registration_is_never_copied() {
+    let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
+    let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
+    let (width, height, pitch) = (1920u32, 1080u32, 2048usize);
+    let rows = usize::try_from(height).expect("rows");
+    let chroma_at = (pitch * rows).next_multiple_of(PAGE);
+    let len = (chroma_at + pitch * rows / 2).next_multiple_of(PAGE);
+    let params = EncodeParams {
+        width,
+        height,
+        b_frames: 0,
+        ..params(EncodeProfile::H264High)
+    };
+    let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params).expect("an NVENC session");
+    let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::H264, &runtime);
+    decoder
+        .parameter_sets(encoder.sequence_parameters())
+        .expect("the parameter sets");
+    let life = MemoryLife::new();
+    let pages = Pages::new(len);
+    let span = |bytes| Span {
+        identity: life.identity(),
+        pages: Arc::clone(&pages),
+        len: bytes,
+    };
+    // The identity's registration, kept: of the luma's pages alone.
+    let (first, grown) = (span(chroma_at), span(len));
+    let kept = crate::nvidia::zero_copy::registered(&gpu, &first);
+    assert_eq!(kept.expect("a registration").pinned(), chroma_at);
+    let (luma, chroma, row) = noise(&params, 0);
+    let packets = encoder
+        .encode(&RawFrame {
+            luma: (&luma, row),
+            chroma: (&chroma, row),
+            index: 0,
+            force_idr: true,
+        })
+        .expect("a frame NVENC takes");
+    let mut pictures = 0;
+    for packet in packets {
+        let packet = packet.expect("a packet");
+        let picture = (decoder.decode(&packet.data))
+            .expect("a decode")
+            .expect("a picture");
+        pages.fill(UNTOUCHED);
+        let plane = |offset, rows| MemoryPlane {
+            memory: &grown,
+            offset,
+            bytes_per_row: pitch,
+            row_bytes: 1920,
+            rows,
+        };
+        // SAFETY: the planes lie apart in the test's memory, which nothing
+        // else writes until the call returns.
+        let written = unsafe {
+            picture.write_into(
+                (width, height),
+                plane(0, height),
+                plane(chroma_at, height / 2),
+                Box::new(()),
+            )
+        };
+        let unwritten = written.expect("the decode").expect_err("a refusal");
+        assert!(unwritten.past_registration, "{unwritten}");
+        assert!(
+            pages.bytes().iter().all(|&b| b == UNTOUCHED),
+            "every byte as it was"
+        );
+        pictures += 1;
+    }
+    assert_eq!(pictures, 1);
 }
 
 /// An H.264 and an HEVC stream of NVENC's started at a P picture, as a session started or a seek
