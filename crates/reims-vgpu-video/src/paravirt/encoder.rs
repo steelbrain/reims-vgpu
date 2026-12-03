@@ -31,8 +31,9 @@
 //! - **`efrm`** encodes one frame: its one lent surface (with any other number there is no
 //!   reply), its times and its frame properties (`EncoderForceKeyframe`). The frame waits until
 //!   it is both encoded and emitted, then its surface goes (`rels`); a frame that does not
-//!   encode goes at once. The reply carries the encode's status and info flags 0. With no
-//!   encoder it answers `kVTInvalidSessionErr`.
+//!   encode goes at once, and so does a waiting frame's surface where a frame of its number
+//!   comes. The reply carries the encode's status and info flags 0. With no encoder it answers
+//!   `kVTInvalidSessionErr`.
 //! - **Emission**: each sample the encoder gives goes to the guest in `Eemt` (waited for
 //!   [`EMIT_REPLY_WAIT`]) with the frame's UUID, as a sample buffer of one sample: its data, the
 //!   frame's own times and the decode time, the sync attachments, and the stream's format
@@ -247,6 +248,8 @@ struct Worker {
     /// The format the guest's source buffers were last asked in (`Epba`), while the open encoder
     /// has taken no frame; `None` from its first frame on (the module doc).
     asked: Option<InputFormat>,
+    /// The frames waiting to be both encoded and emitted, by the guest's frame number, each
+    /// holding the surface it lent.
     pending: BTreeMap<i64, Pending>,
     /// The last [`TIMES_KEPT`] frames' presentation times, in ticks and as the guest gave them.
     times: VecDeque<(i64, MediaTime)>,
@@ -579,7 +582,7 @@ impl Worker {
             Some(encoder) => encoder.encode(&*surface, &source),
             None => Err(status::INVALID_SESSION),
         };
-        self.pending.insert(
+        let replaced = self.pending.insert(
             frame,
             Pending {
                 uuid,
@@ -590,6 +593,11 @@ impl Worker {
                 emitted: false,
             },
         );
+        // A frame of a waiting frame's number takes its place: the one waiting gives back its
+        // surface, which nothing else would.
+        if let Some(replaced) = replaced {
+            self.shared.let_go(&[replaced.surface]);
+        }
         let status = match encoded {
             Ok(coded) => {
                 for coded in coded {

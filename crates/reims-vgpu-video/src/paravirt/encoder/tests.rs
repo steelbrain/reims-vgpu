@@ -657,6 +657,28 @@ fn an_invalidate_lets_go_of_the_frames_the_encoder_holds() {
     assert_eq!(status_of(&reply), Some(0));
 }
 
+/// A frame of the number of one the encoder holds takes its place: the one held gives back its
+/// surface at once, and the new one's goes with the rest at the invalidate.
+#[test]
+fn a_frame_of_a_held_frames_number_gives_back_the_held_ones_surface() {
+    let guest = Guest::new(Mode::Hold, Ok(()));
+    guest.started(64, 48);
+    guest.frame(0, 30, None);
+    guest.next_of(b"efrm");
+    guest.frame(0, 31, None);
+    assert_eq!(
+        guest.next_release(),
+        vec![30],
+        "the held frame's surface goes back"
+    );
+    let (_, reply) = guest.next_of(b"efrm");
+    assert_eq!(status_of(&reply), Some(0));
+    guest.request(b"einv", 9, Vec::new(), |_| {});
+    assert_eq!(guest.next_release(), vec![31]);
+    guest.next_of(b"einv");
+    assert!(guest.quiet());
+}
+
 #[test]
 fn a_set_reaches_the_running_encoder_and_a_refused_one_is_undone() {
     let guest = Guest::new(Mode::AtOnce(0), Err(status::PARAMETER));
