@@ -7,7 +7,7 @@
 // The device answers the x86 Macs' profile, which the guest's Metal knows, on every host. Under
 // macOS 26.7.1 both of the oracle's GPUs answer 10002 (the Radeon Pro 5300M and the UHD 630;
 // measured, docs/graphics-kext/dgpu-oracle.md, Q11), and under macOS 12 both of their drivers
-// answer 10001 (AMDRadeonX6000's and AppleIntelKBLGraphics'; read from 12.7.6's drivers), which
+// answer 10001 (AMDRadeonX6000's and AppleIntelKBLGraphics' on 12.7.6), which
 // 12's Metal has limits for (it has none for the M3 Max's 10: 12.7.6's WindowServer ends at
 // device creation under it). macOS 11's Metal is taken to be 12's here: its boots stop in the
 // kernel before WindowServer (Graft's to fix).

@@ -176,8 +176,8 @@ typedef struct {
 #endif
 
 /// The function a pipeline of OpenCL mode is made of, which the GL renderer asks of each kernel
-/// of an OpenCL program it builds (GLDComputeProgramRec::createKernel, with 32 bytes of plugin data
-/// and bitcodeType 2; read from its code, measured: macOS 26.7.1). Metal answers a new function of
+/// of an OpenCL program it builds (with 32 bytes of plugin data
+/// and bitcodeType 2; measured: macOS 26.7.1). Metal answers a new function of
 /// the same name and stage holding the plugin data, and Metal links the kernel for OpenCL mode as
 /// it makes the pipeline. Ours is a new function of the same entry point, with the plugin return
 /// data Metal's has (RgfxGLPluginReturnData, RgfxClMode.hpp); the host links the kernel

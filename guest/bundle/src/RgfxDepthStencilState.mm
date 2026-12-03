@@ -87,8 +87,8 @@ bool faceReadsStencil(MTLStencilDescriptor *s)
 	return state;
 }
 
-// The GL renderer's queries of the state it binds (GLDContextRec::updateRenderDepthStencil sends
-// them unguarded, read from its code). The AMD 5300M's states (GFX10_MtlDepthStencilState) and
+// The GL renderer's queries of the state it binds (it sends
+// them unguarded). The AMD 5300M's states (GFX10_MtlDepthStencilState) and
 // the Intel 630's (MTLIGDepthStencilState) answer YES to each for every descriptor asked: the
 // default one, depth tests with and without writes, stencil tests, stencil replaces, and a
 // replace with a write mask of 0 (measured: macOS 26.7.1). So does this, but on an Apple GPU
@@ -137,7 +137,7 @@ bool faceReadsStencil(MTLStencilDescriptor *s)
 }
 
 // Nor an index or an identifier: Metal's base state raises an unrecognized selector for each (it
-// sends itself doesNotRecognizeSelector:; read from code, _MTLDepthStencilState, macOS 27.0.1),
+// sends itself doesNotRecognizeSelector:; _MTLDepthStencilState, macOS 27.0.1),
 // which ends the process on both x86 Macs (measured: macOS 26.7.1, oracle_spi_members answers) and
 // on the M3 Max, whose state answers respondsToSelector: YES too (measured: macOS 27.0.1,
 // oracle_bundle Apple ds.resourceIndex and ds.uniqueIdentifier), and so does this, on every guest.

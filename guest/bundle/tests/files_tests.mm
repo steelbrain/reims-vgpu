@@ -51,7 +51,7 @@ namespace {
 const char *g_self = nullptr;
 
 // The file system calls of the SDK's sys/syscall.h that the WebContent profile of some release
-// leaves out, read from the guests' own profiles (com.apple.WebProcess.sb) on macOS 11.7.11,
+// leaves out (com.apple.WebProcess.sb) on macOS 11.7.11,
 // 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2 (x86-64) and 27.0.1 (arm64). A call a profile allows
 // only outside Lockdown Mode, or only where it leaves IOKit open to the process, counts as
 // allowed: WebGL runs on the device only where IOKit is open. Every one of them kills the process

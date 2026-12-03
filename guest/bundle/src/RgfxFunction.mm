@@ -349,8 +349,8 @@ bool isRendererPluginData(NSData *data)
 }
 
 // The MTLFunction SPI reflectionWithOptions:, which the system's GL renderer sends each kernel of
-// an OpenCL program it builds (gldBuildComputeProgram, with options 3, reading the arguments'
-// access, type, dataTypeDescription's isConstantBuffer and bufferDataSize; read from its code):
+// an OpenCL program it builds (with options 3, reading the arguments'
+// access, type, dataTypeDescription's isConstantBuffer and bufferDataSize):
 // the function's arguments, as a pipeline's reflection of it lists them, in Metal's
 // MTLFunctionReflectionInternal (RgfxFunctionReflectionOf). Metal's answers one for options 0, 1
 // and 3 alike (measured: macOS 26.7.1, the AMD 5300M and the Intel 630), whose contents for 0 and
@@ -604,7 +604,7 @@ bool isRendererPluginData(NSData *data)
 }
 
 // Metal's base function ends the process here, a failure Metal reports ("Driver needs to override
-// this"; read from code, _MTLFunction, macOS 27.0.1), which neither x86 Mac's function overrides:
+// this"; _MTLFunction, macOS 27.0.1), which neither x86 Mac's function overrides:
 // a fresh one of the AMD 5300M's and of the Intel 630's ends the process at it (measured, macOS
 // 26.7.1, oracle_spi_members answers). So does this.
 - (id)functionHandle

@@ -8,8 +8,8 @@
  * fails: for HEVC the frame's callback then carries kVTVideoDecoderMalfunctionErr (-12911), and
  * so does every frame of the session after it. It takes every query of a decode for its
  * completion: it reads neither the command's status nor its error word, and delivers the
- * surface as a decoded frame whatever the query answers (read from AppleGVA's code on macOS
- * 26.7.1, 2026-11-08). A result in the query's fields, a failed call, status 3 and status 0 each
+ * surface as a decoded frame whatever the query answers (macOS
+ * 26.7.1). A result in the query's fields, a failed call, status 3 and status 0 each
  * deliver the frame (measured on the guest with the RTX 5080 host, 2026-11-03). So the schedule
  * of an HEVC decode waits for the host's verdict on its picture (waitsForHost), and fails where
  * the host failed it: VideoToolbox reports the error from that picture on, and no frame of a
@@ -21,7 +21,7 @@
  * 5, 0xe00002bc or 0xffffffff); a failed query call: every frame reaches VideoToolbox as decoded,
  * and a picture whose schedule failed is never decoded (measured on the guest with the RTX 5080
  * host, 2026-11-07, every picture failed on the host). Its pipelines schedule their commands one
- * at a time and keep no decode's result (read from AppleGVA's code on macOS 26.7.1). So an H.264
+ * at a time and keep no decode's result (macOS 26.7.1). So an H.264
  * schedule does not wait for the host, as waiting would only cost: its frames reach the guest as
  * decoded, as AppleGVA leaves no way to say otherwise.
  *

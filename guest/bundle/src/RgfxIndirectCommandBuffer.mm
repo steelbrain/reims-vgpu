@@ -328,8 +328,8 @@ NSRange RgfxIcbClamp(id icb, NSRange range)
 	return rid;
 }
 
-// Metal's IOAccel buffer answers gpuResourceID and gpuHandle with resourceIndex (read from code,
-// MTLIOAccelIndirectCommandBuffer, macOS 27.0.1), and both x86 Macs' fresh buffer answers one
+// Metal's IOAccel buffer answers gpuResourceID and gpuHandle with resourceIndex
+// (MTLIOAccelIndirectCommandBuffer, macOS 27.0.1), and both x86 Macs' fresh buffer answers one
 // value as its handle, its resource index and its identifier (measured: macOS 26.7.1,
 // oracle_spi_members answers): each is the id the host numbered the buffer by.
 - (uint64_t)resourceIndex
@@ -356,7 +356,7 @@ NSRange RgfxIcbClamp(id icb, NSRange range)
 }
 
 // Metal's IOAccel buffer answers a pointer to its driver's header of the buffer and the header's
-// size (read from code, MTLIOAccelIndirectCommandBuffer, macOS 27.0.1): the buffer's commands live
+// size (MTLIOAccelIndirectCommandBuffer, macOS 27.0.1): the buffer's commands live
 // on the host, which keeps no such header in the guest, so these answer none, of size 0.
 - (void)getHeader:(void **)header headerSize:(uint64_t *)headerSize
 {
@@ -847,7 +847,7 @@ RGFX_LOG_UNRECOGNIZED
 }
 
 // --- Metal's indirect render command SPI that its base command raises an unrecognized selector
-// for (it sends itself doesNotRecognizeSelector:; read from code, _MTLIndirectRenderCommand, macOS
+// for (it sends itself doesNotRecognizeSelector:; _MTLIndirectRenderCommand, macOS
 // 27.0.1), which neither x86 Mac's command overrides, and the mesh ones, whose draws no command
 // here makes: so do these -------------------------------------------------------------------
 

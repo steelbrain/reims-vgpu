@@ -989,7 +989,7 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 // --- MTLRenderPipelineStateSPI -------------------------------------------------------------
 // The members of Metal's render-pipeline SPI that the AMD 5300M's and the Intel 630's pipelines
 // both answer (measured with respondsToSelector:, macOS 26.7.1, tools/oracle/oracle_spi_members.m),
-// each as Metal's base pipeline, _MTLRenderPipelineState, answers it (read from code, macOS
+// each as Metal's base pipeline, _MTLRenderPipelineState, answers it (macOS
 // 27.0.1), and as a fresh pipeline of both x86 Macs answers those that take no argument (measured:
 // macOS 26.7.1, tools/oracle/oracle_spi_members.m answers).
 

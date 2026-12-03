@@ -802,7 +802,7 @@ static BOOL rgfxAnyHolds(NSArray *archives, const RgfxArchiveEntry &entry)
 // The members of Metal's binary-archive SPI that the AMD 5300M's and the Intel 630's archives both
 // answer (measured with respondsToSelector:, macOS 26.7.1, tools/oracle/oracle_spi_members.m):
 // both are Metal's own archive, _MTLBinaryArchive (measured: their class), whose members these
-// follow where the archive's entries allow (read from code, _MTLBinaryArchive, macOS 27.0.1).
+// follow where the archive's entries allow (_MTLBinaryArchive, macOS 27.0.1).
 
 // The description Metal's archive gives: the object's own description, then its label and its
 // count of entries, each on a line of its own, indented by `indent` + 4 spaces (measured: both x86

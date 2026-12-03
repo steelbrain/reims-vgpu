@@ -601,14 +601,14 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 // --- MTLHeapSPI ----------------------------------------------------------------------
 
 // The heap's memory pool: 0, as Metal's base heap answers, which neither x86 Mac's heap overrides
-// (read from code; measured on the AMD 5300M and the Intel 630, %spi-answers).
+// (measured on the AMD 5300M and the Intel 630, %spi-answers).
 - (uint64_t)memoryPoolId
 {
 	return 0;
 }
 
 // Metal's base heap raises an unrecognized selector here, sending itself
-// doesNotRecognizeSelector:, and neither x86 Mac's heap overrides it (read from code).
+// doesNotRecognizeSelector:, and neither x86 Mac's heap overrides it.
 - (BOOL)detachBacking
 {
 	[self doesNotRecognizeSelector:_cmd];
@@ -621,8 +621,8 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 	return NO;
 }
 
-// The description Metal's base heap gives, which neither x86 Mac's heap overrides (read from
-// code): the object's own description, then each field on a line of its own, indented by
+// The description Metal's base heap gives, which neither x86 Mac's heap overrides:
+// the object's own description, then each field on a line of its own, indented by
 // `indent` + 4 spaces. The hazard tracking mode and the options are worded by Metal's own
 // MTLHazardTrackingModeString and MTLResourceOptionsString, where the guest's Metal has them, and
 // given as numbers where it does not.

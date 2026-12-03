@@ -1699,7 +1699,7 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
 // tools/oracle/oracle_archtype.m on the AMD 5300M, the Intel 630 and the M3 Max,
 // docs/graphics-kext/dgpu-oracle.md Q42). nil, which the IOGPU base answered, is outside that:
 // Metal's loader ends the process at it (+[MTLLoader sliceIDForDevice:legacyDriverVersion:
-// airntDriverVersion:], read from macOS 27's Metal), and MTLAssetUpgraderD, which asks Metal's
+// airntDriverVersion:], macOS 27), and MTLAssetUpgraderD, which asks Metal's
 // archive reader about every .metallib of an app it is told of for every device, ended with
 // SIGABRT at each app installed in the guest. Each Mac's answer names its own compiler's
 // target, so the device's names its own:

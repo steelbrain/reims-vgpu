@@ -125,7 +125,7 @@ static_assert(offsetof(Pps, second_chroma_qp_index_offset) == 0x480, "PPS layout
 // releases hold constraint_set4_flag, constraint_set5_flag and reserved_zero_2bits. So from
 // level_idc on, every field of 11's record sits 8 bytes before Sps's (kFourConstraintFlags):
 // AppleGVA 108.7.2 reads level_idc at 0x1c, chroma_format_idc at 0x24, max_num_ref_frames at
-// 0x818 and frame_mbs_only_flag at 0x828 (read from its code), and on the guest (11.7.11, the
+// 0x818 and frame_mbs_only_flag at 0x828, and on the guest (11.7.11, the
 // 780M host, 2026-11-08) a 640x480 x264 stream's record holds its level, size and reference
 // count there, and 12.7.6's, 13.7.8's and 26.7.2's where Sps holds them. A record does not say
 // its layout, so the driver takes the one layout in which the record describes the picture it

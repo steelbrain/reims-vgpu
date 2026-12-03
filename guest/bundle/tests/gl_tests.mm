@@ -427,8 +427,8 @@ std::vector<uint8_t> withWarnings(const std::vector<uint8_t> &c, const std::stri
 } // namespace
 
 // Metal's compiler over OpenCL C source, as the GL renderer's cl2Metal compiles a compute program
-// (MTLCompileOptions' languageVersion 0x20002, sourceLanguage 1 and its additional arguments,
-// read from its code): the library's bytes, or none where this Mac's Metal makes none. Shared
+// (MTLCompileOptions' languageVersion 0x20002, sourceLanguage 1 and its additional
+// arguments): the library's bytes, or none where this Mac's Metal makes none. Shared
 // with tests/cl_mode_tests.mm.
 NSData *clLibraryBytes(id<MTLDevice> metal, NSString *source, NSArray<NSString *> **names)
 {

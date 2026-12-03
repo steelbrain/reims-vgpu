@@ -252,8 +252,8 @@ bool rgfxBlockCompressedFormat(uint64_t format, id<MTLDevice> _Nullable device);
 /// the Vulkan platform's tests that compare theirs with Metal's make them
 /// (two_plane_xr10_fills_off_a_surface_are_metals, heap_texture_sizes_are_metals), and 14.6.1's
 /// WindowServer, on a display that answers extended range, flattens a window's layers into a
-/// Private one of usage ShaderRead and RenderTarget and ends the process at a nil (read from
-/// SkyLight's determine_required_pixel_format and MetalBacking::PrepareForUse). A buffer's
+/// Private one of usage ShaderRead and RenderTarget and ends the process at a nil.
+/// A buffer's
 /// creator (`overBuffer`) answers nil for them too, as the Vulkan platform makes no texture of
 /// one over a buffer. The x86 Macs end the process at each of them in the validation.
 bool rgfxDeviceMakesNoTextureOf(MTLTextureDescriptor *_Nullable descriptor,

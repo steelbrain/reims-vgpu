@@ -2739,8 +2739,8 @@ RGFX_RESOURCE_SPI
 // The members of Metal's texture SPI that the AMD 5300M's and the Intel 630's textures both
 // answer (measured with respondsToSelector:, macOS 26.7.1, tools/oracle/oracle_spi_members.m).
 
-// Metal's IOAccel texture answers gpuResourceID with gpuHandle (read from code,
-// MTLIOAccelTexture, macOS 27.0.1), and both x86 Macs' fresh texture answers one value as its
+// Metal's IOAccel texture answers gpuResourceID with gpuHandle
+// (MTLIOAccelTexture, macOS 27.0.1), and both x86 Macs' fresh texture answers one value as its
 // handle, its resource index and its identifier (measured: macOS 26.7.1, oracle_spi_members
 // answers): the handle and the index are gpuResourceID's value, the id the host numbered the
 // texture by.
@@ -2755,7 +2755,7 @@ RGFX_RESOURCE_SPI
 }
 
 // Six faces for a cube texture and a cube array's, one for any other, as Metal's IOAccel texture
-// counts them (read from code, MTLIOAccelTexture's initializers, macOS 27.0.1; measured: 1 for a
+// counts them (MTLIOAccelTexture's initializers, macOS 27.0.1; measured: 1 for a
 // 2D texture, macOS 26.7.1).
 - (NSUInteger)numFaces
 {
@@ -2763,8 +2763,8 @@ RGFX_RESOURCE_SPI
 	return type == MTLTextureTypeCube || type == MTLTextureTypeCubeArray ? 6 : 1;
 }
 
-// No colour space conversion and no compression: the base answers 0 for each (read from code,
-// _MTLResource and MTLIOAccelTexture, macOS 27.0.1), and so do both x86 Macs' textures (measured:
+// No colour space conversion and no compression: the base answers 0 for each
+// (_MTLResource and MTLIOAccelTexture, macOS 27.0.1), and so do both x86 Macs' textures (measured:
 // macOS 26.7.1, oracle_spi_members answers).
 - (uint64_t)colorSpaceConversionMatrix
 {

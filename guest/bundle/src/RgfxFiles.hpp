@@ -4,7 +4,7 @@
  * serializeToURL:.
  *
  * Every Metal process loads the bundle, sandboxed ones too, and a sandbox may list the system
- * calls a process may make. WebKit's WebContent profile does (read from the guests' own profiles:
+ * calls a process may make. WebKit's WebContent profile does (on
  * macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2 on x86-64, 27.0.1 on arm64): on macOS 11
  * and 12 a call its list leaves out kills the process (SIGKILL), and from 13 on it fails (EPERM).
  * Foundation's file calls make whatever system calls their release's Foundation picks. Its atomic

@@ -59,7 +59,7 @@
 // --- MTLEventSPI ----------------------------------------------------------------------
 
 // Whether a wait on the event is a barrier: stored and answered, YES from the event's init, as
-// Metal's IOAccel event, which both x86 Macs' events are, keeps it (read from code; a fresh one
+// Metal's IOAccel event, which both x86 Macs' events are, keeps it (a fresh one
 // answers YES on the AMD 5300M and the Intel 630, %spi-answers). The host's wait orders the work
 // after it whatever it holds.
 - (BOOL)enableBarrier

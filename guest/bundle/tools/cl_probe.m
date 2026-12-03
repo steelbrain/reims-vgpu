@@ -1,7 +1,7 @@
 // cl_probe: the OpenCL devices a process sees, and a kernel run on each: c = a + b over 1024
 // floats, read back and checked. The GL renderer an accelerator's IOGLBundleName names has compute
-// entry points of its own (gldCreateComputeContext and the programs it builds, read from its
-// code), which OpenCL may reach, so a change to that personality may change what OpenCL finds and
+// entry points of its own (gldCreateComputeContext and the programs it builds),
+// which OpenCL may reach, so a change to that personality may change what OpenCL finds and
 // runs; this shows it before and after.
 //
 //   cl_probe        every device of every platform, then the run on each

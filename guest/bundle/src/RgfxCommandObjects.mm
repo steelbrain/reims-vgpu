@@ -893,7 +893,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 			[fences addObject:f];
 		}
 		q->_barrierFences = fences.count == kRgfxBarrierFences ? fences : @[];
-		// As Metal's base queue starts (read from code, _MTLCommandQueue, macOS 27.0.1): its
+		// As Metal's base queue starts (_MTLCommandQueue, macOS 27.0.1): its
 		// process tracked for background work, its buffers run, and the quality of service of
 		// a queue no descriptor names, 2 (measured: the AMD 5300M's and the Intel 630's queues
 		// of newCommandQueue, macOS 26.7.1).
@@ -1144,7 +1144,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 // committed right behind it was scheduled at 200.7 to 210.5 ms against 0.3 to 1.3 ms, and both
 // commits returned in 0.03 ms). Metal's queue submits up to and including such a buffer, then
 // waits on a semaphore of the queue's once for each of its presents before it submits more
-// (-[_MTLCommandQueue _submitAvailableCommandBuffers], read from code): the signals count, so a
+// (_MTLCommandQueue): the signals count, so a
 // report that comes before the buffer is posted holds nothing. The held buffers stay Committed and
 // unposted, as behind a buffer not yet committed (ENQUEUE ORDER, above); the commits return. A
 // CAMetalDrawable reports once the layer's image queue has taken the present, which WindowServer
@@ -1478,7 +1478,7 @@ static void rgfxRaiseAtNilSet(BOOL adding)
 // --- MTLCommandQueueSPI ----------------------------------------------------------------------
 // The members of Metal's command-queue SPI that the AMD 5300M's and the Intel 630's queues both
 // answer (measured with respondsToSelector:, macOS 26.7.1, tools/oracle/oracle_spi_members.m),
-// answered as Metal's base queue, _MTLCommandQueue, answers them (read from code, macOS 27.0.1);
+// answered as Metal's base queue, _MTLCommandQueue, answers them (macOS 27.0.1);
 // the getters of a fresh queue answer what those two GPUs' queues answer (measured:
 // oracle_spi_members answers).
 
@@ -3369,7 +3369,7 @@ static NSError *rgfxInvalidInputError()
 // CAMetalLayer's) is then the layer's next frame: its presented handlers report the refresh that
 // showed it, or 0 where a later frame took its place, and the layer gives it back to
 // nextDrawable once the display is done with it. The block keeps the drawable until it runs.
-// As Metal's base buffer does (read from code, macOS 27 Metal.framework), the buffer then owes
+// As Metal's base buffer does (macOS 27 Metal.framework), the buffer then owes
 // its queue one present-scheduled signal, which the drawable gives once its present is scheduled
 // (addPresentScheduledHandler:, asked of every drawable as Metal asks it): the queue posts
 // nothing after the buffer until then, and the buffer, as each the queue commits from now on, asks
@@ -3652,7 +3652,7 @@ static NSError *rgfxInvalidInputError()
 
 #if defined(__arm64__)
 // An Apple GPU's command buffer's SPI, which MPSGraph's Neural Engine region op sends with no
-// respondsToSelector: check (read from code, macOS 27.0.1; dgpu-oracle.md, Q45); neither x86
+// respondsToSelector: check (macOS 27.0.1; dgpu-oracle.md, Q45); neither x86
 // Mac's buffers answer it (%spi-neither), so an x86-64 guest's do not. The shared event takes `value` as its queue's submission reaches the
 // call, where its GPU work has not begun (rgfxSetScheduledSignalsAtPost), and its value only
 // rises, as Metal's (measured on the M3 Max, macOS 27.0.1, oracle_cmdbuf schedsig: an event at 5
@@ -3712,7 +3712,7 @@ static NSError *rgfxInvalidInputError()
 // --- MTLCommandBufferSPI ---------------------------------------------------------------------
 // The members of Metal's command-buffer SPI that the AMD 5300M's and the Intel 630's buffers both
 // answer (measured with respondsToSelector:, macOS 26.7.1, tools/oracle/oracle_spi_members.m),
-// answered as Metal's base command buffer answers them (read from code: _MTLCommandBuffer and
+// answered as Metal's base command buffer answers them (_MTLCommandBuffer and
 // MTLIOAccelCommandBuffer, macOS 27.0.1); the getters of a fresh buffer answer what those two
 // GPUs' buffers answer (measured: oracle_spi_members answers).
 
@@ -4061,7 +4061,7 @@ static NSError *rgfxInvalidInputError()
 }
 
 // A residency set of Metal's own: Metal's base buffer uses it as one of the caller's
-// (useResidencySet:, useResidencySets:count:; read from code, _MTLCommandBuffer, macOS 27.0.1),
+// (useResidencySet:, useResidencySets:count:; _MTLCommandBuffer, macOS 27.0.1),
 // which both x86 Macs' buffers answer (measured with respondsToSelector:, macOS 26.7.1,
 // tools/oracle/oracle_spi_members.m ask), and so does this.
 - (void)useInternalResidencySet:(id<MTLResidencySet>)residencySet
@@ -5601,13 +5601,13 @@ RGFX_LOG_UNRECOGNIZED
 }
 
 // The depth clip mode, as setDepthClipMode: sets it: Metal's IOAccel encoder sends itself that
-// (read from code, MTLIOAccelRenderCommandEncoder, macOS 27.0.1).
+// (MTLIOAccelRenderCommandEncoder, macOS 27.0.1).
 - (void)setDepthClipModeSPI:(MTLDepthClipMode)depthClipMode
 {
 	[self setDepthClipMode:depthClipMode];
 }
 
-// NO, as Metal's IOAccel encoder answers (read from code, MTLIOAccelRenderCommandEncoder, macOS
+// NO, as Metal's IOAccel encoder answers (MTLIOAccelRenderCommandEncoder, macOS
 // 27.0.1).
 - (BOOL)isMemorylessRender
 {
@@ -5623,7 +5623,7 @@ RGFX_LOG_UNRECOGNIZED
 }
 
 // Metal's base encoder raises an unrecognized selector for these (it sends itself
-// doesNotRecognizeSelector:; read from code, _MTLCommandEncoder and MTLIOAccelRenderCommandEncoder,
+// doesNotRecognizeSelector:; _MTLCommandEncoder and MTLIOAccelRenderCommandEncoder,
 // macOS 27.0.1), and so does this.
 - (void)setToolsDispatchBufferSPI:(NSUInteger)buffer
                           atIndex:(NSUInteger)index
@@ -6295,7 +6295,7 @@ RGFX_LOG_UNRECOGNIZED
 }
 
 // How the GPU spreads a dispatch's threadgroups over its cores: Metal's base encoder does
-// nothing with either (read from code, _MTLCommandEncoder, macOS 27.0.1), and nor does this; the
+// nothing with either (_MTLCommandEncoder, macOS 27.0.1), and nor does this; the
 // host's GPU spreads them.
 - (void)setThreadgroupDistributionMode:(NSInteger)mode
 {
@@ -6307,7 +6307,7 @@ RGFX_LOG_UNRECOGNIZED
 }
 
 // Metal's base encoder raises an unrecognized selector for these (it sends itself
-// doesNotRecognizeSelector:; read from code, _MTLCommandEncoder and MTLIOAccelComputeCommandEncoder,
+// doesNotRecognizeSelector:; _MTLCommandEncoder and MTLIOAccelComputeCommandEncoder,
 // macOS 27.0.1), and so does this.
 - (void)setThreadgroupPackingDisabled:(BOOL)disabled
 {
@@ -6712,7 +6712,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 }
 
 // Metal's base encoder raises an unrecognized selector for these (it sends itself
-// doesNotRecognizeSelector:; read from code, _MTLCommandEncoder, macOS 27.0.1), and so does this.
+// doesNotRecognizeSelector:; _MTLCommandEncoder, macOS 27.0.1), and so does this.
 - (void)invalidateCompressedTexture:(id<MTLTexture>)texture
 {
 	(void)texture;
@@ -6749,8 +6749,8 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 	(void)level;
 	[self doesNotRecognizeSelector:_cmd];
 }
-// The fills of Metal's IOAccel blit encoder, which both x86 Macs' encoders are (read from code,
-// MTLIOAccelBlitCommandEncoder, macOS 27.0.1): a buffer's and a texture's from bytes raise an
+// The fills of Metal's IOAccel blit encoder, which both x86 Macs' encoders are
+// (MTLIOAccelBlitCommandEncoder, macOS 27.0.1): a buffer's and a texture's from bytes raise an
 // unrecognized selector (it sends itself doesNotRecognizeSelector:), and a texture's from a color
 // fills it from the color packed in the texture's own format, or in `pixelFormat`, which then
 // raises. So do these; the bytes passed on are never read.
@@ -7020,7 +7020,7 @@ RGFX_LOG_UNRECOGNIZED
 
 // A sub-encoder that samples the GPU's counters into `programInfoBuffer`: Metal's base parallel
 // encoder asks its command buffer's sampledRenderCommandEncoderWithDescriptor:programInfoBuffer:
-// capacity: for it (read from code, _MTLParallelRenderCommandEncoder, macOS 27.0.1), which
+// capacity: for it (_MTLParallelRenderCommandEncoder, macOS 27.0.1), which
 // answers nil on the device, which samples no counters; so does this.
 - (nullable id)sampledRenderCommandEncoderWithProgramInfoBuffer:(void *)programInfoBuffer
                                                         capacity:(NSUInteger)capacity
@@ -7031,7 +7031,7 @@ RGFX_LOG_UNRECOGNIZED
 }
 
 // Whether each sub-encoder's work is committed on its own: NO, and a set does nothing, as Metal's
-// IOAccel parallel encoder answers (read from code, MTLIOAccelParallelRenderCommandEncoder, macOS
+// IOAccel parallel encoder answers (MTLIOAccelParallelRenderCommandEncoder, macOS
 // 27.0.1). The sub-encoders' work goes to the host in the command buffer's.
 - (BOOL)separateCommits
 {
@@ -7043,7 +7043,7 @@ RGFX_LOG_UNRECOGNIZED
 }
 
 // Metal's base parallel encoder raises an unrecognized selector for this (it sends itself
-// doesNotRecognizeSelector:; read from code, _MTLParallelRenderCommandEncoder, macOS 27.0.1), and
+// doesNotRecognizeSelector:; _MTLParallelRenderCommandEncoder, macOS 27.0.1), and
 // so does this.
 - (void)insertSplit
 {
@@ -7051,7 +7051,7 @@ RGFX_LOG_UNRECOGNIZED
 }
 
 // Ends the encoding and answers no program address table, as Metal's base parallel encoder does
-// (read from code, _MTLParallelRenderCommandEncoder, macOS 27.0.1).
+// (_MTLParallelRenderCommandEncoder, macOS 27.0.1).
 - (nullable id)endEncodingAndRetrieveProgramAddressTable
 {
 	[self endEncoding];

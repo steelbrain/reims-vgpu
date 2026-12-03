@@ -40,7 +40,7 @@ void noteNil(const char *creator, const char *cause, const std::string &asked)
 }
 
 // What a texture's descriptor asks, its protection options among it where the descriptor has
-// them (MTLTextureDescriptorInternal's protectionOptions, read from 14.6.1's Metal).
+// them (MTLTextureDescriptorInternal's protectionOptions, on 14.6.1).
 std::string textureAsked(MTLTextureDescriptor *d)
 {
 	if (d == nil)

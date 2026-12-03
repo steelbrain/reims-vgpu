@@ -463,7 +463,7 @@ RGFX_LOG_UNRECOGNIZED
 	return _irHash;
 }
 
-// Metal's base function ends the process here ("Driver needs to override this"; read from code,
+// Metal's base function ends the process here ("Driver needs to override this";
 // _MTLFunction, macOS 27.0.1), as its function of GL IR does, which answers it from the base
 // (measured: the member's owner), and so does this.
 - (id)functionHandle
