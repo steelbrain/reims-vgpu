@@ -141,8 +141,13 @@ repeats the ones code cites.
     first at its level, each later one at debug, counted. The kind is the
     call site, and the class of the cause where the site names one,
     `log::warn!(target: "…", kind:% = error; "…: {error}")`: the cause's
-    text up to its first digit, quote or `;`. A site with one cause names
-    none.
+    text up to its first digit, quote or `;`, so a number or an address in
+    it makes no kind of its own. rt's error text can carry a value before
+    those, a pixel format: where the code holds rt's error, the kind is its
+    class (`rt_platform::unbuilt::class`), or the error is said as its
+    class, `; ` and its text (`classed`). A site with one cause names
+    none. The logger tells apart the first 256 kinds; a line of a kind
+    past them is written at debug and counted with the others past them.
   - What the platform has not built and what rt refuses are answered as
     Metal's call answers where it fails, each kind's first on a line of
     stderr naming the call, and counted: `rt-unbuilt-<piece>` and
