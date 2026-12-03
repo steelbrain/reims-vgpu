@@ -5716,7 +5716,8 @@ impl<P: Platform> SurfaceCaches<P> {
         if first {
             log::info!(
                 target: "reims_vgpu::graphics", kind:% = code;
-                "the IOSurface block at {block:#x}: a shape not made in place over its pages                  ({why}); it takes the platform's own image ({code}; the rest are counted)"
+                "the IOSurface block at {block:#x}: a shape not made in place over its pages \
+                 ({why}); it takes the platform's own image ({code}; the rest are counted)"
             );
         }
     }
@@ -9267,7 +9268,8 @@ impl<P: Platform> Caches<P> {
                 Ok(Err(why)) => {
                     log::debug!(
                         target: "reims_vgpu::graphics",
-                        "the IOSurface block at {block:#x}: no import of its pages for a shape in                          place ({why:?})"
+                        "the IOSurface block at {block:#x}: no import of its pages for a shape in \
+                         place ({why:?})"
                     );
                     self.lock().refuse_in_place(block, "no-import");
                     return None;
@@ -9275,7 +9277,8 @@ impl<P: Platform> Caches<P> {
                 Err(raise) => {
                     log::warn!(
                         target: "reims_vgpu::graphics", kind:% = raise;
-                        "the IOSurface block at {block:#x}: the platform raised at the import of                          its pages for a shape in place ({raise:?})"
+                        "the IOSurface block at {block:#x}: the platform raised at the import of \
+                         its pages for a shape in place ({raise:?})"
                     );
                     self.lock().refuse_in_place(block, "no-import");
                     return None;
