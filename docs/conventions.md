@@ -233,7 +233,11 @@ repeats the ones code cites.
     one that no decode ran for), its VA-API encodes'
     (`video-encode-quality-level-adjusted`, a session whose driver refused
     the quality level asked and coded at the nearest it takes, or at its
-    own: one a session), the rt
+    own: one a session), VideoToolbox's paravirtual path's (`vt-lends`,
+    the lends of the guest's surfaces its `VT_MESSAGE`s gave the host,
+    `vt-lends-live-most`, the most the host held at once, and
+    `vt-lends-given-back`, those the host's sent `rels` gave back: no
+    degradation, `graphics.rs`'s `VT_LENDS`), the rt
     platform's on Windows (`rt-d3d11-surfaces`, the surfaces over Direct3D
     11 textures it made, and `rt-refused-d3d11-surface`, those it refused),
     and the contexts' Private

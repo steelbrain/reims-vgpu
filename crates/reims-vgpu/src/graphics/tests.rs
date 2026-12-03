@@ -14812,6 +14812,44 @@ fn vt_messages_are_offered_where_a_decoder_is_listed() {
     assert_eq!(vt_features(&listed), RGFX_FEATURE_VT_MESSAGES);
 }
 
+/// The host counts the lends of the guest's surfaces it holds as the `VT_MESSAGE`s lend them and
+/// as its sent `rels` give them back: with the kext's 64 lent, it holds 64; one given back, 63,
+/// and the lend the kext then makes again in its room brings it back to 64, the most at once still
+/// 64; every one given back, it holds none, and each is counted given back once. A message that
+/// is no `rels`, or a box whose size is not its length, gives none back
+#[test]
+fn the_host_counts_the_lends_it_holds_and_gives_back() {
+    use crate::platform::counted;
+    use reims_vgpu_vulkan::answer::live_now;
+    let held = live_now(VT_LENDS);
+    let back = counted(VT_LENDS_GIVEN_BACK);
+
+    count_lent(64);
+    assert_eq!(live_now(VT_LENDS), held + 64);
+    let most = counted(VT_LENDS.live_most);
+    assert!(most >= held + 64, "{most}");
+    count_given_back(&paravirt::surface_release(&[1]));
+    assert_eq!(live_now(VT_LENDS), held + 63);
+    count_lent(1);
+    assert_eq!(
+        live_now(VT_LENDS),
+        held + 64,
+        "the room given back, lent again"
+    );
+    assert_eq!(counted(VT_LENDS.live_most), most);
+
+    let mut cut = paravirt::surface_release(&[2, 3]);
+    cut.truncate(16);
+    count_given_back(&cut);
+    count_given_back(b"\0\0\0\x10vtpvdfrm\0\0\0\0");
+    assert_eq!(live_now(VT_LENDS), held + 64);
+
+    let rest: Vec<u64> = (2..=65).collect();
+    count_given_back(&paravirt::surface_release(&rest));
+    assert_eq!(live_now(VT_LENDS), held);
+    assert_eq!(counted(VT_LENDS_GIVEN_BACK), back + 65);
+}
+
 /// VideoToolbox's paravirtual path lists a decoder for each decode entry of the caps of H.264 or
 /// HEVC with a profile, its profiles as VideoToolbox numbers them and its level the caps': no
 /// encode entry, no entry with no profile, and no codec past the caps' count.

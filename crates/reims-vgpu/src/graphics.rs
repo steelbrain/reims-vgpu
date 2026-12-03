@@ -5105,11 +5105,15 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         let lends: Vec<u64> = (message.surfaces.iter())
             .map(|surface| surface.surface.lend)
             .collect();
+        count_lent(lends.len());
         // Refused: the lends go back, as for a message the device could not read.
         let refuse = |why: &str, answer: VtAnswer| {
             log::warn!(target: "reims_vgpu::graphics", "a VT_MESSAGE of {length} bytes: {why}");
             if !lends.is_empty() {
-                link.send(&paravirt::surface_release(&lends));
+                let release = paravirt::surface_release(&lends);
+                if link.send(&release) {
+                    count_given_back(&release);
+                }
             }
             answer.answer(RGFX_VT_STATUS_MALFORMED);
         };
@@ -5249,14 +5253,64 @@ impl paravirt::LentSurface for GuestSurface {
 }
 
 /// The device's link, as VideoToolbox's paravirtual host sends on it, and the kinds of message
-/// the log named.
+/// the log named. A `rels` it sent counts its lends given back ([`count_given_back`]).
 struct GuestLink(VtLink, VtSeen);
 
 impl paravirt::Link for GuestLink {
     fn send(&self, message: &[u8]) -> bool {
         vt_first(&self.1, true, message, None);
-        self.0.send(message)
+        let sent = self.0.send(message);
+        if sent {
+            count_given_back(message);
+        }
+        sent
     }
+}
+
+/// The lends of the guest's surfaces that `VT_MESSAGE`s gave the host, counted in the degradation
+/// counts as each message comes (`vt-lends`), with the most the host held at once
+/// (`vt-lends-live-most`), and each lend the host's `rels` gave back once sent
+/// ([`VT_LENDS_GIVEN_BACK`]): no degradation. The guest's kext holds at most 64 lends at once and
+/// answers a message past them `kVTParameterErr`, posting nothing (`RgfxVtRoutes.hpp`'s
+/// `kRgfxVtLendsMax`), so a lend the host never gives back takes room the guest's hardware video
+/// does not get back before the kext's stop. `vt-lends` less `vt-lends-given-back` is what the host
+/// holds of the lends, with those whose `rels` went on a link a reset or the device's end had
+/// closed, which the kext let go of at its stop.
+const VT_LENDS: reims_vgpu_vulkan::answer::MadeCodes = reims_vgpu_vulkan::answer::MadeCodes {
+    made: "vt-lends",
+    live_most: "vt-lends-live-most",
+};
+
+/// The lends the host's `rels` gave back, sent ([`VT_LENDS`]).
+const VT_LENDS_GIVEN_BACK: &str = "vt-lends-given-back";
+
+/// Counts `lends` lends a `VT_MESSAGE` gave the host ([`VT_LENDS`]).
+fn count_lent(lends: usize) {
+    for _ in 0..lends {
+        reims_vgpu_vulkan::answer::count_made(VT_LENDS);
+    }
+}
+
+/// Counts each lend the `rels` box `message` names given back, where it is one, once the link
+/// sent it ([`VT_LENDS_GIVEN_BACK`]); any other message counts nothing.
+fn count_given_back(message: &[u8]) {
+    let Some(lends) = released_lends(message) else {
+        return;
+    };
+    for _ in 0..lends {
+        reims_vgpu_vulkan::answer::count_gone(VT_LENDS);
+    }
+    reims_vgpu_vulkan::answer::count_kind_by(VT_LENDS_GIVEN_BACK, lends.to_u64());
+}
+
+/// How many lends the `rels` box `message` names (`paravirt::surface_release`): its big-endian
+/// size, which is its length, `rels`, then 8 bytes a lend. `None` for any other message.
+fn released_lends(message: &[u8]) -> Option<usize> {
+    let size = u32::from_be_bytes(message.get(..4)?.try_into().ok()?);
+    let length = message.len();
+    let rels = message.get(4..8)? == b"rels";
+    let whole = u64::from(size) == length.to_u64() && length.is_multiple_of(8);
+    (rels && whole).then_some(length.saturating_sub(8) / 8)
 }
 
 /// The kinds of VideoToolbox message the log named, each with whether it went to the guest.
