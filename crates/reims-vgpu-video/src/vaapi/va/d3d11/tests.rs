@@ -785,6 +785,75 @@ fn a_draw_whose_signal_and_query_are_refused_is_unwaited() {
     assert!(met >= 4, "refused {met} times");
 }
 
+/// How long [`a_draw_the_gpu_never_finishes_is_unwaited_at_its_bound`] waits for a draw or a
+/// clear past [`super::DEVICE_WAIT`] before it takes the wait for one with no bound.
+const PAST_THE_BOUND: Duration = Duration::from_secs(20);
+
+/// The context's signal of the draws' fence held back, so that the fence never reaches the
+/// draws' value, as where the GPU never finishes them: a draw and a clear of the zeros its
+/// targets owe each wait on the fence's event for [`super::DEVICE_WAIT`] on the clock of the
+/// runtime the draws were made with, and are then [`super::DrawError::Unwaited`], their caller to
+/// end the process, naming the event; never waiting for good. A draw after them, signalled,
+/// returns as it would have. Run holding the GPU, on the default adapter.
+#[test]
+#[ignore = "needs Direct3D 11 on the default adapter: run on the Windows host"]
+fn a_draw_the_gpu_never_finishes_is_unwaited_at_its_bound() {
+    let (answers, answered) = std::sync::mpsc::channel();
+    let draws = StdRuntime::thread("the held draws", move || {
+        let draw = PlaneDraw::new(None, StdRuntime::shared()).expect("the plane draws");
+        let texture = source(false);
+        let to = (draw.targets((64, 48), false))
+            .unwrap_or_else(|why| failed(&draw, "the targets", &why));
+        let clock = StdRuntime;
+        let timed =
+            |what: &'static str, wait: &dyn Fn() -> Result<super::Waited, super::DrawError>| {
+                let start = clock.now();
+                let answer = wait();
+                answers
+                    .send((what, answer, clock.elapsed_since(start)))
+                    .expect("the test's thread");
+            };
+        let met = refusing(&[Call::HeldSignal], || {
+            timed("the draw", &|| draw.draw(&texture, (0, 0), &to, (64, 48)));
+            to.owe_zeros();
+            timed("the clear", &|| draw.zero_owed(&to));
+        });
+        assert_eq!(met, 2, "signals held back");
+        timed("a draw after them", &|| {
+            draw.draw(&texture, (0, 0), &to, (64, 48))
+        });
+    })
+    .expect("the draws' thread");
+    let mut draws = Some(draws);
+    let bound = super::DEVICE_WAIT + PAST_THE_BOUND;
+    for step in ["the draw", "the clear", "a draw after them"] {
+        let (what, answer, took) = match answered.recv_timeout(bound) {
+            Ok(answered) => answered,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!(
+                "{step}: no answer {PAST_THE_BOUND:?} past its bound, {:?}, its fence held back",
+                super::DEVICE_WAIT
+            ),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let ended = draws.take().expect("the draws' thread").join();
+                std::panic::resume_unwind(ended.expect_err("the draws' thread ended early"))
+            }
+        };
+        assert_eq!(what, step);
+        if step == "a draw after them" {
+            assert!(answer.is_ok(), "{what}: {answer:?}");
+            continue;
+        }
+        let Err(super::DrawError::Unwaited(why)) = &answer else {
+            panic!("{what}: {answer:?} in {took:?}");
+        };
+        assert!(why.starts_with("the fence's event"), "{what}: {why}");
+        assert!(took >= super::DEVICE_WAIT, "{what}: unwaited in {took:?}");
+    }
+    if let Some(draws) = draws {
+        draws.join().expect("the draws' thread");
+    }
+}
+
 /// A wait that polls takes the answer its question gives before the bound, and is
 /// [`super::DrawError::Unwaited`] once [`super::DEVICE_WAIT`] has passed on its runtime's clock
 /// with none, naming what it polled, its question asked again and again meanwhile (module doc,
@@ -793,7 +862,12 @@ fn a_draw_whose_signal_and_query_are_refused_is_unwaited() {
 fn a_poll_with_no_answer_by_its_bound_is_unwaited() {
     let clock = Arc::new(VirtualRuntime::default());
     assert!(matches!(
-        super::poll(&*clock, "a test's question", || Some(Ok(7))),
+        super::poll(
+            &*clock,
+            clock.deadline_in(super::DEVICE_WAIT),
+            "a test's question",
+            || Some(Ok(7))
+        ),
         Ok(7)
     ));
     let stop = Arc::new(AtomicBool::new(false));
@@ -808,7 +882,8 @@ fn a_poll_with_no_answer_by_its_bound_is_unwaited() {
         .expect("the virtual clock's thread")
     };
     let mut looks = 0_u32;
-    let polled = super::poll::<()>(&*clock, "a test's question", || {
+    let deadline = clock.deadline_in(super::DEVICE_WAIT);
+    let polled = super::poll::<()>(&*clock, deadline, "a test's question", || {
         looks += 1;
         None
     });

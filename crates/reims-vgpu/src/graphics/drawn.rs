@@ -46,12 +46,12 @@
 //! draw or clear that did is counted ([`POLLED_CODE`]); where the context's signal of its fence
 //! is refused, it is flushed and waits on an event query instead, counted too
 //! ([`QUERIED_CODE`]). Each is a degradation, the first failure of each call logged there. Where
-//! no wait answers that the GPU is done with it
-//! (`DrawError::Unwaited`: the poll found the fence short of its value
-//! [`DEVICE_WAIT`](reims_vgpu_video::core::device_wait::DEVICE_WAIT) on), the process ends at
-//! that draw or clear ([`unwaited`]): the GPU may still write the textures, from a pool texture
-//! that may by then hold another picture, so neither the CPU's copy nor the platform's reads may
-//! follow it.
+//! no wait answers that the GPU is done with it within
+//! [`DEVICE_WAIT`](reims_vgpu_video::core::device_wait::DEVICE_WAIT) (`DrawError::Unwaited`: the
+//! fence short of its value by then, on its event or by the poll, or the event query not done or
+//! refused too), the process ends at that draw or clear ([`unwaited`]): the GPU may still write
+//! the textures, from a pool texture that may by then hold another picture, so neither the CPU's
+//! copy nor the platform's reads may follow it.
 
 use std::sync::Arc;
 

@@ -90,20 +90,23 @@
 //! and nothing may write or read its targets until it is done: where a draw fails
 //! ([`DrawError::Failed`]), its caller clears the targets to the zeros they owe and lands the
 //! picture there by the CPU's copy (reims-vgpu's `graphics::drawn`). So a draw fails only where
-//! nothing it submitted may still write them. The wait on the fence's event is three calls made
-//! after the submission, each of which may fail where the host runs short (`CreateEventW`,
-//! `ID3D12Fence::SetEventOnCompletion` and `WaitForSingleObject`). Where one fails, or the fence
-//! answers less than its value once its event is set, the wait polls the fence's value instead
-//! (`GetCompletedValue`), as the crate's waits poll their devices' (`crate::core::device_wait`),
-//! until it reaches the value or answers `UINT64_MAX`, its device removed, a failure as the wait
-//! on the event answers it. The poll is bounded by `DEVICE_WAIT` (5 s), the crate's bound of a
-//! frame's work on its device, on the clock of the runtime the draws were made with. Past it the
-//! draw is [`DrawError::Unwaited`], on which the caller ends the process: the GPU may still write
-//! the targets, from a pool texture that may by then hold another picture, and nothing would
-//! tell when it is done. A clear of the zeros targets owe ([`PlaneDraw::zero_owed`]) waits the
-//! same way. Each wait that polled answers [`Waited::Polled`], which the caller counts, and the
-//! first failure of each call is logged (docs/conventions.md, "Each degradation is logged once
-//! per boot, then counted").
+//! nothing it submitted may still write them. Its wait is bounded by `DEVICE_WAIT` (5 s), the
+//! crate's bound of a frame's work on its device, from the wait's start on the clock of the
+//! runtime the draws were made with. Past it the draw is [`DrawError::Unwaited`], on which the
+//! caller ends the process: the GPU may still write the targets, from a pool texture that may by
+//! then hold another picture, and nothing would tell when it is done. Such a wait leaves its
+//! event open, since the fence may set it yet. The wait on the fence's event times out at the
+//! bound (`WaitForSingleObject`'s timeout, whole milliseconds rounded up, asked again until the
+//! runtime's clock passed the bound). It is three calls made after the submission, each of which
+//! may fail where the host runs short (`CreateEventW`, `ID3D12Fence::SetEventOnCompletion` and
+//! `WaitForSingleObject`). Where one fails, or the fence answers less than its value once its
+//! event is set, the wait polls the fence's value instead (`GetCompletedValue`), as the crate's
+//! waits poll their devices' (`crate::core::device_wait`), until it reaches the value or answers
+//! `UINT64_MAX`, its device removed, a failure as the wait on the event answers it, or the same
+//! bound passes. A clear of the zeros targets owe ([`PlaneDraw::zero_owed`]) waits the same way.
+//! Each wait that polled answers [`Waited::Polled`], which the caller counts, and the first
+//! failure of each call is logged (docs/conventions.md, "Each degradation is logged once per
+//! boot, then counted").
 //!
 //! A refused signal of the fence (`ID3D11DeviceContext4::Signal`) leaves the draws recorded and
 //! not submitted, where a later flush would submit them with no wait for them, writing targets
@@ -137,7 +140,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use crate::core::device_wait::{DEVICE_WAIT, poll_until};
-use crate::core::runtime::Runtime;
+use crate::core::runtime::{MonoTime, Runtime};
 use crate::core::sync::{Condvar, Mutex};
 
 use super::d3d12::{
@@ -252,7 +255,9 @@ const D3D12_RESOURCE_STATE_COMMON: u32 = 0;
 const D3D12_COMMAND_LIST_TYPE_DIRECT: u32 = 0;
 const D3D12_FENCE_FLAG_SHARED: u32 = 0x1;
 const GENERIC_ALL: u32 = 0x1000_0000;
-const INFINITE: u32 = u32::MAX;
+/// `WaitForSingleObject`'s answer where its timeout passed with the object unset (winerror.h's
+/// `WAIT_TIMEOUT`, 258).
+const WAIT_TIMEOUT: u32 = 0x102;
 
 /// The vertex shader: one triangle over the viewport, from the vertex's index alone.
 const VERTEX_SHADER: &str = "float4 main(uint id : SV_VertexID) : SV_Position {
@@ -832,10 +837,9 @@ impl PlaneDraw {
     /// even), at the targets' first texel, and half as many chroma samples of each, rounded up,
     /// from half the origin (module doc), cleared to zeros first where they owe zeros and the
     /// extent leaves part of them unwritten ([`PlaneTargets::owe_zeros`]). Returns once the GPU
-    /// wrote them, however long its fence's event takes, owing no zeros, with how it waited
-    /// (module doc, "When a wait fails"); `Err` with why where a call failed, or the device was
-    /// removed, owing what they owed, or where no wait answered when the GPU is done
-    /// ([`DrawError`]).
+    /// wrote them, owing no zeros, with how it waited (module doc, "When a wait fails"); `Err`
+    /// with why where a call failed, or the device was removed, owing what they owed, or where no
+    /// wait answered that the GPU is done within its bound ([`DrawError`]).
     pub fn draw(
         &self,
         texture: &Arc<SharedTexture>,
@@ -900,8 +904,8 @@ impl PlaneDraw {
     }
 
     /// Clears `to` to zeros where it owes them ([`PlaneTargets::owe_zeros`]), and returns once
-    /// the GPU did, however long its fence's event takes, with how it waited, as a draw does
-    /// ([`Self::draw`]); nothing where it owes none. It owes none after, `Err` included.
+    /// the GPU did, with how it waited, as a draw does ([`Self::draw`]); nothing where it owes
+    /// none. It owes none after, `Err` included.
     pub fn zero_owed(&self, to: &PlaneTargets) -> Result<Waited, DrawError> {
         let mut state = self.state.lock();
         if !to.zeros_owed.swap(false, Ordering::AcqRel) {
@@ -1282,8 +1286,8 @@ impl State {
     }
 
     /// Flushes what the context recorded, and waits on this thread until the GPU did it, as a
-    /// draw does, its wait bounded on `runtime`'s clock where it polls (module doc, "When a wait
-    /// fails"): the draws' make's, with no lock around the state yet.
+    /// draw does, its wait bounded on `runtime`'s clock (module doc, "When a wait fails"): the
+    /// draws' make's, with no lock around the state yet.
     fn flush_and_wait(&mut self, runtime: &dyn Runtime) -> Result<Waited, DrawError> {
         match self.flush_and_signal()? {
             Submitted::Fence(value) => wait_for(runtime, &self.fence, value),
@@ -1329,6 +1333,8 @@ impl State {
                 let signal: Signal = self.signals.method(CONTEXT4_SIGNAL);
                 let result = if refused(Call::Signal) {
                     E_OUTOFMEMORY
+                } else if refused(Call::HeldSignal) {
+                    0
                 } else {
                     signal(self.signals.raw(), self.signalled.raw(), value)
                 };
@@ -1924,35 +1930,46 @@ fn share(texture: &Com) -> Result<Handle, String> {
         .ok_or_else(|| "IDXGIResource1::CreateSharedHandle made no handle".to_owned())
 }
 
-/// Waits on this thread until `fence`, an `ID3D12Fence`, reaches `value`: on an event of the
-/// wait's own, so that waits on several threads need no lock, however long it takes; where a
-/// call of that wait fails, by polling the fence's value for [`DEVICE_WAIT`] on `runtime`'s clock
-/// (module doc, "When a wait fails"). Answers how it waited; [`DrawError::Failed`] where the
-/// device was removed, and [`DrawError::Unwaited`] where the poll passed its bound.
+/// Waits on this thread until `fence`, an `ID3D12Fence`, reaches `value`, for [`DEVICE_WAIT`]
+/// from now on `runtime`'s clock: on an event of the wait's own, so that waits on several threads
+/// need no lock; where a call of that wait fails, by polling the fence's value until the same
+/// deadline (module doc, "When a wait fails"). Answers how it waited; [`DrawError::Failed`] where
+/// the device was removed, and [`DrawError::Unwaited`] where the deadline passed with the fence
+/// short of `value`.
 fn wait_for(runtime: &dyn Runtime, fence: &Com, value: u64) -> Result<Waited, DrawError> {
     if let Some(reached) = reached(fence, value) {
         return reached.map(|()| Waited::Fence);
     }
+    let deadline = runtime.deadline_in(DEVICE_WAIT);
     // Open until the wait ends, so that the fence never sets a handle closed meanwhile.
     let mut event = None;
-    let failed = match on_event(fence, value, &mut event) {
-        Ok(()) => match reached(fence, value) {
+    let failed = match on_event(runtime, deadline, fence, value, &mut event) {
+        Ok(set) => match reached(fence, value) {
             Some(reached) => return reached.map(|()| Waited::Fence),
-            None => format!(
+            None if !set => Err(unanswered("the fence's event")),
+            None => Ok(format!(
                 "the fence answers {} once its event is set for {value}",
                 completed(fence)
-            ),
+            )),
         },
-        Err(why) => why,
+        Err(why) => Ok(why),
     };
-    log::warn!(
-        kind:% = failed;
-        "the Direct3D 11 draws into a video cache's planes: their wait on their fence's event \
-         failed ({failed}), so the fence's value is polled"
-    );
-    let polled = poll(runtime, "the fence's value", || reached(fence, value));
-    drop(event);
-    polled.map(|()| Waited::Polled)
+    let waited = failed.and_then(|failed| {
+        log::warn!(
+            kind:% = failed;
+            "the Direct3D 11 draws into a video cache's planes: their wait on their fence's \
+             event failed ({failed}), so the fence's value is polled"
+        );
+        poll(runtime, deadline, "the fence's value", || {
+            reached(fence, value)
+        })
+        .map(|()| Waited::Polled)
+    });
+    if matches!(waited, Err(DrawError::Unwaited(_))) {
+        // The fence may set it yet, as late as the process's end its caller makes.
+        std::mem::forget(event);
+    }
+    waited
 }
 
 /// Waits on this thread until the GPU passed the event query's last end, as `look` answers it
@@ -1976,7 +1993,8 @@ fn wait_for_query(
         u64::MAX => DrawError::Failed("the device was removed".to_owned()),
         _ => DrawError::Unwaited(format!("{refused}, and the event query after them: {why}")),
     };
-    poll(runtime, "the event query", || match look() {
+    let deadline = runtime.deadline_in(DEVICE_WAIT);
+    poll(runtime, deadline, "the event query", || match look() {
         Ok(true) => Some(Ok(Waited::Queried)),
         Ok(false) => None,
         Err(why) => Some(Err(failed(why))),
@@ -1984,8 +2002,15 @@ fn wait_for_query(
 }
 
 /// Sets an event of the wait's own, kept in `event`, on `fence`'s reaching `value`, and waits on
-/// this thread until it is set, however long it takes; `Err` naming the call that failed.
-fn on_event(fence: &Com, value: u64, event: &mut Option<Handle>) -> Result<(), String> {
+/// this thread until it is set or `deadline` has passed on `runtime`'s clock: whether it was set;
+/// `Err` naming the call that failed.
+fn on_event(
+    runtime: &dyn Runtime,
+    deadline: MonoTime,
+    fence: &Com,
+    value: u64,
+    event: &mut Option<Handle>,
+) -> Result<bool, String> {
     let made = if refused(Call::CreateEvent) {
         null_mut()
     } else {
@@ -2007,19 +2032,33 @@ fn on_event(fence: &Com, value: u64, event: &mut Option<Handle>) -> Result<(), S
             on_completion(fence.raw(), value, made)
         };
         check("ID3D12Fence::SetEventOnCompletion", result)?;
+    }
+    loop {
+        let left = deadline.saturating_duration_since(runtime.now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        // Whole milliseconds, rounded up, short of `INFINITE` (`u32::MAX`): a timeout passed on
+        // the host's clock, which the runtime's is asked again after.
+        let millis = u32::try_from(left.as_nanos().div_ceil(1_000_000))
+            .map_or(u32::MAX - 1, |millis| millis.min(u32::MAX - 1));
         let waited = if refused(Call::WaitForSingleObject) {
             WAIT_FAILED
         } else {
-            WaitForSingleObject(made, INFINITE)
+            // SAFETY: the wait's event, open until the wait ends ([`wait_for`]).
+            unsafe { WaitForSingleObject(made, millis) }
         };
-        if waited != WAIT_OBJECT_0 {
-            return Err(format!(
-                "WaitForSingleObject answered {waited:#x}: {}",
-                std::io::Error::last_os_error()
-            ));
+        match waited {
+            WAIT_OBJECT_0 => return Ok(true),
+            WAIT_TIMEOUT => {}
+            _ => {
+                return Err(format!(
+                    "WaitForSingleObject answered {waited:#x}: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
         }
     }
-    Ok(())
 }
 
 /// Whether `fence`, an `ID3D12Fence`, has reached `value`: `None` while it has not, and
@@ -2033,20 +2072,24 @@ fn reached(fence: &Com, value: u64) -> Option<Result<(), DrawError>> {
 }
 
 /// `look`'s answer, asked now and after each of the crate's pauses between a poll's questions
-/// (`crate::core::device_wait::poll_until`) until it has one, for [`DEVICE_WAIT`] on `runtime`'s
-/// clock (module doc, "When a wait fails"); past it, [`DrawError::Unwaited`], naming `what` it
-/// polled.
+/// (`crate::core::device_wait::poll_until`) until it has one, up to `deadline` on `runtime`'s
+/// clock, a wait's [`DEVICE_WAIT`] (module doc, "When a wait fails"); past it, [`unanswered`],
+/// naming `what` it polled.
 fn poll<T>(
     runtime: &dyn Runtime,
+    deadline: MonoTime,
     what: &str,
     look: impl FnMut() -> Option<Result<T, DrawError>>,
 ) -> Result<T, DrawError> {
-    poll_until(runtime, runtime.deadline_in(DEVICE_WAIT), look).unwrap_or_else(|| {
-        Err(DrawError::Unwaited(format!(
-            "{what} did not answer the GPU done with the draws in {:.1} s",
-            DEVICE_WAIT.as_secs_f64()
-        )))
-    })
+    poll_until(runtime, deadline, look).unwrap_or_else(|| Err(unanswered(what)))
+}
+
+/// A wait that `what` it asked did not answer within its [`DEVICE_WAIT`]: [`DrawError::Unwaited`].
+fn unanswered(what: &str) -> DrawError {
+    DrawError::Unwaited(format!(
+        "{what} did not answer the GPU done with the draws in {:.1} s",
+        DEVICE_WAIT.as_secs_f64()
+    ))
 }
 
 /// `fence`'s value, an `ID3D12Fence`'s.
@@ -2071,6 +2114,9 @@ enum Call {
     WaitForSingleObject,
     /// `ID3D11DeviceContext4::Signal` of the draws' fence: it answers `E_OUTOFMEMORY`.
     Signal,
+    /// `ID3D11DeviceContext4::Signal` of the draws' fence: it is not made, and answers `S_OK`,
+    /// so that the fence stays short of the draws' value, as where the GPU never finishes them.
+    HeldSignal,
     /// `ID3D11DeviceContext::GetData` of the event query: it answers `E_OUTOFMEMORY`.
     GetData,
 }
