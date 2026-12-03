@@ -637,7 +637,8 @@ impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
                 Some(w.new_obj(Model::FunctionTable(
                     super::function_table::FunctionTableModel {
                         common: super::common(w, None),
-                        entries: vec![None; usize::try_from(function_count).unwrap_or(0)],
+                        count: function_count,
+                        set: Default::default(),
                     },
                 )))
             },
