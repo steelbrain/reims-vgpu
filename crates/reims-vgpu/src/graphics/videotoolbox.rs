@@ -271,13 +271,25 @@ impl<P: Platform> Default for Imports<P> {
     }
 }
 
-/// The error `error` of VideoToolbox's is to the arm: `kVTVideoDecoderBadDataErr` (-12909) a
-/// sample's bad data, a session VideoToolbox will not make (-12906, -12910, -12911) a stream it
-/// does not take, anything else its malfunction.
-fn video_error(error: vt::VtError) -> VideoError {
+/// The error of a session's make, to the arm: a session VideoToolbox will not make (-12906,
+/// -12910, -12911) a stream it does not take, `kVTVideoDecoderBadDataErr` (-12909) bad data,
+/// anything else its malfunction.
+fn make_error(error: vt::VtError) -> VideoError {
     match error.status {
         -12909 => VideoError::BadData(error.to_string()),
         -12906 | -12910 | -12911 => VideoError::Unsupported(error.to_string()),
+        _ => VideoError::Malfunction(error.to_string()),
+    }
+}
+
+/// The error of a picture's decode, to the arm, as the host's VideoToolbox answered it, which the
+/// guest's then answers (`super::vt`): `kVTVideoDecoderBadDataErr` (-12909) bad data,
+/// `kVTVideoDecoderUnsupportedDataFormatErr` (-12910) a format it does not take, and anything
+/// else, `kVTVideoDecoderMalfunctionErr` (-12911) among them, its malfunction.
+fn decode_error(error: vt::VtError) -> VideoError {
+    match error.status {
+        -12909 => VideoError::BadData(error.to_string()),
+        -12910 => VideoError::Unsupported(error.to_string()),
         _ => VideoError::Malfunction(error.to_string()),
     }
 }
@@ -388,7 +400,7 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
         };
         let session = self.session(parameter_sets, destination)?;
         let units = reims_vgpu_video::codec::encode::nal::split_annex_b(au);
-        let Some(picture) = session.decoder.decode(&units).map_err(video_error)? else {
+        let Some(picture) = session.decoder.decode(&units).map_err(decode_error)? else {
             return Ok(false);
         };
         if picture.pixel_format() != output.layout.pixel_format {
@@ -410,7 +422,7 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
             output.memory.length(),
         )
         .map_err(VideoError::Unsupported)?;
-        let _lock = surface.lock_read().map_err(video_error)?;
+        let _lock = surface.lock_read().map_err(decode_error)?;
         let by_gpu = match output.buffer {
             None => Err("the session handed no buffer over the guest's surface".to_owned()),
             Some(buffer) => (self.imports.of(&self.device, &surface, length)).and_then(|source| {
@@ -473,7 +485,7 @@ impl<P: Platform> VtGuestDecoder<P> {
             }
             let units = reims_vgpu_video::codec::encode::nal::split_annex_b(&self.parameter_sets);
             let decoder =
-                Decoder::new(self.codec, &units, &destination, true).map_err(video_error)?;
+                Decoder::new(self.codec, &units, &destination, true).map_err(make_error)?;
             self.session = Some(Session {
                 decoder,
                 parameter_sets: self.parameter_sets.clone(),

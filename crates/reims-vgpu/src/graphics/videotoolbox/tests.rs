@@ -24,7 +24,7 @@ use reims_vgpu_graphics::wire::{
 
 use super::{
     CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GuestDecoder as _, GuestOutput, Imports, PlaneCopy,
-    VtGuestDecoder, caps_of, declines, decoder_list, plane_copies,
+    VtGuestDecoder, caps_of, declines, decode_error, decoder_list, make_error, plane_copies,
 };
 
 fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
@@ -204,6 +204,42 @@ fn a_picture_that_does_not_fit_its_surface_is_refused() {
     assert!(plane_copies(&source, &[], 1920 * 1080, 1920 * 1080).is_err());
     let wide = [destination(0, 1024, 1920, 1080)];
     assert!(plane_copies(&source, &wide, 1920 * 1080, 1 << 24).is_err());
+}
+
+/// A session's make that VideoToolbox refuses (-12906, -12910, -12911) is a stream the arm does
+/// not take; a picture's decode answers as the host's VideoToolbox did, which the guest's then
+/// answers: -12909 bad data, -12910 a format it does not take, and -12911, as any other status,
+/// a malfunction.
+#[test]
+fn a_make_and_a_decode_take_videotoolboxs_statuses_each_its_own_way() {
+    use reims_vgpu_video::core::backend::BackendError;
+    use reims_vgpu_video::videotoolbox::VtError;
+
+    let kind = |error: BackendError| match error {
+        BackendError::BadData(_) => "bad data",
+        BackendError::Unsupported(_) => "unsupported",
+        BackendError::Malfunction(_) => "malfunction",
+        BackendError::SkippedLeadingPicture(_) => "skipped",
+    };
+    let error = |status| VtError {
+        call: "a call",
+        status,
+    };
+    for (status, make, decode) in [
+        (-12909, "bad data", "bad data"),
+        (-12906, "unsupported", "malfunction"),
+        (-12910, "unsupported", "unsupported"),
+        (-12911, "unsupported", "malfunction"),
+        (-12903, "malfunction", "malfunction"),
+        (-1, "malfunction", "malfunction"),
+    ] {
+        assert_eq!(kind(make_error(error(status))), make, "a make's {status}");
+        assert_eq!(
+            kind(decode_error(error(status))),
+            decode,
+            "a decode's {status}"
+        );
+    }
 }
 
 /// What a picture's copy must leave as it was: the bytes outside its planes' rows.
