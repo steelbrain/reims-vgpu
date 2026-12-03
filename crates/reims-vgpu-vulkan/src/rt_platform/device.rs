@@ -1845,6 +1845,13 @@ fn refused_raise(sel: &'static str, kind: RtRefusal, why: &dyn std::fmt::Display
     Raise::platform(sel).with_detail(format!("{}: {why}", kind.code()))
 }
 
+/// [`refused_raise`] of rt's `error`, said with its class first ([`super::unbuilt::classed`]): a
+/// line whose kind is the raise (`core::logging`'s `KIND`) then has the error's class alone as
+/// its kind, as two errors of one class that differ by a value, a pixel format, are one kind.
+fn rt_refused_raise(sel: &'static str, kind: RtRefusal, error: &rt::Error) -> Raise {
+    refused_raise(sel, kind, &super::unbuilt::classed(error))
+}
+
 /// Grants `indices` of `class` as runs of consecutive indices, each one grant; an index granted
 /// already stays granted, as a second reservation of Metal's of an ID reserved changes nothing.
 /// One rt refuses otherwise (past the class's range) is counted at `sel`.
@@ -1961,7 +1968,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 };
                 super::unbuilt::refusal_detail(SEL, &error, Some(&what));
                 let kind = rt_refused_texture(SEL, &error);
-                Err(refused_raise(SEL, kind, &error))
+                Err(rt_refused_raise(SEL, kind, &error))
             }
         }
     }
@@ -3298,6 +3305,29 @@ mod tests {
         let after = counts();
         let rose: Vec<u64> = (after.iter().zip(before)).map(|(a, b)| a - b).collect();
         assert_eq!(rose, highest);
+    }
+
+    /// The raise of rt's refusal names its error's class before its values ([`rt_refused_raise`]):
+    /// the logger's class of the raise's text, the kind of a line that names the raise, is one
+    /// for two errors of one class that differ by a pixel format, and holds the class
+    #[test]
+    fn the_raise_of_rt_s_refusal_is_one_kind_a_class() {
+        use crate::core::logging;
+
+        let sel = "heapTextureSizeAndAlignWithDescriptor:";
+        let heap = |pixel_format| rt::Error::Unsupported(rt::Gap::HeapTexture { pixel_format });
+        let said = |format| {
+            let raise = rt_refused_raise(sel, RtRefusal::Gap, &heap(format));
+            raise.to_string()
+        };
+        let a = said(rt::PixelFormat::BGRA8Unorm);
+        let b = said(rt::PixelFormat::Depth32Float);
+        assert_eq!(logging::class(&a), logging::class(&b), "{a} / {b}");
+        assert_eq!(
+            logging::class(&a),
+            "platform.raised: rt-refused-gap: HeapTexture"
+        );
+        assert!(a.contains("a heap texture of BGRA8Unorm"), "{a}");
     }
 
     /// Each over-copy's kind is logged once a process ([`first_seen`]): a kind a fold read before,
