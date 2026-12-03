@@ -9190,10 +9190,10 @@ const HOLD_PASSING: [&str; 2] = ["busy", "unsettled"];
 /// ([`shapes::HOLD_BEGIN_WAITS_GAVE_UP`]). The runtime's restoring make waits for its restore's
 /// batch, which goes ahead of the command buffers of a group that goes in it, and for those only
 /// where an upload in that batch uses memory another API shares (the runtime's `Surface` docs). A
-/// make's span took 57.3 ms at most over a guest's walk on a Linux host's Iris Xe, no wait given up
-/// (**measured**), against 3.5 ms for a 1080p BGRA8 image alone in metal2vulkan-runtime's seam
-/// tests. A wait outlives a span where that batch, or work the waiting thread would commit, runs
-/// past the bound.
+/// make's span took 57.9 ms at most over a guest's walk on a Linux host's Iris Xe, its cause not
+/// yet split (**measured**), against 3.5 ms for a 1080p BGRA8 image alone in metal2vulkan-runtime's
+/// seam tests. A wait outlives a span where that batch, or work the waiting thread would commit,
+/// runs past the bound.
 const HOLD_BEGIN_BOUND: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The fence a make in place over the pages of the block at `block` runs around the span in
