@@ -26,7 +26,11 @@
 //!   whether [`IMPORTS_KEPT`] holds the surfaces VideoToolbox's pool lends.
 //! - **The CPU's copy is the fallback**, through the host's view of the guest's pages, where
 //!   the session hands no buffer or the platform takes no import: counted
-//!   ([`CPU_COPIED`], logged once a reason), so that a run that takes it shows.
+//!   ([`CPU_COPIED`], logged once a reason), so that a run that takes it shows. It follows only a
+//!   GPU copy refused before anything was committed ([`Uncopied::Declined`]): a copy that fails
+//!   once committed fails the picture ([`Uncopied::Failed`]), since where its wait failed (on the
+//!   rt platform, a lost device) the GPU may write the guest's surface still. On a live device
+//!   the wait returns once the copy is done, and a guest sees none of this.
 
 use std::sync::Arc;
 
@@ -433,18 +437,25 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
         .map_err(VideoError::Unsupported)?;
         let _lock = surface.lock_read().map_err(decode_error)?;
         let by_gpu = match output.buffer {
-            None => Err("the session handed no buffer over the guest's surface".to_owned()),
-            Some(buffer) => (self.imports.of(&self.device, &surface, length)).and_then(|source| {
-                let queue = match &self.queue {
-                    Some(queue) => queue,
-                    None => {
-                        let made = self.device.new_command_queue();
-                        self.queue
-                            .insert(made.ok_or("the pictures' copies: no command queue")?)
-                    }
-                };
-                gpu_copy::<P>(queue, &source, buffer, &copies)
-            }),
+            None => Err(Uncopied::Declined(
+                "the session handed no buffer over the guest's surface".to_owned(),
+            )),
+            Some(buffer) => (self.imports.of(&self.device, &surface, length))
+                .map_err(Uncopied::Declined)
+                .and_then(|source| {
+                    let queue = match &self.queue {
+                        Some(queue) => queue,
+                        None => {
+                            let made = self.device.new_command_queue().ok_or_else(|| {
+                                Uncopied::Declined(
+                                    "the pictures' copies: no command queue".to_owned(),
+                                )
+                            })?;
+                            self.queue.insert(made)
+                        }
+                    };
+                    gpu_copy::<P>(queue, &source, buffer, &copies)
+                }),
         };
         match by_gpu {
             Ok(()) => {
@@ -454,11 +465,12 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
                 reims_vgpu_vulkan::answer::count_kind_by(GPU_COPIED_KIB, kib);
                 Ok(true)
             }
-            Err(why) => {
+            Err(Uncopied::Declined(why)) => {
                 self.copied_by_cpu(why);
                 cpu_copy(&surface, output, &copies)?;
                 Ok(true)
             }
+            Err(Uncopied::Failed(why)) => Err(VideoError::Malfunction(why)),
         }
     }
 
@@ -576,20 +588,31 @@ impl<P: Platform> Imports<P> {
     }
 }
 
+/// Why a picture's GPU copy did not land it (module doc).
+#[derive(Debug, PartialEq, Eq)]
+enum Uncopied {
+    /// Nothing was committed: the CPU copies the picture.
+    Declined(String),
+    /// The copy failed once committed, and the GPU may write the guest's surface still: the
+    /// picture fails, with no copy of the CPU's.
+    Failed(String),
+}
+
 /// Copies `copies` from `source` into `destination` on `queue`, and waits for the copy.
 fn gpu_copy<P: Platform>(
     queue: &P::CommandQueue,
     source: &P::Buffer,
     destination: &P::Buffer,
     copies: &[PlaneCopy],
-) -> Result<(), String> {
+) -> Result<(), Uncopied> {
     let fault = |what: &str, raise| format!("the picture's copy: {what}: {raise:?}");
+    let declined = |why: &str| Uncopied::Declined(why.to_owned());
     let cb = (queue.command_buffer(OnFault::Return))
-        .map_err(|r| fault("its command buffer", r))?
-        .ok_or("the picture's copy: no command buffer")?;
+        .map_err(|r| Uncopied::Declined(fault("its command buffer", r)))?
+        .ok_or_else(|| declined("the picture's copy: no command buffer"))?;
     let blit = (cb.blit_encoder(OnFault::Return))
-        .map_err(|r| fault("its blit encoder", r))?
-        .ok_or("the picture's copy: no blit encoder")?;
+        .map_err(|r| Uncopied::Declined(fault("its blit encoder", r)))?
+        .ok_or_else(|| declined("the picture's copy: no blit encoder"))?;
     for copy in copies {
         for (from, to, size) in copy.runs() {
             let recorded = (blit.encode(
@@ -602,25 +625,28 @@ fn gpu_copy<P: Platform>(
                     size: size as u64,
                 },
             ))
-            .map_err(|r| fault("a copy", r))?
+            .map_err(|r| Uncopied::Declined(fault("a copy", r)))?
             .recorded();
             if !recorded {
                 (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
-                    .map_err(|r| fault("its end", r))?
+                    .map_err(|r| Uncopied::Declined(fault("its end", r)))?
                     .go_on();
-                return Err("the platform refused the picture's copy".to_owned());
+                return Err(declined("the platform refused the picture's copy"));
             }
         }
     }
     (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
-        .map_err(|r| fault("its end", r))?
+        .map_err(|r| Uncopied::Declined(fault("its end", r)))?
         .go_on();
     cb.commit(OnFault::Return)
-        .map_err(|r| fault("its commit", r))?;
-    (cb.wait_until_completed(OnFault::Return)).map_err(|r| fault("its wait", r))?;
+        .map_err(|r| Uncopied::Declined(fault("its commit", r)))?;
+    (cb.wait_until_completed(OnFault::Return))
+        .map_err(|r| Uncopied::Failed(fault("its wait", r)))?;
     if cb.status() != CommandBufferStatus::COMPLETED {
         let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-        return Err(format!("the picture's copy failed {error}"));
+        return Err(Uncopied::Failed(format!(
+            "the picture's copy failed {error}"
+        )));
     }
     Ok(())
 }

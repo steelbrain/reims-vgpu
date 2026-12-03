@@ -695,3 +695,125 @@ fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
         "the next picture, its session made from the kept sets"
     );
 }
+
+/// A picture whose GPU copy into the guest's surface fails once committed (its wait answers an
+/// error, as a lost device's does on the rt platform, the copy perhaps still running) fails as a
+/// malfunction, with no copy of the CPU's into the surface; the next picture is copied by the GPU
+/// as any. The first two pictures of the stream `RVG_VT_STREAM` names (Annex B: H.264 for a name
+/// ending `.264`, else HEVC; 8-bit 4:2:0) in a `420v` surface at VideoToolbox's layout, over
+/// whose pages the stand-in device's buffer lies.
+#[test]
+#[ignore = "needs VideoToolbox's hardware decoder and a stream: run on a Mac host"]
+fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
+    use reims_vgpu_video::core::backend::BackendError;
+    use reims_vgpu_vulkan::core::testkit::{CompleteOn, Step};
+
+    let path = std::env::var("RVG_VT_STREAM").expect("RVG_VT_STREAM names a stream");
+    let codec = if path.ends_with(".264") {
+        Codec::H264
+    } else {
+        Codec::Hevc
+    };
+    let stream = std::fs::read(&path).expect("the stream");
+    let sets: Vec<&[u8]> = (split_annex_b(&stream).into_iter())
+        .filter(|unit| parameter_set(codec, unit))
+        .collect();
+    let aus: Vec<Vec<&[u8]>> = match codec {
+        Codec::H264 => h264::nal::access_units(&stream),
+        Codec::Hevc => hevc::nal::access_units(&stream),
+    }
+    .into_iter()
+    .map(|au| {
+        (split_annex_b(au).into_iter())
+            .filter(|unit| !parameter_set(codec, unit))
+            .collect::<Vec<_>>()
+    })
+    .filter(|units| !units.is_empty())
+    .take(2)
+    .collect();
+    assert_eq!(aus.len(), 2, "two pictures");
+    let destination = Destination {
+        pixel_format: FourCc::new(*b"420v"),
+        width: 0,
+        height: 0,
+        bytes_per_row_alignment: 64,
+        plane_alignment: 256,
+    };
+    let mut reference = Decoder::new(codec, &sets, &destination, true).expect("a session");
+    let picture = (reference.decode(&aus[0]))
+        .expect("a decode")
+        .expect("a picture");
+    let size = picture.size();
+    let (planes, _) = rows_of(&picture);
+    let own: Vec<_> = (planes.iter())
+        .map(|p| (p.offset, p.bytes_per_row, p))
+        .collect();
+    let layout = guest_layout(FourCc::new(*b"420v"), size, &own);
+    let end = (own.iter())
+        .map(|&(offset, pitch, p)| offset + pitch * p.height)
+        .max()
+        .expect("planes");
+    let len = end.next_multiple_of(TEST_PAGE);
+    let memory = PagesMemory {
+        life: MemoryLife::new(),
+        pages: Pages::new(len),
+    };
+    let platform = FakePlatform::new();
+    platform.world().set_auto_complete(Some(CompleteOn::Caller));
+    let keep = Arc::clone(&memory.pages);
+    // SAFETY: the pages stay allocated while the buffer's deallocator holds them.
+    let bytes =
+        unsafe { HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64) };
+    let buffer = (platform.device().new_buffer_over_host_memory(
+        OnFault::Return,
+        bytes,
+        0,
+        Some(Box::new(move || drop(keep))),
+    ))
+    .expect("no raise")
+    .expect("a buffer over the pages");
+    let output = GuestOutput::<FakePlatform> {
+        layout,
+        memory: &memory,
+        buffer: Some(&buffer),
+    };
+    let mut guest = VtGuestDecoder::<FakePlatform> {
+        codec,
+        device: platform.device().clone_ref(),
+        parameter_sets: Vec::new(),
+        session: None,
+        imports: Imports::default(),
+        queue: None,
+        said: Vec::new(),
+        fail_makes: 0,
+    };
+    let count = |code| {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let sets = annex_b(&sets);
+    platform.script().push(
+        "waitUntilCompleted",
+        Step::Raise {
+            name: "NSInternalInconsistencyException".to_owned(),
+            reason: "the device is lost".to_owned(),
+        },
+    );
+    let failed = guest.decode(&sets, &annex_b(&aus[0]), &output);
+    assert!(
+        matches!(&failed, Err(BackendError::Malfunction(why)) if why.contains("its wait")),
+        "the first picture: {failed:?}"
+    );
+    assert_eq!(platform.call_log().count("commit"), 1, "the copy committed");
+    assert_eq!(guest.said, Vec::<String>::new(), "no copy of the CPU's");
+    assert_eq!(count(CPU_COPIED), 0, "none counted");
+    assert_eq!(count(GPU_COPIED), 0);
+
+    let landed = guest.decode(&[], &annex_b(&aus[1]), &output);
+    assert_eq!(landed, Ok(true), "the next picture");
+    assert_eq!(platform.call_log().count("commit"), 2);
+    assert_eq!(count(GPU_COPIED), 1, "copied by the GPU");
+    assert_eq!(count(CPU_COPIED), 0);
+    assert_eq!(guest.said, Vec::<String>::new());
+}
