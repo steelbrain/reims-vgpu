@@ -229,8 +229,11 @@ Unset or unparsable values give the defaults below.
   `test: geometry::the_pointer_holds_at_the_nearest_edge`,
   `test: native::macos::input::a_click_in_the_image_is_sent_with_its_button`,
   `test: native::macos::input::a_drag_keeps_going_outside_the_window`
-- The click that brings the window forward is not sent to the guest.
-  `test: native::macos::input::the_click_that_makes_the_window_key_is_not_sent`, `manual`
+- The click that brings the window forward is not sent to the guest, but
+  with capture off ("Capture off", below), where it is sent as any click is.
+  `test: native::macos::input::the_click_that_makes_the_window_key_is_not_sent`,
+  `test: native::macos::input::with_capture_off_the_click_that_makes_the_window_key_is_sent`,
+  `manual`
 - With several reims-graphics displays, the pointer over a window reaches
   that window's display: moving the host's pointer from one window into
   another moves the guest's cursor onto that window's display, where the
@@ -399,7 +402,9 @@ Unset or unparsable values give the defaults below.
 
 - With capture off (`REIMS_VGPU_WINDOW_CAPTURE=0`, which reims-ctl sets for a
   VM whose capture setting is off), no window ever captures, on any host: a
-  click into the image goes to the guest but captures nothing, so the window
+  click into the image goes to the guest, the one that brings the window
+  forward included, as no click is spent on capture, but captures nothing,
+  so the window
   never takes the host's system keys, never holds or locks the host's
   pointer, and never holds its own size, and there is nothing to release.
   The pointer reaches the guest over the image alone, as the absolute
@@ -419,7 +424,11 @@ Unset or unparsable values give the defaults below.
   `test: env::capture_is_on_unless_turned_off`,
   `test: native::sdl_thread::input::capture_off_captures_nothing_and_sends_the_pointer_over_the_image_alone`,
   `test: native::macos::input::capture_off_sends_keys_and_the_pointer_over_the_image_and_holds_nothing`,
-  `manual` (a VM with capture off: the title says so; clicks, drags and
+  `test: native::sdl_thread::input::with_capture_off_the_click_that_focuses_the_window_is_sent`,
+  `test: native::macos::input::with_capture_off_the_click_that_makes_the_window_key_is_sent`,
+  `manual` (a VM with capture off: the title says so; a click on the
+  window from another one reaches the guest, as the guest's menu opening
+  shows; clicks, drags and
   keys reach the guest; the pointer leaves the window freely, and Alt+Tab
   or ⌘Tab switches away, with no release chord)
 
@@ -699,11 +708,13 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: sdl::shell::the_last_show_or_hide_of_a_batch_decides`,
   `test: native::sdl_thread::render::a_hidden_window_takes_no_retry`, `manual`
 - Pointer: absolute, held at the image's nearest edge; five buttons; a
-  drag ends in the guest; the click that focuses the window is not sent;
-  nothing is sent before the guest has a mode.
+  drag ends in the guest; the click that focuses the window is not sent, but
+  with capture off, where it is sent as any click is; nothing is sent before
+  the guest has a mode.
   `test: native::sdl_thread::input::sdl_buttons_are_the_hosts_bits`,
   `test: native::sdl_thread::input::a_drag_ends_in_the_guest_outside_the_window`,
   `test: native::sdl_thread::input::the_click_that_focuses_the_window_is_not_sent`,
+  `test: native::sdl_thread::input::with_capture_off_the_click_that_focuses_the_window_is_sent`,
   `test: native::sdl_thread::input::before_the_guest_has_a_mode_the_pointer_sends_nothing`,
   `test: native::sdl_thread::input::moves_are_sent_where_the_guest_pixel_changes`
 - With several reims-graphics displays, the pointer over a window reaches
