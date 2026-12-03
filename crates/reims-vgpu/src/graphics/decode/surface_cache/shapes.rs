@@ -196,6 +196,44 @@
 //! placing does 1069 MiB less of it; the longer takes are rt's allocation of its blocks, which
 //! keeping blocks ahead of their takes is rt's to shorten.
 //!
+//! **In place.** Where the platform makes a shape's image in place over its surface's pages
+//! (`ApiPlatform::SHAPES_IN_PLACE`), a new shape asks for one first
+//! (`ApiPlatform::shape_image_in_place`, `super::Caches::shape`): a texture over a buffer over the
+//! host's import of the block's pages, at the shape's place and pitch, whose texels are the pages'
+//! bytes, read and written there by every use with no copy. The block's import is made at its first
+//! such ask, from the pages' runs in the guest's RAM, and kept while one of its shapes lies in
+//! place ([`Shape::in_place`]). The image is made of the usage the texture that makes the shape
+//! declares, not its kind's, as a linear image over memory takes fewer usages than an image of
+//! the platform's own (on KosmicKrisp, no render target): a later texture of the shape whose
+//! usage, or format outside the image's own and its sRGB sibling, the image does not take moves
+//! the shape to an image of its kind's usage, the platform's own, its views moved there as at a
+//! promotion ("Promotion"), counted ([`MOVED_WIDENED`]); where a command buffer begun and not
+//! finished uses the cache, the texture lies over the buffer instead, counted
+//! ([`WIDENED_UNSHAPED`]). A shape is made in place only where its image would hold all the cache
+//! holds and nothing would race the guest's CPU over the pages: the cache keeps the pages' layout,
+//! with no wide home, no carried pages, no texture over its buffer and no video of the host's; no
+//! shape holds a write the pages lack and the buffer holds no byte they lack; and the surface's
+//! CPU generation is settled, either never moved by a read-write lock (0) or seen unlocked by a
+//! use's `RGFX_SURFACE_USE_REFILL` at that generation (`SurfaceCaches`'s `settle`). Anywhere else,
+//! and where the platform refuses (its why), the shape takes the platform's own image as before,
+//! counted by why ([`IN_PLACE_REFUSED`]). The make's time is counted ([`IN_PLACE_MAKE_NS`]): on rt,
+//! over host memory on a device of one memory, it moves the image home in a submission of its own
+//! before it returns, so the bytes the guest's CPU wrote before the make and after its return are
+//! kept, as Metal touches no byte at a texture's make; a write by another of the guest's threads
+//! inside the make's own call is rt's known gap.
+//!
+//! An in-place shape's image is the pages: a fill from the pages passes it by, as it holds them
+//! already, and a write through it is in the pages, so no download or write-back copies it. At the
+//! end of the command buffer that wrote it, its cache's buffer lacks the pages
+//! (`super::SurfaceCache`'s `lacks`), so a copy through the buffer takes them first ("Straight
+//! fills"), counted ([`IN_PLACE_WRITES`]); where the buffer holds bytes the pages lack then, the
+//! shape is marked dirty instead, as any shape, and its write goes into the buffer before the
+//! buffer goes into the pages, counted ([`IN_PLACE_DIRTY`]). The guest's lock that follows a GPU
+//! write waits for that write's command buffer, as for any (Decided 14). A fill from the buffer
+//! that a shape owes (a write the buffer took, rule 1's and the video's) copies into the image, so
+//! into the pages, as a GPU's write lands in a Mac's surface. Rule 1 and the promotions treat an
+//! in-place image as any.
+//!
 //! **Plane shapes.** A cache of a two-plane surface the host's video writes keeps its planes in
 //! a surface the platform exports (`super::exported`): each plane's whole extent is a plane
 //! shape, its image the surface's plane, made with `ShaderWrite` and `PixelFormatView`, so a
@@ -406,6 +444,33 @@ pub(crate) const UNPLACED_ZEROS: &str = "rt-shape-unplaced-zeros";
 /// as it would read the zeros of the buffer's memory's make, not the pages
 /// (`Caches::memory_of`). The bundle never names such a buffer.
 pub(crate) const LACKING_NAMED: &str = "rt-shape-lacking-named";
+
+/// The counts' codes of the shapes made in place over their surface's pages, and their bytes
+/// (the module doc, "In place").
+pub(crate) const IN_PLACE: &str = "rt-shape-in-place";
+pub(crate) const IN_PLACE_BYTES: &str = "rt-shape-in-place-bytes";
+
+/// The counts' code of the platform's makes of an image in place, each in nanoseconds, and the
+/// longest: what the make's move home costs (the module doc, "In place").
+pub(crate) const IN_PLACE_MAKE_NS: &str = "rt-shape-in-place-make-ns";
+pub(crate) const IN_PLACE_MAKE_NS_MOST: &str = "rt-shape-in-place-make-ns-most";
+
+/// The prefix of the counts' codes of the shapes not made in place, a code a why
+/// (`rt-shape-in-place-refused-<why>`): the platform's own whys, and the caches' (the module
+/// doc, "In place").
+pub(crate) const IN_PLACE_REFUSED: &str = "rt-shape-in-place-refused";
+
+/// The counts' code of the writes through an in-place shape the pages took with no copy, its
+/// cache's buffer then lacking them; and of those kept dirty instead, as the buffer held bytes
+/// the pages lacked (the module doc, "In place").
+pub(crate) const IN_PLACE_WRITES: &str = "rt-shape-in-place-writes";
+pub(crate) const IN_PLACE_DIRTY: &str = "rt-shape-in-place-dirty";
+
+/// The counts' code of the in-place shapes moved to an image of their kind's usage for a texture
+/// their image does not take, and of those textures that lay over the buffer instead, as the
+/// cache was in use (the module doc, "In place").
+pub(crate) const MOVED_WIDENED: &str = "rt-shape-moved-widened";
+pub(crate) const WIDENED_UNSHAPED: &str = "rt-shape-widened-unshaped";
 
 /// The degradation code of an encoder that may have written two shapes of one plane: Metal
 /// would write the plane's one texture memory through both in the order the GPU ran them, which
@@ -777,6 +842,19 @@ pub(crate) struct ShapeCounts {
     /// (`super::Caches::wait_filled`), and the longest, in microseconds.
     pub(crate) video_fill_waits: u64,
     pub(crate) video_fill_wait_max_us: u64,
+    /// Shapes made in place over their surface's pages, and their bytes; asked and refused, by
+    /// any why; the makes' nanoseconds in all and the longest; the writes through one the pages
+    /// took with no copy, and those kept dirty; and the shapes moved to an image of their kind's
+    /// usage, and the textures that lay over the buffer instead (the module doc, "In place").
+    pub(crate) in_place: u64,
+    pub(crate) in_place_bytes: u64,
+    pub(crate) in_place_refused: u64,
+    pub(crate) in_place_make_ns: u64,
+    pub(crate) in_place_make_most_ns: u64,
+    pub(crate) in_place_writes: u64,
+    pub(crate) in_place_dirty: u64,
+    pub(crate) moved_widened: u64,
+    pub(crate) widened_unshaped: u64,
 }
 
 /// What an entry's shapes hold now, for the host's summary (`crate::graphics::summary::kept`),
@@ -849,6 +927,9 @@ pub(crate) struct Shape<T> {
     /// The caches' clock at its last use: its make, a texture made of it, or a use of its surface
     /// while a texture referenced it ([`ShapeTable::touch`]).
     used: u64,
+    /// Its image lies in place over the surface's pages, of this usage (the module doc, "In
+    /// place"); `None` for an image of the platform's own.
+    pub(crate) in_place: Option<u64>,
 }
 
 /// A plain shape's image promoted into a storage shape, held while a texture made over the plain
@@ -1101,8 +1182,47 @@ impl<T> ShapeTable<T> {
             drawn: false,
             cleared: false,
             used: now,
+            in_place: None,
         });
         (reference, again)
+    }
+
+    /// Adds the shape of `key` as [`Self::insert`] does, its image `image` in place over the
+    /// surface's pages, of `usage` (the module doc, "In place"): it holds the pages, so it owes no
+    /// fill.
+    pub(crate) fn insert_in_place(
+        &mut self,
+        key: ShapeKey,
+        image: T,
+        usage: u64,
+        now: u64,
+    ) -> (ShapeRef, Again) {
+        let made = self.insert(key, image, false, now);
+        if let Some(shape) = self.shapes.last_mut() {
+            shape.in_place = Some(usage);
+        }
+        made
+    }
+
+    /// The usage of the image of the shape `id`, where it lies in place over the surface's pages
+    /// (the module doc, "In place"); `None` for any other shape, and where the table holds none
+    /// of `id`.
+    pub(crate) fn in_place_of(&self, id: u64) -> Option<u64> {
+        (self.shapes.iter().find(|s| s.id() == id)).and_then(|s| s.in_place)
+    }
+
+    /// Whether one of its shapes lies in place over the surface's pages.
+    pub(crate) fn any_in_place(&self) -> bool {
+        self.shapes.iter().any(|s| s.in_place.is_some())
+    }
+
+    /// A fill from the pages was made: each in-place shape holds them, owing no fill (the module
+    /// doc, "In place").
+    pub(crate) fn in_place_took_pages(&mut self) {
+        for shape in self.shapes.iter_mut().filter(|s| s.in_place.is_some()) {
+            shape.owed = false;
+            shape.video = false;
+        }
     }
 
     /// Adds the shape of `key` as [`Self::insert`] does, its image `image` the platform's own,

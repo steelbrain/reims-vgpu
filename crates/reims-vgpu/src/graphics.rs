@@ -1072,6 +1072,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // its shape's image, the platform's (`ApiPlatform::shape_image`,
             // `decode::surface_shapes`).
             if P::SURFACE_SHAPES {
+                let in_place = Arc::clone(&platform);
                 let platform = Arc::clone(&platform);
                 decoder.set_surface_shapes(
                     Arc::new(
@@ -1082,6 +1083,21 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     ),
                     P::PLACED_SHAPE_IMAGES,
                 );
+                // A platform that makes a shape's image in place over its surface's pages has each
+                // new shape ask for one first (`ApiPlatform::shape_image_in_place`,
+                // `decode::surface_cache::shapes`, "In place").
+                if P::SHAPES_IN_PLACE {
+                    let platform = in_place;
+                    decoder.set_surface_in_place(Arc::new(
+                        move |device: &P::Device,
+                              over: &P::Buffer,
+                              desc: &TextureDesc,
+                              offset: u64,
+                              bytes_per_row: u64| {
+                            platform.shape_image_in_place(device, over, desc, offset, bytes_per_row)
+                        },
+                    ));
+                }
                 // Their age rule runs on a timer too, so the shapes no texture references go
                 // while the guest uses no surface (`decode::surface_cache::shapes`, "The bound").
                 decoder.start_shape_age_timer();

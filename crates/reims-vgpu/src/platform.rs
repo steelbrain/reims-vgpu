@@ -43,6 +43,18 @@ pub type ViewImports<P> = Arc<
         + Sync,
 >;
 
+/// Why the platform made no shape's image in place over its surface's pages
+/// ([`ApiPlatform::shape_image_in_place`]): a short name, lowercase words joined by hyphens, which
+/// the caches count the refusal under (`rt-shape-in-place-refused-<why>`). The rt platform's are
+/// rt's own causes of a texture over host memory that is not in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InPlaceRefused(pub &'static str);
+
+impl InPlaceRefused {
+    /// The platform makes no image in place: the default.
+    pub const UNBUILT: InPlaceRefused = InPlaceRefused("unbuilt");
+}
+
 /// What the API asks of a platform beyond core's: the process's instance, its GPU device, a
 /// texture's pixels, what it holds of the guest's RAM, a graphics device's region and its video.
 pub trait ApiPlatform: Platform {
@@ -76,6 +88,12 @@ pub trait ApiPlatform: Platform {
     /// mapped, and the surface takes a device cache whose copies move its bytes at the guest's
     /// events. A pages block, an app's own no-copy memory, still takes its view. True by default.
     const SURFACE_VIEWS: bool = true;
+
+    /// Whether a shape's image may lie in place over its surface's pages
+    /// ([`ApiPlatform::shape_image_in_place`]): a graphics device on the platform asks for one at
+    /// each new shape of a surface whose pages it can import (`graphics::decode::surface_cache`'s
+    /// `shapes`, "In place"). False by default.
+    const SHAPES_IN_PLACE: bool = false;
 
     /// The process's platform, made on first use.
     fn process() -> Arc<Self>;
@@ -119,6 +137,25 @@ pub trait ApiPlatform: Platform {
     ) -> Option<Self::Texture> {
         let _ = (device, desc);
         None
+    }
+
+    /// A shape's image of `desc` on `device` in place over its surface's pages
+    /// ([`ApiPlatform::SHAPES_IN_PLACE`]): a texture over `over`, a buffer over the host's import
+    /// of the pages, whose texels are the pages' bytes from `offset`, rows `bytes_per_row` apart,
+    /// read and written there by every use with no copy, the bytes the guest's CPU wrote there
+    /// before the make and after its return kept. Refused where the platform would make it any
+    /// other way, with its why ([`InPlaceRefused`]): the caller then makes the shape's image as
+    /// before. Refused as [`InPlaceRefused::UNBUILT`] by default.
+    fn shape_image_in_place(
+        &self,
+        device: &Self::Device,
+        over: &Self::Buffer,
+        desc: &TextureDesc,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Result<Self::Texture, InPlaceRefused> {
+        let _ = (device, over, desc, offset, bytes_per_row);
+        Err(InPlaceRefused::UNBUILT)
     }
 
     /// What the platform holds of the guest's RAM while a graphics device made over `map` lives:

@@ -973,6 +973,29 @@ impl<P: Platform> Unmade<P> {
     }
 }
 
+impl<P: Platform> Unmade<P> {
+    /// The view, mapped now, and a Shared buffer over the whole of it on `device`, which holds the
+    /// view and the runtime's import of its pages, made whatever [`Self::make`] would take: for
+    /// the images that lie in place over a surface's pages, its device cache's
+    /// (`surface_cache::shapes`, "In place"). The refusal where either is not made.
+    pub(crate) fn make_import(
+        &self,
+        device: &P::Device,
+    ) -> RaiseResult<Result<P::Buffer, PagesRefusal>> {
+        let view = match map_view(
+            &self.memory,
+            Arc::clone(&self.lease),
+            self.teardown.clone(),
+            &self.key,
+            self.length,
+        ) {
+            Ok(view) => view,
+            Err(why) => return Ok(Err(why)),
+        };
+        Ok(import_over(device, &view, self.held)?.ok_or(PagesRefusal::NoBuffer))
+    }
+}
+
 /// A block named by its runs ([`SurfaceViews::by_runs`]): its pages' host addresses in the
 /// guest's RAM, in the surface's order, as runs, and what makes its view.
 pub(crate) type NamedByRuns<P> = (Vec<Range<u64>>, Arc<Unmade<P>>);

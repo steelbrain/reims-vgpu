@@ -30,7 +30,10 @@
 //! and nothing the guest sees changes.
 //!
 //! Every surface takes a device cache in the per-shape form: no texture lies in place over a
-//! surface's pages. A `SURFACE_PAGES` that asks whether its block needs one is answered that it
+//! surface's pages, but a shape's image that the platform makes in place over them where it may
+//! (`shapes`, "In place"), of the usage the texture that makes the shape declares; a later
+//! texture of the shape that the image does not take, its usage or its format, moves the shape
+//! to an image of its kind's usage ([`widens`]). A `SURFACE_PAGES` that asks whether its block needs one is answered that it
 //! does, and one that names its block uncached, or cached where the platform made no cache, is
 //! refused ([`UNCACHED_COPIED`]), so the kext gives the surface a copy block. A block named
 //! cached whose pages the host makes no view of, or no buffer over (no mapping of them, or none
@@ -56,7 +59,9 @@ use reims_vgpu_vulkan::gpu::no_texture::views_without_usage;
 use super::surface_cache::shapes::{
     self, DRAWN_FORMAT_STORAGE, FORMAT_STORAGE, ShapeCounts, ShapeKey, ShapeUse,
 };
-use super::surface_cache::{self, CacheLayout, STORAGE_PRIVATE, ShapeMaker};
+use super::surface_cache::{
+    self, CacheLayout, InPlaceAsk, InPlaceMaker, STORAGE_PRIVATE, ShapeMaker,
+};
 use super::{GraphicsDecoder, ObjHandle, TEXTURE_USAGE_WRITES, texture_desc};
 
 /// `MTLTextureType2D`.
@@ -123,6 +128,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         let platform = std::sync::Arc::clone(&self.platform);
         let now = std::sync::Arc::new(move || platform.clock().now_mono());
         self.surface_caches.set_shapes(maker, places, now);
+    }
+
+    /// Makes each new shape's image in place over its surface's pages where it may, by `maker`,
+    /// from now on (`surface_cache::shapes`, "In place"): set once, at the device's make, after
+    /// [`Self::set_surface_shapes`] and before any surface is named.
+    pub(crate) fn set_surface_in_place(&self, maker: InPlaceMaker<P>) {
+        self.surface_caches.set_in_place(maker);
     }
 
     /// Runs the shapes' age rule on a timer of its own from now on, the platform's clock its
@@ -262,16 +274,34 @@ impl<P: Platform> GraphicsDecoder<P> {
             ..TextureDesc::default()
         };
         // A texture that writes a video cache's plane whole views the plane (`shapes`, "Plane
-        // shapes"); any other that takes storage, its storage shape.
+        // shapes"); any other that takes storage, its storage shape. A new shape is made in place
+        // over the pages where it may, of the usage the texture declares (`shapes`, "In place").
         let usage = u64::from(d.usage);
         let plane = match key.storage {
             true => caches.writable_plane(&self.platform, device, block, &key, usage),
             false => None,
         };
-        let held = plane.or_else(|| caches.shape(&self.platform, device, block, key, &image));
+        let ask = InPlaceAsk {
+            usage,
+            generation: surface_cache::cpu_generation(&self.shared.region, block),
+        };
+        let held =
+            plane.or_else(|| caches.shape(&self.platform, device, block, key, (&image, ask)));
         let Some(mut held) = held else {
             return unshaped(|_| {});
         };
+        // An in-place image that does not take the texture's usage, or its format, moves to an
+        // image of its kind's usage (`shapes`, "In place").
+        if let Some(in_place) = caches.in_place_usage(block, &held.0)
+            && widens(in_place, u64::from(d.usage), held.1.pixel_format(), pixel_format)
+        {
+            let shape = held.0.clone_ref();
+            drop(held);
+            let Some(moved) = caches.widen(device, block, &shape, &image) else {
+                return unshaped(|_| {});
+            };
+            held = moved;
+        }
         let apart = if held.1.usage() == PLAIN_USAGE {
             !self.views_plain(m, held.1.pixel_format())
         } else {
@@ -285,7 +315,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             drop(held);
             let key = key.as_storage();
             let image = TextureDesc { usage: 0, ..image };
-            let Some(storage) = caches.shape(&self.platform, device, block, key, &image) else {
+            // A storage shape serves every texture of its extent: the Unknown usage in place too.
+            let ask = InPlaceAsk { usage: 0, ..ask };
+            let Some(storage) = caches.shape(&self.platform, device, block, key, (&image, ask))
+            else {
                 return unshaped(|_| {});
             };
             held = storage;
@@ -435,6 +468,21 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 }
 
+/// Whether an image in place over a surface's pages of usage `image_usage` and format
+/// `image_format` does not take a texture of usage `usage` in format `format` (`shapes`, "In
+/// place"): the image is not of the Unknown usage, which takes every use, and the texture's is,
+/// or holds a usage the image's lacks, or the image lacks `PixelFormatView` and the texture's
+/// format is neither its own nor its sRGB sibling.
+fn widens(image_usage: u64, usage: u64, image_format: u64, format: u64) -> bool {
+    if image_usage == 0 {
+        return false;
+    }
+    usage == 0
+        || usage & !image_usage != 0
+        || (image_usage & TEXTURE_USAGE_PIXEL_FORMAT_VIEW == 0
+            && !views_without_usage(image_format, format))
+}
+
 /// Whether the texture `m` asks takes storage (`shapes`, "The shape"), and so may be written
 /// where it is bound: its usage is Unknown or holds `ShaderWrite` or `ShaderAtomic`.
 fn takes_storage(m: &RgfxTextureFromIOSurface) -> bool {
@@ -468,7 +516,7 @@ mod tests {
         NO_REACH, blit_with, blits_with, buffer_bytes, cache_id, cached, complete_round,
         complete_staged, copies, counted, download, download_answered, encoder_with, pages_id,
         queues, ram_bytes, reading, release, surface_texture, surface_texture_as, surface_textures,
-        use_surfaces,
+        use_flagged, use_surfaces,
     };
     use super::super::surface_pages::tests::{BLOCK, Rig, one_plane, rig};
     use super::*;
@@ -5417,5 +5465,171 @@ mod tests {
         complete_staged(&r);
         assert!(done.load(Ordering::SeqCst), "answered");
         assert_eq!(r.dec.caches().counts().buffer_refills, 1);
+    }
+
+    /// Each make of an image in place over the pages the rig's decoder asked, as (usage, offset,
+    /// pitch), in order ([`in_place`]).
+    type InPlaceMade = Arc<Mutex<Vec<(u64, u64, u64)>>>;
+
+    /// The rig's decoder makes each new shape's image in place over its pages where it may
+    /// (`shapes`, "In place"), the fake's texture over the import's buffer standing in for one,
+    /// or refuses a make at a byte of the surface for the why `refuse` answers there: each make
+    /// asked, in order.
+    fn in_place(r: &Rig, refuse: fn(u64) -> Option<&'static str>) -> InPlaceMade {
+        use crate::platform::InPlaceRefused;
+        let p = Arc::clone(&r.p);
+        let made = InPlaceMade::default();
+        let kept = Arc::clone(&made);
+        r.dec.set_surface_in_place(Arc::new(
+            move |_: &<FakePlatform as Platform>::Device,
+                  over: &<FakePlatform as Platform>::Buffer,
+                  desc: &TextureDesc,
+                  offset: u64,
+                  bytes_per_row: u64| {
+                kept.lock().push((desc.usage, offset, bytes_per_row));
+                if let Some(why) = refuse(offset) {
+                    return Err(InPlaceRefused(why));
+                }
+                let descriptor = p.texture_descriptor(desc);
+                match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                    Ok(Some(image)) => Ok(image),
+                    _ => Err(InPlaceRefused("fake")),
+                }
+            },
+        ));
+        made
+    }
+
+    /// Where the platform makes a shape's image in place over its pages, a new shape asks for one
+    /// first, of the usage its texture declares, at its place and pitch, counted with no bytes of
+    /// the caches' budget (`shapes`, "In place"). A shader's write through it is in the pages:
+    /// the buffer lacks them after it, and the download that follows copies nothing, no
+    /// write-back into the buffer, nothing straight into the pages and nothing out of the buffer
+    #[test]
+    fn a_shape_in_place_moves_nothing_at_its_download() {
+        let mut r = shaped_staged();
+        let made = in_place(&r, |_| None);
+        let cache = cache_id(&r);
+        writable_at(&mut r, 25, 0);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)]);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.made, shapes.in_place, shapes.in_place_bytes),
+            (1, 1, 32 * 8 * 4)
+        );
+        assert_eq!(shapes.made_bytes, 0, "no bytes of the budget");
+
+        shader_writes(&mut r, 0x100, 25);
+        complete_staged(&r);
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        assert!(written_back(&calls).is_empty(), "no write-back");
+        assert!(copies_out(&calls, cache).is_empty(), "nothing out of the buffer");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (
+                shapes.in_place_writes,
+                shapes.in_place_dirty,
+                shapes.downloaded,
+                shapes.written_back
+            ),
+            (1, 0, 0, 0)
+        );
+    }
+
+    /// A fill of the cache from its pages, at a use of a newer CPU generation, passes a shape in
+    /// place over them by: its image holds them already (`shapes`, "In place")
+    #[test]
+    fn a_fill_from_the_pages_passes_a_shape_in_place_by() {
+        let mut r = shaped_staged();
+        let made = in_place(&r, |offset| (offset != 0).then_some("pitch"));
+        let image = writable_at(&mut r, 25, 0);
+        let other = writable_at(&mut r, 26, 2048);
+        assert_eq!(made.lock().len(), 2);
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
+        complete_staged(&r);
+        let calls = r.p.call_log().since(mark);
+        let filled: Vec<u64> = fills(&calls).into_iter().map(|(_, _, to)| to).collect();
+        assert!(filled.contains(&other), "the other shape filled: {filled:?}");
+        assert!(!filled.contains(&image), "not the shape in place: {filled:?}");
+    }
+
+    /// A surface whose CPU generation a read-write lock moved takes no shape in place until a
+    /// use carrying `RGFX_SURFACE_USE_REFILL` at that generation shows the lock's unlock came,
+    /// counted by why; a later new shape then lies in place (`shapes`, "In place")
+    #[test]
+    fn an_unsettled_surface_takes_no_shape_in_place_until_its_unlock_shows() {
+        use super::super::surface_cache::CPU_GEN_OFFSET;
+        use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;
+        let mut r = shaped_staged();
+        let made = in_place(&r, |_| None);
+        let code = "rt-shape-in-place-refused-unsettled";
+        let was = counted(code);
+        assert!(
+            r.dec
+                .region
+                .write(BLOCK + CPU_GEN_OFFSET, &2u64.to_le_bytes())
+        );
+        writable_at(&mut r, 25, 0);
+        assert!(made.lock().is_empty(), "no make asked");
+        assert_eq!(counted(code) - was, 1);
+        assert_eq!(r.dec.caches().counts().shapes.in_place_refused, 1);
+
+        use_flagged(&mut r, 1, 0x100, &[(BLOCK, 2, RGFX_SURFACE_USE_REFILL)]);
+        complete_staged(&r);
+        writable_at(&mut r, 26, 2048);
+        assert_eq!(*made.lock(), [(0x2, 2048, 128)]);
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
+    }
+
+    /// A make the platform refuses leaves the shape on the platform's own image, as before,
+    /// counted by the platform's why (`shapes`, "In place")
+    #[test]
+    fn a_refused_make_in_place_gives_the_shape_its_own_image() {
+        let mut r = shaped_staged();
+        let made = in_place(&r, |_| Some("pitch"));
+        let code = "rt-shape-in-place-refused-pitch";
+        let was = counted(code);
+        let mark = r.p.call_log().mark();
+        writable_at(&mut r, 25, 0);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(made.lock().len(), 1, "asked once");
+        assert_eq!(
+            calls.iter().filter(|c| c.sel == IMAGE).count(),
+            1,
+            "the platform's own image"
+        );
+        assert_eq!(counted(code) - was, 1);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.in_place, shapes.in_place_refused, shapes.made), (0, 1, 1));
+    }
+
+    /// A texture whose usage the in-place image of its shape lacks (a render target, over an
+    /// image made of `ShaderRead` alone) moves the shape to an image of its kind's usage, the
+    /// platform's own: the in-place image copied into it, the earlier texture's view made a view
+    /// of it at its own index, and the new texture a view of it too, counted (`shapes`, "In
+    /// place")
+    #[test]
+    fn a_texture_its_in_place_image_does_not_take_moves_the_shape() {
+        let mut r = shaped_staged();
+        let made = in_place(&r, |_| None);
+        let first = texture_as_image(&mut r, 25, 80, (32, 8), 0x1);
+        assert_eq!(*made.lock(), [(0x1, 0, 128)]);
+        let mark = r.p.call_log().mark();
+        let second = texture_as_image(&mut r, 26, 80, (32, 8), 0x5);
+        let calls = r.p.call_log().since(mark);
+        assert_ne!(second, first, "a new image");
+        assert_eq!(texture_copies(&calls), [(first, second)]);
+        let moved = retargets(&calls);
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert_eq!(moved[0].1, second, "onto the new image");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.moved_widened, shapes.widened_unshaped), (1, 0));
+        assert_eq!(made.lock().len(), 1, "no second make in place");
     }
 }
