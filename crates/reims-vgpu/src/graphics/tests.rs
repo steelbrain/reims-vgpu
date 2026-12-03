@@ -8873,78 +8873,78 @@ fn an_x86_64_guest_s_device_makes_no_shared_heap() {
     assert_eq!(heaps(GuestArch::Arm64), (2, 2), "both heaps");
 }
 
-/// An arm64 guest's heap texture size query and heap `TEXTURE_CREATE` of a two-plane XR10 format,
-/// `RGB10A8_2P_XR10` (550) or its sRGB twin (551), reach the platform as the guest sent them. The
-/// guest's bundle makes textures of both under an Apple GPU's rules, in heaps too. The query is
-/// answered with the platform's size and alignment, and the texture is made at the guest's offset
-/// in a Private heap and in a Shared one. The decoder adds no refusal of either format: on the
-/// Vulkan platform, both wait only for metal2vulkan-runtime's texture of them, which neither
-/// sizes nor makes yet (`rt-refused-texture-format-550`, answered `REFUSED`, which the guest
-/// answers with its own bound)
+/// An arm64 guest's heap texture size query and heap `TEXTURE_CREATE` of `RGB10A8_2P_XR10`
+/// (550), a two-plane XR10 format, reach the platform as the guest sent them. The guest's bundle
+/// makes textures of it under an Apple GPU's rules, in heaps too. The query is answered with the
+/// platform's size and alignment, and the texture is made at the guest's offset in a Private heap
+/// and in a Shared one. The decoder adds no refusal of the format: on the Vulkan platform, it
+/// waits only for metal2vulkan-runtime's texture of it, which neither sizes nor makes one yet
+/// (`rt-refused-texture-format-550`, answered `REFUSED`, which the guest answers with its own
+/// bound). Its sRGB twin (551) stays the runtime's typed refusal, answered `REFUSED` and taken by
+/// the guest's bound, as any shape the platform refuses (`decode`'s
+/// `heap_texture_sizes_are_the_devices`)
 #[test]
 fn a_two_plane_xr10_texture_is_sized_and_placed_in_a_heap_by_the_platform() {
-    for format in [550, 551] {
-        let platform = Arc::new(FakePlatform::new());
-        let config = GraphicsConfig {
-            guest_arch: GuestArch::Arm64,
-            ..GraphicsConfig::default()
-        };
-        let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
-        device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
-        let mut guest = Guest::new(&device);
-        let texture = RgfxTextureCreate::read_from_bytes(&texture_create(obj(3, 1), 0)).unwrap();
-        let query = RgfxHeapTextureSizeAndAlign {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
-                size: 0,
-                seqno: 0,
-            },
-            obj_id: obj(3, 1),
-            desc: RgfxTextureDescriptor {
-                pixel_format: format,
-                options: HEAP_PRIVATE,
-                ..texture.desc
-            },
-        };
-        guest.send(&device, query.as_bytes().to_vec());
-        let bytes = guest.event().expect("a SIZE_AND_ALIGN");
-        let answer = RgfxSizeAndAlign::read_from_bytes(&bytes).unwrap();
-        // The fake's size of 64 x 64 texels: 4 bytes a texel, at its 16 KiB alignment.
-        assert_eq!(
-            (answer.status, answer.size, answer.align),
-            (RGFX_STATUS_OK, 0x4000, 0x4000),
-            "format {format}"
-        );
+    const FORMAT: u32 = 550;
+    let platform = Arc::new(FakePlatform::new());
+    let config = GraphicsConfig {
+        guest_arch: GuestArch::Arm64,
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let texture = RgfxTextureCreate::read_from_bytes(&texture_create(obj(3, 1), 0)).unwrap();
+    let query = RgfxHeapTextureSizeAndAlign {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
+            size: 0,
+            seqno: 0,
+        },
+        obj_id: obj(3, 1),
+        desc: RgfxTextureDescriptor {
+            pixel_format: FORMAT,
+            options: HEAP_PRIVATE,
+            ..texture.desc
+        },
+    };
+    guest.send(&device, query.as_bytes().to_vec());
+    let bytes = guest.event().expect("a SIZE_AND_ALIGN");
+    let answer = RgfxSizeAndAlign::read_from_bytes(&bytes).unwrap();
+    // The fake's size of 64 x 64 texels: 4 bytes a texel, at its 16 KiB alignment.
+    assert_eq!(
+        (answer.status, answer.size, answer.align),
+        (RGFX_STATUS_OK, 0x4000, 0x4000)
+    );
 
-        let first = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
-        guest.send(&device, resource_id_chunk(3, 7));
-        guest.send(&device, heap_create_of(obj(3, 9), HEAP_PRIVATE));
-        guest.send(&device, heap_create_of(obj(3, 8), HEAP_SHARED));
-        for (n, heap, options) in [(2, obj(3, 9), HEAP_PRIVATE), (3, obj(3, 8), HEAP_SHARED)] {
-            let create = heap_texture_create(obj(3, n), first + n, heap, 0x4000);
-            let mut m = RgfxTextureCreate::read_from_bytes(&create).unwrap();
-            m.desc.pixel_format = format;
-            m.desc.options = options;
-            guest.send(&device, m.as_bytes().to_vec());
-        }
-        carried_out_of(&device, &mut guest, 3);
-        assert_eq!(
-            device.decoder_object_count(),
-            4,
-            "format {format}: both heaps and both textures"
-        );
-        let log = platform.call_log();
-        let placed = log.calls_to("newTextureWithDescriptor:offset:");
-        assert_eq!(placed.len(), 2, "format {format}");
-        for call in placed {
-            assert_eq!(call.args[1], Arg::U64(0x4000));
-            let descriptor = call.args[0].as_obj().expect("a descriptor");
-            let formats: Vec<Arg> = (log.calls_on(descriptor).into_iter())
-                .filter(|c| c.sel == "setPixelFormat:")
-                .flat_map(|c| c.args)
-                .collect();
-            assert_eq!(formats, [Arg::U64(u64::from(format))]);
-        }
+    let first = 1 + 7 * RGFX_RESOURCE_ID_CHUNK;
+    guest.send(&device, resource_id_chunk(3, 7));
+    guest.send(&device, heap_create_of(obj(3, 9), HEAP_PRIVATE));
+    guest.send(&device, heap_create_of(obj(3, 8), HEAP_SHARED));
+    for (n, heap, options) in [(2, obj(3, 9), HEAP_PRIVATE), (3, obj(3, 8), HEAP_SHARED)] {
+        let create = heap_texture_create(obj(3, n), first + n, heap, 0x4000);
+        let mut m = RgfxTextureCreate::read_from_bytes(&create).unwrap();
+        m.desc.pixel_format = FORMAT;
+        m.desc.options = options;
+        guest.send(&device, m.as_bytes().to_vec());
+    }
+    carried_out_of(&device, &mut guest, 3);
+    assert_eq!(
+        device.decoder_object_count(),
+        4,
+        "both heaps and both textures"
+    );
+    let log = platform.call_log();
+    let placed = log.calls_to("newTextureWithDescriptor:offset:");
+    assert_eq!(placed.len(), 2);
+    for call in placed {
+        assert_eq!(call.args[1], Arg::U64(0x4000));
+        let descriptor = call.args[0].as_obj().expect("a descriptor");
+        let formats: Vec<Arg> = (log.calls_on(descriptor).into_iter())
+            .filter(|c| c.sel == "setPixelFormat:")
+            .flat_map(|c| c.args)
+            .collect();
+        assert_eq!(formats, [Arg::U64(u64::from(FORMAT))]);
     }
 }
 
