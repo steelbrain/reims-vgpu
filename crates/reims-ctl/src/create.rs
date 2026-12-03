@@ -525,7 +525,8 @@ fn vm_in(dir: &Path) -> Option<String> {
     };
     let real = std::fs::canonicalize(dir).ok();
     let same = |e: &&Entry| {
-        e.dir == dir || (real.is_some() && std::fs::canonicalize(&e.dir).ok() == real)
+        let theirs = std::fs::canonicalize(&e.dir).ok();
+        e.dir == dir || (real.is_some() && theirs == real)
     };
     let named = reg.vms.iter().find(same)?;
     Some(format!("it holds the VM {}", named.name))
