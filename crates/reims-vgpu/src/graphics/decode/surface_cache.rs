@@ -877,7 +877,7 @@ struct InPlace<P: Platform> {
     /// out and back at such a make ([`shapes`]' "The hold").
     restores: bool,
     /// The region offset of the block's hold word, in its own part, which no process maps
-    /// ([`SurfaceCaches::note_hold_word`]); `None` where the block has none, so a make that would
+    /// ([`Caches::note_hold_word`]); `None` where the block has none, so a make that would
     /// copy the pages' bytes out and back is declined (`no-lock-hold`).
     hold_at: Option<u64>,
 }
