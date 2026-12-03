@@ -1,6 +1,7 @@
 // oracle_spi_members: which members of each Metal protocol a GPU's own objects answer, for every
-// kind of object the reims-graphics bundle makes, on each of this Mac's devices: the public
-// protocol and its SPI counterpart (MTLFooSPI), with the protocols each adopts. One line per
+// kind of object the reims-graphics bundle makes (a compute dynamic library among them, made from
+// a library of one visible function, where the device makes one), on each of this Mac's devices:
+// the public protocol and its SPI counterpart (MTLFooSPI), with the protocols each adopts. One line per
 // member, "DEVICE PROTOCOL SELECTOR required|optional yes|no [OWNER]" (yes: respondsToSelector:;
 // OWNER, for a member answered, the first class of the object's chain whose own methods have it:
 // the driver's class or one of Metal's base classes), under a line "# DEVICE KIND class CLASS"
@@ -231,6 +232,11 @@ static NSString *const kSource =
 	 "struct A { device float *b [[id(0)]]; };\n"
 	 "kernel void k(device float *b [[buffer(0)]], constant A &a [[buffer(1)]], uint i [[thread_position_in_grid]]) { b[i] = *a.b; }\n";
 
+// The dynamic library's source: one visible function, as a compute dynamic library exports.
+static NSString *const kDynamicSource =
+	@"#include <metal_stdlib>\nusing namespace metal;\n"
+	 "[[visible]] uint oracle_spi_members_f(uint x) { return x * 3u + 1u; }\n";
+
 int main(int argc, char **argv) {
 	@autoreleasepool {
 		const BOOL devices = argc > 1 && !strcmp(argv[1], "devices");
@@ -268,6 +274,17 @@ int main(int argc, char **argv) {
 			check(dev, "MTLLibrary", lib);
 			id<MTLFunction> kfn = [lib newFunctionWithName:@"k"];
 			check(dev, "MTLFunction", kfn);
+			if (!g_ask || g_ask[@"MTLDynamicLibrary"].count) {
+				printf("# %s supportsDynamicLibraries %d\n", dev, d.supportsDynamicLibraries);
+				MTLCompileOptions *dyo = [MTLCompileOptions new];
+				dyo.libraryType = MTLLibraryTypeDynamic;
+				dyo.installName = @"@executable_path/liboracle_spi_members_dyn.metallib";
+				id<MTLLibrary> dylib = [d newLibraryWithSource:kDynamicSource options:dyo error:&e];
+				if (!dylib) printf("# %s dynamic library's library: %s\n", dev, e.description.UTF8String);
+				id<MTLDynamicLibrary> dl = dylib ? [d newDynamicLibrary:dylib error:&e] : nil;
+				if (dylib && !dl) printf("# %s dynamic library: %s\n", dev, e.description.UTF8String);
+				check(dev, "MTLDynamicLibrary", dl);
+			}
 			check(dev, "MTLComputePipelineState", [d newComputePipelineStateWithFunction:kfn error:&e]);
 			MTLRenderPipelineDescriptor *rpd = [MTLRenderPipelineDescriptor new];
 			rpd.vertexFunction = [lib newFunctionWithName:@"vs"];
