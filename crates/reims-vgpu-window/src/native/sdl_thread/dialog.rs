@@ -4,7 +4,7 @@
 //!
 //! - **On Windows** it is the system's message box, which the window owns
 //!   (`super::super::windows`, `ask_in_a_message_box`), for every close.
-//! - **On Linux** it is zenity's question ([`zenity`]), where the window draws no question of its
+//! - **On Linux** it is zenity's question (`zenity`), where the window draws no question of its
 //!   own (`super::sdl`, `overlay_unshown`) and zenity is installed. zenity is a process of its
 //!   own, which the window does not own; it is run as SDL 3.4.18 runs it for a message box
 //!   (`SDL_Zenity_ShowMessageBox`, read from its code), with the same arguments.
@@ -244,10 +244,10 @@ fn zenity(program: &OsStr, window: u64) -> Option<Answer> {
 /// it names no major version.
 #[cfg(target_os = "linux")]
 fn zenity_icon_flag(version: &str) -> Option<&'static str> {
-    let number = |s: &str| {
+    fn number(s: &str) -> Option<(u32, &str)> {
         let digits = s.bytes().take_while(u8::is_ascii_digit).count();
         s[..digits].parse::<u32>().ok().map(|n| (n, &s[digits..]))
-    };
+    }
     let (major, rest) = number(version.trim_start())?;
     let minor = match rest.strip_prefix('.') {
         Some(rest) => number(rest)?.0,
@@ -311,7 +311,7 @@ mod tests {
 
     /// The handle the dialog of window `window` is ended by, once it shows, waited for up to 10 s.
     fn shown_end(window: u64) -> Ender {
-        let start = std::time::Instant::now();
+        let start = super::super::now();
         loop {
             if let Some(Asking {
                 window: w,
@@ -323,7 +323,8 @@ mod tests {
                 return end;
             }
             assert!(
-                start.elapsed() < std::time::Duration::from_secs(10),
+                super::super::now().saturating_duration_since(start)
+                    < std::time::Duration::from_secs(10),
                 "the dialog never showed"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -445,7 +446,7 @@ mod tests {
         );
         assert!(!DIALOGS.lock().done(1));
         let args: Vec<String> = turn_off.args().lines().map(str::to_owned).collect();
-        let mut expected: Vec<String> = zenity_args("--icon")
+        let expected: Vec<String> = zenity_args("--icon")
             .iter()
             .flat_map(|a| a.split('\n'))
             .map(str::to_owned)
@@ -477,21 +478,27 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_display_s_end_ends_its_question_s_zenity() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         let _serial = SERIAL.lock();
         let waiting = FakeZenity::new("waiting", "exec sleep 30");
         let program = waiting.program();
         DIALOGS.lock().opened(9);
-        let asked = std::thread::spawn(move || zenity(program.as_os_str(), 9));
-        let start = Instant::now();
+        let asked = std::thread::Builder::new()
+            .name("zenity-asks".into())
+            .spawn(move || zenity(program.as_os_str(), 9))
+            .unwrap();
+        let start = super::super::now();
         shown_end(9);
         end_of(10);
         std::thread::sleep(Duration::from_millis(200));
         assert!(!asked.is_finished(), "another window's end leaves it");
         end_of(9);
         let answer = asked.join().unwrap();
-        assert!(start.elapsed() < Duration::from_secs(10), "ended at once");
+        assert!(
+            super::super::now().saturating_duration_since(start) < Duration::from_secs(10),
+            "ended at once"
+        );
         assert_eq!(answer, None, "zenity ended by a signal");
         assert!(DIALOGS.lock().done(9), "the display ended it");
     }
@@ -517,7 +524,10 @@ mod tests {
         };
 
         DIALOGS.lock().opened(21);
-        let asked = std::thread::spawn(|| ask_in_a_message_box(0, 21));
+        let asked = std::thread::Builder::new()
+            .name("box-asks".into())
+            .spawn(|| ask_in_a_message_box(0, 21))
+            .unwrap();
         let hwnd = window_of(shown_end(21));
         let mut text = [0u16; 32];
         // SAFETY: the box's window, which its thread answers; a buffer of 32 characters.
@@ -541,7 +551,10 @@ mod tests {
         assert!(!DIALOGS.lock().done(21));
 
         DIALOGS.lock().opened(22);
-        let asked = std::thread::spawn(|| ask_in_a_message_box(0, 22));
+        let asked = std::thread::Builder::new()
+            .name("box-asks".into())
+            .spawn(|| ask_in_a_message_box(0, 22))
+            .unwrap();
         shown_end(22);
         end_of(23);
         std::thread::sleep(std::time::Duration::from_millis(200));
