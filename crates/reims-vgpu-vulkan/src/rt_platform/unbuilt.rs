@@ -506,6 +506,9 @@ impl std::fmt::Display for Said<'_> {
                     "the translator refused the feature {:?}, needing {:?}",
                     u.feature, u.needs
                 )?;
+                if let Some(cause) = u.cause {
+                    write!(f, ", cause {cause}")?;
+                }
                 match (u.location.as_ref()).and_then(|l| l.attachment()) {
                     Some(at) => write!(f, ", at the {at}"),
                     None => Ok(()),
@@ -649,9 +652,9 @@ pub(super) trait KeptLibrary {
 
 #[cfg(test)]
 impl KeptLibrary for metal2vulkan::library::Function {
-    /// A function keeps its whole library: every function's bytes.
+    /// A function keeps its own module, not its library.
     fn kept_library_bytes(&self) -> usize {
-        self.library().bytes().len()
+        self.bitcode().len()
     }
 }
 

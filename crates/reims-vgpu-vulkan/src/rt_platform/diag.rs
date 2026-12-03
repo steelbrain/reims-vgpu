@@ -1071,6 +1071,12 @@ pub fn refusal_name(error: &rt::Error) -> Option<String> {
             format!("IndirectCommandBuffers-{kind:?}")
         }
         rt::Error::Unsupported(rt::Gap::StageIn { kind }) => format!("StageIn-{kind:?}"),
+        rt::Error::Unsupported(rt::Gap::RenderPipeline {
+            kind: rt::RenderPipelineKind::DrawInput { cause },
+        }) => format!(
+            "RenderPipeline-DrawInput-{}",
+            variant(&format!("{cause:?}"))
+        ),
         rt::Error::Unsupported(gap) => variant(&format!("{gap:?}")).to_owned(),
         rt::Error::StageUnfilled(_) => "StageUnfilled".to_owned(),
         rt::Error::Refused(r) => format!("Refused-{}", variant(&format!("{r:?}"))),
@@ -1078,9 +1084,13 @@ pub fn refusal_name(error: &rt::Error) -> Option<String> {
         rt::Error::Translation {
             error: Translator::Unsupported(u),
             ..
-        } => {
-            format!("Translation-{}", variant(&format!("{:?}", u.feature)))
-        }
+        } => match u.cause {
+            Some(cause) => format!(
+                "Translation-{}-{cause}",
+                variant(&format!("{:?}", u.feature))
+            ),
+            None => format!("Translation-{}", variant(&format!("{:?}", u.feature))),
+        },
         rt::Error::Translation { error: t, .. } => {
             format!("Translation-{}", variant(&format!("{t:?}")))
         }
@@ -1868,13 +1878,23 @@ fn keep_air_in(
     let mut kept = KEPT_AIR.lock();
     let mut named = Vec::new();
     for f in functions {
-        let file = air_file(f.library());
+        let library = f.library();
+        let file = match &library {
+            Some(library) => air_file(library),
+            None => module_file(f),
+        };
         if !kept.libraries.contains(&file) {
             std::fs::create_dir_all(dir)?;
-            std::fs::write(dir.join(&file), f.library().bytes())?;
-            kept.libraries.insert(file);
+            match &library {
+                Some(library) => std::fs::write(dir.join(&file), library.bytes())?,
+                None => std::fs::write(dir.join(&file), f.bitcode())?,
+            }
+            kept.libraries.insert(file.clone());
         }
-        named.push(function_name(f));
+        match library {
+            Some(_) => named.push(function_name(f)),
+            None => named.push(format!("{} (its module alone: {file})", function_name(f))),
+        }
     }
     let key = format!("{sel}; {}", named.join(", "));
     if !kept.refusals.contains(&key) {
@@ -1915,6 +1935,16 @@ fn hash_file(hash: &[u8]) -> String {
     format!("{hash}.metallib")
 }
 
+/// The file a function's own module is kept in once its library is gone: its AIR hash's first 16
+/// hex digits, then `.bc`.
+fn module_file(f: &metal2vulkan::library::Function) -> String {
+    let hash: String = f.info().air_hash[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{hash}.bc")
+}
+
 /// `f` as the lines name it ([`FunctionName`]): its library's file, its index and its name.
 pub(super) fn function_name(f: &metal2vulkan::library::Function) -> String {
     FunctionName::of(f).to_string()
@@ -1942,7 +1972,7 @@ impl FunctionName {
     /// The name of `f`.
     pub fn of(f: &metal2vulkan::library::Function) -> FunctionName {
         let mut library = [0; 8];
-        library.copy_from_slice(&f.library().content_hash()[..8]);
+        library.copy_from_slice(&f.library_content_hash()[..8]);
         FunctionName {
             library,
             index: f.index(),
@@ -3491,7 +3521,9 @@ mod tests {
             functions: Box::default(),
         };
         let draw = rt::Error::Unsupported(rt::Gap::RenderPipeline {
-            kind: rt::RenderPipelineKind::DrawInput,
+            kind: rt::RenderPipelineKind::DrawInput {
+                cause: rt::DrawInputCause::Slot,
+            },
         });
         let dispatch = rt::Error::Unsupported(rt::Gap::KernelInput {
             kind: rt::KernelInputKind::PointerTranslation,
