@@ -7,7 +7,7 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::codec::hevc::tests::BitWriter;
-use crate::core::runtime::{Runtime as _, StdRuntime};
+use crate::core::runtime::StdRuntime;
 use crate::core::sync::Mutex;
 use crate::paravirt::host::Decoder;
 use crate::paravirt::image_description::tests::hand_written;
