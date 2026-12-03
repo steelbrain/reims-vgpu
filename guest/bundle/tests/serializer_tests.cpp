@@ -5053,9 +5053,10 @@ void test_region_pages_join_over_remapped_memory()
 	CHECK(mapped == at && bytes[0] == 0x55);
 	CHECK(region.acquirePages(bytes, 0x4000, true, join).offset == c.offset && src.asked == 2);
 	CHECK(region.pagesRejoinsRefused() == 1);
-	// The same memory at another offset: other memory for these bytes.
-	CHECK(mach_vm_map(mach_task_self(), &mapped, length - 0x1000, 0,
-	                  VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, 0x1000, false,
+	// The same memory at another offset, a page of the process in (4 KiB on x86-64, 16 KiB on
+	// arm64): other memory for these bytes.
+	CHECK(mach_vm_map(mach_task_self(), &mapped, length - vm_page_size, 0,
+	                  VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, vm_page_size, false,
 	                  VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE,
 	                  VM_INHERIT_NONE) == KERN_SUCCESS);
 	RgfxRegion::Block e = region.acquirePages(bytes, 0x4000, true, join);
