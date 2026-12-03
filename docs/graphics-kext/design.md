@@ -2031,8 +2031,9 @@ Stages:
       UUID the client registered sends the host `-uui` for it, and so does
       a client's close for each UUID it holds, as Apple's kext does. The
       host closes the session of a `-uui`, a `-dec`, `-enc` or `-mep`, each
-      session at an `-all`, and the one a create of its UUID replaces, as
-      the device's reset closes them (`paravirt::Host`): its requests
+      session at an `-all`, the one a create of its UUID replaces, and
+      each at the device's release, as the device's reset closes them
+      (`paravirt::Host`): its requests
       waiting for the guest end at once, it sends nothing more, and its
       thread carries out no message past the one in hand.
     - **A lent surface is the host's until its `rels`.** The kext holds

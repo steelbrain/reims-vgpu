@@ -1790,11 +1790,11 @@ fn a_session_a_create_replaces_is_closed_at_once() {
             m.u32(names::VERSION, 6);
         },
     );
-    let created = Message::parse(&answer.replies[0]).unwrap().s32(names::ERROR);
+    let created = Message::parse(&answer.replies[0])
+        .unwrap()
+        .s32(names::ERROR);
     assert_eq!(created.unwrap(), Some(0), "the create is taken");
-    while guest.dropped.load(Ordering::SeqCst) == 0
-        && replaced.elapsed() < 4 * BUFFER_REPLY_WAIT
-    {
+    while guest.dropped.load(Ordering::SeqCst) == 0 && replaced.elapsed() < 4 * BUFFER_REPLY_WAIT {
         std::thread::sleep(Duration::from_millis(5));
     }
     let ended = replaced.elapsed();
@@ -1808,6 +1808,37 @@ fn a_session_a_create_replaces_is_closed_at_once() {
     assert!(
         after.is_err(),
         "nothing of the replaced session reaches the guest: {after:02x?}"
+    );
+}
+
+/// The host's teardown (the device's release) closes each session as the reset does: a session
+/// waiting for the guest's buffer ends that wait at once, its decoder is dropped, and nothing of
+/// it reaches the guest.
+#[test]
+fn a_hosts_teardown_closes_each_session() {
+    let guest = Guest::new(Ok(Decoded::Landed));
+    guest.start(&avcc(&SPS, 4));
+    guest.next_of(b"Dpba");
+    guest.next_of(b"dsta");
+    guest.frame(0, 0, &one_sample(&SAMPLE, None, false));
+    guest.next_of(b"Dbuf");
+    let Guest {
+        host, sent, dropped, ..
+    } = guest;
+    let torn = std::time::Instant::now();
+    drop(host);
+    while dropped.load(Ordering::SeqCst) == 0 && torn.elapsed() < 4 * BUFFER_REPLY_WAIT {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ended = torn.elapsed();
+    assert!(
+        ended < BUFFER_REPLY_WAIT / 2,
+        "the session's decoder dropped {ended:?} after the teardown"
+    );
+    let after = sent.recv_timeout(BUFFER_REPLY_WAIT + Duration::from_millis(500));
+    assert!(
+        !matches!(after, Ok(_)),
+        "nothing of the session reaches the guest: {after:02x?}"
     );
 }
 

@@ -92,7 +92,6 @@ impl Answer {
 /// The host's side: the decoders and encoders the host's video arm runs, the answers the module
 /// doc of [`crate::paravirt`] lists, and the sessions, by UUID, where it has a backend
 /// ([`Host::with_backend`], [`Host::with_encoders`]).
-#[derive(Default)]
 pub struct Host {
     decoders: Vec<Decoder>,
     /// The backend the decoder sessions decode on, and the runtime their threads run on; none
@@ -106,6 +105,13 @@ pub struct Host {
     /// The sessions the device's reset ended whose threads have not been seen to end
     /// ([`Host::end_sessions`], [`Host::sessions_left`]).
     ending: Mutex<Vec<Ended>>,
+}
+
+impl Default for Host {
+    /// A host with no decoder or encoder, which opens no session.
+    fn default() -> Self {
+        Self::new(Vec::new())
+    }
 }
 
 impl std::fmt::Debug for Host {
@@ -123,7 +129,11 @@ impl Host {
     pub fn new(decoders: Vec<Decoder>) -> Self {
         Self {
             decoders,
-            ..Self::default()
+            backend: None,
+            encoders: Vec::new(),
+            encoder_backend: None,
+            sessions: Mutex::default(),
+            ending: Mutex::default(),
         }
     }
 
@@ -134,26 +144,22 @@ impl Host {
         backend: Arc<dyn Backend>,
         runtime: Arc<dyn Runtime>,
     ) -> Self {
-        Self {
-            decoders,
-            backend: Some((backend, runtime)),
-            ..Self::default()
-        }
+        let mut host = Self::new(decoders);
+        host.backend = Some((backend, runtime));
+        host
     }
 
     /// This host, its encoder list holding `encoders`, each of whose sessions encodes on
     /// `backend`, on a thread of `runtime`'s.
     pub fn with_encoders(
-        self,
+        mut self,
         encoders: Vec<Encoder>,
         backend: Arc<dyn EncoderBackend>,
         runtime: Arc<dyn Runtime>,
     ) -> Self {
-        Self {
-            encoders,
-            encoder_backend: Some((backend, runtime)),
-            ..self
-        }
+        self.encoders = encoders;
+        self.encoder_backend = Some((backend, runtime));
+        self
     }
 
     /// The decoders the list holds.
@@ -363,6 +369,15 @@ impl Host {
                 status::COULD_NOT_FIND_VIDEO_DECODER
             }
         }
+    }
+}
+
+/// The host's teardown, the device's release, closes each session as the reset does
+/// ([`Host::end_sessions`]): its requests waiting for the guest end at once and it sends nothing
+/// more; nothing waits for its thread.
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.end_sessions();
     }
 }
 
