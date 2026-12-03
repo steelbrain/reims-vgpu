@@ -39,7 +39,7 @@ device lists no encoder, and the guest encodes in software, on every GPU.
 
 On a Mac host the device's video is VideoToolbox's arm (`graphics/videotoolbox.rs`), and it is
 an arm64 guest's alone, as no x86-64 guest runs on a Mac host: it serves the guest's paravirtual
-decoders (`graphics/vt.rs`) and lists no encoder. Its video caps hold a decode entry of H.264 and
+decoders and encoders (`graphics/vt.rs`). Its video caps hold a decode entry of H.264 and
 of HEVC where the host answers a profile the caps name, with no sizes, as VideoToolbox answers
 none: the arm64 kext serves its paravirtual decoders only where the caps list one of H.264 or
 HEVC (`rgfxVtServesDecoders`), and no x86-64 video driver reads the rest. VideoToolbox
@@ -64,6 +64,30 @@ copy through the host's view of the guest's pages is the fallback, where the ses
 buffer or the platform takes no import, each picture counted as `video-vt-pictures-cpu-copied`
 and its reason logged once (`graphics::videotoolbox`'s module doc).
 
+Its encoders (`graphics/videotoolbox/encode.rs`) are one for each codec of which the host's
+hardware encodes a profile the paravirtual encoders write. VideoToolbox lists the `ProfileLevel`
+values of its hardware encoders (`VTCopySupportedPropertyDictionaryForEncoder`, asked at
+1920x1080), and the arm offers each profile whose `AutoLevel` value is listed, at the largest of
+16384x16384, 8192x8192, 8192x4320, 4096x4096, 4096x2304 and 1920x1080 at which VideoToolbox
+makes a hardware session of it (`reims_vgpu_video::videotoolbox::encoder_offers`). On the M3
+Max that is H.264 Constrained Baseline, Main and High up to 4096x4096, and HEVC Main, Main 10
+and Main 4:2:2 10 up to 8192x8192: H.264 sessions at 7680x4320 and larger are refused (−12903),
+and HEVC's at 16384x16384, and each session made at a size encoded a frame there (**measured**,
+macOS 27.0.1, potluck job m3-max-85262). A session requires the hardware encoder and is made
+with the properties the guest set, its frames neither reordered nor held back:
+`AllowFrameReordering` false, and `MaxFrameDelayCount` 0 where the session takes it, which the
+M3 Max's sessions list as supported and refuse at every value (−12900). Each encode waits for its
+own frame's sample, which came back at each call, in 5.4 ms at 1080p for H.264 and 5.9 ms for
+HEVC (p50 of 12, same job). Each frame reaches VideoToolbox by one copy on the device's GPU, from
+the Shared buffer over the guest surface's pages into a pixel buffer of the session's pool, an
+IOSurface, one copy a plane where the pitches agree, else one a row: a known gap
+([bugs.md](bugs.md), D35). The CPU's copy is the fallback, each frame counted as
+`video-vt-frames-cpu-copied` with its reason logged once. The arm's
+`frames_in_the_lent_pages_encode_as_written_and_decode_back` encodes 30 frames of H.264 High and
+of HEVC Main 10 from a lent surface at either pitch and by the CPU's copy: the three give the same
+samples, as VideoToolbox gives the same frames from session to session but for one byte of the
+first sample, and each decodes back to its frame at 50 dB or more (m3-max-85262).
+
 Each arm that declines says why in one line at info.
 Where no arm takes the device, the host writes no video caps, and the guest is offered no
 codec: the kext names AppleGVA no video driver (`publishVideoCodecs`,
@@ -80,9 +104,10 @@ registers each decoder and encoder the host lists, running each session as `VT_M
 ring 0. The host lists a decoder for each H.264, HEVC or VP9 decode entry of the caps
 (`vt_features` and the decoder list beside it in `graphics.rs`), an AV1 decoder where the arm
 decodes AV1 ("AV1 on arm64 guests", below), and an encoder for each codec its arm encodes a
-profile of (`guest_encoders` in `graphics/vaapi.rs` and `graphics/nvidia.rs`). So on a Linux host
-an arm64 guest decodes H.264, HEVC and VP9 and encodes H.264 and HEVC Main and Main 10 in
-hardware; on a Windows host it decodes alone, as the Windows arm answers no encoder. Its decoders
+profile of (`guest_encoders` in `graphics/vaapi.rs`, `graphics/nvidia.rs` and
+`graphics/videotoolbox.rs`). So on a Linux host an arm64 guest decodes H.264, HEVC and VP9 and
+encodes H.264 and HEVC Main and Main 10 in hardware; on a Windows host it decodes alone, as the
+Windows arm answers no encoder; on a Mac host it decodes and encodes H.264 and HEVC, as above. Its decoders
 land 4:2:0 pictures, and HEVC's range extensions, 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 bits,
 where the arm's own query lists a decoder of the stream at its size (`guest_declines`; "A stream
 outside the host decoder's sizes" and "HEVC's range extensions on arm64 guests", below). The
