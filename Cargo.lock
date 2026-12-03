@@ -213,7 +213,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "metal2vulkan"
 version = "0.2.0"
-source = "git+https://github.com/charlysound/metal2vulkan?rev=14536cadaaead67ad52527e86ede3fd98b9f3127#14536cadaaead67ad52527e86ede3fd98b9f3127"
+source = "git+https://github.com/charlysound/metal2vulkan?rev=ef6a42c895681abf6f4a2f4a6f06da8f1194e421#ef6a42c895681abf6f4a2f4a6f06da8f1194e421"
 dependencies = [
  "ash",
  "metal2vulkan-air",
@@ -224,7 +224,7 @@ dependencies = [
 [[package]]
 name = "metal2vulkan-air"
 version = "0.2.0"
-source = "git+https://github.com/charlysound/metal2vulkan?rev=14536cadaaead67ad52527e86ede3fd98b9f3127#14536cadaaead67ad52527e86ede3fd98b9f3127"
+source = "git+https://github.com/charlysound/metal2vulkan?rev=ef6a42c895681abf6f4a2f4a6f06da8f1194e421#ef6a42c895681abf6f4a2f4a6f06da8f1194e421"
 dependencies = [
  "sha2 0.11.1",
 ]
@@ -232,7 +232,7 @@ dependencies = [
 [[package]]
 name = "metal2vulkan-devtools"
 version = "0.1.0"
-source = "git+https://github.com/charlysound/metal2vulkan?rev=14536cadaaead67ad52527e86ede3fd98b9f3127#14536cadaaead67ad52527e86ede3fd98b9f3127"
+source = "git+https://github.com/charlysound/metal2vulkan?rev=ef6a42c895681abf6f4a2f4a6f06da8f1194e421#ef6a42c895681abf6f4a2f4a6f06da8f1194e421"
 dependencies = [
  "libc",
  "sha2 0.11.1",
@@ -242,7 +242,7 @@ dependencies = [
 [[package]]
 name = "metal2vulkan-runtime"
 version = "0.2.0"
-source = "git+https://github.com/charlysound/metal2vulkan?rev=14536cadaaead67ad52527e86ede3fd98b9f3127#14536cadaaead67ad52527e86ede3fd98b9f3127"
+source = "git+https://github.com/charlysound/metal2vulkan?rev=ef6a42c895681abf6f4a2f4a6f06da8f1194e421#ef6a42c895681abf6f4a2f4a6f06da8f1194e421"
 dependencies = [
  "ash",
  "libc",
