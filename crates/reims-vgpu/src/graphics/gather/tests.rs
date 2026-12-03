@@ -436,6 +436,61 @@ fn a_pass_that_ends_in_an_error_takes_its_arguments_again() {
     );
 }
 
+/// The lines a test's run logs at warn and above (the library's logger, which writes each kind's
+/// first at its level and the rest at debug), from here until [`logged_lines`]'s hook is cleared.
+fn logged_lines() -> std::sync::Arc<reims_vgpu_vulkan::core::sync::Mutex<Vec<String>>> {
+    let lines = Arc::new(reims_vgpu_vulkan::core::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(reims_vgpu_vulkan::core::logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    lines
+}
+
+/// A pass whose wait returned and which ended in an error, as each of a lost device's does on the
+/// rt platform (`super::video_host::OutOfUse`), is counted each time ([`FAILED_CODE`]) and logged
+/// once a kind, and keeps nothing out of use: the error path, never the park path, so nothing
+/// grows a picture.
+#[test]
+fn a_pass_that_ends_in_an_error_is_counted_and_logged_once_a_kind() {
+    use crate::graphics::tests::completing;
+    let counted = || {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(code, _)| code == FAILED_CODE)
+            .map_or(0, |(_, n)| n)
+    };
+    let (platform, source, destination, planes, mut gatherer) = failing_rig();
+    let lines = logged_lines();
+    let (before, made) = (counted(), platform.call_log().count(NEW_BUFFER));
+    completing(
+        &platform,
+        |_| true,
+        || {
+            for n in 0..4 {
+                let failed = gatherer.gather(&source, &destination, &planes);
+                assert!(
+                    matches!(&failed, Err(Ungathered::Failed(_))),
+                    "pass {n}: {failed:?}"
+                );
+            }
+        },
+    );
+    reims_vgpu_vulkan::core::logging::clear_hook();
+    assert_eq!(counted() - before, 4, "each pass counted");
+    let logged: Vec<String> = (lines.lock().iter())
+        .filter(|line| line.contains("ended in an error"))
+        .cloned()
+        .collect();
+    assert_eq!(logged.len(), 1, "its first logged: {logged:?}");
+    assert_eq!(gatherer.out_of_use(), (false, None), "nothing out of use");
+    assert_eq!(
+        platform.call_log().count(NEW_BUFFER) - made,
+        1,
+        "one arguments buffer for every pass"
+    );
+}
+
 /// A pass whose wait returned before it finished, as the rt platform's wait returns, counted,
 /// where rt refuses it (on rt's completion thread, or in a scheduled handler: here the stand-in
 /// device's, scripted), may run on the GPU still: it is taken as one whose wait failed, never as

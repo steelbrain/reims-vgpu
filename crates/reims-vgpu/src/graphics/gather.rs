@@ -42,7 +42,9 @@
 //!   the next picture's ask makes and fills a scratch again.
 //!
 //! Each picture written so is counted ([`GATHERED_CODE`]): a GPU pass a picture that a Mac,
-//! whose decoder writes the guest's surface, does not make.
+//! whose decoder writes the guest's surface, does not make. Each pass that ended in an error is
+//! counted too ([`FAILED_CODE`]), the first of each kind of error logged: on the rt platform, each
+//! pass of a lost device, whose pictures all fail from then on, as the device is not recovered.
 
 use std::sync::{Arc, OnceLock};
 
@@ -65,6 +67,10 @@ const GATHER_KERNEL: &str = "videoGather444";
 /// The code of a 4:4:4 picture the GPU wrote into a surface's two planes (the module doc),
 /// counted per picture by [`Gatherer::gather`].
 pub(crate) const GATHERED_CODE: &str = "video-pictures-gpu-gathered";
+
+/// The code of a pass that ended in an error once its wait returned (the module doc), its picture
+/// failing: counted per pass by [`Gatherer::gather`], its first of each kind logged.
+pub(crate) const FAILED_CODE: &str = "video-gpu-gathers-failed";
 
 /// The threads of a dispatch's threadgroup, along a row.
 const GROUP_WIDTH: u64 = 64;
@@ -383,7 +389,15 @@ impl<P: Platform> Gatherer<P> {
         match failed {
             None => {}
             // Its wait returned: the GPU is done with the pass, and the next takes its arguments.
-            Some(Ok(why)) => return Err(Ungathered::Failed(why)),
+            Some(Ok(why)) => {
+                reims_vgpu_vulkan::answer::count_kind(FAILED_CODE);
+                log::warn!(
+                    kind:% = why;
+                    "hardware video: a GPU pass writing a 4:4:4 picture into its surface ended in \
+                     an error, and the picture fails ({FAILED_CODE}; the rest are counted): {why}"
+                );
+                return Err(Ungathered::Failed(why));
+            }
             Some(Err(why)) => {
                 return Err(match self.out_of_use.park(&mut self.arguments, &why) {
                     Ok(()) => Ungathered::Running(why),

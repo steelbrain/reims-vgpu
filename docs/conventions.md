@@ -211,7 +211,9 @@ repeats the ones code cites.
     video's on Linux (`video-pictures-gpu-gathered`, a VideoToolbox
     decoder's 4:4:4 picture the GPU wrote into its surface's two planes
     from the decoder's scratch: one GPU pass a picture that a Mac does not
-    make), its video's on Linux (`video-pictures-cpu-converted`, a
+    make, and `video-gpu-gathers-failed`, such a pass that ended in an
+    error, its picture failing, as each of a lost device's does: a failure
+    path), its video's on Linux (`video-pictures-cpu-converted`, a
     VideoToolbox decoder's picture the CPU wrote into its surface's two
     planes from a host surface of another layout: VA-API's packed 4:2:2 and
     4:4:4 samples of HEVC's range extensions, and NVDEC's three 4:4:4

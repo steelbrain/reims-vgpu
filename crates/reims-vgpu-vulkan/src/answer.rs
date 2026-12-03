@@ -178,7 +178,8 @@ pub fn out_of_host_memory_count() -> u64 {
 /// output's device caches from a scratch the driver's video processing wrote
 /// (`video-pictures-gpu-copied`, and their crops' KiB, `video-gpu-copied-kib`), and as its
 /// NVDEC video on Linux writes a VideoToolbox decoder's 4:4:4 picture into its surface's two
-/// planes on the GPU (`video-pictures-gpu-gathered`), and as its video on Linux writes such a
+/// planes on the GPU (`video-pictures-gpu-gathered`) or such a pass ends in an error
+/// (`video-gpu-gathers-failed`), and as its video on Linux writes such a
 /// decoder's picture into its surface's two planes on the CPU from a host surface of another
 /// layout (`video-pictures-cpu-converted`), and as its VideoToolbox video on a Mac host copies a
 /// picture into the guest's lent surface on the GPU (`video-vt-pictures-gpu-copied`, and its
