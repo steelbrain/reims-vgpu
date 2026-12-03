@@ -731,6 +731,18 @@ pub fn take(
     take_parts(vm, &parts(vm), name, progress, cancel)
 }
 
+/// The level of reims-ctl's migrations a snapshot records ([`crate::migrate::level`]). Refused,
+/// naming their record, while it can't be read: neither a take's level nor what a restore has run
+/// again at the VM's next start would be known, so each is refused before it changes anything.
+fn migrations(vm: &Vm) -> Result<u32> {
+    crate::migrate::level().with_context(|| {
+        format!(
+            "{}: snapshots wait until reims-ctl can read the record of its updates to its VMs",
+            vm.name()
+        )
+    })
+}
+
 /// [`take`] of the VM's parts `p`.
 fn take_parts(
     vm: &Vm,
@@ -747,13 +759,25 @@ fn take_parts(
     if existing.iter().any(|s| s.name == name) {
         bail!("{} already has a snapshot named {name:?}", vm.name());
     }
+    let level = migrations(vm)?;
     tidy(vm, p, progress);
     let id = new_id();
     let root = vm.dir.join(DIR);
     std::fs::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
     let part = root.join(format!(".{id}.part"));
     let mut tagged = Vec::new();
-    let r = take_into(vm, p, &id, &part, name, &mut tagged, progress, cancel).and_then(|s| {
+    let r = take_into(
+        vm,
+        p,
+        &id,
+        &part,
+        name,
+        level,
+        &mut tagged,
+        progress,
+        cancel,
+    )
+    .and_then(|s| {
         check_cancel(cancel)?;
         std::fs::rename(&part, root.join(&id))
             .with_context(|| format!("write {}", root.join(&id).display()))?;
@@ -778,7 +802,8 @@ fn take_parts(
 }
 
 /// Makes the snapshot `id` of `vm` in `part`: its files first, then its qcow2 disks' internal
-/// snapshots, each disk pushed to `tagged` once it has one, and its record last.
+/// snapshots, each disk pushed to `tagged` once it has one, and its record last, which keeps
+/// `level`, the migrations' ([`migrations`]).
 #[allow(clippy::too_many_arguments)]
 fn take_into(
     vm: &Vm,
@@ -786,6 +811,7 @@ fn take_into(
     id: &str,
     part: &Path,
     name: String,
+    level: u32,
     tagged: &mut Vec<PathBuf>,
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
@@ -839,7 +865,7 @@ fn take_into(
         taken_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64),
-        migrations: crate::migrate::level(),
+        migrations: level,
         files,
         absent,
         disks,
@@ -1146,6 +1172,7 @@ pub fn restore(
             );
         }
     }
+    migrations(vm)?;
     let done = format!(
         "{}: back as it was in {:?}, taken {}",
         vm.name(),
@@ -1403,7 +1430,8 @@ fn resume(
 
 /// The end of a restore: what it kept to undo itself goes (the VM's files moved aside, each
 /// qcow2 disk's [`UNDO`]), the OpenCore image no settings name, and the journal last. A restore
-/// of a snapshot older than reims-ctl's last migration has them run at the next start.
+/// of a snapshot older than reims-ctl's last migration has them run at the next start, and is
+/// not finished until that is recorded ([`crate::migrate::defer`]).
 fn finish(vm: &Vm, s: &Snapshot, j: &Journal) -> Result<()> {
     for rel in swaps(s)
         .into_iter()
@@ -1420,8 +1448,8 @@ fn finish(vm: &Vm, s: &Snapshot, j: &Journal) -> Result<()> {
     if let Some(r) = &j.replaced {
         let _ = std::fs::remove_file(vm.dir.join(r));
     }
-    if s.migrations < crate::migrate::level() {
-        crate::migrate::defer(&vm.dir);
+    if s.migrations < migrations(vm)? {
+        crate::migrate::defer(&vm.dir)?;
     }
     cut("finish")?;
     std::fs::remove_file(journal_file(vm))

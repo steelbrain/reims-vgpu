@@ -375,23 +375,24 @@ pub fn run(say: &mut dyn FnMut(&str)) {
     }
 }
 
-/// The last migration run: the level a VM's snapshot records ([`crate::snapshot`]). 0 where the
-/// migrations' record can't be read ([`load`]): a snapshot taken then counts as one from before
-/// every migration, so its restore has them run on the VM again ([`defer`], [`at_start`]).
-pub fn level() -> u32 {
-    load().map_or(0, |state| state.done)
+/// The last migration run: the level a VM's snapshot records ([`crate::snapshot`]). An error,
+/// naming the record, where it can't be read ([`load`]): a snapshot taken then would record a
+/// level that isn't known, so a snapshot waits until it can be read.
+pub fn level() -> Result<u32> {
+    load().map(|state| state.done)
 }
 
 /// Has the migrations run again on the VM in `dir` at its next start ([`at_start`]): its
-/// snapshot, restored, is of an older level, from before some of them ran. Nothing where the
-/// migrations' record can't be read, as its save would be refused over it ([`save`]).
-pub fn defer(dir: &Path) {
-    let Some(_lock) = lock() else { return };
-    let Ok(mut state) = load() else { return };
+/// snapshot, restored, is of an older level, from before some of them ran. An error where that
+/// can't be recorded: the migrations' lock can't be taken, or their record read or written.
+pub fn defer(dir: &Path) -> Result<()> {
+    let _lock = lock().context("reims-ctl's migrations lock can't be taken")?;
+    let mut state = load()?;
     if !state.deferred.iter().any(|d| same_dir(d, dir)) {
         state.deferred.push(dir.to_path_buf());
-        let _ = save(&state);
+        save(&state)?;
     }
+    Ok(())
 }
 
 /// At a start of a stopped VM, a migration that waited while it ran, now, telling `progress`.

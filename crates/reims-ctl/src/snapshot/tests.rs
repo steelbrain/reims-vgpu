@@ -867,3 +867,50 @@ fn a_running_vm_is_refused_and_names_are_checked() {
     assert_eq!(names(&vm), ["first", "two"]);
     assert_eq!(leftovers(&vm), Vec::<String>::new());
 }
+
+/// A snapshot keeps the level of reims-ctl's migrations ([`crate::migrate::level`]), and the
+/// restore of one from before a migration has them run on the VM at its next start
+/// ([`crate::migrate::defer`]). While the migrations' record, which keeps both, can't be read, a
+/// restore and a take are refused, naming it, with the VM, its snapshots and the record as they
+/// were: neither the level nor what a restore defers would be known.
+#[test]
+fn a_take_or_restore_waits_while_the_migrations_record_cant_be_read() {
+    let env = Env::new("snap-migrations");
+    let Some(img) = qemu_img_for(&env, "a_take_or_restore_waits") else {
+        return;
+    };
+    let vm = x86_vm(&env, Some(&img));
+    let record = paths::config_dir().join("migrations.toml");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "done = 1\n").unwrap();
+    let cancel = AtomicBool::new(false);
+    let old = take(&vm, Some("old"), &mut |_| {}, &cancel).unwrap();
+    assert_eq!(old.migrations, 1);
+    write_qcow2(&img, &vm.disk(), b'b');
+    // A migration ran since, and the record now holds what this build can't read.
+    let unreadable = b"done = 2\n# \xff\n";
+    std::fs::write(&record, unreadable).unwrap();
+    let named = |e: anyhow::Error| {
+        let m = format!("{e:#}");
+        assert!(m.contains(&record.display().to_string()), "{m}");
+        m
+    };
+    let m = named(restore(&vm, "old", &mut |_| {}, &cancel).unwrap_err());
+    assert!(m.starts_with("t: snapshots wait until "), "{m}");
+    assert!(!journal_file(&vm).exists());
+    assert_eq!(read_qcow2(&img, &vm.disk()), filled(b'b'));
+    named(take(&vm, Some("new"), &mut |_| {}, &cancel).unwrap_err());
+    assert_eq!(names(&vm), ["old"]);
+    assert_eq!(leftovers(&vm), Vec::<String>::new());
+    assert_eq!(std::fs::read(&record).unwrap(), unreadable);
+    // Readable again: the restore goes through, and the migrations run at the VM's next start.
+    std::fs::write(&record, "done = 2\n").unwrap();
+    restore(&vm, "old", &mut |_| {}, &cancel).unwrap();
+    assert_eq!(read_qcow2(&img, &vm.disk()), filled(b'a'));
+    let state: toml::Table = toml::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    assert_eq!(
+        state["deferred"].as_array().unwrap(),
+        &[toml::Value::String(vm.dir.display().to_string())]
+    );
+    assert_eq!(state["done"].as_integer(), Some(2));
+}
