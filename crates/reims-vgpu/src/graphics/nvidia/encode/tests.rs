@@ -1233,3 +1233,105 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
         "the frames the GPU wrote, the refused one's copy not made"
     );
 }
+
+/// An encoder NVENC does not make fails its frame alone: the next frame, which carries no
+/// settings, as the guest sends them once, makes it again, and it and the frames after it are
+/// encoded, the first an IDR picture with its parameter sets. The test fails the session's first
+/// make before it reaches NVENC (`State::fail_makes`).
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn an_encoder_not_made_is_made_again_at_the_next_frame() {
+    use reims_vgpu_graphics::ops::video::RGFX_VIDEO_ENCODE_FAILED;
+
+    let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
+    let supports = encode_profiles(Arc::clone(&gpu)).expect("NVENC's profiles");
+    let entries = encode_caps_of(&supports);
+    let (codec, profile) = (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH);
+    let entry = (entries.iter())
+        .find(|e| e.codec == codec)
+        .expect("an H.264 encode entry");
+    let caps = encode_caps(entry, &supports);
+    let p = FakePlatform::new();
+    let (width, height) = (640u32, 360u32);
+    let s = settings(codec, profile, width, height);
+    let encoder = NvencHostEncoder::<FakePlatform>::new(
+        &gpu,
+        codec,
+        &supports,
+        entry,
+        &caps,
+        Err("the fake's buffers export nothing".to_owned()),
+    );
+    encoder.state.lock().fail_makes = 1;
+    let session =
+        HostEncodeSession::<FakePlatform>::new(&p.device(), codec, "NVENC", Box::new(encoder))
+            .expect("a session");
+    let event = match session.event() {
+        EventRef::Shared(event) => event,
+        EventRef::Event(_) => panic!("a plain event"),
+    };
+    let pitch = (width as usize).next_multiple_of(256);
+    let planes = [(0, pitch), (pitch * height as usize, pitch)];
+    let len = (planes[1].0 + pitch * height as usize / 2) as u64;
+    let buffer = |len| {
+        (p.device()
+            .new_buffer_of_length(OnFault::Return, len, SHARED))
+        .expect("no raise")
+        .expect("a buffer")
+    };
+    let source = buffer(len);
+    let (bitstream, result) = (buffer(1 << 20), buffer(64));
+    let plane = |(offset, pitch): (usize, usize), rows| VideoPlane {
+        buffer: &source,
+        offset: offset as u64,
+        bytes_per_row: pitch as u64,
+        row_bytes: u64::from(width),
+        width: u64::from(width),
+        height: rows,
+        cached: false,
+        pages: None,
+        cache: None,
+        rows_room: None,
+        image: None,
+        #[cfg(unix)]
+        surface: None,
+    };
+    for n in 0..4u64 {
+        write_planes::<FakePlatform>(&source, &s, planes, n as usize);
+        let encode = VideoEncode {
+            luma: plane(planes[0], u64::from(height)),
+            chroma: plane(planes[1], u64::from(height / 2)),
+            bitstream: &bitstream,
+            bitstream_offset: 0,
+            bitstream_capacity: 1 << 20,
+            result: &result,
+            result_offset: 0,
+            frame_index: n,
+            force_keyframe: false,
+            in_place: false,
+            settings: (n == 0).then_some(s),
+        };
+        let value = session
+            .encode(&encode)
+            .expect("an encode the session takes");
+        assert!(event.wait_until_signaled_value(value, 10_000), "frame {n}");
+        // SAFETY: the Shared buffer holds its bytes, which the session wrote before its signal
+        // and writes no more until the next encode.
+        let result_bytes =
+            unsafe { std::slice::from_raw_parts(result.contents().as_ptr::<u8>(), 32) };
+        let r = RgfxVideoEncodeResult::read_from_bytes(result_bytes).expect("a result");
+        match n {
+            0 => assert_eq!(r.status, RGFX_VIDEO_ENCODE_FAILED, "frame 0: {r:?}"),
+            1 => {
+                assert_eq!(r.status, RGFX_VIDEO_ENCODE_OK, "frame 1: {r:?}");
+                let wanted = RGFX_VIDEO_ENCODED_KEYFRAME | RGFX_VIDEO_ENCODED_PARAMETER_SETS;
+                assert_eq!(
+                    r.flags & wanted,
+                    wanted,
+                    "frame 1, the new encoder's first: {r:?}"
+                );
+            }
+            _ => assert_eq!(r.status, RGFX_VIDEO_ENCODE_OK, "frame {n}: {r:?}"),
+        }
+    }
+}

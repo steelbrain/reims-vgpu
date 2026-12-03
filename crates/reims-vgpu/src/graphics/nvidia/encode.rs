@@ -29,7 +29,10 @@
 //!   `HARD_LIMIT` asks nothing more. A change of what makes a new sequence makes a new encoder,
 //!   whose first access unit is an IDR picture with its parameter sets; a change of the
 //!   bitrates, QPs or frame rate goes to the encoder from the next frame. `min_qp`, `max_qp` and
-//!   a change of `quality` alone are not taken, as the VA-API arm takes none of them.
+//!   a change of `quality` alone are not taken, as the VA-API arm takes none of them. An encoder
+//!   NVENC does not make fails its frame, and each later frame that carries no settings makes it
+//!   again until one is made, as the guest sends its settings once: a refusal that passes (the
+//!   GPU's encode sessions taken elsewhere on the host) fails the frames up to its end alone.
 //! - **A frame** ([`NvencFrame`]) reaches NVENC on the session's encode thread one of two ways.
 //!   By the runtime device's GPU, where CUDA imports the device's exportable buffers
 //!   (`super::imports_caches`): a copy of the source's planes, where they lie, in the surface's
@@ -379,13 +382,28 @@ struct State {
     codec: u32,
     encoder: Option<NvencEncoder>,
     settings: Option<RgfxVideoEncodeSettings>,
+    /// Settings a frame carried whose encoder was not made: each later frame that carries none
+    /// makes it again, until one is made (module doc). Set only while `encoder` is `None`.
+    unmade: Option<RgfxVideoEncodeSettings>,
     /// Whether the next frame is made an IDR picture: the last one did not fit.
     key_next: bool,
     /// Whether its encoders code frames in place (module doc).
     in_place: bool,
+    /// The makes the test fails before they reach NVENC.
+    #[cfg(test)]
+    fail_makes: usize,
 }
 
 impl State {
+    /// Takes the settings a frame carries, `settings`, from it on; where it carries none and the
+    /// encoder of the last settings was not made, makes it again (module doc).
+    fn take(&mut self, settings: Option<&RgfxVideoEncodeSettings>) -> Result<(), BackendError> {
+        match settings.copied().or(self.unmade) {
+            Some(settings) => self.apply(&settings),
+            None => Ok(()),
+        }
+    }
+
     /// Takes `settings` from the next frame on (module doc).
     fn apply(&mut self, settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
         match (self.encoder.as_mut(), self.settings.as_ref()) {
@@ -396,14 +414,21 @@ impl State {
                 }
             }
             _ => {
-                let params = params_of(self.codec, settings)?;
                 self.encoder = None;
+                self.unmade = Some(*settings);
+                let params = params_of(self.codec, settings)?;
+                #[cfg(test)]
+                if self.fail_makes > 0 {
+                    self.fail_makes -= 1;
+                    return Err("a make the test fails".into());
+                }
                 let gpu = Arc::clone(&self.gpu);
                 self.encoder = Some(if self.in_place {
                     NvencEncoder::new_in_place(gpu, &params)?
                 } else {
                     NvencEncoder::new(gpu, &params)?
                 });
+                self.unmade = None;
             }
         }
         self.settings = Some(*settings);
@@ -532,8 +557,11 @@ impl<P: Platform> NvencHostEncoder<P> {
                 codec,
                 encoder: None,
                 settings: None,
+                unmade: None,
                 key_next: false,
                 in_place: encode.flags & RGFX_VIDEO_ENCODE_CAP_IN_PLACE != 0,
+                #[cfg(test)]
+                fail_makes: 0,
             })),
             fills: Arc::new(Mutex::new(Fills {
                 filler,
@@ -642,9 +670,7 @@ impl<P: Platform> NvencFrame<P> {
                  is an IDR picture"
             );
         }
-        if let Some(settings) = &self.frame.settings {
-            state.apply(settings)?;
-        }
+        state.take(self.frame.settings.as_ref())?;
         let force_idr = self.frame.force_keyframe || (state.key_next && !in_place);
         if in_place {
             let encoder = state.encoder.as_mut().ok_or("an encode with no settings")?;

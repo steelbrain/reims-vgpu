@@ -17,7 +17,10 @@
 //!   1, the best. A change of what makes a new sequence makes a new encoder, whose first access
 //!   unit is a keyframe with its parameter sets; a change of the bitrates, QPs or frame rate goes
 //!   to the encoder from the next frame. `min_qp`, `max_qp` and a change of `quality` alone are
-//!   not taken: the VA crate's encoder has no such setting.
+//!   not taken: the VA crate's encoder has no such setting. An encoder the driver does not make
+//!   fails its frame, and each later frame that carries no settings makes it again until one is
+//!   made, as the guest sends its settings once: a refusal that passes fails the frames up to its
+//!   end alone.
 //! - **A frame** ([`VaFrame`]) reaches the encoder on the session's encode thread one of two
 //!   ways. By the device's GPU, where the session's copies give a filler (`super::GpuCopies`; on
 //!   Linux the rt platform's, `super::fill`, and on Windows none, as rt imports no shared
@@ -329,24 +332,46 @@ struct State {
     ranges: Vec<(u32, Option<u32>)>,
     encoder: Option<VideoEncoder>,
     settings: Option<RgfxVideoEncodeSettings>,
+    /// Settings a frame carried whose encoder was not made: each later frame that carries none
+    /// makes it again, until one is made (module doc). Set only while `encoder` is `None`.
+    unmade: Option<RgfxVideoEncodeSettings>,
     /// Whether the next frame is made a keyframe: the last one did not fit.
     key_next: bool,
     /// Whether the session said the driver took another quality level ([`said_quality`]).
     quality_said: bool,
+    /// The makes the test fails before they reach the driver.
+    #[cfg(test)]
+    fail_makes: usize,
 }
 
 impl State {
+    /// Takes the settings a frame carries, `settings`, from it on; where it carries none and the
+    /// encoder of the last settings was not made, makes it again (module doc).
+    fn take(&mut self, settings: Option<&RgfxVideoEncodeSettings>) -> Result<(), BackendError> {
+        match settings.copied().or(self.unmade) {
+            Some(settings) => self.apply(&settings),
+            None => Ok(()),
+        }
+    }
+
     /// Takes `settings` from the next frame on (module doc).
     fn apply(&mut self, settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
         let encoder = match (self.encoder.as_mut(), self.settings.as_ref()) {
             (Some(encoder), Some(old)) if !new_sequence(old, settings) => encoder,
             _ => {
+                self.encoder = None;
+                self.unmade = Some(*settings);
                 let range = (self.ranges.iter())
                     .find(|(bit, _)| *bit == settings.profile)
                     .and_then(|(_, range)| *range);
                 let made = settings_of(self.codec, settings, range)?;
-                self.encoder = None;
+                #[cfg(test)]
+                if self.fail_makes > 0 {
+                    self.fail_makes -= 1;
+                    return Err("a make the test fails".into());
+                }
                 self.encoder = Some(VideoEncoder::new(&self.display, made)?);
+                self.unmade = None;
                 self.settings = Some(*settings);
                 return Ok(());
             }
@@ -486,8 +511,11 @@ impl<P: Platform> VaEncoder<P> {
                 ranges,
                 encoder: None,
                 settings: None,
+                unmade: None,
                 key_next: false,
                 quality_said: false,
+                #[cfg(test)]
+                fail_makes: 0,
             })),
             fills: Arc::new(Mutex::new(Fills::new(filler))),
             supports,
@@ -576,9 +604,7 @@ impl<P: Platform> VaFrame<P> {
         source: &mut FrameSource<'_, P>,
         out: &mut [u8],
     ) -> Result<Encoded, BackendError> {
-        if let Some(settings) = &self.frame.settings {
-            state.apply(settings)?;
-        }
+        state.take(self.frame.settings.as_ref())?;
         let input = self.times(state)?;
         if let Some(encoded) = self.filled(state, &input, source, out)? {
             return Ok(encoded);
@@ -633,9 +659,7 @@ impl<P: Platform> VaFrame<P> {
     ) -> Result<Encoded, BackendError> {
         let mut state = self.state.lock();
         let encoded = (|| {
-            if let Some(settings) = &self.frame.settings {
-                state.apply(settings)?;
-            }
+            state.take(self.frame.settings.as_ref())?;
             let input = self.times(&state)?;
             encode_host(&mut state, &input, source, out, self.frame.in_place)
         })();
