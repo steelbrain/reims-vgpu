@@ -30,6 +30,9 @@
 #                   video driver's H.264 and HEVC parameter-set checks and its entry
 #                   points' check (x86_64, under Rosetta, tests/video_h264_tests.cpp,
 #                   tests/video_h265_tests.cpp, tests/video_driver_tests.cpp).
+#                   With ARCH=arm64 the arch's checks run natively instead, over the
+#                   arm64 bundle, as `make -C .. test` runs them on an Apple-silicon Mac
+#                   in BUILD=build/arm64.
 #   make bundle     compile + bundle-link the whole x86_64 loadable bundle, device
 #                   shell included (links clean with -undefined dynamic_lookup; it
 #                   only needs to COMPILE off the guest, not run).
