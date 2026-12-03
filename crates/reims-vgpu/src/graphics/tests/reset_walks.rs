@@ -400,3 +400,45 @@ fn a_reset_ends_a_walk_s_wait_for_a_pipeline_still_compiling() {
     reset_done(&device);
     world.complete_all(CompleteOn::Caller);
 }
+
+/// A walk's end waiting, as the reset comes, for a make ahead of a dispatch the walk never
+/// reached that is still being made (`prepass`, "Not across a reset") is cut short by the settle
+/// (`Decoders::resetting`): it goes on, and the reset returns inside its bound while the make
+/// still runs, with the control thread's reset held
+#[test]
+fn a_reset_ends_a_walk_s_end_s_wait_for_a_make_ahead() {
+    let (device, platform, mut guest, mut ring) = with_states(&[11]);
+    let world = platform.world();
+    let make = HeldCall::new();
+    world.hold_prepare(make.clone());
+    // An op no decoder knows: the walk faults the buffer there, before its dispatch, and its end
+    // waits for the make ahead of that dispatch.
+    let ops = [
+        begin(),
+        prepass::op(0x20ff, &[]),
+        set_state(11),
+        threads([64, 1, 1], [32, 1, 1]),
+        end(),
+    ];
+    let gate = WalkGate::on(&device);
+    ring.send(&device, prepass::command_buffer_of(100, &ops));
+    assert!(gate.reached(), "the walk did not start");
+    assert!(
+        make.reached(Duration::from_secs(60)),
+        "nothing was made ahead"
+    );
+    gate.open();
+    assert!(
+        eventually(|| device.control.decoders.prepass_closes_waiting() == 1),
+        "the walk's end did not wait for the make ahead"
+    );
+    let held = control_thread_held(&device, &platform, &mut guest, obj(CONTEXT + 1, 5));
+    let device = Arc::new(device);
+    let reset = resetting(&device);
+    assert_eq!(returned_inside_the_bound(world, reset), Ok(()));
+    assert_eq!(device.control.decoders.prepass_closes_waiting(), 0);
+    make.open();
+    held.open();
+    reset_done(&device);
+    world.complete_all(CompleteOn::Caller);
+}

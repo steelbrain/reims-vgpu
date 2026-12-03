@@ -70,6 +70,12 @@
 //!   (`dispatch-prepass-waited`, with its nanoseconds, `dispatch-prepass-wait-ns`, and the
 //!   longest, `dispatch-prepass-wait-max-ns`), and its first of each kind, the walk's end, logged
 //!   at info.
+//! - **Not across a reset.** A reset of the device ends the wait of a walk's end at once, as it
+//!   begins, as it ends the walks' other waits (`super::Decoders::resetting`, [`Closes`]): the
+//!   walk, which holds the reset's gate to its end, then goes on, so the reset waits for no make
+//!   in the process through the gate, as it waits for no compile (`graphics::compile`). The makes
+//!   still running go on on their threads, each holding its compute state until it ends; the
+//!   reset drops the guest's objects meanwhile.
 //! - **Nothing the guest sees changes.** A make ahead reports nothing: every result, error and
 //!   value is its dispatch's own, decided in the walk as before; only how soon the walk has it
 //!   changes.
@@ -85,8 +91,8 @@
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::hash::Hash;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use reims_vgpu_graphics::ops::compute::{
     RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS, RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS_INDIRECT,
@@ -107,7 +113,7 @@ use reims_vgpu_vulkan::core::platform::resource::ComputePipeline;
 use reims_vgpu_vulkan::core::platform::types::MtlSize;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::raise::RaiseResult;
-use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
+use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 
 use super::cmdbuf::{op_bodies, ops_of};
 use super::tables::Entry;
@@ -205,7 +211,8 @@ struct Running {
 /// What a command buffer's pre-pass and the compile threads share.
 struct Shared<P: Platform> {
     state: Mutex<State<P>>,
-    /// Notified as the last make running ends once the pre-pass is closed.
+    /// Notified as the last make running ends once the pre-pass is closed, and as a reset of the
+    /// device begins while the close waits ([`Closes::cut`]).
     ended: Condvar,
 }
 
@@ -258,6 +265,8 @@ impl fmt::Display for WalkEnd {
 /// dropped unclosed, it closes as a walk that never ran ([`WalkEnd::Unwalked`]).
 pub(crate) struct Prepass<P: Platform> {
     shared: Arc<Shared<P>>,
+    /// The decoder's, whose resets end the close's wait ([`Closes`]).
+    decoder: Arc<super::Shared<P>>,
     cb_obj_id: u64,
     handed: usize,
     closed: bool,
@@ -308,9 +317,7 @@ impl<P: Platform> Prepass<P> {
         state.closed = true;
         let untaken = std::mem::take(&mut state.items);
         let waited = (!state.running.is_empty()).then(|| (now(), state.running.clone()));
-        while !state.running.is_empty() {
-            self.shared.ended.wait(&mut state);
-        }
+        let cut = waited.is_some() && self.wait_running(&mut state);
         drop(state);
         reims_vgpu_vulkan::answer::count_kind_by(DROPPED, untaken.len() as u64);
         drop(untaken);
@@ -324,11 +331,15 @@ impl<P: Platform> Prepass<P> {
         let was = WAIT_MOST.fetch_max(ns, Ordering::Relaxed);
         reims_vgpu_vulkan::answer::count_kind_by(WAIT_MAX_NS, ns.saturating_sub(was));
         let first = running[0];
+        let reset = match cut {
+            true => ", until the device's reset ended the wait",
+            false => "",
+        };
         log::info!(
             target: LOG_TARGET, kind:% = end;
             "command buffer {:#x}'s walk ended ({end}) with {} of its dispatches still being made \
              ahead, the first of compute state {:#x} ({:?}, {}x{}x{} threads a threadgroup): its \
-             thread waited {:.1} µs for them",
+             thread waited {:.1} µs for them{}",
             self.cb_obj_id,
             running.len(),
             first.obj_id,
@@ -337,7 +348,70 @@ impl<P: Platform> Prepass<P> {
             first.threads.height,
             first.threads.depth,
             took.as_secs_f64() * 1e6,
+            reset,
         );
+    }
+
+    /// Waits, with the pre-pass's lock `state` let go of meanwhile, until no make runs, or a reset
+    /// of the device is under way or came since the wait began, which ends it at once (the module
+    /// doc, "Not across a reset"): whether a reset ended it.
+    fn wait_running(&self, state: &mut MutexGuard<'_, State<P>>) -> bool {
+        let cancel = &self.decoder.commit_cancel;
+        let begun = cancel.now();
+        let closes = &self.decoder.prepass_closes;
+        closes.waiting(&self.shared);
+        let cut = loop {
+            if state.running.is_empty() {
+                break false;
+            }
+            if cancel.cut_since(begun) {
+                break true;
+            }
+            self.shared.ended.wait(state);
+        };
+        closes.done(&self.shared);
+        cut
+    }
+}
+
+/// The pre-passes whose close waits for makes still running, of the decoder's command buffers,
+/// for a reset of the device to wake as it begins ([`Self::cut`]): a close's wait ends where a
+/// reset is under way or came since it began ([`Prepass::close`]).
+pub(crate) struct Closes<P: Platform>(Mutex<Vec<Weak<Shared<P>>>>);
+
+impl<P: Platform> Default for Closes<P> {
+    fn default() -> Self {
+        Closes(Mutex::new(Vec::new()))
+    }
+}
+
+impl<P: Platform> Closes<P> {
+    /// A close of `shared`'s waits.
+    fn waiting(&self, shared: &Arc<Shared<P>>) {
+        self.0.lock().push(Arc::downgrade(shared));
+    }
+
+    /// The close of `shared`'s wait has ended.
+    fn done(&self, shared: &Arc<Shared<P>>) {
+        let shared = Arc::downgrade(shared);
+        self.0.lock().retain(|w| !w.ptr_eq(&shared));
+    }
+
+    /// How many closes wait (for the tests).
+    #[cfg(test)]
+    pub(crate) fn waiting_now(&self) -> usize {
+        self.0.lock().len()
+    }
+
+    /// A reset of the device began, its cancel's count moved (`super::Decoders::resetting`):
+    /// every close waiting wakes, under its pre-pass's lock, so one that looked at the count
+    /// before it moved is waiting by then, and finds the reset.
+    pub(crate) fn cut(&self) {
+        let waiting: Vec<Arc<Shared<P>>> = self.0.lock().iter().filter_map(Weak::upgrade).collect();
+        for shared in waiting {
+            drop(shared.state.lock());
+            shared.ended.notify_all();
+        }
     }
 }
 
@@ -588,6 +662,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }),
                 ended: Condvar::new(),
             }),
+            decoder: Arc::clone(&self.shared),
             cb_obj_id: m.cb_obj_id,
             handed,
             closed: false,

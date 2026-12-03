@@ -68,7 +68,8 @@ repeats the ones code cites.
     pipelines on the compile threads while its walk goes on, the walk's
     thread makes those no compile thread took at its first dispatch, and the
     walk's end drops those no thread took and joins those being made, before
-    the message lets go of anything
+    the message lets go of anything, unless the device's reset begins, which
+    ends that join as it ends the walks' other waits
     (`crates/reims-vgpu/src/graphics/decode/prepass.rs`). And a pipeline
     create's reply is posted once the platform's make has made every answer
     it carries, ahead of the driver's create of the state's main pipelines,

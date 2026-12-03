@@ -83,7 +83,7 @@ pub(super) fn with_states_over(
 }
 
 /// An op of tag `tag` and body `body`.
-fn op(tag: u16, body: &[u8]) -> Vec<u8> {
+pub(super) fn op(tag: u16, body: &[u8]) -> Vec<u8> {
     let mut bytes = RgfxOpHeader {
         tag,
         flags: 0,

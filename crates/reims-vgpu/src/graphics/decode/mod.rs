@@ -1156,8 +1156,11 @@ pub(crate) struct Shared<P: Platform> {
     /// buffer of another queue that uses one waits for ([`surface_order::CompletedAhead`]).
     completed_ahead: Arc<surface_order::CompletedAhead>,
     /// The device's resets, which end every wait for another queue's buffers
-    /// ([`commit_order`]).
+    /// ([`commit_order`]), and a walk's end's wait for its pre-pass's makes ([`prepass`]).
     commit_cancel: commit_order::Cancel,
+    /// The pre-passes whose close waits for makes still running, which a reset wakes as it begins
+    /// ([`prepass::Closes`]).
+    prepass_closes: prepass::Closes<P>,
     /// The decoder's own queue, which signals a gone context's plain events past every value
     /// ([`GraphicsDecoder::release_events`]): made at the first such signal, unshared, so no
     /// command buffer of the guest's, nor one waiting on another's GPU queue, holds it up; `None`
@@ -1337,12 +1340,20 @@ impl<P: Platform> Decoders<P> {
     /// A reset of the device is under way: every wait for another queue's buffers ends, and none
     /// waits until [`Self::reset_done`], so none holds up the reset, which waits for the work begun
     /// before it ([`commit_order`]), the commit order's waits for the buffers answered
-    /// `CB_SUBMITTED` and for range messages among them ([`sequencer`]). The control thread's
-    /// reset and the host's settle each tell of one, and they nest: waits wait again once each
-    /// has told of its end.
+    /// `CB_SUBMITTED` and for range messages among them ([`sequencer`]); and so does a walk's
+    /// end's wait for its pre-pass's makes still running ([`prepass`], "Not across a reset").
+    /// The control thread's reset and the host's settle each tell of one, and they nest: waits
+    /// wait again once each has told of its end.
     pub(crate) fn resetting(&self) {
         self.0.commit_cancel.begin();
         self.0.sequencer.wake();
+        self.0.prepass_closes.cut();
+    }
+
+    /// How many walks' ends wait for their pre-passes' makes still running (for the tests).
+    #[cfg(test)]
+    pub(crate) fn prepass_closes_waiting(&self) -> usize {
+        self.0.prepass_closes.waiting_now()
     }
 
     /// The reset [`Self::resetting`] told of is done.
@@ -1733,6 +1744,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             surface_order: Mutex::new(surface_order::SurfaceOrder::new()),
             completed_ahead: Arc::default(),
             commit_cancel: commit_order::Cancel::default(),
+            prepass_closes: prepass::Closes::default(),
             release_queue: OnceLock::new(),
             shares: Arc::default(),
             shared_textures: shared_textures::SharedTextures::default(),
