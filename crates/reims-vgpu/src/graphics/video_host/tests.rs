@@ -1158,6 +1158,41 @@ fn a_failure_after_a_completion_at_the_decode_fails_the_next_decode_alone() {
     assert_eq!(s.counts.lock().failed, 1);
 }
 
+/// A picture that does not land after its command buffer completed at its decode, of the
+/// session's last decode, leaves no decode to fail in its stead: the session's end counts it as
+/// a failure the guest was never told of ([`UNTOLD_CODE`]), and nothing as carried
+/// ([`CARRIED_CODE`]).
+#[test]
+fn a_failure_after_a_completion_at_the_last_decode_is_counted_untold() {
+    let counted = |kind: &str| {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(code, _)| code == kind)
+            .map_or(0, |(_, n)| n)
+    };
+    let (carried, untold) = (counted(CARRIED_CODE), counted(UNTOLD_CODE));
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let (go, gate) = mpsc::channel();
+    let s = session(&p, vec![Ok(Some(Picture::FailDone(gate)))], &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let cache = buffer(&p, 16384, PRIVATE);
+    let last = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128))))
+        .unwrap()
+        .landed
+        .unwrap();
+    // Its command buffer's commit arms its completion's post at the decode.
+    last.arm_answering();
+    go.send(()).unwrap();
+    assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
+    assert!(
+        last.failed() && last.posted(),
+        "posted at its decode, then failed"
+    );
+    drop(s);
+    assert_eq!(counted(UNTOLD_CODE), untold + 1, "the guest was never told");
+    assert_eq!(counted(CARRIED_CODE), carried, "no decode took it");
+}
+
 /// A picture whose landing tells of its decode done before the rest of it (the VA-API arm's video
 /// processing, and on Windows its draw into a cache's surface) has its command buffer's
 /// completion posted then, while the session's event, which the buffer's end and so every reader

@@ -164,11 +164,19 @@ const STAGING_ALIGNMENT: u64 = 256;
 const FAILURES_LOGGED: u64 = 8;
 
 /// The code of a picture that did not land after its command buffer completed at its decode
-/// (`super::decode`'s video module docs, "Completed at the decode"): the session's next decode
-/// fails in its stead, its command buffer completing as one whose picture did not land, so that
-/// the guest is told of the failure one decode late (docs/conventions.md, "Each degradation is
-/// logged once per boot, then counted").
+/// (`super::decode`'s video module docs, "Completed at the decode"), carried to the session's
+/// next decode, which fails in its stead, its command buffer completing as one whose picture did
+/// not land, so that the guest is told of the failure one decode late: counted as the next
+/// decode takes it (docs/conventions.md, "Each degradation is logged once per boot, then
+/// counted").
 pub(crate) const CARRIED_CODE: &str = "video-landing-failure-carried";
+
+/// The code of a picture that did not land after its command buffer completed at its decode, of
+/// the session's last decode: the session ended with no next decode to fail in its stead, so the
+/// guest, told that the picture landed, is never told otherwise (`super::decode`'s video module
+/// docs, "Completed at the decode"; docs/conventions.md, "Each degradation is logged once per
+/// boot, then counted").
+pub(crate) const UNTOLD_CODE: &str = "video-landing-failure-untold";
 
 /// The code of a VideoToolbox decoder's picture the CPU wrote into its surface's two planes from
 /// a host surface of another layout: the range extensions' packed 4:2:2 and 4:4:4 samples a
@@ -1728,7 +1736,8 @@ fn land_pictures<P: Platform>(
     name: &'static str,
 ) {
     // A picture did not land after its command buffer completed at its decode: the next decode
-    // fails in its stead ([`CARRIED_CODE`]).
+    // fails in its stead ([`CARRIED_CODE`]), or, where the session ends first, the guest is never
+    // told ([`UNTOLD_CODE`]).
     let mut carried = false;
     for job in jobs {
         // A step of the exit gate's: the process's exit waits for the picture landing, and one
@@ -1748,6 +1757,7 @@ fn land_pictures<P: Platform>(
             // Before its landing, which then posts no completion at its decode: its command
             // buffer completes failed, at its end.
             landed.fail();
+            reims_vgpu_vulkan::answer::count_kind(CARRIED_CODE);
         }
         match picture.map(|picture| land(picture, &output, &mut stage, clock, &landed)) {
             None => {
@@ -1791,12 +1801,13 @@ fn land_pictures<P: Platform>(
                 // where it completed at the decode already, the next decode's does.
                 carried = landed.fail();
                 if carried {
-                    reims_vgpu_vulkan::answer::count_kind(CARRIED_CODE);
-                    // Once per process, at its level; the rest at debug, counted.
+                    // Once per process, at its level; the rest at debug, counted where the next
+                    // decode takes it, or where the session ends before one.
                     log::warn!(
                         "hardware video: {name}: a picture did not land after its command buffer \
                          completed at its decode: the session's next decode fails in its stead \
-                         (counted as {CARRIED_CODE})"
+                         ({CARRIED_CODE}), or, where the session ends before one, the guest is \
+                         never told ({UNTOLD_CODE})"
                     );
                 }
                 reims_vgpu_vulkan::answer::count_kind(HANDED_FAILED_CODE);
@@ -1824,6 +1835,15 @@ fn land_pictures<P: Platform>(
         counts.to_land += took;
         counts.to_land_most = counts.to_land_most.max(took);
         counts.signalled += 1;
+    }
+    // The session ended with a failure no decode took: its command buffer completed as landed.
+    if carried {
+        reims_vgpu_vulkan::answer::count_kind(UNTOLD_CODE);
+        log::warn!(
+            "hardware video: {name}: a session ended after a picture that did not land, whose \
+             command buffer completed at its decode as landed: the guest was never told \
+             ({UNTOLD_CODE})"
+        );
     }
 }
 
