@@ -4633,6 +4633,88 @@ mod tests {
         assert_eq!(pages[3072..], poked[3072..], "and past the second");
     }
 
+    /// A download of a cache whose buffer holds nothing its pages lack but its dirty shapes'
+    /// writes copies those shapes straight into the pages' view, each at its place and pitch:
+    /// no write-back into the buffer, no copy out of it, and no memory made for it
+    /// (`surface_cache`'s module doc, "Straight downloads"). The buffer then lacks the shape's
+    /// write, so a fill through it takes the pages first
+    #[test]
+    fn a_download_copies_the_dirty_shapes_straight_into_the_pages() {
+        let mut r = shaped();
+        let (cache, pages) = (cache_id(&r), pages_id(&r));
+        let image = texture_image(&mut r, 25, 80, (32, 8));
+        write(&mut r, 0x100, 25, (32, 8));
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        let calls = r.p.call_log().since(mark);
+        assert!(copies_out(&calls, cache).is_empty(), "none out of the buffer");
+        assert_eq!(
+            written_back(&calls),
+            [(image, pages, 0)],
+            "the shape straight into the view, at its place"
+        );
+        let counts = r.dec.caches().counts();
+        assert_eq!(counts.shapes.written_back, 0, "none into the buffer");
+        assert_eq!(counts.downloads, 1);
+        let made = r.dec.caches().buffer(BLOCK).unwrap().memory_made();
+        assert!(!made, "no memory made for the buffer");
+
+        // A fill through the buffer takes the pages first, the shape's write among them.
+        buffer_made(&r);
+        let new = texture_image(&mut r, 21, 80, (16, 4));
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 2, 0x101, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(copies(&calls), [(pages, cache)], "the pages into the buffer first");
+        assert_eq!(fills(&calls), [(cache, 0, new)]);
+        assert_eq!(r.dec.caches().counts().buffer_refills, 1);
+    }
+
+    /// Where the caches' copies are staged, a download copies the dirty shapes straight into a
+    /// staging piece at their place in the surface's bytes, and the host's CPU moves their rows
+    /// alone into the pages: no write-back into the buffer, no copy out of it, and the bytes
+    /// beside the rows as the pages hold them (`surface_cache`'s module doc, "Straight
+    /// downloads")
+    #[test]
+    fn a_staged_download_copies_the_dirty_shapes_straight_into_its_piece() {
+        let mut r = shaped_staged();
+        let cache = cache_id(&r);
+        let length = 2 * r.page;
+        let first = writable_at(&mut r, 25, 0);
+        writable_at(&mut r, 26, 2048);
+        let before = ram_bytes(&r, 1, length, None);
+
+        shader_writes(&mut r, 0x100, 25);
+        complete_staged(&r);
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        assert!(copies_out(&calls, cache).is_empty(), "none out of the buffer");
+        let back = written_back(&calls);
+        assert_eq!(back.len(), 1, "{back:?}");
+        let (image, piece, at) = back[0];
+        assert_eq!((image, at), (first, 0), "the shape at its place in the piece");
+        assert_ne!(piece, cache, "into a piece, not the buffer");
+        buffer_bytes(&r, piece, Some(0xc3));
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        let pages = ram_bytes(&r, 1, length, None);
+        assert!(
+            pages[..1024].iter().all(|&b| b == 0xc3),
+            "the shape's rows"
+        );
+        assert_eq!(
+            pages[1024..],
+            before[1024..],
+            "the rest as the pages held them"
+        );
+        assert_eq!(r.dec.caches().counts().shapes.written_back, 0);
+    }
+
     /// A command buffer that may write the block and names an object over the cache's buffer
     /// itself (here a blit from buffer 10, the buffer over the surface's pages) makes the next
     /// staged download move all of the surface's bytes, as the walk cannot tell what it wrote
