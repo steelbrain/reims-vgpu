@@ -226,7 +226,6 @@ impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
             session: None,
             imports: Imports::default(),
             queue: None,
-            said: Vec::new(),
             #[cfg(test)]
             fail_makes: 0,
         }))
@@ -268,8 +267,6 @@ struct VtGuestDecoder<P: Platform> {
     imports: Imports<P>,
     /// The queue of its pictures' copies, made at the first.
     queue: Option<P::CommandQueue>,
-    /// The reasons a picture was copied by the CPU, each logged once.
-    said: Vec<String>,
     /// How many of the next makes of a session a test fails, before VideoToolbox is asked.
     #[cfg(test)]
     fail_makes: usize,
@@ -466,7 +463,7 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
                 Ok(true)
             }
             Err(Uncopied::Declined(why)) => {
-                self.copied_by_cpu(why);
+                copied_by_cpu(&why);
                 cpu_copy(&surface, output, &copies)?;
                 Ok(true)
             }
@@ -517,19 +514,17 @@ impl<P: Platform> VtGuestDecoder<P> {
             .as_mut()
             .ok_or_else(|| VideoError::Malfunction("no session".to_owned()))
     }
+}
 
-    /// Notes `why` a picture was copied by the CPU: counted, logged once a reason.
-    fn copied_by_cpu(&mut self, why: String) {
-        reims_vgpu_vulkan::answer::count_kind(CPU_COPIED);
-        if !self.said.contains(&why) {
-            log::warn!(
-                kind:% = CPU_COPIED;
-                "hardware video: a VideoToolbox picture copied by the CPU ({CPU_COPIED}; the rest \
-                 are counted): {why}"
-            );
-            self.said.push(why);
-        }
-    }
+/// Notes `why` a picture was copied by the CPU: counted ([`CPU_COPIED`]), the first of each kind
+/// of `why` logged, whatever decoder copied it, the rest at debug (docs/conventions.md).
+fn copied_by_cpu(why: &str) {
+    reims_vgpu_vulkan::answer::count_kind(CPU_COPIED);
+    log::warn!(
+        kind:% = why;
+        "hardware video: a VideoToolbox picture copied by the CPU ({CPU_COPIED}; the rest are \
+         counted): {why}"
+    );
 }
 
 impl<P: Platform> Imports<P> {

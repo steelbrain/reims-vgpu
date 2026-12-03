@@ -24,9 +24,37 @@ use reims_vgpu_graphics::wire::{
 
 use super::{
     CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GuestDecoder as _, GuestOutput, IMPORTS_KEPT,
-    IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy, VtGuestDecoder, caps_of, declines,
-    decode_error, decoder_list, make_error, plane_copies,
+    IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy, VtGuestDecoder, caps_of, copied_by_cpu,
+    declines, decode_error, decoder_list, make_error, plane_copies,
 };
+
+/// Each picture the CPU copies is counted ([`CPU_COPIED`]), and the first of each kind of why is
+/// logged at WARN, whatever decoder copied it, the rest at debug (docs/conventions.md): two whys
+/// of two kinds twice each make two lines.
+#[test]
+fn each_cpu_copy_is_counted_and_logged_once_a_kind() {
+    use reims_vgpu_vulkan::core::logging;
+    use reims_vgpu_vulkan::core::sync::Mutex;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let before = crate::platform::counted(CPU_COPIED);
+    for _ in 0..2 {
+        copied_by_cpu("the session handed no buffer over the guest's surface");
+        copied_by_cpu("the pictures' copies: no command queue");
+    }
+    logging::clear_hook();
+    assert_eq!(crate::platform::counted(CPU_COPIED) - before, 4);
+    let lines = lines.lock().clone();
+    let said = (lines.iter())
+        .filter(|line| line.contains("a VideoToolbox picture copied by the CPU ("))
+        .count();
+    assert_eq!(said, 2, "{lines:?}");
+}
 
 fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
     Offer {
@@ -500,11 +528,13 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
                 (offset, pitch, p)
             })
             .collect();
+        let cpu_copies = || crate::platform::counted(CPU_COPIED);
         for (what, laid, by_gpu) in [
             ("VideoToolbox's layout", &own, true),
             ("rows 256 bytes wider", &wide, true),
             ("no buffer", &own, false),
         ] {
+            let cpu = cpu_copies();
             let layout = guest_layout(format, size, laid);
             let end = (laid.iter())
                 .map(|&(offset, pitch, p)| offset + pitch * p.height)
@@ -542,7 +572,6 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
                 session: None,
                 imports: Imports::default(),
                 queue: None,
-                said: Vec::new(),
                 fail_makes: 0,
             };
             for (n, (units, want)) in aus.iter().zip(&want).enumerate() {
@@ -564,14 +593,12 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
                     "{what}: picture {n}: the first byte unlike the read back"
                 );
             }
-            match by_gpu {
-                true => assert_eq!(
-                    guest.said,
-                    Vec::<String>::new(),
-                    "{what}: copied by the CPU"
-                ),
-                false => assert_eq!(guest.said.len(), 1, "{what}: {:?}", guest.said),
-            }
+            let by_cpu = if by_gpu { 0 } else { want.len() as u64 };
+            assert_eq!(
+                cpu_copies() - cpu,
+                by_cpu,
+                "{what}: the pictures copied by the CPU"
+            );
             drop(guest);
             drop(buffer);
         }
@@ -658,7 +685,6 @@ fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
         session: None,
         imports: Imports::default(),
         queue: None,
-        said: Vec::new(),
         fail_makes: 0,
     };
     let land = |guest: &mut VtGuestDecoder<FakePlatform>, format: &[u8; 4], sets: &[u8]| {
@@ -784,7 +810,6 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
         session: None,
         imports: Imports::default(),
         queue: None,
-        said: Vec::new(),
         fail_makes: 0,
     };
     let count = |code| {
@@ -806,8 +831,7 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
         "the first picture: {failed:?}"
     );
     assert_eq!(platform.call_log().count("commit"), 1, "the copy committed");
-    assert_eq!(guest.said, Vec::<String>::new(), "no copy of the CPU's");
-    assert_eq!(count(CPU_COPIED), 0, "none counted");
+    assert_eq!(count(CPU_COPIED), 0, "no copy of the CPU's");
     assert_eq!(count(GPU_COPIED), 0);
 
     let landed = guest.decode(&[], &annex_b(&aus[1]), &output);
@@ -815,5 +839,4 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
     assert_eq!(platform.call_log().count("commit"), 2);
     assert_eq!(count(GPU_COPIED), 1, "copied by the GPU");
     assert_eq!(count(CPU_COPIED), 0);
-    assert_eq!(guest.said, Vec::<String>::new());
 }
