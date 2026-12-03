@@ -7912,8 +7912,13 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   before (above), and places whichever tree is there afterwards: the new one,
   or after a failed write the old one, which stays whole throughout. A link
   that cannot be removed, or a tree that cannot move back, leaves the placement
-  as it was and stages nothing. A pass that finds the link in place only tags
-  it again. The steps' order is `guest/rgfxgate/src/rgfx_place.h`'s, which
+  as it was and stages nothing. The writes go below the VFS, which skips its
+  read-only check, so the steps make it themselves: where the place's path
+  resolves to a read-only volume (no firmlink to the Data volume), nothing is
+  written there and the tree stays at `/Library/GPUBundles`, and a placed tree
+  on such a volume does not move back, so the install stages nothing. A pass
+  that finds the link in place only tags it again. The steps' order is
+  `guest/rgfxgate/src/rgfx_place.h`'s, which
   `tests/place_test.cpp` runs over real directories. A base system keeps the
   tree in `/Library/GPUBundles`. Placement admits reads
   only: on arm64 the 3D-preview service then reads and maps the bundle, and its

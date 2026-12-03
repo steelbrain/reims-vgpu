@@ -572,9 +572,11 @@ static bool stageTree(const char *root, vfs_context_t ctx) {
 // install's swap exchanges it whole and a failed install leaves it there. The
 // pass then moves the tree, new or old, to its place and makes the link
 // (placeBundle); a pass that finds the link in place only tags the link again.
-// The steps' order is rgfx_place.h's. A base system keeps the tree in
-// /Library/GPUBundles: x86-64's installer and Recovery write nothing, and
-// arm64's BaseSystem's WindowServer reads /Library/GPUBundles under its own
+// The steps' order is rgfx_place.h's. Its writes go below the VFS, so the steps
+// first ask whether the place's volume takes writes (KernelPlace::writable): on
+// a read-only one the tree stays at the link's path. A base system keeps the
+// tree in /Library/GPUBundles: x86-64's installer and Recovery write nothing,
+// and arm64's BaseSystem's WindowServer reads /Library/GPUBundles under its own
 // rules.
 static const char kPlaceDir[] = "/System/Library/Caches/ai.aneesiqbal.reims-graphics";
 
@@ -637,6 +639,29 @@ struct KernelPlace {
 	}
 	void tagLink(const char *path) { tagRootlessAt(path, VNODE_LOOKUP_NOFOLLOW, ctx); }
 	void tagDir(const char *path) { tagRootless(path, ctx); }
+	// The writes below the VFS skip its read-only check (lessons.md), as the
+	// BaseSystem's install does for /Library (doInstall): the volume the path
+	// resolves to, a firmlink followed, or its nearest existing ancestor's.
+	bool writable(const char *path) {
+		char p[1024];
+		if (strlcpy(p, path, sizeof(p)) >= sizeof(p))
+			return false;
+		for (;;) {
+			vnode_t vp = nullptr;
+			if (vnode_lookup(p, 0, &vp, ctx) == 0) {
+				const bool w = !vfs_isrdonly(vnode_mount(vp));
+				vnode_put(vp);
+				return w;
+			}
+			char *slash = nullptr;
+			for (char *q = p; *q; q++)
+				if (*q == '/')
+					slash = q;
+			if (slash == nullptr || slash == p)
+				return false;
+			*slash = '\0';
+		}
+	}
 	void note(RgfxPlaceNote what, int err) {
 		switch (what) {
 		case kRgfxNoteLinkInPlace:
@@ -668,6 +693,13 @@ struct KernelPlace {
 			break;
 		case kRgfxNoteStagedOverLink:
 			graft_client_log(kClientID, "install: a link at %s; the staged tree does not go in", kBundlePath);
+			break;
+		case kRgfxNotePlaceReadOnly:
+			graft_client_log(kClientID, "place: %s is on a read-only volume; the tree stays at %s", kPlaceDir,
+			                 kBundlePath);
+			break;
+		case kRgfxNotePlacedReadOnly:
+			graft_client_log(kClientID, "unplace: the placed tree is on a read-only volume; no install");
 			break;
 		}
 	}
