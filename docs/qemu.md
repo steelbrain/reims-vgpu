@@ -2394,7 +2394,13 @@ guest's processor family and memory from the SMBIOS tables OpenCore makes
   nothing for another model, an iMacPro1,1 among them, whose slots it does
   not know, and the names stay QEMU's "DIMM n". `slots` and `form_factor`
   are vendor/qemu's options, asked once per binary as `memory_type` is
-  (`-smbios type=17,slots=4,form_factor=13 -version`).
+  (`-smbios type=17,slots=4,form_factor=13 -version`). Measured on a Ryzen 7
+  8745H host's 780M, 2026-12-02, with a macOS 26.7.2 guest (iMac20,1) and
+  8 GB of RAM, from `system_profiler SPMemoryDataType` and ioreg's `/memory`:
+  before, one slot, "DIMM 0" (m3-max-80826); with the installed `reims-ctl`'s
+  command, DIMM 0 with 8 GB of DDR4 at 2666 MHz and DIMM 1 to 3 "Empty",
+  `/memory`'s `slot-names` "DIMM 0" to "DIMM 3", and ECC still "Disabled"
+  (m3-max-80887).
 
 **Measured** on a Ryzen 7 7840HS host with an x86-64 macOS 26.7.2 guest
 (iMac20,1), from `system_profiler SPHardwareDataType SPMemoryDataType`, the
