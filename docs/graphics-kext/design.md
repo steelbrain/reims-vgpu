@@ -1716,7 +1716,17 @@ Stages:
         only the session's size, so it cannot refuse such a session, and the
         nub stands only where the host encodes both profiles. A host of Main
         alone gets none, and VideoToolbox encodes HEVC in software, as
-        before.
+        before. A try published the nub with Main alone where the host
+        encodes no Main 10, with a driver that took such a host's encoder
+        and failed a Main 10 frame's settings, on an RX 550 host with a
+        macOS 26.7.2 guest. A Main session that required the hardware
+        encoder was made on `hevc.gva`, and the host decoded all 30 of its
+        frames. Two Main 10 sessions were made on `hevc.gva` too, one with
+        no encoder specification, as an app makes one, and one that
+        required the hardware. Each emitted none of its 30 frames and
+        reported no error (**measured**, 2026-12-03, m3-max-85941). With
+        Main alone, a Main 10 encode that VideoToolbox does in software
+        would get nothing back, so the rule stands.
       - **The driver path is a link to the bundle.** The plug-in loads the
         driver the generation names, `AppleIntelSKLGraphicsVADriver.bundle`,
         from `/Library/GPUBundles` before `/System/Library/Extensions`, and
