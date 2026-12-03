@@ -38,9 +38,9 @@
 //!   lands all the same, as the hardware left it ([`Landing::hardware_failed`]), is logged and
 //!   counted apart, and lands as any other: a Mac's hardware H.264 decoder hands such a picture
 //!   on with no error (`super::nvidia`). A copy into the caches that the platform makes no blit
-//!   encoder for is skipped, as the decoder skips whole a pass the platform makes no encoder of:
-//!   the picture lands with the caches as they were, and is not counted as a failure to land
-//!   (`Stage::copy_with_caches`).
+//!   encoder for, or whose staging copy it refuses, fails the picture's landing, counted as a
+//!   failure to land of its own class: the caches never held the picture, so a reader would get
+//!   their earlier bytes as one (`Stage::copy_with_caches`).
 //!
 //!   **A short picture**, one whose write covers less of a plane than its crop (each plane's
 //!   `width` by `height` from its first byte: a stream smaller than the guest's surfaces), lands
