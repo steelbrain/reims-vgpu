@@ -148,7 +148,11 @@ mod tests {
                 "the wait did not begin"
             );
             clock.advance(Duration::from_secs(29));
-            assert_eq!(clock.timeouts(), 0, "the wait's deadline came before its own");
+            assert_eq!(
+                clock.timeouts(),
+                0,
+                "the wait's deadline came before its own"
+            );
             assert!(!waiting.is_finished(), "the wait ended before its deadline");
             clock.advance(Duration::from_secs(1));
             assert_eq!(
