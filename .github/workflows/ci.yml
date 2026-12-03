@@ -214,6 +214,9 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 150
     continue-on-error: true
+    env:
+      # What the job adds to metal2vulkan's image (the step after its build).
+      LAVAPIPE_EXTRAS: gcc git
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install packages
@@ -238,24 +241,54 @@ jobs:
           dir=$(dirname "$(dirname "$(dirname "$manifest")")")/scripts/lavapipe-image
           [ -f "$dir/lavapipe-image" ] || { echo "::error::no lavapipe image in $dir"; exit 1; }
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
-          echo "pin=$(sha256sum < "$dir/pin" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          pin=$(sha256sum < "$dir/pin" | cut -c1-16)
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+          echo "key=lavapipe-image-$pin-${LAVAPIPE_EXTRAS// /-}" >> "$GITHUB_OUTPUT"
+      # The image's downloads, with the packages the step after its build adds.
       - name: Restore the image's downloads
         id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/m2v-lavapipe-image
-          key: lavapipe-image-${{ steps.image.outputs.pin }}
+          key: ${{ steps.image.outputs.key }}
+          restore-keys: lavapipe-image-${{ steps.image.outputs.pin }}
       - name: Build the image
         timeout-minutes: 90
         env:
           IMAGE: ${{ steps.image.outputs.dir }}
         run: bash "$IMAGE/lavapipe-image" ensure
+      # The C compiler the C API's harness tests run and the git the build stamp's test runs, which
+      # the image's pin names neither of: installed into the image the build made, from the pin's
+      # own archive date, through the build's pacman.conf, package cache and databases, and kept
+      # under the same tag, which the run below uses.
+      - name: Add cc and git to the image
+        env:
+          IMAGE: ${{ steps.image.outputs.dir }}
+        run: |
+          read -ra extras <<< "$LAVAPIPE_EXTRAS"
+          date=$(sed -n 's/^date=//p' "$IMAGE/pin")
+          cache=$HOME/.cache/m2v-lavapipe-image
+          image=$(docker images --format '{{.Repository}}:{{.Tag}}' | sed -n '/^m2v-lavapipe:/p')
+          [ -n "$image" ] && [ "$(wc -l <<< "$image")" = 1 ] || { echo "::error::not one lavapipe image: $image"; exit 1; }
+          # shellcheck disable=SC2016 # the container's bash expands them
+          docker run --name ci-lavapipe-extras \
+            -v "$cache/pkg:/var/cache/pacman/pkg" -v "$cache/sync-$date:/var/lib/pacman/sync" \
+            -v "$cache/pacman.conf:/etc/pacman.conf:ro" "$image" bash -euc '
+              owner=$1
+              shift
+              pacman -S --noconfirm --needed "$@"
+              yes | pacman -Sc >/dev/null
+              chown -R "$owner" /var/cache/pacman/pkg /var/lib/pacman/sync
+            ' bash "$(id -u):$(id -g)" "${extras[@]}"
+          docker commit ci-lavapipe-extras "$image" >/dev/null
+          docker rm ci-lavapipe-extras >/dev/null
+          bash "$IMAGE/lavapipe-image" run -- bash -c 'cc --version | head -1 && git --version'
       - name: Save the image's downloads
         if: steps.downloads.outputs.cache-hit != 'true' && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/m2v-lavapipe-image
-          key: lavapipe-image-${{ steps.image.outputs.pin }}
+          key: ${{ steps.image.outputs.key }}
       - name: Build the tests
         run: cargo nextest archive --workspace --features "$TESTED_FEATURES" --archive-file "$RUNNER_TEMP/tests.tar.zst"
       - name: Run the device tests on lavapipe
