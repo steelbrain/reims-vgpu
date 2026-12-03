@@ -25,9 +25,11 @@
 //!
 //! **What is placed in it.** A buffer is the heap's range at its offset (rt's `new_heap_buffer`,
 //! its bytes as they are, as Metal's heap buffers are); a texture is rt's image bound there (rt's
-//! `new_heap_texture`, which places textures in Private heaps alone: a Shared heap's texture is
-//! rt's refusal, counted). A texture buffer (`MTLTextureTypeTextureBuffer`), which rt makes only
-//! over a buffer, is rt's texture over a buffer of the heap's range at its offset, of the bytes
+//! `new_heap_texture`: in a Private heap, and in a Shared heap where the device's image takes the
+//! heap's Shared memory type, as Metal on an M3 Max places it; where the image takes no such type,
+//! a Shared heap's texture is rt's refusal, `Gap::HeapTexture`, counted). A texture buffer
+//! (`MTLTextureTypeTextureBuffer`), which rt makes only over a buffer, is rt's texture over a
+//! buffer of the heap's range at its offset, of the bytes
 //! `heapTextureSizeAndAlignWithDescriptor:` answers for it (the device's `texel_row`), in a heap
 //! of either mode: its texels are the heap's bytes there, as a texture buffer's are its buffer's.
 //! Each takes the heap's storage, CPU cache and hazard tracking modes and answers them; a heap's
@@ -519,8 +521,8 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
     /// rt's texture of `descriptor` bound at `offset` in the heap (rt's `new_heap_texture`), at an
     /// index as `newTextureWithDescriptor:`'s, answering the heap's modes (the module's docs); a
     /// texture buffer rt's over the heap's bytes at `offset` ([`RtObj::new_texture_buffer`]). Nil
-    /// where Metal or rt refuses it (a Shared heap's, an offset off the image's alignment or past
-    /// the heap), counted.
+    /// where Metal or rt refuses it (a Shared heap's where the device's image takes no Shared
+    /// type, an offset off the image's alignment or past the heap), counted.
     fn new_texture(
         &self,
         descriptor: &RtObj<TextureFields>,
@@ -649,10 +651,11 @@ mod tests {
 
     /// Heaps on the GPU the test holds: a Private one of its own, its buffers at their offsets
     /// answering its options and `NonVolatile`, Metal's refusals of a placement nil and counted, a
-    /// texture placed in it; a Shared heap's texture rt's refusal; a heap pinned in a known block
-    /// at the pin, and one pinned elsewhere at rt's address, counted; a heap over the host's
-    /// memory over rt's import of it, its buffers' bytes the host's, and one over a known block's
-    /// mapping at the pin with no import.
+    /// texture placed in it; a Shared heap's texture placed, answering the heap's modes, where the
+    /// device's image takes the Shared type, and rt's refusal, counted, where it takes none; a heap
+    /// pinned in a known block at the pin, and one pinned elsewhere at rt's address, counted; a
+    /// heap over the host's memory over rt's import of it, its buffers' bytes the host's, and one
+    /// over a known block's mapping at the pin with no import.
     #[test]
     fn heaps_on_vulkan() {
         let platform = RtPlatform::new();
@@ -701,8 +704,13 @@ mod tests {
             ..TextureDesc::default()
         };
         let texture = platform.texture_descriptor(&texture);
-        assert!(shared.new_texture(&texture, 0).is_ok_and(|t| t.is_none()));
-        assert_eq!(counted(gap), gaps + 1);
+        match shared.new_texture(&texture, 0).expect("never a raise") {
+            Some(placed) => {
+                assert_eq!(placed.resource_options(), 0x100);
+                assert_eq!(counted(gap), gaps);
+            }
+            None => assert_eq!(counted(gap), gaps + 1),
+        }
 
         // Pinned heaps.
         let block = (device.rt()).take_block(rt::MemoryClass::Shared, size);
