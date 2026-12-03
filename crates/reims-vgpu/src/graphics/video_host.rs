@@ -2087,14 +2087,30 @@ impl<P: Platform> Landing<'_, P> {
         }
         for plane in planes {
             if let Err(why) = plane.external_write_done() {
-                log::warn!(
-                    "hardware video: a picture that failed to land in its device cache, {error}: \
-                     the cache's acquire was refused: {why}"
-                );
+                cache_acquire_refused(&error, &why);
             }
         }
         error
     }
+}
+
+/// The planes of pictures that failed to land whose device cache's acquire the platform refused
+/// ([`Landing::failed_in_caches`]): counted per plane, its line logged once a boot for each kind
+/// of reason (docs/conventions.md, "Each degradation is logged once per boot, then counted").
+#[cfg(unix)]
+pub(crate) const CACHE_ACQUIRE_REFUSED: &str = "video-cache-acquire-refused";
+
+/// Counts a plane of a picture that failed to land, `error`, whose cache's acquire the platform
+/// refused for `why` ([`CACHE_ACQUIRE_REFUSED`]), and logs it once a boot for each kind of
+/// reason.
+#[cfg(unix)]
+fn cache_acquire_refused(error: &BackendError, why: &str) {
+    reims_vgpu_vulkan::answer::count_kind(CACHE_ACQUIRE_REFUSED);
+    log::warn!(
+        kind:% = why;
+        "hardware video: a picture that failed to land in its device cache, {error}: the cache's \
+         acquire was refused: {why} ({CACHE_ACQUIRE_REFUSED}; the rest are counted)"
+    );
 }
 
 /// The landing [`Landing::failed_in_caches`] holds, as its death names it.

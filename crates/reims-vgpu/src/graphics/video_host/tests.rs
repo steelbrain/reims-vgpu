@@ -2314,3 +2314,36 @@ fn a_4_2_0_picture_covers_half_its_rows_and_columns_of_chroma_rounded_up() {
     assert!(Extent::of_420(96, 64, 1)[1].covers(96, 32));
     assert!(!Extent::NONE.covers(1, 1));
 }
+
+/// Each plane of a picture that failed to land whose cache's acquire the platform refused is
+/// counted ([`CACHE_ACQUIRE_REFUSED`]), and logged at WARN once a boot for each kind of reason:
+/// two of one and one of another make two lines.
+#[cfg(unix)]
+#[test]
+fn each_refused_cache_acquire_is_counted_and_logged_once_a_kind() {
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let before = crate::platform::counted(CACHE_ACQUIRE_REFUSED);
+    let error: BackendError = "a decode that failed".into();
+    for why in [
+        "the device was lost at its 1st wait",
+        "the device was lost at its 2nd wait",
+        "no memory for the acquire",
+    ] {
+        cache_acquire_refused(&error, why);
+    }
+    logging::clear_hook();
+    let refused = crate::platform::counted(CACHE_ACQUIRE_REFUSED) - before;
+    assert_eq!(refused, 3);
+    let lines = lines.lock().clone();
+    let said = (lines.iter())
+        .filter(|line| line.contains("the cache's acquire was refused"))
+        .count();
+    assert_eq!(said, 2, "{lines:?}");
+}
