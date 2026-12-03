@@ -521,7 +521,11 @@ fn vm_in(dir: &Path) -> Option<String> {
     }
     let reg = match Registry::load() {
         Ok(reg) => reg,
-        Err(e) => return Some(format!("it may hold a VM: the list of VMs can't be read ({e:#})")),
+        Err(e) => {
+            return Some(format!(
+                "it may hold a VM: the list of VMs can't be read ({e:#})"
+            ));
+        }
     };
     let real = std::fs::canonicalize(dir).ok();
     let same = |e: &&Entry| {
@@ -1511,7 +1515,10 @@ mod tests {
         std::fs::write(d.join("disk.qcow2"), &disk).unwrap();
         let refused = |e: anyhow::Error| {
             let e = format!("{e:#}");
-            assert!(e.contains("it holds a VM, its vm.toml") && e.contains(CREATING), "{e}");
+            assert!(
+                e.contains("it holds a VM, its vm.toml") && e.contains(CREATING),
+                "{e}"
+            );
         };
         refused(check_free(&d).unwrap_err());
         refused(claim(&d, &mut |_| {}).unwrap_err());
