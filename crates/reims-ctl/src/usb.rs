@@ -543,7 +543,9 @@ fn disks_on<'a>(d: &HostDevice, sys: &Path, disks: &'a [HostDisk]) -> Vec<&'a Ho
 /// the device from the host's drivers (`libusb_detach_kernel_driver`), and a file system the
 /// host has mounted on it would lose its disk mid-use, with what the host had not written yet.
 fn in_use(d: &HostDevice, sys: &Path, disks: &[HostDisk]) -> Option<String> {
-    let k = disks_on(d, sys, disks).into_iter().find(|k| !k.uses.is_empty())?;
+    let k = disks_on(d, sys, disks)
+        .into_iter()
+        .find(|k| !k.uses.is_empty())?;
     Some(format!(
         "USB device {} ({}) holds {} ({}), which is this host's: {}. Unmount or eject it on the \
          host first: a guest given a disk the host uses would destroy it",
@@ -765,9 +767,24 @@ mod tests {
             std::os::unix::fs::symlink(&d, sys.join("block").join(name)).unwrap();
         };
         let usb = "pci0000:00/0000:00:14.0/usb2";
-        disk("sdb", &format!("{usb}/2-1/2-1:1.0/host6/6:0:0:0"), "8:16", "8:17");
-        disk("sdc", &format!("{usb}/2-2/2-2:1.0/host7/7:0:0:0"), "8:32", "8:33");
-        disk("nvme0n1", "pci0000:00/0000:00:1d.0/nvme/nvme0", "259:0", "259:1");
+        disk(
+            "sdb",
+            &format!("{usb}/2-1/2-1:1.0/host6/6:0:0:0"),
+            "8:16",
+            "8:17",
+        );
+        disk(
+            "sdc",
+            &format!("{usb}/2-2/2-2:1.0/host7/7:0:0:0"),
+            "8:32",
+            "8:33",
+        );
+        disk(
+            "nvme0n1",
+            "pci0000:00/0000:00:1d.0/nvme/nvme0",
+            "259:0",
+            "259:1",
+        );
         let used = crate::disks::HostUse {
             mounts: vec![
                 (Some((8, 17)), "/media/u/STICK".into()),
