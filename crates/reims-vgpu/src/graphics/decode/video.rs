@@ -1852,7 +1852,9 @@ mod tests {
         let Some(ObjHandle::Buffer(buffer)) = r.dec.object(obj_id) else {
             panic!("no buffer {obj_id:#x}");
         };
-        r.dec.plane_pages(obj_id, buffer).expect("the block's pages")
+        r.dec
+            .plane_pages(obj_id, buffer)
+            .expect("the block's pages")
     }
 
     /// The device's reset ends the life of each region block a decode's plane took: the kext
