@@ -5875,17 +5875,23 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// A make in place copied the pages' bytes out and back under the hold, its span `ns`
-    /// nanoseconds long, a CPU lock having waited on it where `waited` ([`HoldFence::after`]):
-    /// counted, with the longest span.
-    fn count_hold_span(&mut self, ns: u64, waited: bool) {
+    /// nanoseconds long (the platform's, from the raise to the fence's `after`), the fence's own
+    /// time in its two calls `fence_ns`, a CPU lock having waited on it where `waited`
+    /// ([`HoldFence::after`]): counted, with the longest of each.
+    fn count_hold_span(&mut self, ns: u64, fence_ns: u64, waited: bool) {
         let counts = &mut self.counts.shapes;
         counts.hold_spans += 1;
         counts.hold_span_ns += ns;
         let rise = ns.saturating_sub(counts.hold_span_most_ns);
         counts.hold_span_most_ns += rise;
+        counts.hold_fence_ns += fence_ns;
+        let fence_rise = fence_ns.saturating_sub(counts.hold_fence_most_ns);
+        counts.hold_fence_most_ns += fence_rise;
         reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_SPANS);
         reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_SPAN_NS, ns);
         reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_SPAN_NS_MOST, rise);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_FENCE_NS, fence_ns);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::HOLD_FENCE_NS_MOST, fence_rise);
         if waited {
             counts.hold_waited += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_WAITED);
@@ -9135,8 +9141,13 @@ struct HoldFence<'a, P: Platform> {
     block: u64,
     /// The surface's CPU generation the make was decided at.
     generation: Option<u64>,
-    /// When the hold was raised, on the shapes' clock, where it runs.
+    /// The shapes' clock, where it runs (`SurfaceCaches::shape_now`).
+    now: Option<Now>,
+    /// When the hold was raised, on that clock.
     raised_at: Option<MonoTime>,
+    /// The fence's own time in [`RestoreFence::before`], up to the raise: its wait for the
+    /// caches' lock among it.
+    before_ns: u64,
 }
 
 impl<P: Platform> HoldFence<'_, P> {
@@ -9166,6 +9177,7 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
     /// block is marked made, so no begin counts a use of it and no copy of its pages starts
     /// until [`Self::after`], and the word stays raised, so a read-write CPU lock waits.
     fn before(&mut self) -> Result<(), &'static str> {
+        let entered = self.now.as_ref().map(|now| now());
         let mut st = self.caches.lock();
         if let Some(cache) = st.by_block.get_mut(&self.block) {
             cache.in_place.restores = true;
@@ -9180,7 +9192,6 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
             return Err("busy");
         }
         st.making.insert(self.block);
-        let now = st.shape_now.clone();
         drop(st);
         // Raised, then the generation read after a full fence; the lock writes the generation,
         // then reads the word after one: one of the two sees the other's write.
@@ -9200,22 +9211,32 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
             self.unmark();
             return Err("unsettled");
         }
-        self.raised_at = now.map(|now| now());
+        self.raised_at = self.now.as_ref().map(|now| now());
+        self.before_ns = ns_between(entered, self.raised_at);
         Ok(())
     }
 
     /// The pages hold their bytes again: the hold word lowered, a lock that waited on it woken,
-    /// the block no longer marked; counted, with the span's time.
+    /// the block no longer marked; counted, with the span's time, the platform's from the raise
+    /// to this call, and the fence's own time in its two calls apart.
     fn after(&mut self) {
+        let entered = self.now.as_ref().map(|now| now());
         let waited = (self.caches.hold_region.get()).is_some_and(|region| self.lower(region));
         let mut st = self.caches.lock();
-        let ns = match (st.shape_now.as_ref(), self.raised_at) {
-            (Some(now), Some(at)) => now().saturating_duration_since(at).as_nanos(),
-            _ => 0,
-        };
-        st.count_hold_span(u64::try_from(ns).unwrap_or(u64::MAX), waited);
+        let own = self.before_ns + ns_between(entered, self.now.as_ref().map(|now| now()));
+        st.count_hold_span(ns_between(self.raised_at, entered), own, waited);
         drop(st);
         self.unmark();
+    }
+}
+
+/// The nanoseconds from `start` to `end`, where both were read; 0 where either was not.
+fn ns_between(start: Option<MonoTime>, end: Option<MonoTime>) -> u64 {
+    match (start, end) {
+        (Some(start), Some(end)) => {
+            u64::try_from(end.saturating_duration_since(start).as_nanos()).unwrap_or(u64::MAX)
+        }
+        _ => 0,
     }
 }
 
@@ -9987,7 +10008,9 @@ impl<P: Platform> Caches<P> {
             caches: self,
             block,
             generation,
+            now: now.clone(),
             raised_at: None,
+            before_ns: 0,
         };
         let rows = (key.offset, key.bytes_per_row);
         let made = maker(device, &import, desc, rows, &mut fence);

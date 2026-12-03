@@ -6422,6 +6422,32 @@ mod tests {
         complete_staged(&r);
     }
 
+    /// A make in place's span is counted as the platform's time from the raise of the hold word
+    /// to the fence's second call, and the fence's own time in its two calls apart: here the
+    /// platform's copies take 7 ms on the shapes' clock and the fence none
+    /// (`shapes`, "The hold")
+    #[test]
+    fn a_span_counts_the_platform_s_time_apart_from_the_fence_s() {
+        let mut r = shaped_staged();
+        let world = Arc::clone(r.p.world());
+        let made = in_place_restoring(&r, move || {
+            world.clock.advance(std::time::Duration::from_millis(7));
+        });
+        writable_at(&mut r, 25, 0);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "made in place");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (
+                shapes.hold_spans,
+                shapes.hold_span_ns,
+                shapes.hold_span_most_ns
+            ),
+            (1, 7_000_000, 7_000_000)
+        );
+        assert_eq!((shapes.hold_fence_ns, shapes.hold_fence_most_ns), (0, 0));
+        complete_staged(&r);
+    }
+
     /// A command buffer begun and not finished that uses the surface (whatever its work: a
     /// shader's, a copy's, a video op's that lands a picture there) refuses a make in place over
     /// the pages as `busy`, nothing copied out or back, as its work may meet the make's copies.
