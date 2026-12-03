@@ -1831,6 +1831,21 @@ mod tests {
     fn made_anyway(p: &FakePlatform) {
         p.script().push(MAKE, Step::value(()));
     }
+
+    /// The CPU's takes of a render and a compute command, which the Vulkan platform answers nil.
+    const RENDER_AT: &str = "indirectRenderCommandAtIndex:";
+    const COMPUTE_AT: &str = "indirectComputeCommandAtIndex:";
+    /// The CPU's reset of a range, which the Vulkan platform carries out nowhere.
+    const RESET_RANGE: &str = "resetWithRange:";
+
+    /// Scripts every CPU take of a command, and every reset of a range, to be carried out, though
+    /// the Vulkan platform answers each take nil and resets nothing, so the decoder's records and
+    /// slots stay covered. A test that scripts one of them otherwise clears the script first.
+    fn cpu_encodes(p: &FakePlatform) {
+        for sel in [RENDER_AT, COMPUTE_AT, RESET_RANGE] {
+            p.script().always(sel, Step::value(()));
+        }
+    }
     const RENDER_PIPELINE: u64 = 100;
     const COMPUTE_PIPELINE: u64 = 101;
     const RENDER_ICB: u64 = 50;
@@ -1939,6 +1954,7 @@ mod tests {
             assert_eq!(dec.decode(&device, m.as_bytes()).unwrap(), Ok(()));
         }
         dec.end_message();
+        cpu_encodes(&p);
         (p, dec)
     }
 
@@ -2808,8 +2824,12 @@ mod tests {
         for i in 0..3 {
             assert!(region.write(SLOTS + i * RENDER_STRIDE, &render_slot(&fixed, bindings)));
         }
-        let at = "indirectRenderCommandAtIndex:";
-        p.script().after(at, 1, Step::crash());
+        let at = RENDER_AT;
+        // The first take carried out, the second a death, the rest carried out.
+        p.script().clear();
+        p.script().push(at, Step::value(()));
+        p.script().push(at, Step::crash());
+        cpu_encodes(&p);
         let mark = p.call_log().mark();
         assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
         let taken: Vec<_> = calls(&p, mark).into_iter().map(|(sel, _)| sel).collect();

@@ -163,19 +163,6 @@ impl<K: Kind> Fk<K> {
         step.create_or_error(policy, sel, || init(&w).map(|c| self.adopt(c)))
     }
 
-    /// An indexed child getter whose position is observable (an ICB's command at an index): the
-    /// same child for each index.
-    pub fn index_child<C: Kind>(
-        &self,
-        policy: Policy,
-        sel: &'static str,
-        key: &'static str,
-        index: u64,
-    ) -> RaiseResult<Option<Fk<C>>> {
-        let step = self.call(sel, vec![Arg::U64(index)]);
-        step.create(policy, sel, || Some(self.child(key, index, || Model::None)))
-    }
-
     /// Runs `f` on the common resource state, if the kind has one.
     pub fn with_common<T>(&self, f: impl FnOnce(&mut ResourceCommon) -> T) -> Option<T> {
         self.state().common().map(f)
@@ -521,6 +508,11 @@ mod tests {
             .unwrap();
         icb.set_size(9);
         assert_eq!(icb.size(), 9);
+        // The CPU's encodes, which the Vulkan platform answers nil: made as the script answers.
+        p.script()
+            .always("indirectRenderCommandAtIndex:", Step::value(()));
+        p.script()
+            .always("indirectComputeCommandAtIndex:", Step::value(()));
         let cmd = icb.render_command(0).unwrap().unwrap();
         cmd.set_command_type(0x10);
         assert_eq!(cmd.command_type(), 0x10);
@@ -757,6 +749,46 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The CPU's encodes of an indirect command buffer's commands answer nil, their calls still
+    /// sent, and its reset of a range resets nothing, as the Vulkan platform answers them
+    /// (`rt-unbuilt-icb`). Where the script answers a value for one, the command is answered, the
+    /// same for its index, and the reset carried out
+    #[test]
+    fn an_icbs_cpu_encodes_are_nil_unless_scripted() {
+        use crate::core::platform::icb::{
+            IcbRenderCmd, IndirectCommandBuffer, IndirectRenderCommand,
+        };
+        const RENDER: &str = "indirectRenderCommandAtIndex:";
+        const COMPUTE: &str = "indirectComputeCommandAtIndex:";
+        const RESET: &str = "resetWithRange:";
+        let p = FakePlatform::new();
+        let icb = p
+            .device()
+            .new_indirect_command_buffer(&super::icb::made_desc(1, 1), 4, 0)
+            .unwrap()
+            .unwrap();
+        assert!(icb.render_command(0).unwrap().is_none());
+        assert!(icb.compute_command(1).unwrap().is_none());
+        assert_eq!(
+            (p.call_log().count(RENDER), p.call_log().count(COMPUTE)),
+            (1, 1),
+            "both sent"
+        );
+        p.script().push_n(RENDER, 2, Step::value(()));
+        let cmd = icb.render_command(0).unwrap().unwrap();
+        cmd.encode(IcbRenderCmd::SetBarrier).unwrap();
+        icb.reset_with_range(0, 1).unwrap();
+        assert_eq!(p.call_log().count(RESET), 1, "the reset sent");
+        assert!(cmd.has_barrier(), "nothing reset");
+        p.script().push(RESET, Step::value(()));
+        icb.reset_with_range(0, 1).unwrap();
+        assert!(!cmd.has_barrier(), "reset as scripted");
+        let again = icb.render_command(0).unwrap().unwrap();
+        assert_eq!(again.id(), cmd.id(), "the same command");
+        p.script().push(COMPUTE, Step::value(()));
+        assert!(icb.compute_command(1).unwrap().is_some());
     }
 
     /// A texture placed in a heap is made where the Vulkan platform places one: at a multiple of

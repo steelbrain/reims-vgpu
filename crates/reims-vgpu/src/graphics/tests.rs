@@ -11633,6 +11633,11 @@ fn icb_through_the_rings(slots: bool) {
         "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
         Step::value(()),
     );
+    // The CPU's takes of its commands, which the Vulkan platform answers nil: carried out as the
+    // script answers.
+    platform
+        .script()
+        .always("indirectComputeCommandAtIndex:", Step::value(()));
     guest.send(
         &device,
         RgfxIcbCreate {
