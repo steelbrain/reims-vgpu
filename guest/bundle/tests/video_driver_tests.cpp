@@ -1873,8 +1873,9 @@ void checkPixelPools()
 // the bitstream ring (buffer 0 of pool 0, its capacity, the access unit's start, and the end the
 // driver writes, P+0x0 to P+0x10), the source surface (P+0x20), its SPS and PPS records (P+0x2f0,
 // P+0x2f8), its NAL header (P+0x310, nal_unit_type at +0xc), its rate control (P+0x328: the mode,
-// the QP at +0x10 and the frame rate at +0x24) and the record the driver writes the access unit's
-// length in bits in (P+0x330, at +0x6c, and at +0x3c for AppleGVA's rate control).
+// the QP at +0x10, and the words at +0x24 and +0x28, which the driver forwards as the frame rate)
+// and the record the driver writes the access unit's length in bits in (P+0x330, at +0x6c, and at
+// +0x3c for AppleGVA's rate control).
 struct H264Encode {
 	std::vector<uint8_t> sps;
 	rgfx::video::h264::Pps pps;
@@ -1942,9 +1943,9 @@ uint32_t queryEncode(void *token)
 // An encode is sent with the settings AppleGVA's records give, and published to AppleGVA as it is
 // queried done:
 // - the settings: the SPS's profile and level, the PPS's entropy coder, the source's size, the
-//   rate control's QP as a constant QP and its frame rate, no keyframes of the host's own; an IDR
-//   NAL header forces a keyframe, another does not; the frames count up in display order; the
-//   access unit takes the ring's capacity but a byte;
+//   rate control's QP as a constant QP and its words at +0x24 and +0x28 as the frame rate, no
+//   keyframes of the host's own; an IDR NAL header forces a keyframe, another does not; the
+//   frames count up in display order; the access unit takes the ring's capacity but a byte;
 // - the access unit lands in the ring at its start, wrapping at the ring's end, with the end
 //   cursor past it and its length in bits; a second query publishes nothing again;
 // - a frame the host failed, or whose access unit fills the ring, publishes none (the end at the

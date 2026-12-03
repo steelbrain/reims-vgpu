@@ -1303,8 +1303,12 @@ constexpr size_t kEncodePool = 0x000, kEncodeIndex = 0x004, kEncodeCapacity = 0x
 constexpr size_t kNalUnitType = 0x0c;
 constexpr uint32_t kNalIdr = 5;
 // The rate control (the record at P+0x328): its mode, 0 for a QP of AppleGVA's own a frame, and
-// that QP. What the other modes and the other fields hold is not read yet.
-constexpr size_t kRateMode = 0x00, kRateQp = 0x10, kRateFrameRate = 0x24;
+// that QP. What the other modes and the other fields hold is not read yet. The driver forwards the
+// words at +0x24 and +0x28, whose meaning nothing states, as the host's frame rate (numerator and
+// denominator; a 0 in either sends none). Under mode 0 both read 0 in every frame of a 1080p
+// session at 30 frames a second, with a data rate limit and without (measured on a macOS 26.7.2
+// guest, RTX 3090 host, 2026-12-03), so the host gets no frame rate.
+constexpr size_t kRateMode = 0x00, kRateQp = 0x10, kRateField24 = 0x24, kRateField28 = 0x28;
 constexpr uint32_t kRateConstantQp = 0;
 // The length record (P+0x330): the access unit's length in bits, which AppleGVA reads once the
 // command is done (it takes none of 7 bits or fewer). AppleGVA's rate control reads the word at
@@ -1356,8 +1360,8 @@ bool encodeSettings(Context *context, const uint8_t *P, IOSurfaceRef source,
 	// AppleGVA codes each frame's own keyframes (its NAL header says which): the host makes none
 	// of its own.
 	s.key_frame_interval = UINT32_MAX;
-	s.frame_rate_num = u32At(rate, kRateFrameRate);
-	s.frame_rate_den = u32At(rate, kRateFrameRate + 4);
+	s.frame_rate_num = u32At(rate, kRateField24);
+	s.frame_rate_den = u32At(rate, kRateField28);
 	if (s.frame_rate_num == 0 || s.frame_rate_den == 0)
 		s.frame_rate_num = s.frame_rate_den = 0;
 	s.quality = 50;
