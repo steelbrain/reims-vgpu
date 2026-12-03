@@ -3983,6 +3983,62 @@ mod tests {
         }
     }
 
+    /// A command buffer of encodes alone over a video cache whose writes the cache's buffer
+    /// lacks are its planes' alone, as a recording's colour conversion leaves them, writes
+    /// nothing back first: the encode reads the planes (`surface_cache::exported`, "Encodes"), so
+    /// its op waits on the CPU for no fill of the cache. A shape beside the planes that holds a
+    /// write the buffer lacks has it written back first, as before
+    #[cfg(unix)]
+    #[test]
+    fn an_encode_of_a_video_cache_whose_planes_alone_are_written_writes_nothing_back() {
+        use super::super::surface_cache::Reach;
+        const R8_UINT: (u32, &str) = (13, "MTLPixelFormatR8Uint");
+        const RG8_UINT: (u32, &str) = (33, "MTLPixelFormatRG8Uint");
+        const RG8_SINT: (u32, &str) = (34, "MTLPixelFormatRG8Sint");
+        let (mut r, _made) = recording_shaped();
+        recording_texture(&mut r, 21, 0, R8_UINT, 0x7);
+        recording_texture(&mut r, 22, 1, RG8_UINT, 0x7);
+        write(&mut r, 0x101, 21, (64, 16));
+        write(&mut r, 0x102, 22, (64, 16));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let queue = r.device.new_command_queue().unwrap();
+        let encode = Reach {
+            video: true,
+            named: vec![(BLOCK, true)],
+            ..Reach::default()
+        };
+        let run = |r: &mut Rig| {
+            let cb = queue.command_buffer(ON).unwrap().unwrap();
+            let mark = r.p.call_log().mark();
+            let (_, uses) = (r.dec.surface_caches)
+                .before(&r.device, &cb, &reading(BLOCK, 0), &encode)
+                .unwrap();
+            let calls = r.p.call_log().since(mark);
+            (r.dec.surface_caches)
+                .finish(&r.device, 1, None, &cb, uses.unwrap(), || cb.commit(ON))
+                .unwrap();
+            r.p.world().complete_all(CompleteOn::Caller);
+            calls
+        };
+        let calls = run(&mut r);
+        assert!(
+            written_back(&calls).is_empty(),
+            "nothing written back first"
+        );
+        assert!(fills(&calls).is_empty(), "nothing filled");
+
+        // A storage shape beside the chroma plane, written: written back first.
+        let atomic = recording_texture(&mut r, 25, 1, RG8_SINT, 0x22);
+        write(&mut r, 0x103, 25, (16, 16));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let calls = run(&mut r);
+        let back: Vec<u64> = written_back(&calls).iter().map(|w| w.0).collect();
+        assert!(
+            back.contains(&atomic),
+            "the storage shape's write: {back:?}"
+        );
+    }
+
     /// A decode over a new video cache's planes waits for no fill of them: the decode takes the
     /// surface's first fill as met, the planes' among it, so its op's wait on its thread for the
     /// cache's last fill ends at once, and the hardware's picture lands over planes that took no
@@ -5146,10 +5202,16 @@ mod tests {
         let mark = r.p.call_log().mark();
         let done = download(&r, BLOCK);
         let calls = r.p.call_log().since(mark);
-        assert!(copies_out(&calls, cache).is_empty(), "none out of the buffer");
+        assert!(
+            copies_out(&calls, cache).is_empty(),
+            "none out of the buffer"
+        );
         let back = written_back(&calls);
         assert_eq!(back.len(), 2, "{back:?}");
-        assert!(back.iter().all(|&(_, piece, _)| piece == back[0].1 && piece != cache));
+        assert!(
+            back.iter()
+                .all(|&(_, piece, _)| piece == back[0].1 && piece != cache)
+        );
         buffer_bytes(&r, back[0].1, Some(0xc3));
         complete_staged(&r);
         assert!(done.load(Ordering::SeqCst), "answered");
