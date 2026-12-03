@@ -193,11 +193,7 @@ fn refused_graphics_configs() {
         let ours = size_of::<RvgGraphicsDeviceConfig>();
         let mut big = [0u64; size_of::<RvgGraphicsDeviceConfig>() / 8 + 1];
         let bytes = big.as_mut_ptr().cast::<u8>();
-        std::ptr::copy_nonoverlapping(
-            std::ptr::from_ref(&config(&cb)).cast::<u8>(),
-            bytes,
-            ours,
-        );
+        std::ptr::copy_nonoverlapping(std::ptr::from_ref(&config(&cb)).cast::<u8>(), bytes, ours);
         bytes.cast::<u32>().write(u32::try_from(ours + 8).unwrap());
         bytes.add(ours).write(1);
         assert_eq!(
