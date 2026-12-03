@@ -282,12 +282,33 @@ fn lock(dir: &Path, name: &str) -> Result<File> {
         .write(true)
         .open(&path)
         .with_context(|| format!("open {}", path.display()))?;
-    // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; the lock goes when the file is
-    // closed.
-    if f.try_lock().is_err() {
+    if !matches!(try_lock_let_go(&f), Ok(true)) {
         bail!("another download of {name} is running");
     }
     Ok(f)
+}
+
+/// How long [`try_lock_let_go`] waits for a lock another holds before it takes it for a running
+/// holder's: a few milliseconds is what a forked child holds a lock on for on a busy host.
+pub const LOCK_LET_GO: Duration = Duration::from_secs(1);
+
+/// Takes `f`'s lock (flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; it goes when the
+/// file is closed), waiting up to [`LOCK_LET_GO`] where another holds it: `Ok(false)` where it is
+/// held still, `Err` where the file takes no lock. flock's lock is the open file's, which a fork
+/// shares: a lock its holder let go of, its file closed or its process ended, is held on by each
+/// child that another thread of the holder's process forked before, until that child execs.
+pub fn try_lock_let_go(f: &File) -> std::io::Result<bool> {
+    let since = std::time::Instant::now();
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) if since.elapsed() < LOCK_LET_GO => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
 }
 
 /// Hashes the first `have` bytes of the file at `path` into `hash`, opening it to read alone.
@@ -681,6 +702,28 @@ mod tests {
         );
         assert!(s.requests().is_empty());
         drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lock its download let go of is held on by a child forked meanwhile, until the child
+    /// execs (flock's lock is the open file's, which the fork shares): the next download waits
+    /// for it rather than say another runs. A clone of the lock's descriptor, let go 100 ms
+    /// after the download's lock, stands in for the child.
+    #[test]
+    fn a_lock_a_forked_child_holds_on_is_waited_out() {
+        let dir = temp_dir("lock-held");
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = lock(&dir, NAME).unwrap();
+        let child = held.try_clone().unwrap();
+        drop(held);
+        let exec = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(child);
+        });
+        let taken = lock(&dir, NAME);
+        exec.join().unwrap();
+        assert!(taken.is_ok(), "{taken:?}");
+        drop(taken);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

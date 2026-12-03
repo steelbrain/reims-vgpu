@@ -466,33 +466,20 @@ struct Claim {
     _marker: std::fs::File,
 }
 
-/// How long a create waits for the lock on a marker another holds before it takes the marker
-/// for a running create's ([`left_by_interrupted`]). flock's lock is the open file's, which a
-/// fork shares: a lock let go by a claim's end, or by its process's, is held on by each child
-/// that another thread of that process forked before, until the child execs, a few
-/// milliseconds on a busy host. A running create's directory is refused this much later.
-const LOCK_LET_GO: Duration = Duration::from_secs(1);
-
 /// The marker of what an interrupted create left in `dir`, locked: `None` where `dir` holds no
-/// marker, or a running create holds it still after [`LOCK_LET_GO`], or the marker cannot be
-/// opened (on Windows, one that a finished create removed while its handle stays open), or the
-/// filesystem takes no lock.
+/// marker, or a running create holds it still after
+/// [`LOCK_LET_GO`](reims_restore::download::LOCK_LET_GO), the time a child forked by the process
+/// of a create that ended holds its lock on (so a running create's directory is refused that
+/// much later), or the marker cannot be opened (on Windows, one that a finished create removed
+/// while its handle stays open), or the filesystem takes no lock.
 fn left_by_interrupted(dir: &Path) -> Option<std::fs::File> {
     let marker = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(dir.join(CREATING))
         .ok()?;
-    let since = Instant::now();
-    loop {
-        match marker.try_lock() {
-            Ok(()) => return Some(marker),
-            Err(std::fs::TryLockError::WouldBlock) if since.elapsed() < LOCK_LET_GO => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(_) => return None,
-        }
-    }
+    let taken = reims_restore::download::try_lock_let_go(&marker);
+    matches!(taken, Ok(true)).then_some(marker)
 }
 
 /// Refuses `dir` for a new VM where it holds anything but what an interrupted create left,

@@ -153,9 +153,9 @@ fn being_downloaded(path: &Path) -> bool {
     let Ok(f) = std::fs::OpenOptions::new().read(true).open(&lock) else {
         return false;
     };
-    // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows, on a file this function holds:
-    // closing it lets go.
-    f.try_lock().is_err()
+    // On a file this function holds, which closing lets go of; a download that just ended holds
+    // its lock on for as long as a child its process forked does (try_lock_let_go).
+    !matches!(reims_restore::download::try_lock_let_go(&f), Ok(true))
 }
 
 #[cfg(test)]
@@ -240,9 +240,17 @@ mod tests {
         held.try_lock().unwrap();
         let e = delete(part).unwrap_err().to_string();
         assert!(e.contains("is being downloaded now"), "{e}");
+        // The download ends while a child its process forked holds the lock on, until it execs.
+        let child = held.try_clone().unwrap();
         drop(held);
+        let exec = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(child);
+        });
+        let deleted = delete(part);
+        exec.join().unwrap();
         assert!(
-            delete(part)
+            deleted
                 .unwrap()
                 .starts_with(&format!("deleted {part}, freeing"))
         );
