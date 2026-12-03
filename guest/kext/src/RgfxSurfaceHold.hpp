@@ -23,6 +23,7 @@
 #ifndef RGFX_SURFACE_HOLD_HPP_
 #define RGFX_SURFACE_HOLD_HPP_
 
+#include "RgfxAskGate.hpp"
 #include "RgfxUserClientABI.hpp"
 #include "reims_graphics_wire.h"
 
@@ -56,6 +57,21 @@ inline bool rgfxSubmitAnsweredAdmitted(uint32_t type, bool answers)
 {
 	return answers &&
 	       (type == RGFX_CMD_TEXTURE_FROM_BUFFER || type == RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER);
+}
+
+// Whether a Submit of `flags` finds its client's context open, `open` (hasContext), read under
+// the client's list lock, which guards `gate`, the client's asks (RgfxAskGate.hpp). An answered
+// one (kRgfxSubmitAnswered) is an ask of the context, begun only while it is open and its close
+// has not begun, `*asked` set for the caller to end once its wait for the answer ended: the close
+// waits for it, so its create goes onto the ring before the context's CONTEXT_CLOSE, and the
+// host, which answers it only while the buffer it names is the context's, answers it. Any other
+// Submit reads `open` alone: one posted behind the close gets its destroy behind it
+// (rgfxSubmitDestroysBehind), and waits for no answer the close would keep from it.
+inline bool rgfxSubmitOpen(RgfxAskGate &gate, bool open, uint64_t flags, bool *asked)
+{
+	const bool answered = (flags & kRgfxSubmitAnswered) != 0;
+	*asked = answered && rgfxAskBegin(gate, open);
+	return answered ? *asked : open;
 }
 
 // How a lock's wait on a raised hold word ended (rgfxHoldWait).

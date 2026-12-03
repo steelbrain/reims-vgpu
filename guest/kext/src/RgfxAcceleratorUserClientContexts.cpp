@@ -614,13 +614,17 @@ static bool lastLibraryChunk(const UInt8 *message, UInt64 size)
 // kept so, and a kept answer whose equal create the device then refuses is forgotten.
 IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 {
+	const uint64_t flags = a->scalarInputCount >= 1 ? a->scalarInput[0] : 0;
 	// The context as it is now, read under the list lock that releaseContext closes it under,
-	// to tell after the post whether it closed meanwhile (rgfxSubmitDestroysBehind).
+	// to tell after the post whether it closed meanwhile (rgfxSubmitDestroysBehind). An answered
+	// create is an ask (rgfxSubmitOpen), which the close waits for: it goes before the context's
+	// CONTEXT_CLOSE, never after it, where the host would answer it no more.
+	bool asked = false;
 	IOLockLock(listLock);
-	const bool open = hasContext;
+	const bool open = rgfxSubmitOpen(asks, hasContext, flags, &asked);
 	const UInt32 ctx = context;
 	IOLockUnlock(listLock);
-	const uint64_t flags = a->scalarInputCount >= 1 ? a->scalarInput[0] : 0;
+	Ask ask = {this, asked};
 	const bool sharedAsked = (flags & kRgfxSubmitShared) != 0;
 	const bool deferAsked = (flags & kRgfxSubmitDeferred) != 0;
 	const bool answeredAsked = (flags & kRgfxSubmitAnswered) != 0;

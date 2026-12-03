@@ -2430,10 +2430,15 @@ only where no negotiation can carry it.
     by a `COMPLETE` of `OK` once carried out, the texture made or refused. The
     bundle posts such a create through the kext's Submit with
     `kRgfxSubmitAnswered`, which waits for the answer, so the creating thread
-    writes the buffer only after the make. Every such create is answered: the
-    host answers a pages block before it imports its pages
-    (`IMPORT_ADDRESSES_LATER`), and on Linux the import alone finds whether it
-    goes by the pages' pointer, the kind of import a make copies out and back.
+    writes the buffer only after the make. Every such create is answered,
+    whether or not its pages' import goes by their pointer, the kind of import
+    a make copies out and back: the host answers a pages block before it
+    imports its pages (`IMPORT_ADDRESSES_LATER`), and on Linux the import alone
+    finds which kind it is. The kext posts such a create as an ask of its
+    context, which the context's close waits for, so the create goes onto the
+    ring before the context's `CONTEXT_CLOSE`: the host answers it from the
+    context's objects, and past the close would find no buffer to answer it
+    by, the creating thread then waiting until its process ends.
     A texture over a Managed buffer over pages is not answered.
   The hold leaves a write to the pages inside the span by a guest thread
   holding no read-write lock, or by another thread during an answered create,

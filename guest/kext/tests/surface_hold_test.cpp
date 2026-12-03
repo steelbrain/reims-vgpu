@@ -1,6 +1,6 @@
 // The native test of RgfxSurfaceHold.hpp: the kext takes SURFACE_HOLD alone of FEATURES_EXT, says
 // so in its own word, admits the answered flag only for a texture over a buffer where it took the
-// hold, and a lock on a raised hold word marks it waited and waits until the host lowers it, as a
+// hold, posts such a create as an ask its context's close waits for, and a lock on a raised hold word marks it waited and waits until the host lowers it, as a
 // host thread does here around a span of its own; and a lock whose surface takes a new block
 // while it waits moves its generation in the new block's header before it waits on that block's
 // word.
@@ -41,6 +41,32 @@ int main()
 	check(rgfxSubmitAnsweredAdmitted(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, true), "a linear one");
 	check(!rgfxSubmitAnsweredAdmitted(RGFX_CMD_TEXTURE_FROM_BUFFER, false), "no hold taken");
 	check(!rgfxSubmitAnsweredAdmitted(RGFX_CMD_BUFFER_OVER_PAGES, true), "nothing else");
+
+	// An answered Submit is an ask of its context: a close that begins while it sits between its
+	// read of the context's state and its post waits for it, so its create goes before the
+	// context's CONTEXT_CLOSE, which the host would answer it no more after; a plain one is not.
+	{
+		RgfxAskGate gate = {};
+		bool asked = false;
+		const bool open = rgfxSubmitOpen(gate, true, kRgfxSubmitAnswered, &asked);
+		// The close begins after the Submit read its context open, before its post.
+		rgfxAskClose(gate);
+		check(!rgfxAskDrained(gate), "the close waits for the answered create's post and answer");
+		check(open && asked, "answered: open, an ask begun");
+		bool late = true;
+		check(!rgfxSubmitOpen(gate, true, kRgfxSubmitAnswered, &late) && !late,
+		      "none begins once the close began");
+		check(rgfxAskEnd(gate) && rgfxAskDrained(gate), "its end lets the close go on");
+		RgfxAskGate plain = {};
+		bool plainAsked = true;
+		check(rgfxSubmitOpen(plain, true, 0, &plainAsked) && !plainAsked, "plain: open, no ask");
+		rgfxAskClose(plain);
+		check(rgfxAskDrained(plain), "the close waits for no plain create");
+		check(!rgfxSubmitOpen(plain, false, 0, &plainAsked), "plain: closed");
+		RgfxAskGate shut = {};
+		check(!rgfxSubmitOpen(shut, false, kRgfxSubmitAnswered, &asked) && !asked,
+		      "answered: a closed context begins nothing");
+	}
 
 	// A word never raised: no wait, the word untouched.
 	volatile uint32_t word = 0;
