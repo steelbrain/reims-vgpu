@@ -3716,16 +3716,18 @@ mod tests {
         ]
     }
 
-    /// Indirect command buffers are rt's (`super::super::icb`): a buffer of indexed draws that
-    /// inherit the pipeline state is made with Metal's answers, a kernel encodes its commands
+    /// Indirect command buffers are rt's (`super::super::icb`): a buffer of indexed draws alone,
+    /// or of plain draws alone, that inherit the pipeline state is made with Metal's answers, a
+    /// kernel encodes its commands
     /// through its `gpuResourceID`, and an execution of a range the CPU gives or a buffer holds
     /// draws those commands with the encoder's pipeline state, the last drawn on top; an empty
     /// range draws nothing. A blit's reset of a command leaves it drawing nothing until a kernel
     /// encodes it again, and an optimize and a synchronize record nothing. A range past the
     /// commands, a range buffer's offset off a multiple of 4 or without 8 bytes after it, and an
     /// execution with no pipeline state set or in a compute encoder are Metal's refusals; a state
-    /// made without `supportIndirectCommandBuffers` and a buffer of other commands, of commands
-    /// that set their own pipeline state, of 32 vertex buffers or of no commands are rt's gaps;
+    /// made without `supportIndirectCommandBuffers` and a buffer of two draw kinds together, of
+    /// commands that set their own pipeline state, of 32 vertex buffers or of no commands are
+    /// rt's gaps;
     /// the CPU's encodes, reset and copies and a buffer of a resource index are unbuilt; each is
     /// counted and draws or makes nothing. On a device without
     /// `VK_EXT_device_generated_commands` the make answers nil, rt's gap, which the test prints
@@ -3764,10 +3766,16 @@ mod tests {
         let other = make(&icb_desc(1), 1).expect("a second buffer");
         assert!(other.unique_identifier() > icb.unique_identifier());
 
-        // Draws of no index buffer, commands that set their own pipeline state, 32 vertex
-        // buffers and no commands: rt's gaps. A resource index: unbuilt.
-        let drawing = IcbDesc {
+        // Plain draws alone are made. Plain and indexed draws together, commands that set their
+        // own pipeline state, 32 vertex buffers and no commands: rt's gaps. A resource index:
+        // unbuilt.
+        let plain = IcbDesc {
             command_types: 1,
+            ..icb_desc(1)
+        };
+        assert_eq!(make(&plain, 2).expect("a buffer of plain draws").size(), 2);
+        let drawing = IcbDesc {
+            command_types: 1 | DRAW_INDEXED,
             ..icb_desc(1)
         };
         let own_states = IcbDesc {
