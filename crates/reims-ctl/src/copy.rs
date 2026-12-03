@@ -51,6 +51,18 @@ pub fn file(src: &Path, dst: &Path, progress: &mut dyn FnMut(&str)) -> Result<()
 
 /// [`file()`], where a full copy of more than `long` bytes of data is told.
 fn copy(src: &Path, dst: &Path, long: u64, progress: &mut dyn FnMut(&str)) -> Result<()> {
+    copy_with(src, dst, long, &clone, progress)
+}
+
+/// [`copy`], making the reflink or clone with `clone`. Any refusal of it falls back to the full
+/// copy, whatever its error: the error only says why in what the copy tells.
+fn copy_with(
+    src: &Path,
+    dst: &Path,
+    long: u64,
+    clone: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<()> {
     let fail = || format!("could not copy {} to {}", src.display(), dst.display());
     let refused = match clone(src, dst) {
         Ok(()) => return Ok(()),
@@ -391,6 +403,45 @@ mod tests {
         assert_eq!(refused, Why::Refused("btrfs".into(), e.clone()));
         assert_eq!(refused.note(&src, &dst), format!("btrfs refused one: {e}"));
         assert_eq!(refused.short(), "btrfs refused a reflink");
+    }
+
+    /// A refused reflink falls back to a full copy, the source's bytes and holes, whatever the
+    /// refusal's error, on any file system: one that makes none (ext4's `EOPNOTSUPP`, here as
+    /// the host's own code), one whose error names no reason of the list, and one with no OS
+    /// error at all. The refusal leaves its empty file behind, as Linux's does, which the full
+    /// copy writes over.
+    #[test]
+    fn a_refused_reflink_falls_back_to_a_full_copy_whatever_its_error() {
+        let d = dir(&std::env::temp_dir(), "refused");
+        let bytes = sparse_file(&d.join("src"), 4 << 20);
+        #[cfg(unix)]
+        const OTHER: i32 = libc::EINVAL;
+        // ERROR_INVALID_PARAMETER.
+        #[cfg(windows)]
+        const OTHER: i32 = 87;
+        let refusals: [(fn() -> io::Error, &str); 3] = [
+            (|| io::Error::from_raw_os_error(UNSUPPORTED[0]), "makes none"),
+            (|| io::Error::from_raw_os_error(OTHER), "refused one"),
+            (|| io::Error::other("no reflink here"), "refused one"),
+        ];
+        for (i, (error, says)) in refusals.into_iter().enumerate() {
+            let dst = d.join(format!("copy-{i}"));
+            let refuse = |_: &Path, to: &Path| -> io::Result<()> {
+                std::fs::write(to, b"")?;
+                Err(error())
+            };
+            let mut seen = Vec::new();
+            copy_with(&d.join("src"), &dst, 0, &refuse, &mut |s| {
+                seen.push(s.to_string())
+            })
+            .unwrap();
+            assert_eq!(std::fs::read(&dst).unwrap(), bytes, "{i}");
+            let said = seen.first().map(String::as_str).unwrap_or("");
+            assert!(said.starts_with("copying src in full, "), "{i}: {seen:?}");
+            assert!(said.contains(says), "{i}: {said}");
+            assert!(seen.last().unwrap().contains("100% of"), "{i}: {seen:?}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A path's file system is the last mount on the longest mount point above it, whose escapes

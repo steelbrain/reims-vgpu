@@ -500,8 +500,17 @@ impl Files {
     /// takes no space, where the file system makes one, else a sparse copy, once the space it
     /// takes is free. Returns the bytes a copy takes, `None` for a clone.
     fn keep_disk_for_eacs(&self) -> Result<Option<u64>> {
+        self.keep_disk_for_eacs_with(&clone_file)
+    }
+
+    /// [`Files::keep_disk_for_eacs`], making the clone with `clone`, whose refusal, for any
+    /// reason, falls back to the sparse copy.
+    fn keep_disk_for_eacs_with(
+        &self,
+        clone: &dyn Fn(&Path, &Path) -> bool,
+    ) -> Result<Option<u64>> {
         let (from, to) = (self.part(DISK), self.part(EACS_DISK));
-        if clone_file(&from, &to) {
+        if clone(&from, &to) {
             return Ok(None);
         }
         let f = File::open(&from).context("open the disk")?;
@@ -1261,6 +1270,24 @@ mod tests {
         assert_eq!(read_at(&kept, 0x1000, 17), b"the restored disk");
         write_at(&f.part(DISK), 0x1000, b"the guest's bytes");
         assert_eq!(read_at(&kept, 0x1000, 17), b"the restored disk", "a copy");
+        f.discard();
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        std::fs::remove_dir(&d).unwrap();
+    }
+
+    /// Where the file system makes no clone (ext4), the restore keeps its disk as a sparse copy
+    /// of the same bytes, on any file system the test runs on.
+    #[test]
+    fn a_restore_keeps_a_copy_of_its_disk_where_no_clone_is_made() {
+        let d = temp_dir();
+        let f = Files::new(&d);
+        f.make(1 << 20).unwrap();
+        write_at(&f.part(DISK), 0x1000, b"the restored disk");
+        let copied = f.keep_disk_for_eacs_with(&|_, _| false).unwrap();
+        assert!(copied.is_some(), "a copy, not a clone");
+        let kept = f.part(EACS_DISK);
+        assert_eq!(std::fs::metadata(&kept).unwrap().len(), 1 << 20);
+        assert_eq!(read_at(&kept, 0x1000, 17), b"the restored disk");
         f.discard();
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         std::fs::remove_dir(&d).unwrap();
