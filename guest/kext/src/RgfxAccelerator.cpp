@@ -655,7 +655,7 @@ bool RgfxAccelerator::start(IOService *provider)
 	OSSafeReleaseNULL(fb);
 	return true;
 fail:
-	teardown();
+	// What the start mapped goes at the free.
 	return false;
 }
 
@@ -686,14 +686,18 @@ void RgfxAccelerator::stop(IOService *provider)
 		OSSafeReleaseNULL(kept);
 	}
 	super::stop(provider);
-	teardown();
 }
 
-void RgfxAccelerator::teardown()
+// The registers' mapping and the region's descriptor stay until the accelerator is freed, not
+// just stopped: a CPU lock of a surface in any process (the surfaces' control function,
+// RgfxAcceleratorLocks.cpp) and the release worker reach the accelerator with no client of its
+// own, and may write a block's runs through the region (writeRuns) after its stop.
+void RgfxAccelerator::free()
 {
 	OSSafeReleaseNULL(region);
 	OSSafeReleaseNULL(registerMap);
 	registers = nullptr;
+	super::free();
 }
 
 

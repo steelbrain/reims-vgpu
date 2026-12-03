@@ -364,6 +364,7 @@ public:
 	// IOService
 	bool start(IOService *provider) override;
 	void stop(IOService *provider) override;
+	void free() override;
 
 	// Our own user client: the region-map + doorbell transport the bundle opens.
 	IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type,
@@ -763,7 +764,6 @@ private:
 	                     OSDictionary *properties, IOUserClient **handler);
 	UInt32 readRegister(UInt32 offset) const;
 	void writeRegister(UInt32 offset, UInt32 value);
-	void teardown();
 	// Starts the bundle's check (settleBundle); false where it cannot.
 	bool watchBundle();
 	// Tells the host, once a boot, what the settling connection found of the bundle (GUEST_BUNDLE,
