@@ -54,8 +54,7 @@ many times. The pieces, by code:
 | `rt-unbuilt-iosurface-texture` | a texture over a plane of an IOSurface of a format that reads beside its plane (a two-plane YCbCr or XR10 format over a surface of two planes or more): nil |
 | `rt-unbuilt-shared-texture` | the platform's own shared textures and their handles (`newSharedTextureWithDescriptor:`, `newSharedTextureWithHandle:withResourceIndex:`): nil. The guest's shared textures take neither: the device makes one texture, and a view of it in each process that opens it ([design.md](graphics-kext/design.md), "Shared textures across processes") |
 | `rt-unbuilt-heap` | sparse heaps: nil |
-| `rt-unbuilt-mesh-pipeline` | mesh render pipeline states: nil and an `NSError` |
-| `rt-unbuilt-render-command` | mesh draws, tile dispatches, resolve textures, and private settings other than Metal's default: nothing encoded, a line width other than 1 drawing later lines 1 pixel wide |
+| `rt-unbuilt-render-command` | tile dispatches, resolve textures, and private settings other than Metal's default: nothing encoded, a line width other than 1 drawing later lines 1 pixel wide |
 | `rt-unbuilt-compute-command` | an indirect `dispatchThreads`: nothing encoded |
 | `rt-unbuilt-predication` | command predication: a start encodes nothing, an end answers NO |
 | `rt-unbuilt-protection` | protection options other than 0: the command buffer runs as one with none |
