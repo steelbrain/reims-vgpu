@@ -71,8 +71,12 @@ fn marked() -> Marked {
             else {
                 panic!("refused.txt: a line of three fields, not {line:?}");
             };
-            let before = before.parse().expect("refused.txt: the pictures before a refusal");
-            marked.refused.insert(stream.to_owned(), (before, says.to_owned()));
+            let before = before
+                .parse()
+                .expect("refused.txt: the pictures before a refusal");
+            marked
+                .refused
+                .insert(stream.to_owned(), (before, says.to_owned()));
         }
         let names = read("range-extensions.txt");
         let names = names.lines().filter(|line| !line.is_empty());
