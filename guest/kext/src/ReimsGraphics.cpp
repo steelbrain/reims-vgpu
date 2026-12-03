@@ -2267,6 +2267,12 @@ void ReimsGraphics::publishBootConsole()
 // registers it may misread (design.md, "The wire's version"). One that took it resets it, and the
 // reset keeps the scanout (design.md, "Reset"), so the boot framebuffer driver the OS falls back to
 // after a failed start is still seen.
+//
+// The device's mappings (its registers, rings, control data, cursor slot and region) stay until
+// the framebuffer is freed (releaseMappings), not just stopped: the accelerator and its clients,
+// which are not the framebuffer's clients and may stop after it, post on its rings and ring its
+// doorbell, each holding the framebuffer, up to their own stops; a post that read it ready as it
+// stopped writes into mappings that are still there.
 void ReimsGraphics::teardown()
 {
 	if (registers && taken)
@@ -2276,6 +2282,10 @@ void ReimsGraphics::teardown()
 	OSSafeReleaseNULL(kick);
 	OSSafeReleaseNULL(lookGate);
 	OSSafeReleaseNULL(workLoop);
+}
+
+void ReimsGraphics::releaseMappings()
+{
 	OSSafeReleaseNULL(cursorMap);
 	OSSafeReleaseNULL(controlDataMap);
 	OSSafeReleaseNULL(ringMap);
@@ -2568,7 +2578,7 @@ void ReimsGraphics::stopHead(IOService *provider)
 	freeMobileChanges();
 #endif
 	super::stop(provider);
-	OSSafeReleaseNULL(region);
+	// Its region goes at the free, as display 0's mappings do (releaseMappings).
 }
 
 void ReimsGraphics::nameAccelerator(const char *path)
@@ -2640,6 +2650,8 @@ void ReimsGraphics::free()
 	}
 	OSSafeReleaseNULL(queueTarget);
 	OSSafeReleaseNULL(releaseTarget);
+	// No one holds the framebuffer: no post or doorbell can reach the mappings any more.
+	releaseMappings();
 #if defined(__arm64e__)
 	OSSafeReleaseNULL(mobileSwapAnswer);
 	OSSafeReleaseNULL(mobileSwapLoop);

@@ -582,9 +582,11 @@ private:
 	void answer(UInt64 seqno, UInt32 status);
 	bool answerLifecycle(UInt32 type, UInt64 seqno, const volatile UInt8 *payload, UInt32 size);
 
-	// Ending: no more work loop actions, then the device and mappings go.
+	// Ending: no more work loop actions, then the device is reset; its mappings go only at the
+	// free (releaseMappings), once nothing holds the framebuffer.
 	void quiesce();
 	void teardown();
+	void releaseMappings();
 
 	// The boot framebuffer the OS had at the start, published (RgfxBootConsole.hpp).
 	void publishBootConsole();

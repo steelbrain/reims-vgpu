@@ -5211,7 +5211,12 @@ It maps a span in before the process learns of it. Before the span can go to
 anyone else, it maps the window's own memory back over the span, read-only:
 before a block's free marks it freed, and when a hold ends, a scanout grant
 goes or a mode change moves the scanout. At the close the whole window goes,
-every span in it, before the context's blocks are freed. Each span is whole
+every span in it, before the context's blocks are freed. The framebuffer's
+own mappings of the device (its rings, control data, cursor slot, registers
+and region) stay until it is freed, not just stopped: the accelerator and its
+clients, which are not its clients and may stop after it, post on its rings
+and ring its doorbell up to their own stops, so a post that runs past its stop
+meets no mapping gone. Each span is whole
 pages past the region's head, so no mapped page holds a byte of anything else.
 A page here is the process's: 4 KiB on x86-64 and 16 KiB on arm64, where the
 kext maps the whole 16 KiB pages of a block's part a process uses (a plane's
