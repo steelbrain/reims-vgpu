@@ -71,15 +71,10 @@ mod encode;
 
 use encode::VtGuestEncoder;
 
-/// The counts' code of a picture the GPU copied into the guest's surface (module doc).
-pub(crate) const GPU_COPIED: &str = "video-vt-pictures-gpu-copied";
-
-/// The counts' code of the KiB of the planes' rows the GPU copied (module doc), counted per
-/// picture.
-pub(crate) const GPU_COPIED_KIB: &str = "video-vt-gpu-copied-kib";
-
-/// The counts' code of a picture the CPU copied into the guest's surface (module doc).
-pub(crate) const CPU_COPIED: &str = "video-vt-pictures-cpu-copied";
+/// The counts' codes of a picture the GPU copied into the guest's surface, of the KiB of its
+/// planes' rows, and of a picture the CPU copied there instead (module doc), the paravirtual
+/// path's on every host (`super::vt`).
+pub(crate) use super::vt::{CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB};
 
 /// The counts' code of an import of an IOSurface's memory made for a picture's copy (module doc).
 pub(crate) const IMPORTS_MADE: &str = "video-vt-surface-imports-made";

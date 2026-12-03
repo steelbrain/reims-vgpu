@@ -13,7 +13,10 @@
 //! to the guest only once nothing of the host's can write it. A decoder whose 4:4:4 pictures the
 //! device's GPU writes ([`GuestDecoder::lands_4_4_4_by_gpu`]) is handed, for a 4:4:4 surface, a
 //! Shared buffer of the device's over the surface's pages ([`LentViews::buffer_over`]), which the
-//! GPU writes them in place through.
+//! GPU writes them in place through. Every other decoder may ask for that buffer at a picture
+//! ([`GuestOutput::buffer_on_ask`]): VA-API's, whose GPU copies a picture into the surface only
+//! once the driver declined to write it there in place; it is made at the surface's first such
+//! picture and kept with its view, and no surface whose pictures land otherwise has one.
 //!
 //! Its paravirtual encoders are the arm's too ([`VtEncoderBackend`]): each session's encoder is
 //! one of the arm's [`GuestEncoder`]s, which reads each source frame from the IOSurface the guest
@@ -34,6 +37,7 @@
 //! 95% of those sessions' pictures; one that keeps each of its pool's views makes one a surface.
 //! A decoder session of the guest's own decode check was lent one surface.
 
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,6 +84,24 @@ pub(super) const VT_ENCODE_FAILED: &str = "vt-encode-failed";
 /// refused at its start: its line is logged once a boot for each kind of reason
 /// (`VtEncoderBackend`'s `open`; docs/conventions.md).
 pub(super) const VT_ENCODER_OPEN_FAILED: &str = "vt-encoder-open-failed";
+
+/// The counts' code of a VideoToolbox picture the device's GPU copied into the surface the guest
+/// lent: on a Mac host from VideoToolbox's IOSurface (`videotoolbox`'s module doc), on VA-API from
+/// a scratch the driver's video processing wrote, where the driver declined to write the surface
+/// in place (`vaapi`'s `VaGuestDecoder`). Counted per picture: one GPU pass a picture that a Mac,
+/// whose decoder writes the guest's surface, does not make.
+pub(crate) const GPU_COPIED: &str = "video-vt-pictures-gpu-copied";
+
+/// The counts' code of the KiB of the planes' rows the GPU copied into a surface the guest lent
+/// ([`GPU_COPIED`]), counted per picture. No Windows arm copies so.
+#[cfg(unix)]
+pub(crate) const GPU_COPIED_KIB: &str = "video-vt-gpu-copied-kib";
+
+/// The counts' code of a VideoToolbox picture the CPU copied into the surface the guest lent, the
+/// arm's GPU copy not taken (`videotoolbox`'s module doc; on VA-API, `vaapi`'s
+/// `VaGuestDecoder`): the fallback, a degradation, counted per picture, its reason logged once a
+/// decoder.
+pub(crate) const CPU_COPIED: &str = "video-vt-pictures-cpu-copied";
 
 /// The landing [`answered_once_written`] holds, as its death names it.
 const IN_SURFACE: &str = "a VideoToolbox picture's landing in the surface the guest lent";
@@ -182,7 +204,7 @@ struct VtDecoder<P: Platform> {
     device: P::Device,
     /// The clock a stalled decode's answer is held on ([`answered_once_written`]).
     clock: Arc<dyn Runtime>,
-    kept: Kept<Option<Result<P::Buffer, String>>>,
+    kept: Kept<OnceCell<Result<P::Buffer, String>>>,
     /// The reasons a view has no buffer, each logged once.
     said: Vec<String>,
     /// The tiles it decodes into regions of an output, where the arm lands parts of pictures.
@@ -304,34 +326,38 @@ impl<P: Platform> VtDecoder<P> {
             Err(why) => return Err(decode_failed(status::VIDEO_DECODER_MALFUNCTION, &why)),
         };
         // A buffer over the surface's pages, for a decoder whose GPU writes every picture, or
-        // over an 8-bit 4:4:4 surface's, for one whose GPU writes those.
+        // over an 8-bit 4:4:4 surface's, for one whose GPU writes those; for any other, made at
+        // its ask, once a picture of the surface needs it.
         let four_four_four = PixelFormat::from_fourcc(layout.pixel_format)
             .is_some_and(|format| format.is_4_4_4() && format.bit_depth() == 8);
         let by_gpu =
             self.decoder.lands_by_gpu() || (four_four_four && self.decoder.lands_4_4_4_by_gpu());
+        let (views, device): (&LentViews<P>, &P::Device) = (&self.views, &self.device);
+        let buffer: &OnceCell<Result<P::Buffer, String>> = buffer;
+        let made = || buffer.get_or_init(|| views.buffer_over(device, view));
+        let on_ask = || made().as_ref().map_err(Clone::clone);
         let buffer = match by_gpu {
             false => None,
-            true => {
-                match buffer.get_or_insert_with(|| self.views.buffer_over(&self.device, view)) {
-                    Ok(buffer) => Some(&*buffer),
-                    Err(why) => {
-                        if !self.said.contains(why) {
-                            log::info!(
-                                target: "reims_vgpu::graphics::vt",
-                                "hardware video: a VideoToolbox picture lands with no buffer over its \
-                                 surface: {why}"
-                            );
-                            self.said.push(why.clone());
-                        }
-                        None
+            true => match made() {
+                Ok(buffer) => Some(buffer),
+                Err(why) => {
+                    if !self.said.contains(why) {
+                        log::info!(
+                            target: "reims_vgpu::graphics::vt",
+                            "hardware video: a VideoToolbox picture lands with no buffer over its \
+                             surface: {why}"
+                        );
+                        self.said.push(why.clone());
                     }
+                    None
                 }
-            }
+            },
         };
         let output = GuestOutput {
             layout,
             memory: &**view.memory(),
             buffer,
+            buffer_on_ask: Some(&on_ask),
         };
         let since = KeptMark::here();
         let decoded = match region {

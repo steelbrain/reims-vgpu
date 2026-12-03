@@ -747,6 +747,7 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
                 layout,
                 memory: &memory,
                 buffer: buffer.as_ref(),
+                buffer_on_ask: None,
             };
             let mut guest = VtGuestDecoder::<RtPlatform> {
                 codec,
@@ -885,6 +886,7 @@ fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
             layout,
             memory: &memory,
             buffer: None,
+            buffer_on_ask: None,
         };
         guest.decode(sets, &au, &output)
     };
@@ -985,6 +987,7 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
         layout,
         memory: &memory,
         buffer: Some(&buffer),
+        buffer_on_ask: None,
     };
     let mut guest = VtGuestDecoder::<FakePlatform> {
         codec,

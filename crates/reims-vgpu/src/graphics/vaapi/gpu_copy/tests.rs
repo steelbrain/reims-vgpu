@@ -266,6 +266,86 @@ fn a_crop_that_does_not_fill_its_planes_rows_on_words_is_declined() {
     declined(short, (1920, 1080));
 }
 
+/// A 1366x768 `420v` surface an arm64 guest lent, as its VideoToolbox lays one out where the
+/// guest's decoder asks rows on 512 bytes and planes on pages (`paravirt`'s `Dpba`): rows of
+/// 1,536 bytes, the luma plane on the surface's second page and the chroma plane right after the
+/// luma's rows, which iHD's video processing declines to write in place (rows of 1,366 bytes,
+/// not whole 64s). [`lent_planes`] answers the rows the CPU's copy writes into it, each plane's
+/// crop, the chroma's of its pairs, and no row below, in the one buffer over the surface; the
+/// copy's dispatches bind each plane's first byte there, at the surface's pitch. So for a
+/// 10-bit `x420` surface, its samples two bytes; a surface of one plane, or of three, has none.
+#[test]
+fn a_lent_surfaces_planes_are_the_rows_the_cpus_copy_writes() {
+    let surface = |format: &[u8; 4], (width, height): (u32, u32), pitch: u64| {
+        let luma_at = 4096;
+        let chroma_at = luma_at + pitch * u64::from(height);
+        let length = (chroma_at + pitch * u64::from(height / 2)).next_multiple_of(4096);
+        let plane = |offset: u64, width: u32, height: u32| PlaneLayout {
+            offset: offset as usize,
+            bytes_per_row: pitch as usize,
+            width,
+            height,
+        };
+        let layout = SurfaceLayout {
+            pixel_format: FourCc::new(*format),
+            width,
+            height,
+            planes: vec![
+                plane(luma_at, width, height),
+                plane(chroma_at, width.div_ceil(2), height / 2),
+            ],
+            bytes_per_row: 0,
+        };
+        (layout, length, chroma_at)
+    };
+    let (layout, length, chroma_at) = surface(b"420v", (1366, 768), 1536);
+    let [luma, chroma] = lent_planes(&layout, length, 8).expect("two planes");
+    let fields = |p: Source| {
+        (
+            p.offset,
+            p.bytes_per_row,
+            p.row_bytes,
+            p.height,
+            p.rows_held,
+        )
+    };
+    assert_eq!(fields(luma), (4096, 1536, 1366, 768, 768));
+    assert_eq!(fields(chroma), (chroma_at, 1536, 1366, 384, 384));
+    assert_eq!((luma.length, chroma.length), (length, length));
+    let scratch = ScratchLayout::of(1366, 768, 8).expect("a scratch");
+    let fills = plane_copies(scratch, (1366, 768), [luma, chroma]).expect("the copies");
+    let bound = |f: &PlaneFill| {
+        let p = &f.plane;
+        (
+            f.bound,
+            f.at,
+            p.row_bytes,
+            p.rows,
+            p.pitch_words,
+            p.source_pitch,
+        )
+    };
+    assert_eq!(bound(&fills[0]), (0, 4096, 1366, 768, 384, 1536));
+    assert_eq!(
+        bound(&fills[1]),
+        (scratch.chroma_at, chroma_at, 1366, 384, 384, 1536)
+    );
+
+    let (layout, length, chroma_at) = surface(b"x420", (1366, 766), 4096);
+    let [luma, chroma] = lent_planes(&layout, length, 10).expect("two planes");
+    assert_eq!(fields(luma), (4096, 4096, 2732, 766, 766));
+    assert_eq!(fields(chroma), (chroma_at, 4096, 2732, 383, 383));
+    let scratch = ScratchLayout::of(1366, 766, 10).expect("a scratch");
+    assert!(plane_copies(scratch, (1366, 766), [luma, chroma]).is_ok());
+
+    let mut one = layout.clone();
+    one.planes.truncate(1);
+    assert!(lent_planes(&one, length, 10).is_err());
+    let mut three = layout;
+    three.planes.push(three.planes[1]);
+    assert!(lent_planes(&three, length, 10).is_err());
+}
+
 /// A scratch of the copier's on the stand-in device `device`, laid out as `layout`, which no
 /// picture is written into: its buffer the device's, its memory's descriptor `/dev/null`'s.
 fn stand_in_scratch(
@@ -538,7 +618,8 @@ fn pattern(length: usize) -> Vec<u8> {
 
 /// On the host's GPU, the kernel copies each plane's crop rows from a picture's scratch into its
 /// output's planes byte for byte, at the planes' own first bytes and pitches, CoreVideo's among
-/// them (each plane 32 bytes off a multiple of 256, rows of 1,920 bytes), and writes nothing else
+/// them (each plane 32 bytes off a multiple of 256, rows of 1,920 bytes), and a surface's an arm64
+/// guest lent (rows on 512 bytes, planes on pages, both in one buffer), and writes nothing else
 /// of the output's buffer: NV12 and P010, planes on words off 256 bytes, and NV12 rows that end
 /// inside a word, 2 bytes past it (1366, 854 and 426 wide), whose last word keeps the output's
 /// other 2 bytes as they were, each byte of the output before the copy its own.
@@ -569,6 +650,9 @@ fn on_rt_the_kernel_copies_a_pictures_crop_from_its_scratch_and_nothing_else() {
             ((854, 480), 8, 4, 856, 4 + 856 * 480 + 8),
             ((426, 240), 8, 32, 432, 32 + 432 * 240),
             ((1366, 768), 10, 32, 2736, 32 + 2736 * 768),
+            // A surface an arm64 guest lent, rows on 512 bytes and planes on pages.
+            ((1366, 768), 8, 4096, 1536, 4096 + 1536 * 768),
+            ((1366, 766), 10, 4096, 4096, 4096 + 4096 * 766),
         ];
         for ((width, height), depth, luma_at, pitch, chroma_at) in cases {
             let what = format!("{width}x{height} at {depth} bits into {luma_at}, {chroma_at}");
@@ -867,6 +951,116 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
         }
         assert!(pictures > 0, "no picture copied: {declined:?}");
         assert_eq!(counted(), before + pictures as u64);
+    });
+}
+
+/// A picture copied by the session's copier into a surface an arm64 guest lent
+/// ([`ScratchCopier`]'s `copy_into_lent`: written by the driver's video processing into its
+/// scratch, then by the kernel into the surface's planes), laid out as the guest's VideoToolbox
+/// lays one where its decoder asks rows on 512 bytes and planes on pages (`paravirt`'s `Dpba`),
+/// through a Shared buffer standing for the one over the surface's pages, is the CPU's copy of
+/// the same picture into it byte for byte (`ReadBack::copy_into`, the crop alone, as
+/// `VaGuestDecoder`'s third way writes it), every other byte of the surface as its fill left it.
+/// The first [`PICTURES`] pictures of each H.264 and HEVC stream in `RVG_VA_STREAMS`'s
+/// directories, 8 and 10 bits; a picture the copier declines is named (a 12-bit one), and a
+/// stream the decoder refuses is left at its refusal. Each copied picture is counted under
+/// `vt::GPU_COPIED`.
+#[test]
+#[ignore = "needs a VA-API GPU and the conformance suite's streams: run on the VA-API host"]
+fn a_picture_copied_by_the_gpu_into_a_lent_surface_is_the_cpus_copy() {
+    use reims_vgpu_vulkan::RtPlatform;
+
+    use super::super::tests::{
+        PICTURES, UNTOUCHED, each_picture, plane_rows, usize_of, va_streams,
+    };
+
+    let counted = || {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(code, _)| code == GPU_COPIED)
+            .map_or(0, |(_, n)| n)
+    };
+    let streams = va_streams();
+    on_va_api(|device, display, writes, runtime| {
+        let mut copier = ScratchCopier::<RtPlatform>::new(Arc::new(Pipeline::new(device)), runtime);
+        let before = counted();
+        let (mut pictures, mut declined) = (0u64, Vec::new());
+        let mut each = |stream: &std::path::Path, id: u64, frame: &Frame| -> bool {
+            let what = format!("{} picture {id}", stream.display());
+            let sample: u64 = if frame.bit_depth() > 8 { 2 } else { 1 };
+            let (width, height) = (u64::from(frame.width()), u64::from(frame.height()));
+            let (chroma_width, chroma_rows) = (width.div_ceil(2), height.div_ceil(2));
+            let pitch = (width * sample).next_multiple_of(512);
+            let luma_at = 4096;
+            let chroma_at = luma_at + (pitch * height).next_multiple_of(4096);
+            let length = (chroma_at + pitch * chroma_rows).next_multiple_of(4096);
+            let plane = |offset: u64, width: u64, height: u64| PlaneLayout {
+                offset: usize_of(offset),
+                bytes_per_row: usize_of(pitch),
+                width: u32::try_from(width).expect("a width"),
+                height: u32::try_from(height).expect("a height"),
+            };
+            let layout = SurfaceLayout {
+                pixel_format: FourCc::new(if sample == 2 { *b"x420" } else { *b"420v" }),
+                width: frame.width(),
+                height: frame.height(),
+                planes: vec![
+                    plane(luma_at, width, height),
+                    plane(chroma_at, chroma_width, chroma_rows),
+                ],
+                bytes_per_row: 0,
+            };
+            let buffer = (device.new_buffer_of_length(OnFault::Return, length, 0))
+                .expect("no raise")
+                .expect("a buffer standing for the surface's");
+            // SAFETY: the buffer's host bytes, which no GPU work reaches yet.
+            unsafe {
+                std::ptr::write_bytes(
+                    buffer.contents().as_ptr::<u8>(),
+                    UNTOUCHED,
+                    usize_of(length),
+                );
+            }
+            let surface = || -> Result<&<RtPlatform as Platform>::Buffer, String> { Ok(&buffer) };
+            let copied = copier.copy_into_lent(frame, writes, (&layout, length), &surface);
+            match copied.expect(&what) {
+                DeviceWrite::Written => {}
+                DeviceWrite::Declined(why) => {
+                    declined.push(format!("{what}: {why}"));
+                    return false;
+                }
+            }
+            let mut cpu = vec![UNTOUCHED; usize_of(length)];
+            let (y, uv) = cpu.split_at_mut(usize_of(chroma_at));
+            (frame.read_back().expect("the read back"))
+                .copy_into(
+                    plane_rows(&mut y[usize_of(luma_at)..], pitch, height, width * sample),
+                    plane_rows(uv, pitch, chroma_rows, chroma_width * 2 * sample),
+                )
+                .expect("the CPU's copy");
+            // SAFETY: the buffer's host bytes, which the copy finished writing before it was
+            // answered, and which nothing writes meanwhile.
+            let gpu = unsafe {
+                std::slice::from_raw_parts(buffer.contents().as_ptr::<u8>(), usize_of(length))
+            };
+            if let Some(first) = (0..gpu.len()).find(|&i| gpu[i] != cpu[i]) {
+                panic!(
+                    "{what}, {width}x{height} at {sample}-byte samples, rows of {pitch}, luma at \
+                     {luma_at}, chroma at {chroma_at}: byte {first} is {:#x} by the GPU's copy \
+                     and {:#x} by the CPU's",
+                    gpu[first], cpu[first]
+                );
+            }
+            pictures += 1;
+            true
+        };
+        let refused = each_picture(display, &streams, PICTURES, false, &mut each);
+        eprintln!(
+            "{pictures} pictures of {} streams copied by the GPU into a lent surface as by the \
+             CPU; declined: {declined:?}; refused: {refused:?}",
+            streams.len()
+        );
+        assert!(pictures > 0, "no picture copied: {declined:?}");
+        assert_eq!(counted(), before + pictures);
     });
 }
 

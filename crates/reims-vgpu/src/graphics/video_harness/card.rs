@@ -101,6 +101,7 @@ fn rig(arm: Arm) -> (Rig, Box<dyn Any>) {
         bytes: Box::new(CardBytes(Rc::clone(&ram))),
         ram: RAM,
         page,
+        luma_at: 0,
         leg: format!("{arm:?} on {name}, the rt platform, real time"),
     };
     (rig, Box::new((dec, ram, device, platform)))
@@ -108,8 +109,14 @@ fn rig(arm: Arm) -> (Rig, Box<dyn Any>) {
 
 /// Plays the stream on `arm` under `schedule` for `frames` frames.
 fn played(arm: Arm, frames: Option<usize>, schedule: Schedule) -> Run {
+    played_at(arm, 0, frames, schedule)
+}
+
+/// [`played`], each surface's luma `luma_at` bytes into it ([`Rig::luma_at`](super::Rig)).
+fn played_at(arm: Arm, luma_at: u64, frames: Option<usize>, schedule: Schedule) -> Run {
     crate::entry::run(|_| {
-        let (rig, keep) = rig(arm);
+        let (mut rig, keep) = rig(arm);
+        rig.luma_at = luma_at;
         let played = run(&rig, &Stream::vp9_profile_0(), frames, schedule);
         drop(rig);
         drop(keep);
@@ -150,6 +157,47 @@ fn seeded_delays_keep_the_rules(arm: Arm) {
             }
         }
     }
+}
+
+/// On VA-API, a surface whose luma lies 32 bytes into it, as CoreVideo lays a plane out where
+/// the guest asks no alignment, which neither radeonsi (planes on 256 bytes) nor iHD (the luma
+/// at the dma-buf's first byte) writes in place: each picture lands by the session's GPU copy
+/// from a scratch the driver's video processing wrote (`vaapi`'s `VaGuestDecoder`, `gpu_copy`),
+/// a hardware write for each, as the stream has it, counted (`video-vt-pictures-gpu-copied`),
+/// and none by the CPU (`video-vt-pictures-cpu-copied`); every rule is kept. The fake leg has no
+/// such test: the copy is the VA-API arm's own, from a dma-buf scratch the driver writes, and the
+/// fake leg's arm is no VA-API arm, nor does the fake platform make a dma-buf.
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn a_surface_no_driver_writes_in_place_lands_by_the_gpus_copy_on_va_api() {
+    use super::super::vt::{CPU_COPIED, GPU_COPIED};
+
+    let count = |code: &str| {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(counted, _)| counted == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let (gpu, cpu) = (count(GPU_COPIED), count(CPU_COPIED));
+    let played = played_at(Arm::VaApi, 32, None, Schedule::new());
+    played.assert_kept();
+    let frames = played.frames.len();
+    assert_eq!(frames, Stream::vp9_profile_0().samples.len());
+    for frame in &played.frames {
+        assert_eq!(frame.verdict, Verdict::Matches, "{}", played.report());
+    }
+    assert_eq!(
+        played.reached(Point::WriteWait),
+        frames,
+        "a hardware write for each picture: {}",
+        played.report()
+    );
+    assert_eq!(
+        count(GPU_COPIED) - gpu,
+        frames as u64,
+        "{}",
+        played.report()
+    );
+    assert_eq!(count(CPU_COPIED) - cpu, 0, "{}", played.report());
 }
 
 /// [`every_picture_lands_as_the_stream_has_it`] on VA-API.

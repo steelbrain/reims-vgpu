@@ -392,6 +392,12 @@ pub struct GuestOutput<'a, P: Platform> {
     /// ([`GuestDecoder::lands_4_4_4_by_gpu`]) and the surface is 4:4:4; `None` otherwise, and
     /// where the device made none.
     pub buffer: Option<&'a P::Buffer>,
+    /// Makes that buffer at the decoder's ask, where `buffer` is `None`: for a picture its GPU
+    /// writes into the surface only once another way declined it (VA-API's, where the driver
+    /// declined to write the surface in place), made at the surface's first such picture and
+    /// kept with its view. `Err` says why the device made none; `None` where the caller makes
+    /// none at an ask.
+    pub buffer_on_ask: Option<&'a dyn Fn() -> Result<&'a P::Buffer, String>>,
 }
 
 /// What the video crate's codec decoders refuse of `codec` beyond its entry

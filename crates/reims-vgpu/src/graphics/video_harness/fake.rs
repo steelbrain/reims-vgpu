@@ -260,6 +260,7 @@ fn rig() -> (Rig, Box<dyn Any>) {
         bytes: Box::new(FakeBytes(ram, Arc::clone(&p))),
         ram: RAM,
         page,
+        luma_at: 0,
         leg: "no card: the fake platform and arm, on virtual time".to_owned(),
     };
     (rig, Box::new((dec, p)))

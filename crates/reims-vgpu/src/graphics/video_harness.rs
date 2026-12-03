@@ -180,10 +180,10 @@ impl Picture {
 }
 
 /// The record of the guest's surface `n` of the pool: a `width` by `height` `420v` surface of
-/// [`PITCH`]-byte rows, its luma at its first byte and its chroma on the next 16 KiB, in its slot
-/// of the RAM from `ram`, in one run of whole pages of `page` bytes.
-fn surface(n: u64, (width, height): (u32, u32), ram: u64, page: u64) -> VtSurface {
-    let chroma_at = (u64::from(PITCH) * u64::from(height)).next_multiple_of(0x4000);
+/// [`PITCH`]-byte rows, its luma `luma_at` bytes into it and its chroma on the next 16 KiB, in
+/// its slot of the RAM from `ram`, in one run of whole pages of `page` bytes.
+fn surface(n: u64, (width, height): (u32, u32), luma_at: u64, ram: u64, page: u64) -> VtSurface {
+    let chroma_at = (luma_at + u64::from(PITCH) * u64::from(height)).next_multiple_of(0x4000);
     let length = (chroma_at + u64::from(PITCH) * u64::from(height / 2)).next_multiple_of(0x4000);
     assert!(length.next_multiple_of(page) <= SLOT);
     let plane = |offset: u64, width: u32, height: u32| RgfxVtSurfacePlane {
@@ -195,7 +195,7 @@ fn surface(n: u64, (width, height): (u32, u32), ram: u64, page: u64) -> VtSurfac
     };
     let mut planes =
         [RgfxVtSurfacePlane::default(); reims_vgpu_graphics::wire::RGFX_VT_SURFACE_PLANES];
-    planes[0] = plane(0, width, height);
+    planes[0] = plane(luma_at, width, height);
     planes[1] = plane(chroma_at, width / 2, height / 2);
     VtSurface {
         surface: RgfxVtSurface {
@@ -235,6 +235,10 @@ pub(super) struct Rig {
     pub(super) ram: u64,
     /// The host's page, whole pages of which the surfaces' runs are.
     pub(super) page: u64,
+    /// The luma plane's first byte in each surface the guest lends: 0, or 32 as CoreVideo lays a
+    /// plane out where the guest asks no alignment, which no driver's video processing writes in
+    /// place (`vaapi::zero_copy`).
+    pub(super) luma_at: u64,
     /// The leg, for the record.
     pub(super) leg: String,
 }
@@ -461,7 +465,8 @@ impl<'a> Guest<'a> {
         });
         let pool = (0..POOL)
             .map(|n| {
-                let surface = surface(n, (stream.width, stream.height), rig.ram, rig.page);
+                let size = (stream.width, stream.height);
+                let surface = surface(n, size, rig.luma_at, rig.ram, rig.page);
                 rig.bytes.fill(surface.runs[0].0, SLOT as usize, FILL);
                 (surface, false)
             })

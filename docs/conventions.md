@@ -266,9 +266,11 @@ repeats the ones code cites.
     planes from a host surface of another layout: VA-API's packed 4:2:2 and
     4:4:4 samples of HEVC's range extensions, and NVDEC's three 4:4:4
     planes where the GPU's gather does not take them; one CPU pass a
-    picture that a Mac does not make), its VideoToolbox video's on a Mac
-    host (`video-vt-pictures-gpu-copied`, a picture the GPU copied into
-    the guest's lent surface from VideoToolbox's IOSurface, and
+    picture that a Mac does not make), its VideoToolbox paravirtual
+    decoders' (`video-vt-pictures-gpu-copied`, a picture the GPU copied
+    into the guest's lent surface, on a Mac host from VideoToolbox's
+    IOSurface and on Linux from a scratch VA-API's video processing wrote
+    where the driver declined the surface in place, and
     `video-vt-gpu-copied-kib`, the KiB of its planes' rows: one GPU pass a
     picture that a Mac does not make, docs/video/bugs.md D29;
     `video-vt-surface-imports-made` and `video-vt-surface-imports-reused`,

@@ -3,8 +3,19 @@
 //! picture lands, in `super`'s module doc), where the driver's video processing declined to
 //! write the picture into its cache in place: radeonsi imports no plane off a multiple of 256
 //! bytes of its memory, as CoreVideo lays its planes 32 bytes into their surface, and the RX 550's
-//! imports no rows narrower than its own pitch (`docs/video/devices.md`, "Output layouts").
+//! imports no rows narrower than its own pitch (`docs/video/devices.md`, "Output layouts"). And
+//! a VideoToolbox decoder's 4:2:0 pictures copied so into the surface an arm64 guest lent
+//! ([`GpuCopier::copy_into_lent`], `VaGuestDecoder`), where the driver declined to write the
+//! surface in place: iHD writes no rows that are not whole 64 bytes, a 1366-wide picture's
+//! among them, nor a plane off its dma-buf's first byte.
 //!
+//! - **A surface the guest lent** is written through a Shared buffer of the device's over its
+//!   pages, its first byte the surface's (`GuestOutput::buffer_on_ask`, which `vt` makes), made
+//!   once a picture of the surface needs it and kept with the surface's view. Its planes take the rows the CPU's copy writes into
+//!   them (`VaGuestDecoder`'s third way, `ReadBack::copy_into`): each plane's crop, the chroma's
+//!   of its pairs, and no coded row below it ([`lent_planes`]). Each picture copied so is counted
+//!   as a VideoToolbox picture the GPU copied (`vt::GPU_COPIED`, with its KiB,
+//!   `vt::GPU_COPIED_KIB`), and the decoder logs why the driver declined it once a reason.
 //! - **The scratch** is a buffer of the session's in a dma-buf block of its own
 //!   (`new_dma_buf_buffer_of_length_padding_unobserved`), the platform's, made at the session's
 //!   first picture and made again for a picture of another size: the picture's luma plane from
@@ -31,7 +42,8 @@
 //!   planes' rows, every byte of them that the CPU's copy and its staging's copy into the cache
 //!   write, a blit of each row's bytes: so the cache holds the same bytes either way.
 //! - **Refusals** ([`DeviceWrite::Declined`]) come before anything is written into the cache, and
-//!   the picture is copied by the CPU: a plane in the guest's pages or in its cache's surface, a
+//!   the picture is copied by the CPU: an x86-64 guest's plane in its pages or in its cache's
+//!   surface, a lent surface of other than two planes or with no buffer over it, a
 //!   crop that does not fill the planes' rows, a first byte or pitch off a 32-bit word, a last
 //!   row whose last word ends past the buffer, the driver's video processing's decline of the
 //!   scratch, a submission refused.
@@ -51,8 +63,8 @@
 //!   logged once a kind, and the session's later pictures are declined, so the CPU copies them. A
 //!   GPU that keeps failing so holds two scratches a session, not one more a picture.
 //!
-//! Each picture copied is counted ([`COPIED_CODE`]), with the KiB of its planes' rows copied
-//! ([`COPIED_KIB_CODE`]): a GPU pass a picture that a Mac, whose decoder writes the guest's
+//! Each picture copied into caches is counted ([`COPIED_CODE`]), with the KiB of its planes' rows
+//! copied ([`COPIED_KIB_CODE`]): a GPU pass a picture that a Mac, whose decoder writes the guest's
 //! surface, does not make. Each session logs at its end how many pictures went this way, and the
 //! time from the driver's write to the copy's end.
 
@@ -62,8 +74,9 @@ use std::time::Duration;
 use reims_vgpu_video::core::backend::DeviceWrite;
 use reims_vgpu_video::core::device_memory::{GuestTarget, MemoryLife};
 use reims_vgpu_video::core::runtime::Runtime;
-use reims_vgpu_video::core::surfaces::SurfaceLayout;
+use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::vaapi::{Frame, GuestWrites, TARGET_ALIGNMENT};
+use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
@@ -75,6 +88,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::super::gather::{Unzeroed, zero_fill};
 use super::super::video_host::{BackendError, OutOfUse, OutputPlane};
+use super::super::vt::{GPU_COPIED, GPU_COPIED_KIB};
 use super::fill::{
     ARGUMENTS_APART, FillPlane, Pipeline, PlaneFill, Planes, Source, TILING_LINEAR, encode_planes,
 };
@@ -259,8 +273,8 @@ struct Scratch<P: Platform> {
     _life: MemoryLife,
 }
 
-/// One decode session's GPU copies of its pictures into their outputs' device caches (module
-/// doc).
+/// One decode session's GPU copies of its pictures into their outputs' device caches, or into
+/// the surfaces an arm64 guest lent (module doc).
 pub(super) struct ScratchCopier<P: Platform> {
     pipeline: Arc<Pipeline<P>>,
     queue: Option<P::CommandQueue>,
@@ -386,73 +400,164 @@ impl<P: Platform> GpuCopier<P> for ScratchCopier<P> {
         if !luma.cached || !chroma.cached {
             return declined("a plane in the guest's pages");
         }
-        let bit_depth = frame.bit_depth();
-        // The scratch takes the picture's crop, and the coded rows below it that the luma plane
-        // holds, as far as the decoded picture has them.
-        let (_, crop_y) = frame.crop_origin();
-        let coded = frame.coded_size().1.saturating_sub(crop_y);
-        let held = u32::try_from(luma.rows_held).unwrap_or(u32::MAX);
-        let rows = held.min(coded).max(frame.height());
-        let layout = match ScratchLayout::of(frame.width(), rows, bit_depth) {
-            Ok(layout) => layout,
+        let plan = match Plan::of(frame, [Source::of(luma), Source::of(chroma)]) {
+            Ok(plan) => plan,
             Err(why) => return declined(&why),
         };
-        let size = (u64::from(frame.width()), u64::from(frame.height()));
-        let fills = match plane_copies(layout, size, [Source::of(luma), Source::of(chroma)]) {
-            Ok(fills) => fills,
-            Err(why) => return declined(&why),
-        };
-        let surface = match layout.surface(bit_depth) {
-            Ok(surface) => surface,
+        match self.run(&plan, frame, imports, [&luma.buffer, &chroma.buffer])? {
+            Ok(kib) => {
+                reims_vgpu_vulkan::answer::count_kind(COPIED_CODE);
+                reims_vgpu_vulkan::answer::count_kind_by(COPIED_KIB_CODE, kib);
+                Ok(DeviceWrite::Written)
+            }
+            Err(why) => declined(&why),
+        }
+    }
+
+    fn copy_into_lent<'s>(
+        &mut self,
+        frame: &Frame,
+        imports: &GuestWrites,
+        (layout, length): (&SurfaceLayout, u64),
+        surface: &dyn Fn() -> Result<&'s P::Buffer, String>,
+    ) -> Result<DeviceWrite, BackendError> {
+        let declined = |why: &str| Ok(DeviceWrite::Declined(why.to_owned()));
+        let plan = match (lent_planes(layout, length, frame.bit_depth()))
+            .and_then(|outputs| Plan::of(frame, outputs))
+        {
+            Ok(plan) => plan,
             Err(why) => return declined(&why),
         };
         if let Some(why) = self.declines() {
             return declined(&why);
         }
-        let pipeline = match self.pipeline.get() {
-            Ok(pipeline) => pipeline,
-            Err(why) => return declined(self.refused.insert(why)),
+        let surface = match surface() {
+            Ok(surface) => surface,
+            Err(why) => return declined(&format!("no buffer over the surface: {why}")),
         };
-        match self.scratch_for(layout) {
-            Ok(None) => {}
-            Ok(Some(refused)) => return declined(&refused),
-            Err(why) => return declined(self.refused.insert(why)),
+        if surface.length() < length {
+            return declined(&format!(
+                "a buffer of {} bytes over a surface of {length}",
+                surface.length()
+            ));
         }
-        let Some(scratch) = self.scratch.as_ref() else {
-            return declined("no scratch");
-        };
-        let start = self.runtime.now();
-        let written = match GuestTarget::new(&surface, &scratch.bytes) {
-            Ok(target) => frame.write_to_guest(&target, imports)?,
-            Err(why) => return declined(&format!("the scratch's target: {why}")),
-        };
-        if let DeviceWrite::Declined(why) = written {
-            let why = format!("the driver's video processing into its scratch: {why}");
-            return declined(&why);
-        }
-        if let Err(why) = scratch.buffer.external_write_done() {
-            let why = format!("the scratch's acquire: {why}");
-            return declined(self.refused.insert(why));
-        }
-        let source = scratch.buffer.clone_ref();
-        let destinations = [&luma.buffer, &chroma.buffer];
-        match self.copy_from(&pipeline, &source, destinations, &fills) {
-            Ok(None) => {
-                let took = self.runtime.elapsed_since(start);
-                self.copied += 1;
-                self.total += took;
-                self.longest = self.longest.max(took);
-                reims_vgpu_vulkan::answer::count_kind(COPIED_CODE);
-                reims_vgpu_vulkan::answer::count_kind_by(COPIED_KIB_CODE, copied_kib(&fills));
+        match self.run(&plan, frame, imports, [surface, surface])? {
+            Ok(kib) => {
+                reims_vgpu_vulkan::answer::count_kind(GPU_COPIED);
+                reims_vgpu_vulkan::answer::count_kind_by(GPU_COPIED_KIB, kib);
                 Ok(DeviceWrite::Written)
             }
-            Ok(Some(why)) => declined(&why),
-            Err(error) => Err(error),
+            Err(why) => declined(&why),
         }
     }
 }
 
+/// The planes of a surface the guest lent, laid out as `layout` in a buffer of `length` bytes
+/// over its pages from its first byte, as the GPU's copy writes them (module doc): what the
+/// CPU's copy writes of a picture into it (`VaGuestDecoder`'s), each plane's rows of its width's
+/// samples, a chroma row's of its pairs, of `bit_depth`, and no rows below them. `Err` where it is
+/// not of two planes.
+fn lent_planes(layout: &SurfaceLayout, length: u64, bit_depth: u32) -> Result<[Source; 2], String> {
+    let [luma, chroma] = layout.planes[..] else {
+        return Err(format!("a surface of {} planes", layout.planes.len()));
+    };
+    let sample = if bit_depth > 8 { 2 } else { 1 };
+    let source = |plane: PlaneLayout, per_column: u64| Source {
+        length,
+        offset: plane.offset.to_u64(),
+        bytes_per_row: plane.bytes_per_row.to_u64(),
+        row_bytes: u64::from(plane.width) * per_column,
+        height: u64::from(plane.height),
+        rows_held: u64::from(plane.height),
+    };
+    Ok([source(luma, sample), source(chroma, 2 * sample)])
+}
+
+/// What a picture's copy takes (module doc): its scratch's layout, the dispatches that copy it
+/// into its output's planes, and the layout the driver's video processing writes the scratch in.
+struct Plan {
+    layout: ScratchLayout,
+    fills: [PlaneFill; 2],
+    surface: SurfaceLayout,
+}
+
+impl Plan {
+    /// The copy of `frame` into the planes `outputs`, the luma's and the chroma's: its scratch
+    /// takes the picture's crop, and the coded rows below it that the luma plane holds, as far as
+    /// the decoded picture has them. `Err` says why there is none.
+    fn of(frame: &Frame, outputs: [Source; 2]) -> Result<Self, String> {
+        let bit_depth = frame.bit_depth();
+        let (_, crop_y) = frame.crop_origin();
+        let coded = frame.coded_size().1.saturating_sub(crop_y);
+        let held = u32::try_from(outputs[0].rows_held).unwrap_or(u32::MAX);
+        let rows = held.min(coded).max(frame.height());
+        let layout = ScratchLayout::of(frame.width(), rows, bit_depth)?;
+        let size = (u64::from(frame.width()), u64::from(frame.height()));
+        let fills = plane_copies(layout, size, outputs)?;
+        let surface = layout.surface(bit_depth)?;
+        Ok(Self {
+            layout,
+            fills,
+            surface,
+        })
+    }
+}
+
 impl<P: Platform> ScratchCopier<P> {
+    /// Copies `frame` as `plan` says into `destinations`, the luma plane's buffer and the
+    /// chroma's (module doc): the driver's video processing writes it into the scratch, and the
+    /// kernel copies it from there, waited for. `Ok(Ok)` with the KiB of the planes' rows copied
+    /// once it is there, the copy counted in the session's line; `Ok(Err)` says why nothing was
+    /// written into the planes; `Err` where the decode failed, or the copy failed once submitted.
+    fn run(
+        &mut self,
+        plan: &Plan,
+        frame: &Frame,
+        imports: &GuestWrites,
+        destinations: [&P::Buffer; 2],
+    ) -> Result<Result<u64, String>, BackendError> {
+        if let Some(why) = self.declines() {
+            return Ok(Err(why));
+        }
+        let pipeline = match self.pipeline.get() {
+            Ok(pipeline) => pipeline,
+            Err(why) => return Ok(Err(self.refused.insert(why).clone())),
+        };
+        match self.scratch_for(plan.layout) {
+            Ok(None) => {}
+            Ok(Some(refused)) => return Ok(Err(refused)),
+            Err(why) => return Ok(Err(self.refused.insert(why).clone())),
+        }
+        let Some(scratch) = self.scratch.as_ref() else {
+            return Ok(Err("no scratch".to_owned()));
+        };
+        let start = self.runtime.now();
+        let written = match GuestTarget::new(&plan.surface, &scratch.bytes) {
+            Ok(target) => frame.write_to_guest(&target, imports)?,
+            Err(why) => return Ok(Err(format!("the scratch's target: {why}"))),
+        };
+        if let DeviceWrite::Declined(why) = written {
+            return Ok(Err(format!(
+                "the driver's video processing into its scratch: {why}"
+            )));
+        }
+        if let Err(why) = scratch.buffer.external_write_done() {
+            let why = format!("the scratch's acquire: {why}");
+            return Ok(Err(self.refused.insert(why).clone()));
+        }
+        let source = scratch.buffer.clone_ref();
+        match self.copy_from(&pipeline, &source, destinations, &plan.fills)? {
+            None => {
+                let took = self.runtime.elapsed_since(start);
+                self.copied += 1;
+                self.total += took;
+                self.longest = self.longest.max(took);
+                Ok(Ok(copied_kib(&plan.fills)))
+            }
+            Some(why) => Ok(Err(why)),
+        }
+    }
+
     /// Makes the session's scratch for a picture laid out as `layout`, where it has none of that
     /// layout (module doc): `Ok(Some)` says why the platform refused its zeros, none kept, for the
     /// next picture's ask to make one again; `Err` says why none is made.
@@ -636,7 +741,7 @@ impl<P: Platform> Drop for ScratchCopier<P> {
         let mean = self.total / u32::try_from(self.copied).unwrap_or(u32::MAX);
         log::info!(
             "hardware video: {NAME}: a decode session's pictures copied by the GPU into their \
-             device caches from a scratch the driver's video processing wrote: {}, {:.3} ms each \
+             outputs from a scratch the driver's video processing wrote: {}, {:.3} ms each \
              from the driver's write to the copy's end, {:.3} ms at most",
             self.copied,
             ms(mean),

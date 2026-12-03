@@ -599,6 +599,7 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
                     layout: layout.clone(),
                     memory: &memory,
                     buffer: None,
+                    buffer_on_ask: None,
                 };
                 let mut pictures = 0;
                 for n in 0..7 {
@@ -622,6 +623,7 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
                                 layout: wide.clone(),
                                 memory: &memory,
                                 buffer: None,
+                                buffer_on_ask: None,
                             };
                             let refused = guest.decode(sets, &packet.data, &output);
                             let said = match &refused {
@@ -832,6 +834,7 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
                 layout: layout.clone(),
                 memory: &memory,
                 buffer: None,
+                buffer_on_ask: None,
             };
             let mut decoder = AnnexBDecoder::new(&video.gpu, AnnexBCodec::Hevc, &runtime);
             decoder.lands_range_extensions();
@@ -986,6 +989,7 @@ fn with_a_4_4_4_decoder(
             layout,
             memory: &memory,
             buffer: Some(&surface),
+            buffer_on_ask: None,
         };
         let mut decoder = AnnexBDecoder::new(&video.gpu, AnnexBCodec::Hevc, &runtime);
         decoder.lands_range_extensions();
