@@ -12,6 +12,11 @@
 //   life     the opened texture's texels once the creator's texture is released, and a texture
 //            opened from a handle that outlived the texture
 //   views    handles of a plain texture and of a view of a shared one
+//   made     a handle made over an IOSurface (initWithIOSurface:label:, where the class answers
+//            it): over the handle's own surface, a plain one, one of Metal's handle surfaces'
+//            shape, and each with the handle surface's values set on it: whether a handle is
+//            made, the device and label it answers, and what NSXPC hands back of it; and the
+//            values of a handle's surface
 //   formats  each public MTLPixelFormat (and the raw values SHTEX_EXTRA lists, comma separated)
 //            at 1, 4 and 8 samples, Private: a plain texture's create against a shared one's,
 //            each format in a child process of its own
@@ -485,6 +490,129 @@ static void case_one(id<MTLDevice> d)
 	       err ? err.localizedDescription.UTF8String : "");
 }
 
+// A handle made over `s`, where MTLSharedTextureHandle answers initWithIOSurface:label:.
+static MTLSharedTextureHandle *made_handle(IOSurfaceRef s, NSString *label)
+{
+	SEL sel = sel_registerName("initWithIOSurface:label:");
+	if (![MTLSharedTextureHandle instancesRespondToSelector:sel])
+		return nil;
+	return ((id(*)(id, SEL, IOSurfaceRef, NSString *))objc_msgSend)(
+	    [MTLSharedTextureHandle alloc], sel, s, label);
+}
+
+static NSString *one_line(id o)
+{
+	NSString *t = [o description] ?: @"(nil)";
+	t = [t stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+	while ([t containsString:@"  "])
+		t = [t stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+	return t;
+}
+
+// The surfaces case_made makes handles over, by number; the handle's own surface is 0.
+static const char *const kMadeOver[] = {
+    "its own",
+    "plain with its values",
+    "raw with its values",
+    "raw, the device's registry ID at creation",
+    "raw, the device's registry ID and the texture's shape at creation",
+    "raw, another registry ID and the texture's shape at creation",
+    "plain 1x1",
+    "raw 4096",
+};
+static const int kMadeCases = sizeof(kMadeOver) / sizeof(kMadeOver[0]);
+
+// One case of case_made, in a process of its own: a handle made over surface `which`.
+static int run_made(id<MTLDevice> d, int which)
+{
+	MTLTextureDescriptor *td =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                                       width:64
+	                                                      height:64
+	                                                   mipmapped:NO];
+	td.storageMode = MTLStorageModePrivate;
+	td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+	id<MTLTexture> t = [d newSharedTextureWithDescriptor:td];
+	MTLSharedTextureHandle *h = [t newSharedTextureHandle];
+	IOSurfaceRef hs = handle_surface(h);
+	if (!hs) {
+		printf("made: no handle surface\n");
+		return 1;
+	}
+	NSDictionary *values = CFBridgingRelease(IOSurfaceCopyAllValues(hs));
+	if (which == 0)
+		for (NSString *k in [values.allKeys sortedArrayUsingSelector:@selector(compare:)])
+			printf("made: handle surface value %s = %s\n", k.UTF8String,
+			       one_line(values[k]).UTF8String);
+	NSMutableDictionary *props = [NSMutableDictionary dictionary];
+	if (which == 1 || which == 6) {
+		props[(id)kIOSurfaceWidth] = @1;
+		props[(id)kIOSurfaceHeight] = @1;
+		props[(id)kIOSurfaceBytesPerElement] = @4;
+		props[(id)kIOSurfaceAllocSize] = @4096;
+	} else {
+		props[(id)kIOSurfaceBytesPerElement] = @1;
+		props[(id)kIOSurfaceAllocSize] = @4096;
+	}
+	if (which >= 3 && which <= 5)
+		props[@"kMetalRegistryID"] = which == 5 ? @(d.registryID + 1) : @(d.registryID);
+	if (which == 4 || which == 5) {
+		props[@"kMetalTextureWidth"] = @64;
+		props[@"kMetalTextureHeight"] = @64;
+		props[@"kMetalTextureDepth"] = @1;
+		props[@"kMetalTexturePixelFormat"] = @80;
+		props[@"kMetalTextureType"] = @2;
+		props[@"kMetalTextureMipmapLevelCount"] = @1;
+		props[@"kMetalTextureArrayLength"] = @1;
+		props[@"kMetalTextureSampleCount"] = @1;
+		props[@"kMetalTextureUsage"] = @5;
+		props[@"kMetalTextureResourceOptions"] = @32;
+	}
+	IOSurfaceRef s = which == 0 ? (IOSurfaceRef)CFRetain(hs)
+	                            : IOSurfaceCreate((__bridge CFDictionaryRef)props);
+	if (s && (which == 1 || which == 2))
+		IOSurfaceSetValues(s, (__bridge CFDictionaryRef)values);
+	if (!s) {
+		printf("made: over %s: no surface\n", kMadeOver[which]);
+		return 1;
+	}
+	printf("made: over %s: making\n", kMadeOver[which]);
+	MTLSharedTextureHandle *m = made_handle(s, @"made-label");
+	MTLSharedTextureHandle *x = m ? through_xpc(m) : nil;
+	printf("made: over %s (%zux%zu bpe %zu alloc %zu): %s device %s label %s surface same %d; "
+	       "xpc %s device %s surface same %d\n",
+	       kMadeOver[which], IOSurfaceGetWidth(s), IOSurfaceGetHeight(s),
+	       IOSurfaceGetBytesPerElement(s), IOSurfaceGetAllocSize(s), cls(m),
+	       m.device ? m.device.name.UTF8String : "nil", m.label ? m.label.UTF8String : "nil",
+	       handle_surface(m) == s, cls(x), x.device ? x.device.name.UTF8String : "nil",
+	       x && handle_surface(x) && IOSurfaceGetID(handle_surface(x)) == IOSurfaceGetID(s));
+	CFRelease(s);
+	return 0;
+}
+
+static void case_made(const char *argv0, const char *devname)
+{
+	printf("made: init answered %d\n",
+	       [MTLSharedTextureHandle
+	           instancesRespondToSelector:sel_registerName("initWithIOSurface:label:")]);
+	for (int i = 0; i < kMadeCases; i++) {
+		char num[8];
+		snprintf(num, sizeof(num), "%d", i);
+		char *args[] = {(char *)argv0, (char *)devname, (char *)"--made-case", num, NULL};
+		pid_t pid = 0;
+		if (posix_spawn(&pid, argv0, NULL, NULL, args, environ) != 0) {
+			printf("made: over %s: no child\n", kMadeOver[i]);
+			continue;
+		}
+		int st = 0;
+		waitpid(pid, &st, 0);
+		if (!WIFEXITED(st) || WEXITSTATUS(st) != 0)
+			printf("made: over %s: child %s %d\n", kMadeOver[i],
+			       WIFSIGNALED(st) ? "signal" : "exit",
+			       WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st));
+	}
+}
+
 static void case_life(id<MTLDevice> d)
 {
 	const size_t W = 64, H = 64;
@@ -622,6 +750,13 @@ int main(int argc, char **argv)
 			printf("no device\n");
 			return 1;
 		}
+		setvbuf(stdout, NULL, _IOLBF, 0);
+		if (argc >= 3 && !strcmp(argv[2], "--made")) {
+			case_made(argv[0], argv[1]);
+			return 0;
+		}
+		if (argc >= 4 && !strcmp(argv[2], "--made-case"))
+			return run_made(d, atoi(argv[3]));
 		if (argc >= 5 && !strcmp(argv[2], "--format")) {
 			// Validation's assertion text goes to stderr; the parent's log keeps stdout alone.
 			freopen("/dev/null", "w", stderr);
@@ -638,6 +773,7 @@ int main(int argc, char **argv)
 		case_one(d);
 		case_life(d);
 		case_views(d);
+		case_made(argv[0], argc >= 2 ? argv[1] : "");
 		case_formats(argv[0], argc >= 2 ? argv[1] : "");
 	}
 	return 0;
