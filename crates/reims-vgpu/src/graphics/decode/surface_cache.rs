@@ -5881,7 +5881,8 @@ impl<P: Platform> SurfaceCaches<P> {
     /// and its image held, its bytes still the caches', until no texture made over it before
     /// lives ([`shapes::ShapeTable::promote`]); counted. `Err` with `image`, for the caller to
     /// let go of with no lock held, and why: `raced` where the cache changed meanwhile
-    /// ([`Self::move_raced`]), `retarget` where the platform refused the retarget.
+    /// ([`Self::move_raced`]), `retarget` where the platform refused the retarget or `image` would
+    /// not take a texture over the shape as a view ([`Self::views_taken`]).
     ///
     /// [`Texture::retarget_views`]: reims_vgpu_vulkan::core::platform::resource::Texture::retarget_views
     fn move_in_place(
@@ -5904,6 +5905,13 @@ impl<P: Platform> SurfaceCaches<P> {
         if !still || (cache.not_in_place(&moving.key, Some(generation), dirty_since)).is_some() {
             return Err((image, "raced"));
         }
+        // A texture made over the shape while its image was made, in a format the image is not
+        // viewed in, declines the move as the check before the make does ([`Self::views_taken`]).
+        let format = image.pixel_format();
+        let formats = cache.shapes.formats(moving.id);
+        if !(formats.iter()).all(|&f| super::surface_shapes::takes_view(format, moving.usage, f)) {
+            return Err((image, "retarget"));
+        }
         let onto = image.clone_ref();
         let (reference, _) = cache
             .shapes
@@ -5922,6 +5930,18 @@ impl<P: Platform> SurfaceCaches<P> {
         reims_vgpu_vulkan::answer::count_kind(shapes::MOVED_IN_PLACE);
         reims_vgpu_vulkan::answer::count_kind_by(shapes::MOVED_IN_PLACE_BYTES, bytes);
         Ok(())
+    }
+
+    /// Whether Metal would view an image of `desc` as each texture made over the shape `id` names
+    /// of the block at `block`'s cache, as a move in place makes each a view of its image in place
+    /// ([`shapes`]' "In place", `super::surface_shapes`'s `takes_view`): its formats kept with its
+    /// usages ([`shapes::ShapeTable::formats`]). `true` where the cache holds no such shape.
+    fn views_taken(&self, block: u64, id: u64, desc: &TextureDesc) -> bool {
+        let Some(cache) = self.by_block.get(&block) else {
+            return true;
+        };
+        let takes = |&f: &u64| super::surface_shapes::takes_view(desc.pixel_format, desc.usage, f);
+        cache.shapes.formats(id).iter().all(takes)
     }
 
     /// A move in place of the shape `moving` names of the block at `block`'s cache found the cache
@@ -9473,7 +9493,9 @@ impl<P: Platform> Caches<P> {
         let mut st = self.lock();
         // What an image in place it may move to later takes ([`shapes`]' "In place").
         if let Some(cache) = st.by_block.get_mut(&block) {
-            cache.shapes.asked(held.0.id(), ask.usage);
+            cache
+                .shapes
+                .asked(held.0.id(), ask.usage, desc.pixel_format);
         }
         if key.storage {
             st.ask_promotion(device, block, key);
@@ -9675,7 +9697,9 @@ impl<P: Platform> Caches<P> {
     /// promotions are made, before it counts its uses: each move's image made with the lock let
     /// go of ([`Self::make_in_place`]), and the move made once it is taken again where nothing
     /// changed meanwhile ([`SurfaceCaches::move_in_place`]). One the platform refuses leaves the
-    /// shape on its own image for good, counted by why ([`SurfaceCaches::refuse_move`]). None
+    /// shape on its own image for good, counted by why ([`SurfaceCaches::refuse_move`]), as does
+    /// one whose image Metal would not view as each texture over the shape, as `retarget`, with
+    /// nothing asked of the platform ([`SurfaceCaches::views_taken`]). None
     /// while the process records (`reims_vgpu_vulkan::recorder`), whose stream holds no retarget;
     /// at most [`shapes::MOVES_A_BEGIN`] a block a begin.
     fn move_in_place(&self, state: &mut Locked<'_, P>, device: &P::Device, u: &RgfxOpSurfaceUse) {
@@ -9694,6 +9718,12 @@ impl<P: Platform> Caches<P> {
                 usage: moving.usage,
                 ..super::surface_shapes::shape_image_desc(moving.from.pixel_format(), &moving.key)
             };
+            // Each texture over the shape becomes a view of the image: one Metal would not view
+            // it as declines the move as a refused retarget does, before the platform is asked.
+            if !state.views_taken(block, moving.id, &desc) {
+                state.refuse_move(block, &moving, &desc, "retarget");
+                continue;
+            }
             if let Some(why) = state.known_refusal(&desc) {
                 state.refuse_move(block, &moving, &desc, why);
                 continue;

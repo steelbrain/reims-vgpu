@@ -228,7 +228,12 @@
 //! `RGFX_SURFACE_USE_REFILL` shows its unlock, whose fill takes the newer bytes first; a GPU's
 //! write marks it dirty until a copy out takes it. A move the platform refuses leaves the shape on
 //! its own image for good, counted by why ([`MOVED_IN_PLACE_REFUSED`]), as does a refused
-//! retarget of its views (`retarget`); a move whose cache changed while its image was made, the
+//! retarget of its views (`retarget`), and so does a move to an image Metal would not view as each
+//! of the shape's textures, declined as `retarget` before the platform is asked for the image or
+//! its views: Metal views an image whose usage is neither Unknown nor holds `PixelFormatView` in
+//! its own format and its sRGB sibling alone, and one that does in the colour formats of its
+//! texel's size, and the textures' formats are kept with their usages ([`ShapeTable::formats`],
+//! `super::surface_shapes`'s `takes_view`); a move whose cache changed while its image was made, the
 //! lock let go of, lets the image go and is tried again at a later begin, at most [`MOVE_TRIES`]
 //! times, then refused as `raced`, counted ([`MOVED_IN_PLACE_RACED`]): a shape's image in place
 //! is made once at its make, or at its moves' few tries, never once a frame. A begin makes at
@@ -1010,6 +1015,9 @@ pub(crate) struct Shape<T> {
     /// The usages of the textures made over it together, Metal's Unknown (0) taking every one:
     /// what an image in place it moves to takes ([`ShapeTable::asked`]); `None` before the first.
     asked: Option<u64>,
+    /// The pixel formats of the textures made over it, each once ([`ShapeTable::asked`]): the
+    /// views a move in place makes of its image in place ([`ShapeTable::formats`]).
+    formats: Vec<u64>,
     /// Why it was not made in place over the surface's pages, where it was asked
     /// ([`ShapeTable::refused`]): one of [`MOVABLE`] lets a later begin move it there.
     refused: Option<&'static str>,
@@ -1281,6 +1289,7 @@ impl<T> ShapeTable<T> {
             used: now,
             in_place: None,
             asked: None,
+            formats: Vec::new(),
             refused: None,
             move_tries: 0,
         });
@@ -1305,16 +1314,27 @@ impl<T> ShapeTable<T> {
         made
     }
 
-    /// A texture declaring `usage` was made over the shape `id`: the shape's textures' usages
-    /// together ([`Shape::asked`]), Metal's Unknown (0) taking every one.
-    pub(crate) fn asked(&mut self, id: u64, usage: u64) {
+    /// A texture declaring `usage` in pixel format `format` was made over the shape `id`: the
+    /// shape's textures' usages together ([`Shape::asked`]), Metal's Unknown (0) taking every
+    /// one, and their formats ([`Shape::formats`]).
+    pub(crate) fn asked(&mut self, id: u64, usage: u64, format: u64) {
         if let Some(shape) = self.shapes.iter_mut().find(|s| s.id() == id) {
             shape.asked = Some(match shape.asked {
                 None => usage,
                 Some(asked) if asked == 0 || usage == 0 => 0,
                 Some(asked) => asked | usage,
             });
+            if !shape.formats.contains(&format) {
+                shape.formats.push(format);
+            }
         }
+    }
+
+    /// The pixel formats of the textures made over the shape `id` ([`Shape::formats`]), each a
+    /// view a move in place makes of its image in place (the module doc, "In place"); none where
+    /// the table holds no shape of `id`.
+    pub(crate) fn formats(&self, id: u64) -> &[u64] {
+        (self.shapes.iter().find(|s| s.id() == id)).map_or(&[], |s| s.formats.as_slice())
     }
 
     /// The shape `id` is not in place over the surface's pages for `why` ([`Shape::refused`]).
@@ -2265,14 +2285,14 @@ mod tests {
         let all = |_: &ShapeKey| true;
         table.refused(a.id(), "no-pages");
         assert!(!table.any_movable(), "no texture made over it yet");
-        table.asked(a.id(), 0x1);
-        table.asked(a.id(), 0x4);
+        table.asked(a.id(), 0x1, 80);
+        table.asked(a.id(), 0x4, 81);
         assert_eq!(
             table.movable(all).map(|(id, _, _, usage)| (id, usage)),
             Some((a.id(), 0x5))
         );
-        table.asked(b.id(), 0x2);
-        table.asked(b.id(), 0);
+        table.asked(b.id(), 0x2, 80);
+        table.asked(b.id(), 0, 80);
         table.refused(b.id(), "pitch");
         assert_eq!(
             table.movable(|k| *k == key(16, 4)),

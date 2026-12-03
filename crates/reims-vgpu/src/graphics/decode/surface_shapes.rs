@@ -54,7 +54,7 @@ use reims_vgpu_vulkan::core::platform::types::{NsRange, PixelFormatInfo};
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::raise::RaiseResult;
 use reims_vgpu_vulkan::core::sync::Mutex;
-use reims_vgpu_vulkan::gpu::no_texture::views_without_usage;
+use reims_vgpu_vulkan::gpu::no_texture::{views_with_usage, views_without_usage};
 
 use super::surface_cache::shapes::{
     self, DRAWN_FORMAT_STORAGE, FORMAT_STORAGE, ShapeCounts, ShapeKey, ShapeUse,
@@ -496,6 +496,16 @@ fn widens(image_usage: u64, usage: u64, image_format: u64, format: u64) -> bool 
         || usage & !image_usage != 0
         || (image_usage & TEXTURE_USAGE_PIXEL_FORMAT_VIEW == 0
             && !views_without_usage(image_format, format))
+}
+
+/// Whether Metal views an image of format `image_format` made with `image_usage` as a texture in
+/// format `format`, as a move in place makes each texture over a shape a view of its image in
+/// place (`shapes`, "In place"): in the image's own format or its sRGB sibling whatever the
+/// usage, and in another colour format of its texel's size where the usage is Unknown (0) or
+/// holds `PixelFormatView`.
+pub(super) fn takes_view(image_format: u64, image_usage: u64, format: u64) -> bool {
+    let flagged = image_usage == 0 || image_usage & TEXTURE_USAGE_PIXEL_FORMAT_VIEW != 0;
+    views_without_usage(image_format, format) || (flagged && views_with_usage(image_format, format))
 }
 
 /// Whether the texture `m` asks takes storage (`shapes`, "The shape"), and so may be written
@@ -6266,5 +6276,60 @@ mod tests {
         complete_staged(&r);
         assert_eq!(made.lock().len(), 1, "not asked again");
         assert_eq!(counted(downloads) - downloads_was, 1);
+    }
+
+    /// A move in place makes each texture over the shape a view of an image of the textures'
+    /// usages together, which Metal views in another format only where that usage holds
+    /// `PixelFormatView` (or is Unknown): in the image's own format and its sRGB sibling alone
+    /// otherwise. A `BGRA8Unorm` storage shape that an `R32Uint` texture of no
+    /// `PixelFormatView` usage also took is not moved: the move is declined as `retarget`, as
+    /// a refused retarget is, before the platform is asked for the image or the views, and the
+    /// shape keeps its own image (`shapes`, "In place")
+    #[test]
+    fn a_move_whose_image_lacks_pixel_format_view_for_a_texture_in_another_format_is_declined() {
+        let mut r = shaped_staged_deferred();
+        let made = in_place(&r, |_| None);
+        let code = "rt-shape-moved-in-place-refused-retarget";
+        let was = counted(code);
+        let own = written_before_its_pages(&mut r);
+        let other = texture_as_image(&mut r, 26, 53, (32, 8), 0x1);
+        assert_eq!(
+            other, own,
+            "the R32Uint texture is a view of the storage shape's image"
+        );
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        let calls = r.p.call_log().since(mark);
+        assert!(made.lock().is_empty(), "no image asked: {:?}", made.lock());
+        assert!(retargets(&calls).is_empty(), "no retarget asked");
+        assert_eq!(counted(code) - was, 1);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.moved_in_place, shapes.moved_in_place_refused),
+            (0, 1)
+        );
+    }
+
+    /// The other side of Metal's rule a move in place keeps: a texture over the shape in the
+    /// image's sRGB sibling, or in another format of its texel's size where a texture's usage
+    /// brings `PixelFormatView` into the image's, is a view the image in place takes, and the
+    /// shape moves there, each texture's view made a view of it (`shapes`, "In place")
+    #[test]
+    fn a_move_takes_a_texture_in_the_srgb_sibling_or_with_pixel_format_view() {
+        for (format, usage, image_usage) in [(81, 0x1, 0x3), (53, 0x11, 0x13)] {
+            let mut r = shaped_staged_deferred();
+            let made = in_place(&r, |_| None);
+            written_before_its_pages(&mut r);
+            texture_as_image(&mut r, 26, format, (32, 8), usage);
+            let mark = r.p.call_log().mark();
+            use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+            complete_staged(&r);
+            let calls = r.p.call_log().since(mark);
+            assert_eq!(*made.lock(), [(image_usage, 0, 128)], "format {format}");
+            assert_eq!(retargets(&calls).len(), 2, "format {format}: both views");
+            assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+        }
     }
 }
