@@ -72,10 +72,12 @@
 //!   refusals, each encoding nothing, counted (`rt-refused-metal`): such a mode in a pass without
 //!   a visibility result buffer, at an offset that is not a multiple of 8 or whose 8 bytes run
 //!   past the buffer, or at an offset the encoder took before. rt's gaps, counted
-//!   (`rt-refused-gap`), each encoding nothing: such a mode in a pass whose `visibilityResultType`
-//!   is `Accumulate` (`Gap::Draw` of `AccumulatedVisibilityResults`), and, while a count runs, a
-//!   command that would end the pass's rendering (`Gap::Draw` of `VisibilityResultInterrupt`),
-//!   which rt's docs list.
+//!   (`rt-refused-gap`), each encoding nothing: while a count runs, a command that would end the
+//!   pass's rendering (`Gap::Draw` of `VisibilityResultInterrupt`), which rt's docs list. A pass
+//!   whose `visibilityResultType` is `Accumulate` writes each mode's result as a `Reset` pass does,
+//!   in place of the word at its offset, as Metal on a Radeon Pro 5300M and a UHD Graphics 630
+//!   writes it; Metal on an Apple M3 Max adds a `Counting` result into the word's low 32 bits and
+//!   ORs a `Boolean` one (rt's docs, measured there; docs/accuracy-ledger.md).
 //! - **The alpha test's reference** (`setAlphaTestReferenceValue:`) is rt's, which a state of
 //!   rt's private alpha test reads at its draws. No state of the platform's has that test
 //!   (`super::render_pipeline`'s private state has none), so no draw reads the reference.
@@ -2296,8 +2298,8 @@ mod tests {
         assert_eq!(result(0), 16);
         assert_ne!(result(8), 0);
 
-        // In a pass of `Accumulate`, a mode is rt's gap and encodes nothing, counted, and the
-        // buffer keeps its bytes; the draws still draw.
+        // A pass of `Accumulate` writes as a pass of `Reset` does, each mode's result in place of
+        // the word at its offset, with no gap counted; the draws draw.
         // SAFETY: as above; no command buffer is in flight.
         unsafe { results.contents().as_ptr::<u8>().write_bytes(0xa5, 16) };
         let accumulated = pass(&target, 2);
@@ -2308,10 +2310,11 @@ mod tests {
         });
         let gaps = counted(RtRefusal::Gap.code());
         assert_eq!(run(&made(), &accumulated, draws()), done);
-        assert_eq!(counted(RtRefusal::Gap.code()), gaps + 2);
+        assert_eq!(counted(RtRefusal::Gap.code()), gaps);
         assert_eq!(texels(), every(green));
-        let kept_bytes = u64::from_le_bytes([0xa5; 8]);
-        assert_eq!((result(0), result(8)), (kept_bytes, kept_bytes));
+        assert_eq!(result(0), 16);
+        assert_ne!(result(8), 0);
+        assert_ne!(result(8), u64::from_le_bytes([0xa5; 8]));
 
         // A visibility result type Metal has none of: Metal's refusal at the encoder's creation,
         // nil, counted.
