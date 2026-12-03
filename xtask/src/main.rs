@@ -7,6 +7,7 @@ mod dist;
 #[cfg(test)]
 mod handovers;
 mod header;
+mod hooks;
 mod lint;
 mod metallibs;
 mod tools;
@@ -43,6 +44,11 @@ const COMMANDS: &[Command] = &[
         run: header::cmd_header,
     },
     Command {
+        name: "hooks",
+        about: "the video crate's library built for x86-64 Linux with its default features names nothing of its test-only delays (video_delay) and holds no RVG_VIDEO_SEED, and its testkit build names the module",
+        run: hooks::cmd_hooks,
+    },
+    Command {
         name: "dist",
         about: "the library as a plain library in target/dist-vulkan: libreims_vgpu.a and the shared library, reims_vgpu.h and reims-vgpu.pc; --profile <p>, --out DIR, --platform vulkan (the only platform, kept for the builds that name it)",
         run: dist::cmd_dist,
@@ -60,7 +66,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "check",
-        about: "paths, testkit, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy, cargo nextest and the doc-tests; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list), and, where Rosetta runs x86-64 code, core's tests as x86-64; off Windows, clippy for x86-64 Windows",
+        about: "paths, testkit, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy, hooks, cargo nextest and the doc-tests; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list), and, where Rosetta runs x86-64 code, core's tests as x86-64; off Windows, clippy for x86-64 Windows",
         run: cmd_check,
     },
 ];
@@ -386,6 +392,8 @@ fn cmd_check(args: &[String]) -> Res<bool> {
                 &[],
             )?;
         }
+        // No build but the tests' has the video crate's test-only delays.
+        ok &= hooks::cmd_hooks(&[])?;
         if cfg!(target_os = "macos") {
             ok &= link_mac_test_libs(features)?;
         }

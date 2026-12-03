@@ -109,6 +109,7 @@ use crate::paravirt::plist::Value;
 use crate::paravirt::sample_buffer::{SampleBuffer, SerializedFormatDescription};
 use crate::paravirt::session::{GuestReply, Job, Late, LentSurface, Link, Session, Shared};
 use crate::paravirt::status::{self, OsStatus};
+use crate::video_delay::{self, Point};
 
 /// How long a `Dbuf` waits for the guest's buffer.
 pub const BUFFER_REPLY_WAIT: Duration = Duration::from_millis(1100);
@@ -841,6 +842,7 @@ impl Worker {
     /// `TDem`: the tile's status, and its output buffer; the guest's answer is waited for and not
     /// read.
     fn emit_tile(&mut self, tile: i64, status: OsStatus, buffer: Option<GuestUuid>) {
+        video_delay::at(Point::Answer).wait();
         let sent = self.request(names::EMIT_DECODED_TILE, EMIT_REPLY_WAIT, |message| {
             message.s64(names::TILE, tile);
             message.s32(names::ERROR, status);
@@ -992,6 +994,7 @@ impl Worker {
     /// `Demt`: the frame's status and info flags, and the buffer it was decoded into; the guest's
     /// answer is waited for and not read.
     fn emit(&mut self, frame: i64, status: OsStatus, info: u32, buffer: Option<GuestUuid>) {
+        video_delay::at(Point::Answer).wait();
         self.emitted.note(status, buffer);
         let sent = self.request(names::EMIT_DECODED_FRAME, EMIT_REPLY_WAIT, |message| {
             message.s64(names::FRAME, frame);

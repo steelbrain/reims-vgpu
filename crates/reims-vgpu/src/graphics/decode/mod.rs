@@ -233,7 +233,7 @@ pub(crate) mod shares;
 mod split;
 mod surface_cache;
 mod surface_order;
-mod surface_pages;
+pub(in crate::graphics) mod surface_pages;
 mod surface_shapes;
 mod tables;
 pub(crate) mod unkept;

@@ -112,6 +112,7 @@ use crate::core::device_memory::{DeviceImports, DeviceMemory, GuestTarget, Targe
 use crate::core::device_memory::{DmaBufError, SurfaceDmaBuf};
 use crate::core::runtime::MonoTime;
 use crate::core::sync::Mutex;
+use crate::video_delay::{self, Delay, Point};
 
 use super::caps::{Config, Context, Entrypoint, Profile};
 use super::display::{Display, Error, check};
@@ -612,15 +613,19 @@ fn write_planes(
     // waited for between their issue and their wait
     // ([`runs_behind_the_decode`]).
     let deadline = wait::current(display);
+    let delay = video_delay::at(Point::WriteWait);
     let (decoded, ran) = runs_behind_the_decode(
         || frame.surface.sync_by(deadline),
-        |issued: &mut dyn FnMut()| import.run(frame.surface.id(), x, y, w, deadline, issued),
+        |issued: &mut dyn FnMut()| {
+            import.run(frame.surface.id(), x, y, w, (deadline, delay), issued)
+        },
         decoded_now,
     );
     if let Err(Error::Stalled(_)) = &ran {
         let works = import.works();
         let held = Arc::clone(&import);
-        wait::keep(display, "a stalled write into a guest buffer", works, held);
+        let what = "a stalled write into a guest buffer";
+        wait::keep_delayed(display, what, works, held, delay);
     }
     // The decode: a failure here is the frame's, as a read back's would be,
     // whatever the runs behind it wrote.
@@ -724,7 +729,8 @@ impl GuestImport {
     /// One run from `source`'s region of `width` columns and the frame's
     /// rows at (`x`, `y`) into each strip, `between` once they are all
     /// issued, then a wait for their dma-bufs' fences and their syncs, until
-    /// `deadline`: then the frame is in the guest's pages. Where a run's issue
+    /// `deadline`, the runs done no earlier than `delay` (a test's, [`Point::WriteWait`]): then
+    /// the frame is in the guest's pages. Where a run's issue
     /// fails, `between` is not called and the runs issued before it are
     /// waited for all the same, its error the answer once they are done, so
     /// that a frame declined to the CPU's copy has no run of its in flight
@@ -737,7 +743,7 @@ impl GuestImport {
         x: i16,
         y: i16,
         width: u16,
-        deadline: MonoTime,
+        (deadline, delay): (MonoTime, Delay),
         between: impl FnOnce(),
     ) -> Result<(), Error> {
         let Some(shared) = &self.context else {
@@ -775,11 +781,12 @@ impl GuestImport {
             (issued.iter()).map(|strip| strip.dma_buf.as_fd()),
         );
         for strip in issued {
-            match wait::wait_for(
+            match wait::wait_for_delayed(
                 &self.display,
                 Work::Surface(strip.surface),
                 deadline,
                 "a write into a guest buffer in time",
+                delay,
             ) {
                 Ok(()) => {}
                 Err(Error::Stalled(what)) => return Err(Error::Stalled(what)),
@@ -871,7 +878,8 @@ pub(crate) fn trial(
     let Ok(columns) = u16::try_from(width) else {
         return Err("a trial too wide for a video-processing region".to_owned());
     };
-    match import.run(source.id(), 0, 0, columns, wait::deadline(display), || {}) {
+    let due = (wait::deadline(display), Delay::none());
+    match import.run(source.id(), 0, 0, columns, due, || {}) {
         Ok(()) => Ok(()),
         Err(Error::Stalled(what)) => {
             let works = import.works();
@@ -1596,8 +1604,8 @@ mod tests {
                 i16::try_from(frame.rect.y).expect("y"),
             );
             let columns = u16::try_from(layout.width).expect("columns");
-            let deadline = wait::deadline(&display);
-            (import.run(frame.surface.id(), x, y, columns, deadline, || {}))
+            let due = (wait::deadline(&display), Delay::none());
+            (import.run(frame.surface.id(), x, y, columns, due, || {}))
                 .unwrap_or_else(|error| panic!("{what}: the run: {error}"));
             let (w, h) = (layout.width as usize, layout.height as usize);
             let chroma_at = pitch * h;

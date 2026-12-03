@@ -16,6 +16,7 @@ use crate::paravirt::names::{self, HostMessage};
 use crate::paravirt::plist::{self, Value};
 use crate::paravirt::session::{Ended, LentSurface, Link, Session, surface_release};
 use crate::paravirt::status::{self, OsStatus};
+use crate::video_delay::{self, Point};
 
 /// A codec the host's decoders decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -408,6 +409,7 @@ fn let_go(link: Option<&dyn Link>, surfaces: &[Arc<dyn LentSurface>]) {
     if surfaces.is_empty() {
         return;
     }
+    video_delay::at(Point::Rels).wait();
     for surface in surfaces {
         surface.letting_go();
     }

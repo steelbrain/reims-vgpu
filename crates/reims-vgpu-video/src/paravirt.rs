@@ -37,6 +37,11 @@ pub mod image_description;
 mod known_keys;
 mod lists;
 pub mod message;
+/// The keys and message types the protocol names: public to tests and the `testkit` feature, for
+/// the host-only harness's guest.
+#[cfg(any(test, feature = "testkit"))]
+pub mod names;
+#[cfg(not(any(test, feature = "testkit")))]
 mod names;
 pub mod plist;
 pub mod sample_buffer;

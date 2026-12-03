@@ -3377,7 +3377,7 @@ pub(crate) fn count_create_answered(ns: u64) {
 
 pub(crate) mod age;
 #[cfg(test)]
-pub(super) mod costs;
+pub(in crate::graphics) mod costs;
 pub(crate) mod overlaps;
 pub(crate) mod whys;
 

@@ -419,6 +419,7 @@ dependencies = [
  "parking_lot",
  "reims-vgpu-graphics",
  "reims-vgpu-video",
+ "reims-vgpu-video-conformance",
  "reims-vgpu-vulkan",
  "reims-vgpu-window",
  "sha2 0.10.9",

@@ -1,0 +1,1009 @@
+//! The host-only video harness: a guest's VideoToolbox decoder session played without a guest,
+//! over the paravirtual host ([`Host`]), the device's backend of it (`super::vt`'s `VtBackend`)
+//! and an arm, with a schedule of delays at named points ([`video_delay`]), so that a bug's
+//! timing is reached in a test and not only by a boot.
+//!
+//! - **Its streams** are our own ([`Stream`]): libvpx's VP9 profile 0 stream of ffmpeg's
+//!   `testsrc2`, with each frame's MD5 over its NV12 planes as `vpxdec` decodes it, which the
+//!   video crate's VP9 tests read too. Never a guest's.
+//! - **What it records** ([`Record`]): each message the guest sends the session and each the
+//!   session sends the guest (kind, frame, status, buffer, the surfaces lent and let go of
+//!   (`rels`)), at its time on the run's clock; each point a delay was asked at ([`Hit`]); and
+//!   each picture's verdict ([`Verdict`]): the guest reads every picture emitted from the surface
+//!   it lent and compares its MD5 with the stream's, so that a wrong or stale picture fails a run
+//!   whose every status is noErr.
+//! - **What a run must keep** ([`Run::faults`]): no surface goes back to the guest before the
+//!   hardware's write into it is done ([`Point::WriteWait`]'s delays end); nothing writes a
+//!   surface the guest has back (the guest fills it, and finds the fill as it left it); every
+//!   picture emitted noErr is the stream's; every frame is answered within [`MESSAGE_BOUND`]
+//!   of real time, so a run that would hang fails instead.
+//! - **Seeds**: a seeded test draws its schedule from each seed of its own list
+//!   ([`Schedule::seeded`]), or from `RVG_VIDEO_SEED` alone where it is set, read only here; a
+//!   failure prints `RVG_VIDEO_SEED=<seed>` and the schedule, which replays the same delays at
+//!   the same calls.
+//! - **Two legs**: on a card ([`card`], `#[ignore]`d, a VA-API or NVIDIA host's), the real arm on
+//!   the rt platform, its device the run's clock; and with none ([`fake`], in the default suite),
+//!   the fake platform and a fake arm on the platform's virtual clock, where a delay of seconds
+//!   is a step of the clock. Each point has a seeded test on the fake leg.
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use reims_vgpu_graphics::VtSurface;
+use reims_vgpu_graphics::wire::{RgfxVtSurface, RgfxVtSurfacePlane};
+use reims_vgpu_video::core::fourcc::FourCc;
+use reims_vgpu_video::core::runtime::{ExitStep, MonoTime, Rings, Runtime, StdRuntime, TimedOut};
+use reims_vgpu_video::core::sync::Mutex;
+use reims_vgpu_video::paravirt::message::{
+    GuestUuid, Message, MessageFlags, MessageHeader, MessageWriter, read_header,
+};
+use reims_vgpu_video::paravirt::sample_buffer::SampleBuffer;
+use reims_vgpu_video::paravirt::status::OsStatus;
+use reims_vgpu_video::paravirt::{Codec, Decoder, Host, LentSurface, Link, names};
+use reims_vgpu_video::video_delay::{self, Hit, Point, Schedule};
+use reims_vgpu_video_conformance::md5::Md5;
+
+use super::GuestSurface;
+
+#[cfg(target_os = "linux")]
+mod card;
+mod fake;
+
+/// How long, in real time, the guest waits for each message of the host's before the run fails:
+/// past the longest a test's schedule holds a frame (a write's 6 s past the device's 5 s wait,
+/// held up to `STALL_HOLD`'s 10 s), well inside nextest's bounds.
+pub(super) const MESSAGE_BOUND: Duration = Duration::from_secs(20);
+
+/// How long, in real time, a run's frames and its settling take before the run fails: twice
+/// [`MESSAGE_BOUND`], well inside nextest's bounds.
+pub(super) const RUN_BOUND: Duration = Duration::from_secs(40);
+
+/// The real time the guest waits for a message before its rig's idle step.
+const SLICE: Duration = Duration::from_millis(1);
+
+/// The surfaces the guest lends, round robin.
+const POOL: u64 = 4;
+
+/// Each surface's slot of guest RAM, the first at the rig's RAM: whole pages of any host's.
+pub(super) const SLOT: u64 = 0x8_0000;
+
+/// The guest's RAM a rig gives the surfaces.
+pub(super) const RAM_BYTES: u64 = POOL * SLOT;
+
+/// The surfaces' rows: a multiple of 256 bytes, as radeonsi imports rows (`vaapi::zero_copy`).
+const PITCH: u32 = 768;
+
+/// The byte the guest fills a surface it has back with.
+const FILL: u8 = 0x6d;
+
+/// libvpx's VP9 profile 0 stream: 640x360, 30 frames of ffmpeg's `testsrc2`, in IVF.
+const VP9P0_IVF: &[u8] = include_bytes!("../../../reims-vgpu-video/src/codec/vp9/tests/vp9p0.ivf");
+/// Its frames' MD5s over their NV12 planes as `vpxdec` decodes them, one a line.
+const VP9P0_MD5: &str = include_str!("../../../reims-vgpu-video/src/codec/vp9/tests/vp9p0.md5");
+
+/// A stream the harness plays: our own, never a guest's.
+pub(super) struct Stream {
+    pub(super) name: &'static str,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    /// Its `vpcC`.
+    record: Vec<u8>,
+    pub(super) samples: Vec<Vec<u8>>,
+    /// Each picture's MD5 over its NV12 planes (luma rows, then chroma rows, each row's samples
+    /// alone), in decode order.
+    pub(super) md5s: Vec<String>,
+}
+
+impl Stream {
+    /// [`VP9P0_IVF`], its MD5s [`VP9P0_MD5`]'s.
+    pub(super) fn vp9_profile_0() -> Stream {
+        let samples = ivf_frames(VP9P0_IVF);
+        let md5s: Vec<String> = VP9P0_MD5.lines().map(str::to_owned).collect();
+        assert_eq!(samples.len(), md5s.len(), "a picture of each sample");
+        Stream {
+            name: "vp9p0 (libvpx, testsrc2, 640x360)",
+            width: 640,
+            height: 360,
+            // Profile 0, level 3.1, 8 bits, 4:2:0 colocated, video range, BT.709.
+            record: vec![1, 0, 0, 0, 0, 31, 0x82, 1, 1, 1, 0, 0],
+            samples,
+            md5s,
+        }
+    }
+
+    /// The same stream, its pictures `picture`'s, as a fake arm lands them: their MD5s.
+    pub(super) fn with_pictures(mut self, picture: impl Fn(u64) -> Picture) -> Stream {
+        self.md5s = (0..self.samples.len() as u64)
+            .map(|n| picture(n).md5())
+            .collect();
+        self
+    }
+
+    /// Its format description, as a guest's VideoToolbox writes one.
+    fn description(&self) -> Vec<u8> {
+        let mut bytes = vec![0, 0, 0, 0];
+        bytes.extend_from_slice(b"vp09");
+        bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0xff, 0xff]);
+        bytes.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&[0, 0, 2, 0, 0, 0, 2, 0]);
+        bytes.extend_from_slice(&(self.width as u16).to_be_bytes());
+        bytes.extend_from_slice(&(self.height as u16).to_be_bytes());
+        bytes.extend_from_slice(&[0, 0x48, 0, 0, 0, 0x48, 0, 0]);
+        bytes.extend_from_slice(&[0, 0, 0, 0, 0, 1]);
+        let mut name = [0; 32];
+        name[..4].copy_from_slice(b"\x03VP9");
+        bytes.extend_from_slice(&name);
+        bytes.extend_from_slice(&[0, 24, 0xff, 0xff]);
+        bytes.extend_from_slice(&(self.record.len() as u32 + 8).to_be_bytes());
+        bytes.extend_from_slice(b"vpcC");
+        bytes.extend_from_slice(&self.record);
+        bytes.extend_from_slice(&[0, 0, 0, 0]);
+        let size = bytes.len() as u32;
+        bytes[..4].copy_from_slice(&size.to_be_bytes());
+        bytes
+    }
+}
+
+/// The frames of an IVF stream.
+fn ivf_frames(ivf: &[u8]) -> Vec<Vec<u8>> {
+    assert_eq!(&ivf[..4], b"DKIF");
+    let mut at = usize::from(u16::from_le_bytes([ivf[6], ivf[7]]));
+    let mut frames = Vec::new();
+    while at + 12 <= ivf.len() {
+        let size = u32::from_le_bytes(ivf[at..at + 4].try_into().unwrap()) as usize;
+        at += 12;
+        frames.push(ivf[at..at + size].to_vec());
+        at += size;
+    }
+    frames
+}
+
+/// A picture's NV12 planes, each row's samples alone: what a fake arm writes.
+pub(super) struct Picture {
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) luma: Vec<u8>,
+    pub(super) chroma: Vec<u8>,
+}
+
+impl Picture {
+    /// Its MD5, as a stream's are: the luma's rows, then the chroma's.
+    pub(super) fn md5(&self) -> String {
+        let mut md5 = Md5::new();
+        md5.update(&self.luma);
+        md5.update(&self.chroma);
+        md5.hex()
+    }
+}
+
+/// The record of the guest's surface `n` of the pool: a `width` by `height` `420v` surface of
+/// [`PITCH`]-byte rows, its luma at its first byte and its chroma on the next 16 KiB, in its slot
+/// of the RAM from `ram`, in one run of whole pages of `page` bytes.
+fn surface(n: u64, (width, height): (u32, u32), ram: u64, page: u64) -> VtSurface {
+    let chroma_at = (u64::from(PITCH) * u64::from(height)).next_multiple_of(0x4000);
+    let length = (chroma_at + u64::from(PITCH) * u64::from(height / 2)).next_multiple_of(0x4000);
+    assert!(length.next_multiple_of(page) <= SLOT);
+    let plane = |offset: u64, width: u32, height: u32| RgfxVtSurfacePlane {
+        offset,
+        bytes_per_row: PITCH,
+        width,
+        height,
+        reserved_14: 0,
+    };
+    let mut planes =
+        [RgfxVtSurfacePlane::default(); reims_vgpu_graphics::wire::RGFX_VT_SURFACE_PLANES];
+    planes[0] = plane(0, width, height);
+    planes[1] = plane(chroma_at, width / 2, height / 2);
+    VtSurface {
+        surface: RgfxVtSurface {
+            lend: n + 1,
+            length,
+            surface_id: 100 + n as u32,
+            pixel_format: u32::from_be_bytes(*b"420v"),
+            width,
+            height,
+            plane_count: 2,
+            run_count: 1,
+            planes,
+        },
+        runs: vec![(ram + n * SLOT, length.next_multiple_of(page))],
+        table: false,
+    }
+}
+
+/// The guest's RAM as a leg reaches it, by guest-physical address.
+pub(super) trait GuestBytes {
+    /// `len` bytes from `pa`.
+    fn read(&self, pa: u64, len: usize) -> Vec<u8>;
+    /// `len` bytes from `pa` set to `byte`.
+    fn fill(&self, pa: u64, len: usize, byte: u8);
+}
+
+/// What a leg gives a run: the host its session opens on, the run's clock, a step of that clock
+/// while the guest waits, and the guest's RAM, whose first [`RAM_BYTES`] from `ram` hold the
+/// surfaces.
+pub(super) struct Rig {
+    pub(super) host: Host,
+    pub(super) runtime: Arc<dyn Runtime>,
+    /// Run while the guest waits, each [`SLICE`] of real time, with the time it waits for where
+    /// it waits for one: a virtual clock's step ([`QuietClock`]); nothing on a real one.
+    pub(super) idle: Box<dyn Fn(Option<MonoTime>)>,
+    pub(super) bytes: Box<dyn GuestBytes>,
+    pub(super) ram: u64,
+    /// The host's page, whole pages of which the surfaces' runs are.
+    pub(super) page: u64,
+    /// The leg, for the record.
+    pub(super) leg: String,
+}
+
+/// The host of a rig: VP9 profile 0 the one decoder its list names, the sessions on `backend`.
+pub(super) fn host_of(
+    backend: Arc<dyn reims_vgpu_video::paravirt::Backend>,
+    runtime: Arc<dyn Runtime>,
+) -> Host {
+    let decoders = vec![Decoder {
+        codec: Codec::Vp9,
+        profiles: vec![0],
+        max_level: 62,
+    }];
+    Host::with_backend(decoders, backend, runtime)
+}
+
+/// A runtime over another's virtual clock that knows when its threads' timed waits last began or
+/// ended, and the deadlines they wait for, for a rig to move the clock only while nothing moves
+/// on it ([`QuietClock::step`]). Every timed wait of the video crates and of the device's backend
+/// is a [`Runtime::wait_until`] of their runtime's.
+pub(super) struct QuietClock {
+    inner: Arc<dyn Runtime>,
+    waits: Mutex<Waits>,
+}
+
+/// The waits in progress on a [`QuietClock`], and a count of each wait's start and end.
+#[derive(Default)]
+struct Waits {
+    moves: u64,
+    deadlines: Vec<MonoTime>,
+}
+
+/// The least virtual time a step moves the clock: a poll's pause (`DEVICE_WAIT`'s 1 ms) is then
+/// asked again each 50 ms, so that a wait of seconds takes a hundred steps or so.
+const STEP: Duration = Duration::from_millis(50);
+
+impl QuietClock {
+    /// `inner`, whose clock is virtual.
+    pub(super) fn over(inner: Arc<dyn Runtime>) -> Arc<QuietClock> {
+        Arc::new(QuietClock {
+            inner,
+            waits: Mutex::new(Waits::default()),
+        })
+    }
+
+    /// How far to move the clock now, given its waits' count `seen` at the last step (updated):
+    /// nothing where a wait began or ended since, or none waits for a deadline and the guest for
+    /// no time (`horizon`); else to the earliest of their deadlines and the horizon, at least
+    /// [`STEP`] on.
+    pub(super) fn step(&self, seen: &mut u64, horizon: Option<MonoTime>) -> Option<Duration> {
+        let (moves, earliest) = {
+            let waits = self.waits.lock();
+            let earliest = (waits.deadlines.iter().copied())
+                .filter(|&d| d != MonoTime::END)
+                .min();
+            (waits.moves, earliest)
+        };
+        if std::mem::replace(seen, moves) != moves {
+            return None;
+        }
+        let now = self.inner.now();
+        let target = [earliest, horizon]
+            .into_iter()
+            .flatten()
+            .filter(|&t| t > now)
+            .min()?;
+        Some(target.saturating_duration_since(now).max(STEP))
+    }
+}
+
+impl Runtime for QuietClock {
+    fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        self.inner.spawn(name, body)
+    }
+
+    fn now(&self) -> MonoTime {
+        self.inner.now()
+    }
+
+    fn wait_until(
+        &self,
+        cv: &reims_vgpu_video::core::sync::Condvar,
+        rings: &mut reims_vgpu_video::core::sync::MutexGuard<'_, Rings>,
+        deadline: MonoTime,
+    ) -> TimedOut {
+        {
+            let mut waits = self.waits.lock();
+            waits.moves += 1;
+            waits.deadlines.push(deadline);
+        }
+        let timed_out = self.inner.wait_until(cv, rings, deadline);
+        let mut waits = self.waits.lock();
+        waits.moves += 1;
+        if let Some(at) = waits.deadlines.iter().position(|&d| d == deadline) {
+            waits.deadlines.swap_remove(at);
+        }
+        timed_out
+    }
+
+    fn exit_step_at(&self, site: &'static std::panic::Location<'static>) -> Option<ExitStep> {
+        self.inner.exit_step_at(site)
+    }
+
+    fn arm_exit(&self) {
+        self.inner.arm_exit();
+    }
+}
+
+/// Whether a message went to the host or came from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    ToHost,
+    ToGuest,
+}
+
+/// One message of a run.
+#[derive(Clone, Debug)]
+struct Entry {
+    at: MonoTime,
+    way: Way,
+    /// Its type, or `rels`.
+    kind: String,
+    reply_id: u64,
+    frame: Option<i64>,
+    status: Option<i32>,
+    buffer: Option<GuestUuid>,
+    /// The surfaces it lends, or lets go of (`rels`).
+    surfaces: Vec<u64>,
+}
+
+/// A picture's verdict: the guest's read of the surface it was emitted in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Verdict {
+    /// Its MD5 is the stream's.
+    Matches,
+    /// Another, `got`: the surface as the guest left it (`stale`), or another picture.
+    Differs {
+        got: String,
+        want: String,
+        stale: bool,
+    },
+    /// Emitted with an error, no picture.
+    Failed(OsStatus),
+    /// Not emitted.
+    None,
+}
+
+/// What became of one frame.
+#[derive(Clone, Debug)]
+pub(super) struct FrameOutcome {
+    pub(super) frame: i64,
+    /// The surface it was lent, and when.
+    lent: Option<(u64, MonoTime)>,
+    /// Its `Demt`'s status.
+    pub(super) emitted: Option<OsStatus>,
+    pub(super) verdict: Verdict,
+    /// When its surface went back.
+    rels: Option<MonoTime>,
+    /// Its `dfrm` reply's status; `None` where none came within [`MESSAGE_BOUND`].
+    pub(super) reply: Option<OsStatus>,
+    /// The points reached while it was played, from its `dfrm` to its reply: their place in the
+    /// run's [`Run::hits`].
+    hits: std::ops::Range<usize>,
+}
+
+/// A run's record (module doc).
+pub(super) struct Record {
+    start: MonoTime,
+    entries: Vec<Entry>,
+}
+
+/// A finished run: its record, its frames, the points reached, and the schedule.
+pub(super) struct Run {
+    pub(super) leg: String,
+    pub(super) stream: &'static str,
+    pub(super) schedule: Schedule,
+    pub(super) record: Record,
+    pub(super) frames: Vec<FrameOutcome>,
+    pub(super) hits: Vec<Hit>,
+    /// The surfaces the guest found written after it had them back: by their lend, when found.
+    written_after_rels: Vec<(u64, MonoTime)>,
+}
+
+/// The link the session's messages come back on, each with its time on the run's clock.
+struct RecordingLink {
+    runtime: Arc<dyn Runtime>,
+    sent: Mutex<mpsc::Sender<(MonoTime, Vec<u8>)>>,
+}
+
+impl Link for RecordingLink {
+    fn send(&self, message: &[u8]) -> bool {
+        let at = self.runtime.now();
+        self.sent.lock().send((at, message.to_vec())).is_ok()
+    }
+}
+
+/// The next run's session UUID's bytes: each run's session its own, on a rig's one host.
+static SESSIONS: AtomicU8 = AtomicU8::new(0x10);
+
+/// The guest's side of a run.
+struct Guest<'a> {
+    rig: &'a Rig,
+    link: Arc<dyn Link>,
+    sent: mpsc::Receiver<(MonoTime, Vec<u8>)>,
+    uuid: GuestUuid,
+    record: Record,
+    /// Each surface of the pool: its record, and whether the host holds it.
+    pool: Vec<(VtSurface, bool)>,
+    next: u64,
+    written_after_rels: Vec<(u64, MonoTime)>,
+    width: u32,
+    height: u32,
+    /// When the run began, in real time ([`RUN_BOUND`]).
+    began: MonoTime,
+}
+
+impl<'a> Guest<'a> {
+    fn new(rig: &'a Rig, stream: &Stream) -> Self {
+        let (sender, sent) = mpsc::channel();
+        let link: Arc<dyn Link> = Arc::new(RecordingLink {
+            runtime: Arc::clone(&rig.runtime),
+            sent: Mutex::new(sender),
+        });
+        let pool = (0..POOL)
+            .map(|n| {
+                let surface = surface(n, (stream.width, stream.height), rig.ram, rig.page);
+                rig.bytes.fill(surface.runs[0].0, SLOT as usize, FILL);
+                (surface, false)
+            })
+            .collect();
+        Guest {
+            rig,
+            link,
+            sent,
+            uuid: GuestUuid([SESSIONS.fetch_add(1, Ordering::Relaxed); 16]),
+            record: Record {
+                start: rig.runtime.now(),
+                entries: Vec::new(),
+            },
+            pool,
+            next: 0,
+            written_after_rels: Vec::new(),
+            width: stream.width,
+            height: stream.height,
+            began: StdRuntime.now(),
+        }
+    }
+
+    /// Whether `started`, a time of real time, is more than [`MESSAGE_BOUND`] ago, or the run
+    /// began more than [`RUN_BOUND`] ago.
+    fn past_bounds(&self, started: MonoTime) -> bool {
+        let real = StdRuntime;
+        real.elapsed_since(started) > MESSAGE_BOUND || real.elapsed_since(self.began) > RUN_BOUND
+    }
+
+    /// Sends the session a message of `kind`, lending `lent`, and records it.
+    fn send(
+        &mut self,
+        kind: &[u8; 4],
+        flags: MessageFlags,
+        reply_id: u64,
+        lent: Vec<VtSurface>,
+        fill: impl FnOnce(&mut MessageWriter),
+    ) -> reims_vgpu_video::paravirt::Answer {
+        let mut message = MessageWriter::new(FourCc::new(*kind), flags, Some(self.uuid), reply_id);
+        fill(&mut message);
+        let bytes = message.finish();
+        let mut entry = entry_of(self.rig.runtime.now(), Way::ToHost, &bytes);
+        entry.surfaces = lent.iter().map(|s| s.surface.lend).collect();
+        self.record.entries.push(entry);
+        let surfaces = (lent.into_iter())
+            .map(|s| Arc::new(GuestSurface::new(s)) as Arc<dyn LentSurface>)
+            .collect();
+        (self.rig.host).deliver_lending(&bytes, surfaces, Some(Arc::clone(&self.link)))
+    }
+
+    /// The host's next message within [`MESSAGE_BOUND`] of real time, recorded, the rig's clock
+    /// stepped while none comes.
+    fn next(&mut self) -> Option<(MonoTime, Vec<u8>)> {
+        let real = StdRuntime;
+        let started = real.now();
+        loop {
+            match self.sent.recv_timeout(SLICE) {
+                Ok((at, bytes)) => {
+                    self.record.entries.push(entry_of(at, Way::ToGuest, &bytes));
+                    return Some((at, bytes));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if self.past_bounds(started) {
+                        return None;
+                    }
+                    (self.rig.idle)(None);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+
+    /// Opens the session and starts it on `stream`'s description: whether both were taken.
+    fn open(&mut self, stream: &Stream) -> Result<(), String> {
+        let answer = self.send(
+            b"+dec",
+            MessageFlags::GUEST_EXPECTS_REPLY,
+            1,
+            Vec::new(),
+            |m| {
+                m.s32(names::CODEC, i32::from_be_bytes(*b"vp09"));
+                m.u32(names::VERSION, 6);
+            },
+        );
+        let created = (answer.replies.first())
+            .and_then(|reply| Message::parse(reply).ok()?.s32(names::ERROR).ok()?);
+        if created != Some(0) {
+            return Err(format!("the create was answered {created:?}"));
+        }
+        let description = stream.description();
+        self.send(
+            b"dsta",
+            MessageFlags::GUEST_EXPECTS_REPLY,
+            2,
+            Vec::new(),
+            |m| {
+                m.image_description(names::FORMAT_DESCRIPTION, &description);
+                m.s32(names::GUEST_POOL, 0);
+            },
+        );
+        loop {
+            let (_, bytes) = self.next().ok_or("no reply to the start")?;
+            let header = read_header(&bytes, 0).map_err(|e| format!("{e}"))?;
+            if header.message_type == FourCc::new(*b"dsta") {
+                let status = status_of(&bytes);
+                return (status == Some(0))
+                    .then_some(())
+                    .ok_or(format!("the start was answered {status:?}"));
+            }
+        }
+    }
+
+    /// Plays frame `frame`, its sample `sample`, to its `dfrm` reply: lends a surface for its
+    /// `Dbuf`, reads the picture its `Demt` emits against `md5`, answers both, and takes back
+    /// the surface its `rels` names.
+    fn frame(&mut self, frame: i64, sample: &[u8], md5: &str) -> FrameOutcome {
+        let id = 100 + frame as u64;
+        let sample = SampleBuffer {
+            sample_count: 1,
+            sizes: vec![sample.len() as u32],
+            data: Some(sample.to_vec()),
+            ..SampleBuffer::default()
+        }
+        .serialize();
+        self.send(
+            b"dfrm",
+            MessageFlags::GUEST_EXPECTS_REPLY,
+            id,
+            Vec::new(),
+            |m| {
+                m.s64(names::FRAME, frame);
+                m.sample_buffer_with_limit(names::SAMPLE_BUFFER, usize::MAX, &sample);
+                m.u32(names::DECODE_FLAGS, 0);
+            },
+        );
+        let mut out = FrameOutcome {
+            frame,
+            lent: None,
+            emitted: None,
+            verdict: Verdict::None,
+            rels: None,
+            reply: None,
+            hits: 0..0,
+        };
+        while let Some((at, bytes)) = self.next() {
+            if let Some(ids) = rels_of(&bytes) {
+                for lend in ids {
+                    self.took_back(lend, at, &mut out);
+                }
+                continue;
+            }
+            let Ok(header) = read_header(&bytes, 0) else {
+                continue;
+            };
+            match &header.message_type.to_be_bytes() {
+                b"Dbuf" => self.lend(&header, at, &mut out),
+                b"Demt" => {
+                    out.emitted = status_of(&bytes);
+                    out.verdict = match out.emitted {
+                        Some(0) => self.picture(&out, md5),
+                        Some(status) => Verdict::Failed(status),
+                        None => Verdict::None,
+                    };
+                    self.answer(&header, 0, None);
+                }
+                b"dfrm" if header.reply_id == id => {
+                    out.reply = status_of(&bytes);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Answers `Dbuf` `header` with the next surface the host does not hold, lent.
+    fn lend(&mut self, header: &MessageHeader, at: MonoTime, out: &mut FrameOutcome) {
+        let n = (0..POOL)
+            .map(|k| (self.next + k) % POOL)
+            .find(|&k| !self.pool[k as usize].1)
+            .expect("a surface the host does not hold");
+        self.next = n + 1;
+        let (surface, held) = &mut self.pool[n as usize];
+        *held = true;
+        let lent = VtSurface {
+            surface: surface.surface,
+            runs: surface.runs.clone(),
+            table: false,
+        };
+        let lend = lent.surface.lend;
+        // The fill the guest left must still be there: nothing wrote it while the guest had it.
+        let (pa, length) = (lent.runs[0].0, lent.surface.length as usize);
+        if self.rig.bytes.read(pa, length).iter().any(|&b| b != FILL) {
+            self.written_after_rels.push((lend, at));
+        }
+        out.lent = Some((lend, at));
+        self.answer(header, 0, Some((GuestUuid([0xb0 + n as u8; 16]), lent)));
+    }
+
+    /// Takes back surface `lend` at `at`, and fills it, as the guest's next use would write it.
+    fn took_back(&mut self, lend: u64, at: MonoTime, out: &mut FrameOutcome) {
+        let Some((surface, held)) = self.pool.iter_mut().find(|(s, _)| s.surface.lend == lend)
+        else {
+            return;
+        };
+        *held = false;
+        let pa = surface.runs[0].0;
+        self.rig
+            .bytes
+            .fill(pa, surface.surface.length as usize, FILL);
+        if out.lent.is_some_and(|(lent, _)| lent == lend) {
+            out.rels = Some(at);
+        }
+    }
+
+    /// The verdict on the picture in the surface `out` lent, against `md5`.
+    fn picture(&self, out: &FrameOutcome, md5: &str) -> Verdict {
+        let Some((lend, _)) = out.lent else {
+            return Verdict::None;
+        };
+        let (surface, _) = &self.pool[(lend - 1) as usize];
+        // The surface's bytes, read once: a read of the fake leg's RAM brings its every alias up
+        // to date first.
+        let bytes = (self.rig.bytes).read(surface.runs[0].0, surface.surface.length as usize);
+        let (width, height) = (self.width as usize, self.height as usize);
+        let mut hash = Md5::new();
+        let mut stale = true;
+        for (plane, rows) in [(0, height), (1, height / 2)] {
+            let at = surface.surface.planes[plane].offset as usize;
+            for row in 0..rows {
+                let start = at + row * PITCH as usize;
+                let row = &bytes[start..start + width];
+                stale &= row.iter().all(|&b| b == FILL);
+                hash.update(row);
+            }
+        }
+        let got = hash.hex();
+        if got == md5 {
+            Verdict::Matches
+        } else {
+            Verdict::Differs {
+                got,
+                want: md5.to_owned(),
+                stale,
+            }
+        }
+    }
+
+    /// Answers host request `request` with `status`, lending `buffer`'s surface where given.
+    fn answer(
+        &mut self,
+        request: &MessageHeader,
+        status: OsStatus,
+        buffer: Option<(GuestUuid, VtSurface)>,
+    ) {
+        let kind = request.message_type.to_be_bytes();
+        let (uuid, lent) = match buffer {
+            Some((uuid, surface)) => (Some(uuid), vec![surface]),
+            None => (None, Vec::new()),
+        };
+        self.send(
+            &kind,
+            MessageFlags::REPLY_TO_HOST,
+            request.reply_id,
+            lent,
+            |m| {
+                m.s32(names::ERROR, status);
+                if let Some(uuid) = uuid {
+                    m.uuid(names::PIXEL_BUFFER_UUID, uuid);
+                }
+            },
+        );
+    }
+
+    /// Ends the session, as the guest's VideoToolbox does at its session's end: `-dec`, which the
+    /// host answers itself. Its thread then ends, and with it the views its decoder kept.
+    fn close(&mut self) {
+        self.send(
+            b"-dec",
+            MessageFlags::GUEST_EXPECTS_REPLY,
+            3,
+            Vec::new(),
+            |_| {},
+        );
+    }
+
+    /// Waits on the run's clock until `until`, stepping it, taking back what the host lets go
+    /// of meanwhile; then checks each surface the guest has back.
+    fn settle(&mut self, until: MonoTime) {
+        let real = StdRuntime;
+        let started = real.now();
+        while self.rig.runtime.now() < until && !self.past_bounds(started) {
+            if let Ok((at, bytes)) = self.sent.recv_timeout(SLICE) {
+                self.record.entries.push(entry_of(at, Way::ToGuest, &bytes));
+                let mut none = FrameOutcome {
+                    frame: -1,
+                    lent: None,
+                    emitted: None,
+                    verdict: Verdict::None,
+                    rels: None,
+                    reply: None,
+                    hits: 0..0,
+                };
+                for lend in rels_of(&bytes).unwrap_or_default() {
+                    self.took_back(lend, at, &mut none);
+                }
+            } else {
+                (self.rig.idle)(Some(until));
+            }
+        }
+        let now = self.rig.runtime.now();
+        for (surface, held) in &self.pool {
+            let (pa, length) = (surface.runs[0].0, surface.surface.length as usize);
+            if !held && self.rig.bytes.read(pa, length).iter().any(|&b| b != FILL) {
+                self.written_after_rels.push((surface.surface.lend, now));
+            }
+        }
+    }
+}
+
+/// The `rels` box's surfaces, where `bytes` is one.
+fn rels_of(bytes: &[u8]) -> Option<Vec<u64>> {
+    (bytes.get(4..8) == Some(b"rels")).then(|| {
+        let (ids, _) = bytes[8..].as_chunks::<8>();
+        ids.iter().map(|id| u64::from_be_bytes(*id)).collect()
+    })
+}
+
+/// A message's `,err`.
+fn status_of(bytes: &[u8]) -> Option<i32> {
+    Message::parse(bytes).ok()?.s32(names::ERROR).ok()?
+}
+
+/// The record of message `bytes`, which went `way` at `at`.
+fn entry_of(at: MonoTime, way: Way, bytes: &[u8]) -> Entry {
+    if let Some(ids) = rels_of(bytes) {
+        return Entry {
+            at,
+            way,
+            kind: "rels".to_owned(),
+            reply_id: 0,
+            frame: None,
+            status: None,
+            buffer: None,
+            surfaces: ids,
+        };
+    }
+    let header = read_header(bytes, 0).ok();
+    let message = Message::parse(bytes).ok();
+    Entry {
+        at,
+        way,
+        kind: header.map_or("?".to_owned(), |h| {
+            String::from_utf8_lossy(&h.message_type.to_be_bytes()).into_owned()
+        }),
+        reply_id: header.map_or(0, |h| h.reply_id),
+        frame: message.as_ref().and_then(|m| m.s64(names::FRAME).ok()?),
+        status: message.as_ref().and_then(|m| m.s32(names::ERROR).ok()?),
+        buffer: message
+            .as_ref()
+            .and_then(|m| m.uuid(names::PIXEL_BUFFER_UUID).ok()?),
+        surfaces: Vec::new(),
+    }
+}
+
+/// Plays `frames` frames of `stream` (all, where `None`) on `rig` under `schedule`, then waits
+/// until every delay it gave has passed, and a second more for what the host lets go of then,
+/// and ends the session.
+pub(super) fn run(rig: &Rig, stream: &Stream, frames: Option<usize>, schedule: Schedule) -> Run {
+    let installed = video_delay::install(schedule.clone(), Arc::clone(&rig.runtime));
+    let mut guest = Guest::new(rig, stream);
+    let mut outcomes = Vec::new();
+    match guest.open(stream) {
+        Ok(()) => {
+            let count = frames.unwrap_or(stream.samples.len());
+            for (n, (sample, md5)) in stream.samples.iter().zip(&stream.md5s).enumerate() {
+                if n == count {
+                    break;
+                }
+                let from = installed.hits().len();
+                let mut outcome = guest.frame(n as i64, sample, md5);
+                outcome.hits = from..installed.hits().len();
+                let hung = outcome.reply.is_none();
+                outcomes.push(outcome);
+                if hung {
+                    break;
+                }
+            }
+        }
+        Err(why) => panic!("{}: the session did not open: {why}", rig.leg),
+    }
+    let last = (installed.hits().iter())
+        .map(Hit::until)
+        .max()
+        .unwrap_or_default()
+        .max(rig.runtime.now());
+    guest.settle(last.saturating_add(Duration::from_secs(1)));
+    guest.close();
+    Run {
+        leg: rig.leg.clone(),
+        stream: stream.name,
+        schedule,
+        hits: installed.hits(),
+        record: guest.record,
+        frames: outcomes,
+        written_after_rels: guest.written_after_rels,
+    }
+}
+
+/// The seeds a seeded test plays: `RVG_VIDEO_SEED`'s alone where it is set (a failure's replay),
+/// else `default`.
+pub(super) fn seeds(default: &[u64]) -> Vec<u64> {
+    match std::env::var("RVG_VIDEO_SEED") {
+        Ok(seed) => vec![seed.trim().parse().expect("RVG_VIDEO_SEED is a number")],
+        Err(_) => default.to_vec(),
+    }
+}
+
+impl Run {
+    /// Seconds from the run's start to `at`.
+    fn secs(&self, at: MonoTime) -> f64 {
+        at.saturating_duration_since(self.record.start)
+            .as_secs_f64()
+    }
+
+    /// What the run broke of what it must keep (module doc): none where it kept it all.
+    pub(super) fn faults(&self) -> Vec<String> {
+        let mut faults = Vec::new();
+        for frame in &self.frames {
+            let n = frame.frame;
+            if frame.reply.is_none() {
+                faults.push(format!(
+                    "frame {n}: no reply within {MESSAGE_BOUND:?} of real time, or the run's \
+                     {RUN_BOUND:?}"
+                ));
+            }
+            if let Verdict::Differs { got, want, stale } = &frame.verdict {
+                faults.push(format!(
+                    "frame {n}: emitted noErr, its picture {got} where the stream's is {want}{}",
+                    if *stale {
+                        " (the surface as the guest left it)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            let (Some((lend, _)), Some(rels)) = (frame.lent, frame.rels) else {
+                continue;
+            };
+            // The frame's own writes: those its decode asked for, from its `dfrm` to its reply.
+            let own = self.hits.get(frame.hits.clone()).unwrap_or_default();
+            for hit in own {
+                if hit.point == Point::WriteWait && rels < hit.until() {
+                    faults.push(format!(
+                        "frame {n}: surface {lend} went back (rels) at {:.3} s, while the \
+                         hardware's write into it begun at {:.3} s was not done until {:.3} s",
+                        self.secs(rels),
+                        self.secs(hit.at),
+                        self.secs(hit.until())
+                    ));
+                }
+            }
+        }
+        for &(lend, at) in &self.written_after_rels {
+            faults.push(format!(
+                "surface {lend}: written after it went back to the guest (found at {:.3} s)",
+                self.secs(at)
+            ));
+        }
+        faults
+    }
+
+    /// The run as text: the leg, the stream, the schedule (with the line that replays a seed's),
+    /// each message, each point reached and each frame's verdict.
+    pub(super) fn report(&self) -> String {
+        let mut text = String::new();
+        let _ = writeln!(text, "leg: {}; stream: {}", self.leg, self.stream);
+        let _ = writeln!(text, "schedule: {}", self.schedule);
+        if let Some(seed) = self.schedule.seed() {
+            let _ = writeln!(text, "replay: RVG_VIDEO_SEED={seed}");
+        }
+        let _ = writeln!(text, "messages:");
+        for e in &self.record.entries {
+            let way = match e.way {
+                Way::ToHost => "guest->host",
+                Way::ToGuest => "host->guest",
+            };
+            let _ = write!(text, "  {:>9.4} s  {way}  {}", self.secs(e.at), e.kind);
+            if e.reply_id != 0 {
+                let _ = write!(text, " #{}", e.reply_id);
+            }
+            if let Some(frame) = e.frame {
+                let _ = write!(text, " frame {frame}");
+            }
+            if let Some(status) = e.status {
+                let _ = write!(text, " status {status}");
+            }
+            if let Some(buffer) = e.buffer {
+                let _ = write!(text, " buffer {:02x}..", buffer.0[0]);
+            }
+            if !e.surfaces.is_empty() {
+                let _ = write!(text, " surfaces {:?}", e.surfaces);
+            }
+            let _ = writeln!(text);
+        }
+        let _ = writeln!(text, "points:");
+        for hit in &self.hits {
+            let _ = writeln!(
+                text,
+                "  {:>9.4} s  {}#{} delay {:?}",
+                self.secs(hit.at),
+                hit.point.name(),
+                hit.call,
+                hit.delay
+            );
+        }
+        let _ = writeln!(text, "pictures:");
+        for frame in &self.frames {
+            let _ = writeln!(
+                text,
+                "  frame {}: {:?}, reply {:?}",
+                frame.frame, frame.verdict, frame.reply
+            );
+        }
+        text
+    }
+
+    /// Panics with the run's faults and its report where it has any.
+    pub(super) fn assert_kept(&self) {
+        let faults = self.faults();
+        if !faults.is_empty() {
+            panic!(
+                "{} fault(s):\n  {}\n{}",
+                faults.len(),
+                faults.join("\n  "),
+                self.report()
+            );
+        }
+    }
+
+    /// How many points of `point` were reached.
+    pub(super) fn reached(&self, point: Point) -> usize {
+        self.hits.iter().filter(|h| h.point == point).count()
+    }
+}

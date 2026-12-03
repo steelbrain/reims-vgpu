@@ -52,6 +52,7 @@ use std::time::Duration;
 pub(crate) use crate::core::device_wait::Unfinished;
 use crate::core::device_wait::{self, DEVICE_WAIT, Lingering};
 use crate::core::runtime::MonoTime;
+use crate::video_delay::Delay;
 
 use super::display::{Display, Error, check};
 use super::ffi::{self, encode as enc};
@@ -175,8 +176,23 @@ pub(crate) fn wait_for(
     deadline: MonoTime,
     what: &str,
 ) -> Result<(), Error> {
+    wait_for_delayed(display, work, deadline, what, Delay::none())
+}
+
+/// [`wait_for`], the work answered done only once `delay` has passed: a test's slow device
+/// ([`Point::WriteWait`](crate::video_delay::Point::WriteWait)); none in any other build.
+pub(crate) fn wait_for_delayed(
+    display: &Display,
+    work: Work,
+    deadline: MonoTime,
+    what: &str,
+    delay: Delay,
+) -> Result<(), Error> {
     let mut late = None;
     let answer = device_wait::poll_until(&**display.runtime(), deadline, || {
+        if delay.holds() {
+            return None;
+        }
         match work.ask(display, deadline) {
             Ok(answer) => answer,
             Err(error) => {
@@ -233,10 +249,23 @@ pub(crate) fn keep(
     works: Vec<Work>,
     holding: impl Send + 'static,
 ) {
+    keep_delayed(display, what, works, holding, Delay::none());
+}
+
+/// [`keep`], the works answered done only once `delay` has passed, as [`wait_for_delayed`]
+/// answers them.
+pub(crate) fn keep_delayed(
+    display: &Display,
+    what: impl Into<String>,
+    works: Vec<Work>,
+    holding: impl Send + 'static,
+    delay: Delay,
+) {
     let kept = Kept {
         _holding: holding,
         works,
         display: display.clone_ref(),
+        delay,
     };
     keep_work(display, what, Box::new(kept));
 }
@@ -256,10 +285,15 @@ struct Kept<T> {
     /// Those not yet answered done.
     works: Vec<Work>,
     display: Display,
+    /// Before which none is done ([`keep_delayed`]).
+    delay: Delay,
 }
 
 impl<T: Send> Unfinished for Kept<T> {
     fn finished(&mut self) -> bool {
+        if self.delay.holds() {
+            return false;
+        }
         while let Some(&work) = self.works.last() {
             if work.ask_now(&self.display) != Some(ffi::VA_STATUS_SUCCESS) {
                 return false;

@@ -128,6 +128,7 @@ use crate::nvidia::cuda::ffi::{CU_MEMORYTYPE_DEVICE, CU_MEMORYTYPE_HOST, CUDA_ME
 use crate::nvidia::cuda::{Gpu, Pinned, Stream};
 use crate::nvidia::error::Error;
 use crate::nvidia::wait::{self, Calls, Unfinished};
+use crate::video_delay::{self, Delay, Point};
 
 /// The call thread's name (ours).
 const CALL_THREAD_NAME: &str = "reims-vgpu-video.nvdec-calls";
@@ -1169,7 +1170,7 @@ impl Picture {
         // `with_mapped` has waited for the copies, or the memory is kept
         // with them where they are not done by its deadline (below).
         let mapped = unsafe {
-            self.with_mapped(crop, deadline, on_failed, |mapped| {
+            self.with_mapped(crop, (deadline, Delay::none()), on_failed, |mapped| {
                 let mut planes = Vec::with_capacity(mapped.rows.len());
                 let mut offset = 0;
                 for (&row_bytes, &rows) in mapped.row_bytes.iter().zip(&mapped.rows) {
@@ -1253,10 +1254,12 @@ impl Picture {
                 self.plane_count()
             ))));
         }
+        // A test's slow device ([`Point::WriteWait`]): none in any other build.
+        let delay = video_delay::at(Point::WriteWait);
         // SAFETY: the caller's destinations, registered with CUDA, which
         // `written` keeps, as the function's contract says.
         let mapped = unsafe {
-            self.with_mapped(crop, deadline, on_failed, |mapped| {
+            self.with_mapped(crop, (deadline, delay), on_failed, |mapped| {
                 let copies = Copies {
                     planes: mapped.planes(destinations),
                     pageable: false,
@@ -1303,7 +1306,7 @@ impl Picture {
     unsafe fn with_mapped<T>(
         &self,
         crop: Crop,
-        deadline: &wait::Deadline,
+        (deadline, delay): (&wait::Deadline, Delay),
         on_failed: OnFailed,
         plan: impl FnOnce(&Mapped) -> (Copies, T),
     ) -> Result<Result<T, Error>, Missed> {
@@ -1325,7 +1328,7 @@ impl Picture {
             }
         });
         let Some(status) = status else {
-            return Err(self.stalled(Waiting::Decode, None));
+            return Err(self.stalled(Waiting::Decode, None, Delay::none()));
         };
         if let Some(failed) = after_status(status?, on_failed)? {
             self.copied_failed.store(failed, Ordering::Release);
@@ -1363,7 +1366,8 @@ impl Picture {
                         "the decoder's call thread made no copy".to_owned(),
                     )),
                     Err(Unanswered::TimedOut) => {
-                        return Err(self.stalled(Waiting::Copies(copying), Some(frame.forget())));
+                        let mapped = Some(frame.forget());
+                        return Err(self.stalled(Waiting::Copies(copying), mapped, delay));
                     }
                 }
             }
@@ -1376,12 +1380,13 @@ impl Picture {
         // Whatever was queued, before a copy failed too, is waited for
         // before the frame is unmapped.
         let done = wait::poll(deadline, || match inner.stream().is_done() {
+            _ if delay.holds() => None,
             Ok(false) => None,
             Ok(true) => Some(Ok(())),
             Err(error) => Some(Err(error)),
         });
         let Some(done) = done else {
-            return Err(self.stalled(Waiting::Stream, Some(frame.forget())));
+            return Err(self.stalled(Waiting::Stream, Some(frame.forget()), delay));
         };
         let unmapped = frame.unmap();
         let copied = copied.and(done).map(|()| planned);
@@ -1392,13 +1397,14 @@ impl Picture {
     /// The picture's work, not done by its deadline: the decoder fails each
     /// later call at once, and what the work may still write is to be kept
     /// with it ([`UnfinishedPicture`]): the picture's surface, the decoder's
-    /// handle and the frame, where it is `mapped` at that address.
-    fn stalled(&self, waiting: Waiting, mapped: Option<c_ulonglong>) -> Missed {
+    /// handle and the frame, where it is `mapped` at that address; done no earlier than `delay`.
+    fn stalled(&self, waiting: Waiting, mapped: Option<c_ulonglong>, delay: Delay) -> Missed {
         self.inner.stall();
         Missed::Stalled(Box::new(UnfinishedPicture {
             kept: Vec::new(),
             mapped,
             waiting,
+            delay,
             index: self.index,
             _surface: Arc::clone(&self.hold),
             inner: Arc::clone(&self.inner),
@@ -1485,6 +1491,8 @@ pub(crate) struct UnfinishedPicture {
     /// Where the frame is mapped, for copies still queued.
     mapped: Option<c_ulonglong>,
     waiting: Waiting,
+    /// Before which the work is not done: a test's slow device ([`Point::WriteWait`]).
+    delay: Delay,
     index: c_int,
     /// The picture's surface, which no new picture takes meanwhile.
     _surface: Arc<SurfaceHold>,
@@ -1522,6 +1530,9 @@ impl Unfinished for UnfinishedPicture {
     /// touched; never while an answer is an error, which says nothing of
     /// the GPU's writes.
     fn finished(&mut self) -> bool {
+        if self.delay.holds() {
+            return false;
+        }
         if let Waiting::Copies(copying) = &self.waiting {
             if !wait::returned(copying) {
                 return false;

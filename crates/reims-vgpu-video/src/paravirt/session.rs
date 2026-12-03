@@ -32,6 +32,7 @@ use crate::core::runtime::{self, Answer, Answerer, MonoTime, Runtime, Unanswered
 use crate::core::sync::Mutex;
 use crate::paravirt::message::{GuestUuid, MessageFlags, MessageHeader, MessageWriter};
 use crate::paravirt::status::{self, OsStatus};
+use crate::video_delay::{self, Point};
 
 /// A guest surface a message lent the host, as the device resolved it: held by the host until it
 /// lets go of it with a `rels` of [`LentSurface::id`].
@@ -150,6 +151,7 @@ impl Shared {
         if surfaces.is_empty() {
             return;
         }
+        video_delay::at(Point::Rels).wait();
         for surface in surfaces {
             surface.letting_go();
         }

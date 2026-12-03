@@ -10,6 +10,12 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The test-only delays at named points of the arms and the sessions (`video_delay`), and the
+# paravirtual protocol's key names (`paravirt::names`), for the host-only harness of reims-vgpu's
+# tests, whose `testkit` feature turns this on. Without it the delays are empty inline functions.
+testkit = []
+
 [dependencies]
 thiserror = "2"
 log = { version = "0.4", features = ["kv"] }

@@ -13,8 +13,9 @@ default = ["macos-sdl"]
 # in place of AppKit's. Without it the macOS library has no SDL, and its windows are AppKit's.
 # Linux's and Windows's window is SDL3's whatever this says.
 macos-sdl = ["reims-vgpu-window/macos-sdl"]
-# Tests: the core objects behind the public handles (`core()`), and core's testkit.
-testkit = ["reims-vgpu-vulkan/testkit"]
+# Tests: the core objects behind the public handles (`core()`), core's testkit, and the video
+# crate's, the delays the host-only harness schedules (`graphics::video_harness`).
+testkit = ["reims-vgpu-vulkan/testkit", "reims-vgpu-video/testkit"]
 # Kept for the builds that name it (`--features vulkan`): the Vulkan platform is the library's only
 # one, everywhere, so the feature changes nothing.
 vulkan = []
@@ -61,6 +62,8 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 reims-vgpu-vulkan = { workspace = true, features = ["testkit"] }
+# The host-only video harness's frame hashes (`graphics::video_harness`).
+reims-vgpu-video-conformance = { path = "../reims-vgpu-video/conformance" }
 # A test's window, which makes the Vulkan surfaces asked of it (`graphics::rt_window`'s tests).
 ash.workspace = true
 # The tests' host calls: on Linux the guest's RAM as a host maps it (`platform::tests`), whether a

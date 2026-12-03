@@ -207,6 +207,8 @@ mod trip;
 #[cfg(any(target_os = "linux", windows))]
 mod vaapi;
 mod video_choice;
+#[cfg(test)]
+mod video_harness;
 mod video_host;
 #[cfg(target_os = "macos")]
 mod videotoolbox;
