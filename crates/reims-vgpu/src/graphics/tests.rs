@@ -12042,6 +12042,22 @@ fn surface_device_extended(
     reims_vgpu_vulkan::core::testkit::GuestRam,
     u64,
 ) {
+    surface_device_taking_ext(pages, features, imports, |_| ext)
+}
+
+/// [`surface_device_importing`], its driver writing `take` of the feature bits 64 to 95 that
+/// `FEATURES_EXT` offers into `DRIVER_FEATURES_EXT` too, as the kexts do.
+fn surface_device_taking_ext(
+    pages: u64,
+    features: u64,
+    imports: Option<crate::platform::ViewImports<FakePlatform>>,
+    take: impl FnOnce(u32) -> u32,
+) -> (
+    GraphicsDevice<FakePlatform>,
+    Arc<FakePlatform>,
+    reims_vgpu_vulkan::core::testkit::GuestRam,
+    u64,
+) {
     let platform = Arc::new(FakePlatform::new());
     if let Some(imports) = imports {
         crate::platform::fake_view_imports(&platform, imports);
@@ -12072,7 +12088,8 @@ fn surface_device_extended(
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
     device.mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (features >> 32) as u32);
     device.mmio_write(RGFX_REG_DRIVER_FEATURES_LO.into(), features as u32);
-    device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), ext);
+    let offered = device.mmio_read(RGFX_REG_FEATURES_EXT.into());
+    device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), take(offered));
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     (device, platform, ram, page)
 }
@@ -12273,89 +12290,137 @@ fn buffer_over_pages(obj_id: u64, length: u64) -> Vec<u8> {
 /// answered, nor is any where the driver did not take the hold
 #[test]
 fn a_texture_over_a_pages_buffer_is_answered_where_the_driver_took_the_hold() {
-    use crate::graphics::decode::CREATES_ANSWERED;
-    let counted = |code: &str| {
-        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-            .find(|&(c, _)| c == code)
-            .map_or(0, |(_, n)| n)
-    };
     for hold in [true, false] {
         let ext = if hold {
             RGFX_FEATURE_EXT_SURFACE_HOLD
         } else {
             0
         };
-        let (device, _platform, _ram, page) = surface_device_extended(8, 0, None, ext);
-        assert_eq!(
-            device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into()),
-            ext,
-            "offered and taken"
-        );
-        let mut guest = Guest::new(&device);
-        guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
-        guest.send(&device, resource_id_chunk(1, 0));
-        let mut pages = surface_pages(&device, page, &[(5, 2), (1, 1)]);
-        pages.extend_from_slice(
-            RgfxSurfacePagesCache {
-                flags: RGFX_SURFACE_PAGES_PRIVATE,
-                reserved_04: 0,
-            }
-            .as_bytes(),
-        );
-        guest.send(&device, pages);
-        let pages_seqno = guest.seqno;
-        let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
-        assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
-        device.control.decoder().surface_worker().flush();
-        guest.send(&device, buffer_over_pages(obj(1, 11), 3 * page));
-        let was = counted(CREATES_ANSWERED);
-
-        let (create, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
-        let desc = RgfxTextureDescriptor {
-            width: 16,
-            height: 16,
-            ..create.desc
-        };
-        let mut over =
-            RgfxTextureFromBuffer::read_from_bytes(&texture_from_buffer(obj(1, 12), 1, obj(1, 11)))
-                .unwrap();
-        over.desc = desc;
-        guest.send(&device, over.as_bytes().to_vec());
-        let made = guest.seqno;
-        let linear = RgfxLinearTextureFromBuffer {
-            header: RgfxMsgHeader {
-                r#type: RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
-                size: 0,
-                seqno: 0,
-            },
-            obj_id: obj(1, 13),
-            resource_id: 2,
-            buffer_obj_id: obj(1, 11),
-            offset: 0,
-            bytes_per_row: 256,
-            bytes_per_image: 0x1000,
-            desc,
-        };
-        guest.send(&device, linear.as_bytes().to_vec());
-        let linear_made = guest.seqno;
-        if hold {
-            for seqno in [made, linear_made] {
-                let answer = complete_of(&guest.event().expect("the create's answer"));
-                assert_eq!(answer, (seqno, RGFX_STATUS_OK));
-            }
-            assert_eq!(counted(CREATES_ANSWERED) - was, 2);
-        }
-        // A buffer of the device's own, and a texture over it: no answer.
-        guest.send(&device, buffer_create(obj(1, 14)));
-        let mut plain =
-            RgfxTextureFromBuffer::read_from_bytes(&texture_from_buffer(obj(1, 15), 3, obj(1, 14)))
-                .unwrap();
-        plain.desc = desc;
-        guest.send(&device, plain.as_bytes().to_vec());
-        assert!(guest.quiet_for(50), "nothing more answered (hold {hold})");
-        assert!(objects_become(&device, 5), "every object made");
-        assert_eq!(counted(CREATES_ANSWERED) - was, if hold { 2 } else { 0 });
+        let (offered, taken) = creates_over_pages_after_take(|_| ext, hold);
+        assert_ne!(offered & RGFX_FEATURE_EXT_SURFACE_HOLD, 0, "offered");
+        assert_eq!(taken, ext, "taken");
     }
+}
+
+/// A stale install's pair (a): a kext from before the hold word left the block's header, which
+/// takes `FEATURES_EXT` bit 1 where it is offered, on this host, which offers the hold at bit 2
+/// alone. Such a kext takes nothing of this host's offer, and a write of bit 1 takes nothing
+/// either: the kext reads back no bit 1, so it waits on no hold word and its own word answers no
+/// create (it takes the hold, and the answered creates with it, only where it reads bit 1 back);
+/// and the host takes no hold, so it makes no image in place by a copy over a cached surface's
+/// pages and answers no create over pages. Both halves are off, as before the hold existed, never
+/// one alone
+#[test]
+fn an_older_kext_on_this_host_takes_no_hold_and_gets_no_answered_create() {
+    const OLDER_HOLD: u32 = 1 << 1;
+    // The older kext's take, bit 1 of what is offered; and bit 1 written whatever is offered,
+    // with the names, the one other bit that kext knows.
+    let takes: [fn(u32) -> u32; 2] = [
+        |offered| offered & OLDER_HOLD,
+        |_| OLDER_HOLD | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
+    ];
+    for take in takes {
+        let (offered, taken) = creates_over_pages_after_take(take, false);
+        assert_eq!(
+            offered & (OLDER_HOLD | RGFX_FEATURE_EXT_SURFACE_HOLD),
+            RGFX_FEATURE_EXT_SURFACE_HOLD,
+            "this host offers the hold at bit 2 alone"
+        );
+        assert_eq!(
+            taken & OLDER_HOLD,
+            0,
+            "(a) the older kext reads back no bit 1: it takes no hold and answers no create"
+        );
+        assert_eq!(taken, 0, "(a) nothing taken");
+    }
+}
+
+/// Starts a device whose driver writes `take` of what `FEATURES_EXT` offers into
+/// `DRIVER_FEATURES_EXT`, as the kexts do, checks that the host took the hold where `hold` says,
+/// then makes a `TEXTURE_FROM_BUFFER` and a `LINEAR_TEXTURE_FROM_BUFFER` over a buffer a
+/// `BUFFER_OVER_PAGES` made and a `TEXTURE_FROM_BUFFER` over a buffer of the device's own, and
+/// checks that the host answered the first two, each `OK` and counted, where it took the hold, and
+/// nothing else: `FEATURES_EXT`, and `DRIVER_FEATURES_EXT` as the driver reads it back.
+fn creates_over_pages_after_take(take: impl FnOnce(u32) -> u32, hold: bool) -> (u32, u32) {
+    use crate::graphics::decode::CREATES_ANSWERED;
+    let counted = |code: &str| {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let (device, _platform, _ram, page) = surface_device_taking_ext(8, 0, None, take);
+    let offered = device.mmio_read(RGFX_REG_FEATURES_EXT.into());
+    let taken = device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into());
+    assert_eq!(
+        device.control.decoder().surface_hold_taken(),
+        hold,
+        "the host took the hold (or none) as the driver started"
+    );
+    let mut guest = Guest::new(&device);
+    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    guest.send(&device, resource_id_chunk(1, 0));
+    let mut pages = surface_pages(&device, page, &[(5, 2), (1, 1)]);
+    pages.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_PRIVATE,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    guest.send(&device, pages);
+    let pages_seqno = guest.seqno;
+    let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
+    assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
+    device.control.decoder().surface_worker().flush();
+    guest.send(&device, buffer_over_pages(obj(1, 11), 3 * page));
+    let was = counted(CREATES_ANSWERED);
+
+    let (create, _) = RgfxTextureCreate::read_from_prefix(&texture_create(0, 0)).unwrap();
+    let desc = RgfxTextureDescriptor {
+        width: 16,
+        height: 16,
+        ..create.desc
+    };
+    let mut over =
+        RgfxTextureFromBuffer::read_from_bytes(&texture_from_buffer(obj(1, 12), 1, obj(1, 11)))
+            .unwrap();
+    over.desc = desc;
+    guest.send(&device, over.as_bytes().to_vec());
+    let made = guest.seqno;
+    let linear = RgfxLinearTextureFromBuffer {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
+            size: 0,
+            seqno: 0,
+        },
+        obj_id: obj(1, 13),
+        resource_id: 2,
+        buffer_obj_id: obj(1, 11),
+        offset: 0,
+        bytes_per_row: 256,
+        bytes_per_image: 0x1000,
+        desc,
+    };
+    guest.send(&device, linear.as_bytes().to_vec());
+    let linear_made = guest.seqno;
+    if hold {
+        for seqno in [made, linear_made] {
+            let answer = complete_of(&guest.event().expect("the create's answer"));
+            assert_eq!(answer, (seqno, RGFX_STATUS_OK));
+        }
+        assert_eq!(counted(CREATES_ANSWERED) - was, 2);
+    }
+    // A buffer of the device's own, and a texture over it: no answer.
+    guest.send(&device, buffer_create(obj(1, 14)));
+    let mut plain =
+        RgfxTextureFromBuffer::read_from_bytes(&texture_from_buffer(obj(1, 15), 3, obj(1, 14)))
+            .unwrap();
+    plain.desc = desc;
+    guest.send(&device, plain.as_bytes().to_vec());
+    assert!(guest.quiet_for(50), "nothing more answered (hold {hold})");
+    assert!(objects_become(&device, 5), "every object made");
+    assert_eq!(counted(CREATES_ANSWERED) - was, if hold { 2 } else { 0 });
+    (offered, taken)
 }
 
 /// Two `BUFFER_OVER_PAGES` over one pages block, as the guest sends for two no-copy buffers over

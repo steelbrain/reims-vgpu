@@ -167,6 +167,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.set_hold(taken);
     }
 
+    /// Whether the guest's driver took `SURFACE_HOLD` ([`Self::set_surface_hold`]).
+    #[cfg(test)]
+    pub(crate) fn surface_hold_taken(&self) -> bool {
+        self.surface_caches.hold_taken()
+    }
+
     /// Wakes the guest's CPU locks waiting on a cached surface's hold word through `wake`, given
     /// the block's region offset, once a make lowers it (`surface_cache::shapes`, "The hold"):
     /// set once, as the device is made.

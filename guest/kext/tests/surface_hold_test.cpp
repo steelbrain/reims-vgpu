@@ -1,14 +1,15 @@
 // The native test of RgfxSurfaceHold.hpp: the kext takes SURFACE_HOLD (bit 2) alone of
-// FEATURES_EXT, never bit 1, the hold with its word in the block's header; says so in its own
-// word; admits the answered flag only for a texture over a buffer where it took the hold; posts
-// such a create as an ask its context's close waits for. The hold word lies in the block's own
-// part, past every byte the kext maps into a holder's window and before the runs, where the host
-// finds it: no user client can store into it. A lock on a raised hold word marks it waited and
-// waits until the host lowers it, however long that takes, as a host thread does here around a span of its own, and ends its wait with the
-// word still raised where the device stops or the thread is aborted; and a lock whose surface
-// takes a new block while it waits moves its generation in the new block's header before it waits
-// on that block's word. Built for the x86-64 kext's values and, as surface_hold_arm64_test, for
-// the arm64e kext's 16 KiB windows.
+// FEATURES_EXT, never bit 1, the hold with its word in the block's header, so on a host that
+// offers bit 1 it takes no hold and answers no create, both halves off; says so in its own word;
+// admits the answered flag only for a texture over a buffer where it took the hold; posts such a
+// create as an ask its context's close waits for. The hold word lies in the block's own part,
+// past every byte the kext maps into a holder's window and before the runs, where the host finds
+// it: no user client can store into it. A lock on a raised hold word marks it waited and waits
+// until the host lowers it, however long that takes, as a host thread does here around a span of
+// its own, and ends its wait with the word still raised where the device stops or the thread is
+// aborted; and a lock whose surface takes a new block while it waits moves its generation in the
+// new block's header before it waits on that block's word. Built for the x86-64 kext's values
+// and, as surface_hold_arm64_test, for the arm64e kext's 16 KiB windows.
 #include "RgfxBlockZero.hpp"
 #include "RgfxSurfaceBlocks.hpp"
 #include "RgfxSurfaceHold.hpp"
@@ -35,13 +36,40 @@ int main()
 	// The take: SURFACE_HOLD alone, as offered, on bit 2; bit 1, the hold with its word in the
 	// block's header that an older host offers, never.
 	check(RGFX_FEATURE_EXT_SURFACE_HOLD == (1u << 2), "the hold is bit 2");
+
+	// A stale install's pair (b): this kext on a host from before the hold word left the block's
+	// header. That host offers the hold at bit 1, beside the names, takes bit 1 alone of a write,
+	// and reads back what it took. The kext writes nothing of that offer, so the host takes no
+	// hold, makes no image in place by a copy and answers no create; and the kext reads back no
+	// SURFACE_HOLD, its flag (DRIVER_FEATURES_EXT & SURFACE_HOLD, as RgfxAccelerator::surfaceHold
+	// reads it, which also gates the lock's wait on a word), so its own word answers no create and
+	// it admits no answered Submit. Both halves are off, as before the hold existed, never one
+	// alone: even a host that read back bit 1 would turn neither on.
+	{
+		const uint32_t olderHold = 1u << 1;
+		const uint32_t offered = olderHold | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES;
+		const uint32_t written = rgfxDriverFeaturesExt(offered);
+		check(written == 0, "(b) this kext on an older host writes nothing: the host takes no hold");
+		const uint32_t readBack = written & offered & olderHold;
+		const bool hold = (readBack & RGFX_FEATURE_EXT_SURFACE_HOLD) != 0;
+		check(!hold, "(b) the kext reads back no hold");
+		check((rgfxHoldKextWord(kRgfxKextFeatureAnsweredCreates, readBack) &
+		       kRgfxKextFeatureAnsweredCreates) == 0,
+		      "(b) creates not answered: the kext's word says none");
+		check(!rgfxSubmitAnsweredAdmitted(RGFX_CMD_TEXTURE_FROM_BUFFER, hold) &&
+		          !rgfxSubmitAnsweredAdmitted(RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, hold),
+		      "(b) creates not answered: no answered Submit admitted");
+		check((olderHold & RGFX_FEATURE_EXT_SURFACE_HOLD) == 0 &&
+		          (rgfxHoldKextWord(kRgfxKextFeatureAnsweredCreates, olderHold) &
+		           kRgfxKextFeatureAnsweredCreates) == 0,
+		      "(b) bit 1 read back turns on neither half");
+	}
+
 	check(rgfxDriverFeaturesExt(0) == 0, "nothing offered, nothing taken");
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES) ==
 	          RGFX_FEATURE_EXT_SURFACE_HOLD,
 	      "the hold alone of the offer: the names are used with no take");
 	check(rgfxDriverFeaturesExt(~0u) == RGFX_FEATURE_EXT_SURFACE_HOLD, "no unknown bit taken");
-	check(rgfxDriverFeaturesExt((1u << 1) | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES) == 0,
-	      "an older host's hold, its word in the header: not taken");
 
 	// Where the hold word lies: past every byte of the block a holder's window maps (the span the
 	// kext maps in, and zeroes, for each holder: rgfxWindowSpanLength, rgfxSurfaceZeroSpan) and
