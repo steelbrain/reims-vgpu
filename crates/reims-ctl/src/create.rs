@@ -209,9 +209,7 @@ pub fn create_with(
     }
     let dir = spec.dir.clone().unwrap_or_else(|| default_dir(&spec.name));
     // Checked here, before a download, and again as the directory is taken, after it (claim).
-    if dir.exists() && std::fs::read_dir(&dir)?.next().is_some() {
-        return Err(not_empty(&dir));
-    }
+    check_free(&dir)?;
     // What was given is checked before the slow steps: a download, a disk's copy.
     if let Some(DiskSource::Existing { path, .. }) = &spec.disk
         && !path.is_file()
@@ -252,39 +250,39 @@ pub fn create_with(
         spec.installer = Some(i.image);
         macos = Some(i.version);
     }
-    let made = claim(&dir)?;
+    let taken = claim(&dir, progress)?;
     let result = make_q35(&spec, graphics, &dir, macos.as_deref(), progress);
-    finish(&spec.name, &dir, made, result, progress)
+    finish(&spec.name, &dir, taken, result, progress)
 }
 
 /// Saves and registers the VM made in `dir`, or, where making it failed, removes what was made:
-/// `dir` itself where the create made it, else everything in it.
+/// `dir` itself where the create made it, else everything in it. The marker goes last, while
+/// the claim still holds it, so no other create takes the directory for a leftover meanwhile.
 fn finish(
     name: &str,
     dir: &Path,
-    made: bool,
+    taken: Claim,
     result: Result<Vm>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Vm> {
     let vm = match result {
         Ok(vm) => vm,
         Err(e) => {
+            let _ = empty(dir, Some(CREATING.as_ref()));
+            let _ = std::fs::remove_file(dir.join(CREATING));
+            let made = taken.made;
+            drop(taken);
             if made {
-                let _ = std::fs::remove_dir_all(dir);
-            } else if let Ok(rd) = std::fs::read_dir(dir) {
-                for e in rd.flatten() {
-                    let _ = if e.path().is_dir() {
-                        std::fs::remove_dir_all(e.path())
-                    } else {
-                        std::fs::remove_file(e.path())
-                    };
-                }
+                let _ = std::fs::remove_dir(dir);
             }
             return Err(e);
         }
     };
+    // Where the save fails, the claim ends with its marker left: the next create takes what
+    // this one made for a leftover.
     vm.save()?;
     let _ = std::fs::remove_file(dir.join(CREATING));
+    drop(taken);
     // Read again: VMs may have come and gone while this one was made, over a download.
     let mut reg = Registry::load()?;
     reg.add(name, dir)?;
@@ -323,9 +321,7 @@ fn create_vmapple(
         bail!("an arm64 VM runs on reims-vgpu's own device, with no choice of graphics");
     }
     let dir = spec.dir.clone().unwrap_or_else(|| default_dir(&spec.name));
-    if dir.exists() && std::fs::read_dir(&dir)?.next().is_some() {
-        return Err(not_empty(&dir));
-    }
+    check_free(&dir)?;
     // The IPSW, downloaded first where it isn't here: a download that stops leaves its part
     // for the next, and no VM.
     // The space a restore writes is checked by the restore, before it writes anything.
@@ -350,7 +346,7 @@ fn create_vmapple(
                 })?
         }
     };
-    let made = claim(&dir)?;
+    let taken = claim(&dir, progress)?;
     let result =
         make_vmapple(&spec, &ipsw, size_mib, &dir, progress, restorer, cancel).map_err(|e| {
             let kept = keep_restore_log(&dir, &spec.name);
@@ -369,7 +365,7 @@ fn create_vmapple(
                 None => e,
             }
         });
-    finish(&spec.name, &dir, made, result, progress)
+    finish(&spec.name, &dir, taken, result, progress)
 }
 
 /// Moves the log of the failed restore in `dir`, which goes, into the restore logs' directory
@@ -453,8 +449,68 @@ fn first_boot(dir: &Path, progress: &mut dyn FnMut(&str)) {
     ));
 }
 
-/// Marks a directory a VM is being made in, until its vm.toml is written.
+/// Marks a directory a VM is being made in, until its vm.toml is written. The create holds a
+/// lock on it while it runs ([`Claim`]), so a marker no create holds is what an interrupted
+/// create left: one ended by Ctrl-C, the interface's quit or a kill, before its [`finish`].
 const CREATING: &str = ".reims-ctl-creating";
+
+/// A directory taken for a VM being made ([`claim`]).
+#[derive(Debug)]
+struct Claim {
+    /// Whether the claim made the directory, which a failed create then removes whole.
+    made: bool,
+    /// The marker, locked while the claim lives: the OS lets go of the lock as the process
+    /// ends, however it ends (flock on Unix, LockFileEx on Windows, on a descriptor or handle no
+    /// child inherits).
+    _marker: std::fs::File,
+}
+
+/// The marker of what an interrupted create left in `dir`, locked: `None` where `dir` holds no
+/// marker, or a running create holds it, or the marker cannot be opened (on Windows, one that
+/// a finished create removed while its handle stays open), or the filesystem takes no lock.
+fn left_by_interrupted(dir: &Path) -> Option<std::fs::File> {
+    let marker = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join(CREATING))
+        .ok()?;
+    marker.try_lock().ok()?;
+    Some(marker)
+}
+
+/// Refuses `dir` for a new VM where it holds anything but what an interrupted create left,
+/// which [`claim`] removes.
+fn check_free(dir: &Path) -> Result<()> {
+    if !dir.exists()
+        || std::fs::read_dir(dir)?.next().is_none()
+        || left_by_interrupted(dir).is_some()
+    {
+        return Ok(());
+    }
+    Err(not_empty(dir))
+}
+
+/// Removes everything in `dir` but the entry named `keep`: each entry it can, then the first
+/// error, if any.
+fn empty(dir: &Path, keep: Option<&std::ffi::OsStr>) -> std::io::Result<()> {
+    let mut first = Ok(());
+    for e in std::fs::read_dir(dir)? {
+        let removed = e.and_then(|e| {
+            if keep == Some(e.file_name().as_os_str()) {
+                return Ok(());
+            }
+            if e.file_type()?.is_dir() {
+                std::fs::remove_dir_all(e.path())
+            } else {
+                std::fs::remove_file(e.path())
+            }
+        });
+        if first.is_ok() {
+            first = removed;
+        }
+    }
+    first
+}
 
 fn not_empty(dir: &Path) -> anyhow::Error {
     anyhow::anyhow!(
@@ -465,20 +521,47 @@ fn not_empty(dir: &Path) -> anyhow::Error {
 
 /// Takes `dir` for a VM being made: makes it, or takes it as it is where it is empty, and marks
 /// it, so that another create into it finds it taken, though its own check came before this
-/// one's download. Returns whether it was made, which a failed create removes whole.
-fn claim(dir: &Path) -> Result<bool> {
+/// one's download. A directory an interrupted create left is emptied and taken: everything in
+/// it is that create's, as a claim takes only a new or empty directory. Its downloads are not
+/// in it but in the installers' directory, where the next create's download carries on.
+fn claim(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Claim> {
     let made = !dir.exists();
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     if std::fs::read_dir(dir)?.next().is_some() {
-        return Err(not_empty(dir));
+        let Some(marker) = left_by_interrupted(dir) else {
+            return Err(not_empty(dir));
+        };
+        progress(&format!(
+            "removing what an interrupted create left in {}",
+            paths::tilde(dir)
+        ));
+        let what = format!(
+            "remove what an interrupted create left in {}",
+            dir.display()
+        );
+        empty(dir, Some(CREATING.as_ref())).context(what)?;
+        return Ok(Claim {
+            made: false,
+            _marker: marker,
+        });
     }
-    // Of two creates that both found it empty, the second finds the first's mark.
-    std::fs::OpenOptions::new()
+    // Of two creates that both found it empty, the second finds the first's mark, or, where it
+    // took the mark for a leftover before the first locked it, the first finds it locked.
+    let marker = std::fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .open(dir.join(CREATING))
         .map_err(|_| not_empty(dir))?;
-    Ok(made)
+    // A filesystem that takes no lock leaves the marker unlocked, and a later create finds the
+    // directory taken.
+    if let Err(std::fs::TryLockError::WouldBlock) = marker.try_lock() {
+        return Err(not_empty(dir));
+    }
+    Ok(Claim {
+        made,
+        _marker: marker,
+    })
 }
 
 fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageFormat) -> VmConfig {
@@ -1322,16 +1405,92 @@ mod tests {
         assert!(Registry::load().unwrap().find("a").is_none());
     }
 
-    /// Of two creates into one directory, the one that takes it second finds it taken.
+    /// Of two creates into one directory, the one that takes it second finds it taken while the
+    /// first runs, and leaves its files be; once the first has ended before its finish, what it
+    /// left is emptied and taken. A directory holding files and no marker is never taken.
     #[test]
     fn a_directory_is_claimed_once() {
         let d = std::env::temp_dir().join(format!("reims-ctl-claim-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        assert!(claim(&d).unwrap());
-        assert!(claim(&d).is_err());
+        let first = claim(&d, &mut |_| {}).unwrap();
+        assert!(first.made);
+        std::fs::write(d.join("disk.qcow2"), b"made").unwrap();
+        assert!(check_free(&d).is_err());
+        let e = format!("{:#}", claim(&d, &mut |_| {}).unwrap_err());
+        assert!(e.contains("is not empty"), "{e}");
+        assert_eq!(std::fs::read(d.join("disk.qcow2")).unwrap(), b"made");
+        // The first create is interrupted: its claim ends with no finish.
+        drop(first);
+        assert!(check_free(&d).is_ok());
+        let mut said = Vec::new();
+        let second = claim(&d, &mut |p| said.push(p.to_string())).unwrap();
+        assert!(!second.made);
+        assert!(!d.join("disk.qcow2").exists());
+        assert!(d.join(CREATING).exists());
+        let removing = "removing what an interrupted create left in";
+        assert!(said.iter().any(|p| p.starts_with(removing)), "{said:?}");
+        drop(second);
         std::fs::remove_file(d.join(CREATING)).unwrap();
-        assert!(!claim(&d).unwrap());
+        std::fs::write(d.join("theirs"), b"").unwrap();
+        assert!(check_free(&d).is_err());
+        assert!(claim(&d, &mut |_| {}).is_err());
+        assert!(d.join("theirs").exists());
+        std::fs::remove_file(d.join("theirs")).unwrap();
+        assert!(!claim(&d, &mut |_| {}).unwrap().made);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A create ended after it took its directory (Ctrl-C, the interface's quit) leaves it
+    /// marked. The next create of the VM is not refused for it: it carries on the download,
+    /// whose part is in the installers' directory, and removes what the first one left.
+    #[test]
+    fn an_interrupted_create_s_leftover_costs_the_next_neither_its_name_nor_its_download() {
+        use crate::host::{Arch, Os};
+        let env = crate::testenv::Env::new("create-leftover");
+        let dir = default_dir("t");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(CREATING), b"").unwrap();
+        std::fs::write(dir.join("disk.qcow2"), b"left").unwrap();
+        std::fs::write(dir.join("installer.img.part"), b"left").unwrap();
+        // The part of its download, where reims-util keeps it, and reims-util's download, which
+        // carries on from it.
+        let installers = paths::installers_dir();
+        std::fs::create_dir_all(&installers).unwrap();
+        let part = installers.join("InstallAssistant.pkg.part");
+        std::fs::write(&part, b"half").unwrap();
+        let carried = env.root.join("carried");
+        let done = r#"{"event":"done","result":{"title":"macOS Tahoe 26","image":"/x.dmg"}}"#;
+        let script = format!(
+            "#!/bin/sh\ntest -f '{part}' && touch '{carried}'\necho '{done}'\n",
+            part = part.display(),
+            carried = carried.display()
+        );
+        let util = crate::testenv::program(&env.root.join("reims-util"), &script);
+        env.set("REIMS_CTL_UTIL", &util);
+        // No QEMU, so the create fails at its disk, after it took the directory.
+        let qemu = env.root.join("none").join("qemu-system-x86_64");
+        env.set("REIMS_CTL_QEMU", &qemu);
+        let mut spec = Spec::new("t");
+        spec.profile = Some(Profile::Q35X86_64);
+        spec.disk = Some(DiskSource::New { size_mib: 1024 });
+        spec.macos = Some(Download {
+            version: "tahoe".into(),
+            offline: false,
+        });
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let mut said = Vec::new();
+        let r = create(spec, host, &mut |p| said.push(p.to_string()));
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.contains("is missing"), "{e}");
+        assert!(carried.exists(), "{said:?}");
+        assert_eq!(std::fs::read(&part).unwrap(), b"half");
+        let removing = "removing what an interrupted create left in";
+        assert!(said.iter().any(|p| p.starts_with(removing)), "{said:?}");
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        assert!(Registry::load().unwrap().find("t").is_none());
     }
 
     /// What a test's restore does: write files into the VM's directory, then succeed with an

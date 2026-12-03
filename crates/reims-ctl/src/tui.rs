@@ -93,8 +93,8 @@ fn stop_restores() {
     crate::restore::cancel();
     if !crate::restore::wait_stopped(Duration::from_secs(120)) {
         eprintln!(
-            "warning: a restore did not stop within 2 minutes: its VM's directory may be left; \
-             delete it before you create the VM again"
+            "warning: a restore did not stop within 2 minutes: its VM's directory may be left, \
+             which the next create of the VM removes"
         );
     }
 }
