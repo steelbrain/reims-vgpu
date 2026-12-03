@@ -63,6 +63,31 @@ constexpr uint64_t kRgfxMaxTextureBufferWidth = uint64_t{1} << 28;
 
 NS_ASSUME_NONNULL_BEGIN
 
+#ifdef __cplusplus
+/// The kext's two calls a shared texture makes (RgfxUserClientABI.hpp's SharedTextureExport and
+/// SharedTextureImport), which the device makes over its connection where the kext offers them
+/// (kRgfxKextFeatureSharedTextures), and a test over a stand-in. `exportTexture` names the
+/// process's texture `texture` by its token, the IOSurface `surfaceId`; `importTexture` opens the
+/// texture the token `surfaceId` names as the process's new texture `texture` at resource id
+/// `resourceId`, its descriptor in `*desc`. Each answers the device's status (RGFX_STATUS_OK),
+/// or kRgfxShareNoStatus where the kext answered none.
+struct RgfxTextureShareLink {
+	uint32_t (*exportTexture)(void *context, uint64_t texture, uint32_t surfaceId);
+	uint32_t (*importTexture)(void *context, uint64_t texture, uint64_t resourceId,
+	                          uint32_t surfaceId, RgfxTextureDescriptor *desc);
+	void *context;
+};
+constexpr uint32_t kRgfxShareNoStatus = ~0u;
+
+/// The calls the device's shared textures take: `kext`, where the kext's word `kextFeatures`
+/// offers them (kRgfxKextFeatureSharedTextures, which the kext sets only where the device's
+/// FEATURES_EXT offers shared texture names); else null. A host that reads 0 there, one built
+/// before the register among them, so gets nil from newSharedTextureWithDescriptor:,
+/// newSharedTextureHandle and newSharedTextureWithHandle:, and none of their messages.
+const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatures,
+                                                              const RgfxTextureShareLink *kext);
+#endif
+
 @interface RgfxTexture : RgfxResource <MTLTexture>
 
 /// MTLTextureSPI's `swizzleKey`, which the system's GL renderer asks of every texture it samples
@@ -123,29 +148,6 @@ NS_ASSUME_NONNULL_BEGIN
                                                 slabs:(nullable RgfxSlabs *)slabs
                                                device:(nullable id<MTLDevice>)device
                                            serializer:(RgfxSerializer *)serializer;
-
-/// The kext's two calls a shared texture makes (RgfxUserClientABI.hpp's SharedTextureExport and
-/// SharedTextureImport), which the device makes over its connection where the kext offers them
-/// (kRgfxKextFeatureSharedTextures), and a test over a stand-in. `exportTexture` names the
-/// process's texture `texture` by its token, the IOSurface `surfaceId`; `importTexture` opens the
-/// texture the token `surfaceId` names as the process's new texture `texture` at resource id
-/// `resourceId`, its descriptor in `*desc`. Each answers the device's status (RGFX_STATUS_OK),
-/// or kRgfxShareNoStatus where the kext answered none.
-struct RgfxTextureShareLink {
-	uint32_t (*exportTexture)(void *context, uint64_t texture, uint32_t surfaceId);
-	uint32_t (*importTexture)(void *context, uint64_t texture, uint64_t resourceId,
-	                          uint32_t surfaceId, RgfxTextureDescriptor *desc);
-	void *context;
-};
-constexpr uint32_t kRgfxShareNoStatus = ~0u;
-
-/// The calls the device's shared textures take: `kext`, where the kext's word `kextFeatures`
-/// offers them (kRgfxKextFeatureSharedTextures, which the kext sets only where the device's
-/// FEATURES_EXT offers shared texture names); else null. A host that reads 0 there, one built
-/// before the register among them, so gets nil from newSharedTextureWithDescriptor:,
-/// newSharedTextureHandle and newSharedTextureWithHandle:, and none of their messages.
-const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatures,
-                                                              const RgfxTextureShareLink *kext);
 
 /// newSharedTextureWithDescriptor:'s texture of shape `descriptor`, which the caller has checked
 /// as the device's plain create checks one: Private, other processes open it from its handles

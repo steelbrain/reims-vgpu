@@ -1545,7 +1545,8 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	                                        serializer:serializer];
 	if (t != nil) {
 		t->_share = share;
-		t->_shareToken = static_cast<IOSurfaceRef>(CFRetain(token));
+		CFRetain(token);
+		t->_shareToken = token;
 		t->_shareNamed = YES;
 		t.label = handle.label;
 	}
