@@ -10,7 +10,8 @@
 //! that serializes to TOML and reads back as itself can be written this way.
 //!
 //! A file this build cannot edit so is never written over: the save is refused ([`Refused`]),
-//! and the file stays as it is.
+//! and the file stays as it is. So is one it cannot read: a save reads the file as it is with
+//! [`old_text`], which takes only a file that is not there for no file.
 
 use anyhow::Result;
 use serde::Serialize;
@@ -74,6 +75,63 @@ where
         }
         .into()
     })
+}
+
+/// The text of `file`, a record's, as it is now, for a save over it ([`text_over`]): `None` where
+/// there is no file. Refused ([`Refused`]) where there is one this build can't read: one that
+/// isn't UTF-8, or that a permission or an I/O error keeps from it. A save that took it for no
+/// file would write its own text over what the file holds.
+pub fn old_text(file: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Refused {
+            file: file.to_path_buf(),
+            why: format!("this reims-ctl can't read it ({e})"),
+        }
+        .into()),
+    }
+}
+
+/// Checks that `save`, a save of the record whose file is `file`, is refused ([`Refused`], naming
+/// `file`) where the file is there and this build can't read it, and leaves the file byte for
+/// byte as it was: one that isn't UTF-8, and on Unix one its mode keeps from the test's user,
+/// where the mode does (root reads it all the same).
+#[cfg(test)]
+pub(crate) fn assert_unreadable_refused(file: &Path, save: &dyn Fn() -> Result<()>) {
+    let refused = |what: &str| {
+        let e = save().expect_err(what);
+        let Some(x) = e.downcast_ref::<Refused>() else {
+            panic!("{what}: not refused: {e:#}");
+        };
+        assert_eq!(x.file, file, "{what}");
+        assert!(
+            x.why.starts_with("this reims-ctl can't read it ("),
+            "{what}: {x}"
+        );
+    };
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let not_utf8 = b"name = \"\xff\xfe\"\n";
+    std::fs::write(file, not_utf8).unwrap();
+    refused("not UTF-8");
+    assert_eq!(std::fs::read(file).unwrap(), not_utf8);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let text = b"name = \"kept\"\n";
+        std::fs::write(file, text).unwrap();
+        let mode = |m| {
+            let mode = std::fs::Permissions::from_mode(m);
+            std::fs::set_permissions(file, mode).unwrap();
+        };
+        mode(0o000);
+        let kept_from_us = std::fs::read(file).is_err();
+        if kept_from_us {
+            refused("unreadable by its mode");
+        }
+        mode(0o644);
+        assert_eq!(std::fs::read(file).unwrap(), text);
+    }
 }
 
 /// [`text_over`]'s edit of `old`, where it can make one that reads back as `record`, whose own

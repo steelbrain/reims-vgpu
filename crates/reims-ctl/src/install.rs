@@ -64,7 +64,7 @@ impl Install {
 
     /// Writes the record into the data directory, over its file as it is, keeping what another
     /// build of reims-ctl wrote there in its place and form ([`crate::record::text_over`]), and
-    /// refused, with the file left as it is, where it holds what this build can't keep
+    /// refused, with the file left as it is, where this build can't read it or keep what it holds
     /// ([`crate::record::Refused`]). The text goes into a file beside it, renamed over it, so a
     /// write cut short leaves the record whole. Then it removes an earlier reims-ctl's record in
     /// the config directory where that one named a QEMU build of this data directory: the same
@@ -72,7 +72,7 @@ impl Install {
     pub fn save(&self) -> Result<()> {
         let file = paths::install_file();
         std::fs::create_dir_all(file.parent().unwrap())?;
-        let old = std::fs::read_to_string(&file).ok();
+        let old = crate::record::old_text(&file)?;
         let text = crate::record::text_over(self, &file, old.as_deref(), &[])?;
         let tmp = file.with_extension("toml.tmp");
         std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
@@ -1097,6 +1097,21 @@ mod tests {
         assert_eq!(Install::load().unwrap().commit, "ccccccc");
         env.set("REIMS_CTL_DATA_DIR", &scratch);
         assert_eq!(Install::load().unwrap().commit, "bbbbbbb");
+    }
+
+    /// The install's save over a record this build can't read, as one that isn't UTF-8 or that its
+    /// mode keeps from the user, is refused, naming the file, and leaves the file byte for byte.
+    #[test]
+    fn the_install_s_save_over_a_record_this_build_cannot_read_leaves_it() {
+        let env = crate::testenv::Env::new("unreadable-install-record");
+        let record = Install {
+            repo: env.root.join("repo"),
+            commit: "aaaaaaa".into(),
+            qemu: paths::qemu_root().join("20261118-000000-aaaaaaa"),
+            installed_at: String::new(),
+            shell: PathBuf::new(),
+        };
+        crate::record::assert_unreadable_refused(&paths::install_file(), &|| record.save());
     }
 
     /// The install's record keeps what a newer reims-ctl wrote into it: a key of its own and a

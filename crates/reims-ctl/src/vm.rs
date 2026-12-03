@@ -944,12 +944,12 @@ impl Vm {
     /// Writes the settings into `vm.toml`, over the file as it is: what another build of
     /// reims-ctl wrote there and this one does not know stays in its place and form, and the
     /// keys an older build wrote that this one retired ([`RETIRED`]) go
-    /// ([`crate::record::text_over`]). Refused, with the file left as it is, where it holds
-    /// what this build can't keep through the save ([`crate::record::Refused`]).
+    /// ([`crate::record::text_over`]). Refused, with the file left as it is, where this build
+    /// can't read it, or can't keep what it holds through the save ([`crate::record::Refused`]).
     pub fn save(&self) -> Result<()> {
         self.config.check()?;
         let file = self.dir.join(CONFIG_FILE);
-        let old = std::fs::read_to_string(&file).ok();
+        let old = crate::record::old_text(&file)?;
         let text = crate::record::text_over(&self.config, &file, old.as_deref(), &RETIRED)?;
         let tmp = self.dir.join(format!(".{CONFIG_FILE}.tmp"));
         std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
@@ -1112,12 +1112,12 @@ impl Registry {
 
     /// Writes the registry over its file as it is, keeping what another build of reims-ctl wrote
     /// there in its place and form ([`crate::record::text_over`]); refused, with the file left as
-    /// it is, where it holds what this build can't keep ([`crate::record::Refused`]).
+    /// it is, where this build can't read it or keep what it holds ([`crate::record::Refused`]).
     pub fn save(&self) -> Result<()> {
         let file = paths::registry_file();
         std::fs::create_dir_all(file.parent().unwrap())?;
         let tmp = file.with_extension("toml.tmp");
-        let old = std::fs::read_to_string(&file).ok();
+        let old = crate::record::old_text(&file)?;
         std::fs::write(
             &tmp,
             crate::record::text_over(self, &file, old.as_deref(), &[])?,
@@ -1768,6 +1768,31 @@ pub(crate) mod tests {
         assert_eq!(refused.file, file);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
         assert!(!dir.join(format!(".{CONFIG_FILE}.tmp")).exists());
+    }
+
+    /// A save over settings whose file is there and this build can't read, as one that isn't
+    /// UTF-8 or that its mode keeps from the user, is refused, naming the file, and leaves the file
+    /// byte for byte: taken for no file, it would be written over with this build's settings.
+    #[test]
+    fn a_save_over_a_settings_file_this_build_cannot_read_leaves_it() {
+        let env = crate::testenv::Env::new("unreadable-settings-file");
+        let dir = env.root.join("t");
+        let vm = Vm {
+            dir: dir.clone(),
+            config: x86_64_config(),
+        };
+        crate::record::assert_unreadable_refused(&dir.join(CONFIG_FILE), &|| vm.save());
+        assert!(!dir.join(format!(".{CONFIG_FILE}.tmp")).exists());
+    }
+
+    /// The registry's save over a file this build can't read, as one that isn't UTF-8 or that its
+    /// mode keeps from the user, is refused, naming the file, and leaves the file byte for byte.
+    #[test]
+    fn the_registry_s_save_over_a_file_this_build_cannot_read_leaves_it() {
+        let _env = crate::testenv::Env::new("unreadable-registry");
+        let mut reg = Registry::default();
+        reg.add("a", Path::new("/vms/a")).unwrap();
+        crate::record::assert_unreadable_refused(&paths::registry_file(), &|| reg.save());
     }
 
     /// The registry's save keeps what a newer reims-ctl wrote into it: a key of its own, a key in

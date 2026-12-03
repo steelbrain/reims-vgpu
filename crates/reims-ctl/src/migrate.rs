@@ -88,12 +88,12 @@ fn load() -> State {
 
 /// Writes `state` over its file as it is, keeping what another build of reims-ctl wrote there in
 /// its place and form ([`crate::record::text_over`]); refused, with the file left as it is, where
-/// it holds what this build can't keep ([`crate::record::Refused`]).
+/// this build can't read it or keep what it holds ([`crate::record::Refused`]).
 fn save(state: &State) -> Result<()> {
     let file = state_file();
     std::fs::create_dir_all(file.parent().unwrap())?;
     let tmp = file.with_extension("toml.tmp");
-    let old = std::fs::read_to_string(&file).ok();
+    let old = crate::record::old_text(&file)?;
     std::fs::write(
         &tmp,
         crate::record::text_over(state, &file, old.as_deref(), &[])?,
@@ -632,6 +632,19 @@ mod tests {
         };
         let util = crate::testenv::program(&util, &script);
         env.set("REIMS_CTL_UTIL", &util);
+    }
+
+    /// The migrations' save over a record this build can't read, as one that isn't UTF-8 or that
+    /// its mode keeps from the user, is refused, naming the file, and leaves the file byte for
+    /// byte.
+    #[test]
+    fn the_migrations_save_over_a_record_this_build_cannot_read_leaves_it() {
+        let _env = crate::testenv::Env::new("unreadable-migrations");
+        let state = State {
+            done: CURRENT,
+            deferred: vec![],
+        };
+        crate::record::assert_unreadable_refused(&state_file(), &|| save(&state));
     }
 
     /// Migration 1 is for an x86-64 VM whose settings name no graphics, stopped; one whose
