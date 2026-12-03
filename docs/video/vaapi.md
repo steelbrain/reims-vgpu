@@ -663,7 +663,14 @@ the RX 550 (3.94 before) and 2.85 ms on the 780M (3.02 before). In cold
 boots the same day, Safari playing 1366x768 and 854x480 clips, every
 picture landed by the hardware in its cache's exported surface, on the
 RX 550 in the copy form and on the 780M in place, so the copier ran in
-neither.
+neither. **Measured** on the Iris Xe of an i9-13900H (iHD 26.3.5,
+2026-12-03, m3-max-85799): 297 pictures of the suite's 93 streams, 8 and
+10 bits at 640x360 to 3840x2160, equal into a device cache and into a lent
+surface alike, none declined, 12 pictures at 1366x766 among them, which
+the scratch takes since its rows' padding is read by no one
+(`GuestTarget::with_padding_unobserved`); before, the copier declined
+them for their rows of 1366 bytes (m3-max-85609). A 1366x766 NV12
+picture's copy took 1.92 ms on average there, a 1080p one's 2.84 ms.
 
 ## Waiting for the GPU
 
@@ -1260,7 +1267,9 @@ said:
   pixels is not (1366 wide: 5464 bytes) is written out to the next 64
   bytes, inside the scratch's pitch, whose padding no one reads
   (`PackedTarget::with_padding_unobserved`); a guest's buffer is declined
-  such rows.
+  such rows. **Measured** on the Iris Xe (2026-12-03, m3-max-85799): 70
+  4:4:4 pictures of the suite's streams, the 1366-wide stream's among
+  them, written by the GPU as the CPU splits them, none declined.
   What it saves (**measured**, the Iris Xe of an i9-13900H, iHD 26.3.5,
   2026-11-23, `xyuv`'s ignored test over 40 pictures of x265's main444-360p
   and main444-720p-fade, each byte-equal to the CPU's split): the calling
