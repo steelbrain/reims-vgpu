@@ -1739,7 +1739,13 @@ fn a_guests_close_ends_the_sessions_wait_for_its_buffer_at_once() {
     guest.frame(1, 0, &one_sample(&SAMPLE, None, false));
     guest.next_of(b"Dbuf");
     let closed = std::time::Instant::now();
-    let answer = guest.send(b"-dec", MessageFlags::GUEST_EXPECTS_REPLY, 3, Vec::new(), |_| {});
+    let answer = guest.send(
+        b"-dec",
+        MessageFlags::GUEST_EXPECTS_REPLY,
+        3,
+        Vec::new(),
+        |_| {},
+    );
     assert_eq!(answer.status, 0, "the close is taken");
     while guest.dropped.load(Ordering::SeqCst) == 0 && closed.elapsed() < 4 * BUFFER_REPLY_WAIT {
         std::thread::sleep(Duration::from_millis(5));
@@ -1749,12 +1755,60 @@ fn a_guests_close_ends_the_sessions_wait_for_its_buffer_at_once() {
         ended < BUFFER_REPLY_WAIT / 2,
         "the session's decoder dropped {ended:?} after the close"
     );
-    let after = guest.sent.recv_timeout(BUFFER_REPLY_WAIT + Duration::from_millis(500));
+    let after = guest
+        .sent
+        .recv_timeout(BUFFER_REPLY_WAIT + Duration::from_millis(500));
     assert!(
         after.is_err(),
         "nothing of the closed session reaches the guest: {after:02x?}"
     );
-    assert!(guest.calls.lock().is_empty(), "no frame decoded past the close");
+    assert!(
+        guest.calls.lock().is_empty(),
+        "no frame decoded past the close"
+    );
+}
+
+/// A create of a session's UUID (`+dec`) while the session waits for the guest's buffer closes
+/// the session it replaces as a close of the UUID does: its wait ends at once, its decoder is
+/// dropped, and nothing of it reaches the guest, where it would reach the new session's.
+#[test]
+fn a_session_a_create_replaces_is_closed_at_once() {
+    let guest = Guest::new(Ok(Decoded::Landed));
+    guest.start(&avcc(&SPS, 4));
+    guest.next_of(b"Dpba");
+    guest.next_of(b"dsta");
+    guest.frame(0, 0, &one_sample(&SAMPLE, None, false));
+    guest.next_of(b"Dbuf");
+    let replaced = std::time::Instant::now();
+    let answer = guest.send(
+        b"+dec",
+        MessageFlags::GUEST_EXPECTS_REPLY,
+        3,
+        Vec::new(),
+        |m| {
+            m.s32(names::CODEC, i32::from_be_bytes(guest.codec));
+            m.u32(names::VERSION, 6);
+        },
+    );
+    let created = Message::parse(&answer.replies[0]).unwrap().s32(names::ERROR);
+    assert_eq!(created.unwrap(), Some(0), "the create is taken");
+    while guest.dropped.load(Ordering::SeqCst) == 0
+        && replaced.elapsed() < 4 * BUFFER_REPLY_WAIT
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let ended = replaced.elapsed();
+    assert!(
+        ended < BUFFER_REPLY_WAIT / 2,
+        "the replaced session's decoder dropped {ended:?} after the create"
+    );
+    let after = guest
+        .sent
+        .recv_timeout(BUFFER_REPLY_WAIT + Duration::from_millis(500));
+    assert!(
+        after.is_err(),
+        "nothing of the replaced session reaches the guest: {after:02x?}"
+    );
 }
 
 /// The device's reset ends a session whose tile is decoding ([`Host::end_sessions`]): the

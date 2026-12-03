@@ -315,9 +315,11 @@ impl Host {
                 Err(error) => Answer::status(error.status()),
             },
             // `-all` ends every session, any other close the one of its UUID, where there is
-            // one.
+            // one. Each is closed as the device's reset closes it ([`Session::close`]): the
+            // guest has let go of it, so its requests waiting for the guest end at once, it sends
+            // nothing more, and its thread carries out no message past the one in hand.
             HostMessage::Destroy => {
-                let ended = if header.message_type == FourCc::new(*b"-all") {
+                let ended: Vec<Session> = if header.message_type == FourCc::new(*b"-all") {
                     std::mem::take(&mut *self.sessions.lock())
                         .into_values()
                         .collect()
@@ -326,9 +328,11 @@ impl Host {
                         .lock()
                         .remove(&header.guest_uuid)
                         .into_iter()
-                        .collect::<Vec<_>>()
+                        .collect()
                 };
-                drop(ended);
+                for session in ended {
+                    drop(session.close());
+                }
                 Answer::status(status::NO_ERROR)
             }
             HostMessage::Jpeg => {
@@ -348,7 +352,10 @@ impl Host {
         match decoder::start(uuid, codec, Arc::clone(backend), Arc::clone(runtime), link) {
             Ok(session) => {
                 let replaced = self.sessions.lock().insert(uuid, session);
-                drop(replaced);
+                // The one it replaces is closed, as a close of its UUID closes it.
+                if let Some(replaced) = replaced {
+                    drop(replaced.close());
+                }
                 status::NO_ERROR
             }
             Err(error) => {
@@ -393,7 +400,10 @@ impl Host {
         match started {
             Ok(session) => {
                 let replaced = self.sessions.lock().insert(uuid, session);
-                drop(replaced);
+                // The one it replaces is closed, as a close of its UUID closes it.
+                if let Some(replaced) = replaced {
+                    drop(replaced.close());
+                }
                 status::NO_ERROR
             }
             Err(error) => {
