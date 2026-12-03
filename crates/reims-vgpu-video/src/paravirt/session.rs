@@ -34,6 +34,10 @@ pub trait LentSurface: Send + Sync + std::fmt::Debug {
     fn id(&self) -> u64;
     /// The device's own type, for its backend to read.
     fn as_any(&self) -> &dyn std::any::Any;
+    /// Called as the host lets go of the surface, before the `rels` that names it goes to the
+    /// link, sent or not: the device's own type may note that the host gave it up, so a surface
+    /// dropped before this is one the host lost hold of with no `rels`. Nothing by default.
+    fn letting_go(&self) {}
 }
 
 /// The way the host's messages reach the guest's VideoToolbox, from any thread.
@@ -117,6 +121,9 @@ impl Shared {
     pub(crate) fn let_go(&self, surfaces: &[Arc<dyn LentSurface>]) {
         if surfaces.is_empty() {
             return;
+        }
+        for surface in surfaces {
+            surface.letting_go();
         }
         let ids: Vec<u64> = surfaces.iter().map(|surface| surface.id()).collect();
         if !self.send(&surface_release(&ids)) {

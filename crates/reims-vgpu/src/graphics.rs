@@ -5128,15 +5128,15 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
                 answer,
             );
         };
-        let lent: Vec<Arc<dyn paravirt::LentSurface>> = surfaces
-            .into_iter()
-            .map(|surface| Arc::new(GuestSurface(surface)) as Arc<dyn paravirt::LentSurface>)
-            .collect();
-        let guest: Arc<dyn paravirt::Link> =
-            Arc::new(GuestLink(link.clone(), Arc::clone(&self.vt_seen)));
         let Some(bytes) = decoder.guest_bytes(&message.runs, length) else {
             return refuse("its runs lie outside the guest RAM the host maps", answer);
         };
+        let lent: Vec<Arc<dyn paravirt::LentSurface>> = surfaces
+            .into_iter()
+            .map(|surface| Arc::new(GuestSurface::new(surface)) as Arc<dyn paravirt::LentSurface>)
+            .collect();
+        let guest: Arc<dyn paravirt::Link> =
+            Arc::new(GuestLink(link.clone(), Arc::clone(&self.vt_seen)));
         let answered = self.vt.deliver_lending(&bytes, lent, Some(guest));
         vt_first(
             &self.vt_seen,
@@ -5238,9 +5238,18 @@ fn runs_from(runs: &[(u64, u64)], mut from: u64) -> Vec<(u64, u64)> {
 }
 
 /// A surface a `VT_MESSAGE` lent, as the device read it: its record and its runs of guest RAM,
-/// which the host may write until it lets go of the lend.
+/// which the host may write until it lets go of the lend, and whether the host let go of it.
+/// Dropped before that, it is a lend the host lost hold of with no `rels`, which the guest's kext
+/// holds to its stop: counted ([`VT_LENDS_DROPPED_HELD`]), each kind's first logged.
 #[derive(Debug)]
-struct GuestSurface(VtSurface);
+struct GuestSurface(VtSurface, AtomicBool);
+
+impl GuestSurface {
+    /// The surface `surface`, not let go of.
+    fn new(surface: VtSurface) -> Self {
+        Self(surface, AtomicBool::new(false))
+    }
+}
 
 impl paravirt::LentSurface for GuestSurface {
     fn id(&self) -> u64 {
@@ -5249,6 +5258,24 @@ impl paravirt::LentSurface for GuestSurface {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn letting_go(&self) {
+        self.1.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for GuestSurface {
+    fn drop(&mut self) {
+        if !self.1.load(Ordering::Relaxed) {
+            reims_vgpu_vulkan::answer::count_kind(VT_LENDS_DROPPED_HELD);
+            log::warn!(
+                target: "reims_vgpu::graphics", kind:% = VT_LENDS_DROPPED_HELD;
+                "VideoToolbox: the host dropped lend {} of the guest's surfaces with no rels: the \
+                 kext holds it to its stop ({VT_LENDS_DROPPED_HELD})",
+                self.0.surface.lend
+            );
+        }
     }
 }
 
@@ -5283,6 +5310,11 @@ const VT_LENDS: reims_vgpu_vulkan::answer::MadeCodes = reims_vgpu_vulkan::answer
 
 /// The lends the host's `rels` gave back, sent ([`VT_LENDS`]).
 const VT_LENDS_GIVEN_BACK: &str = "vt-lends-given-back";
+
+/// The lends the host dropped without letting go of them ([`GuestSurface`]): no `rels` named
+/// them, sent or not, so the guest's kext holds each to its stop, and a walk's counts line with
+/// one is a leak of the kext's 64, whatever sessions were open as it was written.
+const VT_LENDS_DROPPED_HELD: &str = "vt-lends-dropped-held";
 
 /// Counts `lends` lends a `VT_MESSAGE` gave the host ([`VT_LENDS`]).
 fn count_lent(lends: usize) {

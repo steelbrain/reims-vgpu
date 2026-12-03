@@ -231,7 +231,7 @@ impl<P: Platform> VtDecoder<P> {
         output: &dyn LentSurface,
         region: Option<TileRegion>,
     ) -> Result<Decoded, OsStatus> {
-        let Some(GuestSurface(surface)) = output.as_any().downcast_ref::<GuestSurface>() else {
+        let Some(GuestSurface(surface, _)) = output.as_any().downcast_ref::<GuestSurface>() else {
             return Err(self.failed(status::PARAMETER, "an output no guest lent".to_owned()));
         };
         let layout = match layout_of(&surface.surface) {
@@ -407,7 +407,7 @@ impl<P: Platform> BackendEncoder for VtEncoder<P> {
         source: &dyn LentSurface,
         frame: &SourceFrame,
     ) -> Result<Vec<Coded<OsStatus>>, OsStatus> {
-        let Some(GuestSurface(surface)) = source.as_any().downcast_ref::<GuestSurface>() else {
+        let Some(GuestSurface(surface, _)) = source.as_any().downcast_ref::<GuestSurface>() else {
             return Err(self.failed(&VideoError::Malfunction(
                 "a source no guest lent".to_owned(),
             )));

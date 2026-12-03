@@ -369,6 +369,9 @@ fn let_go(link: Option<&dyn Link>, surfaces: &[Arc<dyn LentSurface>]) {
     if surfaces.is_empty() {
         return;
     }
+    for surface in surfaces {
+        surface.letting_go();
+    }
     let ids: Vec<u64> = surfaces.iter().map(|surface| surface.id()).collect();
     if !link.is_some_and(|link| link.send(&surface_release(&ids))) {
         log::warn!(

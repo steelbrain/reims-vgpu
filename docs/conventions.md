@@ -237,7 +237,9 @@ repeats the ones code cites.
     the lends of the guest's surfaces its `VT_MESSAGE`s gave the host,
     `vt-lends-live-most`, the most the host held at once, and
     `vt-lends-given-back`, those the host's sent `rels` gave back: no
-    degradation, `graphics.rs`'s `VT_LENDS`), the rt
+    degradation, `graphics.rs`'s `VT_LENDS`; and `vt-lends-dropped-held`,
+    those the host dropped with no `rels` naming them, which the guest's
+    kext holds to its stop: a leak of its 64 lends), the rt
     platform's on Windows (`rt-d3d11-surfaces`, the surfaces over Direct3D
     11 textures it made, and `rt-refused-d3d11-surface`, those it refused),
     and the contexts' Private

@@ -1,6 +1,8 @@
-//! A host request's reply and what it lent, however late it comes.
+//! A host request's reply and what it lent, however late it comes, and the host's let-go of a
+//! lent surface.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::*;
@@ -111,4 +113,40 @@ fn a_reply_that_comes_as_its_wait_ends_gets_what_its_request_left() {
     let sent = sent.0.lock();
     let after_request = &sent[1..];
     assert_eq!(after_request, [b"then".to_vec(), surface_release(&[9])]);
+}
+
+/// A surface the guest lent, which notes the host's let-go of it.
+#[derive(Debug, Default)]
+struct Noted(AtomicBool);
+
+impl LentSurface for Noted {
+    fn id(&self) -> u64 {
+        5
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn letting_go(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The host tells each surface it lets go of so, its `rels` sent or not, and no other
+#[test]
+fn a_surface_let_go_is_told_so_sent_or_not() {
+    let sent = Arc::new(Sent::default());
+    let link: Arc<dyn Link> = Arc::clone(&sent) as Arc<dyn Link>;
+    let shared = Shared::new(GuestUuid([1; 16]), Some(link));
+    let (gone, kept) = (Arc::new(Noted::default()), Arc::new(Noted::default()));
+    shared.let_go(&[Arc::clone(&gone) as Arc<dyn LentSurface>]);
+    assert!(gone.0.load(Ordering::SeqCst));
+    assert!(!kept.0.load(Ordering::SeqCst));
+    assert_eq!(releases(&sent), [surface_release(&[5])]);
+
+    let unlinked = Shared::new(GuestUuid([2; 16]), None);
+    let unsent = Arc::new(Noted::default());
+    unlinked.let_go(&[Arc::clone(&unsent) as Arc<dyn LentSurface>]);
+    assert!(unsent.0.load(Ordering::SeqCst), "with no link to send on");
 }

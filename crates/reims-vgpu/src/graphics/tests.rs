@@ -14850,6 +14850,32 @@ fn the_host_counts_the_lends_it_holds_and_gives_back() {
     assert_eq!(counted(VT_LENDS_GIVEN_BACK), back + 65);
 }
 
+/// A lent surface the host drops without letting go of it, so that no `rels` names it, is counted
+/// as a lend dropped held, the leak of the kext's lends a counts line shows whatever sessions are
+/// open; one the host let go of is not, its `rels` sent or not
+#[test]
+fn a_lend_dropped_without_its_let_go_is_counted() {
+    use crate::platform::counted;
+    use paravirt::LentSurface as _;
+    fn surface(lend: u64) -> GuestSurface {
+        GuestSurface::new(VtSurface {
+            surface: RgfxVtSurface {
+                lend,
+                ..RgfxVtSurface::default()
+            },
+            runs: Vec::new(),
+            table: false,
+        })
+    }
+    let dropped = counted(VT_LENDS_DROPPED_HELD);
+    let let_go = surface(4);
+    let_go.letting_go();
+    drop(let_go);
+    assert_eq!(counted(VT_LENDS_DROPPED_HELD), dropped);
+    drop(surface(5));
+    assert_eq!(counted(VT_LENDS_DROPPED_HELD), dropped + 1);
+}
+
 /// VideoToolbox's paravirtual path lists a decoder for each decode entry of the caps of H.264 or
 /// HEVC with a profile, its profiles as VideoToolbox numbers them and its level the caps': no
 /// encode entry, no entry with no profile, and no codec past the caps' count.
