@@ -2252,7 +2252,11 @@ mod tests {
         table.asked(b.id(), 0x2);
         table.asked(b.id(), 0);
         table.refused(b.id(), "pitch");
-        assert_eq!(table.movable(|k| *k == key(16, 4)), None, "the platform's why");
+        assert_eq!(
+            table.movable(|k| *k == key(16, 4)),
+            None,
+            "the platform's why"
+        );
         for tries in 1..=MOVE_TRIES {
             assert_eq!(table.move_raced(a.id()), tries);
         }
