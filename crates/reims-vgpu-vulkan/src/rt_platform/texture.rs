@@ -45,13 +45,16 @@
 //! format's and swizzle's word) stay as they were, and so do its answers. An [`RtTexture`]
 //! reads its rt texture by one plain atomic load, with no lock and no read-modify-write, and
 //! keeps the one a retarget replaced until it goes, so a reference read before the retarget
-//! stays good: the old image's memory is held while the view lives, as it was before. Views
-//! made with the image's views' lock held, so none is made of the image while a retarget moves
-//! them, and one made of the image after it is made of the other image. A retarget is made once
-//! of an image; it is refused, every view left as it was, where a view's texture went before
-//! its views, where rt refuses a view, counted, and while the process records
-//! ([`crate::recorder`]), whose stream holds no retarget. The caller makes it where no work in
-//! flight reads a view: rt leaves that to it at an index another texture took.
+//! stays good: the old image's memory is held while the view lives, as it was before. The views
+//! are the other image's from then on, kept with its own: a retarget of that image moves them on
+//! again, so a shape moved in place and then widened or promoted (`reims_vgpu`'s surface caches)
+//! takes along the views made before its move. Views made with the image's views' lock held, so
+//! none is made of the image while a retarget moves them, and one made of the image after it is
+//! made of the last image its views were moved to, and kept with those. A retarget is made once
+//! of an image, onto an image whose views no retarget moved; it is refused, every view left as it
+//! was, where a view's texture went before its views, where rt refuses a view, counted, and while
+//! the process records ([`crate::recorder`]), whose stream holds no retarget. The caller makes it
+//! where no work in flight reads a view: rt leaves that to it at an index another texture took.
 //!
 //! **Indices.** rt places a texture that shaders reach (shader-read or shader-write usage,
 //! `Unknown`, which Metal takes as both, or render-target usage of a pixel format with no depth or
@@ -377,9 +380,11 @@ struct Viewed {
     index: Option<u32>,
 }
 
-/// The views of an image for views and of its views, in the order they were made, and the
-/// image a retarget made them views of, where one did: a view made of the image after that is
-/// made of the retarget's image instead (the module's docs, "Retargets").
+/// The views of an image for views and of its views, in the order they were made, those of the
+/// images whose views a retarget moved to it after them, and the image a retarget made them views
+/// of, where one did: they are kept with that image's from then on, and a view made of the image
+/// after that is made of the last image its views were moved to, and kept with those (the
+/// module's docs, "Retargets").
 #[derive(Default)]
 struct Views {
     state: Mutex<ViewsState>,
@@ -390,6 +395,9 @@ struct Views {
 struct ViewsState {
     made: Vec<Weak<RtTexture>>,
     onto: Option<RtObj<RtTexture>>,
+    /// The images whose views a retarget moved here, and those whose views a retarget had moved
+    /// to them: a view of one of them, which `made` holds, is a view of this image.
+    took: Vec<Weak<RtTexture>>,
 }
 
 impl Drop for RtTexture {
@@ -559,13 +567,27 @@ impl RtObj<RtTexture> {
             of: self,
         };
         // A view of an image for views, or of one of its views, is one a retarget makes again
-        // (the module's docs, "Retargets"): made with the views' lock held, so that none is made
-        // while a retarget moves them, and made of the retarget's image where one moved the
-        // image's.
-        let views = self.views.get().cloned();
-        let mut state = views.as_ref().map(|v| v.state.lock());
+        // (the module's docs, "Retargets"): kept with the views of the last image a retarget
+        // moved the image's views to, made with their lock held, so that none is made while a
+        // retarget moves them, and, a view of the image itself, made of that last image where a
+        // retarget moved them.
+        let mut views = self.views.get().cloned();
+        let mut last: Option<RtObj<RtTexture>> = None;
+        let mut state = loop {
+            let Some(v) = views.as_ref() else {
+                break None;
+            };
+            let state = v.state.lock();
+            let next = state.onto.as_ref().map(RtObj::clone_ref);
+            let Some(next) = next else {
+                break Some(state);
+            };
+            drop(state);
+            views = next.views.get().cloned();
+            last = Some(next);
+        };
         let onto = match (&state, &self.viewed) {
-            (Some(state), None) => state.onto.as_ref().map(RtObj::clone_ref),
+            (Some(_), None) => last,
             _ => None,
         };
         let viewed = views.is_some().then(|| Viewed {
@@ -620,10 +642,12 @@ impl RtObj<RtTexture> {
     /// Makes each live view of this image for views, and each view of one, a view of `onto`, an
     /// image for views too (`Texture::retarget_views`; the module's docs, "Retargets"): each
     /// view's texture made again of `onto`, or of its own texture's new one, in its own format,
-    /// type, levels, slices and swizzle, at its own index, which it takes from the old one. How
-    /// many it made so. `None`, every view left as it was, where this is no image for views or
-    /// one retargeted already, while the process records ([`crate::recorder`]), where a view's
-    /// texture went before its views, and where rt refuses one, counted.
+    /// type, levels, slices and swizzle, at its own index, which it takes from the old one; then
+    /// kept with `onto`'s views, so a retarget of `onto` moves them on. How many it made so.
+    /// `None`, every view left as it was, where this is no image for views or one retargeted
+    /// already, where `onto` is this image or one whose views a retarget moved, while the process
+    /// records ([`crate::recorder`]), where a view's texture went before its views, and where rt
+    /// refuses one, counted.
     fn retarget(&self, onto: &RtObj<RtTexture>) -> Option<u64> {
         if self.viewed.is_some() || onto.views.get().is_none() {
             return None;
@@ -641,17 +665,33 @@ impl RtObj<RtTexture> {
         if state.onto.is_some() {
             return None;
         }
+        // The views go to `onto`'s, which a retarget has not moved on, so that its own retarget
+        // moves them on: the lock taken after this image's, as a retarget's order runs.
+        let onto_views = onto.views.get()?;
+        if Arc::ptr_eq(views, onto_views) {
+            return None;
+        }
+        let mut onto_state = onto_views.state.lock();
+        if onto_state.onto.is_some() {
+            return None;
+        }
         state.made.retain(|made| made.strong_count() > 0);
         let live: Vec<Arc<RtTexture>> = state.made.iter().filter_map(Weak::upgrade).collect();
+        // A view of this image, or of an image whose views were moved here, is made again of
+        // `onto`.
         let image: *const RtTexture = std::ptr::from_ref(&**self);
+        let took = &state.took;
+        let of_image = |of: &Weak<RtTexture>| {
+            std::ptr::eq(of.as_ptr(), image) || took.iter().any(|t| Weak::ptr_eq(t, of))
+        };
         let mut made: Vec<rt::Texture> = Vec::with_capacity(live.len());
         for (at, view) in live.iter().enumerate() {
             // Every view the image's views hold was made with what makes it again.
             let Some(v) = &view.viewed else {
-                undo(&live[..made.len()], &made);
+                undo(&live[..made.len()], &made, self.rt(), &of_image);
                 return None;
             };
-            let of = if std::ptr::eq(v.of.as_ptr(), image) {
+            let of = if of_image(&v.of) {
                 onto.rt()
             } else {
                 // A view of an earlier view, made again of that one's new texture; one whose
@@ -660,7 +700,7 @@ impl RtObj<RtTexture> {
                     .position(|p| std::ptr::eq(Arc::as_ptr(p), v.of.as_ptr()))
                     .and_then(|p| made.get(p));
                 let Some(parent) = parent else {
-                    undo(&live[..made.len()], &made);
+                    undo(&live[..made.len()], &made, self.rt(), &of_image);
                     return None;
                 };
                 parent
@@ -670,7 +710,7 @@ impl RtObj<RtTexture> {
                 Ok(texture) => made.push(texture),
                 Err(error) => {
                     rt_refused(RETARGET, &error);
-                    undo(&live[..made.len()], &made);
+                    undo(&live[..made.len()], &made, self.rt(), &of_image);
                     return None;
                 }
             }
@@ -679,7 +719,13 @@ impl RtObj<RtTexture> {
         for (view, texture) in live.iter().zip(made) {
             view.rt.set(texture);
         }
+        // The views, and the images they may name as theirs, are kept with `onto`'s from now on.
         state.onto = Some(onto.clone_ref());
+        let took = std::mem::take(&mut state.took);
+        onto_state.took.push(self.downgrade());
+        onto_state.took.extend(took);
+        onto_state.made.append(&mut state.made);
+        drop(onto_state);
         drop(state);
         crate::answer::count_kind_by(RETARGETED_CODE, count);
         Some(count)
@@ -713,14 +759,25 @@ fn make_view(
 
 /// A retarget refused after it made `made`, the new textures of the first of `views`: each of
 /// those views takes its index back with a texture made again as its own was, of the texture it
-/// views, as the new one took it. A refusal of that is counted, the index then the new
-/// texture's, which goes, leaving it nil.
-fn undo(views: &[Arc<RtTexture>], made: &[rt::Texture]) {
+/// views, as the new one took it: the retargeted image's own, `image`, for a view of an image
+/// `of_image` names (that one, or one whose views a retarget moved to it). A refusal of that is
+/// counted, the index then the new texture's, which goes, leaving it nil.
+fn undo(
+    views: &[Arc<RtTexture>],
+    made: &[rt::Texture],
+    image: &rt::Texture,
+    of_image: &dyn Fn(&Weak<RtTexture>) -> bool,
+) {
     for (view, _) in views.iter().zip(made) {
         let Some(v) = &view.viewed else { continue };
-        let Some(of) = v.of.upgrade() else { continue };
         let range = (v.levels.clone(), v.slices.clone());
-        match make_view(of.rt(), v.format, v.view_type, range, v.channels, v.index) {
+        let again = if of_image(&v.of) {
+            make_view(image, v.format, v.view_type, range, v.channels, v.index)
+        } else {
+            let Some(of) = v.of.upgrade() else { continue };
+            make_view(of.rt(), v.format, v.view_type, range, v.channels, v.index)
+        };
+        match again {
             Ok(again) => view.rt.set(again),
             Err(error) => {
                 rt_refused(RETARGET, &error);
@@ -2594,6 +2651,55 @@ mod tests {
         assert_eq!(read(&later.expect("a view")), [0x77; 64]);
         assert_eq!(plain.retarget_views(&storage), None, "once");
         assert_eq!(view.retarget_views(&storage), None, "no image for views");
+    }
+
+    /// On the GPU the test holds: retargets chain as on every platform
+    /// (`crate::core::platform::resource::retarget_chain`, which the fake platform's test runs
+    /// too): a view retargeted onto an image moves on with that image's own retarget, and so does
+    /// a view made of the first image after its retarget, each reading the last image's texels.
+    /// A shape of `reims_vgpu`'s surface caches moved in place and then widened or promoted is
+    /// such a chain: its views made before the move read the last image, not the one in place
+    #[test]
+    fn retargets_chain_onto_the_last_image_on_vulkan() {
+        use crate::core::platform::resource::{RETARGET_CHAIN, retarget_chain};
+        use crate::core::platform::types::{MtlOrigin, MtlSize};
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let region = MtlRegion {
+            origin: MtlOrigin { x: 0, y: 0, z: 0 },
+            size: MtlSize {
+                width: 4,
+                height: 4,
+                depth: 1,
+            },
+        };
+        let image = |usage, byte| {
+            let desc = TextureDesc {
+                pixel_format: 70,
+                width: 4,
+                height: 4,
+                usage,
+                ..TextureDesc::default()
+            };
+            let made = device
+                .new_texture_for_views(&desc)
+                .expect("an image for views");
+            let bytes = [byte; 64];
+            let pixels = HostRange::of_slice(&bytes);
+            assert_eq!(made.replace_region(region, 0, 0, pixels, 16, 0), Ok(()));
+            made
+        };
+        let read = |texture: &RtObj<RtTexture>| {
+            let mut texels = [0_u8; 64];
+            texture.read_pixels(&mut texels, 16);
+            texels
+        };
+        let (first, second, third) = (image(0x5, 0x11), image(0, 0x77), image(0, 0x33));
+        let (counts, before, after) = retarget_chain::<RtPlatform>(&first, &second, &third);
+        assert_eq!(
+            (counts, read(&before), read(&after)),
+            (RETARGET_CHAIN, [0x33; 64], [0x33; 64])
+        );
     }
 
     /// On the GPU the test holds: a view of a guest surface texture, and a view of that view, is

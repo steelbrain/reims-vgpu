@@ -309,6 +309,10 @@ pub struct TextureModel {
     pub desc: TexDesc,
     /// The texture or buffer it is a view of (retained, as Metal's views retain their parent).
     pub parent: Option<AnyHandle>,
+    /// The texture a retarget made its views views of (`Texture::retarget_views`), where one did:
+    /// a view made of it since is a view of that one, or of the texture a retarget of that one
+    /// names in turn; and it is retargeted no more.
+    pub onto: Option<ObjId>,
     /// Made shareable (`newSharedTexture…`).
     pub shareable: bool,
     /// Where its memory lies that other resources may share, a texture placed in a heap's or in

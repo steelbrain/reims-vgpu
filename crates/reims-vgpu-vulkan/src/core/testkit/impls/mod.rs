@@ -257,7 +257,9 @@ pub fn new_buffer(
     })))
 }
 
-/// A new texture over `desc` (its forced resource index honoured).
+/// A new texture over `desc` (its forced resource index honoured), a view of `parent` where
+/// given: of the texture a retarget moved `parent`'s views to, where one did, followed to the
+/// last ([`TextureModel::onto`]), as the Vulkan platform makes it.
 pub fn new_texture(
     w: &Arc<World>,
     desc: TexDesc,
@@ -271,11 +273,26 @@ pub fn new_texture(
     };
     w.new_obj(Model::Texture(TextureModel {
         desc,
-        parent,
+        parent: parent.map(|parent| retargeted(w, parent)),
+        onto: None,
         shareable,
         lies: None,
         common: common(w, Some((Space::TEXTURE, forced))),
     }))
+}
+
+/// `parent`, or, where a retarget moved its views to another texture that lives
+/// ([`TextureModel::onto`]), that one, followed to the last.
+fn retargeted(w: &World, parent: AnyHandle) -> AnyHandle {
+    let mut at = parent;
+    loop {
+        let texture = at.cast::<kind::Texture>();
+        let onto = texture.and_then(|t| t.with_model(|m: &TextureModel| m.onto));
+        match onto.and_then(|id| w.find(id)) {
+            Some(next) => at = next,
+            None => return at,
+        }
+    }
 }
 
 /// A new sampler or depth-stencil state with an index in `space` (forced when given).

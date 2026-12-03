@@ -649,9 +649,13 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
 
     /// Each live texture made as a view of this one is made a view of `onto`, each logged on
     /// the view as [`RETARGET`] with `onto` and its resource index, in the order they were made;
-    /// a view of one of them keeps viewing it. A scripted `Nil` at any view refuses it: no view
-    /// moves, `None`.
+    /// a view of one of them keeps viewing it. A view made of this one later is a view of `onto`
+    /// ([`TextureModel::onto`]), and this one is retargeted once, as on the Vulkan platform. A
+    /// scripted `Nil` at any view refuses it: no view moves, `None`.
     fn retarget_views(&self, onto: &<FakePlatform as Platform>::Texture) -> Option<u64> {
+        if self.texture(|m| m.onto.is_some()) {
+            return None;
+        }
         let world = self.world();
         let me = self.id();
         let views: Vec<Fk<kind::Texture>> = (world.live(kind::Texture::CLASS).into_iter())
@@ -670,6 +674,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         for view in &views {
             view.with_model_mut(|m: &mut TextureModel| m.parent = Some(onto.erase()));
         }
+        self.with_model_mut(|m: &mut TextureModel| m.onto = Some(onto.id()));
         Some(crate::core::num::ToU64::to_u64(views.len()))
     }
 }
