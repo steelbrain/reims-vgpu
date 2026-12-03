@@ -85,6 +85,12 @@
 // Where the module's code is not one the reader follows, an argument the AIR marks used whose only
 // reads are in code the function's constants remove is answered used, where Metal answers it
 // unused (it reflects the specialised code).
+// Where the values give no value of a constant the function requires (MTLFunctionConstant's
+// `required`), which is undefined in Metal, an argument's use (isUsed and isActive) is the reader's
+// above and can differ from Metal's (measured: tests/predicated_arguments.metal's v_pred made with
+// kB alone, on the AMD Radeon Pro 5300M under macOS 26.7.1); it is not emulated. Where they give
+// every required constant, an optional one without a value among them (v_dflt's kA, required 0),
+// the uses are Metal's (test_function_reflection_of_predicated_arguments).
 #ifndef RGFX_PIPELINE_REFLECTION_H_
 #define RGFX_PIPELINE_REFLECTION_H_
 
