@@ -1474,6 +1474,55 @@ fn a_tile_lands_its_region_in_the_surface_it_lends_then_is_emitted_and_let_go() 
     assert!(guest.quiet());
 }
 
+/// A `dtil` in fragments that lends its surface with its first fragment lands in that surface:
+/// the surface is held, with nothing sent, until the tile's last fragment, and goes back after
+/// the tile's reply.
+#[test]
+fn a_tile_in_fragments_lands_in_the_surface_its_first_fragment_lends() {
+    let guest = Guest::with_tiles(Ok(Decoded::Landed), Some(TILES));
+    guest.start_tiles(&avcc(&SPS, 4));
+    guest.next_of(b"TDrs");
+    guest.next_of(b"dsts");
+    let buffer = GuestUuid([0xc5; 16]);
+    let sample = one_sample(&SAMPLE, None, false);
+    let whole: &[u8] = &sample;
+    let mut rest: &[u8] = &[];
+    let first = guest.send(
+        b"dtil",
+        MessageFlags::MORE_FRAGMENTS,
+        0,
+        vec![Arc::new(Surface(36))],
+        |m| {
+            m.s64(names::TILE, 0);
+            m.i32_pair(names::TILE_SOURCE_ORIGIN, ValueType::Point, (0, 0));
+            m.i32_pair(names::TILE_SOURCE_SIZE, ValueType::Size, (64, 48));
+            m.uuid(names::TILE_BUFFER_UUID, buffer);
+            m.i32_pair(names::TILE_OUTPUT_POINT, ValueType::Point, (0, 0));
+            m.u32(names::DECODE_FLAGS, 1);
+            let limit = m.len() + crate::paravirt::message::PARAMETER_HEADER_SIZE + 8;
+            rest = m.sample_buffer_with_limit(names::SAMPLE_BUFFER, limit, whole);
+        },
+    );
+    assert_eq!(first.status, 0);
+    assert!(!rest.is_empty(), "the sample goes in two fragments");
+    assert!(
+        guest.quiet(),
+        "nothing for the first fragment: its surface is held"
+    );
+    guest.send(
+        b"dtil",
+        MessageFlags::GUEST_EXPECTS_REPLY,
+        200,
+        Vec::new(),
+        |m| {
+            m.sample_buffer_with_limit(names::SAMPLE_BUFFER, usize::MAX, rest);
+        },
+    );
+    guest.tile_emitted(0, 0, buffer, 36);
+    assert_eq!(guest.calls.lock().len(), 1, "the tile decoded once");
+    assert!(guest.quiet());
+}
+
 #[test]
 fn a_tile_the_host_cannot_place_is_emitted_with_a_parameter_error_undecoded() {
     let guest = Guest::with_tiles(Ok(Decoded::Landed), Some(TILES));

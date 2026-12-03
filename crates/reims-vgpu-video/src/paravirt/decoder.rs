@@ -57,7 +57,7 @@
 //!   it), so a session's tiles land only in the format `TDrs` names, laid out as the guest lent
 //!   each buffer.
 //!   `dtil` decodes one tile's sample (`,sbf`, in fragments as `dfrm`'s) into the one surface it
-//!   lends: the `,tcd` columns and rows of the tile's picture from `,tco` land at `,obp` in it
+//!   lends, with whichever fragment, each fragment's lends held until its last fragment's job: the `,tcd` columns and rows of the tile's picture from `,tco` land at `,obp` in it
 //!   ([`TileRegion`]). The host emits the tile (`TDem`: its `,til`, status, info flags and the
 //!   buffer's `,uiu`, waiting [`EMIT_REPLY_WAIT`]) before the reply, which says noErr, and lets
 //!   go of the surface. Tiles decode in order, one a `dtil`, so `dtfi` has none left to finish.
@@ -317,6 +317,7 @@ pub(crate) fn start(
             tiles: None,
             emitted: Emitted::default(),
             unmade: false,
+            fragment_surfaces: Vec::new(),
         }
         .run();
     })
@@ -377,6 +378,8 @@ struct Worker {
     /// Whether the decoder is gone because a sample's description did not reopen it: a later
     /// sample that carries a description opens it again (module doc).
     unmade: bool,
+    /// The surfaces a `dtil`'s fragments so far lent, the tile's until its last fragment.
+    fragment_surfaces: Vec<Arc<dyn LentSurface>>,
 }
 
 /// What a session's frames handed the guest, by class (the module docs, "Its counts").
@@ -420,12 +423,15 @@ impl Emitted {
 impl Worker {
     fn run(mut self) {
         while let Ok(job) = self.jobs.recv() {
-            if let Err(error) = self.handle(&job.bytes, &job.surfaces) {
+            let mut surfaces = job.surfaces;
+            if let Err(error) = self.handle(&job.bytes, &mut surfaces) {
                 log::warn!("hardware video: a VideoToolbox message the host cannot read: {error}");
             }
-            // A session's own messages lend nothing it keeps.
-            self.shared.let_go(&job.surfaces);
+            // What a message lent and the session did not keep goes back.
+            self.shared.let_go(&surfaces);
         }
+        self.shared
+            .let_go(&std::mem::take(&mut self.fragment_surfaces));
         if let Some(line) = self.emitted.line() {
             log::info!("{line}");
         }
@@ -451,7 +457,7 @@ impl Worker {
         Ok(())
     }
 
-    fn handle(&mut self, bytes: &[u8], surfaces: &[Arc<dyn LentSurface>]) -> Handled {
+    fn handle(&mut self, bytes: &[u8], surfaces: &mut Vec<Arc<dyn LentSurface>>) -> Handled {
         let message = Message::parse(bytes)?;
         let kind = message.header().message_type;
         match &kind.to_be_bytes() {
@@ -746,16 +752,29 @@ impl Worker {
     }
 
     /// `dtil`: decodes one tile into the surface it lends, emits it, then replies (the module
-    /// doc). Fragments are kept as `dfrm`'s.
+    /// doc). Fragments are kept as `dfrm`'s, and what each lends is kept with them, the tile's:
+    /// it joins `surfaces`, the last fragment's, which go back once the job is done.
     fn decode_tile(
         &mut self,
         bytes: &[u8],
         last: MessageHeader,
-        surfaces: &[Arc<dyn LentSurface>],
+        surfaces: &mut Vec<Arc<dyn LentSurface>>,
     ) -> Handled {
-        let Some(whole) = self.gather(bytes, last)? else {
-            return Ok(());
+        let whole = match self.gather(bytes, last) {
+            Ok(Some(whole)) => whole,
+            Ok(None) => {
+                self.fragment_surfaces.append(surfaces);
+                return Ok(());
+            }
+            Err(error) => {
+                surfaces.append(&mut self.fragment_surfaces);
+                return Err(error);
+            }
         };
+        // The tile's surfaces: its earlier fragments', first, then its last's.
+        let mut lent = std::mem::take(&mut self.fragment_surfaces);
+        lent.append(surfaces);
+        *surfaces = lent;
         let message = Message::parse(&whole)?;
         let tile = message.s64(names::TILE)?.unwrap_or(0);
         let origin =
