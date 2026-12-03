@@ -6463,6 +6463,67 @@ mod tests {
         assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
     }
 
+    /// A move in place whose shape went while its image was made with the caches' lock let go
+    /// of, and another of its key on another image took its identity (its tag's address), is
+    /// raced: the move would make the views of the image it was asked for the image's, not those
+    /// of the shape the table holds then. The window stands that shape in by giving the shape
+    /// another image under its identity (`shapes`, "In place")
+    #[test]
+    fn a_move_in_place_whose_shape_is_another_meanwhile_is_raced() {
+        let mut r = shaped_staged_deferred();
+        let made = InPlaceMade::default();
+        let shape = Arc::new(Mutex::new(None::<u64>));
+        let (kept, caches, p, id, held) = (
+            Arc::clone(&made),
+            Arc::clone(&r.dec.surface_caches),
+            Arc::clone(&r.p),
+            Arc::clone(&shape),
+            Mutex::new(Vec::new()),
+        );
+        r.dec.set_surface_in_place(
+            Arc::new(
+                move |device: &<FakePlatform as Platform>::Device,
+                      over: &<FakePlatform as Platform>::Buffer,
+                      desc: &TextureDesc,
+                      offset: u64,
+                      bytes_per_row: u64| {
+                    kept.lock().push((desc.usage, offset, bytes_per_row));
+                    if let Some(id) = id.lock().take() {
+                        let other = p.own_texture(device, desc).expect("another image");
+                        let own = caches.replace_shape_image(BLOCK, id, other);
+                        held.lock().push(own.expect("the moving shape"));
+                    }
+                    let descriptor = p.texture_descriptor(desc);
+                    match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                        Ok(Some(image)) => Ok(image),
+                        _ => Err(InPlaceRefused::of("fake")),
+                    }
+                },
+            ),
+            None,
+        );
+        written_before_its_pages(&mut r);
+        let moving = r
+            .dec
+            .entry(25)
+            .unwrap()
+            .shape
+            .as_ref()
+            .unwrap()
+            .reference
+            .id();
+        *shape.lock() = Some(moving);
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(made.lock().len(), 1, "asked once");
+        assert!(retargets(&calls).is_empty(), "no view made a view of it");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.moved_in_place, shapes.moved_in_place_raced), (0, 1));
+    }
+
     /// A shape whose image is made in place with the caches' lock let go of, while the kext names
     /// the block again over other pages (a new surface there, its `SURFACE_PAGES` taken on another
     /// thread than the texture's make), lies in no cache: the block's new cache takes neither the

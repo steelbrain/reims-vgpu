@@ -890,10 +890,12 @@ impl<P: Platform> InPlace<P> {
 }
 
 /// A shape a begin moves in place over its surface's pages ([`shapes`]' "In place",
-/// [`SurfaceCaches::movable`]): its identity, key and image, the usage its image in place takes,
-/// and what that image is made over ([`InPlace::source`]).
+/// [`SurfaceCaches::movable`]): its identity, held while the move's image is made with the lock
+/// let go of, so no shape made meanwhile takes it ([`shapes::ShapeHold`]), its key and image, the
+/// usage its image in place takes, and what that image is made over ([`InPlace::source`]).
 struct Moving<P: Platform> {
     id: u64,
+    _hold: shapes::ShapeHold,
     key: ShapeKey,
     from: P::Texture,
     usage: u64,
@@ -5873,6 +5875,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let (id, key, from, usage) = cache.shapes.movable(fits)?;
         Some(Moving {
             id,
+            _hold: cache.shapes.hold(id)?,
             key,
             from: from.clone_ref(),
             usage,
@@ -5911,9 +5914,12 @@ impl<P: Platform> SurfaceCaches<P> {
         };
         let same = |key: &ShapeKey| *key == moving.key;
         // A texture made over the shape meanwhile of a usage the textures before it had not, which
-        // the image lacks, races the move, as its view would be made a view of the image.
-        let still = (cache.shapes.movable(same))
-            .is_some_and(|(id, _, _, usage)| id == moving.id && usage == moving.usage);
+        // the image lacks, races the move, as its view would be made a view of the image; so does
+        // another shape of its key on another image, made once the shape went meanwhile, whose
+        // views the move would not make the image's.
+        let still = (cache.shapes.movable(same)).is_some_and(|(id, _, from, usage)| {
+            id == moving.id && from.id() == moving.from.id() && usage == moving.usage
+        });
         if !still || (cache.not_in_place(&moving.key, Some(generation), dirty_since)).is_some() {
             return Err((image, "raced"));
         }
@@ -10140,6 +10146,22 @@ impl<P: Platform> Caches<P> {
     /// ([`SurfaceCaches::repitched`]).
     pub(crate) fn repitched(&self, block: u64) -> Option<Arc<Repitched>> {
         self.lock().repitched(block)
+    }
+
+    /// The shape `id` of the block at `block`'s cache given `image` in place of its own, its
+    /// identity kept, as a shape that went and another of its key made since at the same identity
+    /// would stand (for the tests): its own image; `None` where the cache holds no shape of `id`.
+    #[cfg(test)]
+    pub(crate) fn replace_shape_image(
+        &self,
+        block: u64,
+        id: u64,
+        image: P::Texture,
+    ) -> Option<P::Texture> {
+        let mut state = self.lock();
+        let cache = state.by_block.get_mut(&block)?;
+        let shape = cache.shapes.iter_mut().find(|s| s.id() == id)?;
+        Some(std::mem::replace(&mut shape.image, image))
     }
 
     /// A decode into the buffer of the block at `block`'s cache may write `rows` rows of the

@@ -1118,7 +1118,23 @@ impl<T> Default for ShapeTable<T> {
     }
 }
 
+/// A hold on a shape's identity ([`Shape::id`], the address of its tag): while it lives no other
+/// shape takes that identity, as the tag stays allocated. It is no reference to the shape, which
+/// may go meanwhile, and counts in none of its references ([`ShapeTable::hold`]).
+pub(crate) struct ShapeHold {
+    _tag: Arc<Tag>,
+}
+
 impl<T> ShapeTable<T> {
+    /// A hold on the identity of the shape `id` ([`ShapeHold`]), for a check by `id` made after
+    /// the table's lock was let go of; `None` where the table holds no shape of `id`.
+    pub(crate) fn hold(&self, id: u64) -> Option<ShapeHold> {
+        let shape = self.shapes.iter().find(|s| s.id() == id)?;
+        Some(ShapeHold {
+            _tag: Arc::clone(&shape.tag),
+        })
+    }
+
     /// No shapes, each made from now on telling `idle` as it comes to wait for the age rule: its
     /// last reference let go of ([`ShapeRef`]'s drop), or, unreferenced, made clean
     /// ([`Shape::clean`]).
