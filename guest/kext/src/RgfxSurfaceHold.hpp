@@ -87,4 +87,27 @@ inline RgfxHoldWaited rgfxHoldWait(volatile uint32_t *&word, Wait wait, uint32_t
 	return RgfxHoldWaited::kLowered;
 }
 
+// Where a read-write lock that waits on its cached block's raised hold word `word` (rgfxHoldWait)
+// waits once a sleep ends, the hold word of its surface's cached block now being `now` (nullptr
+// where the surface has none): on `word` while it is still the block's; on nothing (`lowered`)
+// once the block went, as the host answers a block's release only once a make's span over its
+// pages has ended, and the kext lets the block's header go with the block, so its word is not
+// read again; and on a new block's word, which may be raised for a make over the same pages,
+// once `moveGen()` has moved the surface's CPU generation in the new block's header for this lock
+// and a full fence follows, so either the host reads the lock's generation at that make's fence
+// or the lock waits until the make's bytes are back. The block's entry is found again after each
+// sleep, as the table may grow, or the block go and the surface take another, meanwhile.
+template <typename MoveGen>
+inline volatile uint32_t *rgfxHoldWordNow(volatile uint32_t *word, volatile uint32_t *now,
+                                         volatile uint32_t *lowered, MoveGen moveGen)
+{
+	if (now == nullptr)
+		return lowered;
+	if (now != word) {
+		moveGen();
+		__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	}
+	return now;
+}
+
 #endif // RGFX_SURFACE_HOLD_HPP_

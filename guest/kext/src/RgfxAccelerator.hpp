@@ -470,7 +470,8 @@ public:
 	uint32_t featureExt() const;
 	// Whether the framebuffer took SURFACE_HOLD in DRIVER_FEATURES_EXT as it started the device
 	// (RgfxSurfaceHold.hpp): a read-write lock of a cached surface then waits while its block's
-	// hold word is raised, and a texture over a pages buffer may be posted answered.
+	// hold word is raised, and a texture over a pages buffer may be posted answered. Read once
+	// the first context opens, from the register before that.
 	bool surfaceHold() const;
 
 	// The framebuffer on our PCI device (ReimsGraphics), retained for the caller, or nullptr

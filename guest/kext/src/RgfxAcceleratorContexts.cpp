@@ -324,6 +324,11 @@ bool cacheEvery = false;
 // block asks with its surface's layout, and is deferred only where the device answers that the
 // block would need a cache whatever its pages (deferSurfaceBlock).
 UInt64 deferredBudget = 0;
+// Whether the framebuffer took SURFACE_HOLD in DRIVER_FEATURES_EXT as it started the device
+// (RgfxSurfaceHold.hpp), read with surfacePages: RgfxAccelerator::surfaceHold answers it from then
+// on, so a read-write lock of a cached surface reads no register for it (an exit to the host in a
+// VM, under the locks' state lock).
+bool surfaceHoldTaken = false;
 // Whether a deferral may carry the resident pages of its surface its asker lists
 // (RGFX_FEATURE_SURFACE_DEFERRED_CARRY, taken, RgfxDeferCarry.hpp): a surface fresh but for them
 // is deferred too. Read with deferredBudget, and false where it is 0.
@@ -1012,6 +1017,16 @@ void releaseFreedBlocks(thread_call_param_t accelerator, thread_call_param_t)
 }
 } // namespace
 
+bool RgfxAccelerator::surfaceHold() const
+{
+	// Read once, at the first context's open, as the device's other features are: the
+	// framebuffer took them before (the device's reset restarts the kext, and with it the take).
+	// Before that, the register as the framebuffer left it.
+	if (__atomic_load_n(&contextLock, __ATOMIC_ACQUIRE))
+		return surfaceHoldTaken;
+	return (readRegister(RGFX_REG_DRIVER_FEATURES_EXT) & RGFX_FEATURE_EXT_SURFACE_HOLD) != 0;
+}
+
 bool RgfxAccelerator::startContexts()
 {
 	if (__atomic_load_n(&contextLock, __ATOMIC_ACQUIRE))
@@ -1074,6 +1089,8 @@ bool RgfxAccelerator::startContexts()
 		__atomic_store_n(&releaseLock, rlock, __ATOMIC_RELEASE);
 		const UInt32 features = readRegister(RGFX_REG_FEATURES_LO);
 		surfacePages = (features & RGFX_FEATURE_SURFACE_PAGES) != 0;
+		surfaceHoldTaken =
+		    (readRegister(RGFX_REG_DRIVER_FEATURES_EXT) & RGFX_FEATURE_EXT_SURFACE_HOLD) != 0;
 #if RGFX_GUEST_ARM64
 		pages16k = (featureWord() & RGFX_FEATURE_PAGES_16K) != 0;
 #endif

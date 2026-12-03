@@ -250,7 +250,8 @@ bool surfaceHolds(OSObject *surface, UInt64 phys)
 }
 
 void wakeLocked();
-bool holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word);
+bool holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word, bool seeds,
+              uint32_t unlockSeed);
 
 // The time `ms` milliseconds past `start` (mach_absolute_time's units).
 uint64_t deadlineAfter(uint64_t start, uint64_t ms)
@@ -635,7 +636,8 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 			// block's hold word read, and while the host holds it raised around a make that
 			// copies the pages out and back, the lock waits, so its writes land after the copy
 			// back, or the host reads the new generation and makes nothing in place.
-			if (c->holdAt && accel->surfaceHold() && !holdLock(accel, key, c->holdAt))
+			if (c->holdAt && accel->surfaceHold() &&
+			    !holdLock(accel, key, c->holdAt, seeds, unlockSeed))
 				waitedFor = "the host's hold of its pages, its thread aborted or the device "
 				            "stopped";
 		}
@@ -656,16 +658,19 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 // A read-write lock's wait on its cached block's raised hold word `word` (RgfxSurfaceHold.hpp),
 // under state.lock: each wait a sleep on the table until the device's vector wakes it
 // (rgfxSurfaceLocksWake, the host's RGFX_EVT_SURFACE_HOLD_LOWERED among the vector's events) or
-// kRgfxHoldWaitMs passes. The block's entry is found again after each sleep, as the table may
-// grow or the block go meanwhile: a block gone holds no hold. False where the wait gave up: the
-// thread aborted, or the device stopped.
-bool holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word)
+// kRgfxHoldWaitMs passes. After each sleep the lock waits where rgfxHoldWordNow says: a block
+// gone holds no hold, and a new block of the surface takes the lock's generation (its CPU
+// generation moved as the lock moved the old one's, with the lock's seeds, `seeds` and
+// `unlockSeed`) before the lock reads its word. False where the wait gave up: the thread
+// aborted, or the device stopped.
+bool holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word, bool seeds,
+              uint32_t unlockSeed)
 {
 	uint32_t waits = 0;
 	state.holdWaiting++;
 	const RgfxHoldWaited ended = rgfxHoldWait(
 	    word,
-	    [accel, key, &word]() {
+	    [accel, key, &word, seeds, unlockSeed]() {
 		    const uint64_t woken = state.wakes;
 		    IOLockUnlock(state.lock);
 		    const bool up = accel->deviceAnswers();
@@ -681,7 +686,15 @@ bool holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word)
 		    }
 		    const RgfxCachedSurface *c = rgfxCacheFind(state.caches, key);
 		    static volatile uint32_t lowered = 0;
-		    word = c != nullptr && c->holdAt != nullptr ? c->holdAt : &lowered;
+		    word = rgfxHoldWordNow(word, c != nullptr ? c->holdAt : nullptr, &lowered,
+		                           [key, seeds, unlockSeed]() {
+			                           const uint64_t gen = rgfxCacheReadWriteLock(
+			                               state.caches, key, seeds, unlockSeed);
+			                           const RgfxCachedSurface *now =
+			                               rgfxCacheFind(state.caches, key);
+			                           if (now != nullptr && now->genAt != nullptr)
+				                           __atomic_store_n(now->genAt, gen, __ATOMIC_RELEASE);
+		                           });
 		    return true;
 	    },
 	    &waits);

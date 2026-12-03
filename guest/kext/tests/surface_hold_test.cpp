@@ -1,7 +1,9 @@
 // The native test of RgfxSurfaceHold.hpp: the kext takes SURFACE_HOLD alone of FEATURES_EXT, says
 // so in its own word, admits the answered flag only for a texture over a buffer where it took the
 // hold, and a lock on a raised hold word marks it waited and waits until the host lowers it, as a
-// host thread does here around a span of its own.
+// host thread does here around a span of its own; and a lock whose surface takes a new block
+// while it waits moves its generation in the new block's header before it waits on that block's
+// word.
 #include "RgfxSurfaceHold.hpp"
 
 #include <atomic>
@@ -89,6 +91,66 @@ int main()
 	          waits == 1,
 	      "a word that went is no hold");
 	at = &word;
+
+	// After a sleep, where the lock waits (rgfxHoldWordNow): its own block's word, with no
+	// generation moved; nothing once the block went; a new block's word once the lock's
+	// generation moved in the new block's header.
+	{
+		volatile uint32_t own = RGFX_SURFACE_HOLD_RAISED, other = 0;
+		static volatile uint32_t none = 0;
+		int moved = 0;
+		const auto move = [&moved] { moved++; };
+		check(rgfxHoldWordNow(&own, &own, &none, move) == &own && moved == 0,
+		      "its own block's word: no generation moved");
+		check(rgfxHoldWordNow(&own, nullptr, &none, move) == &none && moved == 0,
+		      "a block gone: nothing to wait on");
+		check(rgfxHoldWordNow(&own, &other, &none, move) == &other && moved == 1,
+		      "a new block's word, the lock's generation moved there first");
+	}
+
+	// A lock that sleeps on its block's raised word while the surface's block goes and another
+	// is cached, whose word the host raises for a make: the lock's generation goes into the new
+	// block's header before the lock reads the new word, and the lock waits until the host
+	// lowers it, so the host either reads the generation at its fence or keeps the lock's
+	// writes out of its span.
+	{
+		std::atomic<volatile uint32_t *> table{nullptr};
+		volatile uint32_t oldWord = RGFX_SURFACE_HOLD_RAISED, newWord = RGFX_SURFACE_HOLD_RAISED;
+		volatile uint64_t newGen = 0;
+		static volatile uint32_t none = 0;
+		volatile uint32_t *on = &oldWord;
+		std::atomic<uint64_t> genAtLowering{0};
+		std::thread newHost([&] {
+			while ((__atomic_load_n(&newWord, __ATOMIC_SEQ_CST) & RGFX_SURFACE_HOLD_WAITED) == 0)
+				std::this_thread::yield();
+			genAtLowering = __atomic_load_n(&newGen, __ATOMIC_SEQ_CST);
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			__atomic_exchange_n(&newWord, 0u, __ATOMIC_SEQ_CST);
+		});
+		uint32_t sleeps = 0;
+		const auto start = std::chrono::steady_clock::now();
+		const RgfxHoldWaited ended = rgfxHoldWait(
+		    on,
+		    [&] {
+			    std::this_thread::sleep_for(std::chrono::milliseconds(kRgfxHoldWaitMs));
+			    // The first sleep: the old block went (its word lowered as its span ended), and
+			    // the surface's new block is cached.
+			    if (sleeps++ == 0) {
+				    __atomic_store_n(&oldWord, 0u, __ATOMIC_SEQ_CST);
+				    table = &newWord;
+			    }
+			    on = rgfxHoldWordNow(on, table.load(), &none,
+			                         [&] { __atomic_store_n(&newGen, 7ull, __ATOMIC_RELEASE); });
+			    return true;
+		    },
+		    &waits);
+		newHost.join();
+		check(ended == RgfxHoldWaited::kLowered, "a new block's word: lowered");
+		check(newGen == 7, "the lock's generation in the new block's header");
+		check(genAtLowering == 7, "stored before the lock marked the new word waited");
+		check(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(5),
+		      "waited until the host lowered the new block's word");
+	}
 
 	// A wait that gives up (the thread aborted, the device stopped): the lock goes on.
 	word = RGFX_SURFACE_HOLD_RAISED;
