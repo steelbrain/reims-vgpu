@@ -1648,3 +1648,31 @@ fn a_4_2_0_stream_outside_nvdecs_caps_is_declined_at_its_start() {
         Some("NVDEC's caps of H.264 at 8 bits: no CUDA device")
     );
 }
+
+/// Each decoder whose GPU writes of 4:4:4 pictures end is counted ([`GATHERS_ENDED_CODE`]), and
+/// the first of each kind of why is logged at WARN, the rest at debug (docs/conventions.md): two
+/// whys of two kinds twice each make two lines.
+#[test]
+fn each_end_of_the_gathers_is_counted_and_logged_once_a_kind() {
+    use reims_vgpu_vulkan::core::logging;
+    use reims_vgpu_vulkan::core::sync::Mutex;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let before = crate::platform::counted(GATHERS_ENDED_CODE);
+    for _ in 0..2 {
+        gathers_ended("its wait failed: the device was lost");
+        gathers_ended("its wait returned with the pass unfinished");
+    }
+    logging::clear_hook();
+    assert_eq!(crate::platform::counted(GATHERS_ENDED_CODE) - before, 4);
+    let lines = lines.lock().clone();
+    let said = (lines.iter())
+        .filter(|line| line.contains("a second 4:4:4 pass whose wait failed"))
+        .count();
+    assert_eq!(said, 2, "{lines:?}");
+}

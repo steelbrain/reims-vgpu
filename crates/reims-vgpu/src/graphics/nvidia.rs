@@ -1190,11 +1190,24 @@ impl<P: Platform> Scratch<P> {
     }
 }
 
+/// Counts a decoder's GPU writes of 4:4:4 pictures ended for `why`, a second pass whose wait
+/// failed ([`GATHERS_ENDED_CODE`]): the first of each kind of `why` logged, the rest at debug
+/// (docs/conventions.md).
+fn gathers_ended(why: &str) {
+    reims_vgpu_vulkan::answer::count_kind(GATHERS_ENDED_CODE);
+    log::warn!(
+        kind:% = why;
+        "hardware video: {NAME}: a second 4:4:4 pass whose wait failed: a VideoToolbox decoder's \
+         4:4:4 pictures are copied by the CPU from now on ({GATHERS_ENDED_CODE}; the rest are \
+         counted): {why}"
+    );
+}
+
 impl<P: Platform> Gathers<P> {
     /// Keeps the scratch out of use for `why`, a pass whose wait failed, which the GPU may run
     /// still; or, where one is kept already or the gatherer `ended`, ends the decoder's GPU
-    /// writes, the scratch kept where it lies (module doc): counted ([`GATHERS_ENDED_CODE`]), the
-    /// first logged. Ended writes keep and end nothing more.
+    /// writes, the scratch kept where it lies (module doc), counted ([`gathers_ended`]). Ended
+    /// writes keep and end nothing more.
     fn park(&mut self, why: &str, ended: bool) {
         if self.out_of_use.ended().is_some() {
             return;
@@ -1204,13 +1217,7 @@ impl<P: Platform> Gathers<P> {
             false => self.out_of_use.park(&mut self.scratch, why),
         };
         if let Err(why) = parked {
-            reims_vgpu_vulkan::answer::count_kind(GATHERS_ENDED_CODE);
-            log::warn!(
-                kind:% = GATHERS_ENDED_CODE;
-                "hardware video: {NAME}: a second 4:4:4 pass whose wait failed: a VideoToolbox \
-                 decoder's 4:4:4 pictures are copied by the CPU from now on \
-                 ({GATHERS_ENDED_CODE}; the rest are counted): {why}"
-            );
+            gathers_ended(&why);
         }
     }
 
