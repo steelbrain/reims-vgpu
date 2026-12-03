@@ -196,7 +196,8 @@ pub fn out_of_host_memory_count() -> u64 {
 /// `video-drawn-kib`) or fails to, the CPU's copy landing it instead (`video-pictures-undrawn`),
 /// and as a draw or a clear into such planes waits by polling its fence's value, the wait on the
 /// fence's event failed (`video-drawn-waits-polled`), or on an event query, its signal of the
-/// fence refused (`video-drawn-waits-queried`),
+/// fence refused (`video-drawn-waits-queried`), or is answered only in the hold past the device's
+/// deadline (`video-drawn-waits-held`),
 /// and as such a cache's surface uses a spare made ahead
 /// (`video-drawn-spares-used`) or makes its own (`video-drawn-spares-missed`), waits for the
 /// spare being made for it (`video-drawn-spares-waited`, its nanoseconds waited,

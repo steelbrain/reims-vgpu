@@ -45,18 +45,23 @@
 //! polls the fence instead (reims-vgpu-video's `d3d11` module doc, "When a wait fails"), and each
 //! draw or clear that did is counted ([`POLLED_CODE`]); where the context's signal of its fence
 //! is refused, it is flushed and waits on an event query instead, counted too
-//! ([`QUERIED_CODE`]). Each is a degradation, the first failure of each call logged there. Where
-//! no wait answers that the GPU is done with it within
-//! [`DEVICE_WAIT`](reims_vgpu_video::core::device_wait::DEVICE_WAIT) (`DrawError::Unwaited`: the
-//! fence short of its value by then, on its event or by the poll, or the event query not done or
-//! refused too), the process ends at that draw or clear ([`unwaited`]): the GPU may still write
-//! the textures, from a pool texture that may by then hold another picture, so neither the CPU's
-//! copy nor the platform's reads may follow it.
+//! ([`QUERIED_CODE`]). Each is a degradation, the first failure of each call logged there. The
+//! draws are made with [`STALL_HOLD`](super::video_host::STALL_HOLD) as their hold: where the
+//! GPU has not finished one by
+//! [`DEVICE_WAIT`](reims_vgpu_video::core::device_wait::DEVICE_WAIT), its fence or event query
+//! still answering, its wait holds up to that long more, as a landing whose hardware work stalled
+//! does (`super::video_host`), and each draw or clear the GPU finished only then is counted
+//! ([`HELD_CODE`]), the first stall logged there. Where no wait answers that the GPU is done with
+//! it by then (`DrawError::Unwaited`: the fence short of its value, on its event or by the poll,
+//! or the event query not done; or at once, the event query refused too), the process ends at
+//! that draw or clear ([`unwaited`]): the GPU may still write the textures, from a pool texture
+//! that may by then hold another picture, so neither the CPU's copy nor the platform's reads may
+//! follow it.
 
 use std::sync::Arc;
 
 use reims_vgpu_video::core::device_memory::MemoryIdentity;
-use reims_vgpu_video::vaapi::{DrawError, Frame, PlaneDraw, PlaneTargets, Waited};
+use reims_vgpu_video::vaapi::{DrawError, Frame, PlaneDraw, PlaneTargets, Waited, WaitedOn};
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::resource::ImportedSurfaceMemory;
@@ -82,6 +87,12 @@ pub(crate) const POLLED_CODE: &str = "video-drawn-waits-polled";
 /// signal of its fence was refused, which waited on an event query instead (the module doc, "A
 /// wait that fails"), counted per draw or clear.
 pub(crate) const QUERIED_CODE: &str = "video-drawn-waits-queried";
+
+/// The code of a draw or a clear into a cache's planes over Direct3D 11 textures that the GPU
+/// finished only past its device's deadline, in the hold after it,
+/// [`STALL_HOLD`](super::video_host::STALL_HOLD) (the module
+/// doc, "A wait that fails"), counted per draw or clear.
+pub(crate) const HELD_CODE: &str = "video-drawn-waits-held";
 
 /// What the process's death at a draw or a clear that no wait answered names (the module doc,
 /// "A wait that fails"): `reims-vgpu: fatal: platform call <this>: <why>`.
@@ -216,10 +227,13 @@ fn undrawn(why: String) -> String {
 /// A draw's or a clear's wait, `how` it was made, counted by its code where it polled the fence
 /// ([`POLLED_CODE`]) or an event query ([`QUERIED_CODE`]; the module doc, "A wait that fails").
 fn waited(how: Waited) {
-    match how {
-        Waited::Fence => {}
-        Waited::Polled => reims_vgpu_vulkan::answer::count_kind(POLLED_CODE),
-        Waited::Queried => reims_vgpu_vulkan::answer::count_kind(QUERIED_CODE),
+    match how.on {
+        WaitedOn::Fence => {}
+        WaitedOn::Polled => reims_vgpu_vulkan::answer::count_kind(POLLED_CODE),
+        WaitedOn::Queried => reims_vgpu_vulkan::answer::count_kind(QUERIED_CODE),
+    }
+    if how.held {
+        reims_vgpu_vulkan::answer::count_kind(HELD_CODE);
     }
 }
 
@@ -297,7 +311,8 @@ mod tests {
     #[ignore = "needs Direct3D 11 on the default adapter: run on the Windows host"]
     fn a_picture_not_drawn_says_its_zeros_written_to_the_surface() {
         let runtime = reims_vgpu_video::core::runtime::StdRuntime::shared();
-        let draw = Arc::new(PlaneDraw::new(None, runtime).expect("the plane draws"));
+        let hold = crate::graphics::video_host::STALL_HOLD;
+        let draw = Arc::new(PlaneDraw::new(None, runtime, hold).expect("the plane draws"));
         let drawn = DrawnPlanes::new(&draw, (64, 48), false).expect("the textures");
         drawn.fill_taken();
         assert!(drawn.owes_zeros(), "owed before");
@@ -332,9 +347,9 @@ mod tests {
         );
     }
 
-    /// Each draw or clear whose wait polled its fence, or an event query, is counted by its code,
-    /// one a wait, in the degradation counts; one that waited on the fence's event is not (the
-    /// module doc, "A wait that fails").
+    /// Each draw or clear whose wait polled its fence, or an event query, or that the GPU
+    /// finished only in the hold, is counted by its code, one a wait, in the degradation counts;
+    /// one that waited on the fence's event in time is not (the module doc, "A wait that fails").
     #[test]
     fn a_wait_that_polled_is_counted_by_its_code() {
         let counted = |of: &str| {
@@ -342,12 +357,14 @@ mod tests {
                 .find(|&(code, _)| code == of)
                 .map_or(0, |(_, n)| n)
         };
+        let waited_on = |on: WaitedOn, held: bool| Waited { on, held };
         for (how, code) in [
-            (Waited::Polled, POLLED_CODE),
-            (Waited::Queried, QUERIED_CODE),
+            (waited_on(WaitedOn::Polled, false), POLLED_CODE),
+            (waited_on(WaitedOn::Queried, false), QUERIED_CODE),
+            (waited_on(WaitedOn::Fence, true), HELD_CODE),
         ] {
             let before = counted(code);
-            waited(Waited::Fence);
+            waited(waited_on(WaitedOn::Fence, false));
             assert_eq!(counted(code), before);
             for n in 1..=2 {
                 waited(how);

@@ -231,9 +231,11 @@ repeats the ones code cites.
     over Direct3D 11 textures failed, which the CPU's copy landed there
     instead; `video-drawn-waits-polled`, a draw or a clear into such
     planes whose wait on its fence's event failed, which polled the
-    fence's value instead, and `video-drawn-waits-queried`, one whose
+    fence's value instead, `video-drawn-waits-queried`, one whose
     signal of its fence was refused, which waited on an event query
-    instead; `video-pictures-drawn`, a picture drawn into a cache's planes
+    instead, and `video-drawn-waits-held`, one the GPU finished only
+    past the device's deadline, in the hold after it;
+    `video-pictures-drawn`, a picture drawn into a cache's planes
     over Direct3D 11 textures, and `video-drawn-kib`, the KiB of their
     crops: one GPU pass a picture that a Mac does not make;
     `video-drawn-spares-used` and

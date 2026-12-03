@@ -1705,8 +1705,10 @@ mod rt_windows_tests {
         crate::entry::run(|_| {
             let device = platform.system_default_device().expect("an rt device");
             let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
-            let draw = reims_vgpu_video::vaapi::PlaneDraw::new(device.host_gpu().luid, runtime)
-                .expect("the plane draws on the device's adapter");
+            let hold = crate::graphics::video_host::STALL_HOLD;
+            let draw =
+                reims_vgpu_video::vaapi::PlaneDraw::new(device.host_gpu().luid, runtime, hold)
+                    .expect("the plane draws on the device's adapter");
             let draw = Arc::new(draw);
             let sizes: [(u64, u64); 2] = [(64, 48), (32, 24)];
             for ((texel, views), (_, elements)) in PLANE_FORMATS.iter().zip(&DRAWN_FORMATS) {
@@ -1878,7 +1880,9 @@ mod drawn_tests {
     #[ignore = "needs Direct3D 11 on the default adapter: run on the Windows host"]
     fn a_decode_into_a_new_drawn_cache_fills_no_plane_shape_and_waits_for_none() {
         let r = cached();
-        let draw = Arc::new(PlaneDraw::new(None, StdRuntime::shared()).expect("the plane draws"));
+        let hold = crate::graphics::video_host::STALL_HOLD;
+        let draw =
+            Arc::new(PlaneDraw::new(None, StdRuntime::shared(), hold).expect("the plane draws"));
         let (drawn, owed, _) = drawn_cache(&r, &draw);
         let queue = r.device.new_command_queue().unwrap();
         let cb = queue.command_buffer(ON).unwrap().unwrap();
@@ -1924,7 +1928,9 @@ mod drawn_tests {
         use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
         use reims_vgpu_vulkan::core::testkit::objects::{CompleteOn, Model};
         use zerocopy::{FromBytes as _, IntoBytes as _};
-        let draw = Arc::new(PlaneDraw::new(None, StdRuntime::shared()).expect("the plane draws"));
+        let hold = crate::graphics::video_host::STALL_HOLD;
+        let draw =
+            Arc::new(PlaneDraw::new(None, StdRuntime::shared(), hold).expect("the plane draws"));
         for whole in [true, false] {
             let mut r = cached();
             r.dec.hold_resource_ids(0, 1);
@@ -1996,7 +2002,9 @@ mod drawn_tests {
     #[test]
     #[ignore = "needs Direct3D 11 on the default adapter: run on the Windows host"]
     fn a_drawn_cache_no_picture_lands_in_owes_nothing_after_the_finish() {
-        let draw = Arc::new(PlaneDraw::new(None, StdRuntime::shared()).expect("the plane draws"));
+        let hold = crate::graphics::video_host::STALL_HOLD;
+        let draw =
+            Arc::new(PlaneDraw::new(None, StdRuntime::shared(), hold).expect("the plane draws"));
         for answer in [None, Some(false)] {
             let r = cached();
             let (drawn, owed, memory) = drawn_cache(&r, &draw);

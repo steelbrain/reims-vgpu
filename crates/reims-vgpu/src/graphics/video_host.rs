@@ -150,10 +150,12 @@ pub(crate) const TEARDOWN_WAIT: Duration = Duration::from_secs(15);
 /// How long a picture's landing that failed in device caches when the hardware's work ran past
 /// its deadline waits for that work to be let go, before it acquires the caches
 /// (`Landing::failed_in_caches`); one's that failed so in its output's pages, before its failure
-/// is signalled ([`hold_stalled_landing`]); and a VideoToolbox picture's that failed so in the
-/// surface the guest lent, before its decoder answers (`super::vt`): 10 s on the session's
-/// clock, twice the hardware's own deadline (`reims_vgpu_video::core::device_wait::DEVICE_WAIT`),
-/// so that the work has 15 s from its first wait to finish. Ours. Past it, the process dies.
+/// is signalled ([`hold_stalled_landing`]); a VideoToolbox picture's that failed so in the
+/// surface the guest lent, before its decoder answers (`super::vt`); and a Windows host's draw of
+/// a picture into a cache's planes over Direct3D 11 textures, or a clear of them, past the
+/// deadline, for the GPU still at it (`super::drawn`): 10 s on the session's clock, twice the
+/// hardware's own deadline (`reims_vgpu_video::core::device_wait::DEVICE_WAIT`), so that the
+/// work has 15 s from its first wait to finish. Ours. Past it, the process dies.
 pub(crate) const STALL_HOLD: Duration = Duration::from_secs(10);
 
 /// The code of a host video session whose staging ended (`Stage::copy_with_caches`): a second

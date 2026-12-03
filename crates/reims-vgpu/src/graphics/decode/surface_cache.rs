@@ -17804,7 +17804,8 @@ pub(super) mod tests {
             rows: 8,
         };
         let runtime = reims_vgpu_video::core::runtime::StdRuntime::shared();
-        let draw = reims_vgpu_video::vaapi::PlaneDraw::new(None, runtime);
+        let hold = crate::graphics::video_host::STALL_HOLD;
+        let draw = reims_vgpu_video::vaapi::PlaneDraw::new(None, runtime, hold);
         let draw = Arc::new(draw.expect("the Direct3D 11 draws"));
         // The make's buffer (its call and arguments) and zero fills, whether the cache gives the
         // video its identity, and whether a wait for its fill that gives up at once ends.
