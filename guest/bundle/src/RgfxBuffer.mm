@@ -5,6 +5,7 @@
 #import "RgfxBuffer.h"
 #import "RgfxMetalError.h"
 #import "RgfxMetalPrivate.h"
+#import "RgfxProtectionAsks.h"
 #import "RgfxTexture.h"
 #import "RgfxUnsupported.h"
 
@@ -1064,6 +1065,8 @@ RGFX_RESOURCE_SPI
                                     offset:(NSUInteger)offset
                                bytesPerRow:(NSUInteger)bytesPerRow
 {
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
 	// Where Metal's descriptor validation ends the process, so does the bundle: a depth texture
 	// over the buffer's bytes, as the x86 Macs end it (rgfxEndAtInvalidTextureDescriptor), and as
 	// an Apple GPU ends it after (rgfxEndAtLinearDepthStencil).

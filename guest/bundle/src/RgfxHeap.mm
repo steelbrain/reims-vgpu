@@ -7,6 +7,7 @@
 #import "RgfxBuffer.h"
 #import "RgfxInterop.h"
 #import "RgfxMetalPrivate.h"
+#import "RgfxProtectionAsks.h"
 #import "RgfxTexture.h"
 #import "RgfxUnsupported.h"
 
@@ -135,6 +136,8 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
                                      device:(id<MTLDevice>)device
                                  serializer:(RgfxSerializer *)serializer
 {
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::heap, descriptor);
 	// The x86 Macs' heap descriptor validation ends the process at a Shared heap (oracle_bundle
 	// heapbuffers, AMD 5300M and Intel 630, macOS 26.7.1), sending nothing; an Apple GPU makes
 	// one (oracle_bundle Apple heap.shared, 11-13).
@@ -459,6 +462,8 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
                                     offset:(NSUInteger)offset
 {
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
 	if (_type != MTLHeapTypePlacement) {
 		return nil;
 	}
@@ -555,6 +560,8 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
 {
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
 	RgfxSerializer *ser = [self serializer];
 	if (ser == nullptr || descriptor == nil || _ranges == nullptr) {
 		return nil;

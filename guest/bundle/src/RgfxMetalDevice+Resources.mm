@@ -13,6 +13,7 @@
 #import "RgfxIOSurface.h"
 #import "RgfxIndirectCommandBuffer.h"
 #import "RgfxMetalPrivate.h"
+#import "RgfxProtectionAsks.h"
 #import "RgfxRasterizationRateMap.h"
 #import "RgfxResidencySet.h"
 #import "RgfxStateCache.h"
@@ -171,6 +172,8 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
 {
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
 	// Where Metal's validation ends the process, so does the bundle, sending nothing; and none of
 	// options with bit 18, as the x86 Macs make none (RgfxMakesNoResourceOf).
 	rgfxEndAtInvalidTextureDescriptor(descriptor, self);
@@ -224,6 +227,8 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
                                  iosurface:(IOSurfaceRef)iosurface
                                      plane:(NSUInteger)plane
 {
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::surfaceTexture, descriptor);
 	// Where Metal ends the process, so does the bundle, sending nothing; else over this
 	// process's copy of the plane in the device region, synced with the surface's pages
 	// (RgfxIOSurface.h).
@@ -274,6 +279,8 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
                                           offset:(NSUInteger)offset
                                      bytesPerRow:(NSUInteger)bytesPerRow
 {
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
 	const char *creator = "newTiledTextureWithBytesNoCopy:length:deallocator:descriptor:offset:"
 	                      "bytesPerRow:";
 	if (deallocator != nil &&

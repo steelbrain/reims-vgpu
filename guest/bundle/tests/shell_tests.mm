@@ -50,6 +50,7 @@
 #import "RgfxLibraryFile.h"
 #import "RgfxMetalError.h"
 #import "RgfxPipelineReflection.h"
+#import "RgfxProtectionAsks.h"
 #import "RgfxRasterizationRateMap.h"
 #import "RgfxRenderPipelineState.h"
 #include <set>
@@ -1058,6 +1059,73 @@ void test_device_heaps_answer_as_metal()
 			CHECK(make(0, MTLStorageModePrivate, type, 0x10000) == nil);
 			CHECK(make(0x10001, MTLStorageModePrivate, type, 0x10000) == nil);
 		}
+		CHECK(ringEmpty(fx.ring));
+	}
+	drainRing(fx.ring);
+}
+
+// A make whose descriptor asks for protection options is noted, a diagnostic
+// (RgfxProtectionAsks.h): each ask counted by its kind of make, none where the descriptor asks for
+// none, and the make answering as it does without them: a heap made and created on the wire as one
+// without them, and a texture placed in an automatic heap nil, as without them.
+static void test_protection_asks_are_noted_and_change_nothing()
+{
+	Fixture fx;
+	const SEL set = NSSelectorFromString(@"setProtectionOptions:");
+	auto protect = [&](id d, uint64_t options) {
+		CHECK([d respondsToSelector:set]);
+		if ([d respondsToSelector:set])
+			((void (*)(id, SEL, uint64_t))objc_msgSend)(d, set, options);
+	};
+	const uint64_t textures = rgfxProtectionAsks(RgfxProtectionMake::texture);
+	const uint64_t heaps = rgfxProtectionAsks(RgfxProtectionMake::heap);
+	const uint64_t surfaces = rgfxProtectionAsks(RgfxProtectionMake::surfaceTexture);
+	@autoreleasepool {
+		MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
+		hd.size = 0x1000;
+		hd.storageMode = MTLStorageModePrivate;
+		hd.type = MTLHeapTypeAutomatic;
+		auto make = [&]() {
+			return [RgfxHeap heapForDeviceWithDescriptor:hd
+			                                   maxLength:0x10000
+			                                      region:nullptr
+			                                        pool:nullptr
+			                                      device:nil
+			                                  serializer:&fx.ser];
+		};
+		RgfxHeap *plain = make();
+		CHECK(plain != nil);
+		const RgfxHeapCreate plainCreate =
+		    expectMessage<RgfxHeapCreate>(fx.ring, RGFX_CMD_HEAP_CREATE);
+		CHECK(rgfxProtectionAskedOf(hd) == 0);
+		CHECK(rgfxProtectionAsks(RgfxProtectionMake::heap) == heaps);
+		protect(hd, 2);
+		CHECK(rgfxProtectionAskedOf(hd) == 2);
+		RgfxHeap *asked = make();
+		CHECK(asked != nil);
+		const RgfxHeapCreate askedCreate =
+		    expectMessage<RgfxHeapCreate>(fx.ring, RGFX_CMD_HEAP_CREATE);
+		CHECK(askedCreate.size_bytes == plainCreate.size_bytes);
+		CHECK(askedCreate.options == plainCreate.options);
+		CHECK(askedCreate.heap_type == plainCreate.heap_type);
+		CHECK(rgfxProtectionAsks(RgfxProtectionMake::heap) == heaps + 1);
+		(void)make();
+		(void)expectMessage<RgfxHeapCreate>(fx.ring, RGFX_CMD_HEAP_CREATE);
+		CHECK(rgfxProtectionAsks(RgfxProtectionMake::heap) == heaps + 2);
+
+		MTLTextureDescriptor *td =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                       width:16
+		                                                      height:16
+		                                                   mipmapped:NO];
+		td.storageMode = MTLStorageModePrivate;
+		CHECK([plain newTextureWithDescriptor:td offset:0] == nil);
+		CHECK(rgfxProtectionAsks(RgfxProtectionMake::texture) == textures);
+		protect(td, 0x10);
+		CHECK([plain newTextureWithDescriptor:td offset:0] == nil);
+		CHECK(rgfxProtectionAsks(RgfxProtectionMake::texture) == textures + 1);
+		CHECK(rgfxProtectionAsks(RgfxProtectionMake::heap) == heaps + 2);
+		CHECK(rgfxProtectionAsks(RgfxProtectionMake::surfaceTexture) == surfaces);
 		CHECK(ringEmpty(fx.ring));
 	}
 	drainRing(fx.ring);
@@ -23173,6 +23241,7 @@ int main(int argc, char **argv)
 		test_device_buffers_take_pages_of_slabs();
 		test_managed_buffers_place_their_cpu_copies_in_heaps();
 		test_device_heaps_answer_as_metal();
+		test_protection_asks_are_noted_and_change_nothing();
 		test_textures_past_max_buffer_length_are_nil();
 		test_shared_heaps_and_cpu_depth_textures_end_the_process();
 		test_shared_heaps_on_an_apple_gpu();
