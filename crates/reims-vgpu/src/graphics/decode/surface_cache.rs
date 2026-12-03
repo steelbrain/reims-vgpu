@@ -6003,10 +6003,12 @@ impl<P: Platform> SurfaceCaches<P> {
     /// Moves the in-place shape `id` of the block at `block`'s cache to `image`, of its kind's
     /// usage, the platform's own (the module doc of [`shapes`], "In place"), the cache idle
     /// ([`Self::promotion_idle`]): `image` added as a shape of the same key, the in-place image
-    /// copied into it on the transfer queue, which every later use waits for, the in-place
-    /// image's views made `image`'s ([`Texture::retarget_views`]), and the in-place shape
-    /// promoted into the new one, which takes its references and holds its image until no texture
-    /// made over it before now lives ([`ShapeTable::promote`]), counted
+    /// copied into it on the transfer queue, which every later use waits for, where the shape owes
+    /// no fill from the buffer (one that owes one holds bytes the in-place image lacks, so the new
+    /// shape owes that fill instead, which the next use makes), the in-place image's views made
+    /// `image`'s ([`Texture::retarget_views`]), and the in-place shape promoted into the new one,
+    /// which takes its references and holds its image until no texture made over it before now
+    /// lives ([`ShapeTable::promote`]), counted
     /// ([`shapes::MOVED_WIDENED`]). The new shape and its image; `image` back where the cache
     /// holds no such shape, or is not idle, or the platform refused the copy or the retarget, for
     /// the caller to let go of with the lock let go of.
@@ -6033,14 +6035,17 @@ impl<P: Platform> SurfaceCaches<P> {
         else {
             return Err(image);
         };
-        let (key, from) = (shape.key, shape.image.clone_ref());
+        let (key, from, owed) = (shape.key, shape.image.clone_ref(), shape.owed);
         let onto = image.clone_ref();
         let (reference, _) = cache.shapes.insert(key, image, true, now);
         let new = reference.id();
-        let copied = matches!(
-            self.copy_promoted(device, block, (&from, &onto), &key),
-            Ok(true)
-        );
+        // A shape that owes a fill from the buffer holds bytes its in-place image lacks: the new
+        // shape owes that fill too, and takes no copy of the image.
+        let copied = owed
+            || matches!(
+                self.copy_promoted(device, block, (&from, &onto), &key),
+                Ok(true)
+            );
         if !copied || from.retarget_views(&onto).is_none() {
             drop(reference);
             let taken = (self.by_block.get_mut(&block)).and_then(|c| c.shapes.take_id(new));
@@ -6052,7 +6057,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let Some(cache) = self.by_block.get_mut(&block) else {
             return Err(onto);
         };
-        cache.shapes.promote(id, new, true);
+        cache.shapes.promote(id, new, !owed);
         self.hold_bytes(key.bytes());
         self.counts.shapes.moved_widened += 1;
         reims_vgpu_vulkan::answer::count_kind(shapes::MOVED_WIDENED);

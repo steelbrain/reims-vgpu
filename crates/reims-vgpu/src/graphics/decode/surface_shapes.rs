@@ -6102,6 +6102,58 @@ mod tests {
         assert_eq!(made.lock().len(), 1, "no second make in place");
     }
 
+    /// A shape in place that owes a fill from the buffer, a write the buffer takes that its
+    /// in-place image lacks (here an unseen write through the block's one storage shape, of
+    /// another extent of the plane), moved to an image of its kind's usage by a texture its
+    /// in-place image does not take, takes no copy of that image: the new image owes the fill,
+    /// which the next use makes from the buffer once the write is in it, so a texture over the
+    /// shape reads the write (`shapes`, "In place")
+    #[test]
+    fn a_shape_owing_a_fill_moved_off_its_in_place_image_still_owes_it() {
+        let mut r = shaped_staged();
+        let cache = cache_id(&r);
+        let made = in_place_of(&r, None, |_, desc| {
+            (desc.width == 32).then(|| InPlaceRefused::of("pitch"))
+        });
+        let plain = texture_as_image(&mut r, 21, 80, (16, 8), 0x1);
+        let storage = texture_as_image(&mut r, 25, 80, (32, 8), 0x2);
+        assert_eq!(made.lock().len(), 2, "both asked");
+        assert_eq!(
+            r.dec.caches().counts().shapes.in_place,
+            1,
+            "the plain shape in place"
+        );
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        writes_unseen(&mut r);
+        assert_eq!(
+            r.dec.caches().counts().shapes.unseen_taken,
+            1,
+            "the storage shape's"
+        );
+
+        let mark = r.p.call_log().mark();
+        let moved = texture_as_image(&mut r, 26, 80, (16, 8), 0x5);
+        let calls = r.p.call_log().since(mark);
+        assert_ne!(moved, plain, "a new image");
+        assert_eq!(r.dec.caches().counts().shapes.moved_widened, 1);
+        assert!(
+            texture_copies(&calls).is_empty(),
+            "no copy of the image that lacks the write"
+        );
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(storage, cache, 0)], "the write");
+        let filled = fills(&calls);
+        assert!(
+            filled.contains(&(cache, 0, moved)),
+            "into the moved shape: {filled:?}"
+        );
+        complete_staged(&r);
+    }
+
     /// [`shaped_staged`]'s rig over a deferred block of two pages (`surface_cache`'s module doc,
     /// "Deferred blocks"), a surface the CPU has not locked: its pages, whose bytes are set (from
     /// page 1), are not named until [`attach_pages`].

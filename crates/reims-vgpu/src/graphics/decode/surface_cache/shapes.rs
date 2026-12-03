@@ -207,11 +207,13 @@
 //! the platform's own (on KosmicKrisp, no render target): a later texture of the shape whose
 //! usage, or format outside the image's own and its sRGB sibling, the image does not take moves
 //! the shape to an image of its kind's usage, the platform's own, its views moved there as at a
-//! promotion ("Promotion"), counted ([`MOVED_WIDENED`]); where a command buffer begun and not
-//! finished uses the cache, the texture lies over the buffer instead, counted
-//! ([`WIDENED_UNSHAPED`]). A shape is made in place only where its image would hold all the cache
-//! holds and nothing would race the guest's CPU over the pages: the cache keeps the pages' layout,
-//! with no wide home, no carried pages, no texture over its buffer and no video of the host's; no
+//! promotion ("Promotion"), the in-place image copied into it where the shape owes no fill from
+//! the buffer, and the fill owed by the new image where it does, counted ([`MOVED_WIDENED`]);
+//! where a command buffer begun and not finished uses the cache, the texture lies over the
+//! buffer instead, counted ([`WIDENED_UNSHAPED`]). A shape is made in place only where its image
+//! would hold all the cache holds and nothing would race the guest's CPU over the pages: the
+//! cache keeps the pages' layout, with no wide home, no carried pages, no texture over its buffer
+//! and no video of the host's; no
 //! shape holds a write the pages lack and the buffer holds no byte they lack; and the surface's
 //! CPU generation is settled, either never moved by a read-write lock (0) or seen unlocked by a
 //! use's `RGFX_SURFACE_USE_REFILL` at that generation (`SurfaceCaches`'s `settle`). Anywhere else,
