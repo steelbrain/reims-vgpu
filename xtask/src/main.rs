@@ -4,6 +4,8 @@
 #![allow(clippy::disallowed_types, clippy::disallowed_methods)]
 
 mod dist;
+#[cfg(test)]
+mod handovers;
 mod header;
 mod lint;
 mod metallibs;
