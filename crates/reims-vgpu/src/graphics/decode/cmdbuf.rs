@@ -1475,8 +1475,8 @@ pub(crate) struct Answered {
     ranges: Option<u64>,
     /// Its ticket in the commit order, issued before its `CB_SUBMITTED` was posted.
     ticket: Ticket,
-    /// Its turn in its queue's lane, where the queue has one.
-    turn: Option<Turn>,
+    /// Its turn in its queue's lane.
+    turn: Turn,
     /// Its `CB_SUBMITTED` was posted; else the queue's ring was busy or full, and its begin posts
     /// it.
     posted: bool,
@@ -1590,15 +1590,8 @@ impl<P: Platform> Decoders<P> {
                 return false;
             }
             let issue = || shared.sequencer.issue_marked(context);
-            let (turn, (mark, ticket)) = match &counts.lane {
-                Some(lane) => match lane.try_turn_with(issue) {
-                    Some((turn, issued)) => (Some(turn), issued),
-                    None => return false,
-                },
-                None => match issue() {
-                    Some(issued) => (None, issued),
-                    None => return false,
-                },
+            let Some((turn, (mark, ticket))) = counts.lane.try_turn_with(issue) else {
+                return false;
             };
             let record = RgfxCbSubmitted {
                 header: RgfxMsgHeader {
@@ -1789,9 +1782,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// The command buffer's turn in the lane of the queue whose counts are `counts`
-    /// ([`super::lane`]), where the queue has one.
+    /// ([`super::lane`]).
     fn turn_on(counts: &QueueCounts) -> Option<Turn> {
-        counts.lane.as_ref().and_then(|lane| lane.turn(false))
+        counts.lane.turn(false)
     }
 
     /// What the answer on a doorbell's thread took for the `COMMAND_BUFFER` `message` of the
@@ -1836,14 +1829,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                     self.mark.set(Some(answered.mark));
                     self.ranges.set(Some(answered.ranges));
                     *self.ticket.borrow_mut() = Some(answered.ticket);
-                    *self.turn.borrow_mut() = answered.turn;
+                    *self.turn.borrow_mut() = Some(answered.turn);
                     self.posted_at_doorbell.set(answered.posted);
                     self.scheduled_at_doorbell.set(answered.scheduled);
                 }
                 None => *self.turn.borrow_mut() = Self::turn_on(counts),
             }
-            if to_lane && let Some(lane) = &counts.lane {
-                lane.expect();
+            if to_lane {
+                counts.lane.expect();
             }
             // Its queue's commit marks rise to it, in its turn, whether it is committed, stood in
             // for or fails, however little of its message can be read ([`super::commit_order`]).
@@ -1914,11 +1907,11 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// How many idle threads of queue `queue`'s lane a job woke as it came, how many a begin woke
-    /// for a job about to come ([`Lane::expect`]), and how many wait for a job; `None` where the
-    /// queue has no lane (for the tests).
+    /// for a job about to come ([`Lane::expect`]), and how many wait for a job; `None` where
+    /// `queue` is no command queue the current context may name (for the tests).
     #[cfg(test)]
     pub(crate) fn lane_wakes(&self, queue: u64) -> Option<(usize, usize, usize)> {
-        let lane = self.queue_counts(queue)?.lane.as_ref()?;
+        let lane = &self.queue_counts(queue)?.lane;
         Some(lane.wakes())
     }
 

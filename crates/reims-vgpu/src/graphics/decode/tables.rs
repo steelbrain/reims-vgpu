@@ -74,7 +74,6 @@ use super::{Drain, ObjHandle, TableObject, drop_refused};
 
 /// A command queue's counts of the host's command buffers made on it ([`super::cmdbuf`]), and its
 /// lane ([`super::lane`]), which closes as the queue's entry goes.
-#[derive(Default)]
 pub(crate) struct QueueCounts {
     /// How many of its command buffers that wait for an event are begun and not yet scheduled. A
     /// buffer committed behind one is not submitted until it is, as Metal's is not.
@@ -98,9 +97,8 @@ pub(crate) struct QueueCounts {
     /// Its command buffers' turns of their `CB_COMPLETE` posts, in commit order
     /// ([`super::completions`]).
     pub(crate) completions: Arc<super::completions::Completions>,
-    /// Where its command buffers' walks and commits run, each in its turn; `None` for a queue
-    /// whose buffers are carried out whole where they are taken (the decoder's own tests).
-    pub(crate) lane: Option<Arc<Lane>>,
+    /// Where its command buffers' walks and commits run, each in its turn.
+    pub(crate) lane: Arc<Lane>,
     /// The command buffer at the head of its ring answered on a doorbell's thread, until its
     /// begin takes what the answer took for it ([`super::cmdbuf::Answered`]); where it is never
     /// begun, let go of as its context's close takes the entry out
@@ -120,7 +118,7 @@ impl QueueCounts {
             order,
             line: Arc::default(),
             completions: Arc::default(),
-            lane: Some(lane),
+            lane,
             answered: Mutex::default(),
         }
     }
@@ -128,9 +126,7 @@ impl QueueCounts {
 
 impl Drop for QueueCounts {
     fn drop(&mut self) {
-        if let Some(lane) = &self.lane {
-            lane.close();
-        }
+        self.lane.close();
     }
 }
 
