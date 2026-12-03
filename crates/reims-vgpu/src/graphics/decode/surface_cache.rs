@@ -3249,6 +3249,10 @@ struct Users {
     all: BTreeSet<u64>,
     /// Those that may write it.
     writers: BTreeSet<u64>,
+    /// Those whose video ops name its cache's buffer, which their begins readied
+    /// ([`Reach::named`]): their ops read it as their begins left it
+    /// ([`SurfaceCaches::named_lacking`]).
+    named: BTreeSet<u64>,
 }
 
 /// A queue's latest marks in a cache's [`SurfaceCache::ended`] (for the tests): the values of the
@@ -4971,6 +4975,9 @@ impl<P: Platform> SurfaceCaches<P> {
             }
         }
         let count = self.hold(block, u.flags & RGFX_SURFACE_USE_WRITES != 0);
+        if named && let Some(users) = self.pending.get_mut(&block) {
+            users.named.insert(count.number);
+        }
         self.touch_shapes(block);
         let follows = filled
             .and_then(|()| self.follow(cb, count, decodes))
@@ -6752,6 +6759,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if let Some(users) = self.pending.get_mut(&c.block) {
                 users.all.remove(&c.number);
                 users.writers.remove(&c.number);
+                users.named.remove(&c.number);
                 if users.all.is_empty() {
                     self.pending.remove(&c.block);
                 }
@@ -7362,10 +7370,15 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Whether the block at `block`'s cache's buffer lacks the pages as a command names it
     /// ([`Caches::memory_of`]): where its memory is `made`, with no fill asked and not made to
-    /// bring them ([`Self::fill_deferred`]), which the command's buffer waits for on the GPU.
-    /// Counted, for the command dropped ([`shapes::LACKING_NAMED`]).
+    /// bring them ([`Self::fill_deferred`]), which the command's buffer waits for on the GPU, and
+    /// no command buffer begun and not finished whose video ops name the buffer, which its begin
+    /// readied ([`Users::named`]): a write through a shape in place over the pages, by a buffer
+    /// of another queue finished since, left it lacking them, and those ops read it as the begin
+    /// left it, as they read one whose shape not in place such a write reached. Counted, for the
+    /// command dropped ([`shapes::LACKING_NAMED`]).
     fn named_lacking(&mut self, block: u64, made: bool) -> bool {
-        let lacking = self.lacks(block) && !(made && self.fill_deferred(block));
+        let readied = (self.pending.get(&block)).is_some_and(|u| !u.named.is_empty());
+        let lacking = self.lacks(block) && !(made && (readied || self.fill_deferred(block)));
         self.counts.lacking_named += u64::from(lacking);
         lacking
     }

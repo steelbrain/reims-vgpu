@@ -6410,4 +6410,56 @@ mod tests {
         assert_eq!(retargets(&calls).len(), 1, "texture 25's view");
         assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
     }
+
+    /// A command buffer whose video ops name a cache's buffer readies it at its begin: its
+    /// memory made, and the pages taken where it lacks them (`surface_cache`'s module doc,
+    /// "Straight fills"). A write through a shape in place over the pages, by a command buffer of
+    /// another queue begun and finished after that begin, leaves the buffer lacking the pages; a
+    /// video op of the buffer begun before it, met after that finish, reads the buffer as its
+    /// begin left it, as it reads one whose shape not in place such a write reached, and is not
+    /// dropped (`surface_cache`'s `Caches::memory_of`)
+    #[test]
+    fn a_video_op_begun_before_a_write_in_place_finishes_is_not_dropped() {
+        use super::super::surface_cache::{MemoryOf, Reach};
+        let mut r = shaped_staged_deferred();
+        in_place(&r, |_| None);
+        written_before_its_pages(&mut r);
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+        let caches = Arc::clone(&r.dec.surface_caches);
+        let buffer = (r.dec.caches().buffer(BLOCK)).map(|b| b.clone_ref());
+        let buffer = buffer.expect("the cache's buffer");
+
+        // The video buffer's begin, on a queue of its own: an encode names the cache's buffer.
+        let queue = r.device.new_command_queue().unwrap();
+        let cb = queue.command_buffer(ON).unwrap().unwrap();
+        let reach = Reach {
+            video: true,
+            named: vec![(BLOCK, true)],
+            ..Reach::default()
+        };
+        let (_, uses) = caches
+            .before(&r.device, &cb, &reading(BLOCK, 0), &reach)
+            .unwrap();
+        let begun = caches.memory_of(Some(BLOCK), &buffer);
+
+        // The write through the shape in place, begun and finished on queue 1 meanwhile.
+        let lacking = r.dec.caches().counts().lacking_named;
+        shader_writes(&mut r, 0x102, 25);
+        complete_staged(&r);
+        let writes = r.dec.caches().counts().shapes.in_place_writes;
+        let met = caches.memory_of(Some(BLOCK), &buffer);
+        drop(uses);
+        assert_eq!(
+            (begun, met, writes),
+            (MemoryOf::Made, MemoryOf::Made, 1),
+            "the video op met after the write"
+        );
+        assert_eq!(
+            r.dec.caches().counts().lacking_named,
+            lacking,
+            "none dropped"
+        );
+    }
 }
