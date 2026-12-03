@@ -7,14 +7,43 @@
 //! a key the saving build does not know keeps its place and its form, and so does each key it
 //! knows whose value it leaves unchanged; only what it changes is written. A record of any type
 //! that serializes to TOML and reads back as itself can be written this way.
+//!
+//! A file this build cannot edit so is never written over: the save is refused ([`Refused`]),
+//! and the file stays as it is.
 
 use anyhow::Result;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::path::{Path, PathBuf};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike};
 
-/// `record`'s text written over `old`, the text of its file as it is now, where there is one:
-/// `old` itself, edited in place.
+/// A save refused because its record's file holds what this build cannot keep through it
+/// ([`text_over`]): the file is left as it is.
+#[derive(Debug)]
+pub struct Refused {
+    /// The record's file.
+    pub file: PathBuf,
+    /// Why this build cannot keep what the file holds.
+    pub why: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} was left as it is: {}. Saving over it would drop what it holds that this \
+             reims-ctl doesn't know, which a newer reims-ctl may have written. Update or restart \
+             reims-ctl, or move the file aside and try again",
+            crate::paths::tilde(&self.file),
+            self.why
+        )
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// `record`'s text written over `old`, the text of its file, `file`, as it is now, where there is
+/// one: `old` itself, edited in place.
 /// - A key this build reads is written as `record` has it. Its value is replaced where it
 ///   differs, keeping the old value's place and spacing. The key is removed where `record`
 ///   leaves it out, as a cleared setting is, and added at the end of its table where `old` lacks
@@ -25,31 +54,43 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike};
 /// - A `[[name]]` array's tables are matched to `old`'s by what this build reads of them, so a
 ///   table left as it was keeps its other keys while others are added or removed.
 ///
-/// `record`'s own text, as before, where `old` is none, where it is not TOML that reads as such a
-/// record, or where the edited text would not read back as `record`.
-pub fn text_over<T>(record: &T, old: Option<&str>, retired: &[&str]) -> Result<String>
+/// `record`'s own text where there is no file. Refused ([`Refused`]) where `old` is not TOML this
+/// build reads, or not TOML it reads as such a record, as a newer build may write, or where the
+/// edited text would not read back as `record`, as a key this build reads under another name
+/// would make it: a write would drop what the file holds.
+pub fn text_over<T>(record: &T, file: &Path, old: Option<&str>, retired: &[&str]) -> Result<String>
 where
     T: Serialize + DeserializeOwned + PartialEq,
 {
     let new = toml::to_string_pretty(record)?;
-    Ok(old
-        .and_then(|old| edited(record, old, &new, retired))
-        .unwrap_or(new))
+    let Some(old) = old else {
+        return Ok(new);
+    };
+    edited(record, old, &new, retired).map_err(|why| {
+        Refused {
+            file: file.to_path_buf(),
+            why,
+        }
+        .into()
+    })
 }
 
 /// [`text_over`]'s edit of `old`, where it can make one that reads back as `record`, whose own
-/// text is `new`.
-fn edited<T>(record: &T, old: &str, new: &str, retired: &[&str]) -> Option<String>
+/// text is `new`; else why it cannot.
+fn edited<T>(record: &T, old: &str, new: &str, retired: &[&str]) -> Result<String, String>
 where
     T: Serialize + DeserializeOwned + PartialEq,
 {
-    let mut doc: DocumentMut = old.parse().ok()?;
+    let mut doc: DocumentMut = old.parse().map_err(|e: toml_edit::TomlError| {
+        format!("it isn't TOML this reims-ctl reads ({})", e.message())
+    })?;
+    let read: T = toml::from_str(old)
+        .map_err(|e| format!("this reims-ctl can't read what it holds ({})", e.message()))?;
     // What this build reads of the file, as it writes it: the keys it knows.
-    let known: DocumentMut = toml::to_string_pretty(&toml::from_str::<T>(old).ok()?)
-        .ok()?
-        .parse()
-        .ok()?;
-    let new: DocumentMut = new.parse().ok()?;
+    let ours = |r: &T| -> Option<DocumentMut> { toml::to_string_pretty(r).ok()?.parse().ok() };
+    let (Some(known), Some(new)) = (ours(&read), new.parse::<DocumentMut>().ok()) else {
+        return Err("this reims-ctl can't write its record as TOML".into());
+    };
     merge_table(
         doc.as_table_mut(),
         Some(known.as_table() as &dyn TableLike),
@@ -58,7 +99,10 @@ where
         retired,
     );
     let text = doc.to_string();
-    (toml::from_str::<T>(&text).ok()? == *record).then_some(text)
+    match toml::from_str::<T>(&text) {
+        Ok(r) if r == *record => Ok(text),
+        _ => Err("this reims-ctl can't write its changes around what else it holds".into()),
+    }
 }
 
 /// Writes `new`'s keys into `old`, the table at `path`, whose keys this build knows are
@@ -229,6 +273,11 @@ mod tests {
         toml::from_str(text).unwrap()
     }
 
+    /// The file the tests' records are written over.
+    fn file() -> &'static Path {
+        Path::new("/r/record.toml")
+    }
+
     /// A file another build wrote, with keys, a table and comments of its own and values in
     /// forms this build does not write, is edited where this build's record changes, and stays
     /// as it was elsewhere: an unchanged value keeps its form, and a changed one its comment.
@@ -246,12 +295,12 @@ mod tests {
                 items: vec![],
             }
         );
-        let same = text_over(&r, Some(old), &[]).unwrap();
+        let same = text_over(&r, file(), Some(old), &[]).unwrap();
         assert_eq!(same, old);
         r.n = 17;
         r.note = None;
         r.inner.a = false;
-        let edited = text_over(&r, Some(old), &[]).unwrap();
+        let edited = text_over(&r, file(), Some(old), &[]).unwrap();
         assert_eq!(
             edited,
             "# kept\nn = 17 # sixteen\nlater = [1, 2]\n\n[inner]\na = false\n\
@@ -259,7 +308,7 @@ mod tests {
         );
         assert_eq!(record(&edited), r);
         // Retired keys go.
-        let retired = text_over(&r, Some(&edited), &["later", "inner.b"]).unwrap();
+        let retired = text_over(&r, file(), Some(&edited), &["later", "inner.b"]).unwrap();
         assert_eq!(
             retired,
             "# kept\nn = 17 # sixteen\n\n[inner]\na = false\n\n[theirs]\nx = 1\n"
@@ -275,7 +324,7 @@ mod tests {
         let mut r = record(old);
         r.items.remove(0);
         r.items.push(Element { id: "c".into() });
-        let text = text_over(&r, Some(old), &[]).unwrap();
+        let text = text_over(&r, file(), Some(old), &[]).unwrap();
         assert!(
             text.starts_with("n = 1\n\n[inner]\na = true\n\n[[item]]\nid = \"b\"\nspeed = 2\n"),
             "{text}"
@@ -285,18 +334,35 @@ mod tests {
         assert_eq!(record(&text), r);
     }
 
-    /// A file that is not TOML, or not such a record, is written over with the record's own
-    /// text, as is no file.
+    /// With no file, the record's own text is written. A file whose keys this build can't keep
+    /// through the save is refused, typed and naming the file, so it is left as it is: one that
+    /// isn't TOML, one this build can't read as the record, as a newer build may write, and one
+    /// whose edit wouldn't read back as the record, as a key this build reads under another name
+    /// makes it.
     #[test]
-    fn a_file_this_build_cannot_read_is_written_anew() {
+    fn a_file_this_build_cannot_keep_is_refused() {
         let r = record("n = 1\n[inner]\na = true\n");
         let own = toml::to_string_pretty(&r).unwrap();
-        for old in [
-            None,
-            Some("n = ["),
-            Some("n = \"one\"\n[inner]\na = true\n"),
-        ] {
-            assert_eq!(text_over(&r, old, &[]).unwrap(), own, "{old:?}");
+        assert_eq!(text_over(&r, file(), None, &[]).unwrap(), own);
+        let refused = |e: anyhow::Error| {
+            let x = e.downcast_ref::<Refused>().expect("a Refused");
+            assert_eq!(x.file, file());
+            assert!(x.to_string().contains(" was left as it is: "), "{x}");
+            x.why.clone()
+        };
+        let not_toml = refused(text_over(&r, file(), Some("n = ["), &[]).unwrap_err());
+        assert!(not_toml.starts_with("it isn't TOML"), "{not_toml}");
+        let other = "n = \"one\"\n[inner]\na = true\n";
+        let unread = refused(text_over(&r, file(), Some(other), &[]).unwrap_err());
+        assert!(unread.starts_with("this reims-ctl can't read"), "{unread}");
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Renamed {
+            #[serde(alias = "count")]
+            n: u32,
         }
+        let e = text_over(&Renamed { n: 2 }, file(), Some("count = 1\n"), &[]).unwrap_err();
+        let around = refused(e);
+        assert!(around.contains("around what else it holds"), "{around}");
     }
 }

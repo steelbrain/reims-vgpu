@@ -944,12 +944,13 @@ impl Vm {
     /// Writes the settings into `vm.toml`, over the file as it is: what another build of
     /// reims-ctl wrote there and this one does not know stays in its place and form, and the
     /// keys an older build wrote that this one retired ([`RETIRED`]) go
-    /// ([`crate::record::text_over`]).
+    /// ([`crate::record::text_over`]). Refused, with the file left as it is, where it holds
+    /// what this build can't keep through the save ([`crate::record::Refused`]).
     pub fn save(&self) -> Result<()> {
         self.config.check()?;
         let file = self.dir.join(CONFIG_FILE);
         let old = std::fs::read_to_string(&file).ok();
-        let text = crate::record::text_over(&self.config, old.as_deref(), &RETIRED)?;
+        let text = crate::record::text_over(&self.config, &file, old.as_deref(), &RETIRED)?;
         let tmp = self.dir.join(format!(".{CONFIG_FILE}.tmp"));
         std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
         std::fs::rename(&tmp, &file).with_context(|| format!("write {}", file.display()))?;
@@ -1732,6 +1733,34 @@ pub(crate) mod tests {
         for gone in ["video_acceleration", "hidpi", "installer = ", "1050:0407"] {
             assert!(!saved.contains(gone), "{gone}: {saved}");
         }
+    }
+
+    /// A save over settings this build can't read, here a graphics device a newer build added,
+    /// is refused, naming the file, and leaves the file as it was: a plain write would drop
+    /// what this build doesn't know.
+    #[test]
+    fn a_save_over_settings_this_build_cannot_read_leaves_them() {
+        let env = crate::testenv::Env::new("unreadable-settings");
+        let dir = env.root.join("t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(CONFIG_FILE);
+        let vm = Vm {
+            dir: dir.clone(),
+            config: x86_64_config(),
+        };
+        vm.save().unwrap();
+        let newer = format!(
+            "graphics = \"a-newer-device\"\n{}",
+            std::fs::read_to_string(&file).unwrap()
+        );
+        std::fs::write(&file, &newer).unwrap();
+        let e = vm.save().unwrap_err();
+        let refused = e
+            .downcast_ref::<crate::record::Refused>()
+            .unwrap_or_else(|| panic!("not refused: {e:#}"));
+        assert_eq!(refused.file, file);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+        assert!(!dir.join(format!(".{CONFIG_FILE}.tmp")).exists());
     }
 
     /// A VM has 1 to 4 displays, the device's most; any other count saved by hand is refused.
