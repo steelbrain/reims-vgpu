@@ -14,8 +14,8 @@
 //! rt's submissions copy into and back: in once a change of the block's bytes (its acquire
 //! among them), for the next submission that uses the texture, and not for one that only reads
 //! it again. Each make is counted by its form
-//! ([`SURFACES_IN_PLACE_CODE`], [`SURFACES_COPIED_CODE`]); the process's first copy form writes a
-//! line naming rt's reason and the spec.
+//! ([`SURFACES_IN_PLACE_CODE`], [`SURFACES_COPIED_CODE`]); the first copy form of each reason
+//! writes a line naming it and the spec (docs/conventions.md).
 //!
 //! **Each export a new fd.** rt gives one fd of the memory as it makes the surface, which the
 //! surface keeps; each export answers a duplicate of it (`dup`), the caller's own, as an import
@@ -36,12 +36,11 @@
 //! `release` as its memory's last reference goes.
 //!
 //! **Refusals.** Where rt makes no surface the call answers `None`, counted
-//! ([`SURFACE_REFUSED_CODE`]), the process's first with a line naming rt's error and the spec,
-//! and the caller keeps the planes in images of its own.
+//! ([`SURFACE_REFUSED_CODE`]), the first of each kind of rt's error with a line naming it and the
+//! spec (docs/conventions.md), and the caller keeps the planes in images of its own.
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use metal2vulkan_runtime as rt;
 
@@ -72,12 +71,6 @@ const TEXTURE_TYPE_2D: u64 = 2;
 
 /// `MTLResourceStorageModePrivate`, in `MTLResourceOptions`: the planes' storage.
 const STORAGE_PRIVATE: u64 = 2 << 4;
-
-/// Whether the process refused a surface yet.
-static REFUSED_SAID: AtomicBool = AtomicBool::new(false);
-
-/// Whether the process made a surface in the copy form yet.
-static COPIED_SAID: AtomicBool = AtomicBool::new(false);
 
 /// What an exported surface keeps of its export (the module's docs).
 struct RtSurfaceMemory {
@@ -117,19 +110,29 @@ fn plane_texture(desc: &SurfaceDesc<'_>, plane: usize) -> Option<TextureDesc> {
     })
 }
 
-/// Counts rt's refusal `why` of the surface `desc` ([`SURFACE_REFUSED_CODE`]); the process's
-/// first writes its line.
+/// Counts rt's refusal `why` of the surface `desc` ([`SURFACE_REFUSED_CODE`]); the first of each
+/// kind of `why` writes its line, the rest at debug (docs/conventions.md).
 fn refused(desc: &SurfaceDesc<'_>, why: &dyn std::fmt::Display) {
     crate::answer::count_kind(SURFACE_REFUSED_CODE);
-    if !REFUSED_SAID.swap(true, Ordering::Relaxed) {
-        log::warn!(
-            target: TARGET,
-            kind:% = SURFACE_REFUSED_CODE;
-            "an exported surface of {desc:?}: metal2vulkan-runtime makes none ({why}); its planes \
-             stay in images of their own, and the host's video lands its pictures another way \
-             ({SURFACE_REFUSED_CODE}), counted from here"
-        );
-    }
+    log::warn!(
+        target: TARGET,
+        kind:% = why;
+        "an exported surface of {desc:?}: metal2vulkan-runtime makes none ({why}); its planes \
+         stay in images of their own, and the host's video lands its pictures another way \
+         ({SURFACE_REFUSED_CODE}), counted from here"
+    );
+}
+
+/// Counts the surface `desc` rt made in the copy form for `reason` ([`SURFACES_COPIED_CODE`]);
+/// the first of each reason writes its line, the rest at debug (docs/conventions.md).
+fn copied(desc: &SurfaceDesc<'_>, reason: rt::SurfaceCopy) {
+    crate::answer::count_kind(SURFACES_COPIED_CODE);
+    log::warn!(
+        target: TARGET,
+        kind:? = reason;
+        "an exported surface of {desc:?}: metal2vulkan-runtime made it in the copy form \
+         ({reason:?}), its planes copied into and back ({SURFACES_COPIED_CODE}), counted from here"
+    );
 }
 
 /// The exported surface `desc` names on `device` (the module's docs); `None` where rt makes none,
@@ -206,16 +209,7 @@ fn surface_memory(
             true
         }
         rt::SurfaceForm::Copy(reason) => {
-            crate::answer::count_kind(SURFACES_COPIED_CODE);
-            if !COPIED_SAID.swap(true, Ordering::Relaxed) {
-                log::warn!(
-                    target: TARGET,
-                    kind:% = SURFACES_COPIED_CODE;
-                    "an exported surface of {desc:?}: metal2vulkan-runtime made it in the copy \
-                     form ({reason:?}), its planes copied into and back ({SURFACES_COPIED_CODE}), \
-                     counted from here"
-                );
-            }
+            copied(desc, reason);
             false
         }
     };
@@ -299,6 +293,44 @@ mod tests {
         (crate::answer::degradation_counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
+    }
+
+    /// Each refused surface and each made in the copy form is counted by its code, and the first
+    /// of each kind of rt's why, or of each reason, is logged at WARN, the rest at debug
+    /// (docs/conventions.md): two whys of two kinds twice each, and two reasons twice each, make
+    /// two lines of each.
+    #[test]
+    fn each_refusal_and_copy_form_is_counted_and_logged_once_a_kind() {
+        use crate::core::logging;
+        use crate::core::sync::Mutex;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let before = [SURFACE_REFUSED_CODE, SURFACES_COPIED_CODE].map(counted);
+        let desc = SurfaceDesc {
+            handle: SurfaceHandle::DmaBuf,
+            pitch_multiple: 1,
+            start_multiple: 1,
+            planes: &[],
+        };
+        for _ in 0..2 {
+            refused(&desc, &"no memory type holds the planes");
+            refused(&desc, &"the device answers no dma-buf export");
+            copied(&desc, rt::SurfaceCopy::NoModifier);
+            copied(&desc, rt::SurfaceCopy::MemoryType);
+        }
+        logging::clear_hook();
+        let after = [SURFACE_REFUSED_CODE, SURFACES_COPIED_CODE].map(counted);
+        assert_eq!([after[0] - before[0], after[1] - before[1]], [4, 4]);
+        let lines = lines.lock().clone();
+        let said = |what: &str| (lines.iter()).filter(|line| line.contains(what)).count();
+        let refusals = said("metal2vulkan-runtime makes none (");
+        let copies = said("metal2vulkan-runtime made it in the copy form (");
+        assert_eq!((refusals, copies), (2, 2), "{lines:?}");
     }
 
     /// A 4:2:0 picture's two planes of `formats` (luma's, then chroma's at half its size each
