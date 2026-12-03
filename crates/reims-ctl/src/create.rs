@@ -21,7 +21,9 @@
 //!
 //! A VM's directory on a FAT file system, which holds no file of 4 GiB or more, is refused for a
 //! disk that can grow past that, before any download or write, and so is a download that FAT
-//! can't hold into an installers directory on one ([`check_fits`]). exFAT holds any.
+//! can't hold into an installers directory on one ([`check_fits`]), and a qcow2 disk on one
+//! that grows past it, used in place, at a create and at each start ([`check_image_fits`]).
+//! exFAT holds any.
 
 use crate::copy;
 use crate::host::{Host, Profile};
@@ -636,7 +638,8 @@ fn file_system(dir: &Path) -> Option<String> {
 /// Refuses `dir` for a VM whose disk can grow past what its file system holds in a file
 /// ([`check_fits`]): a new disk, which grows to its size, or a copy of one, which grows to its
 /// guest's size where that is more than its length, as a qcow2 image's is. A disk used in place
-/// stays where it is.
+/// stays where it is, and is refused where its own directory can't hold it
+/// ([`check_image_fits`]).
 fn check_disk_fits(spec: &Spec, dir: &Path) -> Result<()> {
     match &spec.disk {
         Some(DiskSource::New { size_mib }) => {
@@ -669,8 +672,37 @@ fn check_disk_fits(spec: &Spec, dir: &Path) -> Result<()> {
                 PUT_ELSEWHERE,
             )
         }
-        _ => Ok(()),
+        Some(DiskSource::Existing {
+            path,
+            mode: ImportMode::InPlace,
+        }) => check_image_fits(path, ImageFormat::detect(path)?),
+        None => Ok(()),
     }
+}
+
+/// Refuses the disk image at `path`, of `format`, used where it is, where its directory's file
+/// system can't hold it at its guest's size ([`check_fits`]): a qcow2 image, which QEMU grows
+/// as the guest writes. A raw image is as long as its guest's disk already. A create checks a
+/// disk used in place, and a start every VM's disk, which may have been moved since; an image
+/// whose header doesn't read is QEMU's to refuse.
+pub fn check_image_fits(path: &Path, format: ImageFormat) -> Result<()> {
+    if format != ImageFormat::Qcow2 {
+        return Ok(());
+    }
+    let (Some(dir), Ok(m), Ok(guest)) = (
+        path.parent(),
+        std::fs::metadata(path),
+        format.guest_bytes(path),
+    ) else {
+        return Ok(());
+    };
+    let size = guest.max(m.len());
+    check_fits(
+        dir,
+        size,
+        &format!("the disk {} grows to {}", file_name(path), gib(size)),
+        "move it to another file system",
+    )
 }
 
 /// `bytes` in GiB, as reims-ctl takes a disk's size: "64 GiB", "4.5 GiB".
@@ -1435,6 +1467,28 @@ mod tests {
                 PUT_ELSEWHERE
             )
         );
+        // The same image used in place, on FAT.
+        std::fs::create_dir_all(&stick).unwrap();
+        let held = stick.join("held.qcow2");
+        std::fs::copy(&image, &held).unwrap();
+        let in_place = Spec {
+            dir: Some(dir.clone()),
+            profile: Some(Profile::Q35X86_64),
+            disk: Some(DiskSource::Existing {
+                path: held,
+                mode: ImportMode::InPlace,
+            }),
+            ..Spec::new("t")
+        };
+        assert_eq!(
+            refused(in_place),
+            fat(
+                &stick,
+                "vfat",
+                "the disk held.qcow2 grows to 8 GiB",
+                "move it to another file system"
+            )
+        );
         // Less than 4 GiB fits: reims-util runs, for the download.
         assert!(create(new((4 << 10) - 1, false), host, &mut |_| {}).is_err());
         assert!(ran.exists());
@@ -1458,6 +1512,45 @@ mod tests {
         let _given = on_file_system(&[(&stick, "exfat"), (&installers, "exfat")]);
         assert!(create(new(128 << 10, true), host, &mut |_| {}).is_err());
         assert!(ran.exists());
+    }
+
+    /// A start refuses a VM whose qcow2 disk is on FAT, used in place or moved there, where it
+    /// grows past what FAT holds in a file; one that grows to less goes on to the start's next
+    /// check.
+    #[test]
+    fn a_start_refuses_a_qcow2_disk_on_fat_that_grows_past_it() {
+        use crate::host::{Arch, Os};
+        let env = crate::testenv::Env::new("start-fat");
+        let dir = env.root.join("stick/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let qcow2 = |guest: u64| {
+            let mut header = vec![0u8; 32];
+            header[..4].copy_from_slice(b"QFI\xfb");
+            header[24..].copy_from_slice(&guest.to_be_bytes());
+            std::fs::write(dir.join("disk.qcow2"), header).unwrap();
+        };
+        let vm = Vm {
+            dir: dir.clone(),
+            config: crate::vm::tests::x86_64_config(),
+        };
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let _given = on_file_system(&[(&env.root.join("stick"), "msdos")]);
+        qcow2(8 << 30);
+        let e = format!("{:#}", crate::runtime::preflight(&vm, host).unwrap_err());
+        assert_eq!(
+            e,
+            format!(
+                "{} is on a FAT file system (msdos), which holds no file of 4 GiB or more, and the \
+                 disk disk.qcow2 grows to 8 GiB: move it to another file system",
+                paths::tilde(&dir)
+            )
+        );
+        qcow2((4 << 30) - (1 << 20));
+        let e = format!("{:#}", crate::runtime::preflight(&vm, host).unwrap_err());
+        assert!(e.starts_with("the OpenCore image"), "{e}");
     }
 
     /// A MAC QEMU would refuse stops a create before it makes anything.

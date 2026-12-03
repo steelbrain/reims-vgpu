@@ -379,6 +379,7 @@ fn preflight_on(vm: &Vm, host: Host, kernel: &dyn Fn() -> Option<(u32, u32)>) ->
         Ok(())
     };
     need(&vm.disk(), "the disk")?;
+    crate::create::check_image_fits(&vm.disk(), c.disk_format)?;
     match c.profile {
         Profile::Q35X86_64 => {
             let q = c.q35.as_ref().unwrap();
