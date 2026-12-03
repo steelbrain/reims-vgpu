@@ -20785,6 +20785,45 @@ pub(super) mod tests {
         assert_eq!(full.dec.caches().counts().deferred_refused, 1);
     }
 
+    /// A carrying deferral refused for its runs is counted once, with its surface's bytes; a
+    /// deferral refused for its flags is not counted with them
+    #[test]
+    fn a_carrying_deferral_refused_for_its_runs_is_counted_once_with_its_bytes() {
+        use super::super::{CARRY_REFUSED, CARRY_REFUSED_BYTES};
+        let mut r = deferring_carrying(8);
+        let page = r.page;
+        let flags = RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED;
+        let length = 2 * page - 0x800;
+        let runs = [
+            RgfxPageRun {
+                address: RAM + page,
+                length: page,
+            },
+            RgfxPageRun {
+                address: RGFX_PAGE_RUN_ZEROS,
+                length: page - 0x800,
+            },
+        ];
+        let refused = counted(CARRY_REFUSED);
+        let bytes = counted(CARRY_REFUSED_BYTES);
+        assert_eq!(
+            r.pages_of_runs(BLOCK, 0, &runs, length, flags, None),
+            RGFX_STATUS_INVALID_ARGUMENT
+        );
+        assert!(!r.dec.caches().has(BLOCK));
+        assert_eq!(counted(CARRY_REFUSED), refused + 1);
+        assert_eq!(counted(CARRY_REFUSED_BYTES), bytes + length);
+
+        let mut plain = deferring(8);
+        assert_eq!(
+            defer_carrying(&mut plain, BLOCK, 2, &[(0, 1)], None),
+            RGFX_STATUS_INVALID_ARGUMENT,
+            "a device that lets no deferral carry"
+        );
+        assert_eq!(counted(CARRY_REFUSED), refused + 1);
+        assert_eq!(counted(CARRY_REFUSED_BYTES), bytes + length);
+    }
+
     /// A deferred block the budget has no room for, or whose cache the platform does not make, is
     /// refused and leaves nothing behind, so the kext's
     /// `SURFACE_PAGES` of its pages that follows makes its cache as any block's. A release gives

@@ -282,7 +282,12 @@ repeats the ones code cites.
     writers' fence update at a guest encoder's end that the platform
     refused, which the host's copies of the encoder's writes wait for, so
     its command buffer fails with the internal error:
-    `graphics/decode/surface_cache.rs`, "Refused copies"), and the guest's
+    `graphics/decode/surface_cache.rs`, "Refused copies"; and
+    `surface-carry-refused`, a deferred block's `SURFACE_PAGES` whose runs
+    are not whole guest pages summing to its surface's bytes in the guest's
+    RAM, or carry no page, answered `RGFX_STATUS_INVALID_ARGUMENT` with
+    nothing made, with `surface-carry-refused-bytes`, those surfaces' bytes
+    summed: `graphics/decode/mod.rs`), and the guest's
     slow answers'
     (`slow-answer-over-make`, a ring-0 answer that went on its ring a frame,
     16.7 ms, or more after the device read its command, during which a make

@@ -744,6 +744,15 @@ const SURFACE_PAGES_ANSWERS: &str = "rt-surface-pages-answers";
 const SURFACE_PAGES_ANSWER_NS: &str = "rt-surface-pages-answer-ns";
 const SURFACE_PAGES_ANSWER_MAX_NS: &str = "rt-surface-pages-answer-max-ns";
 
+/// A deferred block's `SURFACE_PAGES` that carried runs that are not whole guest pages summing
+/// to its surface's bytes in the guest's RAM the host maps, or that carry no page: answered
+/// [`RGFX_STATUS_INVALID_ARGUMENT`] with nothing made
+/// ([`GraphicsDecoder::deferred_surface_pages`]), and counted at each, with its surface's bytes
+/// as [`CARRY_REFUSED_BYTES`].
+const CARRY_REFUSED: &str = "surface-carry-refused";
+/// The bytes of the surfaces whose deferral [`CARRY_REFUSED`] counts, summed.
+const CARRY_REFUSED_BYTES: &str = "surface-carry-refused-bytes";
+
 /// The bounds a `SURFACE_PAGES`' time to its answer is counted past, in microseconds, each with
 /// its code ([`SURFACE_PAGES_ANSWERS`]).
 const SURFACE_PAGES_OVER: [(u64, &str); 9] = [
@@ -2928,11 +2937,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                 (None, Vec::new())
             } else {
                 let Some((carried, host_pages)) = self.carried_pages(runs, pages.length) else {
+                    reims_vgpu_vulkan::answer::count_kind(CARRY_REFUSED);
+                    reims_vgpu_vulkan::answer::count_kind_by(CARRY_REFUSED_BYTES, pages.length);
                     log::warn!(
                         target: "reims_vgpu::graphics",
                         "the IOSurface block at {block:#x}: deferred carrying {} runs that are \
                          not whole guest pages summing to its {:#x} bytes in the guest's RAM, or \
-                         carry none: refused",
+                         carry none: refused ({CARRY_REFUSED})",
                         runs.len(),
                         pages.length
                     );
