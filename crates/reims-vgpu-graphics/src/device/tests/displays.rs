@@ -976,7 +976,7 @@ fn placed(scale: u32, x1: i32, y1: i32) -> Rig {
     rig
 }
 
-/// The captured pointer held at an edge of display 0's window where the guest's desktop puts
+/// A drag's pointer held at an edge of display 0's window where the guest's desktop puts
 /// display 1 goes on onto display 1, as the guest arranged them, its moves scaled as over display
 /// 0's window, and comes back across the same edge; edges no display meets hold it
 #[test]

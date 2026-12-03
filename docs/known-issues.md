@@ -259,8 +259,9 @@ finish each frame within one refresh.
 
 ## The pointer can move differently while the guest shares its screen
 
-When a game hides the mouse cursor while the window has captured input, the window hands the game
-your mouse's own movement instead of your host's pointer. Some apps hide the cursor too when they
+When a game hides the mouse cursor while its window has the keyboard and your pointer is over the
+guest's picture, the window hands the game your mouse's own movement instead of your host's
+pointer. Some apps hide the cursor too when they
 record or share the screen, and draw it into the picture themselves. On an Intel (x86-64) macOS
 guest, the pointer stays normal through macOS's own screen recording, whose hidden cursor the
 window tells apart from a game's, and through Screen Sharing, which doesn't hide the cursor. A
@@ -272,9 +273,9 @@ games: it then moves by your mouse's own movement and the guest's mouse settings
 on to another of the VM's displays.
 
 If the pointer switches while the guest's screen is shared or recorded, press the release chord
-once (Ctrl+Alt+Super, Ctrl+Alt+Win on Windows, or ⌃⌥⌘ on a Mac, where Window ▸ Release Input does
-the same). The pointer then stays normal until macOS shows its cursor again, which it does when
-the recording or share stops, even if you click back into the guest's picture meanwhile.
+once (Ctrl+Alt+Super, Ctrl+Alt+Win on Windows, or ⌃⌥⌘ on a Mac). The pointer then stays normal
+until macOS shows its cursor again, which it does when the recording or share stops, even if you
+switch to another window and back meanwhile.
 
 ## Touchpad scrolling moves in steps of 10 points on Intel Mac guests
 

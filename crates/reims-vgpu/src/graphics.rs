@@ -1024,7 +1024,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 // The pages blocks' views' addresses, the host's picks too
                 // (`decode::surface_pages`, "Addresses the host gives").
                 | RGFX_FEATURE_IMPORT_ADDRESSES
-                // A window's captured pointer drives the guest's own mouse while a game hides
+                // A window's pointer drives the guest's own mouse while a game hides
                 // the cursor ([`crate::window`]); a device with no window has no pointer to.
                 | if config.window.is_some() {
                     RGFX_FEATURE_POINTER_MOTION
@@ -1319,8 +1319,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             };
             let displays = u32::try_from(count).unwrap_or(u32::MAX);
             // Where each window's pointer tells the guest it moved the tablet, several displays'
-            // windows tell the guest which one the pointer is over and carry a captured pointer
-            // past their edges, and each window's captured pointer drives the guest's mouse: the
+            // windows tell the guest which one the pointer is over and carry a drag's pointer
+            // past their edges, and each window's pointer drives the guest's mouse: the
             // device's link, once it is made.
             let pointer = Arc::new(OnceLock::new());
             let desktop = crate::window::Desktop::new(Arc::clone(&pointer));

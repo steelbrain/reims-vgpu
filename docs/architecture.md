@@ -167,8 +167,10 @@ reims-vgpu-graphics, reims-vgpu-video-*  <-  reims-vgpu  <-  reims-vgpu-c  <-  Q
 - **The window** (`reims-vgpu-window`) is the device's own window (D51), and knows nothing of
   devices. Its pure logic is unit-tested with no AppKit or SDL: `geometry` (the image's rectangle
   in the window, the pointer's position in the guest's mode, the buttons), `keymap` (key codes to
-  USB usages, by position), `keys` (modifiers and held keys), `capture` (who gets the keyboard, and
-  where the pointer may go), `scroll` (wheel and trackpad deltas to notches, or smooth with their
+  USB usages, by position), `keys` (modifiers and held keys), `grab` (when the window holds the
+  keyboard's grab, the release chord, the title that names it, and where the pointer is sent),
+  `game` and `beyond` (when the host's pointer is held, for a game or a drag past the image's
+  edge), `scroll` (wheel and trackpad deltas to notches, or smooth with their
   gestures' phases), `policy` (the modes and density offered for a host screen) and `env` (the
   `REIMS_VGPU_WINDOW_*` variables). `handle.rs` is the `Window` the device holds, `Send` and `Sync`
   with no AppKit object in it; `present.rs` is `FrameSink`, the trait it draws through, and the
@@ -179,8 +181,7 @@ reims-vgpu-graphics, reims-vgpu-video-*  <-  reims-vgpu  <-  reims-vgpu-c  <-  Q
     `sendEvent:`, the menu, the activity against App Nap, Quit, and the screens' changes;
     `shell.rs` the `NSWindow` and its delegate; `view.rs` the layer-hosting content view over a
     `CAMetalLayer`; `input.rs` the events to the host's callbacks, deciding over plain values;
-    `cursor.rs` the guest's glyph as an `NSCursor`; `hotkeys.rs` the system's hot keys, off while
-    the window captures the keyboard; `render.rs` the render thread. Through SDL3
+    `cursor.rs` the guest's glyph as an `NSCursor`; `render.rs` the render thread. Through SDL3
     (`REIMS_VGPU_WINDOW_IMPL=sdl`, in a build with the `macos-sdl` feature, on by default) SDL's
     shell and cursor (`sdl/`) run on the main thread inside the same application, with AppKit's
     events given to the same `InputState`.

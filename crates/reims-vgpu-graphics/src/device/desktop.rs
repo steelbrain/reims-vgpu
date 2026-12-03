@@ -1,4 +1,4 @@
-//! The guest's desktop as the host's captured pointer crosses it (docs/graphics-kext/design.md,
+//! The guest's desktop as a drag of the host's pointer crosses it (docs/graphics-kext/design.md,
 //! "Multiple displays", "A drag across displays"): each display's rectangle in WindowServer's
 //! global space, in points, as the guest's `DISPLAY_BOUNDS` gave it, beside the display's
 //! scanout, whose pixels lie over that rectangle as the kext places `POINTER_OVER`'s point

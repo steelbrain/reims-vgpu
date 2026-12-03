@@ -1,6 +1,6 @@
 //! A device of several displays ([`GraphicsConfig::display_count`]): the counts and windows it
 //! takes, each display's read-back, and each display's cursor at the host's callbacks; and a
-//! window's captured pointer driving the guest's own mouse (`POINTER_MOTION`).
+//! window's pointer driving the guest's own mouse (`POINTER_MOTION`).
 
 use reims_vgpu_window::Landed;
 
@@ -365,7 +365,7 @@ fn carried<P: ApiPlatform>(device: &GraphicsDevice<P>, guest: &mut Guest, comman
     assert_eq!(answered(device, guest, vblank(0, 0)), RGFX_STATUS_OK);
 }
 
-/// A captured pointer held at display 0's window's edge where the guest placed display 1 goes on
+/// A drag's pointer held at display 0's window's edge where the guest placed display 1 goes on
 /// through display 1's window: the guest is told `POINTER_OVER` of display 1 with the drag's
 /// button, display 1's host callback gets the positions once the guest's cursor shows there, and
 /// back over display 0 the pointer is display 0's window's again, the guest told it

@@ -1350,7 +1350,7 @@ const MOTION_OWED_MAX: usize = 64;
 
 /// What `POINTER_OVER` follows ([`Shared::pointer_at`]): the display the guest's cursor last
 /// showed on, what the guest was told, the displays' places in the guest's desktop, and where a
-/// captured pointer that went past its window's edge is ([`Away`]), each of one reset count. A
+/// drag's pointer that went past its window's edge is ([`Away`]), each of one reset count. A
 /// reset makes it new: the cursor on display 0, the guest told nothing, no display placed.
 #[derive(Default)]
 struct Pointer {
@@ -1373,7 +1373,7 @@ struct Pointer {
     buttons: u32,
     /// Each display's rectangle in the guest's desktop, as its last `DISPLAY_BOUNDS` gave it.
     bounds: [Option<Bounds>; RGFX_DISPLAYS_MAX as usize],
-    /// The captured pointer gone past its window's edge, while it is.
+    /// A drag's pointer gone past its window's edge, while it is.
     away: Option<Away>,
     /// Each display's cursor as the guest's last `MOVE_CURSOR` of it left it: shown, hidden, or
     /// `None` before the guest moved it ([`Shared::cursor_hidden_for`]).
@@ -1453,7 +1453,7 @@ impl CursorShape {
     }
 }
 
-/// A window's captured pointer gone past the image's edge onto the guest's desktop
+/// A window's pointer, in a drag, gone past the image's edge onto the guest's desktop
 /// ([`PointerLink::leave`]): where it is, and how its moves are scaled.
 #[derive(Clone, Copy, Debug)]
 struct Away {
@@ -1466,7 +1466,7 @@ struct Away {
     on: u32,
 }
 
-/// Where a window's captured pointer is on the guest's desktop ([`PointerLink::away_moved`]): a
+/// Where a drag's pointer is on the guest's desktop ([`PointerLink::away_moved`]): a
 /// display, and the pixel of its scanout, which is `width` by `height`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spot {
@@ -1542,7 +1542,7 @@ impl PointerLink {
 
     /// Whether the guest's desktop puts another display past display `display`'s edge toward
     /// `outward` (each of across and down -1, 0 or 1; both for the corner), at the row or column
-    /// of its pixel `at` of the window's `mode`: where the window's captured pointer, moving
+    /// of its pixel `at` of the window's `mode`: where the window's pointer, in a drag moving
     /// toward its image's edge there, goes on onto that display ([`Self::leave`]). False where the
     /// guest did not take [`RGFX_FEATURE_POINTER_OVER`] and [`RGFX_FEATURE_DISPLAY_BOUNDS`] or
     /// gave no rectangle of the displays, and on a device of one display.
@@ -1558,7 +1558,7 @@ impl PointerLink {
             .is_some_and(|shared| shared.adjoins(display, at, mode, outward))
     }
 
-    /// The captured pointer of display `display`'s window, at its pixel `at` of the window's
+    /// The pointer, in a drag, of display `display`'s window, at its pixel `at` of the window's
     /// `mode`, leaves the window for the guest's desktop, from that pixel: its moves go on there
     /// ([`Self::away_moved`]) until [`Self::come_back`]. False, and nothing done, where the
     /// desktop has no place for the display ([`Self::adjoins`]).
@@ -1586,7 +1586,7 @@ impl PointerLink {
 
     /// How long, in nanoseconds, the guest has hidden its cursor on every display it sees (its
     /// last `MOVE_CURSOR` of each that it moved said hidden), where it took
-    /// [`RGFX_FEATURE_POINTER_MOTION`]: a window's captured pointer then drives the guest's
+    /// [`RGFX_FEATURE_POINTER_MOTION`]: a window's pointer then drives the guest's
     /// relative pointing device ([`Self::motion`]), as a game that hides the cursor reads its
     /// motion. While a `POINTER_OVER` has yet to show the cursor on the pointer's display, it is
     /// counted from a second after that at the earliest: the guest hides it on the display it
@@ -3044,7 +3044,7 @@ impl Shared {
         }
     }
 
-    /// Whether the window's captured pointer may go past its image's edge onto the guest's
+    /// Whether the window's pointer, in a drag, may go past its image's edge onto the guest's
     /// desktop: the guest sees several displays, took `POINTER_OVER`, which moves its cursor
     /// there, and `DISPLAY_BOUNDS`, which places them, and runs the device.
     fn carries_beyond(&self) -> bool {

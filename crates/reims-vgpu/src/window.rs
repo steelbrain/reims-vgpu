@@ -80,7 +80,7 @@ pub(crate) fn tell_pointer(
     }));
 }
 
-/// Has a window, `config`'s, drive the guest's own mouse with its captured pointer while the guest
+/// Has a window, `config`'s, drive the guest's own mouse with its pointer while the guest
 /// hides its cursor (docs/graphics-kext/design.md, "A pointer for games"), and scroll the guest's
 /// devices that scroll ("Scrolling"): through `link`, once the device is made, the device's
 /// `POINTER_MOTION` and `SCROLL`, which a guest that took them hands its devices.
@@ -120,7 +120,7 @@ impl PointerMotion for GuestMouse {
     }
 }
 
-/// The guest's desktop, as a device of several displays' windows carry a captured pointer across
+/// The guest's desktop, as a device of several displays' windows carry a drag's pointer across
 /// it (docs/graphics-kext/design.md, "Multiple displays", "A drag across displays"): the device,
 /// which knows where the guest placed each display (`DISPLAY_BOUNDS`) and where the pointer is on
 /// it ([`PointerLink::leave`]), and each display's window, through whose pointer (and so through

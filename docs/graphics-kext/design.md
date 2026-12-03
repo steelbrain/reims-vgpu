@@ -2916,7 +2916,7 @@ only where no negotiation can carry it.
 - Bit 50, `FEATURES_HI`'s bit 18, is `DISPLAY_BOUNDS`, meaningful only with
   `MULTI_DISPLAY` and `POINTER_OVER`: the guest tells the host each display's
   rectangle in its desktop with the command `DISPLAY_BOUNDS`, by which the
-  host carries its captured pointer past one display's edge onto the display
+  host carries a drag past one display's edge onto the display
   the guest placed there ("A drag across displays", below). The device offers
   it beside the two, only on a device of two displays or more, and carries
   the pointer past an edge only for a guest that took all three. Both kexts
@@ -2924,8 +2924,8 @@ only where no negotiation can carry it.
   do not.
 - Bit 51, `FEATURES_HI`'s bit 19, is `POINTER_MOTION`: the guest publishes a
   mouse of its own, which the event `POINTER_MOTION` drives, and the host's
-  captured pointer drives it while the guest hides its cursor ("A pointer for
-  games", below). The device offers it where the host made it with a window,
+  pointer drives it while the guest hides its cursor, the window has the
+  keyboard and the pointer is over its image ("A pointer for games", below). The device offers it where the host made it with a window,
   on a device of one display as of several, and sends the event only to a
   guest that took it. Both kexts take it; the firmware drivers do not.
 - Bit 52, `FEATURES_HI`'s bit 20, is `VT_MESSAGES`: ring 0 carries the arm64e
@@ -4173,7 +4173,7 @@ displays or more offers the feature (lane mmhost), the x86-64 kext takes it
 (lane mmx86), and the arm64e kext takes it where the firmware placed a node
 for each display (lane mma64), which our configuration asks of Ambrosia 0.1.3
 or later (A1); reims-ctl sets the count (lane mmctl). The pointer crossing and
-a captured drag across displays from Linux's windows are built on x86-64
+a drag across displays from Linux's windows are built on x86-64
 (lanes ptrcross and dragcross: `POINTER_OVER` and `DISPLAY_BOUNDS`, below) and
 on arm64 (lane a64ptr, A3).
 
@@ -4380,7 +4380,7 @@ pixels of its mode, and the buttons held):
   mirror on the display it was on, potluck job m3-max-37089),
   after which they go on as before, so a guest that never moves its cursor
   loses nothing for longer. A cursor the guest keeps hidden never shows, so
-  its crossing holds the positions the whole second; a captured game, which
+  its crossing holds the positions the whole second; a game's lock, which
   drives the guest's mouse instead ("A pointer for games"), is not held. A
   position whose buttons changed always goes on:
   no click or release is held or lost. The device logs, at debug, how long
@@ -4441,7 +4441,7 @@ pixels of its mode, and the buttons held):
     the crossing before it saw the cursor there), and the crossing is over.
     Where the cursor shows on another display instead, or shows no move and
     is not there (its point held at the very pixel the cursor was at, as a
-    captured pointer pushed past its window's edge is after the displays
+    drag pushed past its window's edge is after the displays
     were rearranged), it posts again at
     that pixel of the display placed beside each other display in turn
     (right of it, left, below, above, top or left edges aligned), until the
@@ -4495,7 +4495,7 @@ pixels of its mode, and the buttons held):
   - **What the host is told.** Each confirmed rectangle, in
     `DISPLAY_BOUNDS`, as the x86-64 kext tells its own ("A drag across
     displays", below), after each move of the cursor where it changed. A
-    display the cursor never went to has none told, so a captured drag
+    display the cursor never went to has none told, so a drag
     stays at the edge it meets; after the guest's displays are rearranged,
     the first crossing onto a moved display lands as before, posts again,
     and its landing beside the other display confirms the new place.
@@ -4506,9 +4506,9 @@ pixels of its mode, and the buttons held):
   service passes over an event type it does not know (`handleEvent`'s
   default), and the option ROM's and Ambrosia's module's waits pass over every
   event but the answer they wait for.
-- **A drag across displays.** The click that begins a drag captures input
-  in its window, and capture holds the host's pointer over that window's
-  image (features.md, "Capture"). On a Mac with two displays, a window
+- **A drag across displays.** A drag that begins over a window's image is
+  sent to the guest past the image's edge, held at the edge
+  (features.md, "Pointer"). On a Mac with two displays, a window
   dragged past the edge where the displays meet goes on onto the other one.
   The host's two windows may sit anywhere on its desktop, on one screen or
   two, in any order, so the host cannot hand the pointer from one window to
@@ -4532,8 +4532,8 @@ pixels of its mode, and the buttons held):
     each move where one changed ("The arm64e kext", above). The device
     keeps the latest of each display until a reset; it drops a rectangle of
     no area or of a display the guest does not see.
-  - **Leaving the image.** The window, captured, with its pointer moving
-    toward an image edge and within 32 points of it (`beyond::REACH`), asks
+  - **Leaving the image.** The window, in a drag (a button the guest was
+    told is down), with its pointer moving toward an image edge and within 32 points of it (`beyond::REACH`), asks
     the device whether a display meets the display's edge there: a point
     half a pixel past it lies in another display's rectangle
     (`PointerLink::adjoins`). Not at the edge alone: KWin keeps a confined
@@ -4559,14 +4559,16 @@ pixels of its mode, and the buttons held):
     which tells the device and hands it to the host as its own pointer's
     (`Window::pointer_from_beyond`, the bridge in
     `crates/reims-vgpu/src/window.rs`): the crossing and its hold are the
-    uncaptured pointer's, the buttons held make the kext's move a drag, and
+    window's own pointer's, the buttons held make the kext's move a drag, and
     that window draws the guest's cursor, as no pointer of its own moves it.
   - **Coming back.** A position back on the window's own display, out of
     reach of the shared edge, ends it: the window lets the host's pointer go at the
     guest's cursor's place in its image, and the pointer is the window's
-    again. Releasing capture (Ctrl+Alt+Super, Ctrl+Alt+Win on Windows),
-    losing the keyboard or the window's end let the host's pointer go where
-    it was held. Buttons
+    again. The drag's last button up lets the host's pointer go where it
+    is, moved nowhere, and the guest's cursor stays where the drag left it
+    (`Hold::Free`, `Beyond::dropped`). The release chord (Ctrl+Alt+Super,
+    Ctrl+Alt+Win on Windows), losing the keyboard or the window's end let
+    the host's pointer go where it was held. Buttons
     pressed and released while away go to the display the pointer is on.
   - **Compatibility.** A guest that did not take `DISPLAY_BOUNDS` (a kext
     built before it), or told no rectangles (the arm64e kext before the
@@ -4574,7 +4576,7 @@ pixels of its mode, and the buttons held):
     image's edge, as before; so does a compositor that
     refuses the lock. The macOS window keeps it so too: the logic is the
     window crate's, free of the OS (`beyond.rs`), and the SDL window on Linux
-    and Windows drives it; on macOS a captured drag stays on its display
+    and Windows drives it; on macOS a drag stays on its display
     (features.md). A device of one display offers no bit and sends nothing
     new.
   - **What QEMU sees.** Nothing new: each position is window k's pointer
@@ -4597,13 +4599,13 @@ display i's is port i's, titled "Reims vGPU (port i)", opened on host screen i
 or the main screen (`REIMS_VGPU_WINDOW_SCREENS` picks), and cascaded where two
 share a screen. In features.md:
 - each window keeps the entries of "The picture", "Matching the host's
-  screen", "Borderless", "Pointer", "Keyboard", "Capture", "Scrolling" and
-  "Cursor" for its own display ("Pointer"'s first entry, the guest's pointer
-  under the host's, waits on X1 for displays 1 and up). A capture holds the
-  pointer over its own window's image, so reaching another display's window
-  takes a release (⌃⌥⌘) or a move uncaptured, but for a captured pointer on
-  Linux pushed past an edge where the guest placed another display ("A drag
-  across displays");
+  screen", "Borderless", "Pointer", "Keyboard", "The keyboard and the
+  pointer", "Scrolling" and "Cursor" for its own display ("Pointer"'s first
+  entry, the guest's pointer under the host's, waits on X1 for displays 1 and
+  up). The pointer moves from one display's window into another's freely; a
+  drag stays on its own window's image, held at the edge, but on Linux and
+  Windows one pushed past an edge where the guest placed another display goes
+  on there ("A drag across displays");
 - "The VM is an app", the switches and "Leaving" (closing any window powers the
   VM off) are the process's;
 - the entries written for several windows were never walked with a second
@@ -4957,8 +4959,8 @@ the change.
 ## A pointer for games
 
 A VM's pointer is QEMU's USB tablet: absolute, a position in the display's
-range. Captured, the host's pointer is held over the window's image, and the
-tablet at the image's edge (features.md, "Pointer"). A game that hides the
+range. The tablet is sent over the window's image alone, and in a drag held
+at the image's edge (features.md, "Pointer"). A game that hides the
 cursor and turns its camera by the mouse's motion (a cursor disassociated
 from the mouse, `CGAssociateMouseAndMouseCursorPosition(false)`, read
 through NSEvent's or CGEvent's deltas, an event tap, or GCMouse) gets no
@@ -4997,8 +4999,9 @@ tablet. So the guest gets a mouse of its own, whose motion has no edge:
   buttons owed after it, so a press or a release is never merged into a move;
   past 64 owed, the last takes the new buttons. A reset forgets the hidden
   cursor and the owed motion.
-- **The window.** Captured, a hide's first move goes to the tablet, as while
-  the guest shows its cursor. Once the guest's cursor has stayed hidden for
+- **The window.** While it has the keyboard and the pointer is over its
+  image, a hide's first move goes to the tablet, as while the guest shows its
+  cursor. Once the guest's cursor has stayed hidden for
   50 ms past that move (`reims_vgpu_window::game::SETTLE_NS`), the window's
   next move locks the host's pointer where it is and
   hands its motion to the guest's mouse in the device's own counts,
@@ -5010,18 +5013,18 @@ tablet. So the guest gets a mouse of its own, whose motion has no edge:
   moves, and shows it at that move (about 1 ms after the move that reached
   the guest: lane ptrswitch, potluck job m3-max-75911, x86-64 26.7.2), so
   typing never drives the guest's mouse and no move after it is lost; a show,
-  or a hide that reads shorter than at its first move, starts the count over,
-  and so does a change of capture. The settle is also past WindowServer's
+  or a hide that reads shorter than at its first move, starts the count over.
+  The settle is also past WindowServer's
   dozen hides and shows as it starts, and the hide and show of the cursor
   crossing displays, which the device counts from a second after its
   `POINTER_OVER`. Buttons pressed meanwhile
   and a mouse wheel's notches go to the guest's mouse too. At the guest's next
   show of its cursor (the game's menu), the pointer is the
   tablet's again, the host's pointer let go over the guest's cursor where it
-  shows on the window's display, else where it was held; releasing capture,
+  shows on the window's display, else where it was held; the release chord,
   losing the keyboard and closing let it go where it was held. The release
-  chord (and macOS's Release Input) also leaves the rest of that hide to the
-  tablet, captured again or not, until the guest shows its cursor: the way out
+  chord also leaves the rest of that hide to the tablet, with the keyboard
+  regained or not, until the guest shows its cursor: the way out
   of a hide that is not a game's where its cursor's place does not tell it
   (below). A button comes
   up by the route it went down by, the tablet or the guest's mouse, so one

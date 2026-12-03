@@ -443,7 +443,6 @@ Everything a host can set that shapes what the library does, beside the guest's 
   | `REIMS_VGPU_LOG` | the library's log lines to stderr, filtered by a level and `target=level` pairs (core's `logging`); unset, nowhere |
   | `REIMS_VGPU_WINDOW_SCREENS`, `_BORDERLESS` | a window's screen, whose refresh rate is the rate of the mode its display offers, and its style (`reims-vgpu-window`) |
   | `REIMS_VGPU_WINDOW_IMPL` | macOS: `sdl` opens SDL3's window in place of AppKit's, in a build with `macos-sdl` |
-  | `REIMS_VGPU_WINDOW_CAPTURE` | `0` turns capture off: no window captures the keyboard or the pointer (reims-ctl sets it from a VM's settings) |
   | `MESA_VK_DEVICE_SELECT`, `DRI_PRIME`, `VK_LOADER_DEVICE_SELECT` | the Vulkan platform: which of the host's GPUs the library opens: the one the first variable to name a usable GPU names, by its IDs or its PCI address (the Vulkan crate's `device_choice`, which says what it opens where none names one). Mesa's device-select layer and the Vulkan loader read them too |
   | `REIMS_VGPU_STRICT` | the Vulkan platform: `1` ends the process where the host runs out of memory, mappings, files or commit charge, where by default the platform answers as Metal's call answers when memory runs out (the Vulkan crate's `answer`) |
   | `REIMS_VGPU_TRACE` | the Vulkan platform, a diagnostic for profiling: a timeline of the device's work, a line per event, written to the file it names (core's `trace`) |
@@ -451,10 +450,8 @@ Everything a host can set that shapes what the library does, beside the guest's 
   | `REIMS_VGPU_REFUSED_AIR_DIR` | the Vulkan platform, a diagnostic: for each pipeline state the translator refused, and each the runtime refused as reading what a draw or a dispatch does not supply yet, the metallib of each of its stages' functions, once per library, a line naming the creator, the functions and the refusal, and a record of the state's function-constant values and descriptor fields, written into `air-<pid>` in the directory it names (`rt_platform::diag`). It holds the guest's data: it stays on the host that made it, and is never written to the log |
 
   These change what the guest or host observes: `REIMS_VGPU_STRICT`; the GPU selection
-  variables, as the GPU they pick answers the device's every query; `REIMS_VGPU_WINDOW_SCREENS`,
-  as its screen's rate is the offered mode's; and `REIMS_VGPU_WINDOW_CAPTURE`, which decides
-  what reaches the window's `key` and `pointer` callbacks: with capture off, a key with ⌘ held
-  goes to the guest, and the pointer outside the image reaches it only in a drag.
+  variables, as the GPU they pick answers the device's every query; and
+  `REIMS_VGPU_WINDOW_SCREENS`, as its screen's rate is the offered mode's.
 
 ### cbindgen
 
