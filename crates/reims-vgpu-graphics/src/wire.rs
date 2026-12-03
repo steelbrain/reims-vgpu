@@ -722,6 +722,19 @@ pub const RGFX_REG_POOL_LENGTH_HI: u32 = 0x050;
 /// the guest acts on nothing of it, so it needs no feature: a kext built before it never writes
 /// it, and a host then says nothing of the bundle.
 pub const RGFX_REG_GUEST_BUNDLE: u32 = 0x054;
+/// `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers, each of which the guest uses with no
+/// take: a guest that sees one may send the messages it names, and the host carries out nothing
+/// else for a guest that does, so a guest that never reads it gets the wire it had before. It
+/// reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`] where the host offers it; 0 from a host older
+/// than it, as at any offset a host does not know. A write is ignored.
+pub const RGFX_REG_FEATURES_EXT: u32 = 0x058;
+/// `FEATURES_EXT` bit 0, feature bit 64, `SHARED_TEXTURE_NAMES`: ring 0 carries
+/// [`RGFX_CMD_SHARED_TEXTURE_CREATE`], a process's texture another process may open
+/// (`newSharedTextureWithDescriptor:`), and the messages the accelerator kext posts for its handle:
+/// [`RGFX_CMD_SHARED_TEXTURE_NAME`], which names it device-wide, [`RGFX_CMD_SHARED_TEXTURE_IMPORT`],
+/// by which another process's new texture is the same host texture, and
+/// [`RGFX_CMD_SHARED_TEXTURE_UNNAME`]. Every host offers it.
+pub const RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES: u32 = 1 << 0;
 /// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 /// and the accelerator registered for it.
 pub const RGFX_GUEST_BUNDLE_OURS: u32 = 1;
@@ -1368,6 +1381,44 @@ pub const RGFX_CMD_HEAP_OVER_POOL: u32 = 0x23c;
 /// create among them, which waits for its block's view's address: the answer comes once the
 /// buffer lies there. Makes nothing.
 pub const RGFX_CMD_PAGES_BUFFER_ADDRESS: u32 = 0x23d;
+/// Command `SHARED_TEXTURE_CREATE` ([`RgfxSharedTextureCreate`]), where the host offers
+/// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: a texture of shape `desc` that other processes may
+/// open (`newSharedTextureWithDescriptor:`), with the guest-picked `resource_id`. The host makes
+/// the texture's storage itself, at an address and a resource index of its own, which no context
+/// holds, and the sender's texture `obj_id` over all of it at `resource_id`; each process that
+/// opens it later has its own texture over the same storage at its own index
+/// ([`RGFX_CMD_SHARED_TEXTURE_IMPORT`]). So the storage outlives the context that made it while
+/// another process's texture or a name holds it, and no context's addresses or indices are held
+/// past its close. Its storage mode is Private: a create of any other is refused. Not answered;
+/// a create the host refuses stands for a refused object, as a `TEXTURE_CREATE`'s does.
+/// `OBJECT_DESTROY` drops the sender's texture; the storage goes with its last texture and its
+/// last name.
+pub const RGFX_CMD_SHARED_TEXTURE_CREATE: u32 = 0x23e;
+/// Command `SHARED_TEXTURE_NAME` ([`RgfxSharedTextureName`]), which the accelerator kext posts for
+/// a process's handle of its shared texture `obj_id` (`newSharedTextureHandle`), where the host
+/// offers [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: the texture's storage is named `name`
+/// device-wide, so another process may open it ([`RGFX_CMD_SHARED_TEXTURE_IMPORT`]), until the kext
+/// lets go of the name ([`RGFX_CMD_SHARED_TEXTURE_UNNAME`]). A name holds the storage as a texture
+/// over it does. Answered by [`RGFX_EVT_COMPLETE`]: [`RGFX_STATUS_OK`], or
+/// [`RGFX_STATUS_NOT_FOUND`] where the sender holds no shared texture of that id (one whose
+/// create the host refused among them), and [`RGFX_STATUS_INVALID_ARGUMENT`] for a name of 0. The
+/// kext builds the message: `name` is the kext's, never the process's.
+pub const RGFX_CMD_SHARED_TEXTURE_NAME: u32 = 0x23f;
+/// Command `SHARED_TEXTURE_IMPORT` ([`RgfxSharedTextureImport`]), which the accelerator kext posts
+/// for a process that opens a handle another process's `SHARED_TEXTURE_NAME` named
+/// (`newSharedTextureWithHandle:`), where the host offers
+/// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: the process's new texture `obj_id` lies over all of
+/// the storage `name` names, in the shape it was made in, at the guest-picked `resource_id`.
+/// Answered by [`RGFX_EVT_SHARED_TEXTURE`] with the shape, which the process's texture answers,
+/// or [`RGFX_STATUS_NOT_FOUND`] where the name was let go of or never given, and
+/// [`RGFX_STATUS_INVALID_ARGUMENT`] for another context's id or a resource index the sender does
+/// not hold; nothing is made then. `OBJECT_DESTROY` drops it, as any texture.
+pub const RGFX_CMD_SHARED_TEXTURE_IMPORT: u32 = 0x240;
+/// Command `SHARED_TEXTURE_UNNAME` ([`RgfxSharedTextureUnname`]), which the accelerator kext posts
+/// once nothing but the kext holds the handle a `SHARED_TEXTURE_NAME` named, where the host offers
+/// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: no process can open the name from then on, and the
+/// storage goes once no texture lies over it. Context 0's, which no process is. Not answered.
+pub const RGFX_CMD_SHARED_TEXTURE_UNNAME: u32 = 0x241;
 
 /// `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
 /// held context `context` closed the device or died. The host ends the context's command queues
@@ -1691,6 +1742,10 @@ pub const RGFX_EVT_POOL_BLOCK: u32 = 0x410;
 /// [`RGFX_CMD_PRIVATE_TAKE`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the block's
 /// `gpu_address` and `length`; otherwise each 0.
 pub const RGFX_EVT_PRIVATE_BLOCK: u32 = 0x411;
+/// Event `SHARED_TEXTURE` ([`RgfxSharedTexture`], on the control completion ring), with a
+/// [`RGFX_CMD_SHARED_TEXTURE_IMPORT`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the
+/// shape the storage was made in; otherwise the shape is zeros.
+pub const RGFX_EVT_SHARED_TEXTURE: u32 = 0x412;
 
 /// A command buffer's status in [`RgfxCbComplete`]: finished with no error.
 pub const RGFX_CB_OK: u32 = 0;
@@ -2573,6 +2628,87 @@ pub struct RgfxSharedEventValue {
     pub reserved_14: u32,
     /// The event's value; 0 where it was not made.
     pub value: u64,
+}
+
+/// `SHARED_TEXTURE_CREATE`: the sender's texture `obj_id`, of shape `desc`, over storage the host
+/// makes for it, which other processes may open.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxSharedTextureCreate {
+    /// [`RGFX_CMD_SHARED_TEXTURE_CREATE`].
+    pub header: RgfxMsgHeader,
+    /// The new texture's guest-picked id.
+    pub obj_id: u64,
+    /// The texture's guest-picked resource id.
+    pub resource_id: u64,
+    /// The texture's shape: Private storage.
+    pub desc: RgfxTextureDescriptor,
+}
+
+/// `SHARED_TEXTURE_NAME`: the storage of the sender's shared texture `obj_id` named `name`
+/// device-wide. The kext builds the message: `name` is the kext's, never the process's.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxSharedTextureName {
+    /// [`RGFX_CMD_SHARED_TEXTURE_NAME`].
+    pub header: RgfxMsgHeader,
+    /// The sender's shared texture, or a texture it opened from another's name.
+    pub obj_id: u64,
+    /// Its name, unique to the device from the kext's start: never 0.
+    pub name: u64,
+}
+
+/// `SHARED_TEXTURE_IMPORT`: the sender's new texture `obj_id` over the storage named `name`, at
+/// `resource_id`. The kext builds the message from the handle the process holds.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxSharedTextureImport {
+    /// [`RGFX_CMD_SHARED_TEXTURE_IMPORT`].
+    pub header: RgfxMsgHeader,
+    /// The sender's new texture's guest-picked id.
+    pub obj_id: u64,
+    /// The name the storage was given ([`RgfxSharedTextureName::name`]).
+    pub name: u64,
+    /// The new texture's guest-picked resource id.
+    pub resource_id: u64,
+}
+
+/// `SHARED_TEXTURE_UNNAME`: the name `name` is no longer the kext's to give out.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxSharedTextureUnname {
+    /// [`RGFX_CMD_SHARED_TEXTURE_UNNAME`].
+    pub header: RgfxMsgHeader,
+    /// 0: the message is context 0's, which no process is, so it waits for no process's
+    /// messages.
+    pub reserved_10: u64,
+    /// The name ([`RgfxSharedTextureName::name`]).
+    pub name: u64,
+}
+
+/// `SHARED_TEXTURE`: a `SHARED_TEXTURE_IMPORT`'s answer, with its `seqno`: the shape the storage
+/// was made in, which the new texture answers.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxSharedTexture {
+    /// [`RGFX_EVT_SHARED_TEXTURE`], with the import's `seqno`.
+    pub header: RgfxMsgHeader,
+    /// An `RGFX_STATUS_*`: [`RGFX_STATUS_OK`] where the texture is made.
+    pub status: u32,
+    /// Pads to a multiple of 8; 0.
+    pub reserved_14: u32,
+    /// The storage's shape; zeros where the texture was not made.
+    pub desc: RgfxTextureDescriptor,
 }
 
 /// `QUEUE_CREATE`: a command queue and its submission+completion ring pair, each
@@ -5926,6 +6062,11 @@ const _: () = {
     assert!(size_of::<RgfxObjectCreate>() == 24);
     assert!(size_of::<RgfxSharedEventCreate>() == 32);
     assert!(size_of::<RgfxSharedEventSetValue>() == 32);
+    assert!(size_of::<RgfxSharedTextureCreate>() == 80);
+    assert!(size_of::<RgfxSharedTextureName>() == 32);
+    assert!(size_of::<RgfxSharedTextureImport>() == 40);
+    assert!(size_of::<RgfxSharedTextureUnname>() == 32);
+    assert!(size_of::<RgfxSharedTexture>() == 72);
     assert!(size_of::<RgfxQueueCreate>() == 56);
     assert!(RGFX_QUEUE_CREATE_FLAGS_OFFSET as usize == size_of::<RgfxQueueCreate>());
     assert!(size_of::<RgfxQueueCreateFlags>() == 8);

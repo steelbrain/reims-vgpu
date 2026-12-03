@@ -701,6 +701,7 @@ fn the_registers_read_as_the_wire_says() {
     assert_eq!(read(RGFX_REG_VERSION), 3);
     assert_eq!(read(RGFX_REG_FEATURES_LO), 0);
     assert_eq!(read(RGFX_REG_FEATURES_HI), 0);
+    assert_eq!(read(RGFX_REG_FEATURES_EXT), 0, "a host that offers none");
     assert_eq!(read(RGFX_REG_STATUS), 0);
     assert_eq!(
         read(RGFX_REG_REGION_SIZE_LO),
@@ -718,6 +719,30 @@ fn the_registers_read_as_the_wire_says() {
     assert_eq!(read(RGFX_REG_STATUS), 1, "other values are ignored");
     rig.device.mmio_write(RGFX_REG_STATUS.into(), 0);
     assert_eq!(read(RGFX_REG_STATUS), 0);
+}
+
+/// `FEATURES_EXT` reads the host's bits 64 to 95 with no take, before the driver starts and
+/// after, across a reset, and a write there changes nothing
+#[test]
+fn features_ext_reads_the_host_s_bits_with_no_take() {
+    struct Ext;
+    impl Host for Ext {
+        fn raise_interrupt(&self, _vector: u32) {}
+        fn features_ext(&self) -> u32 {
+            RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
+        }
+    }
+    let rig = Rig::with_host(Box::new(Ext));
+    let read = || rig.device.mmio_read(RGFX_REG_FEATURES_EXT.into());
+    assert_eq!(read(), RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
+    rig.device.mmio_write(RGFX_REG_FEATURES_EXT.into(), 0);
+    assert_eq!(read(), RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    assert_eq!(read(), RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    assert_eq!(read(), RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
 }
 
 /// `GET_DISPLAYS` answers display 0, connected, with the screen's mode first, which it prefers,

@@ -626,6 +626,13 @@ pub trait Host: Send + Sync + 'static {
         0
     }
 
+    /// The feature bits 64 to 95 the host carries out, which `FEATURES_EXT` reads: the
+    /// `RGFX_FEATURE_EXT_*` a guest uses with no take. The default is none, for a host with no
+    /// stage-3 decoder.
+    fn features_ext(&self) -> u32 {
+        0
+    }
+
     /// The feature bits the host offers only to a guest whose driver took
     /// [`RGFX_FEATURE_PAGES_16K`], which [`Host::features`] then offers: from the
     /// `DRIVER_FEATURES` write that takes it to the next reset, `FEATURES_LO` and `_HI` read them
@@ -2138,6 +2145,7 @@ impl Device {
             RGFX_REG_POOL_BASE_HI => (pool().0 >> 32) as u32,
             RGFX_REG_POOL_LENGTH_LO => (pool().1 & 0xffff_ffff) as u32,
             RGFX_REG_POOL_LENGTH_HI => (pool().1 >> 32) as u32,
+            RGFX_REG_FEATURES_EXT => self.shared.host.features_ext(),
             _ => 0,
         }
     }

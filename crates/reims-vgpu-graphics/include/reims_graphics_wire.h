@@ -1846,6 +1846,21 @@
 // it, and a host then says nothing of the bundle.
 #define RGFX_REG_GUEST_BUNDLE 84
 
+// `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers, each of which the guest uses with no
+// take: a guest that sees one may send the messages it names, and the host carries out nothing
+// else for a guest that does, so a guest that never reads it gets the wire it had before. It
+// reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`] where the host offers it; 0 from a host older
+// than it, as at any offset a host does not know. A write is ignored.
+#define RGFX_REG_FEATURES_EXT 88
+
+// `FEATURES_EXT` bit 0, feature bit 64, `SHARED_TEXTURE_NAMES`: ring 0 carries
+// [`RGFX_CMD_SHARED_TEXTURE_CREATE`], a process's texture another process may open
+// (`newSharedTextureWithDescriptor:`), and the messages the accelerator kext posts for its handle:
+// [`RGFX_CMD_SHARED_TEXTURE_NAME`], which names it device-wide, [`RGFX_CMD_SHARED_TEXTURE_IMPORT`],
+// by which another process's new texture is the same host texture, and
+// [`RGFX_CMD_SHARED_TEXTURE_UNNAME`]. Every host offers it.
+#define RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES (1 << 0)
+
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 // and the accelerator registered for it.
 #define RGFX_GUEST_BUNDLE_OURS 1
@@ -2549,6 +2564,48 @@
 // buffer lies there. Makes nothing.
 #define RGFX_CMD_PAGES_BUFFER_ADDRESS 573
 
+// Command `SHARED_TEXTURE_CREATE` ([`RgfxSharedTextureCreate`]), where the host offers
+// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: a texture of shape `desc` that other processes may
+// open (`newSharedTextureWithDescriptor:`), with the guest-picked `resource_id`. The host makes
+// the texture's storage itself, at an address and a resource index of its own, which no context
+// holds, and the sender's texture `obj_id` over all of it at `resource_id`; each process that
+// opens it later has its own texture over the same storage at its own index
+// ([`RGFX_CMD_SHARED_TEXTURE_IMPORT`]). So the storage outlives the context that made it while
+// another process's texture or a name holds it, and no context's addresses or indices are held
+// past its close. Its storage mode is Private: a create of any other is refused. Not answered;
+// a create the host refuses stands for a refused object, as a `TEXTURE_CREATE`'s does.
+// `OBJECT_DESTROY` drops the sender's texture; the storage goes with its last texture and its
+// last name.
+#define RGFX_CMD_SHARED_TEXTURE_CREATE 574
+
+// Command `SHARED_TEXTURE_NAME` ([`RgfxSharedTextureName`]), which the accelerator kext posts for
+// a process's handle of its shared texture `obj_id` (`newSharedTextureHandle`), where the host
+// offers [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: the texture's storage is named `name`
+// device-wide, so another process may open it ([`RGFX_CMD_SHARED_TEXTURE_IMPORT`]), until the kext
+// lets go of the name ([`RGFX_CMD_SHARED_TEXTURE_UNNAME`]). A name holds the storage as a texture
+// over it does. Answered by [`RGFX_EVT_COMPLETE`]: [`RGFX_STATUS_OK`], or
+// [`RGFX_STATUS_NOT_FOUND`] where the sender holds no shared texture of that id (one whose
+// create the host refused among them), and [`RGFX_STATUS_INVALID_ARGUMENT`] for a name of 0. The
+// kext builds the message: `name` is the kext's, never the process's.
+#define RGFX_CMD_SHARED_TEXTURE_NAME 575
+
+// Command `SHARED_TEXTURE_IMPORT` ([`RgfxSharedTextureImport`]), which the accelerator kext posts
+// for a process that opens a handle another process's `SHARED_TEXTURE_NAME` named
+// (`newSharedTextureWithHandle:`), where the host offers
+// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: the process's new texture `obj_id` lies over all of
+// the storage `name` names, in the shape it was made in, at the guest-picked `resource_id`.
+// Answered by [`RGFX_EVT_SHARED_TEXTURE`] with the shape, which the process's texture answers,
+// or [`RGFX_STATUS_NOT_FOUND`] where the name was let go of or never given, and
+// [`RGFX_STATUS_INVALID_ARGUMENT`] for another context's id or a resource index the sender does
+// not hold; nothing is made then. `OBJECT_DESTROY` drops it, as any texture.
+#define RGFX_CMD_SHARED_TEXTURE_IMPORT 576
+
+// Command `SHARED_TEXTURE_UNNAME` ([`RgfxSharedTextureUnname`]), which the accelerator kext posts
+// once nothing but the kext holds the handle a `SHARED_TEXTURE_NAME` named, where the host offers
+// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: no process can open the name from then on, and the
+// storage goes once no texture lies over it. Context 0's, which no process is. Not answered.
+#define RGFX_CMD_SHARED_TEXTURE_UNNAME 577
+
 // `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
 // held context `context` closed the device or died. The host ends the context's command queues
 // and drops every object whose id lies in its range ([`RGFX_CONTEXT_OBJ_ID_SHIFT`]), then answers
@@ -2917,6 +2974,11 @@
 // [`RGFX_CMD_PRIVATE_TAKE`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the block's
 // `gpu_address` and `length`; otherwise each 0.
 #define RGFX_EVT_PRIVATE_BLOCK 1041
+
+// Event `SHARED_TEXTURE` ([`RgfxSharedTexture`], on the control completion ring), with a
+// [`RGFX_CMD_SHARED_TEXTURE_IMPORT`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the
+// shape the storage was made in; otherwise the shape is zeros.
+#define RGFX_EVT_SHARED_TEXTURE 1042
 
 // A command buffer's status in [`RgfxCbComplete`]: finished with no error.
 #define RGFX_CB_OK 0
@@ -8321,6 +8383,67 @@ typedef struct {
   // The event's value; 0 where it was not made.
   uint64_t value;
 } RgfxSharedEventValue;
+
+// `SHARED_TEXTURE`: a `SHARED_TEXTURE_IMPORT`'s answer, with its `seqno`: the shape the storage
+// was made in, which the new texture answers.
+typedef struct {
+  // [`RGFX_EVT_SHARED_TEXTURE`], with the import's `seqno`.
+  RgfxMsgHeader header;
+  // An `RGFX_STATUS_*`: [`RGFX_STATUS_OK`] where the texture is made.
+  uint32_t status;
+  // Pads to a multiple of 8; 0.
+  uint32_t reserved_14;
+  // The storage's shape; zeros where the texture was not made.
+  RgfxTextureDescriptor desc;
+} RgfxSharedTexture;
+
+// `SHARED_TEXTURE_CREATE`: the sender's texture `obj_id`, of shape `desc`, over storage the host
+// makes for it, which other processes may open.
+typedef struct {
+  // [`RGFX_CMD_SHARED_TEXTURE_CREATE`].
+  RgfxMsgHeader header;
+  // The new texture's guest-picked id.
+  uint64_t obj_id;
+  // The texture's guest-picked resource id.
+  uint64_t resource_id;
+  // The texture's shape: Private storage.
+  RgfxTextureDescriptor desc;
+} RgfxSharedTextureCreate;
+
+// `SHARED_TEXTURE_IMPORT`: the sender's new texture `obj_id` over the storage named `name`, at
+// `resource_id`. The kext builds the message from the handle the process holds.
+typedef struct {
+  // [`RGFX_CMD_SHARED_TEXTURE_IMPORT`].
+  RgfxMsgHeader header;
+  // The sender's new texture's guest-picked id.
+  uint64_t obj_id;
+  // The name the storage was given ([`RgfxSharedTextureName::name`]).
+  uint64_t name;
+  // The new texture's guest-picked resource id.
+  uint64_t resource_id;
+} RgfxSharedTextureImport;
+
+// `SHARED_TEXTURE_NAME`: the storage of the sender's shared texture `obj_id` named `name`
+// device-wide. The kext builds the message: `name` is the kext's, never the process's.
+typedef struct {
+  // [`RGFX_CMD_SHARED_TEXTURE_NAME`].
+  RgfxMsgHeader header;
+  // The sender's shared texture, or a texture it opened from another's name.
+  uint64_t obj_id;
+  // Its name, unique to the device from the kext's start: never 0.
+  uint64_t name;
+} RgfxSharedTextureName;
+
+// `SHARED_TEXTURE_UNNAME`: the name `name` is no longer the kext's to give out.
+typedef struct {
+  // [`RGFX_CMD_SHARED_TEXTURE_UNNAME`].
+  RgfxMsgHeader header;
+  // 0: the message is context 0's, which no process is, so it waits for no process's
+  // messages.
+  uint64_t reserved_10;
+  // The name ([`RgfxSharedTextureName::name`]).
+  uint64_t name;
+} RgfxSharedTextureUnname;
 
 // `SIZE_AND_ALIGN`: a `HEAP_TEXTURE_SIZE_AND_ALIGN`'s answer. `status` is [`RGFX_STATUS_OK`]
 // with the device's `size` and `align` (a size of 0 for a shape no texture has, as Metal answers
