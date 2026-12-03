@@ -21,6 +21,11 @@
 //! - `video-users`: a video op's wait for the ends of the command buffers committed before it
 //!   that used its cache.
 //! - `surface-order-cpu`: a wait on the CPU for a buffer of another queue to finish.
+//! - `surface-order-begin`: a buffer's wait, at its begin, for the buffers of other queues its
+//!   `SURFACE_ORDER` names that the host has not walked yet to be committed.
+//! - `surface-order-decode` and `surface-order-planes`: a buffer's hold at its begin behind the
+//!   decodes it comes after: its wait for the buffers that hold them to be committed, then for
+//!   each decode's planes to be said written.
 //! - `pool-take`: the pool's take of a block from rt.
 //! - `window-take`, `window-fence`, `window-scheduled` and `window-present`: a window's take of an
 //!   image, its wait for the image's fence, its wait for its frame's command buffer to be
