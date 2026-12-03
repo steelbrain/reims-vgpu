@@ -171,10 +171,13 @@ struct LockState {
 	uint32_t holdWaiting;
 	uint64_t holdLocks;
 	uint64_t holdWaits;
+	// Under `lock`: the read-write locks that went on past kRgfxHoldWaitMostMs with their word
+	// still raised (RgfxSurfaceHold.hpp).
+	uint64_t holdPastBound;
 };
 LockState state = {nullptr, {nullptr, 0, kMaxUses, nullptr, 0, kMaxQueues}, nullptr, 0, 0, 0,
                    kRetireWaitMs, 0, {nullptr, 0, kMaxCached}, 0, 0, 0, {}, false, 0, {0, 0},
-                   0, 0, 0};
+                   0, 0, 0, 0};
 
 // Under state.lock: where the table of cached surfaces grows and is full, it doubles
 // (rgfxCacheGrow). Where the memory is not there, it stays as it is, and the add finds no room,
@@ -250,8 +253,8 @@ bool surfaceHolds(OSObject *surface, UInt64 phys)
 }
 
 void wakeLocked();
-bool holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word, bool seeds,
-              uint32_t unlockSeed);
+RgfxHoldWaited holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word, bool seeds,
+                        uint32_t unlockSeed);
 
 // The time `ms` milliseconds past `start` (mach_absolute_time's units).
 uint64_t deadlineAfter(uint64_t start, uint64_t ms)
@@ -636,10 +639,14 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 			// block's hold word read, and while the host holds it raised around a make that
 			// copies the pages out and back, the lock waits, so its writes land after the copy
 			// back, or the host reads the new generation and makes nothing in place.
-			if (c->holdAt && accel->surfaceHold() &&
-			    !holdLock(accel, key, c->holdAt, seeds, unlockSeed))
+			const RgfxHoldWaited held = c->holdAt && accel->surfaceHold()
+			                                ? holdLock(accel, key, c->holdAt, seeds, unlockSeed)
+			                                : RgfxHoldWaited::kLowered;
+			if (held == RgfxHoldWaited::kGaveUp)
 				waitedFor = "the host's hold of its pages, its thread aborted or the device "
 				            "stopped";
+			else if (held == RgfxHoldWaited::kPastBound)
+				waitedFor = "its hold word raised past the lock's 1000 ms bound";
 		}
 	}
 	IOLockUnlock(state.lock);
@@ -661,12 +668,14 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 // kRgfxHoldWaitMs passes. After each sleep the lock waits where rgfxHoldWordNow says: a block
 // gone holds no hold, and a new block of the surface takes the lock's generation (its CPU
 // generation moved as the lock moved the old one's, with the lock's seeds, `seeds` and
-// `unlockSeed`) before the lock reads its word. False where the wait gave up: the thread
-// aborted, or the device stopped.
-bool holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word, bool seeds,
-              uint32_t unlockSeed)
+// `unlockSeed`) before the lock reads its word. How the wait ended: lowered, given up (the thread
+// aborted, or the device stopped), or past kRgfxHoldWaitMostMs with the word still raised,
+// counted (`holdPastBound`).
+RgfxHoldWaited holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word, bool seeds,
+                        uint32_t unlockSeed)
 {
 	uint32_t waits = 0;
+	const uint64_t began = mach_absolute_time();
 	state.holdWaiting++;
 	const RgfxHoldWaited ended = rgfxHoldWait(
 	    word,
@@ -697,13 +706,15 @@ bool holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word, boo
 		                           });
 		    return true;
 	    },
-	    &waits);
+	    [began]() { return msSince(began); }, kRgfxHoldWaitMostMs, &waits);
 	state.holdWaiting--;
 	if (waits) {
 		state.holdLocks++;
 		state.holdWaits += waits;
 	}
-	return ended == RgfxHoldWaited::kLowered;
+	if (ended == RgfxHoldWaited::kPastBound)
+		state.holdPastBound++;
+	return ended;
 }
 
 // Wakes the waiting locks, and counts the wake for a lock looking meanwhile. Under state.lock.

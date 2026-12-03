@@ -2416,7 +2416,19 @@ only where no negotiation can carry it.
     beside it and sleeps, until the device's next vector or 1 ms
     (`RgfxSurfaceHold.hpp`). So either the host reads the lock's generation, or
     the lock goes on once the bytes are back. A read-only lock waits for
-    nothing. The host also keeps its own writers of the pages out of the
+    nothing. A lock waits 1 s in all at most (`kRgfxHoldWaitMostMs`), then
+    goes on with the word still raised, the first such lock of a boot logged
+    (`RGFX: WARN: a CPU lock of IOSurface <id> by <process>[<pid>] goes on
+    after <ms> ms with its hold word raised past the lock's 1000 ms bound`)
+    and each counted: the word lies in the block's header, which every process
+    holding the surface maps writable, so a process that stored `RAISED` there
+    would otherwise hold another's read-write locks of the surface for as long
+    as it kept the word up, where a Mac's locks wait for no other process.
+    The bound is about 15 times the longest span guests' walks measured,
+    63.9 ms on an Iris Xe and 33.0 ms on a UHD 630, as long as they are while
+    the make shares its batch with the guest's command buffers. A real span
+    over 1 s, possible only while rt shares its batch with a guest command
+    buffer of over 1 s, could lose that lock's write. The host also keeps its own writers of the pages out of the
     span: a make refuses (`busy`) where a command buffer that uses the cache is
     begun and not finished or committed and not ended, a copy into the pages
     or a fill out of them is in flight, or the pages lack a write the cache
