@@ -281,7 +281,18 @@ fn finish(
     // Where the save fails, the claim ends with its marker left: the next create takes what
     // this one made for a leftover.
     vm.save()?;
-    let _ = std::fs::remove_file(dir.join(CREATING));
+    // A marker left beside the saved VM takes nothing from it: a directory that holds a VM is
+    // never taken for a leftover (leftover), so the create goes on to register it.
+    let marker = dir.join(CREATING);
+    if let Err(e) = std::fs::remove_file(&marker)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        progress(&format!(
+            "{} was left in the VM's directory ({e}): the VM is made, and the file can be \
+             removed",
+            paths::tilde(&marker)
+        ));
+    }
     drop(taken);
     // Read again: VMs may have come and gone while this one was made, over a download.
     let mut reg = Registry::load()?;
@@ -482,13 +493,45 @@ fn left_by_interrupted(dir: &Path) -> Option<std::fs::File> {
     matches!(taken, Ok(true)).then_some(marker)
 }
 
+/// The marker of what an interrupted create left in `dir` ([`left_by_interrupted`]), where all
+/// that `dir` holds is that create's; `Err` where it holds a VM too ([`holds_a_vm`]), which is
+/// never taken for a leftover: a create that finished but whose marker's removal failed leaves
+/// one, as does a VM put in the directory afterwards.
+fn leftover(dir: &Path) -> Result<Option<std::fs::File>> {
+    let Some(marker) = left_by_interrupted(dir) else {
+        return Ok(None);
+    };
+    if holds_a_vm(dir) {
+        bail!(
+            "{} is not empty: it holds a VM, beside {}, which a create that ended left; choose a \
+             new or empty directory",
+            dir.display(),
+            dir.join(CREATING).display()
+        );
+    }
+    Ok(Some(marker))
+}
+
+/// Whether `dir` holds a VM: its vm.toml, or the registry names it. Where the registry can't be
+/// read, it may, and so the directory is taken to hold one.
+fn holds_a_vm(dir: &Path) -> bool {
+    if std::fs::symlink_metadata(dir.join(CONFIG_FILE)).is_ok() {
+        return true;
+    }
+    let Ok(reg) = Registry::load() else {
+        return true;
+    };
+    let real = std::fs::canonicalize(dir).ok();
+    let same = |e: &Entry| {
+        e.dir == dir || (real.is_some() && std::fs::canonicalize(&e.dir).ok() == real)
+    };
+    reg.vms.iter().any(same)
+}
+
 /// Refuses `dir` for a new VM where it holds anything but what an interrupted create left,
 /// which [`claim`] removes.
 fn check_free(dir: &Path) -> Result<()> {
-    if !dir.exists()
-        || std::fs::read_dir(dir)?.next().is_none()
-        || left_by_interrupted(dir).is_some()
-    {
+    if !dir.exists() || std::fs::read_dir(dir)?.next().is_none() || leftover(dir)?.is_some() {
         return Ok(());
     }
     Err(not_empty(dir))
@@ -526,13 +569,14 @@ fn not_empty(dir: &Path) -> anyhow::Error {
 /// Takes `dir` for a VM being made: makes it, or takes it as it is where it is empty, and marks
 /// it, so that another create into it finds it taken, though its own check came before this
 /// one's download. A directory an interrupted create left is emptied and taken: everything in
-/// it is that create's, as a claim takes only a new or empty directory. Its downloads are not
-/// in it but in the installers' directory, where the next create's download carries on.
+/// it is that create's, as a claim takes only a new or empty directory, but where it holds a VM
+/// ([`leftover`]). Its downloads are not in it but in the installers' directory, where the next
+/// create's download carries on.
 fn claim(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Claim> {
     let made = !dir.exists();
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     if std::fs::read_dir(dir)?.next().is_some() {
-        let Some(marker) = left_by_interrupted(dir) else {
+        let Some(marker) = leftover(dir)? else {
             return Err(not_empty(dir));
         };
         progress(&format!(
@@ -1414,6 +1458,8 @@ mod tests {
     /// left is emptied and taken. A directory holding files and no marker is never taken.
     #[test]
     fn a_directory_is_claimed_once() {
+        // A claim reads the registry: the test's own, not the user's.
+        let _env = crate::testenv::Env::new("claim");
         let d = std::env::temp_dir().join(format!("reims-ctl-claim-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let first = claim(&d, &mut |_| {}).unwrap();
@@ -1444,12 +1490,54 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// A directory that holds a VM is never taken for what an interrupted create left, whatever
+    /// marker a create left beside it: one that finished but failed to remove its marker, or a
+    /// VM put there afterwards. A create into it is refused, naming the marker, and the VM's
+    /// files stay as they were.
+    #[test]
+    fn a_made_vm_beside_a_left_marker_is_never_taken() {
+        let env = crate::testenv::Env::new("claim-vm");
+        let d = env.root.join("vm");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(CREATING), b"").unwrap();
+        std::fs::write(d.join(CONFIG_FILE), b"name = \"made\"\n").unwrap();
+        let disk: Vec<u8> = (0..=255).cycle().take(1 << 16).collect();
+        std::fs::write(d.join("disk.qcow2"), &disk).unwrap();
+        let refused = |e: anyhow::Error| {
+            let e = format!("{e:#}");
+            assert!(e.contains("it holds a VM") && e.contains(CREATING), "{e}");
+        };
+        refused(check_free(&d).unwrap_err());
+        refused(claim(&d, &mut |_| {}).unwrap_err());
+        assert_eq!(std::fs::read(d.join("disk.qcow2")).unwrap(), disk);
+        assert!(d.join(CONFIG_FILE).exists() && d.join(CREATING).exists());
+    }
+
+    /// As [`a_made_vm_beside_a_left_marker_is_never_taken`], for a directory the registry names
+    /// with no vm.toml in it.
+    #[test]
+    fn a_directory_the_registry_names_is_never_taken() {
+        let env = crate::testenv::Env::new("claim-registered");
+        let d = env.root.join("vm");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(CREATING), b"").unwrap();
+        std::fs::write(d.join("disk.qcow2"), b"made").unwrap();
+        let mut reg = Registry::load().unwrap();
+        reg.add("made", &d).unwrap();
+        reg.save().unwrap();
+        assert!(check_free(&d).is_err());
+        let e = format!("{:#}", claim(&d, &mut |_| {}).unwrap_err());
+        assert!(e.contains("it holds a VM"), "{e}");
+        assert_eq!(std::fs::read(d.join("disk.qcow2")).unwrap(), b"made");
+    }
+
     /// A claim's lock outlives the claim while a child forked meanwhile holds the marker open,
     /// until the child execs (flock's lock is the open file's, which the fork shares): the next
     /// create waits for it, and takes what the ended create left. A clone of the marker's
     /// descriptor, let go 100 ms after the claim ends, stands in for the child.
     #[test]
     fn a_lock_a_forked_child_holds_on_is_waited_out() {
+        let _env = crate::testenv::Env::new("claim-held");
         let d = std::env::temp_dir().join(format!("reims-ctl-held-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let first = claim(&d, &mut |_| {}).unwrap();
