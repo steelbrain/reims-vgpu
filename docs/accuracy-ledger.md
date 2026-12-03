@@ -120,16 +120,16 @@ sample and slice, or a texture buffer (`Gap::TextureOverBuffer`), so a linear te
 (`newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:`) of any other shape, a 2D
 array among them, answers nil without asking rt, counted nowhere (`rt_platform/buffer.rs`,
 "Linear textures"): a `Managed` 2D array on unified memory is two copies there, logged once
-(`graphics/decode/managed.rs`). Three forms of a kernel's `[[stage_in]]` are gaps too, each
+(`graphics/decode/managed.rs`). Two forms of a kernel's `[[stage_in]]` are gaps too, each
 named by its form in the boot diagnostics' gaps line (`reims-vgpu: rt-diag gaps:`, written
 beside every counts line) and in its first refusal's line: a stage-in region read from a buffer
 (`setStageInRegionWithIndirectBuffer:indirectBufferOffset:`, `StageIn-IndirectRegion`), which
 encodes nothing and leaves the encoder's region the one set before it, or none; and, as the
 compute pipeline state is made, nil and an `NSError`, a `[[stage_in]]` attribute the kernel reads
-by thread position through a layout of `MTLBufferLayoutStrideDynamic` (`StageIn-DynamicStride`),
-and one it reads through an indexed step at a step rate past 1 (`StageIn-IndexedStepRate`),
-whose Metal answer is not measured (`rt_platform/compute.rs`, `rt_platform/diag.rs`,
-`refusal_name`). A render pipeline of a maximum vertex amplification count above one
+by thread position through a layout of `MTLBufferLayoutStrideDynamic` (`StageIn-DynamicStride`)
+(`rt_platform/compute.rs`, `rt_platform/diag.rs`, `refusal_name`). An indexed step is fetched
+at any step rate as an M3 Max reads it (measured: metal2vulkan's case `stage-in-region-clamps`).
+A render pipeline of a maximum vertex amplification count above one
 is a gap too: nil and an `NSError`. The device answers `maxVertexAmplificationCount` 1
 (`rt_platform::answers::VERTEX_AMPLIFICATION_COUNT`; Metal answers 2 on the M3 Max), so
 `supportsVertexAmplificationCount:` answers no above one, and a guest that asks first reaches no

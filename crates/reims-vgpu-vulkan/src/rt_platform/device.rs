@@ -323,6 +323,23 @@
 //! and makes neither call, and all five stay 0: only metal2vulkan's test-only view
 //! (`--cfg m2v_shared_view`), which this build never sets, makes the calls on such a device.
 //!
+//! **Its restoring makes' waits.** A make of a texture in place over host memory's import that
+//! copies the bytes under the texture out and back (`super::buffer`'s `RestoreFence`, a restoring
+//! make) waits twice: a fenced make for the GPU work already submitted, before the fence's
+//! `before`, then, inside the span, for the batch that carries its restore, which holds the GPU
+//! work submitted ahead of it on the one queue, and, where an upload of that batch uses memory
+//! another API shares, the first part of a group submitted with it. rt counts each such make once
+//! its wait returned (`Metrics::restoring_makes`), its first wait's nanoseconds
+//! (`restoring_make_drain_nanos`), its wait for the restore's nanoseconds
+//! (`restoring_make_wait_nanos`) and the submissions not yet seen complete as that wait began
+//! (`restoring_make_wait_submissions`), and, of the makes whose restore went ahead of a group's
+//! command buffers in uploads that use memory another API shares, the makes
+//! (`restoring_makes_shared`) and their waits' nanoseconds (`restoring_make_shared_wait_nanos`).
+//! The counts line carries all six as amounts, [`RESTORING_MAKES_CODE`],
+//! [`RESTORING_MAKE_DRAIN_NS_CODE`], [`RESTORING_MAKE_WAIT_NS_CODE`],
+//! [`RESTORING_MAKE_WAIT_SUBMISSIONS_CODE`], [`RESTORING_MAKES_SHARED_CODE`] and
+//! [`RESTORING_MAKE_SHARED_WAIT_NS_CODE`], so a boot's line says what a restore span waited for.
+//!
 //! **Its memory at its highest.** Four of rt's gauges split the device memory a device holds past
 //! its places and blocks: the preprocess regions executions of indirect command buffers hold
 //! (`Gauges::preprocess_used_bytes`) and those kept idle for the next (`preprocess_idle_bytes`),
@@ -523,6 +540,33 @@ pub const SHARED_INVALIDATED_BYTES_CODE: &str = "rt-shared-invalidated-bytes";
 /// (`Metrics::shared_coherence_failures`), an amount on the counts line ([`fold_metrics`]): the
 /// work goes on as after a success.
 pub const SHARED_COHERENCE_FAILURES_CODE: &str = "rt-shared-coherence-failures";
+
+/// The code of rt's makes of a texture in place over host memory that copied the bytes under it
+/// out and back, each counted once its wait returned (`Metrics::restoring_makes`), an amount on
+/// the counts line ([`fold_metrics`]; the module's docs, "Its restoring makes' waits").
+pub const RESTORING_MAKES_CODE: &str = "rt-restoring-makes";
+
+/// The code of those makes' waits for the GPU work already submitted, before their fence's
+/// `before`, in nanoseconds in all (`Metrics::restoring_make_drain_nanos`).
+pub const RESTORING_MAKE_DRAIN_NS_CODE: &str = "rt-restoring-make-drain-ns";
+
+/// The code of those makes' waits for the batch that carries their restore, inside the span, in
+/// nanoseconds in all (`Metrics::restoring_make_wait_nanos`).
+pub const RESTORING_MAKE_WAIT_NS_CODE: &str = "rt-restoring-make-wait-ns";
+
+/// The code of rt's submissions not yet seen complete as each of those waits began, in all
+/// (`Metrics::restoring_make_wait_submissions`): more than one for a make where work was
+/// submitted ahead of its restore's batch.
+pub const RESTORING_MAKE_WAIT_SUBMISSIONS_CODE: &str = "rt-restoring-make-wait-submissions";
+
+/// The code of those makes whose restore went ahead of a group's command buffers in uploads that
+/// use memory another API shares, so that their wait held the group's first part too
+/// (`Metrics::restoring_makes_shared`).
+pub const RESTORING_MAKES_SHARED_CODE: &str = "rt-restoring-makes-shared";
+
+/// The code of those makes' waits for their restore, in nanoseconds in all
+/// (`Metrics::restoring_make_shared_wait_nanos`).
+pub const RESTORING_MAKE_SHARED_WAIT_NS_CODE: &str = "rt-restoring-make-shared-wait-ns";
 
 /// The code of the exported blocks a public call handed out a device address in, each counted at
 /// the first, which a block's make never is (`Metrics::exported_blocks_addressed`), an amount on
@@ -734,9 +778,11 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// copies into attachments' shadows on a device without it and their bytes, the draws of stencil
 /// output by bits, the main pipelines the states' finishes made and their nanoseconds, the
 /// first-use waits for an unfinished main pipeline and their nanoseconds, the over-copies of a
-/// kind rt kept none of, and the flushes and invalidates of Shared memory, their bytes and the
-/// calls that failed.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + 48;
+/// kind rt kept none of, the flushes and invalidates of Shared memory, their bytes and the calls
+/// that failed, and the restoring makes, their two waits' nanoseconds, the submissions their
+/// waits began behind, and those of them whose restore rode uploads of shared memory and their
+/// waits' nanoseconds.
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + 54;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -772,7 +818,8 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 /// moves out of the undefined layout, its draws' reads of their own attachments through the
 /// feedback loop and its copies into the attachments' shadows on a device without it, its draws of
 /// stencil output by bits, its states' finishes and their waits, its over-copies of a kind rt kept
-/// none of and its flushes and invalidates of Shared memory rose by since the last fold
+/// none of, its flushes and invalidates of Shared memory and its restoring makes and their waits
+/// rose by since the last fold
 /// ([`folded_counts`]), so the counts line carries their totals, then its maxima
 /// ([`note_highest_metrics`]) and its gauges ([`note_gauges`]) at their highest, and logs its
 /// over-copies' kinds the process had not logged ([`note_over_copy_kinds`]) (the module's docs).
@@ -984,7 +1031,12 @@ fn over_copy_kind_line(
 /// ([`OVER_COPIES_UNKEPT_KIND_CODE`]), and the flushes of Shared memory ([`SHARED_FLUSHES_CODE`])
 /// and their bytes ([`SHARED_FLUSHED_BYTES_CODE`]), its invalidates ([`SHARED_INVALIDATES_CODE`])
 /// and their bytes ([`SHARED_INVALIDATED_BYTES_CODE`]), and those calls that failed
-/// ([`SHARED_COHERENCE_FAILURES_CODE`]).
+/// ([`SHARED_COHERENCE_FAILURES_CODE`]), and the restoring makes ([`RESTORING_MAKES_CODE`]), their
+/// waits for the GPU work already submitted ([`RESTORING_MAKE_DRAIN_NS_CODE`]) and for their
+/// restore ([`RESTORING_MAKE_WAIT_NS_CODE`]) in nanoseconds, the submissions those waits began
+/// behind ([`RESTORING_MAKE_WAIT_SUBMISSIONS_CODE`]), and the makes whose restore rode uploads of
+/// memory another API shares ([`RESTORING_MAKES_SHARED_CODE`]) and their waits' nanoseconds
+/// ([`RESTORING_MAKE_SHARED_WAIT_NS_CODE`]).
 fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
     let over = over_copy_counts(m);
     let more = [
@@ -1057,6 +1109,18 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (SHARED_INVALIDATES_CODE, m.shared_invalidates),
         (SHARED_INVALIDATED_BYTES_CODE, m.shared_invalidated_bytes),
         (SHARED_COHERENCE_FAILURES_CODE, m.shared_coherence_failures),
+        (RESTORING_MAKES_CODE, m.restoring_makes),
+        (RESTORING_MAKE_DRAIN_NS_CODE, m.restoring_make_drain_nanos),
+        (RESTORING_MAKE_WAIT_NS_CODE, m.restoring_make_wait_nanos),
+        (
+            RESTORING_MAKE_WAIT_SUBMISSIONS_CODE,
+            m.restoring_make_wait_submissions,
+        ),
+        (RESTORING_MAKES_SHARED_CODE, m.restoring_makes_shared),
+        (
+            RESTORING_MAKE_SHARED_WAIT_NS_CODE,
+            m.restoring_make_shared_wait_nanos,
+        ),
     ];
     std::array::from_fn(|i| match i.checked_sub(OVER_COPY_METRICS) {
         None => over[i],
@@ -2873,8 +2937,10 @@ mod tests {
     /// copies into attachments' shadows on a device without it and their bytes, the draws of
     /// stencil output by bits, the main pipelines the states' finishes made and their
     /// nanoseconds, the first-use waits for an unfinished main pipeline and their nanoseconds, the
-    /// over-copies of a kind rt kept none of, and the flushes and invalidates of Shared memory,
-    /// their bytes and the calls that failed.
+    /// over-copies of a kind rt kept none of, the flushes and invalidates of Shared memory, their
+    /// bytes and the calls that failed, and the restoring makes, their two waits' nanoseconds, the
+    /// submissions their waits began behind, and those whose restore rode uploads of shared
+    /// memory with their waits' nanoseconds.
     #[test]
     fn over_copies_fold_into_the_counts_by_their_rise() {
         let codes = [
@@ -2938,6 +3004,12 @@ mod tests {
             SHARED_INVALIDATES_CODE,
             SHARED_INVALIDATED_BYTES_CODE,
             SHARED_COHERENCE_FAILURES_CODE,
+            RESTORING_MAKES_CODE,
+            RESTORING_MAKE_DRAIN_NS_CODE,
+            RESTORING_MAKE_WAIT_NS_CODE,
+            RESTORING_MAKE_WAIT_SUBMISSIONS_CODE,
+            RESTORING_MAKES_SHARED_CODE,
+            RESTORING_MAKE_SHARED_WAIT_NS_CODE,
         ];
         let counts = || {
             let all = crate::answer::degradation_counts();
@@ -2996,6 +3068,12 @@ mod tests {
         m.shared_flushed_bytes = 40_960;
         m.shared_invalidates = 4;
         m.shared_invalidated_bytes = 8_192;
+        m.restoring_makes = 2;
+        m.restoring_make_drain_nanos = 1_000_000;
+        m.restoring_make_wait_nanos = 3_000_000;
+        m.restoring_make_wait_submissions = 3;
+        m.restoring_makes_shared = 1;
+        m.restoring_make_shared_wait_nanos = 2_000_000;
         let mut folded = [0; FOLDED_METRICS];
         fold(&mut folded, folded_counts(&m));
         m.over_copies = 3;
@@ -3052,6 +3130,12 @@ mod tests {
         m.shared_invalidates = 4 + 6;
         m.shared_invalidated_bytes = 8_192 + 12_288;
         m.shared_coherence_failures = 1;
+        m.restoring_makes = 2 + 3;
+        m.restoring_make_drain_nanos = 1_000_000 + 500_000;
+        m.restoring_make_wait_nanos = 3_000_000 + 7_000_000;
+        m.restoring_make_wait_submissions = 3 + 4;
+        m.restoring_makes_shared = 1 + 1;
+        m.restoring_make_shared_wait_nanos = 2_000_000 + 5_000_000;
         fold(&mut folded, folded_counts(&m));
         assert_eq!(folded, folded_counts(&m).map(|(_, n)| n));
         let after = counts();
@@ -3062,7 +3146,8 @@ mod tests {
                 3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 5, 3, 98_304, 9, 4,
                 4_250_000, 6, 28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2, 10, 4,
                 14_745_600, 5, 41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 3, 3_145_728,
-                24, 5, 18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1
+                24, 5, 18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000,
+                10_000_000, 7, 2, 7_000_000
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);

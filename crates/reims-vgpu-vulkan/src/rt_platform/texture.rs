@@ -56,10 +56,11 @@
 //! the process records ([`crate::recorder`]), whose stream holds no retarget. The caller makes it
 //! where no work in flight reads a view: rt leaves that to it at an index another texture took.
 //!
-//! **Indices.** rt places a texture that shaders reach (shader-read or shader-write usage,
-//! `Unknown`, which Metal takes as both, or render-target usage of a pixel format with no depth or
-//! stencil aspect, a colour target, which a fragment function reads through its attachment;
-//! [`reaches`]) at an index of a live texture grant, and no other. A texture the guest places (the
+//! **Indices.** rt places a texture that shaders reach (shader-read or shader-write usage, the
+//! private bit `BlockWritesOnly` (0x10000), which rt takes as a shader write, `Unknown`, which
+//! Metal takes as both, or render-target usage of a pixel format with no depth or stencil aspect,
+//! a colour target, which a fragment function reads through its attachment; [`reaches`]) at an
+//! index of a live texture grant, and no other. A texture the guest places (the
 //! descriptor's `resourceIndex`, a view's `resourceIndex:`) takes the guest's index, from the
 //! guest's reservation (`reserveResourceIndicesForResourceType:`). One it does not place takes one
 //! of the platform's own ([`OwnIndices`]): the highest index of the class that no reservation holds
@@ -1303,12 +1304,15 @@ impl RtObj<RtDevice> {
 }
 
 /// Whether shaders reach a texture of `usage` and `format`, as rt decides where it takes an
-/// index: shader-read or shader-write usage, `Unknown`, which Metal takes as both, or
-/// render-target usage of a format with no depth or stencil aspect, a colour target, which a
-/// fragment function reads through its attachment. A depth or stencil target shaders neither
-/// read nor write is not reached.
+/// index: shader-read or shader-write usage, the private bit `BlockWritesOnly` (0x10000), which
+/// rt takes as a shader write, `Unknown`, which Metal takes as both, or render-target usage of a
+/// format with no depth or stencil aspect, a colour target, which a fragment function reads
+/// through its attachment. A depth or stencil target shaders neither read nor write is not
+/// reached.
 pub(super) fn reaches(usage: rt::TextureUsage, format: rt::PixelFormat) -> bool {
-    let shaders = rt::TextureUsage::SHADER_READ | rt::TextureUsage::SHADER_WRITE;
+    let shaders = rt::TextureUsage::SHADER_READ
+        | rt::TextureUsage::SHADER_WRITE
+        | rt::TextureUsage::BLOCK_WRITES_ONLY;
     let colour_target = usage.contains(rt::TextureUsage::RENDER_TARGET)
         && !metal2vulkan::metal::format::is_depth_stencil(format);
     usage.is_empty() || usage.intersects(shaders) || colour_target
@@ -2355,7 +2359,8 @@ mod tests {
         assert_eq!(own.given_back(), 4);
     }
 
-    /// A texture reaches shaders by shader-read or shader-write usage, `Unknown`, or render-target
+    /// A texture reaches shaders by shader-read or shader-write usage, the private bit
+    /// `BlockWritesOnly` (0x10000), which rt takes as a shader write, `Unknown`, or render-target
     /// usage of a colour format; a depth or stencil target of neither read nor write usage does
     /// not.
     #[test]
@@ -2365,6 +2370,7 @@ mod tests {
         for format in [F::BGRA8Unorm, F::Depth32Float] {
             assert!(reaches(usage(0), format));
             assert!(reaches(usage(1), format) && reaches(usage(2), format));
+            assert!(reaches(usage(0x10000), format) && reaches(usage(0x10010), format));
             assert!(reaches(usage(0x15), format));
             assert!(!reaches(usage(0x10), format) && !reaches(usage(0x8), format));
         }
@@ -2417,7 +2423,8 @@ mod tests {
     /// no shader reads or writes has none, the guest's placement dropped; `Unknown` usage answers
     /// Metal's 0x17 and 0x8 is dropped; a texture of 0x8 alone answers no usage and is rt's of
     /// `ShaderRead`, with an index, a format view of it answering no usage and a swizzled one
-    /// refused and counted; views of another format, at a placed index, of one slice of a 2D array
+    /// refused and counted; a texture of `BlockWritesOnly` alone at the guest's index; views of
+    /// another format, at a placed index, of one slice of a 2D array
     /// as a 2D texture and through a swizzle; `replaceRegion:` of a Shared texture copied and
     /// counted, of a Private one refused and counted; a texture type rt has none of refused and
     /// counted, never a raise.
@@ -2504,6 +2511,16 @@ mod tests {
         assert_eq!(alone.rt().descriptor().usage, rt::TextureUsage::SHADER_READ);
         let view = alone.new_texture_view(71).expect("never a raise");
         assert_eq!(view.expect("a format view").usage(), 0);
+        // The private bit `BlockWritesOnly` alone, which rt takes as a shader write: shaders reach
+        // the texture, so it takes the guest's index, where one made without an index is rt's
+        // refusal (`Refusal::TextureIndex`).
+        let blocked = TextureDesc {
+            usage: 0x10000,
+            resource_index: Some((13, false)),
+            ..small
+        };
+        let blocked = make(&blocked).expect("a texture of BlockWritesOnly alone");
+        assert_eq!((index(&blocked), blocked.usage()), (13, 0x10000));
 
         let array = TextureDesc {
             texture_type: 3,

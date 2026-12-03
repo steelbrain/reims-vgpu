@@ -1239,11 +1239,11 @@ mod tests {
     /// A kernel's `[[stage_in]]` attribute of a fixed layout stride that steps by the thread's
     /// position in X is fetched by the encoder's stage-in region (`setStageInRegion:`): thread `x`
     /// reads element `origin + x / rate` (`stage_in_k` writes it plus `0x100`), at a step rate of
-    /// 1 and of 2, every thread inside the region. A stage-in region read from a buffer is rt's
-    /// gap, counted by its kind, and the dispatch after it fetches by the region set before it.
-    /// The forms rt does not build are refused as the state is made, nil and an `NSError`, each
-    /// counted by its kind: a layout of `MTLBufferLayoutStrideDynamic` (`StageIn-DynamicStride`)
-    /// and an indexed step at a rate of 2 (`StageIn-IndexedStepRate`).
+    /// 1 and of 2, and through an indexed step element `origin + index[x / rate]`, at a step rate
+    /// of 3, every thread inside the region. A stage-in region read from a buffer is rt's gap,
+    /// counted by its kind, and the dispatch after it fetches by the region set before it. The
+    /// form rt does not build, a layout of `MTLBufferLayoutStrideDynamic`, is refused as the state
+    /// is made, nil and an `NSError`, counted by its kind (`StageIn-DynamicStride`).
     #[test]
     fn a_kernel_s_stage_in_is_fetched_by_the_stage_in_region_on_vulkan() {
         use crate::core::platform::values::{
@@ -1300,33 +1300,49 @@ mod tests {
             let made = made.expect("rt makes a stage input of a fixed stride");
             made.expect("a compute state")
         };
-        // Element `e` of buffer 1 holds `0x10 + e`.
-        let elements: Vec<u32> = (0..16).map(|e| 0x10 + e).collect();
+        // Element `e` of buffer 1 holds `0x10 + e`, and of buffer 2, the index buffer of an
+        // indexed step (`index_buffer_index` 2, `UInt32`), `20 + 2e`.
+        let elements: Vec<u32> = (0..32).map(|e| 0x10 + e).collect();
         let input = holding(&elements);
+        let indices: Vec<u32> = (0..8).map(|e| 20 + 2 * e).collect();
+        let index = holding(&indices);
         let region = |x: u64, width: u64| MtlRegion {
             origin: MtlOrigin { x, y: 0, z: 0 },
             size: MtlSize::new(width, 1, 1),
         };
-        // `MTLStepFunctionThreadPositionInGridX`.
-        let by_x = 5;
+        // `MTLStepFunctionThreadPositionInGridX` and `MTLStepFunctionThreadPositionInGridXIndexed`.
+        let (by_x, by_x_indexed) = (5, 7);
 
-        // Each thread's element is the region's origin plus its position over the step rate, as an
-        // M3 Max answers (measured: metal2vulkan's recording of its case `stage-in-region-clamps`,
-        // rows `x_o2_r4_g8` and `x_rate2_o1_r2_g8`). Every thread here is inside the region: Metal
-        // leaves a thread past it undefined. By row: the step rate, the region's origin and size,
-        // and what each thread writes.
-        let rows: [(u64, u64, u64, &[u32]); 2] = [
-            (1, 2, 4, &[0x112, 0x113, 0x114, 0x115]),
+        // Each thread's element is the region's origin plus its position over the step rate, and
+        // through an indexed step the region's origin plus the index at its position over the step
+        // rate, as an M3 Max answers (measured: metal2vulkan's recording of its case
+        // `stage-in-region-clamps`, rows `x_o2_r4_g8`, `x_rate2_o1_r2_g8` and
+        // `xi_rate3_o2_r4_g12`, whose buffers these are). Every thread here is inside the region:
+        // Metal leaves a thread past it undefined. By row: the step function and rate, the
+        // region's origin and size, and what each thread writes.
+        let rows: [(u64, u64, u64, u64, &[u32]); 3] = [
+            (by_x, 1, 2, 4, &[0x112, 0x113, 0x114, 0x115]),
             (
+                by_x,
                 2,
                 1,
                 8,
                 &[0x111, 0x111, 0x112, 0x112, 0x113, 0x113, 0x114, 0x114],
             ),
+            (
+                by_x_indexed,
+                3,
+                2,
+                4,
+                &[
+                    0x126, 0x126, 0x126, 0x128, 0x128, 0x128, 0x12a, 0x12a, 0x12a, 0x12c, 0x12c,
+                    0x12c,
+                ],
+            ),
         ];
-        for (rate, origin, width, expected) in rows {
-            let state = made(layout(4, by_x, rate));
-            let out = holding(&[0; 8]);
+        for (step, rate, origin, width, expected) in rows {
+            let state = made(layout(4, step, rate));
+            let out = holding(&vec![0; expected.len()]);
             let status = run(
                 &queue,
                 None,
@@ -1334,16 +1350,16 @@ mod tests {
                     ComputeCmd::SetComputePipelineState {
                         state: Some(&state),
                     },
-                    bind(&[Some(&out), Some(&input)]),
+                    bind(&[Some(&out), Some(&input), Some(&index)]),
                     ComputeCmd::SetStageInRegion {
                         region: region(origin, width),
                     },
                     threads(expected.len().to_u64()),
                 ],
             );
-            assert_eq!(status, done, "rate {rate}");
+            assert_eq!(status, done, "step {step}, rate {rate}");
             let written = words(&out, expected.len());
-            assert_eq!(written, expected, "rate {rate}, origin {origin}");
+            assert_eq!(written, expected, "step {step}, rate {rate}");
         }
 
         // A region read from a buffer (origin 0, size 4) is refused, counted, and the region set
@@ -1373,21 +1389,15 @@ mod tests {
         assert_eq!(gaps_named("StageIn-IndirectRegion"), refused + 1);
         assert_eq!(words(&out, 4), [0x112, 0x113, 0x114, 0x115]);
 
-        // The forms rt does not build, each refused as the state is made, counted by its kind: a
-        // layout of `MTLBufferLayoutStrideDynamic` stepped by X, and one stepped by
-        // `MTLStepFunctionThreadPositionInGridXIndexed` (7) at a rate of 2.
-        let gap = RtRefusal::Gap.code();
-        for (refused, kind) in [
-            (layout(u64::MAX, by_x, 1), "StageIn-DynamicStride"),
-            (layout(4, 7, 2), "StageIn-IndexedStepRate"),
-        ] {
-            let (gaps, named) = (counted(gap), gaps_named(kind));
-            let refusal = make(refused).err();
-            let refusal = refusal.unwrap_or_else(|| panic!("{kind}: refused"));
-            assert!(refusal.description.contains(gap), "{kind}: {refusal:?}");
-            assert_eq!(counted(gap), gaps + 1, "{kind}");
-            assert_eq!(gaps_named(kind), named + 1, "{kind}");
-        }
+        // The form rt does not build, refused as the state is made, counted by its kind: a layout
+        // of `MTLBufferLayoutStrideDynamic` stepped by X.
+        let (gap, kind) = (RtRefusal::Gap.code(), "StageIn-DynamicStride");
+        let (gaps, named) = (counted(gap), gaps_named(kind));
+        let refusal = make(layout(u64::MAX, by_x, 1)).err();
+        let refusal = refusal.expect("a dynamic stride refused");
+        assert!(refusal.description.contains(gap), "{refusal:?}");
+        assert_eq!(counted(gap), gaps + 1);
+        assert_eq!(gaps_named(kind), named + 1);
     }
 
     /// A declaration of no usage (`useResources:count:usage:` of 0) declares nothing and is no
