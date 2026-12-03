@@ -69,7 +69,13 @@ struct FakeBackend {
     tiles: Option<TileLimits>,
     /// The status its decoders' first decode fails with, where it fails; `result` after it.
     first_fails: Option<OsStatus>,
+    /// The opens it refuses next, each with [`REFUSED_OPEN`].
+    fail_opens: Arc<Mutex<usize>>,
 }
+
+/// What the fake backend refuses an open with (`FakeBackend::fail_opens`): not the status a
+/// decode with no decoder fails with.
+const REFUSED_OPEN: OsStatus = status::COULD_NOT_FIND_VIDEO_DECODER;
 
 struct FakeDecoder {
     calls: Calls,
@@ -88,12 +94,18 @@ impl FakeBackend {
             result: Ok(Decoded::Landed),
             tiles: None,
             first_fails: None,
+            fail_opens: Arc::default(),
         }
     }
 }
 
 impl Backend for FakeBackend {
     fn open(&self, _config: &DecoderConfig) -> Result<Box<dyn BackendDecoder>, OsStatus> {
+        let mut fail_opens = self.fail_opens.lock();
+        if *fail_opens > 0 {
+            *fail_opens -= 1;
+            return Err(REFUSED_OPEN);
+        }
         Ok(Box::new(FakeDecoder {
             calls: Arc::clone(&self.calls),
             regions: Arc::clone(&self.regions),
@@ -162,6 +174,8 @@ struct Guest {
     uuid: GuestUuid,
     calls: Calls,
     regions: Regions,
+    /// The opens the backend refuses next ([`FakeBackend::fail_opens`]).
+    fail_opens: Arc<Mutex<usize>>,
     /// The session's codec, as its descriptions name it.
     codec: [u8; 4],
 }
@@ -203,12 +217,14 @@ impl Guest {
     ) -> Self {
         let calls = Calls::default();
         let regions = Regions::default();
+        let fail_opens = Arc::<Mutex<usize>>::default();
         let fake = FakeBackend {
             calls: Arc::clone(&calls),
             regions: Arc::clone(&regions),
             result,
             tiles,
             first_fails,
+            fail_opens: Arc::clone(&fail_opens),
         };
         let backend: Arc<dyn Backend> = if range_extensions {
             Arc::new(RangeExtensions(fake))
@@ -234,6 +250,7 @@ impl Guest {
             uuid: GuestUuid([0x5a; 16]),
             calls,
             regions,
+            fail_opens,
             codec: fourcc,
         };
         let answer = guest.send(
@@ -702,6 +719,64 @@ fn a_sample_of_another_record_reopens_the_decoder_with_its_sets() {
         (annex_b_sets(), au, 13),
         "2-byte lengths read"
     );
+}
+
+/// A reopen the backend refuses fails its frame with the refusal; a sample with no description is
+/// then answered with no decoder, and the next sample that carries a description, here the
+/// session's first one, opens the decoder again and lands.
+#[test]
+fn a_reopen_the_backend_refuses_is_tried_again_at_the_next_described_sample() {
+    let guest = Guest::new(Ok(Decoded::Landed));
+    guest.start(&avcc(&SPS, 4));
+    guest.next_of(b"Dpba");
+    guest.next_of(b"dsta");
+    *guest.fail_opens.lock() = 1;
+    let record = avcc(&SPS, 2);
+    guest.frame(0, 0, &one_sample(&[0, 2, 0x65, 0x88], Some(&record), false));
+    let (dbuf, _) = guest.next_of(b"Dbuf");
+    guest.answer(&dbuf, 0, Some((GuestUuid([5; 16]), 21)));
+    let (demt, emitted) = guest.next_of(b"Demt");
+    assert_eq!(
+        status_of(&emitted),
+        Some(REFUSED_OPEN),
+        "the refused reopen"
+    );
+    guest.answer(&demt, 0, None);
+    guest.next_of(b"Dfub");
+    assert_eq!(guest.next(), surface_release(&[21]));
+    guest.next_of(b"dfrm");
+
+    guest.frame(1, 0, &one_sample(&SAMPLE, None, false));
+    let (_, reply) = guest.next_of(b"dfrm");
+    assert_eq!(
+        status_of(&reply),
+        Some(NO_DECODER),
+        "a sample with no description"
+    );
+
+    let first = avcc(&SPS, 4);
+    guest.frame(2, 0, &one_sample(&SAMPLE, Some(&first), false));
+    guest.next_of(b"Dpba");
+    let (dbuf, _) = guest.next_of(b"Dbuf");
+    guest.answer(&dbuf, 0, Some((GuestUuid([6; 16]), 22)));
+    let (demt, emitted) = guest.next_of(b"Demt");
+    assert_eq!(
+        status_of(&emitted),
+        Some(0),
+        "the next described sample lands"
+    );
+    guest.answer(&demt, 0, None);
+    assert_eq!(guest.next(), surface_release(&[22]));
+    let (_, reply) = guest.next_of(b"dfrm");
+    assert_eq!(status_of(&reply), Some(0));
+    let mut au = START_CODE.to_vec();
+    au.extend_from_slice(&[0x65, 0x88]);
+    assert_eq!(
+        guest.calls.lock()[..],
+        [(annex_b_sets(), au, 22)],
+        "the reopened decoder's one decode, with its sets"
+    );
+    assert!(guest.quiet());
 }
 
 #[test]

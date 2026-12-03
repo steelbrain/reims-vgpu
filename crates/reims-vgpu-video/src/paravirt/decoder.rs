@@ -40,9 +40,13 @@
 //!   which the backend splits itself (`crate::codec::vp9::superframe`). The `dfrm` reply says noErr, with
 //!   `kVTDecodeInfo_Asynchronous` for a frame sent with the asynchronous flag, whose reply goes
 //!   as soon as its buffer is in hand. With no decoder (before `dsta`, after one refused, after
-//!   `dinv`) it answers [`NO_DECODER`] and sends nothing else.
+//!   `dinv`, and after a reopen refused, for a sample with no description: below) it answers
+//!   [`NO_DECODER`] and sends nothing else.
 //! - A sample buffer whose format description carries another configuration record reopens the
-//!   decoder from that sample.
+//!   decoder from that sample. A reopen the backend refuses fails that frame (its `Demt` carries
+//!   the refusal), and the next sample that carries a description, the session's first one
+//!   included, tries the open again. Until one opens, a sample with none answers
+//!   [`NO_DECODER`].
 //! - **Tiles** (a `VTTileDecompressionSession`'s, such as CMPhoto's for a HEIC image's grid):
 //!   `dsts` starts a tile session on its format description (`,fds`) where the backend decodes
 //!   tiles into regions ([`BackendDecoder::tile_limits`]), sending `TDrs` first: the attributes
@@ -311,6 +315,7 @@ pub(crate) fn start(
             discarding: false,
             tiles: None,
             emitted: Emitted::default(),
+            unmade: false,
         }
         .run();
     })
@@ -368,6 +373,9 @@ struct Worker {
     tiles: Option<TileSession>,
     /// What its frames handed the guest, logged at its end.
     emitted: Emitted,
+    /// Whether the decoder is gone because a sample's description did not reopen it: a later
+    /// sample that carries a description opens it again (module doc).
+    unmade: bool,
 }
 
 /// What a session's frames handed the guest, by class (the module docs, "Its counts").
@@ -455,6 +463,7 @@ impl Worker {
             b"dcan" => self.can_accept(&message),
             b"dinv" => {
                 self.decoder = None;
+                self.unmade = false;
                 self.reply_status(&message, status::NO_ERROR)
             }
             b"dsts" => self.start_tiles(&message),
@@ -512,6 +521,7 @@ impl Worker {
         let decoder = self.backend.open(config)?;
         self.send_buffer_attributes(config, format);
         self.decoder = Some(decoder);
+        self.unmade = false;
         self.config = Some(config.clone());
         self.length_size = record.length_size;
         self.parameter_sets = record.parameter_sets;
@@ -571,7 +581,14 @@ impl Worker {
             sent: false,
             info,
         };
-        if self.decoder.is_none() {
+        // After a reopen that failed, a sample that carries a description opens the decoder
+        // again (the module doc).
+        let reopens = self.unmade
+            && sample
+                .format_description
+                .as_ref()
+                .is_some_and(|format| config_from_format(format).is_some());
+        if self.decoder.is_none() && !reopens {
             reply.info = 0;
             self.send_frame_reply(&mut reply, NO_DECODER);
             return Ok(());
@@ -816,11 +833,12 @@ impl Worker {
             .format_description
             .as_ref()
             .and_then(config_from_format)
-            .filter(|config| Some(config) != self.config.as_ref())
+            .filter(|config| self.decoder.is_none() || Some(config) != self.config.as_ref())
             .map(|config| self.open(&config));
         let access_unit = match reopened {
             Some(Err(status)) => {
                 self.decoder = None;
+                self.unmade = true;
                 Err(status)
             }
             _ => sample
