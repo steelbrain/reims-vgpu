@@ -494,17 +494,17 @@ fn left_by_interrupted(dir: &Path) -> Option<std::fs::File> {
 }
 
 /// The marker of what an interrupted create left in `dir` ([`left_by_interrupted`]), where all
-/// that `dir` holds is that create's; `Err` where it holds a VM too ([`holds_a_vm`]), which is
-/// never taken for a leftover: a create that finished but whose marker's removal failed leaves
-/// one, as does a VM put in the directory afterwards.
+/// that `dir` holds is that create's; `Err` where it holds a VM too ([`vm_in`]), which is never
+/// taken for a leftover: a create that finished but whose marker's removal failed leaves one, as
+/// does a VM put in the directory afterwards.
 fn leftover(dir: &Path) -> Result<Option<std::fs::File>> {
     let Some(marker) = left_by_interrupted(dir) else {
         return Ok(None);
     };
-    if holds_a_vm(dir) {
+    if let Some(vm) = vm_in(dir) {
         bail!(
-            "{} is not empty: it holds a VM, beside {}, which a create that ended left; choose a \
-             new or empty directory",
+            "{} is not empty: {vm}, beside {}, which a create that ended left; choose a new or \
+             empty directory",
             dir.display(),
             dir.join(CREATING).display()
         );
@@ -512,20 +512,23 @@ fn leftover(dir: &Path) -> Result<Option<std::fs::File>> {
     Ok(Some(marker))
 }
 
-/// Whether `dir` holds a VM: its vm.toml, or the registry names it. Where the registry can't be
-/// read, it may, and so the directory is taken to hold one.
-fn holds_a_vm(dir: &Path) -> bool {
+/// Says the VM `dir` holds, where it holds one: its vm.toml is there, or the registry names it.
+/// Where the registry can't be read, it may name it, and `dir` is taken to hold one, said with
+/// the read's error; a registry that doesn't exist (a host's first create) names none.
+fn vm_in(dir: &Path) -> Option<String> {
     if std::fs::symlink_metadata(dir.join(CONFIG_FILE)).is_ok() {
-        return true;
+        return Some(format!("it holds a VM, its {CONFIG_FILE}"));
     }
-    let Ok(reg) = Registry::load() else {
-        return true;
+    let reg = match Registry::load() {
+        Ok(reg) => reg,
+        Err(e) => return Some(format!("it may hold a VM: the list of VMs can't be read ({e:#})")),
     };
     let real = std::fs::canonicalize(dir).ok();
-    let same = |e: &Entry| {
+    let same = |e: &&Entry| {
         e.dir == dir || (real.is_some() && std::fs::canonicalize(&e.dir).ok() == real)
     };
-    reg.vms.iter().any(same)
+    let named = reg.vms.iter().find(same)?;
+    Some(format!("it holds the VM {}", named.name))
 }
 
 /// Refuses `dir` for a new VM where it holds anything but what an interrupted create left,
@@ -1469,8 +1472,10 @@ mod tests {
         let e = format!("{:#}", claim(&d, &mut |_| {}).unwrap_err());
         assert!(e.contains("is not empty"), "{e}");
         assert_eq!(std::fs::read(d.join("disk.qcow2")).unwrap(), b"made");
-        // The first create is interrupted: its claim ends with no finish.
+        // The first create is interrupted: its claim ends with no finish. No list of VMs exists
+        // yet, as on a host's first create: it names no VM, and the leftover is taken.
         drop(first);
+        assert!(!paths::registry_file().exists());
         assert!(check_free(&d).is_ok());
         let mut said = Vec::new();
         let second = claim(&d, &mut |p| said.push(p.to_string())).unwrap();
@@ -1505,7 +1510,7 @@ mod tests {
         std::fs::write(d.join("disk.qcow2"), &disk).unwrap();
         let refused = |e: anyhow::Error| {
             let e = format!("{e:#}");
-            assert!(e.contains("it holds a VM") && e.contains(CREATING), "{e}");
+            assert!(e.contains("it holds a VM, its vm.toml") && e.contains(CREATING), "{e}");
         };
         refused(check_free(&d).unwrap_err());
         refused(claim(&d, &mut |_| {}).unwrap_err());
@@ -1527,7 +1532,26 @@ mod tests {
         reg.save().unwrap();
         assert!(check_free(&d).is_err());
         let e = format!("{:#}", claim(&d, &mut |_| {}).unwrap_err());
-        assert!(e.contains("it holds a VM"), "{e}");
+        assert!(e.contains("it holds the VM made"), "{e}");
+        assert_eq!(std::fs::read(d.join("disk.qcow2")).unwrap(), b"made");
+    }
+
+    /// As [`a_made_vm_beside_a_left_marker_is_never_taken`], where the list of VMs can't be read
+    /// to say whether it names the directory: refused, naming the read's error.
+    #[test]
+    fn a_leftover_is_not_taken_where_the_list_of_vms_can_t_be_read() {
+        let env = crate::testenv::Env::new("claim-unread");
+        let d = env.root.join("vm");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(CREATING), b"").unwrap();
+        std::fs::write(d.join("disk.qcow2"), b"made").unwrap();
+        let list = paths::registry_file();
+        std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+        std::fs::write(&list, b"[[vm]\n").unwrap();
+        let e = format!("{:#}", check_free(&d).unwrap_err());
+        assert!(e.contains("the list of VMs can't be read"), "{e}");
+        assert!(e.contains(&format!("parse {}", list.display())), "{e}");
+        assert!(claim(&d, &mut |_| {}).is_err());
         assert_eq!(std::fs::read(d.join("disk.qcow2")).unwrap(), b"made");
     }
 
