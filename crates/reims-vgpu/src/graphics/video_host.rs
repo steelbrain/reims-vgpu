@@ -114,7 +114,6 @@ use std::time::Duration;
 use reims_vgpu_graphics::wire::{RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC};
 use reims_vgpu_video::codec::PictureStart;
 use reims_vgpu_video::core::device_memory::MemoryIdentity;
-#[cfg(unix)]
 use reims_vgpu_video::core::device_wait::{KeptMark, Lingering, poll_until};
 use reims_vgpu_video::core::runtime::{MonoTime, Runtime};
 use reims_vgpu_vulkan::core::host::HostPtr;
@@ -147,10 +146,10 @@ pub(crate) const TEARDOWN_WAIT: Duration = Duration::from_secs(10);
 
 /// How long a picture's landing that failed in device caches when the hardware's work ran past
 /// its deadline waits for that work to be let go, before it acquires the caches
-/// ([`Landing::failed_in_caches`]): 10 s on the session's clock, twice the hardware's own deadline
-/// (`reims_vgpu_video::core::device_wait::DEVICE_WAIT`), so that the work has 15 s from its first
-/// wait to finish. Ours. Past it, the process dies.
-#[cfg(unix)]
+/// (`Landing::failed_in_caches`), and a VideoToolbox picture's that failed so in the surface the
+/// guest lent, before its decoder answers (`super::vt`): 10 s on the session's clock, twice the
+/// hardware's own deadline (`reims_vgpu_video::core::device_wait::DEVICE_WAIT`), so that the work
+/// has 15 s from its first wait to finish. Ours. Past it, the process dies.
 pub(crate) const STALL_HOLD: Duration = Duration::from_secs(10);
 
 /// The code of a host video session whose staging ended (`Stage::copy_with_caches`): a second
@@ -2049,7 +2048,7 @@ impl<P: Platform> Landing<'_, P> {
         error: BackendError,
     ) -> BackendError {
         if let Failed::Stalled(since) = failed {
-            hold_while_kept(self.clock, since, STALL_HOLD, &error);
+            hold_while_kept(self.clock, since, STALL_HOLD, IN_CACHES, &error);
         }
         for plane in planes {
             if let Err(why) = plane.external_write_done() {
@@ -2063,19 +2062,34 @@ impl<P: Platform> Landing<'_, P> {
     }
 }
 
-/// Waits on `clock` until no work the thread of `since` kept after the mark is held, its device
-/// not done with it ([`Lingering::holds_since`]), asking after it as a backend asks after its
-/// device ([`poll_until`]): at once where none was kept. Past `within`, the process dies with a
-/// fault of the decode (`error`'s): the device's memory the work may still write is never read
-/// before it is acquired, and no read of it waits unbounded.
+/// The landing [`Landing::failed_in_caches`] holds, as its death names it.
 #[cfg(unix)]
-fn hold_while_kept(clock: &dyn Runtime, since: KeptMark, within: Duration, error: &BackendError) {
-    let held = || Lingering::made().is_some_and(|kept| kept.holds_since(since));
+const IN_CACHES: &str = "a picture's landing in its device caches";
+
+/// Whether work the thread of `since` kept after the mark is held, its device not done with it
+/// ([`Lingering::holds_since`]).
+pub(super) fn kept_since(since: KeptMark) -> bool {
+    Lingering::made().is_some_and(|kept| kept.holds_since(since))
+}
+
+/// Waits on `clock` until no work the thread of `since` kept after the mark is held
+/// ([`kept_since`]), asking after it as a backend asks after its device ([`poll_until`]): at once
+/// where none was kept. Past `within`, the process dies with a fault of the decode, `landing`'s
+/// that failed with `error`: nothing the work may still write is read, or given back to the
+/// guest, before the device is done with it, and no wait for it is unbounded.
+pub(super) fn hold_while_kept(
+    clock: &dyn Runtime,
+    since: KeptMark,
+    within: Duration,
+    landing: &str,
+    error: &dyn std::fmt::Display,
+) {
+    let held = || kept_since(since);
     let let_go = poll_until(clock, clock.deadline_in(within), || (!held()).then_some(()));
     if let_go.is_none() {
         decode_fault(format_args!(
-            "a picture's landing in its device caches, {error}: the hardware's work, which may \
-             still write them, was not done {within:?} past its deadline"
+            "{landing}, {error}: the hardware's work, which may still write there, was not done \
+             {within:?} past its deadline"
         ))
         .fatal()
     }

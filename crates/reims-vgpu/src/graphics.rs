@@ -1184,21 +1184,19 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 // surfaces the guest lends: each session decodes on the arm.
                 // Its encoders, where the arm encodes the source frames the guest lends.
                 if video.guest_decodes() {
+                    let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
                     let backend = vt::VtBackend::new(
                         Arc::clone(&video),
                         decoder.lent_views(),
                         gpu_device.clone_ref(),
+                        Arc::clone(&runtime),
                     );
                     let mut decoders =
                         (video.guest_decoder_list()).unwrap_or_else(|| vt_decoders(&caps));
                     decoders.extend(video.guest_av1().map(|_| av1::vt_decoder()));
                     let (decoders, encoders) =
                         vt_lists(config.guest_arch, decoders, video.guest_encoders());
-                    vt = paravirt::Host::with_backend(
-                        decoders,
-                        Arc::new(backend),
-                        crate::video::runtime::PlatformRuntime::of(&platform),
-                    );
+                    vt = paravirt::Host::with_backend(decoders, Arc::new(backend), runtime);
                     if !encoders.is_empty() {
                         let backend = vt::VtEncoderBackend::new(
                             Arc::clone(&video),
