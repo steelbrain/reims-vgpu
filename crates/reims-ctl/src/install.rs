@@ -323,6 +323,22 @@ mod tests {
         script[start..start + len].to_string()
     }
 
+    /// bash, as a shell finds it on PATH: on Windows MSYS2's, which the installer runs in. A
+    /// `Command::new("bash")` there looks in System32 before PATH, and takes WSL's launcher where
+    /// WSL is installed: it ran none of these tests on GitHub's Windows runners, which have WSL
+    /// and no distribution for it (2026-12-03).
+    fn bash() -> std::process::Command {
+        #[cfg(windows)]
+        let program = (std::env::var_os("PATH").iter())
+            .flat_map(std::env::split_paths)
+            .map(|dir| dir.join("bash.exe"))
+            .find(|exe| exe.is_file())
+            .unwrap_or_else(|| "bash".into());
+        #[cfg(not(windows))]
+        let program = "bash";
+        std::process::Command::new(program)
+    }
+
     /// What the prune test runs as a QEMU: this test binary, copied into a build, idling here.
     #[test]
     fn idle_as_a_qemu() {
@@ -480,7 +496,7 @@ mod tests {
             }
         };
         link(builds[4]);
-        let pruned = std::process::Command::new("bash")
+        let pruned = bash()
             .arg("-c")
             .arg(format!("set -euo pipefail\n{functions}prune_qemu \"$1\""))
             .arg("prune")
@@ -551,7 +567,7 @@ mod tests {
             .unwrap();
         link(builds[4]);
         let prune = || {
-            std::process::Command::new("bash")
+            bash()
                 .arg("-c")
                 .arg(format!(
                     "set -euo pipefail\nWINDOWS=1\n{functions}prune_qemu \"$(cygpath -u \"$1\")\""
@@ -597,7 +613,7 @@ mod tests {
         let line = text[at..].lines().nth(1).expect("the configure line");
         assert!(line.contains("\"${CONFIGURE[@]}\""), "{line}");
         let configure = |shell: Option<&str>| {
-            let mut bash = std::process::Command::new("bash");
+            let mut bash = bash();
             bash.arg("-c")
                 .arg(format!(
                     "set -euo pipefail\nBUILD=.\nPC=/dist/lib/pkgconfig\n\
@@ -672,7 +688,7 @@ mod tests {
             "for n in {}; do printf '%s=%s\\n' \"$n\" \"${{!n-}}\"; done\n",
             names.join(" ")
         );
-        let mut bash = std::process::Command::new("bash");
+        let mut bash = bash();
         bash.arg("-c")
             .arg(format!("set -euo pipefail\n{exports}{print}"))
             .env("MSYSTEM", "CLANG64")
@@ -709,7 +725,7 @@ mod tests {
             .iter()
             .map(|f| script_function(&text, f))
             .collect();
-        let out = std::process::Command::new("bash")
+        let out = bash()
             .arg("-c")
             .arg(format!("set -euo pipefail\n{functions}{body}"))
             .current_dir(dir)
@@ -838,7 +854,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("reims-ctl-skip-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let out = std::process::Command::new("bash")
+        let out = bash()
             .arg(&script)
             .arg("--skip-qemu")
             .env("XDG_DATA_HOME", root.join("data"))
@@ -913,7 +929,7 @@ mod tests {
         commit("crates/reims-ctl/src/main.rs");
         commit("docs/qemu.md");
         let kept = |build: &str| {
-            let mut bash = std::process::Command::new("bash");
+            let mut bash = bash();
             for v in crate::update::GIT_REPOSITORY_ENV {
                 bash.env_remove(v);
             }
@@ -978,7 +994,7 @@ mod tests {
                  {functions}WINDOWS={} START_PATH=\"$1\"\ncheck_note \"$2\"\n",
                 u8::from(windows)
             );
-            let mut bash = std::process::Command::new("bash");
+            let mut bash = bash();
             bash.arg("-s")
                 .arg(start)
                 .arg(bin)
