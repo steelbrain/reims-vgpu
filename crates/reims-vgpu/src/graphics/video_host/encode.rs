@@ -445,6 +445,7 @@ impl<P: Platform> HostEncodeSession<P> {
             device: device.clone_ref(),
             queue: None,
             buffer: None,
+            failed: Vec::new(),
             unmade: false,
         };
         let thread = {

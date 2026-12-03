@@ -918,6 +918,52 @@ fn a_staging_copy_into_caches_the_platform_refuses_fails_the_landing() {
     drop(s);
 }
 
+/// A copy into the output's caches whose wait fails once it was committed (on the rt platform,
+/// a lost device), which the GPU may run still, reading the staging buffer, fails the picture's
+/// landing, its command buffer failing, and the staging buffer is kept out of use: the next
+/// picture stages in a new one, and lands as any.
+#[test]
+fn a_copy_into_caches_whose_wait_fails_keeps_its_staging_buffer_out_of_use() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let log = Log::default();
+    let s = session(&p, vec![], &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let cache = buffer(&p, 16384, PRIVATE);
+    p.script().push(
+        "waitUntilCompleted",
+        Step::Raise {
+            name: "NSInternalInconsistencyException".to_owned(),
+            reason: "the device is lost".to_owned(),
+        },
+    );
+    let failed = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    assert_eq!(failed.value, 1);
+    assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
+    assert!(
+        failed.landed.as_deref().is_some_and(Landed::failed),
+        "its command buffer completes as a picture's that did not land"
+    );
+    assert_eq!(s.counts.lock().failed, 1);
+    let first = p.call_log().calls_to(COPY);
+    assert_eq!(first.len(), 2, "the picture's copies, committed");
+
+    let next = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    assert_eq!(next.value, 2);
+    assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
+    assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
+    assert_eq!(s.counts.lock().failed, 1, "the first picture's alone");
+    let copies = p.call_log().calls_to(COPY);
+    assert_eq!(copies.len(), 4, "the next picture's copies");
+    assert_ne!(
+        copies[2].args[0], first[0].args[0],
+        "the next picture staged in a new buffer"
+    );
+    assert_eq!(copies[3].args[0], copies[2].args[0]);
+    drop(s);
+}
+
 /// Values are signalled in decode order, each once its picture landed: a decode that answers no
 /// picture is signalled in its turn, behind a picture still landing.
 #[test]
@@ -1492,6 +1538,7 @@ fn a_pictures_coded_rows_below_its_crop_are_staged_for_its_caches() {
         device: p.device(),
         queue: None,
         buffer: None,
+        failed: Vec::new(),
         unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
@@ -1612,6 +1659,7 @@ fn a_short_picture_staged_for_a_cache_lands_over_zeros() {
         device: p.device(),
         queue: None,
         buffer: None,
+        failed: Vec::new(),
         unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
@@ -1693,6 +1741,7 @@ fn a_short_picture_the_hardware_writes_in_a_cache_has_the_plane_cleared_first() 
         device: p.device(),
         queue: None,
         buffer: None,
+        failed: Vec::new(),
         unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
@@ -1780,6 +1829,7 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
         device: p.device(),
         queue: None,
         buffer: None,
+        failed: Vec::new(),
         unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);

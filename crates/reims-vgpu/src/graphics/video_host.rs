@@ -790,6 +790,9 @@ struct Stage<P: Platform> {
     device: P::Device,
     queue: Option<P::CommandQueue>,
     buffer: Option<P::Buffer>,
+    /// Staging buffers whose copy failed once committed, which the GPU may read or write still:
+    /// kept out of use while the session lives ([`Self::copy_with_caches`]).
+    failed: Vec<P::Buffer>,
     /// A copy of a picture into its output's caches was not made since the landing last took it
     /// ([`Self::take_unmade`]): the platform made no blit encoder for it, or refused a staging
     /// copy ([`Self::copy_with_caches`]).
@@ -930,6 +933,13 @@ impl<P: Platform> Stage<P> {
     /// refuses, counted under `rt-refused-<kind>`, which records nothing) answers the same way:
     /// the command buffer is not committed, and the picture fails to land, or the frame fails.
     /// The process's first refused copy into the caches is logged at warn, as a staging copy's.
+    ///
+    /// **A copy that fails once committed**, whose wait failed or which ended in an error, answers
+    /// an error too, and its staging buffer is kept out of use while the session lives, the next
+    /// copy staging in a new one: where the wait failed (on the rt platform, a lost device), the
+    /// GPU may run the copy still, reading the staging buffer into the caches or writing it out
+    /// of them, so no later picture or frame stages its bytes there. On a live device the wait
+    /// returns once the copy is done, and a guest sees none of this.
     fn copy_with_caches(
         &mut self,
         luma: &OutputPlane<P>,
@@ -1081,10 +1091,17 @@ impl<P: Platform> Stage<P> {
             .go_on();
         cb.commit(OnFault::Return)
             .map_err(|r| fault("its commit", r))?;
-        (cb.wait_until_completed(OnFault::Return)).map_err(|r| fault("its wait", r))?;
-        if cb.status() != CommandBufferStatus::COMPLETED {
-            let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-            return Err(format!("the copy {way} a device cache failed {error}").into());
+        let failed = match cb.wait_until_completed(OnFault::Return) {
+            Err(raise) => Some(fault("its wait", raise)),
+            Ok(()) if cb.status() != CommandBufferStatus::COMPLETED => {
+                let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
+                Some(format!("the copy {way} a device cache failed {error}"))
+            }
+            Ok(()) => None,
+        };
+        if let Some(failed) = failed {
+            self.failed.extend(self.buffer.take());
+            return Err(failed.into());
         }
         Ok(())
     }
@@ -1496,6 +1513,7 @@ impl<P: Platform> HostVideoSession<P> {
             device: device.clone_ref(),
             queue: None,
             buffer: None,
+            failed: Vec::new(),
             unmade: false,
         };
         let landing = {
