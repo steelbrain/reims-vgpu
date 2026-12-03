@@ -712,7 +712,9 @@ pub struct CreateArgs {
     /// A new disk of this size, such as 128G
     #[arg(long)]
     pub disk_size: Option<String>,
-    /// An existing disk image, qcow2 or raw
+    /// An existing disk image: qcow2 or raw, or another format qemu-img reads (VDI, VMDK, VHD),
+    /// which is converted to qcow2 in the VM's directory and left as it is; one encrypted, over a
+    /// backing file or holding snapshots is refused
     #[arg(long, conflicts_with = "disk_size")]
     pub disk: Option<PathBuf>,
     /// How an existing disk is used: copy (instant, a reflink, where the disk and the VM's
@@ -1243,8 +1245,13 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
     s.audio = a.audio.unwrap_or(true);
     s.network = a.network.unwrap_or(true);
     s.ssh_port = a.ssh_port;
-    if arm64 {
-        // Ctrl-C stops the restore, which removes what it made.
+    // A disk of another format than qcow2 or raw is converted to qcow2 (create::foreign_disk).
+    let converts = match (&s.disk, host.default_profile()) {
+        (Some(DiskSource::Existing { path, .. }), Some(p)) if !arm64 => create::is_foreign(path, p),
+        _ => false,
+    };
+    if arm64 || converts {
+        // Ctrl-C stops the restore or the conversion, which removes what it made.
         crate::restore::stop_at_interrupt();
     }
     let vm = create::create(s, host, &mut |p| println!("{name}: {p}")).map_err(|e| {

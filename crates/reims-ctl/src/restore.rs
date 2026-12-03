@@ -237,12 +237,13 @@ fn gib(bytes: u64) -> String {
 
 // ------------------------------------------------------------------ stopping
 
-/// Set to stop every restore of this process: at Ctrl-C ([`stop_at_interrupt`]), or as the
-/// interface quits.
+/// Set to stop every restore of this process, and every conversion of an x86-64 VM's disk: at
+/// Ctrl-C ([`stop_at_interrupt`]), or as the interface quits.
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
 /// The creates of arm64 VMs running in this process, each from its restore's start to its
-/// directory's removal where it fails ([`Busy`]).
+/// directory's removal where it fails, and of x86-64 VMs whose disk is converted, each from
+/// taking its directory to that ([`Busy`]).
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
 /// The flag a restore watches.
@@ -255,12 +256,13 @@ pub fn cancel() {
     CANCEL.store(true, Ordering::SeqCst);
 }
 
-/// The arm64 creates running in this process.
+/// The creates running in this process that stop at [`cancel`]: arm64 VMs', and x86-64 VMs'
+/// whose disk is converted.
 pub fn running() -> usize {
     RUNNING.load(Ordering::SeqCst)
 }
 
-/// Waits up to `timeout` for every arm64 create to end; whether they did.
+/// Waits up to `timeout` for every create [`running`] counts to end; whether they did.
 pub fn wait_stopped(timeout: Duration) -> bool {
     let end = Instant::now() + timeout;
     while running() > 0 {
@@ -272,7 +274,8 @@ pub fn wait_stopped(timeout: Duration) -> bool {
     true
 }
 
-/// Held by an arm64 create while it runs, its restore and its cleanup.
+/// Held by an arm64 create while it runs, its restore and its cleanup, and by an x86-64 create
+/// whose disk is converted, from taking its directory to its cleanup.
 pub struct Busy(());
 
 impl Busy {
@@ -289,8 +292,9 @@ impl Drop for Busy {
 }
 
 /// Ctrl-C (SIGINT) and SIGTERM, and Ctrl+Break on Windows, stop the restores of this process,
-/// and the downloads of their IPSWs: a restore's VM directory is removed, a download keeps its
-/// part, and the create says the VM was not made.
+/// the downloads of their IPSWs and the conversions of x86-64 VMs' disks: a restore's or a
+/// conversion's VM directory is removed, a download keeps its part, and the create says the VM
+/// was not made.
 pub fn stop_at_interrupt() {
     crate::os::set_at_interrupt(&CANCEL);
 }

@@ -84,18 +84,20 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-/// Stops the restores of arm64 VMs still running as the interface ends, and waits while each
-/// removes its VM's files, so none is left half made.
+/// Stops the restores of arm64 VMs, and the conversions of x86-64 VMs' disks, still running as
+/// the interface ends, and waits while each removes its VM's files, so none is left half made.
 fn stop_restores() {
     if crate::restore::running() == 0 {
         return;
     }
-    println!("Stopping the restore of each arm64 VM being made, which removes its files…");
+    println!(
+        "Stopping the restore or disk conversion of each VM being made, which removes its files…"
+    );
     crate::restore::cancel();
     if !crate::restore::wait_stopped(Duration::from_secs(120)) {
         eprintln!(
-            "warning: a restore did not stop within 2 minutes: its VM's directory may be left, \
-             which the next create of the VM removes"
+            "warning: a restore or conversion did not stop within 2 minutes: its VM's directory \
+             may be left, which the next create of the VM removes"
         );
     }
 }
@@ -2334,8 +2336,8 @@ impl App {
             Field::text("release", "Release", "", "Optional: an exact release of that macOS, such as 26.6.2; empty for the newest. reims-util offline-installer list lists them.").placeholder("the newest").show_if("installer_kind", &["offline"]),
             Field::path("installer", "Installer image", "", "An installer to boot (Tab completes): a raw image, such as a recovery image's BaseSystem.img, or a DMG, converted to a raw image in the VM's directory. Once macOS is installed, eject it in the edit form (e), with the VM running or not: it goes at the VM's next start.").show_if("source", &["installer"]),
             Field::text("disk_size", "Disk size", "128G", "The new disk's size; it takes only what the guest writes.").show_if("source", &["download", "installer"]),
-            Field::path("disk_path", "Disk image", "", "A qcow2 or raw image (Tab completes).").show_if("source", &["disk"]),
-            Field::choice("disk_mode", "Use the disk by", opts(&[("copy", "Copying it (instant where the file system reflinks)"), ("in-place", "Using it in place")]), "copy", "A copy leaves the image as it was; in place, the VM writes the image itself. A copy is instant where the image and the VM's directory are on one file system that makes reflinks, such as btrfs or XFS; else it is a full copy, which says so, with its size, before it starts.")
+            Field::path("disk_path", "Disk image", "", "A disk image (Tab completes): qcow2 or raw, or another qemu-img reads, such as a VDI or VMDK, converted to qcow2 in the VM's directory.").show_if("source", &["disk"]),
+            Field::choice("disk_mode", "Use the disk by", opts(&[("copy", "Copying it (instant where the file system reflinks)"), ("in-place", "Using it in place")]), "copy", "A copy leaves the image as it was; in place, the VM writes the image itself. A copy is instant where the image and the VM's directory are on one file system that makes reflinks, such as btrfs or XFS; else it is a full copy, which says so, with its size, before it starts. An image neither qcow2 nor raw is converted, in either case, and left as it was.")
                 .show_if("source", &["disk"]),
             Field::path("opencore", "OpenCore image", "", "Empty makes one for this VM, with OVMF, presenting the Mac of the image beside an existing disk (opencore.qcow2, as a VM's directory holds them), unless the disk is copied from a VM reims-ctl has, else a Mac identity of its own. Or an OpenCore image of yours to copy, with OVMF_CODE.fd and OVMF_VARS.fd beside it, such as the one a disk of macOS booted from, which keeps its Mac's identity.")
                 .placeholder("made for this VM"),
