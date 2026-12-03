@@ -286,14 +286,19 @@ Stages:
      failed with `MTLCommandBufferErrorInvalidResource`, and the Dock's icons
      were blank (an x86-64 macOS 26 guest). With no Apple family, as an
      Intel or AMD Mac answers, they draw.
-   - Today the lane carries Apple1's and Apple2's pieces (argument encoders,
+   - Today the lane carries Apple1's to Apple3's pieces: argument encoders,
      placement in `Automatic` heaps with the heap texture size, programmable
-     sample positions, texture views and Metal IO queues; the IO queues are
-     Metal's own over the bundle's device, with nothing on the wire) and
-     binary archives, so it claims no Apple family. Apple3 waits on indirect
-     command buffers. Each family's pieces are listed in `device_info.rs`
-     (`APPLE_PIECES`), and the claim rises to Apple7 when the last of its
-     pieces lands, then family by family.
+     sample positions, texture views and Metal IO queues (the IO queues are
+     Metal's own over the bundle's device, with nothing on the wire),
+     indirect command buffers, render and compute, with the memory barriers
+     of a compute one's commands, and binary archives. Of the later
+     families' pieces it carries mesh shading and rasterization rate maps,
+     each where the platform makes them. It still claims no Apple family:
+     the families stay at none until it carries every piece up to Apple7's,
+     and the first it lacks are Apple4's tile pipelines and imageblocks.
+     Each family's pieces are listed in `device_info.rs` (`APPLE_PIECES`,
+     the carried ones in `WIRED`), and the claim rises to Apple7 when the
+     last of its pieces lands, then family by family.
    - Mac1, Mac2, Common1 to Common3 and Metal3 keep the platform's answer for
      now, though their rows need some of the same pieces: argument encoders
      for Mac1, Mac2 and Metal3, and the heaps, sample positions and IO
