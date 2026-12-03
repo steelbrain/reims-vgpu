@@ -209,11 +209,13 @@
 //!   buffer, which takes the pages first where it lacks them, and the buffer into the pages,
 //!   through their view, by their runs, or through staging pieces whose bytes the CPU moves into
 //!   the pages once the command buffer completes, before its completion is posted
-//!   ([`SyncLanding`]). So once the command buffer has completed, a read of the pages with no
-//!   lock sees the GPU's write, as on a Mac (**measured** 2026-12-02 on the 5300M, macOS 26.7.1,
-//!   m3-max-79926: after `synchronizeResource:` of a texture over an IOSurface, in a command
-//!   buffer of its own or in the encoder after the write, a read with no lock saw the write once
-//!   the buffer completed; with no synchronize it saw the old bytes until the surface's lock).
+//!   ([`SyncLanding`]); none where it ends in error, as the guest is told, which leaves the pages
+//!   as they were (a piece may hold another copy's bytes, "Refused copies"). So once the command
+//!   buffer has completed, a read of the pages with no lock sees the GPU's write, as on a Mac
+//!   (**measured** 2026-12-02 on the 5300M, macOS 26.7.1, m3-max-79926: after
+//!   `synchronizeResource:` of a texture over an IOSurface, in a command buffer of its own or in
+//!   the encoder after the write, a read with no lock saw the write once the buffer completed; with
+//!   no synchronize it saw the old bytes until the surface's lock).
 //!   The cache's record of what it holds that the pages lack is kept, so the next download copies
 //!   it again. A synchronize inside an encoder that may have written the block's wide home
 //!   copies nothing: the home's write reaches the cache only at the encoder's end, and the
@@ -476,7 +478,13 @@
 //!   ("Deferred memory"), counted the same: none is made, and the cache stays written, but
 //!   where the pages hold all the cache holds all the same, its buffer holding no memory, so no
 //!   work wrote it, and no shape holding a write ([`SurfaceCaches::not_copied_out`]), as for a
-//!   cache nothing wrote. An early copy refused is not made, its command buffer not committed.
+//!   cache nothing wrote. A copy out whose command buffer ends in error, as the Vulkan platform
+//!   ends each once its device is lost, lands short the same, counted and logged: what its GPU
+//!   copy wrote is not known, so a staged one moves none of its pieces' bytes into the pages,
+//!   which may hold another copy's, one that circulates its pieces moves none from its failed
+//!   round on and commits no later round, and the shapes a straight one took into the pages
+//!   ("Straight downloads") are dirty again once it is taken back. An early copy refused is not
+//!   made, its command buffer not committed.
 //!   A fill, or a copy into a wide home, refused at a command buffer's begin, a fill there that
 //!   the platform makes no transfer queue or command buffer for
 //!   ([`SurfaceCaches::fill_not_made`]), and a write's copy into another shape or a copy
@@ -1219,13 +1227,17 @@ impl<P: Platform> SurfaceCache<P> {
     }
 
     /// The cache's last copy into its pages, where it landed short of what it was to move (a
-    /// later round of a copy that circulates its pieces the platform refused, [`Rounds`]), is
-    /// taken back: the cache holds its write still, and the next download or release copies it
-    /// again (the module doc, "Refused copies"). The copy has ended, so nothing waits for it.
+    /// later round of a copy that circulates its pieces the platform refused, [`Rounds`], or a
+    /// command buffer of it that ended in error), is taken back: the cache holds its write still,
+    /// the shapes it took straight into the pages are dirty again ([`OutCopy::downloaded`]), and
+    /// the next download or release copies them again (the module doc, "Refused copies"). The
+    /// copy has ended, so nothing waits for it.
     fn take_refused_out(&mut self) {
-        if (self.out.as_ref()).is_some_and(|out| out.landing.refused()) {
-            self.out = None;
+        if let Some(out) = self.out.take_if(|out| out.landing.refused()) {
             self.written = true;
+            for id in out.downloaded {
+                self.shapes.mark_dirty(id);
+            }
         }
     }
 
@@ -1560,6 +1572,10 @@ struct OutCopy<P: Platform> {
     value: u64,
     landing: Arc<Landing>,
     own: Option<P::SharedEvent>,
+    /// The shapes a straight copy took into the pages, clean from its encode on
+    /// ([`shapes::ShapeTable::downloaded`]): dirty again where it lands short
+    /// ([`SurfaceCache::take_refused_out`]).
+    downloaded: Vec<u64>,
 }
 
 impl<P: Platform> OutCopy<P> {
@@ -1830,7 +1846,7 @@ impl Landing {
     }
 
     /// The copy lands short of what it was to move, the platform having refused a command of it
-    /// ([`Self::land`] next).
+    /// or ended its command buffer in error ([`Self::land`] next).
     fn refuse(&self) {
         self.refused.store(true, Ordering::Release);
     }
@@ -1916,6 +1932,21 @@ fn copy_refused(what: std::fmt::Arguments<'_>) {
         "{what}: the platform refused it, and what it was to move is left as not copied, for the \
          guest's next use, download or release to copy again ({COPY_REFUSED})"
     );
+}
+
+/// Whether the command buffer of a copy of the block at `block`'s cache into its pages ended in
+/// error, as `info`, its completion, says, as the Vulkan platform ends each once its device is
+/// lost: the copy then lands short, as one the platform refused a command of does, counted and
+/// logged ([`copy_refused`]; the module doc, "Refused copies").
+fn out_failed(info: &CompletedInfo, block: u64) -> bool {
+    if info.error.is_none() {
+        return false;
+    }
+    copy_refused(format_args!(
+        "the IOSurface block at {block:#x}: a copy of its cache into its pages, its command buffer \
+         having ended in error"
+    ));
+    true
 }
 
 /// The raise a download or a release answers whose copy into the pages the platform refused a
@@ -8038,17 +8069,17 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Copies the cache of the block at `block` into the surface's pages on the transfer queue,
-    /// after every command buffer that used it; `answers` done once the copy has finished, at
-    /// once where the block has no cache or no pages to copy into. Where the platform refuses a
-    /// command of the copy, its encoder, or a later round of a copy that circulates its pieces,
-    /// failed once the copy's command buffers have finished: the copy lands short, the cache
-    /// stays written, and its shapes whose write-back was refused stay dirty (the module doc,
-    /// "Refused copies"). Where it makes no transfer queue or command buffer for the copy, or
-    /// refuses the cache's buffer its memory, no copy is made ([`Self::not_copied_out`]). The
-    /// copy signals the transfer event, which a use that writes the cache waits for on the GPU
-    /// while it is in flight, and lands for the downloads and releases that copy nothing behind
-    /// it ([`SurfaceCache::out`]), and for the `SURFACE_PAGES` of a block over the same pages
-    /// ([`Self::copies_into`]).
+    /// after every command buffer that used it; `answers` done once the copy has finished, at once
+    /// where the block has no cache or no pages to copy into. Where the platform refuses a command
+    /// of the copy, its encoder, or a later round of a copy that circulates its pieces, or ends a
+    /// command buffer of the copy in error ([`out_failed`]), failed once the copy's command buffers
+    /// have finished: the copy lands short, the cache stays written, and its shapes whose
+    /// write-back was refused stay dirty (the module doc, "Refused copies"). Where it makes no
+    /// transfer queue or command buffer for the copy, or refuses the cache's buffer its memory, no
+    /// copy is made ([`Self::not_copied_out`]). The copy signals the transfer event, which a use
+    /// that writes the cache waits for on the GPU while it is in flight, and lands for the
+    /// downloads and releases that copy nothing behind it ([`SurfaceCache::out`]), and for the
+    /// `SURFACE_PAGES` of a block over the same pages ([`Self::copies_into`]).
     fn write_back(
         &mut self,
         device: &P::Device,
@@ -8220,22 +8251,28 @@ impl<P: Platform> SurfaceCaches<P> {
             }
             // A copied cache's pages take the staging pieces' bytes on the host's CPU, before
             // `done`: on the caches' own threads, as the copy would hold the platform's thread
-            // that sees every queue's completions (the module doc, "Staged copies").
+            // that sees every queue's completions (the module doc, "Staged copies"); none where
+            // its command buffer ended in error ("Refused copies").
             (Some(staged), None) => {
                 let lands_out = Arc::clone(&self.lands_out);
                 cb.add_completed_handler(
                     ON,
                     Box::new(move |info: CompletedInfo| {
                         let gpu_times = info.gpu_times_ns;
+                        let failed = out_failed(&info, block);
                         CopyGpu::add(&gpu.out, gpu_times);
                         let lands_now = move || {
                             let at = now.as_ref().map(|now| now());
-                            staged.done();
+                            match failed {
+                                true => staged.failed(),
+                                false => staged.done(),
+                            }
                             drop(held);
                             let took = (now.as_ref().zip(at))
                                 .map_or(std::time::Duration::ZERO, |(now, at)| {
                                     now().saturating_duration_since(at)
                                 });
+                            let whole = whole && !failed;
                             if !whole {
                                 lands.refuse();
                             }
@@ -8253,6 +8290,7 @@ impl<P: Platform> SurfaceCaches<P> {
                     ON,
                     Box::new(move |info: CompletedInfo| {
                         CopyGpu::add(&gpu.out, info.gpu_times_ns);
+                        let whole = whole && !out_failed(&info, block);
                         if !whole {
                             lands.refuse();
                         }
@@ -8298,6 +8336,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 value,
                 landing: Arc::clone(&landing),
                 own,
+                downloaded: if whole { downloaded } else { Vec::new() },
             });
         }
         let runs = (self.watched.0.lock().get(&block)).map_or_else(Vec::new, |p| p.runs.clone());
@@ -10638,7 +10677,14 @@ impl<P: Platform> Caches<P> {
         let landing = (!stagings.is_empty()).then(|| SyncLanding {
             worker: Arc::clone(&state.lands_out),
             block,
-            land: Box::new(move || stagings.into_iter().for_each(Staging::done)),
+            land: Box::new(move |completed| {
+                for staging in stagings {
+                    match completed {
+                        true => staging.done(),
+                        false => staging.failed(),
+                    }
+                }
+            }),
         });
         Ok((failure, landing))
     }
@@ -12899,7 +12945,9 @@ fn addresses<P: Platform>(places: &[Place], pieces: &[Piece<P>]) -> Vec<(Range<u
 pub(crate) struct SyncLanding {
     worker: Arc<Worker>,
     block: u64,
-    land: Job,
+    /// Lands the copies, given whether the command buffer completed with no error
+    /// ([`Self::then`]).
+    land: Box<dyn FnOnce(bool) + Send>,
 }
 
 impl SyncLanding {
@@ -12908,22 +12956,24 @@ impl SyncLanding {
     pub(crate) fn join(landings: Vec<SyncLanding>) -> Option<SyncLanding> {
         let first = landings.first()?;
         let (worker, block) = (Arc::clone(&first.worker), first.block);
-        let lands: Vec<Job> = landings.into_iter().map(|l| l.land).collect();
+        let lands: Vec<_> = landings.into_iter().map(|l| l.land).collect();
         Some(SyncLanding {
             worker,
             block,
-            land: Box::new(move || lands.into_iter().for_each(|land| land())),
+            land: Box::new(move |completed| lands.into_iter().for_each(|land| land(completed))),
         })
     }
 
     /// Lands the copies, then runs `then`, on the caches' own threads: the command buffer has
-    /// completed.
-    pub(crate) fn then(self, then: Job) {
+    /// completed, with no error where `completed`. Where it ended in error, as the guest is told,
+    /// none of the copies' bytes moves into the pages, which keep what they held, and their
+    /// pieces are given back ([`Staging::failed`]; the module doc, "Synchronized surfaces").
+    pub(crate) fn then(self, completed: bool, then: Job) {
         let land = self.land;
         (self.worker).submit_waitless(
             self.block,
             Box::new(move || {
-                land();
+                land(completed);
                 then();
             }),
         );
@@ -12961,6 +13011,14 @@ impl<P: Platform> Staging<P> {
                 DOWNLOADS.took(now, at);
             }
         }
+        give_back(self.pieces);
+    }
+
+    /// The copy's command buffer ended in error (the module doc, "Refused copies"): what its GPU
+    /// copy wrote into the pieces is not known, and a piece may hold another copy's bytes, so
+    /// none moves into the pages, which keep what they held; the pieces are given back as
+    /// [`Self::done`] gives them.
+    fn failed(self) {
         give_back(self.pieces);
     }
 
@@ -13025,8 +13083,11 @@ struct Rounds<P: Platform> {
     /// The deferred copy's event and number the last round signals ([`signal_after`]).
     signal: Option<(P::SharedEvent, u64)>,
     /// How many rounds the copy makes: fewer than its pieces' where the platform made a later
-    /// round not ([`Circulation::round_done`]).
+    /// round not, or a round's command buffer ended in error ([`Circulation::round_done`]).
     count: usize,
+    /// Whether a round's command buffer ended in error: no round from it on moves its bytes into
+    /// the pages (the module doc, "Refused copies").
+    failed: bool,
 }
 
 /// The lengths of the pieces a copy circulates for pieces of `lens` ([`Rounds`]): each the
@@ -13106,9 +13167,10 @@ fn round_ended<P: Platform>(
 ) -> reims_vgpu_vulkan::core::platform::command::CompletedHandler {
     Box::new(move |info: CompletedInfo| {
         let gpu_times = info.gpu_times_ns;
+        let failed = info.error.is_some();
         CopyGpu::add(&circulation.gpu.out, gpu_times);
         let (lands_out, block) = (Arc::clone(&circulation.lands_out), circulation.block);
-        let job = move || circulation.round_done(round, gpu_times);
+        let job = move || circulation.round_done(round, gpu_times, failed);
         lands_out.submit_waitless(block, Box::new(job));
     })
 }
@@ -13120,20 +13182,38 @@ impl<P: Platform> Circulation<P> {
     /// [`ROUNDS_DRAINED`], gives the pieces back and lands the copy. Where the platform makes a
     /// round not, or refuses a command of it, counted and logged ([`COPY_REFUSED`]), the copy
     /// ends with the round before it, short (the module doc, "Refused copies"), and the
-    /// deferred copy's number that round would have signalled is set on the CPU.
-    fn round_done(self: &Arc<Self>, round: usize, gpu_times: Option<(u64, u64)>) {
+    /// deferred copy's number that round would have signalled is set on the CPU. Where the
+    /// round's command buffer ended in error (`failed`), counted and logged the same, neither its
+    /// bytes nor a later round's move into the pages, no later round is committed, and the copy
+    /// ends short once the rounds in flight have completed, the deferred copy's number set on
+    /// the CPU.
+    fn round_done(self: &Arc<Self>, round: usize, gpu_times: Option<(u64, u64)>, failed: bool) {
         let at = self.now.as_ref().map(|now| now());
         let mut staged = self.staged.lock();
         let Some(staging) = staged.as_mut() else {
             return;
         };
-        staging.drain(round);
+        if failed {
+            copy_refused(format_args!(
+                "the IOSurface block at {:#x}: round {round} of its staged copy out, its command \
+                 buffer having ended in error, the copy ending with the rounds in flight",
+                self.block
+            ));
+            if let Some(rounds) = staging.rounds.as_mut() {
+                rounds.failed = true;
+            }
+        }
+        if !(staging.rounds.as_ref()).is_some_and(|rounds| rounds.failed) {
+            staging.drain(round);
+        }
         let Some(rounds) = staging.rounds.as_ref() else {
             return;
         };
         let next = round + ROUND_PIECES;
         let mut cut = false;
-        if next < rounds.count {
+        if next < rounds.count && rounds.failed {
+            cut = true;
+        } else if next < rounds.count {
             let made = refusing(|| self.commit_round(&staging.pieces, rounds, next));
             if !matches!(made, Ok(true)) {
                 copy_refused(format_args!(
@@ -13160,13 +13240,12 @@ impl<P: Platform> Circulation<P> {
             return;
         };
         drop(staged);
-        let all = (staging.rounds.as_ref())
-            .is_none_or(|rounds| rounds.count == rounds.later.len() + ROUND_PIECES);
+        let all = (staging.rounds.as_ref()).is_none_or(|rounds| {
+            !rounds.failed && rounds.count == rounds.later.len() + ROUND_PIECES
+        });
         if let Some(rounds) = &staging.rounds {
             let mut sets = vec![(&rounds.own, ROUNDS_DRAINED)];
-            if rounds.count < rounds.later.len() + ROUND_PIECES
-                && let Some((event, number)) = &rounds.signal
-            {
+            if !all && let Some((event, number)) = &rounds.signal {
                 sets.push((event, *number));
             }
             for (event, value) in sets {
@@ -13943,6 +14022,7 @@ fn copy_on<P: Platform>(
                         own,
                         cache: cache.device.clone_ref(),
                         signal: None,
+                        failed: false,
                     })
                 }
                 None => None,
@@ -20079,6 +20159,47 @@ pub(super) mod tests {
         panic!("the staged copies' landings go on committing");
     }
 
+    /// Completes every command buffer in flight with status Error and Metal's internal error, as
+    /// [`completing`](crate::graphics::tests::completing) ends one, then waits until what their
+    /// handlers hand the caches' own threads has run.
+    pub(crate) fn fail_staged(r: &Rig) {
+        use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
+        for id in r.p.world().committed() {
+            let error = NsErrorText {
+                domain: "MTLCommandBufferErrorDomain".to_owned(),
+                code: 1,
+                description: "Internal Error".to_owned(),
+            };
+            let status = CommandBufferStatus::ERROR;
+            assert!(
+                (r.p.world()).complete(id, status, Some(error), CompleteOn::Caller),
+                "{id:?} in flight"
+            );
+        }
+        r.dec.caches().lands_out().flush();
+    }
+
+    /// A download of the block at `block`'s cache, as [`download_answered`], while a thread of the
+    /// test's completes each command buffer committed meanwhile, the `n`th in error where `errs(n)`
+    /// ([`completing`](crate::graphics::tests::completing)); returned once it is answered.
+    fn download_completing(
+        r: &Rig,
+        block: u64,
+        errs: impl Fn(usize) -> bool + Sync,
+    ) -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+        use crate::graphics::tests::{completing, eventually};
+        let lands_out = r.dec.caches().lands_out();
+        completing(&r.p, errs, || {
+            let (done, refused) = download_answered(r, block);
+            let answered = eventually(|| {
+                lands_out.flush();
+                done.load(Ordering::SeqCst) || refused.load(Ordering::SeqCst)
+            });
+            assert!(answered, "answered");
+            (done, refused)
+        })
+    }
+
     /// Completes the command buffer `id`, as the GPU ends it, with no wait for what its handlers
     /// hand the caches' own threads.
     fn complete_one(r: &Rig, id: reims_vgpu_vulkan::core::platform::ObjId) {
@@ -21241,6 +21362,65 @@ pub(super) mod tests {
             [0, 1, 2, 3].map(|i| after[i] - before[i]),
             [1, kib, 1, kib],
             "one fill and one download, with their KiB"
+        );
+    }
+
+    /// Where the caches' copies are staged, a download whose copy's command buffer ends in error,
+    /// as the Vulkan platform ends each once its device is lost, moves none of its piece's bytes
+    /// into the pages: the piece, a spare that holds another surface's bytes from that surface's
+    /// download, is given back as it is, the pages keep what they held, and the download is
+    /// answered refused, never done, counted as a refused copy; the next download copies the
+    /// cache again and is answered done (the module doc, "Refused copies")
+    #[test]
+    fn a_staged_download_whose_copy_ends_in_error_is_refused_and_lands_nothing() {
+        let (mut r, length) = staged_cached();
+        let other = BLOCK + 0x10000;
+        assert_eq!(
+            r.pages_cached(other, &[(4, 2)], length, true),
+            RGFX_STATUS_OK
+        );
+        ram_bytes(&r, 1, length, Some(0x11));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true), (other, 0, true)]);
+        complete_staged(&r);
+        let cache = cache_id(&r);
+        // The other surface's download leaves its piece idle, holding that surface's bytes.
+        let mark = r.p.call_log().mark();
+        let theirs = download(&r, other);
+        let out = copies(&r.p.call_log().since(mark));
+        assert_eq!(out.len(), 1, "{out:?}");
+        let piece = out[0].1;
+        buffer_bytes(&r, piece, Some(0xc3));
+        complete_staged(&r);
+        assert!(theirs.load(Ordering::SeqCst));
+        let pages = ram_bytes(&r, 1, length, None);
+        let refusals = counted(COPY_REFUSED);
+
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_completing(&r, BLOCK, |_| true);
+        assert_eq!(
+            copies(&r.p.call_log().since(mark)),
+            [(cache, piece)],
+            "into the other surface's piece"
+        );
+        assert!(refused.load(Ordering::SeqCst), "refused");
+        assert!(!done.load(Ordering::SeqCst), "never done");
+        assert!(
+            ram_bytes(&r, 1, length, None) == pages,
+            "the pages as they were, none of the other surface's bytes"
+        );
+        assert!(counted(COPY_REFUSED) > refusals, "counted");
+
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_completing(&r, BLOCK, |_| false);
+        assert_eq!(
+            copies(&r.p.call_log().since(mark)),
+            [(cache, piece)],
+            "copied again"
+        );
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+        assert!(
+            ram_bytes(&r, 1, length, None).iter().all(|&b| b == 0xc3),
+            "the piece's bytes, as the test set them"
         );
     }
 
@@ -22459,6 +22639,58 @@ pub(super) mod tests {
         assert!(refused.load(Ordering::SeqCst), "refused");
         assert!(!done.load(Ordering::SeqCst), "never done");
         assert_eq!(counted("surface-copy-refused"), before + 1);
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        assert!(
+            !copies_at(&r.p.call_log().since(mark)).is_empty(),
+            "copied again"
+        );
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
+    /// A circulating download whose first round's command buffer ends in error, as the Vulkan
+    /// platform ends each once its device is lost, stops there: neither that round's bytes nor
+    /// those of the round in flight with it move into the pages, whose kept pieces hold another
+    /// copy's bytes, no later round is committed, both kept pieces are idle again, and the
+    /// download is answered refused, never done, counted as a refused copy; the next download
+    /// copies the cache again and is answered done (the module doc, "Refused copies")
+    #[test]
+    fn a_circulating_download_whose_round_ends_in_error_stops_there_and_is_refused() {
+        let r = circulating();
+        let page = r.page;
+        let length = 9 * page;
+        let pages = ram_bytes(&r, 1, length, None);
+        let kept: Vec<_> = (0..2)
+            .filter_map(|_| r.dec.caches().spares.take(2 * page))
+            .collect();
+        assert_eq!(kept.len(), 2, "both kept pieces idle");
+        for piece in &kept {
+            buffer_bytes(&r, Arg::obj(&**piece).as_obj().unwrap().0, Some(0xc3));
+        }
+        give_back(kept);
+        let refusals = counted(COPY_REFUSED);
+
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_completing(&r, BLOCK, |n| n == 0);
+        assert_eq!(
+            copies_at(&r.p.call_log().since(mark)).len(),
+            2,
+            "the first two rounds, and no later one"
+        );
+        assert!(refused.load(Ordering::SeqCst), "refused");
+        assert!(!done.load(Ordering::SeqCst), "never done");
+        assert!(
+            ram_bytes(&r, 1, length, None) == pages,
+            "the pages as they were"
+        );
+        assert!(counted(COPY_REFUSED) > refusals, "counted");
+        assert_eq!(
+            r.dec.caches().spares.held(),
+            (vec![2 * page, 2 * page], 2),
+            "both kept pieces idle again"
+        );
+
         let mark = r.p.call_log().mark();
         let (done, refused) = download_answered(&r, BLOCK);
         assert!(

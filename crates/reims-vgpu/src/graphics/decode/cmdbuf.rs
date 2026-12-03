@@ -3087,12 +3087,14 @@ impl<P: Platform> GraphicsDecoder<P> {
             // for one would wait for good: each is posted whatever the outcome.
             signals.finish();
             let Ending { turn, entry, after } = ending;
+            // Its synchronizes' staged copies land where it completed with no error.
+            let completed = info.error.is_none();
             // Posted at its decode: the record is the guest's, or is on its way there in its turn,
             // and its buffer's work is done now. What waits for its end is told once both are.
             let Some(turn) = turn.lock().take() else {
                 // Its synchronizes' staged copies land all the same.
                 if let Some(synced) = synced {
-                    synced.then(Box::new(|| ()));
+                    synced.then(completed, Box::new(|| ()));
                 }
                 drop(entry);
                 let both = after.as_ref().map(|(both, _)| Arc::clone(both));
@@ -3156,10 +3158,13 @@ impl<P: Platform> GraphicsDecoder<P> {
             // Posted once its synchronizes' staged copies are in the pages, on the caches' own
             // threads, so a read of the pages after the completion sees them.
             match synced {
-                Some(synced) => synced.then(Box::new(move || {
-                    turn.finish(Some(post));
-                    drop(entry);
-                })),
+                Some(synced) => synced.then(
+                    completed,
+                    Box::new(move || {
+                        turn.finish(Some(post));
+                        drop(entry);
+                    }),
+                ),
                 None => {
                     turn.finish(Some(post));
                     drop(entry);

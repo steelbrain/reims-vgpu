@@ -579,7 +579,7 @@ mod tests {
     use super::super::surface_cache::tests::{
         NO_REACH, blit_with, blits_with, buffer_bytes, cache_id, cached, complete_round,
         complete_staged, copies, counted, download, download_answered, encoder_message,
-        encoder_with, pages_id, queues, ram_bytes, reading, release, surface_texture,
+        encoder_with, fail_staged, pages_id, queues, ram_bytes, reading, release, surface_texture,
         surface_texture_as, surface_textures, surfaces_message, use_flagged, use_surfaces,
     };
     use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, one_plane, rig};
@@ -5447,6 +5447,57 @@ mod tests {
         assert_eq!((shapes.written_back, shapes.downloaded), (0, 1));
     }
 
+    /// Where the caches' copies are staged, a straight download whose copy's command buffer ends
+    /// in error, as the Vulkan platform ends each once its device is lost, moves none of its
+    /// piece's bytes into the pages and is answered refused; the dirty shape it took is dirty
+    /// again, so the next download takes it straight into a piece again and lands its rows
+    /// (`surface_cache`'s module doc, "Refused copies")
+    #[test]
+    fn a_straight_download_whose_copy_ends_in_error_takes_its_shape_again() {
+        let mut r = shaped_staged();
+        let length = 2 * r.page;
+        let first = writable_at(&mut r, 25, 0);
+        let before = ram_bytes(&r, 1, length, None);
+        shader_writes(&mut r, 0x100, 25);
+        complete_staged(&r);
+
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        let back = written_back(&r.p.call_log().since(mark));
+        assert_eq!(back.len(), 1, "{back:?}");
+        let (image, piece, at) = back[0];
+        assert_eq!((image, at), (first, 0), "the shape, straight into a piece");
+        buffer_bytes(&r, piece, Some(0xc3));
+        fail_staged(&r);
+        assert!(refused.load(Ordering::SeqCst), "refused");
+        assert!(!done.load(Ordering::SeqCst), "never done");
+        assert!(
+            ram_bytes(&r, 1, length, None) == before,
+            "the pages as they were"
+        );
+
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        let back = written_back(&r.p.call_log().since(mark));
+        assert_eq!(back.len(), 1, "{back:?}");
+        let (image, piece, at) = back[0];
+        assert_eq!(
+            (image, at),
+            (first, 0),
+            "the shape again, straight into a piece"
+        );
+        buffer_bytes(&r, piece, Some(0xc3));
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+        let pages = ram_bytes(&r, 1, length, None);
+        assert!(pages[..1024].iter().all(|&b| b == 0xc3), "the shape's rows");
+        assert_eq!(
+            pages[1024..],
+            before[1024..],
+            "the rest as the pages held them"
+        );
+    }
+
     /// A staged straight download's CPU copy takes a dirty shape's rows that lie at its pitch
     /// with no byte between them as one span, and the rows of a shape whose pitch leaves bytes
     /// between them each apart, those bytes as the pages hold them (`surface_cache`'s module doc,
@@ -5735,6 +5786,42 @@ mod tests {
         assert!(after[..1024].iter().all(|&b| b == 0xc3));
         assert_eq!(after[1024..], before[1024..], "beside the shape: the CPU's");
         assert_eq!(r.dec.caches().counts().synchronized, 1);
+    }
+
+    /// A guest's `synchronizeTexture:slice:level:` of a texture over a surface whose cache's
+    /// copies are staged, in a command buffer that ends in error, moves none of its staging
+    /// piece's bytes into the pages: its `CB_COMPLETE` is posted with the pages as they were,
+    /// which keep them (`surface_cache`'s module doc, "Synchronized surfaces")
+    #[test]
+    fn a_synchronize_whose_command_buffer_ends_in_error_lands_none_of_its_staged_copy() {
+        use super::super::surface_pages::tests::RAM;
+        let mut r = shaped_staged();
+        let cache = cache_id(&r);
+        let length = 2 * r.page;
+        let before = ram_bytes(&r, 1, length, None);
+        let at = r.ram.host_addr(RAM + r.page).unwrap().as_ptr::<u8>() as usize;
+        let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let sink = Arc::clone(&seen);
+        r.dec.set_completion_sink(Arc::new(move |_| {
+            // SAFETY: the rig's RAM, the surface's first KiB, which no work writes now.
+            let pages = unsafe { std::slice::from_raw_parts(at as *const u8, 1024) };
+            sink.lock().push(pages.to_vec());
+        }));
+        let (calls, _, write, end) = write_and_sync(&mut r, false);
+        let out = copies_out(&calls[write..end], cache);
+        assert_eq!(out.len(), 1, "the shape's KiB, into a piece: {out:?}");
+        buffer_bytes(&r, out[0].0, Some(0xc3));
+        fail_staged(&r);
+        let posted = seen.lock().clone();
+        assert!(!posted.is_empty(), "its completion posted");
+        assert!(
+            posted.iter().all(|pages| pages[..] == before[..1024]),
+            "the pages as they were as the completion is posted"
+        );
+        assert!(
+            ram_bytes(&r, 1, length, None) == before,
+            "the pages as they were"
+        );
     }
 
     /// A guest's `synchronizeTexture:slice:level:` of a texture whose shape lies in place over
