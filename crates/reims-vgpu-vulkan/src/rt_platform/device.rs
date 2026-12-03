@@ -713,8 +713,8 @@ static GAUGES_HIGHEST: crate::core::sync::Mutex<[u64; HIGHEST_GAUGES]> =
     crate::core::sync::Mutex::new([0; HIGHEST_GAUGES]);
 
 /// The over-copy metrics the counts line and the trace's `rtcounts` carry ([`over_copy_counts`]):
-/// the over-copies and their bytes, those over an imported block, and the 13 causes' pairs.
-pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 13;
+/// the over-copies and their bytes, those over an imported block, and the 14 causes' pairs.
+pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 
 /// The metrics the counts line carries ([`folded_counts`]): the over-copy metrics, then the
 /// command buffers held for room, the cache writes dropped, the cache bytes written, the
@@ -1096,6 +1096,7 @@ pub(super) fn over_copy_counts(m: &rt::Metrics) -> [(&'static str, u64); OVER_CO
         "render-reach" over_copies_render_reach over_copy_bytes_render_reach,
         "alignment" over_copies_alignment over_copy_bytes_alignment,
         "image-memory" over_copies_image_memory over_copy_bytes_image_memory,
+        "view-storage" over_copies_view_storage over_copy_bytes_view_storage,
     )
 }
 
@@ -2887,6 +2888,8 @@ mod tests {
             "rt-over-copy-bytes-pitch",
             "rt-over-copies-image-memory",
             "rt-over-copy-bytes-image-memory",
+            "rt-over-copies-view-storage",
+            "rt-over-copy-bytes-view-storage",
             HELD_FOR_ROOM_CODE,
             CACHE_WRITES_DROPPED_CODE,
             CACHE_BYTES_WRITTEN_CODE,
@@ -2999,6 +3002,8 @@ mod tests {
         m.over_copy_bytes = 12288;
         m.over_copies_image_memory = 1;
         m.over_copy_bytes_image_memory = 4096;
+        m.over_copies_view_storage = 2;
+        m.over_copy_bytes_view_storage = 8192;
         m.held_for_room = 5;
         m.cache_writes_dropped = 3;
         m.cache_bytes_written = 98_304;
@@ -3054,10 +3059,10 @@ mod tests {
         assert_eq!(
             rose,
             [
-                3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 5, 3, 98_304, 9, 4, 4_250_000, 6,
-                28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2, 10, 4, 14_745_600, 5,
-                41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 3, 3_145_728, 24, 5,
-                18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1
+                3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 5, 3, 98_304, 9, 4,
+                4_250_000, 6, 28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2, 10, 4,
+                14_745_600, 5, 41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 3, 3_145_728,
+                24, 5, 18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);

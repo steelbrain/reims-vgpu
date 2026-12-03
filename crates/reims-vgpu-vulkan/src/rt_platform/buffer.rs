@@ -2737,6 +2737,7 @@ fn over_cause_why(cause: rt::OverCause) -> &'static str {
         rt::OverCause::RenderReach => "render-reach",
         rt::OverCause::Alignment => "alignment",
         rt::OverCause::ImageMemory => "image-memory",
+        rt::OverCause::ViewStorage => "view-storage",
         _ => "other-cause",
     }
 }
@@ -2754,7 +2755,7 @@ pub use rt::RestoreFence;
 /// place, so a caller may keep it per descriptor and kind of memory and import no further buffer
 /// to ask (rt's `Buffer::texture_copy_cause`). Its other causes (spilled, pitch, alignment,
 /// render-reach, image-memory) depend on the buffer and its place.
-const KIND_ONLY_WHYS: [&str; 7] = [
+const KIND_ONLY_WHYS: [&str; 8] = [
     "host-memory",
     "dma-buf",
     "dma-bufs",
@@ -2762,6 +2763,7 @@ const KIND_ONLY_WHYS: [&str; 7] = [
     "surface",
     "linear",
     "linear-features",
+    "view-storage",
 ];
 
 /// The kind of memory every import of the host's pages lies in where rt takes it, known before
