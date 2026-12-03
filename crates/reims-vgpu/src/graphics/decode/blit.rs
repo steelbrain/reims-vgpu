@@ -294,7 +294,7 @@ pub(crate) fn decode_op<P: Platform>(
             let m: RgfxBlitOpCopyIndirectCommandBuffer = body(tag, payload)?;
             let source = objs.require_indirect_command_buffer(m.source_obj_id)?;
             let destination = objs.require_indirect_command_buffer(m.destination_obj_id)?;
-            enc.encode(
+            let copied = enc.encode(
                 on,
                 BlitCmd::CopyIndirectCommandBuffer {
                     source,
@@ -302,13 +302,16 @@ pub(crate) fn decode_op<P: Platform>(
                     destination,
                     destination_index: m.destination_index,
                 },
-            )?
-            .go_on();
-            objs.icb_commands_copied(
-                (m.source_obj_id, m.source_range_location),
-                (m.destination_obj_id, m.destination_index),
-                m.source_range_length,
-            );
+            )?;
+            // The commands' dropped draws follow them where the platform copies them; a copy it
+            // refuses (the Vulkan platform builds none) leaves the destination's as they were.
+            if copied.recorded() {
+                objs.icb_commands_copied(
+                    (m.source_obj_id, m.source_range_location),
+                    (m.destination_obj_id, m.destination_index),
+                    m.source_range_length,
+                );
+            }
         }
         RGFX_OP_BLIT_FILL_BUFFER => {
             let m: RgfxBlitOpFillBuffer = body(tag, payload)?;
@@ -469,15 +472,17 @@ pub(crate) fn decode_op<P: Platform>(
         RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER => {
             let m: RgfxBlitOpResetCommandsInBuffer = body(tag, payload)?;
             let icb = objs.require_indirect_command_buffer(m.icb_obj_id)?;
-            enc.encode(
+            let reset = enc.encode(
                 on,
                 BlitCmd::ResetCommandsInBuffer {
                     buffer: icb,
                     range: NsRange::new(m.range_location, m.range_length),
                 },
-            )?
-            .go_on();
-            objs.icb_commands_reset(m.icb_obj_id, m.range_location, m.range_length);
+            )?;
+            // A reset the platform refuses resets no command, so its dropped ones stay dropped.
+            if reset.recorded() {
+                objs.icb_commands_reset(m.icb_obj_id, m.range_location, m.range_length);
+            }
         }
         RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE => {
             let m: RgfxBlitOpSynchronizeResource = body(tag, payload)?;

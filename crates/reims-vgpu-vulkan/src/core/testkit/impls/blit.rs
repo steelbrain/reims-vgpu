@@ -12,7 +12,7 @@ use super::res_id;
 use crate::core::platform::Encoded;
 use crate::core::platform::blit::*;
 use crate::core::raise::{OnFault, RaiseResult};
-use crate::core::testkit::script::Policy;
+use crate::core::testkit::script::{Policy, Step};
 
 /// The name the fake logs and scripts [`BlitEncoder::copy_from_guest_ram`] under, with the runs
 /// (each run's start and end, in order), the destination and its offset: no selector of Metal's
@@ -38,9 +38,9 @@ fn runs_arg(runs: &[Range<u64>]) -> Arg {
 impl Fk<kind::BlitEncoder> {
     /// A blit command: logged, with the script's death or raise answered as [`Fk::act`] answers
     /// them; refused, recording nothing, where the script answers nil for it ([`Step::Nil`], the
-    /// platform's refusal of the command), else recorded.
-    ///
-    /// [`Step::Nil`]: crate::core::testkit::Step::Nil
+    /// platform's refusal of the command), else recorded. A copy between indirect command
+    /// buffers is the exception: refused unless the script answers a value ([`Step::Value`]), as
+    /// the Vulkan platform refuses every one.
     fn blit_act(&self, policy: Policy, sel: &'static str, args: Vec<Arg>) -> RaiseResult<Encoded> {
         let step = self.call(sel, args);
         step.throws(policy, sel)?;
@@ -298,16 +298,25 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                 source_range,
                 destination,
                 destination_index,
-            } => self.blit_act(
-                Policy::Caught,
-                sel,
-                vec![
-                    Arg::obj(source),
-                    Arg::val(&source_range),
-                    Arg::obj(destination),
-                    Arg::U64(destination_index),
-                ],
-            ),
+            } => {
+                // Refused, as the Vulkan platform refuses it (it builds no copy between indirect
+                // command buffers, `rt-unbuilt-icb`), unless the script answers a value for it.
+                let step = self.call(
+                    sel,
+                    vec![
+                        Arg::obj(source),
+                        Arg::val(&source_range),
+                        Arg::obj(destination),
+                        Arg::U64(destination_index),
+                    ],
+                );
+                step.throws(Policy::Caught, sel)?;
+                Ok(if matches!(step, Step::Value(_)) {
+                    Encoded::RECORDED
+                } else {
+                    Encoded::REFUSED
+                })
+            }
             BlitCmd::EndEncoding => self.blit_act(Policy::On(on), sel, vec![]),
             BlitCmd::FillBufferPattern4 {
                 buffer,
