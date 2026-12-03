@@ -156,7 +156,10 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
   caches are acquired first (`video_host`'s `Landing::failed_in_caches`).
   Where the work ran past its deadline and may still write, the landing
   first waits for the work it kept, with the imports, to be let go, up to
-  `video_host::STALL_HOLD` (10 s), and the process dies past it. For HEVC
+  `video_host::STALL_HOLD` (10 s), and the process dies past it. A stall of
+  the copies into the output's registered pages is held the same way before
+  the session signals the failure (`video_host`'s `hold_stalled_landing`).
+  For HEVC
   the guest's video driver's schedule of the picture waits for that verdict
   and fails
   (`kVTVideoDecoderMalfunctionErr`),

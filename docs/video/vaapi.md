@@ -582,7 +582,11 @@ answers for its device, `rt_platform::HostGpu`). The arm
   IOSurface do. A stall's work, which may still write, is waited for first:
   the landing waits for the work it kept (the stalled pool, the frame's
   target, a stalled write into the cache) to be let go, up to
-  `video_host::STALL_HOLD` (10 s), and the process dies past it.
+  `video_host::STALL_HOLD` (10 s), and the process dies past it. A picture
+  whose video processing into its output's pages, where they lie, stalled
+  is held the same way before the session signals its failure
+  (`video_host`'s `hold_stalled_landing`), so the guest's command buffer
+  completes only once nothing of the host's writes the pages.
 - **Surfaces.** A picture holds its decode surface until it lands, and
   the session holds no more pictures unlanded than the decoder's spare
   frames (`SPARE_FRAMES`, 2). The decoder's pool makes a surface only for

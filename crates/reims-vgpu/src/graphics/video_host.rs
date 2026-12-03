@@ -141,15 +141,19 @@ use super::decode::{
 #[cfg(windows)]
 use super::drawn::DrawnTarget;
 
-/// How long a session's end waits for its last picture to land.
-pub(crate) const TEARDOWN_WAIT: Duration = Duration::from_secs(10);
+/// How long a session's end waits for its last picture to land: 15 s, the hardware's own
+/// deadline (`reims_vgpu_video::core::device_wait::DEVICE_WAIT`, 5 s) and [`STALL_HOLD`] after
+/// it, the longest a landing whose work stalled holds before the process dies, so that an end
+/// waits a held landing out. Ours.
+pub(crate) const TEARDOWN_WAIT: Duration = Duration::from_secs(15);
 
 /// How long a picture's landing that failed in device caches when the hardware's work ran past
 /// its deadline waits for that work to be let go, before it acquires the caches
-/// (`Landing::failed_in_caches`), and a VideoToolbox picture's that failed so in the surface the
-/// guest lent, before its decoder answers (`super::vt`): 10 s on the session's clock, twice the
-/// hardware's own deadline (`reims_vgpu_video::core::device_wait::DEVICE_WAIT`), so that the work
-/// has 15 s from its first wait to finish. Ours. Past it, the process dies.
+/// (`Landing::failed_in_caches`); one's that failed so in its output's pages, before its failure
+/// is signalled ([`hold_stalled_landing`]); and a VideoToolbox picture's that failed so in the
+/// surface the guest lent, before its decoder answers (`super::vt`): 10 s on the session's
+/// clock, twice the hardware's own deadline (`reims_vgpu_video::core::device_wait::DEVICE_WAIT`),
+/// so that the work has 15 s from its first wait to finish. Ours. Past it, the process dies.
 pub(crate) const STALL_HOLD: Duration = Duration::from_secs(10);
 
 /// The code of a host video session whose staging ended (`Stage::copy_with_caches`): a second
@@ -183,6 +187,13 @@ pub(crate) const CARRIED_CODE: &str = "video-landing-failure-carried";
 /// docs, "Completed at the decode"; docs/conventions.md, "Each degradation is logged once per
 /// boot, then counted").
 pub(crate) const UNTOLD_CODE: &str = "video-landing-failure-untold";
+
+/// The code of a picture that failed to land while the hardware's work, which may still write
+/// its output's pages, ran past its deadline: its failure, and the session's signal of its
+/// value, which the decode's command buffer waits for, held until the device is done with the
+/// work, up to [`STALL_HOLD`] ([`hold_stalled_landing`]; docs/conventions.md, "Each degradation
+/// is logged once per boot, then counted").
+pub(crate) const STALL_HELD_CODE: &str = "video-landing-stall-held";
 
 /// The code of a VideoToolbox decoder's picture the CPU wrote into its surface's two planes from
 /// a host surface of another layout: the range extensions' packed 4:2:2 and 4:4:4 samples a
@@ -1855,6 +1866,8 @@ fn land_pictures<P: Platform>(
             landed.fail();
             reims_vgpu_vulkan::answer::count_kind(CARRIED_CODE);
         }
+        // What the landing keeps of the hardware's work that ran past its deadline, from here.
+        let since = KeptMark::here();
         match picture.map(|picture| land(picture, &output, &mut stage, clock, &landed)) {
             None => {
                 counts.lock().skipped += 1;
@@ -1890,6 +1903,9 @@ fn land_pictures<P: Platform>(
                 }
             }
             Some(Err(error)) => {
+                // Before the clear of its planes and the signal: the hardware may still write
+                // the output.
+                hold_stalled_landing(clock, since, &error, name);
                 let unmade = stage.take_unmade();
                 #[cfg(unix)]
                 clear_unlanded(&output, &mut stage, name);
@@ -2065,6 +2081,33 @@ impl<P: Platform> Landing<'_, P> {
 /// The landing [`Landing::failed_in_caches`] holds, as its death names it.
 #[cfg(unix)]
 const IN_CACHES: &str = "a picture's landing in its device caches";
+
+/// The landing [`hold_stalled_landing`] holds, as its death names it.
+const IN_PAGES: &str = "a picture's landing in its output";
+
+/// A picture's failed landing, `error`, held while work the landing thread kept since `since`,
+/// which may still write the output's pages, is held, its device not done with it
+/// ([`kept_since`]): NVDEC's copies into the output's registered pages, VA-API's video
+/// processing into their import. Counted ([`STALL_HELD_CODE`]) and logged once a boot, it waits
+/// on `clock` up to [`STALL_HOLD`], and the process dies past it ([`hold_while_kept`]), so the
+/// output's clear and the session's signal of its value, which completes the decode's command
+/// buffer and lets a reset's wait for that buffer end, come only once nothing of the host's
+/// writes the output. A landing that failed in device caches waited for its work there
+/// (`Landing::failed_in_caches`), so nothing it kept is held any more, and none is held twice.
+fn hold_stalled_landing(clock: &dyn Runtime, since: KeptMark, error: &BackendError, name: &str) {
+    if !kept_since(since) {
+        return;
+    }
+    reims_vgpu_vulkan::answer::count_kind(STALL_HELD_CODE);
+    log::warn!(
+        kind:% = STALL_HELD_CODE;
+        "hardware video: {name}: a picture failed to land ({error}) while the hardware's work, \
+         which may still write its output, ran past its deadline: its failure, and the signal \
+         its command buffer waits for, wait until the device is done, up to {STALL_HOLD:?}, and \
+         the process dies past it ({STALL_HELD_CODE})"
+    );
+    hold_while_kept(clock, since, STALL_HOLD, IN_PAGES, error);
+}
 
 /// Whether work the thread of `since` kept after the mark is held, its device not done with it
 /// ([`Lingering::holds_since`]).

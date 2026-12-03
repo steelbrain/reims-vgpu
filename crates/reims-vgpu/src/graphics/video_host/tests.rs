@@ -1,11 +1,9 @@
 use std::collections::VecDeque;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reims_vgpu_graphics::wire::RGFX_VIDEO_CODEC_H264;
 use reims_vgpu_video::core::device_memory::MemoryLife;
-#[cfg(unix)]
 use reims_vgpu_video::core::device_wait::Unfinished;
 use reims_vgpu_video::core::runtime::StdRuntime;
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
@@ -132,14 +130,17 @@ enum Picture {
     /// once the flag is set ([`Stuck`]).
     #[cfg(unix)]
     StallInCaches(Option<Arc<AtomicBool>>),
+    /// A failure to land in the output's pages, where they lie, whose work ran past its
+    /// deadline, as NVDEC's copies into the pages or VA-API's video processing into their import
+    /// fail: the work it keeps on the landing's thread, which its device is done with once the
+    /// flag is set ([`Stuck`]).
+    StallInPages(Arc<AtomicBool>),
 }
 
 /// A stalled picture's work, kept on the process's list until its device is done with it, once
 /// the flag is set.
-#[cfg(unix)]
 struct Stuck(Arc<AtomicBool>);
 
-#[cfg(unix)]
 impl Unfinished for Stuck {
     fn finished(&mut self) -> bool {
         self.0.load(Ordering::SeqCst)
@@ -256,6 +257,11 @@ impl HostPicture<P> for Picture {
                 }
                 let failed = "the hardware's write ran past its deadline".into();
                 Err(to.failed_in_caches(&[to.luma], Failed::Stalled(since), failed))
+            }
+            Picture::StallInPages(done) => {
+                let runtime = StdRuntime::shared();
+                Lingering::process(&runtime).keep("a test's stalled write", Box::new(Stuck(done)));
+                Err("the hardware's write ran past its deadline".into())
             }
         }
     }
@@ -746,7 +752,6 @@ fn a_failed_landing_in_a_cache_says_it_written_before_its_signal() {
 
 /// Whether `s`'s event reaches `value` within `within` of real time, the landing's clock (the
 /// fake event's own waits are on the fake world's virtual clock), asked every 10 ms.
-#[cfg(unix)]
 fn signalled_within(s: &HostVideoSession<P>, value: u64, within: Duration) -> bool {
     let pause = Duration::from_millis(10);
     for _ in 0..=within.as_millis() / pause.as_millis() {
@@ -835,6 +840,40 @@ fn a_stalled_landing_whose_kept_work_is_not_let_go_ends_the_process() {
     for done in [&before, &elsewhere, &stuck] {
         done.store(true, Ordering::SeqCst);
     }
+}
+
+/// A picture whose landing in its output's pages ran past the hardware's deadline (a stall),
+/// with work kept that may still write them, fails, and the session signals its value only once
+/// that work is let go, its device done with it ([`hold_stalled_landing`]): the command buffer
+/// that waits for the value completes, failed, only then, and the held stall is counted. The
+/// later pictures land behind it as any, and the process lives. A death past the hold is
+/// [`hold_while_kept`]'s (`a_stalled_landing_whose_kept_work_is_not_let_go_ends_the_process`).
+#[test]
+fn a_stalled_landing_in_its_pages_is_signalled_once_its_kept_work_is_let_go() {
+    use crate::platform::counted;
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let done = Arc::new(AtomicBool::new(false));
+    let answers = vec![Ok(Some(Picture::StallInPages(Arc::clone(&done))))];
+    let s = session(&p, answers, &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let pages = buffer(&p, 16384, STORAGE_SHARED);
+    let d = || decode(&bitstream, &[], planes(&pages, &pages, 96));
+    let held = counted(STALL_HELD_CODE);
+    let stalled = s.decode(&d()).unwrap();
+    let next = s.decode(&d()).unwrap();
+    assert_eq!((stalled.value, next.value), (1, 2));
+    assert!(
+        !signalled_within(&s, 1, Duration::from_millis(500)),
+        "no signal while the work is kept"
+    );
+    assert_eq!(counted(STALL_HELD_CODE), held + 1, "the held stall");
+    done.store(true, Ordering::SeqCst);
+    assert!(signalled_within(&s, 2, Duration::from_secs(10)));
+    assert!(stalled.landed.as_deref().is_some_and(Landed::failed));
+    assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
+    assert_eq!(s.counts.lock().failed, 1);
+    assert_eq!(counted(STALL_HELD_CODE), held + 1);
 }
 
 /// A copy into the output's caches that the platform makes no blit encoder for fails the

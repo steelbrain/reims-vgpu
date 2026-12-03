@@ -5898,6 +5898,97 @@ mod tests {
         );
     }
 
+    /// Session 40 of H.264 decode on the fake's video, and buffer 6 with a texture over each of
+    /// IOSurface 0x99's two planes, 7 and 8, made on `dec`; what the video saw.
+    fn decode_setup(p: &FakePlatform, dec: &mut GraphicsDecoder<FakePlatform>) -> Arc<VideoSeen> {
+        let device = p.device();
+        let seen = Arc::new(VideoSeen::default());
+        dec.set_video(Arc::new(FakeVideo(Arc::clone(&seen), p.device())));
+        let create = video_session_create(40);
+        assert_eq!(dec.decode(&device, create.as_bytes()).unwrap(), Ok(()));
+        let buffer = RgfxBufferCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_BUFFER_CREATE,
+                size: size_of::<RgfxBufferCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 6,
+            length: 65536,
+            ..RgfxBufferCreate::default()
+        };
+        assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
+        for t in [
+            surface_plane_texture(7, 0, 10, 32, 64, 16),
+            surface_plane_texture(8, 1, 30, 32 + 64 * 16, 32, 8),
+        ] {
+            assert_eq!(dec.decode(&device, t.as_bytes()).unwrap(), Ok(()));
+        }
+        seen
+    }
+
+    /// A video encoder on session 40 with one decode into textures 7 and 8 ([`decode_setup`]).
+    fn decode_ops() -> Vec<u8> {
+        let decode = RgfxVideoOpDecodeH264 {
+            bitstream_buffer_obj_id: 2,
+            bitstream_offset: 16,
+            bitstream_size: 100,
+            luma_texture_obj_id: 7,
+            chroma_texture_obj_id: 8,
+            parameter_sets_size: 0,
+            output_rows: 16,
+        };
+        let pass = RgfxOpVideoPass { session_obj_id: 40 };
+        let mut ops = op(RGFX_OP_ENCODER_BEGIN_VIDEO, pass.as_bytes());
+        ops.extend(op(RGFX_OP_VIDEO_DECODE_H264, decode.as_bytes()));
+        ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+        ops
+    }
+
+    /// The device's reset releases the waits it would leave hanging
+    /// ([`GraphicsDecoder::release_waits_for_reset`]) by setting the events of the guest's
+    /// contexts past every value, never a video session's own: a decode's command buffer, which
+    /// waits for its session's event to reach the decode's value, waits on for the host's landing
+    /// of the picture, so the reset's settle, which waits for the command buffers committed
+    /// before it, waits for the landing too, a stalled one's hold among them (`video_host`'s
+    /// `hold_stalled_landing`), and no write of the host's lands in the output once the reset
+    /// returns. A shared event of the session's context is set past every value beside it.
+    #[test]
+    fn a_reset_s_release_leaves_a_decode_s_wait_for_its_session_s_event() {
+        let (p, mut dec) = setup();
+        let device = p.device();
+        let seen = decode_setup(&p, &mut dec);
+        let event = RgfxSharedEventCreate {
+            header: RgfxMsgHeader {
+                r#type: RGFX_CMD_SHARED_EVENT_CREATE,
+                size: size_of::<RgfxSharedEventCreate>() as u32,
+                seqno: 0,
+            },
+            obj_id: 70,
+            initial_value: 0,
+        };
+        assert_eq!(dec.decode(&device, event.as_bytes()).unwrap(), Ok(()));
+        let message = command_buffer_message(100, 1, &decode_ops());
+        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        let calls = p.call_log().calls();
+        let wait = calls
+            .iter()
+            .find(|c| c.sel == "encodeWaitForEvent:value:")
+            .unwrap();
+        assert_eq!(wait.args.get(1), Some(&Arg::U64(1)), "the decode's value");
+        let session = seen.events.lock()[0].clone_ref();
+        let within = || Duration::from_secs(30);
+        assert_eq!(dec.release_waits_for_reset(&device, &within), Ok(()));
+        let Some(ObjHandle::SharedEvent(guests)) = dec.named(70) else {
+            panic!("no shared event 70");
+        };
+        assert_eq!(guests.signaled_value(), u64::MAX, "the context's, set");
+        assert_eq!(
+            session.signaled_value(),
+            0,
+            "the session's, the landing's to set"
+        );
+    }
+
     /// A plane of a buffer over host memory in a block of the region reaches the host's video as
     /// the block's memory: the block's bytes, the buffer's place in them, and an identity that
     /// ends at the block's `BLOCK_RELEASE`, one for the block whichever decode names it.
