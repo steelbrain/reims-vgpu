@@ -249,7 +249,7 @@ pub(super) fn with_encoder<K: Kind, T>(
 ) -> T {
     let mut state = encoder.state();
     match &mut state.model {
-        Model::ComputeEncoder(m) | Model::RenderEncoder(m) => f(m),
+        Model::ComputeEncoder(m) | Model::RenderEncoder(m) | Model::BlitEncoder(m) => f(m),
         _ => f(&mut EncoderModel::default()),
     }
 }

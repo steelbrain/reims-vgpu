@@ -324,7 +324,12 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
                     Encoded::REFUSED
                 })
             }
-            BlitCmd::EndEncoding => self.blit_act(Policy::On(on), sel, vec![]),
+            BlitCmd::EndEncoding => {
+                // Ended whatever it answers, so its command buffer may make another encoder.
+                let encoded = self.blit_act(Policy::On(on), sel, vec![]);
+                super::encoders::with_encoder(self, |m| m.ended = true);
+                encoded
+            }
             BlitCmd::FillBufferPattern4 {
                 buffer,
                 range,

@@ -387,6 +387,10 @@ pub struct CommandBufferModel {
     /// skipped, as the rt platform fails its command buffer with `Internal` (1). A completion
     /// with no error of its own ends with this one, its status an error ([`complete_obj`]).
     pub failed: Option<NsErrorText>,
+    /// The encoder it made last: one of its encoders is open while that one lives and has not
+    /// ended, and the Vulkan platform then refuses its next encoder, signal and wait
+    /// (`impls::command`).
+    pub encoder: Option<Weak<FakeObj>>,
 }
 
 impl std::fmt::Debug for CommandBufferModel {
@@ -435,6 +439,8 @@ pub enum Model {
     ComputeEncoder(EncoderModel),
     /// A render encoder: as a compute encoder's.
     RenderEncoder(EncoderModel),
+    /// A blit encoder: the command buffer that made it, and whether it ended (`impls::command`).
+    BlitEncoder(EncoderModel),
     /// An `MTLEvent` or `MTLSharedEvent`: its signalled value.
     Event {
         /// The signalled value.

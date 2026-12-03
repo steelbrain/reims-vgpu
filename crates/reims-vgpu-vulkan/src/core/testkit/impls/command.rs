@@ -3,11 +3,16 @@
 //! The queue's and command buffer's ordered calls log their selector and arguments
 //! (`fake::calllog`) and consult the script (`fake::script`) before the model; `status`, `error`
 //! and `device` are free and read the model.
+//!
+//! A command buffer's encoder makes, signals and waits are refused where the Vulkan platform
+//! refuses them ([`recording_refused`]), as rt's command buffer answers `EncoderOpen` and
+//! `Committed`: an encoder answers nil, and a signal or a wait, its call still logged, does
+//! nothing.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use super::super::calllog::Arg;
-use super::super::objects::{CommandBufferModel, Fk, Model, completion_read, kind};
+use super::super::objects::{CommandBufferModel, FakeObj, Fk, Kind, Model, completion_read, kind};
 use super::super::platform::FakePlatform;
 use super::encoders::EncoderModel;
 use super::fatal;
@@ -16,6 +21,35 @@ use crate::core::platform::types::{CommandBufferStatus, NsErrorText};
 use crate::core::platform::{EventRef, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::testkit::script::Policy;
+
+/// Whether the Vulkan platform refuses what `cb` records next (an encoder, a signal, a wait): one
+/// of its encoders is open, made and not ended while it lives (`EncoderOpen`), or `cb` is
+/// committed (`Committed`). An encoder dropped unended ends, as rt's does.
+fn recording_refused(cb: &Fk<kind::CommandBuffer>) -> bool {
+    let (committed, encoder) = match &cb.state().model {
+        Model::CommandBuffer(m) => (
+            m.status.raw() >= CommandBufferStatus::COMMITTED.raw(),
+            m.encoder.as_ref().and_then(Weak::upgrade),
+        ),
+        _ => (false, None),
+    };
+    committed || encoder.is_some_and(|e| open(&e))
+}
+
+/// Whether `encoder` is open: made, and not ended.
+fn open(encoder: &FakeObj) -> bool {
+    matches!(
+        &encoder.state().model,
+        Model::BlitEncoder(m) | Model::ComputeEncoder(m) | Model::RenderEncoder(m) if !m.ended
+    )
+}
+
+/// Notes `made`, an encoder `cb` made, as its last ([`CommandBufferModel::encoder`]).
+fn note_encoder<K: Kind>(cb: &Fk<kind::CommandBuffer>, made: &Option<Fk<K>>) {
+    if let (Some(e), Model::CommandBuffer(m)) = (made, &mut cb.state().model) {
+        m.encoder = Some(Arc::downgrade(e.obj()));
+    }
+}
 
 impl CommandQueue<FakePlatform> for Fk<kind::CommandQueue> {
     fn command_buffer(
@@ -122,13 +156,19 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         Ok(())
     }
 
+    /// Nil where the Vulkan platform refuses it ([`recording_refused`]).
     fn blit_encoder(
         &self,
         on: OnFault,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::BlitEncoder>> {
-        self.make(Policy::On(on), "blitCommandEncoder", vec![], |w| {
-            Some(w.new_obj::<kind::BlitEncoder>(Model::None))
-        })
+        let refused = recording_refused(self);
+        let made_by = self.obj().id();
+        let made = self.make(Policy::On(on), "blitCommandEncoder", vec![], |w| {
+            let model = Model::BlitEncoder(EncoderModel::made_by(made_by));
+            (!refused).then(|| w.new_obj::<kind::BlitEncoder>(model))
+        })?;
+        note_encoder(self, &made);
+        Ok(made)
     }
 
     /// Its submission handlers, and those of the buffers the world takes at this commit
@@ -144,15 +184,19 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         Ok(())
     }
 
+    /// Nil where the Vulkan platform refuses it ([`recording_refused`]).
     fn compute_encoder(
         &self,
         on: OnFault,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::ComputeEncoder>> {
+        let refused = recording_refused(self);
         let made_by = self.obj().id();
-        self.make(Policy::On(on), "computeCommandEncoder", vec![], |w| {
+        let made = self.make(Policy::On(on), "computeCommandEncoder", vec![], |w| {
             let model = Model::ComputeEncoder(EncoderModel::made_by(made_by));
-            Some(w.new_obj::<kind::ComputeEncoder>(model))
-        })
+            (!refused).then(|| w.new_obj::<kind::ComputeEncoder>(model))
+        })?;
+        note_encoder(self, &made);
+        Ok(made)
     }
 
     fn device(&self) -> Option<<FakePlatform as Platform>::Device> {
@@ -267,6 +311,7 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         }
     }
 
+    /// Signals nothing where the Vulkan platform refuses it ([`recording_refused`]).
     fn encode_signal(
         &self,
         event: Option<EventRef<'_, FakePlatform>>,
@@ -276,11 +321,15 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
             EventRef::Event(x) => x.erase(),
             EventRef::Shared(x) => x.erase(),
         });
+        let refused = recording_refused(self);
         self.act(
             Policy::Caught,
             "encodeSignalEvent:value:",
             vec![Arg::Obj(event.map(|e| e.id())), Arg::U64(value)],
         )?;
+        if refused {
+            return Ok(());
+        }
         if let (Some(ev), Model::CommandBuffer(m)) = (ev, &mut self.state().model) {
             m.signal_on_complete.push((ev, value));
         }
@@ -306,6 +355,8 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         Ok(())
     }
 
+    /// Logged; the fake waits for nothing, whether or not the Vulkan platform refuses it
+    /// ([`recording_refused`]).
     fn encode_wait(
         &self,
         event: Option<EventRef<'_, FakePlatform>>,
@@ -325,18 +376,25 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         }
     }
 
+    /// Nil where the Vulkan platform refuses it ([`recording_refused`]).
     fn render_encoder(
         &self,
         on: OnFault,
         render_pass_descriptor: &<FakePlatform as Platform>::RenderPassDescriptor,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::RenderEncoder>> {
         let model = EncoderModel::for_render_pass(self.obj().id(), render_pass_descriptor);
-        self.make(
+        let refused = recording_refused(self);
+        let made = self.make(
             Policy::On(on),
             "renderCommandEncoderWithDescriptor:",
             vec![Arg::obj(render_pass_descriptor)],
-            |w| Some(w.new_obj::<kind::RenderEncoder>(Model::RenderEncoder(model))),
-        )
+            |w| {
+                let model = Model::RenderEncoder(model);
+                (!refused).then(|| w.new_obj::<kind::RenderEncoder>(model))
+            },
+        )?;
+        note_encoder(self, &made);
+        Ok(made)
     }
 
     fn set_protection_options(&self, on: OnFault, options: u64) -> RaiseResult<()> {
@@ -366,20 +424,25 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         Ok(())
     }
 
-    /// A new encoder, with the value in the log.
+    /// A new encoder, with the value in the log; nil where the Vulkan platform refuses it
+    /// ([`recording_refused`]).
     fn compute_encoder_for_pass(
         &self,
         desc: &crate::core::platform::values::ComputePassDesc,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::ComputeEncoder>> {
         let made_by = self.obj().id();
-        self.make(
+        let refused = recording_refused(self);
+        let made = self.make(
             Policy::Caught,
             "computeCommandEncoderWithDescriptor:",
             vec![Arg::val(desc)],
             |w| {
                 let model = EncoderModel::for_pass(made_by, desc)?;
-                Some(w.new_obj::<kind::ComputeEncoder>(Model::ComputeEncoder(model)))
+                let model = Model::ComputeEncoder(model);
+                (!refused).then(|| w.new_obj::<kind::ComputeEncoder>(model))
             },
-        )
+        )?;
+        note_encoder(self, &made);
+        Ok(made)
     }
 }

@@ -791,6 +791,81 @@ mod tests {
         assert!(icb.compute_command(1).unwrap().is_some());
     }
 
+    /// The Vulkan platform makes no encoder of a command buffer, and records no signal or wait
+    /// of it, while an encoder of it is open or once it is committed: each such make answers nil
+    /// and the signal signals nothing, their calls still sent. An encoder ended, or dropped
+    /// unended, is closed, and the next is made
+    #[test]
+    fn an_encoder_or_signal_with_an_encoder_open_or_after_commit_is_refused() {
+        use crate::core::platform::EventRef;
+        use crate::core::platform::blit::{BlitCmd, BlitEncoder};
+        use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
+        use crate::core::platform::descriptor::RenderPassDescriptor;
+        use crate::core::platform::values::{ComputePassDesc, PassSet};
+        const SIGNAL: &str = "encodeSignalEvent:value:";
+        let p = FakePlatform::new();
+        let d = p.device();
+        let q = d.new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let (refused, signalled) = (d.new_shared_event().unwrap(), d.new_shared_event().unwrap());
+        let pass = p.new_render_pass_descriptor();
+        pass.set_pass(&PassSet {
+            render_target_width: Some(8),
+            render_target_height: Some(8),
+            default_raster_sample_count: Some(1),
+            ..PassSet::default()
+        });
+        let compute_pass = ComputePassDesc::default();
+        let blit = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
+        assert!(cb.blit_encoder(OnFault::Die).unwrap().is_none());
+        assert!(cb.compute_encoder(OnFault::Die).unwrap().is_none());
+        assert!(cb.render_encoder(OnFault::Die, &pass).unwrap().is_none());
+        assert!(
+            cb.compute_encoder_for_pass(&compute_pass)
+                .unwrap()
+                .is_none()
+        );
+        cb.encode_signal(Some(EventRef::Shared(&refused)), 1)
+            .unwrap();
+        cb.encode_wait(Some(EventRef::Shared(&refused)), 1).unwrap();
+        blit.encode(OnFault::Die, BlitCmd::EndEncoding)
+            .unwrap()
+            .go_on();
+        let compute = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
+        assert!(cb.render_encoder(OnFault::Die, &pass).unwrap().is_none());
+        drop(compute);
+        let render = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
+        assert!(cb.compute_encoder(OnFault::Die).unwrap().is_none());
+        drop(render);
+        let compute = cb.compute_encoder_for_pass(&compute_pass).unwrap().unwrap();
+        compute
+            .encode(OnFault::Die, ComputeCmd::EndEncoding)
+            .unwrap()
+            .go_on();
+        cb.encode_signal(Some(EventRef::Shared(&signalled)), 1)
+            .unwrap();
+        cb.commit(OnFault::Die).unwrap();
+        assert!(
+            cb.blit_encoder(OnFault::Die).unwrap().is_none(),
+            "committed"
+        );
+        cb.encode_signal(Some(EventRef::Shared(&refused)), 2)
+            .unwrap();
+        let log = p.call_log();
+        assert_eq!(log.count(SIGNAL), 3, "every signal sent");
+        assert_eq!(log.count("encodeWaitForEvent:value:"), 1, "the wait sent");
+        assert_eq!(
+            log.count("blitCommandEncoder"),
+            3,
+            "every blit encoder's make sent"
+        );
+        p.world().complete_all(CompleteOn::Caller);
+        assert_eq!(
+            (refused.signaled_value(), signalled.signaled_value()),
+            (0, 1)
+        );
+    }
+
     /// A texture placed in a heap is made where the Vulkan platform places one: at a multiple of
     /// the fake's alignment, 16 KiB, with all its bytes inside the heap. One off the alignment,
     /// past the heap's end, at an offset past it or whose end overflows is nil, as the platform
