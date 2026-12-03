@@ -6515,7 +6515,8 @@ mod tests {
 
     /// A surface whose CPU generation a read-write lock moved takes no shape in place until a
     /// use carrying `RGFX_SURFACE_USE_REFILL` at that generation shows the lock's unlock came,
-    /// counted by why; a later new shape then lies in place (`shapes`, "In place")
+    /// counted by why: the begin of that use moves the shape so refused in place, and a later new
+    /// shape lies in place at its make (`shapes`, "In place")
     #[test]
     fn an_unsettled_surface_takes_no_shape_in_place_until_its_unlock_shows() {
         use super::super::surface_cache::CPU_GEN_OFFSET;
@@ -6536,9 +6537,11 @@ mod tests {
 
         use_flagged(&mut r, 1, 0x100, &[(BLOCK, 2, RGFX_SURFACE_USE_REFILL)]);
         complete_staged(&r);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "moved at the unlock's begin");
         writable_at(&mut r, 26, 2048);
-        assert_eq!(*made.lock(), [(0x2, 2048, 128)]);
-        assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
+        assert_eq!(*made.lock(), [(0x2, 0, 128), (0x2, 2048, 128)]);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.moved_in_place, shapes.in_place), (1, 1));
     }
 
     /// A guest that makes a texture over a surface and then locks the surface, writes it and
@@ -7443,45 +7446,213 @@ mod tests {
         assert_eq!(hold_word(&r), 0, "lowered");
     }
 
-    /// A guest's write to the pages after the download that lets a shape move in place, under a
-    /// read-write lock that moves the surface's CPU generation, holds the move: the begin whose
-    /// use carries `RGFX_SURFACE_USE_REFILL` at the new generation fills the shape's own image
-    /// from the pages, with the newer bytes, and moves nothing; the next begin moves it, its
-    /// image in place over the pages that hold those bytes, with no copy (`shapes`, "In place")
-    #[test]
-    fn a_guest_write_after_the_download_holds_the_move_until_its_unlock_shows() {
+    /// A read-write CPU lock of [`BLOCK`]'s surface, as the kext takes one: the surface's CPU
+    /// generation moved to `generation` in the block's header.
+    fn lock_at(r: &Rig, generation: u64) {
         use super::super::surface_cache::CPU_GEN_OFFSET;
+        let at = BLOCK + CPU_GEN_OFFSET;
+        assert!(r.dec.region.write(at, &generation.to_le_bytes()));
+    }
+
+    /// A guest's write to the pages after the download that lets a shape move in place, under a
+    /// read-write lock that moves the surface's CPU generation, holds the move until a use shows
+    /// its unlock: the begin of a use at the new generation without `RGFX_SURFACE_USE_REFILL`,
+    /// the lock maybe held still, moves nothing and fills the shape's own image from the pages,
+    /// with the newer bytes. The begin of the use that carries the flag at that generation
+    /// settles it and moves the shape there, its image in place over the pages that hold those
+    /// bytes, with no copy and no fill of it (`shapes`, "In place")
+    #[test]
+    fn a_guest_write_after_the_download_moves_the_shape_at_the_begin_that_shows_its_unlock() {
         use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;
         let mut r = shaped_staged_deferred();
         let made = in_place(&r, |_| None);
         let page = r.page;
         let own = written_before_its_pages(&mut r);
+        lock_at(&r, 1);
         ram_bytes(&r, 1, 2 * page, Some(0x22));
-        assert!(
-            r.dec
-                .region
-                .write(BLOCK + CPU_GEN_OFFSET, &1u64.to_le_bytes())
-        );
 
         let mark = r.p.call_log().mark();
-        use_flagged(&mut r, 1, 0x101, &[(BLOCK, 1, RGFX_SURFACE_USE_REFILL)]);
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 1, false)]);
         complete_staged(&r);
         let calls = r.p.call_log().since(mark);
-        assert!(made.lock().is_empty(), "no move at the unlock's begin");
+        assert!(made.lock().is_empty(), "no move before the unlock shows");
         assert!(retargets(&calls).is_empty());
         let filled: Vec<u64> = fills(&calls).into_iter().map(|(_, _, to)| to).collect();
         assert!(filled.contains(&own), "the newer bytes filled: {filled:?}");
         assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 0);
 
         let mark = r.p.call_log().mark();
-        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 1, false)]);
+        use_flagged(&mut r, 1, 0x102, &[(BLOCK, 1, RGFX_SURFACE_USE_REFILL)]);
         complete_staged(&r);
         let calls = r.p.call_log().since(mark);
-        assert_eq!(*made.lock(), [(0x2, 0, 128)]);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "moved at the unlock's begin");
         assert_eq!(retargets(&calls).len(), 1);
         assert!(texture_copies(&calls).is_empty(), "no copy");
         assert!(fills(&calls).is_empty(), "no fill");
         assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+    }
+
+    /// A begin moves nothing of a block whose header holds a CPU generation other than its use's,
+    /// though the use shows the unlock of the lock that moved its own: a read-write lock taken
+    /// since, which the guest may hold still, writing the pages. The begin of the use that shows
+    /// that lock's unlock, at the header's generation, moves the shape (`shapes`, "In place")
+    #[test]
+    fn a_lock_retaken_since_the_unlock_a_use_shows_holds_the_move_at_its_begin() {
+        use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;
+        let mut r = shaped_staged_deferred();
+        let made = in_place(&r, |_| None);
+        let page = r.page;
+        written_before_its_pages(&mut r);
+        lock_at(&r, 1);
+        ram_bytes(&r, 1, 2 * page, Some(0x22));
+        lock_at(&r, 2);
+
+        for cb in [0x101, 0x102] {
+            let mark = r.p.call_log().mark();
+            use_flagged(&mut r, 1, cb, &[(BLOCK, 1, RGFX_SURFACE_USE_REFILL)]);
+            complete_staged(&r);
+            let calls = r.p.call_log().since(mark);
+            assert!(made.lock().is_empty(), "no move while a lock may be held");
+            assert!(retargets(&calls).is_empty());
+        }
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 0);
+
+        let mark = r.p.call_log().mark();
+        use_flagged(&mut r, 1, 0x103, &[(BLOCK, 2, RGFX_SURFACE_USE_REFILL)]);
+        complete_staged(&r);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "moved once its unlock shows");
+        assert_eq!(retargets(&calls).len(), 1);
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+    }
+
+    /// A surface the guest lends the host's video each frame, as its kext lends one: a
+    /// read-write lock and its unlock, which move the generation with no write of the CPU's, the
+    /// next use showing the unlock, then the guest's GPU write and the next lend's download. The
+    /// shape made before the pages moves in place at the first such use's begin, and no later
+    /// download copies anything out of the cache or counts a straight download (where the
+    /// moves waited for a begin after the unlock's, every lend's lock moved the generation first,
+    /// and a block downloaded every frame: 458 times in m3-max-85387)
+    #[test]
+    fn a_surface_lent_each_frame_moves_in_place_at_the_first_use_that_shows_a_lend_s_unlock() {
+        use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;
+        let mut r = shaped_staged_deferred();
+        let made = in_place(&r, |_| None);
+        let cache = cache_id(&r);
+        let code = "rt-shape-downloads-refused-no-pages";
+        written_before_its_pages(&mut r);
+        let (was, downloaded) = (counted(code), r.dec.caches().counts().shapes.downloaded);
+        for frame in 1..=3u64 {
+            lock_at(&r, frame);
+            use_flagged(
+                &mut r,
+                1,
+                0x100 + 2 * frame,
+                &[(BLOCK, frame, RGFX_SURFACE_USE_REFILL)],
+            );
+            complete_staged(&r);
+            assert_eq!(
+                made.lock().len(),
+                1,
+                "frame {frame}: moved at frame 1's use, once"
+            );
+            shader_writes(&mut r, 0x101 + 2 * frame, 25);
+            complete_staged(&r);
+            let mark = r.p.call_log().mark();
+            let done = download(&r, BLOCK);
+            complete_staged(&r);
+            let calls = r.p.call_log().since(mark);
+            assert!(done.load(Ordering::SeqCst), "frame {frame}: answered");
+            assert!(
+                written_back(&calls).is_empty(),
+                "frame {frame}: no write-back"
+            );
+            assert!(
+                copies_out(&calls, cache).is_empty(),
+                "frame {frame}: no copy out"
+            );
+        }
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(shapes.moved_in_place, 1);
+        assert_eq!((shapes.in_place_writes, shapes.downloaded), (3, downloaded));
+        assert_eq!(counted(code) - was, 0, "no straight download");
+    }
+
+    /// The bytes of the in-place image `image`'s texels, `length` of them from its first: its
+    /// buffer's from its offset, the pages' import ([`in_place`]); written with `with` first, as a
+    /// GPU write through the image puts them, where given.
+    fn image_bytes(r: &Rig, image: u64, length: usize, with: Option<u8>) -> Vec<u8> {
+        use reims_vgpu_vulkan::core::num::ToUsize as _;
+        use reims_vgpu_vulkan::core::platform::ObjId;
+        use reims_vgpu_vulkan::core::testkit::objects::{TextureLies, TextureModel, kind};
+        let texture = (r.p.world().find(ObjId(image)))
+            .and_then(|o| o.cast::<kind::Texture>())
+            .expect("a live image");
+        let (parent, lies) = texture
+            .with_model(|m: &TextureModel| (m.parent.as_ref().map(|p| p.clone_ref()), m.lies));
+        let Some(TextureLies::OverBuffer { offset, .. }) = lies else {
+            panic!("an image in place over a buffer: {lies:?}");
+        };
+        let buffer = (parent.and_then(|p| p.cast::<kind::Buffer>())).expect("over a buffer");
+        let (contents, size) = (buffer.contents(), buffer.length());
+        assert!(
+            offset.to_usize() + length <= size.to_usize(),
+            "within its buffer"
+        );
+        // SAFETY: `length` bytes of the live buffer's from `offset`, within it, which no work of
+        // the test's uses now.
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(contents.as_ptr::<u8>().add(offset.to_usize()), length)
+        };
+        if let Some(value) = with {
+            bytes.fill(value);
+        }
+        bytes.to_vec()
+    }
+
+    /// What a guest writes on the CPU under a lend's read-write lock, and unlocks, is what the
+    /// shape's image reads once the begin of the use that shows the unlock moves it in place: the
+    /// image lies over the pages that hold those bytes. A GPU write through the image after the
+    /// move is in the pages, so the download that follows copies nothing, and the guest reads the
+    /// GPU's bytes there (`shapes`, "In place")
+    #[test]
+    fn a_cpu_write_under_a_lend_is_what_the_moved_image_reads_and_a_gpu_write_is_in_the_pages() {
+        use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;
+        let mut r = shaped_staged_deferred();
+        in_place(&r, |_| None);
+        let cache = cache_id(&r);
+        written_before_its_pages(&mut r);
+        lock_at(&r, 1);
+        let wrote = ram_bytes(&r, 1, 1024, Some(0x5c));
+
+        let mark = r.p.call_log().mark();
+        use_flagged(&mut r, 1, 0x101, &[(BLOCK, 1, RGFX_SURFACE_USE_REFILL)]);
+        complete_staged(&r);
+        let moved = retargets(&r.p.call_log().since(mark));
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        let image = moved[0].1;
+        // The fake's view of the pages takes the guest's RAM, and gives it its own writes, at
+        // each sync of its memory, as a mapping of the same pages does at once.
+        r.p.fake_vm().sync();
+        assert_eq!(image_bytes(&r, image, 1024, None), wrote, "the CPU's bytes");
+
+        shader_writes(&mut r, 0x102, 25);
+        complete_staged(&r);
+        image_bytes(&r, image, 1024, Some(0xa7));
+        r.p.fake_vm().sync();
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        complete_staged(&r);
+        let calls = r.p.call_log().since(mark);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        assert!(written_back(&calls).is_empty(), "no write-back");
+        assert!(copies_out(&calls, cache).is_empty(), "no copy out");
+        let pages = ram_bytes(&r, 1, 1024, None);
+        assert!(
+            pages.iter().all(|&b| b == 0xa7),
+            "the GPU's bytes: {:x?}",
+            &pages[..8]
+        );
     }
 
     /// A move in place the platform refuses leaves the shape on its own image for good, counted

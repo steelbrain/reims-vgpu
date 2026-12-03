@@ -237,11 +237,15 @@
 //! views made that image's with no copy, and its own image
 //! held as a promoted plain image is, counted ([`MOVED_IN_PLACE`]). A guest's write to the pages
 //! after the shape's last copy moves the generation, which stays unsettled until a use carrying
-//! `RGFX_SURFACE_USE_REFILL` shows its unlock, whose fill takes the newer bytes first; a GPU's
-//! write marks it dirty until a copy out takes it. A move the platform refuses leaves the shape on
-//! its own image for good, counted by why ([`MOVED_IN_PLACE_REFUSED`]), as does a refused
-//! retarget of its views (`retarget`). The move's image is made so that Metal views it as each of
-//! the shape's textures, whose formats are kept with their usages ([`ShapeTable::formats`]): Metal
+//! `RGFX_SURFACE_USE_REFILL` shows its unlock: that use's begin settles it before its moves, so
+//! the shape moves there, its image in place over the pages that hold the write, with no fill. A
+//! begin moves nothing of a block whose header holds a generation other than its use's: a
+//! read-write lock taken since moved it, and the guest may hold it still, writing the pages. A
+//! GPU's write marks the shape dirty until a copy out takes it. A move the platform refuses
+//! leaves the shape on its own image for good, counted by why ([`MOVED_IN_PLACE_REFUSED`]), as
+//! does a refused retarget of its views (`retarget`). The move's image is made so that Metal
+//! views it as each of the shape's textures, whose formats are kept with their usages
+//! ([`ShapeTable::formats`]): Metal
 //! views an image whose usage is neither Unknown nor holds `PixelFormatView` in its own format and
 //! its sRGB sibling alone, and one that does in the colour formats of its texel's size, so the
 //! image takes `PixelFormatView` beside the textures' usages where one is in another such format,

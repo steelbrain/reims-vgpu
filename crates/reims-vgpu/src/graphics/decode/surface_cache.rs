@@ -10282,16 +10282,23 @@ impl<P: Platform> Caches<P> {
     /// `PixelFormatView` added for one in another colour format of the texel's size; a shape
     /// Metal views no image of its format as each of is not moved, as `retarget`, with nothing
     /// asked of the platform ([`SurfaceCaches::move_usage`]). None while the process records
-    /// (`reims_vgpu_vulkan::recorder`), whose stream holds no retarget; at most
+    /// (`reims_vgpu_vulkan::recorder`), whose stream holds no retarget; none where the block's
+    /// header holds a CPU generation other than `u`'s ([`cpu_generation`]): a read-write lock
+    /// taken since moved it, which the guest may hold still, writing the pages, so the shape
+    /// moves at a later begin whose use names the generation the header holds; at most
     /// [`shapes::MOVES_A_BEGIN`] a block a begin.
     fn move_in_place(&self, state: &mut Locked<'_, P>, device: &P::Device, u: &RgfxOpSurfaceUse) {
-        let Some(maker) = self.in_place_maker.get() else {
+        let (Some(maker), Some(region)) = (self.in_place_maker.get(), self.hold_region.get())
+        else {
             return;
         };
         if reims_vgpu_vulkan::recorder::on() {
             return;
         }
         let block = u.block_offset;
+        if cpu_generation(region, block) != Some(u.cpu_gen) {
+            return;
+        }
         for _ in 0..shapes::MOVES_A_BEGIN {
             let Some(moving) = state.movable(block, u.cpu_gen) else {
                 return;
@@ -11210,7 +11217,13 @@ impl<P: Platform> Caches<P> {
             }
         }
         // The shapes its uses' caches made before they could lie in place over their pages move
-        // there where they now may, the caches idle ([`shapes`]' "In place").
+        // there where they now may, the caches idle ([`shapes`]' "In place"): first each use that
+        // shows the unlock of the read-write lock that moved its surface's generation settles it,
+        // so a shape moves at the begin of the use that shows the guest's last write done, its
+        // image in place over the pages that hold that write.
+        for u in uses {
+            state.settle(u.block_offset, u);
+        }
         for u in uses {
             self.move_in_place(&mut state, device, u);
         }
