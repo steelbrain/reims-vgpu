@@ -84,11 +84,14 @@ filter = '''
 '''
 test-group = "@global"
 
+# The tests that make an rt device: the Vulkan crate's but core's, reims-vgpu's named on_vulkan or
+# on_rt_, and the C API's. Each of them failed, and no other test did, in a run on Linux with no
+# Vulkan driver (homelab-um870, 2026-12-03, potluck job m3-max-85816).
 [[profile.nvidia.overrides]]
 platform = 'cfg(target_os = "linux")'
 filter = '''
     (package(reims-vgpu-vulkan) & !(binary_id(reims-vgpu-vulkan) & test(/^core::/)))
-  | (package(reims-vgpu) & test(/on_vulkan/))
+  | (package(reims-vgpu) & (test(/on_vulkan/) | test(/(^|::)on_rt_/)))
   | package(reims-vgpu-c)
 '''
 test-group = "vulkan-devices"
