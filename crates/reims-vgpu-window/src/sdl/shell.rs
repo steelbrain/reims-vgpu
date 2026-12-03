@@ -37,10 +37,11 @@
 //! rect ([`mouse_rect`]), set again whenever the layout changes, and frees it when capture ends.
 //! SDL keeps the rect on Wayland with the compositor's pointer constraints, on X11 with XFixes
 //! pointer barriers, and on macOS with the window's `mouseConfinementRect`, each only while the
-//! window has the keyboard (read from SDL 3.4.18's code). Where SDL has no mouse rect (an X11
-//! build without XFixes), its mouse grab holds the pointer in the whole window. The window's OS
-//! decides whether it may be resized while captured ([`os::hold_size`]), asked at each change of
-//! capture and as the window leaves full screen.
+//! window has the keyboard (read from SDL 3.4.18's code). On X11 SDL's mouse grab holds the
+//! pointer in the whole window too, as XWayland holds no pointer at the barriers ([`grabs`]);
+//! where SDL has no mouse rect (an X11 build without XFixes), the grab alone holds it. The
+//! window's OS decides whether it may be resized while captured ([`os::hold_size`]), asked at each
+//! change of capture and as the window leaves full screen.
 //!
 //! **The end.** At the display's end the window lets its input go, and the keyboard's grab, the
 //! pointer's hold and the size's hold with it ([`ended`]), and hides; SDL's window is
@@ -460,7 +461,8 @@ impl Shell {
     }
 
     /// Holds the pointer over the image while captured, and frees it when not (the module doc):
-    /// SDL's mouse rect, else its mouse grab of the whole window where SDL refuses the rect.
+    /// SDL's mouse rect, and its mouse grab of the whole window on X11 or where SDL refuses the
+    /// rect ([`grabs`]).
     fn confine_pointer(&self) {
         let rect = self
             .input
@@ -469,8 +471,8 @@ impl Shell {
         let rect_ptr = rect.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
         // SAFETY: the window is SDL's, on this thread; SDL copies the rect.
         let ruled = unsafe { SDL_SetWindowMouseRect(self.sdl, rect_ptr) };
-        let grab = rect.is_some() && !ruled;
-        if grab {
+        let grab = grabs(rect.is_some(), ruled, driver_is_x11());
+        if rect.is_some() && !ruled {
             refused(
                 "no mouse rect, so the pointer is held in the whole window",
                 self.window.title(),
@@ -587,6 +589,29 @@ fn cursor_step(has_pointer: bool, over_image: bool, hidden: bool) -> CursorStep 
         (true, true, true) => CursorStep::Hide,
         (true, true, false) => CursorStep::Guest,
         (true, false, _) => CursorStep::Arrow,
+    }
+}
+
+/// Whether SDL's mouse grab holds the captured pointer in the whole window, beside its mouse rect:
+/// where there is a hold (`held`) and SDL refused the rect (`ruled` false), or where SDL's driver
+/// is X11 (`x11`), whose rect is XFixes pointer barriers, which XWayland holds no pointer at;
+/// SDL's grab on X11 is `XGrabPointer` confined to the window (read from SDL 3.4.18's code),
+/// which XWayland makes the compositor's pointer confinement. Measured on homelab-um790 (KWin
+/// 6.8.3, Xwayland 24.1.15, 12-03): captured, with the barriers alone, a relative mouse went on
+/// past the window's edges to the screen's (its top left corner opening KWin's overview, which
+/// took the keyboard), and an absolute device to any point of the screen; an X client's grab
+/// confined to its window held both inside it, the absolute device's position clamped to the
+/// window's edge.
+fn grabs(held: bool, ruled: bool, x11: bool) -> bool {
+    held && (!ruled || x11)
+}
+
+/// Whether SDL's video runs on its X11 driver (on Linux, XWayland's under a Wayland compositor).
+fn driver_is_x11() -> bool {
+    // SAFETY: SDL's video runs; the driver's name is a string SDL keeps, or null.
+    unsafe {
+        let name = SDL_GetCurrentVideoDriver();
+        !name.is_null() && std::ffi::CStr::from_ptr(name) == c"x11"
     }
 }
 
@@ -827,6 +852,27 @@ mod tests {
         assert_eq!(held(80.5, 0.0, 959.0, 600.25), (80, 0, 960, 601));
         assert_eq!(held(0.0, 0.0, 1920.0, 1200.0), (0, 0, 1920, 1200));
         assert_eq!(held(10.4, 20.6, 0.2, 0.2), (10, 20, 1, 1));
+    }
+
+    /// On X11 the captured pointer is held by SDL's grab of the window as well as by its mouse
+    /// rect, whose pointer barriers neither XWayland's compositor nor an absolute device keeps;
+    /// elsewhere by the rect alone, and by the grab where SDL refuses the rect; nothing holds a
+    /// pointer that is not captured
+    #[test]
+    fn on_x11_the_captured_pointer_is_held_by_the_grab_too() {
+        assert!(grabs(true, true, true), "X11, the rect kept");
+        assert!(grabs(true, false, true), "X11, no rect");
+        assert!(
+            !grabs(true, true, false),
+            "Wayland or Windows, the rect kept"
+        );
+        assert!(grabs(true, false, false), "the rect refused");
+        for (ruled, x11) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(
+                !grabs(false, ruled, x11),
+                "not captured: ruled {ruled}, X11 {x11}"
+            );
+        }
     }
 
     /// A close's steps, recorded, over a capture that letting go ends or not.
