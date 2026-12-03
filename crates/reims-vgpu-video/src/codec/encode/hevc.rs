@@ -566,6 +566,114 @@ fn record_fields(sps: &[u8]) -> Result<([u8; 12], u32, u32, u32), crate::codec::
     Ok((ptl, chroma_format_idc, luma_depth, chroma_depth))
 }
 
+/// The SPS's conformance window and where its syntax lies in the RBSP.
+struct Window {
+    begin: usize,
+    end: usize,
+    coded: (u32, u32),
+    units: (u32, u32),
+    visible: (u32, u32, u32, u32),
+}
+
+fn window(sps: &[u8]) -> Option<Window> {
+    let mut r = BitReader::new(sps);
+    r.skip(20).ok()?; // NAL header and sps_video_parameter_set_id.
+    if r.bits(3).ok()? != 0 {
+        return None; // As record_fields: the encoders write one temporal layer.
+    }
+    r.skip(97).ok()?; // nesting flag and general_profile_tier_level.
+    r.ue().ok()?; // sps_seq_parameter_set_id.
+    let chroma = r.ue_max(3, "chroma_format_idc").ok()?;
+    let separate = chroma == 3 && r.bit().ok()?;
+    let units = match (chroma, separate) {
+        (1, false) => (2, 2),
+        (2, false) => (2, 1),
+        _ => (1, 1),
+    };
+    let coded = (r.ue().ok()?, r.ue().ok()?);
+    let begin = r.position();
+    let mut crop = [0u32; 4];
+    if r.bit().ok()? {
+        for value in &mut crop {
+            *value = r.ue().ok()?;
+        }
+    }
+    let end = r.position();
+    let [left, right, top, bottom] = crop;
+    let (x, y) = (left.checked_mul(units.0)?, top.checked_mul(units.1)?);
+    let width = coded
+        .0
+        .checked_sub(x.checked_add(right.checked_mul(units.0)?)?)?;
+    let height = coded
+        .1
+        .checked_sub(y.checked_add(bottom.checked_mul(units.1)?)?)?;
+    (width > 0 && height > 0).then_some(Window {
+        begin,
+        end,
+        coded,
+        units,
+        visible: (x, y, width, height),
+    })
+}
+
+/// The visible rectangle of a record's initial SPS, in luma samples.
+pub(crate) fn display_window(sps: &[u8]) -> Option<(u32, u32, u32, u32)> {
+    window(sps).map(|w| w.visible)
+}
+
+/// Preserve the requested visible rectangle when hardware replaces the SPS.
+/// Only the conformance-window bits change; the hardware's coding tools,
+/// reference sets, VUI and NAL header stay byte-for-byte as RBSP syntax.
+pub(crate) fn with_display_window(sps: &[u8], visible: (u32, u32, u32, u32)) -> Option<Vec<u8>> {
+    let old = window(sps)?;
+    if old.visible == visible {
+        return Some(sps.to_vec());
+    }
+    let (x, y, width, height) = visible;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let right = old.coded.0.checked_sub(x.checked_add(width)?)?;
+    let bottom = old.coded.1.checked_sub(y.checked_add(height)?)?;
+    let margins = [x, right, y, bottom];
+    let divisors = [old.units.0, old.units.0, old.units.1, old.units.1];
+    if margins
+        .iter()
+        .zip(divisors)
+        .any(|(n, d)| !n.is_multiple_of(d))
+    {
+        return None;
+    }
+    let rbsp: Vec<u8> = crate::codec::h264::bits::Unescape::new(sps).collect();
+    let last = rbsp.iter().rposition(|b| *b != 0)?;
+    let tail_bits = 8usize.checked_sub(usize::try_from(rbsp.get(last)?.trailing_zeros()).ok()?)?;
+    let stop = last.checked_mul(8)?.checked_add(tail_bits)?;
+    if old.end > stop {
+        return None;
+    }
+    let copy = |writer: &mut BitWriter, bits: std::ops::Range<usize>| -> Option<()> {
+        for at in bits {
+            writer.bit(rbsp.get(at / 8)? & (0x80 >> (at % 8)) != 0);
+        }
+        Some(())
+    };
+    let mut w = BitWriter::new();
+    copy(&mut w, 16..old.begin)?;
+    let cropped = margins.iter().any(|n| *n != 0);
+    w.flag(cropped);
+    if cropped {
+        for (n, d) in margins.into_iter().zip(divisors) {
+            w.ue(n.checked_div(d)?);
+        }
+    }
+    // Keep the original stop bit, then align it at its new position.
+    copy(&mut w, old.end..stop)?;
+    while !w.byte_aligned() {
+        w.bit(false);
+    }
+    Some(nal::escape(sps.get(..2)?, &w.into_bytes()))
+}
+
 /// One row of Tables A.8 and A.9, Main tier.
 struct Level {
     level_idc: u8,
