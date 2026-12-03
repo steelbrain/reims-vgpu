@@ -85,9 +85,9 @@ pub enum Unbuilt {
     /// (`newRenderPipelineStateWithMeshDescriptor:options:reflection:error:`): rt has none. Each
     /// answers nil and an `NSError`.
     MeshPipeline,
-    /// Render commands rt has no form of: indexed patch draws, mesh draws, tile dispatches,
-    /// resolve textures, the private settings of other than Metal's default rt has none of, and a
-    /// line width other than 1, at which rt draws no line (`super::render`). Each encodes nothing.
+    /// Render commands rt has no form of: mesh draws, tile dispatches, resolve textures, the
+    /// private settings of other than Metal's default rt has none of, and a line width other than
+    /// 1, at which rt draws no line (`super::render`). Each encodes nothing.
     RenderCommand,
     /// Compute commands rt has no form of: an indirect `dispatchThreads`
     /// (`dispatchThreadsWithIndirectBuffer:indirectBufferOffset:`). It encodes nothing.
@@ -185,7 +185,7 @@ impl Unbuilt {
             Unbuilt::SharedTexture => "a shared texture",
             Unbuilt::Heap => "a sparse heap",
             Unbuilt::MeshPipeline => "a mesh render pipeline state",
-            Unbuilt::RenderCommand => "an indexed patch, mesh or tile draw, resolve or GL setting",
+            Unbuilt::RenderCommand => "a mesh or tile draw, resolve or GL setting",
             Unbuilt::ComputeCommand => "an indirect dispatchThreads",
             Unbuilt::Predication => "command predication",
             Unbuilt::Protection => "a command buffer's protection options",
