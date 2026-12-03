@@ -280,6 +280,28 @@ pub(crate) const ORDER_CASE: &str = "rt-shape-order-case";
 pub(crate) const ORDER_COPIES: &str = "rt-shape-order-copies";
 pub(crate) const ORDER_COPY_BYTES: &str = "rt-shape-order-copy-bytes";
 
+/// The counts' codes of every GPU copy between a cache's buffer and its shapes, and the bytes
+/// each moved (its texels, without the rows' padding), in the process's counts line, so that one
+/// read of the line, at one moment, gives every such copy of a run: a shape's fill from the
+/// buffer, of a new shape or one owing it, or of shapes that take a write made through a texture
+/// over the buffer ([`fill_after`]); a dirty shape's write-back into the buffer (rule 3,
+/// [`ShapeTable::written_back`], counted as its command buffer is committed); rule 1's copy of a
+/// written shape into the buffer, of its texels the plane's other shapes overlap, or of its whole
+/// extent while a texture over the buffer lives ([`copy_overlaps`]); and rule 1's copy from the
+/// buffer into each other shape ([`copy_overlaps`]), of which those between a plain and a storage
+/// shape are [`ORDER_COPIES`] as well. The copies between the buffer and the surface's pages are
+/// the caches' own codes (`rt-fills-cache-view`, `rt-downloads-cache-view`).
+pub(crate) const FILLS: &str = "rt-shape-fills";
+pub(crate) const FILL_BYTES: &str = "rt-shape-fill-bytes";
+pub(crate) const WRITTEN_BACK: &str = "rt-shape-written-back";
+pub(crate) const WRITTEN_BACK_BYTES: &str = "rt-shape-written-back-bytes";
+pub(crate) const OVERLAP_SOURCES: &str = "rt-shape-overlap-sources";
+pub(crate) const OVERLAP_SOURCE_BYTES: &str = "rt-shape-overlap-source-bytes";
+pub(crate) const WHOLE_OUTS: &str = "rt-shape-whole-outs";
+pub(crate) const WHOLE_OUT_BYTES: &str = "rt-shape-whole-out-bytes";
+pub(crate) const OVERLAP_COPIES: &str = "rt-shape-overlap-copies";
+pub(crate) const OVERLAP_COPY_BYTES: &str = "rt-shape-overlap-copy-bytes";
+
 /// The counts' codes of shapes made with the platform's own image where it places them (the
 /// module doc, "Placed images"): their cache was in use, or the fill at their make left them
 /// owing it ([`ShapeCounts::unplaced_busy`], [`ShapeCounts::unplaced_unfilled`]).
@@ -1029,6 +1051,8 @@ impl<T> ShapeTable<T> {
             shape.clean();
             counts.written_back += 1;
             counts.written_back_bytes += shape.bytes;
+            reims_vgpu_vulkan::answer::count_kind(WRITTEN_BACK);
+            reims_vgpu_vulkan::answer::count_kind_by(WRITTEN_BACK_BYTES, shape.bytes);
         }
     }
 
@@ -1186,6 +1210,8 @@ pub(crate) fn fill_after<P: Platform>(
     fold(&mut whole, ended);
     if ended.recorded() {
         for shape in table.iter_mut().filter(|s| copied.contains(&s.id())) {
+            reims_vgpu_vulkan::answer::count_kind(FILLS);
+            reims_vgpu_vulkan::answer::count_kind_by(FILL_BYTES, shape.bytes);
             filled(shape, counts);
         }
     }
@@ -1523,6 +1549,16 @@ pub(crate) fn copy_overlaps<P: Platform>(
             },
         )?;
         fold(&mut whole, encoded);
+        if encoded.recorded() {
+            let moved = bytes.div_ceil(key.texel_bytes) * key.texel_bytes * rows;
+            let (copies, moved_code) = if whole_source {
+                (WHOLE_OUTS, WHOLE_OUT_BYTES)
+            } else {
+                (OVERLAP_SOURCES, OVERLAP_SOURCE_BYTES)
+            };
+            reims_vgpu_vulkan::answer::count_kind(copies);
+            reims_vgpu_vulkan::answer::count_kind_by(moved_code, moved);
+        }
     }
     fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
     // The others take nothing of a buffer the source's overlap did not reach.
@@ -1559,6 +1595,8 @@ pub(crate) fn copy_overlaps<P: Platform>(
         fold(&mut whole, encoded);
         counts.overlap_copies += 1;
         counts.overlap_bytes += width * rows * texel;
+        reims_vgpu_vulkan::answer::count_kind(OVERLAP_COPIES);
+        reims_vgpu_vulkan::answer::count_kind_by(OVERLAP_COPY_BYTES, width * rows * texel);
         if target.key.storage != key.storage {
             counts.order_copies += 1;
             counts.order_bytes += width * rows * texel;
