@@ -166,6 +166,7 @@ pub(crate) fn line(before: &rt::Metrics, now: &rt::Metrics, gauges: &rt::Gauges)
         ("render reach", rose!(over_copy_bytes_render_reach)),
         ("alignment", rose!(over_copy_bytes_alignment)),
         ("image memory", rose!(over_copy_bytes_image_memory)),
+        ("view storage", rose!(over_copy_bytes_view_storage)),
     ];
     let by_cause: Vec<String> = (causes.iter())
         .filter(|(_, bytes)| *bytes > 0)

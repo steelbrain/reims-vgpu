@@ -9177,7 +9177,7 @@ const HOLD_PASSING: [&str; 2] = ["busy", "unsettled"];
 /// aed8b7eba3), against 3.5 ms for a 1080p BGRA8 image alone in metal2vulkan-runtime's seam
 /// tests: at aed8b7eba3 the runtime's restoring make shared one batch and signal with the command
 /// buffers that went out in its submission, so it waited for them too (read from the runtime's
-/// code by metal2vulkan, 2026-12-03). At the pinned 14c37cc76d it waits for its restore's batch,
+/// code by metal2vulkan, 2026-12-03). From 14c37cc76d on it waits for its restore's batch,
 /// which goes ahead of the command buffers of a group that goes in it, and for those only where
 /// an upload in that batch uses memory another API shares (the runtime's `Surface` docs). A wait
 /// outlives a span where that batch, or work the waiting thread would commit, runs past the bound.
