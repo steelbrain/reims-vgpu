@@ -174,6 +174,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | `usb-host`'s `reset-on-close` (on by default): off, QEMU leaves the host device unreset as it lets go of it (its removal or close, QEMU's exit, a failed open), releasing its interfaces to the host's drivers in the configuration the guest left; reims-ctl sets it, with `guest-reset=off`, on Apple's iOS devices, which a reset left in a state from which the next VM's mode switch lost them ("arm64 guests: USB passthrough", below) | `b980d0f46d` |
 | `-smbios type=17`'s `memory_type`: the memory devices' SMBIOS Memory Type, 1 to 255 (7, "RAM", without it, as upstream's always is); reims-ctl gives 26, DDR4, which About This Mac shows ("x86-64 macOS guests: About This Mac", below) | `0c91b471` |
 | `-smbios type=16`'s `error_correction`: the memory array's SMBIOS Memory Error Correction, 1 to 7 (6, multi-bit ECC, without it, as upstream's always is); reims-ctl gives the presented Mac's, 3 (none) for an iMac20,1, which System Information shows as the memory's "ECC" ("x86-64 macOS guests: About This Mac", below) | `d72b4ac3` |
+| `-smbios type=17`'s `slots` and `form_factor`: the memory array's devices, at most 256, those past the ones RAM fills empty (size 0, type and speed unknown, their locators alone named), with type 16's Number of Memory Devices counting them all; and every device's Form Factor, 1 to 255 (9, DIMM, without it). Without them the array is the devices RAM fills, as upstream's always is. reims-ctl gives an iMac20,1's four SO-DIMM slots, which System Information lists ("x86-64 macOS guests: About This Mac", below) | `445170b5` |
 | WHPX answers CPUID leaf 4 from the CPU model: its exit list lacked the leaf, so Hyper-V answered it with no cache levels, and macOS panicked 1.3 s into boot ("Windows hosts", below) | `cc128f0e` |
 | on Windows, shared RAM (`memory-backend-ram,share=on`, any RAM_SHARED block) is a view of a section the paging file backs, whose handle the RAMBlock keeps (`qemu_ram_get_section`); `qemu_win32_map_alloc` passes a size's high 32 bits ("Windows hosts: guest RAM in a section", below) | `6c2cae16` |
 | `reims-graphics-pci` on Windows: meson looks for the library there too, the memory walk passes each range of RAM that is a view of a section with the section's handle and the range's offset in it, and the control ring's doorbell is the EventNotifier's event | `a86885f8` |
@@ -2383,6 +2384,17 @@ guest's processor family and memory from the SMBIOS tables OpenCore makes
   (`-smbios type=16,error_correction=3 -version`). The memory's part number
   stays OpenCore's "Unknown", which it shows for QEMU's empty one: a real
   module's part number would be a false answer.
+- **The memory slots**, System Information's list under "Memory Slots", are
+  type 17's devices, which OpenCore copies from QEMU's. QEMU makes only the
+  devices RAM fills, one on current machines, so the guest lists a single
+  slot, "DIMM 0". `reims-ctl` gives `-smbios type=17,...,slots=4,form_factor=13`
+  for an iMac20,1, which has four SO-DIMM slots: the guest lists DIMM 0 with
+  the VM's RAM and DIMM 1 to 3 as "Empty"
+  (`crates/reims-ctl/src/reims_util.rs`, `model_memory_slots`). It gives
+  nothing for another model, an iMacPro1,1 among them, whose slots it does
+  not know, and the names stay QEMU's "DIMM n". `slots` and `form_factor`
+  are vendor/qemu's options, asked once per binary as `memory_type` is
+  (`-smbios type=17,slots=4,form_factor=13 -version`).
 
 **Measured** on a Ryzen 7 7840HS host with an x86-64 macOS 26.7.2 guest
 (iMac20,1), from `system_profiler SPHardwareDataType SPMemoryDataType`, the

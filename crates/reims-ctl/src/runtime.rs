@@ -969,6 +969,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
     let avx512_xstate = avx512_xstate(vm, host, &qemu);
     let smbios_memory_type = smbios_memory_type(vm, &qemu);
     let smbios_error_correction = smbios_error_correction(vm, &qemu);
+    let smbios_memory_slots = smbios_memory_slots(vm, &qemu);
     Ok(Ctx {
         host,
         qemu,
@@ -978,6 +979,7 @@ pub fn context(vm: &Vm, host: Host) -> Result<Ctx> {
         avx512_xstate,
         smbios_memory_type,
         smbios_error_correction,
+        smbios_memory_slots,
         cpu_brand: crate::host::cpu_brand(),
         screen,
         headless: false,
@@ -1019,6 +1021,23 @@ fn smbios_error_correction(vm: &Vm, qemu: &Path) -> Option<u8> {
     }
     let config = crate::opencore::Config::read(&vm.path(&q.opencore), q.opencore_format).ok()?;
     crate::reims_util::model_memory_error_correction(&config.identity().ok()?.model)
+}
+
+/// The memory slots an x86-64 VM's memory array gets: those of the Mac its OpenCore image
+/// presents ([`crate::reims_util::model_memory_slots`]), where `qemu` takes the options
+/// ([`crate::install::smbios_takes_memory_slots`]). None for an arm64 VM, whose command has no
+/// `-smbios`, and where the image cannot be read or presents a Mac whose slots reims-ctl does not
+/// know: QEMU then keeps its one DIMM.
+fn smbios_memory_slots(vm: &Vm, qemu: &Path) -> Option<crate::reims_util::MemorySlots> {
+    let q = vm.config.q35.as_ref()?;
+    if vm.config.profile != Profile::Q35X86_64 {
+        return None;
+    }
+    if !crate::install::smbios_takes_memory_slots(qemu) {
+        return None;
+    }
+    let config = crate::opencore::Config::read(&vm.path(&q.opencore), q.opencore_format).ok()?;
+    crate::reims_util::model_memory_slots(&config.identity().ok()?.model)
 }
 
 /// The option ROM of reims-vgpu's own device, written into the data directory for an x86-64 VM
@@ -1075,6 +1094,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
         let avx512_xstate = avx512_xstate(vm, host, &qemu);
         let smbios_memory_type = smbios_memory_type(vm, &qemu);
         let smbios_error_correction = smbios_error_correction(vm, &qemu);
+        let smbios_memory_slots = smbios_memory_slots(vm, &qemu);
         Ctx {
             host,
             qemu,
@@ -1084,6 +1104,7 @@ pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
             avx512_xstate,
             smbios_memory_type,
             smbios_error_correction,
+            smbios_memory_slots,
             cpu_brand: crate::host::cpu_brand(),
             screen: crate::host::has_screen(&vm.config.extra_env),
             headless: false,

@@ -158,6 +158,11 @@ pub struct Ctx {
     /// where QEMU does not take the option ([`crate::install::smbios_takes_error_correction`]),
     /// or the VM's image presents a Mac whose RAM reims-ctl does not know.
     pub smbios_error_correction: Option<u8>,
+    /// The memory array's slots, `-smbios type=17`'s `slots` and `form_factor`, as the presented
+    /// Mac has them ([`crate::reims_util::model_memory_slots`]); None where QEMU does not take the
+    /// options ([`crate::install::smbios_takes_memory_slots`]), or the VM's image presents a Mac
+    /// whose slots reims-ctl does not know.
+    pub smbios_memory_slots: Option<crate::reims_util::MemorySlots>,
     /// The host CPU's brand string ([`crate::host::cpu_brand`]), which an x86-64 guest's CPU
     /// gives as its own (`model-id`); None where the host gives none.
     pub cpu_brand: Option<String>,
@@ -400,6 +405,12 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let mut memory = String::from("type=17,speed=2666");
     if ctx.smbios_memory_type {
         memory.push_str(",memory_type=26");
+    }
+    // The memory slots as the presented Mac has them: QEMU's memory array is the one DIMM RAM
+    // fills, which System Information lists as the Mac's single slot, where an iMac20,1 has four
+    // SO-DIMM slots. The options are reims-vgpu's QEMU's alone; another QEMU keeps one slot.
+    if let Some(s) = ctx.smbios_memory_slots {
+        memory.push_str(&format!(",slots={},form_factor={}", s.count, s.form_factor));
     }
     push(&["-smbios", &memory]);
     push(&["-device", "ich9-ahci,id=sata,addr=0x2"]);
@@ -938,6 +949,7 @@ pub(crate) mod tests {
             avx512_xstate: false,
             smbios_memory_type: true,
             smbios_error_correction: Some(3),
+            smbios_memory_slots: None,
             cpu_brand: None,
             screen: true,
             headless: false,
@@ -1818,6 +1830,45 @@ pub(crate) mod tests {
         assert_eq!(
             smbios(None),
             ["type=2", "type=17,speed=2666,memory_type=26"]
+        );
+    }
+
+    /// The memory slots are given where the context has them, the presented Mac's, in the memory
+    /// devices' option; without them the `-smbios` options are those reims-ctl gave before it had
+    /// the options, byte for byte, as with a QEMU that lacks them.
+    #[test]
+    fn memory_slots_only_where_the_context_has_them() {
+        let smbios = |smbios_memory_slots| {
+            let c = Ctx {
+                smbios_memory_slots,
+                ..ctx(linux())
+            };
+            let inv = invocation(&q35_vm(), &c).unwrap();
+            inv.args
+                .windows(2)
+                .filter(|w| w[0] == "-smbios")
+                .map(|w| w[1].clone())
+                .collect::<Vec<_>>()
+        };
+        let imac = crate::reims_util::MemorySlots {
+            count: 4,
+            form_factor: 13,
+        };
+        assert_eq!(
+            smbios(Some(imac)),
+            [
+                "type=2",
+                "type=16,error_correction=3",
+                "type=17,speed=2666,memory_type=26,slots=4,form_factor=13",
+            ]
+        );
+        assert_eq!(
+            smbios(None),
+            [
+                "type=2",
+                "type=16,error_correction=3",
+                "type=17,speed=2666,memory_type=26",
+            ]
         );
     }
 

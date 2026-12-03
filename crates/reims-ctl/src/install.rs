@@ -238,6 +238,13 @@ pub fn smbios_takes_error_correction(qemu: &Path) -> bool {
     smbios_takes(qemu, "type=16,error_correction=3")
 }
 
+/// Whether `qemu` takes `-smbios type=17`'s `slots` and `form_factor`, the memory array's empty
+/// slots and its devices' SMBIOS Form Factor, which reims-vgpu's QEMU has since vendor/qemu's
+/// `445170b5` ([`smbios_takes`]).
+pub fn smbios_takes_memory_slots(qemu: &Path) -> bool {
+    smbios_takes(qemu, "type=17,slots=4,form_factor=13")
+}
+
 /// Whether `qemu` takes `-smbios option`. A QEMU without it, upstream's or one built from an
 /// older tree (`REIMS_CTL_QEMU` names any), ends at its start on the option. QEMU takes its
 /// options in order, so it checks `-smbios` and exits with an error before `-version` prints and
@@ -336,6 +343,8 @@ mod tests {
         let refuses = std::env::current_exe().unwrap();
         assert!(!smbios_takes_memory_type(&refuses));
         assert!(!smbios_takes_error_correction(&refuses));
+        assert!(!smbios_takes_memory_slots(&missing));
+        assert!(!smbios_takes_memory_slots(&refuses));
     }
 
     /// A QEMU that takes the probe's options takes `memory_type`: a stand-in that ends with 0
@@ -371,6 +380,25 @@ mod tests {
         let answer = smbios_takes_error_correction(&takes);
         let _ = std::fs::remove_dir_all(&d);
         assert!(answer, "a QEMU that takes error_correction is said not to");
+    }
+
+    /// A QEMU that takes `type=17,slots=4,form_factor=13` takes the memory array's slots: a
+    /// stand-in that ends with 0 only when asked for them. It refuses `memory_type`, as no QEMU
+    /// does, and is said not to take that one: each option is asked of QEMU on its own.
+    #[test]
+    fn a_qemu_that_takes_the_probe_takes_the_memory_slots() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-smbios17-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let takes = crate::testenv::program(
+            &d.join("qemu"),
+            "#!/bin/sh\ncase \" $* \" in *\" -smbios type=17,slots=4,form_factor=13 \"*) exit 0 ;; esac\nexit 1\n",
+        );
+        let answers = (
+            smbios_takes_memory_slots(&takes),
+            smbios_takes_memory_type(&takes),
+        );
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(answers, (true, false), "(slots, memory_type)");
     }
 
     /// The installer's prune keeps a build older than the newest three while a QEMU runs from

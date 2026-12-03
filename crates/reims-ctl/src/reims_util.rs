@@ -435,6 +435,26 @@ pub fn model_memory_error_correction(model: &str) -> Option<u8> {
     }
 }
 
+/// The memory slots of the Mac `model`, of those an OpenCore image reims-util makes presents
+/// ([`model_for`]), which System Information lists: the iMac20,1's four SO-DIMM slots (SMBIOS's
+/// Form Factor 13). None for another model, whose slots reims-ctl does not know.
+pub fn model_memory_slots(model: &str) -> Option<MemorySlots> {
+    match model {
+        "iMac20,1" => Some(MemorySlots {
+            count: 4,
+            form_factor: 0x0D,
+        }),
+        _ => None,
+    }
+}
+
+/// A Mac's memory slots ([`model_memory_slots`]): how many there are, and their SMBIOS Form Factor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemorySlots {
+    pub count: u16,
+    pub form_factor: u8,
+}
+
 /// The Mac `model` as reims-ctl names it, where it says which Mac a VM's image presents: with the
 /// macOS releases it runs ([`model_runs`]), which the VM's must be, as a kept image's Mac was
 /// chosen for another macOS.
@@ -705,6 +725,18 @@ mod tests {
         assert_eq!(model_memory_error_correction("iMac20,1"), Some(3));
         assert_eq!(model_memory_error_correction("iMacPro1,1"), Some(6));
         assert_eq!(model_memory_error_correction("MacPro7,1"), None);
+    }
+
+    /// The iMac20,1 has four SO-DIMM slots; another model's slots are unknown.
+    #[test]
+    fn a_macs_memory_has_the_slots_the_mac_has() {
+        let imac = MemorySlots {
+            count: 4,
+            form_factor: 13,
+        };
+        assert_eq!(model_memory_slots("iMac20,1"), Some(imac));
+        assert_eq!(model_memory_slots("iMacPro1,1"), None);
+        assert_eq!(model_memory_slots("MacPro7,1"), None);
     }
 
     /// Each model an image reims-util makes presents is named with the macOS releases it runs,
