@@ -34,7 +34,8 @@ use super::super::decode::{
 };
 use super::super::vt::VtBackend;
 use super::{
-    GuestBytes, Picture, QuietClock, RAM_BYTES, Rig, Stream, Verdict, host_of, run, seeds,
+    GuestBytes, Picture, QuietClock, RAM_BYTES, Rig, Stream, Verdict,
+    failed_decodes_said_once_a_kind, host_of, run, seeds,
 };
 
 /// The guest RAM's first byte.
@@ -394,5 +395,20 @@ fn a_stalled_writes_surface_goes_back_only_once_the_write_is_done() {
         "the stalled write's picture fails: {}",
         played.report()
     );
+    played.assert_kept();
+}
+
+/// Audit 3406: each decode a stalled write fails is counted (`vt-decode-failed`), and said at
+/// WARN once for each class of its reason, the rest at debug: the stalled write's own failure,
+/// and the two later decodes the arm then fails at once, of another class.
+#[test]
+fn a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind() {
+    let schedule = Schedule::new().with(Point::WriteWait, 0, Duration::from_secs(6));
+    let (played, counted, classes) = failed_decodes_said_once_a_kind(|| played(Some(3), schedule));
+    let failed = (played.frames.iter())
+        .filter(|frame| frame.emitted.is_some_and(|status| status != 0))
+        .count();
+    assert_eq!((failed, counted), (3, 3), "{}", played.report());
+    assert_eq!(classes, 2, "{}", played.report());
     played.assert_kept();
 }

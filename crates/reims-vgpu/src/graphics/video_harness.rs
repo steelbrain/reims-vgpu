@@ -1007,3 +1007,53 @@ impl Run {
         self.hits.iter().filter(|h| h.point == point).count()
     }
 }
+
+/// What a run's failed decodes logged and counted (docs/conventions.md, "Each degradation is
+/// logged once per boot, then counted"), the run played by `play` with the logger's lines kept:
+/// each decode `super::vt` answered failed is counted once (`vt-decode-failed`) and has its line,
+/// the first of each class of its reason at WARN and the rest at debug, none held back. The run,
+/// how many were counted, and how many classes their reasons were of.
+pub(super) fn failed_decodes_said_once_a_kind(play: impl FnOnce() -> Run) -> (Run, u64, usize) {
+    use reims_vgpu_vulkan::core::logging;
+
+    use super::vt::VT_DECODE_FAILED;
+
+    const SAID: &str = "a VideoToolbox decode failed (";
+    const CODE: &str = " (vt-decode-failed;";
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Debug,
+        Box::new(move |level, _, message| {
+            if message.contains(SAID) && message.contains(CODE) {
+                seen.lock().push((level, message.to_owned()));
+            }
+        }),
+    ));
+    let before = crate::platform::counted(VT_DECODE_FAILED);
+    let played = play();
+    logging::clear_hook();
+    let counted = crate::platform::counted(VT_DECODE_FAILED) - before;
+    let lines = lines.lock().clone();
+    assert_eq!(lines.len() as u64, counted, "a line of each: {lines:?}");
+    // The class of each line's reason, the text between its status and its code.
+    let class = |message: &str| {
+        let (_, after) = message.split_once(SAID).expect("the line");
+        let (_, why) = after.split_once("): ").expect("its status");
+        let (why, _) = why.split_once(CODE).expect("its code");
+        logging::class(why).to_owned()
+    };
+    let mut classes: Vec<String> = lines.iter().map(|(_, message)| class(message)).collect();
+    classes.sort();
+    classes.dedup();
+    let warned: Vec<String> = (lines.iter())
+        .filter(|(level, _)| *level == log::Level::Warn)
+        .map(|(_, message)| class(message))
+        .collect();
+    let mut once = warned.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(once.len(), warned.len(), "one WARN a class: {lines:?}");
+    assert_eq!(once, classes, "a WARN for each class: {lines:?}");
+    (played, counted, classes.len())
+}

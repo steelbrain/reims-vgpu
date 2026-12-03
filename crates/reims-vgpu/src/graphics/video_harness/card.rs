@@ -24,7 +24,10 @@ use super::super::decode::GraphicsDecoder;
 use super::super::decode::surface_pages::costs::{RAM, Ram, guest_ram};
 use super::super::video_choice::tested_gpu::{Arm, check_rt};
 use super::super::vt::VtBackend;
-use super::{GuestBytes, RAM_BYTES, Rig, Run, Stream, Verdict, host_of, run, seeds};
+use super::{
+    GuestBytes, RAM_BYTES, Rig, Run, Stream, Verdict, failed_decodes_said_once_a_kind, host_of,
+    run, seeds,
+};
 use crate::platform::ApiPlatform as _;
 
 /// The card leg's guest RAM, read and written through its mapping.
@@ -210,4 +213,36 @@ fn a_stalled_writes_surface_goes_back_only_once_the_write_is_done_on_va_api() {
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn a_stalled_writes_surface_goes_back_only_once_the_write_is_done_on_nvdec() {
     a_stalled_writes_surface_goes_back_only_once_the_write_is_done(Arm::Nvidia);
+}
+
+/// Audit 3406 on `arm`: each decode a stalled write fails, the hardware's write into the surface
+/// answered done 6 s after it began, is counted (`vt-decode-failed`), and said at WARN once for
+/// each class of its reason, the rest at debug.
+fn a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind(arm: Arm) {
+    let schedule = Schedule::new().with(Point::WriteWait, 0, Duration::from_secs(6));
+    let (played, counted, _) = failed_decodes_said_once_a_kind(|| played(arm, Some(3), schedule));
+    let failed = (played.frames.iter())
+        .filter(|frame| frame.emitted.is_some_and(|status| status != 0))
+        .count();
+    assert!(
+        failed > 0,
+        "the stalled write's picture fails: {}",
+        played.report()
+    );
+    assert_eq!(counted, failed as u64, "{}", played.report());
+    played.assert_kept();
+}
+
+/// [`a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind`] on VA-API.
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind_on_va_api() {
+    a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind(Arm::VaApi);
+}
+
+/// [`a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind`] on NVDEC.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind_on_nvdec() {
+    a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind(Arm::Nvidia);
 }
