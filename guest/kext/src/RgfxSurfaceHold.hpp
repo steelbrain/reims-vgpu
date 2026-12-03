@@ -4,13 +4,16 @@
 // A host whose GPU shares the CPU's memory may make an image in place over a cached surface's
 // pages by copying the bytes under it out and back around the image's first layout move, so a
 // CPU write of those bytes between the two copies is lost. Around that span the host raises the
-// block's hold word (RGFX_SURFACE_HOLD_OFFSET in the cached block's header), and after a full
-// fence reads the surface's CPU generation again, refusing the make where it moved. A read-write
-// CPU lock stores the new generation, and after a full fence reads the word: while it is raised,
-// the lock sets RGFX_SURFACE_HOLD_WAITED beside it and waits, so the host, which lowers the word
-// once the bytes are back, wakes it (RGFX_EVT_SURFACE_HOLD_LOWERED). One of the two sees the
-// other's write: either the host reads the lock's generation and makes nothing in place, or the
-// lock goes on once the bytes are back.
+// block's hold word, and after a full fence reads the surface's CPU generation again, refusing
+// the make where it moved. The word lies in the block's own part, past the span its holders map
+// (rgfxSurfaceHoldFrom, RgfxSurfaceBlocks.hpp): the first word of the RGFX_SURFACE_HOLD_ROOM
+// bytes before its runs, where the host finds it. No process maps it, so only the kext and the
+// host write it, and no process holds another's locks by it. A read-write CPU lock stores the
+// new generation, and after a full fence reads the word: while it is raised, the lock sets
+// RGFX_SURFACE_HOLD_WAITED beside it and waits, so the host, which lowers the word once the bytes
+// are back, wakes it (RGFX_EVT_SURFACE_HOLD_LOWERED). One of the two sees the other's write:
+// either the host reads the lock's generation and makes nothing in place, or the lock goes on
+// once the bytes are back.
 //
 // Where the kext took the hold, it also posts each texture over a pages buffer the bundle asks it
 // to wait for (kRgfxSubmitAnswered) as a create the device answers once made, and says so in its
@@ -39,15 +42,15 @@ constexpr uint32_t kRgfxHoldWaitMs = 1;
 // an M3 Max and 3.5 ms on an Iris Xe for a 1080p image in its seam's tests, and up to 63.9 ms on
 // the Iris Xe (m3-max-83207) and 33.0 ms on the UHD 630 (m3-max-83316) in guests' walks, where
 // the make that copies the bytes out and back shares its batch and signal with the guest's
-// command buffers of the same submission: 1 s is about 15 times the walks' worst. The word lies
-// in the block's header, which each process holding the surface maps writable, so a process
-// that stores RAISED there would otherwise hold another's read-write locks of the surface for as
-// long as it kept the word up, which a Mac's locks never wait for; past the bound, a span the
-// host raised that long (only while its make shares its batch with a guest command buffer of
-// over 1 s) loses that lock's writes to the pages inside it.
+// command buffers of the same submission: 1 s is about 15 times the walks' worst. Past the
+// bound, a span the host raised that long (only while its make shares its batch with a guest
+// command buffer of over 1 s) loses that lock's writes to the pages inside it.
 constexpr uint32_t kRgfxHoldWaitMostMs = 1000;
 
-// The bits of FEATURES_EXT `offered` the kext takes in DRIVER_FEATURES_EXT: SURFACE_HOLD.
+// The bits of FEATURES_EXT `offered` the kext takes in DRIVER_FEATURES_EXT: SURFACE_HOLD (bit 2),
+// with its word in the block's own part. Bit 1, the hold with its word in the block's header,
+// which hosts built before the word moved offer, is never taken, so such a host gives this kext
+// no hold.
 inline uint32_t rgfxDriverFeaturesExt(uint32_t offered)
 {
 	return offered & RGFX_FEATURE_EXT_SURFACE_HOLD;
@@ -95,6 +98,26 @@ enum class RgfxHoldWaited : uint32_t {
 	// The word stayed raised for the whole bound (kRgfxHoldWaitMostMs).
 	kPastBound,
 };
+
+// One wait of a lock on a raised hold word (rgfxHoldWait's `wait`), under the locks' lock, which
+// `up` and `sleep` may let go of and take again: `woken`, the device's wakes counted, read first;
+// then false, the lock to go on with the word still raised, where the device answers no more
+// (`up()` false: it stopped or is resetting, quiesce, which wakes every sleeping lock, or never
+// started); else, where no wake came since `woken` (`wakes()`), `sleep()`, which sleeps until
+// woken or kRgfxHoldWaitMs passes and answers false where the thread was aborted, the lock then
+// going on too; else `rewatch()`, which points the wait where the word lies now
+// (rgfxHoldWordNow), and true.
+template <typename Wakes, typename Up, typename Sleep, typename Rewatch>
+inline bool rgfxHoldSleep(Wakes wakes, Up up, Sleep sleep, Rewatch rewatch)
+{
+	const uint64_t woken = wakes();
+	if (!up())
+		return false;
+	if (wakes() == woken && !sleep())
+		return false;
+	rewatch();
+	return true;
+}
 
 // A read-write lock's side of the hold, once it stored the surface's new CPU generation: a full
 // fence, then, while `word` is raised, RGFX_SURFACE_HOLD_WAITED set beside it and `wait()` called,

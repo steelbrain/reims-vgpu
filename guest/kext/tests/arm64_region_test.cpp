@@ -141,6 +141,9 @@ int main()
 		check(rgfxSurfaceRunsFrom(size) >= span && rgfxSurfaceRunsFrom(size) + runs <= total &&
 		          total <= st.blocks[0].size,
 		      "the runs lie past the span, in the block");
+		check(rgfxSurfaceHoldFrom(size) == span &&
+		          rgfxSurfaceHoldFrom(size) + RGFX_SURFACE_HOLD_ROOM == rgfxSurfaceRunsFrom(size),
+		      "the hold page lies past the span, before the runs");
 	}
 	// The scanout's grant: its rows of a mode, whole 16 KiB pages from the region's head, inside
 	// the scanout's span.

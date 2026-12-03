@@ -2231,8 +2231,8 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
-| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 1, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; a write is ignored |
-| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 1, `SURFACE_HOLD`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
+| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -2382,8 +2382,12 @@ only where no negotiation can carry it.
   1, and read back; the kext logs and sets on its service
   `RgfxFeaturesExtOffered` and `RgfxFeaturesExtTaken`. A host before the
   register reads 0 there and ignores the write, so its guest takes nothing.
-  Bit 65, `FEATURES_EXT`'s bit 1, is `SURFACE_HOLD`, taken ("The surface
-  hold", below). Bit 64,
+  Bit 66, `FEATURES_EXT`'s bit 2, is `SURFACE_HOLD`, taken ("The surface
+  hold", below). Bit 65, `FEATURES_EXT`'s bit 1, is retired and never reused:
+  hosts built before the hold word left the block's header offered the hold
+  there, with the word at the header's byte 8, and kexts built before it take
+  it. No host offers it now and a write of it takes nothing, so an older kext
+  on this host, or this kext on an older host, takes no hold. Bit 64,
   `FEATURES_EXT`'s bit 0, is `SHARED_TEXTURE_NAMES`: ring 0 carries
   `SHARED_TEXTURE_CREATE` (574) from a process, and `SHARED_TEXTURE_NAME`,
   `_IMPORT` and `_UNNAME` (575 to 577) from the accelerator kext ("Shared
@@ -2400,43 +2404,55 @@ only where no negotiation can carry it.
   The host offers `SURFACE_HOLD` there, and makes such an image over a cached
   surface's pages only for a guest that took it; the x86-64 and arm64e kexts
   take it. Where taken:
-  - The header of a cached surface's block (`RGFX_SURFACE_PAGES_CACHED`)
-    holds a 32-bit hold word at byte 8 (`RGFX_SURFACE_HOLD_OFFSET`), which no
-    process writes for such a block and the kext stores 0 into as it caches
-    the block. Around the span, the host raises it
-    (`RGFX_SURFACE_HOLD_RAISED`), and after a full fence reads the surface's
-    CPU generation at byte 16: where it moved since the host decided on the
-    make, the host lowers the word and makes nothing in place, the shape
-    taking the host's own image until a later begin moves it. Once the bytes
-    are back it stores 0, and where a lock waited, posts
-    `SURFACE_HOLD_LOWERED` (0x413, the block's offset) on ring 0's
-    completion ring, whose vector wakes the lock. A read-write CPU lock (the
-    device cache's op 2) stores the new generation, and after a full fence
-    reads the word: while it is raised, it sets `RGFX_SURFACE_HOLD_WAITED`
-    beside it and sleeps, until the device's next vector or 1 ms
-    (`RgfxSurfaceHold.hpp`). So either the host reads the lock's generation, or
-    the lock goes on once the bytes are back. A read-only lock waits for
-    nothing. A lock waits 1 s in all at most (`kRgfxHoldWaitMostMs`), then
-    goes on with the word still raised, the first such lock of a boot logged
-    (`RGFX: WARN: a CPU lock of IOSurface <id> by <process>[<pid>] goes on
-    after <ms> ms with its hold word raised past the lock's 1000 ms bound`)
-    and each counted: the word lies in the block's header, which every process
-    holding the surface maps writable, so a process that stored `RAISED` there
-    would otherwise hold another's read-write locks of the surface for as long
-    as it kept the word up, where a Mac's locks wait for no other process.
-    The bound is about 15 times the longest span guests' walks measured,
-    63.9 ms on an Iris Xe and 33.0 ms on a UHD 630, as long as they are while
-    the make shares its batch with the guest's command buffers. A real span
-    over 1 s, possible only while rt shares its batch with a guest command
-    buffer of over 1 s, could lose that lock's write. The host also keeps its own writers of the pages out of the
-    span: a make refuses (`busy`) where a command buffer that uses the cache is
-    begun and not finished or committed and not ended, a copy into the pages
-    or a fill out of them is in flight, or the pages lack a write the cache
-    holds (one that ended since the make was decided, which a download inside
-    the span would copy into them). A begin that uses the block, the block's
+  - A cached surface's block (`RGFX_SURFACE_PAGES_CACHED`) holds a 32-bit hold
+    word in its own part, which no process maps: every block in place keeps a
+    page past the span its holders map and before its runs, its hold page
+    (`RGFX_SURFACE_HOLD_ROOM`, 4 KiB), and the word is its first `u32`, at
+    region offset `runs_offset - RGFX_SURFACE_HOLD_ROOM`, where the host finds
+    it (`hold_word_at`). The kext maps the page with the header and stores 0
+    into the word as it caches the block. So only the kext and the host write
+    it: no process holding the surface can raise it and hold another's locks. A
+    cached block whose word would lie in its first `RGFX_SURFACE_HOLD_ROOM`
+    bytes, where its header lies, has none: counted (`rt-shape-hold-no-word`),
+    and its makes that copy are declined `no-lock-hold`; our kexts lay out none.
+    The page costs the region 4 KiB a block in place on x86-64 and 0 or 16 KiB
+    on arm64, where blocks are whole 16 KiB pages; the kext logs what the live
+    blocks' pages take (`RgfxAccelerator: in-place surface blocks: ...`), and
+    the host its holds (`IOSurface holds: ...`). Around the span, the host
+    raises the word (`RGFX_SURFACE_HOLD_RAISED`), and after a full fence reads
+    the surface's CPU generation at byte 16: where it moved since the host
+    decided on the make, the host lowers the word and makes nothing in place,
+    the shape taking the host's own image until a later begin moves it. Once the
+    bytes are back it stores 0, and where a lock waited, posts
+    `SURFACE_HOLD_LOWERED` (0x413, the block's offset) on ring 0's completion
+    ring, whose vector wakes the lock. A read-write CPU lock (the device cache's
+    op 2) stores the new generation, and after a full fence reads the word:
+    while it is raised, it sets `RGFX_SURFACE_HOLD_WAITED` beside it and sleeps,
+    until the device's next vector or 1 ms (`RgfxSurfaceHold.hpp`). So either
+    the host reads the lock's generation, or the lock goes on once the bytes are
+    back. A read-only lock waits for nothing. A lock's wait also ends, the word
+    still raised, where the device stops or resets (its stop wakes every
+    sleeping lock, which finds it answering no more) or the lock's thread is
+    aborted (`rgfxHoldSleep`). The host lowers the word on every exit of a make
+    whose span it opened: rt's `after`, or, where the make fails or unwinds past
+    it, the fence's own drop (`HoldFence`). A lock waits 1 s in all at most
+    (`kRgfxHoldWaitMostMs`), then goes on with the word still raised, the first
+    such lock of a boot logged (`RGFX: WARN: a CPU lock of IOSurface <id> by
+    <process>[<pid>] goes on after <ms> ms with its hold word raised past the
+    lock's 1000 ms bound`) and each counted. The bound is about 15 times the
+    longest span guests' walks measured, 63.9 ms on an Iris Xe and 33.0 ms on a
+    UHD 630, as long as they are while the make shares its batch with the
+    guest's command buffers. A real span over 1 s, possible only while rt shares
+    its batch with a guest command buffer of over 1 s, could lose that lock's
+    write. The host also keeps its own writers of the pages out of the span: a
+    make refuses (`busy`) where a command buffer that uses the cache is begun
+    and not finished or committed and not ended, a copy into the pages or a fill
+    out of them is in flight, or the pages lack a write the cache holds (one
+    that ended since the make was decided, which a download inside the span
+    would copy into them). A begin that uses the block, the block's
     `BLOCK_RELEASE` and a `SURFACE_PAGES` that names its pages again wait for
-    the span's end: at the answer of either of the last two the guest takes
-    the pages back.
+    the span's end: at the answer of either of the last two the guest takes the
+    pages back.
   - A `TEXTURE_FROM_BUFFER` or `LINEAR_TEXTURE_FROM_BUFFER` over a buffer a
     `BUFFER_OVER_PAGES` made (the host's refusal of it among them) is answered
     by a `COMPLETE` of `OK` once carried out, the texture made or refused. The

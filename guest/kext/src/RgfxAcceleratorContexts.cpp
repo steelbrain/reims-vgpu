@@ -589,6 +589,7 @@ bool reapDormant(bool aging = false);
 void nameAgedClients(RgfxAccelerator *accel);
 void noteDormant();
 void noteReserve();
+void noteInPlace();
 void noteReleases();
 void noteZeroing();
 void unwire(void *pages);
@@ -2503,6 +2504,30 @@ void noteReserve()
 	      kRgfxWindowServerQueues);
 }
 
+// The most in-place blocks at once at the last line of noteInPlace. Under contextLock.
+UInt32 inPlaceLoggedPeak = 0;
+
+// Logs how many in-place surface blocks lived at once at most, and the region's bytes their hold
+// pages took (RgfxSurfaceBlocks.hpp's rgfxSurfaceCountInPlace), as that grows by 16 blocks: what
+// the hold word's page costs the region. Not under contextLock.
+void noteInPlace()
+{
+	if (!contextLock)
+		return;
+	IOLockLock(contextLock);
+	const RgfxSurfaceTable &t = surfaceTable;
+	const bool log = t.inPlacePeak >= inPlaceLoggedPeak + 16;
+	if (log)
+		inPlaceLoggedPeak = t.inPlacePeak;
+	const UInt32 count = t.inPlaceCount, peak = t.inPlacePeak;
+	const UInt64 bytes = t.holdBytes, peakBytes = t.holdBytesPeak;
+	IOLockUnlock(contextLock);
+	if (log)
+		IOLog("RgfxAccelerator: in-place surface blocks: %u live, at most %u; their hold pages "
+		      "take %llu KiB of the region, at most %llu KiB\n",
+		      count, peak, bytes >> 10, peakBytes >> 10);
+}
+
 // Logs what the dormant blocks did, where it changed and kDormantLogMs passed since the last
 // line. Not under contextLock.
 void noteDormant()
@@ -3067,6 +3092,8 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
 	e.serial = pin.serial;
 	e.inPlace = inPlace;
 	e.pending = inPlace;
+	if (inPlace)
+		rgfxSurfaceCountInPlace(table, e, total, kRgfxBlockPage);
 	e.length = length;
 	e.runs = runs;
 	e.runCount = count;
@@ -3211,6 +3238,8 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
 		thread_call_enter(releaseCall);
 	if (client->isWindowServer())
 		noteReserve();
+	if (inPlace)
+		noteInPlace();
 	if (posted == kIOReturnSuccess && !inPlace && cacheEvery)
 		noteFallbackCopy(true, length, size);
 	return posted == kIOReturnSuccess ? posted : refused(why, posted);
@@ -3266,11 +3295,12 @@ bool RgfxAccelerator::cacheSurface(RgfxSurfaceEntry &e, task_t task, uint32_t su
 	void *surface = nullptr, *cache = nullptr;
 	if (!rgfxSurfaceLocksAttach(this, task, surfaceId, e.runs[0].address, &surface, &cache))
 		return false;
-	// The header's page, where the kext writes the surface's CPU generation for the processes.
+	// The header's span, where the kext writes the surface's CPU generation for the processes,
+	// and the hold page past it, which holds the block's hold word (RgfxSurfaceHold.hpp).
 	IOMemoryMap *header = region->createMappingInTask(
-	    kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache, offset, kPage);
+	    kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache, offset, rgfxSurfaceRunsFrom(e.size));
 	if (!header || !rgfxSurfaceCacheAdd(this, cache, surface, offset, surfaceId, header,
-	                                    kRgfxSurfaceCpuGenOffset)) {
+	                                    kRgfxSurfaceCpuGenOffset, rgfxSurfaceHoldFrom(e.size))) {
 		if (header)
 			header->release();
 		// Not cached: the cache's reference and the surface's go.
@@ -3322,9 +3352,10 @@ bool RgfxAccelerator::deferSurfaceBlock(RgfxSurfaceEntry &e, UInt32 context, uin
 	// after a call in flight: the user client sets no IOUserClientDefaultLocking.
 	OSObject *surface = static_cast<OSObject *>(e.surface);
 	const UInt64 offset = e.offset, size = e.size, length = e.length;
-	// The header's page, where the kext writes the surface's CPU generation for the processes.
+	// The header's span, where the kext writes the surface's CPU generation for the processes,
+	// and the hold page past it, which holds the block's hold word (RgfxSurfaceHold.hpp).
 	IOMemoryMap *header = region->createMappingInTask(
-	    kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache, offset, kPage);
+	    kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache, offset, rgfxSurfaceRunsFrom(size));
 	void *cache = nullptr;
 	// The deferral's runs where it carries resident pages of the surface (RgfxDeferCarry.hpp):
 	// a run a page at most, and one of zeros before each and at the end.

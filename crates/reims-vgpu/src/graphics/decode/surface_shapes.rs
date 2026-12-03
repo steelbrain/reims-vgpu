@@ -560,7 +560,7 @@ mod tests {
         encoder_with, pages_id, queues, ram_bytes, reading, release, surface_texture,
         surface_texture_as, surface_textures, surfaces_message, use_flagged, use_surfaces,
     };
-    use super::super::surface_pages::tests::{BLOCK, Rig, one_plane, rig};
+    use super::super::surface_pages::tests::{BLOCK, HOLD_AT, Rig, one_plane, rig};
     use super::*;
     use crate::platform::ApiPlatform as _;
     use crate::platform::InPlaceRefused;
@@ -5129,16 +5129,33 @@ mod tests {
     /// [`shaped`]'s rig with the caches' copies staged, its pages' bytes set first (from page 1,
     /// [`ram_bytes`]); pipeline 31's function writes every texture slot it is asked of.
     fn shaped_staged() -> Rig {
+        shaped_staged_with(true)
+    }
+
+    /// [`shaped_staged`]'s rig, [`BLOCK`] named with room for its hold word before its runs, as
+    /// the kexts lay a block in place out, where `hold_room`; else its runs right past its
+    /// header's page, the guest's driver having taken the hold first, so the block has no word.
+    fn shaped_staged_with(hold_room: bool) -> Rig {
+        use super::super::surface_pages::tests::RAM;
+        use reims_vgpu_graphics::wire::{RGFX_SURFACE_PAGES_CACHED, RgfxPageRun};
         let mut r = rig(8);
         r.dec.set_staged_surface_copies();
         let page = r.page;
         take_shapes(&r);
         r.dec.hold_resource_ids(0, 1);
         ram_bytes(&r, 1, 2 * page, Some(0x11));
-        assert_eq!(
-            r.pages_cached(BLOCK, &[(1, 2)], 2 * page, true),
-            RGFX_STATUS_OK
-        );
+        let named = if hold_room {
+            r.pages_cached(BLOCK, &[(1, 2)], 2 * page, true)
+        } else {
+            r.dec.set_surface_hold(true);
+            let runs = [RgfxPageRun {
+                address: RAM + page,
+                length: 2 * page,
+            }];
+            let flags = RGFX_SURFACE_PAGES_CACHED;
+            r.pages_of_runs_at(BLOCK, BLOCK + 0x1000, 0, &runs, 2 * page, flags, None)
+        };
+        assert_eq!(named, RGFX_STATUS_OK);
         queues(&mut r);
         assert_eq!(r.buffer(10, BLOCK, 2 * page), Ok(()));
         compute_pipeline(&mut r, 31);
@@ -5993,7 +6010,7 @@ mod tests {
     /// GPU wrote nothing of since its pages last took the cache, which asks the host nothing,
     /// where the guest's driver took the hold (`shapes`, "The hold"), on a thread of its own: the
     /// surface's CPU generation moved to `generation` in [`BLOCK`]'s header, a full fence, then,
-    /// while the block's hold word is raised, `RGFX_SURFACE_HOLD_WAITED` set beside it and the
+    /// while the block's hold word ([`HOLD_AT`], in its hold page) is raised, `RGFX_SURFACE_HOLD_WAITED` set beside it and the
     /// word looked at again; then the first KiB of the surface (from page 1 of the rig's RAM)
     /// written with `value` by the CPU, and unlocked, which asks nothing either. The closure
     /// starts the lock and returns once it wrote, or waits on the hold: callable from the make's
@@ -6006,9 +6023,7 @@ mod tests {
     ) -> (impl Fn() + Send + Sync + 'static, LockThread) {
         use super::super::surface_cache::CPU_GEN_OFFSET;
         use super::super::surface_pages::tests::RAM;
-        use reims_vgpu_graphics::wire::{
-            RGFX_SURFACE_HOLD_OFFSET, RGFX_SURFACE_HOLD_RAISED, RGFX_SURFACE_HOLD_WAITED,
-        };
+        use reims_vgpu_graphics::wire::{RGFX_SURFACE_HOLD_RAISED, RGFX_SURFACE_HOLD_WAITED};
         use std::sync::atomic::{AtomicU32, AtomicU64};
         let base = r.dec.region.base() as usize;
         let pages = r.ram.host_addr(RAM + r.page).unwrap().as_ptr::<u8>() as usize;
@@ -6016,14 +6031,13 @@ mod tests {
         let started = Arc::clone(&thread);
         let wrote = Arc::new(AtomicBool::new(false));
         let start = move || {
-            // SAFETY: the block's header in the rig's region, whose u64 at 16 and u32 at 8 the
-            // host reads and writes atomically alone, as the guest does.
+            // SAFETY: the block's header and hold word in the rig's region, the header's u64 at
+            // 16 and the word, which the host reads and writes atomically alone, as the guest
+            // does.
             let (gen_at, hold_at) = unsafe {
                 (
                     AtomicU64::from_ptr((base + (BLOCK + CPU_GEN_OFFSET) as usize) as *mut u64),
-                    AtomicU32::from_ptr(
-                        (base + (BLOCK + RGFX_SURFACE_HOLD_OFFSET) as usize) as *mut u32,
-                    ),
+                    AtomicU32::from_ptr((base + HOLD_AT as usize) as *mut u32),
                 )
             };
             let done = Arc::clone(&wrote);
@@ -6703,11 +6717,162 @@ mod tests {
         assert_eq!(hold_word(&r), 0, "never raised");
     }
 
-    /// The hold word of [`BLOCK`]'s header (`shapes`, "The hold").
+    /// The hold word of [`BLOCK`], in its hold page ([`HOLD_AT`]; `shapes`, "The hold").
     fn hold_word(r: &Rig) -> u32 {
-        use reims_vgpu_graphics::wire::RGFX_SURFACE_HOLD_OFFSET;
-        let bytes = (r.dec.region.read(BLOCK + RGFX_SURFACE_HOLD_OFFSET, 4)).unwrap();
+        word_at(r, HOLD_AT)
+    }
+
+    /// The `u32` at region offset `at` of the rig's region.
+    fn word_at(r: &Rig, at: u64) -> u32 {
+        let bytes = (r.dec.region.read(at, 4)).unwrap();
         u32::from_le_bytes(bytes.try_into().unwrap())
+    }
+
+    /// How a make in place leaves its span the first time ([`in_place_exiting`]).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum SpanExit {
+        /// The make fails after its fence's `before`, calling no `after`.
+        Failed,
+        /// A panic unwinds through the make inside the span.
+        Panicked,
+    }
+
+    /// The rig's decoder makes each new shape's image in place over its pages, the first make
+    /// leaving its span as `exit` says once its fence's `before` returned `Ok` and `window` ran,
+    /// with no `after`; each later make runs its fence around a span of its own as rt does
+    /// ([`in_place_restoring`]). The guest's driver took the hold (`shapes`, "The hold"). Each make
+    /// asked, in order.
+    fn in_place_exiting(
+        r: &Rig,
+        exit: SpanExit,
+        window: impl Fn() + Send + Sync + 'static,
+    ) -> InPlaceMade {
+        let p = Arc::clone(&r.p);
+        let made = InPlaceMade::default();
+        let kept = Arc::clone(&made);
+        r.dec.set_surface_hold(true);
+        r.dec.set_surface_in_place(
+            Arc::new(
+                move |_: &<FakePlatform as Platform>::Device,
+                      over: &<FakePlatform as Platform>::Buffer,
+                      desc: &TextureDesc,
+                      (offset, bytes_per_row): (u64, u64),
+                      fence: &mut dyn RestoreFence| {
+                    let first = {
+                        let mut made = kept.lock();
+                        made.push((desc.usage, offset, bytes_per_row));
+                        made.len() == 1
+                    };
+                    let descriptor = p.texture_descriptor(desc);
+                    let image = match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                        Ok(Some(image)) => image,
+                        _ => return Err(InPlaceRefused::of("fake")),
+                    };
+                    fence.before().map_err(InPlaceRefused::of)?;
+                    if first {
+                        window();
+                        match exit {
+                            SpanExit::Failed => return Err(InPlaceRefused::of("fake-failed")),
+                            SpanExit::Panicked => panic!("a panic inside the make's span"),
+                        }
+                    }
+                    fence.after();
+                    Ok(image)
+                },
+            ),
+            None,
+        );
+        made
+    }
+
+    /// Every exit of a make in place whose fence's `before` returned `Ok` lowers the block's hold
+    /// word, at its place in the block's hold page, wakes the lock that waited on it and leaves
+    /// the block unmarked, whatever the platform does on its way out: its own `after` (the other
+    /// hold tests), a failure after `before` with no `after`, and a panic unwinding through the
+    /// make inside the span. The next make's fence then finds the block free, and its span runs
+    /// (`shapes`, "The hold")
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the make's panic caught here
+    fn every_exit_of_a_make_in_place_lowers_the_hold_word() {
+        use reims_vgpu_graphics::wire::{RGFX_SURFACE_HOLD_RAISED, RGFX_SURFACE_HOLD_WAITED};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        for exit in [SpanExit::Failed, SpanExit::Panicked] {
+            let mut r = shaped_staged();
+            let region = Arc::clone(&r.dec.region);
+            let raised = Arc::new(AtomicU64::new(0));
+            let seen = Arc::clone(&raised);
+            // Inside the span: the word raised at its place, and a lock waiting on it.
+            let made = in_place_exiting(&r, exit, move || {
+                let word = (region
+                    .swap_u32(HOLD_AT, RGFX_SURFACE_HOLD_RAISED | RGFX_SURFACE_HOLD_WAITED))
+                .unwrap_or(0);
+                seen.store(u64::from(word), Ordering::SeqCst);
+            });
+            let woken = Arc::new(Mutex::new(Vec::new()));
+            let wakes = Arc::clone(&woken);
+            r.dec
+                .set_surface_hold_wake(Arc::new(move |block| wakes.lock().push(block)));
+            let ended = catch_unwind(AssertUnwindSafe(|| writable_at(&mut r, 25, 0)));
+            assert_eq!(ended.is_err(), exit == SpanExit::Panicked, "{exit:?}");
+            assert_eq!(
+                raised.load(Ordering::SeqCst),
+                u64::from(RGFX_SURFACE_HOLD_RAISED),
+                "{exit:?}: raised at its place for the span"
+            );
+            assert_eq!(hold_word(&r), 0, "{exit:?}: lowered");
+            assert_eq!(*woken.lock(), [BLOCK], "{exit:?}: the waiting lock woken");
+            let shapes = r.dec.caches().counts().shapes;
+            assert_eq!((shapes.in_place, shapes.hold_spans), (0, 1), "{exit:?}");
+            // The block unmarked: the next make's span runs, its fence finding it free.
+            writable_at(&mut r, 26, 2048);
+            assert_eq!(made.lock().len(), 2, "{exit:?}: the next make asked");
+            let shapes = r.dec.caches().counts().shapes;
+            assert_eq!(
+                (shapes.in_place, shapes.hold_spans, shapes.hold_busy),
+                (1, 2, 0),
+                "{exit:?}: made in place under the hold"
+            );
+            assert_eq!(hold_word(&r), 0, "{exit:?}: lowered again");
+        }
+    }
+
+    /// A cached block named with no room for a hold word before its runs (its runs right past its
+    /// header's page, as no kext of ours lays a block out) has none, though the guest's driver
+    /// took the hold: counted (`rt-shape-hold-no-word`), and the make in place over its pages,
+    /// which copies them out and back, is declined as `no-lock-hold`, its fence raising nothing,
+    /// in the header or anywhere (`shapes`, "The hold")
+    #[test]
+    fn a_block_with_no_room_for_a_hold_word_gets_no_make_that_copies() {
+        let no_word = "rt-shape-hold-no-word";
+        let refused = "rt-shape-in-place-refused-no-lock-hold";
+        let was = (counted(no_word), counted(refused));
+        let mut r = shaped_staged_with(false);
+        assert_eq!(counted(no_word) - was.0, 1, "counted at its naming");
+        let windows = Arc::new(AtomicU64::new(0));
+        let opened = Arc::clone(&windows);
+        let made = in_place_restoring(&r, move || {
+            opened.fetch_add(1, Ordering::SeqCst);
+        });
+        writable_at(&mut r, 25, 0);
+        assert_eq!(made.lock().len(), 1, "asked");
+        assert_eq!(windows.load(Ordering::SeqCst), 0, "nothing copied out");
+        assert_eq!(counted(refused) - was.1, 1);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (
+                shapes.in_place,
+                shapes.hold_spans,
+                shapes.hold_no_word,
+                shapes.hold_words
+            ),
+            (0, 0, 1, 0)
+        );
+        assert_eq!(
+            word_at(&r, BLOCK),
+            0,
+            "nothing raised where the word would lie"
+        );
+        assert_eq!(word_at(&r, BLOCK + 8), 0, "nor at the header's old word");
     }
 
     /// A make the platform refuses leaves the shape on the platform's own image, as before,

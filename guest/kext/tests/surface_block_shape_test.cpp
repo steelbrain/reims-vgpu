@@ -31,9 +31,11 @@ int main()
 		      "run-list construction stays within its kernel allocation budget");
 		check(rgfxSurfaceBlockShapeValid(address, runLimit, page, true, page, page),
 		      "a mapping at the run-list budget");
-		check(!rgfxSurfaceBlockShapeValid(address, page, 2 * limit, true, page, page),
-		      "the metadata budget includes the runs beyond the holder's span");
-		check(rgfxSurfaceBlockShapeValid(address, page, 2 * limit - page, true, page, page),
+		// Past the holder's span: the hold room and the runs, a page at least, in whole pages.
+		const uint64_t past = (RGFX_SURFACE_HOLD_ROOM + page + page - 1) / page * page;
+		check(!rgfxSurfaceBlockShapeValid(address, page, 2 * limit - past + page, true, page, page),
+		      "the metadata budget includes the hold room and the runs beyond the holder's span");
+		check(rgfxSurfaceBlockShapeValid(address, page, 2 * limit - past, true, page, page),
 		      "metadata at its complete block budget");
 		check(rgfxSurfaceBlockShapeValid(address, limit, page, true, page, page),
 		      "an in-place surface at the copy limit");

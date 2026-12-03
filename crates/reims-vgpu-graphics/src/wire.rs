@@ -728,7 +728,10 @@ pub const RGFX_REG_GUEST_BUNDLE: u32 = 0x054;
 /// else for a guest that does, so a guest that never reads it gets the wire it had before. It
 /// reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`] and [`RGFX_FEATURE_EXT_SURFACE_HOLD`] where the
 /// host offers them; 0 from a host older than it, as at any offset a host does not know. A write
-/// is ignored.
+/// is ignored. Bit 1 is offered by no host: hosts built before the hold word left the block's
+/// header offered `SURFACE_HOLD` there, with the word in the header, and kexts built before it
+/// take it; a write of it takes nothing, so such a kext and this host, or this kext and such a
+/// host, take no hold.
 pub const RGFX_REG_FEATURES_EXT: u32 = 0x058;
 /// `DRIVER_FEATURES_EXT`, RW: the feature bits 64 to 95 the guest's driver took of those
 /// `FEATURES_EXT` offers that are taken ([`RGFX_FEATURE_EXT_SURFACE_HOLD`]). A write takes the
@@ -745,22 +748,26 @@ pub const RGFX_REG_DRIVER_FEATURES_EXT: u32 = 0x05c;
 /// by which another process's new texture is the same host texture, and
 /// [`RGFX_CMD_SHARED_TEXTURE_UNNAME`]. Every host offers it.
 pub const RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES: u32 = 1 << 0;
-/// `FEATURES_EXT` bit 1, feature bit 65, `SURFACE_HOLD`, taken in
+/// `FEATURES_EXT` bit 2, feature bit 66, `SURFACE_HOLD`, taken in
 /// [`RGFX_REG_DRIVER_FEATURES_EXT`]. A host whose GPU's memory is its own (a device of one
 /// memory) may make an image in place over guest pages it imports by their pointer by copying the
 /// bytes under the image out and back around the image's first layout move, so a CPU write of
 /// those bytes between the two copies is lost. Where the guest took it:
-/// - **A cached surface's hold word.** The header of the block of a surface with a device cache
-///   ([`RGFX_SURFACE_PAGES_CACHED`]) holds a 32-bit word at [`RGFX_SURFACE_HOLD_OFFSET`], which
-///   the kext stores 0 into as it caches the block. Before such a make over the block's pages
-///   the host raises it ([`RGFX_SURFACE_HOLD_RAISED`]), and after a full fence reads the
-///   surface's CPU generation in the header again: where it moved since the host decided on the
-///   make, the host lowers the word and makes nothing in place. Once the bytes are back it stores
-///   0 there. A read-write CPU lock stores the new generation, and after a full fence reads the
-///   word: while it is raised, the lock sets [`RGFX_SURFACE_HOLD_WAITED`] beside it and waits,
-///   looking again at the device's next vector or within 1 ms. So either the host reads the
-///   lock's generation and makes nothing in place, or the lock goes on once the bytes are back.
-///   A read-only lock waits for nothing.
+/// - **A cached surface's hold word.** The block of a surface with a device cache
+///   ([`RGFX_SURFACE_PAGES_CACHED`]) holds a 32-bit word in its own part, which no process maps:
+///   the first of the [`RGFX_SURFACE_HOLD_ROOM`] bytes right before its runs, at region offset
+///   `runs_offset - RGFX_SURFACE_HOLD_ROOM`, which the kext stores 0 into as it caches the block.
+///   So only the kext and the host write it. Before such a make over the block's pages the host
+///   raises it ([`RGFX_SURFACE_HOLD_RAISED`]), and after a full fence reads the surface's CPU
+///   generation in the block's header again: where it moved since the host decided on the make,
+///   the host lowers the word and makes nothing in place. Once the bytes are back it stores 0
+///   there. A block whose word would lie in its first [`RGFX_SURFACE_HOLD_ROOM`] bytes, where
+///   its header lies (its runs less than twice that past its start), has none, and gets no image
+///   made so over its pages. A read-write CPU lock stores the new generation, and after a full
+///   fence reads the word: while it is raised, the lock sets [`RGFX_SURFACE_HOLD_WAITED`] beside
+///   it and waits, looking again at the device's next vector or within 1 ms. So either the host
+///   reads the lock's generation and makes nothing in place, or the lock goes on once the bytes
+///   are back. A read-only lock waits for nothing.
 /// - **Answered creates over pages.** A [`RGFX_CMD_TEXTURE_FROM_BUFFER`] or
 ///   [`RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER`] over a buffer a [`RGFX_CMD_BUFFER_OVER_PAGES`]
 ///   made (the host's refusal of it among them) is answered by an [`RGFX_EVT_COMPLETE`] of
@@ -773,11 +780,11 @@ pub const RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES: u32 = 1 << 0;
 /// A guest that does not take it gets no image made so over a cached surface's pages, and no
 /// answer. The host offers it where its GPU's memory is its own. The x86-64 and arm64e kexts
 /// take it.
-pub const RGFX_FEATURE_EXT_SURFACE_HOLD: u32 = 1 << 1;
-/// Where a cached surface's block header holds its hold word
-/// ([`RGFX_FEATURE_EXT_SURFACE_HOLD`]), a `u32`: the header's bytes 8 to 11, which no process
-/// writes for a block whose surface has a device cache.
-pub const RGFX_SURFACE_HOLD_OFFSET: u64 = 8;
+pub const RGFX_FEATURE_EXT_SURFACE_HOLD: u32 = 1 << 2;
+/// The bytes of a cached surface's block right before its runs that hold its hold word
+/// ([`RGFX_FEATURE_EXT_SURFACE_HOLD`]), a `u32` at their start: a page of the block's own part,
+/// past the part its processes map, which no process maps.
+pub const RGFX_SURFACE_HOLD_ROOM: u64 = 0x1000;
 /// The hold word's bit the host raises around a make that copies the pages' bytes out and back
 /// ([`RGFX_FEATURE_EXT_SURFACE_HOLD`]).
 pub const RGFX_SURFACE_HOLD_RAISED: u32 = 1 << 0;

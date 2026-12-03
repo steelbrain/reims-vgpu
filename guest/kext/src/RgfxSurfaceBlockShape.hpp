@@ -38,7 +38,7 @@ inline bool rgfxSurfaceBlockShapeValid(uint64_t address, uint64_t length, uint64
 	if (!inPlace)
 		return length <= kRgfxSurfaceCopyMaxBytes && size >= length;
 	// The plane's pages are mapped where they are, within a pages block's bound; the block holds
-	// their runs past its span.
+	// its hold room and their runs past its span (rgfxSurfaceRunsFrom).
 	RgfxPagesRange range = {};
 	if (!rgfxPagesRange(address, length, page, &range) || range.base != address ||
 	    range.length != length)
@@ -49,7 +49,8 @@ inline bool rgfxSurfaceBlockShapeValid(uint64_t address, uint64_t length, uint64
 	const uint64_t holderSpan = (size + blockPage - 1) / blockPage * blockPage;
 	if (holderSpan > 2 * kRgfxSurfaceCopyMaxBytes)
 		return false;
-	const uint64_t finalRunRoom = (runRoom + blockPage - 1) / blockPage * blockPage;
+	const uint64_t finalRunRoom =
+	    (RGFX_SURFACE_HOLD_ROOM + runRoom + blockPage - 1) / blockPage * blockPage;
 	return runBytes <= kRgfxSurfaceRunMaxBytes &&
 	       finalRunRoom <= 2 * kRgfxSurfaceCopyMaxBytes - holderSpan;
 }

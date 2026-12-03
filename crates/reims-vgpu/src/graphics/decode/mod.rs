@@ -2327,6 +2327,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         } else {
             self.view_surface_pages(device, pages, runs, flags, layout.as_ref(), settle)?
         };
+        // A cached block's cache takes its hold word before the answer, so before any process
+        // holds the block (`shapes`' "The hold").
+        if flags & RGFX_SURFACE_PAGES_CACHED != 0 && status == RGFX_STATUS_OK {
+            self.surface_caches.note_hold_word(pages);
+        }
         log::debug!(
             target: "reims_vgpu::graphics::surface_pages",
             "SURFACE_PAGES of the block at {:#x} ({:#x} bytes, {} runs{}): {status} in {} us, {} \
@@ -2521,6 +2526,19 @@ impl<P: Platform> GraphicsDecoder<P> {
                     sh.moved_in_place_bytes >> 20, sh.moved_in_place_refused, sh.moved_in_place_raced,
                     sh.in_place_known, sh.in_place_make_ns / 1_000, sh.in_place_make_most_ns / 1_000,
                     sh.in_place_writes, sh.in_place_dirty, sh.moved_widened, sh.widened_unshaped
+                );
+            }
+            // The hold, where the guest's driver took it: every cached block's word, and none
+            // with no room for one (`shapes`' "The hold").
+            if self.surface_caches.hold_taken() {
+                log::info!(
+                    target: "reims_vgpu::graphics",
+                    "IOSurface holds: {} cached blocks named with a hold word, {} with no room \
+                     for one (rt-shape-hold-no-word, their makes that copy the pages out and \
+                     back declined no-lock-hold); {} spans, {} of them waited on by a CPU lock, \
+                     {} us at the longest; {} refused unsettled, {} busy",
+                    sh.hold_words, sh.hold_no_word, sh.hold_spans, sh.hold_waited,
+                    sh.hold_span_most_ns / 1_000, sh.hold_unsettled, sh.hold_busy
                 );
             }
             if sh.zero_taken + sh.zero_cleared + sh.video_zeroed > 0 {

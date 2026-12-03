@@ -1,11 +1,19 @@
-// The native test of RgfxSurfaceHold.hpp: the kext takes SURFACE_HOLD alone of FEATURES_EXT, says
-// so in its own word, admits the answered flag only for a texture over a buffer where it took the
-// hold, posts such a create as an ask its context's close waits for, a lock waits on a raised
-// word at most kRgfxHoldWaitMostMs in all, and a lock on a raised hold word marks it waited and waits until the host lowers it, as a
-// host thread does here around a span of its own; and a lock whose surface takes a new block
-// while it waits moves its generation in the new block's header before it waits on that block's
-// word.
+// The native test of RgfxSurfaceHold.hpp: the kext takes SURFACE_HOLD (bit 2) alone of
+// FEATURES_EXT, never bit 1, the hold with its word in the block's header; says so in its own
+// word; admits the answered flag only for a texture over a buffer where it took the hold; posts
+// such a create as an ask its context's close waits for. The hold word lies in the block's own
+// part, past every byte the kext maps into a holder's window and before the runs, where the host
+// finds it: no user client can store into it. A lock waits on a raised word at most
+// kRgfxHoldWaitMostMs in all; a lock on a raised hold word marks it waited and waits until the
+// host lowers it, as a host thread does here around a span of its own, and ends its wait with the
+// word still raised where the device stops or the thread is aborted; and a lock whose surface
+// takes a new block while it waits moves its generation in the new block's header before it waits
+// on that block's word. Built for the x86-64 kext's values and, as surface_hold_arm64_test, for
+// the arm64e kext's 16 KiB windows.
+#include "RgfxBlockZero.hpp"
+#include "RgfxSurfaceBlocks.hpp"
 #include "RgfxSurfaceHold.hpp"
+#include "RgfxWindowSpans.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -25,12 +33,39 @@ void check(bool ok, const char *what)
 
 int main()
 {
-	// The take: SURFACE_HOLD alone, as offered.
+	// The take: SURFACE_HOLD alone, as offered, on bit 2; bit 1, the hold with its word in the
+	// block's header that an older host offers, never.
+	check(RGFX_FEATURE_EXT_SURFACE_HOLD == (1u << 2), "the hold is bit 2");
 	check(rgfxDriverFeaturesExt(0) == 0, "nothing offered, nothing taken");
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES) ==
 	          RGFX_FEATURE_EXT_SURFACE_HOLD,
 	      "the hold alone of the offer: the names are used with no take");
 	check(rgfxDriverFeaturesExt(~0u) == RGFX_FEATURE_EXT_SURFACE_HOLD, "no unknown bit taken");
+	check(rgfxDriverFeaturesExt((1u << 1) | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES) == 0,
+	      "an older host's hold, its word in the header: not taken");
+
+	// Where the hold word lies: past every byte of the block a holder's window maps (the span the
+	// kext maps in, and zeroes, for each holder: rgfxWindowSpanLength, rgfxSurfaceZeroSpan) and
+	// before the runs, where the host finds it (RGFX_SURFACE_HOLD_ROOM before them), outside the
+	// block's first RGFX_SURFACE_HOLD_ROOM bytes, which the host takes for none. No user client
+	// maps it, so none can raise it; only the kext and the host write it.
+	for (const uint64_t size :
+	     {uint64_t{1}, uint64_t{32}, uint64_t{0xfff}, uint64_t{0x1000}, uint64_t{0x1001},
+	      uint64_t{0x3fff}, uint64_t{0x4000}, uint64_t{0x4001}, uint64_t{0x71000},
+	      uint64_t{0xfd3000}}) {
+		const uint64_t block = RGFX_ALLOCATIONS_OFFSET + 0x40000;
+		const uint64_t word = block + rgfxSurfaceHoldFrom(size);
+		const uint64_t runs = block + rgfxSurfaceRunsFrom(size);
+		const RgfxZeroSpan mapped = rgfxSurfaceZeroSpan(block, size);
+		check(mapped.length == rgfxWindowSpanLength(size) && mapped.length >= size,
+		      "a holder maps its block's whole window pages");
+		check(word >= mapped.offset + mapped.length, "the word lies past every byte a holder maps");
+		check(word % kRgfxWindowPage == 0, "on a window page of its own");
+		check(word + sizeof(uint32_t) <= runs, "before the runs");
+		check(runs - RGFX_SURFACE_HOLD_ROOM == word, "where the host finds it, by the runs");
+		check(word >= block + RGFX_SURFACE_HOLD_ROOM, "past the block's first page, the header's");
+		check(runs % 8 == 0 && (runs - block) % 0x1000 == 0, "the runs page-aligned, as written");
+	}
 
 	// The kext's word: the answered creates only where the hold was taken.
 	check(rgfxHoldKextWord(0, RGFX_FEATURE_EXT_SURFACE_HOLD) == kRgfxKextFeatureAnsweredCreates,
@@ -184,6 +219,74 @@ int main()
 	waits = 0;
 	check(rgfxHoldWait(at, [] { return false; }, &waits) == RgfxHoldWaited::kGaveUp && waits == 1,
 	      "given up");
+
+	// What ends a wait on a word still raised, as the kext's lock sleeps (rgfxHoldSleep): the
+	// device's stop or reset (quiesce, which wakes the sleeping lock and answers no more), at once
+	// and without a sleep; the thread's abort, which interrupts the sleep; and the device's stop
+	// while the lock sleeps on. Each sleep that went on lowers the word after 50 of them, so a
+	// wait the stop did not end ends anyway, and fails the check rather than hanging.
+	{
+		struct Sleeps {
+			volatile uint32_t &word;
+			uint32_t sleeps = 0, rewatches = 0, ups = 0;
+			uint32_t stopAfter;  // ups that answer before the device stops; ~0u for never
+			bool aborts;         // the sleep is interrupted
+			uint64_t wakes = 0;
+			bool wait()
+			{
+				return rgfxHoldSleep(
+				    [this] { return wakes; }, [this] { return ups++ < stopAfter; },
+				    [this] {
+					    sleeps++;
+					    if (sleeps == 50)
+						    __atomic_store_n(&word, 0u, __ATOMIC_SEQ_CST);
+					    return !aborts;
+				    },
+				    [this] { rewatches++; });
+			}
+		};
+		// The device stopped (or is resetting) as the lock looks: it goes on at once.
+		word = RGFX_SURFACE_HOLD_RAISED;
+		waits = 0;
+		Sleeps stopped{word, 0, 0, 0, 0, false};
+		check(rgfxHoldWait(at, [&stopped] { return stopped.wait(); }, &waits) ==
+		          RgfxHoldWaited::kGaveUp,
+		      "a device stop ends the wait");
+		check(stopped.sleeps == 0 && stopped.rewatches == 0, "with no sleep");
+		check(word == (RGFX_SURFACE_HOLD_RAISED | RGFX_SURFACE_HOLD_WAITED),
+		      "the word left raised, the lock's mark set");
+		// The device stops while the lock sleeps on its word: the next look ends the wait.
+		word = RGFX_SURFACE_HOLD_RAISED;
+		waits = 0;
+		Sleeps later{word, 0, 0, 0, 3, false};
+		check(rgfxHoldWait(at, [&later] { return later.wait(); }, &waits) ==
+		              RgfxHoldWaited::kGaveUp &&
+		          later.sleeps == 3 && waits == 4,
+		      "a device stop mid-wait ends it at the next look");
+		check((word & RGFX_SURFACE_HOLD_RAISED) != 0, "the word still raised");
+		// The thread is aborted: its sleep is interrupted, and the lock goes on.
+		word = RGFX_SURFACE_HOLD_RAISED;
+		waits = 0;
+		Sleeps aborted{word, 0, 0, 0, ~0u, true};
+		check(rgfxHoldWait(at, [&aborted] { return aborted.wait(); }, &waits) ==
+		              RgfxHoldWaited::kGaveUp &&
+		          aborted.sleeps == 1 && aborted.rewatches == 0,
+		      "a thread abort ends the wait");
+		// A wake since the look began: no sleep, the word looked at again where it lies now.
+		uint64_t wakes = 0;
+		uint32_t slept = 0, rewatched = 0;
+		check(rgfxHoldSleep([&wakes] { return wakes; }, [&wakes] { return ++wakes != 0; },
+		                    [&slept] { return ++slept != 0; }, [&rewatched] { rewatched++; }) &&
+		          slept == 0 && rewatched == 1,
+		      "a wake meanwhile: no sleep");
+		// A device up and asleep for a lowered word: the wait goes on until the host lowers it.
+		word = RGFX_SURFACE_HOLD_RAISED;
+		waits = 0;
+		Sleeps up{word, 0, 0, 0, ~0u, false};
+		check(rgfxHoldWait(at, [&up] { return up.wait(); }, &waits) == RgfxHoldWaited::kLowered &&
+		          up.sleeps == 50,
+		      "a device that answers: the lock waits for the word");
+	}
 
 	// A word raised for good (a process that holds the surface, whose header it maps writable,
 	// stored RAISED there): the lock waits kRgfxHoldWaitMostMs in all, then goes on, the word

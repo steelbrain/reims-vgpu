@@ -603,8 +603,8 @@ use reims_vgpu_graphics::ops::{
 };
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
-    RGFX_BLOCK_RELEASE_NO_CLIENT, RGFX_BLOCK_RELEASE_UNHELD, RGFX_SURFACE_HOLD_OFFSET,
-    RGFX_SURFACE_HOLD_RAISED, RGFX_SURFACE_HOLD_WAITED, RgfxBufferOverSurfacePages,
+    RGFX_BLOCK_RELEASE_NO_CLIENT, RGFX_BLOCK_RELEASE_UNHELD, RGFX_SURFACE_HOLD_RAISED,
+    RGFX_SURFACE_HOLD_ROOM, RGFX_SURFACE_HOLD_WAITED, RgfxBufferOverSurfacePages, RgfxSurfacePages,
 };
 use reims_vgpu_video::core::device_memory::{MemoryIdentity, MemoryLife};
 use reims_vgpu_vulkan::core::collections::hasher::KeyBuild;
@@ -876,6 +876,10 @@ struct InPlace<P: Platform> {
     /// A make in place over the pages' import ran its fence: the platform copies the pages' bytes
     /// out and back at such a make ([`shapes`]' "The hold").
     restores: bool,
+    /// The region offset of the block's hold word, in its own part, which no process maps
+    /// ([`SurfaceCaches::note_hold_word`]); `None` where the block has none, so a make that would
+    /// copy the pages' bytes out and back is declined (`no-lock-hold`).
+    hold_at: Option<u64>,
 }
 
 impl<P: Platform> Default for InPlace<P> {
@@ -885,8 +889,18 @@ impl<P: Platform> Default for InPlace<P> {
             import: None,
             settled: None,
             restores: false,
+            hold_at: None,
         }
     }
+}
+
+/// The region offset of the hold word of the cached block `pages` names
+/// (`RGFX_FEATURE_EXT_SURFACE_HOLD`): the first `u32` of the `RGFX_SURFACE_HOLD_ROOM` bytes right
+/// before its runs, in the block's own part, which no process maps. `None` where it would lie in
+/// the block's first `RGFX_SURFACE_HOLD_ROOM` bytes, where its header lies, or before the block.
+pub(crate) fn hold_word_at(pages: &RgfxSurfacePages) -> Option<u64> {
+    let at = pages.runs_offset.checked_sub(RGFX_SURFACE_HOLD_ROOM)?;
+    (at >= pages.block_offset.checked_add(RGFX_SURFACE_HOLD_ROOM)?).then_some(at)
 }
 
 impl<P: Platform> InPlace<P> {
@@ -5972,14 +5986,15 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Whether a make in place over the pages of the block at `block` would copy their bytes out
-    /// and back, where the guest's driver did not take the hold ([`shapes`]' "The hold"): every
+    /// and back, where the guest's driver did not take the hold or the block has no hold word
+    /// ([`shapes`]' "The hold"): every
     /// import of the pages lies in host memory the platform names before the import
     /// ([`Self::pages_memory`]: on rt, off Linux, its pointer, which a device of one memory makes
     /// so), or a make over this block's import ran its fence.
     fn declines_hold(&self, block: u64) -> bool {
-        !self.hold
-            && (self.pages_memory.is_some()
-                || (self.by_block.get(&block)).is_some_and(|c| c.in_place.restores))
+        let cache = self.by_block.get(&block);
+        let held = self.hold && cache.is_some_and(|c| c.in_place.hold_at.is_some());
+        !held && (self.pages_memory.is_some() || cache.is_some_and(|c| c.in_place.restores))
     }
 
     /// The import `import` an image in place over the block at `block`'s pages lies over, kept
@@ -9189,6 +9204,9 @@ const HOLD_BEGIN_BOUND: std::time::Duration = std::time::Duration::from_millis(1
 struct HoldFence<'a, P: Platform> {
     caches: &'a Caches<P>,
     block: u64,
+    /// The region offset of the block's hold word, read from its cache as the span opens
+    /// ([`RestoreFence::before`]).
+    word: Option<u64>,
     /// The surface's CPU generation the make was decided at.
     generation: Option<u64>,
     /// The shapes' clock, where it runs (`SurfaceCaches::shape_now`).
@@ -9198,13 +9216,18 @@ struct HoldFence<'a, P: Platform> {
     /// The fence's own time in [`RestoreFence::before`], up to the raise: its wait for the
     /// caches' lock among it.
     before_ns: u64,
+    /// The span is open: [`RestoreFence::before`] returned `Ok` and [`RestoreFence::after`] has
+    /// not been called. A fence dropped open closes it ([`Drop`]).
+    open: bool,
 }
 
 impl<P: Platform> HoldFence<'_, P> {
     /// Lowers the block's hold word, raised in `region`: whether a CPU lock waited on it, which
     /// is then woken ([`Caches::set_hold_wake`]).
     fn lower(&self, region: &Region) -> bool {
-        let word = self.block + RGFX_SURFACE_HOLD_OFFSET;
+        let Some(word) = self.word else {
+            return false;
+        };
         let waited = (region.swap_u32(word, 0)).is_some_and(|w| w & RGFX_SURFACE_HOLD_WAITED != 0);
         if waited && let Some(wake) = self.caches.hold_wake.get() {
             wake(self.block);
@@ -9221,7 +9244,7 @@ impl<P: Platform> HoldFence<'_, P> {
 
 impl<P: Platform> RestoreFence for HoldFence<'_, P> {
     /// The pages' bytes are about to be copied out: refused where the guest's driver did not
-    /// take the hold (`no-lock-hold`), where the cache is in use or a copy of its pages is in
+    /// take the hold or the block has no hold word (`no-lock-hold`), where the cache is in use or a copy of its pages is in
     /// flight (`busy`; [`SurfaceCaches::hold_busy`]), or where a CPU lock moved the surface's
     /// generation once the hold word was raised (`unsettled`), the word lowered again. Else the
     /// block is marked made, so no begin counts a use of it and no copy of its pages starts
@@ -9229,13 +9252,16 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
     fn before(&mut self) -> Result<(), &'static str> {
         let entered = self.now.as_ref().map(|now| now());
         let mut st = self.caches.lock();
+        let mut word = None;
         if let Some(cache) = st.by_block.get_mut(&self.block) {
             cache.in_place.restores = true;
+            word = cache.in_place.hold_at;
         }
         let region = self.caches.hold_region.get();
-        let Some(region) = region.filter(|_| st.hold) else {
+        let (Some(region), Some(word)) = (region.filter(|_| st.hold), word) else {
             return Err(NO_LOCK_HOLD);
         };
+        self.word = Some(word);
         if st.making.contains(&self.block) || st.hold_busy(self.block) {
             st.counts.shapes.hold_busy += 1;
             reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_BUSY);
@@ -9245,7 +9271,6 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
         drop(st);
         // Raised, then the generation read after a full fence; the lock writes the generation,
         // then reads the word after one: one of the two sees the other's write.
-        let word = self.block + RGFX_SURFACE_HOLD_OFFSET;
         region.swap_u32(word, RGFX_SURFACE_HOLD_RAISED);
         std::sync::atomic::fence(Ordering::SeqCst);
         if cpu_generation(region, self.block) != self.generation {
@@ -9263,6 +9288,7 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
         }
         self.raised_at = self.now.as_ref().map(|now| now());
         self.before_ns = ns_between(entered, self.raised_at);
+        self.open = true;
         Ok(())
     }
 
@@ -9270,6 +9296,7 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
     /// the block no longer marked; counted, with the span's time, the platform's from the raise
     /// to this call, and the fence's own time in its two calls apart.
     fn after(&mut self) {
+        self.open = false;
         let entered = self.now.as_ref().map(|now| now());
         let waited = (self.caches.hold_region.get()).is_some_and(|region| self.lower(region));
         let mut st = self.caches.lock();
@@ -9277,6 +9304,18 @@ impl<P: Platform> RestoreFence for HoldFence<'_, P> {
         st.count_hold_span(ns_between(self.raised_at, entered), own, waited);
         drop(st);
         self.unmark();
+    }
+}
+
+impl<P: Platform> Drop for HoldFence<'_, P> {
+    /// A span the platform opened and did not close, the make having failed or unwound past it,
+    /// is closed as [`RestoreFence::after`] closes one: so every exit of a make whose `before`
+    /// returned `Ok` lowers the block's hold word, wakes a lock that waited on it and unmarks the
+    /// block, whatever the platform does on its way out.
+    fn drop(&mut self) {
+        if self.open {
+            self.after();
+        }
     }
 }
 
@@ -9720,6 +9759,29 @@ impl<P: Platform> Caches<P> {
         self.hold_taken.load(Ordering::Acquire)
     }
 
+    /// The cached block `pages` names was answered `OK`: its cache, where it has one, takes the
+    /// block's hold word, in its own part before its runs ([`hold_word_at`]; [`shapes`]' "The
+    /// hold"). One with no room for it, where the guest's driver took the hold, is counted
+    /// ([`shapes::HOLD_NO_WORD`]), and its makes that would copy the pages' bytes out and back
+    /// are declined (`no-lock-hold`).
+    pub(crate) fn note_hold_word(&self, pages: &RgfxSurfacePages) {
+        let at = hold_word_at(pages);
+        let mut st = self.lock();
+        let Some(cache) = st.by_block.get_mut(&pages.block_offset) else {
+            return;
+        };
+        cache.in_place.hold_at = at;
+        if !st.hold {
+            return;
+        }
+        if at.is_some() {
+            st.counts.shapes.hold_words += 1;
+        } else {
+            st.counts.shapes.hold_no_word += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::HOLD_NO_WORD);
+        }
+    }
+
     /// Wakes the guest's locks waiting on a hold word through `wake` from now on, once a make
     /// lowers it after a lock set `RGFX_SURFACE_HOLD_WAITED` ([`HoldFence::after`]); a second is
     /// ignored. Where none is set the locks look again within their own bound.
@@ -10057,10 +10119,12 @@ impl<P: Platform> Caches<P> {
         let mut fence = HoldFence {
             caches: self,
             block,
+            word: None,
             generation,
             now: now.clone(),
             raised_at: None,
             before_ns: 0,
+            open: false,
         };
         let rows = (key.offset, key.bytes_per_row);
         let made = maker(device, &import, desc, rows, &mut fence);

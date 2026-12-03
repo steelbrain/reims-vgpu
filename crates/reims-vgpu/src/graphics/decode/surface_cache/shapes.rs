@@ -257,9 +257,9 @@
 //! one before it or after the return kept, as Metal touches no byte at a texture's make. The make
 //! runs the caches' fence around the span (`HoldFence`, rt's `RestoreFence`), which keeps the
 //! span's writers out:
-//! - the guest's CPU, through the block's hold word (`RGFX_SURFACE_HOLD_OFFSET` in the cached
-//!   block's header), where its driver took `RGFX_FEATURE_EXT_SURFACE_HOLD`: the fence raises the
-//!   word, then, after a full fence, reads the surface's CPU generation, and refuses the make as
+//! - the guest's CPU, through the block's hold word (in the cached block's own part, which no
+//!   process maps, `RGFX_SURFACE_HOLD_ROOM` bytes before its runs: `Caches::note_hold_word`),
+//!   where its driver took `RGFX_FEATURE_EXT_SURFACE_HOLD`: the fence raises the word, then, after a full fence, reads the surface's CPU generation, and refuses the make as
 //!   `unsettled` where a read-write lock moved it since the make was decided; a read-write lock
 //!   stores the generation, then, after a full fence, reads the word, and while it is raised sets
 //!   `RGFX_SURFACE_HOLD_WAITED` and waits, so one of the two sees the other's write. The fence
@@ -286,8 +286,8 @@
 //!
 //! Both refusals may pass ([`MOVABLE`]): the shape takes the platform's own image and moves in
 //! place at a later begin, a move so refused tried again as one that raced. Where the guest's
-//! driver did not take the hold, a make that would copy the bytes out and back is declined as
-//! `no-lock-hold` and the shape takes the platform's own image for good: before any import where
+//! driver did not take the hold, or the block has no hold word, a make that would copy the bytes
+//! out and back is declined as `no-lock-hold` and the shape takes the platform's own image for good: before any import where
 //! every import of the pages lies in host memory (`ApiPlatform::pages_memory_kind`, off Linux),
 //! and on Linux once a make over the block's import ran the fence. The hold does not see a write
 //! to the pages inside the span by a guest thread holding no read-write lock, nor one by anything
@@ -552,6 +552,11 @@ pub(crate) const HOLD_BUSY: &str = "rt-shape-hold-busy";
 pub(crate) const HOLD_BEGIN_WAITS: &str = "rt-shape-hold-begin-waits";
 pub(crate) const HOLD_BEGIN_WAIT_NS: &str = "rt-shape-hold-begin-wait-ns";
 pub(crate) const HOLD_BEGIN_WAITS_GAVE_UP: &str = "rt-shape-hold-begin-waits-gave-up";
+/// The counts' code of the cached blocks named, where the guest's driver took the hold, with no
+/// room for a hold word before their runs (`Caches::note_hold_word`): their makes in place that
+/// would copy the pages' bytes out and back are declined (`no-lock-hold`). The kexts give every
+/// block in place the room, so it stays 0.
+pub(crate) const HOLD_NO_WORD: &str = "rt-shape-hold-no-word";
 
 /// The prefix of the counts' codes of the shapes not made in place, a code a why
 /// (`rt-shape-in-place-refused-<why>`): the platform's own whys, and the caches' (the module
@@ -1027,6 +1032,10 @@ pub(crate) struct ShapeCounts {
     pub(crate) hold_begin_waits: u64,
     pub(crate) hold_begin_wait_ns: u64,
     pub(crate) hold_begin_gave_up: u64,
+    /// Cached blocks named, where the guest's driver took the hold, with a hold word, and with no
+    /// room for one ([`HOLD_NO_WORD`]).
+    pub(crate) hold_words: u64,
+    pub(crate) hold_no_word: u64,
 }
 
 /// What an entry's shapes hold now, for the host's summary (`crate::graphics::summary::kept`),

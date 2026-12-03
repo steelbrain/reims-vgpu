@@ -122,6 +122,7 @@ CHECK(offsetof(RgfxPagesBufferAddress, obj_id) == 16);
 CHECK(RGFX_FEATURE_SURFACE_CACHE_EVERY == (1ULL << 62));
 CHECK(RGFX_FEATURE_MANAGED_AT_COPY == (1ULL << 63));
 CHECK(RGFX_REG_FEATURES_EXT == 0x058 && RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES == 1);
+CHECK(RGFX_FEATURE_EXT_SURFACE_HOLD == (1 << 2) && RGFX_SURFACE_HOLD_ROOM == 0x1000);
 CHECK(RGFX_CMD_SHARED_TEXTURE_CREATE == 0x23e && sizeof(RgfxSharedTextureCreate) == 80);
 CHECK(offsetof(RgfxSharedTextureCreate, resource_id) == 24);
 CHECK(offsetof(RgfxSharedTextureCreate, desc) == 32);

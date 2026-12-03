@@ -223,16 +223,20 @@ int main()
 		check(readsZero(k, theirs), "another surface's copy block reads zero");
 	}
 
-	// A surface's block in place: its header's pages are zeroed, the runs past them, the kext's
-	// own and never mapped, are not.
+	// A surface's block in place: its header's pages are zeroed, the hold page and the runs past
+	// them, the kext's own and never mapped, are not.
 	{
 		Kext k;
 		const uint64_t header = kPage;
 		const uint64_t total = rgfxSurfaceRunsFrom(header) + 2 * kPage;
 		const Grant g = surfaceBlock(k, entryA, 1, header, total, true);
-		check(g.spans[0].length == rgfxSurfaceRunsFrom(header),
-		      "the header's span ends where the runs start");
+		check(g.spans[0].length == rgfxSurfaceHoldFrom(header),
+		      "the header's span ends where the hold page starts");
+		check(rgfxSurfaceRunsFrom(header) == rgfxSurfaceHoldFrom(header) + RGFX_SURFACE_HOLD_ROOM,
+		      "the runs start past the hold page");
 		check(readsZero(k, g), "the header reads zero");
+		check(k.region[g.offset + rgfxSurfaceHoldFrom(header)] == kStale,
+		      "the hold page is left for the kext to write as it caches the block");
 		check(k.region[g.offset + rgfxSurfaceRunsFrom(header)] == kStale,
 		      "the runs are left for the kext to write");
 	}

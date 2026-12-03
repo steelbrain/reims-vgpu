@@ -174,7 +174,8 @@ TESTS = $(BUILD)/tests/spans_test $(BUILD)/tests/blocks_test $(BUILD)/tests/surf
 	$(BUILD)/tests/vt_ring_test $(BUILD)/tests/pat_test \
 	$(BUILD)/tests/block_zero_test $(BUILD)/tests/block_zero_arm64_test $(BUILD)/tests/pool_blocks_test \
 	$(BUILD)/tests/lifecycle_answers_test $(BUILD)/tests/lifecycle_answers_arm64_test \
-	$(BUILD)/tests/wire_sizes_test $(BUILD)/tests/start_order_test $(BUILD)/tests/surface_hold_test
+	$(BUILD)/tests/wire_sizes_test $(BUILD)/tests/start_order_test $(BUILD)/tests/surface_hold_test \
+	$(BUILD)/tests/surface_hold_arm64_test
 
 $(BUILD)/tests/%: tests/%.cpp $(HEADERS) ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h Makefile
 	@mkdir -p $(@D)
@@ -191,6 +192,12 @@ $(BUILD)/tests/wire_sizes_test: tests/wire_sizes_test.cpp ../../crates/reims-vgp
 
 # The region's rules as the arm64e kext builds them (RgfxRegionMapping.hpp).
 $(BUILD)/tests/arm64_region_test: tests/arm64_region_test.cpp $(HEADERS) ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h Makefile
+	@mkdir -p $(@D)
+	xcrun clang++ -std=c++17 -Wall -Wextra -Werror -DRGFX_GUEST_ARM64=1 -Isrc -I../../crates/reims-vgpu-graphics/include $< -o $@
+
+# The hold word's place as the arm64e kext lays its blocks out, in 16 KiB windows
+# (RgfxSurfaceHold.hpp, RgfxSurfaceBlocks.hpp).
+$(BUILD)/tests/surface_hold_arm64_test: tests/surface_hold_test.cpp $(HEADERS) ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h Makefile
 	@mkdir -p $(@D)
 	xcrun clang++ -std=c++17 -Wall -Wextra -Werror -DRGFX_GUEST_ARM64=1 -Isrc -I../../crates/reims-vgpu-graphics/include $< -o $@
 

@@ -3408,6 +3408,10 @@ pub(super) mod tests {
 
     /// The processes' blocks start here.
     pub(crate) const BLOCK: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x4000;
+    /// Where [`BLOCK`]'s hold word lies, as [`Rig::pages_of_runs`] names it: in its hold page,
+    /// `RGFX_SURFACE_HOLD_ROOM` bytes before its runs.
+    pub(crate) const HOLD_AT: u64 =
+        BLOCK + 0x2000 - reims_vgpu_graphics::wire::RGFX_SURFACE_HOLD_ROOM;
     /// The guest RAM's first byte.
     pub(crate) const RAM: u64 = 0x10_0000;
 
@@ -3529,10 +3533,28 @@ pub(super) mod tests {
             self.pages_of_runs(block, context, &runs, length, flags, layout)
         }
 
-        /// [`Self::pages_laid_out`] of `runs` as the message carries them.
+        /// [`Self::pages_laid_out`] of `runs` as the message carries them, the block laid out as
+        /// the kexts lay a block in place: its header's page, its hold page, whose first word is
+        /// its hold word (`RGFX_SURFACE_HOLD_ROOM` before its runs, [`HOLD_AT`]), then its runs.
         pub(crate) fn pages_of_runs(
             &mut self,
             block: u64,
+            context: u32,
+            runs: &[RgfxPageRun],
+            length: u64,
+            flags: u32,
+            layout: Option<RgfxSurfacePagesLayout>,
+        ) -> u32 {
+            let at = block + 0x2000;
+            self.pages_of_runs_at(block, at, context, runs, length, flags, layout)
+        }
+
+        /// [`Self::pages_of_runs`], the message naming its runs at region offset `runs_offset`.
+        #[allow(clippy::too_many_arguments)] // the message's fields
+        pub(crate) fn pages_of_runs_at(
+            &mut self,
+            block: u64,
+            runs_offset: u64,
             context: u32,
             runs: &[RgfxPageRun],
             length: u64,
@@ -3544,8 +3566,8 @@ pub(super) mod tests {
                 context,
                 run_count: runs.len() as u32,
                 block_offset: block,
-                block_size: 0x2000,
-                runs_offset: block + 0x1000,
+                block_size: 0x3000,
+                runs_offset,
                 length,
             };
             (self.dec).surface_pages_laid_out(&self.device, &m, runs, flags, layout)

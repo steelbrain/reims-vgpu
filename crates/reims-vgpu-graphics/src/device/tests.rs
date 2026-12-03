@@ -5954,9 +5954,10 @@ fn the_host_is_told_the_driver_s_features_as_it_becomes_ready() {
 }
 
 /// `DRIVER_FEATURES_EXT` takes, before the driver is ready, the bits written that
-/// `FEATURES_EXT` offers and that are taken (`SURFACE_HOLD`), never one used with no take
-/// (`SHARED_TEXTURE_NAMES`) nor one the host does not offer; a read answers the bits taken; a
-/// write while ready is ignored; the host is told them as the driver becomes ready
+/// `FEATURES_EXT` offers and that are taken (`SURFACE_HOLD`, bit 2), never one used with no take
+/// (`SHARED_TEXTURE_NAMES`) nor one the host does not offer (bit 1, `SURFACE_HOLD` with its word
+/// in the block's header, which kexts built before the word moved take); a read answers the bits
+/// taken; a write while ready is ignored; the host is told them as the driver becomes ready
 /// ([`Host::driver_ready`]); a reset clears them
 #[test]
 fn driver_features_ext_takes_the_offered_taken_bits() {
@@ -5972,6 +5973,13 @@ fn driver_features_ext_takes_the_offered_taken_bits() {
     assert_eq!(read(), RGFX_FEATURE_EXT_SURFACE_HOLD, "the taken bit alone");
     write(RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
     assert_eq!(read(), 0, "a bit used with no take is not taken");
+    assert_eq!(RGFX_FEATURE_EXT_SURFACE_HOLD, 1 << 2);
+    write(1 << 1);
+    assert_eq!(
+        read(),
+        0,
+        "the hold in the block's header, which an older kext takes: none"
+    );
     write(RGFX_FEATURE_EXT_SURFACE_HOLD);
     rig.start();
     assert_eq!(*host.ready_ext.lock(), vec![RGFX_FEATURE_EXT_SURFACE_HOLD]);
