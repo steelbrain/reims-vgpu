@@ -755,4 +755,58 @@ mod tests {
                 .is_none()
         );
     }
+
+    /// A view of a texture's levels and slices is made where the Vulkan platform makes one, each
+    /// range inside the texture's (a cube's six faces each a slice); one of an empty range, or
+    /// past the texture's levels or slices, is nil, and its call is still sent
+    #[test]
+    fn a_view_past_its_textures_levels_or_slices_is_nil() {
+        use crate::core::platform::types::NsRange;
+        const SEL: &str = "newTextureViewWithPixelFormat:textureType:levels:slices:";
+        let p = FakePlatform::new();
+        let d = p.device();
+        let array = p.texture_descriptor(&TextureDesc {
+            texture_type: 3,
+            width: 16,
+            height: 16,
+            mipmap_level_count: 4,
+            array_length: 3,
+            ..TextureDesc::default()
+        });
+        let t = d.new_texture(OnFault::Die, &array).unwrap().unwrap();
+        type Tex = <FakePlatform as Platform>::Texture;
+        let view = |t: &Tex, levels: (u64, u64), slices: (u64, u64)| {
+            let levels = NsRange::new(levels.0, levels.1);
+            let slices = NsRange::new(slices.0, slices.1);
+            t.new_texture_subview(70, 3, levels, slices)
+                .unwrap()
+                .is_some()
+        };
+        assert!(view(&t, (0, 4), (0, 3)));
+        assert!(view(&t, (3, 1), (2, 1)));
+        let refused = [
+            ((0, 0), (0, 1)),
+            ((3, 2), (0, 1)),
+            ((0, 1), (0, 0)),
+            ((0, 1), (2, 2)),
+            ((u64::MAX, 2), (0, 1)),
+        ];
+        for (levels, slices) in refused {
+            assert!(!view(&t, levels, slices), "{levels:?} {slices:?}");
+        }
+        let cube = p.texture_descriptor(&TextureDesc {
+            texture_type: 5,
+            width: 16,
+            height: 16,
+            ..TextureDesc::default()
+        });
+        let c = d.new_texture(OnFault::Die, &cube).unwrap().unwrap();
+        assert!(view(&c, (0, 1), (5, 1)), "a cube's sixth face");
+        assert!(!view(&c, (0, 1), (6, 1)), "past a cube's faces");
+        assert_eq!(
+            p.call_log().count(SEL),
+            4 + refused.len(),
+            "every make sent"
+        );
+    }
 }

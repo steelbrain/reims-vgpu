@@ -211,6 +211,8 @@ mod tests {
                 parent_obj_id: 3,
                 flags: RGFX_TEXTURE_VIEW_SUBRANGE | RGFX_TEXTURE_VIEW_SWIZZLE,
                 level_start: 0,
+                // View 3 has one slice.
+                slice_start: 0,
                 ..sub
             }
         };
@@ -244,7 +246,7 @@ mod tests {
                 Arg::U64(71),
                 Arg::U64(2),
                 Arg::val(&NsRange::new(0, 2)),
-                Arg::val(&NsRange::new(3, 1)),
+                Arg::val(&NsRange::new(0, 1)),
                 Arg::val(&Swizzle {
                     red: 2,
                     green: 2,

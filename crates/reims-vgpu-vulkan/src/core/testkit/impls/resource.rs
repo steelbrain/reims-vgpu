@@ -64,6 +64,42 @@ impl Fk<kind::Texture> {
             _ => TexDesc::default(),
         }
     }
+
+    /// Its descriptor; `None` for a texture a test made with no model, whose places nothing
+    /// checks.
+    pub(super) fn modelled_desc(&self) -> Option<TexDesc> {
+        match &self.state().model {
+            Model::Texture(m) => Some(m.desc),
+            _ => None,
+        }
+    }
+
+    /// Whether a view of `levels` and `slices` lies outside this texture, as the Vulkan
+    /// platform's runtime refuses one (metal2vulkan-runtime's `Refusal::TextureViewRange`): an
+    /// empty range of either, or one past the texture's levels or its slices ([`slice_count`]).
+    /// False for a texture of no model.
+    fn view_outside(&self, levels: NsRange, slices: NsRange) -> bool {
+        let Some(d) = self.modelled_desc() else {
+            return false;
+        };
+        let outside = |r: NsRange, count: u64| {
+            r.length == 0
+                || r.location
+                    .checked_add(r.length)
+                    .is_none_or(|end| end > count)
+        };
+        outside(levels, d.mipmap_level_count) || outside(slices, slice_count(&d))
+    }
+}
+
+/// The slices of a texture of `d`, as the Vulkan platform's runtime counts them: each face of a
+/// cube (`MTLTextureTypeCube`, `CubeArray`) one, a 3D texture's one, an array's each element.
+pub(super) fn slice_count(d: &TexDesc) -> u64 {
+    match d.texture_type {
+        5 | 6 => d.array_length.saturating_mul(6),
+        7 => 1,
+        _ => d.array_length,
+    }
 }
 
 impl GpuResource<FakePlatform> for Fk<kind::Buffer> {
@@ -336,6 +372,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         level_range: NsRange,
         slice_range: NsRange,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+        let outside = self.view_outside(level_range, slice_range);
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
         desc.texture_type = texture_type;
@@ -353,7 +390,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&level_range),
                 Arg::val(&slice_range),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 
@@ -365,6 +402,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         slice_range: NsRange,
         swizzle: Swizzle,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+        let outside = self.view_outside(level_range, slice_range);
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
         desc.texture_type = texture_type;
@@ -384,7 +422,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&slice_range),
                 Arg::val(&swizzle),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 
@@ -397,6 +435,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         swizzle: Swizzle,
         resource_index: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+        let outside = self.view_outside(levels, slices);
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
         desc.texture_type = texture_type;
@@ -417,7 +456,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&swizzle),
                 Arg::U64(resource_index),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 
@@ -429,6 +468,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         slices: NsRange,
         resource_index: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+        let outside = self.view_outside(levels, slices);
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
         desc.texture_type = texture_type;
@@ -447,7 +487,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&slices),
                 Arg::U64(resource_index),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 
