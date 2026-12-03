@@ -269,11 +269,13 @@
 //!   [`HOLD_SPAN_NS`], [`HOLD_SPAN_NS_MOST`], [`HOLD_WAITED`], [`HOLD_UNSETTLED`]);
 //! - the device's own writers and readers of the pages: the fence refuses the make as `busy`
 //!   where a command buffer begun and not finished uses the cache, a committed one has not ended
-//!   on the GPU, a copy of the cache waits for command buffers, or a copy into its pages or a fill
-//!   out of them is in flight ([`HOLD_BUSY`]). Else the block is marked made until the span ends,
-//!   and a begin that uses it (a use it names, a block its work reaches, a present's fill) waits
-//!   for that before it counts the use or fills the cache, at most `HOLD_BEGIN_BOUND`, counted
-//!   ([`HOLD_BEGIN_WAITS`], [`HOLD_BEGIN_WAIT_NS`], past the bound [`HOLD_BEGIN_WAITS_GAVE_UP`]).
+//!   on the GPU, a copy of the cache waits for command buffers, a copy into its pages or a fill
+//!   out of them is in flight, or the pages lack a byte the cache holds (a write that ended since
+//!   the make was decided), which a download inside the span would copy into them ([`HOLD_BUSY`]).
+//!   Else the block is marked made until the span ends, and a begin that uses it (a use it
+//!   names, a block its work reaches, a present's fill) waits for that before it counts the use
+//!   or fills the cache, at most `HOLD_BEGIN_BOUND`, counted ([`HOLD_BEGIN_WAITS`],
+//!   [`HOLD_BEGIN_WAIT_NS`], past the bound [`HOLD_BEGIN_WAITS_GAVE_UP`]).
 //!   A video landing runs in a command buffer, which the wait holds back; a download finds
 //!   nothing to copy, as a block free of all of those holds no write the pages lack.
 //!

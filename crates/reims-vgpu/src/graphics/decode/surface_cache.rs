@@ -1350,11 +1350,18 @@ impl<P: Platform> SurfaceCache<P> {
         if !settled {
             return Some("unsettled");
         }
-        let behind = self.shapes.iter().any(|s| s.dirty)
+        self.behind(dirty_since).then_some("behind")
+    }
+
+    /// Whether the pages lack a byte the cache holds or is to hold ([`Self::not_in_place`]'s
+    /// `behind`): a shape holds a write the pages lack, command buffers behind its deferred
+    /// copies wrote it (`dirty_since`), its buffer reads zeros the pages lack, or it holds a write
+    /// they lack.
+    fn behind(&self, dirty_since: bool) -> bool {
+        self.shapes.iter().any(|s| s.dirty)
             || dirty_since
             || self.zeros
-            || (self.holds_write() && !self.pages_hold_all());
-        behind.then_some("behind")
+            || (self.holds_write() && !self.pages_hold_all())
     }
 
     /// Whether a fill of its shapes from its buffer would copy zeros (the module doc of `shapes`,
@@ -5886,11 +5893,20 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Whether the pages of the block at `block` may not be copied out and back now
     /// ([`HoldFence::before`]): a command buffer begun and not finished uses its cache, or one
-    /// committed has not ended on the GPU; a copy of the cache waits for command buffers; or a
-    /// copy into its pages, or a fill out of them, is in flight. Each would read or write the
-    /// pages inside the span. True for a block with no cache.
+    /// committed has not ended on the GPU; a copy of the cache waits for command buffers; a copy
+    /// into its pages, or a fill out of them, is in flight; or the pages lack a byte the cache
+    /// holds ([`SurfaceCache::behind`]), which a download inside the span would copy into them.
+    /// Each would read or write the pages inside the span. True for a block with no cache.
     fn hold_busy(&mut self, block: u64) -> bool {
         if self.pending(block, false) > 0 || self.deferring(block) {
+            return true;
+        }
+        // The pages behind the cache now (a write that ended since the make was decided): a
+        // download inside the span would copy it into the pages, and the make's copy of the bytes
+        // back would undo it. No begin counts a use of the block inside the span, so the pages
+        // cannot fall behind there, and a download then copies nothing.
+        let dirty_since = !self.dirty_since(block).is_empty();
+        if (self.by_block.get(&block)).is_some_and(|c| c.behind(dirty_since)) {
             return true;
         }
         let fills = self.transfer.as_ref().map(|t| Arc::clone(&t.fills));
@@ -18948,6 +18964,17 @@ pub(super) mod tests {
         begin: u16,
         ops: &[(u16, Vec<u8>)],
     ) {
+        let message = encoder_message(cb_obj_id, writes, begin, ops);
+        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+    }
+
+    /// The `COMMAND_BUFFER` message of [`encoder_with`].
+    pub(crate) fn encoder_message(
+        cb_obj_id: u64,
+        writes: bool,
+        begin: u16,
+        ops: &[(u16, Vec<u8>)],
+    ) -> Vec<u8> {
         use reims_vgpu_graphics::ops::RGFX_OP_ENCODER_END;
         use zerocopy::FromBytes as _;
         let op_of = |tag: u16, body: &[u8]| {
@@ -18974,7 +19001,7 @@ pub(super) mod tests {
         m.header.size = message.len() as u32;
         m.op_bytes = op_bytes as u64;
         message[..size_of::<RgfxCommandBuffer>()].copy_from_slice(m.as_bytes());
-        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+        message
     }
 
     /// A blit copy of texture `from`'s slices into `to`'s.

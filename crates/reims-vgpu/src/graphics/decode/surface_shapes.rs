@@ -553,11 +553,12 @@ mod tests {
     use reims_vgpu_vulkan::core::platform::values::PagesPlane;
     use reims_vgpu_vulkan::core::sync::Mutex;
 
+    use super::super::no_raise;
     use super::super::surface_cache::tests::{
         NO_REACH, blit_with, blits_with, buffer_bytes, cache_id, cached, complete_round,
-        complete_staged, copies, counted, download, download_answered, encoder_with, pages_id,
-        queues, ram_bytes, reading, release, surface_texture, surface_texture_as, surface_textures,
-        surfaces_message, use_flagged, use_surfaces,
+        complete_staged, copies, counted, download, download_answered, encoder_message,
+        encoder_with, pages_id, queues, ram_bytes, reading, release, surface_texture,
+        surface_texture_as, surface_textures, surfaces_message, use_flagged, use_surfaces,
     };
     use super::super::surface_pages::tests::{BLOCK, Rig, one_plane, rig};
     use super::*;
@@ -6410,6 +6411,111 @@ mod tests {
             "the copy's bytes: {:x?}",
             &bytes[..8]
         );
+    }
+
+    /// A command buffer that writes the cache, begun once a make in place over the pages was
+    /// decided and ended before the make's fence, leaves the cache holding a write the pages
+    /// lack: the fence refuses the make as `busy`, as a download inside the span would copy the
+    /// write into the pages and the make's copy of the bytes back would undo it, while the host
+    /// holds the pages as having it. Here the download lands inside the span where the make goes
+    /// on; refused, it lands after, and the pages keep the write (`shapes`, "The hold").
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the sibling's begin on a thread of its own
+    fn a_write_ended_ahead_of_the_hold_refuses_the_make_in_place() {
+        use reims_vgpu_graphics::ops::RGFX_OP_ENCODER_BEGIN_COMPUTE;
+        let mut r = shaped_staged();
+        r.dec.surface_caches.set_no_straight_downloads();
+        let cache = cache_id(&r);
+        writable_at(&mut r, 25, 0);
+        let sibling = Arc::new(Mutex::new(Some((r.dec.sibling(), r.device.clone_ref()))));
+        let message = encoder_message(
+            0x100,
+            true,
+            RGFX_OP_ENCODER_BEGIN_COMPUTE,
+            &[bind_pipeline(31), bind_texture(25, 0)],
+        );
+        let (p, lands_out) = (Arc::clone(&r.p), r.dec.caches().lands_out());
+        let land = move || {
+            for _ in 0..1000 {
+                p.world().complete_all(CompleteOn::Caller);
+                lands_out.flush();
+                if p.world().committed().is_empty() {
+                    return;
+                }
+            }
+        };
+        let (begin_on, land_ahead) = (Arc::clone(&sibling), land.clone());
+        let ahead = move || {
+            let Some((mut dec, device)) = begin_on.lock().take() else {
+                return;
+            };
+            let message = message.clone();
+            let begin = std::thread::spawn(move || {
+                assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+                (dec, device)
+            });
+            *begin_on.lock() = Some(begin.join().expect("the sibling's begin"));
+            land_ahead();
+        };
+        let (download_on, p) = (Arc::clone(&sibling), Arc::clone(&r.p));
+        let downloaded = Arc::new(AtomicBool::new(false));
+        let inside = Arc::clone(&downloaded);
+        let window = move || {
+            let guard = download_on.lock();
+            let Some((dec, device)) = guard.as_ref() else {
+                return;
+            };
+            let mark = p.call_log().mark();
+            let set = Arc::clone(&inside);
+            dec.surface_download(
+                device,
+                BLOCK,
+                Box::new(move || set.store(true, Ordering::SeqCst)),
+                no_raise(),
+            );
+            if let Some(&(staging, ..)) = copies_out(&p.call_log().since(mark), cache).first() {
+                fill_buffer(&p, staging, 0xc3);
+            }
+            drop(guard);
+            land();
+        };
+        let made = in_place_restoring_with(&r, ahead, window);
+        let code = "rt-shape-in-place-refused-busy";
+        let was = counted(code);
+        writable_pitched(&mut r, 27, 0, 256);
+        assert_eq!(made.lock().len(), 1, "asked");
+        if !downloaded.load(Ordering::SeqCst) {
+            let mark = r.p.call_log().mark();
+            let done = download(&r, BLOCK);
+            let out = copies_out(&r.p.call_log().since(mark), cache);
+            assert_eq!(out.len(), 1, "a staged copy out: {out:?}");
+            buffer_bytes(&r, out[0].0, Some(0xc3));
+            complete_staged(&r);
+            assert!(done.load(Ordering::SeqCst), "answered");
+        }
+        complete_staged(&r);
+        let bytes = ram_bytes(&r, 1, 2 * r.page, None);
+        assert!(
+            bytes[..1024].iter().all(|&b| b == 0xc3),
+            "the write's bytes: {:x?}",
+            &bytes[..8]
+        );
+        assert_eq!(counted(code) - was, 1);
+        assert_eq!(r.dec.caches().counts().shapes.in_place, 0);
+    }
+
+    /// Fills the live Shared buffer `id`'s bytes with `value`, as the GPU's copy into it would.
+    fn fill_buffer(p: &FakePlatform, id: u64, value: u8) {
+        use reims_vgpu_vulkan::core::num::ToUsize as _;
+        use reims_vgpu_vulkan::core::platform::ObjId;
+        use reims_vgpu_vulkan::core::testkit::objects::kind;
+        let buffer = (p.world().find(ObjId(id)))
+            .and_then(|o| o.cast::<kind::Buffer>())
+            .expect("a live buffer");
+        let (contents, length) = (buffer.contents(), buffer.length());
+        assert!(!contents.is_null(), "a Shared buffer");
+        // SAFETY: a live Shared buffer's `length` bytes, which no work of the test's uses now.
+        unsafe { std::ptr::write_bytes(contents.as_ptr::<u8>(), value, length.to_usize()) };
     }
 
     /// A guest's driver that did not take the hold (`SURFACE_HOLD`, a kext built before it) gets
