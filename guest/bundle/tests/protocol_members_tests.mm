@@ -4,7 +4,8 @@
 // the register does not name fails here until someone classifies it, and so does a new member a
 // macOS adds to a protocol.
 //   protocol_members_tests BUNDLE REGISTER RELEASES SRCDIR [--propose]
-//     loads BUNDLE, the device's x86-64 bundle (run under Rosetta, as the guest runs it), walks
+//     loads BUNDLE, the device's bundle of the test's own architecture (x86-64, run under Rosetta
+//     on an Apple-silicon Mac as an x86-64 guest runs it, or arm64), walks
 //     through the Objective-C runtime every MTL* protocol each class whose name starts with Rgfx
 //     adopts (with the protocols those adopt), and each one's SPI counterpart, MTLFooSPI for
 //     MTLFoo, which Metal's own objects adopt and the guest's frameworks send without asking
@@ -36,7 +37,9 @@
 //   pending      no class answers it yet, and what it should answer is not yet decided: an SPI
 //                member whose answer is still to be taken from Metal's own devices (the text
 //                gives their verdict). Checked as absent.
-// A line "%name text" names a reason; an entry's text "%name" gives it.
+// A line "%name text" names a reason; an entry's text "%name" gives it. A line "@ARCH selector
+// kind text", ARCH arm64 or x86_64, is read only where BUNDLE is of that architecture: a member
+// the two bundles answer differently has a line for each.
 //
 // RELEASES (tests/protocol_members_releases.txt): one line per member that some guest macOS from
 // 11 to 26 carries in an MTL* protocol and the Mac's Metal does not, "Protocol selector
@@ -591,8 +594,16 @@ struct Entry {
 const std::set<std::string> kKinds = {"implemented", "partial", "unsupported", "metal",
                                       "gap",         "base",    "absent",      "pending"};
 
+// The architecture of BUNDLE, the test's own, as a process loads a bundle of its own alone.
+#if defined(__arm64__)
+const std::string kArch = "arm64";
+#else
+const std::string kArch = "x86_64";
+#endif
+
 // The register's members by "Class selector". A line "%name text" names a reason that an entry's
-// text can give as "%name" (with more text after it, or none).
+// text can give as "%name" (with more text after it, or none); a line "@ARCH ..." is a member's
+// line for the bundle of that architecture alone.
 std::map<std::string, Entry> readRegister(const std::string &path,
                                           std::map<std::string, std::string> &reasons)
 {
@@ -625,9 +636,25 @@ std::map<std::string, Entry> readRegister(const std::string &path,
 			cls = line.substr(1, line.size() - 2);
 			continue;
 		}
-		const size_t s1 = line.find_first_of(" \t");
-		const std::string sel = line.substr(0, s1);
-		std::string rest = s1 == std::string::npos ? "" : trim(line.substr(s1));
+		std::string member = line;
+		if (member[0] == '@') {
+			const size_t sp = member.find_first_of(" \t");
+			const std::string arch = member.substr(1, sp == std::string::npos ? sp : sp - 1);
+			if (arch != "arm64" && arch != "x86_64") {
+				fail(where + ": unknown architecture '" + arch + "'");
+				continue;
+			}
+			if (sp == std::string::npos) {
+				fail(where + ": an architecture with no member");
+				continue;
+			}
+			if (arch != kArch)
+				continue;
+			member = trim(member.substr(sp));
+		}
+		const size_t s1 = member.find_first_of(" \t");
+		const std::string sel = member.substr(0, s1);
+		std::string rest = s1 == std::string::npos ? "" : trim(member.substr(s1));
 		const size_t s2 = rest.find_first_of(" \t");
 		Entry e;
 		e.kind = rest.substr(0, s2);

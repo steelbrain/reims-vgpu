@@ -10,7 +10,9 @@
 # subclass inherits from a class of ours is listed under that class, and one only a base that is
 # not ours answers, or no class answers, under the class that adopts the protocol. The protocols
 # are those of the Mac the test runs on (its Metal.framework), with the members the guest's
-# releases carry and the Mac's lacks (tests/protocol_members_releases.txt).
+# releases carry and the Mac's lacks (tests/protocol_members_releases.txt). A line that starts
+# "@arm64 " or "@x86_64 " is read only for the bundle of that architecture: a member the two
+# bundles answer differently has a line for each.
 #
 # The reasons several lines share:
 
@@ -45,7 +47,7 @@
 %spi-answers what a fresh object of the kind of the AMD 5300M's and of the Intel 630's answers, for a member that takes no argument (measured: macOS 26.7.1, tools/oracle/oracle_spi_members.m answers)
 %in-flight NO while a command buffer that names the resource's memory is submitted and its completion is yet to be taken, for any use, and YES before and after, as the Intel 630 answers (measured: macOS 26.7.1, tools/oracle/oracle_complete.m; docs/graphics-kext/dgpu-oracle.md, Q26; RGFX_RESOURCE_SPI)
 %old-only a member only older guest releases' protocols carry (tests/protocol_members_releases.txt), with no public counterpart; no app pass on the releases that carry it showed a guest framework sending it to the bundle's objects (the bundle logs each selector it does not recognize, RGFX: unrecognized), so a call raises an unrecognized selector, as it did before
-%x86-residency residency sets on the x86 device, which makes none, as the x86 Macs make none (measured: macOS 26.7.1, the AMD 5300M and the Intel 630; RgfxMakesResidencySets, src/RgfxResidencySet.h): this register's bundle is the x86 one; the arm64 device makes them and its queue, command buffer and encoders hold them
+%x86-residency residency sets on the x86 device, which makes none, as the x86 Macs make none (measured: macOS 26.7.1, the AMD 5300M and the Intel 630; RgfxMakesResidencySets, src/RgfxResidencySet.h); the arm64 device makes them and its queue, command buffer and encoders hold them
 %residency-held the device keeps every allocation resident, so a residency set's request of residency, and its end, have nothing to do, and neither changes what the set answers, as on the M3 Max (measured: macOS 27.0.1, tools/oracle/oracle_residency)
 %residency-spi Metal's IOGPU queue and command buffer send it to their own sets (measured: the M3 Max, macOS 27.0.1, tools/oracle/oracle_residency layer-spy, which saw setCurrentGeneration: and setExpiredGeneration: of these, from IOGPU alone); the device's queue and command buffer are its own and send none, and QuartzCore, which changes a CAMetalLayer's set, sends none of them
 %old-only-device a member only macOS 11's or 12's MTLDeviceSPI carries (tests/protocol_members_releases.txt): on those releases the device's IOGPU base answers it, the guest's own class (measured: macOS 11.7.11, the device answers it); on the Mac the base lacks it
@@ -1428,7 +1430,8 @@ encodeDashboardFinalizeForResourceGroup:dashboard:value:forIndex: metal ends the
 encodeDashboardFinalizeForResourceGroup:dashboard:values:indices:count: metal ends the process with Metal's words, as Metal's base buffer does: not supported on this device (read from code, %cb-base)
 encodeDashboardTagForResourceGroup: metal ends the process with Metal's words, as Metal's base buffer does: not supported on this device (read from code, %cb-base)
 encodeSignalEvent:value:agentMask: implemented
-encodeSignalEventScheduled:value: absent %spi-neither (the arm64 bundle answers it, as the M3 Max's buffers do: an Apple GPU's SPI, src/RgfxCommandObjects.mm)
+@x86_64 encodeSignalEventScheduled:value: absent %spi-neither (an Apple GPU's SPI, which the arm64 bundle answers)
+@arm64 encodeSignalEventScheduled:value: implemented as the M3 Max's buffers answer it (src/RgfxCommandObjects.mm)
 encodeWaitForEvent:value:timeout: implemented
 getListIndex metal 0, as the AMD 5300M's and the Intel 630's buffers answer (measured, %cb-answers)
 globalTraceObjectID implemented
