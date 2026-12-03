@@ -425,7 +425,8 @@ mod tests {
 
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_SHARED_TEXTURE_IMPORT,
-        RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME, RgfxObjectDestroy,
+        RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CMD_TEXTURE_CREATE,
+        RgfxObjectDestroy, RgfxTextureCreate,
     };
     use reims_vgpu_vulkan::core::platform::ObjId;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
@@ -644,6 +645,43 @@ mod tests {
             .unwrap();
         assert_eq!(again.status, RGFX_STATUS_NOT_FOUND);
         dec.set_context(None);
+    }
+
+    /// A guest built before shared textures, which sends none of their messages, meets the host as
+    /// before: its Private texture is the one texture its create makes, no view and no storage of
+    /// the host's, and its destroy and its context's close leave no share held.
+    #[test]
+    fn an_old_guest_s_textures_make_no_share() {
+        let p = Arc::new(FakePlatform::new());
+        let device = p.device();
+        let mut dec = GraphicsDecoder::<FakePlatform>::new(
+            Arc::clone(&p),
+            Arc::new(reims_vgpu_graphics::region::Region::new(0x10000).unwrap()),
+        );
+        dec.hold_resource_ids(1, 0);
+        dec.set_context(Some(1));
+        let mark = p.call_log().mark();
+        for (n, resource_id) in [(10, 3), (11, 4)] {
+            let create = RgfxTextureCreate {
+                header: header(RGFX_CMD_TEXTURE_CREATE, size_of::<RgfxTextureCreate>(), 0),
+                obj_id: obj(1, n),
+                resource_id,
+                desc: shape(STORAGE_PRIVATE),
+                ..RgfxTextureCreate::default()
+            };
+            assert_eq!(dec.decode(&device, create.as_bytes()).unwrap(), Ok(()));
+        }
+        assert_eq!(dec.decode(&device, &destroy(obj(1, 10))).unwrap(), Ok(()));
+        let made: Vec<_> = (p.call_log().since(mark).iter())
+            .filter(|c| c.sel.starts_with("newTexture"))
+            .map(|c| c.sel)
+            .collect();
+        assert_eq!(made, ["newTextureWithDescriptor:"; 2], "a texture a create");
+        assert_eq!(dec.shared.shared_textures.storages(), 0);
+        dec.set_context(None);
+        dec.drop_context(&device, 1);
+        assert_eq!(dec.shared.shared_textures.storages(), 0);
+        assert_eq!(dec.shared.shared_textures.held.load(Ordering::Acquire), 0);
     }
 
     /// A name holds the storage alone: with every view gone, an import of the name still makes a

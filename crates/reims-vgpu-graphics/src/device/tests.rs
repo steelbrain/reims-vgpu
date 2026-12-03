@@ -745,6 +745,59 @@ fn features_ext_reads_the_host_s_bits_with_no_take() {
     assert_eq!(read(), RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
 }
 
+/// A guest built before `FEATURES_EXT`, which never reads it, meets a host that offers shared
+/// textures there as it meets one that offers nothing there: every register it reads, and every
+/// feature it takes, read the same on both, before its start, after it and after a reset
+#[test]
+fn an_old_guest_reads_the_same_device_where_features_ext_offers_more() {
+    struct Ext;
+    impl Host for Ext {
+        fn raise_interrupt(&self, _vector: u32) {}
+        fn features_ext(&self) -> u32 {
+            RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
+        }
+    }
+    struct Plain;
+    impl Host for Plain {
+        fn raise_interrupt(&self, _vector: u32) {}
+    }
+    // An old guest's start: its reads of the registers it knows, its take of every offered bit,
+    // then the reads again after the device starts and after a reset.
+    let walk = |rig: &Rig| -> Vec<u32> {
+        let read = |at: u32| rig.device.mmio_read(at.into());
+        let known = [
+            RGFX_REG_MAGIC,
+            RGFX_REG_VERSION,
+            RGFX_REG_FEATURES_LO,
+            RGFX_REG_FEATURES_HI,
+            RGFX_REG_STATUS,
+            RGFX_REG_REGION_SIZE_LO,
+            RGFX_REG_REGION_SIZE_HI,
+            RGFX_REG_DRIVER_FEATURES_LO,
+            RGFX_REG_DRIVER_FEATURES_HI,
+        ];
+        let mut seen: Vec<u32> = known.iter().map(|&at| read(at)).collect();
+        rig.device.mmio_write(
+            RGFX_REG_DRIVER_FEATURES_LO.into(),
+            read(RGFX_REG_FEATURES_LO),
+        );
+        rig.device.mmio_write(
+            RGFX_REG_DRIVER_FEATURES_HI.into(),
+            read(RGFX_REG_FEATURES_HI),
+        );
+        rig.start();
+        seen.extend(known.iter().map(|&at| read(at)));
+        rig.device
+            .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+        seen.extend(known.iter().map(|&at| read(at)));
+        seen
+    };
+    let ext = Rig::with_host(Box::new(Ext));
+    let plain = Rig::with_host(Box::new(Plain));
+    assert_eq!(walk(&ext), walk(&plain));
+    assert_eq!(plain.device.mmio_read(RGFX_REG_FEATURES_EXT.into()), 0);
+}
+
 /// `GET_DISPLAYS` answers display 0, connected, with the screen's mode first, which it prefers,
 /// then its smaller modes (`display::offered_modes`), each at the screen's rate; the interrupt is
 /// raised only where the guest armed the ring, and clears `armed`
