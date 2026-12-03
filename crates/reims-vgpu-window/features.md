@@ -723,19 +723,22 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu-graphics::device::tests::displays::a_crossing_holds_the_pointer_until_the_guest_s_cursor_is_there`,
   `test: reims-vgpu-graphics::device::tests::displays::the_image_over_the_edge_leaves_the_cursor_on_the_display_of_its_hot_spot`,
   `manual` (a VM with two displays)
-- With several reims-graphics displays, a captured pointer moving toward an
-  edge of the image where the guest placed another display (System
+- With several reims-graphics displays, a drag (a button held) moving toward
+  an edge of the image where the guest placed another display (System
   Settings, Displays, Arrange), within 32 points of it, goes on onto that
-  display, as a Mac's cursor does, so a drag carries a guest window across
-  with its button held. It leaves before the edge, as KWin holds a confined
-  pointer short of it, and the guest's cursor goes on from where it is. The
+  display, as a Mac's cursor does, so it carries a guest window across. A
+  move with no button held stays the window's. It leaves before the edge, as
+  KWin holds a confined pointer short of it, and the guest's cursor goes on
+  from where it is. The
   window locks the host's pointer where it was (SDL's relative mode,
   the compositor's pointer lock on Wayland), and its motion, at the
   desktop's own acceleration, moves the guest's cursor across the guest's
   desktop, onto whichever display it reaches, through that display's window,
   which draws the guest's cursor. The pointer is the window's again where it
   comes back over the window's own display, out of reach of that edge, the
-  host's pointer let go there, over the guest's cursor. Releasing capture
+  host's pointer let go there, over the guest's cursor. The drag's last button
+  up while away lets the host's pointer go where it is, moved nowhere, and the
+  guest's cursor stays where the drag left it. Releasing capture
   (Ctrl+Alt+Super), losing the keyboard or closing lets the host's pointer
   go where it was held. Where the compositor
   refuses the lock, and with a guest that does not place its displays
@@ -749,7 +752,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: beyond::the_pointer_near_a_shared_edge_goes_on_onto_the_other_display`,
   `test: beyond::letting_go_while_away_gives_the_pointer_back_where_it_was_held`,
   `test: beyond::the_edge_is_within_reach_of_its_last_pixel`,
-  `test: native::sdl_thread::input::the_captured_pointer_at_a_shared_edge_goes_on_past_it`,
+  `test: beyond::a_drag_s_end_while_away_moves_the_pointer_nowhere`,
+  `test: native::sdl_thread::input::a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_moves_the_pointer_nowhere`,
   `test: native::sdl_thread::input::letting_go_while_away_gives_the_pointer_back_where_it_was_held`,
   `test: handle::a_pointer_from_beyond_reaches_the_host_and_the_window_draws_the_cursor`,
   `manual` (a VM with two displays: a Finder window dragged across and back,

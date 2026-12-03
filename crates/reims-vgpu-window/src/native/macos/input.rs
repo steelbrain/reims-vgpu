@@ -810,6 +810,10 @@ impl InputState {
                     associate_mouse(true);
                     log::debug!("window {title:?}: the pointer is back at {point:?}");
                 }
+                Hold::Free => {
+                    associate_mouse(true);
+                    log::debug!("window {title:?}: the pointer is let go where it is");
+                }
             }
         }
     }

@@ -60,14 +60,16 @@
 //!   pointer go where it was held; releasing capture also leaves the rest of that hide to the
 //!   tablet, captured again or not, until the guest shows its cursor ([`Game::released`]).
 //! - **Past the image's edge**, where the host gives the window the guest's other displays
-//!   ([`crate::PointerBeyond`]): the captured pointer moving toward an edge another display meets,
-//!   within reach of it, goes on onto it ([`crate::beyond`]). The window locks the host's pointer
+//!   ([`crate::PointerBeyond`]): a drag (a button the guest was told is down) moving toward an
+//!   edge another display meets, within reach of it, goes on onto it ([`crate::beyond`]). The
+//!   window locks the host's pointer
 //!   (SDL's relative mode, [`Input::take_hold`]) and hands its motion to the guest's desktop,
 //!   which sends the guest the pointer, and the buttons and their changes, on whichever display
 //!   it lands on, through that display's window; the wheel goes on where the pointer is. Back
 //!   over the window's display, out of reach of the edge, the pointer is unlocked there and is
-//!   the window's again; releasing capture, losing the keyboard and closing unlock it where it
-//!   was held.
+//!   the window's again; the drag's last button up while away unlocks it where it is, moved
+//!   nowhere, the guest's cursor left where the drag took it; releasing capture, losing the
+//!   keyboard and closing unlock it where it was held.
 //!
 //! While captured, the window grabs the keyboard (`SDL_SetWindowKeyboardGrab`): on Wayland the
 //! compositor's shortcuts inhibitor, so its own shortcuts reach the guest; and SDL holds the
@@ -359,7 +361,7 @@ impl Input {
                 Some(ToHost::Pointer { at, .. }) => Some(at),
                 _ => None,
             };
-            if self.capture.is_captured()
+            if self.buttons != 0
                 && let Some(beyond) = self.beyond.clone()
                 && let Some(hold) =
                     self.away
@@ -416,6 +418,17 @@ impl Input {
     fn away_buttons(&mut self) {
         if let Some(beyond) = self.beyond.clone() {
             self.away.buttons(beyond.as_ref(), self.buttons);
+        }
+    }
+
+    /// The drag that took the pointer past the edge ended, its last button up there: the host's
+    /// pointer is let go where it is, moved nowhere ([`Hold::Free`]), and the guest's cursor stays
+    /// where the drag left it, so the window's next move over the image is sent wherever it is.
+    fn drag_ended_away(&mut self) {
+        let beyond = self.beyond.clone();
+        if self.away.dropped(beyond.as_deref()) {
+            self.hold = Some(Hold::Free);
+            self.last = None;
         }
     }
 
@@ -484,6 +497,9 @@ impl Input {
         self.buttons &= !bit;
         if self.away.is_away() {
             self.away_buttons();
+            if self.buttons == 0 {
+                self.drag_ended_away();
+            }
             return;
         }
         if self.game.is_on() {
@@ -1225,25 +1241,28 @@ mod tests {
         input
     }
 
-    /// Captured, the pointer moving toward the image's edge where the guest's desktop puts another
-    /// display, within reach of it, goes past it, the host's pointer locked: its motion, a drag's
-    /// button and its release go to the desktop, keys and the wheel to the host as ever, and back
-    /// over the window's display, out of reach of the edge, it is the window's again, let go
-    /// where it is
+    /// A drag toward the image's edge where the guest's desktop puts another display, within
+    /// reach of it, goes on past it, the host's pointer locked: its motion and its button go to the
+    /// desktop, keys and the wheel to the host as ever. A move with no button held stays the
+    /// window's. Back over the window's display, out of reach of the edge, the drag is the
+    /// window's again, the host's pointer let go there; its last button up while away lets the
+    /// host's pointer go where it is, moved nowhere ([`Hold::Free`]), and the guest's cursor stays
+    /// where the drag left it, so the window's next move is sent
     #[test]
-    fn the_captured_pointer_at_a_shared_edge_goes_on_past_it() {
+    fn a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_moves_the_pointer_nowhere() {
         let desktop = Arc::new(RightOfIt::default());
         let mut input = captured_beside(&desktop);
+        input.moved(&at((99.9, 25.0)));
+        assert_eq!(input.take_hold(), None, "no button held: the window's");
+        assert!(!input.is_away());
         input.moved(&at((60.0, 25.0)));
         assert_eq!(input.take_hold(), None, "out of reach of the edge");
+        assert_eq!(input.take(), vec![pointer(199, 50, 0), pointer(120, 50, 0)]);
         input.button_down(BUTTON_LEFT, 2_000_000_000, &at((60.0, 25.0)));
         input.moved(&at((75.0, 25.0)));
         assert_eq!(input.take_hold(), Some(Hold::Lock));
         assert!(input.is_away());
-        assert_eq!(
-            input.take(),
-            vec![pointer(120, 50, 0), pointer(120, 50, BUTTON_LEFT)]
-        );
+        assert_eq!(input.take(), vec![pointer(120, 50, BUTTON_LEFT)]);
         assert_eq!(desktop.told(), ["0 150,50 1"]);
         // SDL's motion, in points: two pixels each. A place SDL reports itself is ignored.
         input.moved_by((30.0, 1.0), &at((75.0, 25.0)));
@@ -1257,8 +1276,7 @@ mod tests {
             },
             &at((99.9, 25.0)),
         );
-        input.button_up(BUTTON_LEFT, &at((99.9, 25.0)));
-        assert_eq!(desktop.told(), ["1 10,52 1", "1 10,52 0"]);
+        assert_eq!(desktop.told(), ["1 10,52 1"]);
         assert_eq!(
             input.take(),
             vec![
@@ -1270,17 +1288,35 @@ mod tests {
             ]
         );
         assert_eq!(input.take_hold(), None);
-        // Back across the edge, then in: the host's pointer goes where the guest's cursor is.
+        // Back across the edge, then in, the button held: the host's pointer goes where the
+        // guest's cursor is, and the drag is the window's.
         input.moved_by((-10.0, 0.0), &at((75.0, 25.0)));
         assert_eq!(input.take_hold(), None, "within reach of the edge");
         input.moved_by((-30.0, 0.0), &at((75.0, 25.0)));
-        assert_eq!(desktop.told(), ["0 190,52 0", "0 130,52 0", "back"]);
+        assert_eq!(desktop.told(), ["0 190,52 1", "0 130,52 1", "back"]);
         assert_eq!(input.take_hold(), Some(Hold::Unlock((65.25, 26.25))));
         assert!(!input.is_away());
+        input.button_up(BUTTON_LEFT, &at((65.25, 26.25)));
+        assert_eq!(input.take(), vec![pointer(130, 52, 0)]);
+        // Away again, the button comes up there: let go where it is, moved nowhere.
+        input.button_down(BUTTON_LEFT, 3_000_000_000, &at((90.0, 25.0)));
+        input.moved(&at((99.9, 25.0)));
+        assert_eq!(input.take_hold(), Some(Hold::Lock));
+        input.moved_by((10.0, 0.0), &at((99.9, 25.0)));
+        input.button_up(BUTTON_LEFT, &at((99.9, 25.0)));
+        assert_eq!(
+            desktop.told(),
+            ["0 199,50 1", "1 19,50 1", "1 19,50 0", "back"]
+        );
+        assert_eq!(input.take_hold(), Some(Hold::Free));
+        assert!(!input.is_away());
+        assert_eq!(input.take(), vec![pointer(180, 50, BUTTON_LEFT)]);
         input.moved(&at((65.25, 26.25)));
-        assert_eq!(input.take(), vec![], "the pixel came back sent");
-        input.moved(&at((60.0, 26.25)));
-        assert_eq!(input.take(), vec![pointer(120, 52, 0)]);
+        assert_eq!(
+            input.take(),
+            vec![pointer(130, 52, 0)],
+            "the guest's cursor is elsewhere: sent"
+        );
     }
 
     /// Releasing capture, losing the keyboard or closing while away gives the window the host's
@@ -1290,6 +1326,7 @@ mod tests {
     fn letting_go_while_away_gives_the_pointer_back_where_it_was_held() {
         let desktop = Arc::new(RightOfIt::default());
         let mut input = captured_beside(&desktop);
+        input.button_down(BUTTON_LEFT, 2_000_000_000, &at((90.0, 10.0)));
         input.moved(&at((99.9, 10.0)));
         assert_eq!(input.take_hold(), Some(Hold::Lock));
         input.moved_by((10.0, 0.0), &at((99.9, 10.0)));
@@ -1311,6 +1348,7 @@ mod tests {
         assert_eq!(input.take_hold(), Some(Hold::Unlock((99.9, 10.0))));
 
         let mut input = captured_beside(&desktop);
+        input.button_down(BUTTON_LEFT, 2_000_000_000, &at((90.0, 10.0)));
         input.moved(&at((99.9, 10.0)));
         input.closing();
         assert_eq!(input.take_hold(), Some(Hold::Unlock((99.9, 10.0))));

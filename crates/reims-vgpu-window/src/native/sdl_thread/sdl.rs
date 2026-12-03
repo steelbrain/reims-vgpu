@@ -546,6 +546,18 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
             );
             shell.refresh_cursor();
         }
+        Hold::Free => {
+            // SAFETY: as above. No warp: SDL shows the pointer where it last put it.
+            unsafe {
+                SDL_SetWindowRelativeMouseMode(shell.sdl, false);
+            }
+            log::debug!(
+                target: "reims_vgpu_window",
+                "window {:?}: the drag past the image's edge ended, the pointer let go where it is",
+                shell.window.title()
+            );
+            shell.refresh_cursor();
+        }
     }
 }
 

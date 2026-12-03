@@ -1,10 +1,11 @@
-//! A captured pointer past the image's edge, onto the guest's other displays: what a window
-//! decides of it, with no OS in it (the SDL window's input, `native/sdl_thread/input.rs`, drives
-//! it on Linux and Windows).
+//! A drag past the image's edge, onto the guest's other displays: what a window decides of it,
+//! with no OS in it (the SDL window's input, `native/sdl_thread/input.rs`, drives it on Linux and
+//! Windows).
 //!
-//! Captured, the host's pointer is held over the image (`capture`). Where the guest has several
-//! displays and its desktop puts another display past an edge the pointer moves toward, within
-//! [`REACH`] of it ([`PointerBeyond::adjoins`]), the pointer leaves: the window holds the host's
+//! In a drag (a button the guest was told is down), the pointer outside the image is held at the
+//! image's edge. Where the guest has several displays and its desktop puts another display past
+//! an edge the drag moves toward, within [`REACH`] of it ([`PointerBeyond::adjoins`]), the
+//! pointer leaves: the window holds the host's
 //! pointer still where it is ([`Hold::Lock`]: the OS's pointer lock, which hides it and reports
 //! its moves as motion alone) and hands each move, in its display's pixels, to the guest's
 //! desktop ([`PointerBeyond::moved`]), which sends the guest the pointer wherever it lands, on
@@ -12,7 +13,9 @@
 //! other display as a Mac's does, and a drag goes on there. Where it lands back on the window's
 //! own display, out of reach of an edge another display meets, the pointer is the window's again
 //! ([`Hold::Unlock`]: the host's pointer let go there, over the image where the guest's cursor
-//! is). Letting go of capture (the release chord, the keyboard lost, the window's end) lets go of
+//! is). The drag's last button up while away lets the host's pointer go where it is, moved
+//! nowhere ([`Hold::Free`], [`Beyond::dropped`]), and the guest's cursor stays where the drag left
+//! it. Letting go of capture (the release chord, the keyboard lost, the window's end) lets go of
 //! it too, the host's pointer where it was held; the guest's cursor stays where it is.
 //!
 //! The pointer leaves within [`REACH`] of the edge, not only at it, as a compositor may hold a
@@ -33,6 +36,9 @@ pub enum Hold {
     Raw,
     /// Lets it go at the window's point (in points), over the image.
     Unlock((f64, f64)),
+    /// Lets it go where it is, moving it nowhere: a drag gone on onto another display ended
+    /// ([`Beyond::dropped`]), and whatever shows the pointer next puts it where it belongs.
+    Free,
 }
 
 /// A pointer come back to the window ([`Beyond::moved`], [`Beyond::let_go`]).
@@ -139,7 +145,7 @@ impl Beyond {
         self.away.is_some()
     }
 
-    /// The captured pointer moved to `point`, in the window's points, over `image` showing
+    /// The pointer in a drag moved to `point`, in the window's points, over `image` showing
     /// `mode`, with `buttons` held, from guest pixel `from`, the last the window sent: where it
     /// moved toward an edge another display meets and is within reach of it, it leaves for the
     /// guest's desktop, which is sent its place there, and the window holds the host's pointer
@@ -233,6 +239,20 @@ impl Beyond {
         if self.away.is_some() {
             beyond.moved((0.0, 0.0), buttons);
         }
+    }
+
+    /// The drag that took the pointer away ended, its last button up while away: the pointer is
+    /// the window's again, the host's pointer let go where it is ([`Hold::Free`]), moved nowhere,
+    /// and the guest's cursor stays where the drag left it, on whichever display. Whether it was
+    /// away.
+    pub fn dropped(&mut self, beyond: Option<&dyn PointerBeyond>) -> bool {
+        if self.away.take().is_none() {
+            return false;
+        }
+        if let Some(beyond) = beyond {
+            beyond.come_back();
+        }
+        true
     }
 
     /// Capture let go while away (the release chord, the keyboard lost, the window's end): the
@@ -423,6 +443,26 @@ mod tests {
             None,
             "not away"
         );
+    }
+
+    /// A drag's end while away gives the window the pointer with no place to put the host's
+    /// pointer ([`Hold::Free`]: moved nowhere), the desktop told once; not away, it does nothing
+    #[test]
+    fn a_drag_s_end_while_away_moves_the_pointer_nowhere() {
+        let desktop = TwoSideBySide::new(MODE);
+        let mut beyond = Beyond::new();
+        assert!(!beyond.dropped(Some(&desktop)), "not away");
+        let from = Some((1900, 160));
+        beyond.reached(&desktop, (969.9, 100.0), IMAGE, MODE, BUTTON_LEFT, from);
+        beyond.moved(&desktop, (40.0, 0.0), IMAGE, BUTTON_LEFT);
+        beyond.buttons(&desktop, 0);
+        desktop.told();
+        assert!(beyond.dropped(Some(&desktop)));
+        assert!(!beyond.is_away());
+        assert_eq!(beyond.held(), None);
+        assert_eq!(desktop.told(), ["back"]);
+        assert!(!beyond.dropped(Some(&desktop)));
+        assert_eq!(desktop.told(), Vec::<String>::new());
     }
 
     /// Letting go of capture while away gives the window the pointer where it was held, the
