@@ -26,6 +26,7 @@ mod prebuilt;
 mod processor;
 mod qemu;
 mod qmp;
+mod record;
 mod reims_util;
 mod restore;
 mod runtime;

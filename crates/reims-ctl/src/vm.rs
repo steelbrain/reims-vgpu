@@ -4,6 +4,9 @@
 //! firmware copies, `qemu.pid` while QEMU runs, the QMP socket where the path is short enough,
 //! and `logs/`. The registry (`vms.toml` in the config directory) lists each VM by its name and
 //! directory, so a VM may live anywhere.
+//!
+//! A save writes `vm.toml` over the file as it is ([`Vm::save`]), so settings a newer reims-ctl
+//! added stay, in their place and form, when an older one saves the VM.
 
 use crate::host::Profile;
 use crate::paths;
@@ -13,6 +16,17 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILE: &str = "vm.toml";
+
+/// The settings an older reims-ctl wrote that this one reads past, and leaves out of a VM's next
+/// save ([`Vm::save`]): apple-gfx's video acceleration, HiDPI and refresh rate, and an x86-64
+/// VM's installer kind and SMC key, which settings held before 2026-10-12.
+const RETIRED: [&str; 5] = [
+    "video_acceleration",
+    "display.hidpi",
+    "display.refresh",
+    "q35.installer_kind",
+    "q35.osk",
+];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VmConfig {
@@ -927,10 +941,15 @@ impl Vm {
         })
     }
 
+    /// Writes the settings into `vm.toml`, over the file as it is: what another build of
+    /// reims-ctl wrote there and this one does not know stays in its place and form, and the
+    /// keys an older build wrote that this one retired ([`RETIRED`]) go
+    /// ([`crate::record::text_over`]).
     pub fn save(&self) -> Result<()> {
         self.config.check()?;
-        let text = toml::to_string_pretty(&self.config)?;
         let file = self.dir.join(CONFIG_FILE);
+        let old = std::fs::read_to_string(&file).ok();
+        let text = crate::record::text_over(&self.config, old.as_deref(), &RETIRED)?;
         let tmp = self.dir.join(format!(".{CONFIG_FILE}.tmp"));
         std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
         std::fs::rename(&tmp, &file).with_context(|| format!("write {}", file.display()))?;
@@ -1604,6 +1623,114 @@ pub(crate) mod tests {
                     text.replace("[display]\n", &format!("[display]\ncount = {count}\n"))
                 );
             }
+        }
+    }
+
+    /// A save keeps what a newer reims-ctl wrote into a VM's settings, as an interface open since
+    /// before an update, or an older build a switch of channel installed, saves them. A key of the
+    /// newer build's own, one in a table this build has, and a table of its own stay as written,
+    /// byte for byte, and only the changed setting's line differs. A save that changes nothing
+    /// writes the same bytes.
+    #[test]
+    fn a_save_keeps_what_a_newer_build_wrote() {
+        let env = crate::testenv::Env::new("newer-settings");
+        let dir = env.root.join("t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(CONFIG_FILE);
+        Vm {
+            dir: dir.clone(),
+            config: x86_64_config(),
+        }
+        .save()
+        .unwrap();
+        let ours = std::fs::read_to_string(&file).unwrap();
+        let newer = ours
+            .replacen(
+                "stop_timeout_secs = 90\n",
+                "stop_timeout_secs = 90\npacing = \"smooth\"\n",
+                1,
+            )
+            .replacen("[display]\n", "[display]\nhdr = \"pq\"\n", 1)
+            .replacen(
+                "[q35]\n",
+                "[snapshots]\nkeep = 3\nnames = [\"a\", \"b\"]\n\n[q35]\n",
+                1,
+            );
+        for added in ["pacing = ", "hdr = ", "[snapshots]"] {
+            assert!(newer.contains(added), "{added}: {newer}");
+        }
+        std::fs::write(&file, &newer).unwrap();
+        let mut vm = Vm::load(&dir).unwrap();
+        assert_eq!(vm.config, x86_64_config());
+        vm.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+        vm.config.memory_mib = 16384;
+        vm.save().unwrap();
+        let edited = newer.replacen("memory_mib = 8192\n", "memory_mib = 16384\n", 1);
+        assert_ne!(edited, newer);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+    }
+
+    /// Every kind of change a save makes keeps what a newer build wrote: a cleared setting's key
+    /// goes, a key is added to a table, a `[[usb]]` table removed beside one kept leaves the kept
+    /// one's own keys, and a `[[host_disk]]` table is added. What an older build wrote and this
+    /// one retired goes ([`RETIRED`]).
+    #[test]
+    fn every_kind_of_change_keeps_what_a_newer_build_wrote() {
+        let env = crate::testenv::Env::new("newer-settings-changes");
+        let dir = env.root.join("t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(CONFIG_FILE);
+        let usb = |id: &str, name: &str| UsbDevice {
+            id: id.into(),
+            port: None,
+            name: name.into(),
+        };
+        let mut c = x86_64_config();
+        c.usb = vec![usb("1050:0407", "key"), usb("046d:c52b", "receiver")];
+        Vm {
+            dir: dir.clone(),
+            config: c,
+        }
+        .save()
+        .unwrap();
+        let ours = std::fs::read_to_string(&file).unwrap();
+        let newer = ours
+            .replacen(
+                "stop_timeout_secs = 90\n",
+                "stop_timeout_secs = 90\npacing = \"smooth\"\nvideo_acceleration = false\n",
+                1,
+            )
+            .replacen("[display]\n", "[display]\nhdr = \"pq\"\nhidpi = true\n", 1)
+            .replacen(
+                "id = \"046d:c52b\"\n",
+                "id = \"046d:c52b\"\nspeed = \"high\"\n",
+                1,
+            );
+        assert!(newer.contains("speed = "), "{newer}");
+        std::fs::write(&file, &newer).unwrap();
+        let mut vm = Vm::load(&dir).unwrap();
+        vm.config.q35.as_mut().unwrap().installer = None;
+        vm.config.extra_env.insert("B".into(), "c".into());
+        vm.config.usb.remove(0);
+        vm.config.host_disks.push(HostDiskChoice {
+            path: "/dev/disk/by-id/ata-disk".into(),
+            name: String::new(),
+        });
+        vm.save().unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(Vm::load(&dir).unwrap().config, vm.config);
+        for kept in [
+            "pacing = \"smooth\"\n",
+            "[display]\nhdr = \"pq\"\n",
+            "id = \"046d:c52b\"\nspeed = \"high\"\n",
+            "B = \"c\"\n",
+            "[[host_disk]]\n",
+        ] {
+            assert!(saved.contains(kept), "{kept}: {saved}");
+        }
+        for gone in ["video_acceleration", "hidpi", "installer = ", "1050:0407"] {
+            assert!(!saved.contains(gone), "{gone}: {saved}");
         }
     }
 
