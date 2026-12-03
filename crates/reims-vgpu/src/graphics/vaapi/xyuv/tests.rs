@@ -415,8 +415,12 @@ struct Offered {
 /// Offers a route on the rt device's GPU the first `fails.len()` XYUV pictures of the HEVC 4:4:4
 /// streams in `RVG_VA_STREAMS`'s directories, each into a '444v' surface laid out as the test
 /// above lays it out, its pass failed as `fails` says; answers what each came to, and the
-/// route's endings counted ([`ENDED_CODE`]) meanwhile. `None` where the import check refused
-/// XYUV: no route, which it says.
+/// route's endings counted ([`ENDED_CODE`]) meanwhile. A picture the route declines before any
+/// pass, for its layout (a declined answer other than the route's end: iHD's video processing
+/// writes whole rows of 64 bytes alone, so it declines a 1366-wide 4:4:4 picture's rows of 5464
+/// bytes), is said and left out, uncounted, and a failure armed for it waits for the next pass:
+/// a failure is armed only where none waits, as `Gatherer`'s are counted. `None` where the
+/// import check refused XYUV: no route, which it says.
 fn offer_4_4_4(fails: &[Fail]) -> Option<(Vec<Offered>, u64)> {
     use reims_vgpu_video::vaapi::Display;
     use reims_vgpu_vulkan::RtPlatform;
@@ -447,6 +451,7 @@ fn offer_4_4_4(fails: &[Fail]) -> Option<(Vec<Offered>, u64)> {
         let writes = GuestWrites::new(&display);
         let before = ended_count();
         let mut seen: Vec<Offered> = Vec::new();
+        let mut armed = false;
         let mut each = |stream: &std::path::Path, id: u64, frame: &Frame| -> bool {
             if !frame.is_xyuv() || seen.len() == fails.len() {
                 return seen.len() == fails.len();
@@ -475,15 +480,26 @@ fn offer_4_4_4(fails: &[Fail]) -> Option<(Vec<Offered>, u64)> {
                 plane(luma_at, luma_pitch, width),
                 plane(chroma_at, chroma_pitch, 2 * width),
             ];
-            match fails[seen.len()] {
-                Fail::Not => {}
-                Fail::Wait => gathers.gatherer.fail_next_wait(),
-                Fail::Pass => gathers.gatherer.fail_next_pass(),
+            if !armed {
+                match fails[seen.len()] {
+                    Fail::Not => {}
+                    Fail::Wait => gathers.gatherer.fail_next_wait(),
+                    Fail::Pass => gathers.gatherer.fail_next_pass(),
+                }
+                armed = true;
             }
             let gathered =
                 (gathers.land(frame, &writes, &planes, Some(&surface))).expect("the frame's write");
+            let at = format!("{} picture {id}", stream.display());
+            if let Gathered::Declined(why) = &gathered
+                && !why.starts_with("the GPU's writes ended")
+            {
+                eprintln!("{at}: declined for its layout, left out: {why}");
+                return false;
+            }
+            armed = false;
             seen.push(Offered {
-                at: format!("{} picture {id}", stream.display()),
+                at,
                 gathered,
                 scratch: (gathers.scratch.as_ref()).map(|s| Arc::as_ptr(&s.bytes.memory).addr()),
                 keeps: gathers.out_of_use.keeps(),
