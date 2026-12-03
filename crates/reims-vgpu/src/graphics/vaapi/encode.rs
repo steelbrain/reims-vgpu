@@ -7,17 +7,22 @@
 //!   it encodes a profile (the VA crate's `encoder_support`), with those profiles, the sizes their
 //!   configs and surfaces give, NV12 sources (and P010 for HEVC Main 10), and the references
 //!   their configs take. Its rate controls ([`encode_caps`]) are those `VAConfigAttribRateControl`
-//!   lists of CQP, CBR and VBR, and no B-frames: the encoder keeps frames in display order. It
-//!   codes a frame in place of the last one (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`): the VA crate's
-//!   encoder holds its last picture back from its stream until the next frame, and codes the
-//!   frame again in its place (`VideoEncoder::encode_in_place`). A frame coded in place that
-//!   fails, or is refused, starts the stream again: the next frame is an IDR picture.
+//!   lists of CQP, CBR and VBR for any of its profiles, and an encode's settings are held to their
+//!   profile's own as they are checked ([`profile_takes_rate`]); no B-frames: the encoder keeps
+//!   frames in display order. It codes a frame in place of the last one
+//!   (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`): the VA crate's encoder holds its last picture back from
+//!   its stream until the next frame, and codes the frame again in its place
+//!   (`VideoEncoder::encode_in_place`). A frame coded in place that fails, or is refused, starts
+//!   the stream again: the next frame is an IDR picture.
 //! - **The settings** ([`settings_of`]) map onto the VA crate's: the profile, size and colour; a
 //!   VBR with no peak peaks at 1.05 times its average; `quality` 0 to 100 onto `VAConfigAttribEncQualityRange`'s levels, the fastest to
 //!   1, the best. A change of what makes a new sequence makes a new encoder, whose first access
 //!   unit is a keyframe with its parameter sets; a change of the bitrates, QPs or frame rate goes
 //!   to the encoder from the next frame. `min_qp`, `max_qp` and a change of `quality` alone are
-//!   not taken: the VA crate's encoder has no such setting.
+//!   not taken: the VA crate's encoder has no such setting. An encoder the driver does not make
+//!   fails its frame, and each later frame that carries no settings makes it again until one is
+//!   made, as the guest sends its settings once: a refusal that passes fails the frames up to its
+//!   end alone.
 //! - **A frame** ([`VaFrame`]) reaches the encoder on the session's encode thread one of two
 //!   ways. By the device's GPU, where the session's copies give a filler (`super::GpuCopies`; on
 //!   Linux the rt platform's, `super::fill`, and on Windows none, as rt imports no shared
@@ -214,6 +219,40 @@ pub(super) fn encode_caps(
     }
 }
 
+/// Whether the config of `profile`, one of `supports`, takes the rate control `settings` ask
+/// for: the entry lists the rate controls any of the codec's configs lists ([`encode_caps`]), but
+/// each profile's encoder is made on its own config, which the VA crate's encoder holds a stream
+/// to as it is made, so an encode's settings are held to it when they are checked, and refused
+/// there, as VideoToolbox refuses a property its encoder does not take as it is set, rather than
+/// failing every frame. A rate held to a hard limit (`RGFX_VIDEO_ENCODE_HARD_LIMIT`) is taken by
+/// a config that codes at a constant QP, whose QP the VA crate's own rate control picks then.
+fn profile_takes_rate(
+    supports: &[EncoderSupport],
+    profile: EncodeProfile,
+    settings: &RgfxVideoEncodeSettings,
+) -> Result<(), String> {
+    let listed = (supports.iter())
+        .find(|s| s.profile == profile)
+        .and_then(|s| s.capabilities.rate_control)
+        .unwrap_or(0);
+    let mode = match settings.rate_control {
+        RGFX_VIDEO_RATE_CQP => VA_RC_CQP,
+        RGFX_VIDEO_RATE_CBR => VA_RC_CBR,
+        RGFX_VIDEO_RATE_VBR => VA_RC_VBR,
+        other => return Err(format!("rate control {other}")),
+    };
+    let held_by_ours = settings.flags & RGFX_VIDEO_ENCODE_HARD_LIMIT != 0
+        && mode != VA_RC_CQP
+        && listed & VA_RC_CQP != 0;
+    if listed & mode == 0 && !held_by_ours {
+        return Err(format!(
+            "rate control {} of {profile:?}, which its config does not list ({listed:#x})",
+            settings.rate_control
+        ));
+    }
+    Ok(())
+}
+
 /// A rate in bits a second as the VA crate's settings take it: a u32's largest past one, and at
 /// least one.
 fn bits(rate: u64) -> u32 {
@@ -329,24 +368,46 @@ struct State {
     ranges: Vec<(u32, Option<u32>)>,
     encoder: Option<VideoEncoder>,
     settings: Option<RgfxVideoEncodeSettings>,
+    /// Settings a frame carried whose encoder was not made: each later frame that carries none
+    /// makes it again, until one is made (module doc). Set only while `encoder` is `None`.
+    unmade: Option<RgfxVideoEncodeSettings>,
     /// Whether the next frame is made a keyframe: the last one did not fit.
     key_next: bool,
     /// Whether the session said the driver took another quality level ([`said_quality`]).
     quality_said: bool,
+    /// The makes the test fails before they reach the driver.
+    #[cfg(test)]
+    fail_makes: usize,
 }
 
 impl State {
+    /// Takes the settings a frame carries, `settings`, from it on; where it carries none and the
+    /// encoder of the last settings was not made, makes it again (module doc).
+    fn take(&mut self, settings: Option<&RgfxVideoEncodeSettings>) -> Result<(), BackendError> {
+        match settings.copied().or(self.unmade) {
+            Some(settings) => self.apply(&settings),
+            None => Ok(()),
+        }
+    }
+
     /// Takes `settings` from the next frame on (module doc).
     fn apply(&mut self, settings: &RgfxVideoEncodeSettings) -> Result<(), BackendError> {
         let encoder = match (self.encoder.as_mut(), self.settings.as_ref()) {
             (Some(encoder), Some(old)) if !new_sequence(old, settings) => encoder,
             _ => {
+                self.encoder = None;
+                self.unmade = Some(*settings);
                 let range = (self.ranges.iter())
                     .find(|(bit, _)| *bit == settings.profile)
                     .and_then(|(_, range)| *range);
                 let made = settings_of(self.codec, settings, range)?;
-                self.encoder = None;
+                #[cfg(test)]
+                if self.fail_makes > 0 {
+                    self.fail_makes -= 1;
+                    return Err("a make the test fails".into());
+                }
                 self.encoder = Some(VideoEncoder::new(&self.display, made)?);
+                self.unmade = None;
                 self.settings = Some(*settings);
                 return Ok(());
             }
@@ -486,8 +547,11 @@ impl<P: Platform> VaEncoder<P> {
                 ranges,
                 encoder: None,
                 settings: None,
+                unmade: None,
                 key_next: false,
                 quality_said: false,
+                #[cfg(test)]
+                fail_makes: 0,
             })),
             fills: Arc::new(Mutex::new(Fills::new(filler))),
             supports,
@@ -529,6 +593,7 @@ impl<P: Platform> HostEncoder<P> for VaEncoder<P> {
             )
             .into());
         }
+        profile_takes_rate(&self.supports, profile, settings)?;
         Ok(())
     }
 
@@ -576,9 +641,7 @@ impl<P: Platform> VaFrame<P> {
         source: &mut FrameSource<'_, P>,
         out: &mut [u8],
     ) -> Result<Encoded, BackendError> {
-        if let Some(settings) = &self.frame.settings {
-            state.apply(settings)?;
-        }
+        state.take(self.frame.settings.as_ref())?;
         let input = self.times(state)?;
         if let Some(encoded) = self.filled(state, &input, source, out)? {
             return Ok(encoded);
@@ -633,9 +696,7 @@ impl<P: Platform> VaFrame<P> {
     ) -> Result<Encoded, BackendError> {
         let mut state = self.state.lock();
         let encoded = (|| {
-            if let Some(settings) = &self.frame.settings {
-                state.apply(settings)?;
-            }
+            state.take(self.frame.settings.as_ref())?;
             let input = self.times(&state)?;
             encode_host(&mut state, &input, source, out, self.frame.in_place)
         })();

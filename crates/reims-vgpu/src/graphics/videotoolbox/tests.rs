@@ -14,6 +14,7 @@ use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange};
 use reims_vgpu_vulkan::core::raise::OnFault;
+use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RGFX_VIDEO_FORMAT_NV12,
@@ -22,8 +23,9 @@ use reims_vgpu_graphics::wire::{
 };
 
 use super::{
-    CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GuestDecoder as _, GuestOutput, Imports, PlaneCopy,
-    VtGuestDecoder, caps_of, declines, decoder_list, plane_copies,
+    CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GuestDecoder as _, GuestOutput, IMPORTS_KEPT,
+    IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy, VtGuestDecoder, caps_of, declines,
+    decode_error, decoder_list, make_error, plane_copies,
 };
 
 fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
@@ -203,6 +205,80 @@ fn a_picture_that_does_not_fit_its_surface_is_refused() {
     assert!(plane_copies(&source, &[], 1920 * 1080, 1920 * 1080).is_err());
     let wide = [destination(0, 1024, 1920, 1080)];
     assert!(plane_copies(&source, &wide, 1920 * 1080, 1 << 24).is_err());
+}
+
+/// A session's make that VideoToolbox refuses (-12906, -12910, -12911) is a stream the arm does
+/// not take; a picture's decode answers as the host's VideoToolbox did, which the guest's then
+/// answers: -12909 bad data, -12910 a format it does not take, and -12911, as any other status,
+/// a malfunction.
+#[test]
+fn a_make_and_a_decode_take_videotoolboxs_statuses_each_its_own_way() {
+    use reims_vgpu_video::core::backend::BackendError;
+    use reims_vgpu_video::videotoolbox::VtError;
+
+    let kind = |error: BackendError| match error {
+        BackendError::BadData(_) => "bad data",
+        BackendError::Unsupported(_) => "unsupported",
+        BackendError::Malfunction(_) => "malfunction",
+        BackendError::SkippedLeadingPicture(_) => "skipped",
+    };
+    let error = |status| VtError {
+        call: "a call",
+        status,
+    };
+    for (status, make, decode) in [
+        (-12909, "bad data", "bad data"),
+        (-12906, "unsupported", "malfunction"),
+        (-12910, "unsupported", "unsupported"),
+        (-12911, "unsupported", "malfunction"),
+        (-12903, "malfunction", "malfunction"),
+        (-1, "malfunction", "malfunction"),
+    ] {
+        assert_eq!(kind(make_error(error(status))), make, "a make's {status}");
+        assert_eq!(
+            kind(decode_error(error(status))),
+            decode,
+            "a decode's {status}"
+        );
+    }
+}
+
+/// The imports of IOSurfaces' memory are kept by each surface's ID and base address, the newest
+/// last and the oldest let go past [`IMPORTS_KEPT`], and each asked for is counted, as made or
+/// reused; a make that fails keeps and counts nothing.
+#[test]
+fn an_import_is_kept_by_its_surface_and_counted_as_made_or_reused() {
+    let p = FakePlatform::new();
+    let buffer = || {
+        (p.device().new_buffer_of_length(OnFault::Return, 64, 0))
+            .expect("no raise")
+            .expect("a buffer")
+    };
+    let count = |code| {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let counts = || (count(IMPORTS_MADE), count(IMPORTS_REUSED));
+    let key = |id: u32| (id, 0x4000 * id as usize);
+    let kept = u32::try_from(IMPORTS_KEPT).expect("a count");
+    let k = u64::from(kept);
+    let mut imports = Imports::<FakePlatform>::default();
+    for id in 0..kept {
+        (imports.kept_or_made(key(id), || Ok(buffer()))).expect("an import made");
+    }
+    for id in 0..kept {
+        (imports.kept_or_made(key(id), || panic!("surface {id} kept"))).expect("an import kept");
+    }
+    assert_eq!(counts(), (k, k), "each made once, then reused");
+    (imports.kept_or_made(key(kept), || Ok(buffer()))).expect("one past those kept");
+    (imports.kept_or_made(key(0), || Ok(buffer()))).expect("the oldest, let go, made again");
+    (imports.kept_or_made((1, 0x1000), || Ok(buffer()))).expect("another base address");
+    assert_eq!(counts(), (k + 3, k));
+    let refused = imports.kept_or_made(key(20), || Err("refused".to_owned()));
+    assert!(refused.is_err());
+    assert_eq!(counts(), (k + 3, k), "a make that fails is not counted");
+    assert_eq!(imports.0.len(), IMPORTS_KEPT, "no more than those kept");
 }
 
 /// What a picture's copy must leave as it was: the bytes outside its planes' rows.
@@ -462,10 +538,12 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
             let mut guest = VtGuestDecoder::<RtPlatform> {
                 codec,
                 device: device.clone_ref(),
+                parameter_sets: Vec::new(),
                 session: None,
                 imports: Imports::default(),
                 queue: None,
                 said: Vec::new(),
+                fail_makes: 0,
             };
             for (n, (units, want)) in aus.iter().zip(&want).enumerate() {
                 memory.pages.fill(UNTOUCHED);
@@ -513,5 +591,107 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
             "their KiB"
         );
         assert_eq!(count(CPU_COPIED), pictures, "the CPU's copies");
+        let (made, reused) = (count(IMPORTS_MADE), count(IMPORTS_REUSED));
+        eprintln!("{pictures} pictures a surface: IOSurface imports {made} made, {reused} reused");
+        assert_eq!(
+            made + reused,
+            2 * pictures,
+            "an import asked for each GPU's copy"
+        );
     });
+}
+
+/// A session not made at a change of surface is made at the next picture from the guest's last
+/// parameter sets, which the decoder keeps apart from its session: the first picture of the
+/// stream `RVG_VT_STREAM` names (Annex B: H.264 for a name ending `.264`, else HEVC; 8-bit 4:2:0)
+/// lands in a `420v` surface, its session's make for a `420f` surface then fails (the test's
+/// hook), and the same picture, given no parameter sets, lands in that surface at the next
+/// decode, by the CPU's copy, with no device of the platform's in use.
+#[test]
+#[ignore = "needs VideoToolbox's hardware decoder and a stream: run on a Mac host"]
+fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
+    let path = std::env::var("RVG_VT_STREAM").expect("RVG_VT_STREAM names a stream");
+    let codec = if path.ends_with(".264") {
+        Codec::H264
+    } else {
+        Codec::Hevc
+    };
+    let stream = std::fs::read(&path).expect("the stream");
+    let sets: Vec<&[u8]> = (split_annex_b(&stream).into_iter())
+        .filter(|unit| parameter_set(codec, unit))
+        .collect();
+    let first: Vec<&[u8]> = match codec {
+        Codec::H264 => h264::nal::access_units(&stream),
+        Codec::Hevc => hevc::nal::access_units(&stream),
+    }
+    .into_iter()
+    .map(|au| {
+        (split_annex_b(au).into_iter())
+            .filter(|unit| !parameter_set(codec, unit))
+            .collect::<Vec<_>>()
+    })
+    .find(|units| !units.is_empty())
+    .expect("a first picture");
+    let au = annex_b(&first);
+    let destination = Destination {
+        pixel_format: FourCc::new(*b"420v"),
+        width: 0,
+        height: 0,
+        bytes_per_row_alignment: 64,
+        plane_alignment: 256,
+    };
+    let mut reference = Decoder::new(codec, &sets, &destination, true).expect("a session");
+    let picture = (reference.decode(&first))
+        .expect("a decode")
+        .expect("a picture");
+    let size = picture.size();
+    let (planes, _) = rows_of(&picture);
+    let own: Vec<_> = (planes.iter())
+        .map(|p| (p.offset, p.bytes_per_row, p))
+        .collect();
+    let sets = annex_b(&sets);
+    let platform = FakePlatform::new();
+    let mut guest = VtGuestDecoder::<FakePlatform> {
+        codec,
+        device: platform.device().clone_ref(),
+        parameter_sets: Vec::new(),
+        session: None,
+        imports: Imports::default(),
+        queue: None,
+        said: Vec::new(),
+        fail_makes: 0,
+    };
+    let land = |guest: &mut VtGuestDecoder<FakePlatform>, format: &[u8; 4], sets: &[u8]| {
+        let layout = guest_layout(FourCc::new(*format), size, &own);
+        let end = (own.iter())
+            .map(|&(offset, pitch, p)| offset + pitch * p.height)
+            .max()
+            .expect("planes");
+        let memory = PagesMemory {
+            life: MemoryLife::new(),
+            pages: Pages::new(end.next_multiple_of(TEST_PAGE)),
+        };
+        memory.pages.fill(UNTOUCHED);
+        let output = GuestOutput::<FakePlatform> {
+            layout,
+            memory: &memory,
+            buffer: None,
+        };
+        guest.decode(sets, &au, &output)
+    };
+    assert_eq!(
+        land(&mut guest, b"420v", &sets),
+        Ok(true),
+        "the first picture"
+    );
+    guest.fail_makes = 1;
+    assert!(
+        land(&mut guest, b"420f", &[]).is_err(),
+        "the make for another surface, failed"
+    );
+    assert_eq!(
+        land(&mut guest, b"420f", &[]),
+        Ok(true),
+        "the next picture, its session made from the kept sets"
+    );
 }

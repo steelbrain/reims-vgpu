@@ -37,7 +37,9 @@
 //! to land (its copy, or a draw and the CPU's copy after it), its buffer completed already as
 //! landed, fails the session's next decode in its stead, whose buffer completes failed at its
 //! platform end: the guest is told of the failure one picture late
-//! (`super::super::video_host::CARRIED_CODE`, counted as a degradation).
+//! (`super::super::video_host::CARRIED_CODE`, counted as a degradation). Where the session ends
+//! before another decode, its last picture's among them, no command buffer is left to fail, and
+//! the guest is never told (`super::super::video_host::UNTOLD_CODE`, counted and logged).
 
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;

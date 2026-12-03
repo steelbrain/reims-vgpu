@@ -67,6 +67,8 @@ struct FakeBackend {
     regions: Regions,
     result: Result<Decoded, OsStatus>,
     tiles: Option<TileLimits>,
+    /// The status its decoders' first decode fails with, where it fails; `result` after it.
+    first_fails: Option<OsStatus>,
 }
 
 struct FakeDecoder {
@@ -74,6 +76,7 @@ struct FakeDecoder {
     regions: Regions,
     result: Result<Decoded, OsStatus>,
     tiles: Option<TileLimits>,
+    first_fails: Option<OsStatus>,
 }
 
 impl FakeBackend {
@@ -84,6 +87,7 @@ impl FakeBackend {
             regions: Regions::default(),
             result: Ok(Decoded::Landed),
             tiles: None,
+            first_fails: None,
         }
     }
 }
@@ -95,6 +99,7 @@ impl Backend for FakeBackend {
             regions: Arc::clone(&self.regions),
             result: self.result,
             tiles: self.tiles,
+            first_fails: self.first_fails,
         }))
     }
 }
@@ -124,7 +129,10 @@ impl BackendDecoder for FakeDecoder {
         self.calls
             .lock()
             .push((parameter_sets.to_vec(), access_unit.to_vec(), output.id()));
-        self.result
+        match self.first_fails.take() {
+            Some(status) => Err(status),
+            None => self.result,
+        }
     }
 
     fn tile_limits(&self) -> Option<TileLimits> {
@@ -181,6 +189,18 @@ impl Guest {
         tiles: Option<TileLimits>,
         range_extensions: bool,
     ) -> Self {
+        Self::failing_first(codec, result, tiles, range_extensions, None)
+    }
+
+    /// [`Guest::on`], on an arm whose decoders' first decode fails with `first_fails`, where
+    /// given.
+    fn failing_first(
+        codec: Codec,
+        result: Result<Decoded, OsStatus>,
+        tiles: Option<TileLimits>,
+        range_extensions: bool,
+        first_fails: Option<OsStatus>,
+    ) -> Self {
         let calls = Calls::default();
         let regions = Regions::default();
         let fake = FakeBackend {
@@ -188,6 +208,7 @@ impl Guest {
             regions: Arc::clone(&regions),
             result,
             tiles,
+            first_fails,
         };
         let backend: Arc<dyn Backend> = if range_extensions {
             Arc::new(RangeExtensions(fake))
@@ -505,6 +526,43 @@ fn a_frame_lands_in_the_buffer_the_guest_lends_then_is_emitted_and_let_go() {
         "the record's sets go first"
     );
     assert_eq!(calls[1], (Vec::new(), au, 7), "once");
+}
+
+/// A frame whose decode fails gives the configuration's parameter sets back, as a tile's does:
+/// the next frame's decode gets them again, so that an arm that makes its decoder from them at
+/// its first decode (the Mac host's VideoToolbox arm) makes it at the next, and once a frame
+/// lands they go no more.
+#[test]
+fn a_frame_that_does_not_decode_gives_its_parameter_sets_to_the_next() {
+    let failed = status::VIDEO_DECODER_MALFUNCTION;
+    let guest = Guest::failing_first(Codec::H264, Ok(Decoded::Landed), None, false, Some(failed));
+    guest.start(&avcc(&SPS, 4));
+    guest.next_of(b"Dpba");
+    guest.next_of(b"dsta");
+    let buffer = GuestUuid([3; 16]);
+    for frame in 0..3 {
+        guest.frame(frame, 0, &one_sample(&SAMPLE, None, false));
+        let (dbuf, _) = guest.next_of(b"Dbuf");
+        guest.answer(&dbuf, 0, Some((buffer, 7)));
+        let (demt, emitted) = guest.next_of(b"Demt");
+        let fails = frame == 0;
+        let status = if fails { failed } else { 0 };
+        assert_eq!(status_of(&emitted), Some(status), "frame {frame}");
+        guest.answer(&demt, 0, None);
+        if fails {
+            guest.next_of(b"Dfub");
+        }
+        assert_eq!(guest.next(), surface_release(&[7]), "frame {frame}");
+        guest.next_of(b"dfrm");
+    }
+    let calls = guest.calls.lock();
+    let sets: Vec<&[u8]> = calls.iter().map(|(sets, _, _)| sets.as_slice()).collect();
+    let all = annex_b_sets();
+    assert_eq!(
+        sets,
+        [&all[..], &all[..], &[][..]],
+        "the sets again after the failed decode, and once landed no more"
+    );
 }
 
 #[test]

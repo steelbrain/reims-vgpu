@@ -21,7 +21,9 @@
 //!   one a row. A real Mac's decoder writes the guest's surface itself, so this is a copy a
 //!   picture more than a Mac makes: its bytes, the planes' rows, 3.1 MB a 1080p 8-bit picture
 //!   and 6.2 MB a 10-bit one. Each picture so copied is counted ([`GPU_COPIED`]), with the KiB
-//!   of its planes' rows ([`GPU_COPIED_KIB`]).
+//!   of its planes' rows ([`GPU_COPIED_KIB`]), and so is each import of an IOSurface it asks for,
+//!   as made or kept from an earlier picture ([`IMPORTS_MADE`], [`IMPORTS_REUSED`]), which shows
+//!   whether [`IMPORTS_KEPT`] holds the surfaces VideoToolbox's pool lends.
 //! - **The CPU's copy is the fallback**, through the host's view of the guest's pages, where
 //!   the session hands no buffer or the platform takes no import: counted
 //!   ([`CPU_COPIED`], logged once a reason), so that a run that takes it shows.
@@ -55,6 +57,13 @@ pub(crate) const GPU_COPIED_KIB: &str = "video-vt-gpu-copied-kib";
 
 /// The counts' code of a picture the CPU copied into the guest's surface (module doc).
 pub(crate) const CPU_COPIED: &str = "video-vt-pictures-cpu-copied";
+
+/// The counts' code of an import of an IOSurface's memory made for a picture's copy (module doc).
+pub(crate) const IMPORTS_MADE: &str = "video-vt-surface-imports-made";
+
+/// The counts' code of an import of an IOSurface's memory kept from an earlier picture and used
+/// for a picture's copy (module doc).
+pub(crate) const IMPORTS_REUSED: &str = "video-vt-surface-imports-reused";
 
 /// The page an import of an IOSurface's memory is made in multiples of: Apple silicon's 16 KiB.
 const PAGE: usize = 16 * 1024;
@@ -209,10 +218,13 @@ impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
         Some(Box::new(VtGuestDecoder::<P> {
             codec,
             device: self.device.clone_ref(),
+            parameter_sets: Vec::new(),
             session: None,
             imports: Imports::default(),
             queue: None,
             said: Vec::new(),
+            #[cfg(test)]
+            fail_makes: 0,
         }))
     }
 
@@ -245,12 +257,18 @@ struct Session {
 struct VtGuestDecoder<P: Platform> {
     codec: Codec,
     device: P::Device,
+    /// The last parameter sets the guest gave (Annex B), kept apart from the session, so that a
+    /// session not made is made at the next picture from them.
+    parameter_sets: Vec<u8>,
     session: Option<Session>,
     imports: Imports<P>,
     /// The queue of its pictures' copies, made at the first.
     queue: Option<P::CommandQueue>,
     /// The reasons a picture was copied by the CPU, each logged once.
     said: Vec<String>,
+    /// How many of the next makes of a session a test fails, before VideoToolbox is asked.
+    #[cfg(test)]
+    fail_makes: usize,
 }
 
 /// The imports of IOSurfaces' memory, by their `IOSurfaceID` and base address, the newest last.
@@ -262,13 +280,25 @@ impl<P: Platform> Default for Imports<P> {
     }
 }
 
-/// The error `error` of VideoToolbox's is to the arm: `kVTVideoDecoderBadDataErr` (-12909) a
-/// sample's bad data, a session VideoToolbox will not make (-12906, -12910, -12911) a stream it
-/// does not take, anything else its malfunction.
-fn video_error(error: vt::VtError) -> VideoError {
+/// The error of a session's make, to the arm: a session VideoToolbox will not make (-12906,
+/// -12910, -12911) a stream it does not take, `kVTVideoDecoderBadDataErr` (-12909) bad data,
+/// anything else its malfunction.
+fn make_error(error: vt::VtError) -> VideoError {
     match error.status {
         -12909 => VideoError::BadData(error.to_string()),
         -12906 | -12910 | -12911 => VideoError::Unsupported(error.to_string()),
+        _ => VideoError::Malfunction(error.to_string()),
+    }
+}
+
+/// The error of a picture's decode, to the arm, as the host's VideoToolbox answered it, which the
+/// guest's then answers (`super::vt`): `kVTVideoDecoderBadDataErr` (-12909) bad data,
+/// `kVTVideoDecoderUnsupportedDataFormatErr` (-12910) a format it does not take, and anything
+/// else, `kVTVideoDecoderMalfunctionErr` (-12911) among them, its malfunction.
+fn decode_error(error: vt::VtError) -> VideoError {
+    match error.status {
+        -12909 => VideoError::BadData(error.to_string()),
+        -12910 => VideoError::Unsupported(error.to_string()),
         _ => VideoError::Malfunction(error.to_string()),
     }
 }
@@ -379,7 +409,7 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
         };
         let session = self.session(parameter_sets, destination)?;
         let units = reims_vgpu_video::codec::encode::nal::split_annex_b(au);
-        let Some(picture) = session.decoder.decode(&units).map_err(video_error)? else {
+        let Some(picture) = session.decoder.decode(&units).map_err(decode_error)? else {
             return Ok(false);
         };
         if picture.pixel_format() != output.layout.pixel_format {
@@ -401,7 +431,7 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
             output.memory.length(),
         )
         .map_err(VideoError::Unsupported)?;
-        let _lock = surface.lock_read().map_err(video_error)?;
+        let _lock = surface.lock_read().map_err(decode_error)?;
         let by_gpu = match output.buffer {
             None => Err("the session handed no buffer over the guest's surface".to_owned()),
             Some(buffer) => (self.imports.of(&self.device, &surface, length)).and_then(|source| {
@@ -439,31 +469,35 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
 }
 
 impl<P: Platform> VtGuestDecoder<P> {
-    /// The session for `parameter_sets` (Annex B; empty: the last's) landing in `destination`:
-    /// the one made, or a new one.
+    /// The session for `parameter_sets` (Annex B; empty: the last the guest gave) landing in
+    /// `destination`: the one made, or a new one, made from the sets kept apart from it.
     fn session(
         &mut self,
         parameter_sets: &[u8],
         destination: Destination,
     ) -> Result<&mut Session, VideoError> {
-        let same = |s: &Session| {
-            s.destination == destination
-                && (parameter_sets.is_empty() || s.parameter_sets == parameter_sets)
-        };
-        if !self.session.as_ref().is_some_and(same) {
-            let sets = match parameter_sets.is_empty() {
-                true => (self.session.take())
-                    .map(|s| s.parameter_sets)
-                    .ok_or_else(|| VideoError::BadData("no parameter sets yet".to_owned()))?,
-                false => parameter_sets.to_vec(),
-            };
+        if !parameter_sets.is_empty() && parameter_sets != self.parameter_sets {
+            self.parameter_sets = parameter_sets.to_vec();
+        }
+        if self.parameter_sets.is_empty() {
+            return Err(VideoError::BadData("no parameter sets yet".to_owned()));
+        }
+        let same = (self.session.as_ref()).is_some_and(|s| {
+            s.destination == destination && s.parameter_sets == self.parameter_sets
+        });
+        if !same {
             self.session = None;
-            let units = reims_vgpu_video::codec::encode::nal::split_annex_b(&sets);
+            #[cfg(test)]
+            if self.fail_makes > 0 {
+                self.fail_makes -= 1;
+                return Err(VideoError::Malfunction("a test failed the make".to_owned()));
+            }
+            let units = reims_vgpu_video::codec::encode::nal::split_annex_b(&self.parameter_sets);
             let decoder =
-                Decoder::new(self.codec, &units, &destination, true).map_err(video_error)?;
+                Decoder::new(self.codec, &units, &destination, true).map_err(make_error)?;
             self.session = Some(Session {
                 decoder,
-                parameter_sets: sets,
+                parameter_sets: self.parameter_sets.clone(),
                 destination,
             });
         }
@@ -497,28 +531,43 @@ impl<P: Platform> Imports<P> {
     ) -> Result<P::Buffer, String> {
         let base = (surface.base_address()).ok_or("an IOSurface with no base address")?;
         let key = (surface.id(), base.as_ptr() as usize);
+        self.kept_or_made(key, || {
+            let hold = (surface.retain()).ok_or("an IOSurface that would not be retained")?;
+            // SAFETY: the surface's memory is mapped from its base address for its allocation,
+            // rounded up to the page, while the surface lives, which the deallocator holds until
+            // the platform runs it, once the buffer has gone.
+            let bytes = unsafe { HostRange::new(HostPtr::from_ptr(base.as_ptr()), length as u64) };
+            let made = device.new_buffer_over_host_memory(
+                OnFault::Return,
+                bytes,
+                0,
+                Some(Box::new(move || drop(hold))),
+            );
+            match made {
+                Ok(Some(buffer)) => Ok(buffer),
+                Ok(None) => Err("the platform refused an import of the IOSurface".to_owned()),
+                Err(raise) => Err(format!("the import of the IOSurface: {raise:?}")),
+            }
+        })
+    }
+
+    /// The import kept for `key`, an IOSurface's ID and base address, used again, or the one
+    /// `make` makes, kept as the newest, the oldest let go past [`IMPORTS_KEPT`]: each counted
+    /// ([`IMPORTS_REUSED`], [`IMPORTS_MADE`]).
+    fn kept_or_made(
+        &mut self,
+        key: (u32, usize),
+        make: impl FnOnce() -> Result<P::Buffer, String>,
+    ) -> Result<P::Buffer, String> {
         if let Some(at) = (self.0.iter()).position(|&(id, at, _)| (id, at) == key) {
             let kept = self.0.remove(at);
             let buffer = kept.2.clone_ref();
             self.0.push(kept);
+            reims_vgpu_vulkan::answer::count_kind(IMPORTS_REUSED);
             return Ok(buffer);
         }
-        let hold = (surface.retain()).ok_or("an IOSurface that would not be retained")?;
-        // SAFETY: the surface's memory is mapped from its base address for its allocation,
-        // rounded up to the page, while the surface lives, which the deallocator holds until the
-        // platform runs it, once the buffer has gone.
-        let bytes = unsafe { HostRange::new(HostPtr::from_ptr(base.as_ptr()), length as u64) };
-        let made = device.new_buffer_over_host_memory(
-            OnFault::Return,
-            bytes,
-            0,
-            Some(Box::new(move || drop(hold))),
-        );
-        let buffer = match made {
-            Ok(Some(buffer)) => buffer,
-            Ok(None) => return Err("the platform refused an import of the IOSurface".to_owned()),
-            Err(raise) => return Err(format!("the import of the IOSurface: {raise:?}")),
-        };
+        let buffer = make()?;
+        reims_vgpu_vulkan::answer::count_kind(IMPORTS_MADE);
         if self.0.len() == IMPORTS_KEPT {
             self.0.remove(0);
         }

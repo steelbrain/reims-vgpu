@@ -483,6 +483,15 @@ impl NvencEncoder {
         )
     }
 
+    /// Whether a frame of `index`, asking an IDR picture where `force_idr`,
+    /// can be coded in place of the last frame coded, before anything of it
+    /// is made ([`Self::encode_in_place`]): `Err` as that call refuses it,
+    /// the last frame gone with it, so that a caller fails the frame before
+    /// copying it anywhere. `Ok` leaves the last frame to code again.
+    pub fn check_in_place(&mut self, index: u64, force_idr: bool) -> Result<(), Error> {
+        self.unkept_for(index, force_idr).map(|_| ())
+    }
+
     /// The last frame coded, which a frame of `index` is coded in place of,
     /// asking an IDR picture where `force_idr` ([`Self::encode_in_place`]).
     fn unkept_for(&mut self, index: u64, force_idr: bool) -> Result<Unkept, Error> {
