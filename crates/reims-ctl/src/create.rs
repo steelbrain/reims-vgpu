@@ -174,6 +174,9 @@ pub fn create_with(
     restorer: &dyn Restorer,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Vm> {
+    // A reims-ctl updated since it started would make the VM with its own build's kexts, after
+    // a download that can take long: refused before it.
+    crate::update::refuse_replaced()?;
     check_name(&spec.name)?;
     if let Some(dir) = &spec.dir {
         check_dir(dir)?;

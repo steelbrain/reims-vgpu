@@ -1087,8 +1087,11 @@ pub fn trim_aux(vm: &Vm) -> Result<()> {
     Ok(())
 }
 
-/// The invocation `start` would run, with QEMU's real path where it is installed.
+/// The invocation `start` would run, with QEMU's real path where it is installed. Refused, as
+/// `start` is, where this reims-ctl was updated since it started: the command would give the
+/// installed QEMU this build's option ROM ([`crate::update::refuse_replaced`]).
 pub fn invocation_for_print(vm: &Vm, host: Host) -> Result<Invocation> {
+    crate::update::refuse_replaced()?;
     let ctx = context(vm, host).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
         let avx512_xstate = avx512_xstate(vm, host, &qemu);
@@ -1197,7 +1200,10 @@ fn private_dir(d: &Path) -> Result<()> {
 /// with what the kexts left in the guest; warnings are returned, for a start that still runs.
 pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     let mut w = Vec::new();
-    if running(vm) {
+    // A reims-ctl updated since it started would make the image again with its own build's
+    // kexts, which don't match the installed QEMU: it leaves the VM as it is, and the start
+    // after this refuses (start).
+    if running(vm) || crate::update::binary_replaced().is_some() {
         return w;
     }
     // An update's change that waited while the VM ran (crate::migrate).
@@ -1532,9 +1538,7 @@ pub fn start(
 ) -> Result<Started> {
     // An interface left open across an update would give the VM its own build's kexts and ROM,
     // and start the update's QEMU.
-    if let Some(exe) = crate::update::binary_replaced() {
-        bail!("{}", crate::update::replaced_note(&exe));
-    }
+    crate::update::refuse_replaced()?;
     if let Some(p) = pid(vm) {
         bail!("{} already runs (pid {p})", vm.name());
     }

@@ -77,6 +77,9 @@ pub fn run() -> Result<()> {
     if app.update_requested {
         return run_update(app.update_channel);
     }
+    if let Some(exe) = &app.restart {
+        return restart(exe);
+    }
     Ok(())
 }
 
@@ -106,6 +109,14 @@ fn run_update(channel: Option<Channel>) -> Result<()> {
         update::Outcome::Current => println!("\nStarting reims-ctl again…"),
     }
     let err = crate::os::exec(std::process::Command::new(&exe));
+    Err(err).with_context(|| format!("run {}", exe.display()))
+}
+
+/// Runs `exe`, the reims-ctl an update from elsewhere installed over this one's binary since it
+/// started ([`update::binary_replaced`]), in this process's place.
+fn restart(exe: &std::path::Path) -> Result<()> {
+    println!("Starting the new reims-ctl…");
+    let err = crate::os::exec(std::process::Command::new(exe));
     Err(err).with_context(|| format!("run {}", exe.display()))
 }
 
@@ -235,6 +246,9 @@ enum Action {
     ForceStop(String),
     UpdateOpencore(String),
     Update(Option<Channel>),
+    /// Quits, then runs the reims-ctl installed at the path in this one's place
+    /// ([`App::offer_restart`]).
+    Restart(PathBuf),
     /// Deletes a download by its name, then shows the downloads again.
     DeleteDownload(String),
     /// Shows the downloads again.
@@ -322,6 +336,8 @@ struct App {
     quit: bool,
     update_requested: bool,
     update_channel: Option<Channel>,
+    /// The reims-ctl to run in this one's place once the interface ends (Action::Restart).
+    restart: Option<PathBuf>,
     pending_select: Option<String>,
     /// A VM's logs for the run loop to show in less, which needs the terminal.
     pending_page: Option<(String, Vec<PathBuf>)>,
@@ -373,6 +389,7 @@ impl App {
             quit: false,
             update_requested: false,
             update_channel: None,
+            restart: None,
             pending_select: None,
             pending_page: None,
             pending_view: None,
@@ -1230,6 +1247,10 @@ impl App {
                 self.update_channel = channel;
                 self.quit = true;
             }
+            Action::Restart(exe) => {
+                self.restart = Some(exe);
+                self.quit = true;
+            }
             Action::Delete { vm, keep_files } => match delete_vm(&vm, keep_files) {
                 Ok(s) => {
                     self.say(&s, Level::Ok);
@@ -1269,6 +1290,9 @@ impl App {
         if let Some(p) = runtime::pid(&vm) {
             let s = format!("{} is already running", vm.name());
             return self.say_state(&s, Level::Info, vm.name(), Some(p));
+        }
+        if self.offer_restart() {
+            return;
         }
         // What runtime::warnings finds shows in the VM's details, not here.
         let host = self.host;
@@ -1382,6 +1406,9 @@ impl App {
             let s = format!("{name} is running: stop it first");
             return self.say_state(&s, Level::Warn, &name, Some(p));
         }
+        if self.offer_restart() {
+            return;
+        }
         let image = vm.path(&q.opencore);
         let id = match opencore::Config::read(&image, q.opencore_format).and_then(|c| c.identity())
         {
@@ -1433,18 +1460,7 @@ impl App {
         } else {
             String::new()
         };
-        if !self.activity.is_empty() {
-            let busy = self
-                .activity
-                .iter()
-                .map(|(k, v)| format!("{k}: {v}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            note.push_str(&format!(
-                "\n\nThe restart stops this work where it is, as quitting does (a download of \
-                 macOS picks up where it stopped):\n{busy}"
-            ));
-        }
+        note.push_str(&self.restart_stops_work());
         let current = update::current_branch(&i.repo)
             .as_deref()
             .and_then(Channel::of);
@@ -1475,6 +1491,51 @@ impl App {
                 update::following(&i.repo)
             ),
             options,
+            choice: 1,
+        });
+    }
+
+    /// What a restart of reims-ctl stops, where work runs: a paragraph to end a question with,
+    /// or nothing.
+    fn restart_stops_work(&self) -> String {
+        if self.activity.is_empty() {
+            return String::new();
+        }
+        let busy = self
+            .activity
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "\n\nThe restart stops this work where it is, as quitting does (a download of macOS \
+             picks up where it stopped):\n{busy}"
+        )
+    }
+
+    /// Where reims-ctl was updated from elsewhere since this one started
+    /// ([`update::binary_replaced`]), what would start a VM, make one or its OpenCore image, or
+    /// show its QEMU command is refused ([`update::refuse_replaced`]): offers to restart it
+    /// instead, and says so.
+    fn offer_restart(&mut self) -> bool {
+        let Some(exe) = update::binary_replaced() else {
+            return false;
+        };
+        self.restart_offer(exe);
+        true
+    }
+
+    /// Asks whether to run `exe`, the reims-ctl installed over this one's binary, in its place.
+    fn restart_offer(&mut self, exe: PathBuf) {
+        self.overlay = Some(Overlay::Confirm {
+            title: "reims-ctl was updated: restart it?".into(),
+            body: format!(
+                "{}.\n\nRestart quits this one and runs the new one. VMs that are running keep \
+                 running.{}",
+                update::replaced_note(&exe),
+                self.restart_stops_work()
+            ),
+            options: vec![("Cancel", Action::None), ("Restart", Action::Restart(exe))],
             choice: 1,
         });
     }
@@ -1756,6 +1817,9 @@ impl App {
 
     fn show_command(&mut self) {
         let Some(vm) = self.selected_vm() else { return };
+        if self.offer_restart() {
+            return;
+        }
         match runtime::invocation_for_print(&vm, self.host) {
             Ok(inv) => {
                 let script = inv.shell_script(&cli::script_comment(&vm));
@@ -1871,6 +1935,9 @@ impl App {
     /// The form of a new VM, or, where the host runs VMs of two profiles (x86-64 and arm64 VMs on
     /// x86-64 Linux), first the choice of one.
     fn open_create(&mut self) {
+        if self.offer_restart() {
+            return;
+        }
         let host = self.host;
         let profiles = Profile::supported_on(host);
         match profiles {
@@ -2231,6 +2298,11 @@ impl App {
                     && let Some(a) = self.activity.get(name)
                 {
                     bail!("{name} is busy: {a}");
+                }
+                // Before the settings are saved: a VM changed to reims-vgpu would keep an image
+                // without its drivers where the image is refused after them.
+                if image {
+                    update::refuse_replaced()?;
                 }
                 vm.save()?;
                 let note = if runtime::running(&vm) {
@@ -3224,7 +3296,10 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
   D           downloads: the macOS installers and IPSWs kept for new VMs, and the space
               each takes; d deletes the selected one (a later VM of its macOS downloads it
               again). Also reims-ctl downloads
-  u           update reims-ctl and QEMU from your reims-vgpu checkout
+  u           update reims-ctl and QEMU from your reims-vgpu checkout. If you update it from
+              another terminal while this one is open, s, n, c and U offer to restart it
+              first: until it restarts, it would give VMs macOS drivers that don't match the
+              new QEMU
   r           reload the list
   ?           this help
   q           quit; running VMs keep running
@@ -3905,6 +3980,50 @@ mod tests {
         mac.ipsws_asked = true;
         press(&mut mac, [KeyCode::Char('n')]);
         assert_eq!(created(&mac).map(|c| c.0), Some(Profile::VmappleArm64));
+    }
+
+    /// Where reims-ctl was updated from elsewhere since this one started, the offer to restart
+    /// it says why, and which running work the restart stops. Cancel leaves it open as it was;
+    /// Restart, the default, quits so that the new reims-ctl, at the binary's path, runs in its
+    /// place.
+    #[test]
+    fn the_offer_to_restart_runs_the_reims_ctl_an_update_installed() {
+        let mut app = App::with(Host::current());
+        let exe = PathBuf::from("/opt/bin/reims-ctl");
+        app.restart_offer(exe.clone());
+        let Some(Overlay::Confirm {
+            body,
+            options,
+            choice,
+            ..
+        }) = &app.overlay
+        else {
+            panic!("nothing offers the restart");
+        };
+        assert!(body.starts_with(&update::replaced_note(&exe)), "{body}");
+        assert!(!body.contains("stops this work"), "{body}");
+        let labels: Vec<_> = options.iter().map(|o| o.0).collect();
+        assert_eq!(
+            (labels.as_slice(), *choice),
+            (["Cancel", "Restart"].as_slice(), 1)
+        );
+        press(&mut app, [KeyCode::Left, KeyCode::Enter]);
+        assert_eq!(
+            (app.overlay.is_none(), app.quit, app.restart.clone()),
+            (true, false, None)
+        );
+
+        app.activity.insert("t".into(), "creating".into());
+        app.restart_offer(exe.clone());
+        let Some(Overlay::Confirm { body, .. }) = &app.overlay else {
+            panic!("nothing offers the restart");
+        };
+        assert!(
+            body.ends_with("picks up where it stopped):\nt: creating"),
+            "{body}"
+        );
+        press(&mut app, [KeyCode::Enter]);
+        assert_eq!((app.quit, app.restart), (true, Some(exe)));
     }
 
     #[test]

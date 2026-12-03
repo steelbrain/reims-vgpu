@@ -380,8 +380,12 @@ fn newc_member(out: &mut Vec<u8>, ino: u32, mode: u32, path: &str, data: &[u8]) 
     Ok(())
 }
 
-/// The bundles of the guest's kexts, written there if they are not, in the set's order.
+/// The bundles of the guest's kexts, written there if they are not, in the set's order; for
+/// every OpenCore image reims-util makes with them. Refused where this reims-ctl was updated
+/// since it started: the image would hold this build's kexts, which don't match the installed
+/// QEMU ([`crate::update::refuse_replaced`]).
 pub fn guest_kexts() -> Result<Vec<PathBuf>> {
+    crate::update::refuse_replaced()?;
     kexts_in(&dir(), set()?)
 }
 

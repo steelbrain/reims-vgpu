@@ -345,15 +345,30 @@ fn replaced(path: &Path, then: &BinaryFile) -> bool {
     BinaryFile::of(path).is_some_and(|now| now != *then)
 }
 
-/// What a start refuses where this process's binary, at `exe`, was replaced since it started
-/// ([`binary_replaced`]): it carries the guest's kexts and the device's option ROM of its own
-/// build, which it would give the VM, and the QEMU it starts, with the library in it, is the
-/// install's, the newer build's.
+/// Refuses, with [`replaced_note`], where this process's binary was replaced since it started
+/// ([`binary_replaced`]). What it carries of its own build, the guest's kexts, the device's
+/// option ROM and an arm64 VM's bundle, is not the build of the QEMU and library the install
+/// holds now, so it refuses what would pair them: a VM's start, an OpenCore image made with the
+/// kexts, a VM's create and the QEMU command it prints.
+pub fn refuse_replaced() -> Result<()> {
+    refuse(binary_replaced())
+}
+
+/// [`refuse_replaced`]'s answer where `replaced` is what [`binary_replaced`] found.
+fn refuse(replaced: Option<PathBuf>) -> Result<()> {
+    match replaced {
+        Some(exe) => bail!("{}", replaced_note(&exe)),
+        None => Ok(()),
+    }
+}
+
+/// What [`refuse_replaced`] says where this process's binary, at `exe`, was replaced since it
+/// started.
 pub fn replaced_note(exe: &Path) -> String {
     format!(
         "reims-ctl was updated since this one started ({} holds another build now): quit it and \
-         run reims-ctl again. This one carries older macOS drivers and option ROM than the QEMU \
-         it would start, which can keep the guest from using its GPU",
+         run reims-ctl again. This one carries the macOS drivers and option ROM of its own \
+         build, which don't match the installed QEMU and can keep the guest from using its GPU",
         paths::tilde(exe)
     )
 }
@@ -446,6 +461,41 @@ mod tests {
             )),
             "{note}"
         );
+    }
+
+    /// On Windows the installer sets the running reims-ctl aside before it installs the new one:
+    /// it renames it beside itself (`NAME.old-N`), which the process keeps running, and copies
+    /// it back to its path. The copy has the same bytes, length and time of last write, but it is
+    /// another file, so the binary noted there counts as replaced from then on, before the
+    /// install writes the new build over the copy. The file set aside is still the one noted.
+    /// Until the binary is replaced nothing is refused; after that, what would pair this build's
+    /// kexts and ROM with the install's QEMU is refused with the note.
+    #[test]
+    fn a_binary_set_aside_and_copied_back_is_replaced() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let bin = d.join("reims-ctl.exe");
+        std::fs::write(&bin, "build a").unwrap();
+        let noted = BinaryFile::of(&bin).unwrap();
+        let before = refuse(replaced(&bin, &noted).then(|| bin.clone())).is_ok();
+        let aside = d.join("reims-ctl.exe.old-0");
+        std::fs::rename(&bin, &aside).unwrap();
+        std::fs::copy(&aside, &bin).unwrap();
+        let f = std::fs::File::options().write(true).open(&bin).unwrap();
+        f.set_modified(std::fs::metadata(&aside).unwrap().modified().unwrap())
+            .unwrap();
+        drop(f);
+        let copied_back = replaced(&bin, &noted);
+        let aside_kept = !replaced(&aside, &noted);
+        let refused = refuse(copied_back.then(|| bin.clone())).map_err(|e| format!("{e:#}"));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(
+            (before, copied_back, aside_kept),
+            (true, true, true),
+            "(nothing refused before, the copy is another file, the one set aside is the same)"
+        );
+        assert_eq!(refused, Err(replaced_note(&bin)));
     }
 
     /// A start removes what the installer set aside, reims-ctl's and reims-util's `NAME.old-N`,

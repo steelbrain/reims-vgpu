@@ -263,15 +263,25 @@ fn report_help() -> String {
     )
 }
 
-/// What `reims-ctl update --help` ends with: when it builds, then [`UPDATE_MIGRATIONS`].
+/// What `reims-ctl update --help` ends with: when it builds, [`UPDATE_STALE`], then
+/// [`UPDATE_MIGRATIONS`].
 fn update_help() -> String {
     format!(
         "Where the checkout is already at the latest commit of the branch it follows, and \
          reims-ctl and its QEMU were installed from that commit, update builds nothing and says \
-         so; {} in the checkout builds them again anyway.\n\n{UPDATE_MIGRATIONS}",
+         so; {} in the checkout builds them again anyway.\n\n{UPDATE_STALE}\n\n\
+         {UPDATE_MIGRATIONS}",
         install::INSTALL_SCRIPT
     )
 }
+
+/// What a reims-ctl open since before an update refuses until it restarts
+/// ([`crate::update::refuse_replaced`]).
+const UPDATE_STALE: &str = "\
+A reims-ctl that was already open before the update, such as the interface in another terminal, \
+won't start a VM, create one or make its OpenCore image until you restart it. It still carries \
+the macOS drivers of its own build, and they don't match the new QEMU. The interface offers to \
+restart it for you.";
 
 const UPDATE_MIGRATIONS: &str = "\
 After an update, the new reims-ctl's first run (its restart from the interface, or the next \
