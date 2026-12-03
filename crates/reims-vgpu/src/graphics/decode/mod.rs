@@ -2449,6 +2449,23 @@ impl<P: Platform> GraphicsDecoder<P> {
                     sh.plain_format_views, sh.drawn_format_storage, sh.pages_copied
                 );
             }
+            let promoted = sh.promotions + sh.promotions_owed + sh.promotions_refused;
+            if promoted + sh.promotions_unrecorded + sh.promoted_at_make > 0 {
+                log::info!(
+                    target: "reims_vgpu::graphics",
+                    "IOSurface device caches' shapes promoted: {} plain shapes into their storage \
+                     shapes ({} MiB copied), {} asked while their cache was in use, owed {} ms in \
+                     all and {} ms at the longest; {} begins waited for its users on the CPU ({} \
+                     us in all, {} us at the longest, {} past the wait), {} refused, {} not asked \
+                     while the process records; {} plain textures given a promoted extent's \
+                     storage shape at their make",
+                    sh.promotions, sh.promotion_bytes >> 20, sh.promotions_owed,
+                    sh.promotion_owed_ns / 1_000_000, sh.promotion_owed_most_ns / 1_000_000,
+                    sh.promotion_waits, sh.promotion_wait_ns / 1_000,
+                    sh.promotion_wait_most_ns / 1_000, sh.promotion_waits_over,
+                    sh.promotions_refused, sh.promotions_unrecorded, sh.promoted_at_make
+                );
+            }
             if let Some(line) = surface_cache::planes_line(&sh) {
                 log::info!(target: "reims_vgpu::graphics", "{line}");
             }

@@ -237,6 +237,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         let Some(key) = self.surface_shape_key(m, info) else {
             return unshaped(|_| {});
         };
+        // A plain texture of an extent the cache promoted takes its storage shape at once
+        // (`shapes`, "Promotion").
+        let key = match caches.promoted_at_make(block, &key) {
+            true => key.as_storage(),
+            false => key,
+        };
         let d = &m.desc;
         let pixel_format = u64::from(d.pixel_format);
         // The image: the guest's format and size, Private, at no index of the guest's; a storage
@@ -434,10 +440,11 @@ mod tests {
     use reims_vgpu_vulkan::core::testkit::calllog::{Arg, Call};
 
     use reims_vgpu_graphics::ops::{RGFX_SURFACE_USE_WRITES, RgfxOpSurfaceUse};
+    use reims_vgpu_vulkan::core::platform::Handle as _;
     use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
     use reims_vgpu_vulkan::core::raise::OnFault;
-    use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
+    use reims_vgpu_vulkan::core::testkit::objects::{CompleteOn, World};
 
     #[cfg(unix)]
     use reims_vgpu_vulkan::core::platform::types::ClearColor;
@@ -456,7 +463,7 @@ mod tests {
     use super::*;
     use crate::platform::ApiPlatform as _;
     use reims_vgpu_vulkan::core::testkit::Step;
-    use reims_vgpu_vulkan::core::testkit::impls::resource::TEXTURE_SLOT_WRITES;
+    use reims_vgpu_vulkan::core::testkit::impls::resource::{RETARGET, TEXTURE_SLOT_WRITES};
 
     const ON: OnFault = OnFault::Return;
 
@@ -472,6 +479,11 @@ mod tests {
     const TO_BUFFER: &str = "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:\
                              toBuffer:destinationOffset:destinationBytesPerRow:\
                              destinationBytesPerImage:";
+
+    /// A copy between two textures: a promotion's of the plain image's bytes into the storage
+    /// image.
+    const TO_TEXTURE: &str = "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:\
+                              toTexture:destinationSlice:destinationLevel:destinationOrigin:";
 
     /// The (pixel format, usage) of each shape's image the rig's decoder made, in order.
     type Made = Arc<Mutex<Vec<(u64, u64)>>>;
@@ -763,7 +775,8 @@ mod tests {
     /// in the guest's format, of its shape's image, and no texture lies over the buffer: a second
     /// texture of the same shape, in its format or the format's sRGB sibling, is another view of
     /// the same image; one of another size has an image of its own, and so has one that takes
-    /// storage ([`a_texture_that_takes_storage_over_a_plain_shape_makes_a_second_shape`]). Each
+    /// storage, which promotes the plain one where the cache is idle
+    /// ([`a_texture_that_takes_storage_over_a_plain_shape_of_an_idle_cache_promotes_it`]). Each
     /// holds its shape, and writes it where its usage lets a shader write. In the default form
     /// the texture lies over the buffer, and holds only its shape in the cache's shadow, which
     /// makes no image
@@ -1018,11 +1031,12 @@ mod tests {
 
     /// A texture over a plain shape in a format the plain image is not viewed in without
     /// `PixelFormatView` (`RGBA8Unorm` over a `BGRA8Unorm` plain shape), a view rt refuses, is a
-    /// view of the storage shape of its extent, made beside the plain one, and nothing lies over
-    /// the buffer: rule 1 keeps the two current, a write through the plain shape reaching it at
-    /// the end of its encoder, as a Mac's next encoder reads a write made through another texture
-    /// over the same memory. Over the buffer, as before, it would have read the write only once
-    /// a copy out of the cache wrote the plain shape back
+    /// view of the storage shape of its extent, and nothing lies over the buffer: made beside the
+    /// plain one, which it promotes where the cache is idle (`shapes`, "Promotion"), so the plain
+    /// texture is a view of the storage image too, and a write through it is the other's with no
+    /// copy, as a Mac's next encoder reads a write made through another texture over the same
+    /// memory. Over the buffer, as before, it would have read the write only once a copy out of
+    /// the cache wrote the plain shape back
     #[test]
     fn a_texture_in_a_format_its_plain_shape_is_not_viewed_in_takes_the_storage_shape() {
         let (mut r, made) = shaped_made();
@@ -1033,17 +1047,18 @@ mod tests {
         assert_eq!(*made.lock(), [(80, 0x5), (70, 0)]);
         let calls = r.p.call_log().since(mark);
         assert!(surface_textures(&calls).is_empty(), "none over the buffer");
+        assert_eq!(retargets(&calls), [(handle(&r, 21).0, other, 0x40 + 21)]);
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
         r.p.world().complete_all(CompleteOn::Caller);
 
         let mark = r.p.call_log().mark();
         write(&mut r, 0x101, 21, (32, 8));
         let (out, into) = overlaps(&r.p.call_log().since(mark), &[plain, other]);
-        assert_eq!(out, [(plain, texels(32, 8))]);
-        assert_eq!(into, [(other, texels(32, 8))]);
+        assert!(out.is_empty() && into.is_empty(), "{out:?} {into:?}");
         r.p.world().complete_all(CompleteOn::Caller);
         let counts = r.dec.caches().counts().shapes;
         assert_eq!((counts.format_storage, counts.order_case), (1, 1));
+        assert_eq!((counts.promotions, counts.order_copies), (1, 0));
         assert_eq!((counts.unshaped, counts.views_refused), (0, 0));
     }
 
@@ -1111,18 +1126,303 @@ mod tests {
         assert_eq!(counted(&code) - was, 1, "counted by its formats");
     }
 
+    /// The (view, image, resource index) of each guest texture the platform made a view of
+    /// another image in `calls` (a promotion's retarget, `shapes`' "Promotion").
+    fn retargets(calls: &[Call]) -> Vec<(u64, u64, u64)> {
+        let id = |a: &Arg| a.as_obj().map_or(0, |o| o.0);
+        (calls.iter())
+            .filter(|c| c.sel == RETARGET)
+            .map(|c| (c.obj.0, id(&c.args[0]), c.args[1].as_u64().unwrap_or(0)))
+            .collect()
+    }
+
+    /// The (source, destination) image of each copy between two textures in `calls`.
+    fn texture_copies(calls: &[Call]) -> Vec<(u64, u64)> {
+        let id = |a: &Arg| a.as_obj().map_or(0, |o| o.0);
+        (calls.iter())
+            .filter(|c| c.sel == TO_TEXTURE)
+            .map(|c| (id(&c.args[0]), id(&c.args[5])))
+            .collect()
+    }
+
+    /// The platform's object of the guest's texture `obj_id`, and its resource index and
+    /// `gpuResourceID`: what the guest names it by, in a command and in an argument buffer.
+    fn handle(r: &Rig, obj_id: u64) -> (u64, u64, u64) {
+        match r.dec.object(obj_id) {
+            Some(ObjHandle::Texture(texture)) => (
+                texture.id().0,
+                texture.resource_index(),
+                texture.gpu_resource_id(),
+            ),
+            _ => panic!("texture {obj_id:#x}"),
+        }
+    }
+
     /// A texture that takes storage over a plane with only a plain shape of its extent makes a
-    /// storage shape beside it, counted, and rule 1 keeps the two current: a write through the
-    /// plain shape reaches the storage shape at the end of its encoder, counted as a copy between
-    /// the kinds. A later texture of the extent views the storage shape, whatever it declares
+    /// storage shape beside it, counted, and where the cache is idle promotes the plain shape at
+    /// once (`shapes`, "Promotion"): the plain texture is a view of the storage image from then
+    /// on, at its own resource index, its object, index and `gpuResourceID` unchanged, and the
+    /// plain shape goes, with no copy where neither holds bytes yet. The plane holds one image: a
+    /// write through either texture copies nothing between shapes, and a later texture of the
+    /// extent views the storage image, whatever it declares
     #[test]
-    fn a_texture_that_takes_storage_over_a_plain_shape_makes_a_second_shape() {
+    fn a_texture_that_takes_storage_over_a_plain_shape_of_an_idle_cache_promotes_it() {
         let (mut r, made) = shaped_made();
         let plain = texture_as_image(&mut r, 21, 80, (32, 8), 0x5);
+        let named = handle(&r, 21);
+        let mark = r.p.call_log().mark();
+        let storage = texture_as_image(&mut r, 25, 80, (32, 8), 0x2);
+        let calls = r.p.call_log().since(mark);
+        assert_ne!(storage, plain);
+        assert_eq!(*made.lock(), [(80, 0x5), (80, 0)]);
+        assert_eq!(retargets(&calls), [(named.0, storage, 0x40 + 21)]);
+        assert!(texture_copies(&calls).is_empty(), "neither holds bytes yet");
+        assert_eq!(handle(&r, 21), named);
+        let counts = r.dec.caches().counts().shapes;
+        let asked = (counts.order_case, counts.promotions, counts.promotions_owed);
+        assert_eq!(asked, (1, 1, 0));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        write(&mut r, 0x101, 21, (32, 8));
+        write(&mut r, 0x102, 25, (32, 8));
+        let (out, into) = overlaps(&r.p.call_log().since(mark), &[plain, storage]);
+        assert!(out.is_empty() && into.is_empty(), "{out:?} {into:?}");
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        assert_eq!(texture_as_image(&mut r, 26, 80, (32, 8), 0x5), storage);
+        assert_eq!(texture_as_image(&mut r, 27, 70, (32, 8), 0x1), storage);
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.made, counts.found, counts.order_case), (2, 2, 1));
+        assert_eq!((counts.order_copies, counts.overlap_copies), (0, 0));
+        assert_eq!(counts.format_storage, 0, "any view of storage");
+    }
+
+    /// A texture that takes storage over a plane whose plain shape of its extent a live texture
+    /// references, while a write through the plain texture is in flight, leaves the promotion
+    /// owed (condition 1, `shapes`' "Promotion"): the next begin that uses the cache, once the
+    /// write has ended, promotes the plain shape before its walk, so the storage image takes the
+    /// plain one's bytes, the write among them, by one copy between the two images, with nothing
+    /// written back, and the plain texture is a view of it at its own resource index, its object,
+    /// index and `gpuResourceID` unchanged. The plane holds one image from then on: a write
+    /// through either texture copies nothing between shapes, and a download writes the storage
+    /// image back
+    #[test]
+    fn a_plain_shape_written_in_flight_is_promoted_at_the_next_begin_after_its_write() {
+        let (mut r, made) = shaped_made();
+        let cache = cache_id(&r);
+        let plain = texture_as_image(&mut r, 21, 80, (32, 8), 0x5);
+        let named = handle(&r, 21);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        write(&mut r, 0x101, 21, (32, 8));
         let storage = texture_as_image(&mut r, 25, 80, (32, 8), 0x2);
         assert_ne!(storage, plain);
         assert_eq!(*made.lock(), [(80, 0x5), (80, 0)]);
-        assert_eq!(r.dec.caches().counts().shapes.order_case, 1);
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.promotions, counts.promotions_owed), (0, 1));
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        write(&mut r, 0x102, 21, (32, 8));
+        write(&mut r, 0x103, 25, (32, 8));
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(retargets(&calls), [(named.0, storage, 0x40 + 21)]);
+        assert_eq!(texture_copies(&calls), [(plain, storage)], "the write");
+        assert!(
+            first(&calls, RETARGET) < first(&calls, FILL),
+            "before its walk"
+        );
+        assert!(written_back(&calls).is_empty());
+        let (out, into) = overlaps(&calls, &[plain, storage]);
+        assert!(out.is_empty() && into.is_empty(), "{out:?} {into:?}");
+        assert_eq!(handle(&r, 21), named);
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.order_copies, counts.overlap_copies), (0, 0));
+        let promoted = (
+            counts.promotions,
+            counts.promotion_bytes,
+            counts.promotion_waits,
+        );
+        assert_eq!(promoted, (1, 32 * 8 * 4, 0));
+        r.p.world().complete_all(CompleteOn::Caller);
+
+        let mark = r.p.call_log().mark();
+        let downloaded = download(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(storage, cache, 0)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(downloaded.load(Ordering::SeqCst));
+        assert_eq!(texture_as_image(&mut r, 26, 80, (32, 8), 0x5), storage);
+    }
+
+    /// The selector of a CPU wait on a shared event's value.
+    const WAIT_VALUE: &str = "waitUntilSignaledValue:timeoutMS:";
+
+    /// Runs `walk` while a thread of its own, once one more thread than before waits on the
+    /// world's clock, runs `then` on the world: a test's way to act while a begin waits on the
+    /// CPU (`surface_cache::promote_at_begin`). A walk that does not wait leaves `then` unrun; one
+    /// still waiting 5 s of real time after `then` is ended by the clock moved past
+    /// `shapes::PROMOTION_WAIT`, so a wait the test did not expect fails it at its assertions
+    /// rather than hanging it. Whether `then` ran.
+    fn while_waiting(
+        r: &mut Rig,
+        then: impl FnOnce(&World) + Send,
+        walk: impl FnOnce(&mut Rig),
+    ) -> bool {
+        let world = Arc::clone(r.p.world());
+        let before = world.clock.waiters();
+        let done = AtomicBool::new(false);
+        let pause = std::time::Duration::from_millis(1);
+        std::thread::scope(|scope| {
+            let helper = scope.spawn(|| {
+                while world.clock.waiters() <= before {
+                    if done.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    std::thread::sleep(pause);
+                }
+                then(&world);
+                for _ in 0..5000 {
+                    if done.load(Ordering::SeqCst) {
+                        return true;
+                    }
+                    std::thread::sleep(pause);
+                }
+                world.clock.advance(shapes::PROMOTION_WAIT * 2);
+                true
+            });
+            walk(r);
+            done.store(true, Ordering::SeqCst);
+            helper.join().unwrap()
+        })
+    }
+
+    /// The bounds in milliseconds of the CPU waits on a shared event's value in `calls`.
+    fn waits(calls: &[Call]) -> Vec<u64> {
+        (calls.iter())
+            .filter(|c| c.sel == WAIT_VALUE)
+            .map(|c| c.args[1].as_u64().unwrap_or(0))
+            .collect()
+    }
+
+    /// The rig of [`a_plain_shape_written_in_flight_is_promoted_at_the_next_begin_after_its_write`]
+    /// up to the promotion it owes: texture 21 over a plain shape, written by command buffer
+    /// 0x101, committed and not ended, when texture 25 takes the storage shape of its extent. The
+    /// plain and storage images.
+    fn owed_in_flight(r: &mut Rig) -> (u64, u64) {
+        let plain = texture_as_image(r, 21, 80, (32, 8), 0x5);
+        use_surfaces(r, 1, 0x100, &[(BLOCK, 0, false)]);
+        r.p.world().complete_all(CompleteOn::Caller);
+        write(r, 0x101, 21, (32, 8));
+        let storage = texture_as_image(r, 25, 80, (32, 8), 0x2);
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.promotions, counts.promotions_owed), (0, 1));
+        (plain, storage)
+    }
+
+    /// A begin that finds a promotion owed with only a committed user not ended waits for it on
+    /// the CPU, at most `shapes::PROMOTION_WAIT`, with the caches' lock let go of (the user's end
+    /// takes it), and once the user ends makes the promotion before its walk, counted with its
+    /// time (`shapes`' "Promotion")
+    #[test]
+    fn a_begin_waits_for_an_owed_promotions_committed_user_and_promotes_once_it_ends() {
+        let (mut r, _) = shaped_made();
+        let (plain, storage) = owed_in_flight(&mut r);
+        let named = handle(&r, 21);
+
+        let mark = r.p.call_log().mark();
+        let ended = |world: &World| {
+            world.complete_all(CompleteOn::Detached);
+        };
+        let waited = while_waiting(&mut r, ended, |r| write(r, 0x102, 21, (32, 8)));
+        let calls = r.p.call_log().since(mark);
+        assert!(waited, "a CPU wait");
+        assert_eq!(waits(&calls), [8], "one wait, at its bound");
+        assert_eq!(retargets(&calls), [(named.0, storage, 0x40 + 21)]);
+        assert_eq!(texture_copies(&calls), [(plain, storage)], "the write");
+        assert!(
+            first(&calls, RETARGET) < first(&calls, FILL),
+            "before its walk"
+        );
+        let (out, into) = overlaps(&calls, &[plain, storage]);
+        assert!(out.is_empty() && into.is_empty(), "{out:?} {into:?}");
+        assert_eq!(handle(&r, 21), named);
+        let counts = r.dec.caches().counts().shapes;
+        let waited = (counts.promotion_waits, counts.promotion_waits_over);
+        assert_eq!((counts.promotions, waited), (1, (1, 0)));
+        assert_eq!((counts.order_copies, counts.overlap_copies), (0, 0));
+    }
+
+    /// A cache that is never idle at a begin (condition 3, `shapes`' "Promotion"): the first
+    /// begin that finds the promotion owed waits for its user once, at most
+    /// `shapes::PROMOTION_WAIT`, counted with its time, and past it encodes as before, rule 1
+    /// copying between the two shapes; each later begin, its users still not ended, waits no
+    /// more and copies as rule 1 does today; and the first begin that finds the cache idle makes
+    /// the promotion, with no wait, counted with the time it was owed
+    #[test]
+    fn a_cache_never_idle_at_a_begin_waits_once_and_keeps_rule_1_until_it_is() {
+        let (mut r, _) = shaped_made();
+        let (plain, storage) = owed_in_flight(&mut r);
+        let bound = shapes::PROMOTION_WAIT + std::time::Duration::from_millis(1);
+        let bound_ns = u64::try_from(bound.as_nanos()).unwrap();
+
+        let mark = r.p.call_log().mark();
+        let past = |world: &World| world.clock.advance(bound);
+        let waited = while_waiting(&mut r, past, |r| write(r, 0x102, 21, (32, 8)));
+        let calls = r.p.call_log().since(mark);
+        assert!(waited, "a CPU wait");
+        assert_eq!(waits(&calls), [8]);
+        assert!(retargets(&calls).is_empty(), "its user not ended");
+        let (_, into) = overlaps(&calls, &[plain, storage]);
+        assert_eq!(into.last(), Some(&(storage, texels(32, 8))), "rule 1's");
+        let counts = r.dec.caches().counts().shapes;
+        let waited = (counts.promotion_waits, counts.promotion_waits_over);
+        assert_eq!((counts.promotions, waited), (0, (1, 1)));
+        assert_eq!(
+            (counts.promotion_wait_ns, counts.promotion_wait_most_ns),
+            (bound_ns, bound_ns)
+        );
+        assert_eq!(counts.order_copies, 1);
+
+        for (n, cb) in (0x103..0x106).enumerate() {
+            let mark = r.p.call_log().mark();
+            let waited = while_waiting(&mut r, |_| {}, |r| write(r, cb, 21, (32, 8)));
+            let calls = r.p.call_log().since(mark);
+            assert!(!waited && waits(&calls).is_empty(), "no wait again");
+            assert!(retargets(&calls).is_empty());
+            let (_, into) = overlaps(&calls, &[plain, storage]);
+            assert_eq!(into.last(), Some(&(storage, texels(32, 8))), "rule 1's");
+            let counts = r.dec.caches().counts().shapes;
+            let order = u64::try_from(n).unwrap() + 2;
+            assert_eq!((counts.promotion_waits, counts.order_copies), (1, order));
+        }
+
+        r.p.world().complete_all(CompleteOn::Caller);
+        r.p.world().clock.advance(bound);
+        let mark = r.p.call_log().mark();
+        write(&mut r, 0x106, 21, (32, 8));
+        let calls = r.p.call_log().since(mark);
+        assert!(waits(&calls).is_empty());
+        assert_eq!(retargets(&calls).len(), 1, "made at the idle begin");
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.promotions, counts.promotion_waits), (1, 1));
+        assert_eq!(counts.promotion_owed_ns, 2 * bound_ns, "owed from its ask");
+        assert_eq!(counts.order_copies, 4, "none past the promotion");
+    }
+
+    /// A promotion whose retarget the platform refuses leaves both shapes, counted: rule 1 keeps
+    /// them current, a write through the plain shape reaching the storage shape at the end of
+    /// its encoder, counted as a copy between the kinds
+    #[test]
+    fn a_refused_promotion_leaves_both_shapes() {
+        let (mut r, _) = shaped_made();
+        let plain = texture_as_image(&mut r, 21, 80, (32, 8), 0x5);
+        r.p.script().push(RETARGET, Step::Nil);
+        let storage = texture_as_image(&mut r, 25, 80, (32, 8), 0x2);
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.promotions, counts.promotions_refused), (0, 1));
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
         r.p.world().complete_all(CompleteOn::Caller);
 
@@ -1133,13 +1433,43 @@ mod tests {
         assert_eq!(into, [(storage, texels(32, 8))]);
         let counts = r.dec.caches().counts().shapes;
         assert_eq!((counts.order_copies, counts.order_bytes), (1, 32 * 8 * 4));
-        r.p.world().complete_all(CompleteOn::Caller);
+    }
 
-        assert_eq!(texture_as_image(&mut r, 26, 80, (32, 8), 0x5), storage);
-        assert_eq!(texture_as_image(&mut r, 27, 70, (32, 8), 0x1), storage);
-        let counts = r.dec.caches().counts().shapes;
-        assert_eq!((counts.made, counts.found, counts.order_case), (2, 2, 1));
-        assert_eq!(counts.format_storage, 0, "any view of storage");
+    /// A cache keeps the extents of its last `shapes::PROMOTED_KEPT` promotions (condition 3):
+    /// past them the oldest goes. A plain texture of a kept extent whose storage shape went
+    /// takes a storage shape at its make, counted, and one of the extent that went a plain shape
+    /// as before
+    #[test]
+    fn a_cache_keeps_its_last_promoted_extents_and_a_plain_texture_of_one_takes_storage() {
+        let (mut r, made) = shaped_made();
+        let kept = u32::try_from(shapes::PROMOTED_KEPT).unwrap();
+        for width in 1..=kept + 1 {
+            let at = u64::from(width);
+            texture_as_image(&mut r, 41 + at, 80, (width, 8), 0x5);
+            texture_as_image(&mut r, 50 + at, 80, (width, 8), 0x2);
+        }
+        assert_eq!(
+            r.dec.caches().counts().shapes.promotions,
+            u64::from(kept + 1)
+        );
+        for width in 1..=kept + 1 {
+            destroy(&mut r, 41 + u64::from(width));
+            destroy(&mut r, 50 + u64::from(width));
+        }
+        // Each new shape sweeps the unreferenced ones past the bound: the storage shapes of the
+        // first extents go.
+        texture_as_image(&mut r, 60, 80, (32, 8), 0x5);
+        made.lock().clear();
+
+        texture_as_image(&mut r, 61, 80, (1, 8), 0x5);
+        assert_eq!(*made.lock(), [(80, 0x5)], "the first extent's mark went");
+        texture_as_image(&mut r, 62, 80, (2, 8), 0x5);
+        assert_eq!(
+            made.lock()[1..],
+            [(80, 0)],
+            "a kept mark: storage at its make"
+        );
+        assert_eq!(r.dec.caches().counts().shapes.promoted_at_make, 1);
     }
 
     /// In the default form the counts read what the per-shape form would hold, and nothing else
@@ -2624,14 +2954,15 @@ mod tests {
     /// A write a command buffer's walk did not see (through an argument buffer with no use named:
     /// a texture a residency set holds) of a block with one storage shape is taken as that
     /// shape's, as only a texture that takes storage is a shader's to write: it is dirty, so the
-    /// next use copies it into the buffer, and the plain shape of its plane owes a fill, which
-    /// that use makes from the buffer after it, so a texture over either reads the write.
-    /// Counted
+    /// next use copies it into the buffer, and the plain shape of another extent over its plane
+    /// owes a fill, which that use makes from the buffer after it, so a texture over either reads
+    /// the write (a plain shape of the storage shape's own extent is promoted into it, `shapes`'
+    /// "Promotion"). Counted
     #[test]
     fn an_unseen_write_is_the_blocks_one_storage_shapes() {
         let mut r = shaped();
         let cache = cache_id(&r);
-        let plain = texture_as_image(&mut r, 21, 80, (32, 8), 0x5);
+        let plain = texture_as_image(&mut r, 21, 80, (16, 8), 0x5);
         let storage = texture_as_image(&mut r, 25, 80, (32, 8), 0x2);
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
         r.p.world().complete_all(CompleteOn::Caller);

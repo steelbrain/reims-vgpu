@@ -588,7 +588,7 @@ use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 #[cfg(unix)]
 use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
-use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, MemoryFor};
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, MemoryFor, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::NsRange;
 use reims_vgpu_vulkan::core::platform::values::{PagesPlane, TextureDesc};
 use reims_vgpu_vulkan::core::platform::{Encoded, Handle, Platform};
@@ -624,6 +624,10 @@ static UNORDERED_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Whether a shape was made over a plane holding one of the other kind ([`shapes::ORDER_CASE`]):
 /// its line is logged the first time alone, the rest counted (docs/conventions.md).
 static ORDER_CASE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the platform refused a promotion ([`shapes::PROMOTIONS_REFUSED`]): its line is logged
+/// the first time alone, the rest counted (docs/conventions.md).
+static PROMOTION_REFUSED_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Whether a command named a cache's buffer that lacked the pages ([`shapes::LACKING_NAMED`]):
 /// its line is logged the first time alone, the rest counted (docs/conventions.md).
@@ -788,6 +792,16 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// ([`SurfaceCaches::shadow_shape`]); none in the per-shape form, and none of a cache for the
     /// host's video.
     shadow: ShapeTable<()>,
+    /// The storage shapes' extents whose plain shapes' promotions it owes, each with the shapes'
+    /// clock at its ask ([`shapes`]' "Promotion", [`SurfaceCaches::ask_promotion`]).
+    promote: Vec<(ShapeKey, u64)>,
+    /// The extents of the promotions a begin waited for its users once, the latest
+    /// [`shapes::PROMOTED_KEPT`]: no begin waits for one of them again
+    /// ([`promote_at_begin`]).
+    waited: VecDeque<ShapeKey>,
+    /// The extents of its last [`shapes::PROMOTED_KEPT`] promotions, the latest last: a plain
+    /// texture of one takes the storage shape at its make ([`SurfaceCaches::promoted_at_make`]).
+    promoted: VecDeque<ShapeKey>,
     /// Where the cache was made for the host's video, the surface its planes may take
     /// ([`exported`]).
     surface: exported::CacheSurface<P>,
@@ -3563,6 +3577,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 wide: None,
                 shapes: ShapeTable::with_idle(self.shape_idle.clone()),
                 shadow: ShapeTable::default(),
+                promote: Vec::new(),
+                waited: VecDeque::new(),
+                promoted: VecDeque::new(),
                 memory,
                 lacks: false,
                 unshaped: Arc::default(),
@@ -3834,6 +3851,9 @@ impl<P: Platform> SurfaceCaches<P> {
                 wide: None,
                 shapes: ShapeTable::with_idle(self.shape_idle.clone()),
                 shadow: ShapeTable::default(),
+                promote: Vec::new(),
+                waited: VecDeque::new(),
+                promoted: VecDeque::new(),
                 memory,
                 lacks: false,
                 unshaped: Arc::default(),
@@ -5096,8 +5116,11 @@ impl<P: Platform> SurfaceCaches<P> {
         let now = self.tick_shapes();
         let cache = self.by_block.get_mut(&block)?;
         let found = cache.shapes.find(key, now);
-        if found.is_some() {
+        if let Some((_, shape)) = &found {
             self.counts.shapes.found += 1;
+            if shape.promoted() {
+                reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTED_MAKES);
+            }
         }
         Some(found.map(|(reference, shape)| (reference, shape.image.clone_ref())))
     }
@@ -5157,6 +5180,226 @@ impl<P: Platform> SurfaceCaches<P> {
         let gone = self.sweep_shapes(block);
         self.note_shape_bound();
         (Some((reference, made)), gone)
+    }
+
+    /// Asks the promotion of the plain shape of the block at `block`'s cache beside the storage
+    /// shape of `key`, a storage shape's, where the cache holds both ([`shapes`]' "Promotion"):
+    /// made now where the cache is idle ([`Self::promote_ready`]), else owed, counted; none while
+    /// the process records (`reims_vgpu_vulkan::recorder`), whose stream holds no retarget, so
+    /// the two shapes stay, rule 1 keeping them current as it records, counted
+    /// ([`shapes::PROMOTIONS_UNRECORDED`]). The images that go, for the caller to let go of with
+    /// the lock let go of.
+    fn ask_promotion(&mut self, device: &P::Device, block: u64, key: ShapeKey) -> Vec<P::Texture> {
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return Vec::new();
+        };
+        if cache.shapes.promotable(&key).is_none() {
+            return Vec::new();
+        }
+        if reims_vgpu_vulkan::recorder::on() {
+            self.counts.shapes.promotions_unrecorded += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS_UNRECORDED);
+            return Vec::new();
+        }
+        let asked = !cache.promote.iter().any(|(owed, _)| *owed == key);
+        if asked {
+            let now = self.shape_now.as_ref().map_or(0, |now| now().as_nanos());
+            if let Some(cache) = self.by_block.get_mut(&block) {
+                cache.promote.push((key, now));
+            }
+        }
+        let gone = self.promote_ready(device, block);
+        let owed = (self.by_block.get(&block))
+            .is_some_and(|cache| cache.promote.iter().any(|(owed, _)| *owed == key));
+        if asked && owed {
+            self.counts.shapes.promotions_owed += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS_OWED);
+        }
+        gone
+    }
+
+    /// Whether a promotion of the block at `block`'s cache is owed ([`Self::ask_promotion`]).
+    fn promotion_owed(&self, block: u64) -> bool {
+        (self.by_block.get(&block)).is_some_and(|cache| !cache.promote.is_empty())
+    }
+
+    /// Whether the block at `block`'s cache is idle for a promotion ([`shapes`]' "Promotion"):
+    /// no command buffer begun and not finished uses it, no copy of it is deferred, and each
+    /// committed one that used it has ended on the GPU. Else what keeps it, where that is a
+    /// committed one alone: its queue's end event and the value it ends at.
+    fn promotion_idle(&mut self, block: u64) -> Result<(), Option<(P::SharedEvent, u64)>> {
+        if self.pending(block, false) > 0 || self.deferring(block) {
+            return Err(None);
+        }
+        match self.unended(block, false, 0, u64::MAX) {
+            None => Ok(()),
+            Some((_, event, value, _)) => Err(Some((event, value))),
+        }
+    }
+
+    /// Makes the promotions the block at `block`'s cache owes where it is idle
+    /// ([`Self::promotion_idle`]), each of a plain shape it still holds beside its storage shape:
+    /// the plain images that go, for the caller to let go of with the lock let go of.
+    fn promote_ready(&mut self, device: &P::Device, block: u64) -> Vec<P::Texture> {
+        if !self.promotion_owed(block) || self.promotion_idle(block).is_err() {
+            return Vec::new();
+        }
+        let keys = match self.by_block.get_mut(&block) {
+            Some(cache) => std::mem::take(&mut cache.promote),
+            None => return Vec::new(),
+        };
+        let now = self.shape_now.as_ref().map_or(0, |now| now().as_nanos());
+        let mut gone = Vec::new();
+        for (key, asked) in keys {
+            let held = (self.by_block.get(&block)).and_then(|c| c.shapes.promotable(&key));
+            let Some((plain, storage)) = held else {
+                continue;
+            };
+            let Some(image) = self.promote(device, block, (plain, storage), &key) else {
+                continue;
+            };
+            gone.push(image);
+            // How long it was owed: none where it was made at its ask.
+            let owed = now.saturating_sub(asked);
+            let counts = &mut self.counts.shapes;
+            counts.promotion_owed_ns += owed;
+            let rise = owed.saturating_sub(counts.promotion_owed_most_ns);
+            counts.promotion_owed_most_ns += rise;
+            reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_OWED_NS, owed);
+            reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_OWED_NS_MOST, rise);
+        }
+        gone
+    }
+
+    /// Promotes the plain shape `plain` of the block at `block`'s cache into the storage shape
+    /// `storage` of its extent `key` ([`shapes`]' "Promotion"), the cache idle: the plain image
+    /// copied into the storage image where the storage shape owes its fill and the plain one
+    /// does not ([`Self::copy_promoted`]), the plain image's views made the storage image's,
+    /// and the plain shape taken out, its references the storage shape's
+    /// ([`ShapeTable::promote`]), its extent kept as promoted. The plain image, for the caller to
+    /// let go of with the lock let go of; `None` where the platform refused the copy or the
+    /// retarget, counted, both shapes left: a storage shape the copy reached owes its fill
+    /// still, which takes the plain shape's write through the buffer.
+    fn promote(
+        &mut self,
+        device: &P::Device,
+        block: u64,
+        (plain, storage): (u64, u64),
+        key: &ShapeKey,
+    ) -> Option<P::Texture> {
+        let cache = self.by_block.get(&block)?;
+        let (from, onto, copy) = cache.shapes.promoting(plain, storage)?;
+        let (from, onto) = (from.clone_ref(), onto.clone_ref());
+        let copied = !copy
+            || matches!(
+                self.copy_promoted(device, block, (&from, &onto), key),
+                Ok(true)
+            );
+        if !copied || from.retarget_views(&onto).is_none() {
+            self.counts.shapes.promotions_refused += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS_REFUSED);
+            if !PROMOTION_REFUSED_LOGGED.swap(true, Ordering::Relaxed) {
+                log::info!(
+                    target: "reims_vgpu::graphics", kind:% = shapes::PROMOTIONS_REFUSED;
+                    "the IOSurface block at {block:#x}: the platform refused a plain shape's \
+                     promotion over plane {} ({}); rule 1 keeps both shapes current ({}; the \
+                     rest are counted)",
+                    key.plane,
+                    if copied { "the views' retarget" } else { "the copy of its image" },
+                    shapes::PROMOTIONS_REFUSED
+                );
+            }
+            return None;
+        }
+        let cache = self.by_block.get_mut(&block)?;
+        let gone = cache.shapes.promote(plain, storage, copy)?;
+        cache.promoted.retain(|k| k != key);
+        if cache.promoted.len() == shapes::PROMOTED_KEPT {
+            cache.promoted.pop_front();
+        }
+        cache.promoted.push_back(*key);
+        self.cache_bytes = self.cache_bytes.saturating_sub(gone.bytes);
+        let counts = &mut self.counts.shapes;
+        counts.promotions += 1;
+        reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS);
+        if copy {
+            counts.promotion_bytes += key.bytes();
+            reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_BYTES, key.bytes());
+        }
+        Some(gone.image)
+    }
+
+    /// Copies `from`, a plain shape's image of the block at `block`'s cache, into `onto`, the
+    /// storage shape's of its extent `key`, at its promotion ([`Self::promote`]): on the
+    /// transfer queue as a fill of the shapes is ([`Self::fill_shapes`]), after the cache's
+    /// users, its value the cache's last fill, which every later use waits for on the GPU.
+    /// Whether it was recorded.
+    fn copy_promoted(
+        &mut self,
+        device: &P::Device,
+        block: u64,
+        (from, onto): (&P::Texture, &P::Texture),
+        key: &ShapeKey,
+    ) -> RaiseResult<bool> {
+        use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
+        if !self.make_transfer(device)? {
+            return Ok(false);
+        }
+        let (Some(transfer), Some(cache)) = (self.transfer.as_mut(), self.by_block.get_mut(&block))
+        else {
+            return Ok(false);
+        };
+        let Some(cb) = transfer.queue.command_buffer(ON)? else {
+            return Ok(false);
+        };
+        wait_for_users::<P>(&cb, &self.ends, cache)?;
+        let Some(blit) = cb.blit_encoder(ON)? else {
+            return Ok(false);
+        };
+        let mut whole = blit.encode(
+            ON,
+            BlitCmd::CopyTextureRegion {
+                source_texture: from,
+                source_slice: 0,
+                source_level: 0,
+                source_origin: MtlOrigin::default(),
+                source_size: MtlSize::new(key.width, key.height, 1),
+                destination_texture: onto,
+                destination_slice: 0,
+                destination_level: 0,
+                destination_origin: MtlOrigin::default(),
+            },
+        )?;
+        fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+        if !whole.recorded() {
+            return Ok(false);
+        }
+        transfer.signalled += 1;
+        let value = transfer.signalled;
+        cb.encode_signal(Some(EventRef::Event(&transfer.event)), value)?;
+        let fills = Arc::clone(&transfer.fills);
+        cb.add_completion_seen_handler(
+            ON,
+            Box::new(move |_: CompletedInfo| fills.finished(value)),
+        )?;
+        self.owed_commits.push(cb);
+        cache.filled_at = value;
+        cache.users.clear();
+        Ok(true)
+    }
+
+    /// Whether a plain texture of the shape `key` over the block at `block`'s cache takes the
+    /// storage shape of its extent at its make, the cache having promoted a plain shape of it
+    /// ([`shapes`]' "Promotion"): counted where it does.
+    fn promoted_at_make(&mut self, block: u64, key: &ShapeKey) -> bool {
+        let storage = key.as_storage();
+        let promoted = !key.storage
+            && (self.by_block.get(&block)).is_some_and(|c| c.promoted.contains(&storage));
+        if promoted {
+            self.counts.shapes.promoted_at_make += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTED_AT_MAKE);
+        }
+        promoted
     }
 
     /// Whether the shape numbered `id` of the block at `block`'s cache owes its fill; `None` where
@@ -7649,6 +7892,62 @@ fn let_go_of_shapes<T: Send + 'static>(block: u64, gone: Vec<T>) {
     }
 }
 
+/// The promotions the block at `block`'s cache owes, at a begin that uses it, before its use is
+/// counted ([`shapes`]' "Promotion"): where only committed users not ended keep the cache from
+/// idle, and no begin waited for one of these promotions before, the first is waited for on the
+/// CPU, with the lock let go of, at most [`shapes::PROMOTION_WAIT`], counted with its time; then
+/// each is made where the cache is idle ([`SurfaceCaches::promote_ready`]). The plain images that go, for the caller to let go of with
+/// the lock let go of.
+fn promote_at_begin<P: Platform>(
+    state: &mut Locked<'_, P>,
+    device: &P::Device,
+    block: u64,
+) -> Vec<P::Texture> {
+    if !state.promotion_owed(block) {
+        return Vec::new();
+    }
+    // A plane's promotion is waited for once in the cache's life: a begin past that wait makes
+    // it only where it finds the cache idle.
+    let unwaited: Vec<ShapeKey> = match state.by_block.get(&block) {
+        Some(cache) => (cache.promote.iter())
+            .map(|&(key, _)| key)
+            .filter(|key| !cache.waited.contains(key))
+            .collect(),
+        None => Vec::new(),
+    };
+    if !unwaited.is_empty()
+        && let Err(Some((event, value))) = state.promotion_idle(block)
+    {
+        if let Some(cache) = state.by_block.get_mut(&block) {
+            for key in unwaited {
+                if cache.waited.len() == shapes::PROMOTED_KEPT {
+                    cache.waited.pop_front();
+                }
+                cache.waited.push_back(key);
+            }
+        }
+        let now = state.shape_now.clone();
+        let start = now.as_ref().map(|now| now());
+        let bound = u64::try_from(shapes::PROMOTION_WAIT.as_millis()).unwrap_or(u64::MAX);
+        let ended = state.unlocked(|| event.wait_until_signaled_value(value, bound));
+        let waited = match (now, start) {
+            (Some(now), Some(start)) => now().saturating_duration_since(start),
+            _ => std::time::Duration::ZERO,
+        };
+        let ns = u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX);
+        let counts = &mut state.counts.shapes;
+        counts.promotion_waits += 1;
+        counts.promotion_wait_ns += ns;
+        let rise = ns.saturating_sub(counts.promotion_wait_most_ns);
+        counts.promotion_wait_most_ns += rise;
+        counts.promotion_waits_over += u64::from(!ended);
+        reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTION_WAITS);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_WAIT_NS, ns);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_WAIT_NS_MOST, rise);
+    }
+    state.promote_ready(device, block)
+}
+
 /// What makes a shape's image ([`shapes`]): a texture of the descriptor on the device, of the
 /// platform's own, at no resource index the guest names (`ApiPlatform::shape_image`), or, where
 /// asked (`true`), one placed in memory whose bytes are as they are
@@ -8381,8 +8680,33 @@ impl<P: Platform> Caches<P> {
     /// where its fill would copy more than zeros ([`Self::fills_zeros`]); else it is the
     /// platform's own as before. `None` where the caches take the default form, the block has no
     /// cache, or the platform made no image (counted). What goes is let go of with no lock held,
-    /// a refusal logged.
+    /// a refusal logged. A storage shape beside a plain shape of its extent asks the plain one's
+    /// promotion ([`SurfaceCaches::ask_promotion`]).
     pub(crate) fn shape(
+        &self,
+        platform: &P,
+        device: &P::Device,
+        block: u64,
+        key: ShapeKey,
+        desc: &TextureDesc,
+    ) -> Option<Held<P::Texture>> {
+        let held = self.shape_of(platform, device, block, key, desc)?;
+        if key.storage {
+            let gone = self.lock().ask_promotion(device, block, key);
+            let_go_of_shapes(block, gone);
+        }
+        Some(held)
+    }
+
+    /// Whether a plain texture of the shape `key` over the block at `block`'s cache takes the
+    /// storage shape of its extent at its make, the cache having promoted a plain shape of it
+    /// ([`shapes`]' "Promotion"), counted where it does.
+    pub(crate) fn promoted_at_make(&self, block: u64, key: &ShapeKey) -> bool {
+        self.lock().promoted_at_make(block, key)
+    }
+
+    /// [`Self::shape`]'s shape, before the promotion it asks.
+    fn shape_of(
         &self,
         platform: &P,
         device: &P::Device,
@@ -9138,6 +9462,14 @@ impl<P: Platform> Caches<P> {
         let mut failure = std::mem::take(&mut state.failed);
         if uses.is_empty() {
             return Ok((reached, failure, None, state.next_user));
+        }
+        // The promotions its uses' caches owe are made before its uses are counted, where they are
+        // idle, so its walk encodes against the storage images ([`shapes`]' "Promotion").
+        for u in uses {
+            let gone = promote_at_begin(&mut state, device, u.block_offset);
+            if !gone.is_empty() {
+                state.unlocked(|| let_go_of_shapes(u.block_offset, gone));
+            }
         }
         let picked: Vec<RgfxOpSurfaceUse> = by_block(&state, uses).into_iter().copied().collect();
         let decoded_of = |block: u64| {

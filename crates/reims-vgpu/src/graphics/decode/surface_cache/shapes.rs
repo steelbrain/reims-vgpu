@@ -27,12 +27,43 @@
 //!
 //! **A storage shape serves every texture of its extent** (its key but for the storage bit),
 //! whatever the texture declares: [`ShapeTable::find`] prefers it. A texture that takes storage
-//! over a plane with only a plain shape of its extent makes a storage shape beside it, and the two
-//! are kept current by rule 1 below, as any two shapes of a plane are: counted while a plane holds
-//! both kinds ([`ShapeCounts::order_case`], [`ShapeCounts::order_copies`]). The bound drops a
-//! plain shape that a storage shape of its extent supersedes as soon as no texture references it,
-//! and a dirty one once a copy out of the cache has written it back (rule 3,
-//! [`ShapeTable::sweep`]).
+//! over a plane with only a plain shape of its extent makes a storage shape beside it, and the
+//! plain shape is promoted (below); until then the two are kept current by rule 1 below, as any
+//! two shapes of a plane are: counted while a plane holds both kinds
+//! ([`ShapeCounts::order_case`], [`ShapeCounts::order_copies`]). The bound drops a plain shape
+//! that a storage shape of its extent supersedes as soon as no texture references it, and a dirty
+//! one once a copy out of the cache has written it back (rule 3, [`ShapeTable::sweep`]).
+//!
+//! **Promotion.** A plane holds one image of an extent: where a storage shape is made, or found,
+//! beside a plain shape of its extent (not a plane shape), the plain shape is promoted, at once
+//! where the cache is idle, else owed ([`PROMOTIONS_OWED`]) and made at the first begin of a
+//! command buffer that uses the cache once it is (`SurfaceCaches::promote_ready`). Idle is no
+//! command buffer begun and not finished that uses the cache, no copy of it deferred, and every
+//! committed one that used it ended on the GPU (its queue's end event past its mark): then no
+//! work in flight reads a view of the plain image, and none encoded against it runs later, as
+//! every command buffer begun later is encoded after the promotion. A begin that finds the
+//! promotion owed with only committed users not ended waits for them on the CPU, with the lock
+//! let go, at most [`PROMOTION_WAIT`], counted with its time ([`PROMOTION_WAITS`],
+//! [`PROMOTION_WAIT_NS`]), once a plane for the cache's life, so never a wait a frame: a begin
+//! past that wait encodes as before, and a later one that finds the cache idle promotes, with
+//! no wait ([`PROMOTION_OWED_NS`], how long it was owed). The wait is for rt's rule: the retarget
+//! places a view at an index another holds, which no work in flight may read then
+//! (`reims_vgpu_vulkan::rt_platform::texture`'s "Retargets"), and a committed user reads the
+//! texture through its index as it runs.
+//! The promotion copies the plain image into the storage image where the storage shape owes its
+//! fill and the plain one does not, on the transfer queue as a fill is, which every later use
+//! waits for on the GPU ([`PROMOTION_BYTES`]); makes each view of the plain image a view of the
+//! storage image at its own resource index, its object, index and `gpuResourceID` unchanged
+//! (`Texture::retarget_views`); and drops the plain shape, whose references the storage shape
+//! takes ([`ShapeTable::promote`]): each names the storage shape from then on, and the storage
+//! shape holds the plain one's write, dirty where it was. A refused copy or retarget leaves both
+//! shapes, counted ([`PROMOTIONS_REFUSED`]). While the process records
+//! (`reims_vgpu_vulkan::recorder`), whose stream holds no retarget, none is asked: the two shapes
+//! stay, rule 1 keeping them current in the stream as it does without promotions, counted
+//! ([`PROMOTIONS_UNRECORDED`]). A cache keeps the extents of its last
+//! [`PROMOTED_KEPT`] promotions, and a plain texture of one of them made later takes the storage
+//! shape of its extent at once ([`PROMOTED_AT_MAKE`]): the plane takes no plain image again while
+//! the cache keeps the mark, nor a promotion.
 //!
 //! **Every image an entry holds is current over its whole extent.** Three rules keep it so:
 //! - a new shape takes the buffer's bytes before anything reads it, once the dirty shapes are
@@ -235,7 +266,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
@@ -301,6 +332,37 @@ pub(crate) const WHOLE_OUTS: &str = "rt-shape-whole-outs";
 pub(crate) const WHOLE_OUT_BYTES: &str = "rt-shape-whole-out-bytes";
 pub(crate) const OVERLAP_COPIES: &str = "rt-shape-overlap-copies";
 pub(crate) const OVERLAP_COPY_BYTES: &str = "rt-shape-overlap-copy-bytes";
+
+/// The counts' codes of the promotions (the module doc, "Promotion"): those made, the bytes their
+/// copies of a plain image into a storage image moved, those asked while the cache was not idle,
+/// the begins that waited for its users on the CPU, the nanoseconds they waited and the longest
+/// wait, the nanoseconds the promotions made were owed from their ask and the longest, those
+/// whose copy or retarget the platform refused, those not asked while the process records, and
+/// the plain textures that took the storage shape of a promoted extent at their make. A `-most`
+/// code's count is its longest: each rise of it is counted.
+pub(crate) const PROMOTIONS: &str = "rt-shape-promotions";
+pub(crate) const PROMOTION_BYTES: &str = "rt-shape-promotion-bytes";
+pub(crate) const PROMOTIONS_OWED: &str = "rt-shape-promotions-owed";
+pub(crate) const PROMOTION_WAITS: &str = "rt-shape-promotion-waits";
+pub(crate) const PROMOTION_WAIT_NS: &str = "rt-shape-promotion-wait-ns";
+pub(crate) const PROMOTION_WAIT_NS_MOST: &str = "rt-shape-promotion-wait-ns-most";
+pub(crate) const PROMOTION_OWED_NS: &str = "rt-shape-promotion-owed-ns";
+pub(crate) const PROMOTION_OWED_NS_MOST: &str = "rt-shape-promotion-owed-ns-most";
+pub(crate) const PROMOTIONS_REFUSED: &str = "rt-shape-promotions-refused";
+pub(crate) const PROMOTIONS_UNRECORDED: &str = "rt-shape-promotions-unrecorded";
+pub(crate) const PROMOTED_AT_MAKE: &str = "rt-shape-promoted-at-make";
+
+/// The counts' code of the textures made over a storage shape a plain shape was promoted into
+/// (the module doc, "Promotion"): whether a guest holds its textures over a promoted plane, or
+/// makes them again.
+pub(crate) const PROMOTED_MAKES: &str = "rt-shape-promoted-makes";
+
+/// The longest a begin waits on the CPU for an owed promotion's committed users to end (the
+/// module doc, "Promotion"): half a frame at 60 Hz, once a plane.
+pub(crate) const PROMOTION_WAIT: std::time::Duration = std::time::Duration::from_millis(8);
+
+/// How many promoted extents a cache keeps (the module doc, "Promotion"), the latest.
+pub(crate) const PROMOTED_KEPT: usize = 8;
 
 /// The counts' codes of shapes made with the platform's own image where it places them (the
 /// module doc, "Placed images"): their cache was in use, or the fill at their make left them
@@ -426,6 +488,9 @@ struct Tag {
     refs: AtomicUsize,
     /// What the last one's drop calls ([`ShapeTable::with_idle`]).
     idle: Option<Idle>,
+    /// The identity of the shape that took this one's references at its promotion
+    /// ([`ShapeTable::promote`]); 0 where none did.
+    into: AtomicU64,
 }
 
 /// A guest texture's reference to the shape it is a view of (the module doc, "References"):
@@ -445,9 +510,13 @@ impl ShapeRef {
         ShapeRef::of(&self.0)
     }
 
-    /// The shape's identity, as long as it lives: equal for every reference to it.
+    /// The shape's identity, as long as it lives: equal for every reference to it; the storage
+    /// shape's where its shape was promoted ([`ShapeTable::promote`]).
     pub(crate) fn id(&self) -> u64 {
-        Arc::as_ptr(&self.0).addr() as u64
+        match self.0.into.load(Ordering::Acquire) {
+            0 => Arc::as_ptr(&self.0).addr() as u64,
+            into => into,
+        }
     }
 }
 
@@ -614,6 +683,23 @@ pub(crate) struct ShapeCounts {
     pub(crate) order_case: u64,
     pub(crate) order_copies: u64,
     pub(crate) order_bytes: u64,
+    /// The promotions ([`PROMOTIONS`] and the codes beside it): made, their copies' bytes, asked
+    /// while the cache was not idle, the begins that waited on the CPU, their nanoseconds, the
+    /// longest, and how many found the users not ended at the wait's end, the nanoseconds the
+    /// promotions made were owed and the longest, refused, not asked while the process records,
+    /// and the plain textures that took a promoted extent's storage shape at their make.
+    pub(crate) promotions: u64,
+    pub(crate) promotion_bytes: u64,
+    pub(crate) promotions_owed: u64,
+    pub(crate) promotion_waits: u64,
+    pub(crate) promotion_wait_ns: u64,
+    pub(crate) promotion_wait_most_ns: u64,
+    pub(crate) promotion_waits_over: u64,
+    pub(crate) promotion_owed_ns: u64,
+    pub(crate) promotion_owed_most_ns: u64,
+    pub(crate) promotions_refused: u64,
+    pub(crate) promotions_unrecorded: u64,
+    pub(crate) promoted_at_make: u64,
     /// Textures over a plain shape in a format neither the shape's nor its sRGB sibling, which
     /// took the storage shape of their extent ([`FORMAT_STORAGE`]).
     pub(crate) format_storage: u64,
@@ -694,6 +780,9 @@ pub(crate) struct Shape<T> {
     pub(crate) bytes: u64,
     /// Its identity and its guest textures' references ([`ShapeRef`]).
     tag: Arc<Tag>,
+    /// The identities of the plain shapes promoted into it, whose references are its own
+    /// ([`ShapeTable::promote`]).
+    took: Vec<Arc<Tag>>,
     /// Written since it was last copied into the buffer (rule 3).
     pub(crate) dirty: bool,
     /// Owes a fill from the buffer before anything reads it (a new shape, rule 2; or the buffer
@@ -719,14 +808,21 @@ pub(crate) struct Shape<T> {
 }
 
 impl<T> Shape<T> {
-    /// How many guest textures reference it.
+    /// How many guest textures reference it, those of the plain shapes promoted into it among
+    /// them.
     pub(crate) fn references(&self) -> usize {
-        self.tag.refs.load(Ordering::Acquire)
+        let took = self.took.iter().map(|t| t.refs.load(Ordering::Acquire));
+        self.tag.refs.load(Ordering::Acquire) + took.sum::<usize>()
     }
 
     /// Whether a live guest texture references it.
     pub(crate) fn referenced(&self) -> bool {
         self.references() > 0
+    }
+
+    /// Whether a plain shape was promoted into it ([`ShapeTable::promote`]).
+    pub(crate) fn promoted(&self) -> bool {
+        !self.took.is_empty()
     }
 
     /// Its identity, as its references name it ([`ShapeRef::id`]).
@@ -816,6 +912,49 @@ impl<T> ShapeTable<T> {
         !key.storage && self.shapes.iter().any(|s| s.key == key.as_storage())
     }
 
+    /// The plain shape the storage shape of `key`, a storage shape's, would promote, and that
+    /// storage shape, each by its identity, where the table holds both (the module doc,
+    /// "Promotion"): a plain shape of its extent that is no plane shape.
+    pub(crate) fn promotable(&self, key: &ShapeKey) -> Option<(u64, u64)> {
+        let storage = self.shapes.iter().find(|s| s.key == *key && key.storage)?;
+        let plain = (self.shapes.iter())
+            .find(|s| !s.key.storage && !s.plane && s.key.as_storage() == *key)?;
+        Some((plain.id(), storage.id()))
+    }
+
+    /// The images of the plain shape `plain` and the storage shape `storage`, and whether the
+    /// storage shape takes the plain one's bytes by a copy at their promotion: it owes its fill
+    /// and the plain one does not ([`Self::promote`]).
+    pub(crate) fn promoting(&self, plain: u64, storage: u64) -> Option<(&T, &T, bool)> {
+        let p = self.shapes.iter().find(|s| s.id() == plain)?;
+        let s = self.shapes.iter().find(|s| s.id() == storage)?;
+        Some((&p.image, &s.image, s.owed && !p.owed))
+    }
+
+    /// Promotes the plain shape `plain` into the storage shape `storage` of its extent (the
+    /// module doc, "Promotion"), its views made the storage image's and, where `copied`, its
+    /// image copied into the storage one's: the storage shape takes its references, so each
+    /// names the storage shape from now on, and its write: dirty where it is, and owing no fill
+    /// where `copied`. The plain shape, taken out, for the caller to let its image go; `None`
+    /// where the table holds either not.
+    pub(crate) fn promote(&mut self, plain: u64, storage: u64, copied: bool) -> Option<Shape<T>> {
+        let at = self.shapes.iter().position(|s| s.id() == plain)?;
+        if !self.shapes.iter().any(|s| s.id() == storage) {
+            return None;
+        }
+        let gone = self.shapes.remove(at);
+        let into = self.shapes.iter_mut().find(|s| s.id() == storage)?;
+        if copied {
+            into.owed = false;
+            into.video = false;
+        }
+        into.dirty |= gone.dirty;
+        gone.tag.into.store(storage, Ordering::Release);
+        into.took.push(Arc::clone(&gone.tag));
+        into.took.extend(gone.took.iter().cloned());
+        Some(gone)
+    }
+
     /// Adds the shape of `key`, its image `image`, owing a fill from the buffer where `owed`,
     /// used now (`now`): a reference to it, and whether a shape of the same key was dropped
     /// before (one of the last [`DROPPED_REMEMBERED`] dropped), and why, which the caches count.
@@ -836,6 +975,7 @@ impl<T> ShapeTable<T> {
         let tag = Arc::new(Tag {
             refs: AtomicUsize::new(0),
             idle: self.idle.clone(),
+            into: AtomicU64::new(0),
         });
         let reference = ShapeRef::of(&tag);
         self.shapes.push(Shape {
@@ -843,6 +983,7 @@ impl<T> ShapeTable<T> {
             image,
             bytes: key.bytes(),
             tag,
+            took: Vec::new(),
             dirty: false,
             owed,
             video: false,
@@ -1647,6 +1788,64 @@ mod tests {
         assert_eq!(texel_bytes(130, &info(8, true)), None, "compressed");
         assert_eq!(texel_bytes(500, &info(1, false)), None, "two-plane YCbCr");
         assert_eq!(texel_bytes(80, &info(0, false)), None, "no bytes");
+    }
+
+    /// A promotion moves a plain shape's references and write into the storage shape of its
+    /// extent: each reference names the storage shape from then on and counts among its
+    /// references, the storage shape is dirty where the plain one was and owes no fill where the
+    /// plain one's image was copied into it, and the plain shape goes. A plane shape, and a plain
+    /// shape of another extent, is not promotable
+    #[test]
+    fn a_promotion_moves_a_plain_shapes_references_and_write_into_the_storage_shape() {
+        let mut table: ShapeTable<u32> = ShapeTable::default();
+        let plain_key = ShapeKey {
+            storage: false,
+            ..key(32, 4)
+        };
+        let (plain, _) = table.insert(plain_key, 1, false, 0);
+        let other = table.insert(
+            ShapeKey {
+                width: 16,
+                ..plain_key
+            },
+            2,
+            true,
+            0,
+        );
+        let (storage, _) = table.insert(key(32, 4), 3, true, 0);
+        assert!(table.mark_dirty(plain.id()));
+        let (plain_id, storage_id) = (plain.id(), storage.id());
+        assert_eq!(table.promotable(&key(32, 4)), Some((plain_id, storage_id)));
+        assert_eq!(
+            table.promotable(&key(16, 4)),
+            None,
+            "no storage shape of its extent"
+        );
+        assert_eq!(table.promoting(plain_id, storage_id), Some((&1, &3, true)));
+
+        let gone = table
+            .promote(plain_id, storage_id, true)
+            .expect("both held");
+        assert_eq!(gone.image, 1);
+        assert_eq!(
+            plain.id(),
+            storage_id,
+            "the reference names the storage shape"
+        );
+        let into = table.iter().find(|s| s.id() == storage_id).unwrap();
+        assert_eq!((into.dirty, into.owed, into.references()), (true, false, 2));
+        assert!(into.promoted());
+        drop(plain);
+        let into = table.iter().find(|s| s.id() == storage_id).unwrap();
+        assert_eq!(into.references(), 1);
+        assert_eq!(table.iter().count(), 2);
+        assert_eq!(table.promotable(&key(32, 4)), None, "promoted once");
+        drop((other, storage));
+
+        let mut planes: ShapeTable<u32> = ShapeTable::default();
+        let (_plane, _) = planes.insert_plane(plain_key, 1, false, 0);
+        let (_storage, _) = planes.insert(key(32, 4), 2, true, 0);
+        assert_eq!(planes.promotable(&key(32, 4)), None, "a plane shape");
     }
 
     /// An image's bytes are its texels'; its span in the buffer ends at its last row's texels.
