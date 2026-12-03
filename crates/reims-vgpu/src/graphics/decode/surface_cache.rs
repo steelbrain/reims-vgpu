@@ -5880,9 +5880,11 @@ impl<P: Platform> SurfaceCaches<P> {
     /// cache holds, and the shape taken out as at a promotion, its references the new shape's
     /// and its image held, its bytes still the caches', until no texture made over it before
     /// lives ([`shapes::ShapeTable::promote`]); counted. `Err` with `image`, for the caller to
-    /// let go of with no lock held, and why: `raced` where the cache changed meanwhile
-    /// ([`Self::move_raced`]), `retarget` where the platform refused the retarget or `image` would
-    /// not take a texture over the shape as a view ([`Self::views_taken`]).
+    /// let go of with no lock held, and why: `raced` where the cache changed meanwhile, or a
+    /// texture made over the shape meanwhile declared a usage `image`, made of the usages the
+    /// textures before it declared, lacks ([`Self::move_raced`]), `retarget` where the platform
+    /// refused the retarget or `image` would not take a texture over the shape as a view
+    /// ([`Self::views_taken`]).
     ///
     /// [`Texture::retarget_views`]: reims_vgpu_vulkan::core::platform::resource::Texture::retarget_views
     fn move_in_place(
@@ -5901,7 +5903,10 @@ impl<P: Platform> SurfaceCaches<P> {
             return Err((image, "raced"));
         };
         let same = |key: &ShapeKey| *key == moving.key;
-        let still = (cache.shapes.movable(same)).is_some_and(|(id, ..)| id == moving.id);
+        // A texture made over the shape meanwhile of a usage the textures before it had not, which
+        // the image lacks, races the move, as its view would be made a view of the image.
+        let still = (cache.shapes.movable(same))
+            .is_some_and(|(id, _, _, usage)| id == moving.id && usage == moving.usage);
         if !still || (cache.not_in_place(&moving.key, Some(generation), dirty_since)).is_some() {
             return Err((image, "raced"));
         }

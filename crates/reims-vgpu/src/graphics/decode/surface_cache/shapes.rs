@@ -234,7 +234,8 @@
 //! its own format and its sRGB sibling alone, and one that does in the colour formats of its
 //! texel's size, and the textures' formats are kept with their usages ([`ShapeTable::formats`],
 //! `super::surface_shapes`'s `takes_view`); a move whose cache changed while its image was made, the
-//! lock let go of, lets the image go and is tried again at a later begin, at most [`MOVE_TRIES`]
+//! lock let go of, or whose shape a texture of a usage the image lacks was made over meanwhile,
+//! lets the image go and is tried again at a later begin, at most [`MOVE_TRIES`]
 //! times, then refused as `raced`, counted ([`MOVED_IN_PLACE_RACED`]): a shape's image in place
 //! is made once at its make, or at its moves' few tries, never once a frame. A begin makes at
 //! most [`MOVES_A_BEGIN`] a block. A straight download of a shape not in place is counted by the why

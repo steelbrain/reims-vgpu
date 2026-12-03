@@ -6332,4 +6332,82 @@ mod tests {
             assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
         }
     }
+
+    /// A texture made over a shape while a begin makes the shape's image in place, with the
+    /// caches' lock let go of, may declare a usage no texture over the shape declared before:
+    /// the image, made of the usages asked before, lacks it, and the texture's view, made a view
+    /// of the image by the move, would be used as the image does not take. The move is raced,
+    /// counted, and its image let go of with no retarget; the next begin moves the shape to an
+    /// image of every usage asked (`shapes`, "In place")
+    #[test]
+    fn a_texture_of_a_new_usage_made_while_a_moves_image_is_made_races_the_move() {
+        let mut r = shaped_staged_deferred();
+        let made = InPlaceMade::default();
+        let (kept, caches, p) = (
+            Arc::clone(&made),
+            Arc::clone(&r.dec.surface_caches),
+            Arc::clone(&r.p),
+        );
+        let asked = AtomicBool::new(false);
+        r.dec.set_surface_in_place(
+            Arc::new(
+                move |device: &<FakePlatform as Platform>::Device,
+                      over: &<FakePlatform as Platform>::Buffer,
+                      desc: &TextureDesc,
+                      offset: u64,
+                      bytes_per_row: u64| {
+                    kept.lock().push((desc.usage, offset, bytes_per_row));
+                    // A guest texture over texture 25's storage shape, made meanwhile, declaring
+                    // `ShaderRead` beside the `ShaderWrite` the image is made of: what its make
+                    // records of the shape (`surface_cache`'s `Caches::shape`).
+                    if !asked.swap(true, Ordering::SeqCst) {
+                        let key = ShapeKey {
+                            plane: 0,
+                            offset: 0,
+                            bytes_per_row: 128,
+                            width: 32,
+                            height: 8,
+                            texel_bytes: 4,
+                            storage: true,
+                        };
+                        let image = shape_image_desc(80, &key);
+                        let ask = InPlaceAsk {
+                            usage: 0x3,
+                            generation: None,
+                        };
+                        let found = caches.shape(&*p, device, BLOCK, key, (&image, ask));
+                        assert!(found.is_some(), "texture 25's shape");
+                    }
+                    let descriptor = p.texture_descriptor(desc);
+                    match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                        Ok(Some(image)) => Ok(image),
+                        _ => Err(InPlaceRefused::of("fake")),
+                    }
+                },
+            ),
+            None,
+        );
+        written_before_its_pages(&mut r);
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "of the usage asked before");
+        assert!(retargets(&calls).is_empty(), "no view made a view of it");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.moved_in_place, shapes.moved_in_place_raced), (0, 1));
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(
+            *made.lock(),
+            [(0x2, 0, 128), (0x3, 0, 128)],
+            "then of both usages"
+        );
+        assert_eq!(retargets(&calls).len(), 1, "texture 25's view");
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+    }
 }
