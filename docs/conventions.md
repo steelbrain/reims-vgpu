@@ -193,7 +193,9 @@ repeats the ones code cites.
     picture the CPU copied, the GPU's copy declined;
     `video-pictures-undrawn`, a picture whose draw into a cache's planes
     over Direct3D 11 textures failed, which the CPU's copy landed there
-    instead; `video-pictures-drawn`, a picture drawn into a cache's planes
+    instead; `video-drawn-waits-polled`, a draw or a clear into such
+    planes whose wait on its fence's event failed, which polled the
+    fence's value instead; `video-pictures-drawn`, a picture drawn into a cache's planes
     over Direct3D 11 textures, and `video-drawn-kib`, the KiB of their
     crops: one GPU pass a picture that a Mac does not make;
     `video-drawn-spares-used` and

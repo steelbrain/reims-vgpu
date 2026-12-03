@@ -68,7 +68,7 @@ pub use caps::{
     proc_filter_name, rt_format_names,
 };
 #[cfg(windows)]
-pub use d3d11::{PlaneDraw, PlaneTargets};
+pub use d3d11::{DrawError, PlaneDraw, PlaneTargets, Waited};
 #[cfg(windows)]
 pub use d3d12::SharedTexture;
 #[cfg(windows)]

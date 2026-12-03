@@ -19,6 +19,7 @@
 use std::sync::Arc;
 
 use reims_vgpu_video::core::backend::DeviceWrite;
+use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::vaapi::{Frame, GuestWrites, PlaneDraw};
 use reims_vgpu_vulkan::RtPlatform;
 
@@ -41,10 +42,11 @@ pub(super) struct RtCopies {
 }
 
 impl RtCopies {
-    /// The copies of the video on the DXGI adapter of `luid`, with its draws made there; where
-    /// none are made, the line says why (module doc's "The draws").
-    pub(super) fn new(luid: [u8; 8]) -> RtCopies {
-        let draw = match PlaneDraw::new(Some(luid)) {
+    /// The copies of the video on the DXGI adapter of `luid`, with its draws made there, their
+    /// waits bounded on `runtime`'s clock where they poll; where none are made, the line says why
+    /// (module doc's "The draws").
+    pub(super) fn new(luid: [u8; 8], runtime: Arc<dyn Runtime>) -> RtCopies {
+        let draw = match PlaneDraw::new(Some(luid), runtime) {
             Ok(draw) => Some(Arc::new(draw)),
             Err(why) => {
                 log::info!(
