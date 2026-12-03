@@ -56,6 +56,27 @@ fn bytes(b: &FakeBuffer) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(b.contents().as_ptr::<u8>(), b.length() as usize) }.to_vec()
 }
 
+/// A plane's clear to zeros as the surface cache makes it (`shapes::zeros_pass`): a render pass
+/// whose one colour attachment is `image`, loaded by a clear and stored.
+#[cfg(unix)]
+fn zeros_pass(
+    p: &FakePlatform,
+    image: &<P as Platform>::Texture,
+) -> <P as Platform>::RenderPassDescriptor {
+    use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor as _;
+    use reims_vgpu_vulkan::core::platform::values::ColorAttachmentSet;
+    let pass = p.render_pass_descriptor();
+    let attachment = ColorAttachmentSet {
+        texture: Some(Some(image)),
+        load_action: Some(2),
+        store_action: Some(1),
+        ..ColorAttachmentSet::default()
+    };
+    pass.set_color_attachment(OnFault::Return, 0, &attachment)
+        .unwrap();
+    pass
+}
+
 /// What the decoder and its pictures saw, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Seen {
@@ -1709,7 +1730,7 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
         .unwrap();
     let laid = made.memory.layout().to_vec();
     let life = MemoryLife::new();
-    let clears = [p.render_pass_descriptor(), p.render_pass_descriptor()];
+    let clears = [0, 1].map(|n| zeros_pass(&p, &made.planes[n]));
     let target = |n: usize| SurfaceTarget {
         memory: Arc::clone(&made.memory),
         identity: life.identity(),
@@ -1780,7 +1801,7 @@ fn a_picture_that_fails_to_land_in_planes_owed_zeros_has_them_cleared() {
         .unwrap();
     let laid = made.memory.layout().to_vec();
     let life = MemoryLife::new();
-    let clears = [p.render_pass_descriptor(), p.render_pass_descriptor()];
+    let clears = [0, 1].map(|n| zeros_pass(&p, &made.planes[n]));
     let target = |n: usize, zeros: bool| SurfaceTarget {
         memory: Arc::clone(&made.memory),
         identity: life.identity(),

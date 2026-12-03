@@ -140,6 +140,23 @@ impl FakePlatform {
         self.device.clone_ref()
     }
 
+    /// A render pass descriptor of no attachment that the Vulkan platform makes an encoder of,
+    /// for a test that is not about the pass: a render target of 64 by 64 pixels and one sample,
+    /// which the platform asks of a pass of no attachment (`impls::pass`). Neither logged nor
+    /// scripted, as [`Platform::new_render_pass_descriptor`].
+    pub fn new_sized_pass(&self) -> Fk<kind::RenderPassDescriptor> {
+        use crate::core::platform::descriptor::RenderPassDescriptor;
+        use crate::core::platform::values::PassSet;
+        let pass: Fk<kind::RenderPassDescriptor> = self.fresh();
+        pass.set_pass(&PassSet {
+            render_target_width: Some(64),
+            render_target_height: Some(64),
+            default_raster_sample_count: Some(1),
+            ..PassSet::default()
+        });
+        pass
+    }
+
     /// A class method whose position is observable: logged, then its scripted step.
     fn class_call(
         &self,

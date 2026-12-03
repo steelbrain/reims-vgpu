@@ -9013,7 +9013,8 @@ fn render_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64, event
     };
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END, RGFX_OP_SIGNAL_EVENT,
-        RGFX_PASS_FLAG_RT_SIZE, RgfxOpEvent, RgfxOpHeader, RgfxRenderPassDesc,
+        RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT, RGFX_PASS_FLAG_RT_SIZE, RgfxOpEvent,
+        RgfxOpHeader, RgfxRenderPassDesc,
     };
     let op = |tag: u16, body: &[u8]| {
         let mut bytes = RgfxOpHeader {
@@ -9040,9 +9041,10 @@ fn render_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64, event
     ops.extend(op(
         RGFX_OP_ENCODER_BEGIN_RENDER,
         RgfxRenderPassDesc {
-            flags: RGFX_PASS_FLAG_RT_SIZE,
+            flags: RGFX_PASS_FLAG_RT_SIZE | RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
             render_target_width: 64,
             render_target_height: 64,
+            default_raster_sample_count: 1,
             ..RgfxRenderPassDesc::default()
         }
         .as_bytes(),
@@ -9194,9 +9196,9 @@ fn what_names_a_refused_create_is_dropped_and_its_command_buffer_completes() {
     };
     use reims_vgpu_graphics::ops::{
         RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
-        RGFX_OP_SIGNAL_EVENT, RGFX_OP_WAIT_EVENT, RGFX_PASS_FLAG_RT_SIZE,
-        RGFX_RENDER_PASS_COLOR_OFFSET, RgfxOpEvent, RgfxRenderPassColorAttachment,
-        RgfxRenderPassDesc,
+        RGFX_OP_SIGNAL_EVENT, RGFX_OP_WAIT_EVENT, RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
+        RGFX_PASS_FLAG_RT_SIZE, RGFX_RENDER_PASS_COLOR_OFFSET, RgfxOpEvent,
+        RgfxRenderPassColorAttachment, RgfxRenderPassDesc,
     };
     const DRAW: &str = "drawPrimitives:vertexStart:vertexCount:";
     const BIND: &str = "setFragmentTexture:atIndex:";
@@ -9241,9 +9243,10 @@ fn what_names_a_refused_create_is_dropped_and_its_command_buffer_completes() {
         .as_bytes(),
     );
     let sized = RgfxRenderPassDesc {
-        flags: RGFX_PASS_FLAG_RT_SIZE,
+        flags: RGFX_PASS_FLAG_RT_SIZE | RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT,
         render_target_width: 64,
         render_target_height: 64,
+        default_raster_sample_count: 1,
         ..RgfxRenderPassDesc::default()
     };
     let set_pipeline = RgfxOpSetRenderPipelineState {

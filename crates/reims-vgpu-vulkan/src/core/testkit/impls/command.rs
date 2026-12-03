@@ -7,7 +7,7 @@
 //! A command buffer's encoder makes, signals and waits are refused where the Vulkan platform
 //! refuses them ([`recording_refused`]), as rt's command buffer answers `EncoderOpen` and
 //! `Committed`: an encoder answers nil, and a signal or a wait, its call still logged, does
-//! nothing.
+//! nothing. So does a render encoder of a pass the platform refuses ([`super::pass`]).
 
 use std::sync::{Arc, Weak};
 
@@ -376,14 +376,16 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         }
     }
 
-    /// Nil where the Vulkan platform refuses it ([`recording_refused`]).
+    /// Nil where the Vulkan platform refuses it ([`recording_refused`]), or refuses its pass
+    /// ([`super::pass::the_platform_refuses`]).
     fn render_encoder(
         &self,
         on: OnFault,
         render_pass_descriptor: &<FakePlatform as Platform>::RenderPassDescriptor,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::RenderEncoder>> {
         let model = EncoderModel::for_render_pass(self.obj().id(), render_pass_descriptor);
-        let refused = recording_refused(self);
+        let refused =
+            recording_refused(self) || super::pass::the_platform_refuses(render_pass_descriptor);
         let made = self.make(
             Policy::On(on),
             "renderCommandEncoderWithDescriptor:",

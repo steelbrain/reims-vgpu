@@ -24,6 +24,7 @@ pub mod encoders;
 pub mod event;
 pub mod function_table;
 pub mod icb;
+pub mod pass;
 pub mod rate_map;
 pub mod render;
 pub mod resource;
@@ -382,7 +383,7 @@ mod tests {
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
         let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let pass = p.new_render_pass_descriptor();
+        let pass = p.new_sized_pass();
         let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
         // A draw with no pipeline state set is the platform's refusal (`impls::encoders`).
         let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
@@ -866,6 +867,92 @@ mod tests {
         );
     }
 
+    /// The Vulkan platform makes no render encoder of a pass it refuses (`impls::pass`), the call
+    /// still sent: of no attachment with no render target width, height or default raster sample
+    /// count; of a colour attachment whose texture is no render target, or of a depth format; one
+    /// that resolves into no resolve texture, or stores `CustomSampleDepthStore`; of a load action
+    /// Metal has none of; and of attachments of two sample counts. A sized pass, and an attachment
+    /// of a render target, are made
+    #[test]
+    fn a_pass_the_platform_refuses_makes_no_encoder() {
+        use crate::core::platform::descriptor::RenderPassDescriptor;
+        use crate::core::platform::values::{ColorAttachmentSet, PassSet};
+        const RENDER_TARGET: u64 = 0x5;
+        /// A colour attachment of `texture`.
+        fn of(texture: &Fk<kind::Texture>) -> ColorAttachmentSet<'_, FakePlatform> {
+            ColorAttachmentSet {
+                texture: Some(Some(texture)),
+                ..ColorAttachmentSet::default()
+            }
+        }
+        let p = FakePlatform::new();
+        let d = p.device();
+        let q = d.new_command_queue().unwrap();
+        let made = |pass: &Fk<kind::RenderPassDescriptor>| {
+            let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+            cb.render_encoder(OnFault::Die, pass).unwrap().is_some()
+        };
+        let sized = |width, height, samples| {
+            let pass = p.new_render_pass_descriptor();
+            pass.set_pass(&PassSet {
+                render_target_width: width,
+                render_target_height: height,
+                default_raster_sample_count: samples,
+                ..PassSet::default()
+            });
+            pass
+        };
+        assert!(!made(&p.new_render_pass_descriptor()), "no size");
+        assert!(!made(&sized(None, Some(8), Some(1))), "no width");
+        assert!(!made(&sized(Some(8), None, Some(1))), "no height");
+        assert!(!made(&sized(Some(8), Some(8), None)), "no sample count");
+        assert!(made(&sized(Some(8), Some(8), Some(1))));
+        let texture = |pixel_format, usage, sample_count| {
+            let desc = p.texture_descriptor(&TextureDesc {
+                texture_type: if sample_count > 1 { 4 } else { 2 },
+                pixel_format,
+                width: 8,
+                height: 8,
+                sample_count,
+                usage,
+                ..TextureDesc::default()
+            });
+            d.new_texture(OnFault::Die, &desc).unwrap().unwrap()
+        };
+        let colours = |sets: &[ColorAttachmentSet<'_, FakePlatform>]| {
+            let pass = p.new_render_pass_descriptor();
+            for (index, set) in (0..).zip(sets) {
+                pass.set_color_attachment(OnFault::Die, index, set).unwrap();
+            }
+            pass
+        };
+        let read = texture(80, 0x1, 1);
+        let target = texture(80, RENDER_TARGET, 1);
+        let depth = texture(252, RENDER_TARGET, 1);
+        let four = texture(80, RENDER_TARGET, 4);
+        assert!(!made(&colours(&[of(&read)])), "no render target");
+        assert!(made(&colours(&[of(&target)])));
+        assert!(!made(&colours(&[of(&depth)])), "a depth format");
+        let stored = |store_action| ColorAttachmentSet {
+            store_action: Some(store_action),
+            ..of(&four)
+        };
+        assert!(!made(&colours(&[stored(2)])), "a resolve into nothing");
+        assert!(!made(&colours(&[stored(5)])), "CustomSampleDepthStore");
+        assert!(made(&colours(&[stored(1)])));
+        let loaded = ColorAttachmentSet {
+            load_action: Some(3),
+            ..of(&target)
+        };
+        assert!(!made(&colours(&[loaded])), "no Metal load action");
+        assert!(
+            !made(&colours(&[of(&target), of(&four)])),
+            "two sample counts"
+        );
+        let sent = p.call_log().count("renderCommandEncoderWithDescriptor:");
+        assert_eq!(sent, 13, "every make sent");
+    }
+
     /// A texture placed in a heap is made where the Vulkan platform places one: at a multiple of
     /// the fake's alignment, 16 KiB, with all its bytes inside the heap. One off the alignment,
     /// past the heap's end, at an offset past it or whose end overflows is nil, as the platform
@@ -1258,7 +1345,7 @@ mod tests {
         let d = p.device();
         let q = d.new_command_queue().unwrap();
         let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let pass = p.new_render_pass_descriptor();
+        let pass = p.new_sized_pass();
         let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
         let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
         let icb = p.world().new_obj::<kind::Icb>(Model::None);
@@ -1475,7 +1562,7 @@ mod tests {
         let d = p.device();
         let q = d.new_command_queue().unwrap();
         let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let pass = p.new_render_pass_descriptor();
+        let pass = p.new_sized_pass();
         let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
         let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
         let icb = p.world().new_obj::<kind::Icb>(Model::None);
@@ -1698,7 +1785,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let texture = p.world().new_obj::<kind::Texture>(Model::None);
-        let pass = p.new_render_pass_descriptor();
+        let pass = p.new_sized_pass();
         let counts: PassSet<'_, FakePlatform> = PassSet {
             visibility_result_buffer: Some(Some(&results)),
             ..PassSet::default()
@@ -1832,7 +1919,7 @@ mod tests {
         let depth = RenderCmd::SetDepthStoreAction { store_action: 2 };
         assert_eq!(send(depth), RECORDED, "the pass names no depth attachment");
         assert_eq!(send(RenderCmd::EndEncoding), RECORDED);
-        let none = p.new_render_pass_descriptor();
+        let none = p.new_sized_pass();
         let bare = cb.render_encoder(OnFault::Die, &none).unwrap().unwrap();
         let counted = bare.encode(OnFault::Die, mode(1, 0)).unwrap();
         assert_eq!(counted, REFUSED, "a pass with no visibility result buffer");
@@ -1849,7 +1936,7 @@ mod tests {
         let p = FakePlatform::new();
         let q = p.device().new_command_queue().unwrap();
         let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
-        let pass = p.new_render_pass_descriptor();
+        let pass = p.new_sized_pass();
         let r = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
         assert_eq!((r.tile_width(), r.tile_height()), (0, 0));
         r.encode(OnFault::Die, RenderCmd::EndEncoding)

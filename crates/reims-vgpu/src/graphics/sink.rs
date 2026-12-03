@@ -2177,7 +2177,7 @@ mod tests {
         *shown.scanout.lock() = Some(SCANOUT);
         let presented = Arc::new(Presented::<FakePlatform>::default());
         let draw = ScanoutDraw::new(Arc::clone(&platform), &region, &shown, &presented).unwrap();
-        let drawable = texture(&draw, 80);
+        let drawable = drawable(&draw);
         (platform, draw, presented, drawable)
     }
 
@@ -2289,7 +2289,7 @@ mod tests {
         let display_0 = Arc::new(Shown::default());
         let draw =
             ScanoutDraw::new(Arc::clone(&platform), &region, &display_0, &presented).unwrap();
-        let drawable = texture(&draw, 80);
+        let drawable = drawable(&draw);
         assert!(drawn_shown(&draw, &drawable, WHOLE).is_none());
 
         let display_1 = Arc::new(Shown {
@@ -2878,6 +2878,22 @@ mod tests {
             pixel_format: format,
             width: 64,
             height: 32,
+            ..TextureDesc::default()
+        });
+        draw.device
+            .new_texture(OnFault::Die, &descriptor)
+            .unwrap()
+            .unwrap()
+    }
+
+    /// A 64 × 32 BGRA8 drawable, which the display renders into: of
+    /// `MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget`, as a frame target's.
+    fn drawable(draw: &ScanoutDraw<FakePlatform>) -> <FakePlatform as Platform>::Texture {
+        let descriptor = draw.platform.texture_descriptor(&TextureDesc {
+            pixel_format: 80,
+            width: 64,
+            height: 32,
+            usage: 0x1 | 0x4,
             ..TextureDesc::default()
         });
         draw.device

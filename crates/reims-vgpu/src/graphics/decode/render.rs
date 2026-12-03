@@ -2465,7 +2465,7 @@ mod tests {
     ) {
         let q = p.device().new_command_queue().unwrap();
         let cb = q.command_buffer(ON).unwrap().unwrap();
-        let pass = p.new_render_pass_descriptor();
+        let pass = p.new_sized_pass();
         let enc = cb.render_encoder(ON, &pass).unwrap().unwrap();
         (cb, enc)
     }
