@@ -2854,6 +2854,37 @@ impl<P: Platform> GraphicsDecoder<P> {
         Ok(true)
     }
 
+    /// What comes before the post of the failure of `message`, a message the decoder did not carry
+    /// out (`failed`), as both of the host's failure posts take it: a stand-in where it `may` have
+    /// one, a command buffer of its process's own queue ([`Self::stand_in_for_failed`], in the
+    /// lane's refusal scope), whose completion then posts the failure; and where none is made, a
+    /// wait on the CPU for the video work its walk handed off ([`Self::wait_for_hand_offs`]), so
+    /// the failure the caller posts at once still comes after that work. Whether the stand-in was
+    /// made; nothing for a message carried out.
+    pub(crate) fn stand_in_or_wait(
+        &self,
+        device: &P::Device,
+        message: &[u8],
+        failed: bool,
+        may: bool,
+    ) -> bool {
+        if !failed {
+            return false;
+        }
+        let stood_in = may
+            && matches!(
+                refusing(|| self.stand_in_for_failed(device, message)),
+                Ok(true)
+            );
+        if !stood_in {
+            // A reset that comes during this wait waits up to `HAND_OFF_WAIT` (15 s), which is
+            // inside its `RESET_SETTLE_BOUND` (30 s), so neither is shortened or lengthened
+            // without the other; a const assert by `HAND_OFF_WAIT` keeps the order.
+            self.wait_for_hand_offs();
+        }
+        stood_in
+    }
+
     /// Has `cb`, queue `queue_obj_id`'s buffer at `seqno` or its stand-in, signal the queue's
     /// surface timeline as it ends where it `names` the op or a buffer of another queue waits
     /// past what the queue signalled ([`super::surface_order::SurfaceOrder::signal`]); what its
@@ -6142,6 +6173,44 @@ mod tests {
             "the session's value, reached before the post"
         );
         assert!(dec.handed_off.borrow().is_empty(), "waited for once");
+    }
+
+    /// Both of the host's failure posts go through [`GraphicsDecoder::stand_in_or_wait`]. A
+    /// command buffer whose walk faulted after its session took a decode is stood in for where it
+    /// may be, with no wait on the CPU: the stand-in waits for the work. Where none is made, it
+    /// answers only once the session's event reached the decode's value, so the failure posted
+    /// then comes after the landing. A failed message whose walk handed nothing off answers at
+    /// once, the session's work still running.
+    #[test]
+    fn a_failure_s_post_waits_for_handed_off_work_where_no_stand_in_is_made() {
+        let (p, mut dec) = setup();
+        let device = p.device();
+        let seen = decode_setup(&p, &mut dec);
+        let mut ops = decode_ops();
+        ops.extend(event_op(RGFX_OP_WAIT_EVENT, 99, 1));
+        let session = seen.events.lock()[0].clone_ref();
+        // Stood in for: its decode's value 1 left to the stand-in's wait.
+        let message = command_buffer_message(152, 72, &ops);
+        assert!(dec.decode(&device, &message).is_err());
+        assert!(dec.stand_in_or_wait(&device, &message, true, true));
+        assert_eq!(session.signaled_value(), 0, "no wait on the CPU");
+        // Nothing handed off: at once.
+        let nothing = command_buffer_message(153, 73, &event_op(RGFX_OP_WAIT_EVENT, 99, 1));
+        assert!(dec.decode(&device, &nothing).is_err());
+        assert!(!dec.stand_in_or_wait(&device, &nothing, true, false));
+        assert_eq!(session.signaled_value(), 0, "no wait on the CPU");
+        // Not stood in for: its decode's value 2 waited for first.
+        let message = command_buffer_message(154, 74, &ops);
+        assert!(dec.decode(&device, &message).is_err());
+        let answered = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                session.set_signaled_value(2).unwrap();
+            });
+            let stood_in = dec.stand_in_or_wait(&device, &message, true, false);
+            (stood_in, session.signaled_value())
+        });
+        assert_eq!(answered, (false, 2), "answered once the session reached 2");
     }
 
     /// A plane of a buffer over host memory in a block of the region reaches the host's video as

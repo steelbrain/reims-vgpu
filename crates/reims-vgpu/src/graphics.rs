@@ -3413,19 +3413,11 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 }
                 // A command buffer of the process's own queue that was not carried out is stood
                 // in for on that queue, which posts its failure in the queue's order, its shared
-                // event values ahead of it; else its failure is posted below, at once.
-                let stood_in = !matches!(outcome, Ok(Ok(())))
-                    && r#type == RGFX_CMD_COMMAND_BUFFER
-                    && !foreign
-                    && matches!(
-                        refusing(|| decoder.stand_in_for_failed(&self.device, message)),
-                        Ok(true)
-                    );
-                // Posted at once, the failure still comes after the video work its walk handed
-                // off, which writes or reads the guest's surfaces.
-                if !matches!(outcome, Ok(Ok(()))) && !stood_in {
-                    decoder.wait_for_hand_offs();
-                }
+                // event values ahead of it; else its failure is posted below, at once, after the
+                // video work its walk handed off, which writes or reads the guest's surfaces.
+                let failed = !matches!(outcome, Ok(Ok(())));
+                let may = r#type == RGFX_CMD_COMMAND_BUFFER && !foreign;
+                let stood_in = decoder.stand_in_or_wait(&self.device, message, failed, may);
                 (outcome, stood_in, answers)
             };
             let (outcome, stood_in, answers) = outcome;
@@ -3816,16 +3808,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     prepass.close(WalkEnd::of(&outcome), || control.pool.now());
                 }
                 // A buffer of a context closed before it came is owed nothing: its queue ended.
-                let stood_in = !matches!(outcome, Ok(Ok(()) | Err(DecodeError::ContextClosed)))
-                    && matches!(
-                        refusing(|| decoder.stand_in_for_failed(&control.device, &message)),
-                        Ok(true)
-                    );
                 // A failure posted below comes after the video work its walk handed off, which
                 // writes or reads the guest's surfaces, and after the commits of the buffers
                 // before it.
-                if !matches!(outcome, Ok(Ok(()))) && !stood_in {
-                    decoder.wait_for_hand_offs();
+                let failed = !matches!(outcome, Ok(Ok(())));
+                let may = !matches!(outcome, Ok(Err(DecodeError::ContextClosed)));
+                let stood_in = decoder.stand_in_or_wait(&control.device, &message, failed, may);
+                if failed && !stood_in {
                     decoder.wait_turn();
                 }
                 let turn = decoder.take_turn();

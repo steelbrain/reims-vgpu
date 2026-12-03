@@ -102,6 +102,13 @@ pub(super) const HAND_OFF_WAIT: std::time::Duration =
     reims_vgpu_video::core::device_wait::DEVICE_WAIT
         .saturating_add(super::super::video_host::STALL_HOLD);
 
+// A reset that comes while a failure's post waits ([`GraphicsDecoder::stand_in_or_wait`]) waits it
+// out within the reset's own bound.
+const _: () = assert!(
+    HAND_OFF_WAIT.as_nanos() < super::super::RESET_SETTLE_BOUND.as_nanos(),
+    "a failure's post waits for handed-off work within a reset's settle bound"
+);
+
 /// Work of a video op that its session took ([`decode_op`], [`encode_op`]; the module docs, "A
 /// walk that faults after a hand-off"): from the session's answer on, the session writes the
 /// output or reads the source until its event reaches the value.
@@ -1195,7 +1202,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// (the module docs, "A walk that faults after a hand-off"). Work not done by then, or whose
     /// event is a plain one, which the CPU cannot read, is logged, and the failure goes all the
     /// same; past the bound the stalled landing's hold has ended the process.
-    pub(crate) fn wait_for_hand_offs(&self) {
+    pub(super) fn wait_for_hand_offs(&self) {
         use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
         let handed = std::mem::take(&mut *self.handed_off.borrow_mut());
         if handed.is_empty() {
