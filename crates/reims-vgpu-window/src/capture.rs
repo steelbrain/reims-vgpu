@@ -16,11 +16,13 @@
 //!
 //! The click that makes the window key only brings it forward: the view does not take a first
 //! click (`acceptsFirstMouse:`), so that click neither captures nor reaches the guest. Clicks
-//! after it capture, and are sent to the guest.
+//! after it capture, and are sent to the guest. With capture off that click is the guest's too
+//! ([`Capture::first_click_is_the_guest_s`]): no click captures, so none is spent bringing the
+//! window forward, and the click that does reaches the guest as any other does.
 //!
 //! With capture off, the host's setting for the VM ([`Capture::with_setting`],
 //! `crate::env`'s `REIMS_VGPU_WINDOW_CAPTURE`), nothing is ever captured: a click into the image
-//! is sent as before but captures nothing, so the host keeps its system keys and the pointer goes
+//! is sent as before, the one that makes the window key included, but captures nothing, so the host keeps its system keys and the pointer goes
 //! where the person moves it, and the window stays resizable. Every key goes to the guest while
 //! the window has the keyboard, ⌘ shortcuts included, as while captured
 //! ([`Capture::keys_are_the_guest_s`]): with no capture there is no other way to give the guest
@@ -112,13 +114,20 @@ impl Capture {
 
     /// A click landed in the image: the keyboard and the pointer are captured. `window_was_key`
     /// is whether the window already had the keyboard before the click; a click that made it
-    /// key, where one reaches the input, is not forwarded.
-    /// With capture off, the click captures nothing.
+    /// key, where one reaches the input, is not forwarded, but with capture off
+    /// ([`Capture::first_click_is_the_guest_s`]). With capture off, the click captures nothing.
     pub fn click_in_image(&mut self, window_was_key: bool) -> ClickAction {
         self.captured = !self.off;
         ClickAction {
-            forward: window_was_key,
+            forward: window_was_key || self.first_click_is_the_guest_s(),
         }
+    }
+
+    /// Whether the click that makes the window key is the guest's: with capture off (the module
+    /// doc), where no click captures, so the view takes that click (`acceptsFirstMouse:`) and it
+    /// is sent as any other.
+    pub fn first_click_is_the_guest_s(&self) -> bool {
+        self.off
     }
 
     /// Releases the keyboard and the pointer. Whether they were captured.
@@ -206,6 +215,7 @@ mod tests {
     fn a_click_in_the_image_captures() {
         let mut capture = Capture::new();
         assert!(!capture.is_captured());
+        assert!(!capture.first_click_is_the_guest_s());
         assert_eq!(
             capture.click_in_image(false),
             ClickAction { forward: false }
@@ -399,9 +409,10 @@ mod tests {
         }
     }
 
-    /// With capture off, a click into the image is sent but captures nothing: the pointer is
-    /// never held, the window stays resizable, no chord releases anything, and every key goes to
-    /// the guest, ⌘ shortcuts included; the title says capture is off on every OS
+    /// With capture off, a click into the image is sent but captures nothing, the one that makes
+    /// the window key included: the pointer is never held, the window stays resizable, no chord
+    /// releases anything, and every key goes to the guest, ⌘ shortcuts included; the title says
+    /// capture is off on every OS
     #[test]
     fn capture_off_never_captures() {
         let image = Rect {
@@ -411,10 +422,8 @@ mod tests {
             height: 600.0,
         };
         let mut capture = Capture::with_setting(false);
-        assert_eq!(
-            capture.click_in_image(false),
-            ClickAction { forward: false }
-        );
+        assert!(capture.first_click_is_the_guest_s());
+        assert_eq!(capture.click_in_image(false), ClickAction { forward: true });
         assert_eq!(capture.click_in_image(true), ClickAction { forward: true });
         assert!(!capture.is_captured());
         assert_eq!(capture.pointer_confinement(image), None);

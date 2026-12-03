@@ -892,6 +892,12 @@ impl InputState {
         self.logic.capture.is_captured()
     }
 
+    /// Whether the click that makes the window key is the guest's, so the view takes it: with
+    /// capture off ([`Capture::first_click_is_the_guest_s`]).
+    pub(crate) fn first_click_is_the_guest_s(&self) -> bool {
+        self.logic.capture.first_click_is_the_guest_s()
+    }
+
     /// Where the host's pointer is held over `image`, the image's rectangle in the view's points:
     /// the image while captured ([`Capture::pointer_confinement`]).
     pub(crate) fn pointer_confinement(&self, image: Rect) -> Option<Rect> {
@@ -1063,6 +1069,29 @@ mod tests {
             Reaction::capture(false)
         );
         assert_eq!(sent(&mut logic), vec![pointer(800, 500, BUTTON_LEFT)]);
+    }
+
+    /// With capture off, the click that makes the window key, which the view then takes, is sent
+    /// with its release, and captures nothing
+    #[test]
+    fn with_capture_off_the_click_that_makes_the_window_key_is_sent() {
+        let mut logic = InputLogic::new(false);
+        logic.capture = Capture::with_setting(false);
+        assert!(logic.capture.first_click_is_the_guest_s());
+        let cx = ViewContext {
+            window_is_key: false,
+            ..at((500.0, 300.0))
+        };
+        assert_eq!(logic.button_down(BUTTON_LEFT, 0, &cx), Reaction::default());
+        assert!(!logic.capture.is_captured());
+        assert_eq!(
+            logic.button_up(BUTTON_LEFT, &at((500.0, 300.0))),
+            Reaction::default()
+        );
+        assert_eq!(
+            sent(&mut logic),
+            vec![pointer(800, 500, BUTTON_LEFT), pointer(800, 500, 0)]
+        );
     }
 
     /// A click in the image is sent with its button, and its release without; a click with

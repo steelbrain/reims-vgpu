@@ -11,7 +11,8 @@
 //!   the input as the view's `keyDown:`, `keyUp:` and `flagsChanged:`, and on to AppKit only where
 //!   the input passes them on (an uncaptured ⌘ shortcut, for the menu).
 //! - **Clicks** in a window that is key, as the view's: the click that makes a window key is
-//!   AppKit's alone, as the view does not take the first mouse. Releases, drags and the wheel go
+//!   AppKit's alone, as the view does not take the first mouse, but with capture off, where it
+//!   goes to the input too, as the view takes it then. Releases, drags and the wheel go
 //!   to the window they are in; moves to the key window, while the pointer is over its content, as
 //!   the view's tracking area gives them.
 //! - Every mouse and scroll event goes on to AppKit afterwards, which SDL's view takes and the
@@ -239,7 +240,7 @@ fn mouse(shell: &mut Shell, event: &NSEvent, kind: NSEventType) {
     let input = &mut shell.input.0;
     let reaction = match kind {
         NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown
-            if cx.window_is_key && over.is_some() =>
+            if (cx.window_is_key || input.first_click_is_the_guest_s()) && over.is_some() =>
         {
             input.mouse_down(event, &cx)
         }

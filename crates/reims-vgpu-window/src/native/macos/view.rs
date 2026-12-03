@@ -19,7 +19,9 @@
 //! the image's rectangle, the guest's mode and whether the window is key. A reaction that changed
 //! the capture refreshes the title, the cursor and the pointer's hold; one that passes the event on
 //! sends it to `super`, down AppKit's responder chain. The click that makes the window key is
-//! AppKit's alone (`acceptsFirstMouse:` is NO). A tracking area gives the view the pointer's moves
+//! AppKit's alone (`acceptsFirstMouse:` is NO), but with capture off, where the view takes it
+//! (`acceptsFirstMouse:` is YES) and it goes to the input as any click does
+//! (`Capture::first_click_is_the_guest_s`). A tracking area gives the view the pointer's moves
 //! while its window is key.
 //!
 //! **The cursor.** A cursor rectangle over the image shows the guest's cursor
@@ -136,11 +138,14 @@ define_class!(
             true
         }
 
-        /// The click that brings the window forward is not the guest's.
+        /// The click that brings the window forward is not the guest's, but with capture off.
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
             let _env = BlockEnv::foreign();
-            false
+            self.ivars()
+                .input
+                .try_borrow()
+                .is_ok_and(|input| input.first_click_is_the_guest_s())
         }
 
         #[unsafe(method(setFrameSize:))]
