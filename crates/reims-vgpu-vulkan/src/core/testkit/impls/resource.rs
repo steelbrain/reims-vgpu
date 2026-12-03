@@ -4,10 +4,12 @@
 //! state's raising getters) log their selector and arguments and consult the script; the free
 //! getters read the models.
 
+use std::sync::Arc;
+
 use super::super::calllog::Arg;
 use super::super::objects::{
-    FakeVariant, Fk, Kind, Model, Prepared, PreparedGrid, ResourceCommon, TexDesc, TextureModel,
-    World, kind,
+    AnyHandle, FakeVariant, Fk, Kind, Model, Prepared, PreparedGrid, ResourceCommon, TexDesc,
+    TextureLies, TextureModel, World, kind,
 };
 use super::super::platform::FakePlatform;
 use super::{Backing, fatal, new_buffer, new_texture};
@@ -300,7 +302,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
                 Arg::U64(bytes_per_row),
                 Arg::U64(bytes_per_image),
             ],
-            |w| (!refused).then(|| new_texture(w, desc, Some(parent), false)),
+            |w| (!refused).then(|| over(w, desc, parent, offset, bytes_per_row)),
         )
     }
 
@@ -322,7 +324,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
                 Arg::U64(offset),
                 Arg::U64(bytes_per_row),
             ],
-            |w| (!refused).then(|| new_texture(w, desc, Some(parent), false)),
+            |w| (!refused).then(|| over(w, desc, parent, offset, bytes_per_row)),
         )
     }
 
@@ -343,7 +345,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
                 Arg::U64(offset),
                 Arg::U64(bytes_per_row),
             ],
-            |w| (!refused).then(|| new_texture(w, desc, Some(parent), false)),
+            |w| (!refused).then(|| over(w, desc, parent, offset, bytes_per_row)),
         )
     }
 
@@ -368,9 +370,27 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
                 Arg::Bool(plane.planar),
                 Arg::val(&plane.facts),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| Some(over(w, desc, parent, plane.offset, plane.bytes_per_row)),
         )
     }
+}
+
+/// A texture of `desc` in place over the buffer `parent`, from `offset`, rows `bytes_per_row`
+/// apart ([`TextureLies::OverBuffer`]).
+fn over(
+    w: &Arc<World>,
+    desc: TexDesc,
+    parent: AnyHandle,
+    offset: u64,
+    bytes_per_row: u64,
+) -> Fk<kind::Texture> {
+    let texture = new_texture(w, desc, Some(parent), false);
+    let lies = TextureLies::OverBuffer {
+        offset,
+        bytes_per_row,
+    };
+    texture.with_model_mut(|m: &mut TextureModel| m.lies = Some(lies));
+    texture
 }
 
 impl Texture<FakePlatform> for Fk<kind::Texture> {
@@ -729,7 +749,14 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
             Policy::Caught,
             "newTextureWithDescriptor:offset:",
             vec![Arg::obj(descriptor), Arg::U64(offset)],
-            |w| (!misplaced).then(|| new_texture(w, desc, Some(parent), false)),
+            |w| {
+                (!misplaced).then(|| {
+                    let texture = new_texture(w, desc, Some(parent), false);
+                    let lies = TextureLies::InHeap { offset };
+                    texture.with_model_mut(|m: &mut TextureModel| m.lies = Some(lies));
+                    texture
+                })
+            },
         )
     }
 

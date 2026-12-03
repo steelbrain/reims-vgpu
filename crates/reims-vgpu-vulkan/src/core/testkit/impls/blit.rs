@@ -8,13 +8,13 @@
 use std::ops::Range;
 
 use super::super::calllog::Arg;
-use super::super::objects::{Fk, TexDesc, kind};
+use super::super::objects::{AnyHandle, Fk, Model, TexDesc, TextureLies, kind};
 use super::super::platform::FakePlatform;
 use super::res_id;
 use super::resource::{level_extent, slice_count, texel_unit};
 use crate::core::platform::blit::*;
 use crate::core::platform::types::{MtlOrigin, MtlSize};
-use crate::core::platform::{Encoded, Handle as _};
+use crate::core::platform::{Encoded, Handle as _, ObjId};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::testkit::script::{Policy, Step};
 
@@ -463,13 +463,14 @@ impl BlitEncoder<FakePlatform> for Fk<kind::BlitEncoder> {
 }
 
 /// Whether the Vulkan platform's runtime refuses `cmd` for where it reaches, by its checks of a
-/// copy and a fill (metal2vulkan-runtime's `blit.rs`: `buffer_to_buffer`, `fill_range` and
-/// `buffer_copy`; `texture.rs`: `place`), its texels sized as the runtime sizes them
-/// ([`texel_unit`]): a range past a buffer, two ranges of one buffer whose bytes meet, a fill of
-/// no bytes, a level, slice or region outside a texture or off its block grid, rows or an offset
-/// in a buffer off its texels, rows or images closer than the region's, and bytes past the
-/// buffer. False where it reaches only what it names, and where a buffer or texture has no
-/// model or a format the fake does not size.
+/// copy and a fill (metal2vulkan-runtime's `blit.rs`: `buffer_to_buffer`, `fill_range`,
+/// `buffer_copy` and `texture_copy`; `texture.rs`: `place`), its texels sized as the runtime
+/// sizes them ([`texel_unit`]): a range past a buffer, two ranges of one buffer whose bytes meet,
+/// a fill of no bytes, a level, slice or region outside a texture or off its block grid, rows or
+/// an offset in a buffer off its texels, rows or images closer than the region's, bytes past the
+/// buffer, and a copy between a texture placed in a heap and memory it aliases ([`aliasing`],
+/// [`bytes_copy`]). False where it reaches only what it names, and where a buffer or texture has
+/// no model or a format the fake does not size.
 fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
     match *cmd {
         BlitCmd::CopyBufferToBuffer {
@@ -609,6 +610,7 @@ fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
                     destination_level,
                     destination_origin,
                 )
+                || aliasing(source_texture, destination_texture)
         }
         BlitCmd::CopyTextureSlices {
             source_texture,
@@ -650,7 +652,7 @@ fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
                 let off = |t: &TexDesc, slice, level| place(t, slice, level, [0; 3], size).is_err();
                 off(&s, source_slice, source_level + l)
                     || off(&d, destination_slice, destination_level + l)
-            })
+            }) || aliasing(source_texture, destination_texture)
         }
         _ => false,
     }
@@ -660,8 +662,9 @@ fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
 /// and slice of a texture and a buffer's bytes laid out as `layout` (offset, bytes a row, bytes
 /// an image; `None`, a plane's copy, whose texels the fake does not size), as its `buffer_copy`
 /// finds it: the region outside the texture or off its block grid ([`place`]), rows or an offset
-/// off a format of single texels' texels, rows or images closer than the region's, or bytes past
-/// the buffer. A copy of no texels reaches no bytes.
+/// off a format of single texels' texels, rows or images closer than the region's, bytes past
+/// the buffer, or a texture placed in a heap whose memory meets the region's bytes. A copy of no
+/// texels reaches no bytes.
 fn bytes_copy(
     (texture, slice, level): (&Fk<kind::Texture>, u64, u64),
     origin: MtlOrigin,
@@ -713,8 +716,130 @@ fn bytes_copy(
             .checked_mul(bytes_per_image)
             .and_then(|span| span.checked_add(image)),
     };
-    let end = span.and_then(|span| span.checked_add(offset));
-    end.is_none_or(|end| end > len)
+    let Some(span) = span.filter(|span| span.checked_add(offset).is_some_and(|end| end <= len))
+    else {
+        return true;
+    };
+    // A texture placed in a heap whose memory meets the region's bytes is an alias of them,
+    // which Metal's validation stops (`Refusal::AliasingCopy`, counted as `rt-refused-metal`); a
+    // texture in place over the buffer copies in slabs.
+    let region = memory_of(&buffer.erase()).map(|(memory, base)| Bound {
+        memory,
+        start: base.saturating_add(offset),
+        len: span,
+        in_place: false,
+    });
+    let texture = bound(&root(texture));
+    region
+        .zip(texture)
+        .is_some_and(|(region, texture)| !texture.in_place && texture.meets(region))
+}
+
+/// Whether the Vulkan platform's runtime refuses a copy between the textures `source` and
+/// `destination` for memory they alias (metal2vulkan-runtime's `texture_copy`): two textures,
+/// not one texture or a texture and its view, whose memory meets ([`Bound`]) where either is
+/// placed in a heap. Of two textures placed in a heap, a whole level into a whole level is the
+/// runtime's gap (`Gap::OverlappingCopy`, counted as `rt-refused-gap`); any other such copy is
+/// Metal's refusal (`Refusal::AliasingCopy`, counted as `rt-refused-metal`). Two textures in
+/// place over one buffer copy in slabs.
+fn aliasing(source: &Fk<kind::Texture>, destination: &Fk<kind::Texture>) -> bool {
+    let (s, d) = (root(source), root(destination));
+    if s.id() == d.id() {
+        return false;
+    }
+    match (bound(&s), bound(&d)) {
+        (Some(a), Some(b)) => !(a.in_place && b.in_place) && a.meets(b),
+        _ => false,
+    }
+}
+
+/// A texture's memory that other resources may share, as the Vulkan platform's runtime finds it
+/// (its `TextureObject::bound`): the memory it lies in (its heap's, its buffer's heap's, or its
+/// buffer's own), its first byte there, how many bytes, and whether it lies in place over a
+/// buffer. A placed texture's length is the fake's size of it
+/// (`heapTextureSizeAndAlignWithDescriptor:`), and one in place over a buffer its rows'.
+#[derive(Clone, Copy)]
+struct Bound {
+    memory: ObjId,
+    start: u64,
+    len: u64,
+    in_place: bool,
+}
+
+impl Bound {
+    /// Whether the two share a byte.
+    fn meets(self, other: Bound) -> bool {
+        self.memory == other.memory
+            && self.start < other.start.saturating_add(other.len)
+            && other.start < self.start.saturating_add(self.len)
+    }
+}
+
+/// The texture `texture` is a view of, through its views; `texture` where it is no view.
+fn root(texture: &Fk<kind::Texture>) -> AnyHandle {
+    let mut at = texture.erase();
+    loop {
+        let parent = match &at.obj().state().model {
+            Model::Texture(m) => m.parent.as_ref().map(AnyHandle::clone_ref),
+            _ => None,
+        };
+        match parent {
+            Some(p) if matches!(p.obj().state().model, Model::Texture(_)) => at = p,
+            _ => return at,
+        }
+    }
+}
+
+/// Where `buffer`'s bytes lie: in its heap's memory from its offset there, else in its own from
+/// its first byte.
+fn memory_of(buffer: &AnyHandle) -> Option<(ObjId, u64)> {
+    let (heap, address) = match &buffer.obj().state().model {
+        Model::Buffer(m) => (m.heap.as_ref().map(AnyHandle::clone_ref), m.gpu_address),
+        _ => return None,
+    };
+    let Some(heap) = heap else {
+        return Some((buffer.id(), 0));
+    };
+    let base = match &heap.obj().state().model {
+        Model::Heap(m) => m.gpu_address,
+        _ => return None,
+    };
+    Some((heap.id(), address.wrapping_sub(base)))
+}
+
+/// The [`Bound`] of the texture `root` (a view's, its texture's, [`root`]): `None` for one
+/// neither placed in a heap nor in place over a buffer, and for a texture buffer
+/// (`MTLTextureTypeTextureBuffer`), whose texels the runtime copies as its buffer's bytes.
+fn bound(root: &AnyHandle) -> Option<Bound> {
+    let (desc, lies, parent) = match &root.obj().state().model {
+        Model::Texture(m) => (m.desc, m.lies?, m.parent.as_ref()?.clone_ref()),
+        _ => return None,
+    };
+    if desc.texture_type == 9 {
+        return None;
+    }
+    match lies {
+        TextureLies::InHeap { offset } => Some(Bound {
+            memory: parent.id(),
+            start: offset,
+            len: super::device::heap_texture_fit(&desc).size,
+            in_place: false,
+        }),
+        TextureLies::OverBuffer {
+            offset,
+            bytes_per_row,
+        } => {
+            let (memory, base) = memory_of(&parent)?;
+            let rows = texel_unit(desc.pixel_format)
+                .map_or(desc.height, |(_, [_, bh], _)| desc.height.div_ceil(bh));
+            Some(Bound {
+                memory,
+                start: base.saturating_add(offset),
+                len: rows.saturating_mul(bytes_per_row),
+                in_place: true,
+            })
+        }
+    }
 }
 
 /// Where a region of `size` texels at `origin` of level `level` and slice `slice` lies in a

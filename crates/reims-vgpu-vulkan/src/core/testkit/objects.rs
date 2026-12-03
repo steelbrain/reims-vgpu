@@ -311,8 +311,30 @@ pub struct TextureModel {
     pub parent: Option<AnyHandle>,
     /// Made shareable (`newSharedTexture…`).
     pub shareable: bool,
+    /// Where its memory lies that other resources may share, a texture placed in a heap's or in
+    /// place over a buffer's; `None` for any other texture, a view among them.
+    pub lies: Option<TextureLies>,
     /// Common resource state.
     pub common: ResourceCommon,
+}
+
+/// Where a texture's memory lies that other resources may share ([`TextureModel::lies`]), as
+/// the Vulkan platform's runtime keeps it (its `TextureObject::bound`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureLies {
+    /// Placed in its heap, its `parent`, at `offset` (`newTextureWithDescriptor:offset:`).
+    InHeap {
+        /// The texture's offset in the heap.
+        offset: u64,
+    },
+    /// In place over its buffer, its `parent`, from `offset`, rows `bytes_per_row` apart
+    /// (`newTextureWithDescriptor:offset:bytesPerRow:` and its tiled form).
+    OverBuffer {
+        /// The texture's first byte in the buffer.
+        offset: u64,
+        /// Its rows' pitch.
+        bytes_per_row: u64,
+    },
 }
 
 /// A heap's model.

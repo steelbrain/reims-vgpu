@@ -273,6 +273,7 @@ pub fn new_texture(
         desc,
         parent,
         shareable,
+        lies: None,
         common: common(w, Some((Space::TEXTURE, forced))),
     }))
 }
@@ -1203,6 +1204,134 @@ mod tests {
             assert_eq!(e.encode(OnFault::Die, cmd), Ok(Encoded::REFUSED));
         }
         assert_eq!(p.call_log().count(FILL), 3, "every fill sent");
+    }
+
+    /// A copy between a texture placed in a heap and memory of the heap it aliases is refused,
+    /// recording nothing, as the Vulkan platform refuses it: a region of another texture placed
+    /// over it, or of a texture in place over a buffer placed over it, and a buffer's bytes placed
+    /// over it, either way, which Metal's validation stops (`Refusal::AliasingCopy`, counted as
+    /// `rt-refused-metal`); and a whole level into a whole level between two textures placed over
+    /// each other, which the platform builds no order for (`Gap::OverlappingCopy`, counted as
+    /// `rt-refused-gap`). The same copies of memory apart, or of another heap's, and a copy
+    /// between two textures in place over one buffer, are recorded
+    #[test]
+    fn a_copy_between_a_heap_texture_and_memory_it_aliases_is_refused() {
+        use crate::core::platform::Encoded;
+        use crate::core::platform::blit::{BlitCmd, BlitEncoder};
+        use crate::core::platform::resource::Heap;
+        use crate::core::platform::types::MtlOrigin;
+        type Tex = Fk<kind::Texture>;
+        type Buf = Fk<kind::Buffer>;
+        type Cmd<'a> = BlitCmd<'a, FakePlatform>;
+        let p = FakePlatform::new();
+        let d = p.device();
+        let q = d.new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let e = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
+        let heap = || {
+            let desc = HeapDesc {
+                size: 0x1_0000,
+                heap_type: 1,
+                options: vec![OptionSet::ResourceOptions(0)],
+                pinned_gpu_address: None,
+            };
+            d.new_heap(&desc).unwrap().heap.unwrap()
+        };
+        let (h, other) = (heap(), heap());
+        // 64 x 64 texels of 4 bytes: 16 KiB, one block of the fake's, rows of 256 bytes.
+        let td = p.texture_descriptor(&TextureDesc {
+            width: 64,
+            height: 64,
+            pixel_format: 70,
+            ..TextureDesc::default()
+        });
+        let placed =
+            |heap: &Fk<kind::Heap>, offset| heap.new_texture(&td, offset).unwrap().unwrap();
+        let (a, b, apart) = (placed(&h, 0), placed(&h, 0), placed(&h, 0x4000));
+        let elsewhere = placed(&other, 0);
+        let buffer = |offset| h.new_buffer_of_length(0x4000, 0, offset).unwrap().unwrap();
+        let (under, beside) = (buffer(0x8000), buffer(0xc000));
+        let c = placed(&h, 0x8000);
+        let over = |buffer: &Buf| {
+            (buffer.new_texture(OnFault::Die, &td, 0, 256))
+                .unwrap()
+                .unwrap()
+        };
+        let (first, second) = (over(&under), over(&under));
+        const AT: MtlOrigin = MtlOrigin { x: 0, y: 0, z: 0 };
+        fn region<'a>(source: &'a Tex, destination: &'a Tex, side: u64) -> Cmd<'a> {
+            BlitCmd::CopyTextureRegion {
+                source_texture: source,
+                source_slice: 0,
+                source_level: 0,
+                source_origin: AT,
+                source_size: MtlSize::new(side, side, 1),
+                destination_texture: destination,
+                destination_slice: 0,
+                destination_level: 0,
+                destination_origin: AT,
+            }
+        }
+        fn slices<'a>(source: &'a Tex, destination: &'a Tex) -> Cmd<'a> {
+            BlitCmd::CopyTextureSlices {
+                source_texture: source,
+                source_slice: 0,
+                source_level: 0,
+                destination_texture: destination,
+                destination_slice: 0,
+                destination_level: 0,
+                slice_count: 1,
+                level_count: 1,
+            }
+        }
+        fn upload<'a>(source: &'a Buf, destination: &'a Tex) -> Cmd<'a> {
+            BlitCmd::CopyBufferToTexture {
+                source_buffer: source,
+                source_offset: 0,
+                source_bytes_per_row: 256,
+                source_bytes_per_image: 0x4000,
+                source_size: MtlSize::new(64, 64, 1),
+                destination_texture: destination,
+                destination_slice: 0,
+                destination_level: 0,
+                destination_origin: AT,
+            }
+        }
+        fn download<'a>(source: &'a Tex, destination: &'a Buf) -> Cmd<'a> {
+            BlitCmd::CopyTextureToBuffer {
+                source_texture: source,
+                source_slice: 0,
+                source_level: 0,
+                source_origin: AT,
+                source_size: MtlSize::new(64, 64, 1),
+                destination_buffer: destination,
+                destination_offset: 0,
+                destination_bytes_per_row: 256,
+                destination_bytes_per_image: 0x4000,
+            }
+        }
+        let recorded = [
+            region(&a, &apart, 8),
+            region(&a, &elsewhere, 64),
+            slices(&a, &apart),
+            region(&first, &second, 8),
+            upload(&beside, &c),
+            download(&c, &beside),
+        ];
+        for cmd in recorded {
+            assert_eq!(e.encode(OnFault::Die, cmd), Ok(Encoded::RECORDED));
+        }
+        let refused = [
+            region(&a, &b, 8),
+            region(&a, &b, 64),
+            slices(&a, &b),
+            region(&first, &c, 8),
+            upload(&under, &c),
+            download(&c, &under),
+        ];
+        for cmd in refused {
+            assert_eq!(e.encode(OnFault::Die, cmd), Ok(Encoded::REFUSED));
+        }
     }
 
     /// A texture over a buffer is made where the Vulkan platform makes one: 2D of one level,
