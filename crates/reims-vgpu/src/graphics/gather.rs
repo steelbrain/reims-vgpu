@@ -25,17 +25,17 @@
 //!   a queue, a command buffer or a buffer of its arguments; and the platform's refusal of a
 //!   command of the pass (on the rt platform, metal2vulkan-runtime's refusal, counted under its
 //!   kind), which records nothing, its command buffer then never committed.
-//! - **A pass that fails once submitted** fails the picture: no copy of the CPU's follows it.
-//!   Where its wait returned and it ended in an error ([`Ungathered::Failed`]), the GPU is done
-//!   with it, and the next pass takes the same arguments and source. Where its wait failed
-//!   ([`Ungathered::Running`]; none on the rt platform: `super::video_host::OutOfUse`), the GPU
-//!   may run the pass still, reading the source and the arguments and writing the destination,
-//!   so nothing else writes them meanwhile: the gatherer keeps those arguments out of use while
-//!   it lives, its next pass taking new ones, and its caller keeps the source out of use
-//!   (`super::video_host::OutOfUse`).
-//!   At a second such pass the gatherer ends ([`Ungathered::Ended`]): it keeps no second, takes
-//!   no later picture, and its caller's route ends, its later pictures going the CPU's way. On a
-//!   live device the wait returns once the pass is done, and a guest sees none of this.
+//! - **A pass that fails once submitted** fails the picture: no copy of the CPU's follows it. Where
+//!   its wait returned and it ended in an error ([`Ungathered::Failed`]), the GPU is done with it,
+//!   and the next pass takes the same arguments and source. Where its wait failed, or returned with
+//!   the pass unfinished ([`Ungathered::Running`]; on the rt platform none fails, and only a wait
+//!   rt refuses returns so: `super::video_host::OutOfUse`), the GPU may run the pass still, reading
+//!   the source and the arguments and writing the destination, so nothing else writes them
+//!   meanwhile: the gatherer keeps those arguments out of use while it lives, its next pass taking
+//!   new ones, and its caller keeps the source out of use (`super::video_host::OutOfUse`). At a
+//!   second such pass the gatherer ends ([`Ungathered::Ended`]): it keeps no second, takes no later
+//!   picture, and its caller's route ends, its later pictures going the CPU's way. On a live device
+//!   the wait returns once the pass is done, and a guest sees none of this.
 //! - **A new scratch's zeros** ([`zero_fill`]), which the decoders' scratches are made as: a fill
 //!   whose command the platform refuses commits nothing and leaves the buffer unzeroed
 //!   ([`Unzeroed::Refused`]), so the decoder keeps no scratch, the picture goes the CPU's way, and
@@ -366,11 +366,19 @@ impl<P: Platform> Gatherer<P> {
         let waited = cb.wait_until_completed(OnFault::Return);
         let failed = match waited.map_err(|raise| format!("its wait: {raise}")) {
             Err(why) => Some(Err(why)),
-            Ok(()) if cb.status() != CommandBufferStatus::COMPLETED => {
-                let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-                Some(Ok(format!("the GPU's pass failed {error}")))
-            }
-            Ok(()) => self.failed_by_test(),
+            Ok(()) => match cb.status() {
+                CommandBufferStatus::COMPLETED => self.failed_by_test(),
+                CommandBufferStatus::ERROR => {
+                    let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
+                    Some(Ok(format!("the GPU's pass failed {error}")))
+                }
+                // The wait returned before the pass finished (module doc): the GPU may run it
+                // still, as where the wait failed.
+                status => Some(Err(format!(
+                    "its wait returned with the pass unfinished, at status {}",
+                    status.raw()
+                ))),
+            },
         };
         match failed {
             None => {}

@@ -1220,6 +1220,42 @@ fn a_session_whose_staging_ended_fails_each_later_staged_picture() {
     drop(s);
 }
 
+/// A copy into the caches whose wait returned before it finished, as the rt platform's wait
+/// returns, counted, where rt refuses it (on rt's completion thread, or in a scheduled handler:
+/// here the stand-in device's, scripted), may run on the GPU still: it is taken as one whose wait
+/// failed, never as one that ended in an error and is done. Its staging buffer is kept out of use,
+/// and a second such copy ends the session's staging, its buffer kept where it lies.
+#[test]
+fn a_copy_into_caches_whose_wait_returns_unfinished_is_kept_out_of_use_and_a_second_ends() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+    let (p, mut stage, output, log) = staging_rig(None);
+    for _ in 0..2 {
+        p.script().push("waitUntilCompleted", Step::value(false));
+    }
+    let first = land_in(Picture::Fill(1, Arc::clone(&log)), &output, &mut stage);
+    assert!(
+        first
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("unfinished")),
+        "{first:?}"
+    );
+    assert!(stage.buffer.is_none(), "its staging buffer out of use");
+    assert!(stage.out_of_use.keeps());
+    assert_eq!(stage.out_of_use.ended(), None);
+    let second = land_in(Picture::Fill(2, Arc::clone(&log)), &output, &mut stage);
+    assert!(
+        second
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("unfinished")),
+        "{second:?}"
+    );
+    assert!(stage.buffer.is_some(), "the second's where it lies");
+    assert!(
+        (stage.out_of_use.ended()).is_some_and(|why| why.contains("unfinished")),
+        "the staging ended"
+    );
+}
+
 /// Values are signalled in decode order, each once its picture landed: a decode that answers no
 /// picture is signalled in its turn, behind a picture still landing.
 #[test]

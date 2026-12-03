@@ -436,6 +436,44 @@ fn a_pass_that_ends_in_an_error_takes_its_arguments_again() {
     );
 }
 
+/// A pass whose wait returned before it finished, as the rt platform's wait returns, counted,
+/// where rt refuses it (on rt's completion thread, or in a scheduled handler: here the stand-in
+/// device's, scripted), may run on the GPU still: it is taken as one whose wait failed, never as
+/// one that ended in an error and is done, its arguments kept out of use while the gatherer lives
+/// ([`Ungathered::Running`]), and a second such pass ends the gatherer ([`Ungathered::Ended`]),
+/// its arguments kept where they lie.
+#[test]
+fn a_pass_whose_wait_returns_unfinished_is_kept_out_of_use_and_a_second_ends_the_gatherer() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+    let (platform, source, destination, planes, mut gatherer) = failing_rig();
+    for _ in 0..2 {
+        platform
+            .script()
+            .push("waitUntilCompleted", Step::value(false));
+    }
+    let first = gatherer.gather(&source, &destination, &planes);
+    assert!(
+        matches!(&first, Err(Ungathered::Running(why)) if why.contains("unfinished")),
+        "{first:?}"
+    );
+    assert!(gatherer.arguments.is_none(), "its arguments out of use");
+    assert_eq!(gatherer.out_of_use(), (true, None));
+    let second = gatherer.gather(&source, &destination, &planes);
+    assert!(
+        matches!(&second, Err(Ungathered::Ended(why)) if why.contains("unfinished")),
+        "{second:?}"
+    );
+    assert!(gatherer.arguments.is_some(), "the second's where they lie");
+    assert!(
+        gatherer
+            .out_of_use()
+            .1
+            .is_some_and(|why| why.contains("unfinished")),
+        "the gatherer ended"
+    );
+    assert_eq!(platform.call_log().count("commit"), 2, "both submitted");
+}
+
 /// A new scratch's zero fill whose fill or end the platform refuses, recording nothing, commits
 /// nothing and answers refused ([`Unzeroed::Refused`]), so that its caller keeps no unzeroed
 /// scratch and asks again at the next picture; the next fill is made as any.

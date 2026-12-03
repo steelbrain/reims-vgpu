@@ -414,9 +414,14 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         }
     }
 
+    /// Waits for the command buffer's completion; a scripted `false` (`Step::value(false)`)
+    /// returns at once instead, the command buffer as it stands, perhaps unfinished: the rt
+    /// platform's answer to a wait rt refuses (on rt's completion thread, or in a scheduled
+    /// handler), which it counts and returns from.
     fn wait_until_completed(&self, on: OnFault) -> RaiseResult<()> {
-        self.act(Policy::On(on), "waitUntilCompleted", vec![])?;
-        super::super::objects::wait_status(self.obj(), CommandBufferStatus::COMPLETED);
+        if self.thr(Policy::On(on), "waitUntilCompleted", vec![], || true)? {
+            super::super::objects::wait_status(self.obj(), CommandBufferStatus::COMPLETED);
+        }
         Ok(())
     }
 

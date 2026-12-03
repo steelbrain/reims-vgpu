@@ -453,6 +453,48 @@ fn a_second_copy_whose_wait_fails_ends_the_session_s_gpu_copies() {
     assert_eq!(rig.copier.declines().as_deref(), Some(declines.as_str()));
 }
 
+/// A copy whose wait returned before it finished, as the rt platform's wait returns, counted,
+/// where rt refuses it (on rt's completion thread, or in a scheduled handler: here the stand-in
+/// device's, scripted), may run on the GPU still: it is taken as one whose wait failed, never as
+/// one that ended in an error and is done. Its scratch and arguments are kept out of use, and a
+/// second such copy ends the session's GPU copies, its buffers kept where they lie.
+#[test]
+fn a_copy_whose_wait_returns_unfinished_is_kept_out_of_use_and_a_second_ends_the_copies() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+    let platform = FakePlatform::new();
+    let mut rig = Rig::new(&platform);
+    for _ in 0..2 {
+        platform
+            .script()
+            .push("waitUntilCompleted", Step::value(false));
+    }
+    let first = rig.copy();
+    assert!(
+        matches!(&first, Err(why) if why.contains("unfinished")),
+        "{first:?}"
+    );
+    assert_eq!(
+        rig.held(),
+        (None, None),
+        "its scratch and arguments out of use"
+    );
+    assert!(rig.copier.out_of_use.keeps());
+    assert_eq!(rig.copier.declines(), None);
+    let second = rig.copy();
+    assert!(
+        matches!(&second, Err(why) if why.contains("unfinished")),
+        "{second:?}"
+    );
+    assert!(
+        matches!(rig.held(), (Some(_), Some(_))),
+        "the second's where they lie"
+    );
+    assert!(
+        (rig.copier.declines()).is_some_and(|why| why.contains("unfinished")),
+        "the session's GPU copies ended"
+    );
+}
+
 /// A copy whose wait returned and which ended in an error is done on the GPU: its picture fails,
 /// and the next picture's copy takes its scratch and arguments again, nothing kept out of use and
 /// nothing made, however many end so.

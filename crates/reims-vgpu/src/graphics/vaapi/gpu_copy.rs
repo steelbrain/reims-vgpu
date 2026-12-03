@@ -42,14 +42,14 @@
 //! - **A copy that failed once submitted** fails its picture, with no copy of the CPU's into the
 //!   caches the GPU may write still. Where its wait returned and it ended in an error, the GPU is
 //!   done with it: the next picture's copy takes its scratch and arguments again; on the rt
-//!   platform a lost device ends a copy so. Where its wait failed (none on the rt platform, whose
-//!   wait returns once the copy finished: `video_host::OutOfUse`), the GPU may run it still,
-//!   reading the scratch and the kernel's arguments: both are kept out of use while the session
-//!   lives, and the next picture's copy makes new ones. One copy's are kept at most: at a second
-//!   copy whose wait failed, the session's GPU copies end, that copy's scratch and arguments kept
-//!   where they lie, the ending counted ([`ENDED_CODE`]) and logged once a kind, and the session's
-//!   later pictures are declined, so the CPU copies them. A GPU that keeps failing so holds two
-//!   scratches a session, not one more a picture.
+//!   platform a lost device ends a copy so. Where its wait failed, or returned with the copy
+//!   unfinished (on the rt platform none fails, and only a wait rt refuses returns so:
+//!   `video_host::OutOfUse`), the GPU may run it still, reading the scratch and the kernel's
+//!   arguments: both are kept out of use while the session lives, and the next picture's copy makes
+//!   new ones. One copy's are kept at most: at a second such copy, the session's GPU copies end,
+//!   that copy's scratch and arguments kept where they lie, the ending counted ([`ENDED_CODE`]) and
+//!   logged once a kind, and the session's later pictures are declined, so the CPU copies them. A
+//!   GPU that keeps failing so holds two scratches a session, not one more a picture.
 //!
 //! Each picture copied is counted ([`COPIED_CODE`]), with the KiB of its planes' rows copied
 //! ([`COPIED_KIB_CODE`]): a GPU pass a picture that a Mac, whose decoder writes the guest's
@@ -587,11 +587,19 @@ impl<P: Platform> ScratchCopier<P> {
         }
         let failed = match cb.wait_until_completed(OnFault::Return) {
             Err(raise) => Some(Failed::Wait(format!("its wait: {raise}"))),
-            Ok(()) if cb.status() != CommandBufferStatus::COMPLETED => {
-                let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-                Some(Failed::Copy(format!("the copy failed {error}")))
-            }
-            Ok(()) => self.failed_by_test(),
+            Ok(()) => match cb.status() {
+                CommandBufferStatus::COMPLETED => self.failed_by_test(),
+                CommandBufferStatus::ERROR => {
+                    let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
+                    Some(Failed::Copy(format!("the copy failed {error}")))
+                }
+                // The wait returned before the copy finished (module doc): the GPU may run it
+                // still, as where the wait failed.
+                status => Some(Failed::Wait(format!(
+                    "its wait returned with the copy unfinished, at status {}",
+                    status.raw()
+                ))),
+            },
         };
         let what = "the GPU's copy of a picture from its scratch into its caches";
         match failed {

@@ -802,19 +802,23 @@ fn staged_len<P: Platform>(p: &OutputPlane<P>) -> u64 {
 }
 
 /// What a route of GPU work keeps out of use of work that may run still: the buffer of a pass or
-/// copy whose wait failed once it was committed, which the GPU may read or write still, so that
-/// nothing else writes or reads it meanwhile. A wait fails where the platform answers it with an
-/// error, as the tests' stand-in device does when told to. The rt platform's wait never fails: rt's
-/// returns once the command buffer finished, and a lost device ends its command buffers in an
-/// error, which the wait returns on, so a lost device's pass or copy is one that ended in an error
-/// (below). On rt the bound is a guard, which no run reaches. It keeps one such buffer at most,
-/// while the route's owner lives; at a second, the route ends instead ([`Self::park`]), the second
-/// buffer left where the route holds it and used no more. A GPU that keeps failing so holds two
-/// such buffers, not one more a picture. A pass or copy whose wait returned and which ended in an
-/// error is done: its buffer is used again, and nothing is kept. The staging buffers of the host's
-/// video sessions ([`Stage`]), the 4:4:4 gatherer's arguments (`super::gather`), the decoders'
-/// 4:4:4 scratches (`super::nvidia`, `super::vaapi`'s `xyuv`), and the scratches and arguments of
-/// the VA-API decode sessions' GPU copies (`super::vaapi`'s `gpu_copy`) are kept so.
+/// copy whose wait failed once it was committed, or returned before it finished, which the GPU may
+/// read or write still, so that nothing else writes or reads it meanwhile. A wait fails where the
+/// platform answers it with an error, as the tests' stand-in device does when told to. The rt
+/// platform's wait never fails: rt's returns once the command buffer finished, and a lost device
+/// ends its command buffers in an error, which the wait returns on, so a lost device's pass or copy
+/// is one that ended in an error (below). Where rt refuses the wait, on rt's completion thread or
+/// in a scheduled handler, the platform counts the refusal and returns at once, the command buffer
+/// perhaps unfinished, its status neither completed nor an error: that pass or copy is kept out of
+/// use as one whose wait failed. On rt the bound is a guard, which no run of the video's paths
+/// reaches. It keeps one such buffer at most, while the route's owner lives; at a second, the route
+/// ends instead ([`Self::park`]), the second buffer left where the route holds it and used no more.
+/// A GPU that keeps failing so holds two such buffers, not one more a picture. A pass or copy whose
+/// wait returned and which ended in an error is done: its buffer is used again, and nothing is
+/// kept. The staging buffers of the host's video sessions ([`Stage`]), the 4:4:4 gatherer's
+/// arguments (`super::gather`), the decoders' 4:4:4 scratches (`super::nvidia`, `super::vaapi`'s
+/// `xyuv`), and the scratches and arguments of the VA-API decode sessions' GPU copies
+/// (`super::vaapi`'s `gpu_copy`) are kept so.
 pub(crate) struct OutOfUse<T> {
     /// The buffer kept out of use.
     kept: Option<T>,
@@ -1016,14 +1020,14 @@ impl<P: Platform> Stage<P> {
     ///
     /// **A copy that fails once committed** answers an error too. Where its wait returned and it
     /// ended in an error, the GPU is done with it, and the next copy stages in the same buffer.
-    /// Where its wait failed (none on the rt platform: [`OutOfUse`]), the GPU may run the copy
-    /// still, reading the staging buffer into the caches or writing it out of them, so no later
-    /// picture or frame stages its bytes there: the buffer is kept out of use while the session
-    /// lives, the next copy staging in a new one. At a second such copy the session's staging ends:
-    /// its buffer is kept where it lies, no new one is made, and each later picture or frame that
-    /// stages a plane fails ([`Self::buffer_of`]), a picture counted as a failure to land; the
-    /// ending is counted ([`STAGING_ENDED_CODE`]). On a live device the wait returns once the copy
-    /// is done, and a guest sees none of this.
+    /// Where its wait failed, or returned with the copy unfinished ([`OutOfUse`]), the GPU may run
+    /// the copy still, reading the staging buffer into the caches or writing it out of them, so no
+    /// later picture or frame stages its bytes there: the buffer is kept out of use while the
+    /// session lives, the next copy staging in a new one. At a second such copy the session's
+    /// staging ends: its buffer is kept where it lies, no new one is made, and each later picture
+    /// or frame that stages a plane fails ([`Self::buffer_of`]), a picture counted as a failure to
+    /// land; the ending is counted ([`STAGING_ENDED_CODE`]). On a live device the wait returns once
+    /// the copy is done, and a guest sees none of this.
     fn copy_with_caches(
         &mut self,
         luma: &OutputPlane<P>,
@@ -1178,8 +1182,20 @@ impl<P: Platform> Stage<P> {
             .go_on();
         cb.commit(OnFault::Return)
             .map_err(|r| fault("its commit", r))?;
-        if let Err(raise) = cb.wait_until_completed(OnFault::Return) {
-            let failed = fault("its wait", raise);
+        let waited = match cb.wait_until_completed(OnFault::Return) {
+            Err(raise) => Err(fault("its wait", raise)),
+            // The wait returned before the copy finished (`OutOfUse`): the GPU may run it still,
+            // as where the wait failed.
+            Ok(()) => match cb.status() {
+                CommandBufferStatus::COMPLETED | CommandBufferStatus::ERROR => Ok(()),
+                status => Err(format!(
+                    "the copy {way} a device cache: its wait returned with the copy unfinished, \
+                     at status {}",
+                    status.raw()
+                )),
+            },
+        };
+        if let Err(failed) = waited {
             if let Err(why) = self.out_of_use.park(&mut self.buffer, &failed) {
                 reims_vgpu_vulkan::answer::count_kind(STAGING_ENDED_CODE);
                 log::warn!(
