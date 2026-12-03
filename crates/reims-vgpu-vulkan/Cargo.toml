@@ -70,7 +70,7 @@ sha2.workspace = true
 
 [dev-dependencies]
 # Owned AIR fixtures and a synthetic metallib writer for mesh execution tests.
-metal2vulkan-devtools = { git = "https://github.com/charlysound/metal2vulkan", rev = "ae1ea9f19914deecf32825c61cb311f61d396c32" }
+metal2vulkan-devtools = { git = "https://github.com/charlysound/metal2vulkan", rev = "9dd319e8f5d3eb4e6fa06511ccf6a5393c82abed" }
 
 # core's testkit for the integration tests (`tests/`), which link the library as other
 # crates do.
