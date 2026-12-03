@@ -1695,8 +1695,9 @@ enum OpenEncoder<P: Platform> {
 /// pass validation at a count the device makes no texture of (measured on the M3 Max, macOS 27:
 /// 8 there, whatever the attachments' sample count). Either ends the host's process, on the
 /// Vulkan platform at the encoder's creation; the bundle sends none of them (its device answers
-/// the host's sample counts, and the guest's own descriptor asserts at the rest), so a pass that
-/// holds one faults.
+/// the host's sample counts, an arm64 guest's without those an Apple silicon Mac makes no texture
+/// of, `device_info`'s `lane_sample_counts`, and the guest's own descriptor asserts at the rest),
+/// so a pass that holds one faults.
 fn sample_positions_taken(positions: &[MtlSamplePosition], makes: impl Fn(u32) -> bool) -> bool {
     let count = positions.len();
     matches!(count, 2 | 4 | 8)
