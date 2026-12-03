@@ -547,7 +547,8 @@ fn lane_limits(mut limits: Limits, guest: GuestArch) -> Limits {
 ///   pipeline that fetches an attachment of a format the runtime does not fetch on the host's GPU
 ///   (the one- and two-channel 8-bit sRGB formats on ANV and NVIDIA, and the packed 16-bit ones
 ///   and `RGB9E5Float` on NVIDIA) is a gap its creator answers nil for, relayed
-///   (`reims_vgpu_vulkan::answer::relay_gap`);
+///   (`reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused_error`, which notes it for core:
+///   `note_relayed_gap`);
 /// - `supportsTileShaders`, `supportsNonSquareTileShaders` and `supportsImageBlocks` no, as the
 ///   5300M and the UHD 630 answer: the lane carries neither tile pipelines, nor their non-square
 ///   dispatch, nor imageblocks ([`Piece::TilePipelines`], [`Piece::NonsquareTileDispatch`],

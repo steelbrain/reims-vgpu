@@ -48,9 +48,11 @@ thread_local! {
 /// Notes that the creator running on this thread answers nil, or an `NSError` where it has an
 /// `error:` out-parameter, for a gap of the platform's own or of its device's, where Metal makes
 /// the object: a platform over a translation runtime relays such a refusal and goes on (the
-/// Vulkan platform's `answer::relay_gap`). The platform calls it inside the creator, on the
-/// creator's thread; Metal's never does. Core reads it around the creators whose nil Metal ends
-/// the process at, so it can fault the work instead ([`relaying_gaps`]).
+/// Vulkan platform's creators call it where they answer one, `rt_platform::unbuilt`'s
+/// `refuse_create`, `rt_refused_create` and `refused_error_as` among them). The platform calls
+/// it inside the creator, on the creator's thread; Metal's never does. Core reads it around the
+/// creators whose nil Metal ends the process at, so it can fault the work instead
+/// ([`relaying_gaps`]).
 pub fn note_relayed_gap() {
     RELAYED_GAP.with(|r| r.set(true));
 }
