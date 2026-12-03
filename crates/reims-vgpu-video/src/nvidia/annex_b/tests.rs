@@ -401,3 +401,145 @@ fn the_pictures_after_one_that_does_not_decode_come_out() {
         assert_eq!(read.ok(), Some(1080), "picture {n}");
     }
 }
+
+/// NVENC's `frames` pictures of `params`, the first an IDR picture: its parameter sets and access
+/// units.
+fn encoded(gpu: &Arc<Gpu>, params: &EncodeParams, frames: u64) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let mut encoder = NvencEncoder::new(Arc::clone(gpu), params).expect("an NVENC session");
+    let mut units = Vec::new();
+    for n in 0..frames {
+        let (luma, chroma, row) = noise(params, n);
+        let packets = encoder
+            .encode(&RawFrame {
+                luma: (&luma, row),
+                chroma: (&chroma, row),
+                index: n,
+                force_idr: n == 0,
+            })
+            .expect("a frame NVENC takes");
+        units.extend(
+            packets
+                .into_iter()
+                .map(|packet| packet.expect("a packet").data),
+        );
+    }
+    (encoder.sequence_parameters().to_vec(), units)
+}
+
+/// The pictures of `stream`, parameter sets and access units, decoded by `decoder`, each read
+/// back at its crop and hashed.
+fn picture_md5s(decoder: &mut AnnexBDecoder, stream: &(Vec<u8>, Vec<Vec<u8>>)) -> Vec<String> {
+    use reims_vgpu_video_conformance::md5::Md5;
+
+    let (sets, units) = stream;
+    decoder.parameter_sets(sets).expect("the parameter sets");
+    let mut hashes = Vec::new();
+    for (n, unit) in units.iter().enumerate() {
+        let picture = (decoder.decode(unit))
+            .unwrap_or_else(|error| panic!("picture {n}: {error}"))
+            .unwrap_or_else(|| panic!("picture {n} shows no frame"));
+        let (_, _, width, height) = picture.crop();
+        let read = picture.read_back((width, height)).expect("a read back");
+        let mut md5 = Md5::new();
+        for plane in read.planes() {
+            md5.update(plane.bytes);
+        }
+        hashes.push(md5.hex());
+    }
+    hashes
+}
+
+/// A 400x258 H.264, HEVC Main and HEVC Main 10 stream, a movie's thumbnail's size, decodes on a
+/// kept 1920x1088 decoder of its codec and bit depth, taken rather than made, to the pictures it
+/// decodes to on a decoder made for it; and a 1920x1080 stream decodes on the same decoder after
+/// it, last set to the small size, to its own pictures too. Prints a take's time, its
+/// reconfiguration included, and a make's.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_smaller_stream_on_a_kept_larger_decoder_decodes_as_on_its_own() {
+    use std::sync::atomic::Ordering;
+
+    use crate::core::runtime::StdRuntime;
+    use crate::nvidia::nvdec::NvdecCodec;
+    use crate::nvidia::nvdec::decoder::{Decoder, DecoderSpec, MAX_SURFACES, TAKEN};
+
+    let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
+    let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
+    for (profile, codec, nvdec) in [
+        (EncodeProfile::H264High, AnnexBCodec::H264, NvdecCodec::H264),
+        (EncodeProfile::HevcMain, AnnexBCodec::Hevc, NvdecCodec::Hevc),
+        (
+            EncodeProfile::HevcMain10,
+            AnnexBCodec::Hevc,
+            NvdecCodec::Hevc,
+        ),
+    ] {
+        let sized = |width, height| EncodeParams {
+            width,
+            height,
+            b_frames: 0,
+            ..params(profile)
+        };
+        let small = encoded(&gpu, &sized(400, 258), 8);
+        let large = encoded(&gpu, &sized(1920, 1080), 8);
+        // Each on a decoder made for it, held so that neither is kept.
+        let mut small_alone = AnnexBDecoder::new(&gpu, codec, &runtime);
+        let small_md5s = picture_md5s(&mut small_alone, &small);
+        let mut large_alone = AnnexBDecoder::new(&gpu, codec, &runtime);
+        let large_md5s = picture_md5s(&mut large_alone, &large);
+        let kept = DecoderSpec {
+            codec: nvdec,
+            chroma: ChromaFormat::Yuv420,
+            bit_depth: profile.bit_depth(),
+            width: 1920,
+            height: 1088,
+            surfaces: MAX_SURFACES,
+        };
+        drop(Decoder::new(Arc::clone(&gpu), &kept).expect("a decoder made"));
+        let taken = TAKEN.load(Ordering::Relaxed);
+        let mut decoder = AnnexBDecoder::new(&gpu, codec, &runtime);
+        assert_eq!(
+            picture_md5s(&mut decoder, &small),
+            small_md5s,
+            "{profile:?}"
+        );
+        assert_eq!(
+            TAKEN.load(Ordering::Relaxed),
+            taken + 1,
+            "{profile:?}: the larger decoder taken"
+        );
+        drop(decoder);
+        let mut decoder = AnnexBDecoder::new(&gpu, codec, &runtime);
+        assert_eq!(
+            picture_md5s(&mut decoder, &large),
+            large_md5s,
+            "{profile:?}"
+        );
+        assert_eq!(
+            TAKEN.load(Ordering::Relaxed),
+            taken + 2,
+            "{profile:?}: taken again"
+        );
+        drop(decoder);
+        // A take's time, its reconfiguration to the smaller size included, against a make's.
+        let thumbnail = DecoderSpec {
+            width: 400,
+            height: 264,
+            surfaces: 8,
+            ..kept
+        };
+        let started = StdRuntime.now();
+        let taken_kept = Decoder::new(Arc::clone(&gpu), &thumbnail).expect("a decoder taken");
+        let take = StdRuntime.elapsed_since(started);
+        assert_eq!(TAKEN.load(Ordering::Relaxed), taken + 3, "{profile:?}");
+        let started = StdRuntime.now();
+        let made = Decoder::new(Arc::clone(&gpu), &thumbnail).expect("a decoder made");
+        let make = StdRuntime.elapsed_since(started);
+        assert_eq!(TAKEN.load(Ordering::Relaxed), taken + 3, "{profile:?}");
+        eprintln!(
+            "{profile:?}: a kept 1920x1088 decoder taken for 400x264 in {take:?}, its \
+             reconfiguration included; one made in {make:?}"
+        );
+        drop((taken_kept, made, small_alone, large_alone));
+    }
+}
