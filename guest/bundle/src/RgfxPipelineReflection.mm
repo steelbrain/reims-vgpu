@@ -1394,8 +1394,9 @@ std::vector<RgfxDescriptorBuffer> RgfxStageInputBuffers(MTLStageInputOutputDescr
 	return out;
 }
 
-NSError *RgfxOverlappingArgumentError(const RgfxAirEntries &module, const RgfxAirEntry &entry,
-                                      const RgfxFunctionConstant *values, uint32_t count)
+NSError *RgfxInvalidLocationError(const RgfxAirEntries &module, const RgfxAirEntry &entry,
+                                  const RgfxFunctionConstant *values, uint32_t count,
+                                  const RgfxFunctionConstant *lacking, uint32_t lackingCount)
 {
 	// Each binding node's table: 0 buffers, 1 threadgroup memory, 2 textures, 3 samplers; -1 for a
 	// node of none (a built-in, a stage input), -2 for one of a table the answer is not known for.
@@ -1431,6 +1432,23 @@ NSError *RgfxOverlappingArgumentError(const RgfxAirEntries &module, const RgfxAi
 		v = it->second;
 		return true;
 	};
+	// And, first where a global the values do not decide is read, with a value for each constant
+	// the values lack: one these decide and the values do not is one the values leave undecided,
+	// where one neither decides is one the reader does not follow.
+	std::map<uint64_t, int64_t> filled;
+	bool filledRun = false;
+	auto undecided = [&](uint64_t g) {
+		if (lackingCount == 0)
+			return false;
+		if (!filledRun) {
+			filledRun = true;
+			std::vector<RgfxFunctionConstant> all(values, values + count);
+			all.insert(all.end(), lacking, lacking + lackingCount);
+			if (!rgfxAirConstantGlobals(module, all.data(), static_cast<uint32_t>(all.size()), filled))
+				filled.clear();
+		}
+		return globals.count(g) == 0 && filled.count(g) != 0;
+	};
 	struct Taken {
 		int table;
 		uint64_t from, to;
@@ -1445,21 +1463,41 @@ NSError *RgfxOverlappingArgumentError(const RgfxAirEntries &module, const RgfxAi
 			return nil;
 		int64_t v = 0;
 		if (n.predicated) {
-			if (!global(n.predicateGlobal, v))
+			if (!global(n.predicateGlobal, v)) {
+				if (undecided(n.predicateGlobal))
+					continue; // left out, as Metal leaves it out
 				return nil;
+			}
 			if (v == 0)
 				continue;
 		}
 		uint64_t index = n.index, length = n.count;
+		bool indexUndecided = false;
 		if (n.indexIsGlobal) {
-			if (!global(n.indexGlobal, v) || v < 0 || v > UINT32_MAX)
+			if (global(n.indexGlobal, v)) {
+				if (v < 0 || v > UINT32_MAX)
+					return nil;
+				index = static_cast<uint64_t>(v);
+			} else if (undecided(n.indexGlobal)) {
+				indexUndecided = true;
+			} else {
 				return nil;
-			index = static_cast<uint64_t>(v);
+			}
 		}
 		if (n.countIsGlobal) {
 			if (!global(n.countGlobal, v) || v < 0 || v > UINT32_MAX)
 				return nil;
 			length = static_cast<uint64_t>(v);
+		}
+		if (indexUndecided) {
+			// Its location printed as its operands are: the index's global by name, and the count.
+			// It takes no location, so it overlaps none after it.
+			if (what == nil)
+				what = [NSMutableString string];
+			[what appendFormat:@"error: %s argument %s has invalid location (<%s,%llu>) in %s\n", kWords[table],
+			                   n.name.c_str(), n.indexGlobalName.c_str(), static_cast<unsigned long long>(length),
+			                   entry.name.c_str()];
+			continue;
 		}
 		if (length == 0)
 			continue;

@@ -348,6 +348,9 @@ struct RgfxAirNode {
 	bool hasLocation = false, indexIsGlobal = false, countIsGlobal = false;
 	uint32_t index = 0, count = 0;
 	uint64_t indexGlobal = UINT64_MAX, countGlobal = UINT64_MAX;
+	// Those globals' names in the module (empty where it names none), which Metal's refusal of a
+	// location the values do not decide prints (RgfxInvalidLocationError).
+	std::string indexGlobalName, countGlobalName;
 	RgfxAirAccess access = RgfxAirAccess::Unknown;
 	bool hasAddressSpace = false, hasBufferSize = false, hasTypeSize = false, hasTypeAlign = false;
 	uint32_t addressSpace = 0, bufferSize = 0, typeSize = 0, typeAlign = 0;

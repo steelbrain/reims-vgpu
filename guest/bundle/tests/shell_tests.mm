@@ -10254,8 +10254,211 @@ void test_overlapping_arguments_refused_as_metal()
 	CHECK(refused > 0);
 }
 
+// What making a function of tests/undecided_locations.metal answers, for each of the oracle probe's
+// takings: values that lack the constants its arguments' binding indices read, set them, put two
+// arguments at one location, or mix those; values set by name, by index and in a descriptor. Each
+// answer, the function or nil and the error's domain, code and words, is Metal's own for the same
+// bytes on this Mac, and the oracle's (measured: the probe of these functions on the AMD Radeon Pro
+// 5300M of macbook-pro-2019, macOS 26.7.1 (25G241), and on the M3 Max, macOS 27.0.1, the same
+// answers): an argument whose index the values leave undecided is refused, its line naming the
+// global the module stores its index in and taking no location, beside the lines of arguments that
+// overlap, in their order; one whose predicate they leave undecided is left out. Before, the
+// bundle took a required constant given no value as 0, and made such a function with the argument
+// at index 0, beside another there or alone.
+void test_undecided_locations_refused_as_metal()
+{
+	Fixture fx(0x20000); // the library's bytes fit
+	const char *path = getenv("RGFX_UNDECIDED_LOCATIONS");
+	CHECK(path != nullptr);
+	if (path == nullptr)
+		return;
+	NSData *bytes = [NSData dataWithContentsOfFile:@(path)];
+	CHECK(bytes.length > 0);
+	uint32_t status = 0;
+	RgfxLibrary *ours = [RgfxLibrary libraryWithData:bytes.bytes
+	                                          length:bytes.length
+	                                             key:nullptr
+	                                          device:nil
+	                                      serializer:&fx.ser
+	                                          status:&status];
+	CHECK(ours != nil);
+	dispatch_data_t data = dispatch_data_create(bytes.bytes, bytes.length, nil, ^{
+		(void)bytes;
+	});
+	[ours rgfxSetSource:data
+	        shadowMaker:^id<MTLLibrary>(dispatch_data_t) {
+		        return nil;
+	        }];
+	id<MTLLibrary> theirs = [MTLCreateSystemDefaultDevice() newLibraryWithData:data error:nil];
+	CHECK(theirs != nil);
+	if (ours == nil || theirs == nil)
+		return;
+	// The probe's takings: the constants each sets (kB a bool at index 1; kIdx, kT, kS and kJ ints at
+	// 2, 3, 4 and 6).
+	struct Set {
+		const char *name;
+		uint32_t index;
+		int value;
+	};
+	struct Taking {
+		const char *name;
+		std::vector<Set> sets;
+	};
+	const std::vector<Taking> takings = {
+	    {"none", {}},
+	    {"idx", {{"kIdx", 2, 5}}},
+	    {"t", {{"kT", 3, 1}}},
+	    {"s", {{"kS", 4, 1}}},
+	    {"bfalse", {{"kB", 1, 0}}},
+	    {"btrue", {{"kB", 1, 1}}},
+	    {"all", {{"kIdx", 2, 5}, {"kT", 3, 1}, {"kS", 4, 1}, {"kB", 1, 1}}},
+	    {"two0", {{"kIdx", 2, 0}}},
+	    {"j1", {{"kJ", 6, 1}}},
+	    {"idxj1", {{"kIdx", 2, 5}, {"kJ", 6, 1}}},
+	};
+	auto values = [](const Taking &t, bool byIndex) {
+		MTLFunctionConstantValues *v = [MTLFunctionConstantValues new];
+		for (const Set &s : t.sets) {
+			NSString *name = @(s.name);
+			if (s.index == 1) {
+				const bool b = s.value != 0;
+				if (byIndex)
+					[v setConstantValue:&b type:MTLDataTypeBool atIndex:s.index];
+				else
+					[v setConstantValue:&b type:MTLDataTypeBool withName:name];
+			} else {
+				const int i = s.value;
+				if (byIndex)
+					[v setConstantValue:&i type:MTLDataTypeInt atIndex:s.index];
+				else
+					[v setConstantValue:&i type:MTLDataTypeInt withName:name];
+			}
+		}
+		return v;
+	};
+	// The function `name` of `lib` under `t`, by way `way` (0 values by name, 1 by index, 2 a
+	// descriptor), and the error with it.
+	auto make = [&](id<MTLLibrary> lib, NSString *name, const Taking &t, int way,
+	                NSError *__strong *error) -> id<MTLFunction> {
+		*error = nil;
+		NSError *e = nil;
+		id<MTLFunction> made = nil;
+		if (way <= 1) {
+			made = [lib newFunctionWithName:name constantValues:values(t, way == 1) error:&e];
+		} else {
+			MTLFunctionDescriptor *fd = [MTLFunctionDescriptor functionDescriptor];
+			fd.name = name;
+			fd.constantValues = values(t, false);
+			made = [lib newFunctionWithDescriptor:fd error:&e];
+		}
+		*error = e;
+		return made;
+	};
+	// The oracle's words, first: two arguments at one index the values leave undecided, which the
+	// bundle put at index 0 beside the kernel's buffer 0.
+	auto taking = [&](const char *n) -> const Taking & {
+		for (const Taking &t : takings)
+			if (strcmp(t.name, n) == 0)
+				return t;
+		return takings.front();
+	};
+	auto refusedWith = [&](NSString *name, const char *t, NSString *words) {
+		NSError *e = nil;
+		id<MTLFunction> f = make(ours, name, taking(t), 0, &e);
+		const bool ok = f == nil && [e.domain isEqual:MTLLibraryErrorDomain] &&
+		                e.code == MTLLibraryErrorCompileFailure && e.userInfo.count == 1 &&
+		                [e.localizedDescription isEqual:words];
+		if (!ok)
+			NSLog(@"FAIL detail: %@ %s: ours %@ %@, the oracle's %@", name, t, f ? @"fn" : @"nil", e, words);
+		CHECK(ok);
+	};
+	auto madeWith = [&](NSString *name, const char *t) {
+		NSError *e = nil;
+		CHECK(make(ours, name, taking(t), 0, &e) != nil && e == nil);
+	};
+	refusedWith(@"k_two", "none",
+	            @"error: buffer argument a has invalid location (<_ZL32__metal_implicit_attr_int_expr_4,1>) in k_two\n"
+	            @"error: buffer argument b has invalid location "
+	            @"(<_ZL32__metal_implicit_attr_int_expr_5,1>) in k_two\n");
+	refusedWith(@"k_two", "idx", @"error: buffer argument b has invalid location (<5,1>) in k_two\n");
+	refusedWith(@"k_two", "two0",
+	            @"error: buffer argument a has invalid location (<0,1>) in k_two\n"
+	            @"error: buffer argument b has invalid location (<0,1>) in k_two\n");
+	refusedWith(@"k_tex", "none",
+	            @"error: texture argument t has invalid location "
+	            @"(<_ZL32__metal_implicit_attr_int_expr_0,1>) in k_tex\n");
+	refusedWith(@"k_smp", "none",
+	            @"error: sampler argument s has invalid location "
+	            @"(<_ZL32__metal_implicit_attr_int_expr_1,1>) in k_smp\n");
+	refusedWith(
+	    @"k_texarr", "none",
+	    @"error: texture argument ts has invalid location (<_ZL32__metal_implicit_attr_int_expr_2,2>) in k_texarr\n");
+	refusedWith(@"k_tg", "none",
+	            @"error: buffer argument tg has invalid location "
+	            @"(<_ZL32__metal_implicit_attr_int_expr_3,1>) in k_tg\n");
+	refusedWith(
+	    @"k_unused", "none",
+	    @"error: buffer argument a has invalid location (<_ZL32__metal_implicit_attr_int_expr_8,1>) in k_unused\n");
+	refusedWith(@"v_idx", "none",
+	            @"error: buffer argument p has invalid location "
+	            @"(<_ZL33__metal_implicit_attr_int_expr_11,1>) in v_idx\n");
+	refusedWith(@"f_tex", "idx",
+	            @"error: texture argument t has invalid location "
+	            @"(<_ZL33__metal_implicit_attr_int_expr_12,1>) in f_tex\n");
+	refusedWith(
+	    @"k_predidx", "btrue",
+	    @"error: buffer argument a has invalid location (<_ZL33__metal_implicit_attr_int_expr_10,1>) in k_predidx\n");
+	// Undecided and overlapping arguments together, in their order.
+	refusedWith(@"k_mixed", "two0",
+	            @"error: buffer argument a has invalid location (<0,1>) in k_mixed\n"
+	            @"error: buffer argument b has invalid location "
+	            @"(<_ZL32__metal_implicit_attr_int_expr_7,1>) in k_mixed\n");
+	refusedWith(@"k_mixed", "j1",
+	            @"error: buffer argument a has invalid location "
+	            @"(<_ZL32__metal_implicit_attr_int_expr_6,1>) in k_mixed\n"
+	            @"error: buffer argument c has invalid location (<1,1>) in k_mixed\n");
+	// Made: an index of a default where its constant has no value, an argument whose predicate the
+	// values leave undecided or false, and every index decided.
+	madeWith(@"k_opt", "none");
+	madeWith(@"k_predidx", "none");
+	madeWith(@"k_predidx", "bfalse");
+	madeWith(@"k_predidx", "idx");
+	madeWith(@"k_tg", "idx");
+	madeWith(@"v_idx", "idx");
+	for (NSString *name in @[ @"k_tex", @"k_smp", @"k_texarr", @"k_tg", @"k_unused", @"v_idx", @"f_tex" ])
+		madeWith(name, "all");
+	// Every function under every taking, by each way, as this Mac's Metal answers.
+	NSArray *functions = @[
+		@"k_tex", @"k_smp", @"k_texarr", @"k_tg", @"k_two", @"k_mixed", @"k_unused", @"k_opt", @"k_predidx",
+		@"v_idx", @"f_tex"
+	];
+	int refused = 0;
+	for (const Taking &t : takings) {
+		for (NSString *name in functions) {
+			for (int way = 0; way < 3; way++) {
+				NSError *ourError = nil, *theirError = nil;
+				id<MTLFunction> f = make(ours, name, t, way, &ourError);
+				id<MTLFunction> g = make(theirs, name, t, way, &theirError);
+				const bool same = (f == nil) == (g == nil) && (ourError == nil) == (theirError == nil) &&
+				                  (ourError == nil || ([ourError.domain isEqual:theirError.domain] &&
+				                                       ourError.code == theirError.code &&
+				                                       [ourError.userInfo.allKeys
+				                                           isEqual:theirError.userInfo.allKeys] &&
+				                                       [ourError.localizedDescription
+				                                           isEqual:theirError.localizedDescription]));
+				if (!same)
+					NSLog(@"FAIL detail: %@ %s way %d: ours %@ %@, Metal's %@ %@", name, t.name, way,
+					      f ? @"fn" : @"nil", ourError, g ? @"fn" : @"nil", theirError);
+				CHECK(same);
+				refused += f == nil;
+			}
+		}
+	}
+	CHECK(refused > 0);
+}
+
 // Making a function with constant values answers whether they put its arguments at overlapping
-// locations (RgfxOverlappingArgumentError) from its module's initialisers alone, and follows no
+// locations (RgfxInvalidLocationError) from its module's initialisers alone, and follows no
 // entry point's body, which costs many times them (rgfxAirConstantGlobals): sixteen makes each of
 // oracle_overlap's k_idx, made, and k_overlap, refused, with the same values follow none, and run
 // the initialisers at most twice a make.
@@ -23691,6 +23894,7 @@ int main(int argc, char **argv)
 		test_function_stage_attributes_from_the_shadow();
 		test_imageblock_sample_length_on_apple_gpus_alone();
 		test_overlapping_arguments_refused_as_metal();
+		test_undecided_locations_refused_as_metal();
 		test_function_constants_make_follows_no_body();
 		test_stitched_library_over_shadows();
 		test_stitch_over_specialised_functions();

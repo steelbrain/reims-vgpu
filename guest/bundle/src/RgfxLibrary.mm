@@ -1039,20 +1039,40 @@ rgfxDeclaredConstants(const std::vector<RgfxConstantDecl> &decls)
 			constants.push_back(k);
 		}
 	}
-	// Values that put two of its present arguments at overlapping locations of one argument table:
-	// Metal refuses the function here (RgfxOverlappingArgumentError), and so does the bundle, where
-	// its module's nodes and code tell; where they do not, the host's compile refuses its pipeline.
-	// Looked at only where its arguments may overlap at all (RgfxAirFunction's
-	// locationsMayOverlap, or arguments that did not read).
-	if (entry != nullptr && !constants.empty() &&
+	// Values that put two of its present arguments at overlapping locations of one argument table,
+	// or leave a present argument's location undecided: Metal refuses the function here
+	// (RgfxInvalidLocationError), and so does the bundle, where its module's nodes and code tell;
+	// where they do not, the host's compile refuses its pipeline. Looked at only where its
+	// arguments may overlap at all (RgfxAirFunction's locationsMayOverlap, which an index or count
+	// constants compute makes true, or arguments that did not read), under the values given: a
+	// required constant given none is no 0 here, though the host's compile takes its record's 0.
+	std::vector<RgfxFunctionConstant> valued, lacking;
+	for (const RgfxFunctionConstant &k : constants)
+		if (std::find(unvalued.begin(), unvalued.end(), k.index) == unvalued.end())
+			valued.push_back(k);
+	if (decls != nullptr) {
+		for (const RgfxConstantDecl &d : *decls) {
+			bool given = false;
+			for (const RgfxFunctionConstant &k : valued)
+				given = given || k.index == d.index;
+			if (!given) {
+				RgfxFunctionConstant k = {};
+				k.index = d.index;
+				k.data_type = d.type;
+				lacking.push_back(k);
+			}
+		}
+	}
+	if (entry != nullptr && (!valued.empty() || !lacking.empty()) &&
 	    (entry->type == MTLFunctionTypeKernel || entry->type == MTLFunctionTypeVertex ||
 	     entry->type == MTLFunctionTypeFragment)) {
 		std::shared_ptr<const RgfxAirFunction> air = [self rgfxAirFunctionNamed:entry->name];
 		std::shared_ptr<const RgfxAirEntries> module =
 		    air == nullptr || air->locationsMayOverlap ? [self rgfxAirEntryNamed:entry->name] : nullptr;
 		NSError *overlap = module != nullptr && !module->entries.empty()
-		                       ? RgfxOverlappingArgumentError(*module, module->entries.front(), constants.data(),
-		                                                      static_cast<uint32_t>(constants.size()))
+		                       ? RgfxInvalidLocationError(*module, module->entries.front(), valued.data(),
+		                                                  static_cast<uint32_t>(valued.size()), lacking.data(),
+		                                                  static_cast<uint32_t>(lacking.size()))
 		                       : nil;
 		if (overlap != nil) {
 			static char site;

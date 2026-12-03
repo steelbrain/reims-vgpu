@@ -2051,7 +2051,7 @@ from the function's AIR, under the module's initialisers run with the values
 (`rgfxAirConstantGlobals`). It does not follow the entry point's body, which costs many times the
 initialisers at every make of the function. It refuses as above in
 `newFunctionWithName:constantValues:error:`, which every other way reaches, with no call to the
-host (`RgfxOverlappingArgumentError`). For this check, the initialisers' evaluator also folds a
+host (`RgfxInvalidLocationError`). For this check, the initialisers' evaluator also folds a
 half constant's value, each half result rounded to the nearest half as LLVM folds one, and the
 compiler's scalar conversions between floats and integers, the calls `air.convert.u.i32.f.f16`
 and the like that its initialisers make (read: the probe's module). Where the AIR does not tell,
@@ -2070,6 +2070,23 @@ the host's compile refuses the pipeline, as before (read from code):
 A stitched library holds stitched visible functions, which have no argument locations, and a
 library of a function array answers the function given whatever the values (oracle_bundle
 libforms2 and libforms3), as Metal's does: neither has a function to refuse here.
+
+Values that leave a present argument's index undecided are refused too (12-03, a probe of
+`guest/bundle/tests/undecided_locations.metal`'s functions, compiled from source on the 5300M of
+macbook-pro-2019 under macOS 26.7.1 and on the M3 Max under macOS 27.0.1, the same 110 answers): an
+index a required constant without a value gives, of a buffer, threadgroup memory, a texture, an
+array of textures or a sampler, of a kernel, a vertex or a fragment function, used or not (an
+optional constant read as an index was not probed; the bundle takes it the same way). Metal answers
+MTLLibraryErrorDomain code 3, its description alone, a line for each such argument in their order
+beside the overlap lines above, its location printed as its operands are: the global the module's
+initialiser stores the index in, by name, and the count ("error: texture argument ts has invalid
+location (<_ZL32__metal_implicit_attr_int_expr_2,2>) in k_texarr\n"). Such an argument takes no
+location: one after it at the same index is not an overlap. An argument whose predicate a constant
+without a value decides is left out, and an index of a default (`is_function_constant_defined(k) ?
+k : 3`) is decided. The bundle had taken a required constant given no value as 0 and made such a
+function, the argument at index 0, beside another there or alone; it now refuses as Metal does,
+from the initialisers run with the values and again with a 0 for each constant they lack: a global
+only the second run decides is one the values leave undecided.
 
 ## Q34: what an Apple GPU answers where the x86 Macs' rules differ, and the arm64 guest
 

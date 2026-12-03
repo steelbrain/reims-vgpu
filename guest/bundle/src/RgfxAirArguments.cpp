@@ -2019,12 +2019,14 @@ bool nodeKeys(const Module &m, uint64_t id, unsigned depth,
 			if (mdGlobalVariable(m, node->ops[i + 2])) {
 				out.countIsGlobal = true;
 				out.countGlobal = mdAt(m, node->ops[i + 2])->value;
+				out.countGlobalName = globalName(m, out.countGlobal);
 			} else if (!mdInteger(m, node->ops[i + 2], count) || count < 1 || count > INT32_MAX) {
 				return false;
 			}
 			if (mdGlobalVariable(m, node->ops[i + 1])) {
 				out.indexIsGlobal = true;
 				out.indexGlobal = mdAt(m, node->ops[i + 1])->value;
+				out.indexGlobalName = globalName(m, out.indexGlobal);
 			} else if (!mdInteger(m, node->ops[i + 1], index) || index < 0 || index > INT32_MAX) {
 				return false;
 			}
