@@ -62,7 +62,9 @@
 //!   declined, its command buffer never committed, and the next frame's fill tries again. A plane
 //!   in its cache's surface, which no encode's source plane is, is declined too. A fill that failed
 //!   once submitted is an error: its input is kept out of use while the session lives, as the GPU
-//!   may write it still.
+//!   may write it still, with its filler, which the session keeps and fills no more frames by
+//!   (`encode`'s `Fills`): the session's later frames are uploaded, so a session keeps one such
+//!   input at most.
 //!
 //! Each session logs at its end how many frames went this way, and the fills' times.
 //!
@@ -657,18 +659,10 @@ impl<P: Platform> DeviceFills<P> {
             runtime: Arc::clone(runtime),
         }
     }
-}
 
-impl<P: Platform> GpuCopies<P> for DeviceFills<P> {
-    fn copier(&self) -> Result<Box<dyn GpuCopier<P>>, String> {
-        Ok(Box::new(ScratchCopier::new(
-            Arc::clone(&self.pipeline),
-            Arc::clone(&self.runtime),
-        )))
-    }
-
-    fn filler(&self) -> Result<Box<dyn GpuFiller<P>>, String> {
-        Ok(Box::new(DeviceFiller {
+    /// A session's filler.
+    fn device_filler(&self) -> DeviceFiller<P> {
+        DeviceFiller {
             pipeline: Arc::clone(&self.pipeline),
             repack: Arc::clone(&self.repack),
             textures: self.textures.each_ref().map(Arc::clone),
@@ -682,7 +676,31 @@ impl<P: Platform> GpuCopies<P> for DeviceFills<P> {
             runtime: Arc::clone(&self.runtime),
             total: Duration::ZERO,
             longest: Duration::ZERO,
-        }))
+            #[cfg(test)]
+            fail_at: None,
+        }
+    }
+
+    /// A session's filler whose fill fails once done, as one that failed once submitted, where
+    /// it filled `at` frames before.
+    #[cfg(test)]
+    pub(super) fn filler_failing_at(&self, at: u64) -> Box<dyn GpuFiller<P>> {
+        let mut filler = self.device_filler();
+        filler.fail_at = Some(at);
+        Box::new(filler)
+    }
+}
+
+impl<P: Platform> GpuCopies<P> for DeviceFills<P> {
+    fn copier(&self) -> Result<Box<dyn GpuCopier<P>>, String> {
+        Ok(Box::new(ScratchCopier::new(
+            Arc::clone(&self.pipeline),
+            Arc::clone(&self.runtime),
+        )))
+    }
+
+    fn filler(&self) -> Result<Box<dyn GpuFiller<P>>, String> {
+        Ok(Box::new(self.device_filler()))
     }
 }
 
@@ -712,7 +730,9 @@ struct DeviceFiller<P: Platform> {
     /// Why no input or pipeline is made, once one was refused: the session's later frames are
     /// declined with it, and no make is tried again.
     refused: Option<String>,
-    /// Inputs whose fill failed on the GPU, which may write them still.
+    /// Inputs whose fill failed on the GPU, which may write them still: one at most, as the
+    /// session fills no more frames by a filler once its fill failed, and keeps it while the
+    /// session lives (`encode`'s `Fills`).
     failed: Vec<Input<P>>,
     /// Frames filled, and the time of their fills from submission to their wait's end.
     filled: u64,
@@ -720,6 +740,9 @@ struct DeviceFiller<P: Platform> {
     runtime: Arc<dyn Runtime>,
     total: Duration,
     longest: Duration,
+    /// The frames filled before the fill the test fails (`DeviceFills::filler_failing_at`).
+    #[cfg(test)]
+    fail_at: Option<u64>,
 }
 
 impl<P: Platform> GpuFiller<P> for DeviceFiller<P> {
@@ -796,7 +819,15 @@ impl<P: Platform> GpuFiller<P> for DeviceFiller<P> {
             Some([luma, chroma]) => Read::Images([luma, chroma], sample as u32),
             None => Read::Buffers([&luma.buffer, &chroma.buffer]),
         };
-        match self.write(&pipeline, &destination, read, &pass) {
+        let written = self.write(&pipeline, &destination, read, &pass);
+        #[cfg(test)]
+        let written = match written {
+            Ok(None) if self.fail_at == Some(self.filled) => Err(
+                "the GPU's fill of a frame into the encoder's input: a fill the test failed".into(),
+            ),
+            written => written,
+        };
+        match written {
             Ok(None) => {
                 let took = self.runtime.elapsed_since(start);
                 self.filled += 1;

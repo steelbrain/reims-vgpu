@@ -32,7 +32,10 @@
 //!   coded size filled as an upload fills it, so the encoder codes the same bytes either way
 //!   (`VideoEncoder::encode_target`). Else, and where the write is declined (said once a
 //!   session, with why, at info), from the source's host bytes, which the VA crate's encoder
-//!   uploads. The session logs at its end how many frames went each way. Its sample, NAL units
+//!   uploads. A write that failed once on the GPU fails its frame, and the session's later
+//!   frames are uploaded: the GPU may write the input still, so the session keeps the filler, and
+//!   the input with it, while it lives, and fills no more frames by it, one filler a session at
+//!   most. The session logs at its end how many frames went each way. Its sample, NAL units
 //!   behind four-byte lengths, is written as Annex B: a keyframe's parameter sets first, from the
 //!   encoder's configuration record (`avcC`, `hvcC`). One that does not fit the capacity is not
 //!   written, and the next frame is made a keyframe.
@@ -430,9 +433,10 @@ impl State {
 struct Fills<P: Platform> {
     filler: Result<Box<dyn GpuFiller<P>>, String>,
     said: Vec<String>,
-    /// Fillers whose write failed on the GPU, which may write their inputs still: kept, and their
-    /// inputs with them, while the session lives.
-    failed: Vec<Box<dyn GpuFiller<P>>>,
+    /// The filler whose write failed on the GPU, which may write its input still: kept, and its
+    /// input with it, while the session lives. The session's frames are uploaded from then on, so
+    /// it is the one filler a session keeps so.
+    _failed: Option<Box<dyn GpuFiller<P>>>,
     filled: u64,
     uploaded: u64,
 }
@@ -443,7 +447,7 @@ impl<P: Platform> Fills<P> {
         Self {
             filler,
             said: Vec::new(),
-            failed: Vec::new(),
+            _failed: None,
             filled: 0,
             uploaded: 0,
         }
@@ -488,7 +492,7 @@ impl<P: Platform> Fills<P> {
             Err(error) => {
                 let why = format!("the GPU's copy failed: {error}");
                 if let Ok(filler) = std::mem::replace(&mut self.filler, Err(why)) {
-                    self.failed.push(filler);
+                    self._failed = Some(filler);
                 }
                 Err(error)
             }
