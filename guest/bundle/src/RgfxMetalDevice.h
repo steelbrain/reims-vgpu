@@ -124,6 +124,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// (or nil) while it is null.
 - (nullable RgfxRegion *)region;
 
+/// The kext's calls the device's shared textures make (RgfxTexture.h, RgfxTextureShareLink):
+/// null where the kext offers none (kRgfxKextFeatureSharedTextures, which it sets only where the
+/// device offers shared texture names), or until the wire handshake.
+- (nullable const RgfxTextureShareLink *)rgfxTextureShare;
+
 /// The slabs of the region the device's Shared and Managed buffers lie in (RgfxSlabs). Null
 /// until the wire handshake maps the region.
 - (nullable RgfxSlabs *)slabs;

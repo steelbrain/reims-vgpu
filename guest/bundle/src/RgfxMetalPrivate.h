@@ -396,6 +396,18 @@ NS_ASSUME_NONNULL_BEGIN
 - (mach_port_t)eventPort;
 @end
 
+// MTLSharedTextureHandle, public in Metal's headers with its device and label: a handle made over
+// an IOSurface with a label, and the IOSurface a handle carries. A handle sent over NSXPC arrives
+// in the other process over the same IOSurface, and a keyed archiver refuses it (measured with
+// Metal's own handles: tools/oracle/oracle_shtex.m, the M3 Max under macOS 27 and the AMD 5300M
+// and the Intel 630 under macOS 26.7.1). A shared texture's handle is Metal's own, made over the
+// texture's token (RgfxTexture.h). The bundle asks respondsToSelector: before each call, and has
+// no handle where a release answers neither.
+@interface MTLSharedTextureHandle (RgfxPrivate)
+- (instancetype)initWithIOSurface:(IOSurfaceRef)surface label:(nullable NSString *)label;
+- (IOSurfaceRef)ioSurface;
+@end
+
 @protocol RgfxMetalHeapInternals
 // `Q16@0:8`: the heap's base address, where a resource at offset 0 lies.
 - (uint64_t)gpuAddress;

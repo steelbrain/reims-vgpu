@@ -666,6 +666,18 @@ public:
 	RgfxCreated createTextureFromBuffer(RgfxObjId buffer, uint64_t offset, uint64_t bytes_per_row,
 	                                    const RgfxTextureDescriptor &desc);
 
+	/// A texture of shape `desc` that other processes may open by its handle
+	/// (RGFX_CMD_SHARED_TEXTURE_CREATE, newSharedTextureWithDescriptor:): the host makes its
+	/// storage, of the host's own address and index, and the texture a view over all of it at a
+	/// picked resource id. No GPU address is picked. Posted at once, so the kext's name of it,
+	/// which follows on the control ring, finds it.
+	RgfxCreated createSharedTexture(const RgfxTextureDescriptor &desc);
+
+	/// An id and a resource id for a texture another process's handle opens, which the kext's
+	/// import makes (SHARED_TEXTURE_IMPORT): nothing is posted, `posted` false, so refused() gives
+	/// the resource id back where the import made nothing.
+	RgfxCreated takeTextureIds();
+
 	/// As createTextureFromBuffer, by newLinearTextureWithDescriptor:offset:bytesPerRow:
 	/// bytesPerImage:'s form (RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER), which takes a 2D array, with
 	/// the bytes between its slices the guest asked, `bytes_per_image`.

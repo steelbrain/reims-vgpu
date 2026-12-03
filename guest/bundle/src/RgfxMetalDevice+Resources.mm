@@ -61,6 +61,30 @@ std::string textureAsked(MTLTextureDescriptor *d)
 	return line;
 }
 
+// Why the device's texture creators, newTextureWithDescriptor: and newSharedTextureWithDescriptor:,
+// answer nil for `descriptor` past Metal's validation, sending nothing; null where they go on.
+// Metal's devices answer both creators alike (measured: oracle_shtex formats, the M3 Max and the
+// AMD 5300M and Intel 630).
+const char *noTextureCause(MTLTextureDescriptor *descriptor, RgfxMetalDevice *device)
+{
+	// None of options with bit 18, as the x86 Macs make none (RgfxMakesNoResourceOf).
+	if (descriptor != nil && RgfxMakesNoResourceOf(descriptor.resourceOptions))
+		return "options with bit 18";
+	// None of a two-plane format but the XR10 ones, or Unspecialized, on an Apple GPU
+	// (rgfxDeviceMakesNoTextureOf).
+	if (rgfxDeviceMakesNoTextureOf(descriptor, device))
+		return "a two-plane format or Unspecialized on an Apple GPU";
+	// None of RGBA16Float_XR, as the AMD 5300M and the M3 Max make none
+	// (rgfxDeviceMakesNoTextureOfFormat).
+	if (descriptor != nil && rgfxDeviceMakesNoTextureOfFormat(descriptor.pixelFormat))
+		return "RGBA16Float_XR";
+	// None of more bytes than maxBufferLength, as the Intel 630 makes none
+	// (rgfxTexturePastLength).
+	if (descriptor != nil && rgfxTexturePastLength(descriptor, [device maxBufferLength]))
+		return "more bytes than maxBufferLength";
+	return nullptr;
+}
+
 // What a buffer's creator asks.
 std::string bufferAsked(NSUInteger length, MTLResourceOptions options)
 {
@@ -174,31 +198,12 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 {
 	// A diagnostic of an ask for protection options; the make answers as without them.
 	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
-	// Where Metal's validation ends the process, so does the bundle, sending nothing; and none of
-	// options with bit 18, as the x86 Macs make none (RgfxMakesNoResourceOf).
+	// Where Metal's validation ends the process, so does the bundle, sending nothing; and the
+	// creators' nils past it (noTextureCause).
 	rgfxEndAtInvalidTextureDescriptor(descriptor, self);
 	const char *creator = "newTextureWithDescriptor:";
-	if (descriptor != nil && RgfxMakesNoResourceOf(descriptor.resourceOptions)) {
-		noteNil(creator, "options with bit 18", textureAsked(descriptor));
-		return nil;
-	}
-	// None of a two-plane format but the XR10 ones, or Unspecialized, on an Apple GPU
-	// (rgfxDeviceMakesNoTextureOf).
-	if (rgfxDeviceMakesNoTextureOf(descriptor, self)) {
-		noteNil(creator, "a two-plane format or Unspecialized on an Apple GPU",
-		        textureAsked(descriptor));
-		return nil;
-	}
-	// None of RGBA16Float_XR, as the AMD 5300M and the M3 Max make none
-	// (rgfxDeviceMakesNoTextureOfFormat).
-	if (descriptor != nil && rgfxDeviceMakesNoTextureOfFormat(descriptor.pixelFormat)) {
-		noteNil(creator, "RGBA16Float_XR", textureAsked(descriptor));
-		return nil;
-	}
-	// None of more bytes than maxBufferLength, as the Intel 630 makes none
-	// (rgfxTexturePastLength).
-	if (descriptor != nil && rgfxTexturePastLength(descriptor, [self maxBufferLength])) {
-		noteNil(creator, "more bytes than maxBufferLength", textureAsked(descriptor));
+	if (const char *cause = noTextureCause(descriptor, self)) {
+		noteNil(creator, cause, textureAsked(descriptor));
 		return nil;
 	}
 	// A Managed texture's CPU copy is a Shared buffer of the slabs where the host reads a copy
@@ -226,6 +231,63 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 	if (texture == nil)
 		noteNil(creator, "no route, no resource id left, or the device never got the create",
 		        textureAsked(descriptor));
+	return RgfxCounted(self, texture);
+}
+
+// A texture other processes open from its handles (newSharedTextureHandle): what the plain
+// creator answers for a Private descriptor, nil for any other storage mode, as Metal's devices
+// answer at Shared, Managed and Memoryless before validating anything else (measured:
+// oracle_shtex refuse, the M3 Max and the AMD 5300M and Intel 630), and nil where the kext or the
+// host carries no shared textures (rgfxTextureShare).
+- (id<MTLTexture>)newSharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
+{
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
+	const char *creator = "newSharedTextureWithDescriptor:";
+	if (descriptor != nil && descriptor.storageMode != MTLStorageModePrivate) {
+		noteNil(creator, "a storage mode other than Private", textureAsked(descriptor));
+		return nil;
+	}
+	rgfxEndAtInvalidTextureDescriptor(descriptor, self);
+	if (const char *cause = noTextureCause(descriptor, self)) {
+		noteNil(creator, cause, textureAsked(descriptor));
+		return nil;
+	}
+	const RgfxTextureShareLink *share = [self rgfxTextureShare];
+	if (share == nullptr) {
+		noteNil(creator, "no shared textures on this kext or host", textureAsked(descriptor));
+		return nil;
+	}
+	RgfxTexture *texture = [RgfxTexture sharedTextureWithDescriptor:descriptor
+	                                                         device:self
+	                                                     serializer:[self serializer]
+	                                                          share:share];
+	if (texture == nil)
+		noteNil(creator, "no resource id left, or the device never got the create",
+		        textureAsked(descriptor));
+	return RgfxCounted(self, texture);
+}
+
+// The texture a handle of another process's shared texture (or this process's) names, opened in
+// this process: nil for a nil handle, as the AMD 5300M and the M3 Max answer (the Intel 630 ends
+// the process, which the device does not), and where the kext opens nothing for it.
+- (id<MTLTexture>)newSharedTextureWithHandle:(MTLSharedTextureHandle *)sharedHandle
+{
+	const char *creator = "newSharedTextureWithHandle:";
+	const RgfxTextureShareLink *share = [self rgfxTextureShare];
+	if (sharedHandle == nil || share == nullptr) {
+		noteNil(creator,
+		        sharedHandle == nil ? "a nil handle" : "no shared textures on this kext or host",
+		        "a shared texture");
+		return nil;
+	}
+	RgfxTexture *texture = [RgfxTexture textureFromSharedHandle:sharedHandle
+	                                                     device:self
+	                                                 serializer:[self serializer]
+	                                                      share:share];
+	if (texture == nil)
+		noteNil(creator, "a handle this process holds no token of, or one naming no texture",
+		        "a shared texture");
 	return RgfxCounted(self, texture);
 }
 

@@ -848,6 +848,61 @@ uint32_t rgfxKextShareEvent(void *context, RgfxObjId event)
 	return port;
 }
 
+// What a shared texture's kext calls reach (RgfxTextureShareLink): the device's connection, its
+// link, whose held destroys go before each call (rgfxKextConn), and its context.
+struct RgfxTextureShareKext {
+	RgfxKextLink *kext = nullptr;
+	uint64_t context = 0;
+};
+
+// Names the process's shared texture `texture` by its token, the IOSurface `surfaceId`
+// (kRgfxAccelMethodSharedTextureExport): the device's status, kRgfxShareNoStatus where the kext
+// answered none.
+uint32_t rgfxKextExportTexture(void *context, uint64_t texture, uint32_t surfaceId)
+{
+	RgfxTextureShareKext *k = static_cast<RgfxTextureShareKext *>(context);
+	const uint64_t in[3] = {k->context, texture, surfaceId};
+	uint64_t status = kRgfxShareNoStatus;
+	uint32_t outCount = 1;
+	const kern_return_t kr = IOConnectCallScalarMethod(
+	    rgfxKextConn(k->kext), kRgfxAccelMethodSharedTextureExport, in, 3, &status, &outCount);
+	if (kr != KERN_SUCCESS || outCount != 1 || status != RGFX_STATUS_OK) {
+		static char site;
+		if (rgfxLogFirst(&site, (static_cast<uint64_t>(kr) << 32) ^ status))
+			os_log_error(rgfxLog(), "RGFX: shared texture 0x%llx: no handle (kr=0x%x status %llu)",
+			             (unsigned long long)texture, kr, (unsigned long long)status);
+		return kr == KERN_SUCCESS && outCount == 1 ? static_cast<uint32_t>(status)
+		                                           : kRgfxShareNoStatus;
+	}
+	return RGFX_STATUS_OK;
+}
+
+// Opens the texture the token `surfaceId` names as the process's new texture `texture` at
+// `resourceId` (kRgfxAccelMethodSharedTextureImport), its descriptor in `*desc`: the device's
+// status, kRgfxShareNoStatus where the kext answered none (the process holds no such token, or it
+// names no texture).
+uint32_t rgfxKextImportTexture(void *context, uint64_t texture, uint64_t resourceId,
+                               uint32_t surfaceId, RgfxTextureDescriptor *desc)
+{
+	RgfxTextureShareKext *k = static_cast<RgfxTextureShareKext *>(context);
+	const uint64_t in[4] = {k->context, texture, resourceId, surfaceId};
+	uint64_t status = kRgfxShareNoStatus;
+	uint32_t outCount = 1;
+	size_t descSize = sizeof(*desc);
+	const kern_return_t kr =
+	    IOConnectCallMethod(rgfxKextConn(k->kext), kRgfxAccelMethodSharedTextureImport, in, 4,
+	                        nullptr, 0, &status, &outCount, desc, &descSize);
+	if (kr != KERN_SUCCESS || outCount != 1 || descSize != sizeof(*desc)) {
+		static char site;
+		if (rgfxLogFirst(&site, static_cast<uint64_t>(kr)))
+			os_log_error(rgfxLog(), "RGFX: shared texture handle of token %u: nothing opened "
+			                        "(kr=0x%x)",
+			             surfaceId, kr);
+		return kRgfxShareNoStatus;
+	}
+	return static_cast<uint32_t>(status);
+}
+
 // The process's new shared event `event` made of the one the port another process's event (or
 // this one's) gave names (kRgfxSharedEventMethodImport), its values from the other holders going
 // to the device's listen queue: the event's value in `*value`. False where the port is no shared
@@ -996,6 +1051,10 @@ id rgfxTargetDeviceArchitecture()
 	// takes the values other processes give the device's shared events, made at the first port
 	// asked or taken (rgfxListenQueue), under _listenLock.
 	RgfxEventShareLink _shareLink;
+	// Shared textures across processes: the kext's calls, which the device takes where the kext
+	// offers them (rgfxTextureShare), and what they reach.
+	RgfxTextureShareLink _textureShare;
+	RgfxTextureShareKext _textureShareKext;
 	std::mutex _listenLock;
 	id<MTLCommandQueue> _listenQueue;
 	// The bytes its resources take in this process (currentAllocatedSize), made with it.
@@ -1278,6 +1337,13 @@ RGFX_LOG_UNRECOGNIZED
 		_shareLink.device = self;
 		_serializer->setEventSharer(&rgfxKextShareEvent, &rgfxKextTakeEvent, &_shareLink);
 	}
+	// Shared textures cross processes by their tokens through the kext, where it offers the
+	// calls (rgfxOfferedTextureShare).
+	_textureShareKext.kext = &_link;
+	_textureShareKext.context = ctx[0];
+	_textureShare.exportTexture = &rgfxKextExportTexture;
+	_textureShare.importTexture = &rgfxKextImportTexture;
+	_textureShare.context = &_textureShareKext;
 	_stateCache = [[RgfxStateCache alloc] initWithDevice:self serializer:_serializer];
 	// Managed buffers lie over Shared copies of the Shared buffers' slabs where the host makes
 	// them over any Shared buffer (MANAGED_BUFFER_SLABS); else their CPU copies lie in heaps of
@@ -1355,6 +1421,21 @@ RGFX_LOG_UNRECOGNIZED
 - (RgfxSerializer *)serializer
 {
 	return _serializer;
+}
+
+- (const RgfxTextureShareLink *)rgfxTextureShare
+{
+	return _textureShare.exportTexture != nullptr
+	           ? rgfxOfferedTextureShare(_caps.kextFeatures(), &_textureShare)
+	           : nullptr;
+}
+
+// YES where the device makes shared textures and their handles (rgfxTextureShare), as Metal's
+// devices answer (measured: tools/oracle/oracle_shtex.m, the M3 Max and the AMD 5300M and Intel
+// 630); NO where the kext or the host carries none.
+- (BOOL)supportsSharedTextureHandles
+{
+	return [self rgfxTextureShare] != nullptr;
 }
 
 - (std::shared_ptr<RgfxKnownPipelines>)knownPipelines

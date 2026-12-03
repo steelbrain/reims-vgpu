@@ -31,7 +31,6 @@
 %spi-no-counters the IOGPU base answers NO, the lane's answer: it samples no counters (counter sampling is RGFX_UNSUPPORTED, and counterSets is nil), where Metal's devices answer YES
 %spi-no-dylibs the IOGPU base answers NO: the lane makes a compute pipeline's dynamic libraries and no render pipeline's (supportsRenderDynamicLibraries answers NO), and what these queries gate of them is not established, where Metal's devices answer YES
 %spi-no-pipeline-libraries the IOGPU base answers NO, the lane's answer: it makes no pipeline libraries (newPipelineLibraryWithFilePath:error: is RGFX_UNSUPPORTED), where Metal's devices answer YES
-%spi-no-shared-textures the IOGPU base answers NO, the lane's answer: it makes no shared textures or handles (RGFX_UNSUPPORTED), where Metal's devices answer YES
 %gl-function Metal's own function of GL IR answers it, the same for every shader (measured: macOS 26.7.1, the Intel 630's device: the name __main, MTLPatchTypeNone, a control point count of 0, no vertex or stage input attributes, no function constants, no options)
 %gl-spi Metal's function of GL IR answers it, the same for both shaders asked (measured: macOS 26.7.1, the Intel 630's device, tools/gl_probe.m -s, the functions of a vertex and a fragment shader; each is a function of a library, _MTLFunctionInternal)
 %fnptr-spi the x86 Macs' answer is not measured: oracle_spi_members makes no function handle or visible function table, and no class of ours answers it
@@ -720,9 +719,9 @@ newSharedEvent implemented
 newSharedEventWithHandle: implemented
 newSharedEventWithMachPort: implemented
 newSharedEventWithOptions: implemented
-newSharedTextureWithDescriptor: unsupported shared textures (no cross-process texture handle on the wire)
-newSharedTextureWithHandle: unsupported shared textures (no cross-process texture handle on the wire)
-newSharedTextureWithHandle:withResourceIndex: unsupported shared textures (no cross-process texture handle on the wire)
+newSharedTextureWithDescriptor: implemented
+newSharedTextureWithHandle: implemented
+newSharedTextureWithHandle:withResourceIndex: unsupported shared textures at a resource index the caller picks
 newStructTypeWithSerializedData: base %base-creator
 newTensorWithDescriptor:attachments:error: unsupported tensors
 newTensorWithDescriptor:error: unsupported tensors
@@ -1004,7 +1003,7 @@ supportsShaderMinLODClamp implemented
 supportsSharedFunctionTables base %base-spi
 supportsSharedStorageHeapResources base %base-spi
 supportsSharedStorageTextures base %base-spi
-supportsSharedTextureHandles base %spi-no-shared-textures
+supportsSharedTextureHandles implemented
 supportsSparseDepthAttachments base %base-spi
 supportsSparseHeaps base %base-spi
 supportsSparseTextures base %base-spi
@@ -1306,13 +1305,13 @@ iosurface implemented
 iosurfacePlane implemented
 isAliasable implemented
 isFramebufferOnly implemented
-isShareable metal the device makes no shareable texture (newSharedTextureWithDescriptor: and its handles are RGFX_UNSUPPORTED)
+isShareable implemented
 isSparse metal %no-sparse
 makeAliasable implemented
 minLOD metal no texture of the device has other than the default 0.0 (Metal's default, measured: M3 Max): views keep it, and setMinLOD: (macOS 27) is not answered
 mipmapLevelCount implemented
 newRemoteTextureViewForDevice: unsupported remote texture views
-newSharedTextureHandle unsupported shared texture handles
+newSharedTextureHandle implemented
 newTextureViewWithDescriptor: implemented
 newTextureViewWithPixelFormat: implemented
 newTextureViewWithPixelFormat:textureType:levels:slices: implemented
