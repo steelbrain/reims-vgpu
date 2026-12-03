@@ -15,7 +15,7 @@
 // 26.6.2, 27.0.1); Ambrosia's AMFI survey measured the discriminators and Graft
 // carries the same values in its own route probe (2026-11-08). 27.2.1's AMFI
 // signs the three operations' slots with the same discriminators, key IA and no
-// address diversity (read from its code, 2026-11-11).
+// address diversity.
 #pragma once
 #include <stdint.h>
 

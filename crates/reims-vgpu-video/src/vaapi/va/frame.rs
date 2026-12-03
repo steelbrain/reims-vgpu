@@ -1,7 +1,8 @@
 //! A decoded frame, for every codec: its surface, held until the frame is
 //! dropped, what the decoder knows of it, and its readback into caller
 //! planes, NV12 for 8-bit frames and P010 for 10-bit ones, and two planes of
-//! the range extensions' packed frames.
+//! the range extensions' packed frames. A P012 frame of an 8-bit stream is
+//! narrowed into NV12 planes on the way, each sample's top byte.
 
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use crate::core::surfaces::crop_within;
 
 use super::display::{Display, Error};
 use super::export::SurfaceExport;
-use super::readback::ReadbackTimes;
+use super::readback::{ReadbackTimes, plane_extents};
 use super::surface::{Rect, Surface, SurfaceFormat, SurfaceReadBack};
 use super::wait::{self, Deadline};
 use super::zero_copy::PackedTarget;
@@ -134,9 +135,18 @@ impl Frame {
     }
 
     /// The bits a sample holds: 8 for an NV12, YUY2 or XYUV frame, 10 for a P010, Y210 or Y410
-    /// one, 12 for a P012, Y212 or Y412 one.
+    /// one, 12 for a P012, Y212 or Y412 one; and for a P012 one of a stream of 8 or 10 bits, which
+    /// its samples hold at their top (HEVC's range extensions at 4:2:0, where the driver's Main 12
+    /// decoder makes P012 surfaces alone), the stream's.
     pub fn bit_depth(&self) -> u32 {
-        u32::from(self.surface.format().bit_depth())
+        u32::from(self.surface.bits())
+    }
+
+    /// Whether [`ReadBack::copy_into`] converts the frame's samples rather than copying them as
+    /// they lie: a P012 frame of an 8-bit stream ([`Self::bit_depth`]), each sample's top byte
+    /// written into the caller's planes of a byte a sample.
+    pub fn copy_converts(&self) -> bool {
+        self.surface.format().bytes_per_sample() == 2 && self.surface.bits() == 8
     }
 
     /// How the frame's chroma is sampled: 4:2:0, or the range extensions' 4:2:2 or 4:4:4
@@ -306,9 +316,33 @@ impl ReadBack<'_> {
     /// which may be fewer than their `bytes_per_row`: what lies past them in a row (another
     /// texture's bytes, inside a larger plane) is left as it was.
     pub fn copy_into(&self, y: PlaneRows<'_>, uv: PlaneRows<'_>) -> Result<(), Error> {
+        self.copy_rows_into(y, uv, self.frame.rect.height)
+            .map(|_| ())
+    }
+
+    /// [`ReadBack::copy_into`], its rows running on past the crop's last as far as the decoded
+    /// (coded) picture holds them, within the planes' rows: planes laid out for the coded
+    /// picture's rows (1088 of a 1080-row crop's) take those below the crop too, as
+    /// [`Frame::write_to_guest`] writes them into a buffer that holds them. Answers the luma rows
+    /// it wrote, from the crop's first; the chroma's are half as many, rounded up.
+    pub fn copy_coded_into(&self, y: PlaneRows<'_>, uv: PlaneRows<'_>) -> Result<u32, Error> {
+        let frame = self.frame;
+        let coded = frame.coded_size.1.min(frame.surface.size().1);
+        let rows = coded.saturating_sub(frame.rect.y).max(frame.rect.height);
+        self.copy_rows_into(y, uv, rows)
+    }
+
+    /// [`ReadBack::copy_into`] of `rows` rows from the crop's first, within the planes' rows;
+    /// answers the luma rows it wrote.
+    fn copy_rows_into(&self, y: PlaneRows<'_>, uv: PlaneRows<'_>, rows: u32) -> Result<u32, Error> {
         let frame = self.frame;
         let format = frame.surface.format();
-        let sample = format.bytes_per_sample();
+        let narrows = frame.copy_converts();
+        let sample = if narrows {
+            1
+        } else {
+            format.bytes_per_sample()
+        };
         let fit = |bytes: usize| u32::try_from(bytes / sample.max(1)).unwrap_or(u32::MAX);
         // A chroma row holds a pair for every two columns, the last one too
         // where the width is odd, so an even width fits where its bytes do.
@@ -319,19 +353,24 @@ impl ReadBack<'_> {
                 .width
                 .min(fit(y.row_bytes.min(y.bytes_per_row)))
                 .min(chroma_columns.max(1)),
-            height: (frame.rect.height)
+            height: rows
                 .min(u32::try_from(y.rows).unwrap_or(u32::MAX))
                 .min(u32::try_from(uv.rows).unwrap_or(u32::MAX).saturating_mul(2)),
             ..frame.rect
         };
-        self.copy_rect(
-            format,
-            rect,
-            y.bytes,
-            y.bytes_per_row,
-            uv.bytes,
-            uv.bytes_per_row,
-        )
+        if narrows {
+            self.copy_narrowed(format, rect, y, uv)?;
+        } else {
+            self.copy_rect(
+                format,
+                rect,
+                y.bytes,
+                y.bytes_per_row,
+                uv.bytes,
+                uv.bytes_per_row,
+            )?;
+        }
+        Ok(rect.height)
     }
 
     /// Copies a packed frame ([`Frame::is_packed`]: the range extensions' 4:2:2 and 4:4:4),
@@ -367,6 +406,31 @@ impl ReadBack<'_> {
         )
     }
 
+    /// [`ReadBack::copy_into`] of `rect` of a frame whose 16-bit samples hold 8 bits at their
+    /// top ([`Frame::copy_converts`]): its planes read back as they lie, then each sample's top
+    /// byte written into `y` and `uv`, a byte a sample.
+    fn copy_narrowed(
+        &self,
+        format: SurfaceFormat,
+        rect: Rect,
+        y: PlaneRows<'_>,
+        uv: PlaneRows<'_>,
+    ) -> Result<(), Error> {
+        let [(luma_bytes, luma_rows), (chroma_bytes, chroma_rows)] = plane_extents(format, rect);
+        let mut luma = vec![0u8; luma_bytes * luma_rows];
+        let mut chroma = vec![0u8; chroma_bytes * chroma_rows];
+        self.copy_rect(
+            format,
+            rect,
+            &mut luma,
+            luma_bytes,
+            &mut chroma,
+            chroma_bytes,
+        )?;
+        top_bytes(&luma, luma_bytes, y.bytes, y.bytes_per_row)?;
+        top_bytes(&chroma, chroma_bytes, uv.bytes, uv.bytes_per_row)
+    }
+
     fn copy_rect(
         &self,
         format: SurfaceFormat,
@@ -386,6 +450,30 @@ impl ReadBack<'_> {
         self.surface
             .copy_planes_to(rect, y, y_stride, uv, uv_stride)
     }
+}
+
+/// Each little-endian 16-bit sample's top byte of `wide`, rows of `wide_row` bytes, into `narrow`
+/// from its first byte, rows `narrow_stride` apart, a byte a sample; refused where `narrow`
+/// holds fewer.
+fn top_bytes(
+    wide: &[u8],
+    wide_row: usize,
+    narrow: &mut [u8],
+    narrow_stride: usize,
+) -> Result<(), Error> {
+    let (samples, len) = (wide_row / 2, narrow.len());
+    for (index, row) in wide.chunks(wide_row.max(1)).enumerate() {
+        let at = index.saturating_mul(narrow_stride);
+        let out = (narrow.get_mut(at..at.saturating_add(samples))).ok_or_else(|| {
+            Error::Unsupported(format!(
+                "a plane of {len} bytes for row {index} of {samples} samples, {narrow_stride} apart"
+            ))
+        })?;
+        for (byte, [_, top]) in out.iter_mut().zip(row.as_chunks::<2>().0) {
+            *byte = *top;
+        }
+    }
+    Ok(())
 }
 
 /// One plane's rows, which [`ReadBack::copy_into`] copies a frame into.
@@ -476,5 +564,26 @@ impl Frame {
         wait::by(&self.deadline, || {
             super::zero_copy::write_packed(self, target, &writes.0, size, &mut || {})
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each little-endian 16-bit sample's top byte lands a byte a sample, rows `narrow_stride`
+    /// apart, the bytes past a row's samples left as they were; a plane too small for the rows is
+    /// refused.
+    #[test]
+    fn a_wide_planes_top_bytes_land_a_byte_a_sample() {
+        let wide = [
+            0x00, 0x10, 0xff, 0xab, 0x40, 0x7f, // row 0: 0x1000, 0xabff, 0x7f40
+            0x00, 0x01, 0x3f, 0x00, 0xc0, 0xff, // row 1: 0x0100, 0x003f, 0xffc0
+        ];
+        let mut narrow = [0xeeu8; 8];
+        top_bytes(&wide, 6, &mut narrow, 4).expect("the rows fit");
+        assert_eq!(narrow, [0x10, 0xab, 0x7f, 0xee, 0x01, 0x00, 0xff, 0xee]);
+        let mut short = [0u8; 6];
+        assert!(top_bytes(&wide, 6, &mut short, 4).is_err());
     }
 }

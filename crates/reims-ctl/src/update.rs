@@ -17,6 +17,8 @@ use crate::paths;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
+use std::time::SystemTime;
 
 /// The branches an update can follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -295,6 +297,67 @@ pub fn remove_set_aside(bin: &Path) {
     }
 }
 
+/// A program's file as reims-ctl tells one build's from another's at the same path: its length,
+/// its time of last write and its identity ([`crate::os::file_id`]), the last of which an install
+/// that writes the new build anew there changes, whatever times it keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BinaryFile {
+    len: u64,
+    modified: Option<SystemTime>,
+    id: Option<(u64, u64)>,
+}
+
+impl BinaryFile {
+    pub fn of(path: &Path) -> Option<BinaryFile> {
+        let m = std::fs::metadata(path).ok()?;
+        Some(BinaryFile {
+            len: m.len(),
+            modified: m.modified().ok(),
+            id: crate::os::file_id(path, &m),
+        })
+    }
+}
+
+/// This process's binary as it started ([`note_binary`]): its path, and its file then.
+static STARTED_FROM: OnceLock<Option<(PathBuf, BinaryFile)>> = OnceLock::new();
+
+/// Notes this process's binary, its path and its file, as reims-ctl starts, before an update from
+/// another terminal can install a new one there ([`binary_replaced`]).
+pub fn note_binary() {
+    STARTED_FROM.get_or_init(|| {
+        let exe = restart_path(std::env::current_exe().ok()?);
+        let file = BinaryFile::of(&exe)?;
+        Some((exe, file))
+    });
+}
+
+/// Where this process's binary has been replaced since it started ([`note_binary`]): the path
+/// that holds another build now, as an update run from another terminal leaves it while this
+/// interface stays open. None where it was not noted, or its path holds it still, or nothing.
+pub fn binary_replaced() -> Option<PathBuf> {
+    let (exe, then) = STARTED_FROM.get()?.as_ref()?;
+    replaced(exe, then).then(|| exe.clone())
+}
+
+/// Whether the file at `path` is no longer `then`, the file noted there: another file is there
+/// now. A path that holds nothing now holds no other build, and is not taken for one.
+fn replaced(path: &Path, then: &BinaryFile) -> bool {
+    BinaryFile::of(path).is_some_and(|now| now != *then)
+}
+
+/// What a start refuses where this process's binary, at `exe`, was replaced since it started
+/// ([`binary_replaced`]): it carries the guest's kexts and the device's option ROM of its own
+/// build, which it would give the VM, and the QEMU it starts, with the library in it, is the
+/// install's, the newer build's.
+pub fn replaced_note(exe: &Path) -> String {
+    format!(
+        "reims-ctl was updated since this one started ({} holds another build now): quit it and \
+         run reims-ctl again. This one carries older macOS drivers and option ROM than the QEMU \
+         it would start, which can keep the guest from using its GPU",
+        paths::tilde(exe)
+    )
+}
+
 /// The binary to run after an update, from the path this process was started from
 /// (`std::env::current_exe`), read before the update, which on Windows renames this running
 /// binary aside ([`remove_set_aside`]). The update installs the new reims-ctl over that path
@@ -332,6 +395,57 @@ mod tests {
         assert_eq!(restart_path(named.clone()), named);
         assert_eq!(restart_path(d.join("gone")), d.join("gone"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A binary another is installed over at its path since it was noted, as an update installs
+    /// the new reims-ctl over the one an open interface runs, is told from the one noted: by its
+    /// file, whether the new one is written beside it and renamed over it, as cargo install
+    /// does, or written in its place, and even where it keeps its length and time of last
+    /// write. The one noted, left as it was, is not; nor is a path that holds nothing now.
+    #[test]
+    fn a_binary_installed_over_the_one_noted_is_seen() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-replaced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let bin = d.join("reims-ctl");
+        std::fs::write(&bin, "build a").unwrap();
+        let noted = BinaryFile::of(&bin).unwrap();
+        let kept = replaced(&bin, &noted);
+        // Written beside it and renamed over it, of the same length and time of last write.
+        let new = d.join("reims-ctl.new");
+        std::fs::write(&new, "build b").unwrap();
+        let f = std::fs::File::options().write(true).open(&new).unwrap();
+        f.set_modified(std::fs::metadata(&bin).unwrap().modified().unwrap())
+            .unwrap();
+        drop(f);
+        std::fs::rename(&new, &bin).unwrap();
+        let renamed_over = replaced(&bin, &noted);
+        let noted = BinaryFile::of(&bin).unwrap();
+        // Written in its place.
+        std::fs::write(&bin, "build c, longer").unwrap();
+        let written_over = replaced(&bin, &noted);
+        std::fs::remove_file(&bin).unwrap();
+        let gone = replaced(&bin, &noted);
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(
+            (kept, renamed_over, written_over, gone),
+            (false, true, true, false),
+            "(kept, renamed over, written over, gone)"
+        );
+        let note = replaced_note(Path::new("/opt/bin/reims-ctl"));
+        // The note shows the path in the host's own separators (`paths::tilde`).
+        let shown = if cfg!(windows) {
+            r"\opt\bin\reims-ctl"
+        } else {
+            "/opt/bin/reims-ctl"
+        };
+        assert!(
+            note.starts_with(&format!(
+                "reims-ctl was updated since this one started ({shown} holds another build now): \
+                 quit it and run reims-ctl again."
+            )),
+            "{note}"
+        );
     }
 
     /// A start removes what the installer set aside, reims-ctl's and reims-util's `NAME.old-N`,
@@ -382,7 +496,21 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let bin = d.join("sleeper");
         std::fs::copy("/bin/sleep", &bin).unwrap();
-        let mut child = Command::new(&bin).arg("30").spawn().unwrap();
+        // The copy's write handle is closed, but another test's child forked while it was open
+        // holds it until that child execs, and an exec of a file open for writing fails with
+        // ETXTBSY: spawn again until that child has let go of it.
+        let busy = std::time::Instant::now();
+        let mut child = loop {
+            match Command::new(&bin).arg("30").spawn() {
+                Err(e)
+                    if e.raw_os_error() == Some(libc::ETXTBSY)
+                        && busy.elapsed() < std::time::Duration::from_secs(10) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                spawned => break spawned.unwrap(),
+            }
+        };
         // spawn returns once the child's exec lets go of this process's memory, which the kernel
         // does a moment before it names the new binary as the child's exe: wait for that name.
         let exe = format!("/proc/{}/exe", child.id());

@@ -4,10 +4,12 @@
 //! state's raising getters) log their selector and arguments and consult the script; the free
 //! getters read the models.
 
+use std::sync::Arc;
+
 use super::super::calllog::Arg;
 use super::super::objects::{
-    FakeVariant, Fk, Kind, Model, Prepared, PreparedGrid, ResourceCommon, TexDesc, TextureModel,
-    World, kind,
+    AnyHandle, FakeVariant, Fk, Kind, Model, Prepared, PreparedGrid, ResourceCommon, TexDesc,
+    TextureLies, TextureModel, World, kind,
 };
 use super::super::platform::FakePlatform;
 use super::{Backing, fatal, new_buffer, new_texture};
@@ -21,9 +23,22 @@ use crate::core::platform::{Handle as _, HostRange, ObjId, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::testkit::script::{Policy, Step};
 
+/// `MTLHeapTypePlacement`.
+const HEAP_TYPE_PLACEMENT: i64 = 1;
+/// The CPU cache and storage modes of resource options, bits 0 to 7, which a heap's resources
+/// share with it.
+const HEAP_MODES: u64 = 0xff;
+/// The alignment of a buffer's offset in a heap, in bytes, below which the Vulkan platform places
+/// none (its `PLACEMENT_ALIGNMENT`).
+const HEAP_BUFFER_ALIGNMENT: u64 = 256;
+
 /// The name the fake logs and scripts [`Buffer::make_memory`] of a deferred buffer whose memory
 /// is not made under: no selector of Metal's names it.
 pub const MAKE_MEMORY: &str = "makeMemory (deferred buffer)";
+
+/// The name the fake logs and scripts each view [`Texture::retarget_views`] moves under, on the
+/// view, with the image it moves onto and its resource index: no selector of Metal's names it.
+pub const RETARGET: &str = "retargetOnto:resourceIndex: (no Metal counterpart)";
 
 impl Fk<kind::Buffer> {
     /// `f` of the buffer's model; the default of `T` for a buffer a test made with no model.
@@ -33,7 +48,57 @@ impl Fk<kind::Buffer> {
             _ => T::default(),
         }
     }
+
+    /// Its length; `None` for a buffer a test made with no model, whose length nothing checks.
+    pub(super) fn modelled_length(&self) -> Option<u64> {
+        self.buffer(|m| Some(m.length))
+    }
+
+    /// Whether the Vulkan platform refuses a texture of `d` over the buffer's bytes from
+    /// `offset`, rows `bytes_per_row` apart (metal2vulkan-runtime's `check_over` and
+    /// `over_texel`; over more than one level, where `tiled`, the platform's
+    /// `tiled::bad_layout`), its texels sized as the runtime sizes them ([`texel_unit`]): a shape
+    /// or format it makes none over a buffer of (other than 2D of one level, sample and slice, or
+    /// a texture buffer; one level of a format of other than one colour texel a block), rows or
+    /// an offset off its texels, rows closer than a row, or texels past the buffer. False for a
+    /// buffer of no model or a format the fake does not size.
+    fn over_refused(&self, d: &TexDesc, offset: u64, bytes_per_row: u64, tiled: bool) -> bool {
+        let (Some(length), Some((texel, block, color))) =
+            (self.modelled_length(), texel_unit(d.pixel_format))
+        else {
+            return false;
+        };
+        let past = |row: u64, rows: u64| {
+            let end = (rows.max(1) - 1)
+                .checked_mul(bytes_per_row)
+                .and_then(|span| span.checked_add(row))
+                .and_then(|span| span.checked_add(offset));
+            end.is_none_or(|end| end > length)
+        };
+        if d.texture_type == TEXTURE_TYPE_BUFFER {
+            let row = d.width.saturating_mul(texel);
+            return bytes_per_row < row || past(row, 1);
+        }
+        let one = d.mipmap_level_count == 1 && d.sample_count == 1 && d.array_length == 1;
+        let levels = tiled && d.mipmap_level_count > 1;
+        if d.texture_type != TEXTURE_TYPE_2D
+            || !(one || levels)
+            || (one && (!color || block != [1, 1]))
+        {
+            return true;
+        }
+        let row = d.width.div_ceil(block[0]).saturating_mul(texel);
+        !bytes_per_row.is_multiple_of(texel)
+            || bytes_per_row < row
+            || !offset.is_multiple_of(texel)
+            || past(row, d.height.div_ceil(block[1]))
+    }
 }
+
+/// `MTLTextureType2D`.
+const TEXTURE_TYPE_2D: u64 = 2;
+/// `MTLTextureTypeTextureBuffer`.
+const TEXTURE_TYPE_BUFFER: u64 = 9;
 
 impl Fk<kind::Texture> {
     /// `f` of the texture's model; the default of `T` for a texture a test made with no model.
@@ -50,6 +115,70 @@ impl Fk<kind::Texture> {
             Model::Texture(m) => m.desc,
             _ => TexDesc::default(),
         }
+    }
+
+    /// Its descriptor; `None` for a texture a test made with no model, whose places nothing
+    /// checks.
+    pub(super) fn modelled_desc(&self) -> Option<TexDesc> {
+        match &self.state().model {
+            Model::Texture(m) => Some(m.desc),
+            _ => None,
+        }
+    }
+
+    /// Whether a view of `levels` and `slices` lies outside this texture, as the Vulkan
+    /// platform's runtime refuses one (metal2vulkan-runtime's `Refusal::TextureViewRange`): an
+    /// empty range of either, or one past the texture's levels or its slices ([`slice_count`]).
+    /// False for a texture of no model.
+    fn view_outside(&self, levels: NsRange, slices: NsRange) -> bool {
+        let Some(d) = self.modelled_desc() else {
+            return false;
+        };
+        let outside = |r: NsRange, count: u64| {
+            r.length == 0
+                || r.location
+                    .checked_add(r.length)
+                    .is_none_or(|end| end > count)
+        };
+        outside(levels, d.mipmap_level_count) || outside(slices, slice_count(&d))
+    }
+}
+
+/// The extent of level `level` of a texture of `d`: its width, height and depth halved `level`
+/// times, each at least 1.
+pub(super) fn level_extent(d: &TexDesc, level: u64) -> [u64; 3] {
+    let shift = u32::try_from(level).unwrap_or(u32::MAX);
+    [d.width, d.height, d.depth].map(|e| e.checked_shr(shift).unwrap_or(0).max(1))
+}
+
+/// The Vulkan platform's texel block of `pixel_format` for copies and textures over a buffer,
+/// from metal2vulkan's format tables as `rt_platform::blit` sizes one: its bytes (a colour
+/// format's Vulkan format's block, 1 for `Stencil8`, 2 for `Depth16Unorm`, 4 for
+/// `Depth32Float`), its extent in texels, and whether it is a colour format's. `None` for any
+/// other format, whose bytes the fake does not size, and which nothing checks.
+pub(super) fn texel_unit(pixel_format: u64) -> Option<(u64, [u64; 2], bool)> {
+    use metal2vulkan::metal::{PixelFormat as P, format};
+    let pf = P::try_from(u32::try_from(pixel_format).ok()?).ok()?;
+    let color = format::aspects(pf) == Some(metal2vulkan::vk::ImageAspectFlags::COLOR);
+    let bytes = match pf {
+        P::Stencil8 => 1,
+        P::Depth16Unorm => 2,
+        P::Depth32Float => 4,
+        _ if color => format::byte_format(pf)?.block()?.size,
+        _ => return None,
+    };
+    let [width, height] = format::block_extent(pf).unwrap_or([1, 1]);
+    let block = [u64::from(width.max(1)), u64::from(height.max(1))];
+    Some((u64::from(bytes), block, color))
+}
+
+/// The slices of a texture of `d`, as the Vulkan platform's runtime counts them: each face of a
+/// cube (`MTLTextureTypeCube`, `CubeArray`) one, a 3D texture's one, an array's each element.
+pub(super) fn slice_count(d: &TexDesc) -> u64 {
+    match d.texture_type {
+        5 | 6 => d.array_length.saturating_mul(6),
+        7 => 1,
+        _ => d.array_length,
     }
 }
 
@@ -163,6 +292,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
         let desc = descriptor.desc();
         let parent = self.erase();
+        let refused = self.over_refused(&desc, offset, bytes_per_row, false);
         self.make(
             Policy::Caught,
             "newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:",
@@ -172,7 +302,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
                 Arg::U64(bytes_per_row),
                 Arg::U64(bytes_per_image),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!refused).then(|| over(w, desc, parent, offset, bytes_per_row)),
         )
     }
 
@@ -185,6 +315,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
         let desc = descriptor.desc();
         let parent = self.erase();
+        let refused = self.over_refused(&desc, offset, bytes_per_row, false);
         self.make(
             Policy::On(on),
             "newTextureWithDescriptor:offset:bytesPerRow:",
@@ -193,7 +324,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
                 Arg::U64(offset),
                 Arg::U64(bytes_per_row),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!refused).then(|| over(w, desc, parent, offset, bytes_per_row)),
         )
     }
 
@@ -205,6 +336,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
         let desc = descriptor.desc();
         let parent = self.erase();
+        let refused = self.over_refused(&desc, offset, bytes_per_row, true);
         self.make(
             Policy::Caught,
             "newTiledTextureWithDescriptor:offset:bytesPerRow:",
@@ -213,7 +345,7 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
                 Arg::U64(offset),
                 Arg::U64(bytes_per_row),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!refused).then(|| over(w, desc, parent, offset, bytes_per_row)),
         )
     }
 
@@ -238,9 +370,27 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
                 Arg::Bool(plane.planar),
                 Arg::val(&plane.facts),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| Some(over(w, desc, parent, plane.offset, plane.bytes_per_row)),
         )
     }
+}
+
+/// A texture of `desc` in place over the buffer `parent`, from `offset`, rows `bytes_per_row`
+/// apart ([`TextureLies::OverBuffer`]).
+fn over(
+    w: &Arc<World>,
+    desc: TexDesc,
+    parent: AnyHandle,
+    offset: u64,
+    bytes_per_row: u64,
+) -> Fk<kind::Texture> {
+    let texture = new_texture(w, desc, Some(parent), false);
+    let lies = TextureLies::OverBuffer {
+        offset,
+        bytes_per_row,
+    };
+    texture.with_model_mut(|m: &mut TextureModel| m.lies = Some(lies));
+    texture
 }
 
 impl Texture<FakePlatform> for Fk<kind::Texture> {
@@ -323,6 +473,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         level_range: NsRange,
         slice_range: NsRange,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+        let outside = self.view_outside(level_range, slice_range);
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
         desc.texture_type = texture_type;
@@ -340,7 +491,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&level_range),
                 Arg::val(&slice_range),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 
@@ -352,6 +503,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         slice_range: NsRange,
         swizzle: Swizzle,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+        let outside = self.view_outside(level_range, slice_range);
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
         desc.texture_type = texture_type;
@@ -371,7 +523,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&slice_range),
                 Arg::val(&swizzle),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 
@@ -384,6 +536,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         swizzle: Swizzle,
         resource_index: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+        let outside = self.view_outside(levels, slices);
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
         desc.texture_type = texture_type;
@@ -404,7 +557,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&swizzle),
                 Arg::U64(resource_index),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 
@@ -416,6 +569,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         slices: NsRange,
         resource_index: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
+        let outside = self.view_outside(levels, slices);
         let mut desc = self.view_desc();
         desc.pixel_format = pixel_format;
         desc.texture_type = texture_type;
@@ -434,7 +588,7 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
                 Arg::val(&slices),
                 Arg::U64(resource_index),
             ],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| (!outside).then(|| new_texture(w, desc, Some(parent), false)),
         )
     }
 
@@ -492,6 +646,37 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
     fn width(&self) -> u64 {
         self.texture(|m| m.desc.width)
     }
+
+    /// Each live texture made as a view of this one is made a view of `onto`, each logged on
+    /// the view as [`RETARGET`] with `onto` and its resource index, in the order they were made;
+    /// a view of one of them keeps viewing it. A view made of this one later is a view of `onto`
+    /// ([`TextureModel::onto`]), and this one is retargeted once, as on the Vulkan platform. A
+    /// scripted `Nil` at any view refuses it: no view moves, `None`.
+    fn retarget_views(&self, onto: &<FakePlatform as Platform>::Texture) -> Option<u64> {
+        if self.texture(|m| m.onto.is_some()) {
+            return None;
+        }
+        let world = self.world();
+        let me = self.id();
+        let views: Vec<Fk<kind::Texture>> = (world.live(kind::Texture::CLASS).into_iter())
+            .filter_map(|id| world.find(id)?.cast::<kind::Texture>())
+            .filter(|view| view.texture(|m| m.parent.as_ref().map(|p| p.id())) == Some(me))
+            .collect();
+        let mut refused = false;
+        for view in &views {
+            let index = view.resource_index_value();
+            let step = view.call(RETARGET, vec![Arg::obj(onto), Arg::U64(index)]);
+            refused |= matches!(step, Step::Nil);
+        }
+        if refused {
+            return None;
+        }
+        for view in &views {
+            view.with_model_mut(|m: &mut TextureModel| m.parent = Some(onto.erase()));
+        }
+        self.with_model_mut(|m: &mut TextureModel| m.onto = Some(onto.id()));
+        Some(crate::core::num::ToU64::to_u64(views.len()))
+    }
 }
 
 impl Heap<FakePlatform> for Fk<kind::Heap> {
@@ -509,17 +694,24 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
             Model::Heap(m) => (m.mem.as_ref().map(|r| r.addr()), m.gpu_address, m.size),
             _ => (None, 0, 0),
         };
+        // Placed as the Vulkan platform places one (its `misplaced`): in a placement heap, of
+        // the heap's modes, at a multiple of 256 bytes; else nil.
+        let misplaced = self.heap(|m| {
+            m.heap_type != HEAP_TYPE_PLACEMENT
+                || (options ^ m.options) & HEAP_MODES != 0
+                || !offset.is_multiple_of(HEAP_BUFFER_ALIGNMENT)
+        });
         let heap = self.erase();
         self.make(
             Policy::Caught,
             "newBufferWithLength:options:offset:",
             vec![Arg::U64(length), Arg::U64(options), Arg::U64(offset)],
             |w| {
-                let fits = offset.checked_add(length).is_some_and(|e| e <= size);
-                let contents = match base {
-                    Some(b) if fits => b.wrapping_add(offset),
-                    _ => HostPtr::NULL,
-                };
+                // A buffer past the heap's end is refused, nil, as the Vulkan platform refuses it.
+                if misplaced || offset.checked_add(length).is_none_or(|end| end > size) {
+                    return None;
+                }
+                let contents = base.map_or(HostPtr::NULL, |b| b.wrapping_add(offset));
                 let b = new_buffer(
                     w,
                     length,
@@ -542,11 +734,34 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Texture>> {
         let desc = descriptor.desc();
         let parent = self.erase();
+        // Placed as the Vulkan platform places one (metal2vulkan-runtime's `HeapTexturePlace`,
+        // the platform's `misplaced`): in a placement heap, of the heap's modes where the
+        // descriptor sets its options, inside the heap, at a multiple of its alignment, all its
+        // bytes before the heap's end, by the fake's size and alignment
+        // (`heapTextureSizeAndAlignWithDescriptor:`); else nil.
+        let fit = super::device::heap_texture_fit(&desc);
+        let asked = descriptor.options_if_set();
+        let misplaced = self.heap(|m| {
+            let past = offset.checked_add(fit.size).is_none_or(|end| end > m.size);
+            let other_mode = asked.is_some_and(|asked| (asked ^ m.options) & HEAP_MODES != 0);
+            m.heap_type != HEAP_TYPE_PLACEMENT
+                || other_mode
+                || offset >= m.size
+                || past
+                || !offset.is_multiple_of(fit.align)
+        });
         self.make(
             Policy::Caught,
             "newTextureWithDescriptor:offset:",
             vec![Arg::obj(descriptor), Arg::U64(offset)],
-            |w| Some(new_texture(w, desc, Some(parent), false)),
+            |w| {
+                (!misplaced).then(|| {
+                    let texture = new_texture(w, desc, Some(parent), false);
+                    let lies = TextureLies::InHeap { offset };
+                    texture.with_model_mut(|m: &mut TextureModel| m.lies = Some(lies));
+                    texture
+                })
+            },
         )
     }
 
@@ -592,6 +807,15 @@ impl DepthStencilState for Fk<kind::DepthStencilState> {
     }
 }
 
+/// Whether rt refuses a visible function table of `function_count` entries, by its length rule:
+/// the table's words, its header and then four bytes an entry, pass `MAX_BUFFER_LENGTH`
+/// (`Refusal::BufferTooLong`).
+pub(super) fn rt_refuses_function_table(function_count: u64) -> bool {
+    metal2vulkan::bind::function_table_entry_offset(0)
+        .saturating_add(function_count.saturating_mul(4))
+        > metal2vulkan_runtime::MAX_BUFFER_LENGTH
+}
+
 impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
     fn gpu_resource_id(&self) -> u64 {
         self.gpu_resource_id_value()
@@ -610,20 +834,26 @@ impl ComputePipeline<FakePlatform> for Fk<kind::ComputePipeline> {
         )
     }
 
-    /// A table of `function_count` null entries, with a fresh `gpuResourceID`.
+    /// A table of `function_count` null entries, with a fresh `gpuResourceID`; nil where rt
+    /// refuses the table (`rt_refuses_function_table`), as the Vulkan platform answers.
     fn new_visible_function_table(
         &self,
         function_count: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::VisibleFunctionTable>> {
+        let refused = rt_refuses_function_table(function_count);
         self.make(
             Policy::Caught,
             "newVisibleFunctionTableWithDescriptor:",
             vec![Arg::U64(function_count)],
             |w| {
+                if refused {
+                    return None;
+                }
                 Some(w.new_obj(Model::FunctionTable(
                     super::function_table::FunctionTableModel {
                         common: super::common(w, None),
-                        entries: vec![None; usize::try_from(function_count).unwrap_or(0)],
+                        count: function_count,
+                        set: Default::default(),
                     },
                 )))
             },

@@ -229,6 +229,65 @@ fn a_guest_that_did_not_take_multi_display_has_no_display_1_cursor() {
     assert!(told.lock().iter().all(|(display, _)| *display == 0));
 }
 
+/// A one-display window's pointer, moving the guest's tablet while a guest that reports where its
+/// hidden cursor goes hides it, asks the guest where that cursor went (`POINTER_LOOK`), as each
+/// window's pointer does on a device of several displays, and the position goes on to the tablet:
+/// without the look, the hide of a game in a VM of one display would never count as a game's
+#[test]
+fn a_one_display_window_s_pointer_asks_where_the_hidden_cursor_goes() {
+    let told: Arc<Mutex<Vec<(u16, u16)>>> = Arc::default();
+    let tablet = Arc::clone(&told);
+    let mut window = WindowConfig::default();
+    window.callbacks.pointer = Some(Arc::new(move |x, y, _width, _height, _buttons| {
+        tablet.lock().push((x, y));
+    }));
+    let config = GraphicsConfig {
+        window: Some(window),
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_POINTER_MOTION >> 32) as u32,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let places = RgfxHiddenPlaces {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_HIDDEN_PLACES,
+            size: 0,
+            seqno: 0,
+        },
+        reports: 1,
+        reserved_14: 0,
+    };
+    carried(&device, &mut guest, places.as_bytes().to_vec());
+    let hide = RgfxMoveCursor {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_MOVE_CURSOR,
+            size: 0,
+            seqno: 0,
+        },
+        display: 0,
+        x: 10,
+        y: 10,
+        visible: 0,
+    };
+    carried(&device, &mut guest, hide.as_bytes().to_vec());
+    let window = device.windows[0].weak().upgrade().unwrap();
+    window.pointer_from_beyond(20, 30, 1920, 1080, 0);
+    let look = RgfxPointerLook::read_from_bytes(&guest.event().expect("a POINTER_LOOK")).unwrap();
+    assert_eq!(
+        (look.header.r#type, look.display),
+        (RGFX_EVT_POINTER_LOOK, 0)
+    );
+    assert_eq!(
+        *told.lock(),
+        [(20, 30)],
+        "the position goes on to the tablet"
+    );
+}
+
 /// A window's pointer on a device of several displays tells a guest that took `POINTER_OVER`
 /// that the host's pointer is over the window's display: `POINTER_OVER` of that display at the
 /// event's point, with its buttons, is published, and the host's pointer callback, which moves

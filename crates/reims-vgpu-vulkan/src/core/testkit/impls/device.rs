@@ -217,17 +217,11 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         desc: &<FakePlatform as Platform>::TextureDescriptor,
     ) -> RaiseResult<SizeAndAlign> {
         let t = desc.desc();
-        let bytes = [t.height, t.depth, t.array_length, t.sample_count, 4]
-            .iter()
-            .fold(t.width, |a, b| a.wrapping_mul(*b));
         self.thr(
             Policy::Caught,
             "heapTextureSizeAndAlignWithDescriptor:",
             vec![Arg::obj(desc)],
-            || SizeAndAlign {
-                size: num::align_up_wrapping(bytes, 0x4000),
-                align: 0x4000,
-            },
+            || heap_texture_fit(&t),
         )
     }
 
@@ -513,6 +507,19 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// Unlogged: resumes the world's stage fills.
     fn reset_ends(&self) {
         self.world().stages().fills().resume();
+    }
+
+    /// Unlogged, as the world answers it: [`World::settle`], which waits only where a test holds
+    /// settles ([`World::hold_settles`]).
+    ///
+    /// [`World::settle`]: crate::core::testkit::objects::World::settle
+    /// [`World::hold_settles`]: crate::core::testkit::objects::World::hold_settles
+    fn settle(
+        &self,
+        bounds: crate::core::platform::device::SettleBounds,
+        waiting: &mut dyn FnMut(usize),
+    ) -> Result<crate::core::platform::device::Settled, String> {
+        self.world().settle(bounds, waiting)
     }
 
     /// Unlogged, as the world answers it: [`World::answer_surface_pages`].
@@ -819,7 +826,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// them ([`fold_options`]): memory of its own for a shared or managed heap.
     fn new_heap(&self, desc: &HeapDesc) -> RaiseResult<HeapMade<FakePlatform>> {
         let opts = fold_options(&desc.options);
-        let (size, pinned) = (desc.size, desc.pinned_gpu_address);
+        let (size, pinned, heap_type) = (desc.size, desc.pinned_gpu_address, desc.heap_type);
         let heap = self.make(
             Policy::Caught,
             "newHeapWithDescriptor:",
@@ -833,6 +840,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
                 };
                 Some(w.new_obj::<kind::Heap>(Model::Heap(HeapModel {
                     size,
+                    heap_type,
                     options: opts,
                     gpu_address: (w.kept_pin(pinned)).unwrap_or_else(|| w.alloc_gpu_va(size)),
                     mem,
@@ -857,7 +865,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         deallocator: Option<NoCopyDeallocator>,
     ) -> RaiseResult<HeapMade<FakePlatform>> {
         let opts = fold_options(&desc.options);
-        let (size, pinned) = (desc.size, desc.pinned_gpu_address);
+        let (size, pinned, heap_type) = (desc.size, desc.pinned_gpu_address, desc.heap_type);
         let heap = self.make(
             Policy::Caught,
             "newHeapWithDescriptor:",
@@ -869,6 +877,7 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
             |w| {
                 Some(w.new_obj::<kind::Heap>(Model::Heap(HeapModel {
                     size,
+                    heap_type,
                     options: opts,
                     gpu_address: (w.kept_pin(pinned)).unwrap_or_else(|| w.alloc_gpu_va(size)),
                     mem: None,
@@ -918,17 +927,21 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         )
     }
 
-    /// The value's resource index is the ICB's forced index.
+    /// The value's resource index is the ICB's forced index. Nil where the Vulkan platform
+    /// refuses the buffer ([`super::icb::the_platform_refuses`]), unless the script answers a
+    /// value for it.
     fn new_indirect_command_buffer(
         &self,
         desc: &IcbDesc,
         max_count: u64,
         options: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::Icb>> {
-        self.make(
+        let refused = super::icb::the_platform_refuses(desc, max_count);
+        self.make_unless_refused(
             Policy::Caught,
             "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:",
             vec![Arg::val(desc), Arg::U64(max_count), Arg::U64(options)],
+            refused,
             |w| {
                 Some(w.new_obj::<kind::Icb>(Model::Icb(IcbModel {
                     common: common(w, Some((Space::ICB, desc.resource_index))),
@@ -1176,6 +1189,19 @@ pub const FAKE_OWN_MEMORY: u64 = 0xcf5c_2c000;
 /// The fake device's memory heaps, summed ([`GpuDevice::memory_heaps_total`]): 24 GiB less
 /// 1 MiB, off the pool's 2 MiB granule, so the pool's range is seen rounded up.
 pub const FAKE_MEMORY_HEAPS: u64 = (24 << 30) - (1 << 20);
+
+/// The fake's size and alignment of a texture of `t` placed in a heap
+/// (`heapTextureSizeAndAlignWithDescriptor:`): 4 bytes a texel of each sample, slice and plane
+/// of its depth, in blocks of 16 KiB, at a 16 KiB alignment.
+pub(super) fn heap_texture_fit(t: &super::super::objects::TexDesc) -> SizeAndAlign {
+    let bytes = [t.height, t.depth, t.array_length, t.sample_count, 4]
+        .iter()
+        .fold(t.width, |a, b| a.wrapping_mul(*b));
+    SizeAndAlign {
+        size: num::align_up_wrapping(bytes, 0x4000),
+        align: 0x4000,
+    }
+}
 
 /// The fake device's alignment of a linear BGRA8 image's rows ([`GpuDevice::linear_row_alignment`]):
 /// 256 bytes, as the Vulkan platform's runtime answers on Mesa's RADV, apart from Metal's 16.

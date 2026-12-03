@@ -151,15 +151,22 @@ impl CommitMark {
 }
 
 /// The device's resets, which end every wait so none holds a reset up, as the reset waits for the
-/// work begun before it ([`super::Decoders::resetting`]): even while none is under way, odd while
-/// one is.
+/// work begun before it ([`super::Decoders::resetting`]): a count, even while none is under way,
+/// odd while one or more are. They nest: the control thread's reset and the host's settle
+/// (`GraphicsControl::settle_for_reset`) each begin and end one, in either order or at once, and
+/// the count moves at the first begin and at the last end.
 #[derive(Default)]
-pub(crate) struct Cancel(AtomicU64);
+pub(crate) struct Cancel {
+    /// The count.
+    count: AtomicU64,
+    /// The resets under way.
+    under_way: Mutex<u32>,
+}
 
 impl Cancel {
     /// The count's value now.
     pub(crate) fn now(&self) -> u64 {
-        self.0.load(Ordering::SeqCst)
+        self.count.load(Ordering::SeqCst)
     }
 
     /// Whether a reset is under way, or came, since the count read `begun` ([`Self::now`]): a wait
@@ -168,14 +175,27 @@ impl Cancel {
         !begun.is_multiple_of(2) || self.now() != begun
     }
 
-    /// A reset is under way: every wait ends, and none waits until it is done.
+    /// A reset is under way: every wait ends, and none waits until it and every other under way
+    /// are done.
     pub(crate) fn begin(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        let mut under_way = self.under_way.lock();
+        if *under_way == 0 {
+            self.count.fetch_add(1, Ordering::SeqCst);
+        }
+        *under_way += 1;
     }
 
-    /// The reset is done: waits wait again.
+    /// A reset begun ([`Self::begin`]) is done: once none is under way, waits wait again.
     pub(crate) fn end(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        let mut under_way = self.under_way.lock();
+        debug_assert!(*under_way > 0, "a reset's end with none under way");
+        if *under_way == 0 {
+            return;
+        }
+        *under_way -= 1;
+        if *under_way == 0 {
+            self.count.fetch_add(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -776,5 +796,31 @@ mod tests {
         r.dec.shared.surface_order.lock().marks(A).commit.begin(5);
         assert!(answer());
         assert_eq!(r.state(A2), (3, 0));
+    }
+
+    /// Two resets under way at once, the control thread's and the host's settle
+    /// (`GraphicsControl::settle_for_reset`), in either order: a wait begun before either ends at
+    /// the first's begin, one begun while either is under way ends at once, the second's begin
+    /// and the first's end among them, and waits wait again only once both have ended
+    #[test]
+    fn overlapping_resets_cut_waits_short_until_the_last_ends() {
+        let cancel = super::Cancel::default();
+        let before = cancel.now();
+        assert!(!cancel.cut_since(before));
+        cancel.begin();
+        assert!(cancel.cut_since(before));
+        cancel.begin();
+        assert!(
+            cancel.cut_since(cancel.now()),
+            "the second reset's begin let waits wait"
+        );
+        cancel.end();
+        assert!(
+            cancel.cut_since(cancel.now()),
+            "a reset's end let waits wait with another under way"
+        );
+        cancel.end();
+        assert!(!cancel.cut_since(cancel.now()), "waits stayed cut short");
+        assert!(cancel.cut_since(before));
     }
 }

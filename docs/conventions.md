@@ -43,7 +43,16 @@ repeats the ones code cites.
     `replaceRegion:`), with no page logs. An app's no-copy memory, which no
     block maps, is rt's import of its pages, by their pointer or as a
     dma-buf of their files, and only where rt takes neither a copy synced
-    at the commits that use it (`rt_platform::copied`). One VkDevice per
+    at the commits that use it (`rt_platform::copied`). One exception: where
+    the host says its hypervisor takes no cacheable mapping of the GPU's own
+    memory as guest memory (QEMU under Linux's KVM on arm64 without
+    `KVM_CAP_ARM_CACHEABLE_PFNMAP_SUPPORTED`; the C API's
+    `pool_host_memory`), the pool's blocks are memfds of the library's
+    own that rt imports as dma-bufs (`pool::HostMemoryBlocks`), rt's existing
+    import with no new form of its own; the guest's Private blocks stay rt's.
+    Its known gap: it is built and unit-tested here, and run only by its
+    contributor, on an M1 Pro under Fedora Asahi Remix; no lab host is of
+    that kind, and its speed is not measured by us. One VkDevice per
     process serves everything, the window's presents included, and no path
     shares objects across devices. The guest's processes are therefore not
     isolated from each other on the device: every byte on it is
@@ -197,11 +206,24 @@ repeats the ones code cites.
     planes from a host surface of another layout: VA-API's packed 4:2:2 and
     4:4:4 samples of HEVC's range extensions, and NVDEC's three 4:4:4
     planes where the GPU's gather does not take them; one CPU pass a
-    picture that a Mac does not make) and its
+    picture that a Mac does not make), its VideoToolbox video's on a Mac
+    host (`video-vt-pictures-gpu-copied`, a picture the GPU copied into
+    the guest's lent surface from VideoToolbox's IOSurface, and
+    `video-vt-gpu-copied-kib`, the KiB of its planes' rows: one GPU pass a
+    picture that a Mac does not make, docs/video/bugs.md D29; and
+    `video-vt-pictures-cpu-copied`, a picture the CPU copied there instead,
+    the GPU's copy not taken: the fallback, a degradation) and its
     decodes' (`video-landing-failure-carried`, a picture whose copy or
     draw into its output's caches failed after its command buffer
     completed at its decode, the session's next decode failing in its
-    stead), the rt
+    stead; and each picture a decode handed the guest, by its class:
+    `video-pictures-handed-landed`, one that landed in its output,
+    `video-pictures-handed-failed`, one that failed to land or whose
+    decode was refused at its take, and `video-pictures-handed-undecoded`,
+    one that no decode ran for), its VA-API encodes'
+    (`video-encode-quality-level-adjusted`, a session whose driver refused
+    the quality level asked and coded at the nearest it takes, or at its
+    own: one a session), the rt
     platform's on Windows (`rt-d3d11-surfaces`, the surfaces over Direct3D
     11 textures it made, and `rt-refused-d3d11-surface`, those it refused),
     and the contexts' Private
@@ -226,8 +248,32 @@ repeats the ones code cites.
     `os/linux/heap_trim.rs`), the display's
     (`display-view-refused`, a draw of the display that kept the window's
     last frame, or a read of it that answered black, because the platform
-    refused the display's view of the texture it shows: `graphics/sink.rs`,
-    "The display's view"), and the guest's slow answers'
+    refused the display's view of the texture it shows, or the texture over
+    the scanout's pixels a draw that scales the scanout samples:
+    `graphics/sink.rs`, "The display's view" and "Sizes"; `display-table-refused`,
+    a colour's table whose draw the platform refused, kept for its colour,
+    read and drawable format, whose draws took the colour's pass: "The
+    colour as a table"; `display-frame-refused`, a frame of the window the
+    platform refused a pass or a command of, not presented, the window
+    keeping its last complete frame: "A refused encode"), the surfaces' device
+    caches' (`surface-copy-refused`, a copy of the host's own between a cache,
+    its shapes, its wide home and its pages that the platform refused a
+    command or the encoder of, counted at each refusal and made again only at
+    the guest's next use, download or release: what it was to move is left as
+    not copied, so a `SURFACE_DOWNLOAD` whose copy into the pages was refused,
+    or given no command buffer, or whose cache's buffer was refused its
+    memory, is answered failed (`RGFX_STATUS_REFUSED`) where the pages lack a
+    write of the cache's, where it was answered done over the pages' older
+    bytes before, and a fill, or a copy into a shape
+    or a wide home, refused for a command buffer, or a fill there given no
+    command buffer, fails it with Metal's
+    `MTLCommandBufferErrorInternal`, where a cache's refused memory fails it
+    with `MTLCommandBufferErrorOutOfMemory`; `surface-fence-refused`, a
+    writers' fence update at a guest encoder's end that the platform
+    refused, which the host's copies of the encoder's writes wait for, so
+    its command buffer fails with the internal error:
+    `graphics/decode/surface_cache.rs`, "Refused copies"), and the guest's
+    slow answers'
     (`slow-answer-over-make`, a ring-0 answer that went on its ring a frame,
     16.7 ms, or more after the device read its command, during which a make
     of rt's pool ran, and `slow-answer-over-make-max-ns` the longest;
@@ -245,7 +291,37 @@ repeats the ones code cites.
     read from its last such line. `reims-vgpu INFO reims_vgpu_vulkan::core::logging: lines
     repeated since the last count: <n> more of <file>:<line>[ [<kind>]]
     (<target>: <the first line's message>); …` is how many lines of each
-    kind the logger wrote at debug since its last such line.
+    kind the logger wrote at debug since its last such line. Besides, every
+    minute where the counts changed since the library last wrote them
+    (`answer::COUNTS_REWRITE`, on a thread the process's first device
+    starts), the counts line alone is written again, so a process killed or
+    crashed, which writes nothing at its end, leaves counts at most a minute
+    old in its log.
+  - **The pacing line.** At a host's ask for the counts, after them, the
+    library writes its build, `reims-vgpu: build <commit> on metal2vulkan
+    <commit>`, and, where the ask before it was 2 to 60 s earlier
+    (`reims-ctl report` asks twice, 10 s apart), one line over the span
+    between the two asks (`reims_vgpu_vulkan::pacing`, whose doc says what
+    each field counts and how each OS's thread times are read):
+    `reims-vgpu: pacing over 10.0 s: presents 59.9/s, interval p50 16.7 ms
+    p99 17.9 ms; gpu per frame p50 4.1 ms p99 9.8 ms, busy 24%; cpu vcpu
+    112% (4 threads, busiest 98%), ours 79% (decoder 40% busiest 30%,
+    completion 12%, window 8%, video 0%, m2v-submit 10%, graphics-compile
+    9%), rest 20%`. Presents are each display's shows; the GPU's time is
+    the command buffers' own GPU timestamps, merged where they overlap, per
+    frame and as a share of the span; CPU is a percent of one core, of
+    QEMU's vCPU threads, of ours by role (and our other threads by name),
+    and of the rest of the process. Read it for a slow app, taken while it
+    lags, beside the guest's own `top -o cpu -l 2` (its second sample),
+    which names the guest's processes that use the vCPUs:
+    - **guest-CPU-bound**: the vCPU threads are pinned (one near 100% for
+      a single-threaded app), while the GPU's time and our threads are low;
+    - **GPU-side**: the GPU's time per frame fills the present interval,
+      and `busy` nears 100%;
+    - **ours on the CPU**: one of our threads is pinned, a role's busiest
+      near 100%.
+
+    A diagnostic, like the counts: nothing decides on it.
   - No line at info or above fires per present, frame, draw, command
     buffer, ring message, interrupt or other per-event path: such a line is
     debug or trace, under a target of its own where a tool counts it

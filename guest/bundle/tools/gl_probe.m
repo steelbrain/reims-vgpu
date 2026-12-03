@@ -345,8 +345,8 @@ static void print_cf(const char *key, CFTypeRef v) {
 	printf("    %s: %s\n", key, d.UTF8String);
 }
 
-// What the GL renderer asks of its Metal device as it makes its own device (read from the
-// renderer: its features follow these answers): the vendor, and each support query, answered
+// What the GL renderer asks of its Metal device as it makes its own device (its features
+// follow these answers): the vendor, and each support query, answered
 // through the runtime so a device that lacks one says so.
 static void print_renderer_queries(id<MTLDevice> d) {
 	id obj = (id)d;

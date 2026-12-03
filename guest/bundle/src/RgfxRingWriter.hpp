@@ -299,12 +299,14 @@ public:
 	/// tryPost(), waiting while the ring has no room: the doorbell rung, so a host that went
 	/// idle takes the ring again, then a sleep of 20 µs doubling to 1 ms between looks, and
 	/// `whileWaiting` (when set) called before each, as the host consumes on its own thread.
-	/// With room events (setRoomEvents), a post that finds no room stores 1 in the ring's
+	/// With room records (setRoomEvents), a post that finds no room stores 1 in the ring's
 	/// producer_waiting, fences and looks once more, then waits for the host's room record
 	/// instead of the sleep: up to 20 ms where no `whileWaiting` is given (a completion thread
 	/// takes the record), else up to the sleep's step, as `whileWaiting` may be what takes it.
-	/// False, writing nothing, only for a message that does not fit(), or where tryPost set
-	/// `via->refused`. `stampAt` and `via` as tryPost's: the stamp is the post's that finds room.
+	/// False, writing nothing, only for a message that does not fit(), where tryPost set
+	/// `via->refused`, or once the room events are stopped (the device's stop: the wait ends
+	/// there, and a post after it looks at no ring word). `stampAt` and `via` as tryPost's: the
+	/// stamp is the post's that finds room.
 	bool post(uint32_t type, const void *message, uint32_t size, uint64_t *out_seqno,
 	          const std::function<void()> &whileWaiting = {},
 	          const std::function<void(uint64_t)> &beforePublish = {}, bool answered = false,
@@ -313,13 +315,17 @@ public:
 	/// The byte ring's size.
 	uint32_t dataSize() const { return m_dataSize; }
 
-	/// The ring's room records, where the device's word holds RGFX_FEATURE_SUBMIT_ROOM: set once,
-	/// before the first post (the queue's reader hands them over). A forwarding writer takes
-	/// none.
-	void setRoomEvents(std::shared_ptr<RgfxRingRoomEvents> room)
+	/// The ring's room events, which the queue's reader hands over and stops at the device's
+	/// stop: set once, before the first post. `records` where the device's word holds
+	/// RGFX_FEATURE_SUBMIT_ROOM, so the host posts its room records there; without them a post
+	/// sleeps between looks, and the events only end its wait at the stop. A forwarding writer
+	/// takes none.
+	void setRoomEvents(std::shared_ptr<RgfxRingRoomEvents> room, bool records = true)
 	{
-		if (m_header != nullptr)
+		if (m_header != nullptr) {
 			m_room = std::move(room);
+			m_roomRecords = records;
+		}
 	}
 
 	/// Where the device's word holds RGFX_FEATURE_DOORBELL_ASKS: a post that rings for a command
@@ -356,6 +362,7 @@ private:
 	std::shared_ptr<RgfxRingLater> m_later;
 
 	std::shared_ptr<RgfxRingRoomEvents> m_room; // setRoomEvents'
+	bool m_roomRecords = false;                 // setRoomEvents': the host posts room records
 	// The posts' sleeps for room, under m_sleepsLock, logged at the first, at most every second
 	// after it (post), and once more as the writer goes where sleeps came since the last line.
 	std::mutex m_sleepsLock;

@@ -17,21 +17,25 @@ use crate::nvidia::nvdec::{ChromaFormat, NvdecCodec, decode_capabilities};
 use crate::vaapi::gated::GatedRuntime;
 
 /// The largest and smallest frames NVDEC decodes of AV1 at 8 bits, as its capability query lists
-/// them.
-fn limits(gpu: &Gpu) -> Av1Limits {
+/// them, or `None`, said on stderr, where it lists no AV1 decode (Turing and older): the tests
+/// below then check nothing and pass.
+fn limits(gpu: &Gpu) -> Option<Av1Limits> {
     let caps = decode_capabilities(gpu, NvdecCodec::Av1, ChromaFormat::Yuv420, 8)
         .expect("NVDEC's AV1 capabilities");
-    assert!(caps.supported, "NVDEC decodes no AV1 here");
+    if !caps.supported {
+        eprintln!("NVDEC decodes no AV1 on this GPU: nothing to check");
+        return None;
+    }
     eprintln!(
         "AV1 from {}x{} up to {}x{}",
         caps.min_width, caps.min_height, caps.max_width, caps.max_height
     );
-    Av1Limits {
+    Some(Av1Limits {
         max_width: caps.max_width,
         max_height: caps.max_height,
         min_width: caps.min_width,
         min_height: caps.min_height,
-    }
+    })
 }
 
 /// `picture` read back: each plane's rows, cropped, with no padding, as `framemd5` hashes them.
@@ -108,10 +112,12 @@ fn refusal(gpu: &Arc<Gpu>, stream: &Stream, limits: Av1Limits) -> Option<String>
 /// that is not its reference fails the test, whatever the driver. A stream of a size outside
 /// NVDEC's caps is refused at its sequence header.
 #[test]
-#[ignore = "needs an NVIDIA GPU that decodes AV1: run on the NVIDIA host"]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn our_av1_streams_decode_to_their_reference_frames() {
     let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
-    let limits = limits(&gpu);
+    let Some(limits) = limits(&gpu) else {
+        return;
+    };
     let mut wrong = Vec::new();
     for stream in card_streams() {
         let (width, height) = stream.size;
@@ -151,10 +157,12 @@ fn our_av1_streams_decode_to_their_reference_frames() {
 /// grain made half as strong, put on luma alone, or made strong where it is weak, each frame of
 /// it refused.
 #[test]
-#[ignore = "needs an NVIDIA GPU that decodes AV1: run on the NVIDIA host"]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn grain_of_other_parameters_is_refused_by_the_grain_check() {
     let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
-    let limits = limits(&gpu);
+    let Some(limits) = limits(&gpu) else {
+        return;
+    };
     let stream = STREAMS
         .iter()
         .find(|s| s.grain.is_some())
@@ -172,11 +180,13 @@ fn grain_of_other_parameters_is_refused_by_the_grain_check() {
 /// 4:4:4 (High) and 12-bit (Professional) streams are refused at their sequence header, before
 /// NVDEC sees a frame, as unsupported rather than a picture's error.
 #[test]
-#[ignore = "needs an NVIDIA GPU that decodes AV1: run on the NVIDIA host"]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn av1_profiles_other_than_main_are_refused() {
     let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
     let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
-    let limits = limits(&gpu);
+    let Some(limits) = limits(&gpu) else {
+        return;
+    };
     for name in ["aom-444", "aom-main12"] {
         let stream = STREAMS.iter().find(|s| s.name == name).expect("the stream");
         let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::Av1(limits), &runtime);

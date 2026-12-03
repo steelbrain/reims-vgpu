@@ -14,8 +14,8 @@
  * configuration and no CRC answers.
  *
  * None of the class's methods a subclass overrides is forwarded to the class: what the class
- * implements there is for no display at all, on every arm64 release from 13 to 27.2.1 (read from
- * each release's IOMobileGraphicsFamily). Its start_hardware answers false, which fails its start
+ * implements there is for no display at all, on every arm64 release from 13 to 27.2.1, in each
+ * release's IOMobileGraphicsFamily. Its start_hardware answers false, which fails its start
  * ("start_hardware failed"); its stop_hardware_gated and swap_begin_gated do nothing; its
  * verify_swap answers false, which fails every swap ("verify_swap failed for swap id"); and its
  * swap_layer_map, surface_layer_map and surface_layer_unmap map a layer's surface for the display
@@ -130,8 +130,8 @@ extern "C" RgfxIOMFBWord rgfxLegacySetParameter(IOMobileFramebufferLegacy *self,
 // The class's hot-plug notice: records the display's state (1 plugged in, 0 not) where the
 // class's get_digital_out_state_gated answers it, and sends it to each of the class's hot-plug
 // clients, both in the class's gate. The paravirtual display calls it, as its own class's, once
-// it has published a display's attributes (1) and as it removes them (0) (read from 26.6.2's and
-// 27.0.1's AppleParavirtGPU and IOMobileGraphicsFamily): called directly, under the name every
+// it has published a display's attributes (1) and as it removes them (0) (on 26.6.2 and
+// 27.0.1): called directly, under the name every
 // release from 14 to 27.0.1 exports.
 extern "C" void rgfxLegacyHotPlugNotify(IOMobileFramebufferLegacy *self, uint64_t state)
     __asm__("__ZN25IOMobileFramebufferLegacy14hotPlug_notifyEy");
@@ -313,8 +313,8 @@ void ReimsGraphics::freeMobileChanges()
 
 // MARK: - The services' registration
 
-// The class's start registers the service as it ends (read from macOS 27.0.1's
-// IOMobileGraphicsFamily: IOMobileFramebufferLegacy::start's last call, virtual). Where display 0's
+// The class's start registers the service as it ends (macOS 27.0.1:
+// IOMobileFramebufferLegacy::start's last call, a virtual one). Where display 0's
 // start holds the displays' registrations (RgfxRegisterHold.hpp), it is recorded instead, and
 // display 0's start registers it with the others (releaseRegistrations).
 void ReimsGraphics::registerService(IOOptionBits options)
@@ -466,7 +466,7 @@ void ReimsGraphics::waitRegistrations(UInt32 display)
 }
 
 // The keys IOMobileFramebuffer.framework reads of each service it takes, before it asks for the
-// next (read from macOS 27.0.1's iomfb_match_callback): "dfr", "AppleTV" and "external". Only a read
+// next (macOS 27.0.1): "dfr", "AppleTV" and "external". Only a read
 // of one of these waits: a matching dictionary names none of them, so no process's matching, which
 // reads properties with the registry's notification lock held, waits on the services' own.
 static bool rgfxFrameworkKey(const char *key)
@@ -476,7 +476,7 @@ static bool rgfxFrameworkKey(const char *key)
 
 // A process reads a service's property through io_registry_entry_get_property_bin_buf, which asks
 // the service for the key by its C string, copyProperty(const char *), before any other overload
-// (read from macOS 14.6.1's and 27.0.1's kernels); IORegistryEntry's C-string overload reads its
+// (macOS 14.6.1 and 27.0.1); IORegistryEntry's C-string overload reads its
 // table itself, not through the OSSymbol one, so this is the overload that waits.
 OSObject *ReimsGraphics::copyProperty(const char *aKey) const
 {
@@ -539,8 +539,8 @@ void putDictionary(OSDictionary *dict, const char *key, OSDictionary *value)
 }
 
 // A colour's point as DisplayAttributes gives it: X and Y in 16.16 fixed point, and a Gamma of 1.0
-// in 16.16, as Apple's paravirtual display gives its own (read from macOS 27.0.1's
-// AppleParavirtGPU, createColorPointDict).
+// in 16.16, as Apple's paravirtual display gives its own (AppleParavirtGPU, macOS
+// 27.0.1).
 OSDictionary *colorPoint(RgfxDisplayChromaticity c)
 {
 	OSDictionary *dict = OSDictionary::withCapacity(3);
@@ -562,7 +562,7 @@ constexpr char kDisplayNodeType[] = "display-subsystem";
 // as IOMobileFramebuffer.framework counts displays (iomfb_populate_all_display_infos), and it
 // counts the children of IODeviceTree:/arm-io whose device_type is "display-subsystem" or
 // "ext-display-subsystem", and the DisplayPortCount of an AppleParavirtGPU where a child's
-// compatible names Apple's paravirtual GPU (read from macOS 14.6.1's and 27.0.1's framework). A
+// compatible names Apple's paravirtual GPU (macOS 14.6.1 and 27.0.1). A
 // VM's device tree has no such child for this device: the framework counted no display, and
 // WindowServer ran headless ("FB Count = 0").
 //
@@ -644,11 +644,11 @@ void ReimsGraphics::detachMobileNode()
 }
 
 // The framebuffer's properties a process reads of the display, as Apple's paravirtual display
-// publishes its own (read from macOS 27.0.1's AppleParavirtGPU, AppleParavirtDisplay's
-// createDisplayAttributes), with the values the x86-64 framebuffer's EDID gives
+// publishes its own (AppleParavirtGPU's AppleParavirtDisplay, macOS
+// 27.0.1), with the values the x86-64 framebuffer's EDID gives
 // (RgfxDisplayIdentity.hpp):
-// - external: true, as the paravirtual display publishes it of every display (read from 14.6.1's,
-//   15.6.1's, 26.6.2's and 27.0.1's AppleParavirtGPU), which IOMobileFramebuffer.framework then
+// - external: true, as the paravirtual display publishes it of every display (on 14.6.1,
+//   15.6.1, 26.6.2 and 27.0.1), which IOMobileFramebuffer.framework then
 //   names external-N. WindowServer asks for the hot-plug notices of an external display, and of an
 //   internal one only on 27.0.1, where the machine is virtual (14.6.1's, 15.6.1's, 26.6.2's and
 //   27.0.1's QuartzCore, AccelServer's constructor): so a change of the device's modes reaches
@@ -828,8 +828,8 @@ void ReimsGraphics::publishMobileModes()
 // A change of the device's modes for the display, as a resize of the host's window makes one
 // (the device's DISPLAY_CHANGED, whose refresh parseDisplays takes): the display publishes its
 // attributes and modes again and tells the processes, as the paravirtual display takes its host's
-// change of a display (its handleHostInterrupt, read from 26.6.2's and 27.0.1's AppleParavirtGPU
-// and IOMobileGraphicsFamily). That removes the display's attributes and tells the class's
+// change of a display (on 26.6.2 and 27.0.1).
+// That removes the display's attributes and tells the class's
 // hot-plug clients it is unplugged (hotPlug_notify 0) where it told them it was plugged in, makes
 // them again from its host's modes and tells them it is plugged in (hotPlug_notify 1), and on 27.0.1
 // sends its own clients kIOMessageServicePropertyChange. The display here does the same, in that
@@ -1442,8 +1442,8 @@ RgfxIOMFBWord ReimsGraphics::surface_layer_unmap(IOMFB::AP::DisplayedData *data,
 // process, so the class's own faulted (macOS 26.6.2 and 27.0.1, from photolibraryd). The others
 // do not fault: the thread find_swap_function_gated starts hands the provider to
 // AppleARMFunction::withProvider, which answers none for a NULL provider, and allocate_carveout
-// reads it only under a flag the family never sets (read from the IOMobileGraphicsFamily of
-// macOS 14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.2.1; tests/legacy_overrides_test.cpp). The display's
+// reads it only under a flag the family never sets (on macOS 14.6.1, 15.6.1, 26.6.2, 27.0.1
+// and 27.2.1; tests/legacy_overrides_test.cpp). The display's
 // dot pitch is its pixels per inch, as the paravirtual display answers from its own size.
 RgfxIOMFBWord ReimsGraphics::get_dot_pitch(uint32_t *pitch)
 {
@@ -1460,8 +1460,8 @@ RgfxIOMFBWord ReimsGraphics::get_dot_pitch(uint32_t *pitch)
 
 // The mode WindowServer picks of the timings and colour modes the display publishes
 // (publishMobileModes), by their IDs: the colour mode's, then the timing's, as
-// IOMobileFramebufferUserClient passes them from IOMobileFramebufferSetDigitalOutMode (read from
-// macOS 14.6.1's QuartzCore and IOMobileFramebuffer.framework, and 27.0.1's AppleParavirtGPU, whose
+// IOMobileFramebufferUserClient passes them from IOMobileFramebufferSetDigitalOutMode (macOS
+// 14.6.1 and 27.0.1; Apple's paravirtual GPU's
 // set_digital_out_mode looks the second up among its timings and the first among that timing's
 // colour modes). The device shows the mode, as the x86-64 framebuffer's setDisplayMode has it
 // shown; then, as the paravirtual display does, the class's own fields get the mode's size, in the

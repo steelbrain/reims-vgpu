@@ -13,6 +13,7 @@
 
 use std::ops::Range;
 
+use super::Encoded;
 use super::host_range::HostRange;
 use super::types::{ClearColor, MtlOrigin, MtlRegion, MtlSize, NsRange};
 use super::{Handle, Platform};
@@ -338,9 +339,10 @@ impl<P: Platform> BlitCmd<'_, P> {
 /// (`CommandBuffer::blit_encoder`). Core never checks that for nil, so its callers hold an
 /// `Option<P::BlitEncoder>` and send through `nil_send!`.
 pub trait BlitEncoder<P: Platform>: Handle {
-    /// Sends one [`BlitCmd`]. `on` says what a raise in a command reached both under a handler
-    /// and with none (`EndEncoding`) does; the other commands are reached one way only.
-    fn encode(&self, on: OnFault, cmd: BlitCmd<'_, P>) -> RaiseResult<()>;
+    /// Sends one [`BlitCmd`], and answers whether the platform recorded it ([`Encoded`]). `on`
+    /// says what a raise in a command reached both under a handler and with none
+    /// (`EndEncoding`) does; the other commands are reached one way only.
+    fn encode(&self, on: OnFault, cmd: BlitCmd<'_, P>) -> RaiseResult<Encoded>;
     /// No Metal counterpart: copies the guest's RAM at `runs`, host addresses in the host's
     /// mapping of the guest's RAM (the memory map's), in the bytes' order, into `destination`
     /// from `destination_offset`, ordered against the encoder's other commands as a
@@ -379,21 +381,4 @@ pub trait BlitEncoder<P: Platform>: Handle {
         source: &P::Buffer,
         runs: &[(u64, Range<u64>)],
     ) -> RaiseResult<bool>;
-    /// No Metal counterpart: hands `buffer`'s exported memory
-    /// ([`GpuDevice::new_exportable_buffer_of_length`], [`Buffer::export_memory`]) to the other
-    /// API that imported it, which reads what the encoder's commands before this call wrote into
-    /// it once the command buffer has completed and the caller waited for it: NVENC reading the
-    /// frame a blit copied into its input. Recorded after the encoder's commands before it; from
-    /// then until the device's next write of the buffer, the caller encodes no read of it. `Ok`
-    /// by default, for a platform whose devices hand such memory over with the command buffer's
-    /// completion alone (the Vulkan platform's); `Err` says why the other API may not read the
-    /// writes, and the caller then commits nothing it encoded.
-    ///
-    /// [`GpuDevice::new_exportable_buffer_of_length`]: super::device::GpuDevice::new_exportable_buffer_of_length
-    /// [`Buffer::export_memory`]: super::resource::Buffer::export_memory
-    #[cfg(unix)]
-    fn release_to_external(&self, buffer: &P::Buffer) -> Result<(), String> {
-        let _ = buffer;
-        Ok(())
-    }
 }

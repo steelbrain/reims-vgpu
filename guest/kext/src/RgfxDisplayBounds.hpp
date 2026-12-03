@@ -1,7 +1,7 @@
 // RgfxDisplayBounds: which displays' rectangles the kext tells the host in DISPLAY_BOUNDS
 // (design.md, "Multiple displays", "A drag across displays"). On x86-64 each framebuffer holds its
-// display's rectangle in WindowServer's global space as WindowServer placed it (IOFBSetBounds,
-// which IOFramebuffer::getBoundingRect reads; RgfxPointerOver.hpp), and on arm64 the kext holds
+// display's virtual desktop rectangle as WindowServer placed it (IOFBSetBounds, which
+// IOFramebuffer::getBoundingRect reads; RgfxPointerOver.hpp), and on arm64 the kext holds
 // each one a landing of its own moves of the cursor confirmed (RgfxDisplayPlaces.hpp); the host
 // carries its captured pointer past one display's edge onto the display whose rectangle meets it
 // there. Each move of the cursor, on any display, tells the host every display's rectangle that
@@ -20,6 +20,22 @@
 
 #include "RgfxPointerOver.hpp"
 #include "reims_graphics_wire.h"
+
+// The rectangle of `bounds`, getBoundingRect's answer, that WindowServer placed the display at in
+// its global space: the second. IOFramebuffer keeps two rectangles, the physical then the
+// virtual, and getBoundingRect answers a pointer to the first; IOFBSetBounds (extSetBounds)
+// writes the two it is given, or the one it is given into both; IOHIDFamily registers the
+// display with IOHIDSystem as getBoundingRect's first and the one past it, which IOHIDSystem
+// keeps as the display's desktop rectangle, where it pins and places the cursor (read from
+// Apple's published IOGraphics-530.14, -576.1, -585 and -600 IOFramebuffer.cpp, and
+// IOHIDFamily-2238.120.5 IOHIDUserClient.cpp and IOHIDSystem.cpp). Every one of those keeps the
+// two, so the second is always there to read.
+template <class Bounds>
+inline RgfxGlobalRect rgfxFramebufferDesktopBounds(const Bounds *bounds)
+{
+	const Bounds &rect = bounds[1];
+	return {rect.minx, rect.miny, rect.maxx, rect.maxy};
+}
 
 // The rectangle the host was last told of each display, by id, where it was told one.
 struct RgfxBoundsTold {

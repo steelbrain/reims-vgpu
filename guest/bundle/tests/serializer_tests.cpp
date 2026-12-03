@@ -38,6 +38,7 @@
 #include "RgfxFeatureProfile.hpp"
 #include "RgfxFilePages.hpp"
 #include "RgfxHeapRanges.hpp"
+#include "RgfxIcbSlotTable.hpp"
 #include "RgfxLibraryKey.hpp"
 #include "RgfxMemoryShadow.hpp"
 #include "RgfxObjectModel.hpp"
@@ -865,6 +866,7 @@ void test_caps()
 	info.limits[kRgfxLimitIOSurfaceReadOnlyTextureAlignmentBytes] = 32;
 	info.limits[kRgfxLimitIOSurfaceTextureAlignmentBytes] = 128;
 	info.limits[kRgfxLimitMaxViewportCount] = 16; // last by position
+	info.limits[kRgfxLimitMaxComputeThreadgroupMemory] = 32752; // rt's told limit on a 32 KiB device
 	info.flags[kRgfxFlagAreRasterOrderGroupsSupported] = 1; // first by position
 	info.flags[kRgfxFlagSupportsTileShaders] = 1;           // last by position
 	// Longer than the 32 bytes the first layout held.
@@ -931,6 +933,7 @@ void test_caps()
 	CHECK(caps.limit(kRgfxLimitIOSurfaceTextureAlignmentBytes) == 128);
 	CHECK(caps.limit(kRgfxLimitLinearTextureAlignmentBytes) == 1024);
 	CHECK(caps.limit(kRgfxLimitMaxViewportCount) == 16);
+	CHECK(caps.limit(kRgfxLimitMaxComputeThreadgroupMemory) == 32752);
 	CHECK(caps.flag(kRgfxFlagAreRasterOrderGroupsSupported));
 	CHECK(caps.flag(kRgfxFlagSupportsTileShaders));
 	CHECK(!caps.flag(kRgfxFlagSupportsImageBlocks));
@@ -1062,7 +1065,9 @@ void test_vendor_names()
 // every type of host GPU, integrated ones (the 780M, the Iris) among them (the owner's examples
 // first, then the hosts' names on Linux and Windows): each word in any case, with a mark directly
 // after it and one space; one taken out that leaves another, that one too; every other byte kept,
-// spaces too; "reims-graphics" after the prefix where nothing is left.
+// spaces too; "reims-graphics" after the prefix where nothing is left; no prefix where what is
+// left begins with the word AMD, in any case, as a whole word (an AMD host's name, not doubled),
+// and the prefix where AMD comes later or begins a longer word.
 const struct {
 	const char *host;
 	const char *metal;
@@ -1073,8 +1078,18 @@ const struct {
     {"Intel(R) Arc(tm) A770 Graphics (DG2)", "AMD - Arc(tm) A770 Graphics (DG2)"},
     {"Intel(R) Arc(TM) A770 Graphics", "AMD - Arc(TM) A770 Graphics"},
     {"NVIDIA GeForce RTX 3090", "AMD - GeForce RTX 3090"},
-    {"AMD Radeon 780M Graphics (RADV PHOENIX)", "AMD - AMD Radeon 780M Graphics (RADV PHOENIX)"},
-    {"AMD Radeon RX 7900 XTX (RADV NAVI31)", "AMD - AMD Radeon RX 7900 XTX (RADV NAVI31)"},
+    {"AMD Radeon 780M Graphics (RADV PHOENIX)", "AMD Radeon 780M Graphics (RADV PHOENIX)"},
+    {"AMD Radeon RX 7900 XTX (RADV NAVI31)", "AMD Radeon RX 7900 XTX (RADV NAVI31)"},
+    {"AMD Radeon RX 550 / 550 Series (RADV POLARIS12)", "AMD Radeon RX 550 / 550 Series (RADV POLARIS12)"},
+    {"AMD Radeon(TM) Graphics", "AMD Radeon(TM) Graphics"},
+    {"amd radeon", "amd radeon"},
+    {"AMD(R) X", "AMD(R) X"},
+    {"AMD", "AMD"},
+    {"NVIDIA AMD X", "AMD X"},
+    {"Radeon (AMD) Graphics", "AMD - Radeon (AMD) Graphics"},
+    {"AMDGPU X", "AMD - AMDGPU X"},
+    {"AMD2 X", "AMD - AMD2 X"},
+    {" AMD Radeon", "AMD -  AMD Radeon"},
     {"NVIDIA GeForce RTX 5080 Laptop GPU", "AMD - GeForce RTX 5080 Laptop GPU"},
     {"llvmpipe (LLVM 20.1.8, 256 bits)", "AMD - llvmpipe (LLVM 20.1.8, 256 bits)"},
     {"Apple M3 Max", "AMD - Apple M3 Max"},
@@ -2314,6 +2329,44 @@ void test_ring_post_waits_for_the_room_record()
 	CHECK(completion.postFromHost(&record, sizeof(record)));
 	CHECK(reader.pump() == 1);
 	CHECK(room->seen() == before + 1);
+}
+
+// The device's stop ends a post's wait for room on a full ring: the queue's reader stops its room
+// events (RgfxReplyReader::stop), and the post answers false, having written nothing; a post after
+// the stop answers false at once, ringing no doorbell. So for a ring whose host posts room records
+// (SUBMIT_ROOM) and for one whose posts sleep between looks. (The wait went on for good: no room
+// comes once the device stopped, and the ring may be gone from the process.)
+void test_ring_post_ends_at_the_stop()
+{
+	constexpr uint32_t kData = 0x1000;
+	for (bool records : {true, false}) {
+		TestRing ring(kData);
+		RgfxRingWriter writer(ring.base(), kData, 1, TestRing::doorbell, nullptr);
+		TestRing completion(kData);
+		RgfxReplyReader reader(completion.base(), kData);
+		auto room = std::make_shared<RgfxRingRoomEvents>();
+		writer.setRoomEvents(room, records);
+		reader.setRoomEvents(room);
+		uint8_t msg[256] = {};
+		while (writer.tryPost(RGFX_CMD_COMMAND_BUFFER, msg, sizeof(msg), nullptr)) {
+		}
+		const uint64_t full = ring.producer();
+		std::atomic<int> answer{-1};
+		std::thread poster([&] {
+			answer = writer.post(RGFX_CMD_COMMAND_BUFFER, msg, sizeof(msg), nullptr) ? 1 : 0;
+		});
+		std::this_thread::sleep_for(std::chrono::milliseconds(30));
+		CHECK(answer.load() == -1); // waiting for room
+		reader.stop();
+		for (int i = 0; i < 5000 && answer.load() == -1; i++)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		CHECK(answer.load() == 0);
+		poster.join();
+		CHECK(ring.producer() == full);
+		const int rung = TestRing::doorbells.load();
+		CHECK(!writer.post(RGFX_CMD_COMMAND_BUFFER, msg, sizeof(msg), nullptr));
+		CHECK(TestRing::doorbells.load() == rung && ring.producer() == full);
+	}
 }
 
 // A writer's room line counts each sleep for room, those a room record ended apart, and their
@@ -5000,9 +5053,10 @@ void test_region_pages_join_over_remapped_memory()
 	CHECK(mapped == at && bytes[0] == 0x55);
 	CHECK(region.acquirePages(bytes, 0x4000, true, join).offset == c.offset && src.asked == 2);
 	CHECK(region.pagesRejoinsRefused() == 1);
-	// The same memory at another offset: other memory for these bytes.
-	CHECK(mach_vm_map(mach_task_self(), &mapped, length - 0x1000, 0,
-	                  VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, 0x1000, false,
+	// The same memory at another offset, a page of the process in (4 KiB on x86-64, 16 KiB on
+	// arm64): other memory for these bytes.
+	CHECK(mach_vm_map(mach_task_self(), &mapped, length - vm_page_size, 0,
+	                  VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, entry, vm_page_size, false,
 	                  VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE,
 	                  VM_INHERIT_NONE) == KERN_SUCCESS);
 	RgfxRegion::Block e = region.acquirePages(bytes, 0x4000, true, join);
@@ -5633,6 +5687,234 @@ static int fair_share_case(const char *name)
 	return 2;
 }
 
+// A control route that takes nothing while `refuse` holds, as the kext where its control ring
+// stays full 5 s, and keeps each message it takes, from any thread (the writes' timer posts too).
+struct WriteRoute {
+	std::mutex lock;
+	bool refuse = false;
+	uint64_t seqno = 0;
+	std::vector<std::vector<uint8_t>> taken;
+
+	static bool forward(void *context, const void *message, uint32_t size, uint64_t *out_seqno,
+	                    uint32_t *out_status)
+	{
+		WriteRoute *r = static_cast<WriteRoute *>(context);
+		std::lock_guard<std::mutex> hold(r->lock);
+		if (out_status)
+			*out_status = kRgfxNoAnswer;
+		if (r->refuse)
+			return false;
+		const uint8_t *b = static_cast<const uint8_t *>(message);
+		r->taken.emplace_back(b, b + size);
+		*out_seqno = ++r->seqno;
+		return true;
+	}
+	void setRefuse(bool refuse_)
+	{
+		std::lock_guard<std::mutex> hold(lock);
+		refuse = refuse_;
+	}
+	std::vector<std::vector<uint8_t>> takenNow()
+	{
+		std::lock_guard<std::mutex> hold(lock);
+		return taken;
+	}
+	static uint32_t typeOf(const std::vector<uint8_t> &m)
+	{
+		RgfxMsgHeader h = {};
+		std::memcpy(&h, m.data(), sizeof(h));
+		return h.type;
+	}
+	static uint64_t objOf(const std::vector<uint8_t> &m)
+	{
+		uint64_t obj = 0;
+		std::memcpy(&obj, m.data() + sizeof(RgfxMsgHeader), sizeof(obj));
+		return obj;
+	}
+};
+
+// The writes into objects the ring refuses wait (RgfxSerializer::postWaitingWrites), each kind,
+// in the order they were made: a shared event's values (a lower one after a higher), an indirect
+// command buffer's records, a visible function table's entries and a Managed buffer's range, the
+// range once though made twice. A destroy waits behind them, one of the function a table entry
+// names among them, and a destroy of the buffer drops its range: once the ring takes posts again,
+// the writes go, then the destroys, and no range.
+void test_refused_writes_wait_in_order()
+{
+	WriteRoute route;
+	RgfxRingWriter writer(&WriteRoute::forward, &route, 0x4000);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	ser.setCarriesFunctionPointers(true);
+	route.setRefuse(true);
+	CHECK(!ser.setSharedEventValue(0x51, 5));
+	CHECK(!ser.setSharedEventValue(0x51, 3));
+	ser.icbRecord(0x61, RGFX_ICB_OP_RENDER_SET_BARRIER, 0, nullptr, 0);
+	CHECK(ser.flushIcbWrites().messages == 1);
+	const RgfxObjId handles[2] = {0x71, 0};
+	CHECK(ser.setFunctionTable(0x70, 0, handles, 2)); // carried: it waits
+	CHECK(!ser.bufferDidModifyRange(0x81, 0x40, 0x20));
+	CHECK(!ser.bufferDidModifyRange(0x81, 0x40, 0x20));
+	CHECK(!ser.postWaitingWrites());
+	CHECK(!ser.destroy(0x71));
+	CHECK(!ser.destroy(0x81));
+	CHECK(!ser.postWaitingDestroys());
+	CHECK(route.takenNow().empty());
+
+	route.setRefuse(false);
+	CHECK(ser.postWaitingDestroys() && ser.postWaitingWrites());
+	const std::vector<std::vector<uint8_t>> taken = route.takenNow();
+	CHECK(taken.size() == 6);
+	const uint32_t types[6] = {RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_EVENT_SET_VALUE,
+	                           RGFX_CMD_ICB_WRITE,              RGFX_CMD_FUNCTION_TABLE_SET,
+	                           RGFX_CMD_OBJECT_DESTROY,         RGFX_CMD_OBJECT_DESTROY};
+	const uint64_t objs[6] = {0x51, 0x51, 0x61, 0x70, 0x71, 0x81};
+	for (size_t i = 0; i < taken.size() && i < 6; i++)
+		CHECK(WriteRoute::typeOf(taken[i]) == types[i] && WriteRoute::objOf(taken[i]) == objs[i]);
+	RgfxSharedEventSetValue first = {}, second = {};
+	std::memcpy(&first, taken[0].data(), sizeof(first));
+	std::memcpy(&second, taken[1].data(), sizeof(second));
+	CHECK(first.value == 5 && second.value == 3);
+
+	// None waits: a write goes at once.
+	CHECK(ser.setSharedEventValue(0x51, 6) && route.takenNow().size() == 7);
+}
+
+// A write the ring refuses goes from the writes' timer once the ring takes posts again, though
+// the process posts nothing more: a shared event's value, which GPU work already posted may wait
+// for (RgfxSerializer::kWriteRetryNs).
+void test_refused_writes_go_from_the_timer()
+{
+	WriteRoute route;
+	RgfxRingWriter writer(&WriteRoute::forward, &route, 0x4000);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	route.setRefuse(true);
+	CHECK(!ser.setSharedEventValue(0x52, 9));
+	route.setRefuse(false);
+	bool went = false;
+	for (int i = 0; i < 300 && !went; i++) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		const std::vector<std::vector<uint8_t>> taken = route.takenNow();
+		went = taken.size() == 1 && WriteRoute::typeOf(taken[0]) == RGFX_CMD_SHARED_EVENT_SET_VALUE;
+	}
+	CHECK(went);
+	CHECK(ser.postWaitingWrites());
+}
+
+// A refused ICB_SLOTS of two buffers waits as a message for each, so the first buffer's destroy
+// drops its runs alone: the second's slots go, then the destroy.
+void test_refused_slots_wait_for_each_buffer()
+{
+	WriteRoute route;
+	RgfxRingWriter writer(&WriteRoute::forward, &route, 0x4000);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	const uint16_t kind = RGFX_ICB_SLOTS_RENDER;
+	const uint32_t stride = RgfxIcbSlotTable::strideFor(kind, 0, 0);
+	CHECK(stride != 0);
+	std::vector<uint64_t> memA(stride * 64 / 8 + 1, 0), memB(stride * 64 / 8 + 1, 0);
+	RgfxIcbSlotTable a(&ser, 0x91, kind, 0, 0, 64, stride,
+	                   reinterpret_cast<volatile uint8_t *>(memA.data()), 0x10000);
+	RgfxIcbSlotTable b(&ser, 0x92, kind, 0, 0, 64, stride,
+	                   reinterpret_cast<volatile uint8_t *>(memB.data()), 0x20000);
+	a.setPipeline(0, 0x1001);
+	b.setPipeline(0, 0x1002);
+	route.setRefuse(true);
+	ser.flushIcbWrites();
+	CHECK(!ser.postWaitingWrites());
+	CHECK(!ser.destroy(0x91));
+	route.setRefuse(false);
+	CHECK(ser.postWaitingDestroys());
+	const std::vector<std::vector<uint8_t>> taken = route.takenNow();
+	CHECK(taken.size() == 2);
+	CHECK(WriteRoute::typeOf(taken[0]) == RGFX_CMD_ICB_SLOTS && WriteRoute::objOf(taken[0]) == 0x92);
+	RgfxIcbSlots head = {};
+	std::memcpy(&head, taken[0].data(), sizeof(head));
+	RgfxIcbSlotRun run = {};
+	std::memcpy(&run, taken[0].data() + sizeof(head), sizeof(run));
+	CHECK(head.run_count == 1 && run.icb_obj_id == 0x92 && run.region_offset == 0x20000);
+	CHECK(WriteRoute::typeOf(taken[1]) == RGFX_CMD_OBJECT_DESTROY &&
+	      WriteRoute::objOf(taken[1]) == 0x91);
+}
+
+// At most kMaxWaitingWrites writes, and kMaxWaitingWriteBytes, wait: the next is lost, never
+// posted, and postWaitingWrites answers false from then on, though the ring takes posts again and
+// every write waiting went, so every later commit fails; the destroys still go. So for the count
+// (a shared event's values) and for the bytes (a visible function table's entries, a run of half
+// the ring's 16 KiB a message).
+void test_waiting_writes_past_the_caps_are_lost()
+{
+	{
+		WriteRoute route;
+		RgfxRingWriter writer(&WriteRoute::forward, &route, 0x4000);
+		RgfxIdSpace ids;
+		RgfxSerializer ser(writer, ids);
+		route.setRefuse(true);
+		const uint64_t most = RgfxSerializer::kMaxWaitingWrites;
+		for (uint64_t v = 1; v <= most + 1; v++)
+			CHECK(!ser.setSharedEventValue(0x53, v));
+		route.setRefuse(false);
+		CHECK(!ser.postWaitingWrites());
+		std::vector<std::vector<uint8_t>> taken = route.takenNow();
+		CHECK(taken.size() == most);
+		RgfxSharedEventSetValue last = {};
+		std::memcpy(&last, taken.back().data(), sizeof(last));
+		CHECK(last.value == most); // the one past the cap went nowhere
+		CHECK(!ser.postWaitingWrites());
+		CHECK(ser.destroy(0x54) && ser.postWaitingDestroys());
+		taken = route.takenNow();
+		CHECK(WriteRoute::typeOf(taken.back()) == RGFX_CMD_OBJECT_DESTROY);
+	}
+	{
+		WriteRoute route;
+		RgfxRingWriter writer(&WriteRoute::forward, &route, 0x4000);
+		RgfxIdSpace ids;
+		RgfxSerializer ser(writer, ids);
+		ser.setCarriesFunctionPointers(true);
+		route.setRefuse(true);
+		const uint64_t count = RgfxSerializer::kMaxWaitingWriteBytes / sizeof(RgfxObjId) + 4096;
+		std::vector<RgfxObjId> handles(count, 0x55);
+		CHECK(ser.setFunctionTable(0x56, 0, handles.data(), handles.size()));
+		route.setRefuse(false);
+		CHECK(!ser.postWaitingWrites());
+		const std::vector<std::vector<uint8_t>> taken = route.takenNow();
+		uint64_t bytes = 0, entries = 0;
+		for (const std::vector<uint8_t> &m : taken) {
+			CHECK(WriteRoute::typeOf(m) == RGFX_CMD_FUNCTION_TABLE_SET);
+			RgfxFunctionTableSet set = {};
+			std::memcpy(&set, m.data(), sizeof(set));
+			bytes += m.size();
+			entries += set.count;
+		}
+		CHECK(bytes <= RgfxSerializer::kMaxWaitingWriteBytes && entries < count);
+		CHECK(bytes + taken.front().size() > RgfxSerializer::kMaxWaitingWriteBytes);
+	}
+}
+
+// At the device's stop (RgfxSerializer::stopWaitingWrites) the writes waiting go nowhere, though
+// the ring takes posts again, nor do writes after it, and postWaitingWrites answers false, so every
+// later commit fails: a write is never dropped while later work runs. Destroys still go.
+void test_the_stop_ends_the_waiting_writes()
+{
+	WriteRoute route;
+	RgfxRingWriter writer(&WriteRoute::forward, &route, 0x4000);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	route.setRefuse(true);
+	CHECK(!ser.setSharedEventValue(0x57, 1));
+	ser.stopWaitingWrites();
+	route.setRefuse(false);
+	CHECK(!ser.postWaitingWrites());
+	CHECK(!ser.setSharedEventValue(0x57, 2));
+	std::this_thread::sleep_for(std::chrono::milliseconds(1200)); // past the timer's turn
+	CHECK(route.takenNow().empty());
+	CHECK(!ser.postWaitingWrites());
+	CHECK(ser.destroy(0x58));
+	const std::vector<std::vector<uint8_t>> taken = route.takenNow();
+	CHECK(taken.size() == 1 && WriteRoute::typeOf(taken[0]) == RGFX_CMD_OBJECT_DESTROY);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 3 && std::strcmp(argv[1], "--fair-share") == 0)
@@ -5678,6 +5960,12 @@ int main(int argc, char **argv)
 	test_ring_doorbell_asks_where_the_device_takes_them();
 	test_ring_post_waits_for_room();
 	test_ring_post_waits_for_the_room_record();
+	test_ring_post_ends_at_the_stop();
+	test_refused_writes_wait_in_order();
+	test_refused_writes_go_from_the_timer();
+	test_refused_slots_wait_for_each_buffer();
+	test_waiting_writes_past_the_caps_are_lost();
+	test_the_stop_ends_the_waiting_writes();
 	test_ring_room_sleeps_count_for_the_line();
 	test_command_buffer_encoder();
 	test_command_buffer_storage();

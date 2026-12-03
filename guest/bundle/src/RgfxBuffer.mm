@@ -5,6 +5,7 @@
 #import "RgfxBuffer.h"
 #import "RgfxMetalError.h"
 #import "RgfxMetalPrivate.h"
+#import "RgfxProtectionAsks.h"
 #import "RgfxTexture.h"
 #import "RgfxUnsupported.h"
 
@@ -47,6 +48,43 @@ NSUInteger rgfxPagesSpanned(const void *pointer, NSUInteger length)
 {
 	const uint64_t start = reinterpret_cast<uintptr_t>(pointer) & (kRgfxGuestPage - 1);
 	return static_cast<NSUInteger>((start + length + kRgfxGuestPage - 1) & ~(kRgfxGuestPage - 1));
+}
+
+// Metal's validation of a texture over a buffer's bytes, by the public form and the linear SPI
+// alike, ends the process at more than one level, with these words, on the AMD 5300M, the Intel
+// 630 and the M3 Max (dgpu-oracle.md, Q11 and Q52), and so does the bundle, sending nothing.
+void rgfxEndAtLinearLevels(MTLTextureDescriptor *descriptor)
+{
+	if (descriptor == nil || descriptor.mipmapLevelCount <= 1)
+		return;
+	RgfxMetalAssertionFailed(
+	    "_mtlValidateStrideTextureParameters",
+	    [NSString stringWithFormat:@"Texture Descriptor Validation\nLinear texture: cannot be "
+	                               @"mipmapped, mipmapLevelCount (%lu) disallowed\n",
+	                               (unsigned long)descriptor.mipmapLevelCount]);
+}
+
+// Metal's validation of a texture over a buffer's bytes ends the process at rows of fewer bytes
+// than its texels', 0 among them, with these words: at a texture buffer on the AMD 5300M, the
+// Intel 630 and the M3 Max; at a 2D texture, by the public form and the linear SPI, and at a
+// linear 2D array on the Intel and the M3, where the AMD answers nil (`oracle_aborts`,
+// dgpu-oracle.md Q52). The bundle ends the process at each, an answer inside the three's on
+// either guest, sending nothing. A format of blocks of more than one texel goes on (answered on
+// its own).
+void rgfxEndAtShortRows(MTLTextureDescriptor *descriptor, NSUInteger bytesPerRow)
+{
+	RgfxFormatBlock block = {};
+	if (descriptor == nil ||
+	    !rgfxPixelFormatBlock(static_cast<uint32_t>(descriptor.pixelFormat), &block) || !block.linear)
+		return;
+	const uint64_t rowBytes = static_cast<uint64_t>(descriptor.width) * block.bytes;
+	if (bytesPerRow >= rowBytes)
+		return;
+	RgfxMetalAssertionFailed(
+	    "_mtlValidateStrideTextureParameters",
+	    [NSString stringWithFormat:@"Texture Descriptor Validation\nLinear texture: bytesPerRow (%lu) "
+	                               @"must be greater or equal to (%llu) bytes\n",
+	                               (unsigned long)bytesPerRow, (unsigned long long)rowBytes]);
 }
 
 /// Whether this process maps every byte of [p, p + length) readable, and in `*writable` whether
@@ -1014,9 +1052,9 @@ RGFX_RESOURCE_SPI
 // the AMD and the Intel GPU make one over a Shared or Managed buffer at any offset (4, 100 and
 // 256 among them) with rows of at least its texels' bytes, and their kernels read the buffer's
 // bytes from the offset (measured under macOS 26.7.1, RGBA32Float and RGBA8Unorm: a scratch
-// probe, dgpu-oracle.md Q11), which the host's platform makes by this form too. Rows of 0 bytes
-// end the process with the words both say; fewer than its texels' bytes the AMD answers nil, and
-// so does the bundle, where the Intel GPU ends the process. One whose texels lie past the
+// probe, dgpu-oracle.md Q11), which the host's platform makes by this form too. Rows of fewer
+// bytes than its texels', 0 among them, end the process, a texture buffer's and a 2D texture's
+// (rgfxEndAtShortRows). One whose texels lie past the
 // buffer's bytes is made, as both make it and the M3 Max does (4 RGBA32Float texels at offset
 // 4064 of a 4096-byte buffer; dgpu-oracle.md Q11), and so does the host's platform, its texels
 // past the buffer's bytes in a tail of the texture's own. A block-compressed format answers nil
@@ -1027,42 +1065,16 @@ RGFX_RESOURCE_SPI
                                     offset:(NSUInteger)offset
                                bytesPerRow:(NSUInteger)bytesPerRow
 {
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
 	// Where Metal's descriptor validation ends the process, so does the bundle: a depth texture
 	// over the buffer's bytes, as the x86 Macs end it (rgfxEndAtInvalidTextureDescriptor), and as
 	// an Apple GPU ends it after (rgfxEndAtLinearDepthStencil).
 	rgfxEndAtInvalidTextureDescriptor(descriptor, self.device);
 	rgfxEndAtLinearDepthStencil(descriptor, self.device);
-	if (descriptor != nil && descriptor.mipmapLevelCount > 1) {
-		RgfxMetalAssertionFailed(
-		    "_mtlValidateStrideTextureParameters",
-		    [NSString stringWithFormat:@"Texture Descriptor Validation\nLinear texture: cannot be "
-		                               @"mipmapped, mipmapLevelCount (%lu) disallowed\n",
-		                               (unsigned long)descriptor.mipmapLevelCount]);
-	}
-	if (descriptor != nil && descriptor.textureType == MTLTextureTypeTextureBuffer) {
-		RgfxFormatBlock block = {};
-		const uint64_t rowBytes =
-		    rgfxPixelFormatBlock(static_cast<uint32_t>(descriptor.pixelFormat), &block) && block.linear
-		        ? static_cast<uint64_t>(descriptor.width) * block.bytes
-		        : 0;
-		if (bytesPerRow == 0 && rowBytes != 0) {
-			RgfxMetalAssertionFailed(
-			    "_mtlValidateStrideTextureParameters",
-			    [NSString stringWithFormat:@"Texture Descriptor Validation\nLinear texture: bytesPerRow (0) "
-			                               @"must be greater or equal to (%llu) bytes\n",
-			                               (unsigned long long)rowBytes]);
-		}
-		if (bytesPerRow < rowBytes) {
-			static std::atomic<bool> logged{false};
-			if (!logged.exchange(true)) {
-				rgfxLogLine(@"RGFX: a texture buffer over buffer 0x%llx of %lu bytes a row, fewer than its "
-				            @"%llu texels' bytes: answered nil",
-				            (unsigned long long)[self rgfxObjId], (unsigned long)bytesPerRow,
-				            (unsigned long long)rowBytes);
-			}
-			return nil;
-		}
-	} else if (descriptor != nil && descriptor.textureType != MTLTextureType2D) {
+	rgfxEndAtLinearLevels(descriptor);
+	if (descriptor != nil && descriptor.textureType != MTLTextureType2D &&
+	    descriptor.textureType != MTLTextureTypeTextureBuffer) {
 		NSString *type = rgfxLinearTypeName(descriptor.textureType);
 		if (type != nil)
 			rgfxLinearTypeDies(descriptor, type, @"MTLTextureType2D");
@@ -1074,6 +1086,7 @@ RGFX_RESOURCE_SPI
 		}
 		return nil;
 	}
+	rgfxEndAtShortRows(descriptor, bytesPerRow);
 	// A block-compressed format (BC1 to BC7) answers nil, sending nothing, as the AMD 5300M answers
 	// it over a Shared buffer, 64 x 64 and 62 x 64, where the Intel 630 makes it (oracle_texdesc
 	// buffer bc1.*): the host's platform makes no texture of one over a buffer's bytes, and one it
@@ -1228,8 +1241,9 @@ RGFX_RESOURCE_SPI
 // at its validation's failed assertion, for a texture of another type than 2D, 2D array and
 // texture buffer: with the same words on the three GPUs for a 1D, 1D array, cube or cube array
 // type, which the bundle ends it with, and with the M3's for a 3D or multisample one
-// (rgfxLinearTypeDies, Q11). It ends it too at more than one level, which the bundle answers nil,
-// logged, as it answers a view Metal ends the process at. One whose texels run past the buffer's
+// (rgfxLinearTypeDies, Q11). It ends it too at more than one level, on the three, and so does the
+// bundle (rgfxEndAtLinearLevels), and at rows of fewer bytes than its texels' (rgfxEndAtShortRows).
+// One whose texels run past the buffer's
 // bytes is made, as by the public form, and one whose texels end past an Apple GPU's allocation of
 // the buffer is nil (rgfxPastAllocation:); one off the device's linear texture alignment is nil
 // (rgfxAtLinearAlignment:).
@@ -1252,16 +1266,17 @@ RGFX_RESOURCE_SPI
 		rgfxLinearTypeDies(descriptor, rgfxLinearTypeName(type),
 		                   @"MTLTextureType2D or linear MTLTextureType2DArray");
 	}
-	if (!made || descriptor.mipmapLevelCount != 1) {
+	if (!made) {
 		static std::atomic<bool> logged{false};
 		if (!logged.exchange(true)) {
-			rgfxLogLine(@"RGFX: a linear texture over buffer 0x%llx of type %lu and %lu levels, which "
-			            @"Metal's validation ends the process at: answered nil",
-			            (unsigned long long)[self rgfxObjId], (unsigned long)type,
-			            (unsigned long)descriptor.mipmapLevelCount);
+			rgfxLogLine(@"RGFX: a linear texture over buffer 0x%llx of type %lu, which the host does "
+			            @"not carry: answered nil",
+			            (unsigned long long)[self rgfxObjId], (unsigned long)type);
 		}
 		return nil;
 	}
+	rgfxEndAtLinearLevels(descriptor);
+	rgfxEndAtShortRows(descriptor, bytesPerRow);
 	if ([self rgfxPastAllocation:descriptor offset:offset bytesPerRow:bytesPerRow])
 		return nil;
 	if (![self rgfxAtLinearAlignment:descriptor offset:offset bytesPerRow:bytesPerRow])
@@ -1295,7 +1310,7 @@ RGFX_RESOURCE_SPI
 }
 
 // No surface for the Neural Engine: null, as Metal's IOAccel buffer answers, which neither x86
-// Mac's buffer overrides (read from code; measured on the AMD 5300M and the Intel 630,
+// Mac's buffer overrides (measured on the AMD 5300M and the Intel 630,
 // %spi-answers).
 - (IOSurfaceRef)_aneIOSurface
 {

@@ -224,8 +224,10 @@ mod tests {
             range: NsRange::new(0, LEN),
             value: 0x5a,
         };
-        blit.encode(OnFault::Die, fill).unwrap();
-        blit.encode(OnFault::Die, BlitCmd::EndEncoding).unwrap();
+        blit.encode(OnFault::Die, fill).unwrap().go_on();
+        blit.encode(OnFault::Die, BlitCmd::EndEncoding)
+            .unwrap()
+            .go_on();
         cb.commit(OnFault::Die).unwrap();
         cb.wait_until_completed(OnFault::Die).unwrap();
         assert!(COUNTERS.set(device.rt().counters()).is_ok());

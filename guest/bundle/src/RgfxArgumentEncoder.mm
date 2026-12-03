@@ -69,9 +69,17 @@ std::shared_ptr<const RgfxArgLayout> hostLayout(RgfxRegion *region, Post post, c
 	return nullptr;
 }
 
-/// The wire's descriptor of `d`.
-RgfxArgumentDescriptor wireDescriptor(MTLArgumentDescriptor *d)
+/// The wire's descriptor of `d`, in `*out`: false where a value is past the wire's 32 bits (a
+/// data type, an index, an array length, an access, a texture type or a block alignment), which
+/// Metal makes no encoder of, as the host answers for one (rt_platform/argument.rs, "Refusals").
+bool wireDescriptor(MTLArgumentDescriptor *d, RgfxArgumentDescriptor *out)
 {
+	const NSUInteger values[] = {d.dataType,          d.index,       d.arrayLength,
+	                             (NSUInteger)d.access, d.textureType, d.constantBlockAlignment};
+	for (NSUInteger v : values) {
+		if (v > UINT32_MAX)
+			return false;
+	}
 	RgfxArgumentDescriptor w = {};
 	w.data_type = static_cast<uint32_t>(d.dataType);
 	w.index = static_cast<uint32_t>(d.index);
@@ -79,7 +87,8 @@ RgfxArgumentDescriptor wireDescriptor(MTLArgumentDescriptor *d)
 	w.access = static_cast<uint32_t>(d.access);
 	w.texture_type = static_cast<uint32_t>(d.textureType);
 	w.constant_block_alignment = static_cast<uint32_t>(d.constantBlockAlignment);
-	return w;
+	*out = w;
+	return true;
 }
 
 uint64_t resourceId(MTLResourceID id)
@@ -193,10 +202,17 @@ NSArray<MTLArgumentDescriptor *> *RgfxDescriptorsOfArguments(MTLStructType *type
 			rgfxLogLine(@"RGFX: newArgumentEncoderWithArguments: no encoder: no device region");
 		return nil;
 	}
-	std::vector<RgfxArgumentDescriptor> wire;
-	wire.reserve(arguments.count);
-	for (MTLArgumentDescriptor *d in arguments)
-		wire.push_back(wireDescriptor(d));
+	std::vector<RgfxArgumentDescriptor> wire(arguments.count);
+	for (NSUInteger i = 0; i < arguments.count; i++) {
+		if (!wireDescriptor(arguments[i], &wire[i])) {
+			static char site;
+			if (rgfxLogFirst(&site))
+				rgfxLogLine(@"RGFX: newArgumentEncoderWithArguments: no encoder: argument %lu has "
+				            @"a value past 32 bits",
+				            static_cast<unsigned long>(i));
+			return nil;
+		}
+	}
 	const char *why = "";
 	auto layout = hostLayout(
 	    region,

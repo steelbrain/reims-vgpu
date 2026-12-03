@@ -1,7 +1,8 @@
 /*
- * RgfxVtService: the arm64e kext's VideoToolbox service (design.md, "Decided", 17), of the class
- * an arm64 guest's VideoToolboxParavirtualizationSupport looks for,
- * AppleVideoToolboxParavirtualizationDriver: where it finds one and opens it, the guest's
+ * RgfxVtService: the kext's VideoToolbox service (design.md, "Decided", 17), of the class
+ * VideoToolboxParavirtualizationSupport looks for in an arm64 guest, and in an x86-64 macOS 26
+ * guest (docs/video/devices.md), AppleVideoToolboxParavirtualizationDriver: where it finds one
+ * and opens it, the guest's
  * VideoToolbox counts itself as running in a guest and sends its host side `vtpv` messages, which
  * the service carries to the device as VT_MESSAGEs. It is a child of display 0's framebuffer,
  * published by it where the guest took VT_MESSAGES and the host's caps list a decoder, and
@@ -9,10 +10,10 @@
  *
  * Its user client, AppleVideoToolboxParavirtualizationUserClient, of the class name the guest's
  * sandboxes let a process open (VideoToolbox's encoder and decoder XPC services' profiles and
- * the app sandbox's name it alone, read from macOS 27's; a sandboxed process's VideoToolbox finds
+ * the app sandbox's name it alone, on macOS 27; a sandboxed process's VideoToolbox finds
  * no paravirtual codec through a user client of another name), answers the framework's five
  * selectors as Apple's kext of the class does (AppleVideoToolboxParavirtualization.kext 15.0.0,
- * read from the macOS 27.2.1 arm64e VM kernel collection; RgfxVtRoutes.hpp):
+ * in macOS 27.2.1's arm64e VMs; RgfxVtRoutes.hpp):
  *  - 0, one scalar in, three out: sizes the client's message buffer to at least the size asked,
  *    at most RGFX_VT_MESSAGE_MAX, and answers its capacity and the process's addresses of the
  *    buffer and of its host-message queue, an IOSharedDataQueue of kRgfxVtQueueBytes;

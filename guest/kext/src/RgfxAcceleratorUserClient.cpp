@@ -22,7 +22,7 @@ OSDefineMetaClassAndStructors(RgfxAcceleratorUserClient, IOUserClient);
 // WindowServer's that Apple alone can grant: AMFI lets no binary hold a com.apple.private
 // entitlement unless Apple signed it, so a process merely named WindowServer fails the test.
 // WindowServer holds com.apple.private.graphics-restart-no-kill on macOS 26.7.1 (an Intel Mac)
-// and macOS 27 (an Apple-silicon Mac), read from its signature. The client is made on the
+// and macOS 27 (an Apple-silicon Mac). The client is made on the
 // opening thread, so the current process is the task's.
 static bool rgfxIsWindowServer(task_t task)
 {
@@ -53,6 +53,7 @@ bool RgfxAcceleratorUserClient::initWithTask(task_t owningTask, void *securityID
 	asks = {};
 	hasContext = false;
 	context = 0;
+	numberHeld = false;
 	firstUnit = 0;
 	units = 0;
 	queueCount = 0;
@@ -95,6 +96,11 @@ void RgfxAcceleratorUserClient::free()
 {
 	// Every pool block went with the release (releaseContext); any left goes out of the process.
 	closePoolBlocks();
+	// No call of the client's is in flight from here: its number may go to another process once
+	// its close is answered too.
+	if (numberHeld)
+		RgfxAccelerator::dropContextNumber(context);
+	numberHeld = false;
 	if (queueLock)
 		IOLockFree(queueLock);
 	queueLock = nullptr;

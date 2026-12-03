@@ -51,6 +51,7 @@
 #include "rgfx_test_ring.hpp" // CHECK, g_checks, TestRing
 
 void rgfxQueueTests(const char *self);
+void rgfxQueueWaitTests(const char *self);
 int rgfxQueueDiesCase(const char *name);
 int rgfxQueueTimings(int rounds);
 
@@ -1349,6 +1350,73 @@ void test_enqueue_and_commit_are_once()
 	checkDies("commit-and-wait-after-commit", "commit an already committed command buffer");
 }
 
+// An event call with an encoder of the buffer open ends the process at the call with Metal's words,
+// as Metal does on the M3 Max, the AMD 5300M and the Intel 630 for a blit, compute, render and
+// parallel render encoder, with a shared event or a plain one (oracle_cmdbuf evsig_open_*,
+// evwait_open_* and schedsig_open; docs/graphics-kext/dgpu-oracle.md, Q53), before the buffer's
+// stream reaches the host. (The stream used to go to the host with the event's op inside the
+// encoder, which the host faulted.)
+void test_an_event_call_with_an_encoder_open_ends_the_process()
+{
+	const char *signal = "-[MTLIOAccelCommandBuffer encodeSignalEvent:value:]: failed assertion "
+	                     "`encodeSignalEvent:value: with uncommitted encoder'";
+	const char *wait = "-[MTLIOAccelCommandBuffer encodeWaitForEvent:value:]: failed assertion "
+	                   "`encodeWaitForEvent:value: with uncommitted encoder'";
+	for (const char *kind : {"blit", "compute", "render", "parallel"}) {
+		checkDies((std::string("signal-open-") + kind).c_str(), signal);
+		checkDies((std::string("wait-open-") + kind).c_str(), wait);
+	}
+	checkDies("signal-open-plain", signal);
+#if defined(__arm64__)
+	checkDies("scheduled-open-blit", "encodeSignalEventScheduled:value: with uncommitted encoder'");
+#endif
+}
+
+// A commit with an encoder of the buffer open ends the process with Metal's words, as Metal does on
+// all three GPUs for each kind (oracle_cmdbuf open_commit_*), before the buffer's stream reaches
+// the host; so does the commit after a parallel render encoder let go without its end, which Metal
+// lets go (open_release_parallel). (The stream used to reach the host with the encoder open, which
+// the host faulted at the stream's end.)
+void test_a_commit_with_an_encoder_open_ends_the_process()
+{
+	const char *words = "-[MTLIOAccelCommandBuffer validate]: failed assertion `commit command "
+	                    "buffer with uncommitted encoder'";
+	for (const char *kind : {"blit", "compute", "render", "parallel"})
+		checkDies((std::string("commit-open-") + kind).c_str(), words);
+	checkDies("release-open-parallel", words);
+}
+
+// An encoder of any kind made while one of the buffer is open ends the process with the M3 Max's
+// words, as the M3 Max and the Intel 630 end the two pairs measured (oracle_cmdbuf
+// open_newblit_blit and open_newcompute_render; the AMD 5300M makes the encoder), before the
+// buffer's stream reaches the host. (The stream used to reach the host with the second encoder
+// begun inside the first, which the host faulted.)
+void test_an_encoder_made_with_another_open_ends_the_process()
+{
+	auto words = [](const char *maker) {
+		return std::string("-[AGXG15XFamilyCommandBuffer ") + maker +
+		       "]: failed assertion `A command encoder is already encoding to this command buffer'";
+	};
+	checkDies("blit-in-blit", words("blitCommandEncoder").c_str());
+	checkDies("compute-in-render", words("computeCommandEncoder").c_str());
+	checkDies("render-in-compute", words("renderCommandEncoderWithDescriptor:").c_str());
+	checkDies("parallel-in-blit", words("parallelRenderCommandEncoderWithDescriptor:").c_str());
+	checkDies("blit-in-parallel", words("blitCommandEncoder").c_str());
+}
+
+// An encoder let go without its end ends the process with Metal's words, as Metal does on all
+// three GPUs for a blit, compute and render encoder (oracle_cmdbuf open_release_*), before the
+// buffer's stream reaches the host. A parallel render encoder's sub-encoder let go so ends it at
+// its parallel encoder's end, as on the M3 Max (open_release_sub; the x86 Macs end it at its
+// release). (The buffer used to go to the host with the encoder open, which the host faulted.)
+void test_an_encoder_let_go_without_its_end_ends_the_process()
+{
+	const char *words = "-[_MTLCommandEncoder dealloc]: failed assertion `Command encoder released "
+	                    "without endEncoding'";
+	for (const char *kind : {"blit", "compute", "render", "sub"})
+		checkDies((std::string("release-open-") + kind).c_str(), words);
+}
+
 // The region's blocks, placed one after another past the floor up to `limit`, and those live.
 struct Blocks {
 	uint64_t next = RGFX_ALLOCATIONS_OFFSET;
@@ -1772,6 +1840,84 @@ void test_buffers_let_go_give_their_blocks_back()
 
 } // namespace
 
+// The submission ring of the open-encoder case running (openEncoderCase): its SIGABRT handler
+// exits kAborted only where nothing reached the ring, so a case whose buffer's stream went to the
+// host fails its check.
+static TestRing *g_openSubmit = nullptr;
+
+// The buffer's encoder of `kind`: blit, compute, render or parallel (a parallel render encoder).
+static id<MTLCommandEncoder> openEncoderOf(id<MTLCommandBuffer> cb, const char *kind)
+{
+	if (std::strcmp(kind, "compute") == 0)
+		return [cb computeCommandEncoder];
+	if (std::strcmp(kind, "render") == 0)
+		return [cb renderCommandEncoderWithDescriptor:pass()];
+	if (std::strcmp(kind, "parallel") == 0)
+		return [cb parallelRenderCommandEncoderWithDescriptor:pass()];
+	return [cb blitCommandEncoder];
+}
+
+// Runs the open-encoder case `name`, where it is one, and answers whether it was. CALL-open-KIND
+// makes KIND's encoder and, with it open: signals a shared event (signal; KIND plain signals a
+// plain event with a blit encoder open), waits for one (wait), signals one at the buffer's
+// scheduling (scheduled, arm64), or commits (commit); release lets the encoder go without its end,
+// then commits (KIND sub lets a parallel encoder's sub-encoder go, then ends the parallel
+// encoder). NEW-in-KIND makes NEW's encoder with KIND's open. Each ends the process at that call,
+// before the buffer's stream reaches the host; else it ends its encoders and commits.
+static bool openEncoderCase(Queue &q, const char *name)
+{
+	char call[16] = {0}, kind[16] = {0};
+	const bool open = std::sscanf(name, "%15[a-z]-open-%15[a-z]", call, kind) == 2;
+	const bool second = !open && std::sscanf(name, "%15[a-z]-in-%15[a-z]", call, kind) == 2;
+	if (!open && !second)
+		return false;
+	g_openSubmit = &q.submit;
+	signal(SIGABRT, [](int) { _exit(g_openSubmit->producer() == 0 ? kAborted : 3); });
+	id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+	if (second) {
+		id<MTLCommandEncoder> first = openEncoderOf(cb, kind);
+		id<MTLCommandEncoder> made = openEncoderOf(cb, call);
+		[made endEncoding];
+		[first endEncoding];
+	} else if (std::strcmp(call, "release") == 0) {
+		if (std::strcmp(kind, "sub") == 0) {
+			id<MTLParallelRenderCommandEncoder> parallel =
+			    (id<MTLParallelRenderCommandEncoder>)openEncoderOf(cb, "parallel");
+			@autoreleasepool {
+				(void)[parallel renderCommandEncoder];
+			}
+			[parallel endEncoding];
+		} else {
+			@autoreleasepool {
+				(void)openEncoderOf(cb, kind);
+			}
+		}
+	} else {
+		const bool plain = std::strcmp(kind, "plain") == 0;
+		id<MTLCommandEncoder> e = openEncoderOf(cb, plain ? "blit" : kind);
+		id<MTLEvent> ev = [RgfxSharedEvent sharedEventWithInitialValue:0
+		                                                         device:nil
+		                                                     serializer:&q.ser];
+		if (plain)
+			ev = [RgfxEvent eventWithDevice:nil serializer:&q.ser];
+		if (std::strcmp(call, "signal") == 0)
+			[cb encodeSignalEvent:ev value:1];
+		else if (std::strcmp(call, "wait") == 0)
+			[cb encodeWaitForEvent:ev value:1];
+#if defined(__arm64__)
+		else if (std::strcmp(call, "scheduled") == 0)
+			[(id<QueueTestScheduledSignalSPI>)cb encodeSignalEventScheduled:ev value:1];
+#endif
+		else if (std::strcmp(call, "commit") == 0) {
+			[cb commit];
+			return true;
+		}
+		[e endEncoding];
+	}
+	[cb commit];
+	return true;
+}
+
 #if defined(__arm64__)
 int rgfxQueueDiesScheduledPlain();
 #endif
@@ -1791,6 +1937,8 @@ int rgfxQueueDiesCase(const char *name)
 			return 0;
 		}
 		Queue q(true);
+		if (openEncoderCase(q, name))
+			return 0;
 		id<MTLCommandBuffer> cb = [q.queue commandBuffer];
 		if (std::strcmp(name, "enqueue-twice") == 0) {
 			[cb enqueue];
@@ -2311,6 +2459,163 @@ void test_finish_waits_for_committed_buffers()
 		hostComplete(q, *driven.kext, secondSeqno, second);
 		waiter.join();
 		CHECK(finished.load() && ranAtFinish.load() == 2);
+	}
+}
+
+// Where no thread drives the queue's ring (none could be made, or it was destroyed), finish takes
+// the ring itself, as a buffer's waits do, and returns at the completions the host put there. (It
+// waited for good: nothing took the ring.)
+void test_finish_takes_the_ring_where_no_thread_drives_it()
+{
+	@autoreleasepool {
+		Queue q(true);
+		id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+		[cb commit];
+		RgfxCbComplete done = {};
+		done.header.type = RGFX_EVT_CB_COMPLETE;
+		done.header.size = sizeof(done);
+		done.header.seqno = nextSeqno(q);
+		done.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+		done.status = RGFX_CB_OK;
+		CHECK(q.completion.postFromHost(&done, sizeof(done)));
+		dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+		RgfxCommandQueue *queue = q.queue;
+		std::thread([queue, finished] {
+			@autoreleasepool {
+				[(id<QueueTestCommandQueueSPI>)queue finish];
+			}
+			dispatch_semaphore_signal(finished);
+		}).detach();
+		CHECK(waitFor(finished, 5) == 0);
+		CHECK(cb.status == MTLCommandBufferStatusCompleted);
+	}
+}
+
+// The device's stop (the kext closes the process's completions, which ends the completion
+// thread's wait: FakeKext::close) leaves no completion to come and the rings perhaps gone from the
+// process: each command buffer in flight fails then, as a GPU recovery's victim does on a Mac
+// (MTLCommandBufferStatusError, MTLCommandBufferErrorInternal, Discarded), its scheduled and
+// completed handlers run, and each wait for it returns: waitUntilCompleted, waitUntilScheduled, the
+// queue's finish, and its commandBuffer waiting for the slot the two buffers held. A buffer
+// committed after the stop fails at its commit, with nothing put on its ring, and its
+// commitAndWaitUntilSubmitted returns. (Each waited for good: the readers went undriven at the
+// stop, and the waiters took rings no record would come on.)
+void test_the_device_s_stop_ends_the_waits_for_its_buffers()
+{
+	@autoreleasepool {
+		Queue q(true, 2);
+		Driven driven({&q});
+		std::atomic<int> scheduled{0}, completed{0};
+		std::atomic<int> *scheduledp = &scheduled, *completedp = &completed;
+		auto make = [&] {
+			id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+			[cb addScheduledHandler:^(id<MTLCommandBuffer> x) {
+				(void)x;
+				scheduledp->fetch_add(1);
+			}];
+			[cb addCompletedHandler:^(id<MTLCommandBuffer> x) {
+				(void)x;
+				completedp->fetch_add(1);
+			}];
+			return cb;
+		};
+		id<MTLCommandBuffer> a = make();
+		[a commit];
+		(void)nextSeqno(q);
+		id<MTLCommandBuffer> b = make();
+		[b commit];
+		(void)nextSeqno(q);
+
+		// Each wait on a thread of its own.
+		dispatch_semaphore_t returned = dispatch_semaphore_create(0);
+		RgfxCommandQueue *queue = q.queue;
+		id<MTLCommandBuffer> third = nil;
+		id<MTLCommandBuffer> __strong *thirdp = &third;
+		std::vector<std::function<void()>> waits = {
+		    [a] { [a waitUntilCompleted]; },
+		    [b] { [b waitUntilScheduled]; },
+		    [queue] { [(id<QueueTestCommandQueueSPI>)queue finish]; },
+		    [queue, thirdp] { *thirdp = [queue commandBuffer]; }, // both slots are held
+		};
+		for (const std::function<void()> &wait : waits) {
+			std::thread([wait, returned] {
+				@autoreleasepool {
+					wait();
+				}
+				dispatch_semaphore_signal(returned);
+			}).detach();
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		CHECK(waitFor(returned, 0) != 0); // nothing completed them
+
+		driven.kext->close(); // the device stops
+		for (size_t i = 0; i < waits.size(); i++)
+			CHECK(waitFor(returned, 5) == 0);
+		for (id<MTLCommandBuffer> cb in @[ a, b ]) {
+			CHECK(cb.status == MTLCommandBufferStatusError);
+			CHECK([cb.error.domain isEqualToString:MTLCommandBufferErrorDomain]);
+			CHECK(cb.error.code == MTLCommandBufferErrorInternal);
+			CHECK([cb.error.localizedDescription
+			    hasPrefix:@"Discarded (victim of GPU error/recovery)"]);
+		}
+		// finish and waitUntilCompleted returned after the handlers they wait for.
+		CHECK(completed.load() == 2 && scheduled.load() == 2);
+
+		// After the stop: a commit fails at once, unposted, and one that waits for its submission
+		// returns.
+		CHECK(third != nil);
+		dispatch_semaphore_t thirdDone = dispatch_semaphore_create(0);
+		[third addCompletedHandler:^(id<MTLCommandBuffer> x) {
+			(void)x;
+			dispatch_semaphore_signal(thirdDone);
+		}];
+		[third commit];
+		CHECK(waitFor(thirdDone, 5) == 0);
+		CHECK(third.status == MTLCommandBufferStatusError &&
+		      third.error.code == MTLCommandBufferErrorInternal);
+		id<MTLCommandBuffer> fourth = [q.queue commandBuffer];
+		(void)[(id<MTLCommandBufferSPI>)fourth commitAndWaitUntilSubmitted];
+		[fourth waitUntilCompleted];
+		CHECK(fourth.status == MTLCommandBufferStatusError &&
+		      fourth.error.code == MTLCommandBufferErrorInternal);
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(!q.submit.next(&h, &bytes));
+	}
+}
+
+// The device's stop ends a commit's wait for room on its queue's full ring (RgfxRingWriter::post,
+// whose room events the queue's reader stops): the commit returns, and the buffer fails as a GPU
+// recovery's victim, with nothing more put on the ring. (It waited for good: no room comes once
+// the device stopped, and the ring may be gone from the process.)
+void test_the_device_s_stop_ends_a_commit_s_wait_for_room()
+{
+	@autoreleasepool {
+		Queue q(true);
+		auto room = std::make_shared<RgfxRingRoomEvents>();
+		[q.queue sharedReplyReader]->setRoomEvents(room);
+		q.submitWriter.setRoomEvents(room, true);
+		Driven driven({&q});
+		uint8_t filler[256] = {};
+		while (q.submitWriter.tryPost(RGFX_CMD_COMMAND_BUFFER, filler, sizeof(filler), nullptr)) {
+		}
+		const uint64_t full = q.submit.producer();
+		id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+		dispatch_semaphore_t committed = dispatch_semaphore_create(0);
+		std::thread([cb, committed] {
+			@autoreleasepool {
+				[cb commit];
+			}
+			dispatch_semaphore_signal(committed);
+		}).detach();
+		CHECK(waitFor(committed, 0.05) != 0); // it waits for room
+
+		driven.kext->close(); // the device stops
+		CHECK(waitFor(committed, 5) == 0);
+		[cb waitUntilCompleted];
+		CHECK(cb.status == MTLCommandBufferStatusError &&
+		      cb.error.code == MTLCommandBufferErrorInternal);
+		CHECK(q.submit.producer() == full);
 	}
 }
 
@@ -2856,6 +3161,16 @@ void test_an_apps_locks_hold_nothing_of_the_bundle()
 
 } // namespace
 
+// The tests of the waits that end where nothing else takes the ring or at the device's stop alone
+// (shell_tests --waits), which rgfxQueueTests runs among the rest.
+void rgfxQueueWaitTests(const char *self)
+{
+	g_self = self;
+	test_finish_takes_the_ring_where_no_thread_drives_it();
+	test_the_device_s_stop_ends_the_waits_for_its_buffers();
+	test_the_device_s_stop_ends_a_commit_s_wait_for_room();
+}
+
 void rgfxQueueLockTests(const char *self)
 {
 	g_self = self;
@@ -2985,6 +3300,10 @@ void rgfxQueueTests(const char *self)
 	test_resources_wait_for_their_buffers_in_flight();
 	test_buffers_keep_what_they_name_until_completed();
 	test_enqueue_and_commit_are_once();
+	test_an_event_call_with_an_encoder_open_ends_the_process();
+	test_a_commit_with_an_encoder_open_ends_the_process();
+	test_an_encoder_made_with_another_open_ends_the_process();
+	test_an_encoder_let_go_without_its_end_ends_the_process();
 	test_buffers_let_go_give_their_blocks_back();
 	test_in_place_writes_retire_at_the_take();
 	test_no_copy_write_backs_land_at_the_take();
@@ -2995,6 +3314,9 @@ void rgfxQueueTests(const char *self)
 	test_queue_priorities_read_back_as_metals();
 	test_queue_takes_its_descriptor();
 	test_finish_waits_for_committed_buffers();
+	test_finish_takes_the_ring_where_no_thread_drives_it();
+	test_the_device_s_stop_ends_the_waits_for_its_buffers();
+	test_the_device_s_stop_ends_a_commit_s_wait_for_room();
 #if RgfxMakesResidencySets
 	test_residency_sets_are_held_until_let_go();
 #endif

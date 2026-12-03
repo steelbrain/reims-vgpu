@@ -14,10 +14,10 @@
 // A listed selector this macOS's base classes lack is reported, not failed: the guest's macOS can
 // differ.
 // It also checks the device's targetDeviceArchitecture, Metal's MTLTargetDeviceArchitecture naming
-// the device's own compiler target (checkTargetDeviceArchitecture); the x86 device's answer to
-// newResidencySetWithDescriptor:error:: nil, its error
-// out set to nil from an error it held, as the x86 Macs answer (measured: macOS 26.7.1, the AMD
-// Radeon Pro 5300M and the Intel UHD 630); the refusals Metal answers at a URL before it reads it
+// the device's own compiler target (checkTargetDeviceArchitecture); the device's answer to
+// newResidencySetWithDescriptor:error:, its error out set to nil from an error it held: the x86
+// device's nil, as the x86 Macs answer (measured: macOS 26.7.1, the AMD Radeon Pro 5300M and the
+// Intel UHD 630), and the arm64 device's set of its own; the refusals Metal answers at a URL before it reads it
 // (checkUrlRefusals); and that each call Metal's device ends the process at for its argument
 // ends it, in a process of its own (`inherited_tests --dies CASE BUNDLE`), with SIGABRT and
 // Metal's words on stderr.
@@ -183,9 +183,11 @@ NSString *signatureDifference(Method ours, Method base)
 	return nil;
 }
 
-// The device's newResidencySetWithDescriptor:error: answers nil and sets its error out to nil,
-// though it held an error. The member reads none of the device's state, so it is called with the
-// class as `self`, with no device made.
+// The device's newResidencySetWithDescriptor:error: sets its error out to nil, though it held an
+// error, and answers as the Macs of its architecture: the x86 device nil, as the x86 Macs make no
+// set, and the arm64 device a set of its own, an RgfxResidencySet, as Apple silicon makes one
+// (RgfxMakesResidencySets, src/RgfxResidencySet.h). The member reads none of the device's state,
+// so it is called with the class as `self`, with no device made.
 void checkResidencySetAnswer(Class device)
 {
 	SEL sel = sel_registerName("newResidencySetWithDescriptor:error:");
@@ -196,11 +198,19 @@ void checkResidencySetAnswer(Class device)
 	}
 	NSError *sentinel = [NSError errorWithDomain:@"inherited_tests" code:1 userInfo:nil];
 	NSError *error = sentinel;
-	id set = ((id(*)(id, SEL, id, NSError **))method_getImplementation(m))((id)device, sel, nil, &error);
-	if (set != nil || error != nil)
-		fail([NSString stringWithFormat:@"newResidencySetWithDescriptor:error: answers %@, error %@ (want nil, "
+	typedef id __attribute__((ns_returns_retained)) (*NewSet)(id, SEL, id, NSError **);
+	id set = ((NewSet)method_getImplementation(m))((id)device, sel, nil, &error);
+#if defined(__arm64__)
+	const bool answered = [set isKindOfClass:objc_getClass("RgfxResidencySet")];
+	NSString *want = @"an RgfxResidencySet";
+#else
+	const bool answered = set == nil;
+	NSString *want = @"nil";
+#endif
+	if (!answered || error != nil)
+		fail([NSString stringWithFormat:@"newResidencySetWithDescriptor:error: answers %@, error %@ (want %@, "
 		                                @"the error out set to nil)",
-		                                set, error == sentinel ? @"untouched" : error]);
+		                                set, error == sentinel ? @"untouched" : error, want]);
 }
 
 // The device's compiler target (src/RgfxMetalDevice.mm says why): an object of Metal's own

@@ -5,6 +5,7 @@
 //! VideoToolbox decoder sees of NVIDIA's errors.
 
 use std::alloc::Layout;
+use std::panic::Location;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
@@ -81,9 +82,12 @@ fn copy<P: Platform>(queue: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer, 
         destination_offset: 0,
         size: length,
     };
-    blit.encode(OnFault::Return, copy).expect("the copy");
+    blit.encode(OnFault::Return, copy)
+        .expect("the copy")
+        .go_on();
     blit.encode(OnFault::Return, BlitCmd::EndEncoding)
-        .expect("its end");
+        .expect("its end")
+        .go_on();
     cb.commit(OnFault::Return).expect("its commit");
     cb.wait_until_completed(OnFault::Return).expect("its wait");
     assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
@@ -191,14 +195,17 @@ fn the_rt_platforms_caps_name_what_nvdec_decodes_and_nvenc_encodes() {
     });
 }
 
-/// The body of the imported cache's tests, on `P`'s `device`, NVDEC's arm on it `video`.
+/// The body of the imported cache's tests, on `P`'s `device`, NVDEC's arm on it `video`: each
+/// picture, a 1080-row crop of a 1088-row coded one, lands with its coded rows below the crop,
+/// as the read back has them, where the planes hold them (`take_rows`), as a Mac's decoder
+/// writes its coded picture into its surface.
 fn lands_in_an_imported_device_cache<P: Platform>(
     device: &P::Device,
     video: &NvidiaVideo<P>,
     runtime: &Arc<dyn Runtime>,
 ) {
     let imports = (video.imports.as_ref()).expect("CUDA's imports of exportable buffers");
-    let (width, height, pitch) = (1920u32, 1080u32, 2048usize);
+    let (width, height, pitch) = (1920u32, 1088u32, 2048usize);
     let rows = usize::try_from(height).expect("rows");
     let luma_at = 0x20;
     let chroma_at = luma_at + pitch * rows;
@@ -229,7 +236,7 @@ fn lands_in_an_imported_device_cache<P: Platform>(
         (EncodeProfile::H264High, AnnexBCodec::H264),
         (EncodeProfile::HevcMain, AnnexBCodec::Hevc),
     ] {
-        let params = params(profile, width, height);
+        let params = params(profile, width, 1080);
         let mut encoder =
             NvencEncoder::new(Arc::clone(&video.gpu), &params).expect("an NVENC session");
         let mut decoder = AnnexBDecoder::new(&video.gpu, codec, runtime);
@@ -248,9 +255,11 @@ fn lands_in_an_imported_device_cache<P: Platform>(
             .expect("a frame NVENC takes");
             for packet in packets {
                 let packet = packet.expect("a packet");
-                let picture = (decoder.decode(&packet.data))
+                let mut picture = (decoder.decode(&packet.data))
                     .expect("a decode")
                     .expect("a picture");
+                assert_eq!(picture.crop(), (0, 0, 1920, 1080), "{codec:?} picture {n}");
+                picture.take_rows(height);
                 copy::<P>(&queue, &fill, &cache, len);
                 let plane = |offset, rows| DevicePlane {
                     buffer: &imported,
@@ -273,6 +282,21 @@ fn lands_in_an_imported_device_cache<P: Platform>(
                 cache.external_write_done().expect("the acquire");
                 copy::<P>(&queue, &cache, &read_back, len);
                 let read = picture.read_back((width, height)).expect("a read back");
+                // H.264's coded picture is 1088 rows, its macroblocks' 16; HEVC's may be the
+                // crop's 1080, its coding blocks' 8.
+                let read_rows: Vec<u32> = read.planes().iter().map(|plane| plane.rows).collect();
+                if codec == AnnexBCodec::H264 {
+                    assert_eq!(
+                        read_rows,
+                        [1088, 544],
+                        "{codec:?} picture {n}: the coded rows"
+                    );
+                } else {
+                    assert!(
+                        read_rows == [1088, 544] || read_rows == [1080, 540],
+                        "{codec:?} picture {n}: {read_rows:?}"
+                    );
+                }
                 // SAFETY: the Shared buffer's `len` bytes, which the copy above finished
                 // writing.
                 let bytes = unsafe {
@@ -331,8 +355,8 @@ impl Runtime for Naming {
         self.platform.wait_until(cv, rings, deadline)
     }
 
-    fn exit_step(&self) -> Option<ExitStep> {
-        self.platform.exit_step()
+    fn exit_step_at(&self, site: &'static Location<'static>) -> Option<ExitStep> {
+        self.platform.exit_step_at(site)
     }
 
     fn arm_exit(&self) {
@@ -1129,7 +1153,8 @@ fn vp9_answer(bit_depth: u32, max: (u32, u32), min: (u32, u32)) -> DecodeCapabil
 
 /// VP9's entry is profile 0 where NVDEC decodes VP9 at 8 bits and profile 2 where it does at 10,
 /// each into its format, at the least of their sizes, VP9's top level, and the eight slots and
-/// the frame; a stream is declined by the profile and depth it lacks and by its size.
+/// the frame; a stream is declined by the profile and depth it lacks and by its size, and a
+/// profile 2 stream at 12 bits by NVDEC's caps of VP9 at 12 bits, asked at its start
 #[test]
 fn vp9_s_caps_are_nvdec_s_answers_and_decline_what_they_lack() {
     assert_eq!(vp9_caps(None, None), None);
@@ -1159,6 +1184,10 @@ fn vp9_s_caps_are_nvdec_s_answers_and_decline_what_they_lack() {
     assert_eq!(eight.profiles, RGFX_VIDEO_VP9_PROFILE_0);
     assert_eq!(eight.max_size, [16384, 16384], "the codec crate's bound");
 
+    // NVDEC's caps at a session's start: asked only of a 12-bit stream.
+    let unasked = |_: NvdecCodec, _: ChromaFormat, _: u32| -> Result<DecodeCapabilities, String> {
+        Err("not asked".to_owned())
+    };
     let stream = |profile: u8, luma_bits: u8, width: u32, height: u32| Stream {
         codec: reims_vgpu_video::paravirt::Codec::Vp9,
         profile,
@@ -1169,22 +1198,66 @@ fn vp9_s_caps_are_nvdec_s_answers_and_decline_what_they_lack() {
         height,
         range_extensions: false,
     };
-    assert_eq!(declines_vp9(Some(&both), &stream(0, 8, 1920, 1080)), None);
-    assert_eq!(declines_vp9(Some(&both), &stream(2, 10, 3840, 2160)), None);
-    assert!(declines_vp9(Some(&eight), &stream(2, 10, 640, 360)).is_some());
-    assert!(declines_vp9(Some(&both), &stream(2, 12, 640, 360)).is_some());
-    assert!(declines_vp9(Some(&both), &stream(0, 8, 64, 64)).is_some());
-    assert!(declines_vp9(Some(&both), &stream(0, 8, 8192, 8192)).is_some());
-    assert!(declines_vp9(None, &stream(0, 8, 640, 360)).is_some());
-    // Profiles 1 and 3, which NVDEC's caps here never list (the RTX 3090 answers profile 0 and
-    // profile 2 at 10 bits), are refused by those answers at every size and depth.
+    let declines =
+        |caps: Option<&RgfxVideoCodecCaps>, stream: &Stream| declines_vp9(caps, &unasked, stream);
+    assert_eq!(declines(Some(&both), &stream(0, 8, 1920, 1080)), None);
+    assert_eq!(declines(Some(&both), &stream(2, 10, 3840, 2160)), None);
+    assert!(declines(Some(&eight), &stream(2, 10, 640, 360)).is_some());
+    assert!(declines(Some(&both), &stream(0, 8, 64, 64)).is_some());
+    assert!(declines(Some(&both), &stream(0, 8, 8192, 8192)).is_some());
+    assert!(declines(None, &stream(0, 8, 640, 360)).is_some());
+    // Profile 2 at 12 bits, 4:2:0: where NVDEC's caps of VP9 at 12 bits say it decodes it into
+    // P016, at its size (the RTX 3090 lists it: m3-max-77186).
+    let twelve = |codec: NvdecCodec,
+                  chroma: ChromaFormat,
+                  bits: u32|
+     -> Result<DecodeCapabilities, String> {
+        assert_eq!(
+            (codec, chroma, bits),
+            (NvdecCodec::Vp9, ChromaFormat::Yuv420, 12)
+        );
+        Ok(vp9_answer(bits, (8192, 8192), (128, 128)))
+    };
+    assert_eq!(
+        declines_vp9(Some(&both), &twelve, &stream(2, 12, 640, 360)),
+        None
+    );
+    assert_eq!(
+        declines_vp9(Some(&both), &twelve, &stream(2, 12, 8192, 8704)).as_deref(),
+        Some("NVDEC decodes VP9 profile 2 up to 8192x8192 (262144 macroblocks), not 8192x8704")
+    );
+    let unlisted =
+        |_: NvdecCodec, _: ChromaFormat, bits: u32| -> Result<DecodeCapabilities, String> {
+            Ok(DecodeCapabilities {
+                supported: false,
+                ..vp9_answer(bits, (0, 0), (0, 0))
+            })
+        };
+    assert_eq!(
+        declines_vp9(Some(&both), &unlisted, &stream(2, 12, 640, 360)).as_deref(),
+        Some("NVDEC does not decode VP9 profile 2 at 12 bits")
+    );
+    let nv12_only =
+        |_: NvdecCodec, _: ChromaFormat, bits: u32| -> Result<DecodeCapabilities, String> {
+            Ok(DecodeCapabilities {
+                output_formats: vec![SurfaceFormat::Nv12],
+                ..vp9_answer(bits, (8192, 8192), (128, 128))
+            })
+        };
+    assert!(declines_vp9(Some(&both), &nv12_only, &stream(2, 12, 640, 360)).is_some());
+    assert_eq!(
+        declines_vp9(None, &twelve, &stream(2, 12, 640, 360)).as_deref(),
+        Some("NVDEC does not decode VP9")
+    );
+    // Profiles 1 and 3, which NVDEC's caps here never list (the RTX 3090 answers profiles 0 and
+    // 2), are refused by those answers at every size and depth.
     for (profile, chroma, bits) in [(1, 3, 8), (1, 2, 8), (3, 3, 10), (3, 2, 12)] {
         let odd = Stream {
             chroma_format_idc: chroma,
             ..stream(profile, bits, 640, 360)
         };
         assert_eq!(
-            declines_vp9(Some(&both), &odd).as_deref(),
+            declines(Some(&both), &odd).as_deref(),
             Some(
                 format!(
                     "NVDEC does not decode VP9 profile {profile} at {bits} bits, \

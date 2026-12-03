@@ -67,6 +67,14 @@ void startInstaller();
 // hand.
 static constexpr const char *kInstallDoneKey = "RgfxGateInstallDone";
 
+// The IOResources property each install pass publishes before it publishes
+// itself ended: an OSNumber, the pass's RGFX_GATE_* (reims_graphics_wire.h) in
+// bits 0 to 7 and the errno of its failed write, mkdir or rename in bits 8 to
+// 15 (0 for none). The accelerator reads it as WindowServer opens the display
+// and tells the host (GUEST_BUNDLE; RgfxBundlePaths.hpp's
+// kRgfxGateInstallResultKey, kept in step by hand).
+static constexpr const char *kInstallResultKey = "RgfxGateInstallResult";
+
 // The IOResources property arm64's watch publishes (rgfx_pass.h): from the end
 // of the BaseSystem's pass until the watch ends, the id of the root file system
 // the last pass ended under; false once the watch has ended. A boot that starts

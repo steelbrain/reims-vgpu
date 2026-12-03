@@ -205,7 +205,7 @@ std::string rgfxFamilyNameOf(const char *name);
 /// first word is "NVIDIA", "AMD", "Intel" or "Intel(R)"; "AMD" for any other. The system's GL
 /// renderer (AppleMetalOpenGLRenderer) picks its settings by finding "AMD" or "ATI", "NVIDIA" or
 /// "Intel" in the answer, else by the Apple GPU families 7 and 5, and ends every process that
-/// makes a GL context on any other device ("Unknown GPU!!", read from its code; measured with the
+/// makes a GL context on any other device ("Unknown GPU!!"; measured with the
 /// IOGPU base's "Apple" beside Mac2 alone, macOS 26.6.1): a GPU of another vendor answers the one
 /// the x86 Macs' discrete GPUs answer, which the renderer runs gl_cases' cases with as it does
 /// with the others (tools/gl_cases.m, measured: macOS 26.6.1 on an RTX 5080 host).
@@ -217,9 +217,10 @@ std::string rgfxVendorNameOf(const char *name);
 /// "AMD - " and the host's name with the vendor words "Intel" and "NVIDIA" taken out, in any
 /// case, each with a mark directly after it ("(R)", "(TM)", "®", "™") and then one space, on
 /// every type of GPU (integrated, discrete, virtual, CPU, other): "AMD - Iris(R) Xe Graphics
-/// (RPL-P)", "AMD - GeForce RTX 3090", "AMD - AMD Radeon 780M Graphics (RADV PHOENIX)". Every
-/// other byte of the host's name is kept, its spaces too. Where the host gave no name (an empty
-/// one, or no caps), or its name holds nothing else, "AMD - reims-graphics".
+/// (RPL-P)", "AMD - GeForce RTX 3090". Where what is left begins with the word AMD, in any case
+/// and as a whole word, it is the host's name with no prefix: "AMD Radeon 780M Graphics (RADV
+/// PHOENIX)". Every other byte of the host's name is kept, its spaces too. Where the host gave no
+/// name (an empty one, or no caps), or its name holds nothing else, "AMD - reims-graphics".
 ///
 /// Apps' rules for a GPU's vendor read the name: a 3D modelling app's (read from its source)
 /// looks for "Intel", then "AMD", then "Apple" anywhere in it, and with none of them found takes

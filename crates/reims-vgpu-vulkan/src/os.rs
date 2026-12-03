@@ -21,6 +21,10 @@
 /// Pipeline compiles in a helper process, capped and ended with the library's process
 /// (`os/compile_helper.rs`).
 pub(crate) mod compile_helper;
+/// The longest a pipeline compile's helper process may run, its time cap: also the most the
+/// device's reset waits for the GPU work committed before it (`reims-vgpu`'s graphics device's
+/// settle).
+pub use compile_helper::TIME_MOST as COMPILE_HELPER_TIME_MOST;
 #[cfg(any(target_os = "linux", windows))]
 mod files;
 #[cfg(unix)]
@@ -58,27 +62,39 @@ pub use compile_helper::{GuestRamHeld, hold_guest_ram};
 pub use host_os::RegionMemory;
 #[cfg(test)]
 pub(crate) use host_os::allocate_aliasable;
+/// The calling thread keeps its whole name for the pacing line, which Linux cuts at 15 bytes
+/// (`os/linux/thread_times.rs`).
+#[cfg(target_os = "linux")]
+pub(crate) use host_os::keep_thread_name;
 /// A compile-pool make ended after `took` of wall time: on Linux with glibc, a make of 250 ms or
 /// more is followed by a trim of the heap on a thread of its own, which hands back to Linux the
 /// memory the make's translation left free (`os/linux/heap_trim.rs`); nothing on other hosts.
 pub use host_os::make_ended;
+/// Each live thread of the process, its OS ID, name and CPU time, read at a host's ask for the
+/// pacing line (`crate::pacing`): from `/proc/self/task` on Linux, with the Mach thread info calls
+/// on macOS, and from a ToolHelp snapshot with `GetThreadTimes` on Windows
+/// (`os/<os>/thread_times.rs`).
+pub(crate) use host_os::thread_times;
 pub use host_os::{
     GuestMemoryLease, OsClock, OsThreads, OsVm, default_driver_sizes, default_registry_id,
     install_process_services, lease_guest_memory,
 };
 /// Dma-bufs of host memory lent to a device outside the runtime, and that memory mapped from its
-/// files for one that pins a pointer's pages, on Linux (`os/linux/device_lend.rs`).
-#[cfg(target_os = "linux")]
-pub use host_os::{LendRefusal, LentDmaBuf, dma_buf_of_host, map_for_pointer};
-/// Whether some of a range's pages lie in a view mapped through a dma-buf, which no kernel pin
-/// takes, as the rt platform asks before it hands rt their pointer, the hold that keeps a range's
-/// pages as they are mapped while rt may take them by it, and dma-bufs of a range's pages cut for
-/// rt to bind behind one buffer where one dma-buf does not hold them, on Linux
+/// files for one that pins a pointer's pages, held so while it does, on Linux
 /// (`os/linux/device_lend.rs`).
 #[cfg(target_os = "linux")]
-pub(crate) use host_os::{MappingsHeld, dma_bufs_of_host, hold_mappings, through_dma_bufs};
+pub use host_os::{
+    LendRefusal, LentDmaBuf, MappingsHeld, dma_buf_of_host, hold_mappings, map_for_pointer,
+    mappings_held,
+};
 #[cfg(test)]
 pub(crate) use host_os::{PAGE, mapped, writable};
+/// Whether some of a range's pages lie in a view mapped through a dma-buf, which no kernel pin
+/// takes, as the rt platform asks before it hands rt their pointer, and dma-bufs of a range's
+/// pages cut for rt to bind behind one buffer where one dma-buf does not hold them, on Linux
+/// (`os/linux/device_lend.rs`).
+#[cfg(target_os = "linux")]
+pub(crate) use host_os::{dma_bufs_of_host, through_dma_bufs};
 /// Whether views are mapped from their files for the imports of their pages, and whether those
 /// more than one dma-buf holds are, on Linux (`os/linux/import.rs`).
 #[cfg(all(test, target_os = "linux"))]

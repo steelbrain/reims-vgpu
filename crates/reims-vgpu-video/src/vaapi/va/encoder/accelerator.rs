@@ -24,13 +24,23 @@
 //! which another device wrote: the picture is coded from it as from one of
 //! the pool's, though the context was not made with it. A stalled picture's
 //! imported input is kept with its session, as the GPU may read it still.
+//!
+//! **The quality level** the settings ask for is rendered alone, first in
+//! its picture (`super::super::buffer`'s docs, "An encoder's quality level
+//! is rendered alone, first"), where the misc buffers go: on IDR pictures
+//! and when the rate control changes. A level the driver refuses gives way
+//! to the next of its choices ([`quality_choices`]), the nearest the driver
+//! takes, the better quality first at each distance, and the session keeps
+//! the level the driver took ([`QualityLevel`]) and sends it alone from
+//! then on. iHD 26.3.5's HEVC encoder refuses levels 2, 3, 5 and 6 of the
+//! 7 its config lists, where its H.264 encoder and radeonsi take them.
 
 use std::sync::Arc;
 
 use crate::core::runtime::MonoTime;
 use crate::core::sync::Mutex;
 
-use super::super::buffer::{Buffer, render_picture};
+use super::super::buffer::{Buffer, render_encode};
 use super::super::caps::{Config, Context, Entrypoint, Profile};
 use super::super::display::{Display, Error, check};
 use super::super::export::{SurfaceExport, export_for_write};
@@ -80,6 +90,8 @@ struct Session {
     uploader: Uploader,
     /// The input surfaces' sizes, the coded size.
     coded_size: (u32, u32),
+    /// The input surfaces' planes ([`super::surfaces::surface_planes`]).
+    input_planes: usize,
     /// The input surfaces exported for another device to write a frame into, each once, at its
     /// first lend so ([`VaAccelerator::lend_input`]).
     exports: Vec<(ffi::VASurfaceID, Arc<SurfaceExport>)>,
@@ -93,6 +105,36 @@ struct Session {
     /// Whether a picture was coded: the driver began the session on the
     /// device.
     coded: bool,
+    /// The quality level asked of the driver and the one it took, once one
+    /// was sent (module docs, "The quality level").
+    quality: Option<QualityLevel>,
+}
+
+/// The quality level a session asked of the driver (`VAEncMiscParameterBufferQualityLevel`), and
+/// the one it took: the asked one, the nearest the driver takes in its place, or none where it
+/// took no level of the config's range (module docs, "The quality level").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QualityLevel {
+    /// The level the settings ask for.
+    pub asked: u32,
+    /// The level the driver took.
+    pub taken: Option<u32>,
+}
+
+/// The quality levels to render for `asked`, in turn until the driver takes one: `asked` first,
+/// then the others of the config's `range` (`1..=range`) by their distance from it, the better
+/// quality, the lower level, first at each distance. `asked` alone where the driver lists no
+/// range or the range does not hold it.
+pub(crate) fn quality_choices(asked: u32, range: Option<u32>) -> Vec<u32> {
+    let Some(range) = range.filter(|range| (1..=*range).contains(&asked)) else {
+        return vec![asked];
+    };
+    let mut levels = vec![asked];
+    for distance in 1..range {
+        let around = [asked.checked_sub(distance), asked.checked_add(distance)];
+        levels.extend((around.into_iter().flatten()).filter(|level| (1..=range).contains(level)));
+    }
+    levels
 }
 
 impl Session {
@@ -133,6 +175,8 @@ pub(crate) struct VaAccelerator {
     entrypoint: Entrypoint,
     /// The `VA_ENC_PACKED_HEADER_*` bits the config asks for.
     packed_headers: u32,
+    /// `VAConfigAttribEncQualityRange`: the quality levels the config lists, `1..=range`.
+    quality_range: Option<u32>,
     session: Option<Session>,
     forced_upload: Option<UploadMethod>,
     /// The picture the GPU did not finish by its deadline, once it has not
@@ -146,12 +190,14 @@ impl VaAccelerator {
         profile: Profile,
         entrypoint: Entrypoint,
         packed_headers: u32,
+        quality_range: Option<u32>,
     ) -> Self {
         Self {
             display: display.clone_ref(),
             profile,
             entrypoint,
             packed_headers,
+            quality_range,
             session: None,
             forced_upload: None,
             stalled: None,
@@ -199,6 +245,11 @@ impl VaAccelerator {
         self.packed_headers
     }
 
+    /// The quality level the session asked of the driver and the one it took, once one was sent.
+    pub(crate) fn quality_level(&self) -> Option<QualityLevel> {
+        self.session.as_ref().and_then(|s| s.quality)
+    }
+
     pub(crate) fn upload_method(&self) -> Option<UploadMethod> {
         self.session.as_ref().and_then(|s| s.uploader.method())
     }
@@ -215,7 +266,12 @@ impl VaAccelerator {
         if let Some((_, export)) = session.exports.iter().find(|(s, _)| *s == id) {
             return Ok((surface, Arc::clone(export)));
         }
-        let export = Arc::new(export_for_write(&self.display, id, session.coded_size)?);
+        let export = Arc::new(export_for_write(
+            &self.display,
+            id,
+            session.coded_size,
+            session.input_planes,
+        )?);
         session.exports.push((id, Arc::clone(&export)));
         Ok((surface, export))
     }
@@ -319,8 +375,9 @@ impl Accelerator for VaAccelerator {
         let context = Context::new(&self.display, config, width, height, &mut targets)?;
         // Room for the raw picture and a megabyte: a picture larger than
         // its samples is an overflow the coded buffer reports.
-        let raw = usize::try_from(u64::from(width) * u64::from(height) * 3 / 2).unwrap_or(0)
-            * format.bytes_per_sample();
+        let samples = u64::from(width) * u64::from(height)
+            + u64::from(width) * u64::from(format.chroma_rows(height));
+        let raw = usize::try_from(samples).unwrap_or(0) * format.bytes_per_sample();
         let coded_buffer_size = raw + (1 << 20);
         let coded_buffer = create_coded_buffer(&self.display, context.id, coded_buffer_size)?;
         let mut uploader = Uploader::new(
@@ -342,12 +399,14 @@ impl Accelerator for VaAccelerator {
             references: Vec::new(),
             uploader,
             coded_size: (width, height),
+            input_planes: super::surfaces::surface_planes(format),
             exports: Vec::new(),
             b_frames: stream.b_frames,
             intra_period: stream.intra_period,
             picture_qp: stream.picture_qp,
             attempt: None,
             coded: false,
+            quality: None,
         });
         Ok(())
     }
@@ -387,7 +446,7 @@ impl Accelerator for VaAccelerator {
         let coded = code_picture(
             &self.display,
             session,
-            self.packed_headers,
+            (self.packed_headers, self.quality_range),
             input,
             p,
             &reconstructed,
@@ -423,17 +482,42 @@ impl Accelerator for VaAccelerator {
 }
 
 /// Codes picture `p` of `input` into `reconstructed`, on `session`: its
-/// parameter buffers, its submission, and its coded buffer's bytes, waited
-/// for by the frame's deadline (`super::super::wait`).
+/// parameter buffers, its quality level first and alone where it sends one
+/// (module docs), its submission, and its coded buffer's bytes, waited for
+/// by the frame's deadline (`super::super::wait`). `config` is the config's
+/// packed header bits and quality range.
 fn code_picture(
     display: &Display,
-    session: &Session,
-    packed_headers: u32,
+    session: &mut Session,
+    config: (u32, Option<u32>),
     input: &Input,
     p: &PictureParams<'_>,
     reconstructed: &Lent,
 ) -> Result<Vec<u8>, Error> {
+    let (packed_headers, quality_range) = config;
     let context = session.context_id();
+    // The quality level's choices, where the picture sends its misc buffers (module docs): the
+    // level the driver took for the same ask alone, else the ask's choices in turn.
+    let misc = p.frame_type == FrameType::Idr || p.rate_control_changed;
+    let kept = (session.quality)
+        .filter(|quality| Some(quality.asked) == p.settings.quality_level)
+        .and_then(|quality| quality.taken);
+    let levels = match (misc, p.settings.quality_level, kept) {
+        (true, Some(_), Some(taken)) => vec![taken],
+        (true, Some(asked), None) => quality_choices(asked, quality_range),
+        _ => Vec::new(),
+    };
+    let choices = (levels.iter())
+        .map(|&level| {
+            let quality = params::quality_level(level);
+            Buffer::with_value(
+                display,
+                context,
+                enc::VAEncMiscParameterBufferType,
+                &quality,
+            )
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
     let surface_of = |number: u64| {
         session
             .references
@@ -558,7 +642,12 @@ fn code_picture(
         }
     }
     let all: Vec<&Buffer<'_>> = buffers.iter().collect();
-    render_picture(display, context, input.id(), &[&all])?;
+    let choice_refs: Vec<&Buffer<'_>> = choices.iter().collect();
+    let taken = render_encode(display, context, input.id(), &choice_refs, &[&all])?;
+    if let (Some(asked), false) = (p.settings.quality_level, levels.is_empty()) {
+        let taken = taken.and_then(|index| levels.get(index).copied());
+        session.quality = Some(QualityLevel { asked, taken });
+    }
     let deadline = wait::current(display);
     let coded = read_coded(
         display,
@@ -571,9 +660,9 @@ fn code_picture(
 }
 
 /// The misc parameters: rate control, HRD and frame rate on IDR pictures
-/// and when they change, as libva's users send them, and the quality level
-/// with them. Where the encoder picks each picture's QP, the driver's
-/// constant QP takes no rate control or HRD.
+/// and when they change, as libva's users send them; the quality level is
+/// rendered apart, first (module docs). Where the encoder picks each
+/// picture's QP, the driver's constant QP takes no rate control or HRD.
 fn push_misc<'a>(
     buffers: &mut Vec<Buffer<'a>>,
     display: &'a Display,
@@ -601,9 +690,6 @@ fn push_misc<'a>(
         ty,
         &params::frame_rate(settings),
     )?);
-    if let Some(quality) = params::quality_level(settings) {
-        buffers.push(Buffer::with_value(display, context, ty, &quality)?);
-    }
     Ok(())
 }
 

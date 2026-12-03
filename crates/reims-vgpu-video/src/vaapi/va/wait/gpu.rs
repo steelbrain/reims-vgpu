@@ -2,6 +2,9 @@
 //! staged copy back's run and an encode, each asked after with no time to
 //! run at all, so that each is still running at its deadline. Run on the VA-API host, on the render node
 //! `RVG_VAAPI_NODE` names (`/dev/dri/renderD128` where it is unset).
+//!
+//! The tests' streams are the driver's own H.264 encodes ([`encoder`]): on a driver that lists no
+//! H.264 High encoder, one that decodes alone, each test says so on stderr and passes.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -13,7 +16,7 @@ use super::{Work, current, kept, wait_for};
 use crate::codec::encode::{EncoderSettings, InputFrame, Plane, Profile};
 use crate::vaapi::va::caps::{self, Config, Context, Entrypoint};
 use crate::vaapi::va::display::{Display, Error};
-use crate::vaapi::va::encoder::VideoEncoder;
+use crate::vaapi::va::encoder::{VideoEncoder, encoder_support};
 use crate::vaapi::va::frame::Frame;
 use crate::vaapi::va::gated::GatedRuntime;
 use crate::vaapi::va::h264::H264Decoder;
@@ -83,27 +86,36 @@ pub(super) fn input(bytes: &[u8], n: u64) -> InputFrame<'_> {
     }
 }
 
-/// An H.264 encoder at [`SIZE`] with no B pictures.
-pub(super) fn encoder(display: &Display) -> VideoEncoder {
+/// An H.264 encoder at [`SIZE`] with no B pictures; `None`, said on stderr, where the driver
+/// lists no encode entrypoint for H.264 High (`encoder_support`, from `vaQueryConfigEntrypoints`):
+/// the test that asked does not apply to the driver, and passes.
+pub(super) fn encoder(display: &Display) -> Option<VideoEncoder> {
+    let listed = (encoder_support(display).iter()).any(|s| s.profile == Profile::H264High);
+    if !listed {
+        let node = std::env::var("RVG_VAAPI_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        eprintln!("{node}: not run: the driver lists no encode entrypoint for H.264 High");
+        return None;
+    }
     let mut settings = EncoderSettings::new(Profile::H264High, SIZE.0, SIZE.1);
     settings.allow_frame_reordering = false;
-    VideoEncoder::new(display, settings).expect("an H.264 encoder")
+    Some(VideoEncoder::new(display, settings).expect("an H.264 encoder"))
 }
 
 /// `count` frames of noise, H.264 by the driver's encoder: its avcC, and
-/// its samples.
-pub(super) fn h264(display: &Display, count: u64) -> (Vec<u8>, Vec<Vec<u8>>) {
+/// its samples; `None` where the driver has no such encoder ([`encoder`]).
+pub(super) fn h264(display: &Display, count: u64) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
     h264_of(display, count, noise)
 }
 
 /// `count` frames of `picture` (frame `n` its `picture(n)`), H.264 by the
-/// driver's encoder: its avcC, and its samples.
+/// driver's encoder: its avcC, and its samples; `None` where the driver has
+/// no such encoder ([`encoder`]).
 pub(super) fn h264_of(
     display: &Display,
     count: u64,
     picture: fn(u64) -> Vec<u8>,
-) -> (Vec<u8>, Vec<Vec<u8>>) {
-    let mut encoder = encoder(display);
+) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+    let mut encoder = encoder(display)?;
     let mut samples = Vec::new();
     for n in 0..count {
         let bytes = picture(n);
@@ -116,7 +128,7 @@ pub(super) fn h264_of(
             .into_iter()
             .map(|c| c.expect("a sample").data),
     );
-    (encoder.configuration().to_vec(), samples)
+    Some((encoder.configuration().to_vec(), samples))
 }
 
 /// Decodes `samples`' first, an IDR picture, and waits for it. A
@@ -208,7 +220,9 @@ impl Run {
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn a_decode_still_running_at_its_deadline_is_kept_until_it_is_done() {
     let display = display();
-    let (avcc, samples) = h264(&display, 1);
+    let Some((avcc, samples)) = h264(&display, 1) else {
+        return;
+    };
     for _ in 0..TRIES {
         let mut decoder = H264Decoder::new(&display, &avcc).expect("a decoder");
         begin(&mut decoder, &samples);
@@ -244,7 +258,9 @@ fn a_decode_still_running_at_its_deadline_is_kept_until_it_is_done() {
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn a_copy_back_still_running_at_its_deadline_is_kept_until_it_is_done() {
     let display = display();
-    let (avcc, samples) = h264(&display, 1);
+    let Some((avcc, samples)) = h264(&display, 1) else {
+        return;
+    };
     for _ in 0..TRIES {
         let mut decoder = H264Decoder::new(&display, &avcc).expect("a decoder");
         begin(&mut decoder, &samples);
@@ -284,7 +300,9 @@ fn an_encode_still_running_at_its_deadline_is_kept_until_it_is_done() {
     let first = noise(0);
     let second = noise(1);
     for _ in 0..TRIES {
-        let mut encoder = encoder(&display);
+        let Some(mut encoder) = encoder(&display) else {
+            return;
+        };
         let kept_before = KEPT_EVER.load(Ordering::SeqCst);
         WAIT.set(Some(ENCODE_WAIT));
         let coded = encoder.encode(&input(&first, 0));

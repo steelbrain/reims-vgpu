@@ -4,9 +4,10 @@
 //! **The screen.** The screen a window opens on is SDL's display of that ID (the host's screens
 //! are SDL's on Linux and Windows, `super::ui`), else SDL's primary display. Wayland lets no
 //! client place a windowed window: the compositor puts it where it likes, and only a borderless
-//! window is sure to be on its screen. SDL's answer to which screen a window is on is not used: on Wayland it names
-//! the first screen for a window the compositor shows on another. A window resized for a guest's
-//! mode fits the screen it opened on.
+//! window is sure to be on its screen. A window resized for a guest's mode fits the screen it
+//! opened on, not the one SDL answers the window is on: on Wayland SDL names the first screen for
+//! a window the compositor shows on another. On Windows, where SDL's answer is the window's
+//! monitor, a size the person gave is fitted in that screen's units (`fit_offered`).
 //!
 //! **Windowed**: decorated and resizable, centred on its screen where the window system lets it
 //! be placed (X11, Windows), its content shrunk to fit the screen's usable area less
@@ -45,6 +46,8 @@
 
 use std::ffi::{CStr, c_int};
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sdl3_sys::everything::*;
 
@@ -77,8 +80,7 @@ pub(crate) fn frame_of(_shell: &Shell) -> Option<Frame> {
 
 /// What this side keeps of a window.
 pub(crate) struct State {
-    /// The screen it opened on: SDL's answer to which screen a window is on is not used (the
-    /// module doc).
+    /// The screen it opened on, which a resize for the guest's mode fits (the module doc).
     display: SDL_DisplayID,
     /// The question a close asks in the window, while it is open ([`ask`]).
     #[cfg(target_os = "linux")]
@@ -86,6 +88,10 @@ pub(crate) struct State {
     /// The shell's mark of the window as full screen, while SDL has it so.
     #[cfg(target_os = "windows")]
     full_screen: Option<super::super::windows::FullScreenMark>,
+    /// Where the window is and its content's size, in SDL's sizes, as last known ([`moved`],
+    /// [`resized`]): what a resize's end tells which edges the person moved by.
+    #[cfg(target_os = "windows")]
+    placed: Option<((i32, i32), (i32, i32))>,
 }
 
 /// A window's input: SDL's events, queued until the shell sends them (`super::input`).
@@ -111,6 +117,13 @@ impl Input {
     /// The window lost the keyboard: whether capture changed.
     pub(crate) fn focus_lost(&mut self) -> bool {
         self.0.focus_lost().capture_changed
+    }
+
+    /// A modal loop of Windows' started over the window ([`modal_loop_started`]): every key and
+    /// button held is lifted.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn modal_loop_started(&mut self) {
+        self.0.modal_loop_started();
     }
 
     /// Whether input, the keyboard and the pointer, is captured.
@@ -139,6 +152,21 @@ impl Input {
             input::send(callbacks, event);
         });
     }
+}
+
+/// Windows started a modal loop over the window whose handle is `hwnd` (moving or sizing it, its
+/// system menu: `super::super::windows`, "Modal loops"): its input lifts every key and button
+/// held and sends their ups at once. Nothing where the windows are in use on this thread, as
+/// while a close's question shows, which lifted them as it opened.
+#[cfg(target_os = "windows")]
+pub(crate) fn modal_loop_started(hwnd: *mut std::ffi::c_void) {
+    shell::try_each_open_mut(|shell| {
+        // SAFETY: SDL's window, open, on the UI thread, which made it.
+        if !shell.closed && unsafe { super::super::windows::handle_of(shell.sdl) } == hwnd {
+            shell.input.modal_loop_started();
+            shell.flush();
+        }
+    });
 }
 
 /// SDL's sizes on screen `display` (`crate::sdl::units`).
@@ -229,6 +257,8 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
             question: None,
             #[cfg(target_os = "windows")]
             full_screen,
+            #[cfg(target_os = "windows")]
+            placed: place(sdl),
         },
     })
 }
@@ -241,6 +271,89 @@ pub(crate) fn follow(shell: &mut Shell, mode: (u16, u16), _taken: &[Frame]) {
         // SAFETY: the window is SDL's, on this thread.
         unsafe { SDL_SetWindowSize(shell.sdl, size.0, size.1) };
     }
+}
+
+/// Where SDL's window `sdl` is and its content's size, in SDL's sizes; `None` where SDL answers
+/// neither.
+#[cfg(windows)]
+fn place(sdl: *mut SDL_Window) -> Option<((i32, i32), (i32, i32))> {
+    let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
+    // SAFETY: the window is SDL's, on this thread.
+    let known = unsafe {
+        SDL_GetWindowPosition(sdl, &raw mut x, &raw mut y)
+            && SDL_GetWindowSize(sdl, &raw mut w, &raw mut h)
+    };
+    known.then_some(((x, y), (w, h)))
+}
+
+/// The window moved. Where its content's size is still the one last known, the whole window
+/// moved, and where it is now is kept; where the size changed, the person moved an edge, and the
+/// place is left for the resize's own event ([`resized`]) to read the move from. On Windows alone.
+#[cfg(windows)]
+pub(crate) fn moved(shell: &mut Shell) {
+    let now = place(shell.sdl);
+    match (shell.os.placed, now) {
+        (Some((_, was)), Some((_, size))) if was != size => {}
+        _ => shell.os.placed = now,
+    }
+}
+
+/// The window's content was resized to `size`. Where the person resized it, its size is made the
+/// next smaller whose pixels the guest is offered whole ([`fit_offered`]). Answers whether it
+/// asked SDL for another size, whose own resize lays the window out. On Windows alone.
+#[cfg(windows)]
+pub(crate) fn resized(shell: &mut Shell, size: (i32, i32)) -> bool {
+    let was = shell.os.placed.map(|(position, _)| position);
+    shell.os.placed = place(shell.sdl);
+    !shell.follows_guest && fit_offered(shell, size, was)
+}
+
+/// After the person's resize to `size` from position `was` (SDL's sizes), makes the window the
+/// next smaller size whose pixels the guest is offered whole (`units::offered_size`): the image
+/// then fills the window, where a size between two leaves up to 15 columns and a row of black
+/// beside it. The edges the person dragged give up the difference, so a drag of the left or top
+/// edge keeps the right or bottom one where the person left it (`units::fitted_position`). A
+/// maximized, full-screen, borderless or arranged window (snapped to a side or a corner of its
+/// screen, `super::super::windows::is_arranged`) keeps the size the system gave it. The size is
+/// fitted in the units of the screen SDL says the window is on, its monitor on Windows. On Windows
+/// alone: the person's drag runs in a loop of Windows' own, and its size events reach the UI
+/// thread once it is over, so the size set here follows the drag and never fights it. Answers
+/// whether it asked SDL for another size.
+#[cfg(windows)]
+fn fit_offered(shell: &mut Shell, size: (i32, i32), was: Option<(i32, i32)>) -> bool {
+    // SAFETY: the window is SDL's, on this thread.
+    let (flags, display, arranged) = unsafe {
+        (
+            SDL_GetWindowFlags(shell.sdl),
+            SDL_GetDisplayForWindow(shell.sdl),
+            super::super::windows::is_arranged(shell.sdl),
+        )
+    };
+    if (flags & SDL_WINDOW_MAXIMIZED).0 != 0
+        || (flags & SDL_WINDOW_FULLSCREEN).0 != 0
+        || (flags & SDL_WINDOW_BORDERLESS).0 != 0
+        || arranged
+    {
+        return false;
+    }
+    let fitted = units::offered_size(size, units_of(display));
+    if fitted == size {
+        return false;
+    }
+    let position = shell.os.placed.map(|(position, _)| position);
+    let to = match (was, position) {
+        (Some(was), Some(position)) => Some(units::fitted_position(was, position, size, fitted)),
+        _ => position,
+    };
+    // SAFETY: the window is SDL's, on this thread.
+    unsafe {
+        SDL_SetWindowSize(shell.sdl, fitted.0, fitted.1);
+        if let Some(to) = to.filter(|&to| Some(to) != position) {
+            SDL_SetWindowPosition(shell.sdl, to.0, to.1);
+        }
+    }
+    shell.os.placed = to.map(|to| (to, fitted));
+    true
 }
 
 /// The window's size in points and its pixels per point: SDL's sizes of it in points and in
@@ -652,12 +765,35 @@ pub(crate) fn laid_out(_shell: &mut Shell) {}
 /// made the window, as SDL asks: the other windows' events and the work posted wait meanwhile,
 /// while the render threads draw on. So it is posted, to run after the events at hand with no
 /// window borrowed; the answer goes to [`shell::answered`], after the window's input goes on. A
-/// window whose display ended before the question showed asks nothing.
+/// window whose display ended before the question showed asks nothing, and one whose display ends
+/// while zenity shows it ends zenity's question (`end_dialog_of`, on Linux).
 fn ask_in_a_dialog(id: u64, ids: Vec<u64>) {
     super::ui::post(move || {
         let parent = shell::with_shell(id, |s| (!s.closed).then_some(s.sdl)).flatten();
         let answer = match parent {
-            Some(parent) => question(parent),
+            Some(parent) => {
+                #[cfg(target_os = "linux")]
+                DIALOG_OF.store(id, Ordering::Release);
+                let (shown, answer) = question(parent);
+                // The display's end ended the question (`end_dialog_of`): its window ended.
+                #[cfg(target_os = "linux")]
+                let ended = DIALOG_OF.swap(0, Ordering::AcqRel) != id;
+                #[cfg(not(target_os = "linux"))]
+                let ended = false;
+                if ended {
+                    Answer::Cancel
+                } else {
+                    if !shown {
+                        log::warn!(
+                            target: "reims_vgpu_window",
+                            "the question before turning the VM off does not show ({}): the VM \
+                             runs on",
+                            sdl_error()
+                        );
+                    }
+                    answer
+                }
+            }
             None => Answer::Cancel,
         };
         shell::with_shell(id, |s| s.input.0.question_answered());
@@ -665,9 +801,84 @@ fn ask_in_a_dialog(id: u64, ids: Vec<u64>) {
     });
 }
 
-/// Shows the question over `parent`, and waits for its answer ([`answer_of`]). Where SDL shows
-/// none (on Linux no zenity on Wayland, or no X server), that is logged, and the VM runs on.
-fn question(parent: *mut SDL_Window) -> Answer {
+/// The window whose question shows in SDL's message box, while it shows: 0 where none does
+/// (window ids start at 1), and [`DIALOG_ENDED`] once its display's end ended it
+/// ([`end_dialog_of`]).
+#[cfg(target_os = "linux")]
+static DIALOG_OF: AtomicU64 = AtomicU64::new(0);
+
+/// [`DIALOG_OF`] once the display's end ended the question.
+#[cfg(target_os = "linux")]
+const DIALOG_ENDED: u64 = u64::MAX;
+
+/// Window `id`'s display ended, on the thread that ended it (`super::close`), with its question
+/// showing in SDL's message box: where that is zenity's, a process of its own, which no window of
+/// ours owns and which would stay on the screen past the VM's end, zenity is ended. SDL's wait for
+/// it then ends, the question's answer is Cancel (its window ended), and the window closes as the
+/// display ends. SDL's own X11 dialog is the
+/// process's own and goes with it. Nothing where no question of the window's shows in a dialog.
+#[cfg(target_os = "linux")]
+pub(crate) fn end_dialog_of(id: u64) {
+    if DIALOG_OF
+        .compare_exchange(id, DIALOG_ENDED, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let ended = end_children_named("zenity");
+        log::info!(
+            target: "reims_vgpu_window",
+            "the display ended with the question before turning the VM off up: {ended} zenity \
+             question(s) ended"
+        );
+    }
+}
+
+/// Sends SIGTERM to each child process of this one whose name (its `/proc/PID/stat` comm) is
+/// `name`: how many it sent it to.
+#[cfg(target_os = "linux")]
+fn end_children_named(name: &str) -> usize {
+    let me = std::process::id();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    let mut ended = 0;
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // SAFETY: a signal to a child process of this one, which it reads as alive just now.
+        if child_named(&stat, me, name) && unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
+            ended += 1;
+        }
+    }
+    ended
+}
+
+/// Whether `stat`, a `/proc/PID/stat` line, is a process whose parent is `parent` and whose name
+/// is `name`: "PID (COMM) STATE PPID ...", where COMM may hold spaces and parentheses, so it ends
+/// at the line's last ')'.
+#[cfg(target_os = "linux")]
+fn child_named(stat: &str, parent: u32, name: &str) -> bool {
+    let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+        return false;
+    };
+    let ppid = stat[close + 1..]
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u32>().ok());
+    &stat[open + 1..close] == name && ppid == Some(parent)
+}
+
+/// Shows the question over `parent`, and waits for its answer ([`answer_of`]): whether SDL showed
+/// it (none on Linux with no zenity on Wayland, or no X server, where the VM runs on), and the
+/// answer.
+fn question(parent: *mut SDL_Window) -> (bool, Answer) {
     let title = c_string(close::QUESTION);
     let message = c_string(close::DETAIL);
     let turn_off = c_string(close::TURN_OFF);
@@ -686,14 +897,7 @@ fn question(parent: *mut SDL_Window) -> Answer {
     // SAFETY: SDL's video runs on this thread, which made `parent`, a window open on it; the
     // strings and the buttons outlive the call.
     let shown = unsafe { SDL_ShowMessageBox(&data, &mut chosen) };
-    if !shown {
-        log::warn!(
-            target: "reims_vgpu_window",
-            "the question before turning the VM off does not show ({}): the VM runs on",
-            sdl_error()
-        );
-    }
-    answer_of(shown, chosen)
+    (shown, answer_of(shown, chosen))
 }
 
 /// The question's buttons, left to right as the OS's own dialogs place them: on Linux Cancel,
@@ -790,6 +994,78 @@ mod tests {
             input.0.take(),
             vec![ToHost::Key(KeyEvent::up(0x04)), pointer]
         );
+    }
+
+    /// A `/proc/PID/stat` line names a child by its parent and its name, a name with spaces and
+    /// parentheses in it included
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_is_told_by_its_parent_and_its_name() {
+        assert!(child_named("41 (zenity) S 7 41 41 0 -1", 7, "zenity"));
+        assert!(!child_named("41 (zenity) S 8 41 41 0 -1", 7, "zenity"));
+        assert!(!child_named("41 (zenity-x) S 7 41 41 0 -1", 7, "zenity"));
+        assert!(child_named("41 (a (b) c) S 7 41", 7, "a (b) c"));
+        assert!(!child_named("41 zenity S 7", 7, "zenity"));
+    }
+
+    /// The display's end, with its window's question up in zenity, ends zenity (SIGTERM), so the
+    /// UI thread's wait for it ends, and the question's end reads that the display took it;
+    /// another window's end leaves it. zenity here is a shell of this process's that names
+    /// itself so
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_display_s_end_ends_its_question_s_zenity() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::time::Duration;
+
+        /// The child, killed and reaped whatever the test's end.
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        /// Whether `f` holds within 500 tries 10 ms apart, about 5 s.
+        fn within(mut f: impl FnMut() -> bool) -> bool {
+            for _ in 0..500 {
+                if f() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        }
+
+        let Ok(child) = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "printf zenity > /proc/$$/comm; while :; do sleep 0.1; done",
+            ])
+            .spawn()
+        else {
+            panic!("no sh to stand for zenity");
+        };
+        let mut zenity = Child(child);
+        let pid = zenity.0.id();
+        assert!(within(|| {
+            std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "zenity")
+        }));
+        DIALOG_OF.store(7, Ordering::Release);
+        end_dialog_of(8);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            matches!(zenity.0.try_wait(), Ok(None)),
+            "another window's end leaves it"
+        );
+        end_dialog_of(7);
+        let mut status = None;
+        assert!(within(|| {
+            status = zenity.0.try_wait().ok().flatten();
+            status.is_some()
+        }));
+        assert_eq!(status.and_then(|s| s.signal()), Some(libc::SIGTERM));
+        assert_eq!(DIALOG_OF.swap(0, Ordering::AcqRel), DIALOG_ENDED);
     }
 
     /// The question's default, for Return and for Escape, is Cancel, and Turn Off is no default

@@ -2,8 +2,9 @@
 //! and [`host_call`] around every call of a host function.
 //!
 //! **Into the library.** Every `rvg_` function is `extern "C"`: nothing unwinds out of it into
-//! the host. Its body runs inside [`export`], which first installs the library's panic hook and
-//! then marks the thread as the library's for the call, so a panic anywhere under an export ends
+//! the host. Its body runs inside [`export`], which first installs the library's panic hook, hands
+//! on the library's build stamp (`build.rs`, `reims_vgpu_vulkan::stamp`), and then marks the
+//! thread as the library's for the call, so a panic anywhere under an export ends
 //! the process in the hook, before any frame unwinds and before any drop runs (architecture 6.5).
 //! The `extern "C"` frame is only the backstop: an unwind that reached it would end the process
 //! too, but only after the frames in between had run their drops, a table's `destroy(ctx)` among
@@ -29,6 +30,8 @@ pub(crate) fn export<R>(body: impl FnOnce() -> R) -> R {
     if !std::thread::panicking() {
         reims_vgpu::singleton::install_panic_hook();
     }
+    // The commit the library was built from, which its log lines name (`build.rs`).
+    reims_vgpu_vulkan::stamp::set_commit(env!("RVG_BUILD_STAMP"));
     let _ours = enter_ours();
     body()
 }

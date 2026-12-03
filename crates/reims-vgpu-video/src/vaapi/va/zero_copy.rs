@@ -441,6 +441,38 @@ pub(crate) fn write_packed(
     )
 }
 
+/// A frame's write by video processing (`write_planes`), in its order: `run` issues the runs
+/// right behind the frame's decode, before the decode is waited for, so that the GPU starts them
+/// as it finishes the decode rather than once the CPU has heard of it, and calls the closure it
+/// is given between their issue and their wait: `sync`, the wait for the decode, which tells
+/// `decoded_now` where the decode is done (from then on the write is the GPU's work alone). The
+/// runs' own wait, before the planes are read, is the one wait `va.h` asks for
+/// (`vaExportSurfaceHandle`: "If the contents of the surface will be read, vaSyncSurface() must
+/// be called before doing so"); it says nothing of a run on another context that reads a surface
+/// whose decode is pending, and the drivers order such a run after the decode. radeonsi's winsys
+/// schedules a submission after the earlier flushed ones on other rings that use a buffer of it
+/// (`RADEON_USAGE_SYNCHRONIZED`, read from Mesa's code), and iHD's runs and radeonsi's read what
+/// the decode wrote (`runs_issued_right_behind_a_decode_write_what_it_decoded`, on an Iris Xe and
+/// a Radeon 780M). The decode's answer, and the runs': a decode that failed is still copied, and
+/// its error is the frame's; where no run is issued, the decode is not waited for here.
+fn runs_behind_the_decode<T>(
+    sync: impl FnOnce() -> Result<(), Error>,
+    run: impl FnOnce(&mut dyn FnMut()) -> T,
+    decoded_now: &mut dyn FnMut(),
+) -> (Result<(), Error>, T) {
+    let mut sync = Some(sync);
+    let mut decoded = Ok(());
+    let ran = run(&mut || {
+        if let Some(sync) = sync.take() {
+            decoded = sync();
+            if decoded.is_ok() {
+                decoded_now();
+            }
+        }
+    });
+    (decoded, ran)
+}
+
 /// [`write()`] and [`write_packed`], once the buffer's format is the frame's.
 fn write_planes(
     frame: &Frame,
@@ -520,20 +552,15 @@ fn write_planes(
         Ok(import) => import,
         Err(why) => return Ok(declined(why)),
     };
-    // The runs go to the driver right behind the decode, before it is waited
-    // for, so that the GPU starts them as it finishes the decode rather than
-    // once the CPU has heard of it: the driver orders a run that reads the
-    // decode's surface after the decode
-    // (`runs_issued_right_behind_a_decode_write_what_it_decoded`). The decode
-    // is waited for between their issue and their wait.
+    // The runs go to the driver right behind the decode, and the decode is
+    // waited for between their issue and their wait
+    // ([`runs_behind_the_decode`]).
     let deadline = wait::current(display);
-    let mut decoded = Ok(());
-    let ran = import.run(frame.surface.id(), x, y, w, deadline, || {
-        decoded = frame.surface.sync_by(deadline);
-        if decoded.is_ok() {
-            decoded_now();
-        }
-    });
+    let (decoded, ran) = runs_behind_the_decode(
+        || frame.surface.sync_by(deadline),
+        |issued: &mut dyn FnMut()| import.run(frame.surface.id(), x, y, w, deadline, issued),
+        decoded_now,
+    );
     if let Err(Error::Stalled(_)) = &ran {
         let works = import.works();
         let held = Arc::clone(&import);
@@ -1095,6 +1122,74 @@ mod tests {
         assert_eq!(gcd(1344, PAGE), 64);
     }
 
+    /// A frame's runs are issued right behind its decode ([`runs_behind_the_decode`]): the runs'
+    /// issue, then the wait for the decode, then the word that the decode is done, then the runs'
+    /// wait. A decode that failed is copied all the same, with no word, and its error is the
+    /// frame's; where no run is issued, the decode is not waited for.
+    #[test]
+    fn a_frames_runs_are_issued_before_its_decode_is_waited_for() {
+        use std::cell::RefCell;
+
+        let calls = RefCell::new(Vec::new());
+        let note = |what: &'static str| calls.borrow_mut().push(what);
+        let run = |issued: &mut dyn FnMut()| {
+            note("runs issued");
+            issued();
+            note("runs waited for");
+            7
+        };
+        let mut told = || note("decoded now");
+        let (decoded, ran) = runs_behind_the_decode(
+            || {
+                note("decode waited for");
+                Ok(())
+            },
+            run,
+            &mut told,
+        );
+        assert!(decoded.is_ok());
+        assert_eq!(ran, 7);
+        assert_eq!(
+            *calls.borrow(),
+            [
+                "runs issued",
+                "decode waited for",
+                "decoded now",
+                "runs waited for"
+            ]
+        );
+        calls.borrow_mut().clear();
+        let (decoded, ran) = runs_behind_the_decode(
+            || {
+                note("decode waited for");
+                Err(Error::Unsupported("the decode failed".into()))
+            },
+            run,
+            &mut told,
+        );
+        assert!(decoded.is_err());
+        assert_eq!(ran, 7);
+        assert_eq!(
+            *calls.borrow(),
+            ["runs issued", "decode waited for", "runs waited for"]
+        );
+        calls.borrow_mut().clear();
+        let (decoded, ran) = runs_behind_the_decode(
+            || {
+                note("decode waited for");
+                Ok(())
+            },
+            |_: &mut dyn FnMut()| {
+                note("no run issued");
+                8
+            },
+            &mut told,
+        );
+        assert!(decoded.is_ok());
+        assert_eq!(ran, 8);
+        assert_eq!(*calls.borrow(), ["no run issued"]);
+    }
+
     /// A frame's runs, issued right behind its decode with no wait between them
     /// ([`write`]), write what the read back of the same frame copies once its
     /// decode is done: the driver orders a run that reads a surface after the
@@ -1114,7 +1209,9 @@ mod tests {
         use crate::core::surfaces::{PlaneLayout, SurfaceLayout};
 
         let display = display();
-        let stream = Stream::new(&display);
+        let Some(stream) = Stream::new(&display) else {
+            return;
+        };
         let mut decoder = stream.decoder(&display);
         let writes = GuestWrites::new(&display);
         let (width, height) = (SIZE.0 as usize, SIZE.1 as usize);
@@ -1220,7 +1317,9 @@ mod tests {
         use crate::core::surfaces::{PlaneLayout, SurfaceLayout};
 
         let display = display();
-        let stream = Stream::new(&display);
+        let Some(stream) = Stream::new(&display) else {
+            return;
+        };
         let mut decoder = stream.decoder(&display);
         let mut frames = Vec::new();
         for (id, sample) in stream.samples.iter().enumerate() {

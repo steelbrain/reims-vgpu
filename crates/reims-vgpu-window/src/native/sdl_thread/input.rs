@@ -32,7 +32,9 @@
 //!   held and releases capture: the chord the title names, as the host's OS names its keys
 //!   (`super::super::HOST_OS`): Ctrl+Alt+Super on Linux, Ctrl+Alt+Win on Windows.
 //! - **No stuck keys**: losing the keyboard, releasing capture and closing send an up for every
-//!   key held; losing the keyboard and closing lift the buttons held too.
+//!   key held; losing the keyboard and closing lift the buttons held too, and so does the start of
+//!   a modal loop of Windows' over the window ([`Input::modal_loop_started`]: moving or sizing
+//!   it, its system menu), where SDL's own ups of the keys come only once the loop ends.
 //! - **While a close's question is open** ([`Input::question_opened`], `crate::close`), nothing of
 //!   the window's reaches the guest, no key, button, pointer or wheel, from the close's lift of
 //!   every key and button to the answer. A key that goes down after the lift never reaches it,
@@ -579,6 +581,23 @@ impl Input {
         }
     }
 
+    /// A modal loop of the host's started over the window (on Windows: moving or sizing it, its
+    /// system menu, `super::super::windows`): every key and button held is lifted at once, the
+    /// keyboard and capture kept. SDL lifts the keys it holds there too, but their ups reach the
+    /// window only once the loop ends, and then send nothing, as the keys are no longer held.
+    #[cfg_attr(
+        not(any(target_os = "windows", test)),
+        expect(
+            dead_code,
+            reason = "only Windows runs a modal loop inside a window's message"
+        )
+    )]
+    pub(crate) fn modal_loop_started(&mut self) {
+        self.lift_keys();
+        self.lift_buttons();
+        self.game.lift(self.motion.as_deref());
+    }
+
     /// Releases capture (the release chord), lifting every key held: the rest of a hide the
     /// pointer drove the guest's mouse in is the tablet's ([`Game::released`]).
     pub(crate) fn release_capture(&mut self) -> Reaction {
@@ -924,6 +943,28 @@ mod tests {
         );
         input.key(0x05, true, false);
         assert_eq!(input.take(), vec![], "no keys without the keyboard");
+    }
+
+    /// A modal loop's start (on Windows: moving or sizing the window, its system menu) lifts every
+    /// key and button held at once, capture kept; SDL's own ups of them, which reach the window
+    /// only once the loop ends, send nothing then, and the input goes on
+    #[test]
+    fn a_modal_loop_s_start_leaves_nothing_stuck() {
+        let mut input = focused();
+        input.button_down(BUTTON_LEFT, 1_000_000_000, &at((10.0, 10.0)));
+        input.key(0x04, true, false);
+        input.take();
+        input.modal_loop_started();
+        assert!(input.is_captured());
+        assert_eq!(
+            input.take(),
+            vec![ToHost::Key(KeyEvent::up(0x04)), pointer(20, 20, 0)]
+        );
+        input.key(0x04, false, false);
+        input.button_up(BUTTON_LEFT, &at((10.0, 10.0)));
+        assert_eq!(input.take(), vec![], "SDL's ups once the loop ends");
+        input.key(0x05, true, false);
+        assert_eq!(input.take(), vec![ToHost::Key(KeyEvent::down(0x05))]);
     }
 
     /// Closing lifts every key and button and releases capture

@@ -585,6 +585,28 @@ fn a_skipped_picture_is_emitted_dropped_and_its_buffer_unused() {
     guest.next_of(b"dfrm");
 }
 
+/// A session counts each frame it emits by what it handed the guest, which its end line says:
+/// with the buffer its picture landed in, dropped with no picture decoded, or failed with a
+/// status; a session that emitted none says nothing.
+#[test]
+fn a_sessions_frames_are_counted_by_what_they_handed_the_guest() {
+    let mut emitted = Emitted::default();
+    assert_eq!(emitted.line(), None);
+    emitted.note(status::NO_ERROR, Some(GuestUuid([1; 16])));
+    emitted.note(status::NO_ERROR, None);
+    emitted.note(status::VIDEO_DECODER_BAD_DATA, None);
+    emitted.note(-6662, None);
+    let counted = Emitted {
+        landed: 1,
+        dropped: 1,
+        failed: 2,
+    };
+    assert_eq!(emitted, counted);
+    let line = emitted.line().expect("its end line");
+    let says = "1 frames emitted with their picture, 1 dropped with no picture decoded, 2 failed";
+    assert!(line.contains(says), "{line}");
+}
+
 #[test]
 fn a_buffer_the_guest_refuses_emits_the_frame_with_its_status() {
     let guest = Guest::new(Ok(Decoded::Landed));
@@ -775,7 +797,41 @@ fn an_invalidated_decoder_answers_frames_with_no_decoder() {
         |_| {},
     );
     let (_, finished) = guest.next_of(b"dfin");
-    assert_eq!(status_of(&finished), Some(status::UNIMPLEMENTED));
+    assert_eq!(status_of(&finished), Some(0), "no frame is left to finish");
+}
+
+/// `dfin`, FinishDelayedFrames, sent while a frame decodes, is answered noErr once that frame
+/// is out: its `Demt`, the surface's release and its `dfrm` reply come first.
+#[test]
+fn a_finish_is_answered_once_every_frame_before_it_is_out() {
+    let guest = Guest::new(Ok(Decoded::Landed));
+    guest.start(&avcc(&SPS, 4));
+    guest.next_of(b"Dpba");
+    guest.next_of(b"dsta");
+    guest.frame(0, 0, &one_sample(&SAMPLE, None, false));
+    let (dbuf, _) = guest.next_of(b"Dbuf");
+    guest.send(
+        b"dfin",
+        MessageFlags::GUEST_EXPECTS_REPLY,
+        12,
+        Vec::new(),
+        |_| {},
+    );
+    assert!(
+        guest.quiet(),
+        "nothing answers the finish while the frame waits for its buffer"
+    );
+    guest.answer(&dbuf, 0, Some((GuestUuid([3; 16]), 5)));
+    let (demt, emitted) = guest.next_of(b"Demt");
+    assert_eq!(status_of(&emitted), Some(0));
+    guest.answer(&demt, 0, None);
+    assert_eq!(guest.next(), surface_release(&[5]));
+    let (_, reply) = guest.next_of(b"dfrm");
+    assert_eq!(status_of(&reply), Some(0));
+    let (header, finished) = guest.next_of(b"dfin");
+    assert_eq!(header.reply_id, 12);
+    assert_eq!(status_of(&finished), Some(0));
+    assert!(guest.quiet());
 }
 
 #[test]

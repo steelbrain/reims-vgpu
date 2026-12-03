@@ -18,10 +18,19 @@ const AFTER_HELP: &str = if cfg!(windows) {
      `reims-ctl command NAME` prints the QEMU command a VM runs, for scripts of your own."
 };
 
+/// What `reims-ctl --version` says: the package's version and the build's stamp, the commit its
+/// checkout was at, `-dirty` where it had local changes (`build_stamp.rs`).
+pub const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("REIMS_CTL_STAMP"),
+    ")"
+);
+
 #[derive(Parser)]
 #[command(
     name = "reims-ctl",
-    version,
+    version = VERSION,
     about = "Create, boot and manage macOS VMs on QEMU with reims-vgpu",
     long_about = "Create, boot and manage macOS VMs on QEMU with reims-vgpu.\n\n\
         Run with no command for the interactive interface. Every option takes its value as \
@@ -54,9 +63,19 @@ pub enum Cmd {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Start a VM: a window opens for each of its displays
+    /// Start a VM: a window opens for each of its displays, or none with --headless
     #[command(after_help = START_HELP)]
-    Start { name: String },
+    Start {
+        name: String,
+        /// Open no window for this start: `reims-ctl view NAME` shows the VM's screen
+        ///
+        /// Open no window for this start, for a VM used through `reims-ctl view NAME` alone, on
+        /// this host or over SSH. Each of its displays offers macOS the VM's resolution at
+        /// 60 Hz: no screen of this host shows the guest, so there is no screen's rate to
+        /// follow. Nothing is saved: the next start without it opens the windows again.
+        #[arg(long)]
+        headless: bool,
+    },
     /// Shut a VM down; if the guest has not shut down when the timeout ends, power it off
     Stop {
         name: String,
@@ -68,6 +87,9 @@ pub enum Cmd {
         #[arg(long)]
         timeout: Option<u64>,
     },
+    /// Resume a VM that QEMU paused because this host's disk is full, once there is room on it
+    /// again: its guest carries on from where it stopped
+    Resume { name: String },
     /// Show a VM's settings and state
     Show { name: String },
     /// Change a VM's settings (they apply at its next start)
@@ -180,18 +202,35 @@ pub enum Cmd {
 }
 
 const START_HELP: &str = "\
+With --headless, no window opens, and reims-ctl view NAME shows the VM's screen in a terminal; \
+reims-ctl show, reims-ctl list and the VM's pane in reims-ctl say it runs headless until it \
+stops.
+
 On Linux, the VM's QEMU runs in a systemd user unit of its own, reims-ctl-NAME.scope, so it gets \
 a share of the CPU of its own beside other work, a build in the terminal that started it among \
 it; systemctl --user status reims-ctl-NAME.scope shows it. Where no systemd user manager \
 answers, or from an SSH login whose manager does not linger (loginctl enable-linger), QEMU runs \
-as part of the terminal's work instead, and the start warns so.";
+as part of the terminal's work instead, and the start warns so.
+
+Where a VM's last boot ran reims-vgpu's macOS drivers of another build than this reims-ctl's, or \
+an older build's Metal bundle, so macOS drew its desktop without Metal, the start says so with \
+what to do, and so do reims-ctl show and the VM's pane in reims-ctl.
+
+An x86-64 VM's macOS sees this host's processor: sysctl machdep.cpu.brand_string reads its name \
+as the host gives it, and About This Mac shows the Intel family Apple has a name for: Core i3, \
+i5, i7 or i9 by the host's own (a Core Ultra 7 or a Ryzen 7 shows as Core i7), and Xeon for a \
+Xeon, Threadripper or EPYC. The start writes it into the VM's OpenCore image where the image \
+holds another, as after the VM moves to another host; a processor of no such family keeps \
+OpenCore's own pick. About This Mac counts the VM's CPUs rounded up to a power of two, so 5 CPUs \
+show as 8 cores, and says Unknown where Apple has no name for that many in the family: Core i5 \
+and i7 are named at 2 to 8 CPUs, Core i9 at 5 to 8, Core i3 at 2 to 4, and a Xeon at 1 to 16.";
 
 const VIEW_HELP: &str = "\
-For a VM on a host with no screen, to set macOS up before it has screen sharing or remote \
-login. The screen is drawn with the terminal's graphics (kitty's, iTerm2's or sixel; half-block \
-characters where it has none), over SSH as well, and the terminal's keys, mouse and pasted text \
-go to the guest as a US keyboard's and a tablet's. On a VM with several displays it shows the \
-first.
+For a VM started headless (reims-ctl start NAME --headless) or on a host with no screen, to \
+set macOS up before it has screen sharing or remote login, and to use it. The screen is drawn \
+with the terminal's graphics (kitty's, iTerm2's or sixel; half-block characters where it has \
+none), over SSH as well, and the terminal's keys, mouse and pasted text go to the guest as a US \
+keyboard's and a tablet's. On a VM with several displays it shows the first.
 
 Ctrl-] disconnects; the VM keeps running. Alt+key is Cmd+key. The Cmd, Opt, Ctrl and Shift \
 buttons on the top row hold that key for the next key or click.";
@@ -199,15 +238,28 @@ buttons on the top row hold that key for the next key or click.";
 /// What `reims-ctl report --help` ends with: what the zip holds.
 fn report_help() -> String {
     format!(
-        "The zip holds system.txt, what this host is and the warnings the VM gets; \
-         vulkaninfo.txt, all vulkaninfo says about this host's Vulkan drivers and GPUs, below a \
-         line that says how it ended: its exit status, that it was stopped after {} s, or that \
-         vulkaninfo isn't installed (on Linux and on a Mac, the vulkan-tools package has it); \
-         vm.toml, the VM's settings; launch.sh, the QEMU command reims-ctl runs; state.txt, \
-         whether the VM runs and, if it does, whether its GPU wrote what it counted so far into \
-         qemu.log for the report; and logs/, the end of each of its logs, where qemu.log says \
-         which commits of reims-vgpu and metal2vulkan the VM's GPU ran on.",
-        logs::VULKANINFO_LIMIT.as_secs()
+        "The zip holds system.txt, what this host is and the warnings the VM gets, starting with \
+         the commits reims-ctl, the VM's GPU library and the install were built from, and a line \
+         saying so where they differ; vulkaninfo.txt, all vulkaninfo says about this host's \
+         Vulkan drivers and GPUs, below a line that says how it ended: its exit status, that it \
+         was stopped after {} s, or that vulkaninfo isn't installed (on Linux and on a Mac, the \
+         vulkan-tools package has it); vm.toml, the VM's settings; launch.sh, the QEMU command \
+         reims-ctl runs; state.txt, whether the VM runs and, if it does, whether its GPU wrote \
+         what it counted so far into qemu.log for the report; and logs/, the end of each of its \
+         logs, where qemu.log says which commits of reims-vgpu and metal2vulkan the VM's GPU ran \
+         on.\n\n\
+         For a running VM the report first watches it for {} s, so keep the slow app going \
+         meanwhile. qemu.log then ends with a `reims-vgpu: pacing` line about those seconds: \
+         how many frames a second the display showed and how far apart, how long the GPU worked \
+         on each frame and how busy it was, and how busy QEMU's threads were, in percent of one \
+         CPU core: the guest's virtual CPUs (vcpu), reims-vgpu's own (ours, by what they do), \
+         and the rest. If a vcpu thread is near 100% while the GPU and ours are low, the guest's \
+         own CPU work is what holds the app back; if the GPU's time per frame fills the time \
+         between frames, the GPU is; if one of ours is near 100%, reims-vgpu is. To see which \
+         app in the guest uses its CPUs, run `top -o cpu -l 2` in the guest's Terminal while \
+         it lags, and send its second sample with the zip.",
+        logs::VULKANINFO_LIMIT.as_secs(),
+        logs::PACING_SPAN.as_secs()
     )
 }
 
@@ -237,9 +289,10 @@ as <image>.pre-migration-2.";
 const UPDATE_OPENCORE_HELP: &str = "\
 The new image is made for the VM's graphics. On reims-vgpu it holds the macOS drivers of \
 reims-vgpu's own GPU device that this reims-ctl carries. A start makes the image again where it \
-holds other builds of them, as one an older reims-ctl made does after an update of reims-ctl; an \
-image that lacks them, as one of your own may, stays as it is, which reims-ctl start warns of: \
-make it again here. A change of graphics with reims-ctl set or the interface's edit form makes it \
+holds other builds of them, or lacks some but holds others of reims-vgpu's drivers, as one an \
+older reims-ctl made does after an update of reims-ctl; an \
+image with none of them, as one of your own may be, stays as it is, which reims-ctl start warns \
+of: make it again here. A change of graphics with reims-ctl set or the interface's edit form makes it \
 again where the VM is stopped, and a start on VMware SVGA makes one without the drivers where the \
 image holds them. The new image presents the same Mac (its model, \
 serial number, MLB, UUID and ROM, read from the old image's config.plist), so macOS sees no new \
@@ -377,7 +430,8 @@ fn create_examples_on(host: Host) -> String {
 
     # An IPSW of your own, read where it is: Apple offers only the current macOS to download.
     # macOS makes its Data volume at the VM's first boot and then resets the VM: after that
-    # boot, reims-restore finish-eacs DIR makes it ready for Setup Assistant
+    # boot, reims-restore finish-eacs DIR makes it ready for Setup Assistant, or asks for one
+    # more first boot
     reims-ctl create mac --ipsw {ipsw}",
         installer = path("~/Downloads/BaseSystem.dmg"),
         old_disk = path("~/vms/old/disk.qcow2"),
@@ -518,8 +572,10 @@ pub struct CreateArgs {
     #[arg(long, value_name = "N")]
     pub displays: Option<u32>,
     /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points,
-    /// which its display follows; the guest starts a HiDPI desktop by itself on a display whose
-    /// window is at least 3840 pixels wide, and offers one in its Displays settings from 2880
+    /// which its display follows: one size for every display, or one for each display,
+    /// comma-separated (2560x1440,1920x1080); the guest starts a HiDPI desktop by itself on a
+    /// display whose window is at least 3840 pixels wide, and offers one in its Displays settings
+    /// from 2880; on a headless start (start --headless), each display's mode
     #[arg(long)]
     pub resolution: Option<String>,
     /// Borderless windows that fill their screens, one for each display
@@ -571,7 +627,9 @@ pub struct SetArgs {
     /// OpenCore may start it
     #[arg(long)]
     pub disk_controller: Option<String>,
-    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points
+    /// The size each of reims-vgpu's windows opens at, WIDTHxHEIGHT in the desktop's points:
+    /// one size for every display, or one for each display, comma-separated
+    /// (2560x1440,1920x1080); on a headless start (start --headless), each display's mode
     #[arg(long)]
     pub resolution: Option<String>,
     /// Borderless windows that fill their screens, one for each display
@@ -640,7 +698,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             keep_files,
             yes,
         } => delete(&name, keep_files, yes)?,
-        Cmd::Start { name } => {
+        Cmd::Start { name, headless } => {
             let mut vm = Registry::load()?.open(&name)?;
             let first = runtime::prepare(&mut vm, &mut |p| println!("{name}: {p}"));
             for w in first
@@ -650,11 +708,14 @@ pub fn main(cli: Cli) -> Result<i32> {
             {
                 eprintln!("warning: {w}");
             }
-            let started = runtime::start(&vm, host, &mut |p| println!("{name}: {p}"))?;
+            let started = runtime::start(&vm, host, headless, &mut |p| println!("{name}: {p}"))?;
             if let Some(n) = &started.note {
                 eprintln!("warning: {n}");
             }
             println!("{name}: running, pid {}", started.pid);
+            if let Some(w) = window_line(&name, &started.window) {
+                println!("{w}");
+            }
         }
         Cmd::Stop {
             name,
@@ -665,6 +726,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             let t = timeout.map_or(vm.config.stop_timeout(), vm::stop_timeout);
             runtime::stop(&vm, force, t, |s| println!("{name}: {s}"))?;
         }
+        Cmd::Resume { name } => println!("{}", runtime::resume(&Registry::load()?.open(&name)?)?),
         Cmd::Show { name } => show(&Registry::load()?.open(&name)?, host),
         Cmd::Set(a) => set(*a, host)?,
         Cmd::View {
@@ -738,6 +800,12 @@ pub fn main(cli: Cli) -> Result<i32> {
         }
         Cmd::Report { name } => {
             let vm = Registry::load()?.open(&name)?;
+            if runtime::pid(&vm).is_some() {
+                println!(
+                    "watching {name} for {} s first: keep the slow app going",
+                    logs::PACING_SPAN.as_secs()
+                );
+            }
             let p = logs::bundle(&vm, host)?;
             println!("wrote {}", p.display());
             if !vm.config.logs.enabled {
@@ -813,21 +881,36 @@ pub fn script_comment(vm: &Vm) -> String {
     )
 }
 
+/// Whether QEMU has paused the running `vm` because the host's disk is full: None where it runs
+/// on, or its QMP socket does not answer in [`runtime::PAUSE_WAIT`].
+fn disk_full(vm: &Vm) -> Option<runtime::DiskFull> {
+    runtime::disk_full(vm, runtime::PAUSE_WAIT).ok().flatten()
+}
+
 fn list(json: bool) -> Result<()> {
     let reg = Registry::load()?;
     if json {
         let mut out = Vec::new();
         for e in &reg.vms {
-            let (state, pid) = match Vm::load(&e.dir) {
+            let (state, pid, why, headless) = match Vm::load(&e.dir) {
                 Ok(vm) => match runtime::pid(&vm) {
-                    Some(p) => ("running", Some(p)),
-                    None => ("stopped", None),
+                    Some(p) => match disk_full(&vm) {
+                        Some(f) => ("paused", Some(p), Some(f.explain(&vm)), false),
+                        None => ("running", Some(p), None, runtime::started_headless(&vm)),
+                    },
+                    None => ("stopped", None, runtime::stopped_why(&vm), false),
                 },
-                Err(_) => ("broken", None),
+                Err(_) => ("broken", None, None, false),
             };
-            out.push(
-                serde_json::json!({ "name": e.name, "dir": e.dir, "state": state, "pid": pid }),
-            );
+            let mut v =
+                serde_json::json!({ "name": e.name, "dir": e.dir, "state": state, "pid": pid });
+            if let Some(why) = why {
+                v["why"] = why.into();
+            }
+            if headless {
+                v["headless"] = true.into();
+            }
+            out.push(v);
         }
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -840,14 +923,25 @@ fn list(json: bool) -> Result<()> {
         "{:<20} {:<9} {:>5} {:>7} {:<11} DIR",
         "NAME", "STATE", "CPUS", "MEMORY", "GRAPHICS"
     );
+    // Why each paused VM is paused, and how to see a headless one's screen, below the table.
+    let mut notes = Vec::new();
     for e in &reg.vms {
         match Vm::load(&e.dir) {
             Ok(vm) => {
                 let c = &vm.config;
-                let state = if runtime::running(&vm) {
-                    "running"
-                } else {
+                let state = if !runtime::running(&vm) {
                     "stopped"
+                } else if let Some(f) = disk_full(&vm) {
+                    notes.push(format!("{} is paused: {}", e.name, f.explain(&vm)));
+                    "paused"
+                } else {
+                    if runtime::started_headless(&vm) {
+                        notes.push(format!(
+                            "{} runs headless, with no window: reims-ctl view {} shows its screen",
+                            e.name, e.name
+                        ));
+                    }
+                    "running"
                 };
                 println!(
                     "{:<20} {:<9} {:>5} {:>7} {:<11} {}",
@@ -861,6 +955,9 @@ fn list(json: bool) -> Result<()> {
             }
             Err(err) => println!("{:<20} {:<9} {err:#}", e.name, "broken"),
         }
+    }
+    for n in notes {
+        println!("\n{n}");
     }
     Ok(())
 }
@@ -980,13 +1077,33 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         for w in runtime::prepare(&mut vm, &mut |p| println!("{name}: {p}")) {
             eprintln!("warning: {w}");
         }
-        let started = runtime::start(&vm, host, &mut |p| println!("{name}: {p}"))?;
+        let started = runtime::start(&vm, host, false, &mut |p| println!("{name}: {p}"))?;
         if let Some(n) = &started.note {
             eprintln!("warning: {n}");
         }
         println!("{name}: running, pid {}", started.pid);
+        if let Some(w) = window_line(&name, &started.window) {
+            println!("{w}");
+        }
     }
     Ok(())
+}
+
+/// What a start from the command line says of the VM's window after its pid
+/// ([`runtime::Started::window`]): nothing where it shows the screen or where none opens here, as
+/// on a host where no window can open; else that it runs headless, why it shows none, as
+/// reims-vgpu said (a GPU that presents to no window system of the desktop), or that it has not
+/// shown yet, and the command that shows the screen in the terminal.
+fn window_line(name: &str, window: &runtime::StartWindow) -> Option<String> {
+    let view = format!("`reims-ctl view {name}` shows its screen in the terminal");
+    match window {
+        runtime::StartWindow::Open | runtime::StartWindow::None(None) => None,
+        runtime::StartWindow::Headless => Some(format!("{name}: headless, with no window: {view}")),
+        runtime::StartWindow::None(Some(why)) => Some(format!("{name}: no window: {why}; {view}")),
+        runtime::StartWindow::NotShown => {
+            Some(format!("{name}: its window has not shown yet; {view}"))
+        }
+    }
 }
 
 fn confirm(question: &str) -> bool {
@@ -1101,18 +1218,27 @@ fn delete(name: &str, keep_files: bool, yes: bool) -> Result<()> {
     Ok(())
 }
 
-/// Lines describing a VM, for `show` and the interface's details.
-pub fn describe(vm: &Vm, host: Host) -> Vec<(String, String)> {
+/// The sizes a VM's windows open at, as [`describe`] says them: one size where every window has
+/// it, else each window's in the displays' order, "2560x1440 and 1920x1080"; the device's own
+/// 1920x1080 for a resolution reims-ctl does not take.
+fn window_sizes_named(d: &vm::Display) -> String {
+    let sizes = d.window_sizes().unwrap_or_else(|_| vec![(1920, 1080)]);
+    let named: Vec<String> = sizes.iter().map(|(w, h)| format!("{w}x{h}")).collect();
+    match named.split_last() {
+        Some((last, rest)) if named.iter().any(|s| s != last) => {
+            format!("{} and {last}", rest.join(", "))
+        }
+        _ => named[0].clone(),
+    }
+}
+
+/// Lines describing a VM, for `show` and the interface's details: its state as QEMU's pid has
+/// it, paused where `full` says the host's disk is full ([`runtime::DiskFull`]).
+pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(String, String)> {
     let c = &vm.config;
     let mut v: Vec<(String, String)> = Vec::new();
     let mut add = |k: &str, val: String| v.push((k.into(), val));
-    add(
-        "state",
-        match runtime::pid(vm) {
-            Some(p) => format!("running (pid {p})"),
-            None => "stopped".into(),
-        },
-    );
+    add("state", runtime::state_line(vm, runtime::pid(vm), full));
     add("kind", c.profile.describe(host).into());
     add("directory", paths::tilde(&vm.dir));
     add("cpus", c.cpus.to_string());
@@ -1147,15 +1273,15 @@ pub fn describe(vm: &Vm, host: Host) -> Vec<(String, String)> {
         g => add("graphics", g.describe().into()),
     }
     // reims-vgpu's displays follow their windows: of the settings, only their count, the
-    // windows' first size and borderless reach them.
+    // windows' first sizes and borderless reach them.
     if graphics == vm::Graphics::ReimsVgpu {
         let n = c.display.count;
-        let (w, h) = c.display.window_size().unwrap_or((1920, 1080));
+        let at = window_sizes_named(&c.display);
         match (n, c.display.borderless) {
             (1, true) => add("display", "one, filling its screen, borderless".into()),
             (1, false) => add(
                 "display",
-                format!("one, in a window opening at {w}x{h}, whose size the guest follows"),
+                format!("one, in a window opening at {at}, whose size the guest follows"),
             ),
             (n, true) => add(
                 "displays",
@@ -1163,7 +1289,7 @@ pub fn describe(vm: &Vm, host: Host) -> Vec<(String, String)> {
             ),
             (n, false) => add(
                 "displays",
-                format!("{n}, in {n} windows opening at {w}x{h}, whose sizes the guest follows"),
+                format!("{n}, in {n} windows opening at {at}, whose sizes the guest follows"),
             ),
         }
         if !c.display.capture {
@@ -1272,8 +1398,14 @@ pub fn describe(vm: &Vm, host: Host) -> Vec<(String, String)> {
 
 fn show(vm: &Vm, host: Host) {
     println!("{}", vm.name());
-    for (k, v) in describe(vm, host) {
+    let full = runtime::running(vm).then(|| disk_full(vm)).flatten();
+    for (k, v) in describe(vm, host, full.as_ref()) {
         println!("  {k:<13} {v}");
+    }
+    if vm.config.graphics() == vm::Graphics::ReimsVgpu {
+        for w in runtime::guest_drivers_warning(vm) {
+            println!("  warning: {w}");
+        }
     }
 }
 
@@ -1989,13 +2121,13 @@ fn doctor_on(
             line(ok, "desktop session", detail);
         }
         // The Windows Hypervisor Platform, the GPUs, the sound devices and the desktop, for the
-        // x86-64 VMs Windows runs.
+        // x86-64 and arm64 VMs Windows runs.
         #[cfg(windows)]
-        crate::host::Os::Windows if profile == Profile::Q35X86_64 => windows_checks(&mut line),
-        crate::host::Os::Linux
-        | crate::host::Os::Mac
-        | crate::host::Os::Windows
-        | crate::host::Os::Other => {}
+        crate::host::Os::Windows => windows_checks(host, &vms, &mut line),
+        // A reims-ctl built for another OS never runs on Windows.
+        #[cfg(not(windows))]
+        crate::host::Os::Windows => {}
+        crate::host::Os::Linux | crate::host::Os::Mac | crate::host::Os::Other => {}
     }
     if profile == Profile::Q35X86_64 {
         // What makes a new VM's OpenCore image, with its OVMF, and downloads its installer.
@@ -2065,17 +2197,35 @@ fn needs_kvm(host: Host, vms: &[Vm]) -> bool {
     vms.iter().any(|vm| kvm(vm.config.profile))
 }
 
+/// Whether a VM this Windows host runs needs WHPX: one of `vms` whose profile runs on WHPX, or,
+/// with no VMs yet, the default profile (`q35-x86_64`). Arm64 VMs run on TCG without WHPX.
+#[cfg(windows)]
+fn needs_whpx(host: Host, vms: &[Vm]) -> bool {
+    let whpx = |p: Profile| p.accel(host) == "whpx";
+    if vms.is_empty() {
+        return host.default_profile().is_some_and(whpx);
+    }
+    vms.iter().any(|vm| whpx(vm.config.profile))
+}
+
 /// doctor's checks of a Windows host, each a `line`.
 #[cfg(windows)]
-fn windows_checks(line: &mut dyn FnMut(bool, &str, String)) {
+fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, String)) {
     let whpx = crate::os::whpx_present();
+    let required = needs_whpx(host, vms);
     line(
-        whpx == Some(true),
+        whpx == Some(true) || !required,
         "hypervisor platform",
         match whpx {
             Some(true) => "on, with a hypervisor running".into(),
+            Some(false) if !required => {
+                "on, with no hypervisor running; arm64 VMs run on TCG without it".into()
+            }
             Some(false) => "on, but it answers that no hypervisor runs: turn virtualization \
                             (VT-x or AMD-V) on in the PC's firmware settings"
+                .into(),
+            None if !required => "off; arm64 VMs run on TCG without it (x86-64 VMs need Windows \
+                                  Hypervisor Platform)"
                 .into(),
             None => "off, and VMs need it: run scripts\\install.ps1, or turn on Windows \
                      Hypervisor Platform in Windows Features (optionalfeatures), then restart"
@@ -2162,7 +2312,7 @@ fn desktop_check(session: bool, found: &str, missing: &str, vms: &[Vm]) -> (bool
             false,
             format!(
                 "{missing}, and {} open{} a window, which needs a desktop session: start {} from \
-                 one, or headless (reims-ctl set NAME --env REIMS_VGPU_WINDOW=0)",
+                 one, or headless (reims-ctl start NAME --headless)",
                 blind.join(", "),
                 if blind.len() == 1 { "s" } else { "" },
                 if blind.len() == 1 { "it" } else { "them" },
@@ -2184,6 +2334,30 @@ fn plural(n: usize, what: &str) -> String {
 mod tests {
     use super::*;
     use crate::testenv::Env;
+
+    /// A start from the command line says nothing more of a window that shows, or of one no
+    /// window system lets open; it says that it runs headless, why none shows where reims-vgpu
+    /// said, and that it has not shown yet, each with the command that shows the screen in the
+    /// terminal
+    #[test]
+    fn a_start_says_why_its_window_shows_nothing() {
+        use runtime::StartWindow;
+        assert_eq!(window_line("t", &StartWindow::Open), None);
+        assert_eq!(window_line("t", &StartWindow::None(None)), None);
+        let view = "`reims-ctl view t` shows its screen in the terminal";
+        assert_eq!(
+            window_line("t", &StartWindow::Headless),
+            Some(format!("t: headless, with no window: {view}"))
+        );
+        assert_eq!(
+            window_line("t", &StartWindow::None(Some("this GPU cannot".into()))),
+            Some(format!("t: no window: this GPU cannot; {view}"))
+        );
+        assert_eq!(
+            window_line("t", &StartWindow::NotShown),
+            Some(format!("t: its window has not shown yet; {view}"))
+        );
+    }
 
     /// doctor's kernel line fails on Linux 7.1, naming the 7.2 a VM on reims-vgpu's GPU needs,
     /// and is ok on 7.3: on arm64 Linux, where doctor probes no GPU.
@@ -2349,6 +2523,37 @@ mod tests {
         }
     }
 
+    /// `start --headless` is the start's alone, off unless given; its help names the viewer, the
+    /// 60 Hz each display offers and why, and that nothing is saved.
+    #[test]
+    fn start_takes_headless_for_that_start() {
+        let headless = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().command {
+            Some(Cmd::Start { name, headless }) => (name, headless),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            headless(&["reims-ctl", "start", "t", "--headless"]),
+            ("t".to_string(), true)
+        );
+        assert_eq!(
+            headless(&["reims-ctl", "start", "t"]),
+            ("t".to_string(), false)
+        );
+        let mut cli = <Cli as clap::CommandFactory>::command();
+        let start = cli.find_subcommand_mut("start").unwrap();
+        let help = start.render_long_help().to_string();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for said in [
+            "--headless",
+            "reims-ctl view NAME",
+            "60 Hz",
+            "no screen of this host shows the guest",
+            "Nothing is saved",
+        ] {
+            assert!(help.contains(said), "{said:?} not in {help}");
+        }
+    }
+
     /// `set --displays` takes 1 to 4 on reims-vgpu, and refuses more than one on VMware SVGA,
     /// which has one; a refused set saves nothing.
     #[test]
@@ -2399,7 +2604,7 @@ mod tests {
         register("t", &dir, &config(""));
         let capture = || Vm::load(&dir).unwrap().config.display.capture;
         let line = || {
-            describe(&Vm::load(&dir).unwrap(), Host::current())
+            describe(&Vm::load(&dir).unwrap(), Host::current(), None)
                 .into_iter()
                 .find(|(k, _)| k == "capture")
                 .map(|(_, v)| v)
@@ -2443,7 +2648,7 @@ mod tests {
         };
         let host = Host::current();
         let line = |vm: &Vm| {
-            describe(vm, host)
+            describe(vm, host, None)
                 .into_iter()
                 .find(|(k, _)| k.starts_with("display"))
                 .unwrap()
@@ -2472,6 +2677,12 @@ mod tests {
             "{}",
             script_comment(&vm)
         );
+        vm.config.display.resolution = "2560x1440,1920x1080".into();
+        let each = line(&vm).1;
+        assert!(
+            each.starts_with("2, in 2 windows opening at 2560x1440 and 1920x1080, "),
+            "{each}"
+        );
         vm.config.display.borderless = true;
         assert_eq!(
             line(&vm),
@@ -2489,7 +2700,7 @@ mod tests {
         vm.config.display.count = 2;
         vm.config.graphics = Some(vm::Graphics::VmwareSvga);
         assert!(
-            !describe(&vm, host)
+            !describe(&vm, host, None)
                 .iter()
                 .any(|(k, _)| k.starts_with("display"))
         );
@@ -2498,7 +2709,7 @@ mod tests {
 
     /// A VM, `name`, of `graphics` (a settings line, or empty), whose variables name no screen
     /// whatever this process's are, with `env` over that.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     fn screenless_vm(name: &str, graphics: &str, env: &[(&str, &str)]) -> Vm {
         let mut config: vm::VmConfig = toml::from_str(&config(graphics)).unwrap();
         config.name = name.into();
@@ -2516,8 +2727,9 @@ mod tests {
     /// doctor fails on the desktop only where a VM would open a window and finds no screen: one
     /// on reims-vgpu's own device without REIMS_VGPU_WINDOW=0. VMs started headless, VMware
     /// SVGA's (QEMU's window, left out without a screen), one whose own variables name a screen,
-    /// and no VMs at all need no session of this process's.
-    #[cfg(unix)]
+    /// and no VMs at all need no session of this process's. On Linux, the one unix host whose
+    /// screen a VM's variables can name ([`crate::host::has_screen`]); a Mac's is its session's.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn doctor_wants_a_desktop_only_for_a_vms_window() {
         let check = |session, vms: &[Vm]| desktop_check(session, "found", "no session", vms);
@@ -2540,7 +2752,10 @@ mod tests {
             detail.starts_with("no session, and w opens a window, which needs a desktop session"),
             "{detail}"
         );
-        assert!(detail.contains("REIMS_VGPU_WINDOW=0"), "{detail}");
+        assert!(
+            detail.contains("reims-ctl start NAME --headless"),
+            "{detail}"
+        );
         let (ok, detail) = check(false, &[windowed, screenless_vm("x", "", &[])]);
         assert!(!ok && detail.contains("w, x open a window"), "{detail}");
     }

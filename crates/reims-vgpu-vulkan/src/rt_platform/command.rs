@@ -64,8 +64,9 @@
 //!   (`CommandBuffer::fail_out_of_memory`, `super::buffer`'s "Deferred memory") ends with
 //!   `OutOfMemory` (8) where rt gave it no error of its own: its status, once rt's is completed,
 //!   is an error, and its error, then, that one. One a dispatch of which its stage's fill skipped
-//!   (`super::compute`, [`Kept::fail_internal`]) ends so with `Internal` (1). The first of the
-//!   two set is the one it ends with.
+//!   (`super::compute`, [`Kept::fail_internal`]), or that its caller failed for a command it added
+//!   for itself that rt refused (`CommandBuffer::fail_internal`), ends so with `Internal` (1). The
+//!   first set is the one it ends with.
 //! - **Encoders**: blit encoders ([`super::blit`]), compute encoders ([`super::compute`]), of
 //!   the serial dispatch type or the descriptor's (another value is Metal's refusal, nil), and
 //!   render encoders ([`super::render`]) of the pass the descriptor keeps
@@ -405,10 +406,36 @@ impl Handed {
     }
 }
 
+/// A command buffer's number among its device's command buffers committed and not settled
+/// (`super::fault::Flights`), from its commit until the last of its completed handlers has run
+/// ([`hand_on`]), or rt refused its commit: 0 until it is listed.
+struct SettleMark {
+    /// Its device's command buffers committed.
+    flights: Arc<super::fault::Flights>,
+    /// Its number there, or 0.
+    number: AtomicU64,
+}
+
+impl SettleMark {
+    /// A mark not yet listed, on `flights`.
+    fn new(flights: &Arc<super::fault::Flights>) -> Arc<SettleMark> {
+        Arc::new(SettleMark {
+            flights: Arc::clone(flights),
+            number: AtomicU64::new(0),
+        })
+    }
+
+    /// Settles it, once.
+    fn settled(&self) {
+        self.flights.settled(self.number.swap(0, Ordering::SeqCst));
+    }
+}
+
 /// rt's completed handler that runs `handlers`, a command buffer's (the module's docs, "Handed
 /// on"): on rt's completion thread, unless `merges` (the first of them merges a copy back) or
 /// handlers handed on are yet to run, when it hands them on to [`HANDED_ON`], `handed` holding
-/// them yet to run until they ran. Each run there is a step of the exit gate
+/// them yet to run until they ran. Once they ran, wherever they ran, the command buffer settles
+/// (`settle`). Each run there is a step of the exit gate
 /// (`crate::exit_gate`), and parks for good once the process's exit closed it. A run on rt's
 /// thread is timed (`super::handler_times`). Its `card`'s record is made as it enters
 /// (`core::trip`).
@@ -417,6 +444,7 @@ fn hand_on(
     merges: bool,
     handed: Arc<Handed>,
     card: Option<Arc<crate::core::trip::Card>>,
+    settle: Arc<SettleMark>,
 ) -> impl FnOnce(&rt::CommandBuffer) + Send + 'static {
     move |made: &rt::CommandBuffer| {
         // When it entered, and the GPU's idle before it and its end, for the decoder's handlers'
@@ -443,6 +471,7 @@ fn hand_on(
             crate::core::trip::set_handler(entered, false, gpu, end);
             super::handler_times::time(|| handlers(made));
             crate::core::trip::set_handler(0, false, None, 0);
+            settle.settled();
             return;
         }
         HANDED.fetch_add(1, Ordering::SeqCst);
@@ -459,6 +488,7 @@ fn hand_on(
             crate::core::trip::set_handler(entered, true, gpu, end);
             handlers(&made);
             crate::core::trip::set_handler(0, false, None, 0);
+            settle.settled();
             RUNS_HANDED.set(was);
             drop((made, step));
             *handed.pending.lock() = false;
@@ -497,6 +527,10 @@ pub struct RtCommandBuffer {
     escapes: OnceLock<EscapedCopies>,
     /// Whether its completed handlers, handed on, have run ([`hand_on`]).
     handed: Arc<Handed>,
+    /// Its device's resets' begins and ends as it was made, or as the command buffer it was cut
+    /// from was (`super::fault::Flights::resets`): its completion merges nothing back into the
+    /// guest's pages once another came (`super::copied`'s docs, "Not after a reset").
+    resets: u64,
 }
 
 /// A command buffer's error as Metal's (the module's docs, "What a completed handler learns"):
@@ -771,6 +805,7 @@ impl RtCommandBuffer {
         device: RtObj<RtDevice>,
     ) -> RtCommandBuffer {
         let rt_device = queue.device().clone();
+        let resets = device.loss().flights().resets();
         let failure = Arc::new(Failure {
             error: OnceLock::new(),
             loss: Arc::clone(device.loss()),
@@ -788,6 +823,7 @@ impl RtCommandBuffer {
             failure,
             escapes: OnceLock::new(),
             handed: Arc::default(),
+            resets,
         }
     }
 
@@ -882,7 +918,9 @@ impl RtCommandBuffer {
     fn next_part(&self) -> Option<RtObj<RtCommandBuffer>> {
         match self.queue.command_buffer() {
             Ok(made) => {
-                let part = RtCommandBuffer::new(made, self.queue.clone(), self.device.clone_ref());
+                let mut part =
+                    RtCommandBuffer::new(made, self.queue.clone(), self.device.clone_ref());
+                part.resets = self.resets;
                 if let Some(escapes) = self.escapes.get() {
                     let _ = part.escapes.set(escapes.clone());
                 }
@@ -924,8 +962,9 @@ pub struct Kept(
 type KeptObjects = HashMap<ObjId, Box<dyn Send>, KeyBuild>;
 
 /// The code of Metal's error a command buffer was failed with, 0 for none, the first set kept: by
-/// its caller for a deferred buffer's memory rt refused (`CommandBuffer::fail_out_of_memory`), or
-/// by a dispatch of it that its stage's fill skipped ([`Kept::fail_internal`]) (the module's docs,
+/// its caller for a deferred buffer's memory rt refused (`CommandBuffer::fail_out_of_memory`) or
+/// for a command it added for itself that rt refused (`CommandBuffer::fail_internal`), or by a
+/// dispatch of it that its stage's fill skipped ([`Kept::fail_internal`]) (the module's docs,
 /// "What a completed handler learns").
 #[derive(Clone, Default)]
 struct Failed(Arc<AtomicI64>);
@@ -1104,7 +1143,10 @@ fn error_of(made: &rt::CommandBuffer, failure: &Failure, failed: &Failed) -> Opt
         ERROR_OUT_OF_MEMORY => {
             "a buffer the command buffer used was refused its memory at that use"
         }
-        _ => "a dispatch of the command buffer was skipped: its stage's fill failed or breached",
+        _ => {
+            "a dispatch of the command buffer was skipped, its stage's fill having failed or \
+             breached, or a command its caller added for itself was refused"
+        }
     };
     Some(NsErrorText {
         domain: ERROR_DOMAIN.to_owned(),
@@ -1287,11 +1329,15 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 seen.insert(0, done);
             }
             // Its error is made before core's handlers run, as rt completes it, so a lost
-            // device's hang is the first it ends in flight (the module's docs).
+            // device's hang is the first it ends in flight (the module's docs). Its GPU times join
+            // the pacing line's GPU time (`crate::pacing`).
             let failure = Arc::clone(&self.failure);
             seen.insert(
                 0,
-                Box::new(move |made: &rt::CommandBuffer| failure.completed(made.error())),
+                Box::new(move |made: &rt::CommandBuffer| {
+                    crate::pacing::gpu_ran(made.gpu_start_time(), made.gpu_end_time());
+                    failure.completed(made.error());
+                }),
             );
             let escaped = match self.escapes.get() {
                 Some(escapes) => self.kept.copies().escaped(escapes),
@@ -1299,7 +1345,8 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
             };
             let copies = self.kept.copies().take();
             let merges = super::copied::writes(&copies);
-            if let Some(merge) = super::copied::merging(&copies) {
+            let flights = Arc::clone(&self.failure.loss.flights);
+            if let Some(merge) = super::copied::merging(&copies, flights, self.resets) {
                 seen.insert(0, Box::new(merge));
             }
             self.kept.uses().submitted();
@@ -1320,8 +1367,15 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                 }
                 let handed = Arc::clone(&self.handed);
                 let card = crate::core::trip::card();
-                self.rt
-                    .add_completed_handler(hand_on(run(seen), merges, handed, card.clone()))?;
+                let settle = SettleMark::new(&self.failure.loss.flights);
+                let settles = Arc::clone(&settle);
+                self.rt.add_completed_handler(hand_on(
+                    run(seen),
+                    merges,
+                    handed,
+                    card.clone(),
+                    settles,
+                ))?;
                 super::copied::declare(&self.rt, &escaped)?;
                 super::copied::copy_in(&copies);
                 self.kept.takes().take(&self.device);
@@ -1334,6 +1388,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     encoders,
                 });
                 self.failure.flight.store(number, Ordering::SeqCst);
+                settle.number.store(number, Ordering::SeqCst);
                 loss.open.fetch_add(1, Ordering::SeqCst);
                 let called = crate::core::trip::stamp();
                 if let Some(card) = &card {
@@ -1354,6 +1409,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
                     loss.open.fetch_sub(1, Ordering::SeqCst);
                     let flight = self.failure.flight.swap(0, Ordering::SeqCst);
                     loss.flights.remove(flight);
+                    settle.settled();
                 }
                 committed
             };
@@ -1565,6 +1621,12 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         self.kept.3.fail(ERROR_OUT_OF_MEMORY);
     }
 
+    /// Ends the command buffer with `Internal` (the module's docs, "What a completed handler
+    /// learns").
+    fn fail_internal(&self) {
+        self.kept.3.fail(ERROR_INTERNAL);
+    }
+
     /// rt's wait, then the wait for its completed handlers handed on ([`hand_on`]); none,
     /// counted, where rt refuses it (in a scheduled handler, or on rt's completion thread for a
     /// command buffer not yet completed, which it would never see), and so on the queue of
@@ -1730,7 +1792,7 @@ mod tests {
     use super::*;
     use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
     use crate::core::platform::command::CommandQueue as _;
-    use crate::core::platform::device::GpuDevice as _;
+    use crate::core::platform::device::{GpuDevice as _, SettleBounds};
     use crate::core::platform::event::SharedEvent as _;
     use crate::core::platform::resource::Buffer as _;
     use crate::core::platform::types::NsRange;
@@ -2025,6 +2087,112 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
     }
 
+    /// On the GPU the test holds, the device's settle waits for a command buffer committed before
+    /// it, held on the GPU by a shared event's wait, until it has completed and its completed
+    /// handler, the last, has run; past its bound it answers that one had not, naming it. A
+    /// settle over a command buffer of one fill, committed just before it, is timed: its time
+    /// goes to the test's output.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // a measurement, and real-time waits for the GPU's work
+    fn a_settle_waits_for_a_command_buffer_and_its_handlers_on_vulkan() {
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let shared = device.new_shared_event().expect("a shared event");
+        // What the device committed of its own as it was made is waited for first.
+        // Bounds of a settle that waits at most `bound` in all, saying nothing.
+        let within = |bound| SettleBounds {
+            quiet: bound,
+            ceiling: bound,
+            notice: Duration::MAX,
+        };
+        assert!(
+            device
+                .settle(within(Duration::from_secs(10)), &mut |_| {})
+                .is_ok()
+        );
+        let made = queue.command_buffer(on).expect("never a raise");
+        let made = made.expect("a command buffer");
+        made.names_work(&Arc::new(WorkNames::new(0x500_0000_0009)));
+        assert_eq!(made.encode_wait(Some(EventRef::Shared(&shared)), 1), Ok(()));
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let ran = Arc::new(AtomicBool::new(false));
+        let handled = Arc::clone(&ran);
+        let handler: CompletedHandler = Box::new(move |_| {
+            let _ = gate.recv();
+            handled.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(made.add_completed_handler(on, handler), Ok(()));
+        assert_eq!(made.commit(on), Ok(()));
+        let left = device.settle(within(Duration::from_millis(50)), &mut |_| {});
+        let left = left.expect_err("held on the GPU");
+        assert!(
+            left.starts_with(
+                "1 command buffers committed before it had not completed and run their completed \
+                 handlers: the oldest, the guest's command buffer 0x50000000009 of context 5, \
+                 committed at "
+            ),
+            "{left}"
+        );
+        let settling = {
+            let device = device.clone_ref();
+            std::thread::Builder::new()
+                .spawn(move || device.settle(within(Duration::from_secs(10)), &mut |_| {}))
+                .expect("a thread")
+        };
+        assert_eq!(shared.set_signaled_value(1), Ok(()));
+        // Complete, its handler holding: not settled. (Its wait would wait for the handler.)
+        let until = Instant::now() + Duration::from_secs(10);
+        while made.status() != CommandBufferStatus::COMPLETED && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(made.status(), CommandBufferStatus::COMPLETED);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!settling.is_finished());
+        go.send(()).expect("the handler waits");
+        let settled = settling.join().expect("the settle ends");
+        assert_eq!(settled.map(|s| s.waited), Ok(1));
+        assert!(ran.load(Ordering::SeqCst));
+
+        let buffer = device.new_buffer_of_length(on, 1 << 20, 0);
+        let buffer = buffer.expect("never a raise").expect("a buffer");
+        let fill = queue.command_buffer(on).expect("never a raise");
+        let fill = fill.expect("a command buffer");
+        let blit = fill
+            .blit_encoder(on)
+            .expect("never a raise")
+            .expect("a blit encoder");
+        let cmd = BlitCmd::FillBuffer {
+            buffer: &buffer,
+            range: NsRange::new(0, 1 << 20),
+            value: 1,
+        };
+        assert_eq!(
+            blit.encode(on, cmd),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        let end = BlitCmd::EndEncoding;
+        assert_eq!(
+            blit.encode(on, end),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(fill.commit(on), Ok(()));
+        let began = Instant::now();
+        let settled = device.settle(within(Duration::from_secs(10)), &mut |_| {});
+        let took = began.elapsed();
+        // The fill may have completed and run its handlers before the settle began.
+        let settled = settled.map(|s| s.waited);
+        assert!(matches!(settled, Ok(0..=2)), "{settled:?}");
+        eprintln!(
+            "a settle over a command buffer of one 1 MiB fill committed just before it took \
+             {took:?}, waiting for {settled:?} command buffers"
+        );
+    }
+
     /// On the GPU the test holds, a command buffer committed and not complete is on its device's
     /// list of those in flight, by the guest's id and its context, with its encoders' kinds in
     /// order and the buffers they bind by guest id; once it completes, it is off the list.
@@ -2051,8 +2219,14 @@ mod tests {
             range: NsRange::new(0, 16),
             value: 1,
         };
-        assert_eq!(blit.encode(on, fill), Ok(()));
-        assert_eq!(blit.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            blit.encode(on, fill),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(
+            blit.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         let compute = made.compute_encoder(on).expect("never a raise");
         let compute = compute.expect("a compute encoder");
         let bind = ComputeCmd::SetBuffers {
@@ -2060,8 +2234,14 @@ mod tests {
             offsets: &[0, 0],
             range: NsRange::new(0, 2),
         };
-        assert_eq!(compute.encode(on, bind), Ok(()));
-        assert_eq!(compute.encode(on, ComputeCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            compute.encode(on, bind),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(
+            compute.encode(on, ComputeCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(made.commit(on), Ok(()));
 
         let flights = &device.loss().flights;
@@ -2156,8 +2336,14 @@ mod tests {
             destination_level: 0,
             destination_origin: MtlOrigin::new(0, 0, 0),
         };
-        assert_eq!(blit.encode(on, copy), Ok(()));
-        assert_eq!(blit.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            blit.encode(on, copy),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
+        assert_eq!(
+            blit.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         let pass = platform.new_render_pass_descriptor();
         let clear = ColorAttachmentSet {
             texture: Some(Some(&image)),
@@ -2173,9 +2359,15 @@ mod tests {
                 texture: Some(&surface),
                 index,
             };
-            assert_eq!(render.encode(on, bind), Ok(()));
+            assert_eq!(
+                render.encode(on, bind),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
         }
-        assert_eq!(render.encode(on, RenderCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            render.encode(on, RenderCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(made.commit(on), Ok(()));
 
         let flights = &device.loss().flights;
@@ -2450,7 +2642,10 @@ mod tests {
         let encode = |made: &RtObj<RtCommandBuffer>, cmd: BlitCmd<'_, RtPlatform>| {
             let encoder = made.blit_encoder(on).expect("never a raise");
             let encoder = encoder.expect("a blit encoder");
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
+            assert_eq!(
+                encoder.encode(on, cmd),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
             encoder
         };
         let fill = || BlitCmd::FillBuffer {
@@ -2473,10 +2668,16 @@ mod tests {
         assert!(matches!(first.part(on), Ok(None)));
         assert!(matches!(first.split(on), Ok(None)));
         assert_eq!(first.commit_part(on), whole(KeptWhole::OpenEncoder));
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         let second = first.part(on).expect("never a raise").expect("a part");
         let encoder = encode(&second, copy(0, 16));
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert!(!first.set_completion_joins_next(true));
         assert_eq!(first.commit_part(on), Ok(PartCut::Cut));
         assert_eq!(first.commit_part(on), whole(KeptWhole::Committed));
@@ -2486,7 +2687,10 @@ mod tests {
             .expect("the next part");
         assert_eq!(second.commit_part(on), whole(KeptWhole::Committed));
         let encoder = encode(&third, copy(16, 32));
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(third.commit(on), Ok(()));
         assert_eq!(third.wait_until_completed(on), Ok(()));
         let statuses = [&first, &second, &third].map(|part| part.status());
@@ -2513,7 +2717,10 @@ mod tests {
         assert!(matches!(protected.part(on), Ok(Some(_))));
         assert_eq!(protected.set_protection_options(on, 1), Ok(()));
         let encoder = encode(&protected, fill());
-        assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, BlitCmd::EndEncoding),
+            Ok(crate::core::platform::Encoded::RECORDED)
+        );
         assert_eq!(protected.set_protection_options(on, 0), Ok(()));
         assert_eq!(
             protected.commit_part(on),
@@ -2569,9 +2776,15 @@ mod tests {
             let encoder = made.blit_encoder(on).expect("never a raise");
             let encoder = encoder.expect("a blit encoder");
             for cmd in cmds {
-                assert_eq!(encoder.encode(on, cmd), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, cmd),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
             }
-            assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+            assert_eq!(
+                encoder.encode(on, BlitCmd::EndEncoding),
+                Ok(crate::core::platform::Encoded::RECORDED)
+            );
         };
         let (slow, read, out) = (buffer(2 * HALF, 0x20), buffer(READ, 0), buffer(READ, 0));
         // SAFETY: a Shared buffer's contents are mapped, `READ` bytes long.

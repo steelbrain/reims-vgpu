@@ -231,14 +231,14 @@ impl DiskController {
 }
 
 /// reims-vgpu's displays, one by default and up to [`DISPLAYS_MAX`], each in a window of its own:
-/// every window opens at the resolution's size ([`Display::window_size`]) and keeps the size the
-/// person gives it, which its display follows, at the refresh rate of the host screen it is on.
-/// The guest starts a HiDPI desktop by itself on a display whose window is at least 3840 pixels
-/// wide, and offers one in its Displays settings from 2880 (the kext's HiDPI modes, whose pixels
-/// halve exactly: the guest is offered the window's pixels, the width rounded down to a multiple
-/// of 16 and the height to even). The count an older reims-ctl saved for apple-gfx's displays
-/// comes back as reims-vgpu's ([`saved_display_count`]); its HiDPI and refresh rate are read
-/// past, and left out of the next save.
+/// each window opens at its display's size of the resolution ([`Display::window_sizes`]) and keeps
+/// the size the person gives it, which its display follows, at the refresh rate of the host
+/// screen it is on. The guest starts a HiDPI desktop by itself on a display whose window is at
+/// least 3840 pixels wide, and offers one in its Displays settings from 2880 (the kext's HiDPI
+/// modes, whose pixels halve exactly: the guest is offered the window's pixels, the width rounded
+/// down to a multiple of 16 and the height to even). The count an older reims-ctl saved for
+/// apple-gfx's displays comes back as reims-vgpu's ([`saved_display_count`]); its HiDPI and
+/// refresh rate are read past, and left out of the next save.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Display {
@@ -249,7 +249,8 @@ pub struct Display {
         deserialize_with = "saved_display_count"
     )]
     pub count: u32,
-    /// The size every window opens at, `<width>x<height>`.
+    /// The size each window opens at, `<width>x<height>`: one size for every display, or one for
+    /// each display, comma-separated, in the displays' order.
     pub resolution: String,
     /// Borderless windows that fill their screens: every display's.
     pub borderless: bool,
@@ -307,14 +308,40 @@ impl Display {
         (self.count != 1).then_some(self.count)
     }
 
-    /// The size each of reims-vgpu's windows opens at, the resolution's, in the host's points (a
+    /// The size each of reims-vgpu's windows opens at, display i's at i, from the resolution: one
+    /// size for every display, or a comma-separated list of one for each. In the host's points (a
     /// guest point per host point), shrunk to fit the screen, which its guest takes in pixels and
     /// follows: measured on a Linux desktop at 2.1x, 1280x720 opened 1280x720 points and the
-    /// guest ran 2688x1512. None for the device's own, 1920x1080.
-    pub fn window_size(&self) -> Option<(u32, u32)> {
-        parse_resolution(self.resolution.trim())
-            .ok()
-            .filter(|&size| size != (1920, 1080))
+    /// guest ran 2688x1512. On a headless start, each display's mode. An error for a size that is
+    /// not one, or a list of another count of sizes than the displays.
+    pub fn window_sizes(&self) -> Result<Vec<(u32, u32)>> {
+        let sizes = (self.resolution.split(','))
+            .map(|s| parse_resolution(s.trim()))
+            .collect::<Result<Vec<_>>>()?;
+        let count = self.count.max(1) as usize;
+        match sizes.len() {
+            1 => Ok(vec![sizes[0]; count]),
+            n if n == count => Ok(sizes),
+            n => bail!(
+                "the resolution gives {n} sizes for {count} display{}: give one size for every \
+                 display, or one for each display, comma-separated, as 2560x1440,1920x1080",
+                if count == 1 { "" } else { "s" }
+            ),
+        }
+    }
+
+    /// The device's `resolution`, from [`Display::window_sizes`]: none where every display opens
+    /// at the device's own 1920x1080, as a QEMU built before the property takes; one size where
+    /// every display has it; else each display's, comma-separated, which QEMU's line writes with
+    /// each comma doubled ([`crate::qemu::opt`]). None for a resolution reims-ctl does not take.
+    pub fn qemu_resolution(&self) -> Option<String> {
+        let sizes = self.window_sizes().ok()?;
+        let named = |&(w, h): &(u32, u32)| format!("{w}x{h}");
+        if sizes.iter().all(|s| *s == sizes[0]) {
+            (sizes[0] != (1920, 1080)).then(|| named(&sizes[0]))
+        } else {
+            Some(sizes.iter().map(named).collect::<Vec<_>>().join(","))
+        }
     }
 
     /// [`Display::check`], and more than one display refused on VMware SVGA, which has one. A
@@ -335,7 +362,7 @@ impl Display {
         if !(1..=DISPLAYS_MAX).contains(&self.count) {
             bail!("a VM has 1 to {DISPLAYS_MAX} displays, not {}", self.count);
         }
-        parse_resolution(self.resolution.trim()).map(|_| ())
+        self.window_sizes().map(|_| ())
     }
 }
 
@@ -361,7 +388,8 @@ pub fn parse_resolution(s: &str) -> Result<(u32, u32)> {
 #[serde(default)]
 pub struct Gpu {
     /// The Vulkan driver's manifest (ICD JSON) that reaches the GPU. Where [`Gpu::select`] is
-    /// none, the loader is limited to it: `VK_DRIVER_FILES`.
+    /// none, the loader is limited to it: `VK_DRIVER_FILES`, and each start finds it again first
+    /// ([`crate::gpu`], "A VM's driver at its start"), as a driver update can move it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub driver_file: Option<PathBuf>,
     /// The GPU's PCI device ID, where its driver drives several GPUs: the loader keeps that GPU
@@ -758,7 +786,8 @@ impl VmConfig {
     /// How long `stop` waits for the guest to shut down before it powers the VM off: `None`
     /// for a timeout of 0, no limit, as an SSH port of 0 is no forward. A stop then waits until
     /// the guest shuts down, which may ask about unsaved documents for as long as they stay
-    /// open; only a forced stop powers the VM off.
+    /// open, or until QEMU pauses the VM for a full disk, which ends it with an error; only a
+    /// forced stop powers the VM off.
     pub fn stop_timeout(&self) -> Option<std::time::Duration> {
         stop_timeout(self.stop_timeout_secs)
     }
@@ -840,28 +869,12 @@ pub fn check_mac(mac: &str) -> Result<()> {
     Ok(())
 }
 
-/// A locally administered MAC in QEMU's 52:54:00 prefix.
+/// A locally administered MAC in QEMU's 52:54:00 prefix, its last three bytes from the OS's
+/// random source (the getrandom crate's, on Windows `ProcessPrng`).
 pub fn random_mac() -> String {
-    let b = random_bytes::<3>();
+    let mut b = [0u8; 3];
+    getrandom::fill(&mut b).expect("the OS's random source");
     format!("52:54:00:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2])
-}
-
-fn random_bytes<const N: usize>() -> [u8; N] {
-    use std::io::Read;
-    let mut b = [0u8; N];
-    if std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .is_err()
-    {
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let seed = t.as_nanos() ^ (std::process::id() as u128) << 64;
-        for (i, x) in b.iter_mut().enumerate() {
-            *x = (seed >> (i * 8)) as u8;
-        }
-    }
-    b
 }
 
 /// A size such as `8G`, `8GiB`, `512M` or `1.5T`, in MiB; a bare number is GiB.
@@ -1128,14 +1141,69 @@ pub(crate) mod tests {
             resolution: resolution.into(),
             ..Default::default()
         };
-        assert_eq!(d("2560x1440").window_size(), Some((2560, 1440)));
-        assert_eq!(d(" 3840x2160").window_size(), Some((3840, 2160)));
-        assert_eq!(d("1920x1080").window_size(), None);
+        assert_eq!(d("2560x1440").window_sizes().unwrap(), [(2560, 1440)]);
+        assert_eq!(
+            d("2560x1440").qemu_resolution().as_deref(),
+            Some("2560x1440")
+        );
+        assert_eq!(
+            d(" 3840x2160").qemu_resolution().as_deref(),
+            Some("3840x2160")
+        );
+        assert_eq!(d("1920x1080").qemu_resolution(), None);
         assert!(d("2560x1600").check().is_ok());
-        for bad in ["host", "2560", "19x", "0x1080", "70000x10"] {
+        for bad in [
+            "host",
+            "2560",
+            "19x",
+            "0x1080",
+            "70000x10",
+            "",
+            "2560x1440,",
+        ] {
             assert!(d(bad).check().is_err(), "{bad}");
-            assert_eq!(d(bad).window_size(), None, "{bad}");
+            assert_eq!(d(bad).qemu_resolution(), None, "{bad}");
         }
+    }
+
+    /// A resolution gives one size for every display, or one for each display, comma-separated:
+    /// each display's window opens at its own, and the device is given them in the displays'
+    /// order. Sizes that are all the same are that one size, and all the device's own none.
+    /// Another count of sizes than the displays is refused, saying what to give.
+    #[test]
+    fn each_display_s_window_opens_at_its_own_size() {
+        let d = |count: u32, resolution: &str| Display {
+            count,
+            resolution: resolution.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            d(3, "2560x1440").window_sizes().unwrap(),
+            [(2560, 1440), (2560, 1440), (2560, 1440)]
+        );
+        let two = d(2, "2560x1440, 1920x1080");
+        assert_eq!(two.window_sizes().unwrap(), [(2560, 1440), (1920, 1080)]);
+        assert_eq!(
+            two.qemu_resolution().as_deref(),
+            Some("2560x1440,1920x1080")
+        );
+        assert_eq!(
+            d(2, "1280x720,1280x720").qemu_resolution().as_deref(),
+            Some("1280x720")
+        );
+        assert_eq!(d(2, "1920x1080,1920x1080").qemu_resolution(), None);
+        let wrong = d(3, "2560x1440,1920x1080").check().unwrap_err().to_string();
+        assert_eq!(
+            wrong,
+            "the resolution gives 2 sizes for 3 displays: give one size for every display, or one \
+             for each display, comma-separated, as 2560x1440,1920x1080"
+        );
+        let one = d(1, "2560x1440,1920x1080").check().unwrap_err().to_string();
+        assert!(
+            one.starts_with("the resolution gives 2 sizes for 1 display: "),
+            "{one}"
+        );
+        assert!(d(2, "2560x1440,0x1080").check().is_err());
     }
 
     #[test]

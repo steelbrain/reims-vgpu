@@ -40,6 +40,7 @@
 #include "RgfxFeatureProfile.hpp"
 #include "RgfxHeapSizes.hpp"
 #include "RgfxKnownPipelines.hpp"
+#include "RgfxLibraryStream.hpp"
 #include "RgfxRegion.hpp"
 #include "RgfxReplyReader.hpp"
 #include "RgfxRingWriter.hpp"
@@ -70,6 +71,9 @@ struct RgfxKextLink {
 	// The control ring, whose held destroys (RgfxRingWriter::postLater) go before any other call
 	// of the process's into the kext (rgfxKextConn); null until it is made.
 	RgfxRingWriter *control = nullptr;
+	// The serializer, whose writes waiting go nowhere once the device stopped
+	// (rgfxKextWaitCompletions); null until it is made.
+	RgfxSerializer *serializer = nullptr;
 };
 
 // The connection of the link at `context`, for a call into the kext, once the destroys the
@@ -414,10 +418,19 @@ RgfxCompletionThread::WaitResult rgfxKextWaitCompletions(void *context, uint64_t
 		return RgfxCompletionThread::kWoke;
 	if (kr == kIOReturnAborted)
 		return RgfxCompletionThread::kRetry; // a signal broke the sleep
-	os_log_error(rgfxLog(), "RGFX: the completion wait ended kr=0x%x; waiters take the rings",
+	os_log_error(rgfxLog(),
+	             "RGFX: the completion wait ended kr=0x%x: the command buffers in flight fail, "
+	             "and no ring is read again",
 	             kr);
-	// A resource's wait has no ring to take: it waits no more.
+	// The kext closed the process's completions (the device's stop, or the context's release):
+	// the thread stops its readers, failing the command buffers in flight (RgfxCompletionThread).
+	// A resource's wait has no ring to take: it waits no more. No library chunk's ack comes
+	// either: the streams' waits for them end (RgfxLibraryStream.hpp). The writes waiting are
+	// never posted, and their timer ends (RgfxSerializer::stopWaitingWrites).
 	RgfxResourceWaitsStop();
+	rgfxStreamsStop();
+	if (RgfxSerializer *serializer = static_cast<RgfxKextLink *>(context)->serializer)
+		serializer->stopWaitingWrites();
 	return RgfxCompletionThread::kStop;
 }
 
@@ -835,6 +848,61 @@ uint32_t rgfxKextShareEvent(void *context, RgfxObjId event)
 	return port;
 }
 
+// What a shared texture's kext calls reach (RgfxTextureShareLink): the device's connection, its
+// link, whose held destroys go before each call (rgfxKextConn), and its context.
+struct RgfxTextureShareKext {
+	RgfxKextLink *kext = nullptr;
+	uint64_t context = 0;
+};
+
+// Names the process's shared texture `texture` by its token, the IOSurface `surfaceId`
+// (kRgfxAccelMethodSharedTextureExport): the device's status, kRgfxShareNoStatus where the kext
+// answered none.
+uint32_t rgfxKextExportTexture(void *context, uint64_t texture, uint32_t surfaceId)
+{
+	RgfxTextureShareKext *k = static_cast<RgfxTextureShareKext *>(context);
+	const uint64_t in[3] = {k->context, texture, surfaceId};
+	uint64_t status = kRgfxShareNoStatus;
+	uint32_t outCount = 1;
+	const kern_return_t kr = IOConnectCallScalarMethod(
+	    rgfxKextConn(k->kext), kRgfxAccelMethodSharedTextureExport, in, 3, &status, &outCount);
+	if (kr != KERN_SUCCESS || outCount != 1 || status != RGFX_STATUS_OK) {
+		static char site;
+		if (rgfxLogFirst(&site, (static_cast<uint64_t>(kr) << 32) ^ status))
+			os_log_error(rgfxLog(), "RGFX: shared texture 0x%llx: no handle (kr=0x%x status %llu)",
+			             (unsigned long long)texture, kr, (unsigned long long)status);
+		return kr == KERN_SUCCESS && outCount == 1 ? static_cast<uint32_t>(status)
+		                                           : kRgfxShareNoStatus;
+	}
+	return RGFX_STATUS_OK;
+}
+
+// Opens the texture the token `surfaceId` names as the process's new texture `texture` at
+// `resourceId` (kRgfxAccelMethodSharedTextureImport), its descriptor in `*desc`: the device's
+// status, kRgfxShareNoStatus where the kext answered none (the process holds no such token, or it
+// names no texture).
+uint32_t rgfxKextImportTexture(void *context, uint64_t texture, uint64_t resourceId,
+                               uint32_t surfaceId, RgfxTextureDescriptor *desc)
+{
+	RgfxTextureShareKext *k = static_cast<RgfxTextureShareKext *>(context);
+	const uint64_t in[4] = {k->context, texture, resourceId, surfaceId};
+	uint64_t status = kRgfxShareNoStatus;
+	uint32_t outCount = 1;
+	size_t descSize = sizeof(*desc);
+	const kern_return_t kr =
+	    IOConnectCallMethod(rgfxKextConn(k->kext), kRgfxAccelMethodSharedTextureImport, in, 4,
+	                        nullptr, 0, &status, &outCount, desc, &descSize);
+	if (kr != KERN_SUCCESS || outCount != 1 || descSize != sizeof(*desc)) {
+		static char site;
+		if (rgfxLogFirst(&site, static_cast<uint64_t>(kr)))
+			os_log_error(rgfxLog(), "RGFX: shared texture handle of token %u: nothing opened "
+			                        "(kr=0x%x)",
+			             surfaceId, kr);
+		return kRgfxShareNoStatus;
+	}
+	return static_cast<uint32_t>(status);
+}
+
 // The process's new shared event `event` made of the one the port another process's event (or
 // this one's) gave names (kRgfxSharedEventMethodImport), its values from the other holders going
 // to the device's listen queue: the event's value in `*value`. False where the port is no shared
@@ -983,6 +1051,10 @@ id rgfxTargetDeviceArchitecture()
 	// takes the values other processes give the device's shared events, made at the first port
 	// asked or taken (rgfxListenQueue), under _listenLock.
 	RgfxEventShareLink _shareLink;
+	// Shared textures across processes: the kext's calls, which the device takes where the kext
+	// offers them (rgfxTextureShare), and what they reach.
+	RgfxTextureShareLink _textureShare;
+	RgfxTextureShareKext _textureShareKext;
 	std::mutex _listenLock;
 	id<MTLCommandQueue> _listenQueue;
 	// The bytes its resources take in this process (currentAllocatedSize), made with it.
@@ -1231,6 +1303,7 @@ RGFX_LOG_UNRECOGNIZED
 			_controlRing->setShared(&rgfxKextSubmitShared);
 	}
 	_serializer = new RgfxSerializer(*_controlRing, _ids);
+	_link.serializer = _serializer;
 	_serializer->setQueueOpener(&rgfxKextQueueOpener, connContext);
 	_serializer->setQueueCloser(&rgfxKextQueueCloser, connContext);
 	_serializer->setAsker(&rgfxKextAsk, connContext);
@@ -1264,6 +1337,13 @@ RGFX_LOG_UNRECOGNIZED
 		_shareLink.device = self;
 		_serializer->setEventSharer(&rgfxKextShareEvent, &rgfxKextTakeEvent, &_shareLink);
 	}
+	// Shared textures cross processes by their tokens through the kext, where it offers the
+	// calls (rgfxOfferedTextureShare).
+	_textureShareKext.kext = &_link;
+	_textureShareKext.context = ctx[0];
+	_textureShare.exportTexture = &rgfxKextExportTexture;
+	_textureShare.importTexture = &rgfxKextImportTexture;
+	_textureShare.context = &_textureShareKext;
 	_stateCache = [[RgfxStateCache alloc] initWithDevice:self serializer:_serializer];
 	// Managed buffers lie over Shared copies of the Shared buffers' slabs where the host makes
 	// them over any Shared buffer (MANAGED_BUFFER_SLABS); else their CPU copies lie in heaps of
@@ -1341,6 +1421,21 @@ RGFX_LOG_UNRECOGNIZED
 - (RgfxSerializer *)serializer
 {
 	return _serializer;
+}
+
+- (const RgfxTextureShareLink *)rgfxTextureShare
+{
+	return _textureShare.exportTexture != nullptr
+	           ? rgfxOfferedTextureShare(_caps.kextFeatures(), &_textureShare)
+	           : nullptr;
+}
+
+// YES where the device makes shared textures and their handles (rgfxTextureShare), as Metal's
+// devices answer (measured: tools/oracle/oracle_shtex.m, the M3 Max and the AMD 5300M and Intel
+// 630); NO where the kext or the host carries none.
+- (BOOL)supportsSharedTextureHandles
+{
+	return [self rgfxTextureShare] != nullptr;
 }
 
 - (std::shared_ptr<RgfxKnownPipelines>)knownPipelines
@@ -1521,7 +1616,8 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
 
 // On an x86-64 guest the x86-64 name, the kext's `model` there (rgfxMetalNameOf): "AMD - " and the
 // host's name without "Intel" and "NVIDIA", on every type of GPU: "AMD - GeForce RTX 3090",
-// "AMD - Iris(R) Xe Graphics (RPL-P)". On an arm64 guest the host's name.
+// "AMD - Iris(R) Xe Graphics (RPL-P)", and no prefix on a name that begins with the word AMD:
+// "AMD Radeon 780M Graphics (RADV PHOENIX)". On an arm64 guest the host's name.
 - (NSString *)name
 {
 #if defined(__x86_64__)
@@ -1603,7 +1699,7 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
 // tools/oracle/oracle_archtype.m on the AMD 5300M, the Intel 630 and the M3 Max,
 // docs/graphics-kext/dgpu-oracle.md Q42). nil, which the IOGPU base answered, is outside that:
 // Metal's loader ends the process at it (+[MTLLoader sliceIDForDevice:legacyDriverVersion:
-// airntDriverVersion:], read from macOS 27's Metal), and MTLAssetUpgraderD, which asks Metal's
+// airntDriverVersion:], macOS 27), and MTLAssetUpgraderD, which asks Metal's
 // archive reader about every .metallib of an app it is told of for every device, ended with
 // SIGABRT at each app installed in the guest. Each Mac's answer names its own compiler's
 // target, so the device's names its own:
@@ -1725,6 +1821,16 @@ static NSString *rgfxHostNameOf(const RgfxCaps &caps)
 - (NSUInteger)maxThreadgroupMemoryLength
 {
 	return _caps.valid() ? _caps.limit(kRgfxLimitMaxThreadgroupMemoryLength) : 32768;
+}
+
+// The SPI's threadgroup memory, from the device info, where Metal's base answered its feature
+// profile's 65536 whatever the host takes: for an x86-64 guest the device's
+// maxThreadgroupMemoryLength, as the AMD 5300M and the Intel 630 answer the two alike (65536
+// each, macOS 26.7.1, oracle_caps); for an arm64 guest the M3 Max's 65536 against its 32768 (the
+// host's device_info.rs, lane_limits).
+- (NSUInteger)maxComputeThreadgroupMemory
+{
+	return _caps.valid() ? _caps.limit(kRgfxLimitMaxComputeThreadgroupMemory) : 32768;
 }
 
 - (NSUInteger)maxArgumentBufferSamplerCount

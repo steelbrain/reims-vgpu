@@ -56,6 +56,27 @@ fn bytes(b: &FakeBuffer) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(b.contents().as_ptr::<u8>(), b.length() as usize) }.to_vec()
 }
 
+/// A plane's clear to zeros as the surface cache makes it (`shapes::zeros_pass`): a render pass
+/// whose one colour attachment is `image`, loaded by a clear and stored.
+#[cfg(unix)]
+fn zeros_pass(
+    p: &FakePlatform,
+    image: &<P as Platform>::Texture,
+) -> <P as Platform>::RenderPassDescriptor {
+    use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor as _;
+    use reims_vgpu_vulkan::core::platform::values::ColorAttachmentSet;
+    let pass = p.render_pass_descriptor();
+    let attachment = ColorAttachmentSet {
+        texture: Some(Some(image)),
+        load_action: Some(2),
+        store_action: Some(1),
+        ..ColorAttachmentSet::default()
+    };
+    pass.set_color_attachment(OnFault::Return, 0, &attachment)
+        .unwrap();
+    pass
+}
+
 /// What the decoder and its pictures saw, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Seen {
@@ -325,6 +346,7 @@ fn planes<'a>(
         pages: None,
         cache: None,
         rows_room: None,
+        image: None,
         #[cfg(unix)]
         surface: None,
         #[cfg(windows)]
@@ -817,12 +839,12 @@ fn a_stalled_landing_whose_kept_work_is_not_let_go_ends_the_process() {
     }
 }
 
-/// A copy into the output's caches that the platform makes no blit encoder for is skipped, as
-/// the decoder skips whole a pass the platform makes no encoder of: the caches keep their bytes,
-/// and the picture lands with them, its value signalled and its command buffer completing as any
-/// landed picture's, not counted as a failure to land; the next picture's copy runs as any.
+/// A copy into the output's caches that the platform makes no blit encoder for fails the
+/// picture's landing: the caches never held the picture, so its value is signalled with its
+/// command buffer failing, counted as a failure to land, and no reader is handed the caches'
+/// earlier bytes as the picture; the next picture's copy runs as any.
 #[test]
-fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_is_skipped() {
+fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_fails_the_landing() {
     use reims_vgpu_vulkan::core::testkit::Step;
     let p = FakePlatform::new();
     p.world().set_auto_complete(Some(CompleteOn::Caller));
@@ -831,18 +853,19 @@ fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_is_skipped() {
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
     p.script().push("blitCommandEncoder", Step::Nil);
-    let skipped = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
-    assert_eq!(skipped.value, 1);
+    let unmade = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    assert_eq!(unmade.value, 1);
     assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
     assert!(
         p.call_log().calls_to(COPY).is_empty(),
         "no copy into the caches"
     );
     assert!(
-        skipped.landed.as_deref().is_some_and(|l| !l.failed()),
-        "its command buffer completes as any landed picture's"
+        unmade.landed.as_deref().is_some_and(Landed::failed),
+        "its command buffer completes as a picture's that did not land"
     );
-    assert_eq!(s.counts.lock().failed, 0);
+    assert_eq!(s.counts.lock().failed, 1);
+    assert_eq!(s.counts.lock().unmade, 1, "counted in its class");
 
     let next = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
     assert_eq!(next.value, 2);
@@ -853,7 +876,45 @@ fn a_copy_into_caches_the_platform_makes_no_blit_encoder_for_is_skipped() {
         "the next picture's copy"
     );
     assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
-    assert_eq!(s.counts.lock().failed, 0);
+    assert_eq!(s.counts.lock().failed, 1, "the first picture's alone");
+    drop(s);
+}
+
+/// A staging copy into the output's caches that the platform refuses, recording nothing (on the
+/// rt platform, metal2vulkan-runtime's refusal of the copy, counted under its kind), fails the
+/// picture's landing as a copy with no blit encoder does: its command buffer is not committed,
+/// the picture's value is signalled with its command buffer failing, counted as a failure to
+/// land; the next picture's copy runs as any.
+#[test]
+fn a_staging_copy_into_caches_the_platform_refuses_fails_the_landing() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let log = Log::default();
+    let s = session(&p, vec![], &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let cache = buffer(&p, 16384, PRIVATE);
+    p.script().push(COPY, Step::Nil);
+    let refused = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    assert_eq!(refused.value, 1);
+    assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
+    assert_eq!(
+        p.call_log().calls_to(COPY).len(),
+        1,
+        "the refused copy alone"
+    );
+    assert!(
+        refused.landed.as_deref().is_some_and(Landed::failed),
+        "its command buffer completes as a picture's that did not land"
+    );
+    assert_eq!(s.counts.lock().failed, 1);
+    assert_eq!(s.counts.lock().unmade, 1, "counted in its class");
+
+    let next = (s.decode(&decode(&bitstream, &[], planes(&cache, &cache, 128)))).unwrap();
+    assert_eq!(next.value, 2);
+    assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
+    assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
+    assert_eq!(s.counts.lock().failed, 1, "the first picture's alone");
     drop(s);
 }
 
@@ -1007,6 +1068,48 @@ fn a_failed_landing_is_signalled_and_a_refusal_spends_no_value() {
     assert_eq!(next.value, 2);
     assert!(event_of(&s).wait_until_signaled_value(2, 10_000));
     assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
+}
+
+/// Each picture a decode hands the guest is counted in its class (the module docs, "What each
+/// decode hands the guest"), per process and per session: one that landed; one that failed to
+/// land, and one whose decode was refused at its take; and one that no decode ran for, of a
+/// decode that answered no picture and of a picture of the stream that does not decode.
+#[test]
+fn each_picture_handed_the_guest_is_counted_in_its_class() {
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let answers = vec![
+        Ok(Some(Picture::Fill(1, Arc::clone(&log)))),
+        Ok(Some(Picture::Fail)),
+        Err("a bad slice".into()),
+        Ok(None),
+        Err(picture_error("a reference frame is missing")),
+    ];
+    let s = session(&p, answers, &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let pages = buffer(&p, 16384, STORAGE_SHARED);
+    let d = || decode(&bitstream, &[], planes(&pages, &pages, 96));
+    for refused in [false, false, true, false, false] {
+        assert_eq!(s.decode(&d()).is_err(), refused);
+    }
+    assert!(event_of(&s).wait_until_signaled_value(4, 10_000));
+    let counted = |code: &str| {
+        (reims_vgpu_vulkan::answer::degradation_counts().into_iter())
+            .find(|(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let codes = [
+        HANDED_LANDED_CODE,
+        HANDED_FAILED_CODE,
+        HANDED_UNDECODED_CODE,
+    ];
+    assert_eq!(codes.map(counted), [1, 2, 2]);
+    let counts = s.counts.lock();
+    assert_eq!(
+        (counts.failed, counts.refused, counts.skipped),
+        (1, 1, 2),
+        "the failed landing, the refusal, the decodes of no picture"
+    );
 }
 
 /// A picture that does not land after its command buffer completed at its decode, its copy
@@ -1270,8 +1373,8 @@ fn a_plane_holds_the_output_rows_that_lie_in_its_buffer() {
     assert_eq!((output.luma.rows_held, output.chroma.rows_held), (68, 34));
 }
 
-/// A staged plane is copied at once where its rows fill their pitch, else a row at a time; a
-/// plane of no rows copies nothing.
+/// A staged plane is copied at once where its rows fill their pitch, else a row at a time, as
+/// many rows as asked; a plane of no rows copies nothing.
 #[test]
 fn a_staged_plane_copies_whole_or_by_rows() {
     let p = FakePlatform::new();
@@ -1288,17 +1391,137 @@ fn a_staged_plane_copies_whole_or_by_rows() {
         host: None,
         pages: None,
         cache: None,
+        image: None,
         #[cfg(unix)]
         surface: None,
         #[cfg(windows)]
         drawn: None,
     };
-    assert_eq!(plane_copies(256, &plane(128, 4)), [(256, 4096, 512)]);
+    assert_eq!(plane_copies(256, &plane(128, 4), 4), [(256, 4096, 512)]);
+    assert_eq!(plane_copies(256, &plane(128, 4), 6), [(256, 4096, 768)]);
     assert_eq!(
-        plane_copies(256, &plane(100, 2)),
+        plane_copies(256, &plane(100, 2), 2),
         [(256, 4096, 100), (384, 4224, 100)]
     );
-    assert!(plane_copies(256, &plane(128, 0)).is_empty());
+    assert!(plane_copies(256, &plane(128, 0), 0).is_empty());
+}
+
+/// The CPU's copy of a picture whose rows run past its crop, the coded rows below it (NVDEC's
+/// read back of a 1080-row crop of a 1088-row coded picture, `super::nvidia`), lands those rows
+/// too in the rows each plane holds past its crop for the op's `output_rows`, in the surface's
+/// pages, as a Mac's decoder writes its coded picture into its surface; the rows past those the
+/// plane holds stay as they were
+#[test]
+fn a_pictures_coded_rows_below_its_crop_land_in_the_rows_its_planes_hold() {
+    let p = FakePlatform::new();
+    let log = Log::default();
+    let coded = [
+        Extent {
+            row_bytes: 96,
+            rows: 70,
+        },
+        Extent {
+            row_bytes: 96,
+            rows: 35,
+        },
+    ];
+    let s = session(&p, vec![Ok(Some(Picture::CpuOnly(9, coded)))], &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let (luma, chroma) = (
+        buffer(&p, 16384, STORAGE_SHARED),
+        buffer(&p, 16384, STORAGE_SHARED),
+    );
+    let mut d = decode(&bitstream, &[], planes(&luma, &chroma, 96));
+    d.output_rows = 68;
+    s.decode(&d).unwrap();
+    drop(s);
+    let (luma, chroma) = (bytes(&luma), bytes(&chroma));
+    assert!(holds(&luma, 0, 68, 96, 9), "the crop's 64 rows and 4 below");
+    assert!(luma[68 * 128..].iter().all(|&x| x == UNTOUCHED));
+    assert!(
+        holds(&chroma, 8192, 34, 96, 9),
+        "the crop's 32 rows and 2 below"
+    );
+    assert!(chroma[8192 + 34 * 128..].iter().all(|&x| x == UNTOUCHED));
+}
+
+/// The CPU's copy of a picture whose rows run past its crop, the coded rows below it, into planes
+/// in device caches is staged with those rows too, as many as each plane holds for the op's
+/// `output_rows`, and the copy into each cache takes them; a picture of its crop's rows alone
+/// has the crop's rows copied, and the rows below it keep what the cache held.
+#[test]
+fn a_pictures_coded_rows_below_its_crop_are_staged_for_its_caches() {
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let mut stage = Stage {
+        device: p.device(),
+        queue: None,
+        buffer: None,
+        unmade: false,
+    };
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let (luma, chroma) = (buffer(&p, 16384, PRIVATE), buffer(&p, 16384, PRIVATE));
+    let mut d = decode(&bitstream, &[], planes(&luma, &chroma, 128));
+    d.output_rows = 68;
+    let output = DecodeOutput::of(&d).unwrap();
+    assert_eq!((output.luma.rows_held, output.chroma.rows_held), (68, 34));
+    let extents = |rows: u64| {
+        [
+            Extent {
+                row_bytes: 128,
+                rows,
+            },
+            Extent {
+                row_bytes: 128,
+                rows: rows / 2,
+            },
+        ]
+    };
+    let at = |args: &[Arg]| {
+        (
+            args[1].clone(),
+            args[2].clone(),
+            args[3].clone(),
+            args[4].clone(),
+        )
+    };
+    // The staged chroma plane starts past the luma's 68 rows, on 256 bytes.
+    let chroma_at = (68 * 128u64).next_multiple_of(256);
+    for (rows, copied) in [(70, 68), (64, 64)] {
+        let before = p.call_log().calls_to(COPY).len();
+        let way = land_in(Picture::CpuOnly(9, extents(rows)), &output, &mut stage).unwrap();
+        assert_eq!(way, Way::StagedByCpu);
+        let copies = &p.call_log().calls_to(COPY)[before..];
+        assert_eq!(copies.len(), 2, "{rows} rows");
+        assert_eq!(
+            at(&copies[0].args),
+            (
+                Arg::U64(0),
+                Arg::obj(&luma),
+                Arg::U64(0),
+                Arg::U64(copied * 128)
+            ),
+            "{rows} rows"
+        );
+        assert_eq!(
+            at(&copies[1].args),
+            (
+                Arg::U64(chroma_at),
+                Arg::obj(&chroma),
+                Arg::U64(8192),
+                Arg::U64(copied / 2 * 128)
+            ),
+            "{rows} rows"
+        );
+    }
+    let staged = bytes(stage.buffer.as_ref().unwrap());
+    assert!(staged[..68 * 128].iter().all(|&x| x == 9));
+    let chroma_at = usize::try_from(chroma_at).unwrap();
+    assert!(
+        staged[chroma_at..chroma_at + 34 * 128]
+            .iter()
+            .all(|&x| x == 9)
+    );
 }
 
 /// A picture short of its planes lands with zeros in the rest of each plane's crop, in the
@@ -1354,6 +1577,7 @@ fn a_short_picture_staged_for_a_cache_lands_over_zeros() {
         device: p.device(),
         queue: None,
         buffer: None,
+        unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
@@ -1434,6 +1658,7 @@ fn a_short_picture_the_hardware_writes_in_a_cache_has_the_plane_cleared_first() 
         device: p.device(),
         queue: None,
         buffer: None,
+        unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
@@ -1505,7 +1730,7 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
         .unwrap();
     let laid = made.memory.layout().to_vec();
     let life = MemoryLife::new();
-    let clears = [p.render_pass_descriptor(), p.render_pass_descriptor()];
+    let clears = [0, 1].map(|n| zeros_pass(&p, &made.planes[n]));
     let target = |n: usize| SurfaceTarget {
         memory: Arc::clone(&made.memory),
         identity: life.identity(),
@@ -1520,6 +1745,7 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
         device: p.device(),
         queue: None,
         buffer: None,
+        unmade: false,
     };
     let bitstream = buffer(&p, 4096, STORAGE_SHARED);
     let cache = buffer(&p, 16384, PRIVATE);
@@ -1575,7 +1801,7 @@ fn a_picture_that_fails_to_land_in_planes_owed_zeros_has_them_cleared() {
         .unwrap();
     let laid = made.memory.layout().to_vec();
     let life = MemoryLife::new();
-    let clears = [p.render_pass_descriptor(), p.render_pass_descriptor()];
+    let clears = [0, 1].map(|n| zeros_pass(&p, &made.planes[n]));
     let target = |n: usize, zeros: bool| SurfaceTarget {
         memory: Arc::clone(&made.memory),
         identity: life.identity(),

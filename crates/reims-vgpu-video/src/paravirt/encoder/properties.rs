@@ -152,6 +152,7 @@ fn profile_name(profile: Profile) -> &'static str {
         Profile::H264High => "H264_High",
         Profile::HevcMain => "HEVC_Main",
         Profile::HevcMain10 => "HEVC_Main10",
+        Profile::HevcMain42210 => "HEVC_Main42210",
     }
 }
 
@@ -221,7 +222,7 @@ impl Properties {
             Profile::H264Main => 2,
             Profile::H264ConstrainedBaseline => 1,
             Profile::HevcMain => 1,
-            Profile::HevcMain10 => 0,
+            Profile::HevcMain10 | Profile::HevcMain42210 => 0,
         };
         self.profiles.iter().copied().max_by_key(rank)
     }

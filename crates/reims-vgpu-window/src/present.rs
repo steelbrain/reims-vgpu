@@ -17,12 +17,21 @@
 //! window's end, unasked, so the window keeps the frame it shows, its swapchain made no Vulkan call
 //! on the lost device since, and no presenter is made again: one would make a new surface and
 //! swapchain on the lost device.
+//!
+//! **What the host is told**, once a window, on stderr (`crate::told`): that the window shows, at
+//! its first frame presented, or that it stays empty, where it draws no more before one (the sink
+//! made no presenter, its presenters ended [`RENEWALS`] times in a row, or its device was lost).
+//! A window whose surface the GPU does not present to, on Wayland, never appears at all: the
+//! compositor maps a window only once a frame is presented to it. reims-ctl's start says its
+//! window is open only on the first line.
 
 use std::time::Duration;
 
 use ash::vk;
+pub use reims_vgpu_vulkan::swapchain::WindowSystem;
 
 use crate::handle::{DrawnCursor, DrawnOverlay, PixelRect};
+use crate::told;
 
 /// How long the render thread waits before it draws again where no image came in time: about a
 /// refresh at 120 Hz. Before it answers [`Drawn::Retry`] for want of an image, the presenter has
@@ -81,6 +90,14 @@ pub trait FrameSink: Send + Sync {
     /// sink's instance and a swapchain over it. `None` where there is none (the display has ended,
     /// or this host has no swapchain): the window then stays empty.
     fn presenter(&self, target: &dyn VulkanTarget) -> Option<Box<dyn Presenter>>;
+
+    /// Whether the GPU the sink presents from presents to windows of `system`, a window system of
+    /// the host's session, asked before any window opens (on Linux, which window system a window
+    /// opens through: `crate::winsys`). `None` where the sink has no GPU to ask.
+    fn presents_to(&self, system: WindowSystem) -> Option<bool> {
+        let _ = system;
+        None
+    }
 }
 
 /// What makes a window's Vulkan surface, on its render thread: on Linux SDL's window, on macOS
@@ -108,6 +125,8 @@ pub trait VulkanTarget {
 /// up to [`RENEWALS`] times in a row (the module doc).
 #[derive(Default)]
 pub(crate) struct Presenting {
+    /// The display whose window it presents, which the host is told of (`crate::told`).
+    display: u64,
     /// The presenter, once made.
     presenter: Option<Box<dyn Presenter>>,
     /// The window stays as it is: the sink made no presenter, the presenters ended too many
@@ -115,9 +134,29 @@ pub(crate) struct Presenting {
     ended: bool,
     /// The presenters made again since the last frame presented.
     renewals: Renewals,
+    /// What the host was told of the window, once ([`Told`]).
+    told: Option<Told>,
+}
+
+/// What the host is told of a window, once, on stderr (`crate::told`): the first of its first
+/// frame presented and its staying empty, drawing no more without one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// It presented its first frame: it shows.
+    Shown,
+    /// It stays empty: it draws no more, and presented no frame.
+    Empty,
 }
 
 impl Presenting {
+    /// The presenting of display `display`'s window, with no presenter yet.
+    pub(crate) fn new(display: u64) -> Presenting {
+        Presenting {
+            display,
+            ..Presenting::default()
+        }
+    }
+
     /// Whether the next draw needs a presenter made first ([`Presenting::make`]).
     pub(crate) fn needs_presenter(&self) -> bool {
         !self.ended && self.presenter.is_none()
@@ -127,7 +166,24 @@ impl Presenting {
     /// is.
     pub(crate) fn make(&mut self, make: impl FnOnce() -> Option<Box<dyn Presenter>>) {
         self.presenter = make();
-        self.ended |= self.presenter.is_none();
+        if self.presenter.is_none() {
+            self.end("the GPU makes no swapchain for it");
+        }
+    }
+
+    /// Whether the window presented its first frame ([`Told::Shown`]).
+    pub(crate) fn shown(&self) -> bool {
+        self.told == Some(Told::Shown)
+    }
+
+    /// The window stays as it is, drawing no more, for `why`: where it presented no frame, the
+    /// host is told it stays empty.
+    fn end(&mut self, why: &str) {
+        self.ended = true;
+        if self.told.is_none() {
+            self.told = Some(Told::Empty);
+            told::empty(self.display, why);
+        }
     }
 
     /// Whether the window stays as it is, drawing no more: the sink made no presenter, the
@@ -161,10 +217,14 @@ impl Presenting {
             return false;
         };
         let drawn = presenter.draw(drawable, scale, region, cursor, overlay);
+        if drawn == Drawn::Presented && self.told.is_none() {
+            self.told = Some(Told::Shown);
+            told::shown(self.display);
+        }
         if drawn == Drawn::Lost {
             // Kept to the window's end, asked no more, and no other made (the module doc, "A lost
             // device").
-            self.ended = true;
+            self.end("its GPU's device is lost");
             return false;
         }
         if drawn == Drawn::Ended {
@@ -175,7 +235,7 @@ impl Presenting {
                 target: "reims_vgpu_window",
                 "the window's presenter ended {RENEWALS} times in a row: the window stays as it is"
             );
-            self.ended = true;
+            self.end("its swapchain ended again and again");
         }
         drawn == Drawn::Retry
     }
@@ -324,6 +384,48 @@ mod tests {
         );
         drop(p);
         assert!(dropped.load(Ordering::SeqCst), "let go at the window's end");
+    }
+
+    /// The host is told once whether the window shows: at its first frame presented, not before
+    /// (a draw with no image presents nothing), and never again; or that it stays empty where it
+    /// draws no more before a frame (no presenter made, presenters that end in a row, a lost
+    /// device), but not once it has shown
+    #[test]
+    fn the_host_is_told_once_whether_the_window_shows() {
+        let mut p = Presenting::new(1);
+        p.make(|| scripted(&[Drawn::Retry, Drawn::Nothing, Drawn::Presented]));
+        p.draw((4, 4), 1.0, REGION, None, None);
+        p.draw((4, 4), 1.0, REGION, None, None);
+        assert_eq!(p.told, None, "nothing presented yet");
+        p.draw((4, 4), 1.0, REGION, None, None);
+        assert_eq!(p.told, Some(Told::Shown));
+        assert!(p.shown());
+        for _ in 0..=RENEWALS {
+            p.make(|| scripted(&[Drawn::Ended]));
+            p.draw((4, 4), 1.0, REGION, None, None);
+        }
+        assert!(p.ended);
+        assert_eq!(
+            p.told,
+            Some(Told::Shown),
+            "a window that showed stays told so"
+        );
+
+        let mut p = Presenting::new(0);
+        p.make(|| None);
+        assert_eq!(p.told, Some(Told::Empty), "no swapchain");
+
+        let mut p = Presenting::new(0);
+        for _ in 0..=RENEWALS {
+            p.make(|| scripted(&[Drawn::Ended]));
+            p.draw((4, 4), 1.0, REGION, None, None);
+        }
+        assert_eq!(p.told, Some(Told::Empty), "presenters that end in a row");
+
+        let mut p = Presenting::new(0);
+        p.make(|| scripted(&[Drawn::Lost]));
+        p.draw((4, 4), 1.0, REGION, None, None);
+        assert_eq!(p.told, Some(Told::Empty), "a lost device");
     }
 
     /// Presenters that end too many times in a row leave the window as it is

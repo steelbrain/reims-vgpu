@@ -516,6 +516,7 @@ fn each_profile_encodes_through_a_session_and_decodes_back_on_nvdec() {
                 pages: None,
                 cache: None,
                 rows_room: None,
+                image: None,
                 #[cfg(unix)]
                 surface: None,
             };
@@ -775,6 +776,7 @@ fn frames_coded_in_place_decode_back_on_nvdec() {
                 pages: None,
                 cache: None,
                 rows_room: None,
+                image: None,
                 #[cfg(unix)]
                 surface: None,
             };
@@ -986,6 +988,7 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                 pages: None,
                 cache: None,
                 rows_room: None,
+                image: None,
                 #[cfg(unix)]
                 surface: None,
             };
@@ -1028,8 +1031,12 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                             destination_offset: 0,
                             size: len,
                         };
-                        blit.encode(OnFault::Return, copy).expect("the copy");
-                        (blit.encode(OnFault::Return, BlitCmd::EndEncoding)).expect("its end");
+                        blit.encode(OnFault::Return, copy)
+                            .expect("the copy")
+                            .go_on();
+                        (blit.encode(OnFault::Return, BlitCmd::EndEncoding))
+                            .expect("its end")
+                            .go_on();
                         cb.commit(OnFault::Return).expect("its commit");
                         (cb.wait_until_completed(OnFault::Return)).expect("its wait");
                         assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);

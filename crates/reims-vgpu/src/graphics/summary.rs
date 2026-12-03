@@ -111,6 +111,7 @@ pub(crate) fn start<P: Platform>(platform: &Arc<P>) {
         let made = std::thread::Builder::new()
             .name("reims-vgpu-summary".into())
             .spawn(move || {
+                reims_vgpu_vulkan::pacing::name_this_thread();
                 let clock = platform.clock();
                 let mut rt = reims_vgpu_vulkan::rt_platform::summary::Part::default();
                 let mut since = clock.now_mono();

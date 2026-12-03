@@ -1,5 +1,6 @@
 //! A graphics device's window, as the device's last reference ends it ([`WindowLink`]), its
-//! pointer as it tells the guest which display it is over ([`tell_pointer`]), its captured
+//! pointer as it moves the guest's tablet ([`tell_tablet`]) and tells the guest which display it
+//! is over ([`tell_pointer`]), its captured
 //! pointer as it goes past the image's edge onto the guest's other displays ([`Desktop`]), and as
 //! it drives the guest's own mouse while the guest hides its cursor ([`give_motion`]).
 
@@ -25,6 +26,30 @@ const _: () = assert!(
         && BUTTON_SIDE == RGFX_POINTER_BUTTON_SIDE
         && BUTTON_EXTRA == RGFX_POINTER_BUTTON_EXTRA
 );
+
+/// Has display `display`'s window, `config`'s, tell the device each time its pointer moves the
+/// guest's tablet ([`PointerLink::tablet_moved`]), on a device of any number of displays, once the
+/// device is made (`link`): a guest that reports where its hidden cursor goes is asked where it
+/// went while it hides it, and only a hide whose hidden cursor follows the tablet counts as a
+/// game's (docs/graphics-kext/design.md, "The hidden cursor's place"). Given before
+/// [`tell_pointer`], so an event that one holds back from the tablet tells nothing. A window with
+/// no pointer callback moves no tablet.
+pub(crate) fn tell_tablet(
+    config: &mut WindowConfig,
+    display: u32,
+    link: &Arc<OnceLock<PointerLink>>,
+) {
+    let Some(pointer) = config.callbacks.pointer.take() else {
+        return;
+    };
+    let link = Arc::clone(link);
+    config.callbacks.pointer = Some(Arc::new(move |x, y, width, height, buttons| {
+        if let Some(link) = link.get() {
+            link.tablet_moved(display);
+        }
+        pointer(x, y, width, height, buttons);
+    }));
+}
 
 /// Has the pointer of display `display`'s window, `config`'s, tell the guest which display it is
 /// over: each of its events tells the device, through `link` once the device is made, that the

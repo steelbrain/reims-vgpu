@@ -98,7 +98,7 @@ table is retired and not reused.
 | D47 | The library is a plain library: `cargo xtask dist` writes a static library, a shared library, the header and a pkg-config package, `reims-vgpu.pc` (11.3). | A host links it the way it links its other dependencies; QEMU links the archive, so its binary needs no rpath. |
 | D49 | The device's cursor callbacks run on one display thread per process, a core `SerialQueue`, in the order the device queued them; every other callback runs synchronously on the thread the device calls it on (10; api.md section 5). | The API has no dispatch queues or blocks, and a host's console takes the cursor in one order. |
 | D50 | `core::testkit` (the fake platform, its models and harnesses) is compiled only under `cfg(any(test, feature = "testkit"))`, and only dev-dependencies turn the `testkit` feature on, never a default; `cargo xtask testkit` checks both (13.1). | No product build can name the fake platform or a test harness. |
-| D51 | The device's window is the library's: a crate of its own, `reims-vgpu-window`, between the platform and the API, which knows nothing of devices (2.2). A device created with a window config gets an AppKit window on macOS (or SDL3's with `REIMS_VGPU_WINDOW_IMPL=sdl`), into whose `CAMetalLayer` drawable the guest's scanout is drawn on the GPU, and whose input goes to the host's window callbacks; on Linux an SDL3 window, into whose Vulkan swapchain's image the scanout is drawn the same way. **Threads:** the window's AppKit side and callbacks run on the process's main thread, one at a time across every window, and must not block; the library reaches that thread only through blocks it posts to the main run loop, the application's start alone, and never waits for it. On Linux they run on a UI thread of the library's own, `reims-vgpu.ui`, and the main thread is never used (7.3). Each window draws on a render thread of its own, which nothing joins. **Size:** the window keeps the size the person gives it, and the device offers the guest one mode, the window's size in pixels (its width rounded down to a multiple of 16, so a BGRA8 row of the mode's width starts and ends on a 64-byte line, and its height to even), at the refresh rate of the host screen it opened on. What the window does for the person at the host is `features.md`'s register. | A host may create its device on the main thread before that thread runs its run loop, so a create or release that waited for the main thread would hang (the window crate's `native/macos/main_thread.rs`). |
+| D51 | The device's window is the library's: a crate of its own, `reims-vgpu-window`, between the platform and the API, which knows nothing of devices (2.2). A device created with a window config gets an AppKit window on macOS (or SDL3's with `REIMS_VGPU_WINDOW_IMPL=sdl`), into whose `CAMetalLayer` drawable the guest's scanout is drawn on the GPU, and whose input goes to the host's window callbacks; on Linux an SDL3 window, into whose Vulkan swapchain's image the scanout is drawn the same way. **Threads:** the window's AppKit side and callbacks run on the process's main thread, one at a time across every window, and must not block; the library reaches that thread only through blocks it posts to the main run loop, the application's start alone, and never waits for it. On Linux they run on a UI thread of the library's own, `reims-vgpu.ui`, and the main thread is never used (7.3). Each window draws on a render thread of its own, which nothing joins. **Size:** the window keeps the size the person gives it, and the device offers the guest first the window's size in pixels (its width rounded down to a multiple of 16, so a BGRA8 row of the mode's width starts and ends on a 64-byte line, and its height to even), then the smaller modes of its ratio at a Mac's steps, every one at the refresh rate of the host screen it opened on; at a smaller mode the window keeps its size and draws the guest's frame scaled to fill it. What the window does for the person at the host is `features.md`'s register. | A host may create its device on the main thread before that thread runs its run loop, so a create or release that waited for the main thread would hang (the window crate's `native/macos/main_thread.rs`). |
 
 Retired with Apple's paravirtualized device and its protocol: D10 to D13, D15, D20, D21, D23,
 D26, D28, D40 and D48.
@@ -491,7 +491,8 @@ so a block that takes a recursive lock its caller holds would re-enter it.
   thread and lane threads per command queue (`reims-vgpu.graphics-queue-<id>`,
   `reims-vgpu.graphics-lane-<id>`), and its pools: pipeline compiles
   (`reims-vgpu.graphics-compile-<n>`), surface and pages-block views
-  (`reims-vgpu.graphics-surfaces-<i>`), surfaces' device caches let go of
+  (`reims-vgpu.graphics-surfaces-<i>`), pages blocks' views made after their answers
+  (`reims-vgpu.graphics-views-<i>`), surfaces' device caches let go of
   (`reims-vgpu.graphics-let-go-<i>`), ICB creation (`reims-vgpu.icb-create-<i>`), a closed
   process's releases (`reims-vgpu.graphics-closes-<i>`), staged copies of surfaces' caches into
   their pages (`reims-vgpu.graphics-into-pages-<i>`), the video caches' spare surfaces made
@@ -623,8 +624,10 @@ The Rust API is owned Rust types over the device, which the C API wraps one to o
   call held or Metal autoreleased on the thread is released before it returns.
 - **The window** (`window.rs`, D51). A `WindowConfig` makes the device's `Window` (the window
   crate's), which keeps its size: the device offers the guest the window's size in pixels, its
-  width rounded down to a multiple of 16 and its height to even, as its one mode, and tells the
-  guest when the person resizes it. Once the device exists the window gets
+  width rounded down to a multiple of 16 and its height to even, as its first mode, then the
+  smaller modes of its ratio (`reims-vgpu-graphics`' `display::offered_modes`), and tells the
+  guest when the person resizes it. At a smaller mode the window's draw scales the frame to fill
+  it (`graphics/sink.rs`, "Sizes"). Once the device exists the window gets
   its sink. `graphics/rt_window.rs`'s sink (`RtScanoutSink`) makes a presenter over a swapchain
   of the window's surface (on macOS one of its `CAMetalLayer`) on rt's device
   (`rt_platform/swapchain.rs`), which draws into the swapchain's next image, commits, and presents
@@ -961,7 +964,17 @@ take's block for it at its piece's first byte, and has the host map it there (`p
 take's worker zeroes the carve; a piece is found only once the host says it is in (`pool_added`).
 The source is rt's blocks (`pool::RtBlocks`, the platform's `ApiPlatform::block_source`), each known
 to its device while handed out; where a platform gives none (the testkit's), it is `HostBlocks`, the
-process's own memory, in the same shape (`take_block`, `release_block`). A piece the pool asks for
+process's own memory, in the same shape (`take_block`, `release_block`). The one exception to "GPU
+memory is the runtime's" (docs/conventions.md) is here: where the host says its hypervisor takes no
+cacheable mapping of the GPU's own memory as guest memory (`pool_host_memory`, which QEMU sets under
+Linux's KVM on arm64 without `KVM_CAP_ARM_CACHEABLE_PFNMAP_SUPPORTED`, from that query alone), the
+source is `pool::HostMemoryBlocks`: memfds of the library's own that rt imports as dma-bufs, its
+existing import, which the host maps into the guest as it maps the guest's RAM. The device's start
+imports one and gives it back, and is refused (`RVG_ERR_HOST_RESOURCES`) with one line where the GPU
+refuses it; it never falls back to the GPU's own memory, which that hypervisor refuses. The start
+line names the form taken (`graphics.rs`, `PoolMemory`). Its known gap: it is built and unit-tested
+here, and run only by its contributor, on an M1 Pro under Fedora Asahi Remix; no lab host is of that
+kind, and its speed is not measured by us. A piece the pool asks for
 itself is one of metal2vulkan-runtime's units, 16 MiB (`BLOCK_LEN`, read from rt), and a take longer
 than a unit has a piece of its own length. A piece's length is its block's, the source's rounding of
 the length asked (rt's 64 KiB, or the GPU's `bufferImageGranularity` where larger; `HostBlocks`'

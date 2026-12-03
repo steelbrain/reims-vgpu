@@ -203,6 +203,25 @@ enum {
 	// holds lies in it, and a block the context does not hold: the process destroys its objects in
 	// the block first. kIOReturnUnsupported where the device offers no Private blocks.
 	kRgfxAccelMethodPrivateGive = 22,
+	// Names the caller's shared texture for other processes by its token, an IOSurface the
+	// process holds that carries no texels, once per token (kRgfxKextFeatureSharedTextures;
+	// RgfxSharedTextureNames.hpp): in the caller's context (OpenContext's out[0]), the texture's
+	// obj_id and the token's IOSurfaceID; out the device's status (RGFX_STATUS_OK, or the
+	// refusal). The device has the name when it returns OK, and the token names the texture
+	// until no task holds it (SHARED_TEXTURE_UNNAME). kIOReturnUnsupported where the device
+	// offers no shared texture names; kIOReturnBadArgument where the context is not the
+	// client's or the id is not in it; kIOReturnNotFound where the caller's task holds no
+	// surface of that ID; kIOReturnExclusiveAccess where the token names a texture already, or
+	// its export is under way; kIOReturnNoResources where the kext names
+	// kRgfxSharedTextureNamesMax textures already, or could not watch the token.
+	kRgfxAccelMethodSharedTextureExport = 23,
+	// Opens the texture a token names in the caller's context: in the caller's context, the new
+	// texture's obj_id, its resource id and the token's IOSurfaceID; out the device's status;
+	// struct out, exactly sizeof(RgfxTextureDescriptor) bytes, the texture's descriptor, which
+	// the new texture takes. Any task that holds the token may call it, and only one that does:
+	// that is what makes the token the capability. kIOReturnUnsupported, kIOReturnBadArgument and
+	// kIOReturnNotFound as Export's; kIOReturnNotReady where the token names no texture.
+	kRgfxAccelMethodSharedTextureImport = 24,
 	// A new selector takes the next number design.md's registry gives out.
 };
 
@@ -357,6 +376,8 @@ static inline int rgfxAccelContextSelector(unsigned selector)
 	case kRgfxAccelMethodSurfaceBlock:
 	case kRgfxAccelMethodDeviceInfo:
 	case kRgfxAccelMethodSurfaceWrites:
+	case kRgfxAccelMethodSharedTextureExport:
+	case kRgfxAccelMethodSharedTextureImport:
 		return 1;
 	default:
 		return 0;
@@ -495,6 +516,9 @@ enum {
 	// PagesBlock's (4) memory named a sole holder's (kRgfxPagesSoleHolder), which the bundle names
 	// where it names memory unchanging; the x86-64 and arm64e kexts.
 	kRgfxKextFeatureSoleHolderPages = 1 << 20,
+	// SharedTextureExport, 23, and SharedTextureImport, 24, set only where the device offers
+	// RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES in FEATURES_EXT; the x86-64 and arm64e kexts.
+	kRgfxKextFeatureSharedTextures = 1 << 21,
 };
 
 // Where a cached block's header holds its surface's CPU generation, a 64-bit count the kext

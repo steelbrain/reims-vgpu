@@ -41,20 +41,41 @@
 //!   so until it hides at the display's end: Microsoft's documentation of the call says the
 //!   taskbar then goes to the bottom of the z-order while the window is active, and that taking
 //!   the mark away leaves the window to the shell's own detection.
+//! - **Modal loops.** Moving or sizing the window, or opening its system menu, runs a modal loop
+//!   of Windows' inside the window's message (`WM_ENTERSIZEMOVE`, `WM_ENTERMENULOOP`), which holds
+//!   the UI thread until the loop ends. SDL lifts the keys it holds as the loop starts
+//!   (`SDL_ResetKeyboard`), but queues their ups, which reach the window's input only once the
+//!   loop ends, so a key held in the guest stayed held there through the loop (read from SDL
+//!   3.4.18's code, `WIN_WindowProc`). SDL calls its message hook (`SDL_SetWindowsMessageHook`,
+//!   set as its video starts, [`hook_messages`]) with either message before its reset, and the
+//!   hook has the window's input lift every key and button it holds and send their ups at once
+//!   (`super::sdl_thread::sdl::modal_loop_started`); SDL's own ups then send nothing. SDL handles
+//!   every message as it would without the hook.
+//! - **An arranged window** ([`is_arranged`]): one Windows snapped to a side or a corner of its
+//!   screen, or stretched to the screen's height, keeps the size Windows gave it, as a maximized
+//!   one does (`super::sdl_thread::sdl::fit_offered`). Windows tells it by `IsWindowArranged`,
+//!   which the window looks up in user32 as it first asks, so the process starts on a Windows
+//!   whose user32 has no such export, where no window counts as arranged.
 
 use std::ffi::c_void;
 use std::ptr::{NonNull, null, null_mut};
+use std::sync::OnceLock;
 
 use sdl3_sys::everything::{
-    SDL_GetPointerProperty, SDL_GetWindowFlags, SDL_GetWindowProperties,
-    SDL_PROP_WINDOW_WIN32_HWND_POINTER, SDL_WINDOW_FULLSCREEN, SDL_Window,
+    MSG, SDL_GetPointerProperty, SDL_GetWindowFlags, SDL_GetWindowProperties,
+    SDL_PROP_WINDOW_WIN32_HWND_POINTER, SDL_SetWindowsMessageHook, SDL_WINDOW_FULLSCREEN,
+    SDL_Window,
 };
 use windows_sys::Win32::Foundation::{FALSE, HWND, RPC_E_CHANGED_MODE, S_FALSE, S_OK, TRUE};
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::Shell::TaskbarList;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    MSG as WinMsg, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
+};
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
 use crate::capture::HostOs;
@@ -69,6 +90,99 @@ pub(super) const HOST_OS: HostOs = HostOs::Windows;
 /// None of its own: `unsafe` as Linux's, which reads SDL's window.
 pub(super) unsafe fn compositor_device(_window: *mut SDL_Window) -> Option<(u32, u32)> {
     None
+}
+
+/// The window system the windows open through: Windows has one, Win32's, and SDL picks it
+/// (`crate::winsys`).
+pub(super) fn window_system(_sink: Option<&dyn crate::FrameSink>) -> crate::winsys::Choice {
+    crate::winsys::Choice::Sdls
+}
+
+/// `IsWindowArranged`'s signature, as Microsoft documents it in `winuser.h`.
+type IsWindowArranged = unsafe extern "system" fn(HWND) -> BOOL;
+
+/// Whether Windows has SDL's window `window` arranged (the module doc): false where user32 has no
+/// `IsWindowArranged`, or SDL names no window handle.
+///
+/// # Safety
+///
+/// On the UI thread, which made `window`, a window SDL has open.
+pub(super) unsafe fn is_arranged(window: *mut SDL_Window) -> bool {
+    static CALL: OnceLock<Option<IsWindowArranged>> = OnceLock::new();
+    let call = CALL.get_or_init(|| {
+        let user32: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+        // SAFETY: a NUL-terminated name; user32 is loaded in a process that made a window.
+        let module = unsafe { GetModuleHandleW(user32.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        // SAFETY: the module just found and a NUL-terminated name.
+        let found = unsafe { GetProcAddress(module, c"IsWindowArranged".as_ptr().cast()) }?;
+        // SAFETY: user32's export of that name has the documented signature.
+        Some(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, IsWindowArranged>(found)
+        })
+    });
+    let Some(call) = *call else {
+        return false;
+    };
+    // SAFETY: SDL's window, on its thread (the caller's promise); the handle lives while SDL's
+    // window does.
+    let hwnd = unsafe {
+        SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window),
+            SDL_PROP_WINDOW_WIN32_HWND_POINTER,
+            null_mut(),
+        )
+    };
+    // SAFETY: the window's handle, on the thread that made it, or none.
+    !hwnd.is_null() && unsafe { call(hwnd) } != FALSE
+}
+
+/// The handle of SDL's window `window`, or null where SDL names none.
+///
+/// # Safety
+///
+/// On the UI thread, which made `window`, a window SDL has open.
+pub(super) unsafe fn handle_of(window: *mut SDL_Window) -> *mut c_void {
+    // SAFETY: SDL's window, on its thread (the caller's promise); the handle lives while SDL's
+    // window does.
+    unsafe {
+        SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window),
+            SDL_PROP_WINDOW_WIN32_HWND_POINTER,
+            null_mut(),
+        )
+    }
+}
+
+/// Sets SDL's hook of the UI thread's window messages (the module doc, "Modal loops"), as SDL's
+/// video starts on it.
+pub(super) fn hook_messages() {
+    // SAFETY: SDL's video runs on this thread; the hook is a function, with no data of its own.
+    unsafe { SDL_SetWindowsMessageHook(Some(message_hook), null_mut()) };
+}
+
+/// SDL's message hook (the module doc, "Modal loops"), on the UI thread: each message SDL takes
+/// from the thread's queue, and each a window gets as a modal loop starts and while it runs. A
+/// loop's start has the window's input lift what it holds; SDL handles every message as it would
+/// without the hook.
+unsafe extern "C" fn message_hook(_userdata: *mut c_void, msg: *mut MSG) -> bool {
+    // SAFETY: SDL hands a Win32 MSG, which sdl3-sys leaves opaque without a windows-sys feature
+    // of its own (it has none for this windows-sys): windows-sys's is the same C struct.
+    let Some(msg) = (unsafe { msg.cast::<WinMsg>().as_ref() }) else {
+        return true;
+    };
+    if starts_modal_loop(msg.message) {
+        super::sdl_thread::sdl::modal_loop_started(msg.hwnd);
+    }
+    true
+}
+
+/// Whether window message `message` starts a modal loop of Windows' over the window: moving or
+/// sizing it (`WM_ENTERSIZEMOVE`), or its system menu (`WM_ENTERMENULOOP`).
+fn starts_modal_loop(message: u32) -> bool {
+    message == WM_ENTERSIZEMOVE || message == WM_ENTERMENULOOP
 }
 
 /// `ITaskbarList2`'s interface ID, as the Windows SDK's `shobjidl.h` defines it (windows-sys has
@@ -286,5 +400,33 @@ mod tests {
             title.contains("Ctrl+Alt+Win") && !title.contains("Super"),
             "{title}"
         );
+    }
+
+    /// Moving or sizing the window and its system menu start a modal loop (the module doc); the
+    /// loops' ends and other messages start none
+    #[test]
+    fn moving_sizing_and_the_system_menu_start_modal_loops() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_SYSCOMMAND,
+        };
+        assert!(starts_modal_loop(WM_ENTERSIZEMOVE));
+        assert!(starts_modal_loop(WM_ENTERMENULOOP));
+        for other in [WM_EXITSIZEMOVE, WM_EXITMENULOOP, WM_KEYDOWN, WM_SYSCOMMAND] {
+            assert!(!starts_modal_loop(other), "{other:#x}");
+        }
+    }
+
+    /// The hook lets SDL handle every message, a modal loop's start over a window that is none of
+    /// the library's among them
+    #[test]
+    fn the_hook_lets_sdl_handle_every_message() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+        for message in [WM_ENTERSIZEMOVE, WM_ENTERMENULOOP, WM_KEYDOWN] {
+            // SAFETY: MSG is plain data, for which all zeroes is a valid value.
+            let mut msg: WinMsg = unsafe { std::mem::zeroed() };
+            msg.message = message;
+            // SAFETY: a valid MSG, on a thread with no window open.
+            assert!(unsafe { message_hook(null_mut(), (&raw mut msg).cast()) });
+        }
     }
 }

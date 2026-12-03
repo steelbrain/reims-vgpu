@@ -1069,7 +1069,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     destination_bytes_per_row: l.bytes_per_row,
                     destination_bytes_per_image: if three_d { l.bytes_per_image } else { 0 },
                 },
-            )?;
+            )?
+            .go_on();
         }
         Ok(true)
     }
@@ -2649,7 +2650,7 @@ mod tests {
                 },
                 BlitCmd::EndEncoding,
             ] {
-                e.encode(OnFault::Die, cmd).unwrap();
+                e.encode(OnFault::Die, cmd).unwrap().go_on();
             }
             cb.commit(OnFault::Die).unwrap();
             cb.wait_until_completed(OnFault::Die).unwrap();
@@ -2965,11 +2966,14 @@ mod tests {
         );
     }
 
-    /// On unified memory a one-level `Managed` 2D array lies over its CPU copy too, by the linear
-    /// SPI, its slices at the layout's: rows of 256 bytes, each slice its rows' bytes after the
-    /// one before. Its regions and synchronize copy nothing; a mipmapped array is two copies.
+    /// On unified memory a one-level `Managed` 2D array asks the platform's linear SPI for a
+    /// texture over its CPU copy, its slices at the layout's: rows of 256 bytes, each slice its
+    /// rows' bytes after the one before. The Vulkan platform makes no linear 2D array and answers
+    /// nil, as the fake does, so it is two copies, as a mipmapped array is: the platform's own
+    /// `Managed` texture beside its CPU copy, its regions the platform's `replaceRegion:` and its
+    /// synchronize a copy into the CPU copy.
     #[test]
-    fn a_managed_2d_array_on_unified_memory_lies_over_its_block() {
+    fn a_managed_2d_array_on_unified_memory_is_two_copies_where_the_platform_makes_no_linear_one() {
         let mut r = rig(true);
         let at = BLOCKS + 0x1_0000;
         let array = |levels| RgfxTextureDescriptor {
@@ -2985,13 +2989,16 @@ mod tests {
             .collect();
         assert_eq!(
             creates.iter().map(|c| c.sel).collect::<Vec<_>>(),
-            ["newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:"]
+            [
+                "newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:",
+                "newTextureWithDescriptor:"
+            ]
         );
         assert_eq!(
             creates[0].args[1..],
             [Arg::U64(0), Arg::U64(256), Arg::U64(256 * 16)]
         );
-        assert!(r.dec.managed_copy(21).unwrap().cpu.is_none());
+        assert!(r.dec.managed_copy(21).unwrap().cpu.is_some());
         let mark = r.p.call_log().mark();
         assert_eq!(r.replaced(21, 0, 2, [0, 0, 0], [48, 16, 1]), Ok(()));
         assert_eq!(
@@ -3001,7 +3008,11 @@ mod tests {
         assert!(r.synchronize_texture(21, 2, 0).unwrap());
         assert_eq!(
             r.p.call_log().sels_since(mark),
-            ["synchronizeTexture:slice:level:"]
+            [
+                "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:",
+                "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:\
+                 destinationOffset:destinationBytesPerRow:destinationBytesPerImage:"
+            ]
         );
 
         assert_eq!(r.buffer(30, at + 0x2_0000, 0x1_0000, 0), Ok(()));
@@ -3174,7 +3185,7 @@ mod tests {
             let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
             let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
             for cmd in cmds {
-                e.encode(OnFault::Return, cmd).unwrap();
+                e.encode(OnFault::Return, cmd).unwrap().go_on();
             }
             if let Some(slice) = synchronized {
                 let m = RgfxBlitOpSynchronizeTexture {
@@ -3185,7 +3196,9 @@ mod tests {
                 let op = RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE;
                 assert!(decode_op(op, m.as_bytes(), &dec, &e, OnFault::Return).unwrap());
             }
-            e.encode(OnFault::Return, BlitCmd::EndEncoding).unwrap();
+            e.encode(OnFault::Return, BlitCmd::EndEncoding)
+                .unwrap()
+                .go_on();
             cb.commit(OnFault::Return).unwrap();
             cb.wait_until_completed(OnFault::Return).unwrap();
             assert!(cb.error().is_none(), "{:?}", cb.error());

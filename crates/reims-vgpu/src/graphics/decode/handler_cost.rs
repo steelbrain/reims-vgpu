@@ -69,8 +69,9 @@ fn measure<P: ApiPlatform>(name: &str) {
                 value: (round % 251) as u8,
             },
         )
-        .unwrap();
-        blit.encode(o, BlitCmd::EndEncoding).unwrap();
+        .unwrap()
+        .go_on();
+        blit.encode(o, BlitCmd::EndEncoding).unwrap().go_on();
         let (tx, rx) = mpsc::channel::<Told>();
         let tell = |first: bool, tx: mpsc::Sender<Told>| {
             Box::new(move |info: CompletedInfo| {

@@ -83,15 +83,15 @@ HEADERS = $(wildcard src/*.hpp src/shim/*/*.h src/shim/*/*/*.h)
 # The Stage-2 framebuffer (ReimsGraphics), the Stage-3 Metal accelerator
 # (RgfxAccelerator) and its region-map + doorbell user client, the guest's own mouse for
 # POINTER_MOTION (RgfxPointerDevice), the pointer's moves (ReimsGraphicsPointer), on x86-64 the
-# device control (RgfxDeviceControl) and the guest PAT's entry 2 (RgfxPat), and on arm64e the
-# front end (ReimsGraphicsMobile) and the VideoToolbox service (RgfxVtService), all one kext: the
+# device control (RgfxDeviceControl) and the guest PAT's entry 2 (RgfxPat), the VideoToolbox
+# service (RgfxVtService), and on arm64e the front end (ReimsGraphicsMobile), all one kext: the
 # objects both architectures build, with each architecture's own (OBJECTS_x86_64,
 # OBJECTS_arm64e) third in the link.
 OBJECTS_x86_64 = $(BUILD)/obj/RgfxDeviceControl.o $(BUILD)/obj/ReimsGraphicsPointer.o \
 	$(BUILD)/obj/RgfxPat.o
-OBJECTS_arm64e = $(BUILD)/obj/ReimsGraphicsMobile.o $(BUILD)/obj/ReimsGraphicsPointer.o \
-	$(BUILD)/obj/RgfxVtService.o
+OBJECTS_arm64e = $(BUILD)/obj/ReimsGraphicsMobile.o $(BUILD)/obj/ReimsGraphicsPointer.o
 OBJECTS = $(BUILD)/obj/ReimsGraphics.o \
+	$(BUILD)/obj/RgfxVtService.o \
 	$(BUILD)/obj/RgfxAccelerator.o \
 	$(OBJECTS_$(ARCH_NAME)) \
 	$(BUILD)/obj/RgfxPointerDevice.o \
@@ -106,6 +106,7 @@ OBJECTS = $(BUILD)/obj/ReimsGraphics.o \
 	$(BUILD)/obj/RgfxAcceleratorUserClientWindow.o \
 	$(BUILD)/obj/RgfxAcceleratorLocks.o \
 	$(BUILD)/obj/RgfxSharedEventUserClient.o \
+	$(BUILD)/obj/RgfxSharedTextures.o \
 	$(BUILD)/obj/RgfxGLUserClients.o
 
 all: $(BINARY)
@@ -149,12 +150,14 @@ TESTS = $(BUILD)/tests/spans_test $(BUILD)/tests/blocks_test $(BUILD)/tests/surf
 	$(BUILD)/tests/answer_look_test $(BUILD)/tests/answer_wait_test \
 	$(BUILD)/tests/deferred_answers_test $(BUILD)/tests/shared_pipelines_test \
 	$(BUILD)/tests/video_codecs_test $(BUILD)/tests/video_codecs_arm64_test \
-	$(BUILD)/tests/ring_room_test $(BUILD)/tests/context_slots_test $(BUILD)/tests/pages_block_test \
+	$(BUILD)/tests/ring_room_test $(BUILD)/tests/context_slots_test $(BUILD)/tests/context_numbers_test \
+	$(BUILD)/tests/pages_block_test \
 	$(BUILD)/tests/close_table_test $(BUILD)/tests/ask_gate_test \
 	$(BUILD)/tests/pipe_color_test $(BUILD)/tests/id_chunks_test $(BUILD)/tests/boot_console_test \
 	$(BUILD)/tests/gamma_capability_test \
-	$(BUILD)/tests/shared_event_ports_test $(BUILD)/tests/gl_surfaces_test \
-	$(BUILD)/tests/surface_rows_test $(BUILD)/tests/surface_limits_test $(BUILD)/tests/accel_types_test \
+	$(BUILD)/tests/shared_event_ports_test $(BUILD)/tests/shared_texture_names_test \
+	$(BUILD)/tests/gl_surfaces_test \
+	$(BUILD)/tests/surface_rows_test $(BUILD)/tests/surface_limits_test $(BUILD)/tests/surface_block_shape_test $(BUILD)/tests/accel_types_test \
 	$(BUILD)/tests/pci_class_test \
 	$(BUILD)/tests/defer_carry_test $(BUILD)/tests/arm64_region_test $(BUILD)/tests/features_arm64_test \
 	$(BUILD)/tests/legacy_overrides_test $(BUILD)/tests/legacy_swap_queue_test \
@@ -166,15 +169,25 @@ TESTS = $(BUILD)/tests/spans_test $(BUILD)/tests/blocks_test $(BUILD)/tests/surf
 	$(BUILD)/tests/queue_publish_test $(BUILD)/tests/doorbell_pages_test $(BUILD)/tests/top_down_test \
 	$(BUILD)/tests/display_table_test $(BUILD)/tests/agdc_displays_test \
 	$(BUILD)/tests/pointer_over_test $(BUILD)/tests/display_bounds_test $(BUILD)/tests/display_places_test \
-	$(BUILD)/tests/pointer_motion_test $(BUILD)/tests/pointer_motion_arm64_test \
+	$(BUILD)/tests/pointer_motion_test $(BUILD)/tests/pointer_motion_arm64_test $(BUILD)/tests/hidden_cursor_test \
 	$(BUILD)/tests/register_hold_test $(BUILD)/tests/vt_routes_test \
 	$(BUILD)/tests/vt_ring_test $(BUILD)/tests/pat_test \
 	$(BUILD)/tests/block_zero_test $(BUILD)/tests/block_zero_arm64_test $(BUILD)/tests/pool_blocks_test \
-	$(BUILD)/tests/lifecycle_answers_test $(BUILD)/tests/lifecycle_answers_arm64_test
+	$(BUILD)/tests/lifecycle_answers_test $(BUILD)/tests/lifecycle_answers_arm64_test \
+	$(BUILD)/tests/wire_sizes_test $(BUILD)/tests/start_order_test
 
 $(BUILD)/tests/%: tests/%.cpp $(HEADERS) ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h Makefile
 	@mkdir -p $(@D)
 	xcrun clang++ -std=c++17 -Wall -Wextra -Werror -Isrc -I../../crates/reims-vgpu-graphics/include $< -o $@
+
+# The wire's records at the sizes the table pins to the wire's version, as each guest's target
+# lays them out (x86-64 for macOS 11, arm64e for 13), then for this Mac.
+WIRE_SIZES = ../../crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
+$(BUILD)/tests/wire_sizes_test: tests/wire_sizes_test.cpp ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h $(WIRE_SIZES) Makefile
+	@mkdir -p $(@D)
+	xcrun clang++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -arch x86_64 -mmacosx-version-min=11.0 -I../../crates/reims-vgpu-graphics/include $<
+	xcrun clang++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -arch arm64e -mmacosx-version-min=13.0 -I../../crates/reims-vgpu-graphics/include $<
+	xcrun clang++ -std=c++17 -Wall -Wextra -Werror -I../../crates/reims-vgpu-graphics/include $< -o $@
 
 # The region's rules as the arm64e kext builds them (RgfxRegionMapping.hpp).
 $(BUILD)/tests/arm64_region_test: tests/arm64_region_test.cpp $(HEADERS) ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h Makefile
@@ -222,6 +235,13 @@ $(BUILD)/tests/lifecycle_answers_test: tests/lifecycle_answers_test.cpp $(HEADER
 $(BUILD)/tests/lifecycle_answers_arm64_test: tests/lifecycle_answers_test.cpp $(HEADERS) ../../crates/reims-vgpu-graphics/include/reims_graphics_wire.h Makefile
 	@mkdir -p $(@D)
 	xcrun clang++ -std=c++17 -Wall -Wextra -Werror -DRGFX_GUEST_ARM64=1 '-DRGFX_KEXT_SRC="$(CURDIR)/src"' -Isrc -I../../crates/reims-vgpu-graphics/include $< -o $@
+
+# The register accesses that start the framebuffer and the accelerator, read from RGFX_KEXT_SRC as
+# the test runs: MAGIC, VERSION, then REGION_SIZE_HI with no wait between, which the host's watch
+# for a kext of another build relies on.
+$(BUILD)/tests/start_order_test: tests/start_order_test.cpp Makefile
+	@mkdir -p $(@D)
+	xcrun clang++ -std=c++17 -Wall -Wextra -Werror '-DRGFX_KEXT_SRC="$(CURDIR)/src"' $< -o $@
 
 test: $(TESTS)
 	@for t in $(TESTS); do $$t || exit 1; done

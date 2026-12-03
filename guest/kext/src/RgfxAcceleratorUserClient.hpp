@@ -86,6 +86,18 @@ public:
 	                           UInt32 *status, bool *posted);
 	IOReturn importSharedEvent(UInt64 ctx, UInt64 eventId, UInt64 listen, UInt64 name,
 	                           UInt32 *status, UInt64 *value);
+	// A shared texture's export and import (RgfxSharedTextureNames.hpp), each an ask of this
+	// client's, posted on the control ring and answered by the device, as the shared event's
+	// are: the export's SHARED_TEXTURE_NAME of the caller's texture `objId` as `name`, its status
+	// in `*status` and whether it was posted in `*posted`; the import's SHARED_TEXTURE_IMPORT of
+	// the caller's new texture `objId` at resource id `resourceId` from `name`, its status and
+	// the texture's descriptor in `*status` and `*desc`, destroyed behind where the device did not
+	// answer in time. kIOReturnBadArgument where the context is not this client's or is closing;
+	// else postLifecycle's return.
+	IOReturn exportSharedTexture(UInt64 ctx, UInt64 objId, UInt64 name, UInt32 *status,
+	                             bool *posted);
+	IOReturn importSharedTexture(UInt64 ctx, UInt64 objId, UInt64 resourceId, UInt64 name,
+	                             UInt32 *status, RgfxTextureDescriptor *desc);
 	// IOConnectAddClient(this client's connection, port), which the bundle calls before it calls
 	// on a port it was handed: kIOReturnSuccess where the port is a shared event's port of this
 	// client's accelerator (rgfxPortIsShareOf), kIOReturnBadArgument where it is another user
@@ -205,6 +217,9 @@ private:
 	RgfxAskGate asks;
 	bool hasContext;
 	UInt32 context;
+	// Whether the client holds its context's number (RgfxContextNumbers.hpp), from the open to
+	// its free (RgfxAccelerator::dropContextNumber).
+	bool numberHeld;
 	// The context's run of units of GPU addresses (RgfxContextSlots.hpp): its first unit and
 	// how many.
 	UInt32 firstUnit;

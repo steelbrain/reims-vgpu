@@ -7,7 +7,9 @@ encodes H.264 (`ENCODE_H264`) and HEVC Main and Main 10 (`ENCODE_H265`, through 
 plug-in's Intel route: design.md, "HEVC encode takes the plug-in's Intel route"). This file is the
 host's side: what it answers the guest, and what a decode and an encode do. The wire's records and
 their fields are documented where they are defined: `crates/reims-vgpu-graphics/src/wire.rs` (the caps and
-the session) and `crates/reims-vgpu-graphics/src/ops/video.rs` (the ops).
+the session) and `crates/reims-vgpu-graphics/src/ops/video.rs` (the ops). [formats.md](formats.md)
+lists every format the lab's cards decode or encode, by guest and host route, with what the device
+gives each guest and why.
 
 ## Which hardware
 
@@ -25,13 +27,44 @@ the runtime device's GPU (the LUID Vulkan answers for it) and Mesa's VA-API driv
 dma-buf: its pictures decode into shared Direct3D 12 textures, which the runtime device's GPU
 copies into the guest's planes, or their device caches; where the device imports none, they come
 back through `vaGetImage` and the CPU's copy ([vaapi.md](vaapi.md), "Loading libva"). On Intel's UHD 630 (driver 31.0.101.2145)
-`vaon12` decodes H.264 and HEVC Main and Main 10 and encodes nothing. The Windows arm answers no
+`vaon12` decodes H.264 Constrained Baseline, Main and High, HEVC Main and Main 10, and VP9 profile
+0 and profile 2 at 10 bits, all 4:2:0 and up to 8192x4352, and encodes nothing: it lists no AV1,
+no HEVC range extensions, no VP9 at 12 bits or other than 4:2:0, and no encoder entrypoint
+(**measured** with libva-utils' `vainfo -a`, Mesa 26.3.1, 2026-12-02, potluck job m3-max-78560).
+The Windows arm answers no
 encoder on any GPU, whatever `vaon12` encodes (`open_on_rt` in
 `crates/reims-vgpu/src/graphics/vaapi.rs` opens with `encodes: false`): rt imports no shared
 Direct3D 12 texture, which an encoder's input would be written through. So on a Windows host the
 device lists no encoder, and the guest encodes in software, on every GPU.
 
-Each arm that declines says why in one line at info. A Mac has no video arm, on either platform.
+On a Mac host the device's video is VideoToolbox's arm (`graphics/videotoolbox.rs`), and it is
+an arm64 guest's alone, as no x86-64 guest runs on a Mac host: it serves the guest's paravirtual
+decoders (`graphics/vt.rs`) and lists no encoder. Its video caps hold a decode entry of H.264 and
+of HEVC where the host answers a profile the caps name, with no sizes, as VideoToolbox answers
+none: the arm64 kext serves its paravirtual decoders only where the caps list one of H.264 or
+HEVC (`rgfxVtServesDecoders`), and no x86-64 video driver reads the rest. VideoToolbox
+lists no profiles of its decoders, so the arm asks the host: for each stream it would list
+(H.264 Baseline, Main and High at 8 bits and High 10; HEVC Main, Main 10 and Main 4:2:2 10), it
+makes a session that requires the hardware decoder from parameter sets of its own
+(`reims_vgpu_video::videotoolbox::hardware_offers`), and lists each one the host makes, by
+profile, at its codec's top level, as the arms list VP9's. A stream of any other profile,
+chroma format or depth is declined at its session's start. The M3 Max's hardware decoder makes
+all seven (**measured**, macOS 27.0.1, potluck job m3-max-79934), and decodes each to ffmpeg's
+frames: `crates/reims-vgpu-video/tools/vt-check.sh`'s 24 streams, written with
+h264-check.sh's and hevc-check.sh's encoder options, matched ffmpeg's MD5s, or x265's
+reconstruction for the two CTB-16 streams ffmpeg's decode differs on (m3-max-80028).
+VideoToolbox decodes into IOSurfaces of its own pool and takes no memory of the caller's for its
+pictures (`VTDecompressionSession.h` and `VTDecompressionProperties.h` of the macOS 27.0 SDK
+name no such call, and the session's pixel buffer pool is read-only; **read**), so each picture
+lands in the guest's lent surface by one copy on the device's GPU, from a buffer over the
+IOSurface's pages into the Shared buffer over the surface's pages, at the guest's layout
+(the session asks VideoToolbox for the guest's own buffer attributes): one copy a plane where
+the pitches agree, else one a row. That copy is a known gap ([bugs.md](bugs.md), D29). The CPU's
+copy through the host's view of the guest's pages is the fallback, where the session hands no
+buffer or the platform takes no import, each picture counted as `video-vt-pictures-cpu-copied`
+and its reason logged once (`graphics::videotoolbox`'s module doc).
+
+Each arm that declines says why in one line at info.
 Where no arm takes the device, the host writes no video caps, and the guest is offered no
 codec: the kext names AppleGVA no video driver (`publishVideoCodecs`,
 `guest/kext/src/RgfxAccelerator.cpp`), so VideoToolbox answers that no codec decodes in hardware
@@ -52,7 +85,9 @@ an arm64 guest decodes H.264, HEVC and VP9 and encodes H.264 and HEVC Main and M
 hardware; on a Windows host it decodes alone, as the Windows arm answers no encoder. Its decoders
 land 4:2:0 pictures, and HEVC's range extensions, 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 bits,
 where the arm's own query lists a decoder of the stream at its size (`guest_declines`; "A stream
-outside the host decoder's sizes" and "HEVC's range extensions on arm64 guests", below).
+outside the host decoder's sizes" and "HEVC's range extensions on arm64 guests", below). The
+x86-64 kext carries the same service, but the host lists an x86-64 guest no paravirtual decoder
+or encoder, so it publishes none ("VideoToolbox's paravirtual path on x86-64 guests", below).
 
 VP9 reaches the host by this route alone. Its caps entry (codec 3, `RGFX_VIDEO_CODEC_VP9`) lists
 profile 0, into NV12, where the arm decodes VP9 at 8 bits, and profile 2, into P010, where it
@@ -108,6 +143,60 @@ VA-API host answered `VTIsHardwareDecodeSupported` true for HEVC, while a sessio
 hardware HEVC decoder failed −17692, one requiring H.264 −12906, and no session reached the
 host (measured 2026-11-16).
 
+### VideoToolbox's paravirtual path on x86-64 guests
+
+x86-64 macOS 26's VideoToolbox carries the same paravirtual support as arm64's
+(`VideoToolboxParavirtualizationSupport`, which looks for
+`AppleVideoToolboxParavirtualizationDriver`), though x86-64 macOS ships no kext of
+Apple's of that class. The x86-64 kext carries the service too, as the arm64e kext does,
+above, from macOS 14 (`rgfxVtServesRelease`): it takes `RGFX_FEATURE_VT_MESSAGES` and
+`RGFX_FEATURE_VT_RING`, and a VT_MESSAGE's VT_STATUS answers its waiter. But the host lists an
+x86-64 guest no paravirtual decoder or encoder (`vt_lists` in `graphics.rs`), so the device offers
+it no `VT_MESSAGES` and the kext publishes no service: where it did, x86-64 macOS 26.7.2's
+VideoToolbox lost more than it gained (**measured** with the service published, 2026-12-02, on an
+RTX 3090 and a Radeon 780M, potluck jobs m3-max-77800, m3-max-77801 and m3-max-77828):
+- With each codec of the host's listed, it took the paravirtual decoder or encoder over
+  AppleGVA's: sessions requiring a hardware H.264 or HEVC decoder or encoder, and `sips`'s
+  decode of a HEIC image's tiles, all went to the paravirtual host.
+- With AV1 and VP9 alone listed, AppleGVA's H.264 decoder and encoder were gone:
+  `VTIsHardwareDecodeSupported` answered false for `avc1`, and a session requiring a hardware
+  H.264 decoder or encoder failed −12906 or −12908, while HEVC's stayed on AppleGVA.
+- Every paravirtual session failed. Each sample of a decode requiring hardware, of H.264, HEVC,
+  AV1 and VP9 alike, failed −19092: the guest's `ParavirtualizedVideoDecoder` logged that
+  `VTDecoderSessionEmitDecodedFrame` failed on the host's first emitted frame, and the host's next
+  request for an output buffer (`Dbuf`) went unanswered. Each frame of an H.264 or HEVC encode
+  came back −19092 too.
+
+The −19092 is the guest's own: in x86-64 macOS 26.7.2's framework, a reply wait with a timeout
+above 2.147 s returns at once, and a synchronous decode's waits are 10 s. So the guest fails each
+synchronous frame −19092 as it sends it, and refuses the host's later `Demt` of that frame
+−12902. Asynchronous decodes work: on the 780M, with the service published, a decode requiring
+hardware with `kVTDecodeFrame_EnableAsynchronousDecompression` set handed 60 of 60 AV1 and 60 of
+60 VP9 pictures, with no error and no timed-out wait, where the same decode without it failed
+each of its 60 frames −19092 (**measured** 2026-12-02, potluck job m3-max-78509). x86-64 guests
+stay off the service.
+
+With no service, the same guest on the 780M lists AppleGVA's `h264.gva` and `hevc.gva` among its
+hardware decoders and encoders, decodes H.264 and HEVC and HEIC's tiles and encodes H.264 and
+HEVC on the host, and its hardware H.264 and HEVC decodes equal the software decoder's pictures
+(**measured** 2026-12-02, potluck job m3-max-77840). It has no AV1 or VP9 decoder: a session of
+either fails −12906, whether it requires hardware or not.
+
+The service was offered to x86-64 guests on the strength of a run under WHPX: on an x86-64
+macOS 26.7.1 guest (iMac20,1, on an Intel Core Ultra 5 225H, `vaon12` on Mesa 26.3.1),
+`VTIsHardwareDecodeSupported` answered true for `avc1`, `hvc1` and `av01`, and Safari played
+YouTube's 1920x1080 AV1 on the host, its GPU process logging a hardware `av01` decoder and `420v`
+pictures, where it had decoded VP9 in its own software (**cited**: the contribution that made the
+x86-64 kext publish the service, 2026-12-02; not run here). Safari's GPU process may open the
+service only on a virtual device: its sandbox profile allows that service only where the sandbox
+says the system runs as a virtual machine, which the Sandbox kext reads from `kern.hv_vmm_present`
+(**cited**, the same source). reims-ctl's VMs hide the VM from that sysctl (our 26.7.2 image
+answers 0: **measured** in the jobs above), so even on a host that listed the service Safari
+there would be denied it, and decode in software, until reims-ctl's OpenCore images stop hiding
+it (reims-util#4). The same source saw the guest's `ParavirtualizedVideoDecoder` log
+`FinishDelayedFrames failed` at each session's end, and play on: the host answered `dfin` with
+`kVTUnimplementedErr` then, and answers noErr now (`reims_vgpu_video::paravirt`'s `decoder`).
+
 ### AV1 on arm64 guests
 
 An arm64 guest's VideoToolbox gets an AV1 decoder where the arm's own capability query lists
@@ -118,7 +207,7 @@ up to 8192x4352`, radeonsi's on the RX 7900 XTX). The
 decoder list names `av01` with profile 0 at level 19, AV1's 6.3, the top level Apple's own AV1
 decoder lists (`VTCopyAV1DecoderCapabilitiesDictionary` on an M3 Max, macOS 27.0.1, measured
 2026-11-27: `VTMaxDecodeLevel` 19 for profiles 0, 1 and 2). The device's caps list no AV1, as
-the x86-64 guest's video driver, AppleGVA, decodes none (its strings name no AV1), so AV1's
+the x86-64 guest's video driver, AppleGVA, decodes none, so AV1's
 number among an arm's codecs, `HOST_VIDEO_CODEC_AV1` (`graphics/av1.rs`), is the host's own
 and reaches no guest: the wire, the caps and the option ROM are unchanged, and the host offers
 an x86-64 guest no AV1 decoder. The route serves arm64 macOS 14.6.1 as it does 26.6.2: on an
@@ -291,7 +380,15 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
   other queues the command buffer runs after (its `SURFACE_ORDER`), so a decode whose output
   another process still reads lands once that read is done. And it waits, on the CPU, for the
   host's own work on an output's device cache, its last fill and a copy of its last picture into
-  the pages still in flight, as long as that takes, as a Mac's video work waits for the GPU's
+  the pages still in flight, and then for the command buffers committed before it that used the
+  cache with no video op, of every queue, its own buffer's queue among them: the session's work
+  runs off the queues, so the queue's order of its buffers' GPU work does not hold it, as it
+  would on a Mac's GPU. Each queue's latest such buffer is the cache's mark for that queue, the
+  value of the queue's end event at its end; a decode waits for every mark, an encode, which
+  only reads its source, for the writers' alone. An output that lies in the pages and no device
+  cache keeps no marks, and its decode waits for none (docs/known-issues.md). The caches' summary
+  line counts these waits, the longest, and the other queues' uses they found in flight. Each
+  wait lasts as long as that takes, as a Mac's video work waits for the GPU's
   earlier work on its surface: a GPU slowed by other work slows the picture and fails nothing.
   Each ends as the platform sees its command buffer complete, failed where the device was lost;
   only a reset of the device ends the wait sooner, faulting the op. A wait past 2 s is named in
@@ -339,12 +436,18 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
   failed at its end: the guest is told of the failure one picture late, counted as a degradation
   (`video-landing-failure-carried`).
 - **A picture whose copy into its output's caches the runtime makes no blit encoder for**
-  (metal2vulkan-runtime's refusal, which it counts under `rt-refused-<kind>`) lands with the
-  caches as they were: the copy is skipped, as the decoder skips whole a pass the platform makes
-  no encoder of, and the command buffer completes as for any landed picture. The process's first
-  is logged. An encode whose source's copy out of its caches the runtime makes no blit encoder
-  for fails its frame instead (`RGFX_VIDEO_ENCODE_FAILED`), since the encoder would read the
+  (metal2vulkan-runtime's refusal, which it counts under `rt-refused-<kind>`) does not land: the
+  caches never held it, so the landing fails as any picture's that did not land (above), its
+  command buffer completing failed, and is counted as a failure to land. The process's first is
+  logged at warn. An encode whose source's copy out of its caches the runtime makes no blit
+  encoder for fails its frame (`RGFX_VIDEO_ENCODE_FAILED`), since the encoder would read the
   staging buffer's earlier bytes.
+- **A staging copy the runtime refuses** (a copy into or out of the caches that
+  metal2vulkan-runtime records nothing of, counted under `rt-refused-<kind>`) is answered as a copy
+  with no blit encoder: the picture does not land, or the frame fails. The platform's encoder
+  answers whether it recorded each command (`Encoded`); the guest's own blits go on past a refused
+  command, as before. The process's first refused copy into the caches is logged at warn, naming
+  itself a staging copy, beside the runtime's own line for the refusal.
 - **A failed picture's output holds what the driver wrote** where the driver writes the output
   itself: a picture decoded into its output's cache, and one the driver's video processing
   copies there or into the pages, which on VA-API is issued right behind its decode and copies
@@ -450,7 +553,7 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
 | arm | encoder | its access unit |
 |---|---|---|
 | NVENC | `NvencEncoder` ([nvidia.md](nvidia.md)); `quality` picks the preset at the high-quality tuning: P1 up to the middle, 50, then P2 to P7, and the keyframe interval is the GOP (`graphics/nvidia/encode.rs`) | Annex B as NVENC writes it, its parameter sets before each IDR picture |
-| VA-API | `VideoEncoder` ([vaapi.md](vaapi.md)), on `EncSlice`, else `EncSliceLP`; `quality` maps onto the driver's quality levels (`graphics/vaapi/encode.rs`) | the encoder's length-prefixed sample, written as Annex B, a keyframe's parameter sets first from its configuration record |
+| VA-API | `VideoEncoder` ([vaapi.md](vaapi.md)), on `EncSlice`, else `EncSliceLP`; `quality` maps onto the driver's quality levels (`graphics/vaapi/encode.rs`), the nearest the driver takes where it refuses the one asked ([vaapi.md](vaapi.md), "Shape") | the encoder's length-prefixed sample, written as Annex B, a keyframe's parameter sets first from its configuration record |
 
 ## How each arm lands a picture
 
@@ -538,7 +641,8 @@ host's surface has another layout, each picture it converts on the CPU counted
 | | 4:4:4, 8 bits | XYUV | `444v` | the GPU's split where the import check passed XYUV, else the CPU's |
 | | 4:4:4, 10 bits | Y410 | `x444` | the CPU's split, each 10-bit field moved to the top of 16 bits |
 | | 4:4:4, 12 bits | Y412 | `tv44` | the CPU's split |
-| | 4:2:0, 8 and 10 bits | none: Main 12 lists P012 and P016 alone | | refused |
+| | 4:2:0, 8 bits | P012, Main 12's alone | `420v` | the CPU's narrowing, each sample's top byte |
+| | 4:2:0, 10 bits | P012, Main 12's alone | `x420` | a copy, as Main 10's |
 | RTX 3090, 620.70.06 | 4:2:0, 8, 10 and 12 bits | NV12, P016 | `420v`, `x420`, `tv20` | a copy, as Main and Main 10's |
 | | 4:4:4, 8 bits | three planes | `444v` | the GPU's interleave where CUDA imports the device's buffers, else the CPU's |
 | | 4:4:4, 10 and 12 bits | three planes of 16-bit samples | `x444`, `tv44` | the CPU's interleave |
@@ -619,15 +723,17 @@ lists the surfaces of its chroma format and depth, the ones HEVC's range extensi
 P012 for 4:2:0 at 12 bits, YUY2, Y210 and Y212 for 4:2:2, XYUV, Y410 and Y412 for 4:4:4
 ([vaapi.md](vaapi.md), "The VP9 decoder"). Its pictures land as the range extensions' pictures
 of the same chroma format and depth do (the table in "HEVC's range extensions on arm64 guests",
-above): `tv20`, `422v`, `x422`, `tv22`, `444v`, `x444` and `tv44`. NVDEC takes profile 0 and
-profile 2 at 10 bits alone ([nvidia.md](nvidia.md)). 4:4:0 and VP9's RGB colour space are the
-codec's own refusals on every host.
+above): `tv20`, `422v`, `x422`, `tv22`, `444v`, `x444` and `tv44`. NVDEC takes profile 2 at 12
+bits, 4:2:0, where its caps of VP9 at 12 bits list it at the stream's size, decoded into P016
+and landed into `tv20` as HEVC's 12-bit 4:2:0 pictures are, and none of profiles 1 and 3
+([nvidia.md](nvidia.md)). 4:4:0 and VP9's RGB colour space are the codec's own refusals on every
+host.
 
 | host | taken | refused |
 |---|---|---|
 | Iris Xe, iHD 26.3.5 | profile 1 at 4:4:4; profile 2 at 12 bits; profile 3 at 4:4:4, 10 and 12 bits | 4:2:2 at every depth: the decoders of profiles 1 and 3 make 4:2:2 render targets but list no 4:2:2 surfaces, as `VA-API's VP9Profile1 decoder writes [AYUV, XYUV], not YUY2`, and fail a 4:2:2 frame's decode into any surface (vaapi.md) |
 | RX 7900 XTX and Radeon 780M, radeonsi | none | profiles 1 and 3: `VA-API: the driver has no VP9Profile1 decoder`; profile 2 at 12 bits: no YUV420_12 render targets |
-| RTX 3090, NVDEC | none | `NVDEC does not decode VP9 profile 1 at 8 bits, chroma_format_idc 3`, and so on |
+| RTX 3090, NVDEC | profile 2 at 12 bits, which its caps of VP9 at 12 bits list (m3-max-77186), into P016, every frame libvpx's in its card test (m3-max-78301; no guest run) | profiles 1 and 3: `NVDEC does not decode VP9 profile 1 at 8 bits, chroma_format_idc 3`, and so on |
 
 The guest's pictures of our libvpx streams of the formats past profile 0 and profile 2 at 10 bits
 (`src/codec/vp9/tests` of the video crate: 352x288, 20 frames, two superframes each) equal

@@ -150,20 +150,29 @@ pub(crate) fn through_dma_bufs(first: NonNull<u8>, length: u64) -> bool {
 /// through dma-bufs (`super::vm`'s module docs, "Folding back"), as for the pages of an import a
 /// device may pin (`super::import`'s `Pinned`). The rt platform holds one for each import it
 /// may hand rt by its pointer, from before it asks where the pages lie ([`through_dma_bufs`])
-/// until rt frees the import, so no pointer it hands rt comes to lie in a dma-buf's mapping.
+/// until rt frees the import, so no pointer it hands rt comes to lie in a dma-buf's mapping; a
+/// device outside the runtime that pins a pointer's pages holds one from before
+/// [`map_for_pointer`] until it lets go of them, as CUDA's registration of a guest buffer does.
 #[derive(Debug)]
-pub(crate) struct MappingsHeld {
+pub struct MappingsHeld {
     /// The record no fold maps through dma-bufs, until it drops.
     _pinned: super::import::Pinned,
 }
 
 /// The whole pages of the `length` bytes from `first`, held as they are mapped while the answer
 /// lives ([`MappingsHeld`]).
-pub(crate) fn hold_mappings(first: NonNull<u8>, length: u64) -> MappingsHeld {
+pub fn hold_mappings(first: NonNull<u8>, length: u64) -> MappingsHeld {
     let (start, end) = whole_pages(first, length);
     MappingsHeld {
         _pinned: super::import::Pinned::of(start, end),
     }
+}
+
+/// Whether a live hold ([`hold_mappings`]) covers every whole page of the `length` bytes from
+/// `first`, so that no fold of the views maps them through dma-bufs now.
+pub fn mappings_held(first: NonNull<u8>, length: u64) -> bool {
+    let (start, end) = whole_pages(first, length);
+    (super::import::pinned().iter()).any(|held| held.start <= start && end <= held.end)
 }
 
 /// The first byte of the first host page the `length` bytes from `first` lie in, and the end of

@@ -6,10 +6,14 @@
 //! slice (`VA_SLICE_DATA_FLAG_ALL`), with the header's fields in the picture
 //! parameters and each segment's derived quantizer scales and loop filter
 //! levels in the slice's, as ffmpeg sends them. The eight reference slots go
-//! as their surfaces, `VA_INVALID_SURFACE` for an empty one. A frame of
-//! another size or format than the last makes a new context and pool; the
-//! slots keep the surfaces of the frames before it, which the driver scales
-//! from as references.
+//! as their surfaces, `VA_INVALID_SURFACE` for an empty one. One context and
+//! pool take a stream's frames of one format at every size up to their own,
+//! each frame decoded at its own size into a surface of the pool, so a frame
+//! that changes the stream's size and predicts from frames of the size
+//! before, scaled (8.5.2.3), finds them among the context's surfaces. A frame
+//! larger than the context makes a new one, as large as both on each side,
+//! and a frame of another format one of its own size; the slots keep the
+//! surfaces of the frames before it.
 //!
 //! A stream's surfaces must be among those the driver lists for its profile's
 //! decoder (`vaQuerySurfaceAttributes`), or the decoder refuses it. What iHD
@@ -169,6 +173,10 @@ struct VaVp9 {
 /// What one format's frames are decoded with.
 struct Session {
     profile: Profile,
+    /// The surfaces' format, and the size the context and its surfaces were
+    /// made at, the largest frame it takes.
+    surfaces: SurfaceFormat,
+    size: (u32, u32),
     /// Destroyed first, before the surfaces it renders into: it holds its
     /// config.
     context: Option<Context>,
@@ -282,14 +290,41 @@ fn select_profile(display: &Display, format: &Format) -> Result<Profile, Error> 
     Ok(profile)
 }
 
+/// The size of the context a frame of `wanted`'s size takes where `made` is
+/// the size of the context of its format there is: `None` where that context
+/// takes it, as large on each side; else a new one's, as large as both on
+/// each side.
+fn next_size(made: Option<(u32, u32)>, wanted: (u32, u32)) -> Option<(u32, u32)> {
+    match made {
+        Some((width, height)) if width >= wanted.0 && height >= wanted.1 => None,
+        Some((width, height)) => Some((width.max(wanted.0), height.max(wanted.1))),
+        None => Some(wanted),
+    }
+}
+
 impl Accelerator for VaVp9 {
     type Picture = Surface;
     type Error = Error;
 
+    /// The context there is takes the format where it is of its profile and
+    /// surfaces and as large on each side ([`next_size`]).
     fn configure(&mut self, format: &Format) -> Result<(), Error> {
+        let chosen = select_profile(&self.display, format)
+            .and_then(|profile| Ok((profile, profile_for(format)?.1)));
+        let (profile, surfaces) = match chosen {
+            Ok(chosen) => chosen,
+            Err(error) => {
+                self.session = None;
+                return Err(error);
+            }
+        };
+        let made = (self.session.as_ref())
+            .filter(|s| (s.profile, s.surfaces) == (profile, surfaces))
+            .map(|s| s.size);
+        let Some(size) = next_size(made, (format.width, format.height)) else {
+            return Ok(());
+        };
         self.session = None;
-        let profile = select_profile(&self.display, format)?;
-        let (_, surfaces) = profile_for(format)?;
         let mut attribs = [ffi::VAConfigAttrib {
             type_: ffi::VAConfigAttribRTFormat,
             value: surfaces.rt_format(),
@@ -300,12 +335,14 @@ impl Accelerator for VaVp9 {
             &self.display,
             profile,
             &mut attribs,
-            surfaces,
-            (format.width, format.height),
+            (surfaces, surfaces.bit_depth()),
+            size,
             references,
         )?;
         self.session = Some(Session {
             profile,
+            surfaces,
+            size,
             context: Some(context),
             pool,
         });

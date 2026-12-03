@@ -53,6 +53,7 @@ windows-sys = { workspace = true, features = [
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Kernel",
     "Win32_System_Memory",
@@ -69,7 +70,7 @@ sha2.workspace = true
 
 [dev-dependencies]
 # Owned AIR fixtures and a synthetic metallib writer for mesh execution tests.
-metal2vulkan-devtools = { git = "https://github.com/charlysound/metal2vulkan", rev = "ee0737b246e828887ba1fb599876096197c087bd" }
+metal2vulkan-devtools = { git = "https://github.com/charlysound/metal2vulkan", rev = "ae1ea9f19914deecf32825c61cb311f61d396c32" }
 
 # core's testkit for the integration tests (`tests/`), which link the library as other
 # crates do.

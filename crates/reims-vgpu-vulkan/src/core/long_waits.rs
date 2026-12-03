@@ -18,11 +18,14 @@
 //! - `library-make`: a wait for a library being made.
 //! - `surface-worker`: a wait for the surface worker's jobs of a block.
 //! - `video-fill`: a video op's wait for a cache's fill.
+//! - `video-users`: a video op's wait for the ends of the command buffers committed before it
+//!   that used its cache.
 //! - `surface-order-cpu`: a wait on the CPU for a buffer of another queue to finish.
 //! - `pool-take`: the pool's take of a block from rt.
 //! - `window-take`, `window-fence`, `window-scheduled` and `window-present`: a window's take of an
 //!   image, its wait for the image's fence, its wait for its frame's command buffer to be
-//!   scheduled, and its present, with the window system's lock.
+//!   scheduled, and its present, with the window system's lock; `window-idle`: its wait, without
+//!   present fences, for the presenting queue to idle.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};

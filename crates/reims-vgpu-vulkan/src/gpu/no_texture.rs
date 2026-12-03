@@ -1,6 +1,6 @@
 //! The formats Metal makes no view in, from a texture of a format Metal has ([`no_view`]), and
-//! those it views a texture's format in with no `PixelFormatView` usage ([`views_without_usage`]),
-//! which the reims-graphics device's surface caches take.
+//! those it views a texture's format in with no `PixelFormatView` usage ([`views_without_usage`])
+//! and with it ([`views_with_usage`]), which the reims-graphics device's surface caches take.
 //!
 //! Measured on Metal on an M3 Max (macOS 26.7, without API validation, one case per process): a
 //! view of a texture of any format Metal makes one of, made by any of the view selectors (with or
@@ -62,6 +62,22 @@ pub fn views_without_usage(raw: u64, view: u64) -> bool {
     }
 }
 
+/// Whether Metal views a texture of the raw format `raw` made with `PixelFormatView` usage in the
+/// raw format `view`: as [`views_without_usage`], or both uncompressed colour formats of the same
+/// bytes a texel (`metal2vulkan::metal::format::views_with_usage`). False for a value the runtime
+/// has no format of.
+pub fn views_with_usage(raw: u64, view: u64) -> bool {
+    let format = |raw: u64| {
+        u32::try_from(raw)
+            .ok()
+            .and_then(|r| PixelFormat::try_from(r).ok())
+    };
+    match (format(raw), format(view)) {
+        (Some(pf), Some(view)) => metal2vulkan::metal::format::views_with_usage(pf, view),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// A texture is viewed with no `PixelFormatView` usage in its own format and its sRGB
@@ -76,5 +92,20 @@ mod tests {
         assert!(!views_without_usage(80, 70));
         assert!(!views_without_usage(80, 53));
         assert!(!views_without_usage(80, 0x7fff_ffff));
+    }
+
+    /// A texture made with `PixelFormatView` usage is viewed in any uncompressed colour format
+    /// of its texel's size, and in no format of another size; a raw value of no format in
+    /// neither.
+    #[test]
+    fn views_with_usage_are_the_colour_formats_of_the_texel_s_size() {
+        use super::views_with_usage;
+        // BGRA8Unorm, R32Uint, RGBA8Unorm, RG16Float, RGBA16Float.
+        assert!(views_with_usage(80, 53));
+        assert!(views_with_usage(53, 80));
+        assert!(views_with_usage(80, 70));
+        assert!(views_with_usage(80, 65));
+        assert!(!views_with_usage(80, 115));
+        assert!(!views_with_usage(80, 0x7fff_ffff));
     }
 }

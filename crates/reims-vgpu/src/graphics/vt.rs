@@ -1,8 +1,10 @@
 //! VideoToolbox's paravirtual decoders on the host's hardware video ([`VtBackend`]): the backend
 //! of the decoder sessions of [`Host`](reims_vgpu_video::paravirt::Host), which an arm64 guest's
-//! VideoToolbox runs over the device's `VT_MESSAGE`s. Each session's decoder is one of the video
-//! arm's [`GuestDecoder`]s, and each of its pictures lands in the IOSurface the guest's kext lent
-//! for it ([`GuestSurface`]), through a view of the surface's guest RAM pages
+//! VideoToolbox runs over the device's `VT_MESSAGE`s; the host lists an x86-64 guest no decoder
+//! (`vt_lists` in `graphics.rs`). Each
+//! session's decoder is one of the video arm's [`GuestDecoder`]s, and each of its pictures lands
+//! in the IOSurface the guest's kext lent for it ([`GuestSurface`]), through a view of the
+//! surface's guest RAM pages
 //! ([`LentViews::view`]), laid out as the kext read the surface ([`layout_of`]). The arm's decoder
 //! answers once the picture is there; the session then emits the frame, and lets go of the
 //! surface with a `rels`. A decoder whose 4:4:4 pictures the device's GPU writes
@@ -21,6 +23,13 @@
 //! runs, as VideoToolbox's pool lends the same few surfaces again and again: a view maps the
 //! guest's RAM, so a kept one never goes stale, and what the arm made of its memory (the driver's
 //! import of it) is kept with it, as is a buffer over it.
+//!
+//! Measured on 12-02 (an arm64 macOS 27 guest on an M3 Max, job m3-max-80347): a movie player's
+//! decoder session of a 1080p H.264 or HEVC movie (libx264's and libx265's default presets) was
+//! lent 11 to 14 surfaces in rotation, each lent again after up to 11 others, and never on other
+//! pages. A decoder that kept 8 views made a new view, and the arm a new import of it, for 79 to
+//! 95% of those sessions' pictures; one that keeps each of its pool's views makes one a surface.
+//! A decoder session of the guest's own decode check was lent one surface.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -46,8 +55,11 @@ use super::decode::{
     GraphicsVideo, GuestDecoder, GuestEncoder, GuestOutput, GuestSource, LentView, LentViews,
 };
 
-/// The views a decoder keeps, of the surfaces it landed in last.
-const VIEWS_KEPT: usize = 8;
+/// The views a decoder or encoder keeps, of the surfaces it used last: past the measured pools
+/// of 11 to 14 surfaces (the module doc), with room for a pool of a stream that keeps more
+/// reference pictures. A kept view holds a mapping of guest RAM and the arm's import of it, and
+/// no copy of its bytes.
+const VIEWS_KEPT: usize = 32;
 
 /// The host's hardware video as VideoToolbox's decoder sessions take it.
 pub(super) struct VtBackend<P: Platform> {
@@ -130,25 +142,34 @@ struct VtDecoder<P: Platform> {
     tiles: Option<TileLimits>,
 }
 
-/// The views a decoder or encoder keeps, by their runs and bytes, the newest last, each with
-/// what it made of the view (`T`: an encoder's buffer over it).
-type Kept<T> = VecDeque<(Vec<(u64, u64)>, u64, LentView, T)>;
+/// The views (`V`) a decoder or encoder keeps, by their runs and bytes, the newest last, each
+/// with what it made of the view (`T`: an encoder's buffer over it).
+type Kept<T, V = LentView> = VecDeque<(Vec<(u64, u64)>, u64, V, T)>;
 
 /// The view of the surface of `length` bytes in `runs`, and what was made of it: one of `kept`,
-/// or one `views` makes now, kept with `T`'s default.
+/// or one `views` makes now, kept with `T`'s default ([`kept_or_made`]).
 fn view_of<'a, P: Platform, T: Default>(
     kept: &'a mut Kept<T>,
     views: &LentViews<P>,
     runs: &[(u64, u64)],
     length: u64,
 ) -> Result<(&'a LentView, &'a mut T), String> {
+    kept_or_made(kept, runs, length, || views.view(runs, length))
+}
+
+/// The view of the surface of `length` bytes in `runs`, and what was made of it: one of `kept`,
+/// or one `make` makes now, kept with `T`'s default. It is kept as the newest, and the oldest
+/// goes where [`VIEWS_KEPT`] are kept.
+fn kept_or_made<'a, V, T: Default>(
+    kept: &'a mut Kept<T, V>,
+    runs: &[(u64, u64)],
+    length: u64,
+    make: impl FnOnce() -> Result<V, String>,
+) -> Result<(&'a V, &'a mut T), String> {
     let at = (kept.iter()).position(|(r, n, _, _)| r.as_slice() == runs && *n == length);
     let view = match at.and_then(|at| kept.remove(at)) {
         Some(found) => found,
-        None => {
-            let view = views.view(runs, length)?;
-            (runs.to_vec(), length, view, T::default())
-        }
+        None => (runs.to_vec(), length, make()?, T::default()),
     };
     if kept.len() == VIEWS_KEPT {
         kept.pop_front();
@@ -233,10 +254,13 @@ impl<P: Platform> VtDecoder<P> {
             Ok(view) => view,
             Err(why) => return Err(self.failed(status::VIDEO_DECODER_MALFUNCTION, why)),
         };
-        // A buffer over an 8-bit 4:4:4 surface's pages, for a decoder whose GPU writes them.
+        // A buffer over the surface's pages, for a decoder whose GPU writes every picture, or
+        // over an 8-bit 4:4:4 surface's, for one whose GPU writes those.
         let four_four_four = PixelFormat::from_fourcc(layout.pixel_format)
             .is_some_and(|format| format.is_4_4_4() && format.bit_depth() == 8);
-        let buffer = match four_four_four && self.decoder.lands_4_4_4_by_gpu() {
+        let by_gpu =
+            self.decoder.lands_by_gpu() || (four_four_four && self.decoder.lands_4_4_4_by_gpu());
+        let buffer = match by_gpu {
             false => None,
             true => {
                 match buffer.get_or_insert_with(|| self.views.buffer_over(&self.device, view)) {
@@ -549,6 +573,53 @@ fn region_layout(layout: &SurfaceLayout, region: TileRegion) -> Result<SurfaceLa
 mod tests {
     use super::*;
     use reims_vgpu_graphics::wire::RgfxVtSurfacePlane;
+
+    /// The runs of the `n`th of a pool's 1080p `420v` surfaces, each in a run of its own.
+    fn pool_runs(n: u64) -> Vec<(u64, u64)> {
+        vec![(0x1_0000_0000 + n * 0x40_0000, 0x30_0000)]
+    }
+
+    /// A pool lends its surfaces in rotation, as a movie player's decoder session's does (the
+    /// module doc: 14 surfaces, each lent again after up to 11 others): each surface's view is
+    /// made once, and every later lend of it finds its view kept.
+    #[test]
+    fn a_pool_lent_in_rotation_makes_each_surface_s_view_once() {
+        let mut kept: Kept<(), u64> = VecDeque::new();
+        let mut made = Vec::new();
+        for _ in 0..3 {
+            for n in 0..14 {
+                let view = kept_or_made(&mut kept, &pool_runs(n), 0x2f_7600, || {
+                    made.push(n);
+                    Ok(n)
+                });
+                assert_eq!(view.map(|(v, _)| *v), Ok(n));
+            }
+        }
+        assert_eq!(made, (0..14).collect::<Vec<_>>());
+    }
+
+    /// Past [`VIEWS_KEPT`] surfaces the oldest view goes: a surface lent again after as many
+    /// others is made again, and the newest are kept.
+    #[test]
+    fn past_the_views_kept_the_oldest_view_goes() {
+        let mut kept: Kept<(), u64> = VecDeque::new();
+        let mut made = 0;
+        let mut lend = |kept: &mut Kept<(), u64>, n: u64| {
+            kept_or_made(kept, &pool_runs(n), 0x2f_7600, || {
+                made += 1;
+                Ok(n)
+            })
+            .map(|(v, _)| *v)
+        };
+        let all = VIEWS_KEPT as u64 + 1;
+        for n in 0..all {
+            assert_eq!(lend(&mut kept, n), Ok(n));
+        }
+        assert_eq!(lend(&mut kept, all - 1), Ok(all - 1));
+        assert_eq!(lend(&mut kept, 0), Ok(0));
+        assert_eq!(kept.len(), VIEWS_KEPT);
+        assert_eq!(made, all + 1);
+    }
 
     /// A 64x48 `420v` surface of two planes, as the kext writes its record.
     fn nv12() -> RgfxVtSurface {

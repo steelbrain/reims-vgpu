@@ -7,6 +7,7 @@
 #import "RgfxBuffer.h"
 #import "RgfxInterop.h"
 #import "RgfxMetalPrivate.h"
+#import "RgfxProtectionAsks.h"
 #import "RgfxTexture.h"
 #import "RgfxUnsupported.h"
 
@@ -135,6 +136,8 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
                                      device:(id<MTLDevice>)device
                                  serializer:(RgfxSerializer *)serializer
 {
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::heap, descriptor);
 	// The x86 Macs' heap descriptor validation ends the process at a Shared heap (oracle_bundle
 	// heapbuffers, AMD 5300M and Intel 630, macOS 26.7.1), sending nothing; an Apple GPU makes
 	// one (oracle_bundle Apple heap.shared, 11-13).
@@ -459,6 +462,8 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
                                     offset:(NSUInteger)offset
 {
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
 	if (_type != MTLHeapTypePlacement) {
 		return nil;
 	}
@@ -555,6 +560,8 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
 {
+	// A diagnostic of an ask for protection options; the make answers as without them.
+	rgfxNoteProtectionAsk(RgfxProtectionMake::texture, descriptor);
 	RgfxSerializer *ser = [self serializer];
 	if (ser == nullptr || descriptor == nil || _ranges == nullptr) {
 		return nil;
@@ -594,14 +601,14 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 // --- MTLHeapSPI ----------------------------------------------------------------------
 
 // The heap's memory pool: 0, as Metal's base heap answers, which neither x86 Mac's heap overrides
-// (read from code; measured on the AMD 5300M and the Intel 630, %spi-answers).
+// (measured on the AMD 5300M and the Intel 630, %spi-answers).
 - (uint64_t)memoryPoolId
 {
 	return 0;
 }
 
 // Metal's base heap raises an unrecognized selector here, sending itself
-// doesNotRecognizeSelector:, and neither x86 Mac's heap overrides it (read from code).
+// doesNotRecognizeSelector:, and neither x86 Mac's heap overrides it.
 - (BOOL)detachBacking
 {
 	[self doesNotRecognizeSelector:_cmd];
@@ -614,8 +621,8 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 	return NO;
 }
 
-// The description Metal's base heap gives, which neither x86 Mac's heap overrides (read from
-// code): the object's own description, then each field on a line of its own, indented by
+// The description Metal's base heap gives, which neither x86 Mac's heap overrides:
+// the object's own description, then each field on a line of its own, indented by
 // `indent` + 4 spaces. The hazard tracking mode and the options are worded by Metal's own
 // MTLHazardTrackingModeString and MTLResourceOptionsString, where the guest's Metal has them, and
 // given as numbers where it does not.

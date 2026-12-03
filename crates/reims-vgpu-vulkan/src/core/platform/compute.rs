@@ -14,7 +14,7 @@
 
 use super::blit::ResourceRef;
 use super::types::{MtlRegion, MtlSize, NsRange};
-use super::{Handle, Platform};
+use super::{Encoded, Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 
 /// One `MTLComputeCommandEncoder` command.
@@ -278,9 +278,15 @@ pub const IMAGEBLOCK_UNSET: [u64; 2] = [1, 1];
 /// The compute encoder core gets from `-computeCommandEncoder` or
 /// `-computeCommandEncoderWithDescriptor:` (`CommandBuffer`).
 pub trait ComputeEncoder<P: Platform>: Handle {
-    /// Sends one [`ComputeCmd`]. `on` says what a raise in a command reached both under a
-    /// handler and with none (`EndEncoding`) does; the other commands are reached one way only.
-    fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, P>) -> RaiseResult<()>;
+    /// Sends one [`ComputeCmd`], and answers whether the platform recorded it ([`Encoded`], the
+    /// blit and render encoders' answer). `on` says what a raise in a command reached both under
+    /// a handler and with none (`EndEncoding`) does; the other commands are reached one way only.
+    fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, P>) -> RaiseResult<Encoded>;
+    /// [`ComputeCmd::UpdateFence`] of `fence`, sent as [`Self::encode`] sends it, answering
+    /// whether the platform recorded it, as a render or a blit encoder's command answers
+    /// ([`Encoded`]): for a caller that adds the update for itself, whose work after relies on
+    /// it.
+    fn update_fence(&self, on: OnFault, fence: &P::Fence) -> RaiseResult<Encoded>;
     /// sel: encodeEndDoWhile:offset:comparison:referenceValue: SPI
     /// Declared on MTLComputeCommandEncoderSPI (protocol).
     fn encode_end_do_while(

@@ -63,12 +63,19 @@ pub(crate) fn h264(width: u32, height: u32) -> Stream {
     let mut units = Vec::new();
 
     let mut idr = Vec::new();
-    // Sequence parameter set (7.3.2.1.1): Constrained Baseline, level 3, frame_num of 4 bits,
-    // picture order of type 2 (the decode order), one reference frame, no gaps in frame_num.
+    // Sequence parameter set (7.3.2.1.1): Constrained Baseline, the least of levels 3, 4 and 5.1
+    // whose frame size holds the picture (Table A-1: 1,620, 8,192 and 36,864 macroblocks),
+    // frame_num of 4 bits, picture order of type 2 (the decode order), one reference frame, no
+    // gaps in frame_num.
+    let level = match mbs_wide * mbs_high {
+        0..=1_620 => 30,
+        1_621..=8_192 => 40,
+        _ => 51,
+    };
     let mut sps = BitWriter::new();
     sps.u(8, 66);
     sps.u(8, 0b0100_0000); // constraint_set1_flag: Constrained Baseline
-    sps.u(8, 30);
+    sps.u(8, level);
     sps.ue(0); // seq_parameter_set_id
     sps.ue(0); // log2_max_frame_num_minus4
     sps.ue(2); // pic_order_cnt_type

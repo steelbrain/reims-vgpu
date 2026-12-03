@@ -48,8 +48,9 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER, RGFX_CMD_MANAGED_BUFFER_CREATE,
     RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
     RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_CREATE,
-    RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
-    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE, RgfxObjectCreate,
+    RGFX_CMD_SHARED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER,
+    RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE,
+    RgfxObjectCreate,
 };
 use reims_vgpu_vulkan::core::raise::{Origin, Raise, RaiseResult};
 
@@ -129,8 +130,24 @@ pub(crate) fn out_of_memory(obj_id: u64) -> Raise {
     ))
 }
 
+/// The raise of a resolver that met `obj_id`, a buffer over a device cache's buffer itself that
+/// lacks its surface's pages, with no begin of its command buffer having readied it (the cache's
+/// module doc, "Straight fills"): the op that named it is dropped as for a refused object's
+/// ([`is_refused`]), as it would read the zeros of the buffer's memory's make, and the command
+/// buffer fails with Metal's internal error at its commit
+/// ([`super::GraphicsDecoder::require_buffer`]).
+#[cold]
+#[inline(never)]
+pub(crate) fn lacking_pages(obj_id: u64) -> Raise {
+    Raise::foreign(SITE).with_detail(format_args!(
+        "an op named object {obj_id:#x}, over a device cache's buffer that lacks its surface's \
+         pages"
+    ))
+}
+
 /// Whether `raise` is a resolver's of an object whose create the host refused ([`reference()`]),
-/// or of a cache's buffer refused its memory ([`out_of_memory()`]).
+/// or of a cache's buffer refused its memory ([`out_of_memory()`]) or lacking its pages
+/// ([`lacking_pages()`]).
 pub(crate) fn is_refused(raise: &Raise) -> bool {
     raise.origin() == Origin::Boundary(SITE)
 }
@@ -190,6 +207,7 @@ pub(crate) fn posted_create(message: &[u8]) -> Option<(u32, u64)> {
             | RGFX_CMD_HEAP_OVER_PAGES
             | RGFX_CMD_HEAP_OVER_POOL
             | RGFX_CMD_TEXTURE_CREATE
+            | RGFX_CMD_SHARED_TEXTURE_CREATE
             | RGFX_CMD_MANAGED_TEXTURE_CREATE
             | RGFX_CMD_TEXTURE_VIEW
             | RGFX_CMD_TEXTURE_FROM_BUFFER

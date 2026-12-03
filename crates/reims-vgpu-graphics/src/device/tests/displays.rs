@@ -191,8 +191,14 @@ fn a_guest_that_did_not_take_multi_display_sees_display_0_alone() {
     rig.start();
     rig.send(get_displays());
     let bytes = rig.event().unwrap();
-    assert_eq!(bytes.len(), 48);
-    assert_eq!(words(&bytes), [1, 0, 1, 0, 1, 1280, 800, NEVER_MHZ]);
+    assert_eq!(bytes.len(), 88);
+    let n = NEVER_MHZ;
+    assert_eq!(
+        words(&bytes),
+        [
+            1, 0, 1, 0, 4, 1280, 800, n, 1120, 700, n, 992, 620, n, 960, 600, n, 0
+        ]
+    );
     let room = scanout_room(3);
     let image = RGFX_ALLOCATIONS_OFFSET + 0x1000;
     rig.region().write(image, &[0, 0, 0, 255]);
@@ -244,7 +250,8 @@ fn a_guest_that_did_not_take_multi_display_sees_display_0_alone() {
 }
 
 /// A guest that took `MULTI_DISPLAY` is told every display, ids 0 up, each connected, with the
-/// mode its own screen offers as its one, preferred mode
+/// modes its own screen offers: its screen's first, preferred, then its smaller modes, at its
+/// own screen's rate
 #[test]
 fn a_guest_that_took_multi_display_is_told_every_display_s_own_mode() {
     let mut rig = Rig::of_displays(3);
@@ -263,14 +270,134 @@ fn a_guest_that_took_multi_display_is_told_every_display_s_own_mode() {
     rig.start();
     rig.send(get_displays());
     let bytes = rig.event().unwrap();
-    assert_eq!(bytes.len(), 104);
+    assert_eq!(bytes.len(), 248);
+    let n = NEVER_MHZ;
+    let m = 60_000;
     assert_eq!(
         words(&bytes),
         [
-            3, 0, 1, 0, 1, 1280, 800, NEVER_MHZ, 1, 1, 0, 1, 1920, 1080, 60_000, 2, 1, 0, 1, 2560,
-            1440, NEVER_MHZ
+            3, //
+            0, 1, 0, 4, 1280, 800, n, 1120, 700, n, 992, 620, n, 960, 600, n, //
+            1, 1, 0, 5, 1920, 1080, m, 1680, 944, m, 1504, 846, m, 1440, 810, m, 1280, 720,
+            m, //
+            2, 1, 0, 6, 2560, 1440, n, 2240, 1260, n, 2000, 1124, n, 1920, 1080, n, 1696, 954,
+            n, //
+            1280, 720, n,
         ]
     );
+}
+
+/// The modes of each display in `bytes`, a `DISPLAYS` answer whose records carry a scale where
+/// `scaled`, read as the guest's kext reads them (`RgfxDisplayTable.hpp`, `rgfxListDisplays`):
+/// each display's id, its scale (0 where there is none) and the mode records its count says
+/// follow it. The records end at the answer's padding, under 8 bytes of zeros.
+fn listed(bytes: &[u8], scaled: bool) -> Vec<(u32, u32, Vec<[u32; 3]>)> {
+    let words = words(bytes);
+    let mut at = 1;
+    let mut displays = Vec::new();
+    for _ in 0..words[0] {
+        let (id, connected, preferred, count) =
+            (words[at], words[at + 1], words[at + 2], words[at + 3]);
+        assert_eq!((connected, preferred), (1, 0), "display {id}");
+        at += 4;
+        let scale = if scaled {
+            at += 2;
+            words[at - 2]
+        } else {
+            0
+        };
+        let modes = (0..count as usize)
+            .map(|i| {
+                [
+                    words[at + 3 * i],
+                    words[at + 3 * i + 1],
+                    words[at + 3 * i + 2],
+                ]
+            })
+            .collect();
+        at += 3 * count as usize;
+        displays.push((id, scale, modes));
+    }
+    assert!(
+        words.len() - at < 2,
+        "{} words past the records",
+        words.len() - at
+    );
+    assert!(words[at..].iter().all(|&w| w == 0), "the padding is zeros");
+    displays
+}
+
+/// Each display's mode count is the mode records that follow it, which are the modes it offers
+/// (`display::offered_modes`) at its screen's rate, after its scale where the guest took
+/// `DISPLAY_SCALE`, on devices of one to four displays: the guest's walk of the records ends at
+/// the answer's end
+#[test]
+fn each_display_s_mode_count_is_the_records_that_follow_it() {
+    struct Scales;
+    impl Host for Scales {
+        fn raise_interrupt(&self, _vector: u32) {}
+        fn features(&self) -> u64 {
+            RGFX_FEATURE_DISPLAY_SCALE
+        }
+    }
+    let screens = [
+        Mode {
+            width: 3840,
+            height: 2160,
+            refresh_mhz: 120_000,
+            scale_120ths: 240,
+        },
+        Mode {
+            width: 1280,
+            height: 720,
+            refresh_mhz: 59_940,
+            scale_120ths: 120,
+        },
+        Mode {
+            width: 3072,
+            height: 1920,
+            refresh_mhz: 60_000,
+            scale_120ths: 180,
+        },
+        Mode {
+            width: 7680,
+            height: 4320,
+            refresh_mhz: 144_000,
+            scale_120ths: 120,
+        },
+    ];
+    for count in 1..=4 {
+        for scaled in [false, true] {
+            let mut rig = Rig::with_displays(Box::new(Scales), Lanes::default(), count);
+            *rig.mode.lock() = screens[0];
+            for (i, (mode, _)) in rig.more.iter().enumerate() {
+                *mode.lock() = screens[i + 1];
+            }
+            let mut took = 0;
+            if count > 1 {
+                took |= RGFX_FEATURE_MULTI_DISPLAY;
+            }
+            if scaled {
+                took |= RGFX_FEATURE_DISPLAY_SCALE;
+            }
+            rig.device
+                .mmio_write(RGFX_REG_DRIVER_FEATURES_HI.into(), (took >> 32) as u32);
+            rig.start();
+            rig.send(get_displays());
+            let listed = listed(&rig.event().unwrap(), scaled);
+            assert_eq!(listed.len(), count, "{count} displays");
+            for (i, (id, scale, modes)) in listed.into_iter().enumerate() {
+                let offered = crate::display::offered_modes(screens[i], count as u32);
+                assert_eq!(id, i as u32);
+                assert_eq!(scale, if scaled { screens[i].scale_120ths } else { 0 });
+                let want: Vec<[u32; 3]> = (offered.iter())
+                    .map(|m| [m.width, m.height, screens[i].refresh_mhz])
+                    .collect();
+                assert_eq!(modes, want, "display {i} of {count}, scaled {scaled}");
+                assert!(modes.len() > 1, "display {i} of {count}: smaller modes");
+            }
+        }
+    }
 }
 
 /// Each display's scanout, cursor and panel reach its own screen alone, and its state is its own
@@ -385,8 +512,8 @@ fn a_display_offers_the_largest_mode_its_room_holds() {
     four.start();
     four.send(get_displays());
     let words = words(&four.event().unwrap());
-    assert_eq!(words[5..8], [1280, 800, NEVER_MHZ]);
-    assert_eq!(words[12..15], [3840, 2160, NEVER_MHZ]);
+    assert_eq!(words[4..8], [4, 1280, 800, NEVER_MHZ]);
+    assert_eq!(words[20..24], [7, 3840, 2160, NEVER_MHZ]);
 }
 
 /// Each display's `VBLANK`s and `DISPLAY_CHANGED` carry its id, its `VBLANK`s on while the guest

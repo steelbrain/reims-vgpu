@@ -65,6 +65,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include "RgfxDisplayModes.hpp"
 #include "RgfxDisplayPlaces.hpp"
 #include "RgfxDisplayTable.hpp"
+#include "RgfxHiddenCursor.hpp"
 #include "RgfxPipeClients.hpp"
 #include "RgfxPointerOver.hpp"
 #include "RgfxRingRoom.hpp"
@@ -581,9 +582,11 @@ private:
 	void answer(UInt64 seqno, UInt32 status);
 	bool answerLifecycle(UInt32 type, UInt64 seqno, const volatile UInt8 *payload, UInt32 size);
 
-	// Ending: no more work loop actions, then the device and mappings go.
+	// Ending: no more work loop actions, then the device is reset; its mappings go only at the
+	// free (releaseMappings), once nothing holds the framebuffer.
 	void quiesce();
 	void teardown();
+	void releaseMappings();
 
 	// The boot framebuffer the OS had at the start, published (RgfxBootConsole.hpp).
 	void publishBootConsole();
@@ -801,9 +804,25 @@ private:
 	// start has named them (SCROLL_DEVICES, design.md "Scrolling").
 	RgfxPointerDevice *scrollerDevice;
 	void pointerScroll(const volatile UInt8 *payload, UInt32 size);
+	// The hidden cursor's place (RgfxHiddenCursor.hpp, ReimsGraphicsPointer.cpp), display 0's
+	// alone: each driven display's cursor as the last MOVE_CURSOR of it left it and the place of
+	// its hidden cursor last reported (hiddenCursors, by drivenIndex), and the looks at them
+	// (hiddenWatch), under hiddenLock, which each framebuffer's setCursorState holds across its
+	// post of MOVE_CURSOR; the thread call that looks, every kRgfxHiddenPollNs while a
+	// POINTER_LOOK is recent (pointerLook, from handleEvent); and whether the host was told the
+	// kext reports them (HIDDEN_PLACES, after each start). The lock is made in the start and freed
+	// with the framebuffer; the call is made in the start (startPointer), and waited for and let
+	// go once the work loop can start it no more (freePointer).
+	IOSimpleLock *hiddenLock;
+	RgfxHiddenCursor hiddenCursors[RGFX_DISPLAYS_MAX];
+	RgfxHiddenWatch hiddenWatch;
+	thread_call_t hiddenCall;
+	void pointerLook(const volatile UInt8 *payload, UInt32 size);
+	static void lookAtHiddenCursor(thread_call_param_t self, thread_call_param_t);
+	// This framebuffer's shared cursor state's place, as WindowServer last wrote it.
+	RgfxSharedCursorAt sharedCursorAt() const;
 #endif
-#if defined(__arm64e__)
-	// The arm64e kext's VideoToolbox service (RgfxVtService.hpp), display 0's alone: whether the
+	// The kext's VideoToolbox service (RgfxVtService.hpp), display 0's alone: whether the
 	// host took VT_MESSAGES, set at the start's features; the service, published once the
 	// framebuffer has started where it took it and the caps list a decoder (startVtService), and
 	// stopped in the stop once the work loop hands it nothing more (stopVtService); and
@@ -820,7 +839,6 @@ private:
 	// each message to vtMessage as a VT_MESSAGE event's.
 	UInt64 vtConsumed;
 	void vtRing(const volatile UInt8 *payload, UInt32 size);
-#endif
 
 	// The boot screen the scanout holds until clearBootScreen: the boot framebuffer the OS had at
 	// the start (publishBootConsole); the largest span a mode's scanout has had (setScanout, under

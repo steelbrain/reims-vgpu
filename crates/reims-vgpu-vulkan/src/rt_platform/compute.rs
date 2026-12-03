@@ -82,14 +82,14 @@ use crate::core::platform::blit::ResourceRef;
 use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
 use crate::core::platform::stage::{Refused, StageFills, held};
 use crate::core::platform::types::{MtlSize, NsRange};
-use crate::core::platform::{Handle, ObjId, Platform};
+use crate::core::platform::{Encoded, Handle, ObjId, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::Mutex;
 
 use super::blit::{NIL, Stop, report};
 use super::command::{Kept, OpenMark};
 use super::copied::Used;
-use super::diag::Use;
+use super::diag::{FunctionName, Use};
 use super::fault::{EncoderKind, EncoderNames, Naming};
 use super::stage::{StageKey, skipped, unfilled_at_dispatch};
 use super::unbuilt::{Unbuilt, naming_functions, refuse};
@@ -145,9 +145,9 @@ struct Open {
     /// The pipeline state set last, which the command buffer keeps: none before one is set, or
     /// once nil is.
     pipeline: Option<ObjId>,
-    /// The kernel of the pipeline state set last, which the first line of each kind of rt's
-    /// refusals of a dispatch names (`super::unbuilt::naming_functions`).
-    kernel: Option<metal2vulkan::library::Function>,
+    /// The name of the kernel of the pipeline state set last, which the first line of each kind
+    /// of rt's refusals of a dispatch names (`super::unbuilt::naming_functions`).
+    kernel: Option<FunctionName>,
     /// What its commands name, for a lost device's lines (`super::fault`'s docs, "The command
     /// buffers in flight"), which join its command buffer's as it ends or goes.
     naming: Naming,
@@ -553,35 +553,65 @@ pub(super) fn note_declared(
     }
 }
 
+impl RtObj<RtComputeEncoder> {
+    /// `cmd` on rt's encoder (the module's docs); `endEncoding` ends rt's encoder. Whether rt
+    /// recorded it: refused where it stopped, at Metal's refusal, an unbuilt piece or rt's own,
+    /// each counted ([`report`]).
+    fn send(&self, cmd: ComputeCmd<'_, RtPlatform>) -> Encoded {
+        let sel = cmd.selector();
+        let ending = matches!(cmd, ComputeCmd::EndEncoding);
+        let dispatch = dispatches(&cmd);
+        note_copies(self.kept.copies(), &cmd);
+        let mut open = self.open.lock();
+        if let Some(names) = open.naming.names() {
+            note_names(names, &cmd);
+        }
+        let stopped = self.command(&mut open, cmd).err();
+        let functions = match (&stopped, &open.kernel) {
+            (Some(Stop::Rt(_) | Stop::Unbuilt(_)), Some(kernel)) if dispatch => {
+                vec![("kernel", kernel.clone())]
+            }
+            _ => Vec::new(),
+        };
+        if ending && let Some(e) = open.rt.take() {
+            e.end_encoding();
+            self.mark.end();
+            open.naming.end();
+        }
+        drop(open);
+        let encoded = match stopped {
+            None => Encoded::RECORDED,
+            Some(_) => Encoded::REFUSED,
+        };
+        naming_functions(functions, || report(sel, stopped));
+        encoded
+    }
+}
+
 impl ComputeEncoder<RtPlatform> for RtObj<RtComputeEncoder> {
-    /// rt's command (the module's docs); `endEncoding` ends rt's encoder.
-    fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, RtPlatform>) -> RaiseResult<()> {
+    /// rt's command ([`Self::send`]), answering whether rt recorded it: refused where it stopped,
+    /// at Metal's refusal, an unbuilt piece or rt's own, each counted ([`report`]).
+    fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, RtPlatform>) -> RaiseResult<Encoded> {
         let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
-        let recorded_answer = crate::recorder::run(|| -> RaiseResult<()> {
+        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
             let _ = on;
-            let sel = cmd.selector();
-            let ending = matches!(cmd, ComputeCmd::EndEncoding);
-            let dispatch = dispatches(&cmd);
-            note_copies(self.kept.copies(), &cmd);
-            let mut open = self.open.lock();
-            if let Some(names) = open.naming.names() {
-                note_names(names, &cmd);
-            }
-            let stopped = self.command(&mut open, cmd).err();
-            let functions = match (&stopped, &open.kernel) {
-                (Some(Stop::Rt(_) | Stop::Unbuilt(_)), Some(kernel)) if dispatch => {
-                    vec![("kernel", kernel.clone())]
-                }
-                _ => Vec::new(),
-            };
-            if ending && let Some(e) = open.rt.take() {
-                e.end_encoding();
-                self.mark.end();
-                open.naming.end();
-            }
-            drop(open);
-            naming_functions(functions, || report(sel, stopped));
-            Ok(())
+            Ok(self.send(cmd))
+        });
+        crate::recorder::rec_done!(recorded_call, recorded_answer);
+        recorded_answer
+    }
+
+    /// rt's `updateFence:` ([`Self::send`]), answering whether rt recorded it.
+    fn update_fence(
+        &self,
+        on: OnFault,
+        fence: &<RtPlatform as Platform>::Fence,
+    ) -> RaiseResult<Encoded> {
+        let cmd = ComputeCmd::UpdateFence { fence };
+        let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
+        let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
+            let _ = on;
+            Ok(self.send(cmd))
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
@@ -694,9 +724,12 @@ mod tests {
         };
         let encoder = encoder.expect("never a raise").expect("a compute encoder");
         for cmd in cmds {
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
+            assert_eq!(encoder.encode(on, cmd).map(Encoded::go_on), Ok(()));
         }
-        assert_eq!(encoder.encode(on, ComputeCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, ComputeCmd::EndEncoding),
+            Ok(Encoded::RECORDED)
+        );
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         made.status()
@@ -724,7 +757,8 @@ mod tests {
     /// hazards need and concurrent ones at their barriers, over buffers, threadgroup memory,
     /// textures and sampler states; their command buffers keep the pipeline states they set
     /// until they complete. What rt has no form of is counted as its piece, what rt refuses as
-    /// its gap by its kind, what Metal's validation stops as Metal's refusal, and the command
+    /// its gap by its kind, what Metal's validation stops as Metal's refusal, each such command
+    /// answering that it was refused and every other that it was recorded, and the command
     /// buffer still completes.
     #[test]
     fn compute_encoders_on_vulkan() {
@@ -889,8 +923,11 @@ mod tests {
         let set = ComputeCmd::SetComputePipelineState {
             state: Some(&numbered),
         };
-        assert_eq!(encoder.encode(on, set), Ok(()));
-        assert_eq!(encoder.encode(on, ComputeCmd::EndEncoding), Ok(()));
+        assert_eq!(encoder.encode(on, set), Ok(Encoded::RECORDED));
+        assert_eq!(
+            encoder.encode(on, ComputeCmd::EndEncoding),
+            Ok(Encoded::RECORDED)
+        );
         drop(numbered);
         assert_eq!(device.numbering().held(), held + 1);
         assert_eq!(made.commit(on), Ok(()));
@@ -977,18 +1014,31 @@ mod tests {
                 },
             },
         ];
-        for cmd in cmds {
-            assert_eq!(encoder.encode(on, cmd), Ok(()));
-        }
+        let answers: Vec<Encoded> = (cmds.into_iter())
+            .map(|cmd| encoder.encode(on, cmd).expect("never a raise"))
+            .collect();
+        // Each command answers whether rt recorded it: refused where it stopped, each stop
+        // counted below (the indirect dispatchThreads, the indirect stage-in region, the two
+        // predication starts, six of Metal's refusals and rt's own), recorded otherwise.
+        let refused = answers.iter().filter(|a| !a.recorded()).count();
+        assert_eq!(refused, 1 + 1 + 2 + 6 + 1, "{answers:?}");
+        assert_eq!(
+            (answers[0], answers[5], answers[answers.len() - 1]),
+            (Encoded::REFUSED, Encoded::RECORDED, Encoded::RECORDED),
+            "the indirect dispatchThreads, a pipeline state, the stage-in region"
+        );
         assert_eq!(encoder.encode_end_if(), Ok(false));
         assert_eq!(encoder.encode_end_while(), Ok(false));
         assert_eq!(encoder.encode_end_do_while(None, 0, 0, 0), Ok(false));
-        assert_eq!(encoder.encode(on, ComputeCmd::EndEncoding), Ok(()));
+        assert_eq!(
+            encoder.encode(on, ComputeCmd::EndEncoding),
+            Ok(Encoded::RECORDED)
+        );
         let after = ComputeCmd::SetBufferOffset {
             offset: 0,
             index: 0,
         };
-        assert_eq!(encoder.encode(on, after), Ok(()));
+        assert_eq!(encoder.encode(on, after), Ok(Encoded::REFUSED));
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         assert_eq!(made.status(), done);

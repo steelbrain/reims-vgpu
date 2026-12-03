@@ -22,6 +22,10 @@
 //   grn            GPU read through a texture made for the read and let go after
 //   gw L / gwh L   GPU write through the process's texture (a blit from a Shared buffer), waited
 //   gc L           GPU write by a render pass that clears the texture to L, waited
+//   sy             a blit's synchronizeResource: of the process's texture, alone in its command
+//                  buffer, waited
+//   gws L / gcs L  gw L / gc L with the texture's synchronizeResource: after the write, in the
+//                  same command buffer, waited
 //   nt             make the process's texture again
 //   cb             a command buffer that does not name the texture (a fill of another buffer)
 //   sl MS          sleep
@@ -153,7 +157,7 @@ static void gpu_read(Ctx *c, id<MTLTexture> t, char *out, size_t n, double *ms)
 	summarize(c->rb.contents, (size_t)c->w * 4, c->w, c->h, out, n);
 }
 
-static void gpu_write(Ctx *c, char l, int rows, double *ms)
+static void gpu_write(Ctx *c, char l, int rows, BOOL sync, double *ms)
 {
 	fill_rows(c->src.contents, (size_t)c->w * 4, c->w, 0, rows, word(l));
 	id<MTLCommandBuffer> cb = [c->q commandBuffer];
@@ -167,11 +171,22 @@ static void gpu_write(Ctx *c, char l, int rows, double *ms)
 	       destinationSlice:0
 	       destinationLevel:0
 	      destinationOrigin:MTLOriginMake(0, 0, 0)];
+	if (sync)
+		[b synchronizeResource:c->t];
 	[b endEncoding];
 	oracle_commit_wait(cb, ms, NULL);
 }
 
-static void gpu_clear(Ctx *c, char l, double *ms)
+static void gpu_sync(Ctx *c, double *ms)
+{
+	id<MTLCommandBuffer> cb = [c->q commandBuffer];
+	id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+	[b synchronizeResource:c->t];
+	[b endEncoding];
+	oracle_commit_wait(cb, ms, NULL);
+}
+
+static void gpu_clear(Ctx *c, char l, BOOL sync, double *ms)
 {
 	double v = (uint8_t)l / 255.0;
 	MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -182,6 +197,11 @@ static void gpu_clear(Ctx *c, char l, double *ms)
 	id<MTLCommandBuffer> cb = [c->q commandBuffer];
 	id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
 	[e endEncoding];
+	if (sync) {
+		id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+		[b synchronizeResource:c->t];
+		[b endEncoding];
+	}
 	oracle_commit_wait(cb, ms, NULL);
 }
 
@@ -229,15 +249,18 @@ static void step(Ctx *c, const char *cmd, const char *arg, char *out, size_t n, 
 		}
 		gpu_read(c, t, out, n, ms);
 		return;
-	} else if (!strcmp(cmd, "gw") || !strcmp(cmd, "gwh")) {
-		gpu_write(c, l, cmd[2] ? c->h / 2 : c->h, ms);
+	} else if (!strcmp(cmd, "gw") || !strcmp(cmd, "gwh") || !strcmp(cmd, "gws")) {
+		gpu_write(c, l, cmd[2] == 'h' ? c->h / 2 : c->h, cmd[2] == 's', ms);
 		return;
-	} else if (!strcmp(cmd, "gc")) {
+	} else if (!strcmp(cmd, "sy")) {
+		gpu_sync(c, ms);
+		return;
+	} else if (!strcmp(cmd, "gc") || !strcmp(cmd, "gcs")) {
 		if (!(c->usage & MTLTextureUsageRenderTarget)) {
 			snprintf(out, n, "n/a (not a render target)");
 			return;
 		}
-		gpu_clear(c, l, ms);
+		gpu_clear(c, l, cmd[2] == 's', ms);
 		return;
 	} else if (!strcmp(cmd, "nt")) {
 		c->t = nil;

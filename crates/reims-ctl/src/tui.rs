@@ -15,6 +15,7 @@ use crate::create::{self, DiskSource, ImportMode, Spec};
 use crate::form::{self, Field, Form, opts};
 use crate::gpu::GpuInfo;
 use crate::host::{Host, Os, Profile};
+use crate::runtime::StartWindow;
 use crate::update::Channel;
 use crate::vm::{DiskController, Graphics, Registry, Vm, format_mib, parse_size_mib};
 use crate::{disks, install, logs, opencore, paths, reims_util, runtime, update, usb};
@@ -31,7 +32,7 @@ use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -113,6 +114,12 @@ struct VmRow {
     dir: PathBuf,
     vm: Result<Vm, String>,
     pid: Option<i32>,
+    /// Whether QEMU has paused the running VM because the host's disk is full, as its QMP
+    /// socket last answered (`probe_paused`).
+    paused: Option<runtime::DiskFull>,
+    /// What the running VM's device's reset waits for, as reims-vgpu's line in its QEMU log
+    /// says, while it waits ([`reset_waiting`]): QEMU holds the guest meanwhile.
+    reset: Option<String>,
 }
 
 /// A VM's state as a status line states it: the VM, and its QEMU's pid, or None where it is
@@ -154,6 +161,9 @@ enum Msg {
     /// Apple's catalog of IPSWs, read as the interface starts on an arm64 host, and as the first
     /// arm64 VM's form opens on another (ask_ipsws).
     Ipsws(Result<Vec<reims_restore::catalog::Entry>, String>),
+    /// Whether QEMU has paused a running VM, by its name and QEMU's pid, because the host's disk
+    /// is full, as its QMP socket answered, or why it did not answer (probe_paused).
+    Paused(String, i32, Result<Option<runtime::DiskFull>, String>),
 }
 
 enum Overlay {
@@ -241,6 +251,7 @@ enum VmCommand {
     Start,
     View,
     Stop,
+    Resume,
     PowerOff,
     Edit,
     Usb,
@@ -255,10 +266,11 @@ enum VmCommand {
 
 impl VmCommand {
     /// Each with its key, in the menu's order.
-    const ALL: [(VmCommand, char); 13] = [
+    const ALL: [(VmCommand, char); 14] = [
         (VmCommand::Start, 's'),
         (VmCommand::View, 'v'),
         (VmCommand::Stop, 'x'),
+        (VmCommand::Resume, 'R'),
         (VmCommand::PowerOff, 'K'),
         (VmCommand::Edit, 'e'),
         (VmCommand::Usb, 'p'),
@@ -299,6 +311,8 @@ struct App {
     /// says the state again once it is another (`restate`).
     stated: Option<Stated>,
     activity: BTreeMap<String, String>,
+    /// The VMs whose QMP socket a thread is asking whether QEMU paused them (probe_paused).
+    probing: BTreeSet<String>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     gpus: Option<Vec<GpuInfo>>,
@@ -349,6 +363,7 @@ impl App {
             status: None,
             stated: None,
             activity: BTreeMap::new(),
+            probing: BTreeSet::new(),
             tx,
             rx,
             gpus: None,
@@ -433,8 +448,11 @@ impl App {
     /// Says a VM's state again where the status line states it and the VMs' states, as just
     /// read, have it another: the VM stopped, ran again as another QEMU, or was started. A
     /// stop with reims-vgpu's fatal error in QEMU's log since the start names it, and where the
-    /// log is. Work of this interface for the VM is left to say what it did as it ends, and a
-    /// VM gone from the list, or whose settings do not read, is left as the line says.
+    /// log is; another stop says why where the log tells ([`runtime::stop_reason`]): its guest
+    /// shut down, its window was closed, QEMU was told to quit or ended on a signal, or ended
+    /// without a shutdown. Work of this interface for the VM is left to say what it did as it
+    /// ends, and a VM gone from the list, or whose settings do not read, is left as the line
+    /// says.
     fn restate(&mut self) {
         let Some(stated) = &self.stated else { return };
         if self.activity.contains_key(&stated.vm) {
@@ -452,14 +470,21 @@ impl App {
             let s = format!("{name}: running (pid {p})");
             return self.say_state(&s, Level::Info, &name, pid);
         }
-        match fatal_line(&log) {
+        let text = runtime::tail(&log, usize::MAX);
+        match runtime::fatal_line(&text) {
             // An error, which stays until another line replaces it.
             Some(fatal) => {
                 let log = paths::tilde(&log);
                 let s = format!("{name}: stopped: {fatal} (its QEMU log: {log})");
                 self.say(&s, Level::Error);
             }
-            None => self.say_state(&format!("{name}: stopped"), Level::Info, &name, None),
+            None => {
+                let s = match runtime::stop_reason(&text) {
+                    Some(why) => format!("{name}: stopped: {why}"),
+                    None => format!("{name}: stopped"),
+                };
+                self.say_state(&s, Level::Info, &name, None)
+            }
         }
     }
 
@@ -482,20 +507,33 @@ impl App {
     fn reload(&mut self) -> Result<()> {
         let reg = Registry::load()?;
         let selected = self.selected_name();
-        self.rows = reg
+        let rows = reg
             .vms
             .iter()
             .map(|e| {
                 let vm = Vm::load(&e.dir).map_err(|err| format!("{err:#}"));
                 let pid = vm.as_ref().ok().and_then(runtime::pid);
+                // As the last answer had it, while the same QEMU runs.
+                let paused = self
+                    .rows
+                    .iter()
+                    .find(|r| r.name == e.name && pid.is_some() && r.pid == pid)
+                    .and_then(|r| r.paused.clone());
+                let reset = (vm.as_ref().ok())
+                    .filter(|_| pid.is_some())
+                    .and_then(|vm| reset_waiting(&vm.qemu_log()));
                 VmRow {
                     name: e.name.clone(),
                     dir: e.dir.clone(),
                     vm,
                     pid,
+                    paused,
+                    reset,
                 }
             })
             .collect();
+        self.rows = rows;
+        self.probe_paused();
         let idx = selected.and_then(|n| self.rows.iter().position(|r| r.name == n));
         self.table.select(match (idx, self.rows.is_empty()) {
             (_, true) => None,
@@ -510,8 +548,16 @@ impl App {
 
     fn refresh_state(&mut self) {
         for r in &mut self.rows {
-            r.pid = r.vm.as_ref().ok().and_then(runtime::pid);
+            let pid = r.vm.as_ref().ok().and_then(runtime::pid);
+            if pid != r.pid {
+                r.paused = None;
+            }
+            r.pid = pid;
+            r.reset = (r.vm.as_ref().ok())
+                .filter(|_| pid.is_some())
+                .and_then(|vm| reset_waiting(&vm.qemu_log()));
         }
+        self.probe_paused();
         self.restate();
         // Devices plugged in or out show as they are.
         if let Some(Overlay::Usb { devices, .. }) = &mut self.overlay {
@@ -521,6 +567,27 @@ impl App {
             *found = disks::host_disks();
         }
         self.last_state = Instant::now();
+    }
+
+    /// Asks each running VM's QMP socket, on a thread of its own, whether QEMU has paused it
+    /// because the host's disk is full (Msg::Paused): one ask at a time for a VM, and one whose
+    /// socket does not answer, as while another program's client is connected to it (qmp.rs),
+    /// keeps what it last answered.
+    fn probe_paused(&mut self) {
+        for r in &self.rows {
+            let (Ok(vm), Some(pid)) = (&r.vm, r.pid) else {
+                continue;
+            };
+            if !self.probing.insert(r.name.clone()) {
+                continue;
+            }
+            let (vm, name, tx) = (vm.clone(), r.name.clone(), self.tx.clone());
+            std::thread::spawn(move || {
+                let answer =
+                    runtime::disk_full(&vm, runtime::PAUSE_WAIT).map_err(|e| format!("{e:#}"));
+                let _ = tx.send(Msg::Paused(name, pid, answer));
+            });
+        }
     }
 
     fn selected_name(&self) -> Option<String> {
@@ -664,6 +731,17 @@ impl App {
 
     fn message(&mut self, m: Msg) {
         match m {
+            Msg::Paused(vm, pid, answer) => {
+                self.probing.remove(&vm);
+                if let Ok(full) = answer
+                    && let Some(r) = self
+                        .rows
+                        .iter_mut()
+                        .find(|r| r.name == vm && r.pid == Some(pid))
+                {
+                    r.paused = full;
+                }
+            }
             Msg::Progress(vm, id, s) => {
                 self.say(&format!("{vm}: {s}"), Level::Info);
                 if let Some(Overlay::Form(_, f)) = &mut self.overlay
@@ -1100,6 +1178,7 @@ impl App {
             VmCommand::Start => self.start(),
             VmCommand::View => self.view_screen(),
             VmCommand::Stop => self.stop(false),
+            VmCommand::Resume => self.resume(),
             VmCommand::PowerOff => self.ask_force_stop(),
             VmCommand::Edit => self.open_edit(),
             VmCommand::Usb => self.open_usb(),
@@ -1198,8 +1277,8 @@ impl App {
             let mut vm = vm;
             let mut said = Vec::new();
             let warned = runtime::prepare(&mut vm, &mut |s| said.push(s.to_string()));
-            let started = runtime::start(&vm, host, p)?;
-            let mut s = started_line(vm.name(), started.pid, started.window);
+            let started = runtime::start(&vm, host, false, p)?;
+            let mut s = started_line(vm.name(), started.pid, &started.window);
             for n in said.iter().chain(&warned).chain(&started.note) {
                 s.push_str("; ");
                 s.push_str(n);
@@ -1224,6 +1303,16 @@ impl App {
             runtime::stop(&vm, force, timeout, |s| p(s))?;
             let s = format!("{}: stopped", vm.name());
             Ok(Said::stating(s, vm.name(), None))
+        });
+    }
+
+    /// Resumes the VM QEMU paused because the host's disk is full (runtime::resume), which
+    /// says why where it does not.
+    fn resume(&mut self) {
+        let Some(vm) = self.selected_vm() else { return };
+        self.spawn(&vm.config.name.clone(), "resuming", move |_| {
+            let s = runtime::resume(&vm)?;
+            Ok(Said::stating(s, vm.name(), runtime::pid(&vm)))
         });
     }
 
@@ -1311,12 +1400,12 @@ impl App {
             body: format!(
                 "reims-util makes it a new OpenCore image for its graphics, {}, with what it \
                  carries now, and on reims-vgpu the macOS drivers of its GPU device that this \
-                 reims-ctl carries. It presents the same Mac, a {} with serial {}, and the VM \
+                 reims-ctl carries. It presents the same Mac, {}, with serial {}, and the VM \
                  keeps its OVMF variables, which hold its boot entries, and its boot selection \
                  (e changes it).\n\nThe image it replaces is deleted, with anything else \
                  changed in it.",
                 vm.config.graphics().id(),
-                id.model,
+                crate::reims_util::mac_named(&id.model),
                 id.serial
             ),
             options: vec![
@@ -1648,7 +1737,12 @@ impl App {
         let Some(vm) = self.selected_vm() else { return };
         let host = self.host;
         let logs_on = vm.config.logs.enabled;
-        self.spawn(&vm.config.name.clone(), "writing a bug report", move |_| {
+        let doing = if runtime::pid(&vm).is_some() {
+            "watching it for 10 s, then writing a bug report"
+        } else {
+            "writing a bug report"
+        };
+        self.spawn(&vm.config.name.clone(), doing, move |_| {
             let p = logs::bundle(&vm, host)?;
             let mut s = format!("wrote {}", paths::tilde(&p));
             if !logs_on {
@@ -2448,6 +2542,13 @@ impl App {
                 let (state, style) = match (self.activity.get(&r.name), r.pid, &r.vm) {
                     (Some(a), _, _) => (a.clone(), Style::new().fg(Color::Yellow)),
                     (None, _, Err(_)) => ("broken".into(), Style::new().fg(Color::Red)),
+                    (None, Some(_), _) if r.paused.is_some() => {
+                        ("paused: disk full".into(), Style::new().fg(Color::Red))
+                    }
+                    (None, Some(_), _) if r.reset.is_some() => (
+                        "reset: waits for GPU".into(),
+                        Style::new().fg(Color::Yellow),
+                    ),
                     (None, Some(_), _) => ("running".into(), Style::new().fg(Color::Green)),
                     (None, None, _) => ("stopped".into(), Style::new().dim()),
                 };
@@ -2519,7 +2620,7 @@ impl App {
                     Line::from(format!("directory {}", paths::tilde(&r.dir))),
                 ],
                 Ok(vm) => {
-                    let mut lines: Vec<Line> = describe(vm, self.host)
+                    let mut lines: Vec<Line> = describe(vm, self.host, r.paused.as_ref())
                         .into_iter()
                         .map(|(k, v)| {
                             Line::from(vec![
@@ -2533,6 +2634,13 @@ impl App {
                         lines.push(Line::from(Span::styled(
                             "v shows its screen here, in the terminal",
                             Style::new().dim(),
+                        )));
+                    }
+                    if let (Some(_), Some(waits)) = (r.pid, &r.reset) {
+                        lines.push(Line::from(""));
+                        lines.push(Line::from(Span::styled(
+                            reset_line(waits),
+                            Style::new().fg(Color::Yellow),
                         )));
                     }
                     if let Some(steps) = runtime::install_steps(vm) {
@@ -2623,6 +2731,7 @@ fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)>
                 VmCommand::Start => ("Start", !running),
                 VmCommand::View => ("View screen in terminal", running),
                 VmCommand::Stop => ("Stop", running),
+                VmCommand::Resume => ("Resume", running && row.paused.is_some()),
                 VmCommand::PowerOff => ("Power off…", running),
                 VmCommand::Edit => ("Edit settings…", true),
                 VmCommand::Usb => (
@@ -2721,9 +2830,11 @@ fn capture_field(on: bool) -> Field {
 }
 
 const RESOLUTION_HELP: &str = "The size each window opens at, WIDTHxHEIGHT in the desktop's \
-     points, shrunk to fit the screen; the guest takes the window's size in pixels, and follows \
-     it as you resize it. It starts a HiDPI desktop by itself on a display whose window is at \
-     least 3840 pixels wide.";
+     points, shrunk to fit the screen: one size for every display, or one for each display, \
+     comma-separated (2560x1440,1920x1080). The guest takes the window's size in pixels, and \
+     follows it as you resize it. It starts a HiDPI desktop by itself on a display whose window \
+     is at least 3840 pixels wide. On a headless start (reims-ctl start NAME --headless) it is \
+     each display's mode.";
 
 /// The choice of a VM's displays on reims-vgpu, at `current`.
 fn displays_field(current: u32) -> Field {
@@ -2910,35 +3021,64 @@ fn ssh_port_field(f: &Form) -> Result<Option<u16>> {
 }
 
 /// The line a start from this interface ends with: QEMU's pid, and that the VM's window is open
-/// where the start opened one ([`runtime::Started::window`]); else that it runs without one, as
-/// on a host where no window can open, and the key that shows its screen in this terminal.
-fn started_line(name: &str, pid: i32, window: bool) -> String {
-    if window {
-        format!("{name}: running (pid {pid}); its window is open")
-    } else {
-        format!(
-            "{name}: running (pid {pid}) without a window; {} shows its screen in this terminal",
-            VmCommand::View.key()
-        )
+/// once it shows the VM's screen ([`runtime::Started::window`]); else that it runs without one, as
+/// on a host where no window can open, with why where reims-vgpu said (as for a GPU that presents
+/// to no window system of the desktop), or that its window has not shown yet, and the key that
+/// shows its screen in this terminal.
+fn started_line(name: &str, pid: i32, window: &StartWindow) -> String {
+    let view = VmCommand::View.key();
+    match window {
+        StartWindow::Open => format!("{name}: running (pid {pid}); its window is open"),
+        StartWindow::Headless => format!(
+            "{name}: running headless (pid {pid}), with no window; {view} shows its screen in \
+             this terminal"
+        ),
+        StartWindow::None(None) => format!(
+            "{name}: running (pid {pid}) without a window; {view} shows its screen in this terminal"
+        ),
+        StartWindow::None(Some(why)) => format!(
+            "{name}: running (pid {pid}) without a window ({why}); {view} shows its screen in this \
+             terminal"
+        ),
+        StartWindow::NotShown => format!(
+            "{name}: running (pid {pid}); its window has not shown yet; {view} shows its screen in \
+             this terminal"
+        ),
     }
 }
 
-/// How reims-vgpu's fatal line starts: the line the library writes to QEMU's stderr, in one
-/// write, as it ends the process (`abort`), and at no other time.
-const FATAL: &str = "reims-vgpu: fatal: ";
-
-/// reims-vgpu's fatal line in the QEMU log `log` since the VM's start: after the `----` that
-/// ends the command a start writes to the log ([`runtime::start`]), each start's log a new file.
-fn fatal_line(log: &std::path::Path) -> Option<String> {
-    let text = runtime::tail(log, usize::MAX);
+/// The lines of a QEMU log's `text` since the VM's start: after the `----` that ends the command
+/// a start writes to the log ([`runtime::start`]), each start's log a new file.
+fn since_start(text: &str) -> Vec<&str> {
     let lines: Vec<&str> = text.lines().collect();
-    let run = match lines.iter().rposition(|l| l.trim() == "----") {
-        Some(i) => &lines[i + 1..],
-        None => &lines[..],
-    };
-    run.iter()
-        .rev()
-        .find_map(|l| l.find(FATAL).map(|i| l[i..].trim_end().to_string()))
+    match lines.iter().rposition(|l| l.trim() == "----") {
+        Some(i) => lines[i + 1..].to_vec(),
+        None => lines,
+    }
+}
+
+/// How reims-vgpu's line starts that the device's reset still waits, 2 s on, for the GPU work the
+/// guest committed before it, and how its line starts that it waited that work out
+/// (reims-vgpu's docs/api.md, "The reset's lines"). QEMU holds the guest while the reset waits.
+const RESET_WAITING: &str = "reims-vgpu: reset waiting: ";
+const RESET_WAITED: &str = "reims-vgpu: reset waited: ";
+
+/// What the device's reset waits for, as reims-vgpu's last line in the QEMU log `log` since the
+/// VM's start ([`since_start`]) that says it waits, past [`RESET_WAITING`], where no line after it
+/// says the reset waited that work out ([`RESET_WAITED`]).
+fn reset_waiting(log: &std::path::Path) -> Option<String> {
+    let text = runtime::tail(log, usize::MAX);
+    let lines = since_start(&text);
+    let said = |l: &&str| l.contains(RESET_WAITING) || l.contains(RESET_WAITED);
+    let last = lines.into_iter().rfind(said)?;
+    let i = last.find(RESET_WAITING)? + RESET_WAITING.len();
+    Some(last[i..].trim_end().to_string())
+}
+
+/// The VM pane's line for a running VM whose device's reset waits for what `waits` names
+/// ([`reset_waiting`]).
+fn reset_line(waits: &str) -> String {
+    format!("Its device's reset waits {waits}: the VM is frozen until that work ends")
 }
 
 /// Runs less on `files`, each at its end, in the terminal ([`crate::os::run_in_terminal`]).
@@ -3035,9 +3175,16 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               reims-ctl downloads from Apple (about 25 GB) and keeps for the next, or an IPSW
               you have, restored onto its new disk. On x86-64 Linux, which runs both, it asks
               which first; there an arm64 VM is emulated by TCG, several times slower
-  s           start it
+  s           start it. An x86-64 VM's About This Mac names this host's processor family,
+              Core i3 to i9 or Xeon (a Core Ultra 7 or a Ryzen 7 as Core i7), its cores
+              the VM's CPUs rounded up to a power of two (reims-ctl start --help says more).
+              reims-ctl start NAME --headless starts it with no window, for a VM used
+              through v alone (reims-ctl help start)
   x           stop it: the guest is asked to shut down, and powered off if it has not
               when its shutdown timeout ends (edit e to change it)
+  R           resume it, where QEMU paused it because this host's disk is full (its state
+              says so): free space on that disk first; its guest carries on from where it
+              stopped
   K           kill it: power it off at once
   e           edit its settings: CPUs, memory, displays, resolution, borderless, capture
               input, GPU, audio, network, logs, extra QEMU arguments (they apply at its next
@@ -3058,17 +3205,22 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
   c           show the QEMU command it runs, to write as launch.sh (w) or copy (y):
               run it yourself, without reims-ctl
   v           show a running VM's screen here, in the terminal, and use its keyboard and
-              mouse from here: for a host with no screen, over SSH too. Ctrl-] comes back
+              mouse from here: for a host with no screen or a VM started headless, over SSH
+              too. Ctrl-] comes back
   l           turn its logs on or off
   L           view its QEMU log in less: :n shows the serial console, / searches,
               F follows the log as it grows, q comes back
   b           write a bug report: its logs, settings, command, this host's details and
-              all vulkaninfo says of its Vulkan drivers, zipped into your Downloads folder
+              all vulkaninfo says of its Vulkan drivers, zipped into your Downloads folder.
+              A running VM is watched for 10 s first, for what holds a slow app back:
+              keep the app going meanwhile (reims-ctl help report says how to read it)
   d           delete it
   U           make it a new OpenCore image with the installed reims-util, presenting the
               same Mac, for its graphics: on reims-vgpu with the macOS drivers of its GPU
-              device that this reims-ctl carries, which an image an older reims-ctl made
-              lacks
+              device that this reims-ctl carries, which an image of your own lacks (a start
+              makes one an older reims-ctl made again by itself). Where its macOS ran drivers
+              of another build, or an older build's Metal bundle, and so drew without Metal,
+              its details say so with what to do
   D           downloads: the macOS installers and IPSWs kept for new VMs, and the space
               each takes; d deletes the selected one (a later VM of its macOS downloads it
               again). Also reims-ctl downloads
@@ -3892,6 +4044,8 @@ mod tests {
             dir,
             vm: Ok(vm),
             pid: None,
+            paused: None,
+            reset: None,
         }
     }
 
@@ -3957,6 +4111,16 @@ mod tests {
         running.pid = Some(1);
         let running_menu = [&[View, Stop, PowerOff, Edit, Usb, Disks][..], &every].concat();
         assert_eq!(commands(&running), running_menu);
+        // One QEMU paused because the host's disk is full can be resumed.
+        let mut paused = vm_row("t");
+        paused.pid = Some(1);
+        paused.paused = Some(runtime::DiskFull { file: None });
+        let paused_menu = [
+            &[View, Stop, Resume, PowerOff, Edit, Usb, Disks][..],
+            &every,
+        ]
+        .concat();
+        assert_eq!(commands(&paused), paused_menu);
         // A Mac passes no USB device or disk through.
         let mac = Host {
             os: Os::Mac,
@@ -4166,10 +4330,10 @@ mod tests {
         let env = crate::testenv::Env::new("tui-opencore-reads");
         let dir = env.root.join("vms/t");
         std::fs::create_dir_all(&dir).unwrap();
-        // config.plist loading A.kext then B.kext, or B.kext alone, padded to the same length: an
-        // image holding the guest's kexts, and one lacking A.kext, of one length.
+        // config.plist loading A.kext then B.kext, or C.kext alone, padded to the same length: an
+        // image holding the guest's kexts, and one lacking them, of one length.
         let both = enabled("A.kext") + &enabled("B.kext");
-        let b_alone = format!("{:<1$}", enabled("B.kext"), both.len());
+        let b_alone = format!("{:<1$}", enabled("C.kext"), both.len());
         let holding = qcow2(&image_loading(&both, carried_a(), &[]));
         let lacking = qcow2(&image_loading(&b_alone, carried_a(), &[]));
         assert_eq!(holding.len(), lacking.len());
@@ -4203,7 +4367,7 @@ mod tests {
         let read_holding = draw_lacks(&mut terminal, &mut app);
         assert!(!read_holding.0 && read_holding.1.0 > 0, "{read_holding:?}");
         eprintln!(
-            "a draw's reads of the image, and bytes read: {:?} lacking A.kext and {:?} holding \
+            "a draw's reads of the image, and bytes read: {:?} lacking the kexts and {:?} holding \
              the set where it may have changed, {:?} where it has not",
             read_lacking.1, read_holding.1, kept.1
         );
@@ -4212,7 +4376,7 @@ mod tests {
         assert!(!draw_lacks(&mut terminal, &mut app).0);
         assert_eq!(draw_lacks(&mut terminal, &mut app), (false, (0, 0)));
 
-        // reims-ctl makes it a new image (U), here one lacking A.kext, of the same length and
+        // reims-ctl makes it a new image (U), here one lacking the kexts, of the same length and
         // time of last write as the image it replaces.
         let made = env.root.join("made.qcow2");
         std::fs::write(&made, &lacking).unwrap();
@@ -4574,18 +4738,114 @@ mod tests {
         assert_eq!(saved.memory_mib, 8192);
     }
 
-    /// A start's line says the VM's window is open where the start opened one, and otherwise
-    /// that it runs without one and which key shows its screen here.
+    /// A start's line says the VM's window is open only once it shows the VM's screen, and
+    /// otherwise that it runs headless or without one, with reims-vgpu's reason where it gave
+    /// one, or that its window has not shown yet, and which key shows its screen here.
     #[test]
     fn a_start_says_whether_its_window_opened() {
         assert_eq!(
-            started_line("t", 42, true),
+            started_line("t", 42, &StartWindow::Open),
             "t: running (pid 42); its window is open"
         );
         assert_eq!(
-            started_line("t", 42, false),
+            started_line("t", 42, &StartWindow::Headless),
+            "t: running headless (pid 42), with no window; v shows its screen in this terminal"
+        );
+        assert_eq!(
+            started_line("t", 42, &StartWindow::None(None)),
             "t: running (pid 42) without a window; v shows its screen in this terminal"
         );
+        let why = "this GPU cannot show a window on this desktop: it presents to neither its \
+                   Wayland compositor nor its X server";
+        assert_eq!(
+            started_line("t", 42, &StartWindow::None(Some(why.into()))),
+            format!(
+                "t: running (pid 42) without a window ({why}); v shows its screen in this terminal"
+            )
+        );
+        assert_eq!(
+            started_line("t", 42, &StartWindow::NotShown),
+            "t: running (pid 42); its window has not shown yet; v shows its screen in this terminal"
+        );
+    }
+
+    /// A running VM whose device's reset waits for the GPU work the guest committed before it,
+    /// as reims-vgpu's line in its QEMU log since the start says (docs/api.md, "The reset's
+    /// lines"), shows so in the VMs' list and its pane, while QEMU holds its guest, until a line
+    /// says the reset waited that work out; a line of an earlier start, before the `----`, does
+    /// not count.
+    #[test]
+    fn a_vm_whose_reset_waits_for_its_gpu_shows_it() {
+        let env = crate::testenv::Env::new("tui-reset-waits");
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let config = r#"
+            name = "t"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.qcow2"
+            [q35]
+            opencore = "opencore.qcow2"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+            "#;
+        std::fs::write(dir.join(crate::vm::CONFIG_FILE), config).unwrap();
+        let mut reg = Registry::default();
+        reg.add("t", &dir).unwrap();
+        reg.save().unwrap();
+        let t = Vm::load(&dir).unwrap();
+        let mut app = App::with(LINUX);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(200, 30)).unwrap();
+        let mut shows = |app: &mut App, text: &str| {
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let buf = terminal.backend().buffer();
+            find(buf, buf.area, text).is_some()
+        };
+        let waits = "for the GPU work committed before it, 3 command buffers, 2 s on";
+        let started = "reims-ctl 0.1.0 started t at 2026-12-02 00:00:00 +0000\n\
+                       qemu-system-x86_64 \\\n  -name t\n";
+        let earlier = format!("reims-vgpu: reset waiting: {waits}\n");
+        let waiting = format!("{started}{earlier}----\nreims-vgpu: reset waiting: {waits}\n");
+        std::fs::write(t.qemu_log(), &waiting).unwrap();
+
+        // Stopped, its last start's line is not read.
+        app.reload().unwrap();
+        assert!(app.rows[0].reset.is_none());
+        assert!(!shows(&mut app, "reset: waits for GPU"));
+
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        app.refresh_state();
+        assert_eq!(app.rows[0].reset.as_deref(), Some(waits));
+        assert!(shows(&mut app, "reset: waits for GPU"));
+        assert!(shows(&mut app, "Its device's reset waits for the GPU work"));
+        app.reload().unwrap();
+        assert_eq!(app.rows[0].reset.as_deref(), Some(waits));
+
+        // Its reset waited the work out.
+        let waited = format!(
+            "{waiting}reims-vgpu: reset waited: 4.1 s for the GPU work committed before it\n"
+        );
+        std::fs::write(t.qemu_log(), &waited).unwrap();
+        app.refresh_state();
+        assert!(app.rows[0].reset.is_none());
+        assert!(!shows(&mut app, "reset: waits for GPU"));
+        assert!(!shows(&mut app, "Its device's reset waits"));
+
+        // A line of an earlier start, before the start's `----`, is not this run's.
+        std::fs::write(t.qemu_log(), format!("{started}{earlier}----\n")).unwrap();
+        app.refresh_state();
+        assert!(app.rows[0].reset.is_none());
+
+        // It stops while its reset waits: the line is gone with its QEMU.
+        std::fs::write(t.qemu_log(), &waiting).unwrap();
+        app.refresh_state();
+        assert!(app.rows[0].reset.is_some());
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        app.refresh_state();
+        assert!(app.rows[0].reset.is_none());
     }
 
     /// A status line that states a VM's state says it again once each read of the VMs' states
@@ -4677,6 +4937,26 @@ mod tests {
         assert_eq!(said(&app), now);
         let _ = other.kill();
         let _ = other.wait();
+
+        // A stop QEMU traced the cause of says why: here its window was closed.
+        let mut qemu = crate::runtime::test_qemu(&t.pidfile(), 30);
+        app.refresh_state();
+        select(&mut app, "t");
+        press(&mut app, [KeyCode::Char('d')]);
+        assert_eq!(said(&app).0, "t is running: stop it first");
+        let log = "reims-ctl 0.1.0 started t at 2026-11-24 00:00:00 +0000\n\
+                   qemu-system-x86_64 \\\n  -name t \\\n  \
+                   -trace qemu_system_shutdown_request\n----\n\
+                   qemu_system_shutdown_request reason=5\n";
+        std::fs::write(t.qemu_log(), log).unwrap();
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+        app.refresh_state();
+        assert_eq!(
+            said(&app),
+            ("t: stopped: its window was closed".into(), Level::Info)
+        );
+        std::fs::write(t.qemu_log(), "").unwrap();
 
         // reims-vgpu's fatal error in QEMU's log since the start is named, with where the log
         // is: an error, which stays as the VM's state changes.

@@ -24,8 +24,6 @@ pub mod stand_in {
     pub const FLOAT16_BCUBIC_FILTERING: bool = true;
     /// `supportsTexture2DMultisampleArray`: undocumented.
     pub const TEXTURE_2D_MULTISAMPLE_ARRAY: bool = true;
-    /// `supportsPrimitiveType:` of the raw values 5 to 9, no public `MTLPrimitiveType`.
-    pub const PRIVATE_PRIMITIVE_TYPES: [bool; 5] = [true, true, true, true, false];
 }
 
 /// Metal's `minimumLinearTextureAlignmentForPixelFormat:` on an Apple GPU, the M3 Max's and the

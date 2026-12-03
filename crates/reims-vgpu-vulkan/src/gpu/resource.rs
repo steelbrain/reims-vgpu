@@ -40,3 +40,113 @@ pub(crate) fn first_bytes(sel: &'static str, range: HostRange<'_>, most: usize) 
     }
     copy
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::core::host::{HostPtr, ZERO_REGION_END};
+
+    /// A texture upload reads a host mapping below 4 GiB on Linux, at the zero region's end where
+    /// the host maps a page there (its `vm.mmap_min_addr` at most 64 KiB), else at the lowest of
+    /// a few addresses below 4 GiB it maps.
+    #[test]
+    #[allow(unsafe_code)]
+    fn copies_bytes_from_below_four_gib() {
+        let page = 4096;
+        let at = [ZERO_REGION_END, 0x10_0000, 0x1000_0000, 0x8000_0000]
+            .into_iter()
+            .find_map(|want| {
+                // SAFETY: a fresh anonymous mapping at an address nothing maps (the kernel
+                // refuses one that would replace a mapping: MAP_FIXED_NOREPLACE).
+                let at = unsafe {
+                    libc::mmap(
+                        std::ptr::without_provenance_mut(want),
+                        page,
+                        libc::PROT_READ | libc::PROT_WRITE,
+                        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
+                        -1,
+                        0,
+                    )
+                };
+                (at != libc::MAP_FAILED && at.addr() == want).then_some(at)
+            })
+            .expect("a page mapped below 4 GiB");
+        println!("mapped at {:#x}", at.addr());
+        assert!(at.addr() < 0x1_0000_0000);
+        let data = [0x13_u8, 0x57, 0x9b, 0xdf];
+        // SAFETY: the test's own page, mapped and writable until the unmap below.
+        let bytes = unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), at.cast::<u8>(), data.len());
+            HostRange::new(HostPtr::from_ptr(at), 4)
+        };
+        assert_eq!(first_bytes("replaceRegion:", bytes, data.len()), data);
+        // SAFETY: the test's own page, which nothing reads from here.
+        assert_eq!(unsafe { libc::munmap(at, page) }, 0);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::core::host::HostPtr;
+    use core::ffi::c_void;
+    use windows_sys::Win32::System::Memory::{
+        MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER, MEM_EXTENDED_PARAMETER_0,
+        MEM_EXTENDED_PARAMETER_1, MEM_RELEASE, MEM_RESERVE,
+        MemExtendedParameterAddressRequirements, PAGE_READWRITE, VirtualAlloc2, VirtualFree,
+    };
+
+    /// A texture upload can read a valid host mapping below 4 GiB on Windows.
+    #[test]
+    #[allow(unsafe_code)]
+    fn copies_bytes_from_below_four_gib() {
+        struct Allocation(*mut c_void);
+
+        impl Drop for Allocation {
+            fn drop(&mut self) {
+                // SAFETY: the address is the base of the allocation owned by this guard.
+                unsafe { VirtualFree(self.0, 0, MEM_RELEASE) };
+            }
+        }
+
+        let mut range = MEM_ADDRESS_REQUIREMENTS {
+            HighestEndingAddress: std::ptr::without_provenance_mut(0xffff_ffff),
+            ..Default::default()
+        };
+        let mut parameter = MEM_EXTENDED_PARAMETER {
+            Anonymous1: MEM_EXTENDED_PARAMETER_0 {
+                _bitfield: u64::try_from(MemExtendedParameterAddressRequirements).unwrap(),
+            },
+            Anonymous2: MEM_EXTENDED_PARAMETER_1 {
+                Pointer: std::ptr::from_mut(&mut range).cast(),
+            },
+        };
+        // SAFETY: `parameter` and its address requirements stay live for the call. The null
+        // process and base ask Windows to choose a free address in the current process.
+        let at = unsafe {
+            VirtualAlloc2(
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                4096,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+                &mut parameter,
+                1,
+            )
+        };
+        assert!(
+            !at.is_null(),
+            "VirtualAlloc2: {}",
+            std::io::Error::last_os_error()
+        );
+        let allocation = Allocation(at);
+        assert!(allocation.0.addr() < 0x1_0000_0000);
+        let data = [0x13_u8, 0x57, 0x9b, 0xdf];
+        // SAFETY: `allocation` owns a writable page and keeps it mapped through the read.
+        let bytes = unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), allocation.0.cast(), data.len());
+            HostRange::new(HostPtr::from_ptr(allocation.0), 4)
+        };
+        assert_eq!(first_bytes("replaceRegion:", bytes, data.len()), data);
+    }
+}

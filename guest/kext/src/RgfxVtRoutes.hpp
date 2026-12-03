@@ -1,11 +1,11 @@
 /*
- * RgfxVtRoutes.hpp — the rules of the arm64e kext's VideoToolbox service (RgfxVtService.hpp,
+ * RgfxVtRoutes.hpp — the rules of the kext's VideoToolbox service (RgfxVtService.hpp,
  * design.md, "Decided", 17): which of its clients each message of the host goes to, the message
  * the kext sends the host as a client lets go of a session UUID, the runs of a client's message
  * buffer a message lies in, and whether the host's caps list a decoder for the service to serve.
  *
- * Apple's kext of the service, AppleVideoToolboxParavirtualization.kext 15.0.0 (read from the
- * macOS 27.2.1 arm64e VM kernel collection), routes as this does: a host message goes to every
+ * Apple's kext of the service, AppleVideoToolboxParavirtualization.kext 15.0.0 (in macOS
+ * 27.2.1's arm64e VMs), routes as this does: a host message goes to every
  * client that registered the UUID its `vtpv` header names, once each, and a `Bye!` to every
  * client once for each UUID it registered, that UUID written in; each deregistration of a UUID the
  * client registered, and each UUID a closing client holds, sends the host a `-uui` of it.
@@ -292,8 +292,10 @@ static inline bool rgfxVtServesDecoders(const RgfxVideoCaps &caps)
 }
 
 // Whether the service serves the guest whose kernel's major version is `kernelMajor`: macOS 14
-// (Darwin 23) and later, every arm64 release the kext loads on, whose VideoToolbox the host's
-// decoder and encoder sessions are checked against.
+// (Darwin 23) and later. That is every arm64 release the arm64e kext loads on, whose VideoToolbox
+// the host's decoder and encoder sessions are checked against; the x86-64 kext, which loads from
+// macOS 11, publishes none on 11 to 13 (docs/video/devices.md says which x86-64 releases'
+// VideoToolbox opens it).
 static inline bool rgfxVtServesRelease(int kernelMajor)
 {
 	return kernelMajor >= 23;

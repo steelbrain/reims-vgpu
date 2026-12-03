@@ -42,6 +42,10 @@ static constexpr size_t kAllowedCount = 1;
 
 // The directory every install write stays under (the SIP-restricted path).
 static const char kGpuBundlesDir[] = "/Library/GPUBundles";
+// The directory the bundle's tree is placed in on a full system, a Data-volume directory whose path
+// is under /System; /Library/GPUBundles names the bundle by a symbolic link to it
+// (RgfxGateInstall.cpp, placeBundle). The signature pin and the install writes take both.
+static const char kPlaceDir[] = "/System/Library/Caches/ai.aneesiqbal.reims-graphics";
 #if defined(__arm64e__)
 // The same directory as a vnode's path names it in arm64's BaseSystem, where /Library is a
 // symbolic link to the temporary Data volume's Library, not a firmlink (rgfx_pass.h).
@@ -71,6 +75,8 @@ static bool vnodeUnderBundles(vnode_t vp) {
 	int len = (int)sizeof(path);
 	if (vn_getpath(vp, path, &len) != 0)
 		return false;
+	if (rgfx_path_under(path, kPlaceDir))
+		return true;
 #if defined(__arm64e__)
 	return rgfx_path_under(path, kGpuBundlesDir) || rgfx_path_under(path, kGpuBundlesDataDir);
 #else

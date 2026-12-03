@@ -5,8 +5,9 @@
 //! one `RtPlatform` per process, made on first use. Making it installs the aborting panic hook
 //! first (6.5), and on Windows the handler whose lines name a fault's module and offset
 //! (`faults.rs`), then the stderr logger if `REIMS_VGPU_LOG` asks for it
-//! (`reims_vgpu_vulkan::core::logging::init`). Every function of the C API installs the hook too, before
-//! its body runs, since some make no platform.
+//! (`reims_vgpu_vulkan::core::logging::init`), and has the graphics device's threads keep their
+//! whole names for the pacing line (`reims_vgpu_graphics::threads`). Every function of the C API
+//! installs the hook too, before its body runs, since some make no platform.
 
 use std::sync::{Arc, Once, OnceLock};
 
@@ -23,6 +24,9 @@ pub fn platform() -> Arc<RtPlatform> {
         .get_or_init(|| {
             install_panic_hook();
             reims_vgpu_vulkan::core::logging::init();
+            // The device's threads keep their whole names for the pacing line
+            // (`reims_vgpu_vulkan::pacing`).
+            reims_vgpu_graphics::threads::on_start(reims_vgpu_vulkan::pacing::name_this_thread);
             Arc::new(RtPlatform::new())
         })
         .clone();

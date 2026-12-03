@@ -18,6 +18,7 @@
 //! [`crate::core::sync`]'s.
 
 use std::fmt;
+use std::panic::Location;
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -106,16 +107,19 @@ pub trait Runtime: Send + Sync {
 
     /// A step of the host's exit gate around one job of a thread of the crate's that calls the
     /// hardware's libraries (a call made on a display's or a context's thread, a sweep of work a
-    /// device did not finish, a drop of imports whose surfaces went): `None` once the process's
+    /// device did not finish, a drop of imports whose surfaces went), begun at `site`: the job's
+    /// own call, which the gate names where an exit waits for the step. `None` once the process's
     /// exit began, and the thread then parks for good before the job ([`park_for_good`]), so no
     /// call of the crate's runs beside the libraries' destructors as the process exits. The step
     /// ends as what it returns drops, on the thread. By default a step that guards nothing, for
-    /// a runtime with no exit gate ([`StdRuntime`]).
-    fn exit_step(&self) -> Option<ExitStep> {
+    /// a runtime with no exit gate ([`StdRuntime`]). The crate takes its steps through
+    /// `exit_step` (below), at its caller's site.
+    fn exit_step_at(&self, site: &'static Location<'static>) -> Option<ExitStep> {
+        let _ = site;
         Some(ExitStep::default())
     }
 
-    /// Registers the host's exit gate's exit handler again ([`Runtime::exit_step`]), after the
+    /// Registers the host's exit gate's exit handler again ([`Runtime::exit_step_at`]), after the
     /// crate loaded a hardware library that may register exit-time destructors of its own (a VA
     /// display's driver, which `vaInitialize` loads): the C library runs exit handlers in the
     /// reverse order of their registration, so the gate then closes, and waits out the steps in
@@ -124,7 +128,16 @@ pub trait Runtime: Send + Sync {
     fn arm_exit(&self) {}
 }
 
-/// A step of the host's exit gate ([`Runtime::exit_step`]), ended as it drops, on its thread.
+impl dyn Runtime + '_ {
+    /// [`Runtime::exit_step_at`], begun at its caller's site: the call that takes the step, or,
+    /// through a caller that is itself `#[track_caller]`, that caller's.
+    #[track_caller]
+    pub fn exit_step(&self) -> Option<ExitStep> {
+        self.exit_step_at(Location::caller())
+    }
+}
+
+/// A step of the host's exit gate ([`Runtime::exit_step_at`]), ended as it drops, on its thread.
 #[derive(Default)]
 pub struct ExitStep(Option<Box<dyn std::any::Any>>);
 
@@ -146,7 +159,7 @@ impl std::fmt::Debug for ExitStep {
 }
 
 /// Parks this thread for good: its runtime refused a step, the process exiting
-/// ([`Runtime::exit_step`]).
+/// ([`Runtime::exit_step_at`]).
 pub fn park_for_good() -> ! {
     loop {
         std::thread::park();

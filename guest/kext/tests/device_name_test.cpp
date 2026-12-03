@@ -4,7 +4,8 @@
 // host's name at its length, at the field and at a NUL, and end it with a NUL, as an Intel Mac's
 // Intel UHD Graphics 630 states its own (measured, macOS 26.7.1). The arm64e kext states the
 // host's name whole, and none for no name. The x86-64 kext states the x86-64 name, "AMD - " and
-// the host's name without "Intel" and "NVIDIA", and "AMD - reims-graphics" for no name.
+// the host's name without "Intel" and "NVIDIA" (no prefix where that begins with the word AMD),
+// and "AMD - reims-graphics" for no name.
 #include "RgfxDeviceName.hpp"
 
 #include <cstdio>
@@ -119,9 +120,12 @@ int main()
 	check(x86NameIs("Intel(R) Arc(tm) A770 Graphics (DG2)", "AMD - Arc(tm) A770 Graphics (DG2)"),
 	      "the A770");
 	check(x86NameIs("NVIDIA GeForce RTX 3090", "AMD - GeForce RTX 3090"), "the 3090");
-	check(x86NameIs("AMD Radeon 780M Graphics (RADV PHOENIX)",
-	                "AMD - AMD Radeon 780M Graphics (RADV PHOENIX)"),
-	      "an AMD GPU's name whole");
+	check(x86NameIs("AMD Radeon 780M Graphics (RADV PHOENIX)", "AMD Radeon 780M Graphics (RADV PHOENIX)"),
+	      "a name that begins with the word AMD whole, with no prefix");
+	check(x86NameIs("amd(R) X", "amd(R) X"), "the word AMD in any case, before a byte no letter or digit");
+	check(x86NameIs("NVIDIA AMD X", "AMD X"), "the word AMD first once the vendor words go");
+	check(x86NameIs("Radeon (AMD) Graphics", "AMD - Radeon (AMD) Graphics"), "AMD later: the prefix");
+	check(x86NameIs("AMDGPU X", "AMD - AMDGPU X"), "AMD beginning a longer word: the prefix");
 	check(x86NameIs("intel(tm) nViDiA\xc2\xae X\xe2\x84\xa2", "AMD - X\xe2\x84\xa2"),
 	      "any case and either UTF-8 mark; a mark after no word stays");
 	check(x86NameIs("InNVIDIAtel(R) X", "AMD - X"), "a word that taking one out leaves goes too");
@@ -149,7 +153,7 @@ int main()
 	n = fromDeviceInfo(11, nvidia, sizeof(nvidia) - 1, model);
 	check(is(model, n, "AMD - GeFo"), "name_len bounds the name before its words go");
 	n = fromDeviceInfo(10, "AMD\0Radeon", 10, model);
-	check(is(model, n, "AMD - AMD"), "a NUL inside the length ends the name");
+	check(is(model, n, "AMD"), "a NUL inside the length ends the name: AMD alone, with no prefix");
 #endif
 
 	// The span the kext reads holds name_len and the whole field, and lies inside the device info.

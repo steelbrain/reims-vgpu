@@ -1,0 +1,517 @@
+use std::alloc::Layout;
+use std::ptr::NonNull;
+use std::sync::Arc;
+
+use reims_vgpu_video::codec::encode::nal::split_annex_b;
+use reims_vgpu_video::codec::{h264, hevc};
+use reims_vgpu_video::core::device_memory::{DeviceMemory, HostView, MemoryIdentity, MemoryLife};
+use reims_vgpu_video::core::fourcc::FourCc;
+use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceError, SurfaceLayout};
+use reims_vgpu_video::paravirt::{self, Stream};
+use reims_vgpu_video::videotoolbox::{Codec, Decoder, Destination, Offer, Picture, SurfacePlane};
+use reims_vgpu_vulkan::RtPlatform;
+use reims_vgpu_vulkan::core::host::HostPtr;
+use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange};
+use reims_vgpu_vulkan::core::raise::OnFault;
+
+use reims_vgpu_graphics::wire::{
+    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RGFX_VIDEO_FORMAT_NV12,
+    RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH,
+    RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps,
+};
+
+use super::{
+    CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GuestDecoder as _, GuestOutput, Imports, PlaneCopy,
+    VtGuestDecoder, caps_of, declines, decoder_list, plane_copies,
+};
+
+fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
+    Offer {
+        codec,
+        profile_idc,
+        chroma_format_idc,
+        bit_depth,
+    }
+}
+
+fn stream(codec: paravirt::Codec, profile: u8, chroma: u8, bits: u8) -> Stream {
+    Stream {
+        codec,
+        profile,
+        chroma_format_idc: chroma,
+        luma_bits: bits,
+        chroma_bits: bits,
+        width: 1920,
+        height: 1080,
+        range_extensions: false,
+    }
+}
+
+/// The decoder list names each codec the host answers once, its profiles in ascending order
+/// whatever the host's order, at the codec's top level; a codec it answers none of is not
+/// listed.
+#[test]
+fn the_decoder_list_names_what_the_host_answers() {
+    let offers = [
+        offer(Codec::H264, 110, 1, 10),
+        offer(Codec::H264, 100, 1, 8),
+        offer(Codec::H264, 66, 1, 8),
+    ];
+    assert_eq!(
+        decoder_list(&offers),
+        [paravirt::Decoder {
+            codec: paravirt::Codec::H264,
+            profiles: vec![66, 100, 110],
+            max_level: 62,
+        }]
+    );
+    let offers = [offer(Codec::Hevc, 2, 1, 10), offer(Codec::Hevc, 1, 1, 8)];
+    assert_eq!(
+        decoder_list(&offers),
+        [paravirt::Decoder {
+            codec: paravirt::Codec::Hevc,
+            profiles: vec![1, 2],
+            max_level: 186,
+        }]
+    );
+}
+
+/// The caps hold a decode entry of each codec of which the host answers a profile the caps name,
+/// with those profiles' bits, the 4:2:0 formats the host answers and the codec's top level, and
+/// no sizes; High 10 and Main 4:2:2 10, which no caps bit names, add none, and a codec answered at
+/// them alone has no entry, as an arm64 guest's kext then serves no decoder of it.
+#[test]
+fn the_caps_name_each_codec_the_host_answers_a_profile_of() {
+    let offers = [
+        offer(Codec::H264, 66, 1, 8),
+        offer(Codec::H264, 100, 1, 8),
+        offer(Codec::H264, 110, 1, 10),
+        offer(Codec::Hevc, 2, 1, 10),
+        offer(Codec::Hevc, 4, 2, 10),
+    ];
+    let entry = |codec, profiles, max_level, formats| RgfxVideoCodecCaps {
+        codec,
+        direction: RGFX_VIDEO_DECODE,
+        profiles,
+        max_level,
+        formats,
+        bitstream_alignment: 1,
+        ..RgfxVideoCodecCaps::default()
+    };
+    assert_eq!(
+        caps_of(&offers),
+        [
+            entry(
+                RGFX_VIDEO_CODEC_H264,
+                RGFX_VIDEO_H264_BASELINE | RGFX_VIDEO_H264_HIGH,
+                62,
+                RGFX_VIDEO_FORMAT_NV12 | RGFX_VIDEO_FORMAT_P010
+            ),
+            entry(
+                RGFX_VIDEO_CODEC_HEVC,
+                RGFX_VIDEO_HEVC_MAIN_10,
+                186,
+                RGFX_VIDEO_FORMAT_P010
+            ),
+        ]
+    );
+    let alone = [offer(Codec::H264, 110, 1, 10), offer(Codec::Hevc, 4, 2, 10)];
+    assert_eq!(caps_of(&alone), []);
+}
+
+/// A stream of a profile, chroma format and depth the host answers is taken; one of a depth,
+/// chroma format or profile it answers none of, of its codec, is declined, saying so: HEVC's
+/// range extensions profile at 4:2:0, 8 bits, with Main answered at those.
+#[test]
+fn a_stream_the_host_answers_none_of_is_declined() {
+    let offers = [
+        offer(Codec::H264, 100, 1, 8),
+        offer(Codec::Hevc, 1, 1, 8),
+        offer(Codec::Hevc, 4, 2, 10),
+    ];
+    let h264 = |chroma, bits| stream(paravirt::Codec::H264, 100, chroma, bits);
+    assert_eq!(declines(&offers, Codec::H264, &h264(1, 8)), None);
+    let why = declines(&offers, Codec::H264, &h264(1, 10)).expect("declined");
+    assert!(why.contains("at 10 and 10 bits"), "{why}");
+    assert!(declines(&offers, Codec::H264, &h264(2, 8)).is_some());
+    let hevc = |profile, chroma, bits| stream(paravirt::Codec::Hevc, profile, chroma, bits);
+    assert_eq!(declines(&offers, Codec::Hevc, &hevc(1, 1, 8)), None);
+    assert_eq!(declines(&offers, Codec::Hevc, &hevc(4, 2, 10)), None);
+    let why = declines(&offers, Codec::Hevc, &hevc(4, 1, 8)).expect("declined");
+    assert!(why.contains("profile 4, chroma format 1"), "{why}");
+}
+
+fn source(offset: usize, pitch: usize, width: usize, height: usize, bpe: usize) -> SurfacePlane {
+    SurfacePlane {
+        offset,
+        bytes_per_row: pitch,
+        width,
+        height,
+        bytes_per_element: bpe,
+    }
+}
+
+fn destination(offset: usize, pitch: usize, width: u32, height: u32) -> PlaneLayout {
+    PlaneLayout {
+        offset,
+        bytes_per_row: pitch,
+        width,
+        height,
+    }
+}
+
+/// A 1080p `420v` picture laid out as the guest's surface (rows of 1920 bytes, chroma at the
+/// next 256-byte boundary) is one copy a plane, each from its first row's first byte to its
+/// last row's last.
+#[test]
+fn planes_at_the_surfaces_pitch_copy_whole() {
+    let chroma = 1920 * 1080;
+    let source = [
+        source(0, 1920, 1920, 1080, 1),
+        source(chroma, 1920, 960, 540, 2),
+    ];
+    let target = [
+        destination(0, 1920, 1920, 1080),
+        destination(chroma, 1920, 960, 540),
+    ];
+    let copies = plane_copies(&source, &target, chroma * 3 / 2, chroma * 3 / 2).unwrap();
+    let runs: Vec<_> = copies.iter().flat_map(PlaneCopy::runs).collect();
+    assert_eq!(runs, [(0, 0, 1920 * 1080), (chroma, chroma, 1920 * 540)]);
+    let bytes: usize = copies.iter().map(PlaneCopy::bytes).sum();
+    assert_eq!(bytes, 3_110_400, "a 1080p 8-bit picture's rows");
+}
+
+/// Planes at another pitch than the surface's copy a row at a time, each row's texels alone,
+/// so the bytes past them in the surface's rows stay.
+#[test]
+fn planes_at_another_pitch_copy_by_rows() {
+    let source = [source(0, 2048, 1920, 2, 1)];
+    let target = [destination(512, 1984, 1920, 2)];
+    let copies = plane_copies(&source, &target, 4096, 512 + 1984 * 2).unwrap();
+    let runs: Vec<_> = copies.iter().flat_map(PlaneCopy::runs).collect();
+    assert_eq!(runs, [(0, 512, 1920), (2048, 512 + 1984, 1920)]);
+}
+
+/// A picture whose planes pass the guest's surface, or that has another number of planes, is
+/// not copied.
+#[test]
+fn a_picture_that_does_not_fit_its_surface_is_refused() {
+    let source = [source(0, 1920, 1920, 1080, 1)];
+    let target = [destination(0, 1920, 1920, 1080)];
+    assert!(plane_copies(&source, &target, 1920 * 1080, 1920 * 1079).is_err());
+    assert!(plane_copies(&source, &[], 1920 * 1080, 1920 * 1080).is_err());
+    let wide = [destination(0, 1024, 1920, 1080)];
+    assert!(plane_copies(&source, &wide, 1920 * 1080, 1 << 24).is_err());
+}
+
+/// What a picture's copy must leave as it was: the bytes outside its planes' rows.
+const UNTOUCHED: u8 = 0xee;
+
+/// The alignment and size multiple of a test surface's memory: whole pages on every host.
+const TEST_PAGE: usize = 64 << 10;
+
+/// Whole pages of host memory, as the view of a surface the guest lent.
+struct Pages {
+    first: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the memory is the test's own allocation, which any thread may reach; the test reads it
+// only once a picture's copy into it is done.
+unsafe impl Send for Pages {}
+// SAFETY: as above.
+unsafe impl Sync for Pages {}
+
+impl Pages {
+    fn layout(len: usize) -> Layout {
+        Layout::from_size_align(len, TEST_PAGE).expect("a layout")
+    }
+
+    fn new(len: usize) -> Arc<Self> {
+        // SAFETY: the layout's size is not zero.
+        let at = unsafe { std::alloc::alloc(Self::layout(len)) };
+        Arc::new(Self {
+            first: NonNull::new(at).expect("the test's memory"),
+            len,
+        })
+    }
+
+    /// Sets every byte to `byte`, with no copy into them in flight.
+    fn fill(&self, byte: u8) {
+        // SAFETY: `len` bytes allocated from `first`, which no copy writes meanwhile.
+        unsafe { std::ptr::write_bytes(self.first.as_ptr(), byte, self.len) };
+    }
+
+    /// Its bytes, which nothing writes while they are borrowed: a decode's copy is done when it
+    /// returns.
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: `len` bytes allocated from `first`, initialised by `fill` first, with no write
+        // in flight while borrowed.
+        unsafe { std::slice::from_raw_parts(self.first.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        // SAFETY: allocated by `new` with this layout, freed once, after the buffer over them went.
+        unsafe { std::alloc::dealloc(self.first.as_ptr(), Self::layout(self.len)) };
+    }
+}
+
+/// The pages as the host's video takes a lent surface's: their identity lives as long as this.
+struct PagesMemory {
+    life: MemoryLife,
+    pages: Arc<Pages>,
+}
+
+impl DeviceMemory for PagesMemory {
+    fn identity(&self) -> MemoryIdentity {
+        self.life.identity()
+    }
+
+    fn length(&self) -> usize {
+        self.pages.len
+    }
+
+    fn host_view(&self) -> Result<HostView, SurfaceError> {
+        Ok(HostView {
+            first: self.pages.first,
+            size: self.pages.len,
+            offset: 0,
+            hold: Box::new(Arc::clone(&self.pages)),
+        })
+    }
+}
+
+/// Whether `unit` is a parameter set: H.264's SPS (7) and PPS (8), HEVC's VPS (32), SPS (33)
+/// and PPS (34).
+fn parameter_set(codec: Codec, unit: &[u8]) -> bool {
+    let first = unit.first().copied().unwrap_or(0);
+    match codec {
+        Codec::H264 => matches!(first & 0x1f, 7 | 8),
+        Codec::Hevc => matches!((first >> 1) & 0x3f, 32..=34),
+    }
+}
+
+/// `units` in Annex B, each after a four-byte start code.
+fn annex_b(units: &[&[u8]]) -> Vec<u8> {
+    units
+        .iter()
+        .flat_map(|unit| [&[0, 0, 0, 1], *unit].concat())
+        .collect()
+}
+
+/// A picture's planes as VideoToolbox lays them out, and each plane's rows, its texels' bytes
+/// alone.
+fn rows_of(picture: &Picture) -> (Vec<SurfacePlane>, Vec<Vec<Vec<u8>>>) {
+    let surface = picture.surface().expect("an IOSurface");
+    let _lock = surface.lock_read().expect("a read lock");
+    let base = surface.base_address().expect("a base address").as_ptr();
+    let planes = surface.planes().expect("its planes");
+    let rows = (planes.iter())
+        .map(|plane| {
+            (0..plane.height)
+                .map(|y| {
+                    // SAFETY: the row lies inside the locked surface's plane.
+                    unsafe {
+                        std::slice::from_raw_parts(
+                            base.add(plane.offset + y * plane.bytes_per_row),
+                            plane.width * plane.bytes_per_element,
+                        )
+                    }
+                    .to_vec()
+                })
+                .collect()
+        })
+        .collect();
+    (planes, rows)
+}
+
+/// A guest surface of `format` laid out as `planes`, the picture's, each plane moved to `offset`
+/// with rows `pitch` bytes apart.
+fn guest_layout(
+    format: FourCc,
+    (width, height): (usize, usize),
+    planes: &[(usize, usize, &SurfacePlane)],
+) -> SurfaceLayout {
+    SurfaceLayout {
+        pixel_format: format,
+        width: u32::try_from(width).expect("a width"),
+        height: u32::try_from(height).expect("a height"),
+        planes: (planes.iter())
+            .map(|&(offset, pitch, plane)| PlaneLayout {
+                offset,
+                bytes_per_row: pitch,
+                width: u32::try_from(plane.width).expect("a width"),
+                height: u32::try_from(plane.height).expect("a height"),
+            })
+            .collect(),
+        bytes_per_row: 0,
+    }
+}
+
+/// The stream `RVG_VT_STREAM` names (Annex B: H.264 for a name ending `.264`, else HEVC) lands
+/// in a lent surface of `RVG_VT_FORMAT` (`420v`, or `x420` for a 10-bit stream) as
+/// VideoToolbox's own session of it reads each picture back, by the device's GPU, with no
+/// picture copied by the CPU: in a surface laid out as VideoToolbox's (one copy a plane), and in
+/// one whose planes start elsewhere with rows 256 bytes wider (one copy a row). Every byte
+/// outside the planes' rows is as it was. With no buffer handed over, each picture lands as well
+/// by the CPU's copy, its reason said once. Each picture is counted as the GPU's copy or the
+/// CPU's, the GPU's with its rows' KiB.
+#[test]
+#[ignore = "needs VideoToolbox's hardware decoder, the GPU and a stream: run on a Mac host"]
+fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
+    let path = std::env::var("RVG_VT_STREAM").expect("RVG_VT_STREAM names a stream");
+    let codec = if path.ends_with(".264") {
+        Codec::H264
+    } else {
+        Codec::Hevc
+    };
+    let stream = std::fs::read(&path).expect("the stream");
+    let format = std::env::var("RVG_VT_FORMAT").unwrap_or_else(|_| "420v".to_owned());
+    let format = FourCc(u32::from_be_bytes(
+        format.as_bytes().try_into().expect("4 bytes"),
+    ));
+    let sets: Vec<&[u8]> = (split_annex_b(&stream).into_iter())
+        .filter(|unit| parameter_set(codec, unit))
+        .collect();
+    let aus: Vec<Vec<&[u8]>> = match codec {
+        Codec::H264 => h264::nal::access_units(&stream),
+        Codec::Hevc => hevc::nal::access_units(&stream),
+    }
+    .into_iter()
+    .map(|au| {
+        (split_annex_b(au).into_iter())
+            .filter(|unit| !parameter_set(codec, unit))
+            .collect()
+    })
+    .filter(|units: &Vec<&[u8]>| !units.is_empty())
+    .collect();
+    let destination = Destination {
+        pixel_format: format,
+        width: 0,
+        height: 0,
+        bytes_per_row_alignment: 64,
+        plane_alignment: 256,
+    };
+    let mut reference = Decoder::new(codec, &sets, &destination, true).expect("a session");
+    let mut size = (0, 0);
+    let mut planes = Vec::new();
+    let mut want = Vec::new();
+    for units in &aus {
+        let picture = (reference.decode(units))
+            .expect("a decode")
+            .expect("a picture each access unit");
+        size = picture.size();
+        let (laid, rows) = rows_of(&picture);
+        planes = laid;
+        want.push(rows);
+    }
+    assert!(!want.is_empty(), "the stream's pictures");
+    let sets = annex_b(&sets);
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|_| {
+        let device = platform.system_default_device().expect("an rt device");
+        let own: Vec<_> = (planes.iter())
+            .map(|p| (p.offset, p.bytes_per_row, p))
+            .collect();
+        let mut at = 0x400;
+        let wide: Vec<_> = (planes.iter())
+            .map(|p| {
+                let (offset, pitch) = (at, p.bytes_per_row + 256);
+                at = (offset + pitch * p.height).next_multiple_of(0x1000);
+                (offset, pitch, p)
+            })
+            .collect();
+        for (what, laid, by_gpu) in [
+            ("VideoToolbox's layout", &own, true),
+            ("rows 256 bytes wider", &wide, true),
+            ("no buffer", &own, false),
+        ] {
+            let layout = guest_layout(format, size, laid);
+            let end = (laid.iter())
+                .map(|&(offset, pitch, p)| offset + pitch * p.height)
+                .max()
+                .expect("planes");
+            let len = end.next_multiple_of(TEST_PAGE);
+            let memory = PagesMemory {
+                life: MemoryLife::new(),
+                pages: Pages::new(len),
+            };
+            let buffer = by_gpu.then(|| {
+                let keep = Arc::clone(&memory.pages);
+                // SAFETY: the pages stay allocated while the buffer's deallocator holds them.
+                let bytes = unsafe {
+                    HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64)
+                };
+                (device.new_buffer_over_host_memory(
+                    OnFault::Return,
+                    bytes,
+                    0,
+                    Some(Box::new(move || drop(keep))),
+                ))
+                .expect("no raise")
+                .expect("a buffer over the pages")
+            });
+            let output = GuestOutput::<RtPlatform> {
+                layout,
+                memory: &memory,
+                buffer: buffer.as_ref(),
+            };
+            let mut guest = VtGuestDecoder::<RtPlatform> {
+                codec,
+                device: device.clone_ref(),
+                session: None,
+                imports: Imports::default(),
+                queue: None,
+                said: Vec::new(),
+            };
+            for (n, (units, want)) in aus.iter().zip(&want).enumerate() {
+                memory.pages.fill(UNTOUCHED);
+                let sets: &[u8] = if n == 0 { &sets } else { &[] };
+                let landed = guest.decode(sets, &annex_b(units), &output);
+                assert_eq!(landed, Ok(true), "{what}: picture {n}");
+                let mut expected = vec![UNTOUCHED; len];
+                for (&(offset, pitch, _), rows) in laid.iter().zip(want) {
+                    for (y, row) in rows.iter().enumerate() {
+                        let first = offset + y * pitch;
+                        expected[first..first + row.len()].copy_from_slice(row);
+                    }
+                }
+                let bytes = memory.pages.bytes();
+                let wrong = (0..len).find(|&i| bytes[i] != expected[i]);
+                assert_eq!(
+                    wrong, None,
+                    "{what}: picture {n}: the first byte unlike the read back"
+                );
+            }
+            match by_gpu {
+                true => assert_eq!(
+                    guest.said,
+                    Vec::<String>::new(),
+                    "{what}: copied by the CPU"
+                ),
+                false => assert_eq!(guest.said.len(), 1, "{what}: {:?}", guest.said),
+            }
+            drop(guest);
+            drop(buffer);
+        }
+        let count = |code| {
+            (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+                .find(|&(c, _)| c == code)
+                .map_or(0, |(_, n)| n)
+        };
+        let pictures = want.len() as u64;
+        let bytes: usize = (planes.iter())
+            .map(|p| p.height * p.width * p.bytes_per_element)
+            .sum();
+        assert_eq!(count(GPU_COPIED), 2 * pictures, "the GPU's copies");
+        assert_eq!(
+            count(GPU_COPIED_KIB),
+            2 * pictures * bytes.div_ceil(1024) as u64,
+            "their KiB"
+        );
+        assert_eq!(count(CPU_COPIED), pictures, "the CPU's copies");
+    });
+}

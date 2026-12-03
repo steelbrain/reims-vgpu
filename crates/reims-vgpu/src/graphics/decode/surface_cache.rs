@@ -91,7 +91,11 @@
 //!   the CPU's memory, or on a GPU of its own memory the cached or deferred block's own
 //!   `SURFACE_PAGES`), or whose first fill a decode took as met (Fill, above, the layout its
 //!   planes' textures give), copies the surface's texels alone, each plane's rows' bytes
-//!   ([`texel_spans`]): the bytes beside them, between rows or outside the planes, are the guest's
+//!   ([`texel_spans`]), a plane's rows its own and, from a decode into the cache's buffer on, the
+//!   coded rows below them the decode may write, as far as the surface holds rows for the plane
+//!   (a picture's past its crop, CoreVideo's extended pixels: a 1080p `420v` output's rows 1080
+//!   to 1087; [`SurfaceCache::decoded_rows`]), which a Mac's decoder writes into the surface:
+//!   the bytes beside them, between rows or outside the planes, are the guest's
 //!   CPU's alone, as no texture's texel lies there and the device makes no buffer over an
 //!   IOSurface, so they stay as it wrote them, whatever a render over the cache leaves in its
 //!   own. A fill copies every byte in, but into a cache laid out at the GPU's pitch, which holds
@@ -146,7 +150,8 @@
 //!   runtime's copy of its own (metal2vulkan's shadow, which each command buffer copies in before
 //!   its use: a texture over a cache in the pages' layout at another pitch than the GPU's is
 //!   one). Every copy between the cache and the pages, a fill's among them, moves each row's
-//!   texels between its place in the pages and its place in the cache ([`Repitched::cut`]): by
+//!   texels between its place in the pages and its place in the cache ([`Repitched::cut`]), the
+//!   coded rows a decode into the cache may write among them from that decode on, as above: by
 //!   the pages' runs, each part at its own byte of the cache, in one copy; through the view or a
 //!   copied cache's staging, a copy for each row, or for rows that follow on at both ends. The
 //!   bytes between the pages' rows and outside the planes stay the guest's CPU's alone, as above.
@@ -196,6 +201,23 @@
 //!   followed ends it, until a download copies again; so a surface locked now and then takes at
 //!   most one copy no lock asked for. A download of pages the host copies through the CPU goes as
 //!   before, the copy running only where the pages lie in a buffer.
+//! - **Synchronized surfaces.** A guest's `synchronizeResource:` or
+//!   `synchronizeTexture:slice:level:` of a texture over a surface, an op of its blit encoder, has
+//!   the cache's write copied into the pages there, in that encoder, after the guest's work
+//!   before the op ([`Caches::synchronize`]), as a download would copy it: the shapes that hold
+//!   a write, the dirty ones and those the command buffer's walk saw written so far, into the
+//!   buffer, which takes the pages first where it lacks them, and the buffer into the pages,
+//!   through their view, by their runs, or through staging pieces whose bytes the CPU moves into
+//!   the pages once the command buffer completes, before its completion is posted
+//!   ([`SyncLanding`]). So once the command buffer has completed, a read of the pages with no
+//!   lock sees the GPU's write, as on a Mac (**measured** 2026-12-02 on the 5300M, macOS 26.7.1,
+//!   m3-max-79926: after `synchronizeResource:` of a texture over an IOSurface, in a command
+//!   buffer of its own or in the encoder after the write, a read with no lock saw the write once
+//!   the buffer completed; with no synchronize it saw the old bytes until the surface's lock).
+//!   The cache's record of what it holds that the pages lack is kept, so the next download copies
+//!   it again. A synchronize inside an encoder that may have written the block's wide home
+//!   copies nothing: the home's write reaches the cache only at the encoder's end, and the
+//!   download copies it.
 //! - **Order.** Fills and downloads run on the host's own transfer queue, in the order they are
 //!   asked, each after every command buffer that used the cache before it: each such buffer
 //!   signals its queue's end event as it ends, and the copy waits for the latest value of each
@@ -426,8 +448,8 @@
 //!   caches' lock let go of ([`Caches::make_memory`]), as a cache's buffer is made
 //!   ([`CacheMaker`]); the others' on the thread of their use. Where the platform refuses the
 //!   memory, a copy of the caches' own is not made, as where the platform makes no command buffer
-//!   for it; a command of a guest's command buffer that names the buffer is dropped, and the command
-//!   buffer ends with Metal's `MTLCommandBufferErrorOutOfMemory`
+//!   for it ("Refused copies"); a command of a guest's command buffer that names the buffer is
+//!   dropped, and the command buffer ends with Metal's `MTLCommandBufferErrorOutOfMemory`
 //!   ([`CommandBuffer::fail_out_of_memory`], `super::GraphicsDecoder::require_buffer`); a write's
 //!   copy into the other shapes of its plane, at the end of its encoder, fails its command buffer
 //!   so, and leaves those shapes as they were. A create of a texture over the buffer is refused
@@ -435,6 +457,42 @@
 //!   ("Straight fills", below), nor does a copy out that moves none of its bytes, a write-back,
 //!   a download's or a release's, which reads nothing of the buffer
 //!   ([`SurfaceCache::moves_none_out`]): the cache's fills then go on going straight.
+//!
+//! - **Refused copies.** Each copy the host makes for itself between a cache's buffer, its
+//!   shapes, its wide home and its pages (a fill, a refill, a write-back, a copy out, an early
+//!   copy, a write's copy into the other shapes of its plane, a copy between the cache and its
+//!   home) takes the platform's answer to each of its commands ([`Encoded`]): one it refused, or
+//!   an encoder it made not, leaves what the copy was to move as not copied, counted at each
+//!   refusal ([`COPY_REFUSED`], the process's first logged). A shape whose fill was refused owes
+//!   it still, and one whose write-back was refused stays dirty; a fill of the buffer refused
+//!   leaves the cache at its older generation; a buffer whose refill was refused lacks the pages
+//!   still, and takes no write-back and makes no copy out over them. A copy out refused, a
+//!   command of it or a later round of one that circulates its pieces ([`Rounds`]), moves no
+//!   more of a piece's bytes into the pages, and leaves the cache written
+//!   ([`SurfaceCache::take_refused_out`]): the `SURFACE_DOWNLOAD` it answers, and each that waits
+//!   for it, is answered failed (`RGFX_STATUS_REFUSED`), where before it was answered done over
+//!   the pages' older bytes; a release's is logged. So is a copy out that the platform makes no
+//!   transfer queue or command buffer for, or whose cache's buffer it refuses its memory
+//!   ("Deferred memory"), counted the same: none is made, and the cache stays written, but
+//!   where the pages hold all the cache holds all the same, its buffer holding no memory, so no
+//!   work wrote it, and no shape holding a write ([`SurfaceCaches::not_copied_out`]), as for a
+//!   cache nothing wrote. An early copy refused is not made, its command buffer not committed.
+//!   A fill, or a copy into a wide home, refused at a command buffer's begin, a fill there that
+//!   the platform makes no transfer queue or command buffer for
+//!   ([`SurfaceCaches::fill_not_made`]), and a write's copy into another shape or a copy
+//!   between a cache and its home refused at its encoder's end, fails the command buffer, as a
+//!   refused memory does
+//!   ("Deferred memory"), but with Metal's `MTLCommandBufferErrorInternal`, not
+//!   `OutOfMemory`, which an app may answer by letting go of caches of its own, and nothing ran
+//!   short of memory ([`Failure`]). The platform's refusal of a command does not say why it
+//!   refused, nor does a copy that made no view or piece, so every refused copy answers the
+//!   internal error; `OutOfMemory` stays the memory's alone. So does a writers' fence update
+//!   at a guest encoder's end that the platform refused, which those copies wait for
+//!   ([`FENCE_REFUSED`]): unordered, they would read the encoder's writes too early. A cache's zeros refused leave it unmade, as where the platform makes
+//!   no encoder for them, and the host's video's zeros owed. The host tries none again of its
+//!   own: the next use, download or release that needs the copy makes it. The guest's own
+//!   commands are no such copies: one the platform refused is dropped, and its command buffer
+//!   goes on, as a Metal app's goes on past a command its device drops.
 //!
 //! - **Straight fills.** In the per-shape form a fill of a cache whose buffer holds no memory
 //!   copies the pages straight into its shapes' images, with nothing copied into the buffer
@@ -459,14 +517,44 @@
 //!   and a buffer that lacks the pages takes them as a fill of its shapes would ([`Reach::named`]);
 //!   a texture made over the buffer has it take them as it is made, on the transfer queue, before
 //!   the uses counted after it ([`Caches::texture_over`]). A command that names the buffer with no
-//!   begin having readied it reads the zeros of its memory's make, counted
-//!   ([`shapes::LACKING_NAMED`], [`Caches::memory_of`]); the bundle names the buffer only in
-//!   `TEXTURE_FROM_IOSURFACE` creates. A cache that lacks the pages never takes a shape's fill as
-//!   zeros ([`SurfaceCache::fills_zeros`]). A refill reads the pages as they are then, not as the
-//!   straight fill read them: where the CPU wrote them since without a read-write lock, the buffer,
-//!   and a copy out of all of it after a refill, holds those later bytes beside the shapes' writes.
+//!   begin having readied it is met inside its encoder, where no copy can go before it: it is
+//!   dropped, the buffer's memory left unmade, and its command buffer fails with Metal's
+//!   `MTLCommandBufferErrorInternal`, counted ([`shapes::LACKING_NAMED`], [`Caches::memory_of`]),
+//!   where it read the zeros of the memory's make before; so is one that names a buffer whose
+//!   memory is made and that lacks the pages, as a straight download leaves it ("Straight
+//!   downloads"), with no fill asked to bring them, where it read the buffer's older bytes
+//!   before. The bundle names the buffer only in `TEXTURE_FROM_IOSURFACE` creates. A cache that
+//!   lacks the pages never takes a shape's fill as zeros ([`SurfaceCache::fills_zeros`]). A refill
+//!   reads the pages as they are then, not as the straight fill read them: where the CPU wrote
+//!   them since without a read-write lock, the buffer, and a copy out of all of it after a refill,
+//!   holds those later bytes beside the shapes' writes.
 //!   The straight fills, the shapes they filled, their bytes, copies and split rows, and the
 //!   refills, are on the caches' straight fills line.
+//!
+//! - **Straight downloads.** In the per-shape form a download or a release copies the cache's
+//!   dirty shapes straight into the pages, with no write-back into the buffer and no copy out of
+//!   it, where the buffer holds nothing the pages lack beyond those shapes' writes
+//!   ([`SurfaceCache::straight_out`]): its pages are a view or copied through pieces, it keeps
+//!   their layout with no wide home and carries nothing, no texture lies over its buffer as a rule
+//!   ([`SurfaceCache::raw`]) or lives over it now ([`SurfaceCache::unshaped_live`]), the record
+//!   of what the host's copies wrote into the buffer is empty ([`SurfaceCache::changed`]), and
+//!   each dirty shape owes no fill and lies in the surface's texels, its byte and pitch whole
+//!   texels apart. Into a view, each shape's rows go at their place and pitch; through pieces,
+//!   the GPU copies them into one piece that holds the shapes' extent from 16 bytes below its
+//!   first byte, at the surface's pitch, and the host's CPU moves the rows alone into the pages, so
+//!   no other byte of the pages changes, as a copy out of the buffer narrowed to the shapes'
+//!   write-backs leaves them; a copy whose extent no piece holds goes through the buffer. A copy
+//!   out of the buffer moves one GPU copy more of each byte (the write-back, then the copy out),
+//!   and makes the buffer's memory where it holds none. The shapes then hold no write the next
+//!   copy out must take, and the buffer lacks the pages ([`SurfaceCache::lacks`]), as after a
+//!   straight fill: a copy through it takes them first, and a command that names it is dropped
+//!   ([`Caches::memory_of`]), its memory made or not. The shapes copied and their bytes are
+//!   counted ([`shapes::DOWNLOADS`], [`shapes::DOWNLOAD_BYTES`]), the copies through pieces among
+//!   the staged downloads too (`rt-downloads-cache-view`). A shape in place over its pages
+//!   ([`shapes`]' "In place") is never dirty, as its write is in them: the straight download is
+//!   the copy of the shapes that do not lie in place, every shape on a device whose imports of the
+//!   host's memory are not in place (a discrete one) and the shapes a device of one memory
+//!   refuses in place.
 //!
 //! [`GpuDevice::new_deferred_buffer_of_length`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::new_deferred_buffer_of_length
 //! [`Buffer::make_memory`]: reims_vgpu_vulkan::core::platform::resource::Buffer::make_memory
@@ -528,18 +616,19 @@ use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 #[cfg(unix)]
 use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
-use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, MemoryFor};
+use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, MemoryFor, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::NsRange;
 use reims_vgpu_vulkan::core::platform::values::{PagesPlane, TextureDesc};
-use reims_vgpu_vulkan::core::platform::{Handle, Platform};
+use reims_vgpu_vulkan::core::platform::{Encoded, Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 
 use super::refusing;
 use super::surface_order::Marks;
 use super::surface_pages::{PagesRefusal, SurfaceView, Unmade, buffer_over};
-use super::worker::Worker;
+use super::worker::{Job, Worker};
 use crate::device_writes::{self, Watcher};
+use crate::platform::InPlaceRefused;
 
 mod exported;
 pub(crate) mod shapes;
@@ -564,6 +653,10 @@ static UNORDERED_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Whether a shape was made over a plane holding one of the other kind ([`shapes::ORDER_CASE`]):
 /// its line is logged the first time alone, the rest counted (docs/conventions.md).
 static ORDER_CASE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the platform refused a promotion ([`shapes::PROMOTIONS_REFUSED`]): its line is logged
+/// the first time alone, the rest counted (docs/conventions.md).
+static PROMOTION_REFUSED_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Whether a command named a cache's buffer that lacked the pages ([`shapes::LACKING_NAMED`]):
 /// its line is logged the first time alone, the rest counted (docs/conventions.md).
@@ -636,7 +729,13 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// its planes' rows, [`texel_spans`]): a copy out of the cache copies those alone, so the bytes
     /// of the pages beside them, between rows or outside the planes, stay as the guest's CPU
     /// wrote them, whatever the cache holds there. `None` copies all of the surface's bytes.
+    /// The rows are [`Self::layout`]'s, the coded rows a decode may write below a plane's own
+    /// among them.
     texels: Option<Vec<Range<u64>>>,
+    /// The surface's planes, where [`Self::texels`] holds their rows: as the kext laid it out, or
+    /// a decode wrote it whole. Each plane's `rows` are those its copies move: its own, and the
+    /// coded rows below them a decode into the cache may write ([`Self::decoded_rows`]).
+    layout: Option<Vec<PagesPlane>>,
     /// The CPU's generation of the surface the cache holds; `None` until its first fill.
     generation: Option<u64>,
     /// The writes of the host's devices over the pages its last fill read ([`Watched::writes`]):
@@ -677,6 +776,14 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// Each queue whose command buffers used the cache since its last copy, with the value of the
     /// queue's end event the latest of them signals.
     users: HashMap<u64, u64>,
+    /// The ends the CPU waits for before the host's video writes or reads the cache off the
+    /// queues ([`Caches::wait_users_ended`]): for each queue, the end values of its committed
+    /// command buffers that used the cache and held no video op, each with the number its use
+    /// was counted under ([`QueueEnds`]), so a wait takes only those of buffers counted before its
+    /// own. One entry a queue; the marks its end event has reached go at the queue's next marks
+    /// and at each wait, and an entry with none left goes. Kept past the cache's copies, which
+    /// `users` is emptied at.
+    ended: HashMap<u64, QueueEnds>,
     /// What its last fill waited for on the GPU, for the log of a wait for it
     /// ([`Caches::waits_named`]).
     fill_waited: FillWaited,
@@ -714,6 +821,16 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// ([`SurfaceCaches::shadow_shape`]); none in the per-shape form, and none of a cache for the
     /// host's video.
     shadow: ShapeTable<()>,
+    /// The storage shapes' extents whose plain shapes' promotions it owes, each with the shapes'
+    /// clock at its ask ([`shapes`]' "Promotion", [`SurfaceCaches::ask_promotion`]).
+    promote: Vec<(ShapeKey, u64)>,
+    /// The extents of the promotions a begin waited for its users once, the latest
+    /// [`shapes::PROMOTED_KEPT`]: no begin waits for one of them again
+    /// ([`promote_at_begin`]).
+    waited: VecDeque<ShapeKey>,
+    /// The extents of its last [`shapes::PROMOTED_KEPT`] promotions, the latest last: a plain
+    /// texture of one takes the storage shape at its make ([`SurfaceCaches::promoted_at_make`]).
+    promoted: VecDeque<ShapeKey>,
     /// Where the cache was made for the host's video, the surface its planes may take
     /// ([`exported`]).
     surface: exported::CacheSurface<P>,
@@ -721,9 +838,89 @@ pub(crate) struct SurfaceCache<P: Platform> {
     /// and copied through it since ([`BufferMemory`]).
     memory: BufferMemory,
     /// The buffer lacks the pages' bytes its shapes hold: a fill made while its memory was not
-    /// made copied the pages into the shapes' images alone (the module doc, "Straight fills").
-    /// A copy through the buffer fills it from the pages first ([`refill`]), which ends it.
+    /// made copied the pages into the shapes' images alone (the module doc, "Straight fills"), a
+    /// download copied its dirty shapes into the pages alone, its memory made or not ("Straight
+    /// downloads"), or a shape in place over the pages took a write there ([`shapes`]' "In
+    /// place"). A copy through the buffer fills it from the pages first ([`refill`]), which ends
+    /// it; a command that names it meanwhile is dropped ([`Caches::memory_of`]).
     lacks: bool,
+    /// In the per-shape form, what the guest's textures that lie over the buffer itself hold
+    /// ([`Unshaped`]): while one lives, the buffer is kept as current as the shapes (the module
+    /// doc of [`shapes`], "Textures over the buffer").
+    unshaped: Arc<()>,
+    /// What its shapes' images in place over the pages take ([`InPlace`]).
+    in_place: InPlace<P>,
+}
+
+/// What a cache's shapes' images in place over its pages take ([`shapes`]' "In place"): what
+/// makes the pages' import, the import while one of its shapes lies in place, and the CPU
+/// generation of its surface last seen settled.
+struct InPlace<P: Platform> {
+    /// What makes the view of the pages and its import, where the block is named by its runs.
+    unmade: Option<Arc<Unmade<P>>>,
+    /// A Shared buffer over the import of the pages, which holds the view, made at the cache's
+    /// first image in place and let go of once none of its shapes lies in place
+    /// ([`SurfaceCaches::let_go_of_imports`]).
+    import: Option<P::Buffer>,
+    /// The CPU generation a use carrying `RGFX_SURFACE_USE_REFILL` named last: the guest saw
+    /// the unlock of the read-write lock that moved the surface to it ([`SurfaceCaches::settle`]).
+    settled: Option<u64>,
+}
+
+impl<P: Platform> Default for InPlace<P> {
+    fn default() -> Self {
+        InPlace {
+            unmade: None,
+            import: None,
+            settled: None,
+        }
+    }
+}
+
+impl<P: Platform> InPlace<P> {
+    /// What an image in place over the pages is made over: the import kept, else what makes one;
+    /// `None` where the block is not named by its runs.
+    fn source(&self) -> Option<Result<P::Buffer, Arc<Unmade<P>>>> {
+        match (&self.import, &self.unmade) {
+            (Some(import), _) => Some(Ok(import.clone_ref())),
+            (None, Some(unmade)) => Some(Err(Arc::clone(unmade))),
+            (None, None) => None,
+        }
+    }
+}
+
+/// A shape a begin moves in place over its surface's pages ([`shapes`]' "In place",
+/// [`SurfaceCaches::movable`]): its identity, held while the move's image is made with the lock
+/// let go of, so no shape made meanwhile takes it ([`shapes::ShapeHold`]), its key and image, the
+/// usage its image in place takes, and what that image is made over ([`InPlace::source`]).
+struct Moving<P: Platform> {
+    id: u64,
+    _hold: shapes::ShapeHold,
+    key: ShapeKey,
+    from: P::Texture,
+    usage: u64,
+    source: Result<P::Buffer, Arc<Unmade<P>>>,
+}
+
+impl<P: Platform> SurfaceCache<P> {
+    /// Whether a guest texture that lies over the buffer itself lives ([`Unshaped`]).
+    fn unshaped_live(&self) -> bool {
+        Arc::strong_count(&self.unshaped) > 1
+    }
+}
+
+/// A guest texture, or a view of one, that lies over a device cache's buffer itself in the
+/// per-shape form, not over a shape's image (one that took no shape, or one made over the buffer):
+/// its hold on the cache, which counts it live while its entry lives
+/// ([`SurfaceCache::unshaped_live`]), the block, whether its usage lets a shader write it, and the
+/// bytes of the buffer it covers.
+#[derive(Clone)]
+pub(crate) struct Unshaped {
+    pub(crate) block: u64,
+    pub(crate) writes: bool,
+    pub(crate) span: std::ops::Range<u64>,
+    #[allow(dead_code)] // held for its count alone
+    live: Arc<()>,
 }
 
 /// A cache's buffer's memory as the caches' budget counts it ([`SurfaceCache::held`]): a buffer
@@ -989,6 +1186,23 @@ impl<P: Platform> SurfaceCache<P> {
         (cpu, Some(written))
     }
 
+    /// Whether the cache holds a write its pages lack ([`Self::written`]), its last copy into them
+    /// having landed short among them ([`Self::take_refused_out`]).
+    fn holds_write(&self) -> bool {
+        self.written || (self.out.as_ref()).is_some_and(|out| out.landing.refused())
+    }
+
+    /// The cache's last copy into its pages, where it landed short of what it was to move (a
+    /// later round of a copy that circulates its pieces the platform refused, [`Rounds`]), is
+    /// taken back: the cache holds its write still, and the next download or release copies it
+    /// again (the module doc, "Refused copies"). The copy has ended, so nothing waits for it.
+    fn take_refused_out(&mut self) {
+        if (self.out.as_ref()).is_some_and(|out| out.landing.refused()) {
+            self.out = None;
+            self.written = true;
+        }
+    }
+
     /// Whether a copy of the cache out to its pages moves none of its bytes, with no shape
     /// holding a write to copy into the buffer first: a staged copy out whose record holds none of
     /// the texels that may differ from the pages ([`Self::out_bytes`]).
@@ -1000,12 +1214,136 @@ impl<P: Platform> SurfaceCache<P> {
             && (self.written_spans()).is_some_and(|written| clip(&written, &texels).is_empty())
     }
 
+    /// Whether the pages hold all the cache holds, whatever marks it written: a copy out would
+    /// move none of its bytes ([`Self::moves_none_out`]), or its buffer holds no memory, so no
+    /// work wrote it (the module doc, "Deferred memory": a command that names a buffer whose
+    /// memory is refused is dropped), and no shape holds a write ([`shapes::Shape::dirty`]).
+    fn pages_hold_all(&self) -> bool {
+        self.moves_none_out()
+            || (!self.device.memory_made() && !self.shapes.iter().any(|s| s.dirty))
+    }
+
+    /// A decode into the cache's buffer may write `rows` rows of the plane whose rows hold the
+    /// surface's byte `offset`, `bytes_per_row` apart, from that byte's row on: its picture's
+    /// coded rows, past its crop's (`OutputPlane::rows_held`). The cache's copies, both ways,
+    /// move them from now on, as far as the surface holds rows for the plane ([`held_rows`]):
+    /// the pages take the rows the decode wrote below the crop, as a Mac's decoder writes them
+    /// into the surface, and a fill after it brings the pages' own there. A decode that lands
+    /// the crop alone (a copy of it, not the hardware's write in place) leaves those rows as the
+    /// cache held them: the pages' from a fill since the first such decode, else the zeros of
+    /// the cache's make. Whether they move more rows than before; none where the layout is
+    /// unknown, as the copies then move all of the surface's bytes.
+    fn decoded_rows(&mut self, (offset, bytes_per_row): (u64, u64), rows: u64) -> bool {
+        let length = self.length;
+        let Some(layout) = &mut self.layout else {
+            return false;
+        };
+        let holds = |p: &PagesPlane| {
+            (offset.checked_sub(p.offset)).is_some_and(|from| {
+                p.bytes_per_row == bytes_per_row
+                    && bytes_per_row != 0
+                    && from / bytes_per_row < p.rows
+                    && from % bytes_per_row < p.row_bytes
+            })
+        };
+        let Some(at) = layout.iter().position(holds) else {
+            return false;
+        };
+        let plane = layout[at];
+        let row = (offset - plane.offset) / bytes_per_row;
+        let to = row
+            .saturating_add(rows)
+            .min(held_rows(layout, &plane, length));
+        if to <= plane.rows {
+            return false;
+        }
+        layout[at].rows = to;
+        self.texels = Some(texel_spans(layout));
+        if let Some(laid) = &mut self.repitched {
+            Arc::make_mut(laid).decoded(plane.offset, bytes_per_row, to);
+        }
+        true
+    }
+
     /// The host's copies of the shapes `ids` into the cache's buffer are encoded, each its whole
     /// extent at its place ([`shapes::write_back`]): their bytes may differ from the pages'.
     fn wrote_shapes(&mut self, ids: &[u64]) {
         for shape in self.shapes.iter().filter(|s| ids.contains(&s.id())) {
             self.changed.add(shape.key.span());
         }
+    }
+
+    /// Whether the cache's buffer holds no byte its pages lack but its dirty shapes' writes: no
+    /// host's copy into it is recorded ([`Self::changed`]), nothing writes it as a rule
+    /// ([`Self::raw`]), no texture lies over it ([`Self::unshaped_live`]), and it keeps the
+    /// pages' layout with no wide home and no carried pages. A write through a shape in place over
+    /// the pages leaves it lacking them then ([`Self::shape_written`]).
+    fn behind_pages_alone(&self) -> bool {
+        matches!(&self.changed, Changed::Spans(spans) if spans.is_empty())
+            && !self.raw
+            && !self.unshaped_live()
+            && self.carried.is_none()
+            && self.repitched.is_none()
+            && self.wide.is_none()
+    }
+
+    /// The shape `id` was written: a shape in place over the pages holds its write there, so the
+    /// buffer lacks the pages ([`Self::lacks`]) where it held no other byte they lack
+    /// ([`Self::behind_pages_alone`]), counted in `counts`; any other shape, and an in-place one
+    /// where the buffer held such a byte, is dirty (rule 3, the module doc of [`shapes`], "In
+    /// place"). Whether the cache holds a write its pages lack from it: a shape marked dirty.
+    fn shape_written(&mut self, id: u64, counts: &mut shapes::ShapeCounts) -> bool {
+        if self.shapes.in_place_of(id).is_some() {
+            if self.behind_pages_alone() {
+                self.lacks = true;
+                counts.in_place_writes += 1;
+                reims_vgpu_vulkan::answer::count_kind(shapes::IN_PLACE_WRITES);
+                return false;
+            }
+            counts.in_place_dirty += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::IN_PLACE_DIRTY);
+        }
+        self.shapes.mark_dirty(id)
+    }
+
+    /// Why a new shape of `key` would not lie in place over the pages now (the module doc of
+    /// [`shapes`], "In place"), the surface's CPU generation `generation` as its block's header
+    /// holds it: the cache's own (a short name, its counts' why), `None` where it may. It keeps
+    /// the pages' layout, with no wide home, no carried pages, no texture over its buffer and no
+    /// video of the host's; its pages are named by their runs, or its import is made; no shape
+    /// holds a write the pages lack, nor do command buffers behind its deferred copies
+    /// (`dirty_since`), and the buffer holds no byte they lack; no picture is to land in it; and
+    /// the generation is settled ([`InPlace::settled`]).
+    fn not_in_place(
+        &self,
+        key: &ShapeKey,
+        generation: Option<u64>,
+        dirty_since: bool,
+    ) -> Option<&'static str> {
+        if self.raw || self.life.is_some() {
+            return Some("video");
+        }
+        if self.carried.is_some() || self.repitched.is_some() || self.wide.is_some() {
+            return Some("layout");
+        }
+        if self.unshaped_live() {
+            return Some("over-buffer");
+        }
+        let named = self.in_place.import.is_some()
+            || (self.in_place.unmade.is_some()
+                && matches!(self.pages, Some(CachePages::Copied(_))));
+        if !named || key.span().end > self.length {
+            return Some("no-pages");
+        }
+        let settled = generation.is_some_and(|g| g == 0 || self.in_place.settled == Some(g));
+        if !settled {
+            return Some("unsettled");
+        }
+        let behind = self.shapes.iter().any(|s| s.dirty)
+            || dirty_since
+            || self.zeros
+            || (self.holds_write() && !self.pages_hold_all());
+        behind.then_some("behind")
     }
 
     /// Whether a fill of its shapes from its buffer would copy zeros (the module doc of `shapes`,
@@ -1046,6 +1384,95 @@ impl<P: Platform> SurfaceCache<P> {
             Some(CachePages::Runs { .. }) | None => false,
         }
     }
+
+    /// The bytes a copy of the cache out to its pages moves where it goes straight from its dirty
+    /// shapes, with none through its buffer (the module doc, "Straight downloads"): the rows of
+    /// the dirty shapes, sorted and apart, which the pages take; and the bytes of the surface the
+    /// GPU's copies write, which a copy through pieces of `piece` bytes lays in one piece: the
+    /// shapes' extent from 16 bytes below its first byte. `None` where the copy goes through the
+    /// buffer: no shape is dirty, the buffer may hold a byte the pages lack beyond their writes,
+    /// a dirty shape owes a fill or lies outside the texels, a row of one would start inside a
+    /// texel of the piece, or the extent is longer than a piece.
+    fn straight_out(&self, piece: u64) -> Option<StraightOut> {
+        // The largest texel's bytes: a piece's bytes from a multiple of it keep every shape's
+        // rows whole texels from the piece's first byte.
+        const TEXEL_MOST: u64 = 16;
+        let copied = match &self.pages {
+            Some(CachePages::View(_)) => false,
+            Some(CachePages::Copied(_)) => true,
+            Some(CachePages::Runs { .. }) | None => return None,
+        };
+        let empty = matches!(&self.changed, Changed::Spans(spans) if spans.is_empty());
+        if !empty
+            || self.raw
+            || self.carried.is_some()
+            || self.repitched.is_some()
+            || self.wide.is_some()
+            || self.unshaped_live()
+        {
+            return None;
+        }
+        let whole = 0..self.length;
+        let texels = (self.texels.as_deref()).unwrap_or(std::slice::from_ref(&whole));
+        let mut rows = Vec::new();
+        let mut extent: Option<Range<u64>> = None;
+        for shape in self.shapes.iter().filter(|s| s.dirty) {
+            let key = &shape.key;
+            let texel = key.texel_bytes;
+            if shape.owed
+                || texel == 0
+                || !TEXEL_MOST.is_multiple_of(texel)
+                || !key.offset.is_multiple_of(texel)
+                || !key.bytes_per_row.is_multiple_of(texel)
+            {
+                return None;
+            }
+            let row = key.width.saturating_mul(texel);
+            for y in 0..key.height {
+                let start = (key.offset).saturating_add(y.saturating_mul(key.bytes_per_row));
+                let span = start..start.saturating_add(row);
+                let at = texels.partition_point(|t| t.end <= span.start);
+                if !(texels.get(at)).is_some_and(|t| t.start <= span.start && span.end <= t.end) {
+                    return None;
+                }
+                rows.push(span);
+            }
+            let span = key.span();
+            extent = Some(match extent {
+                Some(e) => e.start.min(span.start)..e.end.max(span.end),
+                None => span,
+            });
+        }
+        let extent = extent?;
+        rows.sort_by_key(|r| r.start);
+        let mut cpu: Vec<Range<u64>> = Vec::with_capacity(rows.len());
+        for row in rows {
+            match cpu.last_mut() {
+                Some(last) if row.start <= last.end => last.end = last.end.max(row.end),
+                _ => cpu.push(row),
+            }
+        }
+        let gpu = match copied {
+            true => {
+                let start = extent.start - extent.start % TEXEL_MOST;
+                let gpu = start..extent.end.min(self.length);
+                if gpu.end - gpu.start > piece {
+                    return None;
+                }
+                gpu
+            }
+            false => extent,
+        };
+        Some(StraightOut { cpu, gpu })
+    }
+}
+
+/// The bytes a straight download moves ([`SurfaceCache::straight_out`]).
+struct StraightOut {
+    /// The dirty shapes' rows, sorted and apart: what the pages take.
+    cpu: Vec<Range<u64>>,
+    /// The surface's bytes the GPU's copies lie in: through pieces, those one piece holds.
+    gpu: Range<u64>,
 }
 
 /// A copy of a cache into its pages on the transfer queue ([`SurfaceCaches::write_back`]): the
@@ -1092,6 +1519,12 @@ struct ReadBack {
     /// The last early copy, which a download or a release of the cache nothing wrote since waits
     /// for, and a use that writes the cache waits for, until it lands.
     copy: Option<EarlyCopy>,
+    /// The early copies made since the cache's last other copy into its pages, oldest first,
+    /// those landed let go of as one is added: each with the number its writer's use was counted
+    /// under ([`Count`]), and its landing. A video op's wait takes the last behind a writer
+    /// counted before its own command buffer ([`Caches::wait_copied_out`]); each copy waits on
+    /// the GPU for the one before it, so its landing holds theirs.
+    copies: Vec<(u64, Arc<Landing>)>,
 }
 
 /// An early copy of a cache into its pages: a command buffer of the host's on the queue of the
@@ -1106,8 +1539,12 @@ struct EarlyCopy {
 /// answers waiting for it, given as the platform sees its command buffer done, and the threads
 /// waiting for it ([`Caches::wait_copied_out`], [`Caches::wait_copies_into`]).
 struct Landing {
-    /// The answers waiting; `None` once it landed.
-    waiting: Mutex<Option<Vec<Answer>>>,
+    /// The answers waiting, each given whether the copy moved all it was to; `None` once it
+    /// landed.
+    waiting: Mutex<Option<Vec<Landed>>>,
+    /// The platform refused a command of the copy, which lands without all it was to move (the
+    /// module doc, "Refused copies"): set as it lands.
+    refused: AtomicBool,
     landed: Condvar,
     /// What its command buffer's completion gave of the copy, for a slow answer's line, and a
     /// release's pace ([`ReleasePace`]).
@@ -1242,11 +1679,62 @@ impl CopyTrace {
 /// copy out of a cache runs as it is carried out.
 pub(crate) type Answer = Box<dyn FnOnce() + Send>;
 
+/// What an answer waiting for a copy into a cache's pages runs as it lands, given whether it
+/// moved all it was to ([`Landing::then`]).
+type Landed = Box<dyn FnOnce(bool) + Send>;
+
+/// What a copy into a cache's pages answers where the platform raised at it or refused a command
+/// of it ([`CopyAnswers`]).
+pub(crate) type Failed = Box<dyn FnOnce(Raise) + Send>;
+
+/// A `SURFACE_DOWNLOAD`'s or a `BLOCK_RELEASE`'s answers ([`SurfaceCaches::download`],
+/// [`SurfaceCaches::released`]): `done` once the pages hold the cache, or `failed` where the
+/// platform raised at the copy, or refused a command of it, so the pages lack what the cache
+/// holds (the module doc, "Refused copies"). The first given goes; the other is dropped ungiven.
+#[derive(Clone)]
+pub(crate) struct CopyAnswers(Arc<Mutex<Option<(Answer, Failed)>>>);
+
+impl CopyAnswers {
+    pub(crate) fn new(done: Answer, failed: Failed) -> Self {
+        CopyAnswers(Arc::new(Mutex::new(Some((done, failed)))))
+    }
+
+    /// Answers that answer nothing: a copy no message of the guest's asked.
+    fn none() -> Self {
+        CopyAnswers::new(Box::new(|| {}), Box::new(|_| {}))
+    }
+
+    /// The pages hold the cache.
+    fn done(&self) {
+        let answers = self.0.lock().take();
+        if let Some((done, _)) = answers {
+            done();
+        }
+    }
+
+    /// The platform raised at the copy: `raise`.
+    pub(crate) fn failed(&self, raise: Raise) {
+        let answers = self.0.lock().take();
+        if let Some((_, failed)) = answers {
+            failed(raise);
+        }
+    }
+
+    /// The copy landed, `whole` where it moved all it was to: done, else failed as refused.
+    fn landed(&self, whole: bool) {
+        match whole {
+            true => self.done(),
+            false => self.failed(copy_refused_raise()),
+        }
+    }
+}
+
 impl Landing {
     /// A copy in flight.
     fn new() -> Arc<Self> {
         Arc::new(Landing {
             waiting: Mutex::new(Some(Vec::new())),
+            refused: AtomicBool::new(false),
             landed: Condvar::new(),
             times: Mutex::new(CopyTimes::default()),
         })
@@ -1264,19 +1752,30 @@ impl Landing {
         self.waiting.lock().is_none()
     }
 
+    /// The copy lands short of what it was to move, the platform having refused a command of it
+    /// ([`Self::land`] next).
+    fn refuse(&self) {
+        self.refused.store(true, Ordering::Release);
+    }
+
+    /// Whether the copy landed short of what it was to move ([`Self::refuse`]).
+    fn refused(&self) -> bool {
+        self.refused.load(Ordering::Acquire)
+    }
+
     /// [`Self::landed`], its lock tried: `None` where it is held.
     fn try_landed(&self) -> Option<bool> {
         Some(self.waiting.try_lock()?.is_none())
     }
 
-    /// Gives `done` once the copy landed: here where it has.
-    fn then(&self, done: Answer) {
+    /// Gives `done` once the copy landed, with whether it moved all it was to: here where it has.
+    fn then(&self, done: Landed) {
         let mut waiting = self.waiting.lock();
         match waiting.as_mut() {
             Some(answers) => answers.push(done),
             None => {
                 drop(waiting);
-                done();
+                done(!self.refused());
             }
         }
     }
@@ -1285,8 +1784,9 @@ impl Landing {
     fn land(&self) {
         let answers = self.waiting.lock().take();
         self.landed.notify_all();
+        let whole = !self.refused();
         for done in answers.into_iter().flatten() {
-            done();
+            done(whole);
         }
     }
 
@@ -1310,11 +1810,80 @@ impl Landing {
     }
 }
 
-/// Gives `done` once every copy of `landings` has landed: at once where none is in flight.
-fn after_landings(mut landings: Vec<Arc<Landing>>, done: Answer) {
+/// Answers `answers` once every copy of `landings` has landed: done at once where none is in
+/// flight; failed, as refused, once one lands short of what it was to move (the module doc,
+/// "Refused copies").
+fn after_landings(mut landings: Vec<Arc<Landing>>, answers: CopyAnswers) {
     match landings.pop() {
-        Some(landing) => landing.then(Box::new(move || after_landings(landings, done))),
-        None => done(),
+        Some(landing) => landing.then(Box::new(move |whole| match whole {
+            true => after_landings(landings, answers),
+            false => answers.landed(false),
+        })),
+        None => answers.done(),
+    }
+}
+
+/// The degradation code of a copy of the host's own between a cache and its shapes, home or
+/// pages that the platform refused a command or the encoder of, counted at each refusal (the
+/// module doc, "Refused copies"; docs/conventions.md).
+pub(crate) const COPY_REFUSED: &str = "surface-copy-refused";
+
+/// The platform refused `what`, a copy of the host's own, a command of it or its encoder:
+/// counted under [`COPY_REFUSED`], and the process's first logged (the module doc, "Refused
+/// copies").
+fn copy_refused(what: std::fmt::Arguments<'_>) {
+    reims_vgpu_vulkan::answer::count_kind(COPY_REFUSED);
+    // Once per boot; later ones at debug, counted (`core::logging`).
+    log::warn!(
+        target: "reims_vgpu::graphics", kind:% = COPY_REFUSED;
+        "{what}: the platform refused it, and what it was to move is left as not copied, for the \
+         guest's next use, download or release to copy again ({COPY_REFUSED})"
+    );
+}
+
+/// The raise a download or a release answers whose copy into the pages the platform refused a
+/// command of ([`CopyAnswers::landed`]).
+fn copy_refused_raise() -> Raise {
+    Raise::foreign("rgfx.platform.refused").with_detail(format!("refused: {COPY_REFUSED}"))
+}
+
+/// Folds `encoded`, the platform's answer to a command of a copy of the host's own, into
+/// `whole`, the copy's: refused once any is (the module doc, "Refused copies").
+pub(crate) fn fold(whole: &mut Encoded, encoded: Encoded) {
+    if !encoded.recorded() {
+        *whole = Encoded::REFUSED;
+    }
+}
+
+/// The degradation code of a writers' fence update at a guest encoder's end that the platform
+/// refused (`super::cmdbuf`'s `ENCODER_END`): the host's copies of the encoder's writes after it
+/// (rule 1's, and those between a cache and its wide home) could not wait for them, so its
+/// command buffer fails (the module doc, "Refused copies"; docs/conventions.md). Counted at each
+/// refusal.
+pub(crate) const FENCE_REFUSED: &str = "surface-fence-refused";
+
+/// How a guest's command buffer fails for what the host did for it, by the platform's refusal's
+/// kind: not; with Metal's `MTLCommandBufferErrorInternal` where it refused a command the host
+/// added for itself, a copy of the caches' or a writers' fence update (the module doc, "Refused
+/// copies"); with `MTLCommandBufferErrorOutOfMemory` where it refused a cache's buffer its memory
+/// ("Deferred memory"), which an app may answer by letting go of its own caches. Where both, the
+/// memory's: the greater.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Failure {
+    #[default]
+    None,
+    Internal,
+    OutOfMemory,
+}
+
+impl Failure {
+    /// Fails `cb` so, before its commit; nothing for [`Failure::None`].
+    pub(crate) fn fail<P: Platform>(self, cb: &P::CommandBuffer) {
+        match self {
+            Failure::None => {}
+            Failure::Internal => cb.fail_internal(),
+            Failure::OutOfMemory => cb.fail_out_of_memory(),
+        }
     }
 }
 
@@ -1611,7 +2180,10 @@ impl<P: Platform> ReleasePace<P> {
             let caches = Arc::clone(caches);
             std::thread::Builder::new()
                 .name(RELEASE_PACE_THREAD.into())
-                .spawn(move || ReleasePace::drain(&caches))
+                .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    ReleasePace::drain(&caches)
+                })
         };
         let Err(error) = spawned else {
             return;
@@ -1708,7 +2280,8 @@ impl<P: Platform> ReleasePace<P> {
             landed: None,
         });
         let pace = Arc::downgrade(self);
-        copy.then(Box::new(move || {
+        // Timed from its landing whether it moved all it was to or landed short.
+        copy.then(Box::new(move |_| {
             let Some(pace) = pace.upgrade() else {
                 return;
             };
@@ -2194,7 +2767,8 @@ pub(crate) struct CacheCounts {
     pub(crate) buffer_refilled_bytes: u64,
     pub(crate) buffer_refills_named: u64,
     /// Commands that named a cache's buffer that lacked the pages with no begin having readied
-    /// it, which read the zeros of its memory's make ([`shapes::LACKING_NAMED`]).
+    /// it, its memory made or not, dropped, their command buffers failed
+    /// ([`shapes::LACKING_NAMED`]).
     pub(crate) lacking_named: u64,
     /// Downloads, and the bytes they moved.
     pub(crate) downloads: u64,
@@ -2271,6 +2845,14 @@ pub(crate) struct CacheCounts {
     /// guest ordered after the one that asked it. Where that buffer's video ops wait on the CPU
     /// for the fill ([`Caches::wait_filled`]), neither ever finishes.
     pub(crate) behind_later: u64,
+    /// The host's video's CPU waits for the ends of the command buffers committed before it that
+    /// used its cache with no video op ([`Caches::wait_users_ended`]): those that found an end
+    /// not yet reached, the longest in microseconds, and the marks of other queues than the
+    /// waiting buffer's found not reached then (uses in flight that the guest's order of the
+    /// queues named to the host, which waits for them on the CPU first, or did not name).
+    pub(crate) user_waits: u64,
+    pub(crate) user_wait_longest_us: u64,
+    pub(crate) user_waits_other_queues: u64,
     /// Command buffers that use a cache and ask for their `CB_SUBMITTED`, looked at on a
     /// doorbell's thread with the caches' lock free ([`Caches::waits_for_nothing`]): those that
     /// wait for no copy of their caches, which the doorbell may answer, and those that wait for
@@ -2290,6 +2872,12 @@ pub(crate) struct CacheCounts {
     pub(crate) aligned: u64,
     /// Caches made laid out at the GPU's pitch ([`Repitched`]).
     pub(crate) repitched: u64,
+    /// Decodes into a cache's buffer whose coded rows below a plane's own its copies then moved
+    /// that they did not before ([`Caches::decoded_rows`]).
+    pub(crate) coded_rows: u64,
+    /// Synchronizes of a texture over a surface whose cache's write was copied into its pages in
+    /// the guest's blit encoder ([`Caches::synchronize`]).
+    pub(crate) synchronized: u64,
     /// Wide homes made (the module doc, "Wider than the plane"): over the pages' view, and
     /// stand-ins; and the copies of texels between a cache and its wide home, at a command
     /// buffer's begin or an encoder's end.
@@ -2397,8 +2985,9 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// Each command queue's end event, by the queue's id, and the last value signalled: made with
     /// the queue ([`Caches::queue_made`]), or at its first buffer that uses a cache where it was
     /// not; let go of once the queue is gone and no cache names it any more
-    /// ([`Self::queue_ended`]).
-    ends: HashMap<u64, (P::Event, u64)>,
+    /// ([`Self::queue_ended`]). A shared event, which the CPU reads and waits on too: the host's
+    /// video waits there for the buffers that used its cache ([`Caches::wait_users_ended`]).
+    ends: HashMap<u64, (P::SharedEvent, u64)>,
     /// The queues gone whose end event a cache still names, for a later copy of it to wait for:
     /// each let go of once none does ([`Self::sweep_gone`]).
     gone: HashSet<u64>,
@@ -2485,6 +3074,14 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// The platform's clock, which the shapes' clock follows in the per-shape form, for the age
     /// rule ([`shapes::UNREFERENCED_FOR`]; [`Caches::set_shapes`]).
     shape_now: Option<Now>,
+    /// The kind of memory every import of the pages for a shape in place lies in, where the
+    /// platform names it before the import (`ApiPlatform::pages_memory_kind`,
+    /// [`Caches::set_in_place`]): what the refusals in place are kept by.
+    pages_memory: Option<&'static str>,
+    /// The refusals in place that hold for every buffer of [`Self::pages_memory`]'s kind, by the
+    /// image's descriptor, the oldest first, at most [`shapes::KNOWN_REFUSALS`]
+    /// ([`Self::keep_refusal`]).
+    known_refusals: VecDeque<(KnownKind, &'static str)>,
     /// What each new cache's shapes tell as one comes to wait for the age rule: its timer's nudge
     /// ([`Caches::start_age_timer`]), where it runs.
     shape_idle: Option<shapes::Idle>,
@@ -2497,6 +3094,11 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     staged: Option<Now>,
     /// The staged copies' kept pieces (the module doc, "Staged copies").
     spares: Arc<Spares<P>>,
+    /// Whether a download or a release may go straight from a cache's dirty shapes into its
+    /// pages (the module doc, "Straight downloads"): always, but in a test of the copy through
+    /// the buffer, which the caches make wherever a straight one does not go (a test's
+    /// `Caches::set_no_straight_downloads`).
+    straight: bool,
     /// Pieces taken or made for a block's next staged copy with the caches' lock let go of, by
     /// block (the module doc, "Staged copies"): the copy takes them before an idle kept piece,
     /// and gives back what it leaves ([`Spares::pieces_from`]).
@@ -2506,16 +3108,18 @@ pub(crate) struct SurfaceCaches<P: Platform> {
     /// lock takes them first, as named again its copy out and its fill; the rest are given back
     /// as the lock is let go of ([`Locked`]).
     left_over: HashMap<u64, Vec<Piece<P>>>,
-    /// The scratch pieces given back under the lock ([`Self::give_back`]), let go of once it is
-    /// let go of ([`Locked`]).
+    /// The scratch pieces given back under the lock ([`Self::give_back`]), and the imports of
+    /// pages no shape lies in place over any more ([`Self::let_go_of_imports`]), let go of once it
+    /// is let go of ([`Locked`]).
     let_go: Vec<P::Buffer>,
     /// The threads that move a staged download's bytes into its pages and land it
     /// ([`INTO_PAGES_THREADS`]), a block's in the order their command buffers completed.
     lands_out: Arc<Worker>,
-    /// A fill since it was last taken found the platform refused a cache's buffer its memory
-    /// ([`Self::fill`], [`Self::fill_shapes`]): a begin's fails its command buffer
-    /// ([`Begin::out_of_memory`]).
-    memory_refused: bool,
+    /// How a fill since it was last taken failed its command buffer: the platform refused a
+    /// cache's buffer its memory ([`Self::fill`], [`Self::fill_shapes`]), or a command of the
+    /// fill or of a copy into a wide home ([`Self::home_in`], the module doc, "Refused copies").
+    /// A begin's fails its command buffer so ([`Begin::failure`]).
+    failed: Failure,
     /// The command buffers finished that used a cache and wait on the GPU for a buffer of another
     /// queue that had not finished then, each as the cache's users name it: by its queue and the
     /// value of its end event. Those finished since are let go of as another is kept
@@ -2577,7 +3181,8 @@ pub(crate) const INTO_PAGES_THREADS: &str = "reims-vgpu.graphics-into-pages";
 
 /// Fills `length` bytes of `cache` with zeros on `transfer`'s queue, its command buffer owed to
 /// `owed_commits` ([`SurfaceCaches::zero`]): the transfer event's value at which it is done,
-/// `None` where the platform made no command buffer or encoder for it.
+/// `None` where the platform made no command buffer or encoder for it, or refused a command of it
+/// (the module doc, "Refused copies").
 fn zero_on<P: Platform>(
     transfer: &mut Transfer<P>,
     owed_commits: &mut Vec<P::CommandBuffer>,
@@ -2591,7 +3196,7 @@ fn zero_on<P: Platform>(
         return Ok(None);
     };
     let range = NsRange::new(0, length);
-    blit.encode(
+    let filled = blit.encode(
         ON,
         BlitCmd::FillBuffer {
             buffer: cache,
@@ -2599,7 +3204,13 @@ fn zero_on<P: Platform>(
             value: 0,
         },
     )?;
-    blit.encode(ON, BlitCmd::EndEncoding)?;
+    let ended = blit.encode(ON, BlitCmd::EndEncoding)?;
+    // Refused, the fill is not made, its command buffer not committed (the module doc, "Refused
+    // copies").
+    if !filled.recorded() || !ended.recorded() {
+        copy_refused(format_args!("a device cache's fill with zeros"));
+        return Ok(None);
+    }
     transfer.signalled += 1;
     let value = transfer.signalled;
     cb.encode_signal(Some(EventRef::Event(&transfer.event)), value)?;
@@ -2608,6 +3219,22 @@ fn zero_on<P: Platform>(
     cb.add_completion_seen_handler(ON, Box::new(move |_: CompletedInfo| fills.finished(value)))?;
     owed_commits.push(cb);
     Ok(Some(value))
+}
+
+/// What a command that names a cache's buffer itself finds of its memory
+/// ([`Caches::memory_of`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemoryOf {
+    /// It holds its memory, made now or before.
+    Made,
+    /// The platform refused it its memory: the command is dropped, and its command buffer fails
+    /// with Metal's `MTLCommandBufferErrorOutOfMemory` (the module doc, "Deferred memory").
+    Refused,
+    /// It lacks the pages its shapes took, its memory unmade, with no begin having readied it:
+    /// the command is dropped, and its command buffer fails with Metal's
+    /// `MTLCommandBufferErrorInternal`, where it read the zeros of the memory's make before
+    /// (the module doc, "Straight fills").
+    Lacks,
 }
 
 /// Makes the memory of `buffer`, a cache's, for `made_for`, where it was made deferred and its
@@ -2624,6 +3251,70 @@ struct Users {
     all: BTreeSet<u64>,
     /// Those that may write it.
     writers: BTreeSet<u64>,
+    /// Those whose video ops name its cache's buffer, which their begins readied
+    /// ([`Reach::named`]): their ops read it as their begins left it
+    /// ([`SurfaceCaches::named_lacking`]).
+    named: BTreeSet<u64>,
+}
+
+/// A queue's latest marks in a cache's [`SurfaceCache::ended`] (for the tests): the values of the
+/// queue's end event at which its latest committed command buffer that used the cache and held
+/// no video op ends, and its latest such writer; 0 for none.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct EndMarks {
+    pub(crate) any: u64,
+    pub(crate) writes: u64,
+}
+
+/// A queue's marks in a cache's [`SurfaceCache::ended`]: one for each of its committed command
+/// buffers that used the cache and held no video op whose end its end event had not reached when
+/// last looked at, in their commit order, which is the order of their end values.
+#[derive(Debug, Clone, Default)]
+struct QueueEnds(Vec<EndMark>);
+
+/// A committed command buffer's mark in [`QueueEnds`].
+#[derive(Debug, Clone, Copy)]
+struct EndMark {
+    /// The number its use of the cache was counted under ([`Count`]).
+    number: u64,
+    /// The value of its queue's end event at which it has ended.
+    value: u64,
+    /// It may write the cache.
+    writes: bool,
+}
+
+impl QueueEnds {
+    /// Lets go of the marks the queue's end event reached at `reached`: whether any is left.
+    fn reached(&mut self, reached: u64) -> bool {
+        self.0.retain(|m| m.value > reached);
+        !self.0.is_empty()
+    }
+
+    /// The value a wait of a use counted under `below` looks for: the latest mark of a use
+    /// counted before it, or where `writers` of such a writer; 0 for none. A buffer counted from
+    /// `below` on was begun after the waiting buffer, and may wait on the GPU for what follows
+    /// it ([`Caches::wait_users_ended`]).
+    fn of(&self, writers: bool, below: u64) -> u64 {
+        (self.0.iter().rev())
+            .find(|m| m.number < below && (m.writes || !writers))
+            .map_or(0, |m| m.value)
+    }
+
+    /// The latest end value it marks; 0 for none.
+    fn last(&self) -> u64 {
+        self.0.last().map_or(0, |m| m.value)
+    }
+
+    /// Its latest marks (for the tests).
+    #[cfg(test)]
+    fn latest(&self) -> EndMarks {
+        let writes = (self.0.iter().rev()).find(|m| m.writes);
+        EndMarks {
+            any: self.last(),
+            writes: writes.map_or(0, |m| m.value),
+        }
+    }
 }
 
 /// A command buffer's count among a block's users ([`SurfaceCaches::hold`]).
@@ -2699,6 +3390,9 @@ struct Since {
     /// The shapes their walks saw written ([`SurfaceCaches::shapes_written`]), marked dirty once
     /// the copy is made.
     dirty: Vec<u64>,
+    /// The storage shapes their unseen writes were taken as ([`SurfaceCaches::unseen_writes`]),
+    /// each taken so once the copy is made ([`shapes::ShapeTable::take_unseen`]).
+    unseen: Vec<u64>,
     /// A video command buffer among them wrote the buffer: every shape owes a fill from it once
     /// the copy is made ([`SurfaceCaches::unseen_writes`]).
     owed: bool,
@@ -2825,16 +3519,19 @@ impl<P: Platform> SurfaceCaches<P> {
             shaped: false,
             shape_clock: 0,
             shape_now: None,
+            pages_memory: None,
+            known_refusals: VecDeque::new(),
             shape_idle: None,
             aged_at: 0,
             aged: Vec::new(),
             staged: None,
             spares: Arc::new(Spares::new(SPARE_BYTES, PIECE)),
+            straight: true,
             reserved: HashMap::default(),
             left_over: HashMap::default(),
             let_go: Vec::new(),
             lands_out: Arc::new(Worker::new(INTO_PAGES_THREADS)),
-            memory_refused: false,
+            failed: Failure::None,
             held: Vec::new(),
             asker: None,
         }
@@ -2895,7 +3592,12 @@ impl<P: Platform> SurfaceCaches<P> {
         // Each shape's image lost what it held: it is filled from its buffer again, by the fill
         // below where the buffer is, else before what uses it next ([`Self::fill_shapes`]), its
         // platform's clear lost with it.
+        // An image in place over the pages holds them still (the module doc of [`shapes`], "In
+        // place").
         for shape in self.by_block.values_mut().flat_map(|c| c.shapes.iter_mut()) {
+            if shape.in_place.is_some() {
+                continue;
+            }
             shape.owed = true;
             shape.clean();
             shape.cleared = false;
@@ -2909,6 +3611,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let mut video = 0usize;
         for cache in (self.by_block.values_mut()).filter(|c| c.life.is_some()) {
             cache.users.clear();
+            cache.ended.clear();
             video += 1;
         }
         let blocks = self.refilled();
@@ -2918,6 +3621,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if let Some(cache) = self.by_block.get_mut(&block) {
                 cache.written = false;
                 cache.users.clear();
+                cache.ended.clear();
             }
             if let Err(raise) = refusing(|| self.fill_whole(device, block, generation)) {
                 refused += 1;
@@ -3031,8 +3735,10 @@ impl<P: Platform> SurfaceCaches<P> {
         block: u64,
         generation: u64,
     ) -> RaiseResult<bool> {
+        // A copy the platform refuses leaves the pages without the cache's write, which the fill
+        // after it then drops: the pages are the surface's from its naming on.
         if self.written_since_host(block) {
-            self.write_back(device, block, Box::new(|| {}), None)?;
+            self.write_back(device, block, CopyAnswers::none(), None)?;
         }
         self.fill_named_again(device, block, generation)?;
         Ok(true)
@@ -3063,7 +3769,7 @@ impl<P: Platform> SurfaceCaches<P> {
             return self.named_again(device, block, generation);
         }
         if self.by_block.contains_key(&block) {
-            self.released(device, block, 0, None, None, Box::new(|| {}), None)?;
+            self.released(device, block, 0, None, None, CopyAnswers::none(), None)?;
         }
         // Past the caches' budget the block lies in place in its pages, as where the platform
         // makes no cache: the make was not tried, or its cache is let go of by the caller.
@@ -3119,6 +3825,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 planes: layout.as_ref().map_or(0, Vec::len),
                 texels: layout.as_deref().map(texel_spans),
                 surface: exported::CacheSurface::new(video, layout.as_deref()),
+                layout,
                 generation: None,
                 host_read: 0,
                 written: false,
@@ -3131,6 +3838,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 owner: None,
                 zeros: false,
                 users: HashMap::default(),
+                ended: HashMap::default(),
                 fill_waited: FillWaited::default(),
                 asked: 0,
                 made: 0,
@@ -3142,8 +3850,13 @@ impl<P: Platform> SurfaceCaches<P> {
                 wide: None,
                 shapes: ShapeTable::with_idle(self.shape_idle.clone()),
                 shadow: ShapeTable::default(),
+                promote: Vec::new(),
+                waited: VecDeque::new(),
+                promoted: VecDeque::new(),
                 memory,
                 lacks: false,
+                unshaped: Arc::default(),
+                in_place: InPlace::default(),
             },
         );
         let pages = Pages {
@@ -3344,7 +4057,7 @@ impl<P: Platform> SurfaceCaches<P> {
         made: &mut Option<RaiseResult<NewCache<P>>>,
     ) -> RaiseResult<bool> {
         if self.by_block.contains_key(&block) {
-            self.released(device, block, 0, None, None, Box::new(|| {}), None)?;
+            self.released(device, block, 0, None, None, CopyAnswers::none(), None)?;
         }
         let room = self.deferred_room(block);
         let mut video = None;
@@ -3385,6 +4098,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 planes: layout.as_ref().map_or(0, Vec::len),
                 texels: layout.as_deref().map(texel_spans),
                 surface: exported::CacheSurface::new(video, layout.as_deref()),
+                layout,
                 // A carrying block holds no generation until its first fill, as a new cache.
                 generation: (!carries).then_some(0),
                 host_read: 0,
@@ -3399,6 +4113,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 owner: None,
                 zeros: false,
                 users: HashMap::default(),
+                ended: HashMap::default(),
                 fill_waited: FillWaited::default(),
                 asked: 0,
                 made: 0,
@@ -3410,8 +4125,13 @@ impl<P: Platform> SurfaceCaches<P> {
                 wide: None,
                 shapes: ShapeTable::with_idle(self.shape_idle.clone()),
                 shadow: ShapeTable::default(),
+                promote: Vec::new(),
+                waited: VecDeque::new(),
+                promoted: VecDeque::new(),
                 memory,
                 lacks: false,
+                unshaped: Arc::default(),
+                in_place: InPlace::default(),
             },
         );
         if carries {
@@ -3483,7 +4203,8 @@ impl<P: Platform> SurfaceCaches<P> {
     /// is no work of the caches', and its writes, were there any, would take these zeros over
     /// them; the bundle names no such buffer.
     /// Nothing for any other cache, and where the caches have no transfer queue or the platform
-    /// made no command buffer or encoder for the fill.
+    /// made no command buffer or encoder for the fill, or refused it: the zeros are then owed at
+    /// the video's next use.
     pub(super) fn zero_for_video(&mut self, block: u64) -> RaiseResult<()> {
         let (Some(transfer), Some(cache)) = (self.transfer.as_mut(), self.by_block.get_mut(&block))
         else {
@@ -3520,6 +4241,12 @@ impl<P: Platform> SurfaceCaches<P> {
         let Some(length) = self.unattached(block) else {
             return Ok(None);
         };
+        // Staged and named by their runs, the pages are what a shape's image in place over them
+        // is made over ([`shapes`]' "In place"), as at a make by runs.
+        let unmade = match (&named, self.staged.is_some()) {
+            (Named::Runs(_, unmade), true) => Some(Arc::clone(unmade)),
+            _ => None,
+        };
         let ends = match named {
             // Staged, the pages are copied whichever way they are named.
             _ if self.staged.is_some() => match named.copied(length) {
@@ -3542,6 +4269,9 @@ impl<P: Platform> SurfaceCaches<P> {
             cache.pages = Some(ends);
             cache.carried = None;
             cache.changed = Changed::All;
+            if unmade.is_some() {
+                cache.in_place.unmade = unmade;
+            }
         }
         let pages = Pages {
             runs: host_pages,
@@ -3737,7 +4467,23 @@ impl<P: Platform> SurfaceCaches<P> {
         let counts = &mut self.counts.shapes;
         counts.dropped += aged.len() as u64;
         counts.dropped_bytes += bytes;
-        self.aged.extend(aged.into_iter().map(|shape| shape.image));
+        self.aged
+            .extend(aged.into_iter().flat_map(shapes::Shape::into_images));
+        self.let_go_of_imports();
+    }
+
+    /// Lets go of the imports of the pages of the caches none of whose shapes lies in place over
+    /// them any more ([`InPlace::import`]), once the lock is let go of ([`Locked`]): an image
+    /// still in place over them, which the platform's texture holds, keeps its own.
+    fn let_go_of_imports(&mut self) {
+        for cache in self.by_block.values_mut() {
+            if cache.shapes.any_in_place() {
+                continue;
+            }
+            if let Some(import) = cache.in_place.import.take() {
+                self.let_go.push(import);
+            }
+        }
     }
 
     /// The age rule's run on its timer ([`AgeTimer`]), in the per-shape form: where an
@@ -3988,6 +4734,29 @@ impl<P: Platform> SurfaceCaches<P> {
             .is_some_and(|q| q.iter().any(|d| matches!(d.copy, Asked::Fill { .. })))
     }
 
+    /// The wait for the block at `block`'s last fill asked before the uses counted from `below`
+    /// on ([`Begin::counted`]): [`Self::last_fill`], but of the deferred fills only one asked
+    /// while fewer than `below` uses were counted. A fill asked since follows the buffer whose
+    /// begin counted up to `below`, or buffers begun after it, and is made at their finish: that
+    /// buffer's walk waiting for it would wait for itself. The last fill made, if no deferred
+    /// one is, was made before it or follows only buffers it follows.
+    fn last_fill_below(&self, block: u64, below: u64) -> Option<FillWait> {
+        let deferred = (self.deferred.get(&block).into_iter().flatten().rev())
+            .filter(|d| d.upto < below)
+            .find_map(|d| match &d.copy {
+                Asked::Fill { filled, .. } => Some(Arc::clone(filled)),
+                Asked::Out(_) => None,
+            });
+        if let Some(filled) = deferred {
+            return Some(FillWait::Deferred(filled));
+        }
+        let (cache, t) = (self.by_block.get(&block)?, self.transfer.as_ref()?);
+        (cache.filled_at != 0).then(|| FillWait::At {
+            fills: Arc::clone(&t.fills),
+            value: cache.filled_at,
+        })
+    }
+
     /// The last fill of the block at `block`'s cache asked and not yet made.
     fn last_deferred_fill(&self, block: u64) -> Option<Arc<DeferredFill>> {
         (self.deferred.get(&block)?.iter().rev()).find_map(|d| match &d.copy {
@@ -4027,6 +4796,19 @@ impl<P: Platform> SurfaceCaches<P> {
     fn writes_back_first(&self, block: u64) -> bool {
         (self.by_block.get(&block)).is_some_and(|cache| cache.shapes.iter().any(|s| s.dirty))
             || !self.dirty_since(block).is_empty()
+    }
+
+    /// Whether a command buffer's encodes, which read the block at `block` alone where
+    /// `encodes_alone`, read its cache's surface's planes with nothing written back first: every
+    /// write the buffer lacks is a plane's ([`exported`]'s "Encodes").
+    fn encodes_read_planes(&self, block: u64, encodes_alone: bool) -> bool {
+        encodes_alone && self.encode_reads_planes(block) && self.writes_back_planes_alone(block)
+    }
+
+    /// Whether a guest texture over the block at `block`'s cache's buffer itself lives
+    /// ([`SurfaceCache::unshaped_live`]).
+    fn unshaped_live(&self, block: u64) -> bool {
+        (self.by_block.get(&block)).is_some_and(|cache| cache.unshaped_live())
     }
 
     /// Whether a command buffer whose decodes write the block at `block`'s surface whole
@@ -4072,6 +4854,20 @@ impl<P: Platform> SurfaceCaches<P> {
         self.needs_fill_at(u.block_offset, u.cpu_gen) || self.refill(u) == Refill::Fill
     }
 
+    /// The use `u` carries [`RGFX_SURFACE_USE_REFILL`]: the guest saw the unlock of the read-write
+    /// lock that moved the surface to `u`'s generation, which its block's cache keeps as settled
+    /// for its shapes' images in place over the pages ([`InPlace::settled`]), whatever the flag
+    /// fills. Nothing for a use without the flag, or a block with no cache.
+    fn settle(&mut self, block: u64, u: &RgfxOpSurfaceUse) {
+        if u.flags & RGFX_SURFACE_USE_REFILL == 0 {
+            return;
+        }
+        if let Some(cache) = self.by_block.get_mut(&block) {
+            let settled = &mut cache.in_place.settled;
+            *settled = Some(settled.map_or(u.cpu_gen, |g| g.max(u.cpu_gen)));
+        }
+    }
+
     /// What the use `u` asks with [`RGFX_SURFACE_USE_REFILL`]: the guest saw the unlock of the
     /// read-write lock that moved the surface to `u`'s generation come since the generation was
     /// last settled, so the cache, which holds that generation, or will once the fills asked of
@@ -4108,15 +4904,26 @@ impl<P: Platform> SurfaceCaches<P> {
     /// make ([`Self::take_decoded`]): the use reads nothing of the cache, which the picture
     /// lands over. Where the buffer's work is `video` alone, which reads and writes the buffer,
     /// not the shapes' images, a shape's write the buffer lacks is copied into it first, as a
-    /// shape's fill copies it ([`Self::writes_back_first`]). Where the buffer's video ops read or
+    /// shape's fill copies it ([`Self::writes_back_first`]); and so it is where a guest texture
+    /// over the cache's buffer itself lives ([`SurfaceCache::unshaped_live`]), which the buffer's
+    /// work may read it through. Where the buffer's video ops read or
     /// write the cache's buffer (`named`, [`Reach::named`]) and it lacks the pages, it takes them
     /// first, as a fill of the shapes makes it take them (the module doc, "Straight fills").
+    /// Where they read it by encodes alone (`encoded`, an encode names it, and the use writes
+    /// nothing) and the encodes read the cache's surface's planes, every write the buffer lacks
+    /// being a plane's, nothing is written back first ([`exported`]'s "Encodes").
     fn before_one(
         &mut self,
         device: &P::Device,
         cb: &P::CommandBuffer,
         u: &RgfxOpSurfaceUse,
-        (decoded, video, decodes, named): (Option<&[PagesPlane; 2]>, bool, bool, bool),
+        (decoded, video, decodes, named, encoded): (
+            Option<&[PagesPlane; 2]>,
+            bool,
+            bool,
+            bool,
+            bool,
+        ),
     ) -> (Option<Count>, RaiseResult<(bool, Option<u64>)>) {
         let block = u.block_offset;
         if let Some(planes) = decoded {
@@ -4127,6 +4934,7 @@ impl<P: Platform> SurfaceCaches<P> {
         };
         let older = held.is_none_or(|held| u.cpu_gen > held);
         let host_wrote = self.watched.writes(block) > host;
+        self.settle(block, u);
         let refill = self.refill(u);
         if refill == Refill::Kept {
             self.counts.refills_kept += 1;
@@ -4155,7 +4963,10 @@ impl<P: Platform> SurfaceCaches<P> {
         } else if self.owes_shape_fill(block)
             || (video
                 && !self.decodes_into_surface(block, decoded)
-                && self.writes_back_first(block))
+                && self.writes_back_first(block)
+                && !self
+                    .encodes_read_planes(block, encoded && u.flags & RGFX_SURFACE_USE_WRITES == 0))
+            || (self.unshaped_live(block) && self.writes_back_first(block))
             || takes_pages
         {
             self.counts.buffer_refills_named += u64::from(takes_pages);
@@ -4166,6 +4977,9 @@ impl<P: Platform> SurfaceCaches<P> {
             }
         }
         let count = self.hold(block, u.flags & RGFX_SURFACE_USE_WRITES != 0);
+        if named && let Some(users) = self.pending.get_mut(&block) {
+            users.named.insert(count.number);
+        }
         self.touch_shapes(block);
         let follows = filled
             .and_then(|()| self.follow(cb, count, decodes))
@@ -4183,7 +4997,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let Some(cache) = self.by_block.get_mut(&block) else {
             return Ok(());
         };
-        let written = cache.written;
+        let written = cache.holds_write();
         let Some(home) = cache.wide.as_mut().filter(|h| h.stale) else {
             return Ok(());
         };
@@ -4191,8 +5005,20 @@ impl<P: Platform> SurfaceCaches<P> {
         if home.pages && !written {
             return Ok(());
         }
-        if encode_home::<P>(cb, cache, Way::Out, self.fence.as_ref())? {
-            self.counts.wide_copies += 1;
+        match encode_home::<P>(cb, cache, Way::Out, self.fence.as_ref())? {
+            Some(copied) if copied.recorded() => self.counts.wide_copies += 1,
+            // Refused, the home lacks the texels still, and the command buffer fails (the module
+            // doc, "Refused copies").
+            Some(_) => {
+                if let Some(home) = cache.wide.as_mut() {
+                    home.stale = true;
+                }
+                self.failed = self.failed.max(Failure::Internal);
+                copy_refused(format_args!(
+                    "the IOSurface block at {block:#x}: a copy of its cache into its wide home"
+                ));
+            }
+            None => {}
         }
         Ok(())
     }
@@ -4201,25 +5027,37 @@ impl<P: Platform> SurfaceCaches<P> {
     /// through the textures over its wide home (`from_home`) or over its cache: the side it
     /// wrote is copied into the other in `cb`, its texel rows alone, so the encoders after it
     /// read the write through either, as Metal's do (the module doc, "Wider than the plane").
-    /// Nothing where the block has no wide home.
+    /// Nothing where the block has no wide home. How the command buffer fails: with the
+    /// internal error where the platform refused the copy (the module doc, "Refused copies"),
+    /// a home it was to copy into lacking the cache's texels still.
     pub(crate) fn reconcile(
         &mut self,
         cb: &P::CommandBuffer,
         block: u64,
         from_home: bool,
-    ) -> RaiseResult<()> {
+    ) -> RaiseResult<Failure> {
         let Some(cache) = self.by_block.get_mut(&block) else {
-            return Ok(());
+            return Ok(Failure::None);
         };
         let Some(home) = cache.wide.as_mut() else {
-            return Ok(());
+            return Ok(Failure::None);
         };
         home.stale = false;
         let way = if from_home { Way::In } else { Way::Out };
-        if encode_home::<P>(cb, cache, way, self.fence.as_ref())? {
-            self.counts.wide_copies += 1;
+        match encode_home::<P>(cb, cache, way, self.fence.as_ref())? {
+            Some(copied) if copied.recorded() => self.counts.wide_copies += 1,
+            Some(_) => {
+                if let Some(home) = cache.wide.as_mut().filter(|_| !from_home) {
+                    home.stale = true;
+                }
+                copy_refused(format_args!(
+                    "the IOSurface block at {block:#x}: a copy between its cache and its wide home"
+                ));
+                return Ok(Failure::Internal);
+            }
+            None => {}
         }
-        Ok(())
+        Ok(Failure::None)
     }
 
     /// The fence an encoder that may have written a laid-out cache or its wide home updates as it
@@ -4247,8 +5085,19 @@ impl<P: Platform> SurfaceCaches<P> {
     /// the buffer, which the shapes' images lack: every shape of the block owes a fill from it,
     /// made before what reads it next ([`Self::fill_shapes`]), from now or, where the buffer was
     /// counted after a deferred copy of the cache was asked, once that copy is made ([`Since`]).
-    /// Else the write is no known shape's, counted ([`shapes::ShapeCounts::unseen`]).
-    pub(crate) fn unseen_writes(&mut self, counts: &[Count], written: &[u64], video: bool) {
+    /// Else, where the block has one storage shape alone and the walk named none of its views
+    /// (`named`, whose access the walk judged), the write is taken as its: it is dirty,
+    /// and the other shapes of its plane owe a fill from the buffer, from now or once the copy is
+    /// made ([`shapes::ShapeTable::take_unseen`], counted [`shapes::ShapeCounts::unseen_taken`]);
+    /// with none or several, the write is no known shape's, counted
+    /// ([`shapes::ShapeCounts::unseen`]).
+    pub(crate) fn unseen_writes(
+        &mut self,
+        counts: &[Count],
+        written: &[u64],
+        video: bool,
+        named: &[(u64, u64)],
+    ) {
         for block in written {
             if let Some(home) = (self.by_block.get_mut(block)).and_then(|c| c.wide.as_mut()) {
                 home.stale = true;
@@ -4257,7 +5106,27 @@ impl<P: Platform> SurfaceCaches<P> {
                 continue;
             }
             if !video {
-                self.counts.shapes.unseen += 1;
+                let storage: Vec<u64> = (self.by_block.get(block).into_iter())
+                    .flat_map(|c| c.shapes.iter())
+                    .filter(|s| s.key.storage)
+                    .map(|s| s.id())
+                    .collect();
+                let [id] = storage[..] else {
+                    self.counts.shapes.unseen += 1;
+                    continue;
+                };
+                if named.contains(&(*block, id)) {
+                    self.counts.shapes.unseen += 1;
+                    continue;
+                }
+                self.counts.shapes.unseen_taken += 1;
+                let number = counts.iter().find(|c| c.block == *block).map(|c| c.number);
+                if let Some(since) = number.and_then(|number| self.since_mut(*block, number)) {
+                    since.unseen.push(id);
+                    since.written = true;
+                } else if let Some(cache) = self.by_block.get_mut(block) {
+                    cache.written |= cache.shapes.take_unseen(id);
+                }
                 continue;
             }
             // Where its decodes landed in the cache's surface, the plane shapes hold the picture
@@ -4289,7 +5158,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 since.dirty.push(shape.id());
                 since.written = true;
             } else if let Some(cache) = self.by_block.get_mut(block) {
-                cache.written |= cache.shapes.mark_dirty(shape.id());
+                cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
             }
         }
     }
@@ -4329,11 +5198,15 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Whether [`Self::reconcile_shapes`] of the shapes `written` of the block at `block`'s cache
     /// copies a write through the cache's buffer: another shape of a written one's plane takes
-    /// it.
+    /// it, or a guest texture over the buffer itself lives, which reads it there, or the encoder
+    /// may have written the buffer through one.
     fn reconciles_through_buffer(&self, block: u64, written: &[u64]) -> bool {
         let Some(cache) = self.by_block.get(&block) else {
             return false;
         };
+        if cache.unshaped_live() {
+            return true;
+        }
         let since = self.dirty_since(block);
         written.iter().any(|&id| {
             let Some(key) = cache.shapes.iter().find(|s| s.id() == id).map(|s| s.key) else {
@@ -4350,12 +5223,16 @@ impl<P: Platform> SurfaceCaches<P> {
     /// Whether a shape of `written`, each by its block, shares its plane with another shape of
     /// its cache that takes its write at the end of the encoder (rule 1,
     /// [`Self::reconcile_shapes`]): one a guest texture references or that holds a write of its
-    /// own, as `dirty_since` names one too.
+    /// own, as `dirty_since` names one too; or lies in a cache whose buffer takes it, as a guest
+    /// texture over the buffer itself lives ([`SurfaceCache::unshaped_live`]).
     fn shares_plane(&self, written: &[(u64, shapes::ShapeRef)]) -> bool {
         written.iter().any(|(block, shape)| {
             let Some(cache) = self.by_block.get(block) else {
                 return false;
             };
+            if cache.unshaped_live() {
+                return true;
+            }
             let id = shape.id();
             let Some(key) = cache.shapes.iter().find(|s| s.id() == id).map(|s| s.key) else {
                 return false;
@@ -4377,19 +5254,29 @@ impl<P: Platform> SurfaceCaches<P> {
     /// memory (docs/graphics-kext/dgpu-oracle.md, Q37); an unreferenced one that holds no write
     /// of its own (not dirty, and marked dirty by no command buffer behind a deferred copy) is
     /// dropped instead. An encoder that may have written two shapes of one plane is refused
-    /// ([`shapes::UNORDERED_WRITES`]), and the one noted last is taken as the plane's write. What
-    /// goes, for the caller to let go of with the lock let go of.
+    /// ([`shapes::UNORDERED_WRITES`]), and the one noted last is taken as the plane's write.
+    ///
+    /// While a guest texture over the cache's buffer itself lives
+    /// ([`SurfaceCache::unshaped_live`]), each written shape's whole extent goes into the buffer
+    /// too, counted ([`shapes::ShapeCounts::unshaped_out`]), so the encoders after it read the
+    /// write through that texture. Where the encoder may have written the buffer through one,
+    /// over the bytes `over`, the shapes those bytes overlap take them from the buffer after the
+    /// copies above, each that a guest texture references or that holds a write of its own,
+    /// counted ([`shapes::ShapeCounts::unshaped_in`]); the others are dropped (the module doc of
+    /// [`shapes`], "Textures over the buffer"). What goes, for the caller to let go of with the
+    /// lock let go of.
     fn reconcile_shapes(
         &mut self,
         cb: &P::CommandBuffer,
         block: u64,
-        written: &[u64],
-        refused: &mut bool,
+        (written, over): (&[u64], &[std::ops::Range<u64>]),
+        failed: &mut Failure,
     ) -> RaiseResult<Vec<P::Texture>> {
         let since = self.dirty_since(block);
         let Some(cache) = self.by_block.get_mut(&block) else {
             return Ok(Vec::new());
         };
+        let to_buffer = cache.unshaped_live();
         let keys: Vec<(u64, ShapeKey)> = (written.iter())
             .filter_map(|&id| Some((id, cache.shapes.iter().find(|s| s.id() == id)?.key)))
             .collect();
@@ -4427,23 +5314,36 @@ impl<P: Platform> SurfaceCaches<P> {
                 })
                 .collect();
             let into: Vec<u64> = (others.iter()).filter(|o| o.1).map(|o| o.0).collect();
-            // The source's overlap goes into the buffer on the way: within its extent. Where the
-            // platform refuses the buffer's memory, no copy is made, and `refused` fails the
-            // command buffer (the module doc, "Deferred memory").
-            if !into.is_empty() && !cache.copy_through(MemoryFor::Reconcile) {
-                *refused = true;
+            // The source's overlap goes into the buffer on the way: within its extent, or the
+            // whole of it while a texture over the buffer lives. Where the platform refuses the
+            // buffer's memory, no copy is made, and `failed` fails the command buffer with
+            // OutOfMemory (the module doc, "Deferred memory"); where it refuses a command of the
+            // copy, with the internal error ("Refused copies").
+            let through = !into.is_empty() || to_buffer;
+            if through && !cache.copy_through(MemoryFor::Reconcile) {
+                *failed = Failure::OutOfMemory;
             } else {
-                if !into.is_empty() {
+                if through {
                     cache.changed.add(key.span());
                 }
-                shapes::copy_overlaps::<P>(
+                let copied = shapes::copy_overlaps::<P>(
                     cb,
                     &cache.device,
                     &cache.shapes,
-                    (source, &into),
+                    (source, &into, to_buffer),
                     self.fence.as_ref(),
                     &mut self.counts.shapes,
                 )?;
+                if to_buffer && copied.recorded() {
+                    self.counts.shapes.unshaped_out += 1;
+                }
+                if !copied.recorded() {
+                    *failed = (*failed).max(Failure::Internal);
+                    copy_refused(format_args!(
+                        "the IOSurface block at {block:#x}: a write's copy into the other shapes \
+                         of its plane"
+                    ));
+                }
             }
             for (id, _) in others.iter().filter(|o| !o.1) {
                 let Some(shape) = cache.shapes.take_id(*id) else {
@@ -4454,8 +5354,93 @@ impl<P: Platform> SurfaceCaches<P> {
                 counts.dropped += 1;
                 counts.dropped_bytes += shape.bytes;
                 counts.overlap_dropped += 1;
-                gone.push(shape.image);
+                gone.extend(shape.into_images());
             }
+        }
+        if !over.is_empty() {
+            gone.extend(self.take_unshaped_write(cb, block, over, &since, failed)?);
+        }
+        Ok(gone)
+    }
+
+    /// An encoder just ended in `cb` may have written the bytes `over` of the block at `block`'s
+    /// cache's buffer through guest textures over the buffer itself: each shape that overlaps
+    /// them and that a guest texture references, or that holds a write of its own (dirty, or
+    /// marked dirty by a command buffer behind a deferred copy, `since`), or that is a plane
+    /// shape, takes the buffer's bytes in `cb`, after the writers' fence ([`Self::writes_fence`]),
+    /// so the encoders after it read the write through any texture over the plane; the other
+    /// shapes that overlap them go. Every write a shape held is in the buffer by then: the
+    /// buffer's begin copied the dirty shapes into it ([`Self::before_one`]), and each encoder's
+    /// end before it the shapes it wrote ([`Self::reconcile_shapes`]). Where the platform refused
+    /// the buffer's memory or the copy, `failed` fails the command buffer with OutOfMemory or the
+    /// internal error (the module doc, "Deferred memory" and "Refused copies"), and the shapes owe
+    /// a fill from the buffer. What goes, for the caller to let go of with the lock let go of.
+    fn take_unshaped_write(
+        &mut self,
+        cb: &P::CommandBuffer,
+        block: u64,
+        over: &[std::ops::Range<u64>],
+        since: &[u64],
+        failed: &mut Failure,
+    ) -> RaiseResult<Vec<P::Texture>> {
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return Ok(Vec::new());
+        };
+        let overlaps = |key: &ShapeKey| {
+            let span = key.span();
+            over.iter()
+                .any(|o| o.start < span.end && span.start < o.end)
+        };
+        let keep = |s: &shapes::Shape<P::Texture>| {
+            s.plane || s.referenced() || s.dirty || since.contains(&s.id())
+        };
+        let taking: Vec<u64> = (cache.shapes.iter())
+            .filter(|s| overlaps(&s.key) && keep(s))
+            .map(|s| s.id())
+            .collect();
+        if !taking.is_empty() && !cache.copy_through(MemoryFor::Reconcile) {
+            *failed = Failure::OutOfMemory;
+            for shape in (cache.shapes.iter_mut()).filter(|s| taking.contains(&s.id())) {
+                shape.owed = true;
+                shape.clean();
+            }
+        } else if !taking.is_empty() {
+            let copied = shapes::fill_after::<P>(
+                cb,
+                &cache.device,
+                &mut cache.shapes,
+                |s| taking.contains(&s.id()),
+                self.fence.as_ref(),
+                &mut self.counts.shapes,
+            )?;
+            self.counts.shapes.unshaped_in += taking.len() as u64;
+            if !copied.recorded() {
+                *failed = (*failed).max(Failure::Internal);
+                for shape in (cache.shapes.iter_mut()).filter(|s| taking.contains(&s.id())) {
+                    shape.owed = true;
+                    shape.clean();
+                }
+                copy_refused(format_args!(
+                    "the IOSurface block at {block:#x}: a write through a texture over its \
+                     cache's buffer, copied into its shapes"
+                ));
+            }
+        }
+        let dropping: Vec<u64> = (cache.shapes.iter())
+            .filter(|s| overlaps(&s.key) && !keep(s))
+            .map(|s| s.id())
+            .collect();
+        let mut gone = Vec::new();
+        for id in dropping {
+            let Some(shape) = cache.shapes.take_id(id) else {
+                continue;
+            };
+            self.cache_bytes = self.cache_bytes.saturating_sub(shape.bytes);
+            let counts = &mut self.counts.shapes;
+            counts.dropped += 1;
+            counts.dropped_bytes += shape.bytes;
+            counts.overlap_dropped += 1;
+            gone.extend(shape.into_images());
         }
         Ok(gone)
     }
@@ -4467,8 +5452,11 @@ impl<P: Platform> SurfaceCaches<P> {
         let now = self.tick_shapes();
         let cache = self.by_block.get_mut(&block)?;
         let found = cache.shapes.find(key, now);
-        if found.is_some() {
+        if let Some((_, shape)) = &found {
             self.counts.shapes.found += 1;
+            if shape.promoted() {
+                reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTED_MAKES);
+            }
         }
         Some(found.map(|(reference, shape)| (reference, shape.image.clone_ref())))
     }
@@ -4482,13 +5470,16 @@ impl<P: Platform> SurfaceCaches<P> {
     /// over a plane holding one of the other kind, plain or storage, is counted
     /// ([`ShapeCounts::order_case`]). A reference to the shape and its image, `None` where the
     /// block has no cache; and what goes, `image` among it where the cache held the shape
-    /// already, for the caller to let go of with the lock let go of.
+    /// already, for the caller to let go of with the lock let go of. An image in place over the
+    /// pages, of the usage `in_place` gives (the module doc of [`shapes`], "In place"), holds
+    /// them: its shape owes no fill, and its bytes count in no budget, as the pages' import holds
+    /// them.
     fn add_shape(
         &mut self,
         block: u64,
         key: ShapeKey,
         image: P::Texture,
-        cleared: bool,
+        (cleared, in_place): (bool, Option<u64>),
     ) -> (Option<Held<P::Texture>>, Vec<P::Texture>) {
         match self.find_shape(block, &key) {
             None => return (None, vec![image]),
@@ -4500,11 +5491,18 @@ impl<P: Platform> SurfaceCaches<P> {
         };
         let made = image.clone_ref();
         let order_case = cache.shapes.holds_other_kind(&key);
-        let (reference, again) = match cleared {
-            true => (cache.shapes).insert_cleared(key, image, true, self.shape_clock),
-            false => cache.shapes.insert(key, image, true, self.shape_clock),
+        let (reference, again) = match (in_place, cleared) {
+            (Some(usage), _) => (cache.shapes).insert_in_place(key, image, usage, self.shape_clock),
+            (None, true) => (cache.shapes).insert_cleared(key, image, true, self.shape_clock),
+            (None, false) => cache.shapes.insert(key, image, true, self.shape_clock),
         };
-        let bytes = key.bytes();
+        let bytes = if in_place.is_some() { 0 } else { key.bytes() };
+        if in_place.is_some() {
+            self.counts.shapes.in_place += 1;
+            self.counts.shapes.in_place_bytes += key.bytes();
+            reims_vgpu_vulkan::answer::count_kind(shapes::IN_PLACE);
+            reims_vgpu_vulkan::answer::count_kind_by(shapes::IN_PLACE_BYTES, key.bytes());
+        }
         self.counts.shapes.made += 1;
         self.counts.shapes.made_bytes += bytes;
         self.counts.shapes.again += u64::from(again != shapes::Again::No);
@@ -4528,6 +5526,548 @@ impl<P: Platform> SurfaceCaches<P> {
         let gone = self.sweep_shapes(block);
         self.note_shape_bound();
         (Some((reference, made)), gone)
+    }
+
+    /// Asks the promotion of the plain shape of the block at `block`'s cache beside the storage
+    /// shape of `key`, a storage shape's, where the cache holds both ([`shapes`]' "Promotion"):
+    /// made now where the cache is idle ([`Self::promote_ready`]), else owed, counted; none while
+    /// the process records (`reims_vgpu_vulkan::recorder`), whose stream holds no retarget, so
+    /// the two shapes stay, rule 1 keeping them current as it records, counted
+    /// ([`shapes::PROMOTIONS_UNRECORDED`]).
+    fn ask_promotion(&mut self, device: &P::Device, block: u64, key: ShapeKey) {
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return;
+        };
+        if cache.shapes.promotable(&key).is_none() {
+            return;
+        }
+        if reims_vgpu_vulkan::recorder::on() {
+            self.counts.shapes.promotions_unrecorded += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS_UNRECORDED);
+            return;
+        }
+        let asked = !cache.promote.iter().any(|(owed, _)| *owed == key);
+        if asked {
+            let now = self.shape_now.as_ref().map_or(0, |now| now().as_nanos());
+            if let Some(cache) = self.by_block.get_mut(&block) {
+                cache.promote.push((key, now));
+            }
+        }
+        self.promote_ready(device, block);
+        let owed = (self.by_block.get(&block))
+            .is_some_and(|cache| cache.promote.iter().any(|(owed, _)| *owed == key));
+        if asked && owed {
+            self.counts.shapes.promotions_owed += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS_OWED);
+        }
+    }
+
+    /// Whether a promotion of the block at `block`'s cache is owed ([`Self::ask_promotion`]).
+    fn promotion_owed(&self, block: u64) -> bool {
+        (self.by_block.get(&block)).is_some_and(|cache| !cache.promote.is_empty())
+    }
+
+    /// Whether the block at `block`'s cache is idle for a promotion ([`shapes`]' "Promotion"):
+    /// no command buffer begun and not finished uses it, no copy of it is deferred, and each
+    /// committed one that used it has ended on the GPU. Else what keeps it, where that is a
+    /// committed one alone: its queue's end event and the value it ends at.
+    fn promotion_idle(&mut self, block: u64) -> Result<(), Option<(P::SharedEvent, u64)>> {
+        if self.pending(block, false) > 0 || self.deferring(block) {
+            return Err(None);
+        }
+        match self.unended(block, false, 0, u64::MAX) {
+            None => Ok(()),
+            Some((_, event, value, _)) => Err(Some((event, value))),
+        }
+    }
+
+    /// Makes the promotions the block at `block`'s cache owes where it is idle
+    /// ([`Self::promotion_idle`]), each of a plain shape it still holds beside its storage shape.
+    fn promote_ready(&mut self, device: &P::Device, block: u64) {
+        if !self.promotion_owed(block) || self.promotion_idle(block).is_err() {
+            return;
+        }
+        let keys = match self.by_block.get_mut(&block) {
+            Some(cache) => std::mem::take(&mut cache.promote),
+            None => return,
+        };
+        let now = self.shape_now.as_ref().map_or(0, |now| now().as_nanos());
+        for (key, asked) in keys {
+            let held = (self.by_block.get(&block)).and_then(|c| c.shapes.promotable(&key));
+            let Some((plain, storage)) = held else {
+                continue;
+            };
+            if !self.promote(device, block, (plain, storage), &key) {
+                continue;
+            }
+            // How long it was owed: none where it was made at its ask.
+            let owed = now.saturating_sub(asked);
+            let counts = &mut self.counts.shapes;
+            counts.promotion_owed_ns += owed;
+            let rise = owed.saturating_sub(counts.promotion_owed_most_ns);
+            counts.promotion_owed_most_ns += rise;
+            reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_OWED_NS, owed);
+            reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_OWED_NS_MOST, rise);
+        }
+    }
+
+    /// The plain images the block at `block`'s cache holds since their promotion that no texture
+    /// made over them before it references any more ([`ShapeTable::let_go_of_held`]): their bytes
+    /// leave the caches', counted; the images, for the caller to let go of with the lock let go
+    /// of.
+    fn let_go_of_held(&mut self, block: u64) -> Vec<P::Texture> {
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return Vec::new();
+        };
+        let held = cache.shapes.let_go_of_held();
+        let mut gone = Vec::with_capacity(held.len());
+        for (image, bytes) in held {
+            self.cache_bytes = self.cache_bytes.saturating_sub(bytes);
+            self.counts.shapes.promoted_let_go += 1;
+            self.counts.shapes.promoted_let_go_bytes += bytes;
+            gone.push(image);
+        }
+        gone
+    }
+
+    /// Promotes the plain shape `plain` of the block at `block`'s cache into the storage shape
+    /// `storage` of its extent `key` ([`shapes`]' "Promotion"), the cache idle: the plain image
+    /// copied into the storage image where the storage shape owes its fill and the plain one
+    /// does not ([`Self::copy_promoted`]), the plain image's views made the storage image's,
+    /// and the plain shape taken out, its references the storage shape's and its image held by
+    /// the storage shape, its bytes still the caches', until no texture made over it before now
+    /// lives ([`ShapeTable::promote`], [`Self::let_go_of_held`]), its extent kept as promoted.
+    /// Whether it was made: not where the platform refused the copy or the retarget, counted,
+    /// both shapes left: a storage shape the copy reached owes its fill still, which takes the
+    /// plain shape's write through the buffer.
+    fn promote(
+        &mut self,
+        device: &P::Device,
+        block: u64,
+        (plain, storage): (u64, u64),
+        key: &ShapeKey,
+    ) -> bool {
+        let Some(cache) = self.by_block.get(&block) else {
+            return false;
+        };
+        let Some((from, onto, copy)) = cache.shapes.promoting(plain, storage) else {
+            return false;
+        };
+        let (from, onto) = (from.clone_ref(), onto.clone_ref());
+        let copied = !copy
+            || matches!(
+                self.copy_promoted(device, block, (&from, &onto), key),
+                Ok(true)
+            );
+        if !copied || from.retarget_views(&onto).is_none() {
+            self.counts.shapes.promotions_refused += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS_REFUSED);
+            if !PROMOTION_REFUSED_LOGGED.swap(true, Ordering::Relaxed) {
+                log::info!(
+                    target: "reims_vgpu::graphics", kind:% = shapes::PROMOTIONS_REFUSED;
+                    "the IOSurface block at {block:#x}: the platform refused a plain shape's \
+                     promotion over plane {} ({}); rule 1 keeps both shapes current ({}; the \
+                     rest are counted)",
+                    key.plane,
+                    if copied { "the views' retarget" } else { "the copy of its image" },
+                    shapes::PROMOTIONS_REFUSED
+                );
+            }
+            return false;
+        }
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return false;
+        };
+        if cache.shapes.promote(plain, storage, copy).is_none() {
+            return false;
+        }
+        cache.promoted.retain(|k| k != key);
+        if cache.promoted.len() == shapes::PROMOTED_KEPT {
+            cache.promoted.pop_front();
+        }
+        cache.promoted.push_back(*key);
+        let counts = &mut self.counts.shapes;
+        counts.promotions += 1;
+        reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTIONS);
+        if copy {
+            counts.promotion_bytes += key.bytes();
+            reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_BYTES, key.bytes());
+        }
+        true
+    }
+
+    /// Copies `from`, a plain shape's image of the block at `block`'s cache, into `onto`, the
+    /// storage shape's of its extent `key`, at its promotion ([`Self::promote`]): on the
+    /// transfer queue as a fill of the shapes is ([`Self::fill_shapes`]), after the cache's
+    /// users, its value the cache's last fill, which every later use waits for on the GPU.
+    /// Whether it was recorded.
+    fn copy_promoted(
+        &mut self,
+        device: &P::Device,
+        block: u64,
+        (from, onto): (&P::Texture, &P::Texture),
+        key: &ShapeKey,
+    ) -> RaiseResult<bool> {
+        use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
+        if !self.make_transfer(device)? {
+            return Ok(false);
+        }
+        let (Some(transfer), Some(cache)) = (self.transfer.as_mut(), self.by_block.get_mut(&block))
+        else {
+            return Ok(false);
+        };
+        let Some(cb) = transfer.queue.command_buffer(ON)? else {
+            return Ok(false);
+        };
+        wait_for_users::<P>(&cb, &self.ends, cache)?;
+        let Some(blit) = cb.blit_encoder(ON)? else {
+            return Ok(false);
+        };
+        let mut whole = blit.encode(
+            ON,
+            BlitCmd::CopyTextureRegion {
+                source_texture: from,
+                source_slice: 0,
+                source_level: 0,
+                source_origin: MtlOrigin::default(),
+                source_size: MtlSize::new(key.width, key.height, 1),
+                destination_texture: onto,
+                destination_slice: 0,
+                destination_level: 0,
+                destination_origin: MtlOrigin::default(),
+            },
+        )?;
+        fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+        if !whole.recorded() {
+            return Ok(false);
+        }
+        transfer.signalled += 1;
+        let value = transfer.signalled;
+        cb.encode_signal(Some(EventRef::Event(&transfer.event)), value)?;
+        let fills = Arc::clone(&transfer.fills);
+        cb.add_completion_seen_handler(
+            ON,
+            Box::new(move |_: CompletedInfo| fills.finished(value)),
+        )?;
+        self.owed_commits.push(cb);
+        cache.filled_at = value;
+        cache.users.clear();
+        Ok(true)
+    }
+
+    /// Whether a plain texture of the shape `key` over the block at `block`'s cache takes the
+    /// storage shape of its extent at its make, the cache having promoted a plain shape of it
+    /// ([`shapes`]' "Promotion"): counted where it does.
+    fn promoted_at_make(&mut self, block: u64, key: &ShapeKey) -> bool {
+        let storage = key.as_storage();
+        let promoted = !key.storage
+            && (self.by_block.get(&block)).is_some_and(|c| c.promoted.contains(&storage));
+        if promoted {
+            self.counts.shapes.promoted_at_make += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTED_AT_MAKE);
+        }
+        promoted
+    }
+
+    /// Why a new shape `key` of the block at `block`'s cache would not lie in place over the pages
+    /// now ([`SurfaceCache::not_in_place`]), the surface's CPU generation `generation` as its
+    /// block's header holds it; `None` where it may. `Some("no-cache")` where the block has none.
+    fn not_in_place(
+        &self,
+        block: u64,
+        key: &ShapeKey,
+        generation: Option<u64>,
+    ) -> Option<&'static str> {
+        let dirty_since = !self.dirty_since(block).is_empty();
+        match self.by_block.get(&block) {
+            Some(cache) => cache.not_in_place(key, generation, dirty_since),
+            None => Some("no-cache"),
+        }
+    }
+
+    /// A new shape was not made in place over the pages, for `why` (the module doc of [`shapes`],
+    /// "In place"): counted by why ([`shapes::IN_PLACE_REFUSED`]), the first of each why logged.
+    fn refuse_in_place(&mut self, block: u64, why: &str) {
+        self.counts.shapes.in_place_refused += 1;
+        let (code, first) = in_place_refused_code(why);
+        reims_vgpu_vulkan::answer::count_kind(code);
+        if first {
+            log::info!(
+                target: "reims_vgpu::graphics", kind:% = code;
+                "the IOSurface block at {block:#x}: a shape not made in place over its pages \
+                 ({why}); it takes the platform's own image ({code}; the rest are counted)"
+            );
+        }
+    }
+
+    /// The why the platform refused an image of `desc` in place for over a buffer of the kind of
+    /// memory every import of the pages lies in, where that refusal holds for every such buffer
+    /// and is kept ([`Self::keep_refusal`]): a make or move of `desc` is then refused before any
+    /// import, counted ([`shapes::IN_PLACE_KNOWN_REFUSALS`]). `None` where none is kept, or the
+    /// platform names no kind before the import.
+    fn known_refusal(&mut self, desc: &TextureDesc) -> Option<&'static str> {
+        let kind = known_kind(desc, self.pages_memory?);
+        let (_, why) = (self.known_refusals.iter()).find(|(k, _)| *k == kind)?;
+        let why = *why;
+        self.counts.shapes.in_place_known += 1;
+        reims_vgpu_vulkan::answer::count_kind(shapes::IN_PLACE_KNOWN_REFUSALS);
+        Some(why)
+    }
+
+    /// Keeps `refused`, the platform's refusal of an image of `desc` in place (the module doc of
+    /// [`shapes`], "In place"), where it holds for every buffer of the kind of memory every import
+    /// of the pages lies in (`InPlaceRefused::memory`, rt's `Buffer::texture_copy_cause`): no
+    /// later make or move of `desc` imports the pages to be refused so again. The oldest goes past
+    /// [`shapes::KNOWN_REFUSALS`]. Nothing for a refusal that depends on the buffer or its place,
+    /// or over a buffer of another kind (on rt, a copy of the pages rt refused the pointer of).
+    fn keep_refusal(&mut self, desc: &TextureDesc, refused: InPlaceRefused) {
+        let Some(memory) = self.pages_memory.filter(|&m| refused.memory == Some(m)) else {
+            return;
+        };
+        let kind = known_kind(desc, memory);
+        if (self.known_refusals.iter()).any(|(k, _)| *k == kind) {
+            return;
+        }
+        if self.known_refusals.len() >= shapes::KNOWN_REFUSALS {
+            self.known_refusals.pop_front();
+        }
+        self.known_refusals.push_back((kind, refused.why));
+    }
+
+    /// A make of an image in place over the pages took `ns` nanoseconds (the module doc of
+    /// [`shapes`], "In place"), counted, with the longest.
+    fn count_in_place_make(&mut self, ns: u64) {
+        let counts = &mut self.counts.shapes;
+        counts.in_place_make_ns += ns;
+        let rise = ns.saturating_sub(counts.in_place_make_most_ns);
+        counts.in_place_make_most_ns += rise;
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::IN_PLACE_MAKE_NS, ns);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::IN_PLACE_MAKE_NS_MOST, rise);
+    }
+
+    /// The import `import` an image in place over the block at `block`'s pages lies over, kept
+    /// by its cache where it keeps none ([`InPlace::import`]); else let go of with the lock: the
+    /// image holds its own, so one made meanwhile goes with it.
+    fn keep_import(&mut self, block: u64, import: P::Buffer) {
+        match self.by_block.get_mut(&block) {
+            Some(cache) if cache.in_place.import.is_none() => cache.in_place.import = Some(import),
+            _ => self.let_go.push(import),
+        }
+    }
+
+    /// The first shape of the block at `block`'s cache that may move in place over its pages
+    /// now ([`shapes`]' "In place"): one refused in place at its make for a why that may pass
+    /// ([`shapes::ShapeTable::movable`]), the cache idle ([`Self::promotion_idle`]), so no work
+    /// in flight reads the shape's views, and a new shape of its key would be made in place at
+    /// the CPU's `generation` ([`SurfaceCache::not_in_place`]): the pages then hold every byte
+    /// the cache holds, with no write of the GPU's or a guest's lock since its last copy.
+    fn movable(&mut self, block: u64, generation: u64) -> Option<Moving<P>> {
+        if !(self.by_block.get(&block))?.shapes.any_movable() {
+            return None;
+        }
+        if self.promotion_idle(block).is_err() {
+            return None;
+        }
+        let dirty_since = !self.dirty_since(block).is_empty();
+        let cache = self.by_block.get(&block)?;
+        let fits =
+            |key: &ShapeKey| (cache.not_in_place(key, Some(generation), dirty_since)).is_none();
+        let (id, key, from, usage) = cache.shapes.movable(fits)?;
+        Some(Moving {
+            id,
+            _hold: cache.shapes.hold(id)?,
+            key,
+            from: from.clone_ref(),
+            usage,
+            source: cache.in_place.source()?,
+        })
+    }
+
+    /// Moves the shape `moving` names of the block at `block`'s cache to `image`, in place over
+    /// its pages ([`shapes`]' "In place"), where it may still move at the CPU's `generation`
+    /// ([`Self::movable`]): `image` added as an in-place shape of its key, the shape's views made
+    /// `image`'s ([`Texture::retarget_views`]) with no copy, as the pages hold every byte the
+    /// cache holds, and the shape taken out as at a promotion, its references the new shape's
+    /// and its image held, its bytes still the caches', until no texture made over it before
+    /// lives ([`shapes::ShapeTable::promote`]); counted. `Err` with `image`, for the caller to
+    /// let go of with no lock held, and why: `raced` where the cache changed meanwhile, or a
+    /// texture made over the shape meanwhile declared a usage `image`, made of the usages the
+    /// textures before it declared, lacks ([`Self::move_raced`]), `retarget` where the platform
+    /// refused the retarget or `image` would not take a texture over the shape as a view
+    /// ([`Self::views_taken`]).
+    ///
+    /// [`Texture::retarget_views`]: reims_vgpu_vulkan::core::platform::resource::Texture::retarget_views
+    fn move_in_place(
+        &mut self,
+        block: u64,
+        moving: &Moving<P>,
+        image: P::Texture,
+        generation: u64,
+    ) -> Result<(), (P::Texture, &'static str)> {
+        if self.promotion_idle(block).is_err() {
+            return Err((image, "raced"));
+        }
+        let dirty_since = !self.dirty_since(block).is_empty();
+        let now = self.tick_shapes();
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return Err((image, "raced"));
+        };
+        let same = |key: &ShapeKey| *key == moving.key;
+        // A texture made over the shape meanwhile of a usage the textures before it had not, which
+        // the image lacks, races the move, as its view would be made a view of the image; so does
+        // another shape of its key on another image, made once the shape went meanwhile, whose
+        // views the move would not make the image's.
+        let still = (cache.shapes.movable(same)).is_some_and(|(id, _, from, usage)| {
+            id == moving.id && from.id() == moving.from.id() && usage == moving.usage
+        });
+        if !still || (cache.not_in_place(&moving.key, Some(generation), dirty_since)).is_some() {
+            return Err((image, "raced"));
+        }
+        // A texture made over the shape while its image was made, in a format the image is not
+        // viewed in, declines the move as the check before the make does ([`Self::views_taken`]).
+        let format = image.pixel_format();
+        let formats = cache.shapes.formats(moving.id);
+        if !(formats.iter()).all(|&f| super::surface_shapes::takes_view(format, moving.usage, f)) {
+            return Err((image, "retarget"));
+        }
+        let onto = image.clone_ref();
+        let (reference, _) = cache
+            .shapes
+            .insert_in_place(moving.key, image, moving.usage, now);
+        let new = reference.id();
+        drop(reference);
+        if moving.from.retarget_views(&onto).is_none() {
+            let image = cache.shapes.take_id(new).map_or(onto, |shape| shape.image);
+            return Err((image, "retarget"));
+        }
+        cache.shapes.promote(moving.id, new, true);
+        let bytes = moving.key.bytes();
+        let counts = &mut self.counts.shapes;
+        counts.moved_in_place += 1;
+        counts.moved_in_place_bytes += bytes;
+        reims_vgpu_vulkan::answer::count_kind(shapes::MOVED_IN_PLACE);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::MOVED_IN_PLACE_BYTES, bytes);
+        Ok(())
+    }
+
+    /// Whether Metal would view an image of `desc` as each texture made over the shape `id` names
+    /// of the block at `block`'s cache, as a move in place makes each a view of its image in place
+    /// ([`shapes`]' "In place", `super::surface_shapes`'s `takes_view`): its formats kept with its
+    /// usages ([`shapes::ShapeTable::formats`]). `true` where the cache holds no such shape.
+    fn views_taken(&self, block: u64, id: u64, desc: &TextureDesc) -> bool {
+        let Some(cache) = self.by_block.get(&block) else {
+            return true;
+        };
+        let takes = |&f: &u64| super::surface_shapes::takes_view(desc.pixel_format, desc.usage, f);
+        cache.shapes.formats(id).iter().all(takes)
+    }
+
+    /// A move in place of the shape `moving` names of the block at `block`'s cache found the cache
+    /// changed once its image of `desc` was made ([`Self::move_in_place`]): counted
+    /// ([`shapes::MOVED_IN_PLACE_RACED`]), and, at its [`shapes::MOVE_TRIES`]th, refused for good
+    /// as `raced` ([`Self::refuse_move`]).
+    fn move_raced(&mut self, block: u64, moving: &Moving<P>, desc: &TextureDesc) {
+        self.counts.shapes.moved_in_place_raced += 1;
+        reims_vgpu_vulkan::answer::count_kind(shapes::MOVED_IN_PLACE_RACED);
+        let tries = (self.by_block.get_mut(&block)).map_or(0, |c| c.shapes.move_raced(moving.id));
+        if tries >= shapes::MOVE_TRIES {
+            self.refuse_move(block, moving, desc, "raced");
+        }
+    }
+
+    /// The platform made no image of `desc` in place for the shape `moving` names of the block at
+    /// `block`'s cache, which a begin would move there, for `why` ([`Caches::make_in_place`]): the
+    /// shape keeps its own image for good, its why that one ([`shapes::ShapeTable::refused`]);
+    /// counted by why ([`shapes::MOVED_IN_PLACE_REFUSED`]), the first of each kind, its why and
+    /// the image's format, size and usage, logged ([`first_move_kind`]).
+    fn refuse_move(
+        &mut self,
+        block: u64,
+        moving: &Moving<P>,
+        desc: &TextureDesc,
+        why: &'static str,
+    ) {
+        if let Some(cache) = self.by_block.get_mut(&block) {
+            cache.shapes.refused(moving.id, why);
+        }
+        self.counts.shapes.moved_in_place_refused += 1;
+        let (code, _) = why_code(shapes::MOVED_IN_PLACE_REFUSED, why);
+        reims_vgpu_vulkan::answer::count_kind(code);
+        let (format, width, height, usage) =
+            (desc.pixel_format, desc.width, desc.height, desc.usage);
+        if first_move_kind(why, (format, width, height, usage)) {
+            log::info!(
+                target: "reims_vgpu::graphics", kind:% = code;
+                "the IOSurface block at {block:#x}: a shape of pixel format {format}, {width} by \
+                 {height}, of usage {usage:#x} in all its textures, made before it could lie in \
+                 place over its pages, was not moved there ({why}); it keeps the platform's own \
+                 image ({code}; each such kind logged once, the rest counted)"
+            );
+        }
+    }
+
+    /// Moves the in-place shape `id` of the block at `block`'s cache to `image`, of its kind's
+    /// usage, the platform's own (the module doc of [`shapes`], "In place"), the cache idle
+    /// ([`Self::promotion_idle`]): `image` added as a shape of the same key, the in-place image
+    /// copied into it on the transfer queue, which every later use waits for, where the shape owes
+    /// no fill from the buffer (one that owes one holds bytes the in-place image lacks, so the new
+    /// shape owes that fill instead, which the next use makes), the in-place image's views made
+    /// `image`'s ([`Texture::retarget_views`]), and the in-place shape promoted into the new one,
+    /// which takes its references and holds its image until no texture made over it before now
+    /// lives ([`ShapeTable::promote`]), counted
+    /// ([`shapes::MOVED_WIDENED`]). The new shape and its image; `image` back where the cache
+    /// holds no such shape, or is not idle, or the platform refused the copy or the retarget, for
+    /// the caller to let go of with the lock let go of.
+    ///
+    /// [`Texture::retarget_views`]: reims_vgpu_vulkan::core::platform::resource::Texture::retarget_views
+    fn widen(
+        &mut self,
+        device: &P::Device,
+        block: u64,
+        id: u64,
+        image: P::Texture,
+    ) -> Result<Held<P::Texture>, P::Texture> {
+        if self.promotion_idle(block).is_err() {
+            return Err(image);
+        }
+        let now = self.tick_shapes();
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return Err(image);
+        };
+        let Some(shape) = cache
+            .shapes
+            .iter()
+            .find(|s| s.id() == id && s.in_place.is_some())
+        else {
+            return Err(image);
+        };
+        let (key, from, owed) = (shape.key, shape.image.clone_ref(), shape.owed);
+        let onto = image.clone_ref();
+        let (reference, _) = cache.shapes.insert(key, image, true, now);
+        let new = reference.id();
+        // A shape that owes a fill from the buffer holds bytes its in-place image lacks: the new
+        // shape owes that fill too, and takes no copy of the image.
+        let copied = owed
+            || matches!(
+                self.copy_promoted(device, block, (&from, &onto), &key),
+                Ok(true)
+            );
+        if !copied || from.retarget_views(&onto).is_none() {
+            drop(reference);
+            let taken = (self.by_block.get_mut(&block)).and_then(|c| c.shapes.take_id(new));
+            return match taken {
+                Some(shape) => Err(shape.image),
+                None => Err(onto),
+            };
+        }
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return Err(onto);
+        };
+        cache.shapes.promote(id, new, !owed);
+        self.hold_bytes(key.bytes());
+        self.counts.shapes.moved_widened += 1;
+        reims_vgpu_vulkan::answer::count_kind(shapes::MOVED_WIDENED);
+        Ok((reference, onto))
     }
 
     /// Whether the shape numbered `id` of the block at `block`'s cache owes its fill; `None` where
@@ -4554,9 +6094,11 @@ impl<P: Platform> SurfaceCaches<P> {
     /// bound ([`ShapeTable::sweep`]), then, past the caches' budget, the unreferenced ones of any
     /// block least recently used first, until the caches hold no more than the budget or no
     /// unreferenced shape is left. A dirty one stays until a copy out of
-    /// its cache writes it back (rule 3). Their images, for the caller to let go of with the lock
-    /// let go of.
+    /// its cache writes it back (rule 3). Their images, and the block's plain images promoted that
+    /// no texture made over them before their promotion references any more
+    /// ([`Self::let_go_of_held`]), for the caller to let go of with the lock let go of.
     fn sweep_shapes(&mut self, block: u64) -> Vec<P::Texture> {
+        let held = self.let_go_of_held(block);
         let mut gone = self.age_shapes();
         let counts = &mut self.counts.shapes;
         if let Some(cache) = self.by_block.get_mut(&block) {
@@ -4586,7 +6128,10 @@ impl<P: Platform> SurfaceCaches<P> {
             self.counts.shapes.dropped += 1;
             self.counts.shapes.dropped_bytes += shape.bytes;
         }
-        gone.into_iter().map(|shape| shape.image).collect()
+        self.let_go_of_imports();
+        (gone.into_iter().flat_map(shapes::Shape::into_images))
+            .chain(held)
+            .collect()
     }
 
     /// The block at `block`'s wide home's buffer, and whether it lies over the pages (for the
@@ -4695,6 +6240,7 @@ impl<P: Platform> SurfaceCaches<P> {
         if cache.texels.is_none() {
             cache.texels = Some(texel_spans(planes));
             cache.planes = planes.len();
+            cache.layout = Some(planes.to_vec());
         }
         self.owed.remove(&block);
         self.counts.decode_firsts += 1;
@@ -4750,7 +6296,7 @@ impl<P: Platform> SurfaceCaches<P> {
                     && !copy.landing.landed()
                     && let Some((event, _)) = self.ends.get(&copy.queue)
                 {
-                    cb.encode_wait(Some(EventRef::Event(event)), copy.value)?;
+                    cb.encode_wait(Some(EventRef::Shared(event)), copy.value)?;
                 }
                 // So does a copy into the pages on the transfer queue, asked before the write:
                 // the pages take the cache as it was then.
@@ -4890,6 +6436,7 @@ impl<P: Platform> SurfaceCaches<P> {
     fn hold(&mut self, block: u64, writes: bool) -> Count {
         let number = self.next_user;
         self.next_user += 1;
+        (self.unlocked.counted).store(self.next_user, Ordering::Release);
         let users = self.pending.entry(block).or_default();
         users.all.insert(number);
         if writes {
@@ -4930,7 +6477,9 @@ impl<P: Platform> SurfaceCaches<P> {
         if self.pending(block, true) > 0 || self.deferring(block) {
             return false;
         }
-        self.by_block.get(&block).is_some_and(|cache| cache.written)
+        self.by_block
+            .get(&block)
+            .is_some_and(SurfaceCache::holds_write)
     }
 
     /// Runs `op` on the caches once every command buffer begun and not finished that may write
@@ -5088,7 +6637,10 @@ impl<P: Platform> SurfaceCaches<P> {
             let read_back = &mut cache.read_back;
             read_back.writes = read_back.writes.saturating_add(since.writes);
             for id in since.dirty {
-                cache.shapes.mark_dirty(id);
+                cache.written |= cache.shape_written(id, &mut self.counts.shapes);
+            }
+            for id in since.unseen {
+                cache.shapes.take_unseen(id);
             }
             if since.owed {
                 exported::owe_video(&mut cache.shapes, since.planes, &mut self.counts.shapes);
@@ -5134,7 +6686,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if let Some(copy) = early
                 && let Some((end, _)) = self.ends.get(&copy.queue)
             {
-                cb.encode_wait(Some(EventRef::Event(end)), copy.value)?;
+                cb.encode_wait(Some(EventRef::Shared(end)), copy.value)?;
             }
             if let Some(out) = (self.by_block.get(&block)).and_then(|c| c.out.as_ref())
                 && !out.landing.landed()
@@ -5218,6 +6770,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if let Some(users) = self.pending.get_mut(&c.block) {
                 users.all.remove(&c.number);
                 users.writers.remove(&c.number);
+                users.named.remove(&c.number);
                 if users.all.is_empty() {
                     self.pending.remove(&c.block);
                 }
@@ -5237,20 +6790,20 @@ impl<P: Platform> SurfaceCaches<P> {
         cb: &P::CommandBuffer,
         counts: &[Count],
         holds: &[(u64, Arc<Marks>, u64)],
-    ) -> RaiseResult<()> {
+    ) -> RaiseResult<Option<u64>> {
         if counts.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let value = {
             let (event, value) = match self.ends.entry(queue) {
                 Entry::Occupied(end) => end.into_mut(),
-                Entry::Vacant(end) => match device.new_event(ON)? {
+                Entry::Vacant(end) => match device.new_shared_event() {
                     Some(event) => end.insert((event, 0)),
-                    None => return Ok(()),
+                    None => return Ok(None),
                 },
             };
             *value += 1;
-            cb.encode_signal(Some(EventRef::Event(event)), *value)?;
+            cb.encode_signal(Some(EventRef::Shared(event)), *value)?;
             *value
         };
         if !holds.is_empty() {
@@ -5279,7 +6832,67 @@ impl<P: Platform> SurfaceCaches<P> {
                 }
             }
         }
-        Ok(())
+        Ok(Some(value))
+    }
+
+    /// Command buffer `cb`'s end value `value` on queue `queue`, whose counts among the caches'
+    /// users are `counts`, once it is committed with no video op: each cache it used notes it
+    /// among its CPU's marks, and among its writers' where it may write the cache
+    /// ([`SurfaceCache::ended`]). A queue's marks the event has reached go first.
+    fn note_ended(&mut self, queue: u64, value: u64, counts: &[Count]) {
+        let Some((event, _)) = self.ends.get(&queue) else {
+            return;
+        };
+        let reached = event.signaled_value();
+        for c in counts {
+            if let Some(cache) = self.by_block.get_mut(&c.block) {
+                let ends = cache.ended.entry(queue).or_default();
+                ends.reached(reached);
+                ends.0.push(EndMark {
+                    number: c.number,
+                    value,
+                    writes: c.writes,
+                });
+            }
+        }
+    }
+
+    /// The first mark of the block's cache ([`SurfaceCache::ended`]) the end events have not
+    /// reached, of a use counted before `below`, or where `writers` of such a writer's
+    /// ([`QueueEnds::of`]): its queue, that queue's end event and the value, and how many such
+    /// marks the other queues than `own` hold; marks reached go, and an entry with none left.
+    fn unended(
+        &mut self,
+        block: u64,
+        writers: bool,
+        own: u64,
+        below: u64,
+    ) -> Option<(u64, P::SharedEvent, u64, u64)> {
+        let ends = &self.ends;
+        let cache = self.by_block.get_mut(&block)?;
+        cache.ended.retain(|queue, marks| {
+            let Some((event, _)) = ends.get(queue) else {
+                return false;
+            };
+            marks.reached(event.signaled_value())
+        });
+        let mut first = None;
+        let mut others = 0;
+        for (&queue, marks) in &cache.ended {
+            let value = marks.of(writers, below);
+            if value == 0 {
+                continue;
+            }
+            if queue != own {
+                others += 1;
+            }
+            if first.is_none() || queue == own {
+                first = Some((queue, value));
+            }
+        }
+        let (queue, value) = first?;
+        let (event, _) = ends.get(&queue)?;
+        Some((queue, event.clone_ref(), value, others))
     }
 
     /// The early copies behind command buffer `writer`, just committed on queue `queue`, whose
@@ -5349,29 +6962,56 @@ impl<P: Platform> SurfaceCaches<P> {
                 continue;
             };
             if let Some((writer, end)) = after {
-                cb.encode_wait(Some(EventRef::Event(writer)), end)?;
+                cb.encode_wait(Some(EventRef::Shared(writer)), end)?;
             }
             // A buffer that lacks the pages takes them first ("Straight fills"), through the
-            // view, which needs no piece.
+            // view, which needs no piece. A copy not made, its command buffer not committed,
+            // leaves it lacking them still.
+            let (lacks, changed) = (cache.lacks, cache.changed.clone());
             let staging = (None, &self.spares, &mut Vec::new());
-            refill::<P>(device, &cb, cache, block, &mut self.counts, staging)?;
+            let mut whole = refill::<P>(device, &cb, cache, block, &mut self.counts, staging)?;
             let view = match &cache.pages {
                 Some(CachePages::View(pages)) => Some(pages),
                 _ => None,
             };
             // The dirty shapes first, the writer's (rule 3); made clean once the copy is
             // committed, so one not committed leaves them dirty.
-            let back = shapes::write_back::<P>(&cb, &cache.device, &cache.shapes, |s| s.dirty)?;
-            let Some(blit) = cb.blit_encoder(ON)? else {
-                continue;
+            let mut back = Vec::new();
+            if whole.recorded() {
+                (back, whole) =
+                    shapes::write_back::<P>(&cb, &cache.device, &cache.shapes, |s| s.dirty)?;
+            }
+            let blit = match whole.recorded() {
+                true => cb.blit_encoder(ON)?,
+                false => None,
             };
             // A copy by runs the platform refuses encodes nothing: the download that follows
-            // copies, through the view it makes then (`copy`).
-            if !encode_out::<P>(&blit, cache, view)? {
-                blit.encode(ON, BlitCmd::EndEncoding)?;
+            // copies, through the view it makes then (`copy`). One the platform refused a
+            // command or the encoder of is not made either (the module doc, "Refused copies").
+            let out = match &blit {
+                Some(blit) => {
+                    let out = encode_out::<P>(blit, cache, view)?;
+                    fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+                    out
+                }
+                None => None,
+            };
+            if blit.is_none() {
+                whole = Encoded::REFUSED;
+            }
+            if let Some(out) = out {
+                fold(&mut whole, out);
+            }
+            if out.is_none() || !whole.recorded() {
+                (cache.lacks, cache.changed) = (lacks, changed);
+                if !whole.recorded() {
+                    copy_refused(format_args!(
+                        "the IOSurface block at {block:#x}: an early copy of its cache into its \
+                         pages"
+                    ));
+                }
                 continue;
             }
-            blit.encode(ON, BlitCmd::EndEncoding)?;
             let landing = Landing::new();
             // The answers waiting go as the platform sees the copy done, on its thread, with no
             // wake of a handler thread between; the buffers live until its completed handler,
@@ -5392,7 +7032,7 @@ impl<P: Platform> SurfaceCaches<P> {
             cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| drop(held)))?;
             // The queue's next end value, the queue's once the buffer is committed.
             let next = value + 1;
-            cb.encode_signal(Some(EventRef::Event(event)), next)?;
+            cb.encode_signal(Some(EventRef::Shared(event)), next)?;
             cb.commit(ON)?;
             let length = cache.moved(Way::Out);
             if let Some((_, value)) = self.ends.get_mut(&signals) {
@@ -5407,6 +7047,8 @@ impl<P: Platform> SurfaceCaches<P> {
                 let read_back = &mut cache.read_back;
                 read_back.writes = 0;
                 read_back.unread = true;
+                read_back.copies.retain(|(_, landing)| !landing.landed());
+                read_back.copies.push((c.number, Arc::clone(&landing)));
                 read_back.copy = Some(EarlyCopy {
                     queue: signals,
                     value: next,
@@ -5426,7 +7068,10 @@ impl<P: Platform> SurfaceCaches<P> {
     /// `generation` or the newer one it holds, on the transfer queue, after every command buffer
     /// that used it before, reading the host's devices' writes over the pages so far; where a
     /// deferred copy is being made ([`Self::carry_out`]), the fill's command buffer signals its
-    /// event. The transfer event's value at which it is done; `None` where it made none.
+    /// event. The transfer event's value at which it is done; `None` where it made none. A fill
+    /// the platform refused a command of, or made no transfer queue or command buffer for, fails
+    /// the command buffer whose begin asked it (the module doc, "Refused copies";
+    /// [`Self::fill_not_made`]).
     fn fill(
         &mut self,
         device: &P::Device,
@@ -5435,7 +7080,16 @@ impl<P: Platform> SurfaceCaches<P> {
     ) -> RaiseResult<Option<u64>> {
         let asker = self.asker.take();
         self.touch_shapes(block);
+        // A deferred block's pages, not named yet, hold nothing the cache does not but those it
+        // carried: the CPU has not locked the surface for writing.
+        let fills = (self.by_block.get(&block))
+            .is_some_and(|cache| cache.pages.is_some() || cache.carried.is_some());
+        if !fills {
+            return Ok(None);
+        }
+        const WHAT: &str = "a fill of its cache from its pages";
         if !self.make_transfer(device)? {
+            self.fill_not_made(block, WHAT, "no transfer queue");
             return Ok(None);
         }
         let host = self.watched.writes(block);
@@ -5445,32 +7099,27 @@ impl<P: Platform> SurfaceCaches<P> {
         else {
             return Ok(None);
         };
-        // A deferred block's pages, not named yet, hold nothing the cache does not but those it
-        // carried: the CPU has not locked the surface for writing.
-        if cache.pages.is_none() && cache.carried.is_none() {
-            return Ok(None);
-        }
         // A buffer with no memory makes none for a fill its shapes take straight from the pages
         // ("Straight fills"); else the buffer's memory first, as for every copy through it
         // ("Deferred memory").
         let straight = self.shaped && cache.fills_straight(self.spares.piece);
-        let Some(cb) = (transfer.queue.command_buffer(ON)?).filter(|_| {
-            if straight {
-                return true;
-            }
-            let made = cache.copy_through(MemoryFor::Fill);
-            self.memory_refused |= !made;
-            made
-        }) else {
+        let Some(cb) = transfer.queue.command_buffer(ON)? else {
+            self.fill_not_made(block, WHAT, "no command buffer");
             return Ok(None);
         };
+        if !straight && !cache.copy_through(MemoryFor::Fill) {
+            self.failed = Failure::OutOfMemory;
+            return Ok(None);
+        }
         wait_before::<P>(&cb, signal.as_ref())?;
         wait_for_users::<P>(&cb, &self.ends, cache)?;
         note_fill_waits(cache, asker, &self.held, &mut self.counts);
         let timed = self.staged.as_ref();
         let mut reserve = self.reserved.remove(&block).unwrap_or_default();
         reserve.extend(self.left_over.remove(&block).unwrap_or_default());
-        let every: &dyn Fn(&shapes::Shape<P::Texture>) -> bool = &|_| true;
+        // An image in place over the pages holds them already (the module doc of [`shapes`], "In
+        // place").
+        let every: &dyn Fn(&shapes::Shape<P::Texture>) -> bool = &|s| s.in_place.is_none();
         let staged = copy::<P>(
             device,
             &cb,
@@ -5483,18 +7132,24 @@ impl<P: Platform> SurfaceCaches<P> {
         if !reserve.is_empty() {
             self.left_over.insert(block, reserve);
         }
-        let staged = staged?;
+        let (staged, copied) = staged?;
         if let Some(staged) = staged {
             cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| staged.done()))?;
         }
         // Every shape takes the CPU's bytes the buffer took, its own writes not copied out
         // overwritten as the buffer's are (the module doc of `shapes`); a straight fill gave
-        // them the pages' bytes already.
+        // them the pages' bytes already. A buffer whose fill was refused gives them none.
+        let mut whole = copied;
         if straight {
             self.counts.straight += 1;
-        } else {
+        } else if copied.recorded() {
             let (buffer, table) = (&cache.device, &mut cache.shapes);
-            shapes::fill::<P>(&cb, buffer, table, |_| true, &mut self.counts.shapes)?;
+            let pick = |s: &shapes::Shape<P::Texture>| s.in_place.is_none();
+            let filled = shapes::fill::<P>(&cb, buffer, table, pick, &mut self.counts.shapes);
+            fold(&mut whole, filled?);
+        }
+        if copied.recorded() {
+            cache.shapes.in_place_took_pages();
         }
         #[cfg(windows)]
         exported::planes_filled(&cache.surface);
@@ -5519,20 +7174,48 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         let length = cache.moved(Way::In);
         if let Some(cache) = self.by_block.get_mut(&block) {
-            cache.generation = Some(cache.generation.map_or(generation, |g| g.max(generation)));
-            cache.host_read = host;
             cache.filled_at = value;
             cache.users.clear();
-            // A stand-in home lacks the pages' texels the fill brought; a home over the pages
-            // holds them.
-            if let Some(home) = cache.wide.as_mut().filter(|home| !home.pages) {
-                home.stale = true;
+            // A fill refused leaves the cache at its older generation, for the next use to fill
+            // again; a shape whose own copy was refused owes it still (the module doc, "Refused
+            // copies").
+            if copied.recorded() {
+                cache.generation = Some(cache.generation.map_or(generation, |g| g.max(generation)));
+                cache.host_read = host;
+                // A stand-in home lacks the pages' texels the fill brought; a home over the
+                // pages holds them.
+                if let Some(home) = cache.wide.as_mut().filter(|home| !home.pages) {
+                    home.stale = true;
+                }
             }
+        }
+        if !whole.recorded() {
+            self.failed = self.failed.max(Failure::Internal);
+            copy_refused(format_args!(
+                "the IOSurface block at {block:#x}: a fill of its cache from its pages"
+            ));
+        }
+        if !copied.recorded() {
+            return Ok(Some(value));
         }
         self.owes_none(block);
         self.counts.fills += 1;
         self.counts.filled_bytes += length;
         Ok(Some(value))
+    }
+
+    /// A fill of the block at `block`'s cache from its pages, or of its shapes (`what`), that the
+    /// platform made no transfer queue or command buffer for (`why`): none is made, and the cache
+    /// holds its older generation, or its shapes owe their fill still, as where the platform
+    /// refused a command of the fill. Counted under [`COPY_REFUSED`], and the command buffer
+    /// whose begin asked it fails with Metal's `MTLCommandBufferErrorInternal`, where it went
+    /// on before over the cache's older bytes, or its shapes' (the module doc, "Refused
+    /// copies").
+    fn fill_not_made(&mut self, block: u64, what: &str, why: &str) {
+        self.failed = self.failed.max(Failure::Internal);
+        copy_refused(format_args!(
+            "the IOSurface block at {block:#x}: {what} ({why})"
+        ));
     }
 
     /// Fills the block at `block`'s shapes that owe a fill from its cache's buffer on the transfer
@@ -5546,14 +7229,18 @@ impl<P: Platform> SurfaceCaches<P> {
     /// `CacheSurface::clear_of`), clears their images instead, with the buffer's memory left
     /// unmade (the module doc of `shapes`, "Zeros"; [`shapes::fill_clears`]); a fill that owes
     /// another shape copies through the buffer, its memory made. The transfer event's value at
-    /// which it is done; `None` where it made none, as where nothing was left to fill.
+    /// which it is done; `None` where it made none, as where nothing was left to fill. A shape
+    /// whose fill the platform refused owes it still, and the command buffer whose begin asked
+    /// it fails (the module doc, "Refused copies").
     fn fill_shapes(&mut self, device: &P::Device, block: u64) -> RaiseResult<Option<u64>> {
         let asker = self.asker.take();
         self.touch_shapes(block);
-        if self.take_zeros(block) {
+        if self.take_zeros(block) || !self.by_block.contains_key(&block) {
             return Ok(None);
         }
+        const WHAT: &str = "a fill of its cache's shapes";
         if !self.make_transfer(device)? {
+            self.fill_not_made(block, WHAT, "no transfer queue");
             return Ok(None);
         }
         let signal =
@@ -5576,16 +7263,14 @@ impl<P: Platform> SurfaceCaches<P> {
             && (cache.shapes.iter())
                 .filter(|s| s.owed)
                 .all(|s| cache.surface.clear_of(&s.key).is_some());
-        let Some(cb) = (transfer.queue.command_buffer(ON)?).filter(|_| {
-            if straight || clearing {
-                return true;
-            }
-            let made = cache.copy_through(MemoryFor::FillShapes);
-            self.memory_refused |= !made;
-            made
-        }) else {
+        let Some(cb) = transfer.queue.command_buffer(ON)? else {
+            self.fill_not_made(block, WHAT, "no command buffer");
             return Ok(None);
         };
+        if !straight && !clearing && !cache.copy_through(MemoryFor::FillShapes) {
+            self.failed = Failure::OutOfMemory;
+            return Ok(None);
+        }
         wait_before::<P>(&cb, signal.as_ref())?;
         wait_for_users::<P>(&cb, &self.ends, cache)?;
         note_fill_waits(cache, asker, &self.held, &mut self.counts);
@@ -5595,34 +7280,48 @@ impl<P: Platform> SurfaceCaches<P> {
         let mut reserve = self.reserved.remove(&block).unwrap_or_default();
         reserve.extend(self.left_over.remove(&block).unwrap_or_default());
         let owed: &dyn Fn(&shapes::Shape<P::Texture>) -> bool = &|s| s.owed;
-        let mut filled = || -> RaiseResult<Vec<u64>> {
+        let mut filled = || -> RaiseResult<(Vec<u64>, Encoded)> {
             if clearing {
                 let (surface, counts) = (&cache.surface, &mut self.counts.shapes);
                 let pass_of = |s: &shapes::Shape<P::Texture>| Ok(surface.clear_of(&s.key));
-                shapes::fill_clears::<P>(pass_of, &cb, &mut cache.shapes, owed, counts)?;
-                return Ok(Vec::new());
+                let cleared =
+                    shapes::fill_clears::<P>(pass_of, &cb, &mut cache.shapes, owed, counts)?;
+                return Ok((Vec::new(), cleared));
             }
             let staging = (timed, &self.spares, &mut reserve);
             if straight {
+                // An image in place over the pages holds them already (the module doc of
+                // [`shapes`], "In place").
+                cache.shapes.in_place_took_pages();
                 let way = (Way::In, block, Some(owed));
-                let staged = copy::<P>(device, &cb, cache, way, &mut self.counts, staging, None)?;
+                let (staged, copied) =
+                    copy::<P>(device, &cb, cache, way, &mut self.counts, staging, None)?;
                 if let Some(staged) = staged {
                     cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| staged.done()))?;
                 }
-                return Ok(Vec::new());
+                return Ok((Vec::new(), copied));
             }
-            // A buffer that lacks the pages takes them first, the dirty shapes' writes over them.
-            refill::<P>(device, &cb, cache, block, &mut self.counts, staging)?;
+            // A buffer that lacks the pages takes them first, the dirty shapes' writes over them,
+            // and the shapes owed take the buffer once it holds both: none from a buffer whose
+            // refill or write-back was refused (the module doc, "Refused copies").
+            let refilled = refill::<P>(device, &cb, cache, block, &mut self.counts, staging)?;
+            if !refilled.recorded() {
+                return Ok((Vec::new(), refilled));
+            }
             let (buffer, table) = (&cache.device, &mut cache.shapes);
-            let back = shapes::write_back::<P>(&cb, buffer, table, |s| s.dirty && !s.owed)?;
-            shapes::fill::<P>(&cb, buffer, table, owed, &mut self.counts.shapes)?;
-            Ok(back)
+            let (back, mut whole) =
+                shapes::write_back::<P>(&cb, buffer, table, |s| s.dirty && !s.owed)?;
+            if whole.recorded() {
+                let filled = shapes::fill::<P>(&cb, buffer, table, owed, &mut self.counts.shapes);
+                fold(&mut whole, filled?);
+            }
+            Ok((back, whole))
         };
         let filled = filled();
         if !reserve.is_empty() {
             self.left_over.insert(block, reserve);
         }
-        let back = filled?;
+        let (back, whole) = filled?;
         #[cfg(windows)]
         if planes {
             exported::planes_filled(&cache.surface);
@@ -5651,6 +7350,12 @@ impl<P: Platform> SurfaceCaches<P> {
             cache.wrote_shapes(&back);
             cache.shapes.written_back(&back, &mut self.counts.shapes);
         }
+        if !whole.recorded() {
+            self.failed = self.failed.max(Failure::Internal);
+            copy_refused(format_args!(
+                "the IOSurface block at {block:#x}: a fill of its shapes"
+            ));
+        }
         self.counts.shapes.fills_made += 1;
         Ok(Some(value))
     }
@@ -5674,11 +7379,17 @@ impl<P: Platform> SurfaceCaches<P> {
         self.fill_shapes(device, block).map(|_| ())
     }
 
-    /// Whether the block at `block`'s cache's buffer lacks the pages as a command names it, its
-    /// memory not made ([`Caches::memory_of`]): counted, for the make's zeros it reads
-    /// ([`shapes::LACKING_NAMED`]).
-    fn named_lacking(&mut self, block: u64) -> bool {
-        let lacking = self.lacks(block);
+    /// Whether the block at `block`'s cache's buffer lacks the pages as a command names it
+    /// ([`Caches::memory_of`]): where its memory is `made`, with no fill asked and not made to
+    /// bring them ([`Self::fill_deferred`]), which the command's buffer waits for on the GPU, and
+    /// no command buffer begun and not finished whose video ops name the buffer, which its begin
+    /// readied ([`Users::named`]): a write through a shape in place over the pages, by a buffer
+    /// of another queue finished since, left it lacking them, and those ops read it as the begin
+    /// left it, as they read one whose shape not in place such a write reached. Counted, for the
+    /// command dropped ([`shapes::LACKING_NAMED`]).
+    fn named_lacking(&mut self, block: u64, made: bool) -> bool {
+        let readied = (self.pending.get(&block)).is_some_and(|u| !u.named.is_empty());
+        let lacking = self.lacks(block) && !(made && (readied || self.fill_deferred(block)));
         self.counts.lacking_named += u64::from(lacking);
         lacking
     }
@@ -5764,7 +7475,7 @@ impl<P: Platform> SurfaceCaches<P> {
         let Some(cache) = self.by_block.get_mut(&block) else {
             return true;
         };
-        if cache.written
+        if cache.holds_write()
             || (cache.out.as_ref()).is_some_and(|out| out.landing.try_landed() != Some(true))
         {
             return false;
@@ -5788,13 +7499,15 @@ impl<P: Platform> SurfaceCaches<P> {
     /// command buffer that used it, where one that may write it was committed since its last copy,
     /// no device of the host wrote the pages since its last fill, and the CPU's generation `cpu`
     /// of the surface, as the copy is made, is not past the cache's ([`Self::behind_the_cpu`]);
-    /// `done` once the pages hold it, at once where nothing is to copy.
+    /// `answers` done once the pages hold it, at once where nothing is to copy, or failed where
+    /// the platform refused a command of the copy, its own or one in flight it waits for (the
+    /// module doc, "Refused copies").
     pub(crate) fn download(
         &mut self,
         device: &P::Device,
         block: u64,
         cpu: Option<u64>,
-        done: Box<dyn FnOnce() + Send>,
+        answers: CopyAnswers,
         trace: Option<&CopyTrace>,
     ) -> RaiseResult<()> {
         self.after_recovery(device);
@@ -5822,7 +7535,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if let Some(trace) = trace {
                 trace.behind(&landings);
             }
-            after_landings(landings, done);
+            after_landings(landings, answers);
             return Ok(());
         }
         // The CPU reads back a write that was the only one since the cache's last copy: the next
@@ -5839,14 +7552,15 @@ impl<P: Platform> SurfaceCaches<P> {
                  pages are not named; nothing is copied"
             );
         }
-        self.write_back(device, block, done, trace)
+        self.write_back(device, block, answers, trace)
     }
 
     /// The block at `block` went (its `BLOCK_RELEASE`, of `RGFX_BLOCK_RELEASE_*` `flags`): its
     /// cache goes once the pages hold what a buffer wrote of it, unless a device of the host wrote
     /// them since its last fill, or the CPU's generation `cpu` of the surface, as the copy is
-    /// made, is past the cache's ([`Self::behind_the_cpu`]); `done` then, at once where nothing is
-    /// to copy. A release whose surface had no client left (`RGFX_BLOCK_RELEASE_NO_CLIENT`) copies
+    /// made, is past the cache's ([`Self::behind_the_cpu`]); `answers` done then, at once where
+    /// nothing is to copy, or failed where the platform refused a command of the copy (the
+    /// module doc, "Refused copies"). A release whose surface had no client left (`RGFX_BLOCK_RELEASE_NO_CLIENT`) copies
     /// too: a surface with no client can still be looked up again, from a mach port or an XPC
     /// object that holds it (how one process hands a surface it drew to another), and the process
     /// that looks it up then reads the pages. One whose surface nothing but the kext held
@@ -5863,7 +7577,7 @@ impl<P: Platform> SurfaceCaches<P> {
         flags: u32,
         cpu: Option<u64>,
         clients: Option<u32>,
-        done: Box<dyn FnOnce() + Send>,
+        answers: CopyAnswers,
         trace: Option<&CopyTrace>,
     ) -> RaiseResult<Option<SurfaceCache<P>>> {
         self.after_recovery(device);
@@ -5892,7 +7606,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if let Some(trace) = trace {
                 trace.behind(&landings);
             }
-            after_landings(landings, done);
+            after_landings(landings, answers);
         } else {
             if flags & RGFX_BLOCK_RELEASE_NO_CLIENT != 0 {
                 self.counts.unread += 1;
@@ -5900,7 +7614,7 @@ impl<P: Platform> SurfaceCaches<P> {
             if flagged {
                 self.counts.retaken += 1;
             }
-            self.write_back(device, block, done, trace)?;
+            self.write_back(device, block, answers, trace)?;
             self.release_copy = self.out_copy(block);
         }
         let gone = self.by_block.remove(&block);
@@ -6108,7 +7822,7 @@ impl<P: Platform> SurfaceCaches<P> {
         };
         !unheld
             && cache.pages.is_some()
-            && (cache.written || self.pending(block, true) > 0 || self.deferring(block))
+            && (cache.holds_write() || self.pending(block, true) > 0 || self.deferring(block))
     }
 
     /// Notes a copy into the pages of host addresses `runs` asked and not yet landed, letting go of
@@ -6134,12 +7848,14 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Whether the block's cache holds a command buffer's write the pages do not: one was
     /// committed since its last copy, and no device of the host wrote the pages since its last
-    /// fill. Where one did, its write is the newer, and the cache's is dropped.
+    /// fill. Where one did, its write is the newer, and the cache's is dropped. A last copy
+    /// that landed short is taken back first ([`SurfaceCache::take_refused_out`]).
     fn written_since_host(&mut self, block: u64) -> bool {
         let host = self.watched.writes(block);
         let Some(cache) = self.by_block.get_mut(&block) else {
             return false;
         };
+        cache.take_refused_out();
         if cache.written && host > cache.host_read {
             cache.written = false;
             self.counts.host_writes += 1;
@@ -6174,61 +7890,101 @@ impl<P: Platform> SurfaceCaches<P> {
     }
 
     /// Copies the cache of the block at `block` into the surface's pages on the transfer queue,
-    /// after every command buffer that used it; `done` once the copy has finished. Where no copy
-    /// can be made `done` is given at once. The copy signals the transfer event, which a use that
-    /// writes the cache waits for on the GPU while it is in flight, and lands for the downloads and
-    /// releases that copy nothing behind it ([`SurfaceCache::out`]), and for the `SURFACE_PAGES`
-    /// of a block over the same pages ([`Self::copies_into`]).
+    /// after every command buffer that used it; `answers` done once the copy has finished, at
+    /// once where the block has no cache or no pages to copy into. Where the platform refuses a
+    /// command of the copy, its encoder, or a later round of a copy that circulates its pieces,
+    /// failed once the copy's command buffers have finished: the copy lands short, the cache
+    /// stays written, and its shapes whose write-back was refused stay dirty (the module doc,
+    /// "Refused copies"). Where it makes no transfer queue or command buffer for the copy, or
+    /// refuses the cache's buffer its memory, no copy is made ([`Self::not_copied_out`]). The
+    /// copy signals the transfer event, which a use that writes the cache waits for on the GPU
+    /// while it is in flight, and lands for the downloads and releases that copy nothing behind
+    /// it ([`SurfaceCache::out`]), and for the `SURFACE_PAGES` of a block over the same pages
+    /// ([`Self::copies_into`]).
     fn write_back(
         &mut self,
         device: &P::Device,
         block: u64,
-        done: Box<dyn FnOnce() + Send>,
+        answers: CopyAnswers,
         trace: Option<&CopyTrace>,
     ) -> RaiseResult<()> {
         // A deferred block whose pages are not named has nowhere to copy to.
-        if self.unattached(block).is_some() || !self.make_transfer(device)? {
-            done();
+        if self.unattached(block).is_some() {
+            answers.done();
+            return Ok(());
+        }
+        if !self.make_transfer(device)? {
+            self.not_copied_out(block, answers, "no transfer queue");
             return Ok(());
         }
         let signal =
             (self.signal_with.as_ref()).map(|(event, number)| (event.clone_ref(), *number));
         let (Some(transfer), Some(cache)) = (self.transfer.as_mut(), self.by_block.get_mut(&block))
         else {
-            done();
+            answers.done();
             return Ok(());
         };
+        if cache.pages.is_none() {
+            answers.done();
+            return Ok(());
+        }
         // The buffer's memory first, as for every copy through it ("Deferred memory"); none for
-        // a copy that moves none of its bytes, which reads nothing of the buffer.
+        // a copy that moves none of its bytes, which reads nothing of the buffer, nor for one
+        // that goes straight from the dirty shapes into the pages ("Straight downloads").
         let moves_none = cache.moves_none_out();
-        let Some(cb) = (transfer.queue.command_buffer(ON)?).filter(|_| {
-            cache.pages.is_some() && (moves_none || cache.copy_through(MemoryFor::WriteBack))
-        }) else {
-            done();
+        let straight =
+            self.straight && !moves_none && cache.straight_out(self.spares.piece).is_some();
+        let Some(cb) = transfer.queue.command_buffer(ON)? else {
+            self.not_copied_out(block, answers, "no command buffer");
             return Ok(());
         };
+        if !moves_none && !straight && !cache.copy_through(MemoryFor::WriteBack) {
+            self.not_copied_out(block, answers, "its buffer's memory refused");
+            return Ok(());
+        }
         wait_before::<P>(&cb, signal.as_ref())?;
         let users = wait_for_users::<P>(&cb, &self.ends, cache)?;
         let timed = self.staged.as_ref();
         let mut reserve = self.reserved.remove(&block).unwrap_or_default();
         reserve.extend(self.left_over.remove(&block).unwrap_or_default());
         // A buffer that lacks the pages takes them first ("Straight fills"), so the copy moves
-        // the pages' own bytes beside the shapes' writes; not for a copy that moves none.
+        // the pages' own bytes beside the shapes' writes; not for a copy that moves none or goes
+        // straight, which reads nothing of the buffer.
         let staging = (timed, &self.spares, &mut reserve);
-        let refilled = if moves_none {
-            Ok(())
+        let refilled = if moves_none || straight {
+            Ok(Encoded::RECORDED)
         } else {
             refill::<P>(device, &cb, cache, block, &mut self.counts, staging)
         };
-        if let Err(raise) = refilled {
-            if !reserve.is_empty() {
-                self.left_over.insert(block, reserve);
+        let refilled = match refilled {
+            Ok(refilled) => refilled,
+            Err(raise) => {
+                if !reserve.is_empty() {
+                    self.left_over.insert(block, reserve);
+                }
+                return Err(raise);
             }
-            return Err(raise);
-        }
-        // The dirty shapes go into the buffer first, which takes them on to the pages (rule 3).
-        let back = shapes::write_back::<P>(&cb, &cache.device, &cache.shapes, |s| s.dirty);
-        let back = match back {
+        };
+        // The dirty shapes go into the buffer first, which takes them on to the pages (rule 3):
+        // none into a buffer whose refill was refused, which would land over them as it is made
+        // again, and no copy out of a buffer that lacks the pages or a shape's write (the module
+        // doc, "Refused copies"). A straight copy takes them into the pages itself.
+        let back = match (refilled.recorded(), straight) {
+            (true, false) => {
+                shapes::write_back::<P>(&cb, &cache.device, &cache.shapes, |s| s.dirty)
+            }
+            (true, true) => Ok((Vec::new(), Encoded::RECORDED)),
+            (false, _) => Ok((Vec::new(), Encoded::REFUSED)),
+        };
+        let dirty: &dyn Fn(&shapes::Shape<P::Texture>) -> bool = &|s| s.dirty;
+        let downloaded: Vec<u64> = match straight {
+            true => (cache.shapes.iter())
+                .filter(|s| s.dirty)
+                .map(|s| s.id())
+                .collect(),
+            false => Vec::new(),
+        };
+        let (back, mut whole) = match back {
             Ok(back) => back,
             Err(raise) => {
                 if !reserve.is_empty() {
@@ -6238,19 +7994,24 @@ impl<P: Platform> SurfaceCaches<P> {
             }
         };
         cache.wrote_shapes(&back);
-        let staged = copy::<P>(
-            device,
-            &cb,
-            cache,
-            (Way::Out, block, None),
-            &mut self.counts,
-            (timed, &self.spares, &mut reserve),
-            (transfer.rounds.as_ref()).map(|rounds| (&transfer.queue, rounds)),
-        );
+        let staged = match whole.recorded() {
+            true => copy::<P>(
+                device,
+                &cb,
+                cache,
+                (Way::Out, block, straight.then_some(dirty)),
+                &mut self.counts,
+                (timed, &self.spares, &mut reserve),
+                (transfer.rounds.as_ref()).map(|rounds| (&transfer.queue, rounds)),
+            ),
+            false => Ok((None, Encoded::REFUSED)),
+        };
         if !reserve.is_empty() {
             self.left_over.insert(block, reserve);
         }
-        let mut staged = staged?;
+        let (mut staged, copied) = staged?;
+        fold(&mut whole, copied);
+        let whole = whole.recorded();
         // A copy that circulates its pieces commits its second round after `cb`, and each later
         // one as the host has moved the round before it in its piece out ([`Rounds`]); the last
         // signals the deferred copy's number, and the copy's own event stands for a value of
@@ -6290,10 +8051,13 @@ impl<P: Platform> SurfaceCaches<P> {
             // piece is committed then; the last round's lands the copy, its GPU times and the
             // CPU's time those of the last round ([`Circulation`]).
             (Some(staged), Some(second)) => {
-                let end: CopyEnd = Box::new(move |gpu_times, took| {
+                let end: CopyEnd = Box::new(move |gpu_times, took, all| {
                     drop(held);
+                    if !all {
+                        lands.refuse();
+                    }
                     lands.land_timed(gpu_times, took);
-                    done();
+                    answers.landed(all);
                 });
                 let circulation = Arc::new(Circulation {
                     block,
@@ -6324,8 +8088,11 @@ impl<P: Platform> SurfaceCaches<P> {
                                 .map_or(std::time::Duration::ZERO, |(now, at)| {
                                     now().saturating_duration_since(at)
                                 });
+                            if !whole {
+                                lands.refuse();
+                            }
                             lands.land_timed(gpu_times, took);
-                            done();
+                            answers.landed(whole);
                         };
                         lands_out.submit_waitless(block, Box::new(lands_now));
                     }),
@@ -6338,8 +8105,11 @@ impl<P: Platform> SurfaceCaches<P> {
                     ON,
                     Box::new(move |info: CompletedInfo| {
                         CopyGpu::add(&gpu.out, info.gpu_times_ns);
+                        if !whole {
+                            lands.refuse();
+                        }
                         lands.land_timed(info.gpu_times_ns, std::time::Duration::ZERO);
-                        done();
+                        answers.landed(whole);
                     }),
                 )?;
                 cb.add_completed_handler(ON, Box::new(move |_: CompletedInfo| drop(held)))?;
@@ -6355,16 +8125,27 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         let length = cache.moved(Way::Out);
         if let Some(cache) = self.by_block.get_mut(&block) {
-            cache.written = false;
             cache.users.clear();
             cache.shapes.written_back(&back, &mut self.counts.shapes);
-            // A home over the pages takes the cache's texels with them.
-            if let Some(home) = cache.wide.as_mut().filter(|home| home.pages) {
-                home.stale = false;
+            // A copy refused leaves the cache written, for the next download or release to copy
+            // again (the module doc, "Refused copies").
+            if whole {
+                cache.written = false;
+                cache
+                    .shapes
+                    .downloaded(&downloaded, &mut self.counts.shapes);
+                // Its shapes in place are the pages, which hold every byte the buffer holds now:
+                // they owe no fill (the module doc of [`shapes`], "In place").
+                cache.shapes.in_place_took_pages();
+                // A home over the pages takes the cache's texels with them.
+                if let Some(home) = cache.wide.as_mut().filter(|home| home.pages) {
+                    home.stale = false;
+                }
+                cache.read_back.writes = 0;
             }
             // This copy is the cache's last: an early copy before it is waited for on the GPU.
-            cache.read_back.writes = 0;
             cache.read_back.copy = None;
+            cache.read_back.copies.clear();
             cache.out = Some(OutCopy {
                 value,
                 landing: Arc::clone(&landing),
@@ -6373,9 +8154,162 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         let runs = (self.watched.0.lock().get(&block)).map_or_else(Vec::new, |p| p.runs.clone());
         self.note_into(runs, &landing);
+        if !whole {
+            copy_refused(format_args!(
+                "the IOSurface block at {block:#x}: a copy of its cache into its pages"
+            ));
+            return Ok(());
+        }
         self.counts.downloads += 1;
         self.counts.downloaded_bytes += length;
         Ok(())
+    }
+
+    /// `synchronizeResource:` or `synchronizeTexture:slice:level:` of a texture over the block at
+    /// `block`'s surface, an op of the guest's blit encoder `blit` (the module doc, "Synchronized
+    /// surfaces"): the cache's write the pages lack is copied into them there, in `blit`, after
+    /// the guest's work before the op and before its work after it. The shapes holding a write
+    /// (dirty, or `written` by the command buffer's walk so far) go into the buffer first, which
+    /// takes the pages first where it lacks them ([`refill`]); then the buffer goes into the pages
+    /// by the copy a download makes: through their view, by their runs, or through staging pieces
+    /// whose bytes the CPU moves into the pages once the command buffer completes, before its
+    /// completion is posted (the stagings answered, [`SyncLanding`]). The cache's record of what
+    /// it may hold that the pages lack is kept as it was, so the next download copies all of it
+    /// again. Nothing where the block's pages are not named, it has no cache, or the pages hold all
+    /// the cache holds. With the staging, how the command buffer fails ([`Failure`]): with Metal's
+    /// out-of-memory error where the platform refused the buffer its memory, with its internal
+    /// error where it refused a command, counted under [`COPY_REFUSED`] (the module doc, "Refused
+    /// copies").
+    fn synchronize(
+        &mut self,
+        device: &P::Device,
+        blit: &P::BlitEncoder,
+        block: u64,
+        written: &[u64],
+    ) -> RaiseResult<(Failure, Vec<Staging<P>>)> {
+        if self.unattached(block).is_some() {
+            return Ok((Failure::None, Vec::new()));
+        }
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return Ok((Failure::None, Vec::new()));
+        };
+        let pick = |s: &shapes::Shape<P::Texture>| s.dirty || written.contains(&s.id());
+        let shaped = cache.shapes.iter().any(pick);
+        let holds = shaped || (cache.holds_write() && !cache.pages_hold_all());
+        if cache.pages.is_none() || !holds {
+            return Ok((Failure::None, Vec::new()));
+        }
+        if !cache.copy_through(MemoryFor::WriteBack) {
+            copy_refused(format_args!(
+                "the IOSurface block at {block:#x}: a synchronize's copy of its device cache into \
+                 its pages, whose buffer's memory the platform refused"
+            ));
+            return Ok((Failure::OutOfMemory, Vec::new()));
+        }
+        let timed = self.staged.as_ref();
+        let mut reserve = self.reserved.remove(&block).unwrap_or_default();
+        reserve.extend(self.left_over.remove(&block).unwrap_or_default());
+        let mut stagings = Vec::new();
+        let mut whole = Encoded::RECORDED;
+        // The buffer takes the pages first where it lacks them, so the copy moves the pages' own
+        // bytes beside the shapes' writes ("Straight fills").
+        let mut copied = Ok(());
+        if cache.lacks {
+            // A fill leaves the record whole where it copies nothing, as [`copy`]'s does.
+            cache.changed = Changed::All;
+            let ways = (Way::In, block, None);
+            let staging = (timed, &self.spares, &mut reserve);
+            match copy_on::<P>(
+                device,
+                blit,
+                cache,
+                ways,
+                &mut self.counts,
+                staging,
+                (None, false),
+            ) {
+                Ok((staged, refilled)) => {
+                    stagings.extend(staged);
+                    fold(&mut whole, refilled);
+                    if !cache.lacks {
+                        self.counts.buffer_refills += 1;
+                        self.counts.buffer_refilled_bytes += cache.moved(Way::In);
+                    }
+                }
+                Err(raise) => copied = Err(raise),
+            }
+        }
+        // The shapes' writes into the buffer, which takes them on to the pages (rule 3); none
+        // into a buffer whose refill was refused, nor a copy out of one that lacks the pages.
+        if copied.is_ok() && whole.recorded() {
+            match shapes::write_back_on::<P>(blit, &cache.device, &cache.shapes, pick) {
+                Ok((back, wrote)) => {
+                    fold(&mut whole, wrote);
+                    cache.wrote_shapes(&back);
+                }
+                Err(raise) => copied = Err(raise),
+            }
+        }
+        if copied.is_ok() && whole.recorded() {
+            let changed = cache.changed.clone();
+            let ways = (Way::Out, block, None);
+            let staging = (timed, &self.spares, &mut reserve);
+            match copy_on::<P>(
+                device,
+                blit,
+                cache,
+                ways,
+                &mut self.counts,
+                staging,
+                (None, false),
+            ) {
+                Ok((staged, out)) => {
+                    stagings.extend(staged);
+                    fold(&mut whole, out);
+                }
+                Err(raise) => copied = Err(raise),
+            }
+            cache.changed = changed;
+        }
+        if !reserve.is_empty() {
+            self.left_over.insert(block, reserve);
+        }
+        copied?;
+        self.counts.synchronized += 1;
+        if whole.recorded() {
+            return Ok((Failure::None, stagings));
+        }
+        copy_refused(format_args!(
+            "the IOSurface block at {block:#x}: a synchronize's copy of its device cache into its \
+             pages"
+        ));
+        Ok((Failure::Internal, stagings))
+    }
+
+    /// A copy of the block at `block`'s cache into its pages that the platform made no transfer
+    /// queue or command buffer for, or whose cache's buffer it refused its memory (`why`): none
+    /// is made. Where the pages hold all the cache holds all the same
+    /// ([`SurfaceCache::pages_hold_all`]), `answers` done once the copies into them in flight
+    /// land, as for a cache nothing wrote; else failed (`RGFX_STATUS_REFUSED` for a
+    /// `SURFACE_DOWNLOAD`), counted under [`COPY_REFUSED`], the cache left written for the next
+    /// download or release to copy (the module doc, "Refused copies"). Where it answered done
+    /// before, the pages lacked the cache's writes.
+    fn not_copied_out(&self, block: u64, answers: CopyAnswers, why: &str) {
+        let Some(cache) = self.by_block.get(&block) else {
+            answers.done();
+            return;
+        };
+        if cache.pages_hold_all() {
+            let early = (cache.read_back.copy.as_ref()).map(|copy| Arc::clone(&copy.landing));
+            let landings: Vec<Arc<Landing>> =
+                early.into_iter().chain(self.out_copy(block)).collect();
+            after_landings(landings, answers);
+            return;
+        }
+        copy_refused(format_args!(
+            "the IOSurface block at {block:#x}: a copy of its cache into its pages ({why})"
+        ));
+        answers.failed(copy_refused_raise());
     }
 
     /// Makes the transfer queue where the first command queue's make did not
@@ -6391,7 +8325,7 @@ impl<P: Platform> SurfaceCaches<P> {
     /// ([`Self::sweep_gone`]), so no copy waits for it any more. One a cache still names stays,
     /// for that cache's next copy, which waits for the queue's last buffer that used it, and goes
     /// at a later sweep once the cache's copy, or its release, names it no more.
-    fn queue_ended(&mut self, queue: u64) -> Vec<P::Event> {
+    fn queue_ended(&mut self, queue: u64) -> Vec<P::SharedEvent> {
         if self.ends.contains_key(&queue) {
             self.gone.insert(queue);
         }
@@ -6400,10 +8334,12 @@ impl<P: Platform> SurfaceCaches<P> {
 
     /// Whether a cache names queue `queue`: a command buffer of it used the cache since the
     /// cache's last copy, or since a deferred copy of it was asked, which the next copy waits
-    /// for, or the cache's early copy ran on it.
+    /// for, or the cache's early copy ran on it, or the cache keeps a mark of its buffers' ends
+    /// for the CPU's waits ([`SurfaceCache::ended`]).
     fn names_queue(&self, queue: u64) -> bool {
         let used = (self.by_block.values()).any(|cache| {
             cache.users.contains_key(&queue)
+                || cache.ended.contains_key(&queue)
                 || (cache.read_back.copy.as_ref()).is_some_and(|copy| copy.queue == queue)
         });
         used || (self.deferred.values().flatten()).any(|d| d.since.users.contains_key(&queue))
@@ -6414,9 +8350,24 @@ impl<P: Platform> SurfaceCaches<P> {
     /// waits for them, or its release, so each gone queue's event is looked at again at each
     /// queue's make and end. Kept until the device's reset, they piled up one a queue that ever
     /// used a cache, as processes came and went.
-    fn sweep_gone(&mut self) -> Vec<P::Event> {
+    fn sweep_gone(&mut self) -> Vec<P::SharedEvent> {
         if self.gone.is_empty() {
             return Vec::new();
+        }
+        // A gone queue's marks its end event has reached name it no more.
+        let reached: Vec<(u64, u64)> = (self.gone.iter())
+            .filter_map(|&queue| Some((queue, self.ends.get(&queue)?.0.signaled_value())))
+            .collect();
+        for cache in self.by_block.values_mut() {
+            for &(queue, value) in &reached {
+                if cache
+                    .ended
+                    .get(&queue)
+                    .is_some_and(|marks| marks.last() <= value)
+                {
+                    cache.ended.remove(&queue);
+                }
+            }
         }
         let unnamed: Vec<u64> = (self.gone.iter().copied())
             .filter(|&queue| !self.names_queue(queue))
@@ -6467,6 +8418,17 @@ impl<P: Platform> SurfaceCaches<P> {
                  was refused: {refusal}"
             );
         }
+    }
+
+    /// The block at `block`'s cache's marks for the CPU's waits ([`SurfaceCache::ended`]), by
+    /// queue, in the queues' order (for the tests).
+    #[cfg(test)]
+    pub(crate) fn end_marks(&self, block: u64) -> Vec<(u64, EndMarks)> {
+        let mut marks: Vec<(u64, EndMarks)> = (self.by_block.get(&block))
+            .map(|cache| cache.ended.iter().map(|(&q, m)| (q, m.latest())).collect())
+            .unwrap_or_default();
+        marks.sort_unstable_by_key(|&(queue, _)| queue);
+        marks
     }
 
     /// How many blocks have a cache (for the tests).
@@ -6532,6 +8494,9 @@ impl Owed {
 struct Unlocked {
     /// Some cache owes its first fill ([`SurfaceCaches::owed`]).
     owed: AtomicBool,
+    /// The uses of caches counted so far ([`SurfaceCaches::next_user`]): a begin that counts
+    /// none takes it as its [`Begin::counted`].
+    counted: AtomicU64,
     /// The device's recoveries the caches were last looked at for.
     recoveries: AtomicU64,
 }
@@ -6613,6 +8578,9 @@ pub(crate) struct Caches<P: Platform> {
     shape_maker: OnceLock<ShapeMaker<P>>,
     /// The shape maker places images ([`Self::set_shapes`], [`shapes`]'s "Placed images").
     shapes_placed: AtomicBool,
+    /// What makes a shape's image in place over its surface's pages, where the platform makes
+    /// one ([`Self::set_in_place`], [`shapes`]' "In place").
+    in_place_maker: OnceLock<InPlaceMaker<P>>,
     /// The age rule's timer, where it runs ([`Self::start_age_timer`]), stopped as the caches go.
     age_timer: OnceLock<AgeStop>,
     /// Every cache's copies are staged ([`Self::set_staged`]).
@@ -6621,6 +8589,64 @@ pub(crate) struct Caches<P: Platform> {
     #[cfg(windows)]
     drawn_spares: OnceLock<exported::DrawnSpares<P>>,
 }
+
+/// The counts' code of a shape not made in place over its pages for `why`
+/// ([`shapes::IN_PLACE_REFUSED`]), and whether the why is met for the first time
+/// ([`why_code`]).
+fn in_place_refused_code(why: &str) -> (&'static str, bool) {
+    why_code(shapes::IN_PLACE_REFUSED, why)
+}
+
+/// A descriptor whose refusal in place is kept ([`SurfaceCaches::keep_refusal`]): the image's
+/// pixel format, usage, width and height, and the kind of memory of the buffer it was refused
+/// over, by which rt's causes that hold for every buffer of a kind come (its
+/// `Buffer::texture_copy_cause`).
+type KnownKind = (u64, u64, u64, u64, &'static str);
+
+/// [`KnownKind`] of `desc` over memory of the `memory` kind.
+fn known_kind(desc: &TextureDesc, memory: &'static str) -> KnownKind {
+    (
+        desc.pixel_format,
+        desc.usage,
+        desc.width,
+        desc.height,
+        memory,
+    )
+}
+
+/// The counts' code `<prefix>-<why>`, made once a code and kept for the process (the counts keep
+/// codes as `&'static str`), and whether it is met for the first time: its line is logged the
+/// first time alone, the rest counted (docs/conventions.md). The whys are bounded: the caches'
+/// own and the platform's.
+fn why_code(prefix: &'static str, why: &str) -> (&'static str, bool) {
+    static CODES: Mutex<Vec<(&'static str, String, &'static str)>> = Mutex::new(Vec::new());
+    let mut codes = CODES.lock();
+    if let Some(&(_, _, code)) = (codes.iter()).find(|(p, w, _)| *p == prefix && w == why) {
+        return (code, false);
+    }
+    let code = format!("{prefix}-{why}");
+    let code: &'static str = Box::leak(code.into_boxed_str());
+    codes.push((prefix, why.to_owned(), code));
+    (code, true)
+}
+
+/// Whether a move in place refused for `why`, of an image of `kind` (its pixel format, width,
+/// height and usage), is the first of its kind for the process: each kind is logged once, of
+/// the first [`MOVE_KINDS_LOGGED`] kinds (docs/conventions.md).
+fn first_move_kind(why: &'static str, kind: (u64, u64, u64, u64)) -> bool {
+    /// A refused move's why, and its image's pixel format, width, height and usage.
+    type MoveKind = (&'static str, (u64, u64, u64, u64));
+    static KINDS: Mutex<Vec<MoveKind>> = Mutex::new(Vec::new());
+    let mut kinds = KINDS.lock();
+    if kinds.len() >= MOVE_KINDS_LOGGED || kinds.contains(&(why, kind)) {
+        return false;
+    }
+    kinds.push((why, kind));
+    true
+}
+
+/// The kinds of refused move in place whose first is logged ([`first_move_kind`]).
+const MOVE_KINDS_LOGGED: usize = 64;
 
 /// Lets go of `gone`, shapes' images of the block at `block` that went, with no lock held, a
 /// refusal logged.
@@ -6637,6 +8663,66 @@ fn let_go_of_shapes<T: Send + 'static>(block: u64, gone: Vec<T>) {
     }
 }
 
+/// The promotions the block at `block`'s cache owes, at a begin that uses it, before its use is
+/// counted ([`shapes`]' "Promotion"): where only committed users not ended keep the cache from
+/// idle, and no begin waited for one of these promotions before, the first is waited for on the
+/// CPU, with the lock let go of, at most [`shapes::PROMOTION_WAIT`], counted with its time; then
+/// each is made where the cache is idle ([`SurfaceCaches::promote_ready`]). First the plain
+/// images promoted before that no texture made over them before their promotion references any
+/// more go ([`SurfaceCaches::let_go_of_held`]): those images, for the caller to let go of with
+/// the lock let go of.
+fn promote_at_begin<P: Platform>(
+    state: &mut Locked<'_, P>,
+    device: &P::Device,
+    block: u64,
+) -> Vec<P::Texture> {
+    let gone = state.let_go_of_held(block);
+    if !state.promotion_owed(block) {
+        return gone;
+    }
+    // A plane's promotion is waited for once in the cache's life: a begin past that wait makes
+    // it only where it finds the cache idle.
+    let unwaited: Vec<ShapeKey> = match state.by_block.get(&block) {
+        Some(cache) => (cache.promote.iter())
+            .map(|&(key, _)| key)
+            .filter(|key| !cache.waited.contains(key))
+            .collect(),
+        None => Vec::new(),
+    };
+    if !unwaited.is_empty()
+        && let Err(Some((event, value))) = state.promotion_idle(block)
+    {
+        if let Some(cache) = state.by_block.get_mut(&block) {
+            for key in unwaited {
+                if cache.waited.len() == shapes::PROMOTED_KEPT {
+                    cache.waited.pop_front();
+                }
+                cache.waited.push_back(key);
+            }
+        }
+        let now = state.shape_now.clone();
+        let start = now.as_ref().map(|now| now());
+        let bound = u64::try_from(shapes::PROMOTION_WAIT.as_millis()).unwrap_or(u64::MAX);
+        let ended = state.unlocked(|| event.wait_until_signaled_value(value, bound));
+        let waited = match (now, start) {
+            (Some(now), Some(start)) => now().saturating_duration_since(start),
+            _ => std::time::Duration::ZERO,
+        };
+        let ns = u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX);
+        let counts = &mut state.counts.shapes;
+        counts.promotion_waits += 1;
+        counts.promotion_wait_ns += ns;
+        let rise = ns.saturating_sub(counts.promotion_wait_most_ns);
+        counts.promotion_wait_most_ns += rise;
+        counts.promotion_waits_over += u64::from(!ended);
+        reims_vgpu_vulkan::answer::count_kind(shapes::PROMOTION_WAITS);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_WAIT_NS, ns);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::PROMOTION_WAIT_NS_MOST, rise);
+    }
+    state.promote_ready(device, block);
+    gone
+}
+
 /// What makes a shape's image ([`shapes`]): a texture of the descriptor on the device, of the
 /// platform's own, at no resource index the guest names (`ApiPlatform::shape_image`), or, where
 /// asked (`true`), one placed in memory whose bytes are as they are
@@ -6647,6 +8733,31 @@ pub(crate) type ShapeMaker<P> = Arc<
         + Send
         + Sync,
 >;
+
+/// What makes a shape's image in place over its surface's pages ([`shapes`]' "In place";
+/// `ApiPlatform::shape_image_in_place`): a texture of the descriptor over the buffer, a buffer over
+/// the import of the pages, its texels from the byte and at the pitch given; refused with the
+/// platform's why.
+pub(crate) type InPlaceMaker<P> = Arc<
+    dyn Fn(
+            &<P as Platform>::Device,
+            &<P as Platform>::Buffer,
+            &TextureDesc,
+            u64,
+            u64,
+        ) -> Result<<P as Platform>::Texture, InPlaceRefused>
+        + Send
+        + Sync,
+>;
+
+/// What a texture that makes a new shape tells the shape's make in place over the pages
+/// ([`shapes`]' "In place"): the usage it declares, which the image takes, and its surface's CPU
+/// generation as its block's header holds it, `None` where the header is not at hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InPlaceAsk {
+    pub(crate) usage: u64,
+    pub(crate) generation: Option<u64>,
+}
 
 /// How a new cache's buffer is made ([`SurfaceCaches::maker`]): read under the caches' lock and
 /// used with it let go of, as a new block of the device's memory may take tens of milliseconds
@@ -6948,12 +9059,17 @@ pub(crate) struct Begin<P: Platform> {
     pub(crate) waits: bool,
     /// It follows a deferred copy of a cache ([`Uses`]'s `follows`).
     pub(crate) follows: bool,
-    /// A fill the begin made found the platform refused a cache's buffer its memory (the module
-    /// doc, "Deferred memory"): the command buffer fails with Metal's
-    /// `MTLCommandBufferErrorOutOfMemory`.
-    pub(crate) out_of_memory: bool,
+    /// How a fill or a copy the begin made fails the command buffer ([`Failure`]): the platform
+    /// refused a cache's buffer its memory (the module doc, "Deferred memory"), or a command of
+    /// it ("Refused copies").
+    pub(crate) failure: Failure,
     /// Its count among the users of the blocks it uses.
     pub(crate) uses: Option<Uses<P>>,
+    /// The uses of caches counted when its begin ended, its own among them
+    /// ([`SurfaceCaches::next_user`]): a copy of a cache asked from then on follows it, or
+    /// buffers begun after it, so its walk's waits on the CPU wait for none
+    /// ([`Caches::wait_filled`]).
+    pub(crate) counted: u64,
 }
 
 /// A command buffer's count among the users of the blocks it uses ([`Caches`]), until its finish
@@ -6972,6 +9088,8 @@ pub(crate) struct Uses<P: Platform> {
     /// The shapes its walk saw written, each by its block, held until its finish marks them
     /// dirty ([`SurfaceCaches::shapes_written`]): a shape held so stays past the bound.
     shapes: Vec<(u64, shapes::ShapeRef)>,
+    /// The shapes, by block and id, whose views its walk named ([`Self::saw_named`]).
+    named: Vec<(u64, u64)>,
     /// The blocks whose caches' buffers its walk named an object over ([`Self::saw_over_cache`]).
     over: Vec<u64>,
     /// Its work is video alone ([`Reach::video`]): its uses' writes are its decodes', into the
@@ -7014,6 +9132,13 @@ impl<P: Platform> Uses<P> {
     /// any byte of the cache's buffer ([`SurfaceCaches::over_written`]).
     pub(crate) fn saw_over_cache(&mut self, blocks: impl IntoIterator<Item = u64>) {
         self.over.extend(blocks);
+    }
+
+    /// The command buffer's walk named views of the shapes `named`, each by its block and id,
+    /// written or not: their access is the walk's to judge, and a write it did not see is not
+    /// taken as theirs ([`SurfaceCaches::unseen_writes`]).
+    pub(crate) fn saw_named(&mut self, named: impl IntoIterator<Item = (u64, u64)>) {
+        self.named.extend(named);
     }
 }
 
@@ -7239,6 +9364,7 @@ impl<P: Platform> Caches<P> {
             homes: AtomicBool::new(false),
             shape_maker: OnceLock::new(),
             shapes_placed: AtomicBool::new(false),
+            in_place_maker: OnceLock::new(),
             age_timer: OnceLock::new(),
             staged: AtomicBool::new(false),
             #[cfg(windows)]
@@ -7256,6 +9382,17 @@ impl<P: Platform> Caches<P> {
             let mut state = self.lock();
             state.shaped = true;
             state.shape_now = Some(now);
+        }
+    }
+
+    /// Makes each new shape's image in place over its surface's pages where it may, by `maker`,
+    /// from now on ([`shapes`]' "In place"), every import of the pages lying in the `memory` kind
+    /// where the platform names it before the import (`ApiPlatform::pages_memory_kind`), which
+    /// the refusals that hold for every buffer of that kind are kept by: set once, at the
+    /// device's make, after [`Self::set_shapes`] and before any cache; a second is ignored.
+    pub(crate) fn set_in_place(&self, maker: InPlaceMaker<P>, memory: Option<&'static str>) {
+        if self.in_place_maker.set(maker).is_ok() {
+            self.lock().pages_memory = memory;
         }
     }
 
@@ -7282,7 +9419,10 @@ impl<P: Platform> Caches<P> {
             let timer = Arc::clone(&timer);
             std::thread::Builder::new()
                 .name(SHAPE_AGE_THREAD.into())
-                .spawn(move || timer.run(&caches, &platform))
+                .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    timer.run(&caches, &platform)
+                })
         };
         if let Err(error) = spawned {
             log::warn!(
@@ -7331,6 +9471,25 @@ impl<P: Platform> Caches<P> {
         drop(was);
     }
 
+    /// Has every download and release copy through its cache's buffer from now on, none
+    /// straight from the dirty shapes into the pages (the module doc, "Straight downloads"): for
+    /// a test of the copy through the buffer, which the caches make wherever a straight one does
+    /// not go.
+    #[cfg(test)]
+    pub(crate) fn set_no_straight_downloads(&self) {
+        self.lock().straight = false;
+    }
+
+    /// The surface's bytes the host's CPU would move into the pages of the block at `block` if
+    /// a straight download were made now ([`SurfaceCache::straight_out`]); `None` where none
+    /// would be.
+    #[cfg(test)]
+    pub(crate) fn straight_spans(&self, block: u64) -> Option<Vec<Range<u64>>> {
+        let state = self.lock();
+        let piece = state.spares.piece;
+        Some(state.by_block.get(&block)?.straight_out(piece)?.cpu)
+    }
+
     /// Whether every cache's copies are staged ([`Self::set_staged`]).
     pub(crate) fn staged(&self) -> bool {
         self.staged.load(Ordering::Acquire)
@@ -7352,14 +9511,46 @@ impl<P: Platform> Caches<P> {
     /// where its fill would copy more than zeros ([`Self::fills_zeros`]); else it is the
     /// platform's own as before. `None` where the caches take the default form, the block has no
     /// cache, or the platform made no image (counted). What goes is let go of with no lock held,
-    /// a refusal logged.
+    /// a refusal logged. A storage shape beside a plain shape of its extent asks the plain one's
+    /// promotion ([`SurfaceCaches::ask_promotion`]).
     pub(crate) fn shape(
         &self,
         platform: &P,
         device: &P::Device,
         block: u64,
         key: ShapeKey,
-        desc: &TextureDesc,
+        (desc, ask): (&TextureDesc, InPlaceAsk),
+    ) -> Option<Held<P::Texture>> {
+        let held = self.shape_of(platform, device, block, key, (desc, ask))?;
+        let mut st = self.lock();
+        // What an image in place it may move to later takes ([`shapes`]' "In place").
+        if let Some(cache) = st.by_block.get_mut(&block) {
+            cache
+                .shapes
+                .asked(held.0.id(), ask.usage, desc.pixel_format);
+        }
+        if key.storage {
+            st.ask_promotion(device, block, key);
+        }
+        Some(held)
+    }
+
+    /// Whether a plain texture of the shape `key` over the block at `block`'s cache takes the
+    /// storage shape of its extent at its make, the cache having promoted a plain shape of it
+    /// ([`shapes`]' "Promotion"), counted where it does.
+    pub(crate) fn promoted_at_make(&self, block: u64, key: &ShapeKey) -> bool {
+        self.lock().promoted_at_make(block, key)
+    }
+
+    /// [`Self::shape`]'s shape, before the promotion it asks. One not made in place over its
+    /// pages keeps the why ([`shapes::ShapeTable::refused`]), which a later begin may see pass.
+    fn shape_of(
+        &self,
+        platform: &P,
+        device: &P::Device,
+        block: u64,
+        key: ShapeKey,
+        (desc, ask): (&TextureDesc, InPlaceAsk),
     ) -> Option<Held<P::Texture>> {
         let maker = self.shape_maker.get()?;
         match self.lock().find_shape(block, &key) {
@@ -7371,21 +9562,287 @@ impl<P: Platform> Caches<P> {
         if let Some(found) = self.plane_shape(platform, device, block, &key) {
             return Some(found);
         }
+        let refused = match self.in_place_shape(device, block, key, desc, ask) {
+            Some(Ok(found)) => return found,
+            Some(Err(why)) => Some(why),
+            None => None,
+        };
+        let note = |held: &Option<Held<P::Texture>>| {
+            if let (Some(why), Some((reference, _))) = (refused, held)
+                && let Some(cache) = self.lock().by_block.get_mut(&block)
+            {
+                cache.shapes.refused(reference.id(), why);
+            }
+        };
         if self.shapes_placed.load(Ordering::Acquire)
             && self.fills_at_once(block)
             && !self.fills_zeros(block)
             && let Some(image) = maker(device, desc, true)
             && let Some(placed) = self.placed_shape(device, block, key, image)
         {
+            note(&placed);
             return placed;
         }
         let Some(image) = maker(device, desc, false) else {
             self.lock().counts.shapes.images_refused += 1;
             return None;
         };
-        let (shape, gone) = self.lock().add_shape(block, key, image, true);
+        let (shape, gone) = self.lock().add_shape(block, key, image, (true, None));
         let_go_of_shapes(block, gone);
+        note(&shape);
         shape
+    }
+
+    /// The shape `key` of the block at `block`'s cache made in place over its pages where it may
+    /// ([`shapes`]' "In place"), its image of `desc` but of the usage the texture declares
+    /// (`ask`): the pages' import made first where the cache holds none, with the lock let go
+    /// of, as the image is ([`Self::make_in_place`]). `Ok` with the shape where it was made, or
+    /// the cache held it meanwhile, `Ok(None)` where the block lost its cache meanwhile, or holds
+    /// another one, of pages named since, which the image does not lie over; `Err`
+    /// with the why where it is not made in place, counted by why, for the caller to make it as
+    /// before, with no import where the platform refused its descriptor so before
+    /// ([`SurfaceCaches::known_refusal`]); `None` where no make in place is asked here.
+    fn in_place_shape(
+        &self,
+        device: &P::Device,
+        block: u64,
+        key: ShapeKey,
+        desc: &TextureDesc,
+        ask: InPlaceAsk,
+    ) -> Option<Result<Option<Held<P::Texture>>, &'static str>> {
+        let maker = self.in_place_maker.get()?;
+        let narrowed = TextureDesc {
+            usage: ask.usage,
+            ..*desc
+        };
+        let (source, pages) = {
+            let mut st = self.lock();
+            if let Some(why) = st.not_in_place(block, &key, ask.generation) {
+                st.refuse_in_place(block, why);
+                return Some(Err(why));
+            }
+            let cache = st.by_block.get(&block)?;
+            let (source, pages) = (cache.in_place.source()?, cache.in_place.unmade.clone());
+            if let Some(why) = st.known_refusal(&narrowed) {
+                st.refuse_in_place(block, why);
+                return Some(Err(why));
+            }
+            (source, pages)
+        };
+        let (image, import) =
+            match self.make_in_place(maker, device, block, source, &narrowed, &key) {
+                Ok(made) => made,
+                Err(why) => {
+                    self.lock().refuse_in_place(block, why);
+                    return Some(Err(why));
+                }
+            };
+        let mut st = self.lock();
+        // Looked at again: the cache may have changed with the lock let go of, or the block may
+        // hold another cache, of pages named since, which the image does not lie over.
+        let same_pages =
+            (st.by_block.get(&block)).is_some_and(|cache| match (&cache.in_place.unmade, &pages) {
+                (Some(now), Some(then)) => Arc::ptr_eq(now, then),
+                (now, then) => now.is_none() && then.is_none(),
+            });
+        let found = match same_pages {
+            true => st.find_shape(block, &key),
+            false => None,
+        };
+        match found {
+            None => {
+                st.let_go.push(import);
+                drop(st);
+                let_go_of_shapes(block, vec![image]);
+                return Some(Ok(None));
+            }
+            Some(Some(found)) => {
+                st.let_go.push(import);
+                drop(st);
+                let_go_of_shapes(block, vec![image]);
+                return Some(Ok(Some(found)));
+            }
+            Some(None) => {}
+        }
+        if let Some(why) = st.not_in_place(block, &key, ask.generation) {
+            st.refuse_in_place(block, why);
+            st.let_go.push(import);
+            drop(st);
+            let_go_of_shapes(block, vec![image]);
+            return Some(Err(why));
+        }
+        st.keep_import(block, import);
+        let (shape, gone) = st.add_shape(block, key, image, (false, Some(ask.usage)));
+        drop(st);
+        let_go_of_shapes(block, gone);
+        Some(Ok(shape))
+    }
+
+    /// An image of `desc` in place over the block at `block`'s pages at `key`'s place and pitch,
+    /// made with no lock held by `maker` ([`InPlaceMaker`]) over `source`, the cache's import of
+    /// the pages or what makes one ([`InPlace::source`]): the image and the import it lies over,
+    /// for the caller to keep ([`SurfaceCaches::keep_import`]) or let go of. The make is timed
+    /// and counted, refused or not ([`SurfaceCaches::count_in_place_make`]). `Err` with the why
+    /// where there is no import (`no-import`, logged) or the platform refused the image (its why),
+    /// the import then let go of, and the refusal kept where it holds for every buffer of its
+    /// kind of memory ([`SurfaceCaches::keep_refusal`]).
+    fn make_in_place(
+        &self,
+        maker: &InPlaceMaker<P>,
+        device: &P::Device,
+        block: u64,
+        source: Result<P::Buffer, Arc<Unmade<P>>>,
+        desc: &TextureDesc,
+        key: &ShapeKey,
+    ) -> Result<(P::Texture, P::Buffer), &'static str> {
+        let import = match source {
+            Ok(import) => import,
+            Err(unmade) => match unmade.make_import(device) {
+                Ok(Ok(import)) => import,
+                Ok(Err(why)) => {
+                    log::debug!(
+                        target: "reims_vgpu::graphics",
+                        "the IOSurface block at {block:#x}: no import of its pages for a shape in \
+                         place ({why:?})"
+                    );
+                    return Err("no-import");
+                }
+                Err(raise) => {
+                    log::warn!(
+                        target: "reims_vgpu::graphics", kind:% = raise;
+                        "the IOSurface block at {block:#x}: the platform raised at the import of \
+                         its pages for a shape in place ({raise:?})"
+                    );
+                    return Err("no-import");
+                }
+            },
+        };
+        let now = self.lock().shape_now.clone();
+        let start = now.as_ref().map(|now| now());
+        let made = maker(device, &import, desc, key.offset, key.bytes_per_row);
+        let ns = match (now, start) {
+            (Some(now), Some(start)) => now().saturating_duration_since(start).as_nanos(),
+            _ => 0,
+        };
+        let mut st = self.lock();
+        st.count_in_place_make(u64::try_from(ns).unwrap_or(u64::MAX));
+        match made {
+            Ok(image) => Ok((image, import)),
+            Err(refused) => {
+                st.keep_refusal(desc, refused);
+                st.let_go.push(import);
+                Err(refused.why)
+            }
+        }
+    }
+
+    /// Moves in place over their pages the shapes of the block `u` names that its cache made
+    /// before they could lie there, where they now may ([`shapes`]' "In place"), as a begin's
+    /// promotions are made, before it counts its uses: each move's image made with the lock let
+    /// go of ([`Self::make_in_place`]), and the move made once it is taken again where nothing
+    /// changed meanwhile ([`SurfaceCaches::move_in_place`]). One the platform refuses leaves the
+    /// shape on its own image for good, counted by why ([`SurfaceCaches::refuse_move`]), as does
+    /// one whose image Metal would not view as each texture over the shape, as `retarget`, with
+    /// nothing asked of the platform ([`SurfaceCaches::views_taken`]). None
+    /// while the process records (`reims_vgpu_vulkan::recorder`), whose stream holds no retarget;
+    /// at most [`shapes::MOVES_A_BEGIN`] a block a begin.
+    fn move_in_place(&self, state: &mut Locked<'_, P>, device: &P::Device, u: &RgfxOpSurfaceUse) {
+        let Some(maker) = self.in_place_maker.get() else {
+            return;
+        };
+        if reims_vgpu_vulkan::recorder::on() {
+            return;
+        }
+        let block = u.block_offset;
+        for _ in 0..shapes::MOVES_A_BEGIN {
+            let Some(moving) = state.movable(block, u.cpu_gen) else {
+                return;
+            };
+            let desc = TextureDesc {
+                usage: moving.usage,
+                ..super::surface_shapes::shape_image_desc(moving.from.pixel_format(), &moving.key)
+            };
+            // Each texture over the shape becomes a view of the image: one Metal would not view
+            // it as declines the move as a refused retarget does, before the platform is asked.
+            if !state.views_taken(block, moving.id, &desc) {
+                state.refuse_move(block, &moving, &desc, "retarget");
+                continue;
+            }
+            if let Some(why) = state.known_refusal(&desc) {
+                state.refuse_move(block, &moving, &desc, why);
+                continue;
+            }
+            let source = match &moving.source {
+                Ok(import) => Ok(import.clone_ref()),
+                Err(unmade) => Err(Arc::clone(unmade)),
+            };
+            let made = state
+                .unlocked(|| self.make_in_place(maker, device, block, source, &desc, &moving.key));
+            let image = match made {
+                Ok((image, import)) => {
+                    state.keep_import(block, import);
+                    image
+                }
+                Err(why) => {
+                    state.refuse_move(block, &moving, &desc, why);
+                    continue;
+                }
+            };
+            if let Err((image, why)) = state.move_in_place(block, &moving, image, u.cpu_gen) {
+                match why {
+                    "retarget" => state.refuse_move(block, &moving, &desc, why),
+                    _ => state.move_raced(block, &moving, &desc),
+                }
+                state.unlocked(|| let_go_of_shapes(block, vec![image]));
+                return;
+            }
+        }
+    }
+
+    /// The usage of the image of the shape `reference` names of the block at `block`'s cache,
+    /// where it lies in place over the pages ([`shapes`]' "In place"); `None` for any other.
+    pub(crate) fn in_place_usage(&self, block: u64, reference: &shapes::ShapeRef) -> Option<u64> {
+        let state = self.lock();
+        (state.by_block.get(&block)).and_then(|c| c.shapes.in_place_of(reference.id()))
+    }
+
+    /// Moves the in-place shape `reference` names of the block at `block`'s cache to an image of
+    /// `desc`, its kind's usage, the platform's own, for a texture its image does not take
+    /// ([`shapes`]' "In place", [`SurfaceCaches::widen`]): the shape and its new image. `None`
+    /// where the cache is in use, the process records (`reims_vgpu_vulkan::recorder`, whose stream
+    /// holds no retarget), or the platform made no image or refused the move, counted
+    /// ([`shapes::WIDENED_UNSHAPED`]): the texture lies over the buffer, as one that takes no
+    /// shape.
+    pub(crate) fn widen(
+        &self,
+        device: &P::Device,
+        block: u64,
+        reference: &shapes::ShapeRef,
+        desc: &TextureDesc,
+    ) -> Option<Held<P::Texture>> {
+        let unshaped = || {
+            let mut st = self.lock();
+            st.counts.shapes.widened_unshaped += 1;
+            reims_vgpu_vulkan::answer::count_kind(shapes::WIDENED_UNSHAPED);
+        };
+        let maker = self.shape_maker.get()?;
+        let image = match reims_vgpu_vulkan::recorder::on() {
+            true => None,
+            false => maker(device, desc, false),
+        };
+        let Some(image) = image else {
+            unshaped();
+            return None;
+        };
+        let widened = self.lock().widen(device, block, reference.id(), image);
+        match widened {
+            Ok(held) => Some(held),
+            Err(image) => {
+                let_go_of_shapes(block, vec![image]);
+                unshaped();
+                None
+            }
+        }
     }
 
     /// Whether a new shape of the block at `block`'s cache would fill from zeros now
@@ -7460,7 +9917,7 @@ impl<P: Platform> Caches<P> {
             let_go_of_shapes(block, vec![image]);
             return None;
         }
-        let (shape, mut gone) = st.add_shape(block, key, image, false);
+        let (shape, mut gone) = st.add_shape(block, key, image, (false, None));
         let Some((reference, made)) = shape else {
             drop(st);
             let_go_of_shapes(block, gone);
@@ -7536,7 +9993,7 @@ impl<P: Platform> Caches<P> {
         if !early {
             return Ok(());
         }
-        let mut end = device.new_event(ON)?;
+        let mut end = device.new_shared_event();
         let mut made = match transfer {
             true => None,
             false => Transfer::new(device, &self.on_fill_done)?,
@@ -7544,7 +10001,7 @@ impl<P: Platform> Caches<P> {
         // The read-back queue's end event, made again after a reset let go of it.
         let mut read_back_end = match read_back {
             true => None,
-            false => device.new_event(ON)?,
+            false => device.new_shared_event(),
         };
         let swept = {
             let mut state = self.lock();
@@ -7633,6 +10090,28 @@ impl<P: Platform> Caches<P> {
         self.lock().has(block)
     }
 
+    /// In the per-shape form, the hold of a guest texture that lies over the buffer of the block
+    /// at `block`'s cache itself, covering `span` of it, its usage letting a shader write it where
+    /// `writes` ([`Unshaped`]); `None` in the default form and where the block has no cache.
+    pub(crate) fn unshaped(
+        &self,
+        block: u64,
+        writes: bool,
+        span: std::ops::Range<u64>,
+    ) -> Option<Unshaped> {
+        if !self.shaped() {
+            return None;
+        }
+        let state = self.lock();
+        let cache = state.by_block.get(&block)?;
+        Some(Unshaped {
+            block,
+            writes,
+            span,
+            live: Arc::clone(&cache.unshaped),
+        })
+    }
+
     /// Whether the block at `block`'s cache has its surface ([`exported`]): a decode that shows
     /// its planes whole lands its picture there rather than in the cache's buffer
     /// (`surface_targets`, on Windows `drawn_targets`, which count the landing; this does not).
@@ -7672,6 +10151,55 @@ impl<P: Platform> Caches<P> {
         self.lock().repitched(block)
     }
 
+    /// The shape `id` of the block at `block`'s cache given `image` in place of its own, its
+    /// identity kept, as a shape that went and another of its key made since at the same identity
+    /// would stand (for the tests): its own image; `None` where the cache holds no shape of `id`.
+    #[cfg(test)]
+    pub(crate) fn replace_shape_image(
+        &self,
+        block: u64,
+        id: u64,
+        image: P::Texture,
+    ) -> Option<P::Texture> {
+        let mut state = self.lock();
+        let cache = state.by_block.get_mut(&block)?;
+        let shape = cache.shapes.iter_mut().find(|s| s.id() == id)?;
+        Some(std::mem::replace(&mut shape.image, image))
+    }
+
+    /// A decode into the buffer of the block at `block`'s cache may write `rows` rows of the
+    /// plane whose rows hold the surface's byte `place.0`, `place.1` apart, from that byte's row
+    /// on: the cache's copies move them from now on, as far as the surface holds rows for the
+    /// plane ([`SurfaceCache::decoded_rows`]). Counted where they move more rows than before
+    /// ([`CacheCounts::coded_rows`]).
+    pub(crate) fn decoded_rows(&self, block: u64, place: (u64, u64), rows: u64) {
+        let mut state = self.lock();
+        let more = (state.by_block.get_mut(&block)).is_some_and(|c| c.decoded_rows(place, rows));
+        state.counts.coded_rows += u64::from(more);
+    }
+
+    /// `synchronizeResource:` or `synchronizeTexture:slice:level:` of a texture over the block at
+    /// `block`'s surface, an op of the guest's blit encoder `blit` on `device`, after a walk that
+    /// saw the block's shapes `written` so far: the cache's write goes into the pages there
+    /// ([`SurfaceCaches::synchronize`]). How the command buffer fails, and what lands a staged
+    /// copy's bytes in the pages once it completes, before its completion is posted.
+    pub(crate) fn synchronize(
+        &self,
+        device: &P::Device,
+        blit: &P::BlitEncoder,
+        block: u64,
+        written: &[u64],
+    ) -> RaiseResult<(Failure, Option<SyncLanding>)> {
+        let mut state = self.lock();
+        let (failure, stagings) = state.synchronize(device, blit, block, written)?;
+        let landing = (!stagings.is_empty()).then(|| SyncLanding {
+            worker: Arc::clone(&state.lands_out),
+            block,
+            land: Box::new(move || stagings.into_iter().for_each(Staging::done)),
+        });
+        Ok((failure, landing))
+    }
+
     /// The block at `block`'s wide home, made where it has none ([`SurfaceCaches::wide_home`]).
     pub(crate) fn wide_home(
         &self,
@@ -7702,17 +10230,20 @@ impl<P: Platform> Caches<P> {
 
     /// An encoder just ended in command buffer `cb` that may have written the surfaces of
     /// `written`, each by its block and whether through a texture over its wide home: each side
-    /// written is copied into the other in `cb` ([`SurfaceCaches::reconcile`]).
+    /// written is copied into the other in `cb` ([`SurfaceCaches::reconcile`]). How the command
+    /// buffer fails: with the internal error where the platform refused a copy (the module doc,
+    /// "Refused copies").
     pub(crate) fn reconcile(
         &self,
         cb: &P::CommandBuffer,
         written: &[(u64, bool)],
-    ) -> RaiseResult<()> {
+    ) -> RaiseResult<Failure> {
         let mut state = self.lock();
+        let mut failure = Failure::None;
         for &(block, from_home) in written {
-            state.reconcile(cb, block, from_home)?;
+            failure = failure.max(state.reconcile(cb, block, from_home)?);
         }
-        Ok(())
+        Ok(failure)
     }
 
     /// Whether the encoder being walked, which may have written the shapes `written`, each by its
@@ -7724,36 +10255,49 @@ impl<P: Platform> Caches<P> {
     }
 
     /// An encoder just ended in command buffer `cb` that may have written the shapes `written`,
-    /// each by its block, in the order its walk last noted them: each other shape of their planes
-    /// takes the write in `cb` ([`SurfaceCaches::reconcile_shapes`]). What goes is let go of with
+    /// each by its block, in the order its walk last noted them, and the bytes `over` of caches'
+    /// buffers, each by its block, through guest textures over the buffers themselves: each other
+    /// shape of their planes takes the write in `cb`, and a buffer a guest texture lies over
+    /// takes the shapes' writes and gives its own to the shapes
+    /// ([`SurfaceCaches::reconcile_shapes`]). What goes is let go of with
     /// no lock held, a refusal logged. A cache's buffer the copy goes through has its memory made
-    /// with the lock let go of first ([`Self::make_memory`]); whether the platform refused one
-    /// its memory, which fails the command buffer (the module doc, "Deferred memory").
+    /// with the lock let go of first ([`Self::make_memory`]). How the command buffer fails
+    /// ([`Failure`]): with OutOfMemory where the platform refused one its memory (the module
+    /// doc, "Deferred memory"), with the internal error where it refused a command of a copy
+    /// ("Refused copies").
     pub(crate) fn reconcile_shapes(
         &self,
         cb: &P::CommandBuffer,
         written: &[(u64, shapes::ShapeRef)],
-    ) -> RaiseResult<bool> {
-        let mut blocks: Vec<u64> = written.iter().map(|(block, _)| *block).collect();
+        over: &[(u64, std::ops::Range<u64>)],
+    ) -> RaiseResult<Failure> {
+        let mut blocks: Vec<u64> = (written.iter().map(|(block, _)| *block))
+            .chain(over.iter().map(|(block, _)| *block))
+            .collect();
         blocks.sort_unstable();
         blocks.dedup();
-        let by_block: Vec<(u64, Vec<u64>)> = (blocks.into_iter())
+        #[allow(clippy::type_complexity)] // each block's shapes and bytes
+        let by_block: Vec<(u64, Vec<u64>, Vec<std::ops::Range<u64>>)> = (blocks.into_iter())
             .map(|block| {
                 let ids = (written.iter())
                     .filter(|(b, _)| *b == block)
                     .map(|(_, s)| s.id())
                     .collect();
-                (block, ids)
+                let spans = (over.iter())
+                    .filter(|(b, _)| *b == block)
+                    .map(|(_, span)| span.clone())
+                    .collect();
+                (block, ids, spans)
             })
             .collect();
         let mut gone = Vec::new();
-        let mut refused = false;
+        let mut failure = Failure::None;
         {
             let mut state = self.lock();
             // A write another shape takes goes through the cache's buffer.
             let buffers: Vec<P::Buffer> = (by_block.iter())
-                .filter_map(|(block, ids)| {
-                    if !state.reconciles_through_buffer(*block, ids) {
+                .filter_map(|(block, ids, spans)| {
+                    if spans.is_empty() && !state.reconciles_through_buffer(*block, ids) {
                         return None;
                     }
                     state.deferred_buffer(*block, MemoryFor::Reconcile, |_| true)
@@ -7764,8 +10308,8 @@ impl<P: Platform> Caches<P> {
                 self.make_memory(buffers, MemoryFor::Reconcile);
                 state = self.lock();
             }
-            for (block, ids) in &by_block {
-                gone.extend(state.reconcile_shapes(cb, *block, ids, &mut refused)?);
+            for (block, ids, spans) in &by_block {
+                gone.extend(state.reconcile_shapes(cb, *block, (ids, spans), &mut failure)?);
             }
         }
         if !gone.is_empty()
@@ -7777,7 +10321,30 @@ impl<P: Platform> Caches<P> {
                  release was refused: {refusal}"
             );
         }
-        Ok(refused)
+        Ok(failure)
+    }
+
+    /// The device's reset is under way, on the thread that resets it, before it waits for the
+    /// GPU work committed before it (`GraphicsControl::settle_for_reset`): each copy of a cache
+    /// still deferred sets its event to its number, as the reset's drop of the copy does
+    /// ([`SurfaceCaches::reset`]), so a command buffer that waits for one on the GPU completes.
+    /// The copies stay listed until the reset drops them. The caches' lock is waited for until
+    /// `within` answers no time left ([`super::taken_within`]): false, nothing set, where it was
+    /// not taken by then.
+    pub(crate) fn release_deferred_waits(&self, within: &dyn Fn() -> std::time::Duration) -> bool {
+        let Some(guard) = super::taken_within(within, |d| self.state.try_lock_for(d)) else {
+            return false;
+        };
+        let state = Locked {
+            guard: Some(guard),
+            commits: &self.commits,
+        };
+        for d in state.deferred.values().flatten() {
+            if let Some(event) = &d.event {
+                let _ = event.set_signaled_value(d.number);
+            }
+        }
+        true
     }
 
     /// The device's reset ([`SurfaceCaches::reset`]), which no command buffer is begun across:
@@ -7941,12 +10508,13 @@ impl<P: Platform> Caches<P> {
             if let Some(answer) = answer {
                 answer();
             }
-            let (waits, follows, out_of_memory) = (false, false, false);
+            let (waits, follows, failure) = (false, false, Failure::None);
             return Ok(Begin {
                 waits,
                 follows,
-                out_of_memory,
+                failure,
                 uses: None,
+                counted: self.unlocked.counted.load(Ordering::Acquire),
             });
         }
         let mut state = self.lock();
@@ -7971,19 +10539,21 @@ impl<P: Platform> Caches<P> {
         }
         let before = self.before_locked(state, device, cb, uses, (reach, asker));
         drop(answered);
-        let (waits, out_of_memory, uses) = before?;
+        let (waits, failure, uses, counted) = before?;
         let follows = uses.as_ref().is_some_and(|u| !u.follows.is_empty());
         Ok(Begin {
             waits,
             follows,
-            out_of_memory,
+            failure,
             uses,
+            counted,
         })
     }
 
     /// [`Self::before_answering`] from its lock on, `state`, which it lets go of: whether `cb`
-    /// waits on the GPU for a copy of a cache, whether a fill it made found the platform refused a
-    /// cache's buffer its memory, and its uses.
+    /// waits on the GPU for a copy of a cache, how a fill or a copy it made fails `cb`
+    /// ([`Begin::failure`]), its uses, and the uses counted as it lets go of the lock
+    /// ([`Begin::counted`]).
     fn before_locked<'a>(
         self: &'a Arc<Self>,
         mut state: Locked<'a, P>,
@@ -7991,7 +10561,7 @@ impl<P: Platform> Caches<P> {
         cb: &P::CommandBuffer,
         uses: &[RgfxOpSurfaceUse],
         (reach, asker): (&Reach, Option<&Asker>),
-    ) -> RaiseResult<(bool, bool, Option<Uses<P>>)> {
+    ) -> RaiseResult<(bool, Failure, Option<Uses<P>>, u64)> {
         // The pieces the first fills the buffer's work reaches, and a recovery's refills, would
         // make for want of a spare are made with the lock let go of, and reserved for their
         // blocks (the module doc, "Staged copies").
@@ -8003,15 +10573,28 @@ impl<P: Platform> Caches<P> {
         };
         reserve_ahead(&mut state, device, &reached);
         state.after_recovery(device);
-        // What this begin's fills find refused of a cache's buffer's memory, alone.
-        state.memory_refused = false;
+        // What this begin's fills find refused, alone.
+        state.failed = Failure::None;
         let reached = match reach.work {
             true => state.fill_reached(device, cb, reach.context)?,
             false => false,
         };
-        let mut memory_refused = std::mem::take(&mut state.memory_refused);
+        let mut failure = std::mem::take(&mut state.failed);
         if uses.is_empty() {
-            return Ok((reached, memory_refused, None));
+            return Ok((reached, failure, None, state.next_user));
+        }
+        // The promotions its uses' caches owe are made before its uses are counted, where they are
+        // idle, so its walk encodes against the storage images ([`shapes`]' "Promotion").
+        for u in uses {
+            let gone = promote_at_begin(&mut state, device, u.block_offset);
+            if !gone.is_empty() {
+                state.unlocked(|| let_go_of_shapes(u.block_offset, gone));
+            }
+        }
+        // The shapes its uses' caches made before they could lie in place over their pages move
+        // there where they now may, the caches idle ([`shapes`]' "In place").
+        for u in uses {
+            self.move_in_place(&mut state, device, u);
         }
         let picked: Vec<RgfxOpSurfaceUse> = by_block(&state, uses).into_iter().copied().collect();
         let decoded_of = |block: u64| {
@@ -8099,18 +10682,20 @@ impl<P: Platform> Caches<P> {
             follows: Vec::new(),
             seen: Vec::new(),
             shapes: Vec::new(),
+            named: Vec::new(),
             over: Vec::new(),
             video: reach.video && !reach.work,
             holds: Vec::new(),
         };
         let mut waits = reached;
         let mut raised = None;
-        state.memory_refused = false;
+        state.failed = Failure::None;
         for u in &picked {
             let decoded = decoded_of(u.block_offset);
             let video = reach.video && !reach.work;
             let named = named.contains(&u.block_offset);
-            let reaches = (decoded, video, reach.video, named);
+            let encoded = (reach.named.iter()).any(|&(b, encoded)| b == u.block_offset && encoded);
+            let reaches = (decoded, video, reach.video, named, encoded);
             // The fill the use makes or asks, if any, takes it ([`SurfaceCaches::asker`]).
             state.asker = asker.cloned();
             let (count, follows) = state.before_one(device, cb, u, reaches);
@@ -8129,7 +10714,8 @@ impl<P: Platform> Caches<P> {
                 }
             }
         }
-        memory_refused |= std::mem::take(&mut state.memory_refused);
+        failure = failure.max(std::mem::take(&mut state.failed));
+        let counted = state.next_user;
         drop(state);
         if !spare.is_empty()
             && let Err(refusal) = refusals::refusing(move || drop(spare))
@@ -8145,8 +10731,9 @@ impl<P: Platform> Caches<P> {
         }
         Ok((
             waits,
-            memory_refused,
+            failure,
             (!held.blocks.is_empty()).then_some(held),
+            counted,
         ))
     }
 
@@ -8233,7 +10820,7 @@ impl<P: Platform> Caches<P> {
                 .filter(|c| c.writes && !uses.seen.contains(&c.block))
                 .map(|c| c.block)
                 .collect();
-            state.unseen_writes(&uses.blocks, &unseen, uses.video);
+            state.unseen_writes(&uses.blocks, &unseen, uses.video, &uses.named);
             state.shapes_written(&uses.blocks, &uses.shapes);
             state.over_written(&uses.blocks, &uses.over);
             // An early copy goes through the cache's buffer: one whose CPU reads its writes back,
@@ -8262,11 +10849,19 @@ impl<P: Platform> Caches<P> {
         for (drawn, memory) in undrawn {
             drawn.unwritten(&*memory);
         }
-        let done = signalled.and_then(|()| commit());
+        let done = signalled.and_then(|value| commit().map(|()| value));
         if done.is_ok() {
             self.make_memory(buffers, MemoryFor::EarlyCopy);
         }
         let mut state = self.lock();
+        // Committed with no video op, its end is a mark the CPU's waits of the host's video find
+        // in each cache it used ([`SurfaceCache::ended`]).
+        if let Ok(Some(value)) = done
+            && !uses.video
+        {
+            state.note_ended(queue, value, &uses.blocks);
+        }
+        let done = done.map(|_| ());
         // The pieces the copies its finish makes (those deferred behind it), and a recovery's
         // refills, would make for want of a spare are made with the lock let go of, and reserved
         // for their blocks (the module doc, "Staged copies").
@@ -8335,7 +10930,7 @@ impl<P: Platform> Caches<P> {
     /// command buffer begun and not finished that may write it, waiting for none
     /// ([`Self::after_writers`]), `ran` as it is carried out then, and what it waited for then in
     /// `trace`: `done` once the pages hold the cache, or `failed` where the platform raised at
-    /// the copy.
+    /// the copy or refused a command of it (the module doc, "Refused copies").
     #[allow(clippy::too_many_arguments)] // the download's, and its trace
     pub(crate) fn download(
         &self,
@@ -8348,12 +10943,15 @@ impl<P: Platform> Caches<P> {
         failed: Box<dyn FnOnce(Raise) + Send>,
     ) {
         // A written cache's copy goes through its buffer, but for one that moves none of its
-        // bytes ([`SurfaceCache::moves_none_out`]).
-        let buffer = self
-            .lock()
-            .deferred_buffer(block, MemoryFor::Download, |c| {
-                c.written && !c.moves_none_out()
-            });
+        // bytes ([`SurfaceCache::moves_none_out`]) or goes straight from its dirty shapes into
+        // its pages ([`SurfaceCache::straight_out`]), as they are now.
+        let buffer = {
+            let mut state = self.lock();
+            let (piece, on) = (state.spares.piece, state.straight);
+            state.deferred_buffer(block, MemoryFor::Download, |c| {
+                c.holds_write() && !c.moves_none_out() && !(on && c.straight_out(piece).is_some())
+            })
+        };
         self.make_memory(buffer.into_iter().collect(), MemoryFor::Download);
         let mut state = self.lock();
         // The pieces a staged copy of its cache, and a recovery's refills, would make for want of
@@ -8422,7 +11020,8 @@ impl<P: Platform> Caches<P> {
     /// The block at `block` went, its `BLOCK_RELEASE` ([`SurfaceCaches::released`]), after every
     /// command buffer begun and not finished that may write its cache, waiting for none
     /// ([`Self::after_writers`]), `ran` as it is carried out then: `done` once the pages hold the
-    /// cache, or `failed` where the platform raised at the copy, and the cache handed to
+    /// cache, or `failed` where the platform raised at the copy or refused a command of it (the
+    /// module doc, "Refused copies"), and the cache handed to
     /// `let_go`, which lets go of it on a thread of its own, with no lock of the caches' held.
     /// A release that may copy its cache waits for its turn first ([`ReleasePace`]), timed by
     /// `now`, the platform's monotonic clock. Nothing names the block until it is answered: the
@@ -8450,8 +11049,9 @@ impl<P: Platform> Caches<P> {
         let (done, failed, may_copy, reserve, buffer) = {
             let mut state = self.lock();
             let may_copy = state.release_may_copy(block, unheld);
+            let (piece, on) = (state.spares.piece, state.straight);
             let buffer = state.deferred_buffer(block, MemoryFor::Release, |c| {
-                may_copy && !c.moves_none_out()
+                may_copy && !c.moves_none_out() && !(on && c.straight_out(piece).is_some())
             });
             let lacking = may_copy.then(|| state.lacking(block, Way::Out)).flatten();
             let reserve = lacking.map(|(lens, first)| Reserve {
@@ -8487,8 +11087,10 @@ impl<P: Platform> Caches<P> {
             let device = on;
             let cpu = cpu_generation(&region, block);
             let clients = surface_clients(&region, block);
+            let answers = CopyAnswers::new(done, failed);
+            let asked = answers.clone();
             let released = refusing(|| {
-                state.released(&device, block, flags, cpu, clients, done, Some(&trace))
+                state.released(&device, block, flags, cpu, clients, asked, Some(&trace))
             });
             let copy = state.release_copy.take();
             if let Some(turn) = turn {
@@ -8497,7 +11099,7 @@ impl<P: Platform> Caches<P> {
             match released {
                 Ok(Some(cache)) => let_go(cache),
                 Ok(None) => {}
-                Err(raise) => failed(raise),
+                Err(raise) => answers.failed(raise),
             }
         });
         if !may_copy {
@@ -8532,36 +11134,45 @@ impl<P: Platform> Caches<P> {
 
     /// Makes the memory of `buffer`, the buffer of the block at `block`'s cache itself, that a
     /// command buffer's walk names (`super::GraphicsDecoder::require_buffer`), where it is not
-    /// made yet (the module doc, "Deferred memory"): whether it holds its memory, `false` where
-    /// the platform refused it.
+    /// made yet (the module doc, "Deferred memory"): whether it holds its memory
+    /// ([`MemoryOf::Made`]), the platform refused it ([`MemoryOf::Refused`]), or it lacks the
+    /// pages, which nothing can copy into it before the command ([`MemoryOf::Lacks`]).
     ///
-    /// A buffer whose memory is not made may lack the pages, which a fill copied into its shapes
-    /// alone (the module doc, "Straight fills"), where no begin readied it: the begin of a buffer
-    /// whose video ops name it makes its memory and has it take the pages
-    /// ([`Reach::named`]), and a texture made over it has it take them as it is made
-    /// ([`Self::texture_over`]). The command then reads the zeros of the make, not the pages;
-    /// the buffer still lacks them, and the next copy through it takes them, over anything the
-    /// command wrote. Counted ([`shapes::LACKING_NAMED`], [`CacheCounts::lacking_named`]), its
-    /// first logged. The bundle never names such a buffer: its id goes out only in
-    /// `TEXTURE_FROM_IOSURFACE` creates, and `RgfxTexture.buffer` is nil for an IOSurface
-    /// texture, so no render, compute or blit op of the guest's names it.
-    pub(crate) fn memory_of(&self, block: Option<u64>, buffer: &P::Buffer) -> bool {
-        if !buffer.memory_made()
-            && let Some(block) = block
-            && self.lock().named_lacking(block)
+    /// A buffer may lack the pages ([`SurfaceCache::lacks`]): one whose memory is not made, which
+    /// a fill copied into its shapes alone (the module doc, "Straight fills"), and one whose
+    /// memory is made, whose shapes' writes a download copied straight into the pages ("Straight
+    /// downloads"). The begin of a buffer whose video ops name it makes its memory and has it take
+    /// the pages ([`Reach::named`]), and a texture made over it has it take them as it is made
+    /// ([`Self::texture_over`]); a fill so asked and not made yet keeps a buffer whose memory is
+    /// made, as the command's buffer waits for it on the GPU. Any other command that names a
+    /// buffer that lacks them is met inside its encoder, where no copy can go before it: it would
+    /// read the zeros of the memory's make, or the buffer's older bytes, not the pages. The memory
+    /// is left as it is, the command dropped and its command buffer failed with Metal's internal
+    /// error by the caller, counted ([`shapes::LACKING_NAMED`], [`CacheCounts::lacking_named`]),
+    /// its first logged. The bundle never names such a buffer: its id goes out only in
+    /// `TEXTURE_FROM_IOSURFACE` creates, and `RgfxTexture.buffer` is nil for an IOSurface texture,
+    /// so no render, compute or blit op of the guest's names it.
+    pub(crate) fn memory_of(&self, block: Option<u64>, buffer: &P::Buffer) -> MemoryOf {
+        if let Some(block) = block
+            && self.lock().named_lacking(block, buffer.memory_made())
         {
             reims_vgpu_vulkan::answer::count_kind(shapes::LACKING_NAMED);
             if !LACKING_LOGGED.swap(true, Ordering::Relaxed) {
                 log::warn!(
                     target: "reims_vgpu::graphics", kind:% = shapes::LACKING_NAMED;
                     "a command names the buffer of the IOSurface block at {block:#x}'s device \
-                     cache, which lacks the pages its shapes took, and reads the zeros of its \
-                     memory's make ({}; the rest are counted)",
+                     cache, which lacks the pages' bytes its shapes took: the command is dropped, \
+                     and its command buffer fails with the internal error ({}; the rest are \
+                     counted)",
                     shapes::LACKING_NAMED
                 );
             }
+            return MemoryOf::Lacks;
         }
-        memory_of::<P>(buffer, MemoryFor::Command)
+        match memory_of::<P>(buffer, MemoryFor::Command) {
+            true => MemoryOf::Made,
+            false => MemoryOf::Refused,
+        }
     }
 
     /// A texture is about to be made over the buffer of the block at `block`'s cache itself: a
@@ -8611,7 +11222,8 @@ impl<P: Platform> Caches<P> {
     /// ([`SurfaceCaches::released`]), after every command buffer begun and not finished that may
     /// write it and the copies of it asked, waiting for them here: the buffers made over the
     /// block after it lie over its pages. The cache is returned, for the caller to let go of
-    /// with the lock let go.
+    /// with the lock let go. `done` once the pages hold it; a copy the platform refused a
+    /// command of gives none, counted (the module doc, "Refused copies").
     pub(crate) fn released(
         &self,
         device: &P::Device,
@@ -8627,7 +11239,8 @@ impl<P: Platform> Caches<P> {
         if reserve_ahead(&mut state, device, &wants) {
             self.wait_copies(&mut state, block);
         }
-        state.released(device, block, 0, None, None, done, None)
+        let answers = CopyAnswers::new(done, Box::new(|_| {}));
+        state.released(device, block, 0, None, None, answers, None)
     }
 
     /// A cache for the block at `block`, whose surface's pages `view` maps: `Ok(false)` where
@@ -8820,8 +11433,17 @@ impl<P: Platform> Caches<P> {
     ) -> RaiseResult<bool> {
         let length = unmade.length();
         if self.staged() {
+            // Its shapes' images in place over the pages take their import from the view the
+            // runs make ([`shapes`]' "In place").
+            let kept = Arc::clone(&unmade);
             let pages = || Ok(CopiedPages::of_runs(&runs, unmade, length).map(staged_pages));
-            return self.make_with(device, block, length, host_pages, generation, layout, pages);
+            let made = self.make_with(device, block, length, host_pages, generation, layout, pages);
+            if matches!(made, Ok(true))
+                && let Some(cache) = self.lock().by_block.get_mut(&block)
+            {
+                cache.in_place.unmade = Some(kept);
+            }
+            return made;
         }
         let pages = || Ok(Some(CachePages::Runs { runs, unmade }));
         self.make_with(device, block, length, host_pages, generation, layout, pages)
@@ -8891,18 +11513,23 @@ impl<P: Platform> Caches<P> {
     /// outside a command buffer that writes the cache, which a command buffer's wait does not
     /// order. A deferred fill is waited for until it is made, as a begin waited for the command
     /// buffers before it (counted, [`CacheCounts::cpu_waits`]), and then as a fill made is; each
-    /// until `over` answers true ([`Over`]). True where it is done, or the block has no cache or
-    /// no fill. A wait that finds the fill not done is counted, with the longest, timed on `now`,
-    /// the platform's monotonic clock ([`shapes::ShapeCounts::video_fill_waits`]): a video op's.
+    /// until `over` answers true ([`Over`]). Of the deferred fills, only one asked before the
+    /// uses counted from `below` on ([`SurfaceCaches::last_fill_below`]): a video op of a command
+    /// buffer's walk passes its buffer's [`Begin::counted`], and a fill asked since follows the
+    /// buffer, made at its finish; `u64::MAX` waits for the last fill asked. True where it is
+    /// done, or the block has no cache or no such fill. A wait that finds the fill not done is
+    /// counted, with the longest, timed on `now`, the platform's monotonic clock
+    /// ([`shapes::ShapeCounts::video_fill_waits`]): a video op's.
     pub(crate) fn wait_filled(
         &self,
         block: u64,
+        below: u64,
         over: Over<'_>,
         now: &dyn Fn() -> MonoTime,
     ) -> bool {
         let fill = {
             let mut state = self.lock();
-            let fill = state.last_fill(block);
+            let fill = state.last_fill_below(block, below);
             if let Some(FillWait::Deferred(filled)) = &fill
                 && !filled.done()
             {
@@ -8936,16 +11563,72 @@ impl<P: Platform> Caches<P> {
         self.lock().waits_named(block)
     }
 
+    /// Waits, on the calling thread, for the command buffers committed before it that used the
+    /// block at `block`'s cache with no video op to end ([`SurfaceCache::ended`]): each queue's
+    /// latest, or where `writers` each queue's latest that may write the cache, by the value of
+    /// the queue's end event, until `over` answers true ([`Over`]), with no lock held. Only
+    /// buffers whose use was counted before `below`, the waiting buffer's [`Begin::counted`]
+    /// (`u64::MAX`: every one): a buffer begun after it may wait on the GPU for a copy that
+    /// follows it, made at its finish, after this wait ([`QueueEnds::of`]). For the
+    /// host's video, whose work runs off the queues: a decode waits so for every use of its
+    /// output, its own queue's among them, which the queue's order of GPU work does not hold for
+    /// it, as a Mac's queue runs its buffers' work on a surface in their order; an encode, which
+    /// only reads its source, for the writers alone. True where none is left, or the block has no
+    /// cache. A wait that finds a mark not reached is counted, with the longest, timed on `now`,
+    /// and so are the marks of queues other than `own`, the waiting buffer's, it found not
+    /// reached ([`CacheCounts::user_waits`]).
+    pub(crate) fn wait_users_ended(
+        &self,
+        block: u64,
+        writers: bool,
+        own: u64,
+        below: u64,
+        over: Over<'_>,
+        now: &dyn Fn() -> MonoTime,
+    ) -> bool {
+        let mut start = None;
+        let mut others = 0;
+        let done = loop {
+            let Some((_, event, value, other)) = self.lock().unended(block, writers, own, below)
+            else {
+                break true;
+            };
+            if start.is_none() {
+                start = Some(now());
+                others = other;
+            }
+            let slice = u64::try_from(FILL_WAIT_SLICE.as_millis()).unwrap_or(u64::MAX);
+            if !event.wait_until_signaled_value(value, slice) && over() {
+                break false;
+            }
+        };
+        if let Some(start) = start {
+            let waited = now().saturating_duration_since(start);
+            reims_vgpu_vulkan::core::long_waits::waited("video-users", waited);
+            let waited = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+            let counts = &mut self.lock().counts;
+            counts.user_waits += 1;
+            counts.user_wait_longest_us = counts.user_wait_longest_us.max(waited);
+            counts.user_waits_other_queues += others;
+        }
+        done
+    }
+
     /// Waits, on the calling thread, for an early copy of the block at `block`'s cache into its
     /// pages still in flight to land ([`SurfaceCaches::early_copies`]), until `over` answers true
     /// ([`Over`]), with no lock held, woken as it lands: for work the host starts outside a
     /// command buffer that writes the cache, which a command buffer's wait does not order, so the
-    /// copy never reads what it writes. True where it landed, or the block has no cache or no
-    /// copy in flight.
-    pub(crate) fn wait_copied_out(&self, block: u64, over: Over<'_>) -> bool {
-        let landing = (self.lock().by_block.get(&block))
-            .and_then(|cache| cache.read_back.copy.as_ref())
-            .map(|copy| Arc::clone(&copy.landing));
+    /// copy never reads what it writes. The last copy behind a writer whose use was counted
+    /// before `below`, the waiting buffer's [`Begin::counted`] (`u64::MAX`: the last copy): a
+    /// writer begun after the waiting buffer may wait on the GPU for that buffer, and its copy
+    /// with it, which would land only after this wait ([`ReadBack::copies`]). True where it
+    /// landed, or the block has no cache or no such copy in flight.
+    pub(crate) fn wait_copied_out(&self, block: u64, below: u64, over: Over<'_>) -> bool {
+        let landing = (self.lock().by_block.get(&block)).and_then(|cache| {
+            (cache.read_back.copies.iter().rev())
+                .find(|&&(writer, _)| writer < below)
+                .map(|(_, landing)| Arc::clone(landing))
+        });
         landing.is_none_or(|landing| landing.wait(over))
     }
 
@@ -9033,8 +11716,10 @@ fn download_op<P: Platform>(
     Box::new(move |state| {
         ran();
         let cpu = cpu_generation(&region, block);
-        if let Err(raise) = refusing(|| state.download(&device, block, cpu, done, Some(&trace))) {
-            failed(raise);
+        let answers = CopyAnswers::new(done, failed);
+        let asked = answers.clone();
+        if let Err(raise) = refusing(|| state.download(&device, block, cpu, asked, Some(&trace))) {
+            answers.failed(raise);
         }
     })
 }
@@ -9072,13 +11757,13 @@ fn note_fill_waits<P: Platform>(
 /// not counted.
 fn wait_for_users<P: Platform>(
     cb: &P::CommandBuffer,
-    ends: &HashMap<u64, (P::Event, u64)>,
+    ends: &HashMap<u64, (P::SharedEvent, u64)>,
     cache: &SurfaceCache<P>,
 ) -> RaiseResult<usize> {
     let mut waits = 0;
     for (queue, &value) in &cache.users {
         if let Some((event, _)) = ends.get(queue) {
-            cb.encode_wait(Some(EventRef::Event(event)), value)?;
+            cb.encode_wait(Some(EventRef::Shared(event)), value)?;
             waits += 1;
         }
     }
@@ -9203,6 +11888,9 @@ pub(crate) struct CachePlane {
     /// The rows the cache holds for it, before the next plane's: the rows the surface holds for
     /// it ([`held_rows`]), its own and those below them.
     pub(crate) rows: u64,
+    /// The rows its copies move from its first, at most [`Self::rows`]: its own, and the coded
+    /// rows below them a decode into the cache may write ([`Repitched::decoded`]).
+    pub(crate) moved: u64,
 }
 
 /// The rows the surface of `length` bytes laid out as `planes` holds for `plane`, one of them,
@@ -9252,8 +11940,9 @@ const PLANE_START: u64 = 4096;
 /// row between its place in the pages and its place in the cache ([`Self::cut`]), the bytes
 /// between rows and outside the planes staying the guest's CPU's in the pages, as no texture's
 /// texel lies there. Each plane has the room there for the rows the surface holds below its own
-/// ([`held_rows`]), which no copy moves, so that a decode into the cache writes a picture's coded
-/// rows past its crop's (`VideoPlane::rows_room`), as it does in the surface's own layout.
+/// ([`held_rows`]), so that a decode into the cache writes a picture's coded rows past its crop's
+/// (`VideoPlane::rows_room`), as it does in the surface's own layout; its copies move those a
+/// decode into the cache may write, from that decode on ([`Self::decoded`]), and no others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Repitched {
     /// The planes, in the surface's plane order.
@@ -9289,6 +11978,7 @@ impl Repitched {
                 offset: at,
                 bytes_per_row: rows,
                 rows: held,
+                moved: p.rows,
             });
             at = at
                 .checked_add(rows.checked_mul(held)?)?
@@ -9310,11 +12000,24 @@ impl Repitched {
         self.length
     }
 
-    /// The bytes of the surface's texels, which the cache holds.
+    /// The bytes of the surface's texels, which the cache holds, with the coded rows below them
+    /// its copies move ([`CachePlane::moved`]).
     fn texel_bytes(&self) -> u64 {
         (self.planes.iter())
-            .map(|c| c.surface.rows * c.surface.row_bytes)
+            .map(|c| c.moved * c.surface.row_bytes)
             .sum()
+    }
+
+    /// The copies of the plane whose rows start at the surface's byte `offset`, `bytes_per_row`
+    /// apart, move its first `rows` rows from now on, where that is more than they moved, as far
+    /// as the cache holds the plane's rows ([`CachePlane::rows`]): those a decode into the cache
+    /// may write, its picture's coded rows past its crop's ([`SurfaceCache::decoded_rows`]).
+    fn decoded(&mut self, offset: u64, bytes_per_row: u64, rows: u64) {
+        let plane = (self.planes.iter_mut())
+            .find(|c| c.surface.offset == offset && c.surface.bytes_per_row == bytes_per_row);
+        if let Some(c) = plane {
+            c.moved = c.moved.max(rows.min(c.rows));
+        }
     }
 
     /// The planes, in the surface's plane order.
@@ -9361,13 +12064,13 @@ impl Repitched {
         Some(c.rows - row)
     }
 
-    /// Each row of the surface's planes: its texels' bytes in the surface and its first byte in
-    /// the cache, in the surface's order.
+    /// Each row of the surface's planes its copies move ([`CachePlane::moved`]): its texels'
+    /// bytes in the surface and its first byte in the cache, in the surface's order.
     fn rows(&self) -> Vec<(Range<u64>, u64)> {
         let mut rows: Vec<(Range<u64>, u64)> = (self.planes.iter())
             .flat_map(|c| {
                 let p = c.surface;
-                (0..p.rows).map(move |row| {
+                (0..c.moved).map(move |row| {
                     let start = p.offset + row * p.bytes_per_row;
                     (start..start + p.row_bytes, c.offset + row * c.bytes_per_row)
                 })
@@ -9466,42 +12169,43 @@ fn encode_out<P: Platform>(
     blit: &P::BlitEncoder,
     cache: &SurfaceCache<P>,
     view: Option<&P::Buffer>,
-) -> RaiseResult<bool> {
+) -> RaiseResult<Option<Encoded>> {
     let whole = 0..cache.length;
     let spans = (cache.texels.as_deref()).unwrap_or(std::slice::from_ref(&whole));
     match (view, &cache.pages) {
         (Some(pages), _) => {
             let parts = cache.moves(spans.iter().map(|span| (span.clone(), span.start)));
-            between::<P>(blit, (&cache.device, pages), &parts, Way::Out)?;
-            Ok(true)
+            between::<P>(blit, (&cache.device, pages), &parts, Way::Out).map(Some)
         }
         (None, Some(CachePages::Runs { runs, .. })) => {
             let runs = match &cache.repitched {
                 Some(laid) => laid.runs(runs),
                 None => runs_at(runs, spans),
             };
-            blit.copy_to_guest_ram(ON, &cache.device, &runs)
+            let by_runs = blit.copy_to_guest_ram(ON, &cache.device, &runs)?;
+            Ok(by_runs.then_some(Encoded::RECORDED))
         }
-        (None, _) => Ok(false),
+        (None, _) => Ok(None),
     }
 }
 
 /// Encodes on `blit` a copy of each of `parts` between `cache` and `other`, a buffer that keeps
 /// the surface's layout (its view, or a copy's staging): each its byte of `other`, its byte of
 /// the cache and its bytes ([`SurfaceCache::moves`]), into the cache for [`Way::In`], out of it
-/// for [`Way::Out`].
+/// for [`Way::Out`]. Refused where the platform refused one (the module doc, "Refused copies").
 fn between<P: Platform>(
     blit: &P::BlitEncoder,
     (cache, other): (&P::Buffer, &P::Buffer),
     parts: &[(u64, u64, u64)],
     way: Way,
-) -> RaiseResult<()> {
+) -> RaiseResult<Encoded> {
+    let mut whole = Encoded::RECORDED;
     for &(at, in_cache, size) in parts {
         let (source, source_offset, destination, destination_offset) = match way {
             Way::In => (other, at, cache, in_cache),
             Way::Out => (cache, in_cache, other, at),
         };
-        blit.encode(
+        let encoded = blit.encode(
             ON,
             BlitCmd::CopyBufferToBuffer {
                 source_buffer: Some(source),
@@ -9511,35 +12215,46 @@ fn between<P: Platform>(
                 size,
             },
         )?;
+        fold(&mut whole, encoded);
     }
-    Ok(())
+    Ok(whole)
 }
 
 /// Encodes in `cb`, in a blit encoder of its own, a copy of `cache`'s texel rows between the
 /// cache and its wide home ([`WideHome`]): into the cache for [`Way::In`], out of it into the home
 /// for [`Way::Out`]. Each row moves between its place in the cache, at the GPU's pitch, and its
 /// place in the surface's layout, which the home keeps ([`Repitched::cut`]), after the encoder
-/// waits for `fence`, the writers' ([`SurfaceCaches::writes_fence`]). False, with nothing
-/// encoded, where the cache has no home or the platform made no encoder.
+/// waits for `fence`, the writers' ([`SurfaceCaches::writes_fence`]). `None`, with nothing
+/// encoded, where the cache has no home; refused where the platform made no encoder or refused
+/// a command (the module doc, "Refused copies"), with no copy after a wait it refused.
 fn encode_home<P: Platform>(
     cb: &P::CommandBuffer,
     cache: &SurfaceCache<P>,
     way: Way,
     fence: Option<&P::Fence>,
-) -> RaiseResult<bool> {
+) -> RaiseResult<Option<Encoded>> {
     let Some(home) = &cache.wide else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(blit) = cb.blit_encoder(ON)? else {
-        return Ok(false);
+        return Ok(Some(Encoded::REFUSED));
     };
+    let mut whole = Encoded::RECORDED;
     if let Some(fence) = fence {
-        blit.encode(ON, BlitCmd::WaitForFence { fence })?;
+        fold(
+            &mut whole,
+            blit.encode(ON, BlitCmd::WaitForFence { fence })?,
+        );
     }
-    let parts = cache.moves([(0..cache.length, 0)]);
-    between::<P>(&blit, (&cache.device, &home.buffer), &parts, way)?;
-    blit.encode(ON, BlitCmd::EndEncoding)?;
-    Ok(true)
+    if whole.recorded() {
+        let parts = cache.moves([(0..cache.length, 0)]);
+        fold(
+            &mut whole,
+            between::<P>(&blit, (&cache.device, &home.buffer), &parts, way)?,
+        );
+    }
+    fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+    Ok(Some(whole))
 }
 
 /// The longest piece of a staged copy (the module doc, "Staged copies"): metal2vulkan-runtime's
@@ -9653,6 +12368,44 @@ fn addresses<P: Platform>(places: &[Place], pieces: &[Piece<P>]) -> Vec<(Range<u
             (place.bytes.clone(), base.wrapping_add(place.at.to_usize()))
         })
         .collect()
+}
+
+/// What lands the staged copies of a synchronize into the pages ([`Caches::synchronize`]): the
+/// CPU's copy of each one's pieces into its pages, and the pieces given back, once the guest's
+/// command buffer that holds the copies has completed, on the caches' own threads, in the block's
+/// turn with its other copies into the pages, before the buffer's completion is posted.
+pub(crate) struct SyncLanding {
+    worker: Arc<Worker>,
+    block: u64,
+    land: Job,
+}
+
+impl SyncLanding {
+    /// `landings`, a command buffer's, as one, landed in the turn of the first one's block;
+    /// `None` for none.
+    pub(crate) fn join(landings: Vec<SyncLanding>) -> Option<SyncLanding> {
+        let first = landings.first()?;
+        let (worker, block) = (Arc::clone(&first.worker), first.block);
+        let lands: Vec<Job> = landings.into_iter().map(|l| l.land).collect();
+        Some(SyncLanding {
+            worker,
+            block,
+            land: Box::new(move || lands.into_iter().for_each(|land| land())),
+        })
+    }
+
+    /// Lands the copies, then runs `then`, on the caches' own threads: the command buffer has
+    /// completed.
+    pub(crate) fn then(self, then: Job) {
+        let land = self.land;
+        (self.worker).submit_waitless(
+            self.block,
+            Box::new(move || {
+                land();
+                then();
+            }),
+        );
+    }
 }
 
 /// A copied cache's Shared pieces for one copy ([`CachePages::Copied`], [`pack`]), which live
@@ -9799,14 +12552,15 @@ fn rounds<P: Platform>(
 /// goes uncommitted.
 fn end_rounds<P: Platform>(begun: Option<Begun<P>>) -> RaiseResult<()> {
     if let Some((_, _, _, encoder)) = begun {
-        encoder.encode(ON, BlitCmd::EndEncoding)?;
+        encoder.encode(ON, BlitCmd::EndEncoding)?.go_on();
     }
     Ok(())
 }
 
-/// Lands a copy out ([`Circulation`]), given its last command buffer's GPU times and the CPU's
-/// time of its last move into the pages.
-type CopyEnd = Box<dyn FnOnce(Option<(u64, u64)>, std::time::Duration) + Send>;
+/// Lands a copy out ([`Circulation`]), given its last command buffer's GPU times, the CPU's time
+/// of its last move into the pages, and whether it made every round (the module doc, "Refused
+/// copies").
+type CopyEnd = Box<dyn FnOnce(Option<(u64, u64)>, std::time::Duration, bool) + Send>;
 
 /// A copy out that circulates its pieces ([`Rounds`]), as its rounds' completed handlers share
 /// it.
@@ -9842,8 +12596,9 @@ impl<P: Platform> Circulation<P> {
     /// ([`Staging::drain`]), then the round after it in its piece, where there is one, is
     /// committed. After the last round the host sets the copy's own event to
     /// [`ROUNDS_DRAINED`], gives the pieces back and lands the copy. Where the platform makes a
-    /// round not, logged, the copy ends with the round before it, and the deferred copy's
-    /// number that round would have signalled is set on the CPU.
+    /// round not, or refuses a command of it, counted and logged ([`COPY_REFUSED`]), the copy
+    /// ends with the round before it, short (the module doc, "Refused copies"), and the
+    /// deferred copy's number that round would have signalled is set on the CPU.
     fn round_done(self: &Arc<Self>, round: usize, gpu_times: Option<(u64, u64)>) {
         let at = self.now.as_ref().map(|now| now());
         let mut staged = self.staged.lock();
@@ -9859,12 +12614,11 @@ impl<P: Platform> Circulation<P> {
         if next < rounds.count {
             let made = refusing(|| self.commit_round(&staging.pieces, rounds, next));
             if !matches!(made, Ok(true)) {
-                log::warn!(
-                    target: "reims_vgpu::graphics",
-                    "the IOSurface block at {:#x}: the platform made round {next} of its staged \
-                     copy out not ({made:?}); the copy ends with the rounds before it",
+                copy_refused(format_args!(
+                    "the IOSurface block at {:#x}: round {next} of its staged copy out \
+                     ({made:?}), the copy ending with the rounds before it",
                     self.block
-                );
+                ));
                 cut = true;
             }
         }
@@ -9884,6 +12638,8 @@ impl<P: Platform> Circulation<P> {
             return;
         };
         drop(staged);
+        let all = (staging.rounds.as_ref())
+            .is_none_or(|rounds| rounds.count == rounds.later.len() + ROUND_PIECES);
         if let Some(rounds) = &staging.rounds {
             let mut sets = vec![(&rounds.own, ROUNDS_DRAINED)];
             if rounds.count < rounds.later.len() + ROUND_PIECES
@@ -9907,14 +12663,15 @@ impl<P: Platform> Circulation<P> {
             now().saturating_duration_since(at)
         });
         if let Some(end) = self.end.lock().take() {
-            end(gpu_times, took);
+            end(gpu_times, took, all);
         }
     }
 
     /// Commits round `round` on the rounds' queue: a copy of its parts out of the cache into its
     /// piece of `pieces`, after the copy's first rounds, its completion handled as each round's
     /// ([`round_ended`]); the last round signals the deferred copy's number. False where the
-    /// platform made its command buffer or its encoder not.
+    /// platform made its command buffer or its encoder not, or refused a command of it, which
+    /// is then not committed.
     fn commit_round(
         self: &Arc<Self>,
         pieces: &[Piece<P>],
@@ -9934,8 +12691,11 @@ impl<P: Platform> Circulation<P> {
         let Some(blit) = cb.blit_encoder(ON)? else {
             return Ok(false);
         };
-        between::<P>(&blit, (&rounds.cache, &**piece), parts, Way::Out)?;
-        blit.encode(ON, BlitCmd::EndEncoding)?;
+        let copied = between::<P>(&blit, (&rounds.cache, &**piece), parts, Way::Out)?;
+        let ended = blit.encode(ON, BlitCmd::EndEncoding)?;
+        if !copied.recorded() || !ended.recorded() {
+            return Ok(false);
+        }
         if round + 1 == rounds.count {
             signal_after::<P>(&cb, rounds.signal.as_ref())?;
         }
@@ -10404,6 +13164,11 @@ impl StagedCodes {
 /// caller commits after `cb`, and the copy keeps each later round's parts for the host to
 /// commit on the rounds' queue. Where the platform makes no event, command buffer or encoder
 /// for the second round, it takes a piece for each piece's length as any other copy does.
+///
+/// With the staging, whether every command was recorded: refused where the platform made no
+/// encoder or refused a command, or no view or piece was made, so nothing was copied (the module
+/// doc, "Refused copies"). A refused copy leaves the record and [`SurfaceCache::lacks`] as they
+/// were, moves no piece's bytes into the pages, and makes no later round.
 fn copy<P: Platform>(
     device: &P::Device,
     cb: &P::CommandBuffer,
@@ -10412,19 +13177,59 @@ fn copy<P: Platform>(
     counts: &mut CacheCounts,
     (timed, spares, reserve): (Option<&Now>, &Arc<Spares<P>>, &mut Vec<Piece<P>>),
     rounds_on: Option<(&P::CommandQueue, &P::CommandQueue)>,
-) -> RaiseResult<Option<Staging<P>>> {
+) -> RaiseResult<(Option<Staging<P>>, Encoded)> {
     if way == Way::In && cache.pages.is_some() {
         cache.changed = Changed::All;
     }
     let Some(blit) = cb.blit_encoder(ON)? else {
-        return Ok(None);
+        return Ok((None, Encoded::REFUSED));
     };
+    let ways = (way, block, straight);
+    let staging = (timed, spares, reserve);
+    copy_on::<P>(
+        device,
+        &blit,
+        cache,
+        ways,
+        counts,
+        staging,
+        (rounds_on, true),
+    )
+}
+
+/// The transfer queue and the rounds' own, which a staged copy out of many pieces circulates them
+/// on ([`Rounds`]).
+type RoundsOn<'a, P> = Option<(
+    &'a <P as Platform>::CommandQueue,
+    &'a <P as Platform>::CommandQueue,
+)>;
+
+/// [`copy`]'s commands, encoded on `blit`, an encoder already open, which the copy ends where
+/// `end` (its own encoder) and leaves open for the caller's commands after it otherwise (the
+/// guest's blit encoder, [`Caches::synchronize`]): with the staging, whether every command was
+/// recorded, as [`copy`] answers.
+fn copy_on<P: Platform>(
+    device: &P::Device,
+    blit: &P::BlitEncoder,
+    cache: &mut SurfaceCache<P>,
+    (way, block, straight): (Way, u64, Straight<'_, P>),
+    counts: &mut CacheCounts,
+    (timed, spares, reserve): (Option<&Now>, &Arc<Spares<P>>, &mut Vec<Piece<P>>),
+    (rounds_on, end): (RoundsOn<'_, P>, bool),
+) -> RaiseResult<(Option<Staging<P>>, Encoded)> {
+    let mut whole = Encoded::RECORDED;
     let by_runs = match (&cache.pages, way) {
         (Some(CachePages::Runs { runs, .. }), Way::In) => match &cache.repitched {
             Some(laid) => blit.copy_from_guest_ram_at(ON, &laid.runs(runs), &cache.device)?,
             None => blit.copy_from_guest_ram(ON, runs, &cache.device, 0)?,
         },
-        (Some(CachePages::Runs { .. }), Way::Out) => encode_out::<P>(&blit, cache, None)?,
+        (Some(CachePages::Runs { .. }), Way::Out) => match encode_out::<P>(blit, cache, None)? {
+            Some(out) => {
+                fold(&mut whole, out);
+                true
+            }
+            None => false,
+        },
         (Some(CachePages::View(_) | CachePages::Copied(_)) | None, _) => false,
     };
     let mut moved = by_runs;
@@ -10456,23 +13261,41 @@ fn copy<P: Platform>(
                     Some(pick) => {
                         let sources = [(pages, 0..cache.length, 0)];
                         let table = &mut cache.shapes;
-                        shapes::fill_from::<P>(&blit, &sources, table, pick, &mut counts.shapes)?;
+                        let counts = &mut counts.shapes;
+                        let filled = shapes::fill_from::<P>(blit, &sources, table, pick, counts);
+                        fold(&mut whole, filled?);
                     }
                     None => {
                         let parts = cache.moves([(0..cache.length, 0)]);
-                        between::<P>(&blit, (&cache.device, pages), &parts, Way::In)?;
+                        let copied = between::<P>(blit, (&cache.device, pages), &parts, Way::In);
+                        fold(&mut whole, copied?);
                     }
                 },
+                // A straight download's dirty shapes go into the view, none of the buffer's bytes
+                // ("Straight downloads").
                 Way::Out => {
-                    encode_out::<P>(&blit, cache, Some(pages))?;
+                    let out = match straight {
+                        Some(pick) => {
+                            let targets = [(pages, 0..cache.length, 0)];
+                            let table = &cache.shapes;
+                            Some(shapes::download_into::<P>(blit, &targets, table, pick)?.1)
+                        }
+                        None => encode_out::<P>(blit, cache, Some(pages))?,
+                    };
+                    fold(&mut whole, out.unwrap_or(Encoded::REFUSED));
                 }
             }
             moved = true;
         }
         let at = timed.map(|now| now());
         // A staged copy out's bytes, the CPU's and the GPU's ([`SurfaceCache::out_bytes`]).
+        // A straight download's are its dirty shapes' rows, and the extent the GPU writes them
+        // in ("Straight downloads").
         let out = match (&cache.pages, way) {
-            (Some(CachePages::Copied(_)), Way::Out) => Some(cache.out_bytes(counts, timed)),
+            (Some(CachePages::Copied(_)), Way::Out) => match straight {
+                Some(_) => (cache.straight_out(spares.piece)).map(|o| (o.cpu, Some(vec![o.gpu]))),
+                None => Some(cache.out_bytes(counts, timed)),
+            },
             _ => None,
         };
         // Nothing of the cache differs from its pages: the copy is made with nothing to move,
@@ -10486,6 +13309,10 @@ fn copy<P: Platform>(
         // other way round.
         let first = !cache.staged;
         let packed = match (&cache.pages, way, &cache.carried) {
+            // A straight download whose shapes no longer go straight copies nothing: refused.
+            (Some(CachePages::Copied(_)), Way::Out, _) if straight.is_some() && out.is_none() => {
+                None
+            }
             (Some(CachePages::Copied(_)), _, _) if !nothing => {
                 match out.as_ref().and_then(|(_, gpu)| gpu.as_deref()) {
                     Some(spans) => Some(pack(spans.iter().cloned(), spares.piece)),
@@ -10537,7 +13364,18 @@ fn copy<P: Platform>(
                     .map(|p| (&*pieces[p.piece], p.bytes.clone(), p.at))
                     .collect();
                 let table = &mut cache.shapes;
-                shapes::fill_from::<P>(&blit, &sources, table, pick, &mut counts.shapes)?;
+                let filled =
+                    shapes::fill_from::<P>(blit, &sources, table, pick, &mut counts.shapes);
+                fold(&mut whole, filled?);
+            }
+            // A straight download's shapes put their rows into the pieces, the buffer nothing.
+            if let Some(pick) = straight.filter(|_| way == Way::Out) {
+                let targets: Vec<shapes::Source<'_, P::Buffer>> = (packed.places.iter())
+                    .map(|p| (&*pieces[p.piece], p.bytes.clone(), p.at))
+                    .collect();
+                let table = &cache.shapes;
+                let (_, copied) = shapes::download_into::<P>(blit, &targets, table, pick)?;
+                fold(&mut whole, copied);
             }
             // The GPU's copy moves each place's bytes the cache holds between its piece and the
             // cache, the CPU's the surface's between it and the pages; a copy out's CPU copy
@@ -10545,18 +13383,21 @@ fn copy<P: Platform>(
             // `k % ROUND_PIECES`: its second on the second round's command buffer, each later
             // one kept for its own.
             let mut later = vec![Vec::new(); packed.lens.len().saturating_sub(ROUND_PIECES)];
-            for place in (packed.places.iter()).filter(|_| into_shapes.is_none()) {
+            for place in (packed.places.iter()).filter(|_| straight.is_none()) {
                 let parts = cache.moves([(place.bytes.clone(), place.at)]);
                 match (&rounds, place.piece) {
                     (Some(_), round) if round >= ROUND_PIECES => {
                         later[round - ROUND_PIECES].extend(parts);
                     }
                     (Some((_, _, _, second)), 1) => {
-                        between::<P>(second, (&cache.device, &*pieces[1]), &parts, way)?;
+                        let copied =
+                            between::<P>(second, (&cache.device, &*pieces[1]), &parts, way);
+                        fold(&mut whole, copied?);
                     }
                     _ => {
                         let piece = &*pieces[place.piece];
-                        between::<P>(&blit, (&cache.device, piece), &parts, way)?;
+                        let copied = between::<P>(blit, (&cache.device, piece), &parts, way);
+                        fold(&mut whole, copied?);
                     }
                 }
             }
@@ -10567,7 +13408,7 @@ fn copy<P: Platform>(
             }
             let rounds = match rounds.take() {
                 Some((own, queue, second, encoder)) => {
-                    encoder.encode(ON, BlitCmd::EndEncoding)?;
+                    fold(&mut whole, encoder.encode(ON, BlitCmd::EndEncoding)?);
                     second.encode_signal(Some(EventRef::Shared(&own)), ROUNDS_BEGUN)?;
                     Some(Rounds {
                         second: Some(second),
@@ -10630,14 +13471,16 @@ fn copy<P: Platform>(
                     );
                 }
                 let parts = cache.moves([(place.bytes.clone(), place.at)]);
-                between::<P>(
-                    &blit,
+                let copied = between::<P>(
+                    blit,
                     (&cache.device, &*pieces[place.piece]),
                     &parts,
                     Way::In,
-                )?;
+                );
+                fold(&mut whole, copied?);
                 from += bytes;
             }
+            moved = true;
             cache.staged = true;
             if let (Some(now), Some(at)) = (timed, at) {
                 FILLS.copied(from);
@@ -10652,14 +13495,31 @@ fn copy<P: Platform>(
         }
         end_rounds::<P>(rounds)?;
     }
-    blit.encode(ON, BlitCmd::EndEncoding)?;
-    if moved && cache.pages.is_some() {
+    if end {
+        fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+    }
+    // Nothing copied, no view or piece made, is no copy made.
+    if !moved {
+        whole = Encoded::REFUSED;
+    }
+    if !whole.recorded() {
+        // A refused copy's pieces hold bytes no GPU copy wrote: none go into the pages, and no
+        // later round is made, the second's command buffer let go of uncommitted.
+        if let Some(staging) = staged.as_mut() {
+            staging.into = None;
+            staging.rounds = None;
+        }
+        return Ok((staged, whole));
+    }
+    if cache.pages.is_some() {
         cache.changed = Changed::none();
-        if way == Way::In {
-            cache.lacks = straight.is_some();
+        match way {
+            Way::In => cache.lacks = straight.is_some(),
+            // A straight download leaves the buffer without the writes the pages took.
+            Way::Out => cache.lacks |= straight.is_some(),
         }
     }
-    Ok(staged)
+    Ok((staged, whole))
 }
 
 /// Where `cache`'s buffer lacks the pages' bytes its shapes took ([`SurfaceCache::lacks`]),
@@ -10667,7 +13527,8 @@ fn copy<P: Platform>(
 /// "Straight fills"): of the block at `block`, as [`copy`] fills it, through `staging`, its
 /// pieces kept until `cb` completes; counted in `counts`. The buffer then holds the pages as they
 /// are now, not as the straight fill read them. Its memory is made already. Nothing where it
-/// lacks none; where nothing was copied, it lacks them still.
+/// lacks none; where nothing was copied, it lacks them still, refused (the module doc, "Refused
+/// copies").
 fn refill<P: Platform>(
     device: &P::Device,
     cb: &P::CommandBuffer,
@@ -10675,11 +13536,11 @@ fn refill<P: Platform>(
     block: u64,
     counts: &mut CacheCounts,
     staging: (Option<&Now>, &Arc<Spares<P>>, &mut Vec<Piece<P>>),
-) -> RaiseResult<()> {
+) -> RaiseResult<Encoded> {
     if !cache.lacks {
-        return Ok(());
+        return Ok(Encoded::RECORDED);
     }
-    let staged = copy::<P>(
+    let (staged, whole) = copy::<P>(
         device,
         cb,
         cache,
@@ -10695,10 +13556,12 @@ fn refill<P: Platform>(
         counts.buffer_refills += 1;
         counts.buffer_refilled_bytes += cache.moved(Way::In);
     }
-    Ok(())
+    Ok(whole)
 }
 
-/// Where a fill goes straight from the pages into the shapes ([`copy`]), the shapes it fills.
+/// Where a fill goes straight from the pages into the shapes ([`copy`]), the shapes it fills;
+/// where a copy out goes straight from the shapes into the pages, the dirty shapes it copies
+/// ([`SurfaceCache::straight_out`]).
 type Straight<'a, P> = Option<&'a dyn Fn(&shapes::Shape<<P as Platform>::Texture>) -> bool>;
 
 #[cfg(test)]
@@ -10793,7 +13656,7 @@ pub(super) mod tests {
 
     /// Command buffer `cb_obj_id` on queue `queue`, which uses each (block, generation,
     /// `RGFX_SURFACE_USE_*` flags) of `uses` and does nothing else.
-    fn use_flagged(r: &mut Rig, queue: u64, cb_obj_id: u64, uses: &[(u64, u64, u32)]) {
+    pub(crate) fn use_flagged(r: &mut Rig, queue: u64, cb_obj_id: u64, uses: &[(u64, u64, u32)]) {
         let message = flagged_message(queue, cb_obj_id, uses, false);
         assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
     }
@@ -11090,8 +13953,8 @@ pub(super) mod tests {
     fn on_vulkan_blit<P: Platform>(queue: &P::CommandQueue, cmd: BlitCmd<'_, P>) {
         let cb = queue.command_buffer(ON).unwrap().unwrap();
         let blit = cb.blit_encoder(ON).unwrap().unwrap();
-        blit.encode(ON, cmd).unwrap();
-        blit.encode(ON, BlitCmd::EndEncoding).unwrap();
+        blit.encode(ON, cmd).unwrap().go_on();
+        blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
         cb.commit(ON).unwrap();
         cb.wait_until_completed(ON).unwrap();
     }
@@ -11693,23 +14556,29 @@ pub(super) mod tests {
         let mut short = || true;
         let now = || MonoTime::from_nanos(0);
         assert!(
-            r.dec.surface_caches.wait_filled(BLOCK, &mut short, &now),
+            r.dec
+                .surface_caches
+                .wait_filled(BLOCK, u64::MAX, &mut short, &now),
             "a new cache: no fill of the make's"
         );
         assert!(
             r.dec
                 .surface_caches
-                .wait_filled(BLOCK + 0x8000, &mut short, &now),
+                .wait_filled(BLOCK + 0x8000, u64::MAX, &mut short, &now),
             "no cache"
         );
         use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 1, false)]);
         assert!(
-            !r.dec.surface_caches.wait_filled(BLOCK, &mut short, &now),
+            !r.dec
+                .surface_caches
+                .wait_filled(BLOCK, u64::MAX, &mut short, &now),
             "the fill runs"
         );
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(
-            r.dec.surface_caches.wait_filled(BLOCK, &mut short, &now),
+            r.dec
+                .surface_caches
+                .wait_filled(BLOCK, u64::MAX, &mut short, &now),
             "the fill is done"
         );
     }
@@ -11865,6 +14734,7 @@ pub(super) mod tests {
         r.dec.hand_off_surface_pages(BLOCK + 0x8000, move |settle| {
             let _ = tx.send(());
             drop(settle);
+            None
         });
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .expect("the SURFACE_PAGES is carried out while the cache's drop waits");
@@ -14327,7 +17197,10 @@ pub(super) mod tests {
             assert_eq!(buffers.len(), 1, "one buffer made");
             let mut short = || true;
             let now = || MonoTime::from_nanos(0);
-            let waited = r.dec.surface_caches.wait_filled(BLOCK, &mut short, &now);
+            let waited = r
+                .dec
+                .surface_caches
+                .wait_filled(BLOCK, u64::MAX, &mut short, &now);
             let given = r.dec.caches().identity(BLOCK).is_some();
             (buffers, zeroed(&calls).len(), given, waited)
         };
@@ -14885,6 +17758,7 @@ pub(super) mod tests {
                 offset: 0,
                 bytes_per_row: 768,
                 rows: 3,
+                moved: 3,
             }]
         );
         assert_eq!(laid.length(), 4096);
@@ -14997,6 +17871,41 @@ pub(super) mod tests {
         // A surface that ends with its planes' rows leaves them none.
         let tight = laid_at(&planes, rows_at(256)).unwrap();
         assert_eq!(tight.rows_from(2_088_992, 1920), Some(540));
+    }
+
+    /// A laid-out plane's copies move the coded rows a decode into the cache may write below its
+    /// own, from that decode on, as far as the cache holds rows for the plane: the 1080p `420v`
+    /// surface's move 1088 luma rows and 544 chroma rows once a decode's are recorded, each coded
+    /// row to its place; a record past the plane's room moves its room's rows, and one of fewer
+    /// rows than its copies move leaves them as they were
+    #[test]
+    fn a_laid_out_planes_copies_move_the_coded_rows_a_decode_may_write() {
+        let planes = [
+            plane(32, 1920, 1920, 1080),
+            plane(2_088_992, 1920, 1920, 540),
+        ];
+        let mut laid = Repitched::of(&planes, 3_136_352, rows_at(256)).unwrap();
+        let moved = |laid: &Repitched| laid.planes().iter().map(|c| c.moved).collect::<Vec<_>>();
+        assert_eq!(moved(&laid), [1080, 540], "the planes' own rows");
+        laid.decoded(32, 1920, 1088);
+        laid.decoded(2_088_992, 1920, 544);
+        assert_eq!(moved(&laid), [1088, 544]);
+        assert_eq!(laid.texel_bytes(), (1088 + 544) * 1920);
+        let last = 32 + 1087 * 1920;
+        assert_eq!(
+            laid.cut([(last..last + 1920, 0)]),
+            [(0, 1087 * 2048, 1920)],
+            "the last coded luma row, to its place"
+        );
+        laid.decoded(32, 1920, 2000);
+        laid.decoded(2_088_992, 1920, 100);
+        assert_eq!(moved(&laid), [1088, 544], "the luma plane's room; no fewer");
+        laid.decoded(2_088_992 + 1920, 1920, 1000);
+        assert_eq!(
+            moved(&laid),
+            [1088, 544],
+            "a byte at no plane's first: none"
+        );
     }
 
     /// A laid-out cache's copies move each row's texels between its place in the surface and its
@@ -15802,17 +18711,20 @@ pub(super) mod tests {
             .collect();
         assert_eq!(offsets(&calls), into_home);
 
-        // An encoder that only synchronizes the wide texture writes neither side: it copies
-        // nothing.
+        // An encoder that only synchronizes the wide texture writes neither side: nothing goes
+        // between the home and the cache. The synchronize copies the cache's write into the
+        // pages, its texel rows ("Synchronized surfaces").
+        let pages = pages_id(&r);
         let mark = r.p.call_log().mark();
         blit_with(&mut r, 0x103, false, sync_texture(12));
         let calls = r.p.call_log().since(mark);
-        assert!(
-            copies(&calls).is_empty(),
-            "nothing written: {:?}",
-            copies(&calls)
+        assert_eq!(
+            copies(&calls),
+            vec![(cache, pages); 8],
+            "the cache's rows into the pages alone"
         );
         assert_eq!(r.dec.caches().counts().wide_copies, 2);
+        assert_eq!(r.dec.caches().counts().synchronized, 1);
     }
 
     /// A view of a texture past its plane's texels lies over the wide home as its parent does:
@@ -15899,7 +18811,9 @@ pub(super) mod tests {
     /// own size (or writes neither) is no write of the home, whatever the textures' usage: only
     /// the cache's rows go into the home, and nothing into the cache. Counted as a write by its
     /// RenderTarget usage, the home's rows from before the write were copied over the cache's
-    /// write, which the surface then lost (oracle_surftex `alias.narrow-clear.wide.fence`)
+    /// write, which the surface then lost (oracle_surftex `alias.narrow-clear.wide.fence`). A
+    /// synchronize of the wide texture copies the cache's rows into the pages alone
+    /// ("Synchronized surfaces")
     #[test]
     fn a_blit_reading_the_wide_texture_copies_nothing_into_the_cache() {
         let mut r = untracked_wide_rig();
@@ -15913,10 +18827,15 @@ pub(super) mod tests {
             vec![(cache, home); 8],
             "the narrow texture's write alone"
         );
+        let pages = pages_id(&r);
         let mark = r.p.call_log().mark();
         blit_with(&mut r, 0x102, false, sync_texture(12));
         let calls = r.p.call_log().since(mark);
-        assert!(copies(&calls).is_empty(), "{:?}", copies(&calls));
+        assert_eq!(
+            copies(&calls),
+            vec![(cache, pages); 8],
+            "into the pages alone"
+        );
         assert!(
             !calls.iter().any(|c| c.sel == "updateFence:"),
             "no write, no fence"
@@ -16075,6 +18994,34 @@ pub(super) mod tests {
         assert!(copies(&r.p.call_log().since(mark)).is_empty());
         let counts = r.dec.caches().counts();
         assert_eq!((counts.downloads, counts.runs_refused), (1, 1));
+    }
+
+    /// A copy of a cache into its pages that the platform refuses, here through the view its
+    /// refused copy by runs made, leaves the cache as not copied: the download is answered
+    /// refused, never done over the pages' older bytes, counted under its own code, and the next
+    /// download copies the cache again and is answered done
+    #[test]
+    fn a_download_whose_copy_into_its_pages_the_platform_refuses_is_refused() {
+        use reims_vgpu_vulkan::core::testkit::Step;
+        use reims_vgpu_vulkan::core::testkit::impls::blit::BUFFER_TO_GUEST_RAM;
+        let mut r = cached_by_runs();
+        let cache = cache_id(&r);
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, true)]);
+        r.p.script().push(BUFFER_TO_GUEST_RAM, Step::value(false));
+        r.p.script().push(COPY, Step::Nil);
+        let before = counted("surface-copy-refused");
+        let (done, refused) = download_answered(&r, BLOCK);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(refused.load(Ordering::SeqCst), "refused");
+        assert!(!done.load(Ordering::SeqCst), "never done");
+        assert_eq!(counted("surface-copy-refused"), before + 1);
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        let out = copies(&r.p.call_log().since(mark));
+        assert_eq!(out.len(), 1, "copied again");
+        assert_eq!(out[0].0, cache);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
     }
 
     /// A block named by its runs that the platform makes no cache for takes its view then, and
@@ -16561,6 +19508,23 @@ pub(super) mod tests {
             no_raise(),
         );
         done
+    }
+
+    /// A download of the block at `block`'s cache, as [`download`]: whether it was answered
+    /// done, and whether refused (its `failed` given).
+    pub(crate) fn download_answered(r: &Rig, block: u64) -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+        let (done, refused) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (set, refuse) = (Arc::clone(&done), Arc::clone(&refused));
+        r.dec.surface_download(
+            &r.device,
+            block,
+            Box::new(move || set.store(true, Ordering::SeqCst)),
+            Box::new(move |_| refuse.store(true, Ordering::SeqCst)),
+        );
+        (done, refused)
     }
 
     /// Completes every command buffer in flight, then waits until the staged copies out of the
@@ -18905,6 +21869,31 @@ pub(super) mod tests {
         }
     }
 
+    /// A later round of a circulating download that the platform refuses ends the copy before
+    /// its last bytes reach the pages: the download is answered refused, never done, counted
+    /// under its own code, and the next download copies the cache again and is answered done
+    #[test]
+    fn a_circulating_download_whose_later_round_the_platform_refuses_is_refused() {
+        use reims_vgpu_vulkan::core::testkit::script::Step;
+        let r = circulating();
+        // Rounds 0 and 1 go with the download: round 2's copy is the third.
+        r.p.script().after(COPY, 2, Step::Nil);
+        let before = counted("surface-copy-refused");
+        let (done, refused) = download_answered(&r, BLOCK);
+        complete_staged(&r);
+        assert!(refused.load(Ordering::SeqCst), "refused");
+        assert!(!done.load(Ordering::SeqCst), "never done");
+        assert_eq!(counted("surface-copy-refused"), before + 1);
+        let mark = r.p.call_log().mark();
+        let (done, refused) = download_answered(&r, BLOCK);
+        assert!(
+            !copies_at(&r.p.call_log().since(mark)).is_empty(),
+            "copied again"
+        );
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst));
+    }
+
     /// Writes `bytes` over the Shared buffer of id `id` from its byte `at`, as a GPU copy into it
     /// would.
     fn write_buffer(r: &Rig, id: u64, at: u64, bytes: &[u8]) {
@@ -19426,7 +22415,9 @@ pub(super) mod tests {
         let early = events(&r.p.call_log().since(mark), SIGNAL)[1];
         let mut wait = after(std::time::Duration::from_millis(20));
         assert!(
-            !r.dec.surface_caches.wait_copied_out(BLOCK, &mut wait),
+            !r.dec
+                .surface_caches
+                .wait_copied_out(BLOCK, u64::MAX, &mut wait),
             "in flight"
         );
 
@@ -19437,7 +22428,9 @@ pub(super) mod tests {
         assert!(copies(&calls).is_empty());
         r.p.world().complete_all(CompleteOn::Caller);
         assert!(
-            r.dec.surface_caches.wait_copied_out(BLOCK, &mut || true),
+            r.dec
+                .surface_caches
+                .wait_copied_out(BLOCK, u64::MAX, &mut || true),
             "landed"
         );
 

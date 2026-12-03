@@ -65,8 +65,10 @@
 //!
 //! **The process's exit.** Every call, on the call thread and on its
 //! caller's alike, runs as a step of the host's exit gate
-//! ([`Runtime::exit_step`]), as do the display's open's own calls
-//! (`Display::open`): once the process's exit began, the thread parks
+//! ([`Runtime::exit_step_at`]), as do the display's open's own calls
+//! (`Display::open`), begun at the site of the call's caller, carried with
+//! an order to the call thread, so that an exit that waits for the step
+//! names that call: once the process's exit began, the thread parks
 //! for good before the call, and the gate's handler, registered again as
 //! each display's driver loads (`Display::open`), waits out a call in
 //! progress before the driver's own exit-time destructors run. So no call
@@ -85,6 +87,7 @@
 //! (`super::readback`; docs/video/vaapi.md, "What the gate costs").
 
 use std::collections::VecDeque;
+use std::panic::Location;
 use std::sync::Arc;
 
 use crate::core::runtime::{Bell, ExitStep, MonoTime, Runtime, park_for_good};
@@ -105,8 +108,12 @@ unsafe impl Send for Raw {}
 // SAFETY: as above.
 unsafe impl Sync for Raw {}
 
-/// An order for the call thread: made with the display's handle.
-type Order = Box<dyn FnOnce(VADisplay) + Send>;
+/// An order for the call thread: made with the display's handle, as a step
+/// of the exit gate begun at `site`, its caller's.
+struct Order {
+    make: Box<dyn FnOnce(VADisplay) + Send>,
+    site: &'static Location<'static>,
+}
 
 /// A display's calls (module docs).
 pub(crate) struct Calls {
@@ -177,17 +184,19 @@ impl Calls {
     /// `call`, made on this thread once the call thread is idle and the
     /// gate is had shared, by `deadline` (module docs), taken only where
     /// either is not so now: a deadline set by its first wait starts at
-    /// none.
+    /// none. Its step of the exit gate begins at its caller's site.
+    #[track_caller]
     pub(crate) fn call<T>(
         &self,
         deadline: impl FnOnce() -> MonoTime,
         call: impl FnOnce(VADisplay) -> T,
     ) -> Result<T, Late> {
+        let site = Location::caller();
         let shared = &*self.shared;
         if shared.queue.lock().idle()
             && let Some(_gate) = shared.gate.try_read()
         {
-            let _step = exit_step(shared);
+            let _step = exit_step(shared, site);
             return Ok(call(shared.raw.0));
         }
         let deadline = deadline();
@@ -197,19 +206,21 @@ impl Calls {
         idle.ok_or(Late::NotMade)?;
         let left = deadline.saturating_duration_since(shared.runtime.now());
         let _gate = shared.gate.try_read_for(left).ok_or(Late::NotMade)?;
-        let _step = exit_step(shared);
+        let _step = exit_step(shared, site);
         Ok(call(shared.raw.0))
     }
 
     /// `call`, made on this thread where the call thread is idle and the
     /// gate free now, with no wait: `None` where not.
+    #[track_caller]
     pub(crate) fn try_call<T>(&self, call: impl FnOnce(VADisplay) -> T) -> Option<T> {
+        let site = Location::caller();
         let shared = &*self.shared;
         if !shared.queue.lock().idle() {
             return None;
         }
         let _gate = shared.gate.try_read()?;
-        let _step = exit_step(shared);
+        let _step = exit_step(shared, site);
         Some(call(shared.raw.0))
     }
 
@@ -217,15 +228,17 @@ impl Calls {
     /// with the gate held exclusively; its answer, waited for until
     /// `deadline`. Past it, [`Late`]: where the call is in the driver,
     /// what it gives once it returns goes to `late` on the thread.
+    #[track_caller]
     pub(crate) fn wait_call<T: Send + 'static>(
         &self,
         deadline: MonoTime,
         call: impl FnOnce(VADisplay) -> T + Send + 'static,
         late: impl FnOnce(VADisplay, T) + Send + 'static,
     ) -> Result<T, Late> {
+        let site = Location::caller();
         let slot = Arc::new(Slot::new());
         let made = Arc::clone(&slot);
-        let order: Order = Box::new(move |raw| {
+        let make = Box::new(move |raw| {
             if !made.begin() {
                 return;
             }
@@ -234,7 +247,7 @@ impl Calls {
                 late(raw, value);
             }
         });
-        if !self.order(order) {
+        if !self.order(Order { make, site }) {
             return slot.take().ok_or(Late::NotMade);
         }
         slot.wait_until(&*self.shared.runtime, deadline)
@@ -243,15 +256,18 @@ impl Calls {
     /// `release`, made now on this thread where the call thread is idle
     /// and the gate free, else ordered on the call thread behind what it
     /// has; never waited for (module docs).
+    #[track_caller]
     pub(crate) fn release(&self, release: impl FnOnce(VADisplay) + Send + 'static) {
+        let site = Location::caller();
         let shared = &*self.shared;
         let now = shared.queue.lock().idle();
         if now && let Some(_gate) = shared.gate.try_read() {
-            let _step = exit_step(shared);
+            let _step = exit_step(shared, site);
             release(shared.raw.0);
             return;
         }
-        self.order(Box::new(release));
+        let make = Box::new(release);
+        self.order(Order { make, site });
     }
 
     /// Queues `order` on the call thread, starting it where none runs:
@@ -265,8 +281,8 @@ impl Calls {
                 Thread::None => {
                     drop(queue);
                     let _gate = shared.gate.write();
-                    let _step = exit_step(shared);
-                    order(shared.raw.0);
+                    let _step = exit_step(shared, order.site);
+                    (order.make)(shared.raw.0);
                     return false;
                 }
                 Thread::Started => false,
@@ -288,8 +304,8 @@ impl Calls {
                 );
                 shared.queue.lock().thread = Thread::None;
                 let _gate = shared.gate.write();
-                let _step = exit_step(shared);
-                order(shared.raw.0);
+                let _step = exit_step(shared, order.site);
+                (order.make)(shared.raw.0);
                 return false;
             }
         }
@@ -318,9 +334,9 @@ fn run(shared: &Arc<Shared>) {
         });
         let Some(Some(order)) = order else { return };
         {
-            let _step = exit_step(shared);
+            let _step = exit_step(shared, order.site);
             let _gate = shared.gate.write();
-            order(shared.raw.0);
+            (order.make)(shared.raw.0);
         }
         shared.queue.lock().running = false;
         shared.bell.ring();
@@ -328,9 +344,10 @@ fn run(shared: &Arc<Shared>) {
 }
 
 /// A step of the host's exit gate around one call (module docs), on this
-/// thread: once the process's exit began, the thread parks for good here.
-fn exit_step(shared: &Shared) -> ExitStep {
-    let Some(step) = shared.runtime.exit_step() else {
+/// thread, begun at `site`, the call's caller's: once the process's exit
+/// began, the thread parks for good here.
+fn exit_step(shared: &Shared, site: &'static Location<'static>) -> ExitStep {
+    let Some(step) = shared.runtime.exit_step_at(site) else {
         park_for_good()
     };
     step
@@ -425,7 +442,8 @@ mod tests {
     use std::time::Duration;
 
     use super::super::gated::GatedRuntime;
-    use crate::core::runtime::StdRuntime;
+    use crate::core::runtime::{Rings, StdRuntime, TimedOut};
+    use crate::core::sync::{Condvar, MutexGuard};
 
     use super::*;
 
@@ -459,6 +477,65 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         ready()
+    }
+
+    /// std's threads and clock, and steps of the exit gate that record
+    /// where each began.
+    #[derive(Default)]
+    struct Sites(Mutex<Vec<&'static Location<'static>>>);
+
+    impl Runtime for Sites {
+        fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+            StdRuntime.spawn(name, body)
+        }
+
+        fn now(&self) -> MonoTime {
+            StdRuntime.now()
+        }
+
+        fn wait_until(
+            &self,
+            cv: &Condvar,
+            rings: &mut MutexGuard<'_, Rings>,
+            deadline: MonoTime,
+        ) -> TimedOut {
+            StdRuntime.wait_until(cv, rings, deadline)
+        }
+
+        fn exit_step_at(&self, site: &'static Location<'static>) -> Option<ExitStep> {
+            self.0.lock().push(site);
+            Some(ExitStep::default())
+        }
+    }
+
+    /// Each call's step of the exit gate begins at the call's own site,
+    /// made on its caller's thread or ordered on the call thread, so that
+    /// an exit that waits for the step names the call, not this module
+    #[test]
+    fn each_calls_step_begins_where_the_call_was_asked() {
+        let sites = Arc::new(Sites::default());
+        let calls = Calls::new(std::ptr::null_mut(), Arc::clone(&sites) as Arc<dyn Runtime>);
+        let mut asked = Vec::new();
+        let (made, at) = (calls.call(later, |_| 1), line!());
+        assert_eq!(made, Ok(1));
+        asked.push(at);
+        let (made, at) = (calls.try_call(|_| 2), line!());
+        assert_eq!(made, Some(2));
+        asked.push(at);
+        asked.push((calls.release(|_| ()), line!()).1);
+        let (made, at) = (calls.wait_call(later(), |_| 3, |_, _| ()), line!());
+        assert_eq!(made, Ok(3));
+        asked.push(at);
+        let (release, call) = held(());
+        asked.push((calls.wait_call(soon(), call, |_, ()| ()), line!()).1);
+        asked.push((calls.release(|_| ()), line!()).1);
+        release.send(()).expect("the call waits");
+        assert!(within_5_s(|| sites.0.lock().len() == asked.len()));
+        let began: Vec<(&str, u32)> = (sites.0.lock().iter())
+            .map(|site| (site.file(), site.line()))
+            .collect();
+        let expected: Vec<(&str, u32)> = asked.iter().map(|&line| (file!(), line)).collect();
+        assert_eq!(began, expected);
     }
 
     #[test]

@@ -173,6 +173,7 @@ fn planes(source: &FakeBuffer, width: u64, height: u64) -> (VideoPlane<'_, P>, V
         pages: None,
         cache: None,
         rows_room: None,
+        image: None,
         #[cfg(unix)]
         surface: None,
         #[cfg(windows)]
@@ -412,6 +413,59 @@ fn a_source_in_a_device_cache_is_copied_out_of_it_first() {
     assert_eq!(s.counts.lock().staged, 1);
     let finished = log.lock().last().cloned();
     assert!(matches!(finished, Some(Seen::Finished(0, _, 0x22, 512))));
+    drop(s);
+}
+
+/// A source plane in a device cache read from its image, its cache's surface's
+/// (`VideoPlane::image`), is copied by the GPU out of the image into the staging buffer, its
+/// rows at the plane's pitch, the frame's texels of each, rather than out of the cache's buffer,
+/// which lacks the guest's writes.
+#[test]
+fn a_source_read_from_its_plane_images_is_staged_out_of_the_images() {
+    use reims_vgpu_vulkan::core::platform::Handle as _;
+    use reims_vgpu_vulkan::core::platform::types::MtlSize;
+    use reims_vgpu_vulkan::core::platform::values::TextureDesc;
+    const FROM_TEXTURE: &str = "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:\
+        toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:";
+    let p = FakePlatform::new();
+    p.world().set_auto_complete(Some(CompleteOn::Caller));
+    let log = Log::default();
+    let s = session(&p, vec![], &log);
+    let cache = buffer(&p, 16384, PRIVATE);
+    let out = buffer(&p, 4096, SHARED);
+    let image = |format, width, height| {
+        let made = p.texture_descriptor(&TextureDesc {
+            pixel_format: format,
+            width,
+            height,
+            ..TextureDesc::default()
+        });
+        (p.device().new_texture(OnFault::Return, &made))
+            .unwrap()
+            .unwrap()
+    };
+    let (y, uv) = (image(10, 64, 32), image(30, 32, 16));
+    let mut e = encode(&cache, &out, 0, Some(settings()));
+    (e.luma.image, e.chroma.image) = (Some(y.clone_ref()), Some(uv.clone_ref()));
+    assert_eq!(s.encode(&e).unwrap(), 1);
+    assert!(event_of(&s).wait_until_signaled_value(1, 10_000));
+    assert!(
+        p.call_log().calls_to(COPY).is_empty(),
+        "nothing of the cache's buffer"
+    );
+    let from: Vec<_> = (p.call_log().calls_to(FROM_TEXTURE).iter())
+        .map(|c| (c.args[0].as_obj(), c.args[4].clone(), c.args[7].clone()))
+        .collect();
+    let size = |w, h| Arg::val(&MtlSize::new(w, h, 1));
+    assert_eq!(
+        from,
+        [
+            (Some(y.id()), size(64, 32), Arg::U64(128)),
+            (Some(uv.id()), size(32, 16), Arg::U64(128)),
+        ]
+    );
+    assert_eq!(result_in(&bytes(&out)).status, RGFX_VIDEO_ENCODE_OK);
+    assert_eq!(s.counts.lock().staged, 1);
     drop(s);
 }
 

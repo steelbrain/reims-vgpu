@@ -18,7 +18,7 @@ use super::blit::ResourceRef;
 use super::types::{
     MtlRegion, MtlScissorRect, MtlSize, MtlViewport, NsRange, VertexAmplificationViewMapping,
 };
-use super::{Handle, Platform};
+use super::{Encoded, Handle, Platform};
 use crate::core::raise::{OnFault, RaiseResult};
 
 /// One `MTLRenderCommandEncoder` command.
@@ -767,29 +767,35 @@ impl<'a, P: Platform> VertexDraw<'a, P> {
 
 /// [`RenderEncoder::encode_draws`] as the trait's default sends them, and the Vulkan platform's
 /// where it does not take them its own way: each draw's two commands through
-/// [`RenderEncoder::encode`], in order, up to the first that raises.
+/// [`RenderEncoder::encode`], in order, up to the first that raises. Answers recorded where every
+/// command was, and refused where the platform refused any of them, the rest still sent.
 pub fn encode_each<P: Platform, E: RenderEncoder<P> + ?Sized>(
     enc: &E,
     on: OnFault,
     draws: &[VertexDraw<'_, P>],
-) -> RaiseResult<()> {
+) -> RaiseResult<Encoded> {
+    let mut all = Encoded::RECORDED;
     for draw in draws {
-        enc.encode(on, draw.vertex_buffer())?;
-        enc.encode(on, draw.primitives())?;
+        for cmd in [draw.vertex_buffer(), draw.primitives()] {
+            if !enc.encode(on, cmd)?.recorded() {
+                all = Encoded::REFUSED;
+            }
+        }
     }
-    Ok(())
+    Ok(all)
 }
 
 /// The render encoder `-renderCommandEncoderWithDescriptor:` answers (`CommandBuffer`).
 pub trait RenderEncoder<P: Platform>: Handle {
-    /// Sends one [`RenderCmd`]. `on` says what a raise in a command reached both under a
-    /// handler and with none (the display's frame commands and `EndEncoding`) does; the other
-    /// commands are reached one way only.
-    fn encode(&self, on: OnFault, cmd: RenderCmd<'_, P>) -> RaiseResult<()>;
+    /// Sends one [`RenderCmd`], and answers whether the platform recorded it ([`Encoded`]). `on`
+    /// says what a raise in a command reached both under a handler and with none (the display's
+    /// frame commands and `EndEncoding`) does; the other commands are reached one way only.
+    fn encode(&self, on: OnFault, cmd: RenderCmd<'_, P>) -> RaiseResult<Encoded>;
     /// Sends each of `draws`, one after another, as [`encode_each`] does: each command does what
-    /// it does alone, in its order, and the first that raises ends them. A platform may take
+    /// it does alone, in its order, and the first that raises ends them. Answers recorded where
+    /// the platform recorded every command, and refused where it refused any. A platform may take
     /// them its own way, where that is all it does.
-    fn encode_draws(&self, on: OnFault, draws: &[VertexDraw<'_, P>]) -> RaiseResult<()> {
+    fn encode_draws(&self, on: OnFault, draws: &[VertexDraw<'_, P>]) -> RaiseResult<Encoded> {
         encode_each(self, on, draws)
     }
     /// Runs `run`, a run of [`Self::encode`]s this thread sends the encoder one after another,

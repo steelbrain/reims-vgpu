@@ -28,6 +28,24 @@
 //! call that may wait for the GPU, made on the display's call thread by the
 //! frame's deadline ([`render_decode`], `super::calls`), and the decoder's
 //! later ones on the caller's thread, as every other submission is.
+//!
+//! **An encoder's quality level is rendered alone, first**
+//! ([`render_encode`]), so that the driver's answer to it is its own. iHD
+//! 26.3.5's HEVC encoder on its Gen12 path keeps the level it is sent as
+//! the context's target usage, then refuses any but 1, 4 and 7
+//! (`VA_STATUS_ERROR_INVALID_PARAMETER`, answered as
+//! `VA_STATUS_ERROR_INVALID_BUFFER`); its render loop then goes on with the
+//! render's other buffers, and a packed header's after it answers over the
+//! refusal, so the render that carries the level with the picture's other
+//! buffers answers success, and the picture's end codes at the refused
+//! level (**read** in its source, `media_ddi_encode_hevc.cpp`,
+//! `ParseMiscParams` and `RenderPicture`; docs/video/bugs.md). Rendered
+//! alone, a refused level is a failed render, and the next choice, the
+//! nearest level the caller lists, is rendered in its place, before the
+//! picture's other buffers. VA-API's text takes this form: the
+//! Begin/Render/End sequence sends a picture's buffers in as many renders
+//! as the caller makes, and va.h's own example of a misc parameter renders
+//! it alone (`vaRenderPicture(dpy, context, &buf_id, 1)`, libva 2.24.1).
 
 use super::caps::Context;
 use super::display::{Display, Error, check};
@@ -125,7 +143,34 @@ pub(crate) fn render_picture(
     target: ffi::VASurfaceID,
     groups: &[&[&Buffer<'_>]],
 ) -> Result<(), Error> {
-    render(display, context, target, groups, None)
+    let mut calls = VaCalls {
+        display,
+        context,
+        target,
+        decoder: None,
+    };
+    render_with(&mut calls, &[], groups).map(|_| ())
+}
+
+/// [`render_picture`] for an encoder's picture whose quality level is
+/// rendered alone, first (module docs): each of `choices`, a quality
+/// level's misc buffer, alone in turn until the driver takes one, then
+/// `groups`. The index of the choice the driver took; `None` where
+/// `choices` is empty or it took none, the picture rendered on.
+pub(crate) fn render_encode(
+    display: &Display,
+    context: ffi::VAContextID,
+    target: ffi::VASurfaceID,
+    choices: &[&Buffer<'_>],
+    groups: &[&[&Buffer<'_>]],
+) -> Result<Option<usize>, Error> {
+    let mut calls = VaCalls {
+        display,
+        context,
+        target,
+        decoder: None,
+    };
+    render_with(&mut calls, choices, groups)
 }
 
 /// What a decoder's first `vaEndPicture` is, where it holds the display past
@@ -143,52 +188,98 @@ pub(crate) fn render_decode(
     target: ffi::VASurfaceID,
     groups: &[&[&Buffer<'_>]],
 ) -> Result<(), Error> {
-    render(display, context.id, target, groups, Some(context))
+    let mut calls = VaCalls {
+        display,
+        context: context.id,
+        target,
+        decoder: Some(context),
+    };
+    render_with(&mut calls, &[], groups).map(|_| ())
 }
 
-/// [`render_picture`], where `decoder` is a decoder's context, its first
-/// `vaEndPicture` on the display's call thread.
-fn render(
-    display: &Display,
+/// The calls a picture's renders are made through: the display's
+/// ([`VaCalls`]), or a test's model of a driver's.
+pub(crate) trait PictureCalls<B: ?Sized> {
+    /// `vaBeginPicture`.
+    fn begin(&mut self) -> Result<(), Error>;
+    /// `vaRenderPicture` of `group`.
+    fn render(&mut self, group: &[&B]) -> Result<(), Error>;
+    /// `vaEndPicture`.
+    fn end(&mut self) -> Result<(), Error>;
+}
+
+/// A picture's renders through `calls`: begun, each of `choices` alone in
+/// turn until one is taken, each of `groups` in turn until one fails, and
+/// ended whatever they answered ([`render_picture`], [`render_encode`]).
+fn render_with<B: ?Sized>(
+    calls: &mut impl PictureCalls<B>,
+    choices: &[&B],
+    groups: &[&[&B]],
+) -> Result<Option<usize>, Error> {
+    calls.begin()?;
+    let taken = (choices.iter()).position(|&choice| calls.render(&[choice]).is_ok());
+    let rendered = groups.iter().try_for_each(|group| calls.render(group));
+    let ended = calls.end();
+    rendered.and(ended).map(|()| taken)
+}
+
+/// A picture's calls on the display: a decoder's first `vaEndPicture` on
+/// the display's call thread ([`render_decode`]).
+struct VaCalls<'a> {
+    display: &'a Display,
     context: ffi::VAContextID,
     target: ffi::VASurfaceID,
-    groups: &[&[&Buffer<'_>]],
-    decoder: Option<&Context>,
-) -> Result<(), Error> {
-    check(
-        "vaBeginPicture",
-        // SAFETY: the context and the surface are this display's, alive for the
-        // call: their owners outlive it.
-        display.call(|raw| unsafe { ffi::vaBeginPicture(raw, context, target) })?,
-    )?;
-    let rendered = groups.iter().try_for_each(|group| {
+    /// The decoder's context, where the picture is a decoder's.
+    decoder: Option<&'a Context>,
+}
+
+impl PictureCalls<Buffer<'_>> for VaCalls<'_> {
+    fn begin(&mut self) -> Result<(), Error> {
+        let (display, context, target) = (self.display, self.context, self.target);
+        check(
+            "vaBeginPicture",
+            // SAFETY: the context and the surface are this display's, alive for the
+            // call: their owners outlive it.
+            display.call(|raw| unsafe { ffi::vaBeginPicture(raw, context, target) })?,
+        )
+    }
+
+    fn render(&mut self, group: &[&Buffer<'_>]) -> Result<(), Error> {
+        let context = self.context;
         let mut ids: Vec<ffi::VABufferID> = group.iter().map(|b| b.id).collect();
         let count = i32::try_from(ids.len())
             .map_err(|_| Error::Unsupported("over 2 Gi buffers in a render".into()))?;
         check(
             "vaRenderPicture",
             // SAFETY: `ids` holds `count` IDs of this display's live buffers,
-            // borrowed until this function returns, so past `vaEndPicture`.
+            // borrowed until the picture's renders return, so past `vaEndPicture`.
             // Any pointer a buffer holds (a pipeline's rectangles) points at
             // the caller's values, which outlive the call.
-            display.call(|raw| unsafe {
+            self.display.call(|raw| unsafe {
                 ffi::vaRenderPicture(raw, context, ids.as_mut_ptr(), count)
             })?,
         )
-    });
-    let ended = if decoder.is_some_and(Context::first_end) {
-        display.wait_call(
-            FIRST_PICTURE,
-            // SAFETY: a picture begun above on this context, ended once.
-            // The context and the buffers outlive the call wherever it
-            // returns: their destroys are made behind it.
-            move |raw| unsafe { ffi::vaEndPicture(raw, context) },
-            |_, _| {},
-        )
-    } else {
-        // SAFETY: a picture begun above on this context, ended once.
-        display.call(|raw| unsafe { ffi::vaEndPicture(raw, context) })
     }
-    .and_then(|status| check("vaEndPicture", status));
-    rendered.and(ended)
+
+    fn end(&mut self) -> Result<(), Error> {
+        let context = self.context;
+        if self.decoder.is_some_and(Context::first_end) {
+            self.display.wait_call(
+                FIRST_PICTURE,
+                // SAFETY: a picture begun on this context, ended once.
+                // The context and the buffers outlive the call wherever it
+                // returns: their destroys are made behind it.
+                move |raw| unsafe { ffi::vaEndPicture(raw, context) },
+                |_, _| {},
+            )
+        } else {
+            // SAFETY: a picture begun on this context, ended once.
+            self.display
+                .call(|raw| unsafe { ffi::vaEndPicture(raw, context) })
+        }
+        .and_then(|status| check("vaEndPicture", status))
+    }
 }
+
+#[cfg(test)]
+mod tests;

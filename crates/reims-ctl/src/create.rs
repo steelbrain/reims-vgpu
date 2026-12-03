@@ -437,12 +437,15 @@ fn make_vmapple(
 
 /// What the VM's first boot asks of the create after the restore: one boot, in which macOS makes
 /// its Data volume by EACS and resets the VM, and then reims-restore's finish step, which
-/// reims-ctl doesn't run, so it names the step left.
+/// reims-ctl doesn't run, so it names the step left. The finish can ask for one more first boot,
+/// where that boot failed or left EACS's request behind (reims-restore's `finish_eacs`).
 fn first_boot(dir: &Path, progress: &mut dyn FnMut(&str)) {
     progress(&format!(
-        "one step is left: macOS makes its Data volume at the VM's first boot and then resets \
-         the VM, which doesn't boot again until it is finished; after that boot, stop the VM, \
-         run `reims-restore finish-eacs {}`, and the next start goes to Setup Assistant",
+        "the VM's first boot is left: macOS makes its Data volume at it and then resets the VM, \
+         which doesn't boot again until it is finished; after that boot, stop the VM and run \
+         `reims-restore finish-eacs {}`. Where it says the VM needs one more first boot, start \
+         it again and finish again after that boot; once it finishes, the next start goes to \
+         Setup Assistant",
         paths::tilde(dir)
     ));
 }
@@ -675,8 +678,9 @@ fn make_q35(
             match &kept {
                 Some((beside, id)) => {
                     progress(&format!(
-                        "presenting the Mac macOS on this disk ran on, which {} presents",
-                        paths::tilde(beside)
+                        "presenting the Mac {} presents, the one macOS on this disk ran on: {}",
+                        paths::tilde(beside),
+                        reims_util::mac_named(&id.model)
                     ));
                     reims_util::opencore_presenting(&image, id, &kexts, progress)?;
                 }
@@ -701,6 +705,17 @@ fn make_q35(
                 }
             );
             copy::file(src, &dir.join(&name), progress)?;
+            // The Mac it presents was chosen for the macOS it was made for, which may not be
+            // the disk's.
+            match opencore::Config::read(&dir.join(&name), format).and_then(|c| c.identity()) {
+                Ok(id) => progress(&format!(
+                    "the OpenCore image given presents {}",
+                    reims_util::mac_named(&id.model)
+                )),
+                Err(e) => progress(&format!(
+                    "could not read the Mac the OpenCore image given presents: {e:#}"
+                )),
+            }
             (PathBuf::from(name), format)
         }
     };
@@ -1160,6 +1175,11 @@ mod tests {
         assert!(!given.iter().any(|a| a == "--no-ovmf"), "{given:?}");
         assert_eq!(vm.config.network.mac, "52:54:00:01:02:03");
         assert!(!said.contains("Setup Assistant"), "{said}");
+        // The Mac kept is named, with the macOS releases it runs, which the disk's must be.
+        assert!(
+            said.contains("an iMac20,1, which runs macOS 10.15.6 to 26"),
+            "{said}"
+        );
         let q = vm.config.q35.as_ref().unwrap();
         assert_eq!(q.opencore, Path::new("opencore.qcow2"));
         assert!(vm.dir.join("opencore.qcow2").is_file());
@@ -1191,6 +1211,41 @@ mod tests {
         let (_, given, said) = create_in("same", kepts, ImportMode::InPlace, None);
         assert_eq!(value(&given, "--serial").as_deref(), Some("C02D40VEPN5T"));
         assert!(!said.contains("Setup Assistant"), "{said}");
+    }
+
+    /// A create given an OpenCore image copies it, and names the Mac it presents with the macOS
+    /// releases that Mac runs, which the disk's must be: the image, not the disk's macOS, chose
+    /// it.
+    #[test]
+    fn a_given_image_is_named_with_the_macos_its_mac_runs() {
+        use crate::host::{Arch, Os};
+        use crate::opencore::tests::{image, plist, qcow2};
+        let env = crate::testenv::Env::new("create-given-image");
+        let given = env.root.join("given");
+        std::fs::create_dir_all(&given).unwrap();
+        let oc = given.join("oc.qcow2");
+        std::fs::write(&oc, qcow2(&image(plist("").as_bytes()))).unwrap();
+        std::fs::write(given.join("OVMF_CODE.fd"), b"code").unwrap();
+        std::fs::write(given.join("OVMF_VARS.fd"), b"vars").unwrap();
+        std::fs::write(env.root.join("disk.img"), b"a disk").unwrap();
+        let mut spec = Spec::new("t");
+        spec.dir = Some(env.root.join("vms").join("t"));
+        spec.disk = Some(DiskSource::Existing {
+            path: env.root.join("disk.img"),
+            mode: ImportMode::Copy,
+        });
+        spec.opencore = Some(oc);
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let mut said = Vec::new();
+        create(spec, host, &mut |s| said.push(s.to_string())).unwrap();
+        let said = said.join("\n");
+        assert!(
+            said.contains("an iMac20,1, which runs macOS 10.15.6 to 26"),
+            "{said}"
+        );
     }
 
     #[test]
@@ -1412,7 +1467,7 @@ mod tests {
         let dir = paths::tilde(&env.root.join("vms/t"));
         let left: Vec<&String> = steps
             .iter()
-            .filter(|s| s.starts_with("one step is left"))
+            .filter(|s| s.starts_with("the VM's first boot is left"))
             .collect();
         assert_eq!(left.len(), 1, "{steps:?}");
         assert!(
@@ -1425,7 +1480,9 @@ mod tests {
             .position(|s| s == "restored macOS 27.2.1 (26B131)");
         assert_eq!(
             at.map(|i| i + 1),
-            steps.iter().position(|s| s.starts_with("one step is left"))
+            steps
+                .iter()
+                .position(|s| s.starts_with("the VM's first boot is left"))
         );
         assert!(Registry::load().unwrap().open("t").is_ok());
     }
@@ -1474,10 +1531,10 @@ mod tests {
         crate::runtime::preflight(&saved, mac).unwrap();
     }
 
-    /// On Linux on x86-64, whose default is an x86-64 VM, an IPSW makes an arm64 one, which
-    /// runs there on TCG.
+    /// On Linux and Windows on x86-64, whose default is an x86-64 VM, an IPSW makes an arm64 one,
+    /// which runs there on TCG.
     #[test]
-    fn an_ipsw_makes_an_arm64_vm_on_x86_64_linux() {
+    fn an_ipsw_makes_an_arm64_vm_on_x86_64_linux_and_windows() {
         let env = crate::testenv::Env::new("create-arm64-x86");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let linux = Host {
@@ -1500,8 +1557,8 @@ mod tests {
         let mut spec = arm64_spec(&env);
         spec.name = "w".into();
         spec.dir = Some(env.root.join("vms/w"));
-        let e = create_with(spec, windows, &mut |_| {}, &Fake::Succeeds, &cancel).unwrap_err();
-        assert_eq!(e.to_string(), crate::host::UNSUPPORTED);
+        let vm = create_with(spec, windows, &mut |_| {}, &Fake::Succeeds, &cancel).unwrap();
+        assert_eq!(vm.config.profile, Profile::VmappleArm64);
     }
 
     /// A failed or stopped restore leaves no VM: its directory goes, with what the restore wrote,
@@ -1670,7 +1727,7 @@ mod tests {
             ..arm64_spec(&env)
         });
         assert!(e.contains("not an existing one"), "{e}");
-        // An IPSW makes no x86-64 VM, and a Windows host runs no arm64 one.
+        // An IPSW makes no x86-64 VM, and an Intel Mac runs no arm64 one.
         let x86 = Host {
             os: crate::host::Os::Linux,
             arch: crate::host::Arch::X86_64,
@@ -1683,13 +1740,19 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.starts_with("an IPSW makes an arm64 VM"), "{e}");
-        let win = Host {
-            os: crate::host::Os::Windows,
+        let intel_mac = Host {
+            os: crate::host::Os::Mac,
             arch: crate::host::Arch::X86_64,
         };
-        let e = create_with(arm64_spec(&env), win, &mut |_| {}, &Fake::Succeeds, &cancel)
-            .unwrap_err()
-            .to_string();
+        let e = create_with(
+            arm64_spec(&env),
+            intel_mac,
+            &mut |_| {},
+            &Fake::Succeeds,
+            &cancel,
+        )
+        .unwrap_err()
+        .to_string();
         assert_eq!(e, crate::host::UNSUPPORTED);
         assert!(!dir.exists());
     }

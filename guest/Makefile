@@ -44,7 +44,10 @@
 #       set off it (Ambrosia refuses the boot). The collections are the
 #       guests' own, copied out of a guest, kept local and never committed
 #       (docs/development.md, Testing)
-#   make test   the parts' own tests: kext/, rgfxgate/ and bundle/
+#   make test   the parts' own tests: kext/, rgfxgate/ and bundle/, and on an
+#               Apple-silicon Mac bundle/'s again for arm64, natively, in a
+#               build of their own (bundle/build/arm64): the arm64 guest's
+#               bundle, with its 16 KiB pages and its own answers
 #   make clean  remove build/
 #
 # Everything but prebuilt/ lands in build/ or the parts' own build/, never
@@ -105,10 +108,14 @@ kc-check:
 	$(if $(KC),python3 -I -B tools/kc-imports.py "$(KC)" $(SET))
 	$(if $(KC64),python3 -I -B tools/kc-imports.py "$(KC64)" $(SET64))
 
+# An Apple-silicon Mac, which runs bundle/'s arm64 checks natively.
+APPLE_SILICON := $(filter arm64,$(shell uname -m))
+
 test:
 	$(MAKE) -C kext test
 	$(MAKE) -C rgfxgate test
 	$(MAKE) -C bundle test
+	$(if $(APPLE_SILICON),$(MAKE) -C bundle ARCH=arm64 BUILD=build/arm64 test)
 
 clean:
 	rm -rf build

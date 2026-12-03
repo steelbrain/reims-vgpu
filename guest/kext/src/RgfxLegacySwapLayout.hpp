@@ -7,7 +7,7 @@
 // writes the queue at these offsets in its swap_begin_gated, clean_queue_gated and
 // program_hardware_gated, and the size in its set_digital_out_mode, and the class's own
 // swap_complete_gated and dropSwap_gated do the same with the queue, and its get_display_size with
-// the size (read from each release's AppleParavirtGPU and IOMobileGraphicsFamily). Each release's class is told by its size, the size its metaclass gives
+// the size (on each release). Each release's class is told by its size, the size its metaclass gives
 // it. Header-only and free of the kernel's headers, for the native tests.
 //
 // Our own code.

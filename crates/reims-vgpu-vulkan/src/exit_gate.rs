@@ -38,10 +38,10 @@
 //!   wait took and how many steps were in progress on other threads, with where the outermost
 //!   began; at warn, where the deadline passed first, the steps still in progress and where the
 //!   outermost began.
-//! - **Where a step began.** Each step records its caller's site (`#[track_caller]`): a thread's
-//!   outermost step takes a slot of [`SITE_SLOTS`] as it begins and empties it as it ends, so that
-//!   the close can name the steps it waits for. Past [`SITE_SLOTS`] outermost steps at once, the
-//!   rest are counted and not named.
+//! - **Where a step began.** Each step records its caller's site (`#[track_caller]`), or the site
+//!   its caller names ([`step_at`]): a thread's outermost step takes a slot of [`SITE_SLOTS`] as it
+//!   begins and empties it as it ends, so that the close can name the steps it waits for. Past
+//!   [`SITE_SLOTS`] outermost steps at once, the rest are counted and not named.
 //! - **Its order.** The C library runs exit handlers in the reverse order of their registration,
 //!   so the hook runs before every destructor registered before it. It is registered as a compile
 //!   pool starts, after the driver was loaded; again as the video crate loads a driver
@@ -139,6 +139,12 @@ pub fn step() -> Option<Step> {
 #[track_caller]
 pub fn making() -> Option<Step> {
     enter(true)
+}
+
+/// A step begun at `site`: as [`step`], for a caller that names the site itself, as the video
+/// crates' runtime does with the call a step guards (`reims-vgpu`'s video runtime).
+pub fn step_at(site: &'static Location<'static>) -> Option<Step> {
+    enter_at(false, site)
 }
 
 /// Whether the process's exit closed the gate: the hook ran, a host closed it ahead of the exit
@@ -304,6 +310,11 @@ fn register() -> i32 {
 
 #[track_caller]
 fn enter(making: bool) -> Option<Step> {
+    // Read here, not in a closure: a closure's `Location::caller` is the closure's own site.
+    enter_at(making, Location::caller())
+}
+
+fn enter_at(making: bool, site: &'static Location<'static>) -> Option<Step> {
     let depth = DEPTH.with(Cell::get);
     // Counted before the gate is read, and the hook closes it before it reads the count: either
     // the hook sees this step, or this step sees the gate closed.
@@ -316,8 +327,6 @@ fn enter(making: bool) -> Option<Step> {
         MAKINGS.fetch_add(1, Ordering::SeqCst);
     }
     DEPTH.with(|d| d.set(depth + 1));
-    // Read here, not in a closure: a closure's `Location::caller` is the closure's own site.
-    let site = Location::caller();
     let slot = if depth == 0 { take_slot(site) } else { None };
     Some(Step {
         making,
@@ -730,6 +739,31 @@ mod tests {
         assert!(!sites.contains(&at(own_here)), "{sites}");
         assert!(!sites_of_others().contains(&at(here)));
         drop(own);
+    }
+
+    /// A step begun at a site its caller names ([`step_at`]) is named at that site, not at its
+    /// caller's
+    #[test]
+    fn a_step_begun_at_a_named_site_is_named_there() {
+        let named = Location::caller();
+        let (began, at_begin) = std::sync::mpsc::channel();
+        let (end, at_end) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("in a step".into())
+            .spawn(move || {
+                let (held, here) = (step_at(named).unwrap(), Location::caller());
+                began.send(here).unwrap();
+                at_end.recv().unwrap();
+                drop(held);
+            })
+            .unwrap();
+        let here = at_begin.recv().unwrap();
+        let at = |l: &Location<'_>| format!("{}:{}:{}", l.file(), l.line(), l.column());
+        let sites = sites_of_others();
+        end.send(()).unwrap();
+        thread.join().unwrap();
+        assert!(sites.contains(&at(named)), "{sites}");
+        assert!(!sites.contains(&at(here)), "{sites}");
     }
 
     /// A step inside a step is part of it: both count until they end, and a making counts among

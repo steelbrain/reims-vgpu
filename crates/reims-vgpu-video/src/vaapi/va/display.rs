@@ -22,8 +22,10 @@ use super::caps::Answers;
 use super::caps::{ContextShape, KeptContext};
 use super::ffi;
 #[cfg(windows)]
-use super::held::{Asked, Held, Kept};
+use super::held::{Asked, Kept};
 use super::import_check::{ImportWrite, ImportWrites};
+#[cfg(windows)]
+use super::lifecycle::Lifetimes;
 use super::surface::SurfaceFormat;
 use super::wait;
 
@@ -170,6 +172,11 @@ pub struct Display {
     inner: Arc<DisplayInner>,
 }
 
+#[cfg(windows)]
+mod idle;
+#[cfg(windows)]
+pub use idle::DecoderCache;
+
 struct DisplayInner {
     /// Its driver calls, and the thread that makes those that may wait for
     /// the GPU.
@@ -201,7 +208,7 @@ struct DisplayInner {
     /// contexts kept while one lives ([`Display::release_teardown`],
     /// [`Display::context_let_go`]).
     #[cfg(windows)]
-    teardowns: Mutex<Held<HeldRelease, KeptContext>>,
+    teardowns: Lifetimes<HeldRelease, KeptContext>,
 }
 
 /// A teardown held on Windows ([`Display::release_teardown`]).
@@ -387,7 +394,7 @@ impl Display {
                 #[cfg(windows)]
                 d3d12: OnceLock::new(),
                 #[cfg(windows)]
-                teardowns: Mutex::new(Held::new()),
+                teardowns: Lifetimes::new(),
             }),
         };
         display.prime();
@@ -457,6 +464,7 @@ impl Display {
     /// the display sets where none has: [`Error::Stalled`] where a call
     /// that may wait for the GPU holds the display past it
     /// ([`super::calls`]).
+    #[track_caller]
     pub(crate) fn call<T>(&self, call: impl FnOnce(ffi::VADisplay) -> T) -> Result<T, Error> {
         self.inner
             .calls
@@ -465,6 +473,7 @@ impl Display {
     }
 
     /// [`Display::call`], by `deadline`.
+    #[track_caller]
     pub(crate) fn call_by<T>(
         &self,
         deadline: MonoTime,
@@ -475,6 +484,7 @@ impl Display {
 
     /// `call`, made on this thread now, where no call that may wait for
     /// the GPU holds the display: `None` where one does.
+    #[track_caller]
     pub(crate) fn try_call<T>(&self, call: impl FnOnce(ffi::VADisplay) -> T) -> Option<T> {
         self.inner.calls.try_call(call)
     }
@@ -485,6 +495,7 @@ impl Display {
     /// and what the call gives once it returns goes to `late`, there.
     /// Whatever the call uses must outlive it: each destroy the display
     /// makes ([`Display::release`]) is made behind it.
+    #[track_caller]
     pub(crate) fn wait_call<T: Send + 'static>(
         &self,
         what: &str,
@@ -495,6 +506,7 @@ impl Display {
     }
 
     /// [`Display::wait_call`], until `deadline`.
+    #[track_caller]
     pub(crate) fn wait_call_by<T: Send + 'static>(
         &self,
         deadline: MonoTime,
@@ -514,16 +526,25 @@ impl Display {
     /// `release`, a destroy or an unmap: made now where no call that may
     /// wait for the GPU holds the display, else behind it, on the call
     /// thread. Never waited for.
+    #[track_caller]
     pub(crate) fn release(&self, release: impl FnOnce(ffi::VADisplay) + Send + 'static) {
         self.inner.calls.release(release);
     }
 
-    /// Counts a context made on the display, which on Windows holds the teardowns asked for
-    /// while it lives ([`Display::release_teardown`]).
-    pub(crate) fn context_made(&self) {
+    /// A context made by `make`. On Windows it is counted live before `make` asks the driver,
+    /// behind any teardowns being made, and the count is taken back where `make` fails
+    /// (`super::lifecycle`), so that no teardown is made while a context is being made.
+    pub(crate) fn create_context<T>(
+        &self,
+        make: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<T, Error> {
         #[cfg(windows)]
         {
-            self.inner.teardowns.lock().context_made();
+            self.inner.teardowns.create(make, |asked| self.made(asked))
+        }
+        #[cfg(unix)]
+        {
+            make()
         }
     }
 
@@ -553,7 +574,10 @@ impl Display {
     /// (m3-max-61878 and 61926). So every teardown is held, and a decoder's context is kept
     /// with its pool and its config (`super::caps::Context::new_decoder`), so that a decoder of
     /// its shape takes them back rather than holding more. `super::held` counts the live
-    /// contexts and keeps what is held.
+    /// contexts and keeps what is held. While a decoder cache is held (`Display::cache_decoders`),
+    /// the contexts kept when no context lives stay, within its bounds, and are destroyed once it
+    /// goes.
+    #[track_caller]
     pub(crate) fn release_teardown(
         &self,
         kind: Teardown,
@@ -561,8 +585,9 @@ impl Display {
     ) {
         #[cfg(windows)]
         {
-            let asked = self.inner.teardowns.lock().ask(kind, Box::new(release));
-            self.made(asked);
+            self.inner
+                .teardowns
+                .ask(kind, Box::new(release), |asked| self.made(asked));
         }
         #[cfg(unix)]
         {
@@ -572,15 +597,18 @@ impl Display {
     }
 
     /// A decoder's context let go (`Context::new_decoder`), with its config and its pool: kept
-    /// while another context lives on the display, for a decoder of its shape to take back
+    /// while another context lives on the display, or while a decoder cache's idle epoch holds
+    /// it, for a decoder of its shape to take back
     /// ([`Display::take_context`]), else destroyed, behind what was held and kept before it, as
     /// a context's teardown is made ([`Display::release_teardown`]). A context kept holds what
     /// its decoder holds, and is taken back rather than another made beside it, so what the
-    /// contexts kept hold is bounded by the most decoders of one shape that lived at once.
+    /// contexts kept hold while active is bounded by the most decoders of one shape that lived
+    /// at once; an idle epoch is bounded by its entries and their charge (`super::held`).
     #[cfg(windows)]
     pub(crate) fn context_let_go(&self, context: KeptContext) {
-        let asked = self.inner.teardowns.lock().let_go(context);
-        self.made(asked);
+        self.inner
+            .teardowns
+            .let_go(context, |asked| self.made(asked));
     }
 
     /// A decoder's context of `shape` kept on the display ([`Display::context_let_go`]), whose
@@ -589,12 +617,11 @@ impl Display {
     pub(crate) fn take_context(&self, shape: &ContextShape) -> Option<KeptContext> {
         self.inner
             .teardowns
-            .lock()
             .take(|kept| kept.shape == *shape && !kept.pool.is_stalled())
     }
 
-    /// What [`Held`] made of what was let go: nothing yet where it was kept, else each release
-    /// made and each context kept destroyed, in order.
+    /// What [`super::held::Held`] made of what was let go: nothing yet where it was kept, else
+    /// each release made and each context kept destroyed, in order.
     #[cfg(windows)]
     fn made(&self, asked: Asked<HeldRelease, KeptContext>) {
         match asked {
@@ -602,8 +629,9 @@ impl Display {
                 if !HELD_LOGGED.swap(true, Ordering::Relaxed) {
                     log::info!(
                         "hardware video: VA-API: a session's context, its config and its \
-                         surfaces are kept while another session lives on the display, and \
-                         destroyed once none does"
+                         surfaces are kept while another session lives, or while the device's \
+                         decoder cache keeps them for a session of their shape, and destroyed \
+                         once neither does"
                     );
                 }
             }

@@ -96,7 +96,9 @@ mod tests {
         let q = d.new_command_queue().unwrap();
         let cb = q.command_buffer(OnFault::Return).unwrap().unwrap();
         let blit = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
-        let compute = cb.compute_encoder(OnFault::Return).unwrap().unwrap();
+        // Of a command buffer of its own: the platform makes no encoder while one is open.
+        let other = q.command_buffer(OnFault::Return).unwrap().unwrap();
+        let compute = other.compute_encoder(OnFault::Return).unwrap().unwrap();
         let faults = p.faults();
         faults.at(
             "MTLComputeCommandEncoder",

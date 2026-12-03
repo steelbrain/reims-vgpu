@@ -2,9 +2,10 @@
  * RgfxAccelerator's contexts: what each Metal process that opens our user client holds of the
  * device, and what the accelerator tells the device of it.
  *
- *   - A context number, handed out once from 1: the process's object ids are
- *     c << RGFX_CONTEXT_OBJ_ID_SHIFT and up, so no two processes' ids meet in the host's one
- *     handle table, and the host drops the process's at CONTEXT_CLOSE.
+ *   - A context number, below 2^24 from 1, in turn (RgfxContextNumbers.hpp): the process's object
+ *     ids are c << RGFX_CONTEXT_OBJ_ID_SHIFT and up, so no two processes' ids meet in the host's
+ *     one handle table, and the host drops the process's at CONTEXT_CLOSE. A number is given out
+ *     again only once its close is answered OK and its client freed.
  *   - A run of units of the guest's GPU addresses (RgfxContextSlots.hpp), held until the close:
  *     the process's GPU addresses come from the run's range. Runs are handed out round-robin, so
  *     a run freed by one process is the last one the next process takes, and the last units
@@ -56,10 +57,12 @@
 #include "RgfxAccelerator.hpp"
 #include "RgfxAcceleratorUserClient.hpp"
 #include "RgfxCloseTable.hpp"
+#include "RgfxContextNumbers.hpp"
 #include "RgfxContextSlots.hpp"
 #include "RgfxIOSurfaceKPI.hpp"
 #include "ReimsGraphics.hpp"
 #include "RgfxSurfaceBlocks.hpp"
+#include "RgfxSurfaceBlockShape.hpp"
 #include "RgfxSurfaceCaches.hpp"
 #include "RgfxLatency.hpp"
 #include "RgfxBlockZero.hpp"
@@ -194,7 +197,7 @@ namespace {
 // image's layout before its code stays as the loader's sites were taken from).
 struct ContextState {
 	// Under contextLock: the units of GPU addresses held, the units a context holds (set at the
-	// state's start, from the device's maxBufferLength), the next context number, and the
+	// state's start, from the device's maxBufferLength), the context numbers held, and the
 	// blocks handed out, sorted by offset.
 	//
 	// The lock order: IOSurface's own locks come before every lock of the kext's. IOSurface calls
@@ -207,14 +210,14 @@ struct ContextState {
 	// set, no setCurrent, no CPU lock, and no release of a surface or a device cache, which may
 	// free it inside IOSurface (letGo hands those to the release worker). The getters read under
 	// them, IOSurface's getClientRetainCount, getLockSeed and getMemoryDescriptor, each load a
-	// field and take no lock (read from IOSurface's x86_64 code in macOS 26.6's KDK). Seen on a
+	// field and take no lock (IOSurface of macOS 26.6). Seen on a
 	// 12.7.6 boot, in a spindump: an ask holding contextLock in a lookup, and a client's release
 	// holding the lock it waited for, its op 5 waiting for contextLock in wakeReleases, held
 	// WindowServer for good.
 	IOLock *contextLock;
 	RgfxContextSlots slots;
 	UInt32 contextUnits;
-	UInt32 nextContext;
+	RgfxContextNumbers numbers;
 	RgfxBlockTable blockTable;
 	// Under contextLock: the client holding each unit of RGFX_RESOURCE_ID_SMALL_CHUNK texture
 	// resource ids, null where none does (RgfxIdChunks.hpp).
@@ -256,7 +259,7 @@ struct ContextState {
 ContextState state = {nullptr,
                       kRgfxContextSlotsEmpty,
                       1,
-                      1,
+                      kRgfxContextNumbersEmpty,
                       {nullptr, 0, kMaxBlocks, 0, 0, 0, 0, 0, 0, 0, 0, 0},
                       {},
                       nullptr,
@@ -276,7 +279,7 @@ ContextState state = {nullptr,
 IOLock *&contextLock = state.contextLock;
 RgfxContextSlots &slots = state.slots;
 UInt32 &contextUnits = state.contextUnits;
-UInt32 &nextContext = state.nextContext;
+RgfxContextNumbers &numbers = state.numbers;
 RgfxBlockTable &blockTable = state.blockTable;
 RgfxBlock *&blocks = state.blockTable.blocks;
 UInt64 &blocksStart = state.blockTable.start;
@@ -781,6 +784,7 @@ void retireCloses(RgfxAccelerator *accel)
 			accel->dropSurfaceBlocks(token, true);
 			IOLockLock(contextLock);
 			rgfxContextSlotsGive(slots, c.firstUnit, c.units);
+			rgfxContextNumberDrop(numbers, c.context);
 			IOLockUnlock(contextLock);
 			accel->retryRefusedBlocks();
 		} else {
@@ -1448,12 +1452,29 @@ IOReturn RgfxAccelerator::openContext(UInt32 *context, bool oldSpan, bool window
 		      free, kRgfxContextUnits, want);
 		return kIOReturnNoResources;
 	}
+	UInt32 number = 0;
+	if (!rgfxContextNumberTake(numbers, kRgfxContextNumberLimit, &number)) {
+		rgfxContextSlotsGive(slots, at, want);
+		IOLockUnlock(contextLock);
+		IOLog("RgfxAccelerator: every context number is held\n");
+		return kIOReturnNoResources;
+	}
 	*first = at;
 	*units = want;
-	*context = nextContext++;
+	*context = number;
 	IOLockUnlock(contextLock);
 	IOLog("RgfxAccelerator: context %u opened at unit %u (%u units)\n", *context, at, want);
 	return kIOReturnSuccess;
+}
+
+void RgfxAccelerator::dropContextNumber(UInt32 context)
+{
+	IOLock *lock = __atomic_load_n(&contextLock, __ATOMIC_ACQUIRE);
+	if (!lock)
+		return;
+	IOLockLock(lock);
+	rgfxContextNumberDrop(numbers, context);
+	IOLockUnlock(lock);
 }
 
 RgfxAccelerator::CloseAnswer RgfxAccelerator::closeContext(UInt32 context, UInt32 first,
@@ -1472,6 +1493,7 @@ RgfxAccelerator::CloseAnswer RgfxAccelerator::closeContext(UInt32 context, UInt3
 	if (!framebufferStarted()) {
 		IOLockLock(contextLock);
 		rgfxContextSlotsGive(slots, first, units);
+		rgfxContextNumberDrop(numbers, context);
 		IOLockUnlock(contextLock);
 		IOLog("RgfxAccelerator: context %u closed with no framebuffer started, which the device "
 		      "holds nothing of (unit %u, %u units)\n",
@@ -1537,6 +1559,7 @@ RgfxAccelerator::CloseAnswer RgfxAccelerator::closeContext(UInt32 context, UInt3
 	}
 	IOLockLock(contextLock);
 	rgfxContextSlotsGive(slots, first, units);
+	rgfxContextNumberDrop(numbers, context);
 	IOLockUnlock(contextLock);
 	IOLog("RgfxAccelerator: context %u closed (unit %u, %u units)\n", context, first, units);
 	return kCloseAnswered;
@@ -1822,9 +1845,8 @@ void RgfxAccelerator::unpinBlock(const RgfxBlockPin &pin)
 // MARK: - Shared blocks of surface planes
 
 namespace {
-// The most planes with a shared block at once, held or dormant, and the most bytes of one plane.
+// The most planes with a shared block at once, held or dormant.
 constexpr UInt32 kMaxSurfaceBlocks = kRgfxSurfaceMaxBlocks;
-constexpr UInt64 kMaxPlaneBytes = 256ull << 20;
 
 // The runs of the first `length` bytes of the prepared `md`, whose first byte lies `address`
 // bytes into a page (IOMalloc'd, `*count` of them, the caller's to free with freeRuns), or null
@@ -2614,11 +2636,9 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
 			return cacheEvery ? refuseInPlace(why, length, size, r) : r;
 		return refuseCopy(why, length, size, r);
 	};
-	if (!length || length > kMaxPlaneBytes || !size || size % kPage || size > 2 * kMaxPlaneBytes)
-		return refused(kRgfxCopyRefusedShape, kIOReturnBadArgument);
 	// A copy block holds the plane's bytes; a block in place holds none of the surface's whole
 	// pages, which the device maps as they are.
-	if (inPlace ? address % kPage || length % kPage : size < length)
+	if (!rgfxSurfaceBlockShapeValid(address, length, size, inPlace, kPage, kRgfxBlockPage))
 		return refused(kRgfxCopyRefusedShape, kIOReturnBadArgument);
 	// Where the device caches every surface, a block in place is cached or not made: an ask that
 	// names no surface, or asks no cache (the bundle's video decoder's outputs where the host

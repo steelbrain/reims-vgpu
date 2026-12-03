@@ -10,28 +10,23 @@
 //! while another, uninterruptible, runs: the update's first step fails, nothing is rolled or
 //! removed, and the policy the restore wrote stays the blessed one.
 //!
-//! The kext's command for the update begins with
+//! The kext's command for the update begins with two checks of the local update's state, a
+//! record of bytes. The first reads the state's byte and, unless an update is running, branches
+//! past the refusal to make the new nonce. The second reads, from the record's fourth byte,
+//! whether the running update is interruptible, and branches to the refusal unless it is; an
+//! interruptible one is logged and marked interrupted, and the command goes on to make the new
+//! nonce. The patch turns the first branch into a `nop`, so the refusal is taken unless a
+//! running update is interruptible, which only that update's own timer makes it.
 //!
-//! ```text
-//! ldrb wT, [xN]        ; the local update's state
-//! cmp  wT, #2          ; one running?
-//! b.ne new             ; no: make the new nonce
-//! ldrb wT, [xN, #3]    ; is it interruptible?
-//! cmp  wT, #1
-//! b.ne refuse          ; no: refuse this one
-//! ...                  ; log it, and mark it interrupted:
-//! strb wzr, [xN, #3]
-//! new: mov w0, #3      ; the proposed local nonce
-//! bl   ...             ; made new
-//! ```
-//!
-//! and the patch makes its first `b.ne` a `nop`, so the refusal is taken unless a running update
-//! is interruptible, which only that update's own timer makes it. The kext holds the first six
-//! instructions' shape in other commands too; the update's beginning is the one whose first
-//! branch lands, eight instructions on, on `mov w0, #3` and a `bl` right after
-//! `strb wzr, [xN, #3]`. The bytes are read from the IPSW's own boot kernel collection at
-//! install time, as the anchors are, and the restore checks there is one such place, and that
-//! its bytes occur once in the kext, before it writes the patch.
+//! What is matched (`begins_update`) is those six instructions: each check is a byte load from
+//! the record, a compare with the running value (2) or the interruptible value (1), and a branch
+//! if not equal, both loads into the same register from the same base register. The kext holds
+//! that shape in other commands too; the update's beginning is the one whose first branch lands
+//! eight instructions on, on a move of the proposed nonce, 3, into the first argument register,
+//! with a store of zero to the record's fourth byte just before it and a call just after. The
+//! bytes are read from the IPSW's own boot kernel collection at install time, as the anchors
+//! are, and the restore checks there is one such place, and that its bytes occur once in the
+//! kext, before it writes the patch.
 
 use anyhow::{Result, ensure};
 

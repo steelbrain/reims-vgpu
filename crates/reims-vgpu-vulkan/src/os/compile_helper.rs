@@ -156,7 +156,7 @@ use crate::os::OsClock;
 const MEMORY_MOST: u64 = 3 << 30;
 
 /// The longest a helper may run: 10 minutes.
-const TIME_MOST: Duration = Duration::from_secs(10 * 60);
+pub const TIME_MOST: Duration = Duration::from_secs(10 * 60);
 
 /// How often the helper's thread reads the process's footprint, and looks for its end and for a
 /// cancel. A cancel wakes it at once.

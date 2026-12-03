@@ -33,11 +33,11 @@ reims-vgpu-graphics = { path = "crates/reims-vgpu-graphics" }
 reims-vgpu-video = { path = "crates/reims-vgpu-video" }
 # metal2vulkan's Metal types, for the Metal enums and descriptor values the runtime's calls take,
 # from metal2vulkan's public repository at the commit both name.
-metal2vulkan = { git = "https://github.com/charlysound/metal2vulkan", rev = "ee0737b246e828887ba1fb599876096197c087bd" }
+metal2vulkan = { git = "https://github.com/charlysound/metal2vulkan", rev = "ae1ea9f19914deecf32825c61cb311f61d396c32" }
 # The Vulkan platform's runtime (architecture D1), metal2vulkan-runtime: a Metal-shaped API on
 # Vulkan, one path for every device, under reims-vgpu-vulkan's `rt_platform` and `seam` and
 # reims-vgpu's `pool::rt_blocks`.
-metal2vulkan-runtime = { git = "https://github.com/charlysound/metal2vulkan", rev = "ee0737b246e828887ba1fb599876096197c087bd" }
+metal2vulkan-runtime = { git = "https://github.com/charlysound/metal2vulkan", rev = "ae1ea9f19914deecf32825c61cb311f61d396c32" }
 # The hashes of the Vulkan platform's metallib sources (reims-vgpu-vulkan/build.rs).
 sha2 = "0.10.9"
 # A display window's swapchain on Linux (reims-vgpu-vulkan/src/swapchain.rs), at the runtime's
@@ -87,6 +87,9 @@ tikv-jemallocator = "0.7.0"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "warn"
+# A result the caller must take is taken: an ignored `#[must_use]` value does not compile, as a
+# blit command's `Encoded` (whether the platform recorded it) is one every caller answers.
+unused_must_use = "deny"
 
 # The workspace's docs are its developers', built with its private items (`cargo doc
 # --document-private-items`), where a public item's links to the private items its docs name

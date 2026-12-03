@@ -60,11 +60,19 @@
 //!   `RealTime` and `MaximizePowerEfficiency` (taken); `dcop` and `dset` answer them;
 //!   `Paravirtualized` is the guest's own, and a `dset` of it gets no reply; `dcan` answers
 //!   whether the decoder goes on with another format description; `dinv` drops the decoder;
-//!   `dfin`, `dmul` and `dsav` answer `kVTUnimplementedErr`.
+//!   `dfin` (FinishDelayedFrames) answers noErr, as every frame sent before it is out by then:
+//!   the session reads its messages in order, and a `dfrm` emits its frame or its failure
+//!   before the next message is read; `dmul` and `dsav` answer `kVTUnimplementedErr`.
 //!
 //! A message for a surface the session does not hold, and a surface lent with a message that
 //! takes none, is let go of at once (`rels`): the guest's kext holds each surface it lent until
 //! the host lets go of it.
+//!
+//! **Its counts.** A session counts what its frames handed the guest ([`Emitted`]), from its own
+//! state, with no pixel read, and logs them at `info` as it ends: frames emitted with the buffer
+//! their picture landed in, frames emitted dropped with no picture decoded, and frames emitted
+//! with a failure status. Only the first hand the guest a picture: the others carry no buffer,
+//! so on this route the guest is never handed a buffer no picture landed in.
 
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -298,6 +306,7 @@ pub(crate) fn start(
             fragments: Vec::new(),
             discarding: false,
             tiles: None,
+            emitted: Emitted::default(),
         }
         .run();
     })
@@ -351,6 +360,46 @@ struct Worker {
     discarding: bool,
     /// The tile session a `dsts` started.
     tiles: Option<TileSession>,
+    /// What its frames handed the guest, logged at its end.
+    emitted: Emitted,
+}
+
+/// What a session's frames handed the guest, by class (the module docs, "Its counts").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Emitted {
+    /// Frames emitted with the buffer their picture landed in.
+    landed: u64,
+    /// Frames emitted dropped, no picture decoded for them, with no buffer.
+    dropped: u64,
+    /// Frames emitted with a failure status, with no buffer.
+    failed: u64,
+}
+
+impl Emitted {
+    /// Counts a frame emitted with `status` and `buffer`.
+    fn note(&mut self, status: OsStatus, buffer: Option<GuestUuid>) {
+        match buffer {
+            Some(_) => self.landed += 1,
+            None if status == status::NO_ERROR => self.dropped += 1,
+            None => self.failed += 1,
+        }
+    }
+
+    /// The session's end line, where it emitted a frame.
+    fn line(&self) -> Option<String> {
+        let Emitted {
+            landed,
+            dropped,
+            failed,
+        } = *self;
+        (landed + dropped + failed > 0).then(|| {
+            format!(
+                "hardware video: a VideoToolbox decoder session ended: {landed} frames emitted \
+                 with their picture, {dropped} dropped with no picture decoded, {failed} failed; \
+                 no buffer without its picture handed the guest"
+            )
+        })
+    }
 }
 
 impl Worker {
@@ -361,6 +410,9 @@ impl Worker {
             }
             // A session's own messages lend nothing it keeps.
             self.shared.let_go(&job.surfaces);
+        }
+        if let Some(line) = self.emitted.line() {
+            log::info!("{line}");
         }
     }
 
@@ -402,7 +454,9 @@ impl Worker {
             b"dsts" => self.start_tiles(&message),
             b"dtil" => self.decode_tile(bytes, message.header(), surfaces),
             b"dtfi" => self.reply_status(&message, status::NO_ERROR),
-            b"dfin" | b"dsav" => self.reply_status(&message, status::UNIMPLEMENTED),
+            // Every frame sent before it is out (the module doc).
+            b"dfin" => self.reply_status(&message, status::NO_ERROR),
+            b"dsav" => self.reply_status(&message, status::UNIMPLEMENTED),
             _ => {
                 log::warn!("hardware video: an unknown decoder message {kind}");
                 self.reply_status(&message, status::UNIMPLEMENTED)
@@ -865,6 +919,7 @@ impl Worker {
     /// `Demt`: the frame's status and info flags, and the buffer it was decoded into; the guest's
     /// answer is waited for and not read.
     fn emit(&mut self, frame: i64, status: OsStatus, info: u32, buffer: Option<GuestUuid>) {
+        self.emitted.note(status, buffer);
         let sent = self.request(names::EMIT_DECODED_FRAME, EMIT_REPLY_WAIT, |message| {
             message.s64(names::FRAME, frame);
             message.s32(names::ERROR, status);

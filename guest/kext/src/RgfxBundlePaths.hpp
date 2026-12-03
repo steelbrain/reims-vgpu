@@ -25,6 +25,8 @@
 #include <stdio.h>
 #endif
 
+#include "reims_graphics_wire.h"
+
 struct RgfxBundlePaths {
 	// /Library/GPUBundles/NAME.bundle/Contents/MacOS/NAME
 	char executable[256];
@@ -58,6 +60,37 @@ enum RgfxGatePass : unsigned {
 	// The pass has ended.
 	kRgfxGateDone,
 };
+
+// The IOResources property each install pass of RgfxGate's publishes before it publishes the pass
+// ended (guest/rgfxgate, RgfxGate.hpp's kInstallResultKey, kept in step by hand): a number, the
+// pass's RGFX_GATE_* in bits 0 to 7 and the errno of its first failed write, mkdir or rename in
+// bits 8 to 15. An RgfxGate built before it publishes none.
+#define kRgfxGateInstallResultKey "RgfxGateInstallResult"
+
+// The highest wire version whose marker the accelerator looks for in a bundle of another version,
+// to tell the host which it is (GUEST_BUNDLE's bits 8 to 15).
+constexpr unsigned kRgfxOtherMarkerMax = 15;
+
+// GUEST_BUNDLE's value (design.md, "The guest's bundle, told to the host"): what the accelerator
+// found, `found` (an RGFX_GUEST_BUNDLE_*), the wire version another version's bundle's marker
+// names, `version` (0 for none, or one past a byte), and RgfxGate's pass as its properties give
+// it: `pass`, and the number it published, `result`, where it published one (`told`). A pass that
+// has ended without a result is an RgfxGate older than the result (RGFX_GATE_UNTOLD); the errno
+// goes with a failed pass only.
+inline uint32_t rgfxGuestBundleValue(uint32_t found, unsigned version, RgfxGatePass pass, bool told,
+                                     uint32_t result)
+{
+	const uint32_t gate = pass == kRgfxGateAbsent        ? RGFX_GATE_NONE
+	                      : pass == kRgfxGateInstalling ? RGFX_GATE_RUNNING
+	                      : told                        ? (result & 0xff)
+	                                                    : RGFX_GATE_UNTOLD;
+	const uint32_t error = pass == kRgfxGateDone && told && gate == RGFX_GATE_FAILED
+	                           ? (result >> 8) & 0xff
+	                           : 0;
+	const uint32_t named = version <= 0xff ? version : 0;
+	return (found & 0xff) | named << RGFX_GUEST_BUNDLE_VERSION_SHIFT |
+	       gate << RGFX_GUEST_BUNDLE_GATE_SHIFT | error << RGFX_GUEST_BUNDLE_ERRNO_SHIFT;
+}
 
 // Whether the accelerator registers for what a check finds: its own bundle on disk (`ours`, the
 // executable with this kext's marker), no install pass of RgfxGate's under way, and the

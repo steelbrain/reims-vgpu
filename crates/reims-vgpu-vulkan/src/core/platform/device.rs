@@ -48,9 +48,11 @@ thread_local! {
 /// Notes that the creator running on this thread answers nil, or an `NSError` where it has an
 /// `error:` out-parameter, for a gap of the platform's own or of its device's, where Metal makes
 /// the object: a platform over a translation runtime relays such a refusal and goes on (the
-/// Vulkan platform's `answer::relay_gap`). The platform calls it inside the creator, on the
-/// creator's thread; Metal's never does. Core reads it around the creators whose nil Metal ends
-/// the process at, so it can fault the work instead ([`relaying_gaps`]).
+/// Vulkan platform's creators call it where they answer one, `rt_platform::unbuilt`'s
+/// `refuse_create`, `rt_refused_create` and `refused_error_as` among them). The platform calls
+/// it inside the creator, on the creator's thread; Metal's never does. Core reads it around the
+/// creators whose nil Metal ends the process at, so it can fault the work instead
+/// ([`relaying_gaps`]).
 pub fn note_relayed_gap() {
     RELAYED_GAP.with(|r| r.set(true));
 }
@@ -63,6 +65,29 @@ pub fn relaying_gaps<R>(create: impl FnOnce() -> R) -> (R, bool) {
     let made = create();
     let relayed = RELAYED_GAP.with(|r| r.replace(outer | r.get()));
     (made, relayed)
+}
+
+/// How long a device's settle waits ([`GpuDevice::settle`]): while the command buffers it waits
+/// for settle, one after another, each within `quiet` of the one before (or of the settle's
+/// start), and `ceiling` at most in all. `notice` on, it tells its caller once how many are left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettleBounds {
+    /// The longest it waits with none of the command buffers it waits for settling.
+    pub quiet: std::time::Duration,
+    /// The longest it waits in all.
+    pub ceiling: std::time::Duration,
+    /// How long it waits before it tells its caller how many it still waits for, once.
+    pub notice: std::time::Duration,
+}
+
+/// What a device's settle that ended waited for ([`GpuDevice::settle`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settled {
+    /// How many command buffers it waited for.
+    pub waited: usize,
+    /// The longest it waited with none of them settling, the last stretch, to the settle's end,
+    /// among them.
+    pub quiet: std::time::Duration,
 }
 
 /// `id<MTLDevice>` (`id<MTLDeviceSPI>`).
@@ -314,11 +339,30 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// once every wait of a call of the device's for a compile that runs outside the process (a
     /// stage's fill, [`stage`](super::stage)), cancels what runs it, and starts none until
     /// [`Self::reset_ends`]: a dispatch held on one is refused, so the reset waits for no compile.
-    /// Nothing by default, where no call waits so.
+    /// The control thread's reset and the host's settle at the reset each begin and end one, which
+    /// may overlap: they nest. A command buffer made before a begin or an end whose completion
+    /// comes after it writes nothing of the GPU's back into the guest's pages the platform copied
+    /// (the rt platform's copies, "Not after a reset"). Nothing by default, where no call waits so
+    /// and the platform copies no pages.
     fn reset_begins(&self) {}
-    /// No Metal counterpart: the reset [`Self::reset_begins`] began has ended: a compile outside
-    /// the process starts again where a call asks for one. Nothing by default.
+    /// No Metal counterpart: a reset [`Self::reset_begins`] began has ended: once each begun has,
+    /// a compile outside the process starts again where a call asks for one. Nothing by default.
     fn reset_ends(&self) {}
+    /// No Metal counterpart: waits until every command buffer committed on the device before the
+    /// call has completed and run all its completed handlers, or had its commit refused: so no
+    /// work of theirs, on the GPU or in a handler (a copy of host pages merged back into its pages
+    /// among them), writes memory after it returns. The set it waits for is fixed as it begins:
+    /// command buffers committed after are not waited for. It waits while they settle, each
+    /// within `bounds.quiet` of the one before or of its start, and `bounds.ceiling` at most in
+    /// all; `bounds.notice` on, it calls `waiting` once with how many are left. How many it waited
+    /// for, and the longest it waited with none settling; else `Err` saying which bound it passed,
+    /// how many had not settled, and what the oldest of those is. The host's reset of the device
+    /// waits so (`reims-vgpu`'s graphics device's reset).
+    fn settle(
+        &self,
+        bounds: SettleBounds,
+        waiting: &mut dyn FnMut(usize),
+    ) -> Result<Settled, String>;
     /// No Metal counterpart: whether the device copies between its buffers and the guest's RAM
     /// by the RAM's host addresses ([`BlitEncoder::copy_from_guest_ram`],
     /// [`BlitEncoder::copy_to_guest_ram`]), so a copy of guest pages needs no view of them.

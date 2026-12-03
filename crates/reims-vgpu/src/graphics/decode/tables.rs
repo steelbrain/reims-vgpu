@@ -66,6 +66,7 @@ use reims_vgpu_vulkan::core::sync::Mutex;
 use super::lane::Lane;
 use super::managed::ManagedCopy;
 use super::surface_cache::Repitched;
+use super::surface_cache::Unshaped;
 use super::surface_cache::shapes::ShapeUse;
 use super::surface_order::Marks;
 use super::video::PlanePlace;
@@ -73,7 +74,6 @@ use super::{Drain, ObjHandle, TableObject, drop_refused};
 
 /// A command queue's counts of the host's command buffers made on it ([`super::cmdbuf`]), and its
 /// lane ([`super::lane`]), which closes as the queue's entry goes.
-#[derive(Default)]
 pub(crate) struct QueueCounts {
     /// How many of its command buffers that wait for an event are begun and not yet scheduled. A
     /// buffer committed behind one is not submitted until it is, as Metal's is not.
@@ -97,9 +97,8 @@ pub(crate) struct QueueCounts {
     /// Its command buffers' turns of their `CB_COMPLETE` posts, in commit order
     /// ([`super::completions`]).
     pub(crate) completions: Arc<super::completions::Completions>,
-    /// Where its command buffers' walks and commits run, each in its turn; `None` for a queue
-    /// whose buffers are carried out whole where they are taken (the decoder's own tests).
-    pub(crate) lane: Option<Arc<Lane>>,
+    /// Where its command buffers' walks and commits run, each in its turn.
+    pub(crate) lane: Arc<Lane>,
     /// The command buffer at the head of its ring answered on a doorbell's thread, until its
     /// begin takes what the answer took for it ([`super::cmdbuf::Answered`]); where it is never
     /// begun, let go of as its context's close takes the entry out
@@ -119,7 +118,7 @@ impl QueueCounts {
             order,
             line: Arc::default(),
             completions: Arc::default(),
-            lane: Some(lane),
+            lane,
             answered: Mutex::default(),
         }
     }
@@ -127,9 +126,7 @@ impl QueueCounts {
 
 impl Drop for QueueCounts {
     fn drop(&mut self) {
-        if let Some(lane) = &self.lane {
-            lane.close();
-        }
+        self.lane.close();
     }
 }
 
@@ -211,6 +208,10 @@ pub(crate) struct Entry<P: Platform> {
     ///
     /// [`GraphicsDecoder::note_over_cache`]: super::GraphicsDecoder::note_over_cache
     pub(crate) over_cache: bool,
+    /// In the per-shape form, a texture or view over a device cache's buffer itself: its hold on
+    /// the cache, which keeps the buffer as current as the shapes while it lives, and what an
+    /// encoder's use of it may write ([`Unshaped`]); `None` for any other object.
+    pub(crate) unshaped: Option<Unshaped>,
     /// A no-copy buffer whose identity the guest may hand on with no message naming it, and
     /// whether it did ([`super::escape`]); `None` for any other object.
     pub(crate) escape: Option<super::escape::Escape>,
@@ -249,6 +250,7 @@ impl<P: Platform> Entry<P> {
             laid_use: None,
             shape: None,
             over_cache: false,
+            unshaped: None,
             escape: None,
             listed: None,
             shown_view: None,
@@ -943,11 +945,28 @@ impl<P: Platform> Context<P> {
     /// Calls `f` with each entry the table holds now, with its id, under its read lock: what a
     /// close does with every object while a view open on the table still keeps what
     /// [`Self::remove_all`] retires out of its answer.
-    pub(crate) fn for_each_live(&self, mut f: impl FnMut(u64, &Entry<P>)) {
-        let t = self.tables.read();
+    pub(crate) fn for_each_live(&self, f: impl FnMut(u64, &Entry<P>)) {
+        self.for_each_live_within(None, f);
+    }
+
+    /// [`Self::for_each_live`], its read lock waited for until `within`, where given, answers no
+    /// time left ([`super::taken_within`]): false, `f` not run, where it was not taken by then.
+    pub(crate) fn for_each_live_within(
+        &self,
+        within: Option<&dyn Fn() -> std::time::Duration>,
+        mut f: impl FnMut(u64, &Entry<P>),
+    ) -> bool {
+        let t = match within {
+            None => self.tables.read(),
+            Some(within) => match super::taken_within(within, |d| self.tables.try_read_for(d)) {
+                Some(t) => t,
+                None => return false,
+            },
+        };
         for (&id, owned) in &t.live {
             f(id, owned.entry());
         }
+        true
     }
 
     /// What `f` makes of `id`'s entry as the table holds it now, under its read lock.

@@ -176,8 +176,8 @@ typedef struct {
 #endif
 
 /// The function a pipeline of OpenCL mode is made of, which the GL renderer asks of each kernel
-/// of an OpenCL program it builds (GLDComputeProgramRec::createKernel, with 32 bytes of plugin data
-/// and bitcodeType 2; read from its code, measured: macOS 26.7.1). Metal answers a new function of
+/// of an OpenCL program it builds (with 32 bytes of plugin data
+/// and bitcodeType 2; measured: macOS 26.7.1). Metal answers a new function of
 /// the same name and stage holding the plugin data, and Metal links the kernel for OpenCL mode as
 /// it makes the pipeline. Ours is a new function of the same entry point, with the plugin return
 /// data Metal's has (RgfxGLPluginReturnData, RgfxClMode.hpp); the host links the kernel
@@ -198,13 +198,17 @@ typedef struct {
 - (void)rgfxSetUnspecialisedConstants:(NSDictionary<NSString *, MTLFunctionConstant *> *)declared;
 
 /// Whether the function declares constants and was made with no values for them: a pipeline of
-/// it is refused.
+/// it ends the process (rgfxEndAtUnspecialised:role:pipeline:device:).
 - (BOOL)rgfxUnspecialised;
 
-/// The refusal of a pipeline of `function` in the descriptor's `role` ("vertexFunction",
-/// "fragmentFunction", "function"), where it is an unspecialised RgfxFunction: Metal's own
-/// words at its assertion, as an NSError; nil for any other function.
-+ (nullable NSError *)rgfxUnspecialisedError:(nullable id<MTLFunction>)function role:(NSString *)role;
+/// Ends the process where `function` is an unspecialised RgfxFunction (rgfxUnspecialised), as
+/// Metal's validation of a pipeline descriptor naming it does, with its words: `pipeline` the
+/// descriptor's kind ("Compute", "Render", "Mesh Render", "Tile Render") and `role` the
+/// function's place in it ("function", "vertexFunction", ...). Any other function goes on.
++ (void)rgfxEndAtUnspecialised:(nullable id<MTLFunction>)function
+                          role:(NSString *)role
+                      pipeline:(NSString *)pipeline
+                        device:(nullable id<MTLDevice>)device;
 
 @end
 
@@ -229,6 +233,14 @@ RgfxLinkedFunctionRef RgfxLinkedFunctionRefOf(RgfxFunction *function, uint32_t l
 /// holds), leaving `out` partly filled; nil when every one is, or `linked` is nil.
 id<MTLFunction> _Nullable RgfxCollectLinkedFunctions(MTLLinkedFunctions *_Nullable linked,
                                                      RgfxLinkedFunctionList &out);
+
+/// The refusal of a pipeline that links `linked`'s functions, where one in any of its lists is an
+/// unspecialised RgfxFunction (rgfxUnspecialised): Metal's compiler error, the x86 Macs' or, on a
+/// device that answers as an Apple GPU, the M3 Max's. So each linked function the host is sent was
+/// made with constant values or by a descriptor, or declares none, and the host makes it with its
+/// values, none among them too, as a stage's function. nil where none is, or `linked` is nil.
+NSError *_Nullable RgfxUnspecialisedLinkedError(MTLLinkedFunctions *_Nullable linked,
+                                                id<MTLDevice> _Nullable device);
 #endif
 
 NS_ASSUME_NONNULL_END

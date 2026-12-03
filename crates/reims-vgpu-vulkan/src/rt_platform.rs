@@ -92,7 +92,9 @@ use crate::core::sync::Mutex;
 use crate::os::{OsClock, OsThreads, OsVm};
 
 pub use blit::RtBlitEncoder;
-pub use buffer::{KnownBlocks, RtBuffer, import_known};
+#[cfg(target_os = "linux")]
+pub use buffer::import_host_block;
+pub use buffer::{KnownBlocks, RtBuffer, import_known, pages_memory_kind};
 pub use command::RtCommandBuffer;
 pub use compute::RtComputeEncoder;
 pub use descriptor::{PassFields, RateMapFields, TextureFields};

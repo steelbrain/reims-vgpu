@@ -21,7 +21,8 @@
  * context's lane takes the chunk, behind what the context posted before it, a pipeline's compile
  * among it: so the stream waits for each ack with no deadline, as the kext waits for the last
  * chunk's answer (RgfxAnswerWait.hpp), sleeping between looks (rgfxStreamIdleSleep). The wait
- * ends at the ack, or with the process.
+ * ends at the ack, at the device's stop, as the kext's waits do (rgfxStreamsStop: no ack comes
+ * then, and the window is kept, never given out again), or with the process.
  *
  * No window is kept for the next stream: what a window costs is small beside the stream
  * (measured on the RTX 5080 host, 42 apps and 7 WebGL and WebGPU pages open, 75 processes with a
@@ -70,24 +71,35 @@ RgfxStagingShape rgfxStagingShape(uint64_t length, uint64_t chunkMax);
 bool rgfxStagingSmaller(uint64_t *chunkMax);
 
 /// What a stream does between looks for a block's ack (above): `looks` is how many looks found
-/// no ack yet, from 1, for this block's chunk.
-using RgfxStreamIdle = void (*)(void *context, uint64_t looks);
+/// no ack yet, from 1, for this block's chunk. It answers whether the stream looks again: false
+/// once the device has stopped, where no ack comes.
+using RgfxStreamIdle = bool (*)(void *context, uint64_t looks);
 
 /// The microseconds rgfxStreamIdleSleep sleeps after look `looks`: 200 for the first 50 looks
 /// (10 ms, most acks), then 1000 for 200 more, then 5000, however long the host's compile takes.
 uint64_t rgfxStreamIdleUs(uint64_t looks);
 
-/// The default idle: sleeps rgfxStreamIdleUs(looks) microseconds.
-void rgfxStreamIdleSleep(void *context, uint64_t looks);
+/// The default idle: sleeps rgfxStreamIdleUs(looks) microseconds, then answers false once the
+/// device has stopped (rgfxStreamsStopped).
+bool rgfxStreamIdleSleep(void *context, uint64_t looks);
+
+/// The device stopped: the kext closed the process's completions, which ends the completion
+/// thread's wait (rgfxKextWaitCompletions), at the device's stop or the context's release. No ack
+/// comes any more, so every stream's wait for one ends, and every later one's at once.
+void rgfxStreamsStop();
+
+/// Whether rgfxStreamsStop was called.
+bool rgfxStreamsStopped();
 
 /// Streams the `length` bytes at `bytes` to the host as one library, through a window of
 /// `region` made for it: each chunk copied into the next block once the host has copied out what
 /// it last held, then posted, carrying the content key where `key` (32 bytes) is not null. The
 /// last chunk's answer is `*outStatus`, and the library's id `*outObjId`. Each wait for an ack has
-/// no deadline, `idle(idleContext, looks)` called between its looks. The window goes back once
-/// every chunk posted is copied out, which the host's acks say, so nothing the host may still
-/// read is given out again. False where the region has room for no window, or where the host did
-/// not take a chunk.
+/// no deadline, `idle(idleContext, looks)` called between its looks, and ends where it answers
+/// false (the device stopped). The window goes back once every chunk posted is copied out, which
+/// the host's acks say, so nothing the host may still read is given out again; a stream whose
+/// wait ended unacked keeps it. False where the region has room for no window, where the host
+/// did not take a chunk, or where a wait for an ack ended unacked.
 bool rgfxStreamLibrary(RgfxRegion &region, RgfxSerializer &ser, const uint8_t *bytes,
                        uint64_t length, const uint8_t *key, RgfxObjId *outObjId,
                        uint32_t *outStatus, RgfxStreamIdle idle = rgfxStreamIdleSleep,

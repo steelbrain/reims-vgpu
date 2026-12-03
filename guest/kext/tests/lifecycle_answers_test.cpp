@@ -53,6 +53,7 @@ const Waited kWaited[] = {
 	{"RGFX_EVT_SAMPLER_STATE", RGFX_EVT_SAMPLER_STATE},
 	{"RGFX_EVT_ICB_STATE", RGFX_EVT_ICB_STATE},
 	{"RGFX_EVT_SHARED_EVENT_VALUE", RGFX_EVT_SHARED_EVENT_VALUE},
+	{"RGFX_EVT_SHARED_TEXTURE", RGFX_EVT_SHARED_TEXTURE},
 	{"RGFX_EVT_RATE_MAP_STATE", RGFX_EVT_RATE_MAP_STATE},
 	{"RGFX_EVT_RATE_MAP_ANSWER", RGFX_EVT_RATE_MAP_ANSWER},
 	{"RGFX_EVT_FUNCTION_POINTER_STATE", RGFX_EVT_FUNCTION_POINTER_STATE},
@@ -159,12 +160,8 @@ std::set<std::string> waitedInSources(int *calls)
 int main()
 {
 	// The answer types the kext's postLifecycle callers name.
-	for (const Waited &waited : kWaited) {
-		if (waited.type == RGFX_EVT_VT_STATUS)
-			check(rgfxLifecycleAnswer(waited.type) == (RGFX_GUEST_ARM64 != 0), waited.name);
-		else
-			check(rgfxLifecycleAnswer(waited.type), waited.name);
-	}
+	for (const Waited &waited : kWaited)
+		check(rgfxLifecycleAnswer(waited.type), waited.name);
 
 	// They are the types the calls in the kext's sources wait for.
 	int calls = 0;

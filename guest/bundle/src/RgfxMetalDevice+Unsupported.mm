@@ -90,20 +90,6 @@ NSError *metal4Refusal()
 	return nil;
 }
 
-// Textures shared with another process by handle: the wire names no texture across processes
-// (IOSurface-backed textures are the shared ones it carries).
-- (id<MTLTexture>)newSharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
-{
-	RGFX_UNSUPPORTED("shared textures (no cross-process texture handle on the wire)");
-	return nil;
-}
-
-- (id<MTLTexture>)newSharedTextureWithHandle:(MTLSharedTextureHandle *)sharedHandle
-{
-	RGFX_UNSUPPORTED("shared textures (no cross-process texture handle on the wire)");
-	return nil;
-}
-
 - (id<MTLTensor>)newTensorWithDescriptor:(MTLTensorDescriptor *)descriptor
                                    error:(NSError **)error
 {
@@ -376,8 +362,10 @@ NSError *metal4Refusal()
 	return nil;
 }
 
-// Counters' resolve (`@40@0:8@16{_NSRange=QQ}24`) and textures shared by handle at a resource
-// index (`@32@0:8@16Q24`), as their public forms above.
+// Counters' resolve (`@40@0:8@16{_NSRange=QQ}24`), as its public form above, and a texture
+// opened from a shared handle at a resource index the caller picks (`@32@0:8@16Q24`): the device
+// picks each texture's resource id itself, the opened one's too (newSharedTextureWithHandle:,
+// RgfxMetalDevice+Resources.mm).
 - (NSData *)resolveCounters:(id<MTLCounterSampleBuffer>)buffer withRange:(NSRange)range
 {
 	RGFX_UNSUPPORTED("counter sampling");
@@ -387,7 +375,7 @@ NSError *metal4Refusal()
 - (id<MTLTexture>)newSharedTextureWithHandle:(MTLSharedTextureHandle *)sharedHandle
                            withResourceIndex:(NSUInteger)resourceIndex
 {
-	RGFX_UNSUPPORTED("shared textures (no cross-process texture handle on the wire)");
+	RGFX_UNSUPPORTED("shared textures at a resource index the caller picks");
 	return nil;
 }
 

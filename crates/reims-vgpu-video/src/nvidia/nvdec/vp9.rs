@@ -5,14 +5,19 @@
 //! reads the compressed header and the tiles itself; NVIDIA's own parser is
 //! not used. The frame is sent where it lies in the sample, with no copy.
 //!
-//! A decoder is made for each run of frames of one format and size (the
-//! codec crate's `Accelerator::configure`), at the frame's size, as ffmpeg
-//! makes one at a VP9 stream's `coded_width`, its frame's width. NVDEC names
-//! a frame's references by their surfaces in its decoder, so an inter frame
-//! whose references are another decoder's, a frame of another size than the
-//! frames it predicts from, is refused as a picture's error, as are the
-//! frames after it that predict from them, until an intra frame fills the
-//! slots again (docs/video/bugs.md).
+//! One decoder takes a stream's frames of one format at every size up to its
+//! own, each frame decoded at its own size into a surface of the decoder's
+//! and mapped at that size (the decoder's `picture_of_size`), as the AV1
+//! decoder takes a sequence's frames up to its largest. NVDEC names a frame's
+//! references by their surfaces in its decoder, so a frame that changes the
+//! stream's size and predicts from frames of the size before, scaled
+//! (8.5.2.3), finds them there. A frame larger than the decoder makes a new
+//! one, as large as both on each side; a frame of another bit depth or chroma
+//! format makes one of its own size. An inter frame whose references lie in
+//! the decoder before is refused as a picture's error, as are the frames after
+//! it that predict from them, until an intra frame fills the slots again:
+//! libvpx codes a key frame where a stream grows past its first frame's size,
+//! so its streams never make one.
 
 use std::ffi::{c_int, c_short, c_uint, c_ushort};
 use std::sync::Arc;
@@ -41,7 +46,10 @@ const NO_REFERENCE: u8 = 0xff;
 /// The NVDEC half of the VP9 decoder.
 pub(crate) struct NvdecVp9 {
     gpu: Arc<Gpu>,
-    decoder: Option<Decoder>,
+    /// The decoder, with the spec it was made for.
+    decoder: Option<(Decoder, DecoderSpec)>,
+    /// The size of the frames of the format last configured, each new picture's.
+    size: (u32, u32),
     /// The frames sent: each in place, its own bytes of the sample.
     pub(crate) in_place: InPlace,
 }
@@ -51,9 +59,33 @@ impl NvdecVp9 {
         Self {
             gpu,
             decoder: None,
+            size: (0, 0),
             in_place: InPlace::default(),
         }
     }
+
+    fn decoder(&self) -> Result<&Decoder, Error> {
+        active(self.decoder.as_ref().map(|(decoder, _)| decoder))
+    }
+}
+
+/// The decoder spec a frame of `wanted`'s format and size takes where `made`
+/// is the spec of the decoder there is: `None` where that decoder takes it,
+/// of the same bit depth and chroma format and as large on each side; else a
+/// new one's, as large as both on each side where only the size differs.
+pub(crate) fn next_spec(made: Option<&DecoderSpec>, wanted: &DecoderSpec) -> Option<DecoderSpec> {
+    let Some(made) = made.filter(|m| (m.chroma, m.bit_depth) == (wanted.chroma, wanted.bit_depth))
+    else {
+        return Some(*wanted);
+    };
+    if made.width >= wanted.width && made.height >= wanted.height {
+        return None;
+    }
+    Some(DecoderSpec {
+        width: made.width.max(wanted.width),
+        height: made.height.max(wanted.height),
+        ..*wanted
+    })
 }
 
 /// The decoder a run of `format`'s frames needs: 4:2:0 at its depth and
@@ -74,25 +106,36 @@ impl Accelerator for NvdecVp9 {
     type Picture = Picture;
     type Error = Error;
 
-    /// Profile 0 and profile 2 at 10 bits, 4:2:0, which the codec module
-    /// lets through beside VP9's other formats: this decoder lands no other,
-    /// and the device's caps list no other of NVDEC's.
+    /// Profile 0, and profile 2 at 10 and 12 bits, 4:2:0, which the codec
+    /// module lets through beside VP9's other formats: this decoder lands no
+    /// other, into NV12 at 8 bits and P016 past them, and the device takes no
+    /// other of NVDEC's.
+    ///
+    /// The decoder there is takes the format where it is of its bit depth and
+    /// as large on each side ([`next_spec`]).
     fn configure(&mut self, format: &Format) -> Result<(), Error> {
-        self.decoder = None;
         if format.chroma != Chroma::Yuv420
-            || !matches!((format.profile, format.bit_depth), (0, 8) | (2, 10))
+            || !matches!((format.profile, format.bit_depth), (0, 8) | (2, 10 | 12))
         {
+            self.decoder = None;
             return Err(Error::Unsupported(format!(
-                "VP9 profile {} in {:?} at {} bits: NVDEC decodes profile 0, and 2 at 10 bits, here",
+                "VP9 profile {} in {:?} at {} bits: NVDEC decodes profile 0, and 2 at 10 and 12 \
+                 bits, here",
                 format.profile, format.chroma, format.bit_depth
             )));
         }
-        self.decoder = Some(Decoder::new(Arc::clone(&self.gpu), &spec(format))?);
+        if let Some(next) = next_spec(self.decoder.as_ref().map(|(_, made)| made), &spec(format)) {
+            self.decoder = None;
+            self.decoder = Some((Decoder::new(Arc::clone(&self.gpu), &next)?, next));
+        }
+        self.size = (format.width, format.height);
         Ok(())
     }
 
+    /// A surface of the decoder's for a frame of the configured size, mapped
+    /// at that size.
     fn new_picture(&mut self) -> Result<Picture, Error> {
-        active(self.decoder.as_ref())?.picture()
+        self.decoder()?.picture_of_size(self.size)
     }
 
     fn decode_frame(
@@ -100,7 +143,7 @@ impl Accelerator for NvdecVp9 {
         picture: &Picture,
         params: &FrameParams<'_, Picture>,
     ) -> Result<(), Error> {
-        let decoder = active(self.decoder.as_ref())?;
+        let decoder = self.decoder()?;
         let mut pic = picture_parameters(decoder, picture, params)?;
         // One slice, the frame whole, at its start.
         let decoded = decoder.decode(&mut pic, params.frame, Slices::Starts(&[0]));
@@ -259,6 +302,33 @@ mod tests {
     /// The value of the field `bits` in `word`.
     fn field(word: u16, bits: ffi::bits::Bits) -> u32 {
         (u32::from(word) & bits.mask()) >> bits.shift
+    }
+
+    /// A decoder takes the frames of its bit depth no larger than it on
+    /// either side; a larger one makes one as large as both on each side, and
+    /// one of another bit depth makes one of its own size.
+    #[test]
+    fn a_decoder_takes_the_frames_of_its_depth_up_to_its_size_and_grows_past_it() {
+        let at = |profile, bit_depth, width, height| {
+            spec(&Format {
+                profile,
+                bit_depth,
+                chroma: Chroma::Yuv420,
+                width,
+                height,
+            })
+        };
+        let made = at(0, 8, 352, 288);
+        assert_eq!(next_spec(None, &made), Some(made));
+        assert_eq!(next_spec(Some(&made), &at(0, 8, 176, 144)), None);
+        assert_eq!(next_spec(Some(&made), &at(0, 8, 352, 288)), None);
+        let grown = next_spec(Some(&made), &at(0, 8, 400, 200)).expect("a larger decoder");
+        assert_eq!((grown.width, grown.height, grown.bit_depth), (400, 288, 8));
+        let deeper = next_spec(Some(&made), &at(2, 10, 176, 144)).expect("a 10-bit decoder");
+        assert_eq!(
+            (deeper.width, deeper.height, deeper.bit_depth),
+            (176, 144, 10)
+        );
     }
 
     /// A key frame's fields reach `CUVIDVP9PICPARAMS` as ffmpeg's

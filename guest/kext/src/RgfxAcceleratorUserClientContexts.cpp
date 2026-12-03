@@ -16,6 +16,7 @@
 #include "RgfxRegionSpans.hpp"
 #include "RgfxSharedEventPorts.hpp"
 #include "RgfxSharedEventUserClient.hpp"
+#include "RgfxSharedTextureNames.hpp"
 #include "RgfxSubmitGate.hpp"
 
 #include <IOKit/IOLib.h>
@@ -80,6 +81,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 			firstUnit = openedFirst;
 			units = openedUnits;
 			hasContext = true;
+			numberHeld = true;
 			IOLockUnlock(listLock);
 			// Bound to the context before the process learns of either; a context with none
 			// rings through the doorbell call.
@@ -112,6 +114,28 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 	}
 	case kRgfxAccelMethodDeviceInfo:
 		return deviceInfoMethod(a);
+	case kRgfxAccelMethodSharedTextureExport: {
+		if (a->scalarInputCount != 3 || a->scalarOutputCount != 1 || in[2] > UINT32_MAX)
+			return kIOReturnBadArgument;
+		UInt32 status = RGFX_STATUS_REFUSED;
+		const IOReturn r = owner->exportSharedTexture(this, task, in[0], in[1],
+		                                              static_cast<UInt32>(in[2]), &status);
+		out[0] = status;
+		return r;
+	}
+	case kRgfxAccelMethodSharedTextureImport: {
+		if (a->scalarInputCount != 4 || a->scalarOutputCount != 1 || in[3] > UINT32_MAX ||
+		    a->structureOutputDescriptor || !a->structureOutput ||
+		    a->structureOutputSize != sizeof(RgfxTextureDescriptor))
+			return kIOReturnBadArgument;
+		RgfxTextureDescriptor desc = {};
+		UInt32 status = RGFX_STATUS_REFUSED;
+		const IOReturn r = owner->importSharedTexture(this, task, in[0], in[1], in[2],
+		                                              static_cast<UInt32>(in[3]), &status, &desc);
+		out[0] = status;
+		memcpy(a->structureOutput, &desc, sizeof(desc));
+		return r;
+	}
 	case kRgfxAccelMethodCpuPats:
 		return cpuPatsMethod(a);
 	case kRgfxAccelMethodResourceIds: {
@@ -402,7 +426,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		if (!owner->poolMemory())
 			kext &= ~static_cast<uint64_t>(kRgfxKextFeaturePool |
 			                               kRgfxKextFeaturePoolAddresses);
-		out[1] = kext;
+		out[1] = rgfxShtexKextWord(kext, owner->featureExt());
 		out[2] = kRgfxSelectorMap;
 		return kIOReturnSuccess;
 	}
@@ -497,6 +521,71 @@ IOReturn RgfxAcceleratorUserClient::importSharedEvent(UInt64 ctx, UInt64 eventId
 	memcpy(&answer, reply, sizeof(answer));
 	*status = answer.status;
 	*value = answer.value;
+	return kIOReturnSuccess;
+}
+
+IOReturn RgfxAcceleratorUserClient::exportSharedTexture(UInt64 ctx, UInt64 objId, UInt64 name,
+                                                        UInt32 *status, bool *posted)
+{
+	*posted = false;
+	// An ask, so the name is posted before the context's CONTEXT_CLOSE, never after it.
+	UInt32 asked = 0;
+	Ask ask = {this, beginAsk(&asked)};
+	if (!ask.begun || asked != ctx)
+		return kIOReturnBadArgument;
+	RgfxSharedTextureName m = rgfxSharedTextureNameMessage(objId, name);
+	UInt8 reply[ReimsGraphics::kLifecycleReplyMax];
+	UInt32 length = 0;
+	UInt64 seqno = 0;
+	IOReturn r = owner->postLifecycle(RGFX_CMD_SHARED_TEXTURE_NAME, &m, sizeof(m),
+	                                  RGFX_EVT_COMPLETE, reply, sizeof(reply), &length, &seqno,
+	                                  kShareWait);
+	// Posted, answered or not: unanswered where the wait ended at the thread's abort.
+	*posted = r == kIOReturnSuccess || r == kIOReturnAborted;
+	if (r != kIOReturnSuccess)
+		return r;
+	RgfxComplete complete = {};
+	if (length < sizeof(complete))
+		return kIOReturnInternalError;
+	memcpy(&complete, reply, sizeof(complete));
+	*status = complete.status;
+	return kIOReturnSuccess;
+}
+
+IOReturn RgfxAcceleratorUserClient::importSharedTexture(UInt64 ctx, UInt64 objId,
+                                                        UInt64 resourceId, UInt64 name,
+                                                        UInt32 *status,
+                                                        RgfxTextureDescriptor *desc)
+{
+	// An ask, so the new texture is made before the context's CONTEXT_CLOSE, never after it.
+	UInt32 asked = 0;
+	Ask ask = {this, beginAsk(&asked)};
+	if (!ask.begun || asked != ctx)
+		return kIOReturnBadArgument;
+	RgfxSharedTextureImport m = rgfxSharedTextureImportMessage(objId, name, resourceId);
+	UInt8 reply[ReimsGraphics::kLifecycleReplyMax];
+	UInt32 length = 0;
+	UInt64 seqno = 0;
+	IOReturn r = owner->postLifecycle(RGFX_CMD_SHARED_TEXTURE_IMPORT, &m, sizeof(m),
+	                                  RGFX_EVT_SHARED_TEXTURE, reply, sizeof(reply), &length,
+	                                  &seqno, kShareWait);
+	if (r == kIOReturnAborted) {
+		// Posted and not answered, its thread aborted: the process takes the import as failed,
+		// and the device keeps nothing of it, the destroy following the import on the ring.
+		RgfxObjectDestroy destroy = {};
+		destroy.header.type = RGFX_CMD_OBJECT_DESTROY;
+		destroy.obj_id = objId;
+		owner->postLifecycle(RGFX_CMD_OBJECT_DESTROY, &destroy, sizeof(destroy), 0, nullptr, 0,
+		                     nullptr, nullptr, 0);
+	}
+	if (r != kIOReturnSuccess)
+		return r;
+	RgfxSharedTexture answer = {};
+	if (length < sizeof(answer))
+		return kIOReturnInternalError;
+	memcpy(&answer, reply, sizeof(answer));
+	*status = answer.status;
+	*desc = answer.desc;
 	return kIOReturnSuccess;
 }
 

@@ -38,7 +38,8 @@
 //! unreadable or of another key, the check runs and the file is written anew, through a file
 //! beside it renamed over it. Until a check passes, nothing is imported.
 
-mod streams;
+/// Also the decoder cache's hardware tests' streams (`super::display::idle`).
+pub(super) mod streams;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -370,8 +371,11 @@ fn write_samples(line: &mut [u8], plane: usize, y: usize, bit_depth: u32, format
         };
         match format {
             TargetFormat::Nv12 => out[0] = u8::try_from(value).unwrap_or(u8::MAX),
-            // P010: the sample in the high ten bits of a little-endian word.
-            TargetFormat::P010 => out.copy_from_slice(&(value << 6).to_le_bytes()),
+            // P010: the sample in the high ten bits of a little-endian word. No decode's target
+            // is of Y210, an encoder's input alone.
+            TargetFormat::P010 | TargetFormat::Y210 => {
+                out.copy_from_slice(&(value << 6).to_le_bytes());
+            }
         }
     }
 }
@@ -433,7 +437,9 @@ fn check_kind(display: &Display, codec: TargetCodec, format: TargetFormat) -> Re
         (TargetCodec::H264, TargetFormat::Nv12) => Profile::H264_CONSTRAINED_BASELINE,
         (TargetCodec::Hevc, TargetFormat::Nv12) => Profile::HEVC_MAIN,
         (TargetCodec::Hevc, TargetFormat::P010) => Profile::HEVC_MAIN10,
-        (TargetCodec::H264, TargetFormat::P010) => return Err("no such decode".to_owned()),
+        (TargetCodec::H264, TargetFormat::P010) | (_, TargetFormat::Y210) => {
+            return Err("no such decode".to_owned());
+        }
     };
     let decodes = [profile, Profile::H264_MAIN, Profile::H264_HIGH]
         .iter()
@@ -453,7 +459,7 @@ fn check_kind(display: &Display, codec: TargetCodec, format: TargetFormat) -> Re
                 HEVC_SIZE.1,
                 match format {
                     TargetFormat::Nv12 => 8,
-                    TargetFormat::P010 => 10,
+                    TargetFormat::P010 | TargetFormat::Y210 => 10,
                 },
             ),
             Decoder::Hevc(HevcDecoder::new_annex_b(display)),

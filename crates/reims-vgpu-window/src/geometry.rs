@@ -6,10 +6,12 @@
 //! in the screen's points, y down too.
 //!
 //! The image is the guest mode aspect-fit into the view, less its insets (a screen's camera
-//! housing), centred between black bars. It is fitted in the drawable's pixels, so its edges
-//! fall on whole pixels, and [`Layout::image`] is that pixel rectangle again in points. The
-//! pointer is mapped through the same rectangle, so the guest pixel under the host's pointer is
-//! the one drawn there.
+//! housing), centred between black bars; a guest mode of the view's ratio to within its steps (a
+//! smaller mode the reims-graphics display offers, `reims-vgpu-graphics`' `display::offered_modes`)
+//! fills it. It is fitted in the drawable's pixels, so its edges fall on whole pixels, and
+//! [`Layout::image`] is that pixel rectangle again in points. The pointer is mapped through the
+//! same rectangle, so the guest pixel under the host's pointer is the one drawn there, and the
+//! guest's cursor is drawn at the image's scale ([`cursor_points_per_pixel`]).
 //!
 //! **The guest's modes are a multiple of 16 pixels wide** ([`MODE_WIDTH_STEP`], [`offered_mode`]).
 //! The guest's desktop surfaces are its mode's width in BGRA8 pixels, 4 bytes each, and a
@@ -208,7 +210,11 @@ pub fn offered_mode(drawable: (u64, u64)) -> (u64, u64) {
 /// mode of the area's pixels, or fewer by less than a step each way ([`MODE_WIDTH_STEP`],
 /// [`MODE_HEIGHT_STEP`]), is drawn a guest pixel to a pixel, at the area's top left: that is the
 /// mode a window offers for its pixels ([`offered_mode`]), which shows whole and unscaled,
-/// beside up to 15 columns and a row of black.
+/// beside up to 15 columns and a row of black. Otherwise a guest mode whose height is less than
+/// [`MODE_HEIGHT_STEP`] rows from its width's at the area's ratio fills the area, stretched by
+/// less than that step: a smaller mode a display offers is its first mode's ratio with the height
+/// rounded down to the step (`reims-vgpu-graphics`' `display::offered_modes`), and a fit would
+/// leave a bar of a row or more beside it.
 fn fit(area: PixelRect, guest: (u16, u16)) -> PixelRect {
     let (gw, gh) = (u64::from(guest.0), u64::from(guest.1));
     if gw <= area.width
@@ -222,6 +228,11 @@ fn fit(area: PixelRect, guest: (u16, u16)) -> PixelRect {
             width: gw,
             height: gh,
         };
+    }
+    // The height of the guest's width at the area's ratio is gw × height / width: |gh − that| <
+    // MODE_HEIGHT_STEP, times the width.
+    if (gh * area.width).abs_diff(gw * area.height) < MODE_HEIGHT_STEP * area.width {
+        return area;
     }
     let (aw, ah) = (as_f64(area.width), as_f64(area.height));
     let (gw, gh) = (f64::from(guest.0), f64::from(guest.1));
@@ -570,6 +581,80 @@ mod tests {
         assert_ne!(l.pixels, whole(3840, 2160));
         let l = layout((3850.0, 2162.0), 1.0, NO_INSETS, Some((3840, 2160)));
         assert_eq!(l.pixels.height, 2162);
+    }
+
+    /// A smaller mode of the window's ratio, rounded to the steps as the reims-graphics display
+    /// offers it (its width a multiple of 16, its height the ratio's rounded down to even), fills
+    /// the window that keeps its size, where a fit would leave a row or two of black, on a
+    /// window whose pixels are a mode's and on a borderless one a pixel past it; the pointer maps
+    /// through it to the guest pixel drawn under it, and the guest's cursor is drawn at its
+    /// scale. A mode a row further from the ratio, or of another ratio, is fitted between bars
+    #[test]
+    fn a_smaller_mode_of_the_window_s_ratio_fills_it() {
+        let whole = |width, height| PixelRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        for (window, smaller) in [
+            ((3840, 2160), [(3360, 1890), (3008, 1692), (1440, 810)]),
+            ((1920, 1080), [(1680, 944), (1504, 846), (1440, 810)]),
+            ((1712, 1148), [(1488, 996), (1328, 890), (1280, 858)]),
+            ((3456, 2234), [(3024, 1954), (2304, 1488), (1296, 836)]),
+            ((1080, 1920), [(944, 1678), (832, 1478), (800, 1422)]),
+        ] {
+            for scale in [1.0, 2.0] {
+                let bounds = (window.0 as f64 / scale, window.1 as f64 / scale);
+                for mode in smaller {
+                    let l = layout(bounds, scale, NO_INSETS, Some(mode));
+                    assert_eq!(
+                        l.pixels,
+                        whole(window.0, window.1),
+                        "{mode:?} in {window:?}"
+                    );
+                    let far = (bounds.0 - 0.1, bounds.1 - 0.1);
+                    let at = pointer_to_guest(far, l.image, mode);
+                    assert_eq!(at, (mode.0 - 1, mode.1 - 1), "{mode:?} in {window:?}");
+                    let mid = (bounds.0 / 2.0, bounds.1 / 2.0);
+                    assert_eq!(
+                        pointer_to_guest(mid, l.image, mode),
+                        (mode.0 / 2, mode.1 / 2),
+                        "{mode:?} in {window:?}"
+                    );
+                    let per_pixel = cursor_points_per_pixel(l.image, mode);
+                    let want = window.0 as f64 / scale / f64::from(mode.0);
+                    assert!((per_pixel - want).abs() < 1e-9, "{mode:?} in {window:?}");
+                }
+            }
+        }
+        // Borderless at 2.1 on a 3840 × 2160 screen, 3841 × 2161 pixels: filled.
+        for mode in [(3360, 1890), (1440, 810)] {
+            let l = layout((1829.0, 1029.0), 3841.0 / 1829.0, NO_INSETS, Some(mode));
+            assert_eq!(l.pixels, whole(3841, 2161), "{mode:?}");
+        }
+        // Two rows from the ratio: fitted, a row of black above and below.
+        let l = layout((1920.0, 1080.0), 1.0, NO_INSETS, Some((1680, 942)));
+        assert_eq!(
+            l.pixels,
+            PixelRect {
+                x: 0,
+                y: 1,
+                width: 1920,
+                height: 1077
+            }
+        );
+        // 16:10 in a 16:9 window: bars left and right.
+        let l = layout((1920.0, 1080.0), 1.0, NO_INSETS, Some((1680, 1050)));
+        assert_eq!(
+            l.pixels,
+            PixelRect {
+                x: 96,
+                y: 0,
+                width: 1728,
+                height: 1080
+            }
+        );
     }
 
     /// With no guest mode yet, the image is the whole area inside the insets

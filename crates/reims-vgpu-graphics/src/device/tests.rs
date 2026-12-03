@@ -605,10 +605,12 @@ fn present_surface_asks_the_host_and_answers_its_word() {
 }
 
 /// A host whose interrupt resets the device, as a host's `raise_interrupt` may (it may call the
-/// device), and which answers a present at once, inside [`Host::present_surface`].
+/// device), and which answers a present at once, inside [`Host::present_surface`]; it counts the
+/// settles the device's resets ask of it ([`Host::reset_settles`]).
 struct ResettingHost {
     shared: Arc<OnceLock<Weak<Shared>>>,
     resets: Arc<AtomicU32>,
+    settles: Arc<AtomicU32>,
 }
 
 impl Host for ResettingHost {
@@ -617,6 +619,9 @@ impl Host for ResettingHost {
             shared.reset();
             self.resets.fetch_add(1, Ordering::SeqCst);
         }
+    }
+    fn reset_settles(&self) {
+        self.settles.fetch_add(1, Ordering::SeqCst);
     }
     fn present_surface(
         &self,
@@ -638,6 +643,7 @@ fn a_present_answered_at_once_raises_with_no_lock_held() {
     let mut rig = Rig::with_host(Box::new(ResettingHost {
         shared: Arc::clone(&shared),
         resets: Arc::clone(&resets),
+        settles: Arc::default(),
     }));
     shared.set(Arc::downgrade(&rig.device.shared)).unwrap();
     rig.start();
@@ -655,15 +661,47 @@ fn a_present_answered_at_once_raises_with_no_lock_held() {
     );
 }
 
+/// A reset made inside the device's raise asks the host for no settle ([`Host::reset_settles`]):
+/// the host may hold around its raise what its settle takes, and the work the raise is part of
+/// began before the reset and ends only once the reset returns. A reset made outside one, the
+/// host's and the guest's `STATUS` 0, asks for it, once each
+#[test]
+fn a_reset_inside_a_raise_asks_for_no_settle() {
+    let shared = Arc::new(OnceLock::new());
+    let resets = Arc::new(AtomicU32::new(0));
+    let settles = Arc::new(AtomicU32::new(0));
+    let mut rig = Rig::with_host(Box::new(ResettingHost {
+        shared: Arc::clone(&shared),
+        resets: Arc::clone(&resets),
+        settles: Arc::clone(&settles),
+    }));
+    shared.set(Arc::downgrade(&rig.device.shared)).unwrap();
+    rig.start();
+    rig.arm();
+    rig.send(present_surface(0, HELD_SURFACE));
+    eventually(|| resets.load(Ordering::SeqCst) != 0);
+    assert_eq!(resets.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        settles.load(Ordering::SeqCst),
+        0,
+        "the reset inside the raise asked for a settle"
+    );
+    rig.device.reset();
+    assert_eq!(settles.load(Ordering::SeqCst), 1);
+    rig.device.mmio_write(RGFX_REG_STATUS.into(), 0);
+    assert_eq!(settles.load(Ordering::SeqCst), 2);
+}
+
 /// The registers read as the wire says, and `STATUS` follows the guest's writes
 #[test]
 fn the_registers_read_as_the_wire_says() {
     let rig = Rig::new();
     let read = |offset: u32| rig.device.mmio_read(offset.into());
     assert_eq!(read(RGFX_REG_MAGIC), 0x5846_4752);
-    assert_eq!(read(RGFX_REG_VERSION), 2);
+    assert_eq!(read(RGFX_REG_VERSION), 3);
     assert_eq!(read(RGFX_REG_FEATURES_LO), 0);
     assert_eq!(read(RGFX_REG_FEATURES_HI), 0);
+    assert_eq!(read(RGFX_REG_FEATURES_EXT), 0, "a host that offers none");
     assert_eq!(read(RGFX_REG_STATUS), 0);
     assert_eq!(
         read(RGFX_REG_REGION_SIZE_LO),
@@ -683,25 +721,109 @@ fn the_registers_read_as_the_wire_says() {
     assert_eq!(read(RGFX_REG_STATUS), 0);
 }
 
-/// `GET_DISPLAYS` answers display 0, connected, with the screen's mode as its one, preferred
-/// mode; the interrupt is raised only where the guest armed the ring, and clears `armed`
+/// `FEATURES_EXT` reads the host's bits 64 to 95 with no take, before the driver starts and
+/// after, across a reset, and a write there changes nothing
+#[test]
+fn features_ext_reads_the_host_s_bits_with_no_take() {
+    struct Ext;
+    impl Host for Ext {
+        fn raise_interrupt(&self, _vector: u32) {}
+        fn features_ext(&self) -> u32 {
+            RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
+        }
+    }
+    let rig = Rig::with_host(Box::new(Ext));
+    let read = || rig.device.mmio_read(RGFX_REG_FEATURES_EXT.into());
+    assert_eq!(read(), RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
+    rig.device.mmio_write(RGFX_REG_FEATURES_EXT.into(), 0);
+    assert_eq!(read(), RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    assert_eq!(read(), RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    assert_eq!(read(), RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
+}
+
+/// A guest built before `FEATURES_EXT`, which never reads it, meets a host that offers shared
+/// textures there as it meets one that offers nothing there: every register it reads, and every
+/// feature it takes, read the same on both, before its start, after it and after a reset
+#[test]
+fn an_old_guest_reads_the_same_device_where_features_ext_offers_more() {
+    struct Ext;
+    impl Host for Ext {
+        fn raise_interrupt(&self, _vector: u32) {}
+        fn features_ext(&self) -> u32 {
+            RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
+        }
+    }
+    struct Plain;
+    impl Host for Plain {
+        fn raise_interrupt(&self, _vector: u32) {}
+    }
+    // An old guest's start: its reads of the registers it knows, its take of every offered bit,
+    // then the reads again after the device starts and after a reset.
+    let walk = |rig: &Rig| -> Vec<u32> {
+        let read = |at: u32| rig.device.mmio_read(at.into());
+        let known = [
+            RGFX_REG_MAGIC,
+            RGFX_REG_VERSION,
+            RGFX_REG_FEATURES_LO,
+            RGFX_REG_FEATURES_HI,
+            RGFX_REG_STATUS,
+            RGFX_REG_REGION_SIZE_LO,
+            RGFX_REG_REGION_SIZE_HI,
+            RGFX_REG_DRIVER_FEATURES_LO,
+            RGFX_REG_DRIVER_FEATURES_HI,
+        ];
+        let mut seen: Vec<u32> = known.iter().map(|&at| read(at)).collect();
+        rig.device.mmio_write(
+            RGFX_REG_DRIVER_FEATURES_LO.into(),
+            read(RGFX_REG_FEATURES_LO),
+        );
+        rig.device.mmio_write(
+            RGFX_REG_DRIVER_FEATURES_HI.into(),
+            read(RGFX_REG_FEATURES_HI),
+        );
+        rig.start();
+        seen.extend(known.iter().map(|&at| read(at)));
+        rig.device
+            .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+        seen.extend(known.iter().map(|&at| read(at)));
+        seen
+    };
+    let ext = Rig::with_host(Box::new(Ext));
+    let plain = Rig::with_host(Box::new(Plain));
+    assert_eq!(walk(&ext), walk(&plain));
+    assert_eq!(plain.device.mmio_read(RGFX_REG_FEATURES_EXT.into()), 0);
+}
+
+/// `GET_DISPLAYS` answers display 0, connected, with the screen's mode first, which it prefers,
+/// then its smaller modes (`display::offered_modes`), each at the screen's rate; the interrupt is
+/// raised only where the guest armed the ring, and clears `armed`
 #[test]
 fn get_displays_answers_the_screen_s_mode() {
     let mut rig = Rig::new();
     rig.start();
     let seqno = rig.send(get_displays());
     let bytes = rig.event().unwrap();
-    assert_eq!(bytes.len(), 48);
+    assert_eq!(bytes.len(), 88);
     let header = RgfxMsgHeader::read_from_prefix(&bytes).unwrap().0;
     assert_eq!(
         (header.r#type, header.size, header.seqno),
-        (RGFX_EVT_DISPLAYS, 48, seqno)
+        (RGFX_EVT_DISPLAYS, 88, seqno)
     );
     let words: Vec<u32> = bytes[16..]
         .chunks(4)
         .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
         .collect();
-    assert_eq!(words, [1, 0, 1, 0, 1, 1280, 800, NEVER_MHZ]);
+    let n = NEVER_MHZ;
+    assert_eq!(
+        words,
+        [
+            1, 0, 1, 0, 4, 1280, 800, n, 1120, 700, n, 992, 620, n, 960, 600, n, 0
+        ]
+    );
     assert_eq!(rig.interrupts.load(Ordering::SeqCst), 0, "not armed");
     rig.arm();
     rig.send(get_displays());
@@ -715,7 +837,7 @@ fn get_displays_answers_the_screen_s_mode() {
 }
 
 /// A guest that took `DISPLAY_SCALE` is told the screen's scale between the display's record and
-/// its mode; one that did not gets the answer without it (`get_displays_answers_the_screen_s_mode`)
+/// its modes; one that did not gets the answer without it (`get_displays_answers_the_screen_s_mode`)
 #[test]
 fn a_guest_that_took_display_scale_is_told_the_screen_s_scale() {
     struct Scales;
@@ -736,13 +858,19 @@ fn a_guest_that_took_display_scale_is_told_the_screen_s_scale() {
     let header = RgfxMsgHeader::read_from_prefix(&bytes).unwrap().0;
     assert_eq!(
         (header.r#type, header.size, header.seqno),
-        (RGFX_EVT_DISPLAYS, 56, seqno)
+        (RGFX_EVT_DISPLAYS, 96, seqno)
     );
-    let words: Vec<u32> = bytes[16..56]
+    let words: Vec<u32> = bytes[16..92]
         .chunks(4)
         .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
         .collect();
-    assert_eq!(words, [1, 0, 1, 0, 1, 240, 0, 1280, 800, NEVER_MHZ]);
+    let n = NEVER_MHZ;
+    assert_eq!(
+        words,
+        [
+            1, 0, 1, 0, 4, 240, 0, 1280, 800, n, 1120, 700, n, 992, 620, n, 960, 600, n
+        ]
+    );
 }
 
 /// A post whose guest took the record and armed the ring again before the post cleared `armed`
@@ -1980,6 +2108,88 @@ fn a_command_queue_gets_its_own_ring_loop() {
     assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
     assert_eq!(rig.device.queue_count(), 0);
     assert_eq!(*seen.closed.lock(), vec![7]);
+}
+
+/// A host that records, in order, the messages it is handed, each with the id at its offset 16
+/// (an object's, or a command buffer's queue), and the contexts it closes, and holds a
+/// `COMMAND_BUFFER` while its gate is shut.
+#[derive(Default)]
+struct CloseOrderHost {
+    log: Arc<Mutex<Vec<(u32, u64)>>>,
+    gate: Arc<AtomicBool>,
+    in_buffer: Arc<AtomicBool>,
+}
+
+impl Host for CloseOrderHost {
+    fn raise_interrupt(&self, _vector: u32) {}
+    fn context_closed(&self, context: u32, answer: CompleteAnswer) {
+        self.log
+            .lock()
+            .push((RGFX_CMD_CONTEXT_CLOSE, u64::from(context)));
+        answer.answer(RGFX_STATUS_OK);
+    }
+    fn stage3_message(&self, _completion: &CompletionPoster, message: &[u8]) {
+        let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
+        let id = RgfxObjectDestroy::read_from_prefix(message).map_or(0, |(m, _)| m.obj_id);
+        self.log.lock().push((header.r#type, id));
+        if header.r#type == RGFX_CMD_COMMAND_BUFFER {
+            self.in_buffer.store(true, Ordering::SeqCst);
+            while !self.gate.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+/// A queue's service thread hands the host the queue's `OBJECT_DESTROY` before its context's
+/// `CONTEXT_CLOSE` reaches the host, or not at all: a thread held in a command buffer while the
+/// guest destroys the queue and its process closes hands none after the close, which the host
+/// carries out dropping the queue with the context's objects. So no late destroy reaches a later
+/// process's queue of the same id once the kext gives the context's number out again
+#[test]
+fn a_closed_context_s_queue_hands_no_destroy_after_the_close() {
+    let host = CloseOrderHost::default();
+    let (log, gate, in_buffer) = (
+        Arc::clone(&host.log),
+        Arc::clone(&host.gate),
+        Arc::clone(&host.in_buffer),
+    );
+    let mut rig = Rig::with_host(Box::new(host));
+    rig.start();
+    const QUEUE: u64 = (7 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    let seqno = send_queue_create(&mut rig, QUEUE);
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    wait_queue_idle(&rig);
+    // Its thread in a command buffer the host holds.
+    publish_command_buffer(&rig, QUEUE, 100, 55, true);
+    assert!(
+        eventually(|| in_buffer.load(Ordering::SeqCst)),
+        "the buffer never reached the host"
+    );
+    // The guest destroys the queue, and its process closes: the close is carried out, and
+    // answered, while the queue's thread is still in the buffer.
+    rig.send(object_message(RGFX_CMD_OBJECT_DESTROY, QUEUE));
+    let seqno = rig.send(context_close(7));
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    assert_eq!(
+        rig.device.queues_serving(),
+        1,
+        "the queue's thread is still in the buffer"
+    );
+    // The thread goes on, and ends.
+    gate.store(true, Ordering::SeqCst);
+    assert!(
+        eventually(|| rig.device.queues_serving() == 0),
+        "the queue's thread never ended"
+    );
+    let log = log.lock().clone();
+    let closed = (log.iter())
+        .position(|&e| e == (RGFX_CMD_CONTEXT_CLOSE, 7))
+        .expect("the context closed");
+    assert!(
+        !log[closed..].contains(&(RGFX_CMD_OBJECT_DESTROY, QUEUE)),
+        "a destroy handed after the close: {log:?}"
+    );
 }
 
 /// A `COMMAND_BUFFER_IN_REGION` hands the host the whole `COMMAND_BUFFER` message in the block it
@@ -6012,4 +6222,161 @@ fn private_messages_go_to_the_decoder_where_the_driver_did_not_take_private_bloc
         *host.seen.lock(),
         [(RGFX_CMD_PRIVATE_TAKE, 0, 0), (RGFX_CMD_PRIVATE_GIVE, 0, 0)]
     );
+}
+
+/// A host that records what the device tells it of the guest's drivers: how many drivers left at
+/// `VERSION` ([`Host::guest_driver_left`]) and each `GUEST_BUNDLE` ([`Host::guest_bundle`]).
+#[derive(Clone, Default)]
+struct DriversHost {
+    left: Arc<AtomicU32>,
+    bundles: Arc<Mutex<Vec<GuestBundle>>>,
+}
+
+impl Host for DriversHost {
+    fn raise_interrupt(&self, _vector: u32) {}
+    fn guest_driver_left(&self) {
+        self.left.fetch_add(1, Ordering::SeqCst);
+    }
+    fn guest_bundle(&self, bundle: GuestBundle) {
+        self.bundles.lock().push(bundle);
+    }
+}
+
+/// `secs` seconds after now, on the device's clock.
+fn secs_on(secs: u64) -> u64 {
+    now_ns() + secs * 1_000_000_000
+}
+
+/// A driver that reads `VERSION` after the firmware started the device (`STATUS` 1), and reads
+/// or writes no other register in the 60 s after, left at its version check, as a kext of another
+/// wire version does: it reads `MAGIC`, `VERSION`, and `VERSION` again for its log line. The host
+/// is told on display 0's refresh once those 60 s have passed, not before, and once a reset: the
+/// next boot's, after the host's reset of the device and the firmware's start, is told again.
+#[test]
+fn a_driver_that_leaves_at_version_is_told_once_a_reset() {
+    let host = DriversHost::default();
+    let rig = Rig::with_host(Box::new(host.clone()));
+    let left = || host.left.load(Ordering::SeqCst);
+    let read = |offset: u32| rig.device.mmio_read(offset.into());
+    let refresh = |secs: u64| rig.device.shared.refresh(0, secs_on(secs));
+    // The option ROM: its reads come before its reset and start.
+    read(RGFX_REG_MAGIC);
+    read(RGFX_REG_VERSION);
+    read(RGFX_REG_REGION_SIZE_LO);
+    rig.start();
+    // The old kext's framebuffer and accelerator.
+    for _ in 0..2 {
+        read(RGFX_REG_MAGIC);
+        read(RGFX_REG_VERSION);
+        read(RGFX_REG_VERSION);
+    }
+    refresh(59);
+    assert_eq!(left(), 0, "not before 60 s");
+    refresh(61);
+    assert_eq!(left(), 1);
+    refresh(200);
+    read(RGFX_REG_VERSION);
+    refresh(61);
+    assert_eq!(left(), 1, "once a reset");
+    // The guest's reboot: QEMU resets the device, and the firmware starts it again.
+    rig.device.reset();
+    rig.start();
+    read(RGFX_REG_MAGIC);
+    read(RGFX_REG_VERSION);
+    refresh(61);
+    assert_eq!(left(), 2);
+    assert!(host.bundles.lock().is_empty());
+}
+
+/// A driver of the host's version goes on after `VERSION`, its framebuffer reading
+/// `REGION_SIZE_HI` and its accelerator `REGION_SIZE_HI` too, as each one's start does
+/// (`start_order_test.cpp`), and is never told as one that left, however long the refreshes run;
+/// nor is a read of `VERSION` while the device is not started, as the option ROM's and Ambrosia's
+/// module's are, before their reset, nor one the host's reset of the device ends.
+#[test]
+fn a_driver_that_goes_on_after_version_is_not_told() {
+    let host = DriversHost::default();
+    let rig = Rig::with_host(Box::new(host.clone()));
+    let left = || host.left.load(Ordering::SeqCst);
+    let read = |offset: u32| rig.device.mmio_read(offset.into());
+    let refresh = |secs: u64| rig.device.shared.refresh(0, secs_on(secs));
+    // Not started: the firmware's reads.
+    read(RGFX_REG_MAGIC);
+    read(RGFX_REG_VERSION);
+    refresh(120);
+    assert_eq!(left(), 0);
+    rig.start();
+    // The framebuffer: on at once to the region's size, then its reset and start.
+    read(RGFX_REG_MAGIC);
+    read(RGFX_REG_VERSION);
+    read(RGFX_REG_REGION_SIZE_HI);
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    rig.start();
+    // The accelerator, after the framebuffer's start.
+    read(RGFX_REG_MAGIC);
+    read(RGFX_REG_VERSION);
+    read(RGFX_REG_REGION_SIZE_HI);
+    refresh(120);
+    assert_eq!(left(), 0);
+    // A write after the read counts as going on as well, and so does a doorbell.
+    read(RGFX_REG_VERSION);
+    rig.device
+        .mmio_write(RGFX_REG_GUEST_BUNDLE.into(), RGFX_GUEST_BUNDLE_OURS);
+    read(RGFX_REG_VERSION);
+    rig.device
+        .mmio_write_taking(RGFX_REG_DOORBELL.into(), RGFX_CONTROL_RING_ID);
+    refresh(120);
+    assert_eq!(left(), 0);
+    // The host's reset ends a watched read: the device is no longer started.
+    read(RGFX_REG_VERSION);
+    rig.device.reset();
+    refresh(120);
+    assert_eq!(left(), 0);
+}
+
+/// `GUEST_BUNDLE` hands the host what the accelerator found, each field from its bits, at each
+/// write, and reads 0.
+#[test]
+fn guest_bundle_tells_the_host_what_the_accelerator_found() {
+    let host = DriversHost::default();
+    let rig = Rig::with_host(Box::new(host.clone()));
+    let write = |value: u32| {
+        rig.device.mmio_write(RGFX_REG_GUEST_BUNDLE.into(), value);
+    };
+    write(
+        RGFX_GUEST_BUNDLE_OTHER_VERSION
+            | 2 << RGFX_GUEST_BUNDLE_VERSION_SHIFT
+            | RGFX_GATE_NO_DATA_VOLUME << RGFX_GUEST_BUNDLE_GATE_SHIFT,
+    );
+    write(
+        RGFX_GUEST_BUNDLE_OTHER_VERSION
+            | RGFX_GATE_FAILED << RGFX_GUEST_BUNDLE_GATE_SHIFT
+            | 28 << RGFX_GUEST_BUNDLE_ERRNO_SHIFT,
+    );
+    write(RGFX_GUEST_BUNDLE_OURS | RGFX_GATE_PRESENT << RGFX_GUEST_BUNDLE_GATE_SHIFT);
+    assert_eq!(
+        *host.bundles.lock(),
+        [
+            GuestBundle {
+                found: RGFX_GUEST_BUNDLE_OTHER_VERSION,
+                version: 2,
+                gate: RGFX_GATE_NO_DATA_VOLUME,
+                errno: 0,
+            },
+            GuestBundle {
+                found: RGFX_GUEST_BUNDLE_OTHER_VERSION,
+                version: 0,
+                gate: RGFX_GATE_FAILED,
+                errno: 28,
+            },
+            GuestBundle {
+                found: RGFX_GUEST_BUNDLE_OURS,
+                version: 0,
+                gate: RGFX_GATE_PRESENT,
+                errno: 0,
+            },
+        ]
+    );
+    assert_eq!(rig.device.mmio_read(RGFX_REG_GUEST_BUNDLE.into()), 0);
 }

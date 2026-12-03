@@ -370,6 +370,21 @@ fn a_piece_goes_back_only_once_the_host_removed_it() {
     assert_eq!(host.wait_for(n + 2)[n + 1], Call::Add(PAST, BLOCK_LEN));
 }
 
+/// The host says it added a piece once, whatever the pool did with it since: a second add of a
+/// piece the host added before the pool sent it back is refused while the piece goes back, as it
+/// is while the piece is live
+#[test]
+fn a_second_add_of_a_piece_on_its_way_back_is_an_invalid_argument() {
+    let host = Arc::new(Host::default());
+    let (pool, blocks) = one_past(&host, Duration::from_millis(50));
+    let n = KEPT_CALLS + 1;
+    // The piece above the headroom, added and empty past the delay, is asked out of the guest.
+    assert_eq!(host.wait_for(n + 1)[n], Call::Remove(PAST, BLOCK_LEN));
+    assert_eq!(pool.added(PAST), Err(Error::InvalidArgument));
+    pool.removed(PAST).unwrap();
+    wait_counts(&blocks, KEPT_CALLS, 1);
+}
+
 #[test]
 fn a_held_piece_goes_back_only_once_its_hold_ends() {
     let delay = Duration::from_millis(50);
@@ -413,8 +428,13 @@ fn a_piece_given_back_before_the_hosts_add_answers_still_waits_for_the_remove() 
     // The piece above the headroom goes back before the host's add answers: its remove is asked
     // all the same.
     assert_eq!(host.wait_for(n + 1)[n], Call::Remove(PAST, BLOCK_LEN));
-    // The host's add, which it queued first, then its remove.
+    // The host's add, which it queued first, then its remove; a second add is refused.
     pool.added(PAST).unwrap();
+    assert_eq!(
+        pool.added(PAST),
+        Err(Error::InvalidArgument),
+        "a second add"
+    );
     assert!(pool.find(PAST, 1).is_none());
     assert_eq!(blocks.counts(), (n, 0));
     pool.removed(PAST).unwrap();

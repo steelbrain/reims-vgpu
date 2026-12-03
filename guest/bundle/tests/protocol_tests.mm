@@ -10,6 +10,7 @@
  */
 
 #import <Foundation/Foundation.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import <Metal/Metal.h>
 #import <objc/message.h>
 
@@ -37,6 +38,7 @@
 #import "RgfxInterop.h"
 #import "RgfxBlockCall.h"
 #import "RgfxLibrary.h"
+#import "RgfxMetalPrivate.h" // MTLSharedTextureHandle (RgfxPrivate)
 #import "RgfxRasterizationRateMap.h"
 #import "RgfxRenderPipelineState.h"
 #import "RgfxResource.h"
@@ -57,6 +59,7 @@
 #include "reims_graphics_wire.h"
 #include "rgfx_test_ring.hpp" // CHECK, g_checks, TestRing, expectMessage
 #include "../../kext/src/RgfxQueuePublish.hpp"
+#include "../../kext/src/RgfxSharedTextureNames.hpp" // rgfxShtexKextWord
 
 void rgfxProtocolTests(const char *self);
 int rgfxProtocolFairShareCase(const char *name);
@@ -975,6 +978,205 @@ void test_commit_behind_an_untaken_buffer_fails()
 	}
 }
 
+// A write into an object the kext did not take when it was made waits
+// (RgfxSerializer::postWaitingWrites): a Managed texture's region (replaceRegion:) and a texture's
+// didModifyData, which no route holds, a Managed buffer's range (didModifyRange:) the held would
+// not fit with (a call takes at most 4096 bytes, the ranges past it refused with the held), a
+// shared event's value, a visible function table's entries and an indirect command buffer's
+// records (posted at the commit). The next command buffer committed fails, unposted, with
+// MTLCommandBufferErrorInternal, as it may read what the write changes; once the kext takes them
+// again, the writes go before the next command buffer, every one, in the order they were made,
+// and it goes on its ring. A write of a texture let go while it waits goes nowhere: its destroy
+// goes alone. A write waiting at the device's stop goes nowhere, and the command buffer committed
+// after the stop fails the same way: never dropped while later work runs.
+void test_commit_behind_an_untaken_write_fails()
+{
+	TestRing control(0x10000);
+	RgfxRingWriter direct(control.base(), control.dataSize, RGFX_CONTROL_RING_ID,
+	                      TestRing::doorbell, nullptr);
+	RefusingKext kext{&direct};
+	RgfxRingWriter writer(&RefusingKext::submit, &kext, 0x4000);
+	writer.setBatch(&RefusingKext::batch, 4096, 600ull * 1000000000);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	ser.setCarriesTextureDidModifyData(true);
+	ser.setCarriesFunctionPointers(true);
+	TestRing submit(0x8000);
+	RgfxRingWriter submitWriter(submit.base(), submit.dataSize, 1, TestRing::doorbell, nullptr);
+	TestRing completion(0x8000);
+	RgfxReplyReader reader(completion.base(), completion.dataSize);
+	std::vector<uint8_t> mem(0x800000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	control.setConsumerIdle(1);
+	submit.setConsumerIdle(1);
+	@autoreleasepool {
+		RgfxCommandQueue *queue = nil;
+		@autoreleasepool {
+			queue = [RgfxCommandQueue queueWithSubmitRing:&submitWriter
+			                                 submitOffset:0
+			                               completeOffset:0
+			                             completeDataSize:0
+			                                          ids:&ids
+			                                     maxCount:0
+			                                       device:nil
+			                                   serializer:&ser];
+		}
+		CHECK(queue != nil);
+		queue.replyReader = &reader;
+		queue.region = &region;
+		(void)expectQueueCreate(control);
+		MTLTextureDescriptor *td =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                       width:4
+		                                                      height:4
+		                                                   mipmapped:NO];
+		td.storageMode = MTLStorageModeManaged;
+		RgfxTexture *tex = [RgfxTexture managedTextureWithDescriptor:td
+		                                                      region:&region
+		                                                       slabs:nullptr
+		                                                      device:nil
+		                                                  serializer:&ser];
+		RgfxRegion::Block block = region.allocate(0x1000);
+		CHECK(block.ok);
+		RgfxBuffer *buf = [RgfxBuffer
+		    bufferOverHostMemoryWithContents:const_cast<uint8_t *>(block.ptr)
+		                        regionOffset:block.offset
+		                              length:0x1000
+		                             options:MTLResourceStorageModeManaged
+		                         deallocator:nil
+		                              device:nil
+		                          serializer:&ser];
+		CHECK(tex != nil && buf != nil);
+		CHECK(ser.postHeldCreates());
+		drainRing(control);
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		auto commit = [&](uint8_t value) {
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+			[blit fillBuffer:buf range:NSMakeRange(0, 256) value:value];
+			[blit endEncoding];
+			[cb commit];
+			return cb;
+		};
+		// Not on its ring, checked first: a buffer posted would wait for a completion no one
+		// posts.
+		auto fails = [&](id<MTLCommandBuffer> cb) {
+			CHECK(!submit.next(&h, &bytes));
+			[cb waitUntilCompleted];
+			CHECK(cb.status == MTLCommandBufferStatusError);
+			CHECK(cb.error != nil && [cb.error.domain isEqualToString:MTLCommandBufferErrorDomain] &&
+			      cb.error.code == MTLCommandBufferErrorInternal);
+			CHECK(!control.next(&h, &bytes));
+		};
+		auto completes = [&](id<MTLCommandBuffer> cb) {
+			CHECK(submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+			RgfxCbComplete done = {};
+			done.header.type = RGFX_EVT_CB_COMPLETE;
+			done.header.size = sizeof(done);
+			done.header.seqno = h.seqno;
+			done.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+			done.status = RGFX_CB_OK;
+			CHECK(completion.postFromHost(&done, sizeof(done)));
+			[cb waitUntilCompleted];
+			CHECK(cb.status == MTLCommandBufferStatusCompleted);
+		};
+		auto objOf = [&] {
+			uint64_t obj = 0;
+			std::memcpy(&obj, bytes.data() + sizeof(h), sizeof(obj));
+			return obj;
+		};
+
+		// A region and a didModifyData, refused at once.
+		kext.refuse = true;
+		const uint8_t texel[4] = {1, 2, 3, 4};
+		[tex replaceRegion:MTLRegionMake2D(1, 2, 1, 1) mipmapLevel:0 withBytes:texel bytesPerRow:4];
+		CHECK(!ser.textureDidModifyData(tex.rgfxObjId));
+		fails(commit(1));
+		kext.refuse = false;
+		id<MTLCommandBuffer> next = commit(2);
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_TEXTURE_REPLACE_REGION);
+		CHECK(objOf() == tex.rgfxObjId);
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_TEXTURE_DID_MODIFY_DATA);
+		CHECK(objOf() == tex.rgfxObjId);
+		completes(next);
+		drainRing(control);
+
+		// Ranges past a call's 4096 bytes: those held fail the commit as before, and the one the
+		// held would not fit with waits.
+		const uint32_t ranges = static_cast<uint32_t>(4096 / sizeof(RgfxBufferDidModifyRange)) + 1;
+		kext.refuse = true;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+		for (uint32_t i = 0; i < ranges; i++)
+			[buf didModifyRange:NSMakeRange(8 * i, 8)];
+#pragma clang diagnostic pop
+		fails(commit(3));
+		kext.refuse = false;
+		next = commit(4);
+		for (uint32_t i = 0; i < ranges; i++) {
+			CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
+			RgfxBufferDidModifyRange range = {};
+			std::memcpy(&range, bytes.data(), sizeof(range));
+			CHECK(range.obj_id == buf.rgfxObjId && range.location == 8 * i && range.length == 8);
+		}
+		completes(next);
+		drainRing(control);
+
+		// A texture let go while its region waits: its destroy goes, and the region with it.
+		@autoreleasepool {
+			RgfxTexture *gone = [RgfxTexture managedTextureWithDescriptor:td
+			                                                       region:&region
+			                                                        slabs:nullptr
+			                                                       device:nil
+			                                                   serializer:&ser];
+			CHECK(gone != nil && ser.postHeldCreates());
+			drainRing(control);
+			kext.refuse = true;
+			[gone replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+			        mipmapLevel:0
+			          withBytes:texel
+			        bytesPerRow:4];
+		}
+		kext.refuse = false;
+		next = commit(5);
+		int destroys = 0;
+		while (control.next(&h, &bytes)) {
+			CHECK(h.type != RGFX_CMD_TEXTURE_REPLACE_REGION);
+			destroys += h.type == RGFX_CMD_OBJECT_DESTROY;
+		}
+		CHECK(destroys > 0);
+		completes(next);
+
+		// A shared event's value, a table's entries and an indirect command buffer's records the
+		// commit flushes, refused: the commit fails, and the next one posts them first, in order.
+		kext.refuse = true;
+		CHECK(!ser.setSharedEventValue(0x5e, 7));
+		const RgfxObjId handles[1] = {0x6d};
+		CHECK(ser.setFunctionTable(0x6e, 0, handles, 1));
+		ser.icbRecord(0x6f, RGFX_ICB_OP_RENDER_SET_BARRIER, 0, nullptr, 0);
+		fails(commit(6));
+		kext.refuse = false;
+		next = commit(7);
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_SHARED_EVENT_SET_VALUE);
+		CHECK(objOf() == 0x5e);
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_FUNCTION_TABLE_SET);
+		CHECK(objOf() == 0x6e);
+		CHECK(control.next(&h, &bytes) && h.type == RGFX_CMD_ICB_WRITE);
+		CHECK(objOf() == 0x6f);
+		completes(next);
+		drainRing(control);
+
+		// The device stops while a value waits: it goes nowhere, though the kext takes posts
+		// again, and the command buffer committed after fails, unposted.
+		kext.refuse = true;
+		CHECK(!ser.setSharedEventValue(0x5e, 8));
+		ser.stopWaitingWrites();
+		kext.refuse = false;
+		fails(commit(8));
+	}
+}
+
 // A control route as the kext's that takes a queue's publish with the held messages
 // (RgfxRingWriter::setBatchPublish, the kext's SubmitBatch with its publish): it posts the held on
 // `direct`'s ring, and once every one went it publishes the queue's ring after them by the kext's
@@ -1587,6 +1789,7 @@ void test_render_tile_size()
 	id<MTLParallelRenderCommandEncoder> par = [cb parallelRenderCommandEncoderWithDescriptor:rp];
 	id<MTLRenderCommandEncoder> sub = [par renderCommandEncoder];
 	CHECK(sub.tileWidth == 16 && sub.tileHeight == 32);
+	[sub endEncoding];
 	[par endEncoding];
 	id<MTLRenderCommandEncoder> chosen = [cb renderCommandEncoderWithDescriptor:onePass(target)];
 	CHECK(chosen.tileWidth == 0);
@@ -2454,9 +2657,246 @@ void test_texture_members()
 	CHECK([t newRemoteTextureViewForDevice:(id<MTLDevice>)t] == nil);
 #pragma clang diagnostic pop
 
-	Class c = [RgfxTexture class];
+	// Not a shared texture: no handle (newSharedTextureWithDescriptor: makes the shared ones).
 	CHECK([t newSharedTextureHandle] == nil);
-	CHECK(RgfxUnsupportedWasLogged(c, @selector(newSharedTextureHandle)));
+	} // @autoreleasepool
+}
+
+// A stand-in for the kext's two shared texture calls (RgfxTextureShareLink): what each was asked,
+// and what each answers.
+struct ShareStandIn {
+	int exports = 0;
+	uint64_t exportedTexture = 0;
+	uint32_t exportedSurface = 0;
+	uint32_t exportStatus = RGFX_STATUS_OK;
+	int imports = 0;
+	uint64_t importedTexture = 0;
+	uint64_t importedResource = 0;
+	uint32_t importedSurface = 0;
+	uint32_t importStatus = RGFX_STATUS_OK;
+	RgfxTextureDescriptor importDesc = {};
+
+	static uint32_t exportTexture(void *context, uint64_t texture, uint32_t surfaceId)
+	{
+		ShareStandIn *s = static_cast<ShareStandIn *>(context);
+		s->exports++;
+		s->exportedTexture = texture;
+		s->exportedSurface = surfaceId;
+		return s->exportStatus;
+	}
+	static uint32_t importTexture(void *context, uint64_t texture, uint64_t resourceId,
+	                              uint32_t surfaceId, RgfxTextureDescriptor *desc)
+	{
+		ShareStandIn *s = static_cast<ShareStandIn *>(context);
+		s->imports++;
+		s->importedTexture = texture;
+		s->importedResource = resourceId;
+		s->importedSurface = surfaceId;
+		if (s->importStatus == RGFX_STATUS_OK)
+			*desc = s->importDesc;
+		return s->importStatus;
+	}
+	RgfxTextureShareLink link() { return {&exportTexture, &importTexture, this}; }
+};
+
+// Whether a message of the four shared texture types is on `control`'s ring, read to its end.
+bool sharedTextureMessageOn(TestRing &control)
+{
+	RgfxMsgHeader h = {};
+	std::vector<uint8_t> bytes;
+	bool seen = false;
+	while (control.next(&h, &bytes)) {
+		seen = seen || h.type == RGFX_CMD_SHARED_TEXTURE_CREATE ||
+		       h.type == RGFX_CMD_SHARED_TEXTURE_NAME || h.type == RGFX_CMD_SHARED_TEXTURE_IMPORT ||
+		       h.type == RGFX_CMD_SHARED_TEXTURE_UNNAME;
+	}
+	return seen;
+}
+
+MTLTextureDescriptor *sharedDescriptor(MTLStorageMode storage)
+{
+	MTLTextureDescriptor *d =
+	    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                                       width:256
+	                                                      height:128
+	                                                   mipmapped:NO];
+	d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+	d.storageMode = storage;
+	return d;
+}
+
+// A shared texture (newSharedTextureWithDescriptor:) is a Private texture the device makes by
+// RGFX_CMD_SHARED_TEXTURE_CREATE, shareable; nil for another storage mode, as Metal's devices
+// answer (oracle_shtex refuse). Its handles, each a new one of Metal's own class labelled as the
+// texture, carry one token, named to the kext at the first; a refused name gives no handle and is
+// asked again at the next. The texture opened from a handle takes the kext's descriptor and the
+// handle's label, is shareable, and hands out the same token without naming it again; the bundle
+// posts nothing for the opening, which the kext does. A view is not shareable, as Metal's.
+void test_shared_textures()
+{
+	TestRing control(0x8000);
+	control.setConsumerIdle(1);
+	RgfxRingWriter writer(control.base(), control.dataSize, RGFX_CONTROL_RING_ID,
+	                      TestRing::doorbell, nullptr);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	ShareStandIn kext;
+	const RgfxTextureShareLink link = kext.link();
+	// This Mac's own device: a handle's token names its registryID, as Metal's handle asks.
+	id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
+	const bool handles =
+	    [MTLSharedTextureHandle instancesRespondToSelector:@selector(initWithIOSurface:label:)] &&
+	    [MTLSharedTextureHandle instancesRespondToSelector:@selector(ioSurface)];
+	CHECK(handles); // this Mac's Metal makes them
+
+	@autoreleasepool {
+	for (MTLStorageMode storage :
+	     {MTLStorageModeShared, MTLStorageModeManaged, MTLStorageModeMemoryless})
+		CHECK([RgfxTexture sharedTextureWithDescriptor:sharedDescriptor(storage)
+		                                        device:nil
+		                                    serializer:&ser
+		                                         share:&link] == nil);
+	CHECK(!sharedTextureMessageOn(control));
+
+	MTLTextureDescriptor *td = sharedDescriptor(MTLStorageModePrivate);
+	RgfxTexture *t = [RgfxTexture sharedTextureWithDescriptor:td
+	                                                   device:metal
+	                                               serializer:&ser
+	                                                    share:&link];
+	CHECK(t != nil);
+	const RgfxSharedTextureCreate create =
+	    expectMessage<RgfxSharedTextureCreate>(control, RGFX_CMD_SHARED_TEXTURE_CREATE);
+	CHECK(create.obj_id == t.rgfxObjId && create.resource_id != 0);
+	CHECK(create.desc.pixel_format == MTLPixelFormatBGRA8Unorm && create.desc.width == 256 &&
+	      create.desc.height == 128 &&
+	      create.desc.usage == (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget));
+	CHECK(t.isShareable == YES && t.storageMode == MTLStorageModePrivate);
+	CHECK(kext.exports == 0); // named at its first handle
+
+	t.label = @"shtex-label";
+	MTLSharedTextureHandle *h1 = [t newSharedTextureHandle];
+	MTLSharedTextureHandle *h2 = [t newSharedTextureHandle];
+	CHECK(h1 != nil && h2 != nil && h1 != h2);
+	CHECK([h1.label isEqualToString:@"shtex-label"] && h1.device.registryID == metal.registryID);
+	CHECK(kext.exports == 1 && kext.exportedTexture == t.rgfxObjId);
+	IOSurfaceRef token = [h1 ioSurface];
+	CHECK(token != nullptr && [h2 ioSurface] == token &&
+	      IOSurfaceGetID(token) == kext.exportedSurface);
+	CHECK(IOSurfaceGetAllocSize(token) <= 16384); // a page (16 KiB on arm64), holding no texels
+
+	// Opened from a handle: the kext's descriptor, the handle's label.
+	kext.importDesc = create.desc;
+	RgfxTexture *o = [RgfxTexture textureFromSharedHandle:h1
+	                                               device:metal
+	                                           serializer:&ser
+	                                                share:&link];
+	CHECK(o != nil && kext.imports == 1);
+	CHECK(kext.importedTexture == o.rgfxObjId && kext.importedTexture != t.rgfxObjId);
+	CHECK(kext.importedSurface == kext.exportedSurface && kext.importedResource != 0 &&
+	      kext.importedResource != create.resource_id);
+	CHECK(o.width == 256 && o.height == 128 && o.pixelFormat == MTLPixelFormatBGRA8Unorm &&
+	      o.textureType == MTLTextureType2D &&
+	      o.usage == (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget));
+	CHECK(o.isShareable == YES && [o.label isEqualToString:@"shtex-label"]);
+	MTLSharedTextureHandle *oh = [o newSharedTextureHandle];
+	CHECK(oh != nil && [oh ioSurface] == token && kext.exports == 1);
+	CHECK(!sharedTextureMessageOn(control)); // the kext posts the name and the import
+
+	// The kext opens nothing: nil, and the resource id goes back.
+	kext.importStatus = kRgfxShareNoStatus;
+	CHECK([RgfxTexture textureFromSharedHandle:h2 device:nil serializer:&ser share:&link] == nil);
+	CHECK(kext.imports == 2);
+	kext.importStatus = RGFX_STATUS_NOT_FOUND;
+	CHECK([RgfxTexture textureFromSharedHandle:h2 device:nil serializer:&ser share:&link] == nil);
+	CHECK([RgfxTexture textureFromSharedHandle:nil device:nil serializer:&ser share:&link] == nil);
+	CHECK(kext.imports == 3);
+
+	// A refused name: no handle, asked again at the next.
+	MTLTextureDescriptor *ud = sharedDescriptor(MTLStorageModePrivate);
+	RgfxTexture *u = [RgfxTexture sharedTextureWithDescriptor:ud
+	                                                   device:metal
+	                                               serializer:&ser
+	                                                    share:&link];
+	(void)expectMessage<RgfxSharedTextureCreate>(control, RGFX_CMD_SHARED_TEXTURE_CREATE);
+	kext.exportStatus = kRgfxShareNoStatus;
+	CHECK([u newSharedTextureHandle] == nil && kext.exports == 2);
+	kext.exportStatus = RGFX_STATUS_OK;
+	MTLSharedTextureHandle *uh = [u newSharedTextureHandle];
+	CHECK(uh != nil && kext.exports == 3 && kext.exportedTexture == u.rgfxObjId &&
+	      IOSurfaceGetID([uh ioSurface]) == kext.exportedSurface &&
+	      kext.exportedSurface != IOSurfaceGetID(token));
+
+	// A texture whose device answers no registryID has no token, so no handle.
+	MTLTextureDescriptor *nd = sharedDescriptor(MTLStorageModePrivate);
+	RgfxTexture *n = [RgfxTexture sharedTextureWithDescriptor:nd
+	                                                   device:nil
+	                                               serializer:&ser
+	                                                    share:&link];
+	(void)expectMessage<RgfxSharedTextureCreate>(control, RGFX_CMD_SHARED_TEXTURE_CREATE);
+	CHECK(n != nil && [n newSharedTextureHandle] == nil && kext.exports == 3);
+
+	// A view of a shared texture, or of an opened one, is not shareable and has no handle, as
+	// Metal's (oracle_shtex views).
+	id<MTLTexture> view = [t newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB];
+	id<MTLTexture> openedView = [o newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB];
+	CHECK(view != nil && view.isShareable == NO && [view newSharedTextureHandle] == nil);
+	CHECK(openedView != nil && openedView.isShareable == NO &&
+	      [openedView newSharedTextureHandle] == nil);
+	CHECK(kext.exports == 3);
+	} // @autoreleasepool
+}
+
+// A new guest set on a host before shared textures: the device's FEATURES_EXT reads 0, so the
+// kext's word offers no shared textures (RgfxSharedTextureNames.hpp, rgfxShtexKextWord), the
+// device takes no calls (rgfxOfferedTextureShare), and newSharedTextureWithDescriptor:,
+// newSharedTextureHandle and newSharedTextureWithHandle: answer nil, with none of the four
+// shared texture messages on the wire and neither call made. Where FEATURES_EXT offers them, the
+// device takes the calls.
+void test_shared_textures_on_a_host_without_them()
+{
+	TestRing control(0x8000);
+	control.setConsumerIdle(1);
+	RgfxRingWriter writer(control.base(), control.dataSize, RGFX_CONTROL_RING_ID,
+	                      TestRing::doorbell, nullptr);
+	RgfxIdSpace ids;
+	RgfxSerializer ser(writer, ids);
+	ShareStandIn kext;
+	const RgfxTextureShareLink link = kext.link();
+	const uint64_t kextWord = kRgfxKextFeaturePagesBlock | kRgfxKextFeatureSharedEvents;
+
+	const uint64_t offered = rgfxShtexKextWord(kextWord, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
+	CHECK(rgfxOfferedTextureShare(offered, &link) == &link);
+	const RgfxTextureShareLink *share =
+	    rgfxOfferedTextureShare(rgfxShtexKextWord(kextWord, 0), &link);
+	CHECK(share == nullptr);
+
+	@autoreleasepool {
+	CHECK([RgfxTexture sharedTextureWithDescriptor:sharedDescriptor(MTLStorageModePrivate)
+	                                        device:nil
+	                                    serializer:&ser
+	                                         share:share] == nil);
+	id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
+	IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef) @{
+		(id)kIOSurfaceBytesPerElement : @1,
+		(id)kIOSurfaceAllocSize : @4096,
+		@"kMetalRegistryID" : @(metal.registryID),
+	});
+	CHECK(surface != nullptr);
+	MTLSharedTextureHandle *handle =
+	    [[MTLSharedTextureHandle alloc] initWithIOSurface:surface label:@"from another process"];
+	CHECK(handle != nil);
+	CHECK([RgfxTexture textureFromSharedHandle:handle device:nil serializer:&ser share:share] ==
+	      nil);
+	RgfxTexture *plain = [RgfxTexture textureWithDescriptor:sharedDescriptor(MTLStorageModePrivate)
+	                                                   heap:RGFX_OBJ_NONE
+	                                             heapOffset:0
+	                                                 device:nil
+	                                             serializer:&ser];
+	CHECK(plain != nil && plain.isShareable == NO && [plain newSharedTextureHandle] == nil);
+	CHECK(kext.exports == 0 && kext.imports == 0);
+	CHECK(!sharedTextureMessageOn(control));
+	if (surface != nullptr)
+		CFRelease(surface);
 	} // @autoreleasepool
 }
 
@@ -3254,7 +3694,8 @@ struct CountedBlocks {
 
 // The device's and a function's encoders take their layout from the host's answer, asked into
 // a block of the region that goes back once the answer is read, and again, once, into a block
-// of the size the host says it needs; nil where the host refuses, or there is no region.
+// of the size the host says it needs; nil where the host refuses, or there is no region, and,
+// asking nothing, where a descriptor's value is past the wire's 32 bits.
 void test_argument_encoder_query()
 {
 	TestRing control(0x8000);
@@ -3304,6 +3745,24 @@ void test_argument_encoder_query()
 	CHECK(enc != nil && enc.encodedLength == 800 && enc.rgfxLayout->members.size() == 100);
 	CHECK(asker.asked.size() == 3 && asker.asked[2].reply_length >= asker.reply.size());
 	CHECK(blocks.live == 0);
+
+	// A value past the wire's 32 bits (an index, an array length, a block alignment) makes no
+	// encoder, as the host makes none for one, and asks the host nothing: cut to 32 bits, it
+	// would ask for the layout of another argument.
+	asker.reply = probeReply().bytes();
+	for (int field = 0; field < 3; field++) {
+		MTLArgumentDescriptor *wide = [MTLArgumentDescriptor argumentDescriptor];
+		wide.dataType = MTLDataTypePointer;
+		wide.index = field == 0 ? (NSUInteger{1} << 32) + 1 : 1;
+		wide.arrayLength = field == 1 ? (NSUInteger{1} << 32) + 4 : 4;
+		wide.constantBlockAlignment = field == 2 ? NSUInteger{1} << 32 : 0;
+		const size_t before = asker.asked.size();
+		CHECK([RgfxArgumentEncoder encoderOfArguments:@[ wide ]
+		                                       region:&region
+		                                       device:nil
+		                                   serializer:&ser] == nil);
+		CHECK(asker.asked.size() == before && blocks.live == 0);
+	}
 
 	// A function's buffer argument, under its library, name and constants.
 	RgfxResource *lib = [[RgfxResource alloc] initWithObjId:0x70 device:nil serializer:&ser];
@@ -3738,6 +4197,7 @@ void rgfxProtocolTests(const char *self)
 	test_inline_bytes_managed_parallel();
 	test_inline_bytes_without_region();
 	test_commit_behind_an_untaken_buffer_fails();
+	test_commit_behind_an_untaken_write_fails();
 	test_commit_hands_its_publish_to_the_held();
 	rgfxRunFairShare(self, "--protocol-fair-share", "commit-counts-only-the-held-it-posted");
 	test_doorbell_page_rings_at_its_first_byte();
@@ -3756,6 +4216,8 @@ void rgfxProtocolTests(const char *self)
 	test_encoders_unsupported();
 	test_command_buffer_and_queue_members();
 	test_texture_members();
+	test_shared_textures();
+	test_shared_textures_on_a_host_without_them();
 	test_buffer_members();
 	test_heap_members();
 	test_pipeline_state_members();

@@ -67,10 +67,24 @@ pub type PhysRange = PhysicalMemoryRange;
 
 const _: () = assert!(size_of::<PhysicalMemoryRange>() == 16);
 
-/// Where the zero region ends: every arm64 macOS executable, QEMU included, maps
-/// `__PAGEZERO` over `[0, 4 GiB)` (ld64's default `-pagezero_size`, `otool -l`), so an access below
-/// it faults. Name is ours: the "NULL or near-NULL" access.
+/// Where the zero region ends, the host's own: no mapping lies below it, so an access there is a
+/// NULL or near-NULL one and faults (name is ours). On macOS, 4 GiB: every arm64 macOS executable,
+/// QEMU included, maps `__PAGEZERO` over `[0, 4 GiB)` (ld64's default `-pagezero_size`, `otool
+/// -l`).
+#[cfg(target_os = "macos")]
 pub const ZERO_REGION_END: usize = 0x1_0000_0000;
+
+/// Where the zero region ends on Linux: 64 KiB, the floor of every mapping where
+/// `vm.mmap_min_addr` is 65536, as stock x86-64 distributions set it. Above it a process's
+/// mappings, the guest's memory among them, may lie anywhere, below 4 GiB too. A host whose floor
+/// is lower may map pages below 64 KiB, which are then read as near-NULL.
+#[cfg(target_os = "linux")]
+pub const ZERO_REGION_END: usize = 0x1_0000;
+
+/// Where the zero region ends on Windows: 64 KiB, which Win64 leaves unmapped in every process.
+/// Above it host memory under a guest's upload may lie below 4 GiB.
+#[cfg(windows)]
+pub const ZERO_REGION_END: usize = 0x1_0000;
 
 #[cfg(test)]
 mod tests {

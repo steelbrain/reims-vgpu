@@ -83,14 +83,17 @@ impl<P: Platform> GraphicsDecoder<P> {
         // A view of a view of a shape's image is one too, and holds a reference to the shape.
         let shape =
             (self.entry(m.parent_obj_id)).and_then(|e| e.shape.as_ref().map(|s| s.clone_ref()));
-        // A view of a texture over a device cache's buffer itself lies over it too.
+        // A view of a texture over a device cache's buffer itself lies over it too, and holds the
+        // cache as its parent does.
         let over_cache = self.over_cache_of(m.parent_obj_id);
+        let unshaped = self.entry(m.parent_obj_id).and_then(|e| e.unshaped.clone());
         match made {
             Some(view) => {
                 let mut entry = Entry::of(ObjHandle::Texture(view)).over(span);
                 entry.laid_use = laid_use;
                 entry.shape = shape;
                 entry.over_cache = over_cache;
+                entry.unshaped = unshaped;
                 self.store(m.obj_id, entry);
                 Ok(Ok(()))
             }
@@ -208,6 +211,8 @@ mod tests {
                 parent_obj_id: 3,
                 flags: RGFX_TEXTURE_VIEW_SUBRANGE | RGFX_TEXTURE_VIEW_SWIZZLE,
                 level_start: 0,
+                // View 3 has one slice.
+                slice_start: 0,
                 ..sub
             }
         };
@@ -241,7 +246,7 @@ mod tests {
                 Arg::U64(71),
                 Arg::U64(2),
                 Arg::val(&NsRange::new(0, 2)),
-                Arg::val(&NsRange::new(3, 1)),
+                Arg::val(&NsRange::new(0, 1)),
                 Arg::val(&Swizzle {
                     red: 2,
                     green: 2,

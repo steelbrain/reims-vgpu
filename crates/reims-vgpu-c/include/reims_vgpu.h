@@ -59,7 +59,8 @@
 
 // The host refused the memory, a pipe, a thread or the GPU device the call needs: the graphics
 // device's region, its threads, or its GPU device, where the host has none the library can use
-// or its driver refused it (rvg_graphics_device_create).
+// or its driver refused it, or the pool's host memory, which the GPU refused
+// (rvg_graphics_device_create).
 #define RVG_ERR_HOST_RESOURCES 5
 
 // The left button, in an RvgWindowPointerFn's `buttons`.
@@ -195,21 +196,36 @@ typedef void (*RvgDestroyFn)(void *ctx);
 // (`reims-vgpu.graphics-queue-<id>`) or one of its lane's threads, which walk and commit its
 // command buffers (`reims-vgpu.graphics-lane-<id>`), a pipeline compile's thread
 // (`reims-vgpu.graphics-compile-<n>`), a thread that makes IOSurfaces' and pages blocks' views
-// (`reims-vgpu.graphics-surfaces-<i>`), a thread that makes indirect command buffers
+// (`reims-vgpu.graphics-surfaces-<i>`, and `reims-vgpu.graphics-views-<i>` for a pages block's
+// view made after its answer), a thread that makes indirect command buffers
 // (`reims-vgpu.icb-create-<i>`), a thread that lets go of a closed process's objects and answers
 // its close (`reims-vgpu.graphics-closes-<i>`), a thread that moves a staged copy of a surface's
 // device cache into its pages and answers what waited for it
-// (`reims-vgpu.graphics-into-pages-<i>`), a video session's picture landing thread, which posts
-// a decode's completion as the decode is done (`reims-vgpu.graphics-video-land`), or the
-// platform's thread that runs a command buffer's scheduled or completed handler; or the host's
-// own, inside rvg_graphics_device_mmio_write_taking.
+// (`reims-vgpu.graphics-into-pages-<i>`), the thread that paces releases' copies of their
+// surfaces' device caches into their pages, which answers a BLOCK_RELEASE as its turn comes
+// (`reims-vgpu.graphics-release-pace`), the thread that tries again the EVENT_SIGNALLED to a
+// shared event's other holders that their rings had no room for
+// (`reims-vgpu.graphics-shared-events`), a take worker of the guest's Shared pool or of its
+// Private blocks, which answers a POOL_TAKE or a PRIVATE_TAKE
+// (`reims-vgpu.graphics-pool-take`, `reims-vgpu.graphics-private-take`), the windows' UI thread,
+// which tells the guest of the host's pointer and scrolling (POINTER_OVER, POINTER_MOTION and
+// SCROLL; on macOS the process's main thread, on Linux and Windows `reims-vgpu.ui`), a video
+// session's picture landing thread, which posts a decode's completion as the decode is done
+// (`reims-vgpu.graphics-video-land`), or the platform's thread that runs a command buffer's
+// scheduled or completed handler; or the host's own, inside
+// rvg_graphics_device_mmio_write_taking or rvg_graphics_device_doorbell_write.
 // Never inside another call of the host's into the library. The library may hold locks of its
 // own around it (docs/api.md section 5 names them), but none that a function it may call waits
 // for, directly or through a thread of the library's, so it may call them at once. It may wait
 // for a lock the host holds while it calls the device (QEMU's BQL), but not for one the host
-// holds while it calls rvg_graphics_device_mmio_write_taking. May call: rvg_status_message and
-// the rvg_graphics_device_* functions, except the release of its own device. Without it the
-// guest gets no interrupt.
+// holds while it calls rvg_graphics_device_mmio_write_taking or
+// rvg_graphics_device_doorbell_write, nor, on any thread, for one the host holds around
+// rvg_graphics_device_reset or a write of 0 to STATUS: those wait for the platform's completed
+// handlers while the GPU work before them completes, and at most 30 s for locks of the library's
+// it may hold around this (docs/api.md section 5). May call: rvg_status_message and the
+// rvg_graphics_device_* functions, except the release of its own device; a reset called here waits
+// for none of the GPU work committed before it (rvg_graphics_device_reset). Without it the guest
+// gets no interrupt.
 typedef void (*RvgGraphicsRaiseFn)(void *ctx, uint32_t vector);
 
 // A position or size in pixels.
@@ -340,7 +356,9 @@ typedef void (*RvgCursorMoveAtFn)(void *ctx, uint32_t display);
 // Thread: the device's pool thread (`reims-vgpu.graphics-pool`), never inside a call of the
 // host's, with no lock of the library's held. It must not wait for a lock the host holds while
 // it calls the device (QEMU's BQL): QEMU queues the add for its main loop. One piece at a time,
-// in the order the device places them, each before its pool_remove. May call: nothing of the
+// in the order the device places them, each before its pool_remove. Not called once
+// rvg_graphics_device_release has closed the pool, at its start; a call the pool thread began
+// before that may still be running, and the release waits for it. May call: nothing of the
 // library's. Needed with a pool.
 typedef void (*RvgGraphicsPoolAddFn)(void *ctx,
                                      uint64_t physical_address,
@@ -358,8 +376,9 @@ typedef void (*RvgGraphicsPoolAddFn)(void *ctx,
 // block back, never inside a call of the host's, with no lock of the library's held. It must not
 // wait for a lock the host holds while it calls the device (QEMU queues the remove for its main
 // loop). Once a piece, after its pool_add. Not called once rvg_graphics_device_release has
-// begun: the host removes every piece it added before it releases the device. May call: nothing
-// of the library's. Needed with a pool.
+// closed the pool, at its start; a call the pool thread began before that may still be running,
+// and the release waits for it. The host removes every piece it added before it releases the
+// device. May call: nothing of the library's. Needed with a pool.
 typedef void (*RvgGraphicsPoolRemoveFn)(void *ctx, uint64_t physical_address, uint64_t length);
 
 // The graphics device's callbacks.
@@ -590,13 +609,14 @@ typedef struct {
   uint32_t struct_size;
   // NULL is a table with every callback absent.
   const RvgGraphicsCallbacks *callbacks;
-  // NULL is no window: the display offers 1920 x 1080 at 60 Hz and shows nothing. Otherwise
-  // the library opens a window for the display, with its input as the window's callbacks,
-  // sized for its mode (1920 x 1080 where it has none). The window keeps its size: the
-  // display offers the guest one mode, the window's size in pixels at the refresh rate of the
-  // host screen it opens on, and tells the guest when the person resizes it. The guest's
-  // scanout is blitted out of the region into the window's drawables on the GPU at each of the
-  // display's refreshes, at the screen's rate, while the display shows no presented surface.
+  // NULL is no window: the display offers its headless mode (`headless_modes`, else
+  // `headless_mode_width` x `headless_mode_height`) at 60 Hz and shows nothing. Otherwise the
+  // library opens a window for the display, with its input as the window's callbacks, sized
+  // for its mode (1920 x 1080 where it has none). The window keeps its size: the display
+  // offers the guest one mode, the window's size in pixels at the refresh rate of the host
+  // screen it opens on, and tells the guest when the person resizes it. The guest's scanout is
+  // blitted out of the region into the window's drawables on the GPU at each of the display's
+  // refreshes, at the screen's rate, while the display shows no presented surface.
   const RvgWindowConfig *window;
   // The guest's RAM, or NULL. With it, where the host's page is the guest's 4 KiB, or 16 KiB
   // for a guest that lays its pages out in 16 KiB (`RGFX_FEATURE_PAGES_16K`), the GPU uses an
@@ -606,7 +626,8 @@ typedef struct {
   // down to 16 KiB, or the host GPU's answer where that is less; with no map, and on a GPU of
   // its own memory, the host GPU's. The map's pages stay the guest's RAM, mapped, until the
   // process exits (`RvgMemoryRange`): a host that discards guest RAM (a balloon, virtio-mem,
-  // hot-unplug) passes NULL. Its ranges may not overlap.
+  // hot-unplug) passes NULL. Its ranges may not overlap: a map whose ranges overlap, or one
+  // of whose ranges runs past the address space, is refused (RVG_ERR_INVALID_ARGUMENT).
   const RvgMemoryMap *memory_map;
   // With `memory_map`: the files behind its ranges, NULL for none, one entry per range, each
   // duplicated during the create. Refused (RVG_ERR_INVALID_ARGUMENT), in this order: files
@@ -670,6 +691,34 @@ typedef struct {
   uint64_t pool_physical_address;
   // The range's length in bytes, the most the pool may take: 0 for none.
   uint64_t pool_physical_length;
+  // A fact of the host's, which it finds by asking its hypervisor and sets from nothing else:
+  // 1 where the hypervisor takes no cacheable mapping of the GPU's own memory as guest memory,
+  // as QEMU finds under Linux's KVM on arm64 where the VM does not answer
+  // KVM_CAP_ARM_CACHEABLE_PFNMAP_SUPPORTED (KVM then refuses a cacheable VM_PFNMAP mapping as a
+  // memory slot); 0 where it takes one, every other host, and a host built before this field.
+  // At 1 each of the pool's blocks is ordinary memory of the library's own (on Linux a memfd
+  // it maps shared) that the GPU imports as a dma-buf, which pool_add then maps; at 0 the
+  // GPU's own memory. Nothing without a pool. Refused (RVG_ERR_INVALID_ARGUMENT): any other
+  // value, and 1 on a platform that makes no such blocks (macOS and Windows); refused
+  // (RVG_ERR_HOST_RESOURCES): 1 where the GPU refuses host memory as a dma-buf (NVIDIA's
+  // driver, or a Linux host without udmabuf), which the create finds by importing one block.
+  uint32_t pool_host_memory;
+  // Where `window` is NULL, the mode each display offers the guest first, in pixels, as a
+  // window config's `mode_width` gives the mode its window opens for: its width rounded down
+  // to a multiple of 16 and its height to even, at 60 Hz (no host screen shows the display,
+  // so none sets its rate), sized to each display's scanout room on a device of several. 0 in
+  // either is 1920 x 1080, as a host built before this field, whose `struct_size` ends before
+  // it, has. Unread where `window` is given: the window's size is then the mode.
+  uint16_t headless_mode_width;
+  // As `headless_mode_width`.
+  uint16_t headless_mode_height;
+  // Where `window` is NULL, each display's own first mode, in place of `headless_mode_width`
+  // x `headless_mode_height` for every display: an array of `display_count` sizes (one where
+  // it is 0), display i's at i, its `x` the width and `y` the height, each taken as
+  // `headless_mode_width` and `headless_mode_height` are (a 0 in either is 1920 x 1080). NULL
+  // is those two for every display, as a host built before this field, whose `struct_size`
+  // ends before it, has. Unread where `window` is given.
+  const RvgDisplayCoord *headless_modes;
 } RvgGraphicsDeviceConfig;
 
 #ifdef __cplusplus
@@ -685,8 +734,9 @@ const char *rvg_status_message(RvgStatus status);
 // tables, before any table is the library's: a struct_size refusal runs no destroy, and a later
 // refusal runs each, the windows' first, display 0's first. Refusals: RVG_ERR_INVALID_ARGUMENT,
 // RVG_ERR_UNSUPPORTED, RVG_ERR_HOST_RESOURCES (the host refused the region's memory, a pipe or
-// a thread, or has no GPU device the library can use: none, or one its driver refused). Calls
-// back: never, but a refusal's destroys.
+// a thread, or has no GPU device the library can use: none, or one its driver refused; or
+// the GPU refused the pool's host memory, `pool_host_memory`). Calls back: never, but a
+// refusal's destroys.
 //
 // # Safety
 // `config` is NULL or a live config; `device` is NULL or writable.
@@ -699,7 +749,7 @@ RvgStatus rvg_graphics_device_create(const RvgGraphicsDeviceConfig *config,
 // host's lock (QEMU's BQL) held or not: waits for nothing. Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_pool_added(RvgGraphicsDevice *device, uint64_t physical_address);
 
 // The host took the pool's piece at `physical_address` out of the guest's address space, and no
@@ -710,7 +760,7 @@ RvgStatus rvg_graphics_device_pool_added(RvgGraphicsDevice *device, uint64_t phy
 // Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_pool_removed(RvgGraphicsDevice *device, uint64_t physical_address);
 
 // Asks for at least `length` more bytes of the guest's Shared pool now, ahead of the guest's own
@@ -721,7 +771,7 @@ RvgStatus rvg_graphics_device_pool_removed(RvgGraphicsDevice *device, uint64_t p
 // for nothing. Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_pool_grow(RvgGraphicsDevice *device, uint64_t length);
 
 // The range of guest physical addresses the device's Shared pool took, of those its config gave
@@ -738,17 +788,20 @@ RvgStatus rvg_graphics_device_pool_grow(RvgGraphicsDevice *device, uint64_t leng
 // `device` is a live graphics device handle; `length` is NULL or writable.
 uint64_t rvg_graphics_device_pool_range(const RvgGraphicsDevice *device, uint64_t *length);
 
-// Drops the host's reference; the last one closes the window, waiting for nothing, and ends the
-// device's threads without waiting for them: the callbacks' destroy runs once both have ended,
-// possibly after this returns, and the region stays mapped until then and until the window's
-// GPU work has let it go. The release of the process's last graphics device then waits, at most
-// 5 s, for its threads, its objects and their GPU work to let go of the GPU device, and lets go
-// of every GPU device the library keeps for the process, so that none is live as the process
-// exits: on NVIDIA's driver an exit with one live can end in SIGSEGV inside the driver's exit
-// handler. A device callback still running holds the wait up, one that waits for a lock the host
-// holds around this call for the whole 5 s; past them the library keeps the GPU device for the
-// process, and logs a warning saying what held it. A device created after it runs on a new GPU
-// device. The host unmaps BAR 2 from the guest first. Calls back: never.
+// Drops the host's reference; the last one closes the device's pool first, waiting for a pool_add
+// or pool_remove the pool's thread began, then closes the window, waiting for nothing, and ends
+// the device's threads without waiting for them: the callbacks' destroy runs once both have ended,
+// possibly after this returns, and the region stays mapped until then and until the window's GPU
+// work has let it go. The release of the process's last graphics device then waits, at most 5 s,
+// for its threads, its objects and their GPU work to let go of the GPU device, and lets go of
+// every GPU device the library keeps for the process, so that none is live as the process exits:
+// on NVIDIA's driver an exit with one live can end in SIGSEGV inside the driver's exit handler. A
+// device callback still running holds the wait up, one that waits for a lock the host holds around
+// this call for the whole 5 s; past them the library keeps the GPU device for the process, and
+// logs a warning saying what held it. A device created after it runs on a new GPU device. The host
+// unmaps BAR 2 from the guest first. Calls back: the window table's destroy, on the calling
+// thread unless a window callback is running then, and the device table's where this call drops
+// the last of its closures, as it does for a table with no functions; no other callback.
 //
 // # Safety
 // `device` is NULL or a live graphics device handle, not used again.
@@ -779,10 +832,15 @@ bool rvg_quiesce_for_exit(uint64_t timeout_ms);
 // Writes the library's degradation counts on stderr now, as a device's reset and the process's
 // exit do: `reims-vgpu: degradation counts: <code> <n>, ...`, every kind counted since the process
 // began, where any was and where the line changed since the library last wrote it, then the log's
-// count of its repeated lines. For a host asked for them while its guest runs, so that a log read
-// then has them: QEMU calls it for its device's `x-write-counts` property, which `reims-ctl
-// report` sets. It takes no handle: the counts are the process's. It waits for no thread of the
-// library's. Calls back: never.
+// count of its repeated lines. Then two lines only the ask writes: the library's build,
+// `reims-vgpu: build <commit> on metal2vulkan <commit>`, and, where the ask before this one was 2
+// to 60 s earlier, the pacing line of the span between the two: presents a second, the GPU's time
+// a frame and the CPU time of the guest's vCPU threads, of the library's by role and of the rest
+// of the process (docs/conventions.md). For a host asked for them while its guest runs, so that a
+// log read then has them: QEMU calls it for its device's `x-write-counts` property, which
+// `reims-ctl report` sets twice, 10 s apart. It takes no handle: the counts are the process's. It
+// reads each of the process's threads' CPU time, and waits for no thread of the library's. Calls
+// back: never.
 void rvg_write_counts(void);
 
 // The device's region: its first byte, page-aligned, and, through `size` where it is not NULL,
@@ -805,7 +863,8 @@ uint32_t rvg_graphics_device_mmio_read(RvgGraphicsDevice *device, uint64_t offse
 // A 32-bit write of BAR 0 at `offset`, below RVG_GRAPHICS_MSIX_OFFSET: STATUS, and DOORBELL
 // where the host's ioeventfd did not take the write; other offsets are ignored. A write of 0 to
 // STATUS resets the device, and waits for the command the device is taking, which waits for
-// nothing of the host's.
+// nothing of the host's, and then for the GPU work committed before it, as
+// rvg_graphics_device_reset does.
 //
 // A write to RVG_GRAPHICS_REG_DOORBELL of a command queue's ring (any value but
 // RVG_GRAPHICS_DOORBELL_CONTROL) wakes the queue's thread, and may answer the queue's next
@@ -822,7 +881,10 @@ uint32_t rvg_graphics_device_mmio_read(RvgGraphicsDevice *device, uint64_t offse
 // already and the control thread sleeps with every earlier message carried out (each lock
 // tried, nothing allocated); else the control thread takes it. What the guest sees is the same
 // either way but for when the event comes. On any thread, the vCPU's included. Calls back:
-// raise_interrupt, as above.
+// raise_interrupt, as above; and on the calling thread route_doorbell and route_doorbell_page,
+// dropping the routes of the queues a STATUS write of 0 ends, and route_doorbell_page,
+// dropping the routes on a doorbell page a DOORBELL_PAGE_BIND write binds to another
+// context (docs/api.md section 5).
 //
 // # Safety
 // `device` is a live graphics device handle.
@@ -854,7 +916,7 @@ void rvg_graphics_device_doorbell_write(RvgGraphicsDevice *device, uint64_t offs
 // Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_set_doorbell(RvgGraphicsDevice *device, int32_t fd);
 #endif
 
@@ -868,16 +930,31 @@ RvgStatus rvg_graphics_device_set_doorbell(RvgGraphicsDevice *device, int32_t fd
 // already. Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle.
+// `device` is NULL or a live graphics device handle.
 RvgStatus rvg_graphics_device_set_doorbell(RvgGraphicsDevice *device, void *event);
 #endif
 
 // The guest's bus reset: as a write of 0 to STATUS, the device is as one just made. It takes no
-// command until the guest writes 1, its rings are as new, the display keeps its scanout but has
-// no cursor image or VBLANK, its panel is on, and the device drops every object the guest's
-// processes made, on its control thread before it takes the guest's next command. Waits for the
-// command the device is taking, and for a take of a queue's ring or a post onto one under way.
-// Calls back: never.
+// command until the guest writes 1, its rings are as new, the display keeps its scanout but has no
+// cursor image or VBLANK, its panel is on, and the device drops every object the guest's processes
+// made, on its control thread before it takes the guest's next command. Waits for the command the
+// device is taking, and for a take of a queue's ring or a post onto one under way. Then it waits,
+// within 30 s, for each walk of a queue's command buffer begun before it to end, its work
+// committed, and until every command buffer committed to the host's GPU before it has completed
+// and run its completed handlers, so none of the guest's work from before the reset writes the
+// guest's memory after this returns, as a GPU's reset stops its DMA: while that work completes,
+// each command buffer within 30 s of the one before, and 10 min at most in all. Of the device's
+// threads it waits only for those walks, which call back only raise_interrupt, and within 30 s
+// for the locks of the library's it takes. Waiting 2 s on for the GPU, it writes a line on stderr
+// that it waits, and one once it is done (docs/api.md, "The reset's lines"). A walk still running
+// after 30 s, a GPU that completes none of that work for 30 s or runs it past 10 min, or such a
+// lock still held after 30 s, is one no driver recovered, and the process ends there. Called
+// inside raise_interrupt, it is the one reset that waits for none of that work,
+// which may then write the guest's memory after it returns: the raise's thread may hold those
+// locks, and the work it raises for began before the reset and ends only once this returns. QEMU's
+// raise_interrupt never resets the device. Calls back: route_doorbell and route_doorbell_page, on
+// the calling thread, dropping the routes of the queues it ends (docs/api.md section 5); no other
+// callback.
 //
 // # Safety
 // `device` is a live graphics device handle.
@@ -899,8 +976,8 @@ void rvg_graphics_device_reset(RvgGraphicsDevice *device);
 // and the mode is only asked. One read runs at a time. On any thread. Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle; `dst` is NULL or holds `dst_length` writable bytes;
-// `width` and `height` are each NULL or writable.
+// `device` is NULL or a live graphics device handle; `dst` is NULL or holds `dst_length`
+// writable bytes; `width` and `height` are each NULL or writable.
 RvgStatus rvg_graphics_device_read_display(RvgGraphicsDevice *device,
                                            uint8_t *dst,
                                            size_t dst_length,
@@ -923,8 +1000,8 @@ RvgDisplayCoord rvg_graphics_device_cursor_position(const RvgGraphicsDevice *dev
 // Reads of one display run one at a time. On any thread. Calls back: never.
 //
 // # Safety
-// `device` is a live graphics device handle; `dst` is NULL or holds `dst_length` writable bytes;
-// `width` and `height` are each NULL or writable.
+// `device` is NULL or a live graphics device handle; `dst` is NULL or holds `dst_length`
+// writable bytes; `width` and `height` are each NULL or writable.
 RvgStatus rvg_graphics_device_read_display_at(RvgGraphicsDevice *device,
                                               uint32_t display,
                                               uint8_t *dst,

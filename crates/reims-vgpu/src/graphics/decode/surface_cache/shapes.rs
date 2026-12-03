@@ -5,7 +5,9 @@
 //! cache's buffer. In the per-shape form, which the rt platform takes
 //! (`ApiPlatform::SURFACE_SHAPES`), no texture lies over the buffer. The buffer stays the device's
 //! copy of the surface's pages, and every fill, download, early copy and release moves bytes
-//! between it and the pages as in the default form. Each shape of texture the guest makes over the
+//! between it and the pages as in the default form, but for the straight fills and downloads,
+//! which move them between the pages and the shapes' images (`super`'s module doc, "Straight
+//! fills" and "Straight downloads"). Each shape of texture the guest makes over the
 //! surface has an image of its own (a [`Shape`]). The guest's texture is a view of that image at
 //! the guest's resource index, in the guest's own pixel format, so two textures of one shape are
 //! two views of one image.
@@ -27,12 +29,49 @@
 //!
 //! **A storage shape serves every texture of its extent** (its key but for the storage bit),
 //! whatever the texture declares: [`ShapeTable::find`] prefers it. A texture that takes storage
-//! over a plane with only a plain shape of its extent makes a storage shape beside it, and the two
-//! are kept current by rule 1 below, as any two shapes of a plane are: counted while a plane holds
-//! both kinds ([`ShapeCounts::order_case`], [`ShapeCounts::order_copies`]). The bound drops a
-//! plain shape that a storage shape of its extent supersedes as soon as no texture references it,
-//! and a dirty one once a copy out of the cache has written it back (rule 3,
-//! [`ShapeTable::sweep`]).
+//! over a plane with only a plain shape of its extent makes a storage shape beside it, and the
+//! plain shape is promoted (below); until then the two are kept current by rule 1 below, as any
+//! two shapes of a plane are: counted while a plane holds both kinds
+//! ([`ShapeCounts::order_case`], [`ShapeCounts::order_copies`]). The bound drops a plain shape
+//! that a storage shape of its extent supersedes as soon as no texture references it, and a dirty
+//! one once a copy out of the cache has taken its write (rule 3, [`ShapeTable::sweep`]).
+//!
+//! **Promotion.** A plane holds one image of an extent: where a storage shape is made, or found,
+//! beside a plain shape of its extent (not a plane shape), the plain shape is promoted, at once
+//! where the cache is idle, else owed ([`PROMOTIONS_OWED`]) and made at the first begin of a
+//! command buffer that uses the cache once it is (`SurfaceCaches::promote_ready`). Idle is no
+//! command buffer begun and not finished that uses the cache, no copy of it deferred, and every
+//! committed one that used it ended on the GPU (its queue's end event past its mark): then no
+//! work in flight reads a view of the plain image, and none encoded against it runs later, as
+//! every command buffer begun later is encoded after the promotion. A begin that finds the
+//! promotion owed with only committed users not ended waits for them on the CPU, with the lock
+//! let go, at most [`PROMOTION_WAIT`], counted with its time ([`PROMOTION_WAITS`],
+//! [`PROMOTION_WAIT_NS`]), once a plane for the cache's life, so never a wait a frame: a begin
+//! past that wait encodes as before, and a later one that finds the cache idle promotes, with
+//! no wait ([`PROMOTION_OWED_NS`], how long it was owed). The wait is for rt's rule: the retarget
+//! places a view at an index another holds, which no work in flight may read then
+//! (`reims_vgpu_vulkan::rt_platform::texture`'s "Retargets"), and a committed user reads the
+//! texture through its index as it runs.
+//! The promotion copies the plain image into the storage image where the storage shape owes its
+//! fill and the plain one does not, on the transfer queue as a fill is, which every later use
+//! waits for on the GPU ([`PROMOTION_BYTES`]); makes each view of the plain image a view of the
+//! storage image at its own resource index, its object, index and `gpuResourceID` unchanged
+//! (`Texture::retarget_views`); and drops the plain shape, whose references the storage shape
+//! takes ([`ShapeTable::promote`]): each names the storage shape from then on, and the storage
+//! shape holds the plain one's write, dirty where it was. The plain image goes once no texture
+//! made over it before the promotion lives: each such texture's view keeps the plain image's
+//! memory for its own life, as a read of its texture another thread began before the retarget
+//! may still use it (`reims_vgpu_vulkan::rt_platform::texture`'s "Retargets"). Till then the
+//! storage shape holds the image and counts its bytes with its own, so the caches' bytes fall
+//! as it goes: at the next begin that uses the cache, or with the storage shape
+//! ([`ShapeTable::let_go_of_held`]). A refused copy or retarget leaves both
+//! shapes, counted ([`PROMOTIONS_REFUSED`]). While the process records
+//! (`reims_vgpu_vulkan::recorder`), whose stream holds no retarget, none is asked: the two shapes
+//! stay, rule 1 keeping them current in the stream as it does without promotions, counted
+//! ([`PROMOTIONS_UNRECORDED`]). A cache keeps the extents of its last
+//! [`PROMOTED_KEPT`] promotions, and a plain texture of one of them made later takes the storage
+//! shape of its extent at once ([`PROMOTED_AT_MAKE`]): the plane takes no plain image again while
+//! the cache keeps the mark, nor a promotion.
 //!
 //! **Every image an entry holds is current over its whole extent.** Three rules keep it so:
 //! - a new shape takes the buffer's bytes before anything reads it, once the dirty shapes are
@@ -65,9 +104,15 @@
 //! (`SurfaceCaches::shapes_written`). Every copy of the buffer into the pages (a download, a
 //! release, a block named again, an early copy) copies the dirty shapes into the buffer first, in
 //! its own command buffer, after the same command buffers; they are clean once it is committed
-//! ([`write_back`], [`ShapeTable::written_back`]). A write the walk does not see through an
-//! argument buffer with no use named is no shape's: counted ([`ShapeCounts::unseen`]), and no
-//! shape is marked for it.
+//! ([`write_back`], [`ShapeTable::written_back`]). A write the walk does not see, through an
+//! argument buffer with no use named (a texture a residency set holds, which the bundle names
+//! written where a draw or dispatch may write a texture through an argument buffer), is taken as
+//! the block's storage shape's where the block has one alone and the walk named none of its
+//! views, as only a texture that takes storage is a shader's to write, and the walk judged the
+//! access of each view it named: it is marked dirty, and the other shapes of its plane owe a
+//! fill from the buffer, which takes it first ([`ShapeTable::take_unseen`], counted
+//! [`ShapeCounts::unseen_taken`]). With no storage shape or several, the write is no shape's:
+//! counted ([`ShapeCounts::unseen`]), and no shape is marked for it.
 //!
 //! **Video.** A command buffer whose work is video alone reads and writes the buffer, where its
 //! decodes land their pictures and its encodes read their sources, not the shapes' images: the
@@ -76,6 +121,26 @@
 //! the buffer after it, its own write lost, as the decode writes its planes whole
 //! ([`ShapeTable::owe_all`], counted [`ShapeCounts::video_owed`]). A command buffer of video and
 //! other work writes the buffer unseen.
+//!
+//! **Textures over the buffer.** A guest texture that takes no shape (its format is no shape's,
+//! [`texel_bytes`], or the platform refused its shape's image or view), a view of one, or one
+//! made over the buffer, lies over the cache's buffer itself, as in the default form. Each holds
+//! its cache while it lives (`super::Unshaped`), and while one lives the buffer is kept as
+//! current as the shapes, so a read through it sees the shapes' writes and the shapes see a
+//! write through it, as the Macs' next encoders read a write made through another texture over
+//! the same memory (docs/graphics-kext/dgpu-oracle.md, Q37): a command buffer that uses the cache
+//! has its dirty shapes copied into the buffer before it runs, as a video one does
+//! (`SurfaceCaches::before_one`); at the end of each encoder that may have written a shape, rule
+//! 1's copy puts the shape's whole extent into the buffer, whether or not another shape takes it
+//! ([`copy_overlaps`], counted [`ShapeCounts::unshaped_out`]); and at the end of each encoder
+//! that may have written the buffer through such a texture (a blit's destination, a render
+//! pass's attachment, or, outside a blit encoder, one whose usage lets a shader write it), every
+//! shape over the bytes it covers that a guest texture references, or that holds a write of its
+//! own, takes them from the buffer, after those copies, and the others go
+//! (`SurfaceCaches::take_unshaped_write`, counted [`ShapeCounts::unshaped_in`]). A shape and such
+//! a texture written in one encoder keep the shape's write where both wrote. The copies cost
+//! only a cache a texture over its buffer holds; a shape written so is still marked dirty, and
+//! the next command buffer's begin copies it into the buffer again.
 //!
 //! **Fills.** A new shape owes its fill from the buffer. The first use of the surface, or present
 //! of it, that finds a shape owing one makes a fill of the shapes alone on the transfer queue,
@@ -131,37 +196,115 @@
 //! placing does 1069 MiB less of it; the longer takes are rt's allocation of its blocks, which
 //! keeping blocks ahead of their takes is rt's to shorten.
 //!
+//! **In place.** Where the platform makes a shape's image in place over its surface's pages
+//! (`ApiPlatform::shapes_in_place`), a new shape asks for one first
+//! (`ApiPlatform::shape_image_in_place`, `super::Caches::shape`): a texture over a buffer over the
+//! host's import of the block's pages, at the shape's place and pitch, whose texels are the pages'
+//! bytes, read and written there by every use with no copy. The block's import is made at its first
+//! such ask, from the pages' runs in the guest's RAM, and kept while one of its shapes lies in
+//! place ([`Shape::in_place`]). The image is made of the usage the texture that makes the shape
+//! declares, not its kind's, as a linear image over memory takes fewer usages than an image of
+//! the platform's own (on KosmicKrisp, no render target): a later texture of the shape whose
+//! usage, or format outside the image's own and its sRGB sibling, the image does not take moves
+//! the shape to an image of its kind's usage, the platform's own, its views moved there as at a
+//! promotion ("Promotion"), the in-place image copied into it where the shape owes no fill from
+//! the buffer, and the fill owed by the new image where it does, counted ([`MOVED_WIDENED`]);
+//! where a command buffer begun and not finished uses the cache, the texture lies over the
+//! buffer instead, counted ([`WIDENED_UNSHAPED`]). A shape is made in place only where its image
+//! would hold all the cache holds and nothing would race the guest's CPU over the pages: the
+//! cache keeps the pages' layout, with no wide home, no carried pages, no texture over its buffer
+//! and no video of the host's; no
+//! shape holds a write the pages lack and the buffer holds no byte they lack; and the surface's
+//! CPU generation is settled, either never moved by a read-write lock (0) or seen unlocked by a
+//! use's `RGFX_SURFACE_USE_REFILL` at that generation (`SurfaceCaches`'s `settle`). Anywhere else,
+//! and where the platform refuses (its why), the shape takes the platform's own image as before,
+//! counted by why ([`IN_PLACE_REFUSED`]), and keeps the why. One refused for a why of the
+//! caches' that may pass ([`MOVABLE`]) moves in place once it has, as a deferred surface's shapes
+//! made before the CPU's first lock named its pages do: at the first begin of a command buffer
+//! that uses its cache, as a promotion is made, where the cache is idle ("Promotion"), the
+//! generation settled and the cache holding nothing the pages lack, so the pages hold every byte
+//! its image holds, an image in place is made over them of its textures' usages together, its
+//! views made that image's with no copy, and its own image
+//! held as a promoted plain image is, counted ([`MOVED_IN_PLACE`]). A guest's write to the pages
+//! after the shape's last copy moves the generation, which stays unsettled until a use carrying
+//! `RGFX_SURFACE_USE_REFILL` shows its unlock, whose fill takes the newer bytes first; a GPU's
+//! write marks it dirty until a copy out takes it. A move the platform refuses leaves the shape on
+//! its own image for good, counted by why ([`MOVED_IN_PLACE_REFUSED`]), as does a refused
+//! retarget of its views (`retarget`), and so does a move to an image Metal would not view as each
+//! of the shape's textures, declined as `retarget` before the platform is asked for the image or
+//! its views: Metal views an image whose usage is neither Unknown nor holds `PixelFormatView` in
+//! its own format and its sRGB sibling alone, and one that does in the colour formats of its
+//! texel's size, and the textures' formats are kept with their usages ([`ShapeTable::formats`],
+//! `super::surface_shapes`'s `takes_view`); a move whose cache changed while its image was made, the
+//! lock let go of, or whose shape a texture of a usage the image lacks was made over meanwhile,
+//! lets the image go and is tried again at a later begin, at most [`MOVE_TRIES`]
+//! times, then refused as `raced`, counted ([`MOVED_IN_PLACE_RACED`]): a shape's image in place
+//! is made once at its make, or at its moves' few tries, never once a frame. A begin makes at
+//! most [`MOVES_A_BEGIN`] a block. A straight download of a shape not in place is counted by the why
+//! its make was refused for ([`DOWNLOADS_REFUSED`]). A refusal that holds for every buffer of a
+//! kind of memory (`InPlaceRefused::memory`: on rt, the causes that come from the descriptor and
+//! that kind alone, which rt's `Buffer::texture_copy_cause` names) is kept by the image's pixel
+//! format, usage, width and height and that kind, where it is the kind every import of the pages
+//! lies in (`ApiPlatform::pages_memory_kind`): a later make or move of that descriptor is refused
+//! for the same why before any import of the pages, counted by why and among the refusals so
+//! known ([`IN_PLACE_KNOWN_REFUSALS`]). The caches keep [`KNOWN_REFUSALS`] of them, the oldest
+//! going first. The make's time is counted, a move's among
+//! them ([`IN_PLACE_MAKE_NS`]): on rt,
+//! over host memory on a device of one memory, it moves the image home in a submission of its own
+//! before it returns, so the bytes the guest's CPU wrote before the make and after its return are
+//! kept, as Metal touches no byte at a texture's make; a write by another of the guest's threads
+//! inside the make's own call is rt's known gap.
+//!
+//! An in-place shape's image is the pages: a fill from the pages passes it by, as it holds them
+//! already, a copy of the buffer into the pages leaves it holding the buffer's bytes, owing no
+//! fill from the buffer, and a write through it is in the pages, so no download or write-back
+//! copies it. At the end of the command buffer that wrote it, its cache's buffer lacks the pages
+//! (`super::SurfaceCache`'s `lacks`), so a copy through the buffer takes them first ("Straight
+//! fills"), counted ([`IN_PLACE_WRITES`]); where the buffer holds bytes the pages lack then, the
+//! shape is marked dirty instead, as any shape, and its write goes into the buffer before the
+//! buffer goes into the pages, counted ([`IN_PLACE_DIRTY`]). The guest's lock that follows a GPU
+//! write waits for that write's command buffer, as for any (Decided 14). A fill from the buffer
+//! that a shape owes (a write the buffer took, rule 1's and the video's) copies into the image, so
+//! into the pages, as a GPU's write lands in a Mac's surface. Rule 1 and the promotions treat an
+//! in-place image as any.
+//!
 //! **Plane shapes.** A cache of a two-plane surface the host's video writes keeps its planes in
 //! a surface the platform exports (`super::exported`): each plane's whole extent is a plane
-//! shape, its image the surface's plane, made with `PixelFormatView`, so a guest texture over the
-//! plane in another format of the texel's size (an `R8Uint` over an `R8Unorm` plane) is a view of
-//! it. The host's video writes its pictures into those images through the surface's memory: a
-//! video command buffer whose decodes land there leaves the plane shapes holding the picture and
-//! every other shape owing a fill ([`ShapeTable::owe_but_planes`]), and, while the cache's buffer
-//! is a copy of its own, the plane shapes dirty, so the copies out and the fills of the others
-//! take the picture from them (rule 3). The bound never drops a plane shape, referenced or not,
-//! and rule 1 copies a write through another shape of the plane into it. The surface's memory
-//! holds undefined bytes at its make, and the planes owe their fill from the buffer, as any new
-//! shape does: a decode that takes a new cache's first fill as met, the buffer holding its
-//! make's zeros, takes their fills as met too ([`ShapeTable::take_plane_fills`], counted in
+//! shape, its image the surface's plane, made with `ShaderWrite` and `PixelFormatView`, so a
+//! guest texture over the plane in another format of the texel's size (an `R8Uint` over an
+//! `R8Unorm` plane) is a view of it, and so is one over the plane whole that takes storage
+//! declaring `ShaderWrite` and no use the plane's image lacks (`ShapeTable::find_plane`, on Unix;
+//! `super::exported`, "Writes"), where the cache holds no storage shape of the plane's extent:
+//! such a texture makes no storage shape beside the plane, and its writes need no copy between
+//! two. One that declares `ShaderAtomic` or the Unknown usage takes the storage shape. The
+//! host's video writes its pictures into those images through the surface's memory: a video
+//! command buffer whose decodes land there leaves the plane shapes holding the picture and
+//! every other shape owing a fill ([`ShapeTable::owe_but_planes`]), and, while the cache's
+//! buffer is a copy of its own, the plane shapes dirty, so the copies out and the fills of the
+//! others take the picture from them (rule 3). The bound never drops a plane shape, referenced
+//! or not, and rule 1 copies a write through another shape of the plane into it. The surface's
+//! memory holds undefined bytes at its make, and the planes owe their fill from the buffer, as
+//! any new shape does: a decode that takes a new cache's first fill as met, the buffer holding
+//! its make's zeros, takes their fills as met too ([`ShapeTable::take_plane_fills`], counted in
 //! [`ShapeCounts::plane_fills_taken`]), as its picture lands over the planes whole, the host's
 //! video zeroing what a picture short of them does not write (`super::exported`); any other use
 //! fills them as it fills any shape, by a clear to zeros where the buffer holds no memory yet
-//! ("Zeros"). A CPU lock of the surface never reads the surface's memory beside the
-//! planes' texels (each row's padding, and the rows of room below): a fill and a write-back move
-//! the shapes' texels alone, and a copy out of a cache of a surface the kext laid out moves its
+//! ("Zeros"). A CPU lock of the surface never reads the surface's memory beside the planes'
+//! texels (each row's padding, and the rows of room below): a fill and a write-back move the
+//! shapes' texels alone, and a copy out of a cache of a surface the kext laid out moves its
 //! planes' texels alone (`super::SurfaceCache`'s `texels`), so those bytes of the pages stay as
-//! the guest's CPU wrote them, a new IOSurface's zeros. On Windows the planes lie over
-//! Direct3D 11 textures that the pictures are drawn into, the textures cleared to zeros wherever
-//! the picture's draw does not write them once a decode took the planes' fills as met
+//! the guest's CPU wrote them, a new IOSurface's zeros. On Windows the planes lie over Direct3D
+//! 11 textures that the pictures are drawn into, the textures cleared to zeros wherever the
+//! picture's draw does not write them once a decode took the planes' fills as met
 //! (`super::exported`). Such a drawn plane is rt's import of its texture, which takes the uses
 //! the texture's bind flags give and lists no view format but the texture's element format, the
-//! image's and the image's sRGB sibling: a texture over it in the image's format or that sibling
-//! is a view of it, and one in any other format takes the storage shape of its extent instead,
-//! as one over a plain shape does ("The shape"), counted by its formats
+//! image's and the image's sRGB sibling: a texture over it in the image's format or that
+//! sibling is a view of it, and one in any other format takes the storage shape of its extent
+//! instead, as one over a plain shape does ("The shape"), counted by its formats
 //! ([`DRAWN_FORMAT_STORAGE`], docs/video/bugs.md D26), so rt is never asked a view it refuses.
-//! Rule 1 and the fills keep that shape current with the plane, so the guest reads the same
-//! pixels through it, at a copy's cost.
+//! A drawn plane takes no storage use either, so a texture that writes it takes the storage
+//! shape of its extent too (docs/video/bugs.md D31). Rule 1 and the fills keep that shape
+//! current with the plane, so the guest reads the same pixels through it, at a copy's cost.
 //!
 //! **References.** Each guest texture over a shape, and each guest view of one, holds a
 //! [`ShapeRef`] in its decoder entry; the count of those is the shape's reference count, so every
@@ -209,9 +352,8 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::descriptor::RenderPassDescriptor as _;
@@ -219,7 +361,10 @@ use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlOrigin, MtlSize, PixelFormatInfo};
 use reims_vgpu_vulkan::core::platform::values::ColorAttachmentSet;
+use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+
+use super::fold;
 use reims_vgpu_vulkan::gpu::no_texture::no_view;
 
 /// How many unreferenced shapes an entry keeps, the most recently used (the planner's ruling of
@@ -252,6 +397,68 @@ pub(crate) const ORDER_CASE: &str = "rt-shape-order-case";
 pub(crate) const ORDER_COPIES: &str = "rt-shape-order-copies";
 pub(crate) const ORDER_COPY_BYTES: &str = "rt-shape-order-copy-bytes";
 
+/// The counts' codes of every GPU copy between a cache's buffer and its shapes, and the bytes
+/// each moved (its texels, without the rows' padding), in the process's counts line, so that one
+/// read of the line, at one moment, gives every such copy of a run: a shape's fill from the
+/// buffer, of a new shape or one owing it, or of shapes that take a write made through a texture
+/// over the buffer ([`fill_after`]); a dirty shape's write-back into the buffer (rule 3,
+/// [`ShapeTable::written_back`], counted as its command buffer is committed); rule 1's copy of a
+/// written shape into the buffer, of its texels the plane's other shapes overlap, or of its whole
+/// extent while a texture over the buffer lives ([`copy_overlaps`]); and rule 1's copy from the
+/// buffer into each other shape ([`copy_overlaps`]), of which those between a plain and a storage
+/// shape are [`ORDER_COPIES`] as well. The copies between the buffer and the surface's pages are
+/// the caches' own codes (`rt-fills-cache-view`, `rt-downloads-cache-view`).
+pub(crate) const FILLS: &str = "rt-shape-fills";
+pub(crate) const FILL_BYTES: &str = "rt-shape-fill-bytes";
+pub(crate) const WRITTEN_BACK: &str = "rt-shape-written-back";
+pub(crate) const WRITTEN_BACK_BYTES: &str = "rt-shape-written-back-bytes";
+pub(crate) const OVERLAP_SOURCES: &str = "rt-shape-overlap-sources";
+pub(crate) const OVERLAP_SOURCE_BYTES: &str = "rt-shape-overlap-source-bytes";
+pub(crate) const WHOLE_OUTS: &str = "rt-shape-whole-outs";
+pub(crate) const WHOLE_OUT_BYTES: &str = "rt-shape-whole-out-bytes";
+pub(crate) const OVERLAP_COPIES: &str = "rt-shape-overlap-copies";
+pub(crate) const OVERLAP_COPY_BYTES: &str = "rt-shape-overlap-copy-bytes";
+
+/// The counts' codes of the dirty shapes a download or a release copied straight into the
+/// surface's pages, or into the staging pieces a copied cache's pages take them from, with no
+/// write-back into the buffer (`super`'s module doc, "Straight downloads"; [`download_into`],
+/// [`ShapeTable::downloaded`]): how many, and their bytes. Not a keeper: the path goes with the
+/// batch that lays a Mac's surfaces' shapes in place over their pages, unless another caller is
+/// named then.
+pub(crate) const DOWNLOADS: &str = "rt-shape-downloads";
+pub(crate) const DOWNLOAD_BYTES: &str = "rt-shape-download-bytes";
+
+/// The counts' codes of the promotions (the module doc, "Promotion"): those made, the bytes their
+/// copies of a plain image into a storage image moved, those asked while the cache was not idle,
+/// the begins that waited for its users on the CPU, the nanoseconds they waited and the longest
+/// wait, the nanoseconds the promotions made were owed from their ask and the longest, those
+/// whose copy or retarget the platform refused, those not asked while the process records, and
+/// the plain textures that took the storage shape of a promoted extent at their make. A `-most`
+/// code's count is its longest: each rise of it is counted.
+pub(crate) const PROMOTIONS: &str = "rt-shape-promotions";
+pub(crate) const PROMOTION_BYTES: &str = "rt-shape-promotion-bytes";
+pub(crate) const PROMOTIONS_OWED: &str = "rt-shape-promotions-owed";
+pub(crate) const PROMOTION_WAITS: &str = "rt-shape-promotion-waits";
+pub(crate) const PROMOTION_WAIT_NS: &str = "rt-shape-promotion-wait-ns";
+pub(crate) const PROMOTION_WAIT_NS_MOST: &str = "rt-shape-promotion-wait-ns-most";
+pub(crate) const PROMOTION_OWED_NS: &str = "rt-shape-promotion-owed-ns";
+pub(crate) const PROMOTION_OWED_NS_MOST: &str = "rt-shape-promotion-owed-ns-most";
+pub(crate) const PROMOTIONS_REFUSED: &str = "rt-shape-promotions-refused";
+pub(crate) const PROMOTIONS_UNRECORDED: &str = "rt-shape-promotions-unrecorded";
+pub(crate) const PROMOTED_AT_MAKE: &str = "rt-shape-promoted-at-make";
+
+/// The counts' code of the textures made over a storage shape a plain shape was promoted into
+/// (the module doc, "Promotion"): whether a guest holds its textures over a promoted plane, or
+/// makes them again.
+pub(crate) const PROMOTED_MAKES: &str = "rt-shape-promoted-makes";
+
+/// The longest a begin waits on the CPU for an owed promotion's committed users to end (the
+/// module doc, "Promotion"): half a frame at 60 Hz, once a plane.
+pub(crate) const PROMOTION_WAIT: std::time::Duration = std::time::Duration::from_millis(8);
+
+/// How many promoted extents a cache keeps (the module doc, "Promotion"), the latest.
+pub(crate) const PROMOTED_KEPT: usize = 8;
+
 /// The counts' codes of shapes made with the platform's own image where it places them (the
 /// module doc, "Placed images"): their cache was in use, or the fill at their make left them
 /// owing it ([`ShapeCounts::unplaced_busy`], [`ShapeCounts::unplaced_unfilled`]).
@@ -265,11 +472,81 @@ pub(crate) const UNPLACED_UNFILLED: &str = "rt-shape-unplaced-unfilled";
 pub(crate) const ZERO_TAKEN: &str = "rt-shape-zero-taken";
 pub(crate) const UNPLACED_ZEROS: &str = "rt-shape-unplaced-zeros";
 
-/// The counts' code of a command that named a cache's buffer that lacked the pages its shapes
-/// took straight from them, with no begin having readied it (`SurfaceCaches`' module doc,
-/// "Straight fills"): it reads the zeros of the buffer's memory's make, not the pages
-/// (`Caches::memory_of`). The bundle never names such a buffer.
+/// The counts' code of a command that named a cache's buffer that lacked the pages' bytes its
+/// shapes took, with no begin having readied it: straight from the pages, its memory not made
+/// (`SurfaceCaches`' module doc, "Straight fills"), or into them, its memory made or not
+/// ("Straight downloads"). It is dropped, and its command buffer fails with Metal's internal
+/// error, as it would read the zeros of the buffer's memory's make, or the buffer's older bytes,
+/// not the pages (`Caches::memory_of`). The bundle never names such a buffer.
 pub(crate) const LACKING_NAMED: &str = "rt-shape-lacking-named";
+
+/// The counts' codes of the shapes made in place over their surface's pages, and their bytes
+/// (the module doc, "In place").
+pub(crate) const IN_PLACE: &str = "rt-shape-in-place";
+pub(crate) const IN_PLACE_BYTES: &str = "rt-shape-in-place-bytes";
+
+/// The counts' code of the platform's makes of an image in place, each in nanoseconds, and the
+/// longest: what the make's move home costs (the module doc, "In place").
+pub(crate) const IN_PLACE_MAKE_NS: &str = "rt-shape-in-place-make-ns";
+pub(crate) const IN_PLACE_MAKE_NS_MOST: &str = "rt-shape-in-place-make-ns-most";
+
+/// The prefix of the counts' codes of the shapes not made in place, a code a why
+/// (`rt-shape-in-place-refused-<why>`): the platform's own whys, and the caches' (the module
+/// doc, "In place").
+pub(crate) const IN_PLACE_REFUSED: &str = "rt-shape-in-place-refused";
+
+/// The counts' code of the writes through an in-place shape the pages took with no copy, its
+/// cache's buffer then lacking them; and of those kept dirty instead, as the buffer held bytes
+/// the pages lacked (the module doc, "In place").
+pub(crate) const IN_PLACE_WRITES: &str = "rt-shape-in-place-writes";
+pub(crate) const IN_PLACE_DIRTY: &str = "rt-shape-in-place-dirty";
+
+/// The counts' code of the in-place shapes moved to an image of their kind's usage for a texture
+/// their image does not take, and of those textures that lay over the buffer instead, as the
+/// cache was in use (the module doc, "In place").
+pub(crate) const MOVED_WIDENED: &str = "rt-shape-moved-widened";
+pub(crate) const WIDENED_UNSHAPED: &str = "rt-shape-widened-unshaped";
+
+/// The counts' code of the shapes made before they could lie in place over their pages that
+/// moved there later, and their bytes (the module doc, "In place"); and the prefix of the codes
+/// of the moves the platform refused, a code a why (`rt-shape-moved-in-place-refused-<why>`).
+pub(crate) const MOVED_IN_PLACE: &str = "rt-shape-moved-in-place";
+pub(crate) const MOVED_IN_PLACE_BYTES: &str = "rt-shape-moved-in-place-bytes";
+pub(crate) const MOVED_IN_PLACE_REFUSED: &str = "rt-shape-moved-in-place-refused";
+
+/// The counts' code of the moves in place whose cache changed while their image was made, let
+/// go of (the module doc, "In place"); a shape's move is tried [`MOVE_TRIES`] times at most.
+pub(crate) const MOVED_IN_PLACE_RACED: &str = "rt-shape-moved-in-place-raced";
+
+/// The counts' code of the makes and moves in place refused before an import of the pages, for a
+/// why the platform gave an image of the same descriptor over the same kind of memory, which
+/// holds for every buffer of that kind at every place (the module doc, "In place"); each counted
+/// under its why too.
+pub(crate) const IN_PLACE_KNOWN_REFUSALS: &str = "rt-shape-in-place-known-refusals";
+
+/// The descriptors whose refusal in place the caches keep, with the kind of memory and the why
+/// (the module doc, "In place"): past it the oldest goes, and a make of its descriptor asks the
+/// platform again.
+pub(crate) const KNOWN_REFUSALS: usize = 64;
+
+/// The tries of a shape's move in place whose cache changed while its image was made, after
+/// which it keeps its own image for good, refused as `raced` (the module doc, "In place"): so
+/// no shape's move makes an image a frame.
+pub(crate) const MOVE_TRIES: u8 = 3;
+
+/// The prefix of the counts' codes of the straight downloads of shapes not in place, by the why
+/// their make was not (`rt-shape-downloads-refused-<why>`; the module doc, "In place").
+pub(crate) const DOWNLOADS_REFUSED: &str = "rt-shape-downloads-refused";
+
+/// The whys of the caches' own for a shape not made in place over its pages that may pass while
+/// the shape lives, for which a begin moves it there once they have (the module doc, "In
+/// place"): the cache's layout (pages it carries until its pages are named), a texture over its
+/// buffer, its pages not named yet, its CPU generation not settled, and a write the pages lack.
+pub(crate) const MOVABLE: [&str; 5] = ["layout", "over-buffer", "no-pages", "unsettled", "behind"];
+
+/// The moves in place a begin makes at most for a block (the module doc, "In place"): a bound on
+/// its work, as each move's image is made with the caches' lock let go of.
+pub(crate) const MOVES_A_BEGIN: usize = 8;
 
 /// The degradation code of an encoder that may have written two shapes of one plane: Metal
 /// would write the plane's one texture memory through both in the order the GPU ran them, which
@@ -326,6 +603,16 @@ impl ShapeKey {
         }
     }
 
+    /// The plain shape of the same extent, a plane shape's where the extent is a plane's whole
+    /// ("Plane shapes").
+    #[cfg(unix)]
+    pub(crate) fn as_plain(&self) -> ShapeKey {
+        ShapeKey {
+            storage: false,
+            ..*self
+        }
+    }
+
     /// Whether `other` is a shape of the same plane, at the same place and pitch in the buffer.
     /// Every two shapes of a plane are, as a texture's place and pitch are its plane's, so the
     /// two overlap from the plane's first texel ([`Self::overlap`]).
@@ -375,6 +662,9 @@ struct Tag {
     refs: AtomicUsize,
     /// What the last one's drop calls ([`ShapeTable::with_idle`]).
     idle: Option<Idle>,
+    /// The identity of the shape that took this one's references at its promotion
+    /// ([`ShapeTable::promote`]); 0 where none did.
+    into: AtomicU64,
 }
 
 /// A guest texture's reference to the shape it is a view of (the module doc, "References"):
@@ -394,9 +684,13 @@ impl ShapeRef {
         ShapeRef::of(&self.0)
     }
 
-    /// The shape's identity, as long as it lives: equal for every reference to it.
+    /// The shape's identity, as long as it lives: equal for every reference to it; the storage
+    /// shape's where its shape was promoted ([`ShapeTable::promote`]).
     pub(crate) fn id(&self) -> u64 {
-        Arc::as_ptr(&self.0).addr() as u64
+        match self.0.into.load(Ordering::Acquire) {
+            0 => Arc::as_ptr(&self.0).addr() as u64,
+            into => into,
+        }
     }
 }
 
@@ -498,10 +792,23 @@ pub(crate) struct ShapeCounts {
     /// Dirty shapes copied into their cache's buffer, and their bytes ([`write_back`]).
     pub(crate) written_back: u64,
     pub(crate) written_back_bytes: u64,
+    /// Dirty shapes a download or a release copied straight into the surface's pages, or the
+    /// staging pieces of copied pages, and their bytes ([`DOWNLOADS`]).
+    pub(crate) downloaded: u64,
+    pub(crate) downloaded_bytes: u64,
     /// Command buffers' uses that may write a cache with shapes and wrote none of them that the
-    /// walk saw (through an argument buffer with no use named, or a video op beside other work):
-    /// the write is not known to be any shape's, and no shape is marked dirty for it.
+    /// walk saw (through an argument buffer with no use named, or a video op beside other work),
+    /// of a block with no storage shape or several: the write is not known to be any shape's, and
+    /// no shape is marked dirty for it.
     pub(crate) unseen: u64,
+    /// Such uses of a block with one storage shape, whose write is taken as that shape's
+    /// ([`ShapeTable::take_unseen`]).
+    pub(crate) unseen_taken: u64,
+    /// Shapes' writes copied whole into their cache's buffer at an encoder's end while a guest
+    /// texture over the buffer itself lived, and shapes that took a write made through one from
+    /// the buffer there (the module doc, "Textures over the buffer").
+    pub(crate) unshaped_out: u64,
+    pub(crate) unshaped_in: u64,
     /// Caches made past the caches' budget, which the per-shape form keeps all the same.
     pub(crate) past_budget: u64,
     /// Uncached blocks refused, the per-shape form taking none (`rt-surface-uncached-copied`).
@@ -554,6 +861,27 @@ pub(crate) struct ShapeCounts {
     pub(crate) order_case: u64,
     pub(crate) order_copies: u64,
     pub(crate) order_bytes: u64,
+    /// The promotions ([`PROMOTIONS`] and the codes beside it): made, their copies' bytes, asked
+    /// while the cache was not idle, the begins that waited on the CPU, their nanoseconds, the
+    /// longest, and how many found the users not ended at the wait's end, the nanoseconds the
+    /// promotions made were owed and the longest, refused, not asked while the process records,
+    /// and the plain textures that took a promoted extent's storage shape at their make.
+    pub(crate) promotions: u64,
+    pub(crate) promotion_bytes: u64,
+    pub(crate) promotions_owed: u64,
+    pub(crate) promotion_waits: u64,
+    pub(crate) promotion_wait_ns: u64,
+    pub(crate) promotion_wait_most_ns: u64,
+    pub(crate) promotion_waits_over: u64,
+    pub(crate) promotion_owed_ns: u64,
+    pub(crate) promotion_owed_most_ns: u64,
+    pub(crate) promotions_refused: u64,
+    pub(crate) promotions_unrecorded: u64,
+    pub(crate) promoted_at_make: u64,
+    /// The plain images promoted that went once no texture made over them before their
+    /// promotion lived, and their bytes (the module doc, "Promotion").
+    pub(crate) promoted_let_go: u64,
+    pub(crate) promoted_let_go_bytes: u64,
     /// Textures over a plain shape in a format neither the shape's nor its sRGB sibling, which
     /// took the storage shape of their extent ([`FORMAT_STORAGE`]).
     pub(crate) format_storage: u64,
@@ -590,6 +918,29 @@ pub(crate) struct ShapeCounts {
     /// (`super::Caches::wait_filled`), and the longest, in microseconds.
     pub(crate) video_fill_waits: u64,
     pub(crate) video_fill_wait_max_us: u64,
+    /// Shapes made in place over their surface's pages, and their bytes; asked and refused, by
+    /// any why; the makes' nanoseconds in all and the longest; the writes through one the pages
+    /// took with no copy, and those kept dirty; and the shapes moved to an image of their kind's
+    /// usage, and the textures that lay over the buffer instead (the module doc, "In place").
+    pub(crate) in_place: u64,
+    pub(crate) in_place_bytes: u64,
+    pub(crate) in_place_refused: u64,
+    pub(crate) in_place_make_ns: u64,
+    pub(crate) in_place_make_most_ns: u64,
+    pub(crate) in_place_writes: u64,
+    pub(crate) in_place_dirty: u64,
+    pub(crate) moved_widened: u64,
+    pub(crate) widened_unshaped: u64,
+    /// Shapes made before they could lie in place over their pages that moved there at a begin,
+    /// and their bytes; and the moves the platform refused (the module doc, "In place").
+    pub(crate) moved_in_place: u64,
+    pub(crate) moved_in_place_bytes: u64,
+    pub(crate) moved_in_place_refused: u64,
+    /// Moves in place whose cache changed while their image was made ([`MOVED_IN_PLACE_RACED`]).
+    pub(crate) moved_in_place_raced: u64,
+    /// Makes and moves in place refused for a why the platform gave a shape of the same
+    /// descriptor before, with no import of the pages asked ([`IN_PLACE_KNOWN_REFUSALS`]).
+    pub(crate) in_place_known: u64,
 }
 
 /// What an entry's shapes hold now, for the host's summary (`crate::graphics::summary::kept`),
@@ -634,6 +985,12 @@ pub(crate) struct Shape<T> {
     pub(crate) bytes: u64,
     /// Its identity and its guest textures' references ([`ShapeRef`]).
     tag: Arc<Tag>,
+    /// The identities of the plain shapes promoted into it, whose references are its own
+    /// ([`ShapeTable::promote`]).
+    took: Vec<Arc<Tag>>,
+    /// The images of the plain shapes promoted into it that a texture made over them before
+    /// their promotion may still keep, whose bytes `bytes` counts (the module doc, "Promotion").
+    held: Vec<HeldImage<T>>,
     /// Written since it was last copied into the buffer (rule 3).
     pub(crate) dirty: bool,
     /// Owes a fill from the buffer before anything reads it (a new shape, rule 2; or the buffer
@@ -656,12 +1013,44 @@ pub(crate) struct Shape<T> {
     /// The caches' clock at its last use: its make, a texture made of it, or a use of its surface
     /// while a texture referenced it ([`ShapeTable::touch`]).
     used: u64,
+    /// Its image lies in place over the surface's pages, of this usage (the module doc, "In
+    /// place"); `None` for an image of the platform's own.
+    pub(crate) in_place: Option<u64>,
+    /// The usages of the textures made over it together, Metal's Unknown (0) taking every one:
+    /// what an image in place it moves to takes ([`ShapeTable::asked`]); `None` before the first.
+    asked: Option<u64>,
+    /// The pixel formats of the textures made over it, each once ([`ShapeTable::asked`]): the
+    /// views a move in place makes of its image in place ([`ShapeTable::formats`]).
+    formats: Vec<u64>,
+    /// Why it was not made in place over the surface's pages, where it was asked
+    /// ([`ShapeTable::refused`]): one of [`MOVABLE`] lets a later begin move it there.
+    refused: Option<&'static str>,
+    /// Its moves in place whose cache changed while their image was made
+    /// ([`ShapeTable::move_raced`]).
+    move_tries: u8,
+}
+
+/// A plain shape's image promoted into a storage shape, held while a texture made over the plain
+/// shape before the promotion lives (the module doc, "Promotion"): its bytes, and the plain
+/// shape's identity, whose references are those textures'.
+pub(crate) struct HeldImage<T> {
+    image: T,
+    bytes: u64,
+    tag: Arc<Tag>,
 }
 
 impl<T> Shape<T> {
-    /// How many guest textures reference it.
+    /// Its image, and the plain images promoted into it that it holds (the module doc,
+    /// "Promotion"): what goes with it.
+    pub(crate) fn into_images(self) -> impl Iterator<Item = T> {
+        std::iter::once(self.image).chain(self.held.into_iter().map(|held| held.image))
+    }
+
+    /// How many guest textures reference it, those of the plain shapes promoted into it among
+    /// them.
     pub(crate) fn references(&self) -> usize {
-        self.tag.refs.load(Ordering::Acquire)
+        let took = self.took.iter().map(|t| t.refs.load(Ordering::Acquire));
+        self.tag.refs.load(Ordering::Acquire) + took.sum::<usize>()
     }
 
     /// Whether a live guest texture references it.
@@ -669,9 +1058,25 @@ impl<T> Shape<T> {
         self.references() > 0
     }
 
+    /// Whether a plain shape was promoted into it ([`ShapeTable::promote`]).
+    pub(crate) fn promoted(&self) -> bool {
+        !self.took.is_empty()
+    }
+
     /// Its identity, as its references name it ([`ShapeRef::id`]).
     pub(crate) fn id(&self) -> u64 {
         Arc::as_ptr(&self.tag).addr() as u64
+    }
+
+    /// Whether it may move in place over the surface's pages ([`ShapeTable::any_movable`]).
+    fn movable(&self) -> bool {
+        self.in_place.is_none()
+            && !self.plane
+            && !self.drawn
+            && !self.dirty
+            && !self.video
+            && self.asked.is_some()
+            && self.refused.is_some_and(|why| MOVABLE.contains(&why))
     }
 
     /// It holds no write the buffer lacks: a copy into the buffer, a fill from it, or a loss of
@@ -714,7 +1119,23 @@ impl<T> Default for ShapeTable<T> {
     }
 }
 
+/// A hold on a shape's identity ([`Shape::id`], the address of its tag): while it lives no other
+/// shape takes that identity, as the tag stays allocated. It is no reference to the shape, which
+/// may go meanwhile, and counts in none of its references ([`ShapeTable::hold`]).
+pub(crate) struct ShapeHold {
+    _tag: Arc<Tag>,
+}
+
 impl<T> ShapeTable<T> {
+    /// A hold on the identity of the shape `id` ([`ShapeHold`]), for a check by `id` made after
+    /// the table's lock was let go of; `None` where the table holds no shape of `id`.
+    pub(crate) fn hold(&self, id: u64) -> Option<ShapeHold> {
+        let shape = self.shapes.iter().find(|s| s.id() == id)?;
+        Some(ShapeHold {
+            _tag: Arc::clone(&shape.tag),
+        })
+    }
+
     /// No shapes, each made from now on telling `idle` as it comes to wait for the age rule: its
     /// last reference let go of ([`ShapeRef`]'s drop), or, unreferenced, made clean
     /// ([`Shape::clean`]).
@@ -738,12 +1159,35 @@ impl<T> ShapeTable<T> {
         Some((ShapeRef::of(&shape.tag), shape))
     }
 
+    /// A reference to the plane shape `key`, a plain shape's, used now (`now`, the caches'
+    /// clock), where the table holds it and `takes` its image: a texture that takes storage
+    /// views it where its image takes every use the texture declares (the module doc, "Plane
+    /// shapes").
+    #[cfg(unix)]
+    pub(crate) fn find_plane(
+        &mut self,
+        key: &ShapeKey,
+        now: u64,
+        takes: impl Fn(&T) -> bool,
+    ) -> Option<(ShapeRef, &Shape<T>)> {
+        let shape =
+            (self.shapes.iter_mut()).find(|s| s.plane && s.key == *key && takes(&s.image))?;
+        shape.used = now;
+        Some((ShapeRef::of(&shape.tag), shape))
+    }
+
     /// The plane of the cache's surface whose image the shape `id` names is, where it is a plane
     /// shape ([`Self::insert_plane`]); `None` for any other shape, and where the table holds
     /// none of `id`.
     pub(crate) fn plane_of(&self, id: u64) -> Option<u64> {
         let shape = self.shapes.iter().find(|s| s.plane && s.id() == id)?;
         Some(shape.key.plane)
+    }
+
+    /// Whether the table holds the shape `key`.
+    #[cfg(unix)]
+    pub(crate) fn holds(&self, key: &ShapeKey) -> bool {
+        self.shapes.iter().any(|s| s.key == *key)
     }
 
     /// Whether the table holds a shape of `key`'s plane of the other kind, plain or storage.
@@ -754,6 +1198,76 @@ impl<T> ShapeTable<T> {
     /// Whether a storage shape of `key`'s extent supersedes `key`, a plain shape's.
     fn superseded(&self, key: &ShapeKey) -> bool {
         !key.storage && self.shapes.iter().any(|s| s.key == key.as_storage())
+    }
+
+    /// The plain shape the storage shape of `key`, a storage shape's, would promote, and that
+    /// storage shape, each by its identity, where the table holds both (the module doc,
+    /// "Promotion"): a plain shape of its extent that is no plane shape.
+    pub(crate) fn promotable(&self, key: &ShapeKey) -> Option<(u64, u64)> {
+        let storage = self.shapes.iter().find(|s| s.key == *key && key.storage)?;
+        let plain = (self.shapes.iter())
+            .find(|s| !s.key.storage && !s.plane && s.key.as_storage() == *key)?;
+        Some((plain.id(), storage.id()))
+    }
+
+    /// The images of the plain shape `plain` and the storage shape `storage`, and whether the
+    /// storage shape takes the plain one's bytes by a copy at their promotion: it owes its fill
+    /// and the plain one does not ([`Self::promote`]).
+    pub(crate) fn promoting(&self, plain: u64, storage: u64) -> Option<(&T, &T, bool)> {
+        let p = self.shapes.iter().find(|s| s.id() == plain)?;
+        let s = self.shapes.iter().find(|s| s.id() == storage)?;
+        Some((&p.image, &s.image, s.owed && !p.owed))
+    }
+
+    /// Promotes the plain shape `plain` into the storage shape `storage` of its extent (the
+    /// module doc, "Promotion"), its views made the storage image's and, where `copied`, its
+    /// image copied into the storage one's: the storage shape takes its references, so each
+    /// names the storage shape from now on, and its write: dirty where it is, and owing no fill
+    /// where `copied`. The plain shape's image the storage shape holds, its bytes counted with
+    /// the storage shape's, until no texture made over it before now references it
+    /// ([`Self::let_go_of_held`]). Its bytes; `None` where the table holds either not.
+    pub(crate) fn promote(&mut self, plain: u64, storage: u64, copied: bool) -> Option<u64> {
+        let at = self.shapes.iter().position(|s| s.id() == plain)?;
+        if !self.shapes.iter().any(|s| s.id() == storage) {
+            return None;
+        }
+        let gone = self.shapes.remove(at);
+        let into = self.shapes.iter_mut().find(|s| s.id() == storage)?;
+        if copied {
+            into.owed = false;
+            into.video = false;
+        }
+        into.dirty |= gone.dirty;
+        gone.tag.into.store(storage, Ordering::Release);
+        into.took.push(Arc::clone(&gone.tag));
+        into.took.extend(gone.took.iter().cloned());
+        into.bytes += gone.bytes;
+        into.held.push(HeldImage {
+            image: gone.image,
+            bytes: gone.bytes,
+            tag: gone.tag,
+        });
+        into.held.extend(gone.held);
+        Some(gone.bytes)
+    }
+
+    /// The plain images its shapes hold since their promotion that no texture made over them
+    /// before it references any more, taken out with their bytes, which leave their storage
+    /// shapes' (the module doc, "Promotion"). A plain shape's references only fall: none is made
+    /// of a shape no texture references.
+    pub(crate) fn let_go_of_held(&mut self) -> Vec<(T, u64)> {
+        let mut gone = Vec::new();
+        for shape in self.shapes.iter_mut().filter(|s| !s.held.is_empty()) {
+            let (going, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut shape.held)
+                .into_iter()
+                .partition(|held| held.tag.refs.load(Ordering::Acquire) == 0);
+            shape.held = kept;
+            for held in going {
+                shape.bytes = shape.bytes.saturating_sub(held.bytes);
+                gone.push((held.image, held.bytes));
+            }
+        }
+        gone
     }
 
     /// Adds the shape of `key`, its image `image`, owing a fill from the buffer where `owed`,
@@ -776,6 +1290,7 @@ impl<T> ShapeTable<T> {
         let tag = Arc::new(Tag {
             refs: AtomicUsize::new(0),
             idle: self.idle.clone(),
+            into: AtomicU64::new(0),
         });
         let reference = ShapeRef::of(&tag);
         self.shapes.push(Shape {
@@ -783,6 +1298,8 @@ impl<T> ShapeTable<T> {
             image,
             bytes: key.bytes(),
             tag,
+            took: Vec::new(),
+            held: Vec::new(),
             dirty: false,
             owed,
             video: false,
@@ -790,8 +1307,114 @@ impl<T> ShapeTable<T> {
             drawn: false,
             cleared: false,
             used: now,
+            in_place: None,
+            asked: None,
+            formats: Vec::new(),
+            refused: None,
+            move_tries: 0,
         });
         (reference, again)
+    }
+
+    /// Adds the shape of `key` as [`Self::insert`] does, its image `image` in place over the
+    /// surface's pages, of `usage` (the module doc, "In place"): it holds the pages, so it owes no
+    /// fill, and its image is the pages' memory, so it counts no bytes of the caches' budget.
+    pub(crate) fn insert_in_place(
+        &mut self,
+        key: ShapeKey,
+        image: T,
+        usage: u64,
+        now: u64,
+    ) -> (ShapeRef, Again) {
+        let made = self.insert(key, image, false, now);
+        if let Some(shape) = self.shapes.last_mut() {
+            shape.in_place = Some(usage);
+            shape.bytes = 0;
+        }
+        made
+    }
+
+    /// A texture declaring `usage` in pixel format `format` was made over the shape `id`: the
+    /// shape's textures' usages together ([`Shape::asked`]), Metal's Unknown (0) taking every
+    /// one, and their formats ([`Shape::formats`]).
+    pub(crate) fn asked(&mut self, id: u64, usage: u64, format: u64) {
+        if let Some(shape) = self.shapes.iter_mut().find(|s| s.id() == id) {
+            shape.asked = Some(match shape.asked {
+                None => usage,
+                Some(asked) if asked == 0 || usage == 0 => 0,
+                Some(asked) => asked | usage,
+            });
+            if !shape.formats.contains(&format) {
+                shape.formats.push(format);
+            }
+        }
+    }
+
+    /// The pixel formats of the textures made over the shape `id` ([`Shape::formats`]), each a
+    /// view a move in place makes of its image in place (the module doc, "In place"); none where
+    /// the table holds no shape of `id`.
+    pub(crate) fn formats(&self, id: u64) -> &[u64] {
+        (self.shapes.iter().find(|s| s.id() == id)).map_or(&[], |s| s.formats.as_slice())
+    }
+
+    /// The shape `id` is not in place over the surface's pages for `why` ([`Shape::refused`]).
+    pub(crate) fn refused(&mut self, id: u64, why: &'static str) {
+        if let Some(shape) = self.shapes.iter_mut().find(|s| s.id() == id) {
+            shape.refused = Some(why);
+        }
+    }
+
+    /// A move in place of the shape `id` found its cache changed once its image was made: its
+    /// tries so far ([`MOVE_TRIES`]).
+    pub(crate) fn move_raced(&mut self, id: u64) -> u8 {
+        match self.shapes.iter_mut().find(|s| s.id() == id) {
+            Some(shape) => {
+                shape.move_tries = shape.move_tries.saturating_add(1);
+                shape.move_tries
+            }
+            None => 0,
+        }
+    }
+
+    /// Whether a shape may move in place over the surface's pages (the module doc, "In place"):
+    /// one of the platform's own image, no plane shape, refused in place at its make for a why
+    /// that may pass ([`MOVABLE`]), with a texture made over it, holding no write the buffer
+    /// lacks. A cache that holds none is passed by at once.
+    pub(crate) fn any_movable(&self) -> bool {
+        self.shapes.iter().any(Shape::movable)
+    }
+
+    /// The first shape that may move in place over the surface's pages ([`Self::any_movable`])
+    /// whose key `fits`: its identity, key and image, and the usage an image in place takes for
+    /// it, its textures' together ([`Shape::asked`]), as a shape made in place takes the usage
+    /// its texture declares.
+    pub(crate) fn movable(
+        &self,
+        fits: impl Fn(&ShapeKey) -> bool,
+    ) -> Option<(u64, ShapeKey, &T, u64)> {
+        let shape = (self.shapes.iter()).find(|s| s.movable() && fits(&s.key))?;
+        Some((shape.id(), shape.key, &shape.image, shape.asked?))
+    }
+
+    /// The usage of the image of the shape `id`, where it lies in place over the surface's pages
+    /// (the module doc, "In place"); `None` for any other shape, and where the table holds none
+    /// of `id`.
+    pub(crate) fn in_place_of(&self, id: u64) -> Option<u64> {
+        (self.shapes.iter().find(|s| s.id() == id)).and_then(|s| s.in_place)
+    }
+
+    /// Whether one of its shapes lies in place over the surface's pages.
+    pub(crate) fn any_in_place(&self) -> bool {
+        self.shapes.iter().any(|s| s.in_place.is_some())
+    }
+
+    /// A fill from the pages, or a copy of the buffer into them, was made: each in-place shape
+    /// holds them, owing no fill (the module doc, "In place").
+    pub(crate) fn in_place_took_pages(&mut self) {
+        for shape in self.shapes.iter_mut().filter(|s| s.in_place.is_some()) {
+            shape.owed = false;
+            shape.video = false;
+        }
     }
 
     /// Adds the shape of `key` as [`Self::insert`] does, its image `image` the platform's own,
@@ -914,6 +1537,27 @@ impl<T> ShapeTable<T> {
         shape.map(|s| s.dirty = true).is_some()
     }
 
+    /// A command buffer wrote the storage shape `id`, the block's one, through a texture its walk
+    /// did not name (the module doc, "Dirty"): dirty until it is copied into the buffer (rule 3),
+    /// and each other shape of its plane owes a fill from the buffer, which takes the write
+    /// first ("Fills"), its own write before it lost, as at a video write ([`Self::owe_all`]):
+    /// rule 1 copied that into the storage shape, which a live texture references. Whether the
+    /// table holds it.
+    pub(crate) fn take_unseen(&mut self, id: u64) -> bool {
+        let Some(key) = self.shapes.iter().find(|s| s.id() == id).map(|s| s.key) else {
+            return false;
+        };
+        for shape in &mut self.shapes {
+            if shape.id() == id {
+                shape.dirty = true;
+            } else if shape.key.same_plane(&key) {
+                shape.owed = true;
+                shape.clean();
+            }
+        }
+        true
+    }
+
     /// A video command buffer wrote the buffer, its decodes' pictures, not the images: every
     /// shape owes a fill from it, its own write before the buffer's lost (the decode writes its
     /// planes whole, and a write it does not cover was copied into the buffer before it ran);
@@ -970,6 +1614,25 @@ impl<T> ShapeTable<T> {
             shape.clean();
             counts.written_back += 1;
             counts.written_back_bytes += shape.bytes;
+            reims_vgpu_vulkan::answer::count_kind(WRITTEN_BACK);
+            reims_vgpu_vulkan::answer::count_kind_by(WRITTEN_BACK_BYTES, shape.bytes);
+        }
+    }
+
+    /// The shapes `ids` were copied straight into the surface's pages by a download or a
+    /// release whose command buffer is now committed ([`download_into`]): the pages hold their
+    /// writes, which the cache's buffer lacks, as a straight fill leaves it (`super`'s module doc,
+    /// "Straight downloads"), so they hold none the next copy out must take; counted in `counts`.
+    pub(crate) fn downloaded(&mut self, ids: &[u64], counts: &mut ShapeCounts) {
+        for shape in (self.shapes.iter_mut()).filter(|s| s.dirty && ids.contains(&s.id())) {
+            shape.clean();
+            counts.downloaded += 1;
+            counts.downloaded_bytes += shape.bytes;
+            reims_vgpu_vulkan::answer::count_kind(DOWNLOADS);
+            reims_vgpu_vulkan::answer::count_kind_by(DOWNLOAD_BYTES, shape.bytes);
+            if let Some(why) = shape.refused {
+                reims_vgpu_vulkan::answer::count_kind(super::why_code(DOWNLOADS_REFUSED, why).0);
+            }
         }
     }
 
@@ -1062,24 +1725,49 @@ impl<T> ShapeTable<T> {
 /// Encodes in `cb`, in a blit encoder of its own, a copy of `buffer`, a cache's, into each shape of
 /// `table` that `pick` picks, each the buffer's bytes at its place ([`ShapeKey::span`]), which
 /// then owes no fill and holds no write the buffer lacks; counted in `counts`. Nothing where it
-/// picks none, or the platform made no encoder.
+/// picks none. Refused where the platform made no encoder or refused a command
+/// (`super`'s module doc, "Refused copies"): a shape whose copy it refused, or every shape where
+/// it refused the encoder or its end, owes its fill still.
 pub(crate) fn fill<P: Platform>(
     cb: &P::CommandBuffer,
     buffer: &P::Buffer,
     table: &mut ShapeTable<P::Texture>,
     pick: impl Fn(&Shape<P::Texture>) -> bool,
     counts: &mut ShapeCounts,
-) -> RaiseResult<()> {
+) -> RaiseResult<Encoded> {
+    fill_after::<P>(cb, buffer, table, pick, None, counts)
+}
+
+/// [`fill`], its encoder first waiting for `fence` where one is given: the writers'
+/// (`SurfaceCaches::writes_fence`), where the copy takes a write a guest encoder just made into
+/// the buffer through a texture over it (the module doc, "Textures over the buffer"). Refused, as
+/// [`fill`] is, where the platform refused the wait too.
+pub(crate) fn fill_after<P: Platform>(
+    cb: &P::CommandBuffer,
+    buffer: &P::Buffer,
+    table: &mut ShapeTable<P::Texture>,
+    pick: impl Fn(&Shape<P::Texture>) -> bool,
+    fence: Option<&P::Fence>,
+    counts: &mut ShapeCounts,
+) -> RaiseResult<Encoded> {
     const ON: OnFault = OnFault::Return;
     if !table.iter().any(&pick) {
-        return Ok(());
+        return Ok(Encoded::RECORDED);
     }
     let Some(blit) = cb.blit_encoder(ON)? else {
-        return Ok(());
+        return Ok(Encoded::REFUSED);
     };
-    for shape in table.iter_mut().filter(|s| pick(s)) {
+    let mut whole = Encoded::RECORDED;
+    if let Some(fence) = fence {
+        fold(
+            &mut whole,
+            blit.encode(ON, BlitCmd::WaitForFence { fence })?,
+        );
+    }
+    let mut copied = Vec::new();
+    for shape in table.iter().filter(|s| pick(s)) {
         let key = shape.key;
-        blit.encode(
+        let encoded = blit.encode(
             ON,
             BlitCmd::CopyBufferToTexture {
                 source_buffer: buffer,
@@ -1093,10 +1781,21 @@ pub(crate) fn fill<P: Platform>(
                 destination_origin: MtlOrigin::default(),
             },
         )?;
-        filled(shape, counts);
+        fold(&mut whole, encoded);
+        if encoded.recorded() {
+            copied.push(shape.id());
+        }
     }
-    blit.encode(ON, BlitCmd::EndEncoding)?;
-    Ok(())
+    let ended = blit.encode(ON, BlitCmd::EndEncoding)?;
+    fold(&mut whole, ended);
+    if ended.recorded() {
+        for shape in table.iter_mut().filter(|s| copied.contains(&s.id())) {
+            reims_vgpu_vulkan::answer::count_kind(FILLS);
+            reims_vgpu_vulkan::answer::count_kind_by(FILL_BYTES, shape.bytes);
+            filled(shape, counts);
+        }
+    }
+    Ok(whole)
 }
 
 /// Metal's `MTLTextureUsageRenderTarget`, `MTLLoadActionClear` and `MTLStoreActionStore`: what
@@ -1130,29 +1829,36 @@ pub(crate) fn clears_fit<P: Platform>(
 /// memory yet, reads (the module doc, "Zeros"), with no copy and no source. Each shape then owes
 /// no fill and holds no write the buffer lacks, as [`fill`] leaves it, counted in `counts` as a
 /// fill and as a clear. The caller made sure each takes a clear ([`clears_fit`]): one that does
-/// not, or that `pass_of` gives no pass, or whose pass the platform made no encoder for, is left
-/// owing its fill.
+/// not, or that `pass_of` gives no pass, is left owing its fill; so is one whose pass the platform
+/// made no encoder for or refused the end of, the fill then refused (`super`'s module doc,
+/// "Refused copies").
 pub(crate) fn fill_clears<P: Platform>(
     pass_of: impl Fn(&Shape<P::Texture>) -> RaiseResult<Option<P::RenderPassDescriptor>>,
     cb: &P::CommandBuffer,
     table: &mut ShapeTable<P::Texture>,
     pick: impl Fn(&Shape<P::Texture>) -> bool,
     counts: &mut ShapeCounts,
-) -> RaiseResult<()> {
+) -> RaiseResult<Encoded> {
     const ON: OnFault = OnFault::Return;
+    let mut whole = Encoded::RECORDED;
     for shape in (table.iter_mut()).filter(|s| pick(s) && takes_clear::<P>(s)) {
         let Some(pass) = pass_of(shape)? else {
             continue;
         };
         let Some(encoder) = cb.render_encoder(ON, &pass)? else {
+            whole = Encoded::REFUSED;
             continue;
         };
-        encoder.encode(ON, RenderCmd::EndEncoding)?;
+        let ended = encoder.encode(ON, RenderCmd::EndEncoding)?;
+        fold(&mut whole, ended);
+        if !ended.recorded() {
+            continue;
+        }
         counts.zero_cleared += 1;
         counts.zero_cleared_bytes += shape.bytes;
         filled(shape, counts);
     }
-    Ok(())
+    Ok(whole)
 }
 
 /// A render pass of `platform`'s whose one colour attachment is `image`, loaded by a clear to
@@ -1204,18 +1910,22 @@ pub(crate) type Source<'a, B> = (&'a B, std::ops::Range<u64>, u64);
 /// each its own texels, which the caller made sure the split lies between
 /// (`SurfaceCache::fills_straight`). The shape then owes no fill and holds no write the buffer
 /// lacks, as [`fill`] leaves it, counted in `counts` as a fill and as one made straight, with the
-/// copies encoded. A row no source holds ends its shape's copies there.
+/// copies encoded. A row no source holds ends its shape's copies there. Refused where the
+/// platform refused a copy (`super`'s module doc, "Refused copies"): that copy's shape owes its
+/// fill still.
 pub(crate) fn fill_from<P: Platform>(
     blit: &P::BlitEncoder,
     sources: &[Source<'_, P::Buffer>],
     table: &mut ShapeTable<P::Texture>,
     pick: &dyn Fn(&Shape<P::Texture>) -> bool,
     counts: &mut ShapeCounts,
-) -> RaiseResult<()> {
+) -> RaiseResult<Encoded> {
     const ON: OnFault = OnFault::Return;
     let source_of = |byte: u64| sources.iter().find(|(_, held, _)| held.contains(&byte));
+    let mut whole = Encoded::RECORDED;
     for shape in table.iter_mut().filter(|s| pick(s)) {
         let key = shape.key;
+        let mut took = Encoded::RECORDED;
         let row = key.width.saturating_mul(key.texel_bytes);
         let mut y = 0;
         'rows: while y < key.height {
@@ -1229,7 +1939,7 @@ pub(crate) fn fill_from<P: Platform>(
                 let rows = ((held.end - end).checked_div(key.bytes_per_row))
                     .map_or(1, |more| more.saturating_add(1))
                     .min(key.height - y);
-                blit.encode(
+                let encoded = blit.encode(
                     ON,
                     BlitCmd::CopyBufferToTexture {
                         source_buffer: buffer,
@@ -1243,6 +1953,7 @@ pub(crate) fn fill_from<P: Platform>(
                         destination_origin: MtlOrigin { x: 0, y, z: 0 },
                     },
                 )?;
+                fold(&mut took, encoded);
                 counts.straight_copies += 1;
                 y += rows;
                 continue;
@@ -1254,7 +1965,7 @@ pub(crate) fn fill_from<P: Platform>(
                     break 'rows;
                 };
                 let part = held.end.min(end) - from;
-                blit.encode(
+                let encoded = blit.encode(
                     ON,
                     BlitCmd::CopyBufferToTexture {
                         source_buffer: buffer,
@@ -1272,41 +1983,68 @@ pub(crate) fn fill_from<P: Platform>(
                         },
                     },
                 )?;
+                fold(&mut took, encoded);
                 counts.straight_copies += 1;
                 counts.straight_split_rows += u64::from(from == start);
                 from += part;
             }
             y += 1;
         }
+        fold(&mut whole, took);
+        if !took.recorded() {
+            continue;
+        }
         counts.straight_fills += 1;
         counts.straight_bytes += shape.bytes;
         filled(shape, counts);
     }
-    Ok(())
+    Ok(whole)
 }
 
 /// Encodes in `cb`, in a blit encoder of its own, a copy of each shape of `table` that `pick`
 /// picks into `buffer`, a cache's, its whole extent at its place ([`ShapeKey::span`]): the ids of
-/// the shapes copied, for [`ShapeTable::written_back`] once `cb` is committed. Shapes agree where
-/// they overlap (rule 1), so their order is free. None where it picks none, or the platform made
-/// no encoder.
+/// the shapes copied, for [`ShapeTable::written_back`] once `cb` is committed, and whether every
+/// copy was recorded. Shapes agree where they overlap (rule 1), so their order is free. None
+/// where it picks none. Refused where the platform made no encoder or refused a command
+/// (`super`'s module doc, "Refused copies"): a shape whose copy it refused, or every shape where
+/// it refused the encoder or its end, is not among the ids, and stays dirty.
 pub(crate) fn write_back<P: Platform>(
     cb: &P::CommandBuffer,
     buffer: &P::Buffer,
     table: &ShapeTable<P::Texture>,
     pick: impl Fn(&Shape<P::Texture>) -> bool,
-) -> RaiseResult<Vec<u64>> {
+) -> RaiseResult<(Vec<u64>, Encoded)> {
     const ON: OnFault = OnFault::Return;
     if !table.iter().any(&pick) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Encoded::RECORDED));
     }
     let Some(blit) = cb.blit_encoder(ON)? else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Encoded::REFUSED));
     };
+    let (mut ids, mut whole) = write_back_on::<P>(&blit, buffer, table, pick)?;
+    let ended = blit.encode(ON, BlitCmd::EndEncoding)?;
+    fold(&mut whole, ended);
+    if !ended.recorded() {
+        ids.clear();
+    }
+    Ok((ids, whole))
+}
+
+/// [`write_back`]'s copies, encoded on `blit`, an encoder already open, which they leave open:
+/// the ids of the shapes copied, and whether every copy was recorded, a shape whose copy the
+/// platform refused not among the ids.
+pub(crate) fn write_back_on<P: Platform>(
+    blit: &P::BlitEncoder,
+    buffer: &P::Buffer,
+    table: &ShapeTable<P::Texture>,
+    pick: impl Fn(&Shape<P::Texture>) -> bool,
+) -> RaiseResult<(Vec<u64>, Encoded)> {
+    const ON: OnFault = OnFault::Return;
     let mut ids = Vec::new();
+    let mut whole = Encoded::RECORDED;
     for shape in table.iter().filter(|s| pick(s)) {
         let key = shape.key;
-        blit.encode(
+        let encoded = blit.encode(
             ON,
             BlitCmd::CopyTextureToBuffer {
                 source_texture: &shape.image,
@@ -1320,67 +2058,156 @@ pub(crate) fn write_back<P: Platform>(
                 destination_bytes_per_image: key.bytes_per_row.saturating_mul(key.height),
             },
         )?;
-        ids.push(shape.id());
+        fold(&mut whole, encoded);
+        if encoded.recorded() {
+            ids.push(shape.id());
+        }
     }
-    blit.encode(ON, BlitCmd::EndEncoding)?;
-    Ok(ids)
+    Ok((ids, whole))
+}
+
+/// Encodes on `blit` a copy of each shape of `table` that `pick` picks straight into `targets`,
+/// with none into the cache's buffer (`super`'s module doc, "Straight downloads"): the pages'
+/// view, or the staging pieces a copied cache's pages take its bytes from, each holding the
+/// surface's bytes of its range at its offset there, at the surface's pitch. A shape's rows go in
+/// runs, each of the rows that lie whole in one target, at their places, so the bytes beside them
+/// are left as the target holds them; the caller made sure that each row lies in one target
+/// (`SurfaceCache::straight_out`). The ids of the shapes copied whole, and whether every copy was
+/// recorded; a row no target holds whole refuses its shape's copy. Refused where the platform
+/// refused a command (`super`'s module doc, "Refused copies"), the shape not among the ids.
+pub(crate) fn download_into<P: Platform>(
+    blit: &P::BlitEncoder,
+    targets: &[Source<'_, P::Buffer>],
+    table: &ShapeTable<P::Texture>,
+    pick: &dyn Fn(&Shape<P::Texture>) -> bool,
+) -> RaiseResult<(Vec<u64>, Encoded)> {
+    const ON: OnFault = OnFault::Return;
+    let mut ids = Vec::new();
+    let mut whole = Encoded::RECORDED;
+    for shape in table.iter().filter(|s| pick(s)) {
+        let key = shape.key;
+        let mut took = Encoded::RECORDED;
+        let row = key.width.saturating_mul(key.texel_bytes);
+        let mut y = 0;
+        while y < key.height {
+            let start = (key.offset).saturating_add(y.saturating_mul(key.bytes_per_row));
+            let end = start.saturating_add(row);
+            let target =
+                (targets.iter()).find(|(_, held, _)| held.start <= start && end <= held.end);
+            let Some(&(buffer, ref held, at)) = target else {
+                took = Encoded::REFUSED;
+                break;
+            };
+            // The rows from `y` that end in this target.
+            let rows = ((held.end - end).checked_div(key.bytes_per_row))
+                .map_or(1, |more| more.saturating_add(1))
+                .min(key.height - y);
+            let encoded = blit.encode(
+                ON,
+                BlitCmd::CopyTextureToBuffer {
+                    source_texture: &shape.image,
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: MtlOrigin { x: 0, y, z: 0 },
+                    source_size: MtlSize::new(key.width, rows, 1),
+                    destination_buffer: buffer,
+                    destination_offset: at + (start - held.start),
+                    destination_bytes_per_row: key.bytes_per_row,
+                    destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
+                },
+            )?;
+            fold(&mut took, encoded);
+            y += rows;
+        }
+        fold(&mut whole, took);
+        if took.recorded() {
+            ids.push(shape.id());
+        }
+    }
+    Ok((ids, whole))
 }
 
 /// Encodes in `cb` rule 1's copy of the shape `source` of `table`, which the encoder just ended
 /// may have written, into each of its plane's shapes `into` ([`ShapeKey::overlap`]): in a blit
 /// encoder of its own, which first waits for `fence`, the writers'
 /// (`SurfaceCaches::writes_fence`), the source's texels that the others overlap go into
-/// `buffer`, the cache's, at their place; in a second, each of the others takes its overlap from
-/// there. Through the buffer, the copy moves bytes whatever the shapes' formats, as a fill does,
+/// `buffer`, the cache's, at their place, all of them where `whole` (a guest texture over the
+/// buffer lives, the module doc's "Textures over the buffer"); in a second, each of the others
+/// takes its overlap from there. Through the buffer, the copy moves bytes whatever the shapes' formats, as a fill does,
 /// and the buffer only takes a write early that the source, dirty, copies into it again. A
 /// texel of another shape that the source's rows cover only in part (one wider than the
 /// source's, at the end of its rows) keeps its bytes, counted in `counts`
-/// ([`ShapeCounts::straddled`]). Nothing where `into` names no shape, the table holds no
-/// `source`, or the platform made no encoder.
+/// ([`ShapeCounts::straddled`]). Nothing where `into` names no shape and not `whole`, or the
+/// table holds no `source`. Refused where the platform made no encoder or refused a command (`super`'s module
+/// doc, "Refused copies"); the other shapes take nothing where it refused the wait or the copy
+/// into the buffer.
 pub(crate) fn copy_overlaps<P: Platform>(
     cb: &P::CommandBuffer,
     buffer: &P::Buffer,
     table: &ShapeTable<P::Texture>,
-    (source, into): (u64, &[u64]),
+    (source, into, whole_source): (u64, &[u64], bool),
     fence: Option<&P::Fence>,
     counts: &mut ShapeCounts,
-) -> RaiseResult<()> {
+) -> RaiseResult<Encoded> {
     const ON: OnFault = OnFault::Return;
     let Some(from) = table.iter().find(|s| s.id() == source) else {
-        return Ok(());
+        return Ok(Encoded::RECORDED);
     };
+    let key = from.key;
     let targets: Vec<&Shape<P::Texture>> = (table.iter())
         .filter(|s| s.id() != source && into.contains(&s.id()))
         .collect();
+    let all = whole_source.then(|| (key.width.saturating_mul(key.texel_bytes), key.height));
     let Some((bytes, rows)) = (targets.iter().map(|t| from.key.overlap(&t.key)))
+        .chain(all)
         .reduce(|(b, r), (bytes, rows)| (b.max(bytes), r.max(rows)))
     else {
-        return Ok(());
+        return Ok(Encoded::RECORDED);
     };
-    let key = from.key;
     let Some(blit) = cb.blit_encoder(ON)? else {
-        return Ok(());
+        return Ok(Encoded::REFUSED);
     };
+    let mut whole = Encoded::RECORDED;
     if let Some(fence) = fence {
-        blit.encode(ON, BlitCmd::WaitForFence { fence })?;
+        fold(
+            &mut whole,
+            blit.encode(ON, BlitCmd::WaitForFence { fence })?,
+        );
     }
-    blit.encode(
-        ON,
-        BlitCmd::CopyTextureToBuffer {
-            source_texture: &from.image,
-            source_slice: 0,
-            source_level: 0,
-            source_origin: MtlOrigin::default(),
-            source_size: MtlSize::new(bytes.div_ceil(key.texel_bytes), rows, 1),
-            destination_buffer: buffer,
-            destination_offset: key.offset,
-            destination_bytes_per_row: key.bytes_per_row,
-            destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
-        },
-    )?;
-    blit.encode(ON, BlitCmd::EndEncoding)?;
+    if whole.recorded() {
+        let encoded = blit.encode(
+            ON,
+            BlitCmd::CopyTextureToBuffer {
+                source_texture: &from.image,
+                source_slice: 0,
+                source_level: 0,
+                source_origin: MtlOrigin::default(),
+                source_size: MtlSize::new(bytes.div_ceil(key.texel_bytes), rows, 1),
+                destination_buffer: buffer,
+                destination_offset: key.offset,
+                destination_bytes_per_row: key.bytes_per_row,
+                destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
+            },
+        )?;
+        fold(&mut whole, encoded);
+        if encoded.recorded() {
+            let moved = bytes.div_ceil(key.texel_bytes) * key.texel_bytes * rows;
+            let (copies, moved_code) = if whole_source {
+                (WHOLE_OUTS, WHOLE_OUT_BYTES)
+            } else {
+                (OVERLAP_SOURCES, OVERLAP_SOURCE_BYTES)
+            };
+            reims_vgpu_vulkan::answer::count_kind(copies);
+            reims_vgpu_vulkan::answer::count_kind_by(moved_code, moved);
+        }
+    }
+    fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+    // The others take nothing of a buffer the source's overlap did not reach.
+    if !whole.recorded() || targets.is_empty() {
+        return Ok(whole);
+    }
     let Some(blit) = cb.blit_encoder(ON)? else {
-        return Ok(());
+        return Ok(Encoded::REFUSED);
     };
     for target in targets {
         let (bytes, rows) = key.overlap(&target.key);
@@ -1392,7 +2219,7 @@ pub(crate) fn copy_overlaps<P: Platform>(
         if width == 0 || rows == 0 {
             continue;
         }
-        blit.encode(
+        let encoded = blit.encode(
             ON,
             BlitCmd::CopyBufferToTexture {
                 source_buffer: buffer,
@@ -1406,8 +2233,11 @@ pub(crate) fn copy_overlaps<P: Platform>(
                 destination_origin: MtlOrigin::default(),
             },
         )?;
+        fold(&mut whole, encoded);
         counts.overlap_copies += 1;
         counts.overlap_bytes += width * rows * texel;
+        reims_vgpu_vulkan::answer::count_kind(OVERLAP_COPIES);
+        reims_vgpu_vulkan::answer::count_kind_by(OVERLAP_COPY_BYTES, width * rows * texel);
         if target.key.storage != key.storage {
             counts.order_copies += 1;
             counts.order_bytes += width * rows * texel;
@@ -1415,8 +2245,8 @@ pub(crate) fn copy_overlaps<P: Platform>(
             reims_vgpu_vulkan::answer::count_kind_by(ORDER_COPY_BYTES, width * rows * texel);
         }
     }
-    blit.encode(ON, BlitCmd::EndEncoding)?;
-    Ok(())
+    fold(&mut whole, blit.encode(ON, BlitCmd::EndEncoding)?);
+    Ok(whole)
 }
 
 #[cfg(test)]
@@ -1458,6 +2288,124 @@ mod tests {
         assert_eq!(texel_bytes(130, &info(8, true)), None, "compressed");
         assert_eq!(texel_bytes(500, &info(1, false)), None, "two-plane YCbCr");
         assert_eq!(texel_bytes(80, &info(0, false)), None, "no bytes");
+    }
+
+    /// A shape refused in place at its make for a why that may pass is movable, with a texture
+    /// made over it, of its textures' usages together, Unknown taking every one; its move tried
+    /// [`MOVE_TRIES`] times and then refused for good is not, nor is one the platform refused
+    #[test]
+    fn a_shape_refused_for_a_passing_why_is_movable_until_refused_for_good() {
+        let mut table: ShapeTable<u32> = ShapeTable::default();
+        let plain = ShapeKey {
+            storage: false,
+            ..key(32, 4)
+        };
+        let (a, _) = table.insert(plain, 1, true, 0);
+        let (b, _) = table.insert(key(16, 4), 2, true, 0);
+        let all = |_: &ShapeKey| true;
+        table.refused(a.id(), "no-pages");
+        assert!(!table.any_movable(), "no texture made over it yet");
+        table.asked(a.id(), 0x1, 80);
+        table.asked(a.id(), 0x4, 81);
+        assert_eq!(
+            table.movable(all).map(|(id, _, _, usage)| (id, usage)),
+            Some((a.id(), 0x5))
+        );
+        table.asked(b.id(), 0x2, 80);
+        table.asked(b.id(), 0, 80);
+        table.refused(b.id(), "pitch");
+        assert_eq!(
+            table.movable(|k| *k == key(16, 4)),
+            None,
+            "the platform's why"
+        );
+        for tries in 1..=MOVE_TRIES {
+            assert_eq!(table.move_raced(a.id()), tries);
+        }
+        table.refused(a.id(), "raced");
+        assert!(!table.any_movable());
+        table.refused(b.id(), "behind");
+        assert_eq!(
+            table.movable(all).map(|(id, _, _, usage)| (id, usage)),
+            Some((b.id(), 0)),
+            "Unknown takes every use"
+        );
+    }
+
+    /// A promotion moves a plain shape's references and write into the storage shape of its
+    /// extent: each reference names the storage shape from then on and counts among its
+    /// references, the storage shape is dirty where the plain one was and owes no fill where the
+    /// plain one's image was copied into it, and the plain shape goes. The storage shape holds
+    /// the plain image, its bytes counted with its own, until the plain shape's last reference
+    /// goes, then gives it up. A plane shape, and a plain shape of another extent, is not
+    /// promotable
+    #[test]
+    fn a_promotion_moves_a_plain_shapes_references_and_write_into_the_storage_shape() {
+        let mut table: ShapeTable<u32> = ShapeTable::default();
+        let plain_key = ShapeKey {
+            storage: false,
+            ..key(32, 4)
+        };
+        let (plain, _) = table.insert(plain_key, 1, false, 0);
+        let other = table.insert(
+            ShapeKey {
+                width: 16,
+                ..plain_key
+            },
+            2,
+            true,
+            0,
+        );
+        let (storage, _) = table.insert(key(32, 4), 3, true, 0);
+        assert!(table.mark_dirty(plain.id()));
+        let (plain_id, storage_id) = (plain.id(), storage.id());
+        assert_eq!(table.promotable(&key(32, 4)), Some((plain_id, storage_id)));
+        assert_eq!(
+            table.promotable(&key(16, 4)),
+            None,
+            "no storage shape of its extent"
+        );
+        assert_eq!(table.promoting(plain_id, storage_id), Some((&1, &3, true)));
+
+        let bytes = plain_key.bytes();
+        let held = table.promote(plain_id, storage_id, true);
+        assert_eq!(held, Some(bytes), "its image held");
+        assert_eq!(
+            plain.id(),
+            storage_id,
+            "the reference names the storage shape"
+        );
+        let into = table.iter().find(|s| s.id() == storage_id).unwrap();
+        assert_eq!((into.dirty, into.owed, into.references()), (true, false, 2));
+        assert!(into.promoted());
+        assert_eq!(
+            into.bytes,
+            2 * bytes,
+            "the plain image's bytes counted with it"
+        );
+        assert!(table.let_go_of_held().is_empty(), "its texture lives");
+        let later = plain.clone_ref();
+        drop(plain);
+        assert!(table.let_go_of_held().is_empty(), "a reference lives");
+        drop(later);
+        let into = table.iter().find(|s| s.id() == storage_id).unwrap();
+        assert_eq!(into.references(), 1);
+        assert_eq!(
+            table.let_go_of_held(),
+            [(1, bytes)],
+            "its last reference gone"
+        );
+        let into = table.iter().find(|s| s.id() == storage_id).unwrap();
+        assert_eq!(into.bytes, bytes);
+        assert!(into.promoted(), "its references still name it");
+        assert_eq!(table.iter().count(), 2);
+        assert_eq!(table.promotable(&key(32, 4)), None, "promoted once");
+        drop((other, storage));
+
+        let mut planes: ShapeTable<u32> = ShapeTable::default();
+        let (_plane, _) = planes.insert_plane(plain_key, 1, false, 0);
+        let (_storage, _) = planes.insert(key(32, 4), 2, true, 0);
+        assert_eq!(planes.promotable(&key(32, 4)), None, "a plane shape");
     }
 
     /// An image's bytes are its texels'; its span in the buffer ends at its last row's texels.
@@ -1925,7 +2873,11 @@ mod tests {
         let mark = platform.call_log().mark();
         let mut counts = ShapeCounts::default();
         let pass_of = |s: &Shape<_>| zeros_pass(&platform, &s.image).map(Some);
-        fill_clears::<FakePlatform>(pass_of, &cb, &mut table, |s| s.owed, &mut counts).unwrap();
+        assert!(
+            fill_clears::<FakePlatform>(pass_of, &cb, &mut table, |s| s.owed, &mut counts)
+                .unwrap()
+                .recorded()
+        );
         let calls = platform.call_log().since(mark);
         let sels: Vec<&str> = calls.iter().map(|c| c.sel).collect();
         assert_eq!(
@@ -1964,8 +2916,9 @@ mod tests {
 
     /// On the Vulkan platform, a fill by clears ([`fill_clears`]) leaves a plane shape's image of
     /// each of a video cache's planes' formats, `R8Unorm`, `RG8Unorm`, `R16Unorm` and
-    /// `RG16Unorm`, of the planes' `ShaderRead | RenderTarget | PixelFormatView` usage, holding
-    /// bytes of zeros where it held others: the zeros the cache's buffer reads
+    /// `RG16Unorm`, of the planes' `ShaderRead | ShaderWrite | RenderTarget | PixelFormatView`
+    /// usage on Unix hosts, holding bytes of zeros where it held others: the zeros the cache's
+    /// buffer reads
     #[test]
     fn on_vulkan_a_fill_by_clears_zeros_each_plane_format() {
         use reims_vgpu_vulkan::core::num::ToUsize as _;
@@ -2003,7 +2956,7 @@ mod tests {
                 pixel_format,
                 width: WIDTH,
                 height: HEIGHT,
-                usage: 0x1 | 0x4 | 0x10,
+                usage: 0x1 | 0x2 | 0x4 | 0x10,
                 resource_options: Some(super::super::STORAGE_PRIVATE),
                 ..TextureDesc::default()
             };
@@ -2051,8 +3004,8 @@ mod tests {
                         destination_bytes_per_image: row * HEIGHT,
                     },
                 };
-                blit.encode(ON, cmd).unwrap();
-                blit.encode(ON, BlitCmd::EndEncoding).unwrap();
+                blit.encode(ON, cmd).unwrap().go_on();
+                blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
             });
         };
         let read = |image: &<V as Platform>::Texture, row: u64| -> Vec<u8> {
@@ -2076,7 +3029,11 @@ mod tests {
         let mut counts = ShapeCounts::default();
         let cb = queue.command_buffer(ON).unwrap().unwrap();
         let pass_of = |s: &Shape<_>| zeros_pass(&*platform, &s.image).map(Some);
-        fill_clears::<V>(pass_of, &cb, &mut table, |s| s.owed, &mut counts).unwrap();
+        assert!(
+            fill_clears::<V>(pass_of, &cb, &mut table, |s| s.owed, &mut counts)
+                .unwrap()
+                .recorded()
+        );
         cb.commit(ON).unwrap();
         cb.wait_until_completed(ON).unwrap();
         assert_eq!(counts.zero_cleared, 4, "each cleared");
@@ -2166,7 +3123,11 @@ mod tests {
         };
         let mut counts = ShapeCounts::default();
         let cb = queue.command_buffer(ON).unwrap().unwrap();
-        fill::<V>(&cb, &buffer, &mut table, |s| s.owed, &mut counts).unwrap();
+        assert!(
+            fill::<V>(&cb, &buffer, &mut table, |s| s.owed, &mut counts)
+                .unwrap()
+                .recorded()
+        );
         cb.commit(ON).unwrap();
         cb.wait_until_completed(ON).unwrap();
         assert_eq!(counts.fills, 3);
@@ -2200,8 +3161,9 @@ mod tests {
                         destination_bytes_per_image: row * height,
                     },
                 )
-                .unwrap();
-                blit.encode(ON, BlitCmd::EndEncoding).unwrap();
+                .unwrap()
+                .go_on();
+                blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
             });
             // SAFETY: the Shared buffer's bytes, which no command writes any more.
             let read = unsafe {
@@ -2226,7 +3188,8 @@ mod tests {
             assert!(table.mark_dirty(id));
         }
         let cb = queue.command_buffer(ON).unwrap().unwrap();
-        let written = write_back::<V>(&cb, &back, &table, |s| s.dirty).unwrap();
+        let (written, recorded) = write_back::<V>(&cb, &back, &table, |s| s.dirty).unwrap();
+        assert!(recorded.recorded());
         cb.commit(ON).unwrap();
         cb.wait_until_completed(ON).unwrap();
         assert_eq!(written, inner);
@@ -2251,7 +3214,11 @@ mod tests {
         );
         // Nothing owes a fill now: nothing is encoded, nothing counted.
         let cb = queue.command_buffer(ON).unwrap().unwrap();
-        fill::<V>(&cb, &buffer, &mut table, |s| s.owed, &mut counts).unwrap();
+        assert!(
+            fill::<V>(&cb, &buffer, &mut table, |s| s.owed, &mut counts)
+                .unwrap()
+                .recorded()
+        );
         cb.commit(ON).unwrap();
         cb.wait_until_completed(ON).unwrap();
         assert_eq!(counts.fills, 3);
@@ -2363,8 +3330,9 @@ mod tests {
                         destination_bytes_per_image: row * key.height,
                     },
                 )
-                .unwrap();
-                blit.encode(ON, BlitCmd::EndEncoding).unwrap();
+                .unwrap()
+                .go_on();
+                blit.encode(ON, BlitCmd::EndEncoding).unwrap().go_on();
             });
             // SAFETY: the Shared buffer's bytes, which no command writes any more.
             let read = unsafe {
@@ -2389,11 +3357,19 @@ mod tests {
         let mut counts = ShapeCounts::default();
         store(&p);
         let cb = queue.command_buffer(ON).unwrap().unwrap();
-        fill::<V>(&cb, &buffer, &mut table, |s| s.id() == whole, &mut counts).unwrap();
+        assert!(
+            fill::<V>(&cb, &buffer, &mut table, |s| s.id() == whole, &mut counts)
+                .unwrap()
+                .recorded()
+        );
         commit(cb);
         store(&vec![0; LENGTH.to_usize()]);
         let cb = queue.command_buffer(ON).unwrap().unwrap();
-        fill::<V>(&cb, &buffer, &mut table, |s| s.id() != whole, &mut counts).unwrap();
+        assert!(
+            fill::<V>(&cb, &buffer, &mut table, |s| s.id() != whole, &mut counts)
+                .unwrap()
+                .recorded()
+        );
         commit(cb);
         assert_eq!(
             rows_of(&table, wide),
@@ -2401,15 +3377,15 @@ mod tests {
         );
 
         let cb = queue.command_buffer(ON).unwrap().unwrap();
-        copy_overlaps::<V>(
+        let copied = copy_overlaps::<V>(
             &cb,
             &buffer,
             &table,
-            (whole, &[wide, narrow]),
+            (whole, &[wide, narrow], false),
             None,
             &mut counts,
-        )
-        .unwrap();
+        );
+        assert!(copied.unwrap().recorded());
         commit(cb);
         assert_eq!(rows_of(&table, wide), corner(&p, 32, 8));
         assert_eq!(rows_of(&table, narrow), corner(&p, 18, 2));
@@ -2438,10 +3414,25 @@ mod tests {
         // The narrow one takes `q`, then gives the whole its two rows.
         store(&q);
         let cb = queue.command_buffer(ON).unwrap().unwrap();
-        fill::<V>(&cb, &buffer, &mut table, |s| s.id() == narrow, &mut counts).unwrap();
+        assert!(
+            fill::<V>(&cb, &buffer, &mut table, |s| s.id() == narrow, &mut counts)
+                .unwrap()
+                .recorded()
+        );
         commit(cb);
         let cb = queue.command_buffer(ON).unwrap().unwrap();
-        copy_overlaps::<V>(&cb, &buffer, &table, (narrow, &[whole]), None, &mut counts).unwrap();
+        assert!(
+            copy_overlaps::<V>(
+                &cb,
+                &buffer,
+                &table,
+                (narrow, &[whole], false),
+                None,
+                &mut counts
+            )
+            .unwrap()
+            .recorded()
+        );
         commit(cb);
         let mut want = corner(&p, ROW, 16);
         for (y, row) in want.iter_mut().enumerate().take(2) {

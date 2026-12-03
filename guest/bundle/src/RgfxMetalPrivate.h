@@ -198,6 +198,9 @@ NS_ASSUME_NONNULL_END
 - (NSUInteger)maxVertexSamplers;
 - (NSUInteger)maxFragmentTextures;
 - (NSUInteger)maxComputeTextures;
+// measured: macOS 27 Metal.framework's arm64 and x86-64 slices, _MTLDevice's, `Q16@0:8`: the
+// threadgroup memory the host's device info answers.
+- (NSUInteger)maxComputeThreadgroupMemory;
 - (NSUInteger)maxVertexAmplificationCount;
 - (BOOL)supportsPrimitiveType:(NSUInteger)primitiveType;
 // measured: macOS 27 Metal.framework's x86-64 slice, _MTLDevice's, `Q16@0:8` and `c16@0:8`:
@@ -245,7 +248,7 @@ NS_ASSUME_NONNULL_END
 - (BOOL)commitAndWaitUntilSubmitted;
 @end
 
-// read from code: macOS 27 Metal.framework and QuartzCore.framework — the drawable member Metal's
+// macOS 27 Metal.framework and QuartzCore.framework — the drawable member Metal's
 // base command buffer's presentDrawable: calls (-[_MTLCommandBuffer presentDrawable:], which the
 // AMD 5300M's and the Intel 630's buffers call through super; measured, macOS 26.7.1: a drawable
 // without it ends the process there with an unrecognized selector). CAMetalDrawable keeps the
@@ -256,7 +259,7 @@ NS_ASSUME_NONNULL_END
 - (void)addPresentScheduledHandler:(void (^_Nonnull)(id<MTLDrawable> _Nonnull))block;
 @end
 
-// read from code: macOS 27.0.1 Metal.framework — what Metal's base command queue reads off the
+// macOS 27.0.1 Metal.framework — what Metal's base command queue reads off the
 // descriptor it is made with as it starts, the members of the descriptor's internal subclass
 // (`MTLCommandQueueDescriptorInternal`), which RgfxCommandQueue's rgfxTakeDescriptor: reads where
 // the guest's descriptor answers them.
@@ -391,6 +394,18 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MTLSharedEventHandle (RgfxPrivate)
 - (instancetype)initWithSharedEvent:(id<MTLSharedEvent>)event;
 - (mach_port_t)eventPort;
+@end
+
+// MTLSharedTextureHandle, public in Metal's headers with its device and label: a handle made over
+// an IOSurface with a label, and the IOSurface a handle carries. A handle sent over NSXPC arrives
+// in the other process over the same IOSurface, and a keyed archiver refuses it (measured with
+// Metal's own handles: tools/oracle/oracle_shtex.m, the M3 Max under macOS 27 and the AMD 5300M
+// and the Intel 630 under macOS 26.7.1). A shared texture's handle is Metal's own, made over the
+// texture's token (RgfxTexture.h). The bundle asks respondsToSelector: before each call, and has
+// no handle where a release answers neither.
+@interface MTLSharedTextureHandle (RgfxPrivate)
+- (instancetype)initWithIOSurface:(IOSurfaceRef)surface label:(nullable NSString *)label;
+- (IOSurfaceRef)ioSurface;
 @end
 
 @protocol RgfxMetalHeapInternals

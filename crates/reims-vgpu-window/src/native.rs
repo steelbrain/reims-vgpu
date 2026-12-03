@@ -10,7 +10,8 @@
 //!   library's UI thread (`reims-vgpu.ui`) but for the render thread, which draws into the
 //!   window's Vulkan swapchain; the window's shell and cursor are SDL's shared ones (`sdl`), with
 //!   the SDL thread's side in `native/sdl_thread/sdl.rs`, and what each OS adds in its own file
-//!   (`native/linux.rs`: the GPU a Wayland compositor composites on; `native/windows.rs`).
+//!   (`native/linux.rs`: the window system the windows open through, and the GPU a Wayland
+//!   compositor composites on; `native/windows.rs`).
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -21,12 +22,12 @@ mod sdl_thread;
 #[cfg(target_os = "windows")]
 mod windows;
 
-// What the OS adds under the SDL thread's windows: the GPU its compositor composites on, and its
-// names for the release chord's keys in the title.
+// What the OS adds under the SDL thread's windows: the window system they open through, the GPU
+// its compositor composites on, and its names for the release chord's keys in the title.
 #[cfg(target_os = "linux")]
-use linux::{HOST_OS, compositor_device};
+use linux::{HOST_OS, compositor_device, window_system};
 #[cfg(target_os = "windows")]
-use windows::{HOST_OS, compositor_device};
+use windows::{HOST_OS, compositor_device, window_system};
 
 #[cfg(all(target_os = "macos", feature = "macos-sdl"))]
 pub(crate) use macos::sdl as sdl_os;

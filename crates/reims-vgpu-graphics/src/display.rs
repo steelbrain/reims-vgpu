@@ -1,12 +1,15 @@
 //! The device's display as the guest drives it, and [`Screen`], what shows it on the host: the
 //! window of `reims-vgpu`'s glue, or a fixed mode with nothing shown ([`FixedScreen`]).
 //!
-//! **Modes.** The display offers one mode: the screen's size and refresh rate ([`Screen::mode`]),
-//! which for a window is its size in pixels at its host screen's rate, with the host screen's
-//! scale, which a guest that took `DISPLAY_SCALE` is told after the display's record
-//! (`RgfxDisplayScale`). The guest runs at the host screen's rate. When the screen's mode changes
-//! (the window resized, or moved to a screen of another scale), the device tells the guest with
-//! `DISPLAY_CHANGED`, and the guest asks `GET_DISPLAYS` again (`refresh`).
+//! **Modes.** The display offers first, and prefers, the screen's size and refresh rate
+//! ([`Screen::mode`]), which for a window is its size in pixels at its host screen's rate, with
+//! the host screen's scale, which a guest that took `DISPLAY_SCALE` is told after the display's
+//! record (`RgfxDisplayScale`). After it come the smaller modes of its ratio at a Mac's steps
+//! ([`offered_modes`]), each at the same rate: the guest runs at the host screen's rate whichever
+//! it picks, and a window keeps its size at a smaller mode and shows it scaled to fill it
+//! (`reims-vgpu`'s `graphics::sink`). When the screen's mode changes (the window resized, or
+//! moved to a screen of another scale), the device tells the guest with `DISPLAY_CHANGED`, and
+//! the guest asks `GET_DISPLAYS` again (`refresh`); the smaller modes follow the first.
 //!
 //! **Scanout.** `SET_SCANOUT` names the pixels the display shows, in the scanout's room of the
 //! region (`RGFX_SCANOUT_SPAN` bytes at `RGFX_ALLOCATIONS_OFFSET`, before the processes' blocks,
@@ -31,8 +34,9 @@
 //! each with a [`Screen`] of its own (docs/graphics-kext/design.md, "Multiple displays"). Each
 //! display's scanout lies in a room of its own: the scanout's room split evenly among them
 //! ([`scanout_room`], [`scanout_room_at`]), so one display keeps the whole room, as before any
-//! display had a room of its own. On a device of more than one display each display offers only
+//! display had a room of its own. On a device of more than one display each display offers first
 //! a mode whose scanout fits its room ([`offered_in_room`]); with one, the screen's mode as it is.
+//! Each smaller mode is offered only where its scanout fits the room.
 
 pub(crate) mod cursor_color;
 
@@ -96,6 +100,77 @@ pub fn offered_in_room(mode: Mode, count: u32) -> Mode {
         height: clamp(height_of(width).max(2)),
         ..mode
     }
+}
+
+/// The steps of a display's smaller modes, largest first: each a fraction of its first mode's
+/// width, so that a 3840 × 2160 screen is offered 3360 × 1890, 3008 × 1692, 2880 × 1620,
+/// 2560 × 1440, 1920 × 1080 and 1440 × 810 below its own. They come from two sources:
+/// - 7/8, 3/4, 1/2 and 3/8 are steps of the modes of its own ratio a Mac's built-in panel lists
+///   below its native one: CoreGraphics lists the 3072 × 1920 panel of a MacBook Pro 16-inch
+///   (2019, macOS 26.7.1) at 2688 × 1680, 2304 × 1440, 1536 × 960, 1440 × 900, 1280 × 800 and
+///   1152 × 720 below it (`CGDisplayCopyAllDisplayModes`, measured 2026-12-02);
+/// - 47/60 and 2/3 are the steps of 3008 × 1692 and 2560 × 1440, which a Mac lists for an
+///   external 3840 × 2160 screen, taken from a user's report and from what is known of that
+///   list; they were not read on a Mac of ours.
+///
+/// That panel's 15/32 and 5/12 (1440 × 900 and 1280 × 800) are left out as near twins of 1/2,
+/// and so are the 1650 × 1050 it lists, of another ratio, and the 3584 × 2240 above its native
+/// mode.
+const SMALLER_MODE_STEPS: [(u64, u64); 6] = [(7, 8), (47, 60), (3, 4), (2, 3), (1, 2), (3, 8)];
+
+/// The smallest smaller mode a display offers, its longer side then its shorter: the smallest a
+/// Mac takes for its desktop. On that MacBook Pro CoreGraphics lists 800 × 600 usable for the
+/// desktop and 840 × 524 and 640 × 480 not (`CGDisplayModeIsUsableForDesktopGUI`); a portrait
+/// screen's modes take the floor turned.
+const SMALLER_MODE_FLOOR: (u32, u32) = (800, 600);
+
+// A host-side bound: the guest reads each display's count from the answer, so cbindgen leaves it out of
+// the wire header.
+/// The most modes a display offers, its first among them.
+/// cbindgen:ignore
+pub const MODES_MAX: usize = 8;
+
+// The first mode and one for each step fit.
+const _: () = assert!(SMALLER_MODE_STEPS.len() < MODES_MAX);
+
+/// The modes a display whose screen offers `mode` offers its guest on a device of `count`
+/// displays, at most [`MODES_MAX`]: first the mode [`offered_in_room`] gives, which the guest
+/// prefers, then each smaller mode of its ratio at [`SMALLER_MODE_STEPS`] that is at least
+/// [`SMALLER_MODE_FLOOR`] and whose scanout fits the display's room ([`scanout_room`], rows laid
+/// out as [`laid_out`] says), largest first. A smaller mode is a multiple of 16 pixels wide and an
+/// even number high (the steps of a window's offered modes, `reims-vgpu-window`'s
+/// `geometry::offered_mode`): its width is the step's fraction of the first mode's, rounded down
+/// to a multiple of 16, and its height the first mode's ratio of that width, rounded down to
+/// even. Every mode has the first's refresh rate and scale.
+pub fn offered_modes(mode: Mode, count: u32) -> Vec<Mode> {
+    let first = offered_in_room(mode, count);
+    let mut modes = vec![first];
+    let (w, h) = (u64::from(first.width), u64::from(first.height));
+    if w == 0 || h == 0 {
+        return modes;
+    }
+    let room = scanout_room(count);
+    for (numerator, denominator) in SMALLER_MODE_STEPS {
+        let width = (w * numerator / denominator) & !15;
+        let height = (width * h / w) & !1;
+        let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+            continue;
+        };
+        let (longer, shorter) = (width.max(height), width.min(height));
+        if longer < SMALLER_MODE_FLOOR.0
+            || shorter < SMALLER_MODE_FLOOR.1
+            || laid_out(width, height) > room
+            || modes.iter().any(|m| (m.width, m.height) == (width, height))
+        {
+            continue;
+        }
+        modes.push(Mode {
+            width,
+            height,
+            ..first
+        });
+    }
+    modes
 }
 
 /// A display mode: pixels each way and a refresh rate, and the scale of the host screen that
@@ -165,8 +240,9 @@ pub struct CursorImage {
 /// (the control thread and the refresh thread, never inside a call of the host's) and must not
 /// wait for the device.
 pub trait Screen: Send + Sync + 'static {
-    /// The one mode the display offers now: for a window, its size in pixels at its host
-    /// screen's refresh rate, with that screen's scale. Asked at `GET_DISPLAYS`, and at each
+    /// The mode the display offers first now, which the guest prefers: for a window, its size in
+    /// pixels at its host screen's refresh rate, with that screen's scale. Asked at
+    /// `GET_DISPLAYS`, where the smaller modes follow from it ([`offered_modes`]), and at each
     /// refresh, where a change is told to the guest.
     fn mode(&self) -> Mode;
 
@@ -325,6 +401,182 @@ mod tests {
                 assert_eq!((offered.refresh_mhz, offered.scale_120ths), (120_000, 240));
             }
         }
+    }
+
+    /// The modes a display offers for a screen of `width` x `height` on a device of `count`
+    /// displays, as sizes.
+    fn sizes(width: u32, height: u32, count: u32) -> Vec<(u32, u32)> {
+        let mode = Mode {
+            width,
+            height,
+            refresh_mhz: 59_940,
+            scale_120ths: 240,
+        };
+        offered_modes(mode, count)
+            .iter()
+            .map(|m| (m.width, m.height))
+            .collect()
+    }
+
+    /// A 4K screen is offered the modes a Mac lists for an external 4K screen, its own first; a
+    /// screen of the Mac panel four of the steps were read from is offered that panel's modes at
+    /// those steps, and two of the external screen's steps between them
+    #[test]
+    fn a_display_offers_its_screen_s_ratio_at_a_mac_s_steps() {
+        assert_eq!(
+            sizes(3840, 2160, 1),
+            [
+                (3840, 2160),
+                (3360, 1890),
+                (3008, 1692),
+                (2880, 1620),
+                (2560, 1440),
+                (1920, 1080),
+                (1440, 810)
+            ]
+        );
+        assert_eq!(
+            sizes(3072, 1920, 1),
+            [
+                (3072, 1920),
+                (2688, 1680),
+                (2400, 1500),
+                (2304, 1440),
+                (2048, 1280),
+                (1536, 960),
+                (1152, 720)
+            ]
+        );
+        assert_eq!(
+            sizes(2560, 1440, 2),
+            [
+                (2560, 1440),
+                (2240, 1260),
+                (2000, 1124),
+                (1920, 1080),
+                (1696, 954),
+                (1280, 720)
+            ]
+        );
+    }
+
+    /// Every mode a display offers carries its first mode's refresh rate and scale, the guest
+    /// running at the host screen's rate whichever it picks; a smaller mode is a multiple of 16
+    /// pixels wide and even high, smaller each way than the first, and of its ratio to within
+    /// those steps; there are at most `MODES_MAX`
+    #[test]
+    fn every_mode_has_the_screen_s_rate_and_steps() {
+        for (w, h) in [
+            (3840, 2160),
+            (3456, 2234),
+            (1712, 1148),
+            (1366, 768),
+            (1001, 777),
+            (2160, 3840),
+            (5120, 1440),
+            (7680, 4320),
+        ] {
+            for count in 1..=crate::wire::RGFX_DISPLAYS_MAX {
+                let mode = Mode {
+                    width: w,
+                    height: h,
+                    refresh_mhz: 143_912,
+                    scale_120ths: 180,
+                };
+                let modes = offered_modes(mode, count);
+                assert!(modes.len() <= MODES_MAX, "{w}x{h} on {count}");
+                assert_eq!(modes[0], offered_in_room(mode, count));
+                let (fw, fh) = (u64::from(modes[0].width), u64::from(modes[0].height));
+                for m in &modes[1..] {
+                    assert_eq!((m.refresh_mhz, m.scale_120ths), (143_912, 180));
+                    assert_eq!((m.width % 16, m.height % 2), (0, 0), "{m:?} of {w}x{h}");
+                    assert!(m.width < modes[0].width && m.height < modes[0].height);
+                    assert!(laid_out(m.width, m.height) <= scanout_room(count));
+                    // The first mode's height for the width, less under two rows.
+                    let exact = u64::from(m.width) * fh / fw;
+                    assert!(exact - u64::from(m.height) < 2, "{m:?} of {w}x{h}");
+                }
+            }
+        }
+    }
+
+    /// Sizes of odd pixels, a fixed screen's (`resolution=`), take the steps too, each smaller
+    /// mode on even pixels; and a portrait screen's modes are its own ratio, the floor turned
+    #[test]
+    fn odd_and_portrait_screens_offer_their_own_ratio() {
+        assert_eq!(sizes(1366, 768, 1), [(1366, 768), (1184, 664)]);
+        assert_eq!(sizes(1001, 777, 1), [(1001, 777), (864, 670)]);
+        assert_eq!(
+            sizes(1080, 1920, 1),
+            [
+                (1080, 1920),
+                (944, 1678),
+                (832, 1478),
+                (800, 1422),
+                (720, 1280)
+            ]
+        );
+        assert_eq!(
+            sizes(1440, 2560, 1),
+            [
+                (1440, 2560),
+                (1248, 2218),
+                (1120, 1990),
+                (1072, 1904),
+                (960, 1706),
+                (720, 1280)
+            ]
+        );
+    }
+
+    /// No smaller mode is below 800 x 600, the smallest a Mac takes for its desktop (960 x 600
+    /// is at it); a screen's own mode is offered whatever its size, and alone where no step
+    /// reaches the floor
+    #[test]
+    fn no_smaller_mode_is_below_the_floor() {
+        assert_eq!(
+            sizes(1280, 800, 1),
+            [(1280, 800), (1120, 700), (992, 620), (960, 600)]
+        );
+        assert_eq!(
+            sizes(1920, 1080, 1),
+            [
+                (1920, 1080),
+                (1680, 944),
+                (1504, 846),
+                (1440, 810),
+                (1280, 720)
+            ]
+        );
+        assert_eq!(sizes(1024, 768, 1), [(1024, 768), (896, 672), (800, 600)]);
+        assert_eq!(sizes(800, 600, 1), [(800, 600)]);
+        assert_eq!(sizes(640, 480, 1), [(640, 480)]);
+        assert_eq!(sizes(0, 0, 1), [(0, 0)]);
+    }
+
+    /// The first mode is sized to the display's room on a device of several, and the smaller
+    /// modes follow it; on a device of one a screen too large for the room is offered as it is,
+    /// and of its smaller modes only those whose scanout the room holds
+    #[test]
+    fn smaller_modes_keep_to_the_display_s_room() {
+        assert_eq!(sizes(7680, 4320, 4), sizes(3840, 2160, 4));
+        assert_eq!(
+            sizes(7680, 4320, 2),
+            [
+                (5440, 3060),
+                (4752, 2672),
+                (4256, 2394),
+                (4080, 2294),
+                (3616, 2034),
+                (2720, 1530),
+                (2032, 1142)
+            ]
+        );
+        // 7168 x 7168, 6416 x 6416 and 6144 x 6144 miss the room's 128 MiB.
+        assert_eq!(
+            sizes(8192, 8192, 1),
+            [(8192, 8192), (5456, 5456), (4096, 4096), (3072, 3072)]
+        );
     }
 
     /// A scanout's range runs from its first row's start to its last row's end

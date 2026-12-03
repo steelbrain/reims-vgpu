@@ -70,6 +70,13 @@ LICENSE                     the license, and LICENSES/ its texts (README.md, Lic
 
 - **`cargo xtask check`** runs the lints, rustfmt, clippy and every unit test. Run it once before a
   branch that changes code merges.
+- **`make check-ctl`** runs reims-ctl's checks, which `cargo xtask check` does not reach:
+  rustfmt, clippy, clippy for x86-64 Windows (`x86_64-pc-windows-gnullvm`) and the tests, in each
+  of reims-ctl's two workspaces, `crates/reims-ctl` and `crates/reims-restore` (with reims-apfs),
+  each by its own manifest, never through the library's workspace. The Windows clippy needs
+  MinGW's `x86_64-w64-mingw32-gcc` and `-ar` on the PATH (on a Mac, Homebrew's `mingw-w64`), for
+  the C ring's build script compiles; where they are missing, the target says so and fails. Run it
+  once before a branch that changes either workspace merges.
 - **Unit tests** sit beside the code. A test of the Vulkan platform runs on an rt device of the
   host's GPU ([testing.md](testing.md)).
 - **VM boots** are the only check of what a guest's frameworks choose and of QEMU's side of the C
@@ -121,6 +128,7 @@ Run from the repository root. `cargo xtask` is an alias for `cargo run --package
 cargo build --workspace
 cargo nextest run --workspace
 cargo xtask check          # the lints, rustfmt, clippy and every test; run it once before a merge
+make check-ctl             # reims-ctl's and reims-restore's checks, in their own workspaces
 cargo xtask dist           # target/dist-vulkan: the library, its header and reims-vgpu.pc,
                            # for a host that links it through pkg-config
 cargo xtask metallibs      # on a Mac: the Vulkan platform's metallibs and their record

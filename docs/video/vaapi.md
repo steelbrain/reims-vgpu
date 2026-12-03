@@ -365,7 +365,15 @@ few milliseconds (5.3 ms at the median on the Radeon 780M, Mesa 26.2.6,
 buffers for each stream. One import's runs are issued on it at a time.
 Each frame is then one run a strip, from the decode surface's rows into
 the strip, BT.709 on both sides as the staged run's, a wait for the runs'
-writes ("The driver's lock", below), and their syncs.
+writes ("The driver's lock", below), and their syncs. The runs are issued
+right behind the frame's decode, and the decode is waited for between
+their issue and their wait, for its error and its word that it is done
+(`runs_behind_the_decode`), which tells the caller the decode is done
+while the runs go on. That wait costs the Iris Xe 0.2 to 0.7 ms a decode,
+from its take to its signal, over issuing the runs with no wait on the
+decode: 5.70 and 5.06 ms against 4.99 and 4.85 ms in two 1080p60 plays
+each, the guest's frame counts and presents equal (**measured**
+2026-12-02, iHD 26.3.5, potluck job m3-max-78524).
 
 **What radeonsi takes**, measured with a probe on libva (not in this
 repository) on both AMD GPUs (Mesa 26.2.4, 2026-10-24), each import
@@ -550,7 +558,10 @@ answers for its device, `rt_platform::HostGpu`). The arm
   session; its 1080p H.264 session's 591 took 2.145 ms each, 30.980 ms at
   most),
   and its counts, as `a session ended after 300 decodes: landed 300 in the
-  surface's pages, by the hardware; 0 skipped, 0 failed`, followed by how
+  surface's pages, by the hardware; 0 skipped, 0 failed (0 of them a copy
+  into the caches not made)`, the failed counting apart those whose copy
+  into their output's device caches the platform did not make (no blit
+  encoder, or a staging copy it refused), followed by how
   many surfaces' memory its outputs lay in and the most of it live at once
   (`video_host`'s `Outputs`), and, where the CPU copied pictures, the
   copies' mean and longest time. A picture that
@@ -822,6 +833,47 @@ test passed on the Radeon 780M (radeonsi, Mesa 26.2.6) with every
 teardown made at once, so there a teardown is a release as any other and
 no context is kept.
 
+**The decoder cache.** The graphics device holds one on its display for
+as long as its VA-API video lives (`Display::cache_decoders`): while it
+does, the contexts kept when no context lives stay too, an idle epoch, for
+the next session of their shape, so that sessions one after another, as a
+guest's thumbnails and probes come, make no context, config or surfaces
+each. An epoch holds at most 16 contexts and at most 64 MiB of their
+charge (`src/vaapi/va/held.rs`, `idle_charge`): each context's pool's
+surfaces at their format's bits a pixel, and the context's own
+allocations at 34,905,201 bytes for 3840x2160 coded pixels, the growth of
+DXGI's local count measured above for each context kept with its surfaces
+and config destroyed, scaled by its coded pixels. The charge is an
+estimate of what the driver holds, not a bound of the GPU's memory. A
+teardown held has no charge, so an epoch that holds one is made as soon
+as no context lives. Past either bound, or once the last cache goes with
+no context living, the whole epoch is made at once in the order it was
+let go: making part of it would destroy a context while others are kept,
+which the rule above keeps whole. The cache drops before the device's
+display, so the configs and pools kept let go of the display with it, and
+no thread of its own keeps anything. A session that takes a context back
+counts it, and the cache's end logs the count.
+
+Each context is counted live before the driver is asked to make it, and
+the count is taken back where the driver fails (`src/vaapi/va/lifecycle.rs`).
+Two locks of the module's order it, taken in this order: the lifecycle
+gate, reentrant, held across each change to the count and the teardowns
+the change makes, and the accounting's mutex, held for the change alone. A
+context is counted under the lifecycle gate and the driver called with
+neither held, so no context is being made while an epoch, found with none
+living, is made; and the releases queued on the call thread before it are
+made before `Display::call` enters `vaCreateContext`. The teardowns made
+under the lifecycle gate are queued on the call thread or made inline,
+neither waiting for the display's gate (`Display::release`), and the
+configs and pools they drop ask their own teardowns under the same
+lifecycle gate on the same thread. The call thread may take the lifecycle
+gate inside the display's gate, where a late answer it holds is the last
+of a pool or a config; no holder of the lifecycle gate waits for the
+display's gate while that thread runs, and where no call thread could
+start no order takes the lifecycle gate inside the display's, so the two
+orders never meet. A teardown made inline holds the lifecycle gate, and a
+session that starts meanwhile waits for it.
+
 **What the gate costs** is the driver's lock's: a call that waits holds
 the gate as long as the driver held its lock for it, and every other call
 on the display waits for the gate meanwhile. So the crate makes such a
@@ -1044,7 +1096,7 @@ a slice, H.264's or HEVC's, `vaSyncSurface2` and `vaSyncSurface` answered
 `VA_STATUS_SUCCESS`, `vaQuerySurfaceStatus` `VASurfaceReady`, and
 `vaQuerySurfaceError` `VA_STATUS_ERROR_UNIMPLEMENTED`, on an RX 7900 XTX
 and a Radeon 780M (Mesa 26.2.4, libva 2.24.1), 2026-10-25 ([bugs.md](bugs.md),
-B41).
+D27).
 
 ### Crafted streams
 
@@ -1143,12 +1195,13 @@ said:
 - The range extensions' streams, for a caller that lands them
   (`HevcDecoder::lands_range_extensions`), decode on the driver's profile
   of the stream's chroma format and depth, into its surfaces
-  (`range_extensions_decoder`, as ffmpeg's VA-API decoder maps those
-  formats):
+  (`range_extensions_decoders`, as ffmpeg's VA-API decoder maps those
+  formats; at 4:2:0 and 8 or 10 bits, the first whose surfaces the driver
+  lists):
 
   | stream | profile | render targets | surfaces |
   |---|---|---|---|
-  | 4:2:0 at 8, 10, 12 bits | `HEVCMain12` | YUV420, YUV420_10, YUV420_12 | NV12, P010, P012 |
+  | 4:2:0 at 8, 10, 12 bits | `HEVCMain12` | YUV420, YUV420_10, YUV420_12 | NV12, P010, P012; P012 at 8 and 10 bits where NV12 or P010 is not listed |
   | 4:2:2 at 8, 10 bits | `HEVCMain422_10` | YUV422, YUV422_10 | YUY2, Y210 |
   | 4:2:2 at 12 bits | `HEVCMain422_12` | YUV422_12 | Y212 |
   | 4:4:4 at 8, 10, 12 bits | `HEVCMain444`, `HEVCMain444_10`, `HEVCMain444_12` | YUV444, YUV444_10, YUV444_12 | XYUV, Y410, Y412 |
@@ -1161,8 +1214,18 @@ said:
   four 16-bit words a pixel, Cb, Y, Cr and alpha, and XYUV four bytes a
   pixel, Cr, Cb, Y and a byte unused, in memory order, as DRM's `XYUV8888`
   and ffmpeg's VUYX. What iHD 26.3.5 on the Iris Xe lists (`vaapi-probe`,
-  2026-11-27): `HEVCMain12` with P012 and P016 surfaces, so its 4:2:0
-  streams at 8 and 10 bits have no surface of theirs and are refused;
+  2026-11-27): `HEVCMain12` with P012 and P016 surfaces, of YUV420,
+  YUV420_10 and YUV420_12 render targets, and a picture's decode into NV12
+  fails (`vaEndPicture`'s invalid parameter, potluck job m3-max-78771). So
+  its 4:2:0 streams at 8 and 10 bits decode into P012, the stream's samples
+  at the top of each 16 bits (**measured**: the conformance suite's Main
+  Intra streams at 640x360 and at 1366x766 in 16x16 CTBs and its Main 10
+  Intra stream at 1280x720, frame for frame as ffmpeg's NV12 and P010, or as
+  x265's reconstruction for the 1366x766 one, which ffmpeg's decode differs
+  from, potluck job m3-max-79060). A frame answers the stream's
+  `bit_depth`; `copy_into` narrows an 8-bit one into NV12 planes, each
+  sample's top byte (`Frame::copy_converts`), and copies a 10-bit one into
+  P010 planes as it lies;
   `HEVCMain422_10` with YUY2 and Y210; `HEVCMain422_12` with Y212, Y216 and
   P012; `HEVCMain444` with AYUV and XYUV (XYUV is the one without alpha);
   `HEVCMain444_10` with Y410; and `HEVCMain444_12` with Y412, Y212, Y416
@@ -1321,8 +1384,14 @@ them. The map's prediction probabilities go as 255 where its update is not tempo
   Y410, Y412 or Y416 surfaces, a 4:2:2 frame's `vaEndPicture` fails. It decodes 12-bit 4:2:0
   into P012 and P016 alike, and 4:4:4 at 12 bits into Y412 and Y416 alike (**measured**, potluck
   job m3-max-77586, 2026-11-27; the table is `src/vaapi/va/vp9.rs`'s module doc).
-- A context is made for each run of frames of one format and size; a frame's references stay
-  the surfaces of the frames its slots hold, of whichever context.
+- One context and pool take a stream's frames of one format at every size up to the largest so
+  far, each frame decoded at its own size into a surface of the pool; a frame larger on a side
+  makes a new context, as large as both on each side, and its references stay the surfaces of
+  the frames its slots hold, of the context before. With a context for each size, radeonsi
+  decoded the first frame after a change of size and the frames after it wrongly, with no
+  error, as ffmpeg's own VA-API decode does, frame for frame (**measured**, the resizing stream
+  below on a Radeon 780M, Mesa 26.2.6, potluck jobs m3-max-79740 and m3-max-79744,
+  2026-12-02).
 - Refused with `Error::Vp9Bitstream(vp9::Error::Unsupported(..))`, before anything reaches the
   driver: 4:4:0, VP9's RGB colour space (a frame's `color_space` 7, or `vpcC`'s matrix
   coefficients 0 in profile 1 or 3), a chroma format the profile does not code (4:2:0 in
@@ -1341,11 +1410,15 @@ and the Iris Xe's iHD (potluck job m3-max-77387), 2026-11-27. Its seven streams 
 formats (352x288, 20 frames, two superframes each: profile 2 at 12 bits, profile 1 at 4:2:2 and
 4:4:4, profile 3 at 4:2:2 and 4:4:4 at 10 and 12 bits) decode the same way where the driver
 lists their decoder and surfaces: on the Iris Xe the 12-bit 4:2:0 one and the three 4:4:4 ones,
-and on the RX 7900 XTX none (potluck jobs m3-max-77605 and m3-max-77604, 2026-11-27).
+and on the RX 7900 XTX none (potluck jobs m3-max-77605 and m3-max-77604, 2026-11-27). Its
+stream whose inter frames change size (352x288, 30 frames of one pass, made 176x144, 264x216,
+352x288 and 320x240 between inter frames) decodes the same way, every frame at its own size, on
+radeonsi (a Radeon 780M, potluck job m3-max-79777) and iHD (the Iris Xe, m3-max-79848), 2026-12-02.
 
 ## The encoders
 
-H.264 (Constrained Baseline, Main, High) and HEVC (Main, Main 10) on
+H.264 (Constrained Baseline, Main, High) and HEVC (Main, Main 10, and
+Main 4:2:2 10 where the driver lists it, as iHD does) on
 `VAEntrypointEncSlice`, with the parameter sets and slice headers ours,
 handed to the driver as packed headers. The driver writes the slice data,
 and on radeonsi the parameter sets as well (below).
@@ -1388,6 +1461,10 @@ answers are the same on both nodes, and for every profile but where shown.
 | HEVC features | | 0x10541050: AMP, SAO, strong intra smoothing, constrained intra, transform skip, cu_qp_delta, deblocking disable supported; none required |
 | HEVC block sizes | | 0xcf: CTB 64, min CB 8, TB 4 to 32, transform depth 0 |
 
+On the Iris Xe (iHD 26.3.5, potluck job m3-max-78571), HEVC Main 4:2:2 10
+(`VAProfileHEVCMain422_10`) encodes on `EncSlice` alone, YUV422_10 among its
+RT formats, and its surfaces are YUY2 and Y210, packed, of one plane each.
+
 ### Packed headers: radeonsi writes its own
 
 The parameter sets that come out are not the ones packed. Measured
@@ -1413,7 +1490,8 @@ picture: the first sample carries the record it belongs with, and
 ### Shape
 
 - **Frames go in display order**, NV12 or P010 in host memory, with any
-  stride. Samples come out in decode order: length-prefixed NAL units with
+  stride. A Main 4:2:2 10 frame is never uploaded: its input is a Y210
+  import alone (below). Samples come out in decode order: length-prefixed NAL units with
   4-byte lengths, no parameter sets and no AUD, with PTS, DTS, duration,
   picture type, sync and dependency flags. The first sample after the
   parameter sets change carries the new record.
@@ -1437,12 +1515,26 @@ picture: the first sample carries the record it belongs with, and
   buffer of one second at the peak. The bitrate, the frame rate and the
   key-frame interval change mid-stream from the next picture; the mode
   does not.
+- **The quality level**, 1 the best of the range `VAConfigAttribEncQualityRange`
+  lists, is rendered alone, first, where a picture sends its misc
+  buffers (IDR pictures and a rate control change). Where the driver
+  refuses it, the nearest level it takes is rendered in its place, the
+  better quality first at a tie, before the picture's other buffers, and
+  the session keeps the level taken (`src/vaapi/va/encoder/accelerator.rs`'s
+  docs, "The quality level"). iHD 26.3.5's HEVC encoder takes 1, 4 and 7
+  alone and, sent the level with the picture's other buffers, answers
+  success for a level it refused and codes at it (bugs.md, U37): so there
+  2 codes at 1, 3 and 5 at 4, and 6 at 7. radeonsi takes every level of
+  its range (a Radeon 780M took level 2, m3-max-79256). reims-vgpu counts a
+  session whose level the driver refused as
+  `video-encode-quality-level-adjusted`, and logs it once a session; the
+  guest's stream is coded as it asked in every other way.
 - **Small and odd sizes.** Below the driver's minimum (128x128, HEVC
   130x128) the picture is padded up to it. Every size is padded to the
   coded size (16 for H.264, the minimum CB for HEVC) by repeating the last
   column and row, and the SPS crops back to the picture (frame cropping, or
   the conformance window). Odd widths and heights are refused, since 4:2:0
-  cannot crop by one.
+  cannot crop by one; 4:2:2's are refused alike.
 - **Upload.** The first frame tries `vaDeriveImage`, then falls back to
   `vaPutImage` through an image. radeonsi derives NV12 and P010 encode
   surfaces on both nodes. On 1080p H.264 CQP, Derive ran 231.5 fps on Navi
@@ -1454,6 +1546,11 @@ picture: the first sample carries the record it belongs with, and
   a frame that device wrote, margin included, and `encode_target` codes
   it without reading the frame's planes. An import of another shape is
   refused, and a stalled frame's import is kept until its session ends.
+  Main 4:2:2 10's input is one plane of Y210 (`TargetFormat::Y210`), each
+  pixel a 32-bit word of its luma sample and its pair's Cb or Cr, 16 bits
+  each with the 10 at the top, since iHD lists no 4:2:2 input of two
+  planes; the SPS says `chroma_format_idc` 2, and the conformance window
+  crops rows one by one.
   The input is laid out as `input_layout` says: as the driver lays out its
   own inputs where it lays them out in Intel's Y tiles, and linear
   otherwise, at rows of the coded row's bytes rounded up to 256, the
@@ -1466,7 +1563,12 @@ picture: the first sample carries the record it belongs with, and
   same bytes (HEVC Main at 640x360 and 1080p differs from one upload to
   the next). radeonsi's own inputs are in AMD's 64 KiB swizzle, and a
   linear import codes as the upload does there. The measurements are in
-  `src/vaapi/va/encoder.rs`'s docs, "Imported inputs".
+  `src/vaapi/va/encoder.rs`'s docs, "Imported inputs". The import's
+  dma-buf is declared at the layout's bytes, not at a larger allocation:
+  iHD read a Y210 import declared at its 393216-byte block, for a
+  360448-byte layout, at 8 bytes a pixel and coded it at 9.4 dB luma, and
+  coded the same input at 59.3 dB declared at 360448 (reims-vgpu's
+  `graphics/vaapi/fill.rs` docs).
 
 ### API
 

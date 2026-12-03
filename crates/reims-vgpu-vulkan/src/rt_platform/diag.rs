@@ -142,7 +142,9 @@
 //!
 //! **Refused pipelines' AIR**, a diagnostic switch that is off by default: where
 //! `REIMS_VGPU_REFUSED_AIR_DIR` ([`REFUSED_AIR_VAR`]) names a directory, each pipeline state the
-//! translator refused (`Error::Translation`) has the metallib of each of its stages' functions
+//! translator refused (`Error::Translation`), and each rt refused as reading what a draw or a
+//! dispatch does not supply yet (`Gap::RenderPipeline`, `Gap::KernelInput`, whose cause only the
+//! functions tell), has the metallib of each of its stages' functions
 //! written into `air-<pid>` there, once per library, as `<its SHA-256's first 16 hex
 //! digits>.metallib`, and a line in `refused.txt` there naming the creator, each function (its
 //! library's file, its index and name) and the refusal, once per creator and functions
@@ -1054,24 +1056,27 @@ pub fn refusal(error: &rt::Error) {
 }
 
 /// The kind [`refusal`] counts rt's `error` under: a gap's kind, a kernel's past the stage bound
-/// that no helper has compiled `StageUnfilled`, a draw's `Draw-<kind>`, a linear plane pass's
-/// `LinearPlanePass-<kind>`, an indirect command buffer's `IndirectCommandBuffers-<kind>`, a
-/// kernel's stage input's `StageIn-<kind>` (its form: a stage-in region read from a buffer, a
-/// dynamic stride, or an indexed step's rate), a refusal of Metal's `Refused-<variant>`, a limit
-/// `Limit-<variant>`, and the translator's `Translation-<feature>`, the variant of the feature it
-/// refused, or of its error where it refused no feature (`Translation-InvalidInput`); `None` for
-/// any other error. Each is a variant's name alone, no name of the guest's.
+/// that no helper has compiled `StageUnfilled`, a draw's `Draw-<kind>`, an indirect command
+/// buffer's `IndirectCommandBuffers-<kind>`, a kernel's stage input's `StageIn-<kind>` (its form:
+/// a stage-in region read from a buffer, a dynamic stride, or an indexed step's rate), a refusal
+/// of Metal's `Refused-<variant>`, a limit `Limit-<variant>`, and the translator's
+/// `Translation-<feature>`, the variant of the feature it refused, or of its error where it
+/// refused no feature (`Translation-InvalidInput`); `None` for any other error. Each is a
+/// variant's name alone, no name of the guest's.
 pub fn refusal_name(error: &rt::Error) -> Option<String> {
     use metal2vulkan::error::Error as Translator;
     Some(match error {
         rt::Error::Unsupported(rt::Gap::Draw { kind }) => format!("Draw-{kind:?}"),
-        rt::Error::Unsupported(rt::Gap::LinearPlanePass { kind }) => {
-            format!("LinearPlanePass-{kind:?}")
-        }
         rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers { kind }) => {
             format!("IndirectCommandBuffers-{kind:?}")
         }
         rt::Error::Unsupported(rt::Gap::StageIn { kind }) => format!("StageIn-{kind:?}"),
+        rt::Error::Unsupported(rt::Gap::RenderPipeline {
+            kind: rt::RenderPipelineKind::DrawInput { cause },
+        }) => format!(
+            "RenderPipeline-DrawInput-{}",
+            variant(&format!("{cause:?}"))
+        ),
         rt::Error::Unsupported(gap) => variant(&format!("{gap:?}")).to_owned(),
         rt::Error::StageUnfilled(_) => "StageUnfilled".to_owned(),
         rt::Error::Refused(r) => format!("Refused-{}", variant(&format!("{r:?}"))),
@@ -1079,9 +1084,13 @@ pub fn refusal_name(error: &rt::Error) -> Option<String> {
         rt::Error::Translation {
             error: Translator::Unsupported(u),
             ..
-        } => {
-            format!("Translation-{}", variant(&format!("{:?}", u.feature)))
-        }
+        } => match u.cause {
+            Some(cause) => format!(
+                "Translation-{}-{cause}",
+                variant(&format!("{:?}", u.feature))
+            ),
+            None => format!("Translation-{}", variant(&format!("{:?}", u.feature))),
+        },
         rt::Error::Translation { error: t, .. } => {
             format!("Translation-{}", variant(&format!("{t:?}")))
         }
@@ -1119,14 +1128,12 @@ pub(super) struct KeyFunction {
 }
 
 impl KeyFunction {
-    /// The function `f` in the role `role`.
-    pub(super) fn of(role: &'static str, f: &metal2vulkan::library::Function) -> KeyFunction {
-        let mut library = [0; 8];
-        library.copy_from_slice(&f.library().content_hash()[..8]);
+    /// The function named `f` in the role `role`.
+    pub(super) fn of(role: &'static str, f: &FunctionName) -> KeyFunction {
         KeyFunction {
             role,
-            library,
-            index: f.index(),
+            library: f.library,
+            index: f.index,
         }
     }
 }
@@ -1786,24 +1793,36 @@ fn refused_air_dir() -> Option<&'static Path> {
     dir.as_deref()
 }
 
-/// The translator refused the compute state of `d` by the creator `sel` with `error`: where
-/// [`REFUSED_AIR_VAR`] names a directory, keeps its kernel's AIR and the state's record there
-/// (the module's docs).
+/// rt refused the compute state of `d` by the creator `sel` with `error`: where
+/// [`REFUSED_AIR_VAR`] names a directory and [`air_kept_of`] the refusal, keeps its kernel's AIR
+/// and the state's record there (the module's docs).
 pub fn keep_refused_compute(sel: &str, error: &rt::Error, d: &rt::ComputePipelineDescriptor) {
     keep_refused_air(sel, error, &[("kernel", Some(&d.kernel))], || {
         compute_fields(d)
     });
 }
 
-/// The translator refused the render state of `d` by the creator `sel` with `error`: where
-/// [`REFUSED_AIR_VAR`] names a directory, keeps its functions' AIR and the state's record there
-/// (the module's docs).
+/// rt refused the render state of `d` by the creator `sel` with `error`: where
+/// [`REFUSED_AIR_VAR`] names a directory and [`air_kept_of`] the refusal, keeps its functions'
+/// AIR and the state's record there (the module's docs).
 pub fn keep_refused_render(sel: &str, error: &rt::Error, d: &rt::RenderPipelineDescriptor) {
     let stages = [
         ("vertex", Some(&d.vertex)),
         ("fragment", d.fragment.as_ref()),
     ];
     keep_refused_air(sel, error, &stages, || render_fields(d));
+}
+
+/// Whether a state refused with `error` has its AIR and record kept (the module's docs): the
+/// translator's refusal (`Error::Translation`), and rt's of a state whose functions read what a
+/// draw or a dispatch does not supply yet (`Gap::RenderPipeline`, `Gap::KernelInput`), which only
+/// the functions' AIR tells apart.
+fn air_kept_of(error: &rt::Error) -> bool {
+    matches!(
+        error,
+        rt::Error::Translation { .. }
+            | rt::Error::Unsupported(rt::Gap::RenderPipeline { .. } | rt::Gap::KernelInput { .. })
+    )
 }
 
 /// [`keep_refused_compute`] and [`keep_refused_render`]: the state's stages by their role, and
@@ -1815,9 +1834,9 @@ fn keep_refused_air(
     stages: &[(&str, Option<&rt::StageSource>)],
     fields: impl FnOnce() -> Vec<String>,
 ) {
-    let rt::Error::Translation { .. } = error else {
+    if !air_kept_of(error) {
         return;
-    };
+    }
     let Some(dir) = refused_air_dir() else {
         return;
     };
@@ -1859,13 +1878,23 @@ fn keep_air_in(
     let mut kept = KEPT_AIR.lock();
     let mut named = Vec::new();
     for f in functions {
-        let file = air_file(f.library());
+        let library = f.library();
+        let file = match &library {
+            Some(library) => air_file(library),
+            None => module_file(f),
+        };
         if !kept.libraries.contains(&file) {
             std::fs::create_dir_all(dir)?;
-            std::fs::write(dir.join(&file), f.library().bytes())?;
-            kept.libraries.insert(file);
+            match &library {
+                Some(library) => std::fs::write(dir.join(&file), library.bytes())?,
+                None => std::fs::write(dir.join(&file), f.bitcode())?,
+            }
+            kept.libraries.insert(file.clone());
         }
-        named.push(function_name(f));
+        match library {
+            Some(_) => named.push(function_name(f)),
+            None => named.push(format!("{} (its module alone: {file})", function_name(f))),
+        }
     }
     let key = format!("{sel}; {}", named.join(", "));
     if !kept.refusals.contains(&key) {
@@ -1906,11 +1935,58 @@ fn hash_file(hash: &[u8]) -> String {
     format!("{hash}.metallib")
 }
 
-/// `f` as the lines name it: its library's file, its index and its name. The first line of each
-/// kind of the refusals a site names functions at names them so too
-/// (`super::unbuilt::naming_functions`), for the user's log.
+/// The file a function's own module is kept in once its library is gone: its AIR hash's first 16
+/// hex digits, then `.bc`.
+fn module_file(f: &metal2vulkan::library::Function) -> String {
+    let hash: String = f.info().air_hash[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{hash}.bc")
+}
+
+/// `f` as the lines name it ([`FunctionName`]): its library's file, its index and its name.
 pub(super) fn function_name(f: &metal2vulkan::library::Function) -> String {
-    format!("{} #{} {}", air_file(f.library()), f.index(), f.info().name)
+    FunctionName::of(f).to_string()
+}
+
+/// A function as the lines name it: its library's file, `<its SHA-256's first 16 hex
+/// digits>.metallib`, its index in the library and its name there, which the kept AIR's records
+/// name it by ([`function_name`]), as do the first line of each kind of the refusals a site names
+/// functions at (`super::unbuilt::naming_functions`), for the user's log, and, but for the name,
+/// the refusal keys ([`KeyFunction`]). What a pipeline state keeps of its functions to name them
+/// on rt's refusals of its draws and dispatches: these values alone, not the function, which
+/// holds its whole library (every function's bytes), so a library the guest released is not kept
+/// by its states. A clone shares the name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionName {
+    /// The first 8 bytes of its library's SHA-256.
+    library: [u8; 8],
+    /// Its index in the library.
+    index: u32,
+    /// Its name in the library, not a specialized name it was made under.
+    name: Arc<str>,
+}
+
+impl FunctionName {
+    /// The name of `f`.
+    pub fn of(f: &metal2vulkan::library::Function) -> FunctionName {
+        let mut library = [0; 8];
+        library.copy_from_slice(&f.library_content_hash()[..8]);
+        FunctionName {
+            library,
+            index: f.index(),
+            name: f.info().name.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for FunctionName {
+    /// `<library's file> #<index> <name>`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let file = hash_file(&self.library);
+        write!(f, "{file} #{} {}", self.index, self.name)
+    }
 }
 
 /// The record's lines of the stage `role` of `f`: its function, the constants it was made with,
@@ -2981,11 +3057,10 @@ mod tests {
         assert!(line.contains(shown), "{line}");
     }
 
-    /// A gap is counted by its kind, a draw's by its draw kind, a linear plane pass's by its
-    /// shape, an indirect command buffer's by its kind and a stage input's by its form, each form
-    /// apart, a refusal of Metal's and a limit by their variant, and the translator's by the
-    /// feature it refused, else its error's variant, with no name of the guest's; another error is
-    /// not.
+    /// A gap is counted by its kind, a draw's by its draw kind, an indirect command buffer's by
+    /// its kind and a stage input's by its form, each form apart, a refusal of Metal's and a limit
+    /// by their variant, and the translator's by the feature it refused, else its error's variant,
+    /// with no name of the guest's; another error is not.
     #[test]
     fn refusals_count_by_kind() {
         use metal2vulkan::error::{
@@ -2995,9 +3070,6 @@ mod tests {
             kind: rt::DrawKind::AttachmentRead,
         }));
         refusal(&rt::Error::Unsupported(rt::Gap::CubicSampler));
-        refusal(&rt::Error::Unsupported(rt::Gap::LinearPlanePass {
-            kind: rt::LinearPlanePassKind::DepthStencil,
-        }));
         refusal(&rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
             kind: rt::IndirectCommandsKind::Tokens,
         }));
@@ -3044,10 +3116,6 @@ mod tests {
         let gaps = GAPS.lock();
         assert!(gaps.get("Draw-AttachmentRead").is_some_and(|&n| n >= 1));
         assert!(gaps.get("CubicSampler").is_some_and(|&n| n >= 1));
-        assert!(
-            gaps.get("LinearPlanePass-DepthStencil")
-                .is_some_and(|&n| n >= 1)
-        );
         assert!(
             gaps.get("IndirectCommandBuffers-Tokens")
                 .is_some_and(|&n| n >= 1)
@@ -3104,10 +3172,11 @@ mod tests {
         let key = |error: &rt::Error, functions| {
             RefusalKey::of(refusal_name(error).expect("a name"), error, functions)
         };
-        let kernel = vec![KeyFunction::of("kernel", &f0)];
+        let (n0, n1) = (FunctionName::of(&f0), FunctionName::of(&f1));
+        let kernel = vec![KeyFunction::of("kernel", &n0)];
         let draw = vec![
-            KeyFunction::of("vertex", &f0),
-            KeyFunction::of("fragment", &f1),
+            KeyFunction::of("vertex", &n0),
+            KeyFunction::of("fragment", &n1),
         ];
         let mut keys = RefusalKeys::new();
         for _ in 0..3 {
@@ -3210,7 +3279,7 @@ mod tests {
     fn refusals_are_keyed_by_the_functions_their_site_names() {
         assert_eq!(RefusalKeys::new().line(KEYS_SHOWN), None);
         let library = rt::Library::from_metallib(crate::gpu::shaders::METALLIB).expect("shaders");
-        let f = library.function_at(0).expect("a function");
+        let f = FunctionName::of(&library.function_at(0).expect("a function"));
         let error = rt::Error::Unsupported(rt::Gap::PartialThreadgroups {
             threads_per_grid: [7, 9, 11],
             threads_per_threadgroup: [3, 5, 1],
@@ -3230,6 +3299,30 @@ mod tests {
         refusal(&rt::Error::Quiesced);
         let keys = KEYS.lock();
         assert!(!keys.counts.keys().any(|k| k.kind.contains("Quiesced")));
+    }
+
+    /// A function's name ([`FunctionName`]) names it as the lines named the function, byte for
+    /// byte, and still does once the function and its library are gone: `<its library's SHA-256's
+    /// first 16 hex digits>.metallib #<its index> <its name>`, as the kept AIR's records name it
+    /// ([`function_name`]); a refusal's key of it holds its role, the hash's first 8 bytes and its
+    /// index.
+    #[test]
+    fn a_function_s_name_names_it_as_the_function_did() {
+        let library = rt::Library::from_metallib(crate::gpu::shaders::METALLIB).expect("shaders");
+        let f = library.function_at(1).expect("a second function");
+        let hash: [u8; 8] = (library.content_hash()[..8]).try_into().expect("8 bytes");
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        let said = format!("{hex}.metallib #1 {}", f.info().name);
+        assert_eq!(function_name(&f), said);
+        let name = FunctionName::of(&f);
+        drop((f, library));
+        assert_eq!(name.to_string(), said);
+        let key = KeyFunction {
+            role: "vertex",
+            library: hash,
+            index: 1,
+        };
+        assert_eq!(KeyFunction::of("vertex", &name), key);
     }
 
     /// A draw rt refused as reading a colour attachment through its texture is counted by each
@@ -3416,6 +3509,28 @@ mod tests {
              lines 1 (10.0 ms, longest 10.0 ms), of an unfinished main pipeline 2 (30.0 ms, \
              longest 20.0 ms); made ahead 13 (1052.3 ms)"
         );
+    }
+
+    /// The AIR and record kept are those of the translator's refusals and of rt's of a state whose
+    /// functions read what a draw or a dispatch does not supply yet; none of another refusal.
+    #[test]
+    fn the_air_kept_is_of_translations_and_unsupplied_draw_and_dispatch_inputs() {
+        use metal2vulkan::error::{Error as Translator, Feature, Unsupported};
+        let translation = rt::Error::Translation {
+            error: Translator::Unsupported(Unsupported::not_implemented(Feature::Imageblocks)),
+            functions: Box::default(),
+        };
+        let draw = rt::Error::Unsupported(rt::Gap::RenderPipeline {
+            kind: rt::RenderPipelineKind::DrawInput {
+                cause: rt::DrawInputCause::Slot,
+            },
+        });
+        let dispatch = rt::Error::Unsupported(rt::Gap::KernelInput {
+            kind: rt::KernelInputKind::Slot,
+        });
+        let other = rt::Error::Refused(rt::Refusal::TextureBufferNotOverBuffer);
+        let kept = [&translation, &draw, &dispatch, &other].map(air_kept_of);
+        assert_eq!(kept, [true, true, true, false]);
     }
 
     /// A refused pipeline's functions' library is written once into the directory, as its hash

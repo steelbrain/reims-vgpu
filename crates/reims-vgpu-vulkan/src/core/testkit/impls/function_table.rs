@@ -3,7 +3,14 @@
 //! A table holds its entries, each the identity of the handle set there or none; a compute
 //! pipeline state's `functionHandleWithFunction:` and `newVisibleFunctionTableWithDescriptor:`
 //! (`impls/resource.rs`) make them. `setFunctions:withRange:` is logged and scripted, then writes
-//! the entries in the table's range.
+//! the entries in the range. A range past the table, or of another length than the list, it
+//! refuses and sets none of them, as the trait's doc says and the Vulkan platform does. Only the
+//! entries set to a handle are kept: a table may hold as many entries as the Vulkan platform takes
+//! (`rt_refuses_function_table`), over 500 million, which a fuzzed create asks for, and one kept
+//! whole held 16 bytes of the test's memory for each (8.3 GB for one of 517 million in the
+//! decoder's message fuzz).
+
+use std::collections::BTreeMap;
 
 use super::super::calllog::Arg;
 use super::super::objects::{Fk, ResourceCommon, kind};
@@ -19,8 +26,10 @@ use crate::core::testkit::script::Policy;
 pub struct FunctionTableModel {
     /// Common resource state (its `gpuResourceID`).
     pub common: ResourceCommon,
-    /// Its entries, `functionCount` of them: the handle each calls, or none.
-    pub entries: Vec<Option<ObjId>>,
+    /// Its entries' count, `functionCount`.
+    pub count: u64,
+    /// The handle each entry set to one calls, by the entry's index; the rest call none.
+    pub set: BTreeMap<u64, ObjId>,
 }
 
 impl VisibleFunctionTable<FakePlatform> for Fk<kind::VisibleFunctionTable> {
@@ -30,10 +39,7 @@ impl VisibleFunctionTable<FakePlatform> for Fk<kind::VisibleFunctionTable> {
 
     /// Metal's on an Apple M3 Max: 256 bytes and 8 per entry.
     fn allocated_size(&self) -> u64 {
-        self.with_model(|m: &FunctionTableModel| {
-            let entries = u64::try_from(m.entries.len()).unwrap_or(u64::MAX);
-            entries.saturating_mul(8).saturating_add(256)
-        })
+        self.with_model(|m: &FunctionTableModel| m.count.saturating_mul(8).saturating_add(256))
     }
 
     /// `Shared`, tracked: Metal's 512 on an Apple M3 Max.
@@ -52,13 +58,19 @@ impl VisibleFunctionTable<FakePlatform> for Fk<kind::VisibleFunctionTable> {
             vec![Arg::objs(functions), Arg::val(&range)],
         )?;
         self.with_model_mut(|m: &mut FunctionTableModel| {
-            for (function, at) in functions.iter().zip(range.location..) {
-                let entry = usize::try_from(at)
-                    .ok()
-                    .and_then(|at| m.entries.get_mut(at));
-                if let Some(entry) = entry {
-                    *entry = function.map(Handle::id);
-                }
+            // A range past the table, or of another length than the list: refused, none set.
+            let end = (range.location.checked_add(range.length)).filter(|&end| end <= m.count);
+            let Some(end) = end else {
+                return;
+            };
+            if u64::try_from(functions.len()).ok() != Some(range.length) {
+                return;
+            }
+            for (function, at) in functions.iter().zip(range.location..end) {
+                match function {
+                    Some(function) => m.set.insert(at, function.id()),
+                    None => m.set.remove(&at),
+                };
             }
         });
         Ok(())
@@ -68,6 +80,8 @@ impl VisibleFunctionTable<FakePlatform> for Fk<kind::VisibleFunctionTable> {
 impl Fk<kind::VisibleFunctionTable> {
     /// The table's entries: the identity of the handle each calls, or none.
     pub fn entries(&self) -> Vec<Option<ObjId>> {
-        self.with_model(|m: &FunctionTableModel| m.entries.clone())
+        self.with_model(|m: &FunctionTableModel| {
+            (0..m.count).map(|at| m.set.get(&at).copied()).collect()
+        })
     }
 }

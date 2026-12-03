@@ -39,6 +39,15 @@ int main()
 	check(!rgfxSubmitAdmitted(RGFX_CMD_SHARED_EVENT_IMPORT), "SHARED_EVENT_IMPORT is the kext's");
 	check(!rgfxSubmitAdmitted(RGFX_CMD_SHARED_EVENT_UNNAME), "SHARED_EVENT_UNNAME is the kext's");
 	check(rgfxSubmitAdmitted(RGFX_CMD_SHARED_EVENT_SET_VALUE), "a shared event's set is a process's");
+	// So are a shared texture's, built from a token the caller holds; its create is a process's.
+	check(!rgfxSubmitAdmitted(RGFX_CMD_SHARED_TEXTURE_NAME), "SHARED_TEXTURE_NAME is the kext's");
+	check(!rgfxSubmitAdmitted(RGFX_CMD_SHARED_TEXTURE_IMPORT),
+	      "SHARED_TEXTURE_IMPORT is the kext's");
+	check(!rgfxSubmitAdmitted(RGFX_CMD_SHARED_TEXTURE_UNNAME),
+	      "SHARED_TEXTURE_UNNAME is the kext's");
+	check(rgfxSubmitAdmitted(RGFX_CMD_SHARED_TEXTURE_CREATE) &&
+	          rgfxSubmitMakes(RGFX_CMD_SHARED_TEXTURE_CREATE),
+	      "a shared texture's create is a process's, and makes its texture");
 
 	// The accepted range: every type strictly between QUEUE_CREATE and CONTEXT_CLOSE.
 	check(rgfxSubmitAdmitted(RGFX_CMD_OBJECT_DESTROY), "OBJECT_DESTROY is accepted");
@@ -111,7 +120,7 @@ int main()
 	    RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_MANAGED_BUFFER_CREATE,
 	    RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_RATE_MAP_CREATE,
 	    RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE,
-	    RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_HEAP_OVER_POOL,
+	    RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_SHARED_TEXTURE_CREATE,
 	};
 	const uint32_t makesNone[] = {
 	    RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_BUFFER_DID_MODIFY_RANGE, RGFX_CMD_TEXTURE_REPLACE_REGION,

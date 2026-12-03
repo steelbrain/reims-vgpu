@@ -18,8 +18,8 @@
 //!   docs); the visibility result buffer, held as Metal's descriptor retains it; and the
 //!   `visibilityResultType`. rt's command buffer keeps that buffer until it retires, and rt's pass
 //!   writes the result of each `Boolean` or `Counting` mode its encoder sets at the mode's offset,
-//!   every other byte staying as it was; in a pass of `Accumulate` such a mode is rt's gap at the
-//!   encoder (`super::render`). A render encoder's creation turns them into rt's descriptor
+//!   every other byte staying as it was, in a pass of `Accumulate` as in one of `Reset`
+//!   (`super::render`). A render encoder's creation turns them into rt's descriptor
 //!   ([`PassFields::rt_pass`]): an action, resolve filter or visibility result type Metal has none
 //!   of, or a level, slice or resolve plane past 32 bits, is Metal's refusal there, as Metal
 //!   asserts at the encoder's creation; a width or height past 32 bits renders the attachments'

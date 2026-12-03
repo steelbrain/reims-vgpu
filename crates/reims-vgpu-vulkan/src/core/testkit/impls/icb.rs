@@ -1,10 +1,13 @@
 //! Fake: the `platform/icb.rs` traits over the fake models (architecture 13.2).
 //!
-//! An ICB's commands are per-index child objects, made at their first `…CommandAtIndex:`. Each
-//! logs its encoded commands, which are ordered, and records what they set in its
+//! An ICB's make is nil where the Vulkan platform refuses it ([`the_platform_refuses`]), and so
+//! are the CPU's encodes of its commands, while its reset of a range resets nothing, as the
+//! platform answers them (`rt-unbuilt-icb`), each unless the script answers a value for it. Its
+//! commands are per-index child objects, made at their first `…CommandAtIndex:` the script
+//! answers. Each logs its encoded commands, which are ordered, and records what they set in its
 //! [`IcbCommandModel`], which the free read-back getters answer from.
 
-use crate::core::testkit::script::Policy;
+use crate::core::testkit::script::{Policy, Step};
 use std::collections::BTreeMap;
 
 use super::super::calllog::Arg;
@@ -13,7 +16,48 @@ use super::super::platform::FakePlatform;
 use crate::core::platform::Platform;
 use crate::core::platform::icb::*;
 use crate::core::platform::types::{MtlRegion, MtlSize};
+use crate::core::platform::values::IcbDesc;
 use crate::core::raise::RaiseResult;
+
+/// `MTLIndirectCommandTypeDrawIndexed`: indexed draws, the command type of [`made_desc`].
+pub const DRAW_INDEXED: u64 = 2;
+
+/// The command types the Vulkan platform's indirect command buffers hold, each alone:
+/// `MTLIndirectCommandTypeDraw`, `DrawIndexed`, `DrawPatches` and `DrawIndexedPatches`.
+const DRAW_KINDS: [u64; 4] = [1, DRAW_INDEXED, 4, 8];
+
+/// The most vertex, and the most fragment, buffers a command of the Vulkan platform's binds.
+const MOST_BINDS: u64 = 31;
+
+/// Whether the Vulkan platform refuses an indirect command buffer of `desc` and `max_count`
+/// commands, its make answering nil (`rt_platform/icb.rs`): one of a resource index, of command
+/// types other than one draw kind alone (plain, indexed, patch or indexed patch draws), of
+/// commands that set their own pipeline state or draw with the encoder's buffers, of more than 31
+/// vertex or fragment buffers, or of no commands. The fake answers as a device whose executions
+/// run the tessellation stages, which makes the patch kinds; the device's bound on the count is
+/// not modelled.
+pub fn the_platform_refuses(desc: &IcbDesc, max_count: u64) -> bool {
+    desc.resource_index.is_some()
+        || !DRAW_KINDS.contains(&desc.command_types)
+        || !desc.inherit_pipeline_state
+        || desc.inherit_buffers
+        || desc.max_vertex_buffer_bind_count > MOST_BINDS
+        || desc.max_fragment_buffer_bind_count > MOST_BINDS
+        || max_count == 0
+}
+
+/// The descriptor of an indirect command buffer the Vulkan platform makes, for a test that is
+/// not about the descriptor: of indexed draws, each inheriting its pipeline state and binding its
+/// own `vertex` vertex and `fragment` fragment buffers.
+pub fn made_desc(vertex: u64, fragment: u64) -> IcbDesc {
+    IcbDesc {
+        command_types: DRAW_INDEXED,
+        inherit_pipeline_state: true,
+        max_vertex_buffer_bind_count: vertex,
+        max_fragment_buffer_bind_count: fragment,
+        ..IcbDesc::default()
+    }
+}
 
 /// An indirect command buffer's model.
 #[derive(Debug, Default)]
@@ -30,6 +74,23 @@ impl Fk<kind::Icb> {
     /// Makes `size` answer `size`.
     pub fn set_size(&self, size: u64) {
         self.with_model_mut(|m: &mut IcbModel| m.size = size);
+    }
+
+    /// The command at `index` the CPU encodes (`sel`, `key` its kind of child): nil, as the
+    /// Vulkan platform answers it, its buffers' records being Private, which no CPU encode reaches
+    /// (`rt-unbuilt-icb`), once the call is logged and its script's raise or death taken, unless
+    /// the script answers a value for it; then the same child for each index.
+    fn cpu_command<C: Kind>(
+        &self,
+        sel: &'static str,
+        key: &'static str,
+        index: u64,
+    ) -> RaiseResult<Option<Fk<C>>> {
+        let step = self.call(sel, vec![Arg::U64(index)]);
+        let made = matches!(step, Step::Value(_));
+        step.create(Policy::Caught, sel, || {
+            made.then(|| self.child(key, index, || Model::None))
+        })
     }
 }
 
@@ -97,34 +158,27 @@ impl IndirectCommandBuffer<FakePlatform> for Fk<kind::Icb> {
         &self,
         command_index: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::IndirectComputeCommand<'_>>> {
-        self.index_child(
-            Policy::Caught,
-            "indirectComputeCommandAtIndex:",
-            "compute",
-            command_index,
-        )
+        self.cpu_command("indirectComputeCommandAtIndex:", "compute", command_index)
     }
 
     fn render_command(
         &self,
         command_index: u64,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::IndirectRenderCommand<'_>>> {
-        self.index_child(
-            Policy::Caught,
-            "indirectRenderCommandAtIndex:",
-            "render",
-            command_index,
-        )
+        self.cpu_command("indirectRenderCommandAtIndex:", "render", command_index)
     }
 
-    /// One call for the range: the commands made so far inside it lose what they were set, as
-    /// a command's `reset` leaves one, each reached once, whatever the range's length.
+    /// One call for the range, which resets nothing, as the Vulkan platform resets nothing
+    /// (`rt-unbuilt-icb`), unless the script answers a value for it: then the commands made so far
+    /// inside it lose what they were set, as a command's `reset` leaves one, each reached once,
+    /// whatever the range's length.
     fn reset_with_range(&self, location: u64, length: u64) -> RaiseResult<()> {
-        self.act(
-            Policy::Caught,
-            "resetWithRange:",
-            vec![Arg::U64(location), Arg::U64(length)],
-        )?;
+        const SEL: &str = "resetWithRange:";
+        let step = self.call(SEL, vec![Arg::U64(location), Arg::U64(length)]);
+        step.throws(Policy::Caught, SEL)?;
+        if !matches!(step, Step::Value(_)) {
+            return Ok(());
+        }
         let range = location..location.saturating_add(length);
         for (_, index, child) in self.children() {
             if !range.contains(&index) {

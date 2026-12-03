@@ -473,7 +473,7 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 			if (c != nullptr && c->object != nullptr) {
 				const auto *surface = static_cast<const OSObject *>(c->object);
 				// IOSurface's getter under state.lock, kept there on purpose: it loads a field and
-				// takes no lock (read from IOSurface's x86_64 code in macOS 26.6's KDK), and op 5
+				// takes no lock (IOSurface of macOS 26.6), and op 5
 				// calls it holding IOSurface's own lock at each client's release, which a getter
 				// taking that lock could not do (the lock order, ContextState in
 				// RgfxAcceleratorContexts.cpp).
@@ -686,6 +686,11 @@ bool rgfxSurfaceLocksAttach(RgfxAccelerator *accel, task_t task, uint32_t surfac
 	return true;
 }
 
+void *rgfxSurfaceLocksRoot(RgfxAccelerator *accel)
+{
+	return startRoot(accel) ? state.root : nullptr;
+}
+
 OSObject *rgfxSurfaceLocksLookup(RgfxAccelerator *accel, task_t task, uint32_t surfaceId)
 {
 	if (!startRoot(accel))
@@ -709,8 +714,8 @@ IOReturn rgfxSurfaceLocksSeeds(RgfxAccelerator *accel, task_t task, uint32_t sur
 	OSObject *surface = rgfxSurfaceLocksLookup(accel, task, surfaceId);
 	if (!surface)
 		return kIOReturnNotFound;
-	// IOSurface's getters load a field each and take no lock (read from its x86_64 code in macOS
-	// 26.7.1's KDK): a lock or an unlock between the two loads leaves them a step apart, which
+	// IOSurface's getters load a field each and take no lock (IOSurface of macOS
+	// 26.7.1): a lock or an unlock between the two loads leaves them a step apart, which
 	// the next ask reads again.
 	*lockSeed = rgfxIOSurfaceLockSeed(surface);
 	*unlockSeed = rgfxIOSurfaceUnlockSeed(surface);
@@ -724,7 +729,7 @@ bool rgfxSurfaceLocksMapsAt(OSObject *surface, task_t task, UInt64 address, UInt
 	if (!md || !length || length > md->getLength())
 		return false;
 	// IOSurfaceClient::mapInTask maps the surface's memory descriptor whole into the client's
-	// task, anywhere, read-only or not (read from IOSurface 393.5.8's code). kIOMapReference only
+	// task, anywhere, read-only or not (IOSurface 393.5.8). kIOMapReference only
 	// finds a mapping that exists, never makes one (IOMemoryDescriptor.h), and with no
 	// kIOMapAnywhere only one at `address`, of the same read-only-ness, holding the descriptor's
 	// first `length` bytes (IOMemoryMap::copyCompatible, read from xnu-12377.121.6): the
@@ -927,7 +932,7 @@ bool rgfxSurfaceLocksFresh(OSObject *surface, UInt64 length, uint64_t listed)
 	// Called out of the contexts' lock (acquireSurfaceBlock), whose holder would hold every
 	// process's block allocations and surface asks for the count, which took up to 81.8 ms
 	// (above). It takes no lock of the kext's: IOSurface's getters here load a field and
-	// take no lock (read from IOSurface's x86_64 code in macOS 26.6's KDK), and the count maps and
+	// take no lock (IOSurface of macOS 26.6), and the count maps and
 	// walks the surface's memory through IOKit and the VM, never IOSurface.
 	const uint32_t seed = rgfxIOSurfaceLockSeed(surface);
 	IOMemoryDescriptor *md = OSDynamicCast(IOMemoryDescriptor, rgfxIOSurfaceMemory(surface));
@@ -1021,7 +1026,7 @@ RgfxDeferAnswer rgfxSurfaceLocksDefer(RgfxAccelerator *accel, OSObject *surface,
 		c->size = size;
 		c->length = length;
 		// IOSurface's getter, as in op 5, under state.lock, kept there on purpose: it loads a field
-		// and takes no lock (read from IOSurface's x86_64 code in macOS 26.6's KDK), and op 5 calls
+		// and takes no lock (IOSurface of macOS 26.6), and op 5 calls
 		// it holding IOSurface's own lock at each client's release, which a getter taking that lock
 		// could not do (the lock order, ContextState in RgfxAcceleratorContexts.cpp).
 		rgfxCacheNoteClients(state.caches, key, rgfxIOSurfaceClientCount(surface));
@@ -1333,7 +1338,7 @@ bool rgfxSurfaceCacheAdd(RgfxAccelerator *accel, void *cache, void *surface, UIn
 		c->object = surface;
 		noteFirstRefill(*c);
 		// IOSurface's getter, as in op 5, under state.lock, kept there on purpose: it loads a field
-		// and takes no lock (read from IOSurface's x86_64 code in macOS 26.6's KDK), and op 5 calls
+		// and takes no lock (IOSurface of macOS 26.6), and op 5 calls
 		// it holding IOSurface's own lock at each client's release, which a getter taking that lock
 		// could not do (the lock order, ContextState in RgfxAcceleratorContexts.cpp).
 		rgfxCacheNoteClients(state.caches, key,
@@ -1395,7 +1400,7 @@ void rgfxSurfaceCacheNoteClients(UInt64 offset)
 	IOLockLock(state.lock);
 	RgfxCachedSurface *c = rgfxCacheAtBlock(state.caches, offset);
 	// IOSurface's getter, as in op 5, under state.lock, kept there on purpose: it loads a field and
-	// takes no lock (read from IOSurface's x86_64 code in macOS 26.6's KDK), and op 5 calls it
+	// takes no lock (IOSurface of macOS 26.6), and op 5 calls it
 	// holding IOSurface's own lock at each client's release, which a getter taking that lock could
 	// not do (the lock order, ContextState in RgfxAcceleratorContexts.cpp).
 	if (c != nullptr && c->object != nullptr)

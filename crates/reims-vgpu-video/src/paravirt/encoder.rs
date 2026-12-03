@@ -9,9 +9,14 @@
 //!   and the properties stay as they were. Past the first frame, the host's arms take a set that
 //!   would make a new sequence (a profile, an entropy coder, frame reordering) and leave it out,
 //!   the stream going on as it was while the property reads as set, as an M3's encoder does
-//!   (macOS 27.0.1, measured). `eset` of `Paravirtualized`, a `,key` that is no
-//!   string and an `emul` with nothing but `Paravirtualized` get no reply; `emul` sets each in
-//!   turn and answers the first refusal.
+//!   (macOS 27.0.1, measured). Before its first frame, a set the open encoder takes that changes
+//!   the format it takes its frames in (a profile of another depth or chroma) asks for the
+//!   guest's source buffers in that format (`Epba`, as `esta` asks, below), and the set's reply
+//!   is that request's status. An M3 Max's session gives `x422` buffers from its pool once
+//!   `HEVC_Main42210_AutoLevel` is set (macOS 27.0.1, measured); asked at `esta` alone, an arm64
+//!   guest's gave `420v` ones after that set (boot m3-max-79012). `eset` of `Paravirtualized`, a
+//!   `,key` that is no string and an `emul` with nothing but `Paravirtualized` get no reply;
+//!   `emul` sets each in turn and answers the first refusal.
 //! - **`esta`** opens the backend's encoder at the source frames' size, `,vdi`. A side under 1
 //!   is `kVTPVMalformedMessageErr`, a size past the encoder's
 //!   [`status::ENCODER_SIZE_UNSUPPORTED`],
@@ -19,7 +24,9 @@
 //!   rounded down to even ([`encoded_size`]), and a side of 1 is `kVTParameterErr`. An open
 //!   encoder asks for its source buffers before the reply (`Epba`, which a guest of protocol 3
 //!   or later answers within [`ATTRIBUTES_REPLY_WAIT`]): the video-range format of the profile
-//!   it writes (`420v`, or `x420` for 10 bits), the frames' size, IOSurface backing, and rows and planes aligned to 64 bytes. A second
+//!   it writes (`420v`, `x420` for 10 bits, or `x422` for 4:2:2 at 10 bits, as an M3 Max's
+//!   encoder asks for each, macOS 27.0.1, measured), the frames' size, IOSurface backing, and rows
+//!   and planes aligned to 64 bytes. A second
 //!   `esta` first completes the frames the encoder before it holds.
 //! - **`efrm`** encodes one frame: its one lent surface (with any other number there is no
 //!   reply), its times and its frame properties (`EncoderForceKeyframe`). The frame waits until
@@ -195,6 +202,7 @@ pub(crate) fn start(
             guest_version,
             running: None,
             dimensions: None,
+            asked: None,
             pending: BTreeMap::new(),
             times: VecDeque::new(),
             last_pts: None,
@@ -236,6 +244,9 @@ struct Worker {
     running: Option<Box<dyn BackendEncoder>>,
     /// `esta`'s size: the source frames'.
     dimensions: Option<(u32, u32)>,
+    /// The format the guest's source buffers were last asked in (`Epba`), while the open encoder
+    /// has taken no frame; `None` from its first frame on (the module doc).
+    asked: Option<InputFormat>,
     pending: BTreeMap<i64, Pending>,
     /// The last [`TIMES_KEPT`] frames' presentation times, in ticks and as the guest gave them.
     times: VecDeque<(i64, MediaTime)>,
@@ -389,18 +400,27 @@ impl Worker {
         else {
             return status::NO_ERROR;
         };
+        let (source_width, source_height) = (width, height);
         let (width, height) = encoded_size(width, height);
-        let refused = match self.properties.config(width, height) {
-            Some(config) => encoder.reconfigure(&config).err(),
+        let config = self.properties.config(width, height);
+        let refused = match &config {
+            Some(config) => encoder.reconfigure(config).err(),
             None => Some(status::PROPERTY_NOT_SUPPORTED),
         };
-        match refused {
-            None => status::NO_ERROR,
-            Some(status) => {
-                log::warn!("hardware video: the encoder cannot take {key} now ({status})");
-                self.properties.restore(earlier);
-                status
+        if let Some(status) = refused {
+            log::warn!("hardware video: the encoder cannot take {key} now ({status})");
+            self.properties.restore(earlier);
+            return status;
+        }
+        // Before the encoder's first frame, a set that changes the format it takes its frames in
+        // asks for the guest's source buffers in that one (the module doc).
+        let format = config.map(|config| config.settings.input_format());
+        match (self.asked, format) {
+            (Some(asked), Some(format)) if asked != format => {
+                self.asked = Some(format);
+                self.send_source_attributes(format, source_width, source_height)
             }
+            _ => status::NO_ERROR,
         }
     }
 
@@ -442,7 +462,9 @@ impl Worker {
                 self.running = Some(encoder);
                 self.dimensions = Some((width, height));
                 self.format = None;
-                self.send_source_attributes(config.settings.input_format(), width, height)
+                let format = config.settings.input_format();
+                self.asked = Some(format);
+                self.send_source_attributes(format, width, height)
             }
             Err(status) => {
                 self.running = None;
@@ -458,6 +480,7 @@ impl Worker {
         let format = match format {
             InputFormat::Nv12 => *b"420v",
             InputFormat::P010 => *b"x420",
+            InputFormat::P210 => *b"x422",
         };
         let formats = vec![Value::Integer(i64::from(u32::from_be_bytes(format)))];
         let attributes = Value::dictionary([
@@ -550,6 +573,8 @@ impl Worker {
             duration: to_ticks(duration).unwrap_or(0).max(0),
             force_key_frame,
         };
+        // From its first frame on, the stream keeps its format (the module doc).
+        self.asked = None;
         let encoded = match self.running.as_mut() {
             Some(encoder) => encoder.encode(&*surface, &source),
             None => Err(status::INVALID_SESSION),

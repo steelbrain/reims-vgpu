@@ -3,8 +3,8 @@
 //! reims-util makes a VM's image when the VM is made (reims_util.rs). A VM on reims-vgpu's own
 //! GPU device needs the guest's kexts this reims-ctl carries ([`crate::prebuilt`]), which an
 //! image of the user's own may lack ([`missing_guest_kexts`]), and one an older reims-ctl made
-//! holds other builds of, until the VM's next start makes it again
-//! ([`holds_other_guest_kexts`]). [`renew`] replaces a VM's image with one the
+//! holds other builds of, or an older set of, until the VM's next start makes it again
+//! ([`older_guest_kexts`]). [`renew`] replaces a VM's image with one the
 //! installed reims-util makes for the VM's graphics, presenting the same Mac, so macOS sees no
 //! new machine. reims-ctl keeps no copy of that identity: it is read from the old image's
 //! config.plist.
@@ -27,6 +27,15 @@ use std::time::{Duration, SystemTime};
 /// Graft: an image reims-ctl makes lists none of them (migrate.rs, Migration 4).
 pub(crate) const LEGACY_KEXTS: [&str; 4] = [
     "Lilu.kext",
+    "ReimsGraphicsLoader.kext",
+    "RgfxIOGraphicsFamilyBridge.kext",
+    "RgfxAppleGraphicsDeviceControlBridge.kext",
+];
+
+/// The kexts of [`LEGACY_KEXTS`] that were reims-vgpu's own, the guest's set before Graft
+/// (11-08) beside ReimsGraphics and RgfxGate: only reims-util put them in an image. Lilu is not
+/// among them: an image of the user's own may load it for kexts of its own.
+const OWN_LEGACY_KEXTS: [&str; 3] = [
     "ReimsGraphicsLoader.kext",
     "RgfxIOGraphicsFamilyBridge.kext",
     "RgfxAppleGraphicsDeviceControlBridge.kext",
@@ -130,6 +139,170 @@ impl Config {
             .and_then(plist::Value::as_boolean)
             == Some(true)
     }
+
+    /// PlatformInfo > Generic > ProcessorType, Apple's processor type OpenCore writes into the
+    /// guest's SMBIOS (processor.rs), 0 for OpenCore's own pick; None where the key is absent.
+    pub fn processor_type(&self) -> Option<u64> {
+        self.0
+            .get("PlatformInfo")
+            .and_then(plist::Value::as_dictionary)
+            .and_then(|p| p.get("Generic"))
+            .and_then(plist::Value::as_dictionary)
+            .and_then(|g| g.get("ProcessorType"))
+            .and_then(plist::Value::as_unsigned_integer)
+    }
+}
+
+/// The config.plist `bytes` with PlatformInfo > Generic > ProcessorType `value`, of the same
+/// length, so a write of it changes no cluster of the volume's but its own: the integer's digits
+/// replaced, and the whitespace before and after its element shortened or lengthened by as many
+/// characters as they add or take away, which a property list's reader ignores. It is read back
+/// whole and must hold what `bytes` holds with that one value changed.
+fn with_processor_type(bytes: &[u8], value: u16) -> Result<Vec<u8>> {
+    let find = |from: usize, what: &[u8]| {
+        bytes[from..]
+            .windows(what.len())
+            .position(|w| w == what)
+            .map(|i| from + i)
+    };
+    let is_space = |b: &u8| b.is_ascii_whitespace();
+    let absent =
+        || anyhow::anyhow!("its config.plist has no PlatformInfo > Generic > ProcessorType");
+    let platform = find(0, b"<key>PlatformInfo</key>").ok_or_else(absent)?;
+    let generic = find(platform, b"<key>Generic</key>").ok_or_else(absent)?;
+    let end = find(generic, b"</dict>").ok_or_else(absent)?;
+    let key = find(generic, b"<key>ProcessorType</key>")
+        .filter(|&k| k < end)
+        .ok_or_else(absent)?;
+    let after_key = key + b"<key>ProcessorType</key>".len();
+    let open = after_key
+        + bytes[after_key..]
+            .iter()
+            .take_while(|b| is_space(b))
+            .count();
+    ensure!(
+        bytes[open..].starts_with(b"<integer>"),
+        "its config.plist's ProcessorType is not an integer"
+    );
+    let digits = open + b"<integer>".len();
+    let close =
+        find(digits, b"</integer>").context("its config.plist's ProcessorType is cut short")?;
+    let after = close + b"</integer>".len();
+    let next = after + bytes[after..].iter().take_while(|b| is_space(b)).count();
+    let number = value.to_string();
+    let (mut before_ws, mut after_ws) = (&bytes[after_key..open], &bytes[after..next]);
+    let longer = number.len() as isize - (close - digits) as isize;
+    let mut pad = Vec::new();
+    if longer > 0 {
+        let n = longer as usize;
+        ensure!(
+            before_ws.len() + after_ws.len() >= n,
+            "its config.plist's ProcessorType has too little room around it"
+        );
+        let from_before = n.min(before_ws.len());
+        before_ws = &before_ws[from_before..];
+        after_ws = &after_ws[n - from_before..];
+    } else {
+        pad = vec![b' '; longer.unsigned_abs()];
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..after_key]);
+    out.extend_from_slice(&pad);
+    out.extend_from_slice(before_ws);
+    out.extend_from_slice(b"<integer>");
+    out.extend_from_slice(number.as_bytes());
+    out.extend_from_slice(b"</integer>");
+    out.extend_from_slice(after_ws);
+    out.extend_from_slice(&bytes[next..]);
+    ensure!(
+        out.len() == bytes.len(),
+        "the new config.plist is of another length"
+    );
+    let mut wanted = Config::parse(bytes)?;
+    if let Some(g) = wanted
+        .0
+        .get_mut("PlatformInfo")
+        .and_then(plist::Value::as_dictionary_mut)
+        .and_then(|p| p.get_mut("Generic"))
+        .and_then(plist::Value::as_dictionary_mut)
+    {
+        g.insert("ProcessorType".into(), plist::Value::Integer(value.into()));
+    }
+    ensure!(
+        Config::parse(&out)?.0 == wanted.0,
+        "the new config.plist does not read as the old one with ProcessorType {value}"
+    );
+    Ok(out)
+}
+
+/// What [`match_processor_type`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProcessorTypeChange {
+    /// The image already had the value, or has no ProcessorType to change, or is not OpenCore's.
+    Kept,
+    /// It had another, and now has this one.
+    Written { from: u64, to: u16 },
+}
+
+/// Gives a stopped x86-64 VM's OpenCore image PlatformInfo > Generic > ProcessorType `value`
+/// where it has another (processor.rs), so the guest's About This Mac names the processor as
+/// `value` does from its next boot; refused while the VM, or another VM on the same image, runs.
+/// The value goes into a copy of the image beside it, `<image>.part`, which is read back and then
+/// renamed over the image, so a write stopped at any point leaves the image as it was, byte for
+/// byte, or the whole new one at the VM's path, and either boots. Only config.plist's own
+/// clusters change, its length kept ([`with_processor_type`]): the image's other files, its
+/// volume's tables and the qcow2's are the same.
+pub fn match_processor_type(vm: &Vm, value: u16) -> Result<ProcessorTypeChange> {
+    let Some(q) = vm.config.q35.as_ref() else {
+        return Ok(ProcessorTypeChange::Kept);
+    };
+    let name = vm.name();
+    let image = vm.path(&q.opencore);
+    let format = q.opencore_format;
+    let Some(from) = Config::read(&image, format)?.processor_type() else {
+        return Ok(ProcessorTypeChange::Kept);
+    };
+    if from == u64::from(value) {
+        return Ok(ProcessorTypeChange::Kept);
+    }
+    if runtime::running(vm) {
+        bail!("{name} is running: stop it first");
+    }
+    if let Some(other) = runtime::running_on_image(vm) {
+        bail!("{other} is running on {name}'s OpenCore image: stop it first");
+    }
+    let config = read_file(&image, format, CONFIG_PLIST)?
+        .context("its EFI system partition has no EFI/OC/config.plist")?;
+    let edited = with_processor_type(&config, value)?;
+    let mut part = image.clone().into_os_string();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let written = (|| -> Result<()> {
+        std::fs::copy(&image, &part).with_context(|| format!("copy {}", image.display()))?;
+        let disk = Disk::open_rw(&part, format)?;
+        Fat32::open(&disk, esp_start(&disk)?)?.overwrite(CONFIG_PLIST, &edited)?;
+        disk.sync()?;
+        ensure!(
+            Config::read(&part, format)?.processor_type() == Some(u64::from(value)),
+            "the copy does not read back with ProcessorType {value}"
+        );
+        #[cfg(test)]
+        tests::STOP_BEFORE_RENAME.with(|s| {
+            if s.get() {
+                bail!("stopped before the rename");
+            }
+            Ok(())
+        })?;
+        std::fs::rename(&part, &image).with_context(|| format!("replace {}", image.display()))
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    KEPT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&image);
+    Ok(ProcessorTypeChange::Written { from, to: value })
 }
 
 /// Whether a VM's OpenCore image shows its boot picker; `None` for an image reims-ctl cannot
@@ -146,17 +319,25 @@ pub fn shows_picker(vm: &Vm) -> Option<bool> {
 enum GuestKexts {
     /// Each, in the set's order, with the executable reims-ctl carries.
     Held,
-    /// Not these, which it does not load.
+    /// Not these, which it does not load, and it lists none of reims-vgpu's own kexts, of this
+    /// set or of the one before Graft ([`OWN_LEGACY_KEXTS`]): an image of the user's own may be
+    /// so, whose other contents a new image would not carry over.
     Lacks(Vec<&'static str>),
+    /// Not these, which it does not load, but it lists others of reims-vgpu's own kexts, of this
+    /// set or of the one before Graft, which only reims-util put in an image: an image an older
+    /// reims-util made with an older set, as one made before 11-08 lacks Graft.
+    Older(Vec<&'static str>),
     /// Each, but these are other builds than reims-ctl's, or out of the set's order.
     Other(Vec<&'static str>),
 }
 
-/// How an image whose OpenCore loads `loaded`, in its order, holds `set`; `same` tells whether
-/// it holds a kext's executable as reims-ctl carries it, which is asked where the kext has one.
+/// How an image whose OpenCore loads `loaded`, in its order, and lists `listed` (Kernel > Add's
+/// bundles, disabled ones too), holds `set`; `same` tells whether it holds a kext's executable as
+/// reims-ctl carries it, which is asked where the kext has one.
 fn guest_kexts(
     set: &'static [Kext],
     loaded: &[&str],
+    listed: &[&str],
     same: &mut dyn FnMut(&Kext) -> bool,
 ) -> GuestKexts {
     let at = |k: &Kext| loaded.iter().position(|b| b.eq_ignore_ascii_case(k.bundle));
@@ -166,7 +347,16 @@ fn guest_kexts(
         .map(|k| k.bundle)
         .collect();
     if !lacks.is_empty() {
-        return GuestKexts::Lacks(lacks);
+        let own = set
+            .iter()
+            .map(|k| k.bundle)
+            .chain(OWN_LEGACY_KEXTS)
+            .any(|own| listed.iter().any(|b| b.eq_ignore_ascii_case(own)));
+        return if own {
+            GuestKexts::Older(lacks)
+        } else {
+            GuestKexts::Lacks(lacks)
+        };
     }
     let mut last = None;
     let other: Vec<_> = set
@@ -247,9 +437,10 @@ static KEPT: Mutex<BTreeMap<PathBuf, Kept>> = Mutex::new(BTreeMap::new());
 /// the time it had.
 const SETTLED: Duration = Duration::from_secs(3);
 
-/// An image's file as a read of it found it: its length, when it was last written, and on macOS
-/// and Linux when its inode last changed ([`crate::os::changed`]), which a program that sets the
-/// file's time of last write back, as `cp -p` and `rsync -t` do, moves to the present.
+/// An image's file as a read of it found it: its length, when it was last written, and when it
+/// last changed ([`crate::os::changed`]: its inode's ctime on macOS and Linux, its change time on
+/// Windows' NTFS), which a program that sets the file's time of last write back, as `cp -p` and
+/// `rsync -t` do, moves to the present.
 #[derive(Clone, Copy, PartialEq)]
 struct Stamp {
     len: u64,
@@ -263,7 +454,7 @@ impl Stamp {
         Some(Stamp {
             len: m.len(),
             modified: m.modified().ok()?,
-            changed: crate::os::changed(&m),
+            changed: crate::os::changed(path, &m),
         })
     }
 
@@ -297,22 +488,29 @@ fn guest_kexts_in(
         let file = format!("EFI/OC/Kexts/{}/{exe}", k.bundle);
         matches!(fat.holds(&file, carried), Ok(Some(true)))
     };
-    Some(Ok(guest_kexts(set, &config.loaded_kexts(), &mut same)))
+    let listed = config.configured_kexts();
+    Some(Ok(guest_kexts(
+        set,
+        &config.loaded_kexts(),
+        &listed,
+        &mut same,
+    )))
 }
 
 /// What to tell of a VM on reims-vgpu's own GPU device whose OpenCore image lacks the guest's
-/// kexts this reims-ctl carries, as an image of the user's own may, which no start makes again;
-/// None where it holds them, or holds other builds of them, as the image of a VM an older
-/// reims-ctl made does after an update, which the VM's next start makes again with these
-/// ([`holds_other_guest_kexts`]); None also where the VM is on another device, or the image
-/// cannot be read.
+/// kexts this reims-ctl carries and lists none of reims-vgpu's own, as an image of the user's own
+/// may, which no start makes again: a new image would not carry over what else the user put in
+/// it. None where it holds them, holds other builds of them, or lists reims-vgpu's own kexts of an
+/// older set, as the image of a VM an older reims-ctl made does after an update, which the VM's
+/// next start makes again with these ([`older_guest_kexts`]); None also where the VM is on
+/// another device, or the image cannot be read.
 pub fn missing_guest_kexts(vm: &Vm) -> Option<String> {
     if vm.config.graphics() != Graphics::ReimsVgpu {
         return None;
     }
     match image_guest_kexts(vm)? {
         Err(e) => Some(format!("{e:#}")),
-        Ok(GuestKexts::Held | GuestKexts::Other(_)) => None,
+        Ok(GuestKexts::Held | GuestKexts::Other(_) | GuestKexts::Older(_)) => None,
         Ok(GuestKexts::Lacks(b)) => Some(format!(
             "Its OpenCore image lacks reims-vgpu's macOS drivers ({}), without which macOS has \
              no driver for its GPU device. To make it a new image that has this reims-ctl's, \
@@ -326,11 +524,11 @@ pub fn missing_guest_kexts(vm: &Vm) -> Option<String> {
 /// Whether a VM on reims-vgpu's own GPU device has an OpenCore image that does not hold the
 /// guest's kexts this reims-ctl carries as it carries them, lacking them or holding other builds,
 /// or reims-ctl carries none; false where the image cannot be read.
-fn guest_kexts_differ(vm: &Vm) -> bool {
+pub fn guest_kexts_differ(vm: &Vm) -> bool {
     vm.config.graphics() == Graphics::ReimsVgpu
         && matches!(
             image_guest_kexts(vm),
-            Some(Err(_) | Ok(GuestKexts::Lacks(_) | GuestKexts::Other(_)))
+            Some(Err(_) | Ok(GuestKexts::Lacks(_) | GuestKexts::Older(_) | GuestKexts::Other(_)))
         )
 }
 
@@ -341,13 +539,31 @@ pub fn holds_guest_kexts(vm: &Vm) -> bool {
         && matches!(image_guest_kexts(vm), Some(Ok(GuestKexts::Held)))
 }
 
-/// Whether a VM on reims-vgpu's own GPU device has an OpenCore image that loads each of the
-/// guest's kexts, but other builds of some than this reims-ctl carries, or out of the set's
-/// order: an image an older reims-ctl made, which a start makes again ([`crate::runtime::prepare`])
-/// so the guest runs the kexts that came with this reims-ctl.
-pub fn holds_other_guest_kexts(vm: &Vm) -> bool {
-    vm.config.graphics() == Graphics::ReimsVgpu
-        && matches!(image_guest_kexts(vm), Some(Ok(GuestKexts::Other(_))))
+/// What a VM on reims-vgpu's own GPU device has in an OpenCore image an older reims-ctl made,
+/// which a start makes again ([`crate::runtime::prepare`]) so the guest runs the kexts that came
+/// with this reims-ctl: each of the guest's kexts, but other builds of some than this reims-ctl
+/// carries, or out of the set's order ([`OlderKexts::Builds`]); or an older set of reims-vgpu's
+/// own kexts, without some of this set's, as an image made before Graft (11-08) has
+/// ([`OlderKexts::Set`]). None for any other image, or one that cannot be read.
+pub fn older_guest_kexts(vm: &Vm) -> Option<OlderKexts> {
+    if vm.config.graphics() != Graphics::ReimsVgpu {
+        return None;
+    }
+    match image_guest_kexts(vm)? {
+        Ok(GuestKexts::Other(_)) => Some(OlderKexts::Builds),
+        Ok(GuestKexts::Older(lacks)) => Some(OlderKexts::Set(lacks)),
+        _ => None,
+    }
+}
+
+/// What an OpenCore image an older reims-ctl made holds of the guest's kexts
+/// ([`older_guest_kexts`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum OlderKexts {
+    /// Each, but other builds of some, or out of the set's order.
+    Builds,
+    /// An older set, without these of this one's.
+    Set(Vec<&'static str>),
 }
 
 /// Whether a VM's OpenCore image has OpenCore load any of the guest's kexts for reims-vgpu's own
@@ -384,7 +600,11 @@ pub fn made_for_other_graphics(vm: &Vm) -> bool {
 
 /// Replaces a stopped VM's OpenCore image with one the installed reims-util makes, presenting
 /// the same Mac, with its boot picker shown where `show_picker` says, or as the old image shows
-/// it when `None`. The new image is made beside the old one, which stays as it was if that fails.
+/// it when `None`; refused while the VM, or another VM on the same image, runs. The new image is
+/// made beside the old one, which stays as it was if that fails: reims-util writes it through a
+/// file of its own that it syncs and renames, and it is read back and then renamed over the old
+/// one, so a renewal stopped at any point leaves the old image or the whole new one at the VM's
+/// path, and either boots.
 /// It holds the kexts for the VM's graphics ([`reims_util::kext_args`]): on reims-vgpu's own
 /// device, the guest's that this reims-ctl carries. The VM keeps its OVMF: its variables hold
 /// its boot entries. The image is set in the VM's settings as they are once it is made, which
@@ -399,6 +619,9 @@ pub fn renew(
     let name = vm.name().to_string();
     if runtime::running(vm) {
         bail!("{name} is running: stop it first");
+    }
+    if let Some(other) = runtime::running_on_image(vm) {
+        bail!("{other} is running on {name}'s OpenCore image: stop it first");
     }
     let q = vm
         .config
@@ -462,8 +685,12 @@ pub fn renew(
     if let Some(e) = replaced {
         let _ = std::fs::remove_file(e);
     }
+    let runs = reims_util::model_runs(&id.model)
+        .map(|r| format!(", which runs {r}"))
+        .unwrap_or_default();
     let mut s = format!(
-        "{name}: a new OpenCore image, presenting the same {} (serial {}), its boot selection {}",
+        "{name}: a new OpenCore image, presenting the same {}{runs} (serial {}), its boot \
+         selection {}",
         id.model,
         id.serial,
         if picker { "on" } else { "off" }
@@ -489,6 +716,9 @@ fn entry(p: &Path) -> Option<std::path::PathBuf> {
     let name = p.file_name()?;
     Some(std::fs::canonicalize(p.parent()?).ok()?.join(name))
 }
+
+/// OpenCore's configuration, on the image's EFI system partition.
+const CONFIG_PLIST: &str = "EFI/OC/config.plist";
 
 /// The file at `path` (as [`Fat32::read_file`] takes it) on the EFI system partition of the
 /// image at `image`; None where there is none.
@@ -545,6 +775,25 @@ pub(crate) enum Disk {
 impl Disk {
     pub(crate) fn open(path: &Path, format: ImageFormat) -> Result<Disk> {
         let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+        Disk::of(file, format)
+    }
+
+    /// The image at `path`, open for [`Disk::write`] too. A qcow2 image with internal snapshots
+    /// is refused: a cluster a snapshot shares would change in the snapshot as well.
+    fn open_rw(path: &Path, format: ImageFormat) -> Result<Disk> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .with_context(|| format!("open {}", path.display()))?;
+        let disk = Disk::of(file, format)?;
+        if let Disk::Qcow2(q) = &disk {
+            ensure!(q.snapshots == 0, "a qcow2 image with snapshots");
+        }
+        Ok(disk)
+    }
+
+    fn of(file: File, format: ImageFormat) -> Result<Disk> {
         Ok(match format {
             ImageFormat::Raw => Disk::Raw {
                 size: file.metadata()?.len(),
@@ -574,6 +823,32 @@ impl Disk {
         }
         Ok(())
     }
+    /// Writes `buf` at `offset` of what the guest sees, in place: on a qcow2 image only into
+    /// clusters it has, which keeps its tables as they are.
+    fn write(&self, offset: u64, buf: &[u8]) -> Result<()> {
+        let size = match self {
+            Disk::Raw { size, .. } => *size,
+            Disk::Qcow2(q) => q.size,
+        };
+        ensure!(
+            offset.saturating_add(buf.len() as u64) <= size,
+            "a write at {offset:#x}, past the image's end"
+        );
+        match self {
+            Disk::Raw { file, .. } => file.write_all_at(buf, offset)?,
+            Disk::Qcow2(q) => q.write(offset, buf)?,
+        }
+        Ok(())
+    }
+
+    /// Waits for what was written to reach the disk.
+    fn sync(&self) -> Result<()> {
+        match self {
+            Disk::Raw { file, .. } => file.sync_all()?,
+            Disk::Qcow2(q) => q.file.sync_all()?,
+        }
+        Ok(())
+    }
 }
 
 /// Bits 9 to 55 of a qcow2 L1 or L2 entry: where the L2 table or the cluster is in the file.
@@ -586,6 +861,8 @@ pub(crate) struct Qcow2 {
     cluster_bits: u32,
     size: u64,
     l1: Vec<u64>,
+    /// How many internal snapshots it has.
+    snapshots: u32,
 }
 
 impl Qcow2 {
@@ -611,11 +888,15 @@ impl Qcow2 {
         );
         let mut l1 = vec![0u8; be32(&h, 36).min(1 << 20) as usize * 8];
         file.read_exact_at(&mut l1, be64(&h, 40))?;
+        // nb_snapshots, in version 2's header and 3's.
+        let mut snapshots = [0u8; 4];
+        file.read_exact_at(&mut snapshots, 60)?;
         Ok(Qcow2 {
             file,
             cluster_bits,
             size: be64(&h, 24),
             l1: l1.as_chunks::<8>().0.iter().map(|e| be64(e, 0)).collect(),
+            snapshots: u32::from_be_bytes(snapshots),
         })
     }
 
@@ -637,6 +918,24 @@ impl Qcow2 {
         ensure!(e & 1 << 62 == 0, "a qcow2 image with compressed clusters");
         // Bit 0: a zero cluster.
         Ok((e & 1 == 0 && e & QCOW2_OFFSET != 0).then_some(e & QCOW2_OFFSET))
+    }
+
+    /// Writes `buf` at `offset` of what the guest sees into the clusters the image has there;
+    /// refused where it has none, as a write there would need new ones.
+    fn write(&self, offset: u64, buf: &[u8]) -> Result<()> {
+        let cluster = 1u64 << self.cluster_bits;
+        let mut done = 0;
+        while done < buf.len() {
+            let at = offset + done as u64;
+            let within = at & (cluster - 1);
+            let n = ((cluster - within) as usize).min(buf.len() - done);
+            let c = self.cluster(at >> self.cluster_bits)?.with_context(|| {
+                format!("a write at {at:#x}, where the qcow2 image has no cluster")
+            })?;
+            self.file.write_all_at(&buf[done..done + n], c + within)?;
+            done += n;
+        }
+        Ok(())
     }
 
     fn read(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
@@ -730,6 +1029,37 @@ impl<'a> Fat32<'a> {
         let bytes = self.read_chain(e.cluster, size)?;
         ensure!(bytes.len() as u64 == size, "{path} is cut short");
         Ok(Some(bytes))
+    }
+
+    /// Writes `bytes` over the file at `path` (as [`Fat32::find`] takes it), which holds as many,
+    /// into its own clusters: its entry, the FAT and every other cluster stay as they are.
+    fn overwrite(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        let e = self
+            .find(path)?
+            .with_context(|| format!("there is no {path}"))?;
+        ensure!(
+            u64::from(e.size) == bytes.len() as u64,
+            "{path} is of {} bytes, not {}",
+            e.size,
+            bytes.len()
+        );
+        let mut spans = Vec::new();
+        let mut c = e.cluster;
+        let mut given = 0;
+        while (2..0x0fff_fff8).contains(&c) && given < bytes.len() as u64 {
+            let n = (bytes.len() as u64 - given).min(self.cluster_size);
+            spans.push((self.data + u64::from(c - 2) * self.cluster_size, given, n));
+            given += n;
+            let mut next = [0u8; 4];
+            self.disk.read(self.fat + u64::from(c) * 4, &mut next)?;
+            c = u32::from_le_bytes(next) & 0x0fff_ffff;
+        }
+        ensure!(given == bytes.len() as u64, "{path} is cut short");
+        for (at, from, n) in spans {
+            self.disk
+                .write(at, &bytes[from as usize..(from + n) as usize])?;
+        }
+        Ok(())
     }
 
     /// Whether the file at `path` (as [`Fat32::find`] takes it) holds `bytes`, however many: its
@@ -879,6 +1209,9 @@ pub(crate) mod tests {
     thread_local! {
         /// The reads of images this thread made ([`Disk::read`]), and the bytes they read.
         pub(crate) static READS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+        /// Whether [`match_processor_type`] stops before its rename on this thread, as a write
+        /// killed there does.
+        pub(crate) static STOP_BEFORE_RENAME: Cell<bool> = const { Cell::new(false) };
     }
 
     /// A directory entry of `name`, an 8.3 name, with no long name before it.
@@ -1125,6 +1458,34 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// An image rewritten in place to the length and the time of last write it had, as `cp -p`
+    /// or `rsync -t` over it leave it, has another stamp: the time its file last changed, its
+    /// ctime on macOS and Linux and its change time on Windows (NTFS's), which no program sets
+    /// back, is later. So the pane reads it again (the [`KEPT`] answer drops).
+    #[test]
+    fn a_rewrite_keeping_length_and_time_of_last_write_changes_the_stamp() {
+        let d = std::env::temp_dir().join(format!("reims-ctl-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("opencore.img");
+        let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        let write = |bytes: &[u8]| {
+            std::fs::write(&p, bytes).unwrap();
+            let f = std::fs::File::options().write(true).open(&p).unwrap();
+            f.set_modified(an_hour_ago).unwrap();
+        };
+        write(b"holds");
+        let before = Stamp::of(&p).unwrap();
+        // Past a tick of the clock the file system takes its times from: Windows' can be 16 ms.
+        std::thread::sleep(Duration::from_millis(50));
+        write(b"lacks");
+        let after = Stamp::of(&p).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!((after.len, after.modified), (before.len, before.modified));
+        assert!(after.changed.is_some(), "no change time");
+        assert!(after != before, "the rewrite kept the stamp");
+    }
+
     /// The new image is set in the VM's settings as they are once it is made: what was saved
     /// while reims-util made it stays.
     #[test]
@@ -1166,7 +1527,10 @@ pub(crate) mod tests {
         env.set("REIMS_CTL_UTIL", &util);
 
         let said = renew(&mut vm, None, &mut |_| {}).unwrap();
-        assert!(said.contains("iMac20,1"), "{said}");
+        assert!(
+            said.contains("the same iMac20,1, which runs macOS 10.15.6 to 26"),
+            "{said}"
+        );
         let saved = Vm::load(&dir).unwrap();
         assert_eq!(saved.config.memory_mib, 8192);
         let q = saved.config.q35.as_ref().unwrap();
@@ -1487,7 +1851,7 @@ pub(crate) mod tests {
         let ours = lilu.clone() + &entry("A.kext") + &entry("B.kext");
         std::fs::write(dir.join("opencore.img"), image(plist(&ours).as_bytes())).unwrap();
         let mut v = Vm::load(&dir).unwrap();
-        assert!(holds_other_guest_kexts(&v) && !holds_unused_guest_kexts(&v));
+        assert!(older_guest_kexts(&v).is_some() && !holds_unused_guest_kexts(&v));
         let mut said = Vec::new();
         let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
         assert!(warned.is_empty(), "{warned:?}");
@@ -1501,10 +1865,193 @@ pub(crate) mod tests {
         assert_eq!(q.opencore, Path::new("opencore.qcow2"));
         std::fs::remove_file(&args).unwrap();
         // Lacking them, as the image the stand-in reims-util made does, it stays.
-        assert!(!holds_other_guest_kexts(&v));
+        assert!(older_guest_kexts(&v).is_none());
         let mut said = Vec::new();
         crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
         assert!(said.is_empty() && !args.exists(), "{said:?}");
+    }
+
+    /// A VM on reims-vgpu in `dir` whose image is `image` (raw, `opencore.img`), with a stand-in
+    /// reims-util that makes `made` and records its arguments in `args`.
+    fn older_set_vm(env: &crate::testenv::Env, dir: &Path, image: &[u8]) -> (Vm, PathBuf) {
+        let made = env.root.join("made.img");
+        std::fs::write(&made, qcow2(&image_with_set(carried_a(), &[]))).unwrap();
+        let args = env.root.join("args");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\n\
+             while [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+             echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
+            args = args.display(),
+            made = made.display(),
+        );
+        let util = crate::testenv::program(&env.root.join("reims-util"), &script);
+        env.set("REIMS_CTL_UTIL", &util);
+        (on_reims_vgpu(dir, image, ImageFormat::Raw), args)
+    }
+
+    /// A start of a VM on reims-vgpu whose image lacks some of the guest's kexts but lists
+    /// others of reims-vgpu's own, of this set or of the one before Graft, as an image an older
+    /// reims-util made with an older set does (one made before 11-08 lists ReimsGraphicsLoader,
+    /// its two shims, ReimsGraphics and RgfxGate, and no Graft), makes it a new image with this
+    /// reims-ctl's set first, warning of nothing; only reims-util put those kexts in an image.
+    #[test]
+    fn a_start_makes_an_image_of_an_older_set_again() {
+        let env = crate::testenv::Env::new("start-older-set");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = crate::host::Host {
+            os: crate::host::Os::Windows,
+            arch: crate::host::Arch::X86_64,
+        };
+        let pre_graft = enabled("Lilu.kext")
+            + &enabled("ReimsGraphicsLoader.kext")
+            + &enabled("RgfxIOGraphicsFamilyBridge.kext")
+            + &enabled("RgfxAppleGraphicsDeviceControlBridge.kext")
+            + &enabled("B.kext");
+        // B.kext of the set alone, lacking A.kext; the old set's loader alone, listed disabled.
+        let disabled_loader = "<dict><key>BundlePath</key><string>ReimsGraphicsLoader.kext</string>\
+                               <key>Enabled</key><false/></dict>";
+        for kexts in [pre_graft, enabled("B.kext"), disabled_loader.to_string()] {
+            let image = image_of(&[("EFI/OC/config.plist", plist(&kexts).as_bytes())]);
+            let (mut v, args) = older_set_vm(&env, &dir, &image);
+            assert!(older_guest_kexts(&v).is_some(), "{kexts}");
+            assert_eq!(missing_guest_kexts(&v), None, "{kexts}");
+            let mut said = Vec::new();
+            let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+            assert!(warned.is_empty(), "{warned:?}");
+            assert!(
+                said.iter().any(|s| s.contains(
+                    "an older set of reims-vgpu's macOS drivers, \
+                                                without A.kext"
+                )),
+                "{said:?}"
+            );
+            assert!(
+                std::fs::read_to_string(&args)
+                    .unwrap()
+                    .contains("--add-kext")
+            );
+            assert!(holds_guest_kexts(&v) && crate::runtime::warnings(&v, host).is_empty());
+            std::fs::remove_file(&args).unwrap();
+            let _ = std::fs::remove_file(dir.join("opencore.qcow2"));
+        }
+    }
+
+    /// An image that lists none of reims-vgpu's own kexts, as an image of the user's own may, is
+    /// not made again at a start, which would drop what else the user put in it, but warned of,
+    /// naming the command that makes it again; Lilu, which an image of the user's own may load,
+    /// is not reims-vgpu's.
+    #[test]
+    fn a_start_leaves_an_image_listing_none_of_reims_vgpus_kexts() {
+        let env = crate::testenv::Env::new("start-own-image");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        for kexts in [
+            String::new(),
+            enabled("Lilu.kext") + &enabled("WhateverGreen.kext"),
+        ] {
+            let image = image_of(&[("EFI/OC/config.plist", plist(&kexts).as_bytes())]);
+            let (mut v, args) = older_set_vm(&env, &dir, &image);
+            assert!(older_guest_kexts(&v).is_none(), "{kexts}");
+            let mut said = Vec::new();
+            let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+            assert!(warned.is_empty() && said.is_empty(), "{warned:?} {said:?}");
+            assert!(!args.exists(), "{kexts}");
+            let told = missing_guest_kexts(&v).unwrap();
+            assert!(
+                told.contains("lacks reims-vgpu's macOS drivers (A.kext, B.kext)")
+                    && told.contains("reims-ctl update-opencore t"),
+                "{told}"
+            );
+            assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
+        }
+    }
+
+    /// A renewal stopped part way, its reims-util killed as it writes the new image, leaves the
+    /// old image as it was at the VM's path, and the VM's settings naming it, so the VM still
+    /// boots it; the next start makes the new one.
+    #[cfg(unix)]
+    #[test]
+    fn a_renewal_stopped_part_way_leaves_the_old_image() {
+        let env = crate::testenv::Env::new("renew-killed");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
+        let (mut v, _) = older_set_vm(&env, &dir, &image);
+        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        let killed = crate::testenv::program(
+            &env.root.join("reims-util-killed"),
+            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\n\
+             head -c 4096 /dev/zero > \"$2.part\"\nhead -c 512 /dev/zero > \"$2\"\n\
+             kill -9 $$\n",
+        );
+        let util = std::env::var_os("REIMS_CTL_UTIL").unwrap();
+        env.set("REIMS_CTL_UTIL", &killed);
+        let mut said = Vec::new();
+        let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+        assert!(
+            warned.len() == 1 && warned[0].contains("couldn't be made"),
+            "{warned:?}"
+        );
+        assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
+        assert_eq!(
+            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            settings
+        );
+        assert!(older_guest_kexts(&Vm::load(&dir).unwrap()).is_some());
+        // The next start, its reims-util whole, makes the new image.
+        env.set("REIMS_CTL_UTIL", &util);
+        let mut v = Vm::load(&dir).unwrap();
+        let warned = crate::runtime::prepare(&mut v, &mut |_| {});
+        assert!(warned.is_empty(), "{warned:?}");
+        assert!(holds_guest_kexts(&v));
+    }
+
+    /// A renewal is refused before reims-util runs while another VM runs on the same image,
+    /// which its settings name by hand: the new image would replace the file it boots from.
+    #[test]
+    fn a_renewal_waits_for_another_vm_on_its_image() {
+        let env = crate::testenv::Env::new("renew-shared");
+        let dir = env.root.join("vms/t");
+        let other = env.root.join("vms/o");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let image = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
+        let (mut v, args) = older_set_vm(&env, &dir, &image);
+        let shared = dir.join("opencore.img");
+        let config = format!(
+            r#"
+            name = "o"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.img"
+            disk_format = "raw"
+            graphics = "reims-vgpu"
+            [q35]
+            opencore = "{}"
+            opencore_format = "raw"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+            "#,
+            crate::testenv::toml_path(&shared)
+        );
+        std::fs::write(other.join(crate::vm::CONFIG_FILE), config).unwrap();
+        let mut reg = crate::vm::Registry::default();
+        reg.add("t", &dir).unwrap();
+        reg.add("o", &other).unwrap();
+        reg.save().unwrap();
+        let o = Vm::load(&other).unwrap();
+        let mut qemu = crate::runtime::test_qemu(&o.pidfile(), 60);
+        let refused = renew(&mut v, None, &mut |_| {}).unwrap_err().to_string();
+        assert!(
+            refused.contains("o is running on t's OpenCore image"),
+            "{refused}"
+        );
+        assert!(!args.exists());
+        assert_eq!(std::fs::read(&shared).unwrap(), image);
+        let _ = qemu.kill();
+        let _ = qemu.wait();
     }
 
     /// A Kernel > Add entry loading `bundle`.
@@ -1522,7 +2069,11 @@ pub(crate) mod tests {
 
     /// [`image_with_set`]'s files, its config.plist's Kernel > Add holding `kexts`.
     pub(crate) fn image_loading(kexts: &str, a: &[u8], more: &[(&str, &[u8])]) -> Vec<u8> {
-        let config = plist(kexts);
+        image_of_config(&plist(kexts), a, more)
+    }
+
+    /// [`image_loading`]'s files, its config.plist `config`.
+    fn image_of_config(config: &str, a: &[u8], more: &[(&str, &[u8])]) -> Vec<u8> {
         let mut files: Vec<(&str, &[u8])> = vec![
             ("EFI/OC/config.plist", config.as_bytes()),
             (
@@ -1606,7 +2157,7 @@ pub(crate) mod tests {
             for other in [&b"\xcf\xfa\xed\xfe an older a"[..], &same_size[..]] {
                 let v = on_reims_vgpu(&dir, &as_made(image_with_set(other, &more)), format);
                 assert!(
-                    !holds_guest_kexts(&v) && holds_other_guest_kexts(&v),
+                    !holds_guest_kexts(&v) && older_guest_kexts(&v).is_some(),
                     "{format:?}"
                 );
             }
@@ -1660,11 +2211,12 @@ pub(crate) mod tests {
     }
 
     /// After an update of reims-ctl, the image of a VM an older reims-ctl made holds other builds
-    /// of the guest's kexts until the VM's next start makes it again with these
-    /// (`runtime::prepare`); a VM running since before the update keeps it, as a macOS install,
-    /// which keeps its VM running for an hour or more, does. Its warnings tell nothing of it, and a
-    /// change of its graphics to reims-vgpu makes it again all the same. An image that lacks them,
-    /// as one of the user's own may, which no start makes again, is warned of.
+    /// of the guest's kexts, or an older set of them, until the VM's next start makes it again
+    /// with these (`runtime::prepare`); a VM running since before the update keeps it, as a macOS
+    /// install, which keeps its VM running for an hour or more, does. Its warnings tell nothing of
+    /// it, and a change of its graphics to reims-vgpu makes it again all the same. An image that
+    /// lacks them and lists none of reims-vgpu's own, as one of the user's own may, which no start
+    /// makes again, is warned of.
     #[test]
     fn an_image_an_older_reims_ctl_made_is_not_warned_of() {
         let env = crate::testenv::Env::new("older-build");
@@ -1682,48 +2234,70 @@ pub(crate) mod tests {
         };
         let older = image_with_set(b"\xcf\xfa\xed\xfe an older a", &[]);
         let v = on_reims_vgpu(&dir, &qcow2(&older), ImageFormat::Qcow2);
-        assert!(holds_other_guest_kexts(&v) && made_for_other_graphics(&v));
+        assert!(older_guest_kexts(&v).is_some() && made_for_other_graphics(&v));
         assert_eq!(missing_guest_kexts(&v), None);
         assert_eq!(of_drivers(&v), Vec::<String>::new());
-        // Lacking A.kext, it is warned of, with how to make it again.
-        let lacking = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
+        // Lacking A.kext but loading B.kext of the set, an older set: not warned of either.
+        let older = image_of(&[("EFI/OC/config.plist", plist(&enabled("B.kext")).as_bytes())]);
+        let v = on_reims_vgpu(&dir, &qcow2(&older), ImageFormat::Qcow2);
+        assert!(older_guest_kexts(&v).is_some() && made_for_other_graphics(&v));
+        assert_eq!(missing_guest_kexts(&v), None);
+        assert_eq!(of_drivers(&v), Vec::<String>::new());
+        // Listing none of them, it is warned of, with how to make it again.
+        let lacking = image_of(&[("EFI/OC/config.plist", plist(&enabled("C.kext")).as_bytes())]);
         let v = on_reims_vgpu(&dir, &qcow2(&lacking), ImageFormat::Qcow2);
         let said = missing_guest_kexts(&v).unwrap();
         assert!(
-            said.contains("lacks reims-vgpu's macOS drivers (A.kext)")
+            said.contains("lacks reims-vgpu's macOS drivers (A.kext, B.kext)")
                 && said.contains("update-opencore t"),
             "{said}"
         );
         assert_eq!(of_drivers(&v), [said]);
-        assert!(!holds_other_guest_kexts(&v) && made_for_other_graphics(&v));
+        assert!(older_guest_kexts(&v).is_none() && made_for_other_graphics(&v));
     }
 
     /// An image holds the guest's kexts where OpenCore loads each, in the set's order, with
-    /// the executable reims-ctl carries; one it does not load is lacking, and one out of order
-    /// or of another build is another.
+    /// the executable reims-ctl carries; one it does not load is lacking, from an older set where
+    /// the image lists another of reims-vgpu's own kexts (this set's, or the loader and shims of
+    /// the set before Graft, enabled or not) and else from none, and one out of order or of
+    /// another build is another.
     #[test]
     fn an_image_holds_the_guest_kexts_loaded_in_order_as_carried() {
         let set = crate::prebuilt::set().unwrap();
-        let held = guest_kexts(
-            set,
-            &["Lilu.kext", "ReimsVgpu.kext", "a.KEXT", "B.kext"],
-            &mut |_| true,
-        );
-        assert_eq!(held, GuestKexts::Held);
+        let kexts =
+            |loaded: &[&str], listed: &[&str]| guest_kexts(set, loaded, listed, &mut |_| true);
+        let all = ["Lilu.kext", "ReimsVgpu.kext", "a.KEXT", "B.kext"];
+        assert_eq!(kexts(&all, &all), GuestKexts::Held);
         assert_eq!(
-            guest_kexts(set, &["Lilu.kext", "B.kext"], &mut |_| true),
-            GuestKexts::Lacks(vec!["A.kext"])
+            kexts(&["Lilu.kext", "B.kext"], &["Lilu.kext", "B.kext"]),
+            GuestKexts::Older(vec!["A.kext"])
         );
         assert_eq!(
-            guest_kexts(set, &["B.kext", "A.kext"], &mut |_| true),
+            kexts(
+                &["Lilu.kext"],
+                &["Lilu.kext", "rgfxiographicsfamilybridge.kext"]
+            ),
+            GuestKexts::Older(vec!["A.kext", "B.kext"])
+        );
+        assert_eq!(
+            kexts(&["Lilu.kext"], &["Lilu.kext", "WhateverGreen.kext"]),
+            GuestKexts::Lacks(vec!["A.kext", "B.kext"])
+        );
+        assert_eq!(
+            kexts(&["B.kext", "A.kext"], &["B.kext", "A.kext"]),
             GuestKexts::Other(vec!["B.kext"])
         );
         // An executable the image holds otherwise than carried, or not at all.
         let mut asked = Vec::new();
-        let other = guest_kexts(set, &["A.kext", "B.kext"], &mut |k| {
-            asked.push(k.bundle);
-            false
-        });
+        let other = guest_kexts(
+            set,
+            &["A.kext", "B.kext"],
+            &["A.kext", "B.kext"],
+            &mut |k| {
+                asked.push(k.bundle);
+                false
+            },
+        );
         assert_eq!(other, GuestKexts::Other(vec!["A.kext"]));
         // B.kext has no executable to compare.
         assert_eq!(asked, ["A.kext"]);
@@ -1759,5 +2333,259 @@ pub(crate) mod tests {
         assert!(!with("").shows_picker());
         assert!(!with("<key>ShowPicker</key><false/>").shows_picker());
         assert!(with("<key>ShowPicker</key><true/>").shows_picker());
+    }
+
+    /// [`plist`]'s config.plist with PlatformInfo > Generic > ProcessorType `value`, laid out as
+    /// reims-util writes it: an element a line, tabs before it.
+    fn with_processor_type_key(plist: &str, value: u64) -> String {
+        let at = "      <key>ROM</key>";
+        assert!(plist.contains(at));
+        plist.replacen(
+            at,
+            &format!("\t\t\t<key>ProcessorType</key>\n\t\t\t<integer>{value}</integer>\n{at}"),
+            1,
+        )
+    }
+
+    /// A new ProcessorType keeps config.plist's length, whatever its digits, and changes
+    /// nothing else it holds; one whose element has too little whitespace around it for the
+    /// digits it gains, and one without the key, are refused.
+    #[test]
+    fn a_processor_type_keeps_config_plists_length() {
+        let zero = with_processor_type_key(&plist(&enabled("A.kext")), 0);
+        let mut last = zero.clone().into_bytes();
+        for value in [0x0709, 0x0F01, 7, 0x1009, 65535, 0, 0x0609] {
+            let out = with_processor_type(&last, value).unwrap();
+            assert_eq!(out.len(), zero.len(), "{value:#x}");
+            let c = Config::parse(&out).unwrap();
+            assert_eq!(c.processor_type(), Some(u64::from(value)));
+            assert_eq!(
+                c.identity().unwrap(),
+                Config::parse(zero.as_bytes()).unwrap().identity().unwrap()
+            );
+            assert_eq!(c.loaded_kexts(), ["A.kext"]);
+            last = out;
+        }
+        let tight = plist("").replacen(
+            "      <key>ROM</key>",
+            "<key>ProcessorType</key><integer>0</integer><key>ROM</key>",
+            1,
+        );
+        let refused = with_processor_type(tight.as_bytes(), 0x0709).unwrap_err();
+        assert!(refused.to_string().contains("too little room"), "{refused}");
+        // One digit for one keeps the length with no room.
+        assert!(with_processor_type(tight.as_bytes(), 7).is_ok());
+        let refused = with_processor_type(plist("").as_bytes(), 0x0709).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("no PlatformInfo > Generic > ProcessorType")
+        );
+    }
+
+    /// The value goes into the image, raw or qcow2, through a copy renamed over it: the image
+    /// keeps its length, every other file it holds and its identity, and no copy stays beside
+    /// it. The same value again writes nothing; 0 gives the name back to OpenCore's own pick.
+    #[test]
+    fn the_image_takes_the_processor_type() {
+        let env = crate::testenv::Env::new("processor-type");
+        for format in [ImageFormat::Raw, ImageFormat::Qcow2] {
+            let dir = env.root.join(format!("{format:?}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let config = with_processor_type_key(&plist(&enabled("A.kext")), 0);
+            let raw = image_of_config(&config, carried_a(), &[]);
+            let image = match format {
+                ImageFormat::Raw => raw,
+                ImageFormat::Qcow2 => qcow2(&raw),
+            };
+            let v = on_reims_vgpu(&dir, &image, format);
+            let path = v.path(&v.config.q35.as_ref().unwrap().opencore);
+            let id = Config::read(&path, format).unwrap().identity().unwrap();
+            let changed = match_processor_type(&v, 0x0709).unwrap();
+            assert_eq!(
+                changed,
+                ProcessorTypeChange::Written {
+                    from: 0,
+                    to: 0x0709
+                }
+            );
+            let after = std::fs::read(&path).unwrap();
+            assert_eq!(after.len(), image.len(), "{format:?}");
+            let c = Config::read(&path, format).unwrap();
+            assert_eq!(c.processor_type(), Some(0x0709));
+            assert_eq!(c.identity().unwrap(), id);
+            let disk = Disk::open(&path, format).unwrap();
+            let fat = Fat32::open(&disk, esp_start(&disk).unwrap()).unwrap();
+            assert_eq!(
+                fat.read_file("EFI/OC/Kexts/A.kext/Contents/MacOS/A")
+                    .unwrap()
+                    .unwrap(),
+                carried_a()
+            );
+            let part = dir.join(format!(
+                "{}.part",
+                path.file_name().unwrap().to_string_lossy()
+            ));
+            assert!(!part.exists());
+            assert_eq!(
+                match_processor_type(&v, 0x0709).unwrap(),
+                ProcessorTypeChange::Kept
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), after);
+            assert_eq!(
+                match_processor_type(&v, 0).unwrap(),
+                ProcessorTypeChange::Written {
+                    from: 0x0709,
+                    to: 0
+                }
+            );
+            assert_eq!(
+                Config::read(&path, format).unwrap().processor_type(),
+                Some(0)
+            );
+        }
+        // An image without the key is left as it is.
+        let dir = env.root.join("nokey");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = image_loading(&enabled("A.kext"), carried_a(), &[]);
+        let v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        assert_eq!(
+            match_processor_type(&v, 0x0709).unwrap(),
+            ProcessorTypeChange::Kept
+        );
+        assert_eq!(std::fs::read(dir.join("opencore.img")).unwrap(), image);
+    }
+
+    /// A write stopped part way, killed after the copy took the value and before the rename,
+    /// leaves the image as it was, byte for byte, and the VM's settings naming it; a copy an
+    /// earlier write left beside it is no matter to the next, which writes the value.
+    #[test]
+    fn a_processor_type_write_stopped_part_way_leaves_the_image() {
+        let env = crate::testenv::Env::new("processor-type-killed");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = with_processor_type_key(&plist(&enabled("A.kext")), 0);
+        let image = qcow2(&image_of_config(&config, carried_a(), &[]));
+        let v = on_reims_vgpu(&dir, &image, ImageFormat::Qcow2);
+        let settings = std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        let part = dir.join("opencore.qcow2.part");
+        std::fs::write(&part, b"left by a write killed before").unwrap();
+        STOP_BEFORE_RENAME.set(true);
+        let stopped = match_processor_type(&v, 0x0709);
+        STOP_BEFORE_RENAME.set(false);
+        assert!(stopped.is_err());
+        assert_eq!(std::fs::read(dir.join("opencore.qcow2")).unwrap(), image);
+        assert_eq!(
+            std::fs::read(dir.join(crate::vm::CONFIG_FILE)).unwrap(),
+            settings
+        );
+        std::fs::write(&part, b"left by a write killed before").unwrap();
+        assert_eq!(
+            match_processor_type(&v, 0x0709).unwrap(),
+            ProcessorTypeChange::Written {
+                from: 0,
+                to: 0x0709
+            }
+        );
+        let c = Config::read(&dir.join("opencore.qcow2"), ImageFormat::Qcow2).unwrap();
+        assert_eq!(c.processor_type(), Some(0x0709));
+        assert!(!part.exists());
+    }
+
+    /// The write is refused before any copy while another VM runs on the same image, which its
+    /// settings name by hand: the rename would replace the file it boots from.
+    #[test]
+    fn a_processor_type_waits_for_another_vm_on_its_image() {
+        let env = crate::testenv::Env::new("processor-type-shared");
+        let dir = env.root.join("vms/t");
+        let other = env.root.join("vms/o");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let config = with_processor_type_key(&plist(&enabled("A.kext")), 0);
+        let image = image_of_config(&config, carried_a(), &[]);
+        let v = on_reims_vgpu(&dir, &image, ImageFormat::Raw);
+        let shared = dir.join("opencore.img");
+        let settings = format!(
+            r#"
+            name = "o"
+            profile = "q35-x86_64"
+            cpus = 2
+            memory_mib = 4096
+            disk = "disk.img"
+            disk_format = "raw"
+            graphics = "reims-vgpu"
+            [q35]
+            opencore = "{}"
+            opencore_format = "raw"
+            firmware_code = "OVMF_CODE.fd"
+            firmware_vars = "OVMF_VARS.fd"
+            "#,
+            crate::testenv::toml_path(&shared)
+        );
+        std::fs::write(other.join(crate::vm::CONFIG_FILE), settings).unwrap();
+        let mut reg = crate::vm::Registry::default();
+        reg.add("t", &dir).unwrap();
+        reg.add("o", &other).unwrap();
+        reg.save().unwrap();
+        let o = Vm::load(&other).unwrap();
+        let mut qemu = crate::runtime::test_qemu(&o.pidfile(), 60);
+        let refused = match_processor_type(&v, 0x0709).unwrap_err().to_string();
+        assert!(
+            refused.contains("o is running on t's OpenCore image"),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read(&shared).unwrap(), image);
+        assert!(!dir.join("opencore.img.part").exists());
+        let _ = qemu.kill();
+        let _ = qemu.wait();
+    }
+
+    /// A start writes the host's processor type after it makes an image of an older set again,
+    /// whose reims-util writes OpenCore's own pick, 0: the new image boots with the host's. A host
+    /// whose CPU states no family gives the name back to OpenCore.
+    #[test]
+    fn a_start_names_the_hosts_processor_after_a_new_image() {
+        let env = crate::testenv::Env::new("start-processor-type");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = with_processor_type_key(&plist(&enabled("B.kext")), 0x0905);
+        let image = image_of(&[("EFI/OC/config.plist", old.as_bytes())]);
+        let (mut v, args) = older_set_vm(&env, &dir, &image);
+        let config = with_processor_type_key(&plist(&(enabled("A.kext") + &enabled("B.kext"))), 0);
+        std::fs::write(
+            env.root.join("made.img"),
+            qcow2(&image_of_config(&config, carried_a(), &[])),
+        )
+        .unwrap();
+        let mut said = Vec::new();
+        let warned = crate::host::tests::with_cpu_brand(
+            Some("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics"),
+            || crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string())),
+        );
+        assert!(warned.is_empty(), "{warned:?}");
+        assert!(args.exists(), "reims-util made the image again");
+        assert!(holds_guest_kexts(&v));
+        let q = v.config.q35.clone().unwrap();
+        let image = v.path(&q.opencore);
+        let read = || {
+            Config::read(&image, q.opencore_format)
+                .unwrap()
+                .processor_type()
+        };
+        assert_eq!(read(), Some(0x0709));
+        assert!(
+            said.last()
+                .unwrap()
+                .contains("names the processor Intel Core i7"),
+            "{said:?}"
+        );
+        let mut said = Vec::new();
+        let warned =
+            crate::host::tests::with_cpu_brand(Some("Intel(R) Pentium(R) Gold 7505"), || {
+                crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()))
+            });
+        assert!(warned.is_empty(), "{warned:?}");
+        assert_eq!(read(), Some(0));
+        assert!(said.last().unwrap().contains("to OpenCore"), "{said:?}");
     }
 }

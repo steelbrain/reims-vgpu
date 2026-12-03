@@ -84,6 +84,8 @@
 
 mod addresses;
 mod host_blocks;
+#[cfg(target_os = "linux")]
+mod host_memory_blocks;
 mod private_blocks;
 mod rt_blocks;
 mod takes;
@@ -109,6 +111,8 @@ pub(crate) use addresses::{
     HOST_BASE, HOST_END, IMPORT_BASE, IMPORT_END, PRIVATE_BASE, PRIVATE_END,
 };
 pub(crate) use host_blocks::HostBlocks;
+#[cfg(target_os = "linux")]
+pub(crate) use host_memory_blocks::HostMemoryBlocks;
 pub(crate) use private_blocks::{
     PrivateBlocks, PrivateGive, TakeAnswer as PrivateTakeAnswer, TakeError as PrivateTakeError,
 };
@@ -400,8 +404,8 @@ enum Mapped {
     /// In the guest's address space.
     Live,
     /// Being unmapped before its block goes back, out of the lookups; `asked` once the host was
-    /// asked to remove it.
-    Removing { asked: bool },
+    /// asked to remove it, `added` once the host said it added it.
+    Removing { asked: bool, added: bool },
     /// Out of the guest's address space, and no thread of the host's touches it.
     Removed,
 }
@@ -694,7 +698,15 @@ impl State {
     /// once the host removed it ([`Self::next_back`]).
     fn send_back(&mut self, at: u64, now: MonoTime) {
         if let Some(p) = self.pieces.get_mut(&at) {
-            p.mapped = Mapped::Removing { asked: false };
+            let added = match p.mapped {
+                Mapped::Live => true,
+                Mapped::Removing { added, .. } => added,
+                Mapped::Adding | Mapped::Removed => false,
+            };
+            p.mapped = Mapped::Removing {
+                asked: false,
+                added,
+            };
             p.going = Some(Going {
                 since: now,
                 warned: false,
@@ -706,9 +718,13 @@ impl State {
     /// marked asked: its address and length.
     fn next_remove(&mut self) -> Option<(u64, u64)> {
         let (&at, p) = (self.pieces.iter_mut()).find(|(_, p)| {
-            p.going.is_some() && p.holds == 0 && p.mapped == Mapped::Removing { asked: false }
+            p.going.is_some()
+                && p.holds == 0
+                && matches!(p.mapped, Mapped::Removing { asked: false, .. })
         })?;
-        p.mapped = Mapped::Removing { asked: true };
+        if let Mapped::Removing { asked, .. } = &mut p.mapped {
+            *asked = true;
+        }
         Some((at, p.block.len))
     }
 
@@ -937,7 +953,10 @@ impl Pool {
             let shared = Arc::clone(&shared);
             let source = Arc::clone(&source);
             (std::thread::Builder::new().name(name.into()))
-                .spawn(move || f(&shared, source.as_ref()))
+                .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    f(&shared, source.as_ref())
+                })
                 .ok()
         };
         let thread = spawn("reims-vgpu.graphics-pool", Shared::serve);
@@ -985,8 +1004,13 @@ impl Pool {
         match p.mapped {
             Mapped::Adding => p.mapped = Mapped::Live,
             // Its give-back came first: the host's remove follows its add.
-            Mapped::Removing { .. } => {}
-            Mapped::Live | Mapped::Removed => return Err(Error::InvalidArgument),
+            Mapped::Removing {
+                asked,
+                added: false,
+            } => p.mapped = Mapped::Removing { asked, added: true },
+            Mapped::Live | Mapped::Removing { added: true, .. } | Mapped::Removed => {
+                return Err(Error::InvalidArgument);
+            }
         }
         log::info!(
             "pool: {} MiB at {physical_address:#x} mapped into the guest",

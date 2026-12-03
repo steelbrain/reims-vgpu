@@ -32,7 +32,10 @@ pub fn on_disk() -> Vec<OnDisk> {
 /// Whether a create's `--ipsw` names a file rather than a release: a path, or a name that is
 /// there.
 pub fn is_path(s: &str) -> bool {
-    s.contains('/') || s.ends_with(".ipsw") || Path::new(s).exists()
+    s.contains('/')
+        || (cfg!(windows) && s.contains('\\'))
+        || s.ends_with(".ipsw")
+        || Path::new(s).exists()
 }
 
 /// The IPSW a create named.

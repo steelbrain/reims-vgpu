@@ -20,8 +20,8 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_vulkan::core::platform::caps::{
     COUNTER_SAMPLING_POINTS, DeviceCaps, FAMILIES, FEATURE_SETS, Flags, FormatAnswers,
-    IdentityCaps, SDK_FAMILIES, SDK_PIXEL_FORMATS, SPARSE_PAGE_SIZES, SPARSE_SAMPLE_COUNTS,
-    feature_set_family,
+    IdentityCaps, Limits, SAMPLE_COUNTS, SDK_FAMILIES, SDK_PIXEL_FORMATS, SPARSE_PAGE_SIZES,
+    SPARSE_SAMPLE_COUNTS, feature_set_family,
 };
 use reims_vgpu_vulkan::core::raise::RaiseResult;
 
@@ -51,6 +51,22 @@ pub(crate) fn makes_rate_maps(identity: &IdentityCaps) -> bool {
         .sizes
         .largest_rasterization_rate_map_layer_count
         .is_some_and(|layers| layers >= 1)
+}
+
+/// Whether the device makes a Shared heap the guest's `newHeapWithDescriptor:` asks of it
+/// (`HEAP_CREATE` of storage mode Shared), for a guest of `guest`'s architecture: an arm64
+/// guest's yes, as an Apple silicon Mac's Metal makes one, of either heap type, with textures in
+/// it (the M3 Max, macOS 27.0.1); an x86-64 guest's no, as the x86 Macs' Metal ends the process at
+/// its descriptor, "Heap Descriptor Validation / Shared storage mode disallowed", for either heap
+/// type and with or without its validation layer (measured: the AMD Radeon Pro 5300M and the
+/// Intel UHD Graphics 630, macOS 26.7.1, potluck jobs m3-max-79571 and 79572). The guest's bundle
+/// ends an x86-64 guest's process there itself and sends nothing (`guest/bundle/src/RgfxHeap.mm`),
+/// so a `HEAP_CREATE` of a Shared heap from one is refused unmade
+/// (`GraphicsDecoder::set_refuses_shared_heaps`). The heaps the bundle lays over its own Shared
+/// memory (`HEAP_OVER_POOL`, `HEAP_OVER_HOST_MEMORY`, `HEAP_OVER_PAGES`), which hold its Shared
+/// buffers and the textures over them, are not the guest's heaps, and are made for either guest.
+pub(crate) fn makes_shared_heaps(guest: GuestArch) -> bool {
+    guest == GuestArch::Arm64
 }
 
 /// 1 when the query answered a present `true`; 0 for a present `false` or a host
@@ -332,10 +348,14 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// | `supportsRenderDynamicLibraries` | no, as the AMD Radeon Pro 5300M answers | a render pipeline's preloaded and linked dynamic libraries: the lane carries a compute pipeline's alone |
 /// | `supportsPlacementSparse` | no | placement sparse buffers and textures |
 /// | `supportsCounterSampling:` | no, at every point | counter sample buffers |
+/// | `supportsFeatureSet:` of `macOS_ReadWriteTextureTier2` (10002) | for an x86-64 guest yes where `readWriteTextureSupport` answers tier 2 and no where it answers less, the pair each x86 Mac answers; for an arm64 guest the platform's no, as the M3 Max answers ([`lane_feature_sets`]) | nothing: the pairs real Macs answer |
+/// | `supportsTextureWriteRoundingMode:` | no, for modes 1 and 2, as the AMD Radeon Pro 5300M and the Intel UHD 630 answer (macOS 26.7.1, `oracle_caps`), where the M3 Max answers yes for both: no pipeline create carries a rounding mode, so the host's pipelines round as the runtime's default, toward zero, whatever the descriptor asks, and a pipeline asked for mode 2, to nearest even, would round toward zero | a render, mesh and compute pipeline create's rounding mode on the wire, which the runtime takes |
 /// | `maximumConcurrentCompilationTaskCount` | the guest's own logical processor count, its `hw.logicalcpu`, at either state of `shouldMaximizeConcurrentCompilation`, which the guest's device reads in the guest (the bundle's `rgfxConcurrentCompilationTaskCount`): the blob's field still carries the device's compile threads, which run its pipeline compiles, and the guest reads nothing of it | nothing: a choice, the one count both Macs measured answer at YES, and the M3 Max's at NO, where the 2019 MacBook Pro's GPUs answer 2 |
 /// | `recommendedMaxWorkingSetSize` | on a GPU that shares the CPU's memory, three quarters of the guest's RAM rounded down to 16 KiB, or the platform's where that is less or the host maps no RAM; on a GPU of its own memory the platform's ([`lane_working_set`]) | nothing: a choice |
 /// | `maxBufferLength` | the platform's, but at most three quarters of `recommendedMaxWorkingSetSize`, rounded down to 16 KiB, and at most 2 GiB ([`lane_max_buffer_length`], [`BUFFER_LENGTH_CAP`]) | nothing: a choice, under the most the platform's shaders address in a buffer |
 /// | `isFramebufferReadSupported` (SPI) | no for an x86-64 guest; the platform's for an arm64 guest ([`lane_flags`]) | nothing: a choice |
+/// | `maxComputeThreadgroupMemory` (SPI) | for an x86-64 guest the device's `maxThreadgroupMemoryLength`; for an arm64 guest the platform's ([`lane_limits`]) | nothing: what the device takes |
+/// | `supportsTextureSampleCount:` | the platform's for an x86-64 guest; for an arm64 guest the platform's, but no for 8, as an Apple silicon Mac's Metal answers ([`lane_sample_counts`]) | nothing: the Mac's answer |
 /// | `supportsTileShaders`, `supportsNonSquareTileShaders`, `supportsImageBlocks` (SPI) | no ([`lane_flags`]) | tile pipelines, their non-square dispatch and imageblocks, Apple4's and Apple5's pieces |
 ///
 /// The rows marked "a choice" are answers real Macs give, picked from those the lane can keep for
@@ -493,6 +513,24 @@ fn lane_max_buffer_length(platform: Option<u64>, working_set: Option<u64>) -> Op
     length.map(|length| length.min(BUFFER_LENGTH_CAP))
 }
 
+/// The device's `NSUInteger` SPI answers where the lane's differ from the platform's, for a guest
+/// of `guest`'s architecture: `maxComputeThreadgroupMemory`, for an x86-64 guest the device's
+/// `maxThreadgroupMemoryLength` where the platform answers more, as the AMD Radeon Pro 5300M and
+/// the Intel UHD 630 answer the two alike, 65536 bytes each (macOS 26.7.1, `oracle_caps`). The
+/// Vulkan platform answers Metal's 65536 on the M3 Max, but its runtime refuses a kernel's
+/// threadgroup memory past `maxThreadgroupMemoryLength` (32,752 or 32,768 bytes), so a guest
+/// framework that sized a kernel by the x86 Macs' rule, by either answer, would have its pipeline
+/// refused. For an arm64 guest the platform's, the M3 Max's 65536 against its 32768, the pair
+/// Apple's frameworks meet on that Mac, whose Metal refuses a kernel past 32768 too.
+fn lane_limits(mut limits: Limits, guest: GuestArch) -> Limits {
+    if guest == GuestArch::X86_64 {
+        limits.max_compute_threadgroup_memory = limits
+            .max_compute_threadgroup_memory
+            .min(limits.max_threadgroup_memory_length);
+    }
+    limits
+}
+
 /// The device's `BOOL` SPI answers where the lane's differ from the platform's, for a guest of
 /// `guest`'s architecture:
 /// - `isFramebufferReadSupported`, for an x86-64 guest no, as an AMD Radeon Pro 5300M answers,
@@ -510,7 +548,8 @@ fn lane_max_buffer_length(platform: Option<u64>, working_set: Option<u64>) -> Op
 ///   pipeline that fetches an attachment of a format the runtime does not fetch on the host's GPU
 ///   (the one- and two-channel 8-bit sRGB formats on ANV and NVIDIA, and the packed 16-bit ones
 ///   and `RGB9E5Float` on NVIDIA) is a gap its creator answers nil for, relayed
-///   (`reims_vgpu_vulkan::answer::relay_gap`);
+///   (`reims_vgpu_vulkan::rt_platform::unbuilt::rt_refused_error`, which notes it for core:
+///   `note_relayed_gap`);
 /// - `supportsTileShaders`, `supportsNonSquareTileShaders` and `supportsImageBlocks` no, as the
 ///   5300M and the UHD 630 answer: the lane carries neither tile pipelines, nor their non-square
 ///   dispatch, nor imageblocks ([`Piece::TilePipelines`], [`Piece::NonsquareTileDispatch`],
@@ -525,10 +564,56 @@ fn lane_flags(mut flags: Flags, guest: GuestArch) -> Flags {
     flags
 }
 
+/// The sample counts of [`SAMPLE_COUNTS`] an Apple silicon Mac's Metal answers
+/// `supportsTextureSampleCount:` yes for: 1, 2 and 4, and not 8 (measured on an M3 Max, macOS
+/// 27.0.1: yes for 1, 2 and 4, no for 3, 5, 8, 16 and 32), where the x86 Macs' AMD Radeon Pro
+/// 5300M and Intel UHD 630 answer yes for 8 too (docs/graphics-kext/dgpu-oracle.md, Q9).
+const APPLE_SILICON_SAMPLE_COUNTS: [u64; 3] = [1, 2, 4];
+
+/// The device's `supportsTextureSampleCount:` answers of each of [`SAMPLE_COUNTS`], for a guest of
+/// `guest`'s architecture: the platform's ([`bit`]), and for an arm64 guest no for a count an
+/// Apple silicon Mac's Metal answers no for ([`APPLE_SILICON_SAMPLE_COUNTS`]): an arm64 guest's
+/// frameworks are those of such a Mac, and the host's driver can make 8 samples where none does.
+fn lane_sample_counts(counts: &[RaiseResult<bool>; 4], guest: GuestArch) -> [u8; 4] {
+    let mut answers = counts.each_ref().map(bit);
+    if guest == GuestArch::Arm64 {
+        for (answer, n) in answers.iter_mut().zip(SAMPLE_COUNTS) {
+            if !APPLE_SILICON_SAMPLE_COUNTS.contains(&n) {
+                *answer = 0;
+            }
+        }
+    }
+    answers
+}
+
+/// `MTLFeatureSet_macOS_ReadWriteTextureTier2`.
+const READ_WRITE_TEXTURE_TIER2_SET: u64 = 10002;
+/// `MTLReadWriteTextureTier2`.
+const READ_WRITE_TEXTURE_TIER2: u64 = 2;
+
+/// `identity` with the `supportsFeatureSet:` answers where the lane's differ from the platform's,
+/// for a guest of `guest`'s architecture: `macOS_ReadWriteTextureTier2` (10002), for an x86-64
+/// guest yes where `readWriteTextureSupport` answers tier 2 and no where it answers less or
+/// nothing, the pair each x86 Mac answers: the AMD Radeon Pro 5300M yes with tier 2, the Intel UHD
+/// 630 no with tier 1 (macOS 26.7.1, `oracle_caps`: docs/graphics-kext/dgpu-oracle.md, Q9). The
+/// platform answers no with tier 2, the Apple M3 Max's pair, which no x86 Mac answers; an arm64
+/// guest keeps it.
+fn lane_feature_sets(mut identity: IdentityCaps, guest: GuestArch) -> IdentityCaps {
+    if guest == GuestArch::X86_64 {
+        let tier2 = identity.sizes.read_write_texture_support == Some(READ_WRITE_TEXTURE_TIER2);
+        for (answer, &set) in identity.feature_sets.iter_mut().zip(&FEATURE_SETS) {
+            if set == READ_WRITE_TEXTURE_TIER2_SET {
+                *answer = Some(tier2);
+            }
+        }
+    }
+    identity
+}
+
 /// The device-info caps blob for `caps` and `identity`, of a device that runs `compile_threads`
 /// pipeline compiles at once for a guest of `guest`'s architecture with `guest_ram` bytes of RAM
 /// where the host maps it: every value the guest bundle reads once at init, the host device's
-/// answers but where the lane's own differ ([`lane`], [`lane_flags`]).
+/// answers but where the lane's own differ ([`lane`], [`lane_feature_sets`], [`lane_flags`]).
 pub fn device_info(
     caps: &DeviceCaps,
     identity: IdentityCaps,
@@ -536,7 +621,7 @@ pub fn device_info(
     guest: GuestArch,
     guest_ram: Option<u64>,
 ) -> RgfxDeviceInfo {
-    let identity = lane(identity, compile_threads, guest_ram);
+    let identity = lane_feature_sets(lane(identity, compile_threads, guest_ram), guest);
     let mut info = RgfxDeviceInfo {
         version: RGFX_DEVICE_INFO_VERSION,
         registry_id: caps.registry_id,
@@ -557,7 +642,7 @@ pub fn device_info(
     let t = caps.max_threads_per_threadgroup;
     info.max_threads_per_threadgroup = [t.width, t.height, t.depth];
 
-    let l = &caps.limits;
+    let l = &lane_limits(caps.limits, guest);
     // In the host `Limits` field order; the bundle reads them in this order.
     info.limits = [
         l.device_linear_texture_alignment_bytes,
@@ -633,9 +718,10 @@ pub fn device_info(
     }
     info.feature_set_count = FEATURE_SETS.len() as u32;
 
-    info.sample_counts = caps.sample_counts.each_ref().map(bit);
+    info.sample_counts = lane_sample_counts(&caps.sample_counts, guest);
     info.primitive_types = caps.primitive_types.each_ref().map(bit);
-    info.write_rounding_modes = caps.write_rounding_modes.each_ref().map(bit);
+    // The lane's no for every mode, whatever the platform answers ([`lane`]'s table).
+    info.write_rounding_modes = [0; 2];
     let f = &lane_flags(caps.flags, guest);
     // In the host `Flags` field order; the bundle reads them in this order.
     info.flags = [
@@ -833,7 +919,8 @@ mod tests {
 
     /// Every feature set is answered as the platform answers it, the fake's (an M3 Max's) every
     /// iOS one and macOS' but 10002 and no tvOS one, but the iOS sets, whose families the lane
-    /// answers no; the macOS sets stand with Mac1 and Mac2
+    /// answers no, and 10002, which an x86-64 guest's lane answers yes with the fake's tier 2
+    /// ([`lane_feature_sets`]); the macOS sets stand with Mac1 and Mac2
     #[test]
     fn every_feature_set_is_the_platforms_or_its_familys() {
         let p = Arc::new(FakePlatform::new());
@@ -845,14 +932,48 @@ mod tests {
             None,
         );
         assert_eq!(info.feature_set_count as usize, FEATURE_SETS.len());
-        for set in [10000, 10001, 10003, 10004, 10005] {
+        for set in [10000, 10001, 10002, 10003, 10004, 10005] {
             assert_eq!(feature_set(&info, set), Some(1), "feature set {set}");
         }
         for set in [
-            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 10002, 30000, 30005,
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 30000, 30005,
         ] {
             assert_eq!(feature_set(&info, set), Some(0), "feature set {set}");
         }
+    }
+
+    /// `supportsFeatureSet:` of `macOS_ReadWriteTextureTier2` (10002) is, for an x86-64 guest,
+    /// the pair the x86 Macs answer with `readWriteTextureSupport`: yes with tier 2, as the AMD
+    /// Radeon Pro 5300M answers, no with tier 1, as the Intel UHD 630 does, and no with no answer;
+    /// for an arm64 guest the platform's no with tier 2, as the Apple M3 Max answers
+    /// (docs/graphics-kext/dgpu-oracle.md:563, Q9's `supportsFeatureSet:(10002)` row)
+    #[test]
+    fn the_read_write_tier_2_feature_set_pairs_with_the_tier_as_on_the_x86_macs() {
+        let p = Arc::new(FakePlatform::new());
+        let caps = p.device().caps();
+        let answers = |tier: Option<u64>, guest: GuestArch| {
+            let mut identity = p.device().identity_caps();
+            identity.sizes.read_write_texture_support = tier;
+            let info = device_info(&caps, identity, 4, guest, None);
+            // readWriteTextureSupport, the eleventh of the sizes.
+            (info.sizes[10], feature_set(&info, 10002))
+        };
+        assert_eq!(
+            answers(Some(2), GuestArch::X86_64),
+            (2, Some(1)),
+            "the 5300M's"
+        );
+        assert_eq!(
+            answers(Some(1), GuestArch::X86_64),
+            (1, Some(0)),
+            "the 630's"
+        );
+        assert_eq!(answers(None, GuestArch::X86_64), (0, Some(0)), "no tier");
+        assert_eq!(
+            answers(Some(2), GuestArch::Arm64),
+            (2, Some(0)),
+            "the M3 Max's"
+        );
     }
 
     /// An Apple family keeps the platform's yes only while the lane carries every piece of its
@@ -1221,11 +1342,26 @@ mod tests {
         assert_eq!(info.sizes[MAX_BUFFER_LENGTH], 1_811_939_328);
     }
 
+    /// `supportsTextureSampleCount:` follows the guest: where the platform answers yes for 1, 2, 4
+    /// and 8 samples, an x86-64 guest's device answers yes for each, as the x86 Macs' AMD and
+    /// Intel GPUs do, and an arm64 guest's no for 8, as an Apple silicon Mac's Metal does
+    #[test]
+    fn an_arm64_guest_s_device_answers_no_for_8_samples() {
+        let p = Arc::new(FakePlatform::new());
+        let mut caps = (*p.device().caps()).clone();
+        let identity = p.device().identity_caps();
+        caps.sample_counts = [Ok(true), Ok(true), Ok(true), Ok(true)];
+        let x86 = device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None);
+        let arm64 = device_info(&caps, identity, 4, GuestArch::Arm64, None);
+        assert_eq!(x86.sample_counts, [1, 1, 1, 1]);
+        assert_eq!(arm64.sample_counts, [1, 1, 1, 0]);
+    }
+
     /// `isFramebufferReadSupported` follows the guest: an x86-64 guest's device answers no, an
     /// arm64 guest's the platform's (the fake's yes, a platform's no as no), and the arm64 guest's
-    /// blob differs from the x86-64 guest's in that answer's byte alone, so an x86-64 guest is
-    /// told what it was told before guests had an architecture; a config that names none serves
-    /// an x86-64 guest
+    /// blob differs from the x86-64 guest's in that answer's byte and in the answer of
+    /// `macOS_ReadWriteTextureTier2` (10002, [`lane_feature_sets`]) alone; a config that names
+    /// none serves an x86-64 guest
     #[test]
     fn framebuffer_read_follows_the_guest() {
         // is_framebuffer_read_supported, third of the flags.
@@ -1239,12 +1375,16 @@ mod tests {
         assert_eq!(x86.flags[FRAMEBUFFER_READ], 0);
         assert_eq!(arm64.flags[FRAMEBUFFER_READ], 1);
         let at = std::mem::offset_of!(RgfxDeviceInfo, flags) + FRAMEBUFFER_READ;
+        let tier2 = FEATURE_SETS.iter().position(|&s| s == 10002).unwrap();
+        let tier2 = std::mem::offset_of!(RgfxDeviceInfo, feature_set_answers) + tier2;
         let differ: Vec<usize> = (x86.as_bytes().iter().zip(arm64.as_bytes()))
             .enumerate()
             .filter(|(_, (a, b))| a != b)
             .map(|(k, _)| k)
             .collect();
-        assert_eq!(differ, [at]);
+        let mut expected = [at, tier2];
+        expected.sort_unstable();
+        assert_eq!(differ, expected);
         // The tile and imageblock answers stay no for both.
         for k in [14, 17, 24] {
             assert_eq!(arm64.flags[k], 0, "flag {k}");
@@ -1255,6 +1395,56 @@ mod tests {
         assert_eq!(arm64.flags[FRAMEBUFFER_READ], 0);
 
         assert_eq!(GuestArch::default(), GuestArch::X86_64);
+    }
+
+    /// `supportsTextureWriteRoundingMode:` answers no for modes 1 and 2 whatever the platform
+    /// answers (the fake's yes, as an M3 Max's), for either guest, as the AMD Radeon Pro 5300M and
+    /// the Intel UHD 630 answer: no pipeline create carries a rounding mode to the host
+    #[test]
+    fn no_texture_write_rounding_mode_is_carried() {
+        let p = Arc::new(FakePlatform::new());
+        let caps = p.device().caps();
+        assert!(
+            caps.write_rounding_modes
+                .iter()
+                .all(|m| matches!(m, Ok(true)))
+        );
+        for guest in [GuestArch::X86_64, GuestArch::Arm64] {
+            let info = device_info(&caps, p.device().identity_caps(), 4, guest, None);
+            assert_eq!(info.write_rounding_modes, [0, 0], "{guest:?}");
+        }
+    }
+
+    /// `maxComputeThreadgroupMemory` (SPI) is, for an x86-64 guest, the device's
+    /// `maxThreadgroupMemoryLength`, as the AMD Radeon Pro 5300M and the Intel UHD 630 answer the
+    /// two alike; for an arm64 guest it is the platform's, the M3 Max's 65536 against its 32768
+    #[test]
+    fn compute_threadgroup_memory_follows_the_guest() {
+        // max_compute_threadgroup_memory, ninth of the limits; max_threadgroup_memory_length,
+        // 19th.
+        const COMPUTE: usize = 8;
+        const LENGTH: usize = 18;
+        let p = Arc::new(FakePlatform::new());
+        let mut caps = (*p.device().caps()).clone();
+        // rt's answer on a device of 32,768 bytes of shared memory.
+        caps.limits.max_compute_threadgroup_memory = 65536;
+        caps.limits.max_threadgroup_memory_length = 32752;
+        let identity = p.device().identity_caps();
+        let x86 = device_info(&caps, identity.clone(), 4, GuestArch::X86_64, None);
+        assert_eq!((x86.limits[COMPUTE], x86.limits[LENGTH]), (32752, 32752));
+        let arm64 = device_info(&caps, identity, 4, GuestArch::Arm64, None);
+        assert_eq!(
+            (arm64.limits[COMPUTE], arm64.limits[LENGTH]),
+            (65536, 32752)
+        );
+    }
+
+    /// An arm64 guest's device makes the Shared heaps its guest asks, as the M3 Max does; an
+    /// x86-64 guest's none, as the AMD 5300M and the Intel 630 make none
+    #[test]
+    fn only_an_arm64_guest_s_device_makes_shared_heaps() {
+        assert!(makes_shared_heaps(GuestArch::Arm64));
+        assert!(!makes_shared_heaps(GuestArch::X86_64));
     }
 
     /// A present no reads 0, a present yes reads 1, and a platform gap (an `Err` or `None`)

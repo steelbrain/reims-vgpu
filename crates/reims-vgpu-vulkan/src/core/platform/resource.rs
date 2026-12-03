@@ -431,6 +431,17 @@ pub trait Texture<P: Platform>: GpuResource<P> {
     fn usage(&self) -> u64;
     /// sel: width
     fn width(&self) -> u64;
+    /// No Metal counterpart: makes each live view of this texture, and each view of one, a view
+    /// of `onto` instead, in its own pixel format, type, levels, slices and swizzle, at its own
+    /// resource index, the view's object, `resourceIndex` and `gpuResourceID` unchanged
+    /// (`reims_vgpu`'s promotion of an IOSurface plane's plain shape, whose views move onto its
+    /// storage shape's image). The caller makes it where no work in flight reads a view, and
+    /// only of an image the platform made for views. How many views it moved: `None` where the
+    /// platform moves none, as by default, or refused one, every view then left as it was.
+    fn retarget_views(&self, onto: &P::Texture) -> Option<u64> {
+        let _ = onto;
+        None
+    }
 }
 
 /// `MTLHeap` (with `MTLHeapSPI`). Not an `MTLResource`: its purgeable state, storage mode and
@@ -803,9 +814,69 @@ pub trait Library<P: Platform>: Handle {
     ) -> RaiseResult<Option<P::Function>>;
 }
 
+/// The chain of retargets ([`Texture::retarget_views`]) every platform keeps, run for a test of
+/// each, so the fake platform cannot pass where the Vulkan platform fails: a view of `first`
+/// moves to `second`; a view made of `first` after that is a view of `second`; a retarget of
+/// `second` moves both on to `third`; and `first` is retargeted once. The three retargets'
+/// counts, [`RETARGET_CHAIN`] where the platform keeps the chain, and the two views, for the
+/// caller to read what they view.
+#[cfg(test)]
+pub(crate) fn retarget_chain<P: Platform>(
+    first: &P::Texture,
+    second: &P::Texture,
+    third: &P::Texture,
+) -> ([Option<u64>; 3], P::Texture, P::Texture) {
+    let format = first.pixel_format();
+    let view = || {
+        let made = first.new_texture_view_at_index(format, 0);
+        made.expect("never a raise")
+            .expect("a view of the first image")
+    };
+    let before = view();
+    let moved = first.retarget_views(second);
+    let after = view();
+    let moved_on = second.retarget_views(third);
+    let again = first.retarget_views(third);
+    ([moved, moved_on, again], before, after)
+}
+
+/// [`retarget_chain`]'s counts where the platform keeps the chain: the view made before, then it
+/// and the view made after, then none.
+#[cfg(test)]
+pub(crate) const RETARGET_CHAIN: [Option<u64>; 3] = [Some(1), Some(2), None];
+
 #[cfg(test)]
 mod tests {
     use super::FunctionConstant;
+
+    /// The fake platform keeps the chain of retargets the Vulkan platform keeps on the GPU
+    /// (`super::retarget_chain`, `rt_platform::texture`'s
+    /// `retargets_chain_onto_the_last_image_on_vulkan`): a view retargeted onto an image moves on
+    /// with that image's own retarget, and so does a view made of the first image after its
+    /// retarget
+    #[test]
+    fn the_fake_platform_keeps_the_chain_of_retargets() {
+        use crate::core::platform::Platform as _;
+        use crate::core::platform::device::GpuDevice as _;
+        use crate::core::platform::values::TextureDesc;
+        use crate::core::raise::OnFault;
+        use crate::core::testkit::FakePlatform;
+        let p = FakePlatform::new();
+        let device = p.device();
+        let desc = TextureDesc {
+            pixel_format: 70,
+            width: 4,
+            height: 4,
+            ..TextureDesc::default()
+        };
+        let image = || {
+            let made = device.new_texture(OnFault::Die, &p.texture_descriptor(&desc));
+            made.expect("never a raise").expect("a texture")
+        };
+        let (first, second, third) = (image(), image(), image());
+        let (counts, _, _) = super::retarget_chain::<FakePlatform>(&first, &second, &third);
+        assert_eq!(counts, super::RETARGET_CHAIN);
+    }
 
     /// A function constant's packed size follows its type's lanes, a `long4` the widest, and a
     /// type no function constant takes has none (the sizes Apple's compiler gives the `CNST` table

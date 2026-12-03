@@ -32,6 +32,17 @@
 //!   pipeline states make function handles and visible function tables
 //!   (`super::function_table`), and `supportsFunctionPointersFromRender` no: rt makes no render
 //!   stage's tables;
+//! - `areRasterOrderGroupsSupported` is rt's: yes where its device creation enabled the fragment
+//!   shader interlock (`VK_EXT_fragment_shader_interlock`'s `fragmentShaderPixelInterlock`), in
+//!   which its translator orders a fragment function's raster order groups, and no elsewhere,
+//!   where it refuses a pipeline of them, as Metal answers for a GPU without them (an RX 550 on
+//!   RADV, Mesa 26.2.6, reports no pixel interlock). The AMD Radeon Pro 5300M, the Intel UHD 630
+//!   (macOS 26.7.1, `oracle_caps`) and the M3 Max answer yes;
+//! - `programmableSamplePositionsSupported` is rt's (its
+//!   `Device::programmable_sample_positions_supported`): yes where the device lists
+//!   `VK_EXT_sample_locations` with Metal's grid of positions at every sample count it renders,
+//!   and no elsewhere, where rt refuses a pass's positions other than the defaults, as Metal
+//!   refuses them on a device that does not support them;
 //! - no sparse tile answers: rt has no sparse textures;
 //! - no rasterization rate map layer count (`max_rasterization_rate_layer_count` 0, and so the
 //!   identity's `largest_rasterization_rate_map_layer_count`): rt makes no rate map (its
@@ -39,6 +50,11 @@
 //!   `supportsRasterizationRateMapWithLayerCount:` answers no for every count, as a device that
 //!   supports none does, and never yes to a map that then comes back nil;
 //! - a vertex amplification count of one ([`VERTEX_AMPLIFICATION_COUNT`]).
+//! - `supportsPrimitiveType:` yes for the public types, the raw values 0 to 4, and no for the raw
+//!   5 to 9, as the AMD Radeon Pro 5300M answers (macOS 26.7.1, `oracle_caps`): rt draws the
+//!   public types alone, and refuses a draw of another as Metal's refusal of a primitive type it
+//!   has none of (`super::render`'s `primitive`), so a guest told yes would encode nothing. The
+//!   Intel UHD 630 answers yes for 5 to 9, and the M3 Max for 5 to 8;
 //! - `maxBufferLength` is rt's [`MAX_BUFFER_LENGTH`](metal2vulkan_runtime::MAX_BUFFER_LENGTH), and
 //!   `maxArgumentBufferSamplerCount` the indices of rt's sampler class;
 //! - the linear texture alignments (the device's, an IOSurface's, a linear texture's) are the
@@ -74,7 +90,9 @@ pub mod metal {
 
     /// `maxThreadsPerThreadgroup`, each dimension.
     pub const MAX_THREADS_PER_THREADGROUP: u64 = 1024;
-    /// `supportsPrimitiveType:` of the raw values 0 to 4, the public ones.
+    /// The public primitive types, the raw values 0 to 4: `supportsPrimitiveType:` answers yes
+    /// for them alone (the module docs), where the M3 Max answers yes for 5 to 8 too, which no
+    /// public `MTLPrimitiveType` names.
     pub const PUBLIC_PRIMITIVE_TYPES: u64 = 5;
 
     /// The device's counts.
@@ -197,6 +215,15 @@ pub struct Facts {
     pub function_pointers: bool,
     /// rt's `maxThreadgroupMemoryLength` (its `Device::max_threadgroup_memory_length`).
     pub max_threadgroup_memory_length: u32,
+    /// rt's `programmableSamplePositionsSupported` (its
+    /// `Device::programmable_sample_positions_supported`).
+    pub programmable_sample_positions: bool,
+    /// Whether rt's device creation enabled `fragmentShaderPixelInterlock`, of
+    /// `VK_EXT_fragment_shader_interlock`, which it enables where the device lists the extension
+    /// and reports the feature (its floor's `features`): its translator orders a fragment
+    /// function's raster order groups inside that interlock, and refuses them on a device without
+    /// it (`RasterOrderGroups`).
+    pub raster_order_groups: bool,
 }
 
 /// The registry ID the rt platform gives the device of `uuid`, its `deviceUUID`: its two halves'
@@ -255,6 +282,8 @@ fn bgra8_refused() -> Raise {
 ///   linear texture out by the device's alignment lays it as the device rounds rows.
 /// - rt's: no rasterization rate map layer (`max_rasterization_rate_layer_count` 0), as rt makes
 ///   no rate map (the module docs).
+/// - rt's: `supportsPrimitiveType:` yes for the public types alone, which rt draws, and
+///   `areRasterOrderGroupsSupported` yes where rt enabled the pixel interlock (the module docs).
 /// - rt's: the heap buffer query of a page of Private storage
 ///   ([`Facts::heap_buffer_page_private`]), Metal's answer on every device: the length unrounded,
 ///   at a multiple of 256 bytes.
@@ -285,6 +314,7 @@ pub fn caps(facts: &Facts) -> Arc<DeviceCaps> {
         ..metal::LIMITS
     };
     let flags = Flags {
+        are_raster_order_groups_supported: facts.raster_order_groups,
         is_rgb10a2_gamma_supported: stand_in::RGB10A2_GAMMA,
         supports_buffer_with_address_ranges: false,
         supports_extended_xr10_formats: stand_in::EXTENDED_XR10_FORMATS,
@@ -293,17 +323,11 @@ pub fn caps(facts: &Facts) -> Arc<DeviceCaps> {
         supports_image_blocks: stand_in::IMAGE_BLOCKS,
         supports_native_hardware_fp16: facts.float16,
         supports_non_square_tile_shaders: stand_in::TILE_SHADERS,
+        supports_programmable_sample_positions: facts.programmable_sample_positions,
         supports_resource_detach_backing: false,
         supports_texture_2d_multisample_array: stand_in::TEXTURE_2D_MULTISAMPLE_ARRAY,
         supports_tile_shaders: stand_in::TILE_SHADERS,
         ..metal::FLAGS
-    };
-    let primitive_type = |t: u64| match t.checked_sub(metal::PUBLIC_PRIMITIVE_TYPES) {
-        None => true,
-        Some(private) => usize::try_from(private)
-            .ok()
-            .and_then(|at| stand_in::PRIVATE_PRIMITIVE_TYPES.get(at).copied())
-            .unwrap_or(false),
     };
     Arc::new(DeviceCaps {
         name: Some(facts.name.clone()),
@@ -315,7 +339,7 @@ pub fn caps(facts: &Facts) -> Arc<DeviceCaps> {
         flags,
         sample_counts: facts.sample_counts.map(Ok),
         primitive_types: std::array::from_fn(|t| {
-            Ok(primitive_type(u64::try_from(t).unwrap_or(u64::MAX)))
+            Ok(u64::try_from(t).is_ok_and(|t| t < metal::PUBLIC_PRIMITIVE_TYPES))
         }),
         families: stand_in::FAMILIES.map(Ok),
         write_rounding_modes: metal::WRITE_ROUNDING_MODES.map(Ok),
@@ -458,12 +482,14 @@ pub(crate) mod tests {
             indirect_tokens: Some(128),
             function_pointers: true,
             max_threadgroup_memory_length: 32768,
+            programmable_sample_positions: true,
+            raster_order_groups: true,
         }
     }
 
     /// On a device of Metal's limits or more, the counts are Metal's but the rate map layers, of
-    /// which rt makes none, the flags Metal's but the Vulkan platform's own, and the heap buffer
-    /// query answers rt's of the page.
+    /// which rt makes none, the flags Metal's but the Vulkan platform's own, the primitive types
+    /// the five public ones rt draws, and the heap buffer query answers rt's of the page.
     #[test]
     fn a_roomy_device_answers_metal_s_counts() {
         let caps = caps(&roomy());
@@ -493,7 +519,7 @@ pub(crate) mod tests {
         let primitives: Vec<bool> = (caps.primitive_types.iter())
             .map(|t| *t.as_ref().unwrap())
             .collect();
-        assert_eq!(primitives, [[true; 9].as_slice(), &[false]].concat());
+        assert_eq!(primitives, [[true; 5], [false; 5]].concat());
         assert_eq!(
             caps.heap_buffer_page_private(crate::core::raise::OnFault::Die),
             Ok(SizeAndAlign {
@@ -552,6 +578,8 @@ pub(crate) mod tests {
         facts.indirect_tokens = None;
         facts.function_pointers = false;
         facts.max_threadgroup_memory_length = 16368;
+        facts.programmable_sample_positions = false;
+        facts.raster_order_groups = false;
         facts
     }
 
@@ -744,6 +772,58 @@ pub(crate) mod tests {
             assert_eq!(id.flags.supports_function_pointers, Some(answer));
             assert_eq!(id.flags.supports_function_pointers_from_render, Some(false));
         }
+    }
+
+    /// `programmableSamplePositionsSupported` is rt's answer, on every device.
+    #[test]
+    fn programmable_sample_positions_are_rt_s_answer() {
+        for answer in [true, false] {
+            let facts = Facts {
+                programmable_sample_positions: answer,
+                ..roomy()
+            };
+            assert_eq!(
+                caps(&facts).flags.supports_programmable_sample_positions,
+                answer
+            );
+        }
+        assert!(!caps(&tight()).flags.supports_programmable_sample_positions);
+    }
+
+    /// `areRasterOrderGroupsSupported` is rt's answer: yes where its device creation enabled the
+    /// pixel interlock, and no on a device without it (an RX 550 on RADV), where rt refuses a
+    /// pipeline of raster order groups.
+    #[test]
+    fn raster_order_groups_are_rt_s_answer() {
+        for answer in [true, false] {
+            let facts = Facts {
+                raster_order_groups: answer,
+                ..roomy()
+            };
+            assert_eq!(caps(&facts).flags.are_raster_order_groups_supported, answer);
+        }
+        assert!(!caps(&tight()).flags.are_raster_order_groups_supported);
+    }
+
+    /// On the GPU the test holds, `programmableSamplePositionsSupported` is what rt's device
+    /// answers, which the test prints with the device's name.
+    #[test]
+    fn on_vulkan_programmable_sample_positions_are_the_device_s() {
+        use crate::core::platform::device::GpuDevice as _;
+        let platform = super::super::RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let answer = device.rt().programmable_sample_positions_supported();
+        assert_eq!(device.facts().programmable_sample_positions, answer);
+        assert_eq!(
+            device.caps().flags.supports_programmable_sample_positions,
+            answer
+        );
+        println!(
+            "programmableSamplePositionsSupported {answer} on {} ({:04x}:{:04x})",
+            device.facts().name,
+            device.facts().vendor_id,
+            device.facts().device_id
+        );
     }
 
     /// The device amplifies one view, as rt draws: `maxVertexAmplificationCount` and the identity's

@@ -1,7 +1,9 @@
-//! The encoder's surfaces: a fixed pool of NV12 or P010 surfaces of the
-//! coded size, lent one at a time, and the upload of a frame from host
-//! memory into one, with the coded size's margin filled by repeating the
-//! last column and row.
+//! The encoder's surfaces: a fixed pool of NV12, P010 or Y210 surfaces of
+//! the coded size, lent one at a time, and the upload of a 4:2:0 frame from
+//! host memory into one, with the coded size's margin filled by repeating
+//! the last column and row. A 4:2:2 frame is not uploaded: its Y210 input
+//! is one plane, and its samples reach it repacked by another device
+//! alone (`VideoEncoder::encode_target`), never by the CPU.
 
 use std::sync::Arc;
 
@@ -18,6 +20,16 @@ pub(crate) fn va_format(format: InputFormat) -> (u32, u32) {
     match format {
         InputFormat::Nv12 => (ffi::VA_RT_FORMAT_YUV420, ffi::VA_FOURCC_NV12),
         InputFormat::P010 => (enc::VA_RT_FORMAT_YUV420_10, enc::VA_FOURCC_P010),
+        InputFormat::P210 => (ffi::VA_RT_FORMAT_YUV422_10, ffi::VA_FOURCC_Y210),
+    }
+}
+
+/// The planes of an input surface of `format`: a luma plane and an interleaved chroma plane, or
+/// Y210's one.
+pub(crate) fn surface_planes(format: InputFormat) -> usize {
+    match format {
+        InputFormat::Nv12 | InputFormat::P010 => 2,
+        InputFormat::P210 => 1,
     }
 }
 
@@ -171,7 +183,7 @@ impl Uploader {
         let row = usize::try_from(self.width)
             .ok()
             .and_then(|width| width.checked_mul(self.format.bytes_per_sample()));
-        let rows = [self.height, self.height / 2];
+        let rows = [self.height, self.format.chroma_rows(self.height)];
         for ((plane, rows), name) in frame.planes.iter().zip(rows).zip(["luma", "chroma"]) {
             let rows = usize::try_from(rows).unwrap_or(usize::MAX);
             let holds = row.is_some_and(|row| {
@@ -193,6 +205,13 @@ impl Uploader {
     /// `vaDeriveImage` where the driver maps the surface, else
     /// `vaPutImage`.
     pub(crate) fn upload(&mut self, frame: &InputFrame<'_>, surface: &Lent) -> Result<(), Error> {
+        if self.format == InputFormat::P210 {
+            return Err(Error::Unsupported(
+                "a 4:2:2 frame from host memory: its Y210 input is written by another device \
+                 alone"
+                    .into(),
+            ));
+        }
         self.check_planes(frame)?;
         match self.method {
             Some(UploadMethod::Derive) => self.upload_derived(frame, surface),

@@ -93,17 +93,16 @@ constexpr uint64_t kDisplayBounds = RGFX_FEATURE_DISPLAY_BOUNDS;
 constexpr uint64_t kDisplayBoundsCarried = kDisplayBounds;
 // POINTER_MOTION, which both kexts carry, publishing the guest's own mouse for it.
 constexpr uint64_t kPointerMotion = RGFX_FEATURE_POINTER_MOTION;
-// VT_MESSAGES, which the arm64e kext carries, publishing the VideoToolbox service for it, and
-// the x86-64 kext does not.
+// VT_MESSAGES, which both kexts carry, publishing the VideoToolbox service for it.
 constexpr uint64_t kVtMessages = RGFX_FEATURE_VT_MESSAGES;
-constexpr uint64_t kVtMessagesCarried = RGFX_GUEST_ARM64 ? kVtMessages : 0;
+constexpr uint64_t kVtMessagesCarried = kVtMessages;
 // UPLOADS_WRITTEN, which both kexts carry, their bundle naming its Managed upload chunks' bytes in
 // each command buffer's stream.
 constexpr uint64_t kUploadsWritten = RGFX_FEATURE_UPLOADS_WRITTEN;
-// VT_RING, which the arm64e kext carries with VT_MESSAGES, taking the host's messages from the
-// VideoToolbox ring, and the x86-64 kext does not.
+// VT_RING, which both kexts carry with VT_MESSAGES, taking the host's messages from the
+// VideoToolbox ring.
 constexpr uint64_t kVtRing = RGFX_FEATURE_VT_RING;
-constexpr uint64_t kVtRingCarried = RGFX_GUEST_ARM64 ? kVtRing : 0;
+constexpr uint64_t kVtRingCarried = kVtRing;
 // CURSOR_COLOR, which the arm64e kext carries, posting the cursor layer's ICC chain, and the
 // x86-64 kext does not.
 constexpr uint64_t kCursorColor = RGFX_FEATURE_CURSOR_COLOR;
@@ -243,8 +242,8 @@ int main()
 	// ICB_SLOTS_IN_PAGES, DOORBELL_ASKS, GUEST_TIMES, READ_ONLY_PAGES, DOORBELL_PAGES,
 	// PIPELINE_ANSWERS, POINTER_MOTION, MULTI_DISPLAY, POINTER_OVER, DISPLAY_BOUNDS,
 	// UPLOADS_WRITTEN, BUFFER_ESCAPED, SURFACE_REFILL, POOL, POOL_ADDRESSES, PRIVATE_BLOCKS,
-	// IMPORT_ADDRESSES, IMPORT_ADDRESSES_LATER, SURFACE_CACHE_EVERY, MANAGED_AT_COPY and, the
-	// x86-64 kext, DISPLAY_POWER, or, the arm64e kext, PAGES_16K, VT_MESSAGES, VT_RING and
+	// IMPORT_ADDRESSES, IMPORT_ADDRESSES_LATER, SURFACE_CACHE_EVERY, MANAGED_AT_COPY, VT_MESSAGES,
+	// VT_RING and, the x86-64 kext, DISPLAY_POWER, or, the arm64e kext, PAGES_16K and
 	// CURSOR_COLOR, and writes each only where offered.
 	check(kRgfxCarriedFeatures == kCarried,
 	      "the kext takes PAGES_BUFFERS, SURFACE_ORDER, ICBs, UNSHARED_QUEUES, MANAGED_AT_OFFSET, "
@@ -258,9 +257,8 @@ int main()
 	      "DOORBELL_PAGES, PIPELINE_ANSWERS, POINTER_MOTION, MULTI_DISPLAY, POINTER_OVER, "
 	      "DISPLAY_BOUNDS, UPLOADS_WRITTEN, BUFFER_ESCAPED, SURFACE_REFILL, POOL, POOL_ADDRESSES, "
 	      "PRIVATE_BLOCKS, IMPORT_ADDRESSES, IMPORT_ADDRESSES_LATER, SURFACE_CACHE_EVERY, "
-	      "MANAGED_AT_COPY and, on x86-64, "
-	      "DISPLAY_POWER, on arm64e PAGES_16K, "
-	      "VT_MESSAGES, VT_RING and CURSOR_COLOR, from bit 3");
+	      "MANAGED_AT_COPY, VT_MESSAGES, VT_RING and, on x86-64, "
+	      "DISPLAY_POWER, on arm64e PAGES_16K and CURSOR_COLOR, from bit 3");
 	check(RGFX_FEATURE_PAGES_BUFFERS == (1u << 7), "PAGES_BUFFERS is bit 7");
 	check(RGFX_FEATURE_SURFACE_ORDER == (1u << 11), "SURFACE_ORDER is bit 11");
 	check(RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS == (1u << 12), "INDIRECT_COMMAND_BUFFERS is bit 12");
@@ -516,7 +514,7 @@ int main()
 	check(RGFX_FEATURE_VT_MESSAGES == (1ull << 52), "VT_MESSAGES is bit 52");
 	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kNotCarried | kVtMessages) ==
 	          kVtMessagesCarried,
-	      "VT_MESSAGES offered, written by the arm64e kext alone");
+	      "VT_MESSAGES offered, written by both kexts");
 	check(RGFX_FEATURE_UPLOADS_WRITTEN == (1ull << 53), "UPLOADS_WRITTEN is bit 53");
 	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kNotCarried | kUploadsWritten) ==
 	          kUploadsWritten,
@@ -529,7 +527,7 @@ int main()
 	check(RGFX_FEATURE_VT_RING == (1ull << 54), "VT_RING is bit 54");
 	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kNotCarried | kVtMessages | kVtRing) ==
 	          (kVtMessagesCarried | kVtRingCarried),
-	      "VT_MESSAGES and VT_RING offered, both written by the arm64e kext alone");
+	      "VT_MESSAGES and VT_RING offered, written by both kexts");
 	check(RGFX_FEATURE_CURSOR_COLOR == (1ull << 55), "CURSOR_COLOR is bit 55");
 	check(rgfxDriverFeatures(kRgfxOfferedFeatures | kNotCarried | kCursorColor) ==
 	          kCursorColorCarried,

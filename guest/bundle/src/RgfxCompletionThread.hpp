@@ -15,8 +15,13 @@
  *
  * While the thread drives a reader, it is the reader's only consumer: a command buffer's
  * waitUntilCompleted blocks until the buffer's record has run on its queue's completion
- * queue, and pumps the ring itself only once the thread has ended (the process's context is
- * gone).
+ * queue, and pumps the ring itself only once the thread was destroyed.
+ *
+ * Where its wait ends because the kext closed the process's completions (the device's stop, or
+ * the context's release: kStop), no record comes any more, and the kext takes the rings out of
+ * the process with the context's window. The thread then stops every reader it drives, and each
+ * one added after (RgfxReplyReader::stop): the ring is read no more, and every command buffer
+ * still awaited fails as a GPU recovery's victim does, so no wait for one waits for good.
  *
  * Our own C++; the kext call is the caller's (WaitFn), so the thread is tested off the guest.
  */
@@ -32,7 +37,8 @@ class RgfxReplyReader;
 class RgfxCompletionThread {
 public:
 	/// What a wait answered: woken, with the kext's wake count; interrupted (a signal),
-	/// to wait again; or the process's context is gone, and the thread ends.
+	/// to wait again; or the kext closed the process's completions (the device stopped, or the
+	/// process's context is gone), and the thread stops its readers and ends.
 	enum WaitResult { kWoke, kRetry, kStop };
 
 	/// The thread's wait: given the wake count it last saw (0 at first), it blocks until the
@@ -53,7 +59,7 @@ public:
 	bool start();
 
 	/// Drives `reader` from now on, while the thread runs and the reader lives: arms its
-	/// ring, and marks it driven.
+	/// ring, and marks it driven. Once the wait answered kStop, stops it instead.
 	void add(const std::shared_ptr<RgfxReplyReader> &reader);
 
 	/// Whether the calling thread is a completion thread (a handler runs on it).

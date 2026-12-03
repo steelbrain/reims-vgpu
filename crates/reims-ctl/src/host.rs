@@ -5,15 +5,16 @@
 //! - Linux and Windows on x86-64: [`Profile::Q35X86_64`], `q35` booted through OpenCore, with
 //!   reims-vgpu's own GPU device, on KVM on Linux and on the Windows Hypervisor Platform (WHPX)
 //!   on Windows;
-//! - an arm64 Mac, arm64 Linux and Linux on x86-64: [`Profile::VmappleArm64`], QEMU's `vmapple`
-//!   booted by Ambrosia (ambrosia.rs), with reims-vgpu's own GPU device, whose VMs reims-ctl
-//!   makes by restoring macOS from an IPSW (restore.rs): on Hypervisor.framework (HVF) on a Mac,
-//!   on KVM on arm64 Linux, and emulated by QEMU's TCG on x86-64, where an arm64 guest runs
-//!   several times slower than on an arm64 host. On Linux on x86-64 it is the second profile, an
-//!   IPSW's, and q35 the default.
+//! - an arm64 Mac, arm64 Linux, and Linux and Windows on x86-64: [`Profile::VmappleArm64`],
+//!   QEMU's `vmapple` booted by Ambrosia (ambrosia.rs), with reims-vgpu's own GPU device, whose
+//!   VMs reims-ctl makes by restoring macOS from an IPSW (restore.rs): on Hypervisor.framework
+//!   (HVF) on a Mac, on KVM on arm64 Linux, and emulated by QEMU's TCG on x86-64, where an arm64
+//!   guest runs several times slower than on an arm64 host. On x86-64 it is the second profile,
+//!   an IPSW's, and q35 the default. Of Windows we have only a contributor's report (PR 203):
+//!   macOS 27.2.1 booted to its desktop on Windows 11, on an Intel Core i7-12700H with an RTX
+//!   3060 Laptop GPU; the lab has run none there (docs/qemu.md, "arm64 guests").
 //!
-//! Any other host runs none ([`UNSUPPORTED`]). Windows on x86-64 runs no arm64 VM: its QEMU is
-//! built for x86-64 guests alone (scripts/install-ctl.sh).
+//! Any other host runs none ([`UNSUPPORTED`]).
 //!
 //! Another host or guest architecture is another profile (x86-64 guests on an Intel Mac would be
 //! `q35` on HVF, without the memfd RAM only Linux has): add it here and in `qemu.rs`.
@@ -24,7 +25,7 @@ use std::fmt;
 
 /// What reims-ctl tells a host it runs no VMs on, for a create or a start there.
 pub const UNSUPPORTED: &str = "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, \
-                               and arm64 VMs on arm64 Macs, arm64 Linux and Linux on x86-64";
+                               and arm64 VMs on arm64 Macs, arm64 Linux, and x86-64 Linux and Windows";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
@@ -105,10 +106,45 @@ pub fn avx512_xstate_offsets() -> Option<[u32; 3]> {
     None
 }
 
+/// The host CPU's brand string, as CPUID's leaves 0x80000002 to 0x80000004 give it, without the
+/// spaces and NULs around it: "13th Gen Intel(R) Core(TM) i9-13900H", "AMD Ryzen 7 7840HS w/
+/// Radeon 780M Graphics". None on a host other than x86-64, or a CPU without the leaves.
+pub fn cpu_brand() -> Option<String> {
+    #[cfg(test)]
+    if let Some(brand) = tests::BRAND.with(|b| b.borrow().clone()) {
+        return brand;
+    }
+    cpuid_brand()
+}
+
+#[cfg(target_arch = "x86_64")]
+fn cpuid_brand() -> Option<String> {
+    use std::arch::x86_64::__cpuid;
+    if __cpuid(0x8000_0000).eax < 0x8000_0004 {
+        return None;
+    }
+    let bytes: Vec<u8> = (0x8000_0002..=0x8000_0004)
+        .flat_map(|leaf| {
+            let r = __cpuid(leaf);
+            [r.eax, r.ebx, r.ecx, r.edx]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+        })
+        .collect();
+    let brand = String::from_utf8_lossy(&bytes);
+    let brand = brand.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!brand.is_empty()).then(|| brand.to_string())
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn cpuid_brand() -> Option<String> {
+    None
+}
+
 /// Whether a window can open for a QEMU run with `env` over this process's environment: it names
 /// a Wayland compositor or an X server. Without one, QEMU's GTK window ends QEMU as it starts,
 /// where the library's runs headless.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn has_screen(env: &BTreeMap<String, String>) -> bool {
     ["WAYLAND_DISPLAY", "DISPLAY"]
         .iter()
@@ -116,6 +152,15 @@ pub fn has_screen(env: &BTreeMap<String, String>) -> bool {
             Some(s) => !s.is_empty(),
             None => std::env::var_os(v).is_some_and(|s| !s.is_empty()),
         })
+}
+
+/// Whether a window can open for a QEMU run: on a Mac, this process's security session reaches
+/// the window server, as a signed-in user's does and an SSH login's does not
+/// ([`crate::os::session_has_graphics`]). A VM's variables name no screen there: AppKit reads
+/// neither X's nor Wayland's.
+#[cfg(target_os = "macos")]
+pub fn has_screen(_env: &BTreeMap<String, String>) -> bool {
+    crate::os::session_has_graphics()
 }
 
 /// Whether a window can open for a QEMU run: on Windows, this process's window station is the
@@ -155,8 +200,7 @@ pub enum Profile {
 impl Profile {
     pub fn supported_on(host: Host) -> &'static [Profile] {
         match (host.os, host.arch) {
-            (Os::Linux, Arch::X86_64) => &[Profile::Q35X86_64, Profile::VmappleArm64],
-            (Os::Windows, Arch::X86_64) => &[Profile::Q35X86_64],
+            (Os::Linux | Os::Windows, Arch::X86_64) => &[Profile::Q35X86_64, Profile::VmappleArm64],
             (Os::Mac | Os::Linux, Arch::Aarch64) => &[Profile::VmappleArm64],
             _ => &[],
         }
@@ -187,6 +231,7 @@ impl Profile {
         match self {
             Profile::Q35X86_64 if cfg!(windows) => "qemu-system-x86_64.exe",
             Profile::Q35X86_64 => "qemu-system-x86_64",
+            Profile::VmappleArm64 if cfg!(windows) => "qemu-system-aarch64.exe",
             Profile::VmappleArm64 => "qemu-system-aarch64",
         }
     }
@@ -230,10 +275,10 @@ impl Profile {
 
     /// Whether QEMU takes all of the guest's RAM from the host as it starts, so a host short of
     /// memory ends a start: the x86-64 machine's memfd is allocated whole on Linux (`prealloc`,
-    /// [`crate::qemu`]'s module doc), and its section committed whole on Windows. The arm64
-    /// machine's memfd is allocated as the guest touches it.
+    /// [`crate::qemu`]'s module doc), and either machine's section committed whole on Windows.
+    /// The arm64 machine's memfd is allocated as the guest touches it.
     pub fn ram_whole_at_start(self, host: Host) -> bool {
-        self == Profile::Q35X86_64 && (self.memfd_ram(host) || self.section_ram(host))
+        self.section_ram(host) || (self == Profile::Q35X86_64 && self.memfd_ram(host))
     }
 
     /// Whether a Vulkan GPU can be chosen: the library runs on the host's Vulkan GPUs on Linux
@@ -250,8 +295,36 @@ impl fmt::Display for Profile {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// What [`cpu_brand`] answers on this test's thread, where set: [`with_cpu_brand`].
+        pub(crate) static BRAND: std::cell::RefCell<Option<Option<String>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `f` with [`cpu_brand`] answering `brand` on this thread.
+    pub(crate) fn with_cpu_brand<T>(brand: Option<&str>, f: impl FnOnce() -> T) -> T {
+        let old = BRAND.with(|b| b.replace(Some(brand.map(String::from))));
+        let out = f();
+        BRAND.with(|b| *b.borrow_mut() = old);
+        out
+    }
+
+    /// The brand string is CPUID's, with the padding Intel's older CPUs put before it gone; a
+    /// host other than x86-64 has none.
+    #[test]
+    fn the_cpu_brand_is_cpuids_trimmed() {
+        let brand = cpuid_brand();
+        if cfg!(target_arch = "x86_64") {
+            let b = brand.expect("an x86-64 CPU names itself");
+            assert_eq!(b, b.trim(), "{b:?}");
+            assert!(!b.contains('\0'), "{b:?}");
+        } else {
+            assert_eq!(brand, None);
+        }
+    }
 
     /// Linux on x86-64 runs x86-64 guests on KVM in memfd RAM, and arm64 guests on vmapple under
     /// TCG; an arm64 Mac and arm64 Linux run arm64 guests on vmapple, under HVF and KVM; an Intel
@@ -307,7 +380,14 @@ mod tests {
         assert_eq!(arm.accel_arg(arm_linux), "kvm");
         assert!(arm.memfd_ram(arm_linux) && arm.gpu_choice(arm_linux));
         assert!(arm.describe(arm_linux).ends_with("KVM)"));
-        assert_eq!(arm.qemu_binary(), "qemu-system-aarch64");
+        assert_eq!(
+            arm.qemu_binary(),
+            if cfg!(windows) {
+                "qemu-system-aarch64.exe"
+            } else {
+                "qemu-system-aarch64"
+            }
+        );
         for (os, arch) in [
             (Os::Mac, Arch::X86_64),
             (Os::Windows, Arch::Aarch64),
@@ -317,8 +397,8 @@ mod tests {
         }
     }
 
-    /// Windows on x86-64 runs x86-64 guests on WHPX, in RAM of a shared section rather than a
-    /// memfd, with a Vulkan GPU to choose.
+    /// Windows on x86-64 runs x86-64 guests on WHPX and arm64 guests under TCG, each in RAM of a
+    /// shared section rather than a memfd, with a Vulkan GPU to choose.
     #[test]
     fn windows_on_x86_64_runs_vms_on_whpx() {
         let windows = Host {
@@ -326,16 +406,24 @@ mod tests {
             arch: Arch::X86_64,
         };
         let q35 = Profile::Q35X86_64;
-        assert_eq!(Profile::supported_on(windows), [q35]);
+        let arm = Profile::VmappleArm64;
+        assert_eq!(Profile::supported_on(windows), [q35, arm]);
+        assert_eq!(windows.default_profile(), Some(q35));
         assert_eq!(q35.accel(windows), "whpx");
         assert!(q35.section_ram(windows) && !q35.memfd_ram(windows));
         assert!(q35.ram_whole_at_start(windows));
         assert!(q35.gpu_choice(windows));
         assert!(q35.describe(windows).ends_with("WHPX)"));
+        assert_eq!(arm.accel(windows), "tcg");
+        assert_eq!(arm.accel_arg(windows), "tcg,thread=multi");
+        assert!(arm.section_ram(windows) && !arm.memfd_ram(windows));
+        assert!(arm.ram_whole_at_start(windows));
+        assert!(arm.gpu_choice(windows));
+        assert!(arm.describe(windows).ends_with("emulated by TCG)"));
         assert_eq!(windows.to_string(), "Windows on x86-64");
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn a_vms_environment_decides_its_screen_over_this_process() {
         let env = |v: &str| {
@@ -343,5 +431,22 @@ mod tests {
         };
         assert!(has_screen(&env(":0")));
         assert!(!has_screen(&env("")));
+    }
+
+    /// On a Mac a window opens on the window server of this process's security session, which a
+    /// signed-in user's session reaches and an SSH login's does not: X's and Wayland's variables,
+    /// which AppKit reads none of, decide nothing there.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_has_a_screen_by_its_session_not_by_x_or_wayland() {
+        let env = |v: &str| {
+            BTreeMap::from(["WAYLAND_DISPLAY", "DISPLAY"].map(|k| (k.to_string(), v.to_string())))
+        };
+        assert_eq!(has_screen(&env(":0")), has_screen(&env("")));
+        assert_eq!(has_screen(&env("")), has_screen(&BTreeMap::new()));
+        assert_eq!(
+            has_screen(&BTreeMap::new()),
+            crate::os::session_has_graphics()
+        );
     }
 }

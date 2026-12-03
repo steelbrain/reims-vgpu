@@ -148,8 +148,8 @@ fn resets(op: u16) -> bool {
 /// holds such an object; its later draws and dispatches are dropped too, while its other encodes
 /// are carried out, until the guest resets the command (a reset record or slot, a reset of a
 /// range, a blit's `resetCommandsInBuffer:`) or copies another command over it
-/// (`copyIndirectCommandBuffer:`). A command the GPU encodes is not seen here. Empty in every run
-/// that refuses nothing, where each record costs one load.
+/// (`copyIndirectCommandBuffer:`), where the platform records the blit. A command the GPU encodes
+/// is not seen here. Empty in every run that refuses nothing, where each record costs one load.
 #[derive(Debug, Default)]
 pub(crate) struct Dropped {
     /// How many commands `commands` holds, read with no lock.
@@ -281,8 +281,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// A blit's `resetCommandsInBuffer:` of `len` commands from `start` of the buffer `obj_id`
-    /// names, as its command buffer is decoded: the guest's later encodes of them are carried out
-    /// ([`Dropped`]).
+    /// names, which the platform recorded, as its command buffer is decoded: the guest's later
+    /// encodes of them are carried out ([`Dropped`]).
     pub(super) fn icb_commands_reset(&self, obj_id: u64, start: u64, len: u64) {
         if let Some((_, dropped)) = self.icb_of(obj_id) {
             dropped.clear(start, len);
@@ -290,8 +290,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// A blit's `copyIndirectCommandBuffer:` of `len` commands from `from` of `source` to `to` of
-    /// `destination`, as its command buffer is decoded: each copied command is dropped where its
-    /// source is ([`Dropped::copied`]).
+    /// `destination`, which the platform recorded, as its command buffer is decoded: each copied
+    /// command is dropped where its source is ([`Dropped::copied`]).
     pub(super) fn icb_commands_copied(
         &self,
         (source, from): (u64, u64),
@@ -1801,6 +1801,14 @@ mod tests {
     use reims_vgpu_vulkan::core::memory::map::MemoryMap;
     use reims_vgpu_vulkan::core::testkit::GuestRam;
 
+    use reims_vgpu_graphics::ops::blit::{
+        RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER, RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER,
+        RgfxBlitOpCopyIndirectCommandBuffer, RgfxBlitOpResetCommandsInBuffer,
+    };
+    use reims_vgpu_vulkan::core::platform::command::{CommandBuffer, CommandQueue};
+    use reims_vgpu_vulkan::core::raise::OnFault;
+
+    use super::super::blit::decode_op;
     use super::super::tests::{
         compute_create, pipeline_decoder, pipeline_decoder_over, whole_render_create,
     };
@@ -1809,10 +1817,35 @@ mod tests {
     type Dec = GraphicsDecoder<FakePlatform>;
     type Device = <FakePlatform as Platform>::Device;
 
-    /// `MTLIndirectCommandTypeDraw | DrawIndexed | DrawPatches | DrawIndexedPatches`.
-    const RENDER_TYPES: u32 = 0xf;
-    /// `MTLIndirectCommandTypeConcurrentDispatch | ConcurrentDispatchThreads`.
+    /// `MTLIndirectCommandTypeDrawIndexed`, the one type the Vulkan platform's buffers hold.
+    const RENDER_TYPES: u32 = 2;
+    /// `MTLIndirectCommandTypeConcurrentDispatch | ConcurrentDispatchThreads`, which the Vulkan
+    /// platform refuses: a buffer of them is made where the script answers its make
+    /// ([`made_anyway`]).
     const COMPUTE_TYPES: u32 = 0x60;
+    /// The platform's indirect command buffer creator.
+    const MAKE: &str = "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:";
+
+    /// Scripts the next indirect command buffer's make to be made, though the Vulkan platform
+    /// refuses it, a compute one, so the decoder's handling of what follows stays covered.
+    fn made_anyway(p: &FakePlatform) {
+        p.script().push(MAKE, Step::value(()));
+    }
+
+    /// The CPU's takes of a render and a compute command, which the Vulkan platform answers nil.
+    const RENDER_AT: &str = "indirectRenderCommandAtIndex:";
+    const COMPUTE_AT: &str = "indirectComputeCommandAtIndex:";
+    /// The CPU's reset of a range, which the Vulkan platform carries out nowhere.
+    const RESET_RANGE: &str = "resetWithRange:";
+
+    /// Scripts every CPU take of a command, and every reset of a range, to be carried out, though
+    /// the Vulkan platform answers each take nil and resets nothing, so the decoder's records and
+    /// slots stay covered. A test that scripts one of them otherwise clears the script first.
+    fn cpu_encodes(p: &FakePlatform) {
+        for sel in [RENDER_AT, COMPUTE_AT, RESET_RANGE] {
+            p.script().always(sel, Step::value(()));
+        }
+    }
     const RENDER_PIPELINE: u64 = 100;
     const COMPUTE_PIPELINE: u64 = 101;
     const RENDER_ICB: u64 = 50;
@@ -1829,7 +1862,9 @@ mod tests {
             max_command_count: count,
             options: 0x200,
             command_types,
-            flags: RGFX_ICB_INHERIT_DEPTH_STENCIL_STATE | RGFX_ICB_INHERIT_CULL_MODE,
+            flags: RGFX_ICB_INHERIT_PIPELINE_STATE
+                | RGFX_ICB_INHERIT_DEPTH_STENCIL_STATE
+                | RGFX_ICB_INHERIT_CULL_MODE,
             max_vertex_buffer_bind_count: 2,
             max_fragment_buffer_bind_count: 1,
             max_kernel_buffer_bind_count: 3,
@@ -1912,10 +1947,14 @@ mod tests {
             assert_eq!(dec.decode(&device, b.as_bytes()).unwrap(), Ok(()));
         }
         for (id, types) in [(RENDER_ICB, RENDER_TYPES), (COMPUTE_ICB, COMPUTE_TYPES)] {
+            if types == COMPUTE_TYPES {
+                made_anyway(&p);
+            }
             let m = create(id, 1, types, 8);
             assert_eq!(dec.decode(&device, m.as_bytes()).unwrap(), Ok(()));
         }
         dec.end_message();
+        cpu_encodes(&p);
         (p, dec)
     }
 
@@ -1947,13 +1986,14 @@ mod tests {
         assert_eq!((answer.header.seqno, answer.status), (4, RGFX_STATUS_OK));
         assert_ne!(answer.gpu_resource_id, 0);
         let expected = IcbDesc {
-            command_types: 0xf,
+            command_types: 2,
             max_vertex_buffer_bind_count: 2,
             max_fragment_buffer_bind_count: 1,
             max_kernel_buffer_bind_count: 3,
             max_kernel_threadgroup_memory_bind_count: 31,
             max_scissor_rect_count: 1,
             max_viewport_count: 1,
+            inherit_pipeline_state: true,
             inherit_depth_stencil_state: true,
             inherit_cull_mode: true,
             ..IcbDesc::default()
@@ -1971,6 +2011,7 @@ mod tests {
         assert_eq!(stored.gpu_resource_id(), answer.gpu_resource_id);
         assert_eq!(stored.size(), 16);
         dec.end_message();
+        made_anyway(&p);
         let second = dec
             .icb_state(&device, create(22, 5, COMPUTE_TYPES, 4).as_bytes())
             .unwrap()
@@ -2609,6 +2650,95 @@ mod tests {
         );
     }
 
+    /// A blit's copy or reset of commands carries their dropped draws ([`Dropped`]) only where
+    /// the platform records it: a copy the platform refuses (the Vulkan platform refuses every
+    /// copy between indirect command buffers, and the fake does unless scripted) leaves the
+    /// destination's command drawing, and a reset it refuses leaves a dropped command dropped.
+    #[test]
+    fn a_blit_carries_dropped_draws_only_where_the_platform_records_it() {
+        let (p, mut dec) = setup();
+        dec.refuse(99, RGFX_CMD_BUFFER_CREATE);
+        let shape = draw(4);
+        let drawn = |index| record(RGFX_ICB_OP_DRAW, index, &shape);
+        let refused_vb = |index| {
+            record(
+                RGFX_ICB_OP_VERTEX_BUFFER,
+                index,
+                &RgfxIcbBuffer {
+                    obj_id: 99,
+                    offset: 0,
+                    index: 0,
+                    reserved_14: 0,
+                },
+            )
+        };
+        let device = p.device();
+        let queue = device.new_command_queue().unwrap();
+        let cb = queue.command_buffer(OnFault::Return).unwrap().unwrap();
+        let enc = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+        let blit = |dec: &Dec, tag, body: &[u8]| {
+            assert!(decode_op(tag, body, dec, &enc, OnFault::Return).unwrap());
+        };
+        let copy = RgfxBlitOpCopyIndirectCommandBuffer {
+            source_obj_id: RENDER_ICB,
+            destination_obj_id: RENDER_ICB,
+            source_range_location: 2,
+            source_range_length: 1,
+            destination_index: 5,
+        };
+        let reset = RgfxBlitOpResetCommandsInBuffer {
+            icb_obj_id: RENDER_ICB,
+            range_location: 2,
+            range_length: 1,
+        };
+        assert_eq!(
+            encodes_of(&p, &mut dec, RENDER_ICB, &[refused_vb(2)]),
+            ["reset"]
+        );
+        // Refused, the copy leaves command 5 drawing.
+        blit(
+            &dec,
+            RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER,
+            copy.as_bytes(),
+        );
+        assert_eq!(
+            encodes_of(&p, &mut dec, RENDER_ICB, &[drawn(5), drawn(2)]),
+            [DRAW]
+        );
+        // Recorded, it drops command 5's draws.
+        p.script().push(
+            "copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:",
+            Step::value(()),
+        );
+        blit(
+            &dec,
+            RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER,
+            copy.as_bytes(),
+        );
+        assert_eq!(
+            encodes_of(&p, &mut dec, RENDER_ICB, &[drawn(5)]),
+            Vec::<&str>::new()
+        );
+        // Refused, a reset leaves command 2 dropped; recorded, it carries its draws out again.
+        p.script()
+            .push("resetCommandsInBuffer:withRange:", Step::Nil);
+        blit(
+            &dec,
+            RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER,
+            reset.as_bytes(),
+        );
+        assert_eq!(
+            encodes_of(&p, &mut dec, RENDER_ICB, &[drawn(2)]),
+            Vec::<&str>::new()
+        );
+        blit(
+            &dec,
+            RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER,
+            reset.as_bytes(),
+        );
+        assert_eq!(encodes_of(&p, &mut dec, RENDER_ICB, &[drawn(2)]), [DRAW]);
+    }
+
     /// A slot's binding of an object whose create the host refused drops its command's draw as a
     /// record's does ([`Dropped`]): the command is reset after its pipeline is set, and its
     /// action is dropped; a slot's reset carries the command out again. The slot of another
@@ -2694,8 +2824,12 @@ mod tests {
         for i in 0..3 {
             assert!(region.write(SLOTS + i * RENDER_STRIDE, &render_slot(&fixed, bindings)));
         }
-        let at = "indirectRenderCommandAtIndex:";
-        p.script().after(at, 1, Step::crash());
+        let at = RENDER_AT;
+        // The first take carried out, the second a death, the rest carried out.
+        p.script().clear();
+        p.script().push(at, Step::value(()));
+        p.script().push(at, Step::crash());
+        cpu_encodes(&p);
         let mark = p.call_log().mark();
         assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
         let taken: Vec<_> = calls(&p, mark).into_iter().map(|(sel, _)| sel).collect();
@@ -3026,6 +3160,9 @@ mod tests {
         let (p, mut dec) = setup_over(Arc::clone(&region));
         let device = p.device();
         for (id, types) in [(RENDER_ICB_2, RENDER_TYPES), (COMPUTE_ICB_2, COMPUTE_TYPES)] {
+            if types == COMPUTE_TYPES {
+                made_anyway(&p);
+            }
             let m = create(id, 1, types, 8);
             assert_eq!(dec.decode(&device, m.as_bytes()).unwrap(), Ok(()));
         }

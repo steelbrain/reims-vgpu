@@ -713,7 +713,7 @@ pub(crate) struct Context {
     ended: AtomicBool,
     /// On Windows, a decoder's context's shape and the pool its decoder decodes into
     /// ([`Context::new_decoder`]): on drop the context is kept with them for a decoder of its
-    /// shape while another context lives on the display.
+    /// shape while another context lives or a decoder cache's idle epoch holds it.
     #[cfg(windows)]
     decoder: Option<(ContextShape, SurfacePool)>,
 }
@@ -728,17 +728,22 @@ pub(crate) struct ContextShape {
     profile: Profile,
     attribs: Vec<(ffi::VAConfigAttribType, u32)>,
     format: SurfaceFormat,
+    bits: u8,
     width: u32,
     height: u32,
     references: u32,
 }
 
-/// On Windows, a decoder's context let go while another context lived on its display, with the
-/// config it was made on and the pool its decoder decoded into, kept for a decoder of its shape
-/// ([`Context::new_decoder`], [`Display::context_let_go`]).
+/// On Windows, a decoder's context let go while another context lived on its display or a
+/// decoder cache's idle epoch held it, with the config it was made on and the pool its decoder
+/// decoded into, kept for a decoder of its shape ([`Context::new_decoder`],
+/// [`Display::context_let_go`]).
 #[cfg(windows)]
 pub(crate) struct KeptContext {
     pub(super) shape: ContextShape,
+    /// Its charge against an idle epoch's bytes (`super::held::idle_charge`), reckoned as it is
+    /// let go, before the display's teardown gate is taken.
+    pub(super) idle_bytes: u64,
     id: ffi::VAContextID,
     config: Arc<Config>,
     pub(super) pool: SurfacePool,
@@ -778,23 +783,25 @@ impl Context {
         let mut id = ffi::VA_INVALID_ID;
         let size = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
         let count = i32::try_from(render_targets.len()).unwrap_or(0);
-        check(
-            "vaCreateContext",
-            // SAFETY: `render_targets` is a valid array of its length.
-            display.call(|raw| unsafe {
-                ffi::vaCreateContext(
-                    raw,
-                    config.id,
-                    size(width),
-                    size(height),
-                    ffi::VA_PROGRESSIVE,
-                    render_targets.as_mut_ptr(),
-                    count,
-                    &mut id,
-                )
-            })?,
-        )?;
-        display.context_made();
+        display.create_context(|| {
+            check(
+                "vaCreateContext",
+                // SAFETY: `render_targets` is a valid array of its length.
+                display.call(|raw| unsafe {
+                    ffi::vaCreateContext(
+                        raw,
+                        config.id,
+                        size(width),
+                        size(height),
+                        ffi::VA_PROGRESSIVE,
+                        render_targets.as_mut_ptr(),
+                        count,
+                        &mut id,
+                    )
+                })?,
+            )?;
+            Ok(())
+        })?;
         Ok(Self {
             display: display.clone_ref(),
             id,
@@ -806,13 +813,15 @@ impl Context {
     }
 
     /// A decoder's context, on a config of `profile`, the entrypoint `VLD` and `attribs`, and
-    /// the pool of surfaces of `format`, `width` by `height`, that its decoder decodes into. The
+    /// the pool of surfaces of `format`, holding samples of `bits` (`SurfacePool::new_of_depth`),
+    /// `width` by `height`, that its decoder decodes into. The
     /// pool makes no surface until a picture needs one (`SurfacePool::get`), so the context has
     /// no render targets, and a decoder whose every picture is decoded into a target over the
     /// caller's memory makes no surface at all. On Windows the context is kept on drop, with its
-    /// config and its pool, while another context lives on the display, and taken back, with
-    /// them, by a decoder of its shape (`ContextShape`): the same profile and attributes, the
-    /// same format and size, and the same `references`, the count the picture parameters carry
+    /// config and its pool, while another context lives or a decoder cache's idle epoch holds it
+    /// (`Display::cache_decoders`), and taken back, with them, by a decoder of its shape
+    /// (`ContextShape`): the same profile and attributes, the
+    /// same format, depth and size, and the same `references`, the count the picture parameters carry
     /// that the driver sizes its decoder by (H.264's `num_ref_frames`, HEVC's
     /// `sps_max_dec_pic_buffering_minus1`). So beside a live context a decoder of a shape kept
     /// makes no config, pool or context, and one let go destroys none
@@ -835,7 +844,7 @@ impl Context {
         display: &Display,
         profile: Profile,
         attribs: &mut [ffi::VAConfigAttrib],
-        format: SurfaceFormat,
+        (format, bits): (SurfaceFormat, u8),
         (width, height): (u32, u32),
         references: u32,
     ) -> Result<(Self, SurfacePool), Error> {
@@ -844,6 +853,7 @@ impl Context {
             profile,
             attribs: attribs.iter().map(|a| (a.type_, a.value)).collect(),
             format,
+            bits,
             width,
             height,
             references,
@@ -863,7 +873,8 @@ impl Context {
         #[cfg(unix)]
         let _ = references;
         let config = Config::new(display, profile, Entrypoint::VLD, attribs)?;
-        let pool = SurfacePool::new(display, format, width, height, made_with_context())?;
+        let pool =
+            SurfacePool::new_of_depth(display, format, bits, width, height, made_with_context())?;
         let mut targets = pool.ids();
         #[cfg_attr(unix, allow(unused_mut))]
         let mut context = Self::new(display, config, width, height, &mut targets)?;
@@ -887,8 +898,15 @@ impl Drop for Context {
         #[cfg(windows)]
         let pool = match self.decoder.take() {
             Some((shape, pool)) if pool.ready_to_keep() => {
+                let idle_bytes = super::held::idle_charge(
+                    shape.width,
+                    shape.height,
+                    shape.format.bits_per_pixel(),
+                    pool.ids().len(),
+                );
                 self.display.context_let_go(KeptContext {
                     shape,
+                    idle_bytes,
                     id,
                     config: Arc::clone(&self.config),
                     pool,

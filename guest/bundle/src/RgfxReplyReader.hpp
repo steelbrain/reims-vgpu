@@ -33,10 +33,16 @@
  * pumps, arms the ring (armAndCheck: `armed` set, so the host raises the vector for its
  * next completion) and sleeps in the kext until the vector shows a record for it. While
  * a reader is driven() the thread is its only consumer; an undriven one (no thread, or
- * its thread has ended) is pumped by the waiters in waitUntilCompleted. A command buffer's
+ * its thread was destroyed) is pumped by the waiters in waitUntilCompleted. A command buffer's
  * handlers registered here hand its records on to its queue's completion queue
  * (RgfxCommandObjects.h, COMPLETION), so what runs on the pumping thread is short. The
  * reader is testable off the guest by feeding ring bytes and calling pump().
+ *
+ * STOPPED WITH THE DEVICE. Where the thread's wait ends because the kext closed the process's
+ * completions (the device's stop, or the context's release), no record comes any more, and the
+ * kext takes the context's window, where the ring lies, out of the process. The thread then
+ * stops the reader (stop): the ring is read no more, and every command buffer still awaited
+ * fails, as a GPU recovery's victim does, so no wait for one waits for good.
  *
  * THREADING. Registration (the expect / addEventListener calls) runs on the app's threads while
  * the completion thread pumps; one lock guards the registries and the consume cursor. A
@@ -154,7 +160,8 @@ public:
 	/// each to its handler, and publishes the consumer count so the host sees the
 	/// room freed. Returns how many messages it dispatched (pads and unmatched or
 	/// skipped types do not count). Stops early, publishing what it took, on a
-	/// malformed message size (a broken ring).
+	/// malformed message size (a broken ring). Once stopped (stop), it reads nothing and fails
+	/// every completion expected, returning how many.
 	uint32_t pump();
 
 	/// Alias for pump() (the device's boot-thread name).
@@ -186,6 +193,25 @@ public:
 	/// holds the reader.
 	void close();
 
+	/// The device stopped: the kext closed the process's completions (the device's stop, or the
+	/// context's release), which ended the completion thread's wait. No record comes any more, and
+	/// the ring may be gone from the process (the kext takes the context's window away at the
+	/// release), so the ring is read no more, as after close(); and every command buffer still
+	/// awaited fails: its completion handler is handed a CB_COMPLETE of status RGFX_CB_INTERNAL
+	/// and error kStoppedError, in seqno order, and its scheduled and submitted handlers are let
+	/// go unrun (the completion stands for them). A completion expected after the stop fails at
+	/// the next pump(), which reads nothing. Its room events (setRoomEvents) stop too, so a post
+	/// waiting for room on the queue's submission ring ends. Called by the completion thread
+	/// (RgfxCompletionThread).
+	void stop();
+
+	/// Whether stop() was called.
+	bool stopped() const { return m_stopped.load(std::memory_order_acquire); }
+
+	/// The error a command buffer the device's stop failed carries: MTLCommandBufferErrorInternal,
+	/// as a GPU recovery's victim's, the bundle's answer for work the stopped device never took.
+	static constexpr uint32_t kStoppedError = 1;
+
 	/// Whether the completion thread drives this reader (it is then the only consumer).
 	void setDriven(bool driven) { m_driven.store(driven, std::memory_order_release); }
 	bool driven() const { return m_driven.load(std::memory_order_acquire); }
@@ -209,6 +235,10 @@ private:
 	/// The handlers listening for `obj_id`, in registration order. Called with the lock held.
 	std::vector<EventHandler> listenersOf(uint64_t obj_id);
 
+	/// Once stopped: adds to `calls` each expected completion's failure (stop), in seqno order,
+	/// and lets the scheduled and submitted handlers go; true. False where not stopped.
+	bool failExpected(std::vector<std::function<void()>> *calls);
+
 	volatile uint8_t *m_header;
 	volatile uint8_t *m_data;
 	uint32_t m_dataSize;
@@ -220,7 +250,8 @@ private:
 	// none did since a record came), so the next one need not arm it again (armAndCheck).
 	static constexpr uint64_t kNotArmed = ~0ull;
 	uint64_t m_armedAt = kNotArmed;
-	bool m_closed = false; // close(): the ring is not read again
+	bool m_closed = false; // close() or stop(): the ring is not read again
+	std::atomic<bool> m_stopped{false}; // stop(), set under m_lock
 	std::atomic<bool> m_driven{false};
 
 	std::unordered_map<uint64_t, CompletionHandler> m_completions;

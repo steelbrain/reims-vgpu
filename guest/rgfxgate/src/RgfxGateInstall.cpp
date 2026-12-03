@@ -32,6 +32,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/libkern.h>
 #include <mach/thread_act.h>
+#include <sys/errno.h>
 #include <sys/fcntl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -42,16 +43,30 @@
 
 #include "RgfxGate.hpp"
 #include "RgfxGatePayload.h"
+#include "reims_graphics_wire.h"
 #include "RgfxGatePrefs.hpp"
 #include "RgfxGateVnop.hpp"
 #include "rgfx_match.h"
 #include "rgfx_pass.h"
 #include "rgfx_alias.h"
 #include "rgfx_tree.h"
+#include "rgfx_place.h"
 
 namespace rgfxgate {
 
 using namespace rgfx_payload;
+
+// The errno of the install pass's first failed write, mkdir or rename, which
+// the pass's result carries (kInstallResultKey); 0 while none has failed. Only
+// the install thread writes it: the helpers that note an errno are shared with
+// the AppleGVA preference's write (RgfxGatePrefs.cpp), whose errors are not the
+// pass's.
+static int gPassErrno = 0;
+
+static void noteErrno(int err) {
+	if (err != 0 && gPassErrno == 0 && gInstalling && current_thread() == gInstallThread)
+		gPassErrno = err;
+}
 
 static void joinPath(char *out, size_t cap, const char *a, const char *b) {
 	size_t n = strlcpy(out, a, cap);
@@ -145,6 +160,7 @@ static bool ensureDir(const char *path, vfs_context_t ctx) {
 	if (nvp)
 		vnode_put(nvp);
 	vnode_put(dvp);
+	noteErrno(err);
 	return err == 0;
 }
 
@@ -192,6 +208,7 @@ static bool writeOne(const char *root, const PayloadFile *f, vfs_context_t ctx) 
 	                                    O_CREAT | O_TRUNC | O_WRONLY | O_NOFOLLOW, cmode);
 	if (err != 0)
 		graft_client_log(kClientID, "write %s failed (%d)", f->rel, err);
+	noteErrno(err);
 	return err == 0;
 }
 
@@ -209,9 +226,9 @@ static const char kKextMgmtClass[] = "KernelExtensionManagement";
 // VNOP_SETXATTR and vnode_setattr run below the vn_* MAC layer, as VNOP_MKDIR
 // does for the directory creates, so the attributes are written from kernel
 // context without relaxing SIP for anything else; only this path is tagged.
-static void tagRootless(const char *path, vfs_context_t ctx) {
+static void tagRootlessAt(const char *path, int lookupFlags, vfs_context_t ctx) {
 	vnode_t vp = nullptr;
-	if (vnode_lookup(path, 0, &vp, ctx) != 0) {
+	if (vnode_lookup(path, lookupFlags, &vp, ctx) != 0) {
 		graft_client_log(kClientID, "tag: %s not found", path);
 		return;
 	}
@@ -231,6 +248,10 @@ static void tagRootless(const char *path, vfs_context_t ctx) {
 	if (ferr != 0)
 		graft_client_log(kClientID, "set restricted flag on %s failed (%d)", path, ferr);
 	vnode_put(vp);
+}
+
+static void tagRootless(const char *path, vfs_context_t ctx) {
+	tagRootlessAt(path, 0, ctx);
 }
 
 // Tag one tree (files, then directories deepest first, then its own root) with
@@ -373,15 +394,19 @@ static void renameIdentity(vnode_t vp, vnode_t olddvp, const char *oldleaf, vnod
 // half-swapped one. Without swap, `from` replaces `to`, which need not exist.
 // Each renamed vnode then takes its new name and parent (renameIdentity), as
 // after vn_rename: the installed bundle's vnodes would otherwise keep the
-// staging name, reims-graphics.bundle.new.
+// staging name, reims-graphics.bundle.new. Neither end is followed, as
+// rename(2) follows neither: a symbolic link at `to` is the node replaced or
+// exchanged, never what it names, so the vnodes passed are the ones the parent
+// and name give (a followed link would hand the VNOP the link's target, in
+// another directory, under the link's own name).
 // Shared with the AppleGVA preference's atomic write (RgfxGatePrefs.cpp).
 bool rgfxRenameNode(const char *from, const char *to, bool swap,
                     vfs_context_t ctx) {
 	vnode_t fvp = nullptr;
-	if (vnode_lookup(from, 0, &fvp, ctx) != 0)
+	if (vnode_lookup(from, VNODE_LOOKUP_NOFOLLOW, &fvp, ctx) != 0)
 		return false; // nothing to rename
 	vnode_t tvp = nullptr;
-	if (vnode_lookup(to, 0, &tvp, ctx) != 0)
+	if (vnode_lookup(to, VNODE_LOOKUP_NOFOLLOW, &tvp, ctx) != 0)
 		tvp = nullptr; // target absent: a plain rename into a free name
 	bool ok = false;
 	if (!(swap && tvp == nullptr)) {
@@ -395,6 +420,7 @@ bool rgfxRenameNode(const char *from, const char *to, bool swap,
 			ok = err == 0;
 			if (!ok)
 				graft_client_log(kClientID, "rename %s -> %s failed (%d)", from, to, err);
+			noteErrno(err);
 			if (ok) {
 				renameIdentity(fvp, fdvp, fleaf, tdvp, tleaf);
 				if (swap)
@@ -532,44 +558,152 @@ static bool stageTree(const char *root, vfs_context_t ctx) {
 	return ok;
 }
 
+// The bundle's place on a full system. A sandbox profile built on the system's
+// base profile lets its process read under /System, and /Library/GPUBundles
+// only where it also takes the system's graphics rules; a sandboxed process
+// without them was refused the bundle's files, so it found no Metal device on
+// our GPU, where on a real Mac it has one. The tree therefore sits in
+// /System/Library/Caches/ai.aneesiqbal.reims-graphics, a directory of the Data
+// volume whose path is under /System (the system's firmlink of
+// /System/Library/Caches), with the same storage class and restricted flag, and
+// /Library/GPUBundles/NAME.bundle, where Metal looks for it, is a symbolic link
+// to it. The pass installs at the link's path as before: installBundle first
+// removes the link and moves the placed tree back to the link's path, so the
+// install's swap exchanges it whole and a failed install leaves it there. The
+// pass then moves the tree, new or old, to its place and makes the link
+// (placeBundle); a pass that finds the link in place only tags the link again.
+// The steps' order is rgfx_place.h's. A base system keeps the tree in
+// /Library/GPUBundles: x86-64's installer and Recovery write nothing, and
+// arm64's BaseSystem's WindowServer reads /Library/GPUBundles under its own
+// rules.
+static const char kPlaceDir[] = "/System/Library/Caches/ai.aneesiqbal.reims-graphics";
+
+static void placePath(char *out, size_t cap) {
+	const char *slash = nullptr;
+	for (const char *q = kBundlePath; *q; q++)
+		if (*q == '/')
+			slash = q;
+	joinPath(out, cap, kPlaceDir, slash != nullptr ? slash + 1 : kBundlePath);
+}
+
+// The file system rgfx_place.h's steps run on: lookups that do not follow a
+// final symbolic link, and every change below the MAC layer, as the directory
+// creates use VNOP_MKDIR.
+struct KernelPlace {
+	vfs_context_t ctx;
+
+	RgfxPlaceNode node(const char *path) {
+		vnode_t vp = nullptr;
+		if (vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx) != 0)
+			return kRgfxPlaceAbsent;
+		const enum vtype t = vnode_vtype(vp);
+		vnode_put(vp);
+		return t == VDIR ? kRgfxPlaceDir : t == VLNK ? kRgfxPlaceLink : kRgfxPlaceOther;
+	}
+	bool unlink(const char *path) {
+		clearRootless(path, ctx);
+		removeFile(path, ctx);
+		return node(path) == kRgfxPlaceAbsent;
+	}
+	bool rename(const char *from, const char *to, bool swap) { return rgfxRenameNode(from, to, swap, ctx); }
+	int symlink(const char *path, const char *target) {
+		char leaf[256], tbuf[1024];
+		if (strlcpy(tbuf, target, sizeof(tbuf)) >= sizeof(tbuf))
+			return ENAMETOOLONG;
+		struct componentname cn;
+		vnode_t dvp = parentAndLeaf(path, CREATE, &cn, leaf, sizeof(leaf), ctx);
+		if (dvp == nullptr)
+			return ENOENT;
+		struct vnode_attr va;
+		VATTR_INIT(&va);
+		VATTR_SET(&va, va_type, VLNK);
+		VATTR_SET(&va, va_mode, 0755);
+		VATTR_SET(&va, va_uid, 0);
+		VATTR_SET(&va, va_gid, 0);
+		vnode_t lvp = nullptr;
+		const int err = rgfxVnopSymlink(dvp, &lvp, &cn, &va, tbuf, ctx);
+		if (lvp != nullptr)
+			vnode_put(lvp);
+		vnode_put(dvp);
+		return err;
+	}
+	void removeTree(const char *root) { rgfxgate::removeTree(root, ctx); }
+	bool ensureDir(const char *path) { return rgfxgate::ensureDir(path, ctx); }
+	bool stage(const char *root) {
+		if (!stageTree(root, ctx))
+			return false;
+		tagTree(root, ctx);
+		return true;
+	}
+	void tagLink(const char *path) { tagRootlessAt(path, VNODE_LOOKUP_NOFOLLOW, ctx); }
+	void tagDir(const char *path) { tagRootless(path, ctx); }
+	void note(RgfxPlaceNote what, int err) {
+		switch (what) {
+		case kRgfxNoteLinkInPlace:
+			graft_client_log(kClientID, "place: the link is in place");
+			break;
+		case kRgfxNoteNothingToPlace:
+			graft_client_log(kClientID, "place: no tree at %s; nothing moved", kBundlePath);
+			break;
+		case kRgfxNotePlaceDirNotMade:
+			graft_client_log(kClientID, "place: %s not made", kPlaceDir);
+			break;
+		case kRgfxNoteTreeNotMoved:
+			graft_client_log(kClientID, "place: the tree did not move");
+			break;
+		case kRgfxNoteLinkFailed:
+			graft_client_log(kClientID, "place: link failed (%d); the tree goes back", err);
+			break;
+		case kRgfxNotePlaced:
+			graft_client_log(kClientID, "place: the tree is in %s, linked from %s", kPlaceDir, kBundlePath);
+			break;
+		case kRgfxNoteLinkStays:
+			graft_client_log(kClientID, "unplace: the link at %s could not be removed; no install", kBundlePath);
+			break;
+		case kRgfxNoteTreeBack:
+			graft_client_log(kClientID, "unplace: the placed tree is back at %s for the install", kBundlePath);
+			break;
+		case kRgfxNoteTreeNotBack:
+			graft_client_log(kClientID, "unplace: the placed tree did not move back; the link is made again, no install");
+			break;
+		case kRgfxNoteStagedOverLink:
+			graft_client_log(kClientID, "install: a link at %s; the staged tree does not go in", kBundlePath);
+			break;
+		}
+	}
+};
+
+static void placeBundle(vfs_context_t ctx) {
+	char placed[1024];
+	placePath(placed, sizeof(placed));
+	KernelPlace fs = {ctx};
+	rgfx_place(fs, kPlaceDir, kBundlePath, placed);
+}
+
 // The sibling staging directory's suffix: NAME.bundle.new beside NAME.bundle,
 // under the same container, so its writes are admitted (installWriteAllowed)
 // and its rename onto the bundle stays on one volume.
 static const char kStageSuffix[] = ".new";
 
-// Install or replace the bundle atomically. Build and tag the whole tree in the
-// staging sibling, then put it in place with one rename: a live bundle is
-// exchanged with it (VFS_RENAME_SWAP) and the old tree dropped, and where there
-// is none the staged tree is moved in. A reader never sees a half-written
-// bundle, so an upgrade that keeps the wire version (the rewrite race) can no
-// longer brick the boot. The container is created if the Data volume lacks it
-// and is never unlocked. Returns whether the bundle is in place afterwards.
+// Install or replace the bundle atomically (rgfx_install). Build and tag the
+// whole tree in the staging sibling, then put it in place with one rename: a
+// live bundle is exchanged with it (VFS_RENAME_SWAP) and the old tree dropped,
+// and where there is none the staged tree is moved in. A reader never sees a
+// half-written bundle, so an upgrade that keeps the wire version (the rewrite
+// race) can no longer brick the boot, and a failed install leaves the old tree
+// whole, a placed one moved back to the bundle's path first (rgfx_unplace). The
+// container is created if the Data volume lacks it and is never unlocked.
+// Returns whether the new bundle is in place afterwards.
 static bool installBundle(vfs_context_t ctx) {
 	char stageRoot[1024];
 	if (!rgfx_sibling_path(kBundlePath, kStageSuffix, stageRoot, sizeof(stageRoot))) {
 		graft_client_log(kClientID, "staging path too long; no install");
 		return false;
 	}
-	bool ok = ensureDir(kContainerPath, ctx);
-	// Clear a staging tree a crashed earlier install may have left.
-	removeTree(stageRoot, ctx);
-	if (ok)
-		ok = stageTree(stageRoot, ctx);
-	if (ok)
-		tagTree(stageRoot, ctx);
-	if (ok) {
-		vnode_t live = nullptr;
-		bool haveLive = vnode_lookup(kBundlePath, 0, &live, ctx) == 0;
-		if (haveLive)
-			vnode_put(live);
-		ok = rgfxRenameNode(stageRoot, kBundlePath, haveLive, ctx);
-	}
-	// On a swap the old tree is now at stageRoot; on a move it is gone; on a
-	// failure the staged tree is still there. One sweep clears whichever remains.
-	removeTree(stageRoot, ctx);
-	// The container carries the class on every install (it may be freshly made).
-	tagRootless(kContainerPath, ctx);
-	return ok;
+	char placed[1024];
+	placePath(placed, sizeof(placed));
+	KernelPlace fs = {ctx};
+	return rgfx_install(fs, kContainerPath, kBundlePath, stageRoot, placed);
 }
 
 #if !defined(__arm64e__)
@@ -643,21 +777,28 @@ static void linkHevcDriver(vfs_context_t ctx) {
 }
 #endif
 
-// Records the install's outcome as RgfxGate's Graft client state
-// (GraftClient.ai.aneesiqbal.RgfxGate, "<state>: <reason>"), so a refusal is
-// visible there and never hidden behind the install-done flag, which only says
-// the pass ended. Published on arm64, whose boots read it back; a no-op on
-// x86-64, which keeps that build byte-identical.
+// Records the install's outcome: on IOResources as kInstallResultKey, `result`
+// (an RGFX_GATE_*) with the errno of the pass's first failed write in bits 8
+// to 15, which the accelerator tells the host as WindowServer opens the
+// display (GUEST_BUNDLE), so a pass that left another version's bundle in
+// place says why on the host; and on arm64 as RgfxGate's Graft client state
+// too (GraftClient.ai.aneesiqbal.RgfxGate, "<state>: <reason>"), which its
+// boots read back. A refusal is never hidden behind the install-done flag,
+// which only says the pass ended.
+static void recordInstallState(uint32_t result, const char *state, const char *reason) {
+	const uint32_t err = result == RGFX_GATE_FAILED ? static_cast<uint32_t>(gPassErrno) & 0xff : 0;
+	OSNumber *n = OSNumber::withNumber(result | err << 8, 32);
+	if (n != nullptr) {
+		IOService::publishResource(kInstallResultKey, n);
+		n->release();
+	}
 #if defined(__arm64e__)
-static inline void recordInstallState(const char *state, const char *reason) {
 	graft_client_state(kClientID, state, reason);
-}
 #else
-// A macro, not an empty inline: it drops its arguments at the preprocessor, so
-// the states and reasons compile to nothing at all and the x86-64 build is
-// byte-identical to one without this recording.
-#define recordInstallState(state, reason) ((void)0)
+	(void)state;
+	(void)reason;
 #endif
+}
 
 // Whether this build installs into a base system's Data volume (rgfx_pass.h):
 // arm64e's BaseSystem draws through Metal, x86-64's Recovery and installer do not.
@@ -668,6 +809,7 @@ static constexpr bool kInstallsInBaseSystem = false;
 #endif
 
 static void doInstall() {
+	gPassErrno = 0;
 #if defined(__arm64e__)
 	// Each pass starts with the trust answer off and turns it on only on the BaseSystem (below):
 	// the pass the watch runs once FileVault's unlock has moved the boot to the full system, with
@@ -676,18 +818,20 @@ static void doInstall() {
 #endif
 	vfs_context_t ctx = vfs_context_create(nullptr);
 	if (ctx == nullptr) {
-		recordInstallState("refused", "no VFS context for the install");
+		recordInstallState(RGFX_GATE_REFUSED, "refused", "no VFS context for the install");
 		return;
 	}
 
 	// A base system (rgfx_pass.h): x86-64's installer and Recovery, where nothing
 	// is written; arm64's BaseSystem, where the bundle goes into its temporary
 	// Data volume.
+	bool baseSystem = false;
 	vnode_t inst = nullptr;
 	if (vnode_lookup("/System/Installation", 0, &inst, ctx) == 0) {
 		vnode_put(inst);
+		baseSystem = true;
 		if (rgfx_pass_kind(true, kInstallsInBaseSystem) == kRgfxPassSkip) {
-			recordInstallState("skipped", "installer or Recovery environment");
+			recordInstallState(RGFX_GATE_SKIPPED, "skipped", "installer or Recovery environment");
 			vfs_context_rele(ctx);
 			return;
 		}
@@ -703,7 +847,7 @@ static void doInstall() {
 		}
 		if (!writable) {
 			graft_client_log(kClientID, "BaseSystem: its Data volume is read-only; no install");
-			recordInstallState("skipped", "the BaseSystem's Data volume is read-only");
+			recordInstallState(RGFX_GATE_SKIPPED, "skipped", "the BaseSystem's Data volume is read-only");
 			vfs_context_rele(ctx);
 			return;
 		}
@@ -732,7 +876,7 @@ static void doInstall() {
 			vnode_put(root);
 		if (!ready) {
 			graft_client_log(kClientID, "vnode op vector unverified (%s); no install", why);
-			recordInstallState("refused", why);
+			recordInstallState(RGFX_GATE_REFUSED, "refused", why);
 			vfs_context_rele(ctx);
 			return;
 		}
@@ -749,8 +893,10 @@ static void doInstall() {
 		gInstalling = false;
 		gInstallThread = nullptr;
 #endif
+		if (!baseSystem)
+			placeBundle(ctx);
 		graft_client_log(kClientID, "bundle current and tagged; no install");
-		recordInstallState("present", "bundle already installed and tagged");
+		recordInstallState(RGFX_GATE_PRESENT, "present", "bundle already installed and tagged");
 		vfs_context_rele(ctx);
 		return;
 	}
@@ -776,6 +922,11 @@ static void doInstall() {
 	if (ok)
 		linkHevcDriver(ctx);
 #endif
+	// The tree at the bundle's path goes to its place whether the install
+	// succeeded or not: after a failure it is the old one, which the install
+	// moved back from its place first, and goes back there.
+	if (!baseSystem)
+		placeBundle(ctx);
 
 	gInstalling = false;
 	gInstallThread = nullptr;
@@ -783,11 +934,12 @@ static void doInstall() {
 	graft_client_log(kClientID, "bundle %s %s", needWrite ? "install" : "tag",
 	       ok ? "complete" : "FAILED");
 	if (ok)
-		recordInstallState(needWrite ? "installed" : "tagged",
+		recordInstallState(needWrite ? RGFX_GATE_INSTALLED : RGFX_GATE_TAGGED,
+		                   needWrite ? "installed" : "tagged",
 		                   needWrite ? "wrote the bundle to /Library/GPUBundles and tagged it"
 		                             : "tagged the current bundle in place");
 	else
-		recordInstallState("failed", "the bundle write did not complete");
+		recordInstallState(RGFX_GATE_FAILED, "failed", "the bundle write did not complete");
 }
 
 // Publishes the install pass on IOResources (RgfxGate.hpp): `done` false while
@@ -956,7 +1108,7 @@ static void installEntry(void *, wait_result_t) {
 		doInstall();
 	else {
 		graft_client_log(kClientID, "Data volume never appeared; no install");
-		recordInstallState("refused", "Data volume never mounted");
+		recordInstallState(RGFX_GATE_NO_DATA_VOLUME, "refused", "Data volume never mounted");
 	}
 #if defined(__arm64e__)
 	if (watch)
@@ -976,13 +1128,15 @@ static void installEntry(void *, wait_result_t) {
 
 void startInstaller() {
 	publishPass(false);
-	recordInstallState("pending", "install thread starting");
+#if defined(__arm64e__)
+	graft_client_state(kClientID, "pending", "install thread starting");
+#endif
 	thread_t t = nullptr;
 	if (kernel_thread_start(installEntry, nullptr, &t) == KERN_SUCCESS)
 		thread_deallocate(t);
 	else {
 		graft_client_log(kClientID, "could not start install thread");
-		recordInstallState("refused", "could not start the install thread");
+		recordInstallState(RGFX_GATE_REFUSED, "refused", "could not start the install thread");
 		publishPass(true);
 	}
 }

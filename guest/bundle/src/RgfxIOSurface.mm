@@ -389,11 +389,18 @@ private:
 };
 
 /// IOSurfaceLock, counted where this thread holds a view's lock (rgfxIOSurfaceLocksUnderView).
-IOReturn lockSurface(IOSurfaceRef s, IOSurfaceLockOptions options, uint32_t *seed)
+/// A lock refused leaves undone what the caller takes it for, `skipped`, as nothing is done
+/// without it: logged once for each caller.
+IOReturn lockSurface(IOSurfaceRef s, IOSurfaceLockOptions options, uint32_t *seed,
+                     const char *skipped)
 {
 	if (tViewLocks != 0)
 		gLocksUnderView.fetch_add(1, std::memory_order_relaxed);
-	return IOSurfaceLock(s, options, seed);
+	const IOReturn kr = IOSurfaceLock(s, options, seed);
+	if (kr != kIOReturnSuccess && rgfxLogFirst(skipped))
+		rgfxLogLine(@"RGFX: IOSurface %u: its lock (options 0x%x) was refused, kr=0x%x: %s",
+		            IOSurfaceGetID(s), static_cast<unsigned>(options), kr, skipped);
+	return kr;
 }
 
 /// A CPU write lock of a surface whose GPU view is a copy (`copy`), for a write through the
@@ -403,7 +410,10 @@ class CopyWriteLock {
 public:
 	CopyWriteLock(IOSurfaceRef surface, bool copy) : m_surface(copy ? surface : nullptr)
 	{
-		if (m_surface != nullptr && lockSurface(m_surface, 0, &m_seed) != kIOReturnSuccess)
+		if (m_surface != nullptr &&
+		    lockSurface(m_surface, 0, &m_seed,
+		                "a CPU write into its copy is not written back to its pages") !=
+		        kIOReturnSuccess)
 			m_surface = nullptr;
 	}
 	~CopyWriteLock() { unlock(); }
@@ -985,7 +995,8 @@ struct RgfxSurfaceShadow {
 		}
 		uint32_t s = 0;
 		uint64_t start = nowNs();
-		if (lockSurface(surface, kIOSurfaceLockReadOnly, &s) != kIOReturnSuccess) {
+		if (lockSurface(surface, kIOSurfaceLockReadOnly, &s,
+		                "its pages are not copied into its GPU view's copy") != kIOReturnSuccess) {
 			return;
 		}
 		ViewLock g(lock);
@@ -1432,7 +1443,9 @@ public:
 	    : m_surface(s.cached ? s.surface : nullptr), m_options(options)
 	{
 		if (m_surface != nullptr &&
-		    lockSurface(m_surface, m_options, &m_seed) != kIOReturnSuccess)
+		    lockSurface(m_surface, m_options, &m_seed,
+		                "a CPU access of its cached view goes on without the GPU's writes "
+		                "brought into its pages") != kIOReturnSuccess)
 			m_surface = nullptr;
 	}
 	~CachedLock()
@@ -2241,6 +2254,15 @@ void RgfxSurfaceBindings::noteChangedWrites(RgfxEncoder *enc, const RgfxAirFunct
 {
 	m_changed = false;
 	m_lastFn = fn;
+	if (enc != nullptr && !enc->indirectTextureWrites()) {
+		bool indirect = fn == nullptr;
+		for (size_t i = 0; !indirect && i < fn->arguments.size(); i++) {
+			const RgfxAirArgument &a = fn->arguments[i];
+			indirect = a.kind == RgfxAirKind::IndirectBuffer && a.writesTextures;
+		}
+		if (indirect)
+			enc->noteIndirectTextureWrites();
+	}
 	if (m_bound.empty() && m_resident.empty())
 		return;
 	const bool anywhere = fn != nullptr && rgfxAirWritesTextureAnywhere(*fn);

@@ -1224,8 +1224,12 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// The host's scrolling scrolls the guest's own mouse (RgfxPointerMotion.hpp).
 		pointerScroll(payload, size);
 		return;
+	case RGFX_EVT_POINTER_LOOK:
+		// The host's pointer moved the tablet while the cursor hides: the kext looks where the
+		// hidden cursor goes (RgfxHiddenCursor.hpp).
+		pointerLook(payload, size);
+		return;
 #endif
-#if defined(__arm64e__)
 	case RGFX_EVT_VT_MESSAGE:
 		// The host's side's message, for the guest's VideoToolbox (RgfxVtService.hpp).
 		vtMessage(payload, size);
@@ -1235,7 +1239,6 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// carries, at the event's place among the others (RgfxVtRing.hpp).
 		vtRing(payload, size);
 		return;
-#endif
 	case RGFX_EVT_POINTER_OVER:
 		// The host's pointer is over another display: the cursor goes there
 		// (ReimsGraphicsPointer.cpp).
@@ -1243,7 +1246,7 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		return;
 	default:
 		// The creates' and queries' answers, a POOL_TAKE's POOL_BLOCK, a PRIVATE_TAKE's
-		// PRIVATE_BLOCK, and on arm64e a VT_MESSAGE's VT_STATUS (RgfxVtService.hpp): each for the
+		// PRIVATE_BLOCK, and a VT_MESSAGE's VT_STATUS (RgfxVtService.hpp): each for the
 		// thread that waits for it (RgfxLifecycleAnswers.hpp).
 		if (rgfxLifecycleAnswer(type))
 			answerLifecycle(type, seqno, payload, size);
@@ -1280,6 +1283,15 @@ void ReimsGraphics::startPointerDevice()
 	devices.devices = RGFX_SCROLL_DEVICE_WHEEL | (scroller ? RGFX_SCROLL_DEVICE_PRECISE : 0);
 	if (post(RGFX_CMD_SCROLL_DEVICES, &devices, sizeof(devices), nullptr) != kIOReturnSuccess)
 		IOLog("ReimsGraphics: SCROLL_DEVICES was not sent: the tablet keeps the scrolling\n");
+	// The kext reports where its hidden cursor goes when the host asks, where it can look
+	// (RgfxHiddenCursor.hpp): the host counts a hide as a game's only once the hidden cursor has
+	// followed the tablet. A host built before HIDDEN_PLACES answers UNKNOWN_COMMAND and asks
+	// nothing.
+	if (__atomic_load_n(&hiddenCall, __ATOMIC_ACQUIRE) && hiddenLock) {
+		RgfxHiddenPlaces places = rgfxHiddenPlacesReported();
+		if (post(RGFX_CMD_HIDDEN_PLACES, &places, sizeof(places), nullptr) != kIOReturnSuccess)
+			IOLog("ReimsGraphics: HIDDEN_PLACES was not sent: each hide counts as a game's\n");
+	}
 #endif
 }
 
@@ -1813,6 +1825,12 @@ bool ReimsGraphics::start(IOService *provider)
 	if (!submitLock || !interruptLock || !queueFilterLock || !stateLock || !presentsLock ||
 	    !cursorLock)
 		return false;
+#if defined(__x86_64__)
+	if (!hiddenLock)
+		hiddenLock = IOSimpleLockAlloc();
+	if (!hiddenLock)
+		return false;
+#endif
 	// The answers kept by pipeline key, empty at each start. Without the table, none is kept and
 	// every create waits.
 	if (!sharedPipelines)
@@ -1838,10 +1856,10 @@ bool ReimsGraphics::start(IOService *provider)
 	pointerMotionTaken = false;
 #if defined(__arm64e__)
 	cursorColorTaken = false;
+#endif
 	vtMessagesTaken = false;
 	vtService = nullptr;
 	vtConsumed = 0;
-#endif
 	displayBoundsTaken = false;
 	boundsTold = {};
 	displayCount = 0;
@@ -2028,8 +2046,8 @@ bool ReimsGraphics::start(IOService *provider)
 		    (RGFX_FEATURE_PIPELINE_KEYS | RGFX_FEATURE_PIPELINE_ANSWERS);
 		multiDisplayTaken = (took & RGFX_FEATURE_MULTI_DISPLAY) != 0;
 		pointerMotionTaken = (took & RGFX_FEATURE_POINTER_MOTION) != 0;
-#if defined(__arm64e__)
 		vtMessagesTaken = (took & RGFX_FEATURE_VT_MESSAGES) != 0;
+#if defined(__arm64e__)
 		cursorColorTaken = (took & RGFX_FEATURE_CURSOR_COLOR) != 0;
 #endif
 		constexpr uint64_t kCarriesPast = RGFX_FEATURE_MULTI_DISPLAY | RGFX_FEATURE_POINTER_OVER |
@@ -2038,13 +2056,11 @@ bool ReimsGraphics::start(IOService *provider)
 	}
 	produced = load64(ring(RGFX_CONTROL_SUBMIT_OFFSET) + kRingProducer);
 	consumed = load64(ring(RGFX_CONTROL_COMPLETE_OFFSET) + kRingConsumer);
-#if defined(__arm64e__)
 	// The VideoToolbox ring lies in the rings' mapping, before the guest's allocations.
 	static_assert(RGFX_VT_RING_OFFSET + RGFX_RING_HEADER_SIZE + RGFX_VT_RING_DATA_SIZE <=
 	                  RGFX_ALLOCATIONS_OFFSET,
 	              "the VideoToolbox ring lies in the rings' mapping");
 	vtConsumed = load64(ring(RGFX_VT_RING_OFFSET) + kRingConsumer);
-#endif
 	armedAt = kRgfxNotArmed;
 	writeRegister(RGFX_REG_STATUS, RGFX_STATUS_DRIVER_READY);
 	ready = true;
@@ -2115,9 +2131,7 @@ bool ReimsGraphics::start(IOService *provider)
 		releaseRegistrations();
 #endif
 		startPointerDevice();
-#if defined(__arm64e__)
 		startVtService();
-#endif
 		return true;
 	}
 fail:
@@ -2166,8 +2180,8 @@ void ReimsGraphics::stop(IOService *provider)
 #endif
 	quiesce();
 	stopPointerDevice();
-#if defined(__arm64e__)
 	stopVtService();
+#if defined(__arm64e__)
 	freeMobileChanges();
 #endif
 	freePointer();
@@ -2195,6 +2209,7 @@ void ReimsGraphics::quiesce()
 		IOLockWakeup(stateLock, &room, false);
 		IOLockUnlock(stateLock);
 		rgfxSurfaceLocksStopped();
+		rgfxSharedTexturesStopped();
 	} else {
 		ready = false;
 	}
@@ -2253,6 +2268,12 @@ void ReimsGraphics::publishBootConsole()
 // registers it may misread (design.md, "The wire's version"). One that took it resets it, and the
 // reset keeps the scanout (design.md, "Reset"), so the boot framebuffer driver the OS falls back to
 // after a failed start is still seen.
+//
+// The device's mappings (its registers, rings, control data, cursor slot and region) stay until
+// the framebuffer is freed (releaseMappings), not just stopped: the accelerator and its clients,
+// which are not the framebuffer's clients and may stop after it, post on its rings and ring its
+// doorbell, each holding the framebuffer, up to their own stops; a post that read it ready as it
+// stopped writes into mappings that are still there.
 void ReimsGraphics::teardown()
 {
 	if (registers && taken)
@@ -2262,6 +2283,10 @@ void ReimsGraphics::teardown()
 	OSSafeReleaseNULL(kick);
 	OSSafeReleaseNULL(lookGate);
 	OSSafeReleaseNULL(workLoop);
+}
+
+void ReimsGraphics::releaseMappings()
+{
 	OSSafeReleaseNULL(cursorMap);
 	OSSafeReleaseNULL(controlDataMap);
 	OSSafeReleaseNULL(ringMap);
@@ -2554,7 +2579,7 @@ void ReimsGraphics::stopHead(IOService *provider)
 	freeMobileChanges();
 #endif
 	super::stop(provider);
-	OSSafeReleaseNULL(region);
+	// Its region goes at the free, as display 0's mappings do (releaseMappings).
 }
 
 void ReimsGraphics::nameAccelerator(const char *path)
@@ -2587,6 +2612,12 @@ void ReimsGraphics::free()
 	if (cursorLock)
 		IOLockFree(cursorLock);
 	cursorLock = nullptr;
+#if defined(__x86_64__)
+	// A head's is display 0's: never made on it.
+	if (hiddenLock)
+		IOSimpleLockFree(hiddenLock);
+	hiddenLock = nullptr;
+#endif
 	if (submitLock)
 		IOSimpleLockFree(submitLock);
 	if (interruptLock)
@@ -2620,6 +2651,8 @@ void ReimsGraphics::free()
 	}
 	OSSafeReleaseNULL(queueTarget);
 	OSSafeReleaseNULL(releaseTarget);
+	// No one holds the framebuffer: no post or doorbell can reach the mappings any more.
+	releaseMappings();
 #if defined(__arm64e__)
 	OSSafeReleaseNULL(mobileSwapAnswer);
 	OSSafeReleaseNULL(mobileSwapLoop);
@@ -3294,9 +3327,24 @@ IOReturn ReimsGraphics::setCursorState(SInt32 x, SInt32 y, bool visible)
 	m.x = x + static_cast<SInt32>(hotX);
 	m.y = y + static_cast<SInt32>(hotY);
 	m.visible = visible ? 1u : 0u;
-	const bool posted = tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr);
 #if defined(__x86_64__)
-	(isHead() ? device : this)->tellBounds();
+	// The move and what it left of the cursor, under the hidden cursor's lock: a look at the hidden
+	// cursor posts its report under it too, so none follows a show it was read before.
+	ReimsGraphics *owner = isHead() ? device : this;
+	IOSimpleLock *hidden = owner->hiddenLock;
+	if (hidden)
+		IOSimpleLockLock(hidden);
+	const bool posted = tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr);
+	if (hidden) {
+		const UInt32 index = owner->drivenIndex(displayId);
+		if (posted && index < RGFX_DISPLAYS_MAX)
+			rgfxHiddenCursorPosted(&owner->hiddenCursors[index], m.x, m.y, visible,
+			                       sharedCursorAt());
+		IOSimpleLockUnlock(hidden);
+	}
+	owner->tellBounds();
+#else
+	const bool posted = tryPost(RGFX_CMD_MOVE_CURSOR, &m, sizeof(m), nullptr);
 #endif
 	return posted ? kIOReturnSuccess : kIOReturnBusy;
 }

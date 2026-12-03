@@ -270,7 +270,7 @@ pub(crate) fn start(window: Arc<Window>) {
 /// the window's release to the UI thread.
 fn run(window: &Window) {
     let surface = window.surface();
-    let mut presenting = Presenting::default();
+    let mut presenting = Presenting::new(window.port());
     let mut retry = None;
     while let Some(work) = surface.next(retry.take()) {
         // A frame is a step of the exit gate's: the process's exit waits for the frame in
@@ -294,6 +294,9 @@ fn run(window: &Window) {
             overlay.as_ref(),
         ) {
             retry = Some(work);
+        }
+        if presenting.shown() {
+            window.set_shown();
         }
         #[cfg(target_os = "linux")]
         if presenting.is_ended() && surface.tell_unshown() {

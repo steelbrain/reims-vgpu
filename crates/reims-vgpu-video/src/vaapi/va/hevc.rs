@@ -4,8 +4,10 @@
 //! lands the range extensions' pictures
 //! ([`HevcDecoder::lands_range_extensions`]), the surfaces of the driver's
 //! range extensions profile of the stream's chroma format and depth
-//! ([`range_extensions_decoder`]): `HEVCMain12`'s P012 (NV12 and P010 at 8
-//! and 10 bits), `HEVCMain422_10`'s YUY2 and Y210, `HEVCMain422_12`'s Y212,
+//! ([`range_extensions_decoders`]): `HEVCMain12`'s P012 (NV12 and P010 at 8
+//! and 10 bits, or P012 where its decoder makes those surfaces alone, the
+//! stream's samples at their top), `HEVCMain422_10`'s YUY2 and Y210,
+//! `HEVCMain422_12`'s Y212,
 //! `HEVCMain444`'s XYUV, `HEVCMain444_10`'s Y410 and `HEVCMain444_12`'s Y412.
 //! Those pictures' parameters go as va_dec_hevc.h's `…Extension` structures,
 //! the base one with the range extensions' after it, in the picture's and
@@ -89,7 +91,7 @@ impl HevcDecoder {
         }
     }
 
-    /// Has a range extensions stream decoded ([`range_extensions_decoder`]),
+    /// Has a range extensions stream decoded ([`range_extensions_decoders`]),
     /// whose packed frames the caller reads back with
     /// [`super::ReadBack::copy_packed_into`] ([`Frame::is_packed`]), and the
     /// rest with [`super::ReadBack::copy_into`]; without it, a range
@@ -242,17 +244,18 @@ impl VaHevc {
     }
 }
 
-/// The VA profile and surface format for `sps`'s stream: Main at 8 bits,
-/// Main 10 at 10, of 4:2:0, and a range extensions stream's
-/// ([`range_extensions_format`]) where the caller lands its pictures
-/// (`range_extensions`). `check_supported` has refused other depths and
-/// formats.
-fn profile_for(sps: &Sps, range_extensions: bool) -> Result<(Profile, SurfaceFormat), Error> {
+/// The VA profiles and surface formats `sps`'s stream may decode on, in the
+/// order they are tried: Main at 8 bits, Main 10 at 10, of 4:2:0, and a range
+/// extensions stream's ([`range_extensions_formats`]) where the caller lands
+/// its pictures (`range_extensions`). `check_supported` has refused other
+/// depths and formats.
+fn formats_for(sps: &Sps, range_extensions: bool) -> Result<Vec<(Profile, SurfaceFormat)>, Error> {
+    let bits = sps.bit_depth_luma_minus8.saturating_add(8);
     if !hevc::is_range_extensions(sps) {
-        let bits = sps.bit_depth_luma_minus8.saturating_add(8);
         return (sps.chroma_format_idc == 1)
             .then(|| main_format(bits))
             .flatten()
+            .map(|format| vec![format])
             .ok_or_else(|| {
                 Error::Unsupported("HEVC Main: VA-API decodes 4:2:0 at 8 and 10 bits".into())
             });
@@ -262,13 +265,14 @@ fn profile_for(sps: &Sps, range_extensions: bool) -> Result<(Profile, SurfaceFor
             "HEVC range extensions: its caller lands Main and Main 10 pictures alone".into(),
         ));
     }
-    let bits = sps.bit_depth_luma_minus8.saturating_add(8);
-    range_extensions_format(sps.chroma_format_idc, bits).ok_or_else(|| {
-        Error::Unsupported(format!(
+    let formats = range_extensions_formats(sps.chroma_format_idc, bits);
+    if formats.is_empty() {
+        return Err(Error::Unsupported(format!(
             "HEVC range extensions of chroma_format_idc {} at {bits} bits",
             sps.chroma_format_idc
-        ))
-    })
+        )));
+    }
+    Ok(formats)
 }
 
 /// The driver's range extensions profile that decodes a stream of
@@ -294,6 +298,25 @@ fn range_extensions_format(chroma_format_idc: u8, bits: u8) -> Option<(Profile, 
     })
 }
 
+/// The driver's range extensions profiles and surfaces that may decode a
+/// stream of `chroma_format_idc` at `bits`, in the order they are tried:
+/// [`range_extensions_format`]'s, then, for 4:2:0 at 8 and 10 bits, Main 12's
+/// P012, each of the stream's samples at the top of its 16 bits, for a driver
+/// whose Main 12 decoder makes no NV12 or P010 surfaces: iHD's lists P012 and
+/// P016 alone, and fails a picture's decode into NV12 (`vaEndPicture`'s
+/// `VA_STATUS_ERROR_INVALID_PARAMETER` on an Iris Xe, iHD 26.3.5, potluck job
+/// m3-max-78771).
+fn range_extensions_formats(chroma_format_idc: u8, bits: u8) -> Vec<(Profile, SurfaceFormat)> {
+    let Some(first) = range_extensions_format(chroma_format_idc, bits) else {
+        return Vec::new();
+    };
+    let mut formats = vec![first];
+    if chroma_format_idc == 1 && bits < 12 {
+        formats.push((Profile::HEVC_MAIN12, SurfaceFormat::P012));
+    }
+    formats
+}
+
 /// The profile and surface format of a 4:2:0 stream of Main or Main 10 at
 /// `bits`: Main at 8 bits into NV12, Main 10 at 10 into P010.
 fn main_format(bits: u8) -> Option<(Profile, SurfaceFormat)> {
@@ -312,13 +335,16 @@ pub fn main_decoder(bits: u8) -> Option<(Profile, u32)> {
     Some((profile, format.rt_format()))
 }
 
-/// What a range extensions stream of `chroma_format_idc` at `bits` decodes on, for a caller that
-/// checks the driver's answers for it: the profile, the render-target format (a `VA_RT_FORMAT_*`
-/// bit) its config is made with, and the surfaces' FOURCC; `None` for a chroma format or depth
-/// the decoder takes none of.
-pub fn range_extensions_decoder(chroma_format_idc: u8, bits: u8) -> Option<(Profile, u32, Fourcc)> {
-    let (profile, format) = range_extensions_format(chroma_format_idc, bits)?;
-    Some((profile, format.rt_format(), Fourcc(format.fourcc())))
+/// What a range extensions stream of `chroma_format_idc` at `bits` may decode on, for a caller
+/// that checks the driver's answers for it, in the order the decoder tries them
+/// ([`range_extensions_formats`]): the profile, the render-target format (a `VA_RT_FORMAT_*`
+/// bit) its config is made with, and the surfaces' FOURCC; none for a chroma format or depth the
+/// decoder takes none of. The decoder takes the first whose surfaces the driver lists, else the
+/// first.
+pub fn range_extensions_decoders(chroma_format_idc: u8, bits: u8) -> Vec<(Profile, u32, Fourcc)> {
+    (range_extensions_formats(chroma_format_idc, bits).into_iter())
+        .map(|(profile, format)| (profile, format.rt_format(), Fourcc(format.fourcc())))
+        .collect()
 }
 
 /// Whether `profile` is one of the range extensions', whose pictures' parameters go as
@@ -335,9 +361,23 @@ fn takes_extensions(profile: Profile) -> bool {
     .contains(&profile)
 }
 
-/// The VA profile, when the driver decodes `sps`'s stream at its size.
-fn select_profile(display: &Display, sps: &Sps, range_extensions: bool) -> Result<Profile, Error> {
-    let (profile, format) = profile_for(sps, range_extensions)?;
+/// The VA profile and surface format, when the driver decodes `sps`'s stream at its size: of
+/// [`formats_for`]'s, the first whose surfaces the driver's decoder of its profile lists where
+/// there are more than one, else the first.
+fn select_profile(
+    display: &Display,
+    sps: &Sps,
+    range_extensions: bool,
+) -> Result<(Profile, SurfaceFormat), Error> {
+    let formats = formats_for(sps, range_extensions)?;
+    let listed = |&(profile, format): &(Profile, SurfaceFormat)| {
+        (display.surface_capabilities(profile, Entrypoint::VLD))
+            .is_ok_and(|caps| caps.pixel_formats.contains(&Fourcc(format.fourcc())))
+    };
+    let (profile, format) = match formats[..] {
+        [only] => only,
+        _ => formats.iter().copied().find(listed).unwrap_or(formats[0]),
+    };
     let name = profile.name().unwrap_or("HEVC");
     if !display.supports(profile, Entrypoint::VLD) {
         return Err(Error::Unsupported(format!(
@@ -370,7 +410,7 @@ fn select_profile(display: &Display, sps: &Sps, range_extensions: bool) -> Resul
             limits[2].unwrap_or(0)
         )));
     }
-    Ok(profile)
+    Ok((profile, format))
 }
 
 impl Accelerator for VaHevc {
@@ -379,8 +419,8 @@ impl Accelerator for VaHevc {
 
     fn configure(&mut self, sps: &Sps, _dpb_size: usize) -> Result<(), Error> {
         self.session = None;
-        let profile = select_profile(&self.display, sps, self.range_extensions)?;
-        let (_, format) = profile_for(sps, self.range_extensions)?;
+        let (profile, format) = select_profile(&self.display, sps, self.range_extensions)?;
+        let bits = sps.bit_depth_luma_minus8.saturating_add(8);
         let (width, height) = (
             sps.pic_width_in_luma_samples,
             sps.pic_height_in_luma_samples,
@@ -395,7 +435,7 @@ impl Accelerator for VaHevc {
             &self.display,
             profile,
             &mut attribs,
-            format,
+            (format, bits),
             (width, height),
             references,
         )?;
@@ -906,48 +946,56 @@ mod tests {
         assert_eq!(raster(&coded, &DIAGONAL_4X4)[..4], [0, 2, 5, 9]);
     }
 
+    /// A range extensions stream decodes on its profile's surfaces of its chroma format and
+    /// depth, and a 4:2:0 one of 8 or 10 bits on Main 12's P012 next, for a driver that makes no
+    /// NV12 or P010 surfaces there.
     #[test]
     fn a_range_extensions_stream_takes_its_profile_where_its_caller_lands_it() -> Result<(), Error>
     {
         use crate::codec::hevc::tests::sps_of;
         use SurfaceFormat::{Nv12, P010, P012, Xyuv, Y210, Y212, Y410, Y412, Yuy2};
-        for (chroma, bits, profile, format) in [
-            (1, 12, Profile::HEVC_MAIN12, P012),
-            (1, 10, Profile::HEVC_MAIN12, P010),
-            (1, 8, Profile::HEVC_MAIN12, Nv12),
-            (2, 8, Profile::HEVC_MAIN422_10, Yuy2),
-            (2, 10, Profile::HEVC_MAIN422_10, Y210),
-            (2, 12, Profile::HEVC_MAIN422_12, Y212),
-            (3, 8, Profile::HEVC_MAIN444, Xyuv),
-            (3, 10, Profile::HEVC_MAIN444_10, Y410),
-            (3, 12, Profile::HEVC_MAIN444_12, Y412),
+        let main12 = Profile::HEVC_MAIN12;
+        for (chroma, bits, formats) in [
+            (1, 12, vec![(main12, P012)]),
+            (1, 10, vec![(main12, P010), (main12, P012)]),
+            (1, 8, vec![(main12, Nv12), (main12, P012)]),
+            (2, 8, vec![(Profile::HEVC_MAIN422_10, Yuy2)]),
+            (2, 10, vec![(Profile::HEVC_MAIN422_10, Y210)]),
+            (2, 12, vec![(Profile::HEVC_MAIN422_12, Y212)]),
+            (3, 8, vec![(Profile::HEVC_MAIN444, Xyuv)]),
+            (3, 10, vec![(Profile::HEVC_MAIN444_10, Y410)]),
+            (3, 12, vec![(Profile::HEVC_MAIN444_12, Y412)]),
         ] {
             // Of the range extensions' profile, with their SPS syntax.
             let sps = Sps::parse(&sps_of(4, chroma, u32::from(bits) - 8, true, None))?;
-            assert_eq!(profile_for(&sps, true)?, (profile, format));
-            assert!(takes_extensions(profile));
-            assert_eq!(
-                range_extensions_decoder(chroma as u8, bits),
-                Some((profile, format.rt_format(), Fourcc(format.fourcc())))
+            assert_eq!(formats_for(&sps, true)?, formats);
+            assert!(
+                formats
+                    .iter()
+                    .all(|&(profile, _)| takes_extensions(profile))
             );
+            let decoders: Vec<_> = (formats.iter())
+                .map(|&(profile, format)| (profile, format.rt_format(), Fourcc(format.fourcc())))
+                .collect();
+            assert_eq!(range_extensions_decoders(chroma as u8, bits), decoders);
             assert!(matches!(
-                profile_for(&sps, false),
+                formats_for(&sps, false),
                 Err(Error::Unsupported(why))
                     if why == "HEVC range extensions: its caller lands Main and Main 10 pictures alone"
             ));
         }
-        assert_eq!(range_extensions_decoder(0, 8), None);
-        assert_eq!(range_extensions_decoder(3, 14), None);
+        assert!(range_extensions_decoders(0, 8).is_empty());
+        assert!(range_extensions_decoders(3, 14).is_empty());
         let main = Sps::parse(&sps_of(1, 1, 0, false, None))?;
         let ten = Sps::parse(&sps_of(2, 1, 2, false, None))?;
         for range_extensions in [false, true] {
             assert_eq!(
-                profile_for(&main, range_extensions)?,
-                (Profile::HEVC_MAIN, SurfaceFormat::Nv12)
+                formats_for(&main, range_extensions)?,
+                [(Profile::HEVC_MAIN, SurfaceFormat::Nv12)]
             );
             assert_eq!(
-                profile_for(&ten, range_extensions)?,
-                (Profile::HEVC_MAIN10, SurfaceFormat::P010)
+                formats_for(&ten, range_extensions)?,
+                [(Profile::HEVC_MAIN10, SurfaceFormat::P010)]
             );
         }
         assert!(!takes_extensions(Profile::HEVC_MAIN10));

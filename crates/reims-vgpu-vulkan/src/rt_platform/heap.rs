@@ -25,9 +25,15 @@
 //!
 //! **What is placed in it.** A buffer is the heap's range at its offset (rt's `new_heap_buffer`,
 //! its bytes as they are, as Metal's heap buffers are); a texture is rt's image bound there (rt's
-//! `new_heap_texture`, which places textures in Private heaps alone: a Shared heap's texture is
-//! rt's refusal, counted). Each takes the heap's storage, CPU cache and hazard tracking modes and
-//! answers them; a heap's buffer answers `NonVolatile` to every purgeable state.
+//! `new_heap_texture`: in a Private heap, and in a Shared heap where the device's image takes the
+//! heap's Shared memory type, as Metal on an M3 Max places it; where the image takes no such type,
+//! a Shared heap's texture is rt's refusal, `Gap::HeapTexture`, counted). A texture buffer
+//! (`MTLTextureTypeTextureBuffer`), which rt makes only over a buffer, is rt's texture over a
+//! buffer of the heap's range at its offset, of the bytes
+//! `heapTextureSizeAndAlignWithDescriptor:` answers for it (the device's `texel_row`), in a heap
+//! of either mode: its texels are the heap's bytes there, as a texture buffer's are its buffer's.
+//! Each takes the heap's storage, CPU cache and hazard tracking modes and answers them; a heap's
+//! buffer answers `NonVolatile` to every purgeable state.
 //!
 //! **Hazards.** A heap's buffers and textures are one resource to rt's compute encoders' hazard
 //! sets, the heap, whatever bytes each reaches: Metal tracks a heap's resources as one ("tracking
@@ -90,8 +96,9 @@ use super::{RtObj, RtPlatform, TextureFields};
 /// Metal's heap page: a heap's size is its descriptor's rounded up to it.
 const HEAP_PAGE: u64 = 16 * 1024;
 
-/// The offset a heap's buffer is placed at is a multiple of it, or Metal answers nil.
-const PLACEMENT_ALIGNMENT: u64 = 256;
+/// The offset a heap's buffer is placed at is a multiple of it, or Metal answers nil; a texture
+/// buffer's alignment in a heap is at least it (`super::device`'s `heap_texture_size_and_align`).
+pub(super) const PLACEMENT_ALIGNMENT: u64 = 256;
 
 /// `MTLHeapTypeAutomatic`.
 const AUTOMATIC: i64 = 0;
@@ -416,6 +423,45 @@ impl RtObj<RtHeap> {
         let bytes = length.map_or("a texture".to_owned(), |length| format!("{length} bytes"));
         past.then(|| format!("{bytes} at {offset:#x} of a heap of {}", self.size))
     }
+
+    /// A texture buffer (`MTLTextureTypeTextureBuffer`) of `descriptor` at `offset` in the heap,
+    /// which rt makes only over a buffer: rt's texture over a buffer of the heap's bytes at
+    /// `offset` (rt's `new_heap_buffer`), of the texture's bytes, as the device's texture buffer
+    /// is composed ([`texture::make_texture_buffer_in`]). Its texels are the heap's bytes there,
+    /// tracked as the heap, and it answers the heap's modes. Nil where Metal or rt refuses it (its
+    /// bytes past the heap's end, Metal's; rt's refusal of its format, its buffer or the texture,
+    /// as an offset off rt's texture-buffer alignment), counted.
+    fn new_texture_buffer(
+        &self,
+        descriptor: &RtObj<TextureFields>,
+        offset: u64,
+    ) -> Option<RtObj<RtTexture>> {
+        const SEL: &str = "newTextureWithDescriptor:offset:";
+        let asked = descriptor.desc().resource_options;
+        let place = |length| {
+            if let Some(why) = self.misplaced(asked, offset, Some(length)) {
+                return refused_metal(SEL, &why);
+            }
+            match (self.device.rt()).new_heap_buffer(self.range(), offset, length) {
+                Ok(made) => {
+                    let placed = (true, self.copied.clone());
+                    Some(buffer::buffer_of(
+                        &self.device,
+                        made,
+                        self.options,
+                        placed,
+                        None,
+                    ))
+                }
+                Err(error) => {
+                    rt_refused_create(SEL, &error);
+                    None
+                }
+            }
+        };
+        let call = (Call::InHeap, FIELDS);
+        texture::make_texture_buffer_in(&self.device, SEL, descriptor, call, place)
+    }
 }
 
 impl Heap<RtPlatform> for RtObj<RtHeap> {
@@ -473,9 +519,10 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
     }
 
     /// rt's texture of `descriptor` bound at `offset` in the heap (rt's `new_heap_texture`), at an
-    /// index as `newTextureWithDescriptor:`'s, answering the heap's modes (the module's docs). Nil
-    /// where Metal or rt refuses it (a Shared heap's, an offset off the image's alignment or past
-    /// the heap), counted.
+    /// index as `newTextureWithDescriptor:`'s, answering the heap's modes (the module's docs); a
+    /// texture buffer rt's over the heap's bytes at `offset` ([`RtObj::new_texture_buffer`]). Nil
+    /// where Metal or rt refuses it (a Shared heap's where the device's image takes no Shared
+    /// type, an offset off the image's alignment or past the heap), counted.
     fn new_texture(
         &self,
         descriptor: &RtObj<TextureFields>,
@@ -492,6 +539,9 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
             let desc = descriptor.desc();
             if let Some(why) = self.misplaced(desc.resource_options, offset, None) {
                 return Ok(refused_metal(SEL, &why));
+            }
+            if desc.texture_type == texture::TYPE_TEXTURE_BUFFER {
+                return Ok(self.new_texture_buffer(descriptor, offset));
             }
             let range = self.range();
             let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
@@ -601,10 +651,11 @@ mod tests {
 
     /// Heaps on the GPU the test holds: a Private one of its own, its buffers at their offsets
     /// answering its options and `NonVolatile`, Metal's refusals of a placement nil and counted, a
-    /// texture placed in it; a Shared heap's texture rt's refusal; a heap pinned in a known block
-    /// at the pin, and one pinned elsewhere at rt's address, counted; a heap over the host's
-    /// memory over rt's import of it, its buffers' bytes the host's, and one over a known block's
-    /// mapping at the pin with no import.
+    /// texture placed in it; a Shared heap's texture placed, answering the heap's modes, where the
+    /// device's image takes the Shared type, and rt's refusal, counted, where it takes none; a heap
+    /// pinned in a known block at the pin, and one pinned elsewhere at rt's address, counted; a
+    /// heap over the host's memory over rt's import of it, its buffers' bytes the host's, and one
+    /// over a known block's mapping at the pin with no import.
     #[test]
     fn heaps_on_vulkan() {
         let platform = RtPlatform::new();
@@ -653,8 +704,13 @@ mod tests {
             ..TextureDesc::default()
         };
         let texture = platform.texture_descriptor(&texture);
-        assert!(shared.new_texture(&texture, 0).is_ok_and(|t| t.is_none()));
-        assert_eq!(counted(gap), gaps + 1);
+        match shared.new_texture(&texture, 0).expect("never a raise") {
+            Some(placed) => {
+                assert_eq!(placed.resource_options(), 0x100);
+                assert_eq!(counted(gap), gaps);
+            }
+            None => assert_eq!(counted(gap), gaps + 1),
+        }
 
         // Pinned heaps.
         let block = (device.rt()).take_block(rt::MemoryClass::Shared, size);
@@ -714,6 +770,81 @@ mod tests {
         assert!(device.known_blocks().forget(block.id).is_some());
         // The memory is left allocated: rt's import of it goes with the device, at the process's
         // end.
+    }
+
+    /// On the GPU the test holds: a texture buffer (`MTLTextureTypeTextureBuffer`) of a heap,
+    /// which rt makes only over a buffer, is `heapTextureSizeAndAlignWithDescriptor:`'s row of
+    /// texels rounded up to rt's texture-buffer alignment, at a heap buffer's alignment, and is
+    /// made at its offset as rt's texture over a buffer of the heap's bytes there
+    /// ([`texture::make_texture_buffer_in`]). In a Private heap and a Shared one it answers the
+    /// heap's modes and lies over that row whole; in the Shared one the texels a write puts in it
+    /// are the bytes a buffer of the heap at its offset reads. None is rt's own refusal
+    /// (`rt-refused-ours`), and one placed past the heap's end is Metal's refusal, counted.
+    #[test]
+    fn a_heap_s_texture_buffer_lies_over_the_heap_s_bytes_on_vulkan() {
+        use crate::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, SizeAndAlign};
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let rgba8 = rt::PixelFormat::RGBA8Unorm;
+        let alignment = (device.rt().minimum_texture_buffer_alignment(rgba8))
+            .expect("rt makes RGBA8 texture buffers");
+        let row = 4004_u64.next_multiple_of(alignment);
+        let (ours, metal) = (RtRefusal::Ours.code(), RtRefusal::Refused.code());
+        let (ours_before, metal_before) = (counted(ours), counted(metal));
+        let (size, offset) = (0x40000, 0x1000);
+        for options in [0x20, 0] {
+            let descriptor = platform.texture_descriptor(&TextureDesc {
+                texture_type: texture::TYPE_TEXTURE_BUFFER,
+                pixel_format: 70,
+                width: 1001,
+                usage: 0x1,
+                resource_options: Some(options),
+                ..TextureDesc::default()
+            });
+            let sized = device.heap_texture_size_and_align(&descriptor);
+            let answer = SizeAndAlign {
+                size: row,
+                align: PLACEMENT_ALIGNMENT,
+            };
+            assert_eq!(sized, Ok(answer), "{options:#x}");
+            let heap = device.new_heap(&placement(size, options, None));
+            let heap = heap.expect("never a raise").heap.expect("a heap");
+            let texture = heap
+                .new_texture(&descriptor, offset)
+                .expect("never a raise");
+            let texture = texture.expect("a texture buffer in the heap");
+            let answers = (
+                texture.texture_type(),
+                texture.width(),
+                texture.resource_options(),
+            );
+            let asked = (texture::TYPE_TEXTURE_BUFFER, 1001, heap.resource_options());
+            assert_eq!(answers, asked, "{options:#x}");
+            let (over, bytes) = texture.over().expect("the bytes it lies over");
+            let over = over.upgrade().expect("the buffer it lies over");
+            assert_eq!((over.byte_length(), bytes.clone()), (row, 0..row));
+            let past = heap.new_texture(&descriptor, size - PLACEMENT_ALIGNMENT);
+            assert!(past.is_ok_and(|t| t.is_none()), "{options:#x}");
+            if options != 0 {
+                continue;
+            }
+            let texels: Vec<u8> = (0..4004_u32).map(|i| (i % 251) as u8).collect();
+            let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(1001, 1, 1));
+            let written =
+                texture.replace_region(region, 0, 0, HostRange::of_slice(&texels), 4004, 0);
+            assert_eq!(written, Ok(()));
+            let buffer = heap.new_buffer_of_length(row, 0, offset);
+            let buffer = buffer
+                .expect("never a raise")
+                .expect("a buffer at its offset");
+            // SAFETY: the buffer's contents are its `row` bytes of the heap's Shared block, mapped
+            // while the buffer lives.
+            let read =
+                unsafe { std::slice::from_raw_parts(buffer.contents().as_ptr::<u8>(), 4004) };
+            assert_eq!(read, &texels[..]);
+        }
+        assert_eq!(counted(ours), ours_before);
+        assert_eq!(counted(metal), metal_before + 2);
     }
 
     /// How far from its Private block's first byte the guest pins a Private heap, a multiple of

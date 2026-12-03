@@ -2,7 +2,8 @@
 // device info (RgfxDeviceInfo's name_len and name, written at RGFX_DEVICE_INFO_OFFSET when the
 // device is made). On an arm64 guest it is the host's name whole. On an x86-64 guest it is the
 // x86-64 name (rgfxX86Name): "AMD - " and the host's name without the vendor words "Intel" and
-// "NVIDIA", on every host GPU. The bundle's Metal device answers the same name as its `name`
+// "NVIDIA", on every host GPU, with no "AMD - " where that name begins with the word AMD itself.
+// The bundle's Metal device answers the same name as its `name`
 // on either guest (rgfxMetalNameOf, guest/bundle/src/RgfxCaps.hpp).
 //
 // A Mac's GPU states its name as its IOPCIDevice's `model`, an OSData of the name's bytes, which
@@ -15,8 +16,8 @@
 // first) has none stated; on an x86-64 guest it has "AMD - reims-graphics", as the bundle
 // answers.
 //
-// Why the x86-64 name holds no vendor word: WindowServer's compositor (SkyLight, read from its
-// code) takes a Metal device whose name holds "Intel" for an Intel GPU, and then scales a
+// Why the x86-64 name holds no vendor word: WindowServer's compositor (SkyLight)
+// takes a Metal device whose name holds "Intel" for an Intel GPU, and then scales a
 // full-screen video's YUV layer through Intel's video pixel processor (AppleGVACore). That
 // processor keeps only plugins of Intel's renderer IDs, so with the device's own ID it has none,
 // and WindowServer ends on its assert. Measured: a 4K video full screen in QuickTime Player
@@ -81,6 +82,20 @@ inline size_t rgfxMatchAnyCase(const uint8_t *s, size_t n, const char *lower)
 	return i;
 }
 
+// Whether the `n` bytes at `s` begin with the prefix's own word, "AMD", in any ASCII case and as a
+// whole word: the name's end or a byte that is no ASCII letter or digit after it ("AMD Radeon",
+// "AMD(R) X", "amd"; not "AMDGPU X"). Such a name takes no prefix, so it does not read "AMD - AMD".
+inline bool rgfxBeginsWithPrefixWord(const uint8_t *s, size_t n)
+{
+	const size_t word = rgfxMatchAnyCase(s, n, "amd");
+	if (!word)
+		return false;
+	if (word == n)
+		return true;
+	const uint8_t c = rgfxAsciiLower(s[word]);
+	return !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'));
+}
+
 // One pass over the `n` bytes at `s`, in place: each vendor word taken out, with the mark
 // directly after it, if any, and then one space, if one follows. The bytes left.
 inline size_t rgfxDropVendorWordsOnce(uint8_t *s, size_t n)
@@ -114,8 +129,10 @@ inline size_t rgfxDropVendorWordsOnce(uint8_t *s, size_t n)
 // "AMD - " and the host's name, with every vendor word taken out as rgfxDropVendorWordsOnce
 // takes them, pass after pass until none is left (so taking one out never leaves another);
 // every other byte of the host's is kept, its spaces too. "AMD - reims-graphics" where the
-// host's name leaves nothing. Nothing else in the name is read: the device's type and vendor
-// decide nothing, so every GPU gets the prefix.
+// host's name leaves nothing. Where what is left begins with the word AMD
+// (rgfxBeginsWithPrefixWord), it is the name as it is, with no prefix: "AMD Radeon 780M Graphics
+// (RADV PHOENIX)". Nothing else in the name is read: the device's type and vendor decide nothing,
+// and a name with AMD later in it ("Radeon (AMD)") takes the prefix.
 inline size_t rgfxX86Name(const uint8_t *name, size_t length, char (&out)[kRgfxX86NameMax])
 {
 	for (size_t i = 0; i < kRgfxX86NamePrefixLen; i++)
@@ -135,6 +152,11 @@ inline size_t rgfxX86Name(const uint8_t *name, size_t length, char (&out)[kRgfxX
 			host[n] = static_cast<uint8_t>(kRgfxNoHostName[n]);
 	}
 	host[n] = 0;
+	if (rgfxBeginsWithPrefixWord(host, n)) {
+		for (size_t i = 0; i <= n; i++)
+			out[i] = static_cast<char>(host[i]);
+		return n;
+	}
 	return kRgfxX86NamePrefixLen + n;
 }
 

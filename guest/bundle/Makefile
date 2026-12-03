@@ -30,6 +30,9 @@
 #                   video driver's H.264 and HEVC parameter-set checks and its entry
 #                   points' check (x86_64, under Rosetta, tests/video_h264_tests.cpp,
 #                   tests/video_h265_tests.cpp, tests/video_driver_tests.cpp).
+#                   With ARCH=arm64 the arch's checks run natively instead, over the
+#                   arm64 bundle, as `make -C .. test` runs them on an Apple-silicon Mac
+#                   in BUILD=build/arm64.
 #   make bundle     compile + bundle-link the whole x86_64 loadable bundle, device
 #                   shell included (links clean with -undefined dynamic_lookup; it
 #                   only needs to COMPILE off the guest, not run).
@@ -46,6 +49,9 @@
 #   make upload-probe
 #                   what the CPU's uploads into Managed resources cost at WindowServer's shapes
 #                   (tools/upload_probe.m), build/upload_probe-x86_64; ARCH=arm64 likewise.
+#   make shtex-probe
+#                   a texture shared across processes, drawn in one and read in another
+#                   (tools/shtex_probe.m), build/shtex_probe-x86_64; ARCH=arm64 likewise.
 #   make icb-probe  what the CPU's encodes into indirect command buffers and its writes into
 #                   IOSurfaces cost (tools/icb_probe.m), build/icb_probe-x86_64; ARCH=arm64 likewise.
 #   make encode-probe
@@ -610,6 +616,19 @@ $(UPLOADBIN): tools/upload_probe.m Makefile
 		-Wall -Wextra -Werror -Wno-unused-parameter tools/upload_probe.m -framework Foundation \
 		-framework Metal -o $@
 
+# --- a texture shared across processes (tools/shtex_probe.m says what each case checks) -----------
+# One binary for ARCH (x86_64, a guest's or an Intel Mac's; ARCH=arm64 for an Apple-silicon Mac),
+# run on a real device, never in `make test`.
+SHTEXBIN = $(BUILD)/shtex_probe-$(ARCH)
+
+shtex-probe: $(SHTEXBIN)
+
+$(SHTEXBIN): tools/shtex_probe.m Makefile
+	@mkdir -p $(@D)
+	xcrun clang -arch $(ARCH) -isysroot $(SDK) -mmacosx-version-min=14.0 -fobjc-arc -O2 \
+		-Wall -Wextra -Werror -Wno-unused-parameter tools/shtex_probe.m -framework Foundation \
+		-framework Metal -framework IOSurface -o $@
+
 # --- the CPU's encodes into indirect command buffers and writes into IOSurfaces (tools/icb_probe.m
 # says what each case measures). One binary for ARCH, run on a real device, never in `make test`.
 ICBBIN = $(BUILD)/icb_probe-$(ARCH)
@@ -702,6 +721,6 @@ $(PIPEREFLECTBIN): tools/pipeline_reflection_check.mm tools/oracle/oracle_walk.h
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test bundle package sweep bench pipelines res submit-probe upload-probe icb-probe \
+.PHONY: all test bundle package sweep bench pipelines res submit-probe upload-probe shtex-probe icb-probe \
 	encode-probe reflection-check pipeline-reflection-check peer-test peer-test-build clean
 

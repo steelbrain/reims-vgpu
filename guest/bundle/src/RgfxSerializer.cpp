@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <dispatch/dispatch.h>
 #include <vector>
 
 namespace {
@@ -130,12 +131,18 @@ size_t RgfxRetireGate::peak() const
 }
 
 RgfxSerializer::RgfxSerializer(RgfxRingWriter &control, RgfxIdSpace &ids)
-    : m_control(control), m_ids(ids)
+    : m_control(control), m_ids(ids), m_writes(std::make_shared<WaitingWrites>())
 {
+	m_writes->control = &m_control;
 }
 
 RgfxSerializer::~RgfxSerializer()
 {
+	// The timer may fire after: it finds no route, and posts nothing.
+	{
+		std::lock_guard<std::mutex> lock(m_writes->lock);
+		m_writes->control = nullptr;
+	}
 	m_retires.close();
 }
 
@@ -715,8 +722,7 @@ bool RgfxSerializer::bufferDidModifyRange(RgfxObjId buffer, uint64_t location, u
 	msg.obj_id = buffer;
 	msg.location = location;
 	msg.length = length;
-	uint64_t seqno = 0;
-	return postUnwaited(RGFX_CMD_BUFFER_DID_MODIFY_RANGE, &msg, sizeof(msg), &seqno);
+	return postWrite(buffer, RGFX_CMD_BUFFER_DID_MODIFY_RANGE, &msg, sizeof(msg), true);
 }
 
 bool RgfxSerializer::textureDidModifyData(RgfxObjId texture)
@@ -725,8 +731,168 @@ bool RgfxSerializer::textureDidModifyData(RgfxObjId texture)
 		return false;
 	RgfxTextureDidModifyData msg = {};
 	msg.obj_id = texture;
+	return postWrite(texture, RGFX_CMD_TEXTURE_DID_MODIFY_DATA, &msg, sizeof(msg));
+}
+
+namespace {
+
+// Whether a write of `type` is a note: it has the host copy the CPU copy's bytes as they are when
+// it takes it, so a second equal to one waiting brings nothing more.
+bool rgfxWriteIsNote(uint32_t type)
+{
+	return type == RGFX_CMD_BUFFER_DID_MODIFY_RANGE || type == RGFX_CMD_TEXTURE_REPLACE_REGION ||
+	       type == RGFX_CMD_TEXTURE_DID_MODIFY_DATA;
+}
+
+} // namespace
+
+bool RgfxSerializer::postWrite(RgfxObjId obj, uint32_t type, const void *message, uint32_t size,
+                               bool unwaited)
+{
+	if (tryWrite(type, message, size, unwaited))
+		return true;
+	waitWrite(obj, type, message, size);
+	return false;
+}
+
+bool RgfxSerializer::tryWrite(uint32_t type, const void *message, uint32_t size, bool unwaited)
+{
+	if (m_writes->waiting.load(std::memory_order_acquire) && !postWaitingWrites())
+		return false;
 	uint64_t seqno = 0;
-	return m_control.tryPost(RGFX_CMD_TEXTURE_DID_MODIFY_DATA, &msg, sizeof(msg), &seqno);
+	return unwaited ? postUnwaited(type, message, size, &seqno)
+	                : m_control.tryPost(type, message, size, &seqno);
+}
+
+void RgfxSerializer::waitWrite(RgfxObjId obj, uint32_t type, const void *message, uint32_t size)
+{
+	WaitingWrites &w = *m_writes;
+	const uint8_t *bytes = static_cast<const uint8_t *>(message);
+	bool lost = false, stopped = false;
+	{
+		std::lock_guard<std::mutex> lock(w.lock);
+		stopped = w.stopped;
+		const bool equal =
+		    rgfxWriteIsNote(type) &&
+		    std::any_of(w.writes.begin(), w.writes.end(), [&](const WaitingWrite &n) {
+			    return n.type == type && n.bytes.size() == size &&
+			           std::memcmp(n.bytes.data() + sizeof(RgfxMsgHeader),
+			                       bytes + sizeof(RgfxMsgHeader), size - sizeof(RgfxMsgHeader)) == 0;
+		    });
+		if (!stopped && !equal) {
+			if (w.writes.size() < kMaxWaitingWrites && w.bytes + size <= kMaxWaitingWriteBytes) {
+				w.writes.push_back({obj, type, std::vector<uint8_t>(bytes, bytes + size)});
+				w.bytes += size;
+			} else {
+				lost = w.lost = true;
+			}
+		}
+		w.waiting.store(true, std::memory_order_release);
+		if (!stopped && !w.armed && !w.writes.empty())
+			armWriteRetry();
+	}
+	// None waits once the device stopped: every command buffer fails from then on.
+	if (stopped)
+		return;
+	static char site, lostSite;
+	if (lost && rgfxLogFirst(&lostSite))
+		std::fprintf(stderr,
+		             "RGFX: a write (message type %u) into 0x%llx was lost behind the writes "
+		             "waiting (at most %zu, %zu bytes): every command buffer committed from now on "
+		             "fails\n",
+		             type, static_cast<unsigned long long>(obj), kMaxWaitingWrites,
+		             kMaxWaitingWriteBytes);
+	else if (!lost && rgfxLogFirst(&site, type))
+		std::fprintf(stderr,
+		             "RGFX: a write (message type %u) into 0x%llx was not posted: it waits, and "
+		             "the command buffers committed until it goes fail\n",
+		             type, static_cast<unsigned long long>(obj));
+}
+
+bool RgfxSerializer::WaitingWrites::postLocked()
+{
+	while (!writes.empty()) {
+		if (stopped || control == nullptr)
+			return false;
+		const WaitingWrite &n = writes.front();
+		uint64_t seqno = 0;
+		if (!control->tryPost(n.type, n.bytes.data(), static_cast<uint32_t>(n.bytes.size()),
+		                      &seqno))
+			return false;
+		bytes -= n.bytes.size();
+		writes.pop_front();
+	}
+	if (lost || stopped)
+		return false;
+	waiting.store(false, std::memory_order_release);
+	return true;
+}
+
+bool RgfxSerializer::postWaitingWrites()
+{
+	if (!m_writes->waiting.load(std::memory_order_acquire))
+		return true;
+	std::lock_guard<std::mutex> lock(m_writes->lock);
+	return m_writes->postLocked();
+}
+
+bool RgfxSerializer::writesQueued()
+{
+	if (!m_writes->waiting.load(std::memory_order_acquire))
+		return false;
+	std::lock_guard<std::mutex> lock(m_writes->lock);
+	return !m_writes->writes.empty();
+}
+
+void RgfxSerializer::stopWaitingWrites()
+{
+	std::lock_guard<std::mutex> lock(m_writes->lock);
+	m_writes->stopped = true;
+	m_writes->writes.clear();
+	m_writes->bytes = 0;
+	m_writes->waiting.store(true, std::memory_order_release);
+}
+
+void RgfxSerializer::forgetWaitingWrites(RgfxObjId obj)
+{
+	if (!m_writes->waiting.load(std::memory_order_acquire))
+		return;
+	WaitingWrites &w = *m_writes;
+	std::lock_guard<std::mutex> lock(w.lock);
+	for (auto it = w.writes.begin(); it != w.writes.end();) {
+		if (it->obj == obj) {
+			w.bytes -= it->bytes.size();
+			it = w.writes.erase(it);
+		} else {
+			++it;
+		}
+	}
+	if (w.writes.empty() && !w.lost && !w.stopped)
+		w.waiting.store(false, std::memory_order_release);
+}
+
+void RgfxSerializer::armWriteRetry()
+{
+	m_writes->armed = true;
+	dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(kWriteRetryNs)),
+	                 dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
+	                 new std::shared_ptr<WaitingWrites>(m_writes), &retryWaitingWrites);
+}
+
+void RgfxSerializer::retryWaitingWrites(void *context)
+{
+	std::unique_ptr<std::shared_ptr<WaitingWrites>> held(
+	    static_cast<std::shared_ptr<WaitingWrites> *>(context));
+	WaitingWrites &w = **held;
+	std::lock_guard<std::mutex> lock(w.lock);
+	w.armed = false;
+	if (w.postLocked() || w.stopped || w.control == nullptr || w.writes.empty())
+		return;
+	// Refused again: another try a turn later.
+	w.armed = true;
+	dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(kWriteRetryNs)),
+	                 dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), held.release(),
+	                 &retryWaitingWrites);
 }
 
 bool RgfxSerializer::bufferEscaped(RgfxObjId buffer, uint32_t kind)
@@ -782,8 +948,7 @@ bool RgfxSerializer::textureReplaceRegion(RgfxObjId texture, uint32_t level, uin
 		msg.origin[i] = origin[i];
 		msg.size[i] = size[i];
 	}
-	uint64_t seqno = 0;
-	return m_control.tryPost(RGFX_CMD_TEXTURE_REPLACE_REGION, &msg, sizeof(msg), &seqno);
+	return postWrite(texture, RGFX_CMD_TEXTURE_REPLACE_REGION, &msg, sizeof(msg));
 }
 
 RgfxCreated RgfxSerializer::createTextureFromBuffer(RgfxObjId buffer, uint64_t offset,
@@ -805,6 +970,30 @@ RgfxCreated RgfxSerializer::createTextureFromBuffer(RgfxObjId buffer, uint64_t o
 	msg.desc = desc;
 	out.posted =
 	    m_control.tryPost(RGFX_CMD_TEXTURE_FROM_BUFFER, &msg, sizeof(msg), &out.seqno);
+	return out;
+}
+
+RgfxCreated RgfxSerializer::createSharedTexture(const RgfxTextureDescriptor &desc)
+{
+	RgfxCreated out = takeTextureIds();
+	if (out.resource_id == 0)
+		return out;
+	RgfxSharedTextureCreate msg = {};
+	msg.obj_id = out.obj_id;
+	msg.resource_id = out.resource_id;
+	msg.desc = desc;
+	out.posted =
+	    m_control.tryPost(RGFX_CMD_SHARED_TEXTURE_CREATE, &msg, sizeof(msg), &out.seqno);
+	return out;
+}
+
+RgfxCreated RgfxSerializer::takeTextureIds()
+{
+	RgfxCreated out = {};
+	out.resource_id = m_ids.allocResourceId();
+	if (out.resource_id == 0)
+		return out;
+	out.obj_id = m_ids.allocObjId();
 	return out;
 }
 
@@ -1090,14 +1279,9 @@ void RgfxSerializer::postIcbMessage(IcbMessage &message, RgfxIcbFlush *flush)
 	std::memcpy(message.bytes.data(), &head, sizeof(head));
 	const auto start = std::chrono::steady_clock::now();
 	const uint32_t size = static_cast<uint32_t>(message.bytes.size());
-	if (!m_control.tryPost(RGFX_CMD_ICB_WRITE, message.bytes.data(), size, nullptr)) {
-		// The kext refused it, or the ring had no room: the buffer's commands keep what they
-		// had, as a lost encode.
-		static char site;
-		if (rgfxLogFirst(&site))
-			std::fprintf(stderr, "RGFX: ICB_WRITE of %u bytes into 0x%llx was not posted\n",
-			             size, static_cast<unsigned long long>(message.icb));
-	}
+	// Refused (the kext's control ring stayed full, or the device stopped), it waits: the command
+	// buffers committed until it goes fail (postWaitingWrites).
+	(void)postWrite(message.icb, RGFX_CMD_ICB_WRITE, message.bytes.data(), size);
 	if (flush != nullptr) {
 		flush->messages++;
 		flush->bytes += size;
@@ -1124,12 +1308,25 @@ void RgfxSerializer::postIcbSlots(uint32_t type, const std::vector<Run> &runs, R
 		std::memcpy(bytes.data(), &head, sizeof(head));
 		std::memcpy(bytes.data() + sizeof(head), &runs[at], n * sizeof(Run));
 		const auto start = std::chrono::steady_clock::now();
-		if (!m_control.tryPost(type, bytes.data(), size, nullptr)) {
-			// As a lost ICB_WRITE: the commands keep what they had.
-			static char site;
-			if (rgfxLogFirst(&site))
-				std::fprintf(stderr, "RGFX: %s of %zu runs was not posted\n",
-				             type == RGFX_CMD_ICB_SLOTS ? "ICB_SLOTS" : "ICB_SLOTS_IN_PAGES", n);
+		if (!tryWrite(type, bytes.data(), size, false)) {
+			// Refused, as an ICB_WRITE, it waits (postWaitingWrites): a message for each buffer's
+			// runs, so a buffer's destroy drops its own alone (forgetWaitingWrites), whose slots'
+			// block goes back after it.
+			for (size_t from = at; from < at + n;) {
+				size_t to = from + 1;
+				while (to < at + n && runs[to].icb_obj_id == runs[from].icb_obj_id)
+					to++;
+				RgfxIcbSlots one = {};
+				one.obj_id = runs[from].icb_obj_id;
+				one.run_count = static_cast<uint32_t>(to - from);
+				const uint32_t oneSize =
+				    static_cast<uint32_t>(sizeof(one) + (to - from) * sizeof(Run));
+				std::vector<uint8_t> part(oneSize);
+				std::memcpy(part.data(), &one, sizeof(one));
+				std::memcpy(part.data() + sizeof(one), &runs[from], (to - from) * sizeof(Run));
+				waitWrite(one.obj_id, type, part.data(), oneSize);
+				from = to;
+			}
 		}
 		if (flush != nullptr) {
 			flush->messages++;
@@ -1756,9 +1953,9 @@ bool RgfxSerializer::setFunctionTable(RgfxObjId table, uint64_t first, const Rgf
 		std::memcpy(buf.data(), &msg, sizeof(msg));
 		if (n)
 			std::memcpy(buf.data() + head, handles + done, n * sizeof(RgfxObjId));
-		if (!m_control.tryPost(RGFX_CMD_FUNCTION_TABLE_SET, buf.data(),
-		                       static_cast<uint32_t>(buf.size()), nullptr))
-			return false;
+		// Refused, the run waits, and the runs after it wait behind it (postWaitingWrites).
+		(void)postWrite(table, RGFX_CMD_FUNCTION_TABLE_SET, buf.data(),
+		                static_cast<uint32_t>(buf.size()));
 		done += n;
 	} while (done < count);
 	return true;
@@ -1804,8 +2001,7 @@ bool RgfxSerializer::setSharedEventValue(RgfxObjId event, uint64_t value)
 	RgfxSharedEventSetValue msg = {};
 	msg.obj_id = event;
 	msg.value = value;
-	uint64_t seqno = 0;
-	return m_control.tryPost(RGFX_CMD_SHARED_EVENT_SET_VALUE, &msg, sizeof(msg), &seqno);
+	return postWrite(event, RGFX_CMD_SHARED_EVENT_SET_VALUE, &msg, sizeof(msg));
 }
 
 RgfxCreated RgfxSerializer::createVideoSession(uint32_t codec, uint32_t direction)
@@ -1846,6 +2042,9 @@ bool RgfxSerializer::destroy(RgfxObjId obj_id, std::function<void()> after, bool
 	// A waiting record may name the object (a pipeline or a buffer the app lets go after
 	// encoding it), so the records go first.
 	flushIcbWrites();
+	// The writes into it that wait never go: no command buffer committed after this reads it. The
+	// other writes waiting go first (postWaitingDestroys): one may name it.
+	forgetWaitingWrites(obj_id);
 	// Refused just now: it waits for the next destroy or commit.
 	auto noteRefused = [obj_id] {
 		static std::atomic<bool> logged{false};
@@ -1857,9 +2056,10 @@ bool RgfxSerializer::destroy(RgfxObjId obj_id, std::function<void()> after, bool
 			             static_cast<unsigned long long>(obj_id));
 	};
 	// Held to go with others, before anything the process posts after it: what it lay over goes
-	// to the gate now, as anything that takes it again is posted after the destroy. Behind the destroys
-	// refused before, which go first; refused (they or the held before it were), it waits behind
-	// them.
+	// to the gate now, as anything that takes it again is posted after the destroy. Behind the
+	// writes and destroys refused before, which go first; refused (they or the held before it
+	// were), it waits behind them, never held, so no post that flushes the held takes it past a
+	// write waiting.
 	if (m_control.batches()) {
 		bool posted = postWaitingDestroys();
 		if (posted) {
@@ -1882,8 +2082,8 @@ bool RgfxSerializer::destroy(RgfxObjId obj_id, std::function<void()> after, bool
 		noteRefused();
 		return false;
 	}
-	// With none waiting, it goes at once; else behind those waiting, which go first.
-	const bool behind = m_destroysWaiting.load(std::memory_order_acquire);
+	// With none waiting, it goes at once; else behind those waiting, writes first, which go first.
+	const bool behind = m_destroysWaiting.load(std::memory_order_acquire) || writesQueued();
 	if (!behind && postDestroy(obj_id)) {
 		if (after)
 			after();
@@ -1907,6 +2107,10 @@ bool RgfxSerializer::postHeldCreates()
 
 bool RgfxSerializer::postWaitingDestroys()
 {
+	// The writes waiting first: one may name an object a destroy drops. One lost, or the device's
+	// stop, holds back no destroy: no write of theirs waits to go first.
+	if (!postWaitingWrites() && writesQueued())
+		return false;
 	if (!m_destroysWaiting.load(std::memory_order_acquire))
 		return true;
 	for (;;) {

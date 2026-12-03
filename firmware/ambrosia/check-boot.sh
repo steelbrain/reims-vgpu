@@ -94,8 +94,10 @@
 #   amfi-map   AMFI admitted the bundle where it counts: the WindowServer running when the
 #              check runs (its pid read then, as a WindowServer that died since the desktop came
 #              up has another) has the bundle's executable mapped (`sudo lsof` on its pid, which
-#              reads the mappings without task_for_pid, so SIP allows it), and this boot's log
-#              has no AMFI or library-validation denial naming reims-graphics.
+#              reads the mappings without task_for_pid, so SIP allows it), by the bundle's path
+#              or, where RgfxGate placed the tree under /System and linked it from GPUBundles,
+#              by the placed path, which is the one Metal maps; and this boot's log has no AMFI
+#              or library-validation denial naming reims-graphics.
 #   page-count the kext's count of a surface's pages (mach_vm_region over kernel_map, and
 #              inside IOKit's pageable maps by IOIteratePageableMaps) did not take the guest
 #              down: read after the Metal work, its kern.bootsessionuuid is the one it had at
@@ -610,7 +612,7 @@ if [[ -n $ssh_s ]]; then
   ws_now=$(G 20 'pgrep -x WindowServer | head -1') || ws_now=
   ws_now=${ws_now//[^0-9]/}
   if [[ -n $ws_now ]]; then
-    mapped=$(G 60 "echo '$GUEST_PASS' | sudo -S -p '' lsof -p $ws_now 2>/dev/null | grep -c 'GPUBundles/reims-graphics.bundle'")
+    mapped=$(G 60 "echo '$GUEST_PASS' | sudo -S -p '' lsof -p $ws_now 2>/dev/null | grep -c -E 'GPUBundles/reims-graphics\\.bundle/|/System/Library/Caches/ai\\.aneesiqbal\\.reims-graphics/'")
     mapped=${mapped//[^0-9]/}
   else
     mapped=

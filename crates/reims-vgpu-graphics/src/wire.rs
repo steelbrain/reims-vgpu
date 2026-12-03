@@ -712,12 +712,77 @@ pub const RGFX_REG_POOL_BASE_HI: u32 = 0x048;
 pub const RGFX_REG_POOL_LENGTH_LO: u32 = 0x04c;
 /// `POOL_LENGTH_HI`, RO: as [`RGFX_REG_POOL_LENGTH_LO`], its high 32 bits.
 pub const RGFX_REG_POOL_LENGTH_HI: u32 = 0x050;
+/// `GUEST_BUNDLE`, WO: what the guest's accelerator found of its Metal bundle as WindowServer
+/// opened the display, once a boot, so the host can tell its user why a desktop runs without
+/// Metal: in bits 0 to 7 an `RGFX_GUEST_BUNDLE_*` (ours, another version's, none, or RgfxGate's
+/// install still under way), in bits 8 to 15 the wire version another version's bundle's marker
+/// names (0 where it names none the kext knows), in bits 16 to 23 RgfxGate's install pass, an
+/// `RGFX_GATE_*`, and in bits 24 to 31 the error its failed write gave (`errno`, 0 for none). It
+/// reads 0. A host that does not know it ignores the write, as at any offset it does not know, and
+/// the guest acts on nothing of it, so it needs no feature: a kext built before it never writes
+/// it, and a host then says nothing of the bundle.
+pub const RGFX_REG_GUEST_BUNDLE: u32 = 0x054;
+/// `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers, each of which the guest uses with no
+/// take: a guest that sees one may send the messages it names, and the host carries out nothing
+/// else for a guest that does, so a guest that never reads it gets the wire it had before. It
+/// reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`] where the host offers it; 0 from a host older
+/// than it, as at any offset a host does not know. A write is ignored.
+pub const RGFX_REG_FEATURES_EXT: u32 = 0x058;
+/// `FEATURES_EXT` bit 0, feature bit 64, `SHARED_TEXTURE_NAMES`: ring 0 carries
+/// [`RGFX_CMD_SHARED_TEXTURE_CREATE`], a process's texture another process may open
+/// (`newSharedTextureWithDescriptor:`), and the messages the accelerator kext posts for its handle:
+/// [`RGFX_CMD_SHARED_TEXTURE_NAME`], which names it device-wide, [`RGFX_CMD_SHARED_TEXTURE_IMPORT`],
+/// by which another process's new texture is the same host texture, and
+/// [`RGFX_CMD_SHARED_TEXTURE_UNNAME`]. Every host offers it.
+pub const RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES: u32 = 1 << 0;
+/// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
+/// and the accelerator registered for it.
+pub const RGFX_GUEST_BUNDLE_OURS: u32 = 1;
+/// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the bundle's executable is there without the
+/// marker of the kext's version, so the accelerator stays unregistered for the boot.
+pub const RGFX_GUEST_BUNDLE_OTHER_VERSION: u32 = 2;
+/// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: no bundle's executable is there, so the
+/// accelerator stays unregistered for the boot.
+pub const RGFX_GUEST_BUNDLE_ABSENT: u32 = 3;
+/// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: RgfxGate's install pass had not ended, so the
+/// accelerator stays unregistered for the boot.
+pub const RGFX_GUEST_BUNDLE_GATE_BUSY: u32 = 4;
+/// Where a [`RGFX_REG_GUEST_BUNDLE`] value's other version starts: bits 8 to 15.
+pub const RGFX_GUEST_BUNDLE_VERSION_SHIFT: u32 = 8;
+/// Where a [`RGFX_REG_GUEST_BUNDLE`] value's `RGFX_GATE_*` starts: bits 16 to 23.
+pub const RGFX_GUEST_BUNDLE_GATE_SHIFT: u32 = 16;
+/// Where a [`RGFX_REG_GUEST_BUNDLE`] value's `errno` starts: bits 24 to 31.
+pub const RGFX_GUEST_BUNDLE_ERRNO_SHIFT: u32 = 24;
+/// RgfxGate's install pass, as [`RGFX_REG_GUEST_BUNDLE`] gives it: no RgfxGate published one.
+pub const RGFX_GATE_NONE: u32 = 0;
+/// RgfxGate's install pass: under way still.
+pub const RGFX_GATE_RUNNING: u32 = 1;
+/// RgfxGate's install pass: ended without saying how, as an RgfxGate built before
+/// `RgfxGateInstallResult` does.
+pub const RGFX_GATE_UNTOLD: u32 = 2;
+/// RgfxGate's install pass: its own bundle was there already, written and tagged.
+pub const RGFX_GATE_PRESENT: u32 = 3;
+/// RgfxGate's install pass: it wrote its own bundle and tagged it.
+pub const RGFX_GATE_INSTALLED: u32 = 4;
+/// RgfxGate's install pass: its own bundle was there, and it tagged it.
+pub const RGFX_GATE_TAGGED: u32 = 5;
+/// RgfxGate's install pass: a write or the rename of its bundle failed, with the `errno`.
+pub const RGFX_GATE_FAILED: u32 = 6;
+/// RgfxGate's install pass: the Data volume did not mount while it waited, about 60 s.
+pub const RGFX_GATE_NO_DATA_VOLUME: u32 = 7;
+/// RgfxGate's install pass: none, in the installer or Recovery.
+pub const RGFX_GATE_SKIPPED: u32 = 8;
+/// RgfxGate's install pass: it could not start one (no thread, no VFS context, or on arm64 a
+/// kernel whose vnode layout it does not know).
+pub const RGFX_GATE_REFUSED: u32 = 9;
 /// What `MAGIC` reads: "RGFX", little-endian.
 pub const RGFX_MAGIC: u32 = 0x5846_4752;
 /// What `VERSION` reads: the wire's version, which every change a guest built before it would
-/// misread moves on (docs/graphics-kext/design.md, "The wire's version"). The kext and the option
-/// ROM leave a device of any other version.
-pub const RGFX_VERSION: u32 = 2;
+/// misread moves on, a record's size among them: `include/reims_graphics_wire_sizes.h` pins each
+/// record's size to it (docs/graphics-kext/design.md, "The wire's version"). The kext and the
+/// option ROM leave a device of any other version, and the kext registers its accelerator only for
+/// a bundle of its own.
+pub const RGFX_VERSION: u32 = 3;
 /// `STATUS`: the device is reset, and takes no message.
 pub const RGFX_STATUS_RESET: u32 = 0;
 /// `STATUS`: the guest's driver has read the rings' headers; the device takes its messages.
@@ -932,6 +997,9 @@ pub const RGFX_CMD_CURSOR_COLOR: u32 = 10;
 /// Command `SCROLL_DEVICES` ([`RgfxScrollDevices`]), where the guest took
 /// [`RGFX_FEATURE_POINTER_MOTION`]: not answered.
 pub const RGFX_CMD_SCROLL_DEVICES: u32 = 11;
+/// Command `HIDDEN_PLACES` ([`RgfxHiddenPlaces`]), where the guest took
+/// [`RGFX_FEATURE_POINTER_MOTION`]: not answered.
+pub const RGFX_CMD_HIDDEN_PLACES: u32 = 12;
 /// Event `COMPLETE` ([`RgfxComplete`]): a command's answer, with its `seqno`.
 pub const RGFX_EVT_COMPLETE: u32 = 0x100;
 /// Event `DISPLAYS` ([`RgfxDisplays`]): `GET_DISPLAYS`'s answer, with its `seqno`.
@@ -952,6 +1020,11 @@ pub const RGFX_EVT_POINTER_MOTION: u32 = 0x105;
 /// ([`RGFX_CMD_SCROLL_DEVICES`]) take it: the host's wheel or trackpad scrolled, and the guest's
 /// own devices scroll as far.
 pub const RGFX_EVT_SCROLL: u32 = 0x106;
+/// Event `POINTER_LOOK` ([`RgfxPointerLook`]), sent only to a guest whose last `HIDDEN_PLACES`
+/// since its last start ([`RGFX_CMD_HIDDEN_PLACES`]) said it reports them: the host's pointer
+/// moved the guest's tablet while the guest hides its cursor, and the guest reports where its
+/// hidden cursor goes.
+pub const RGFX_EVT_POINTER_LOOK: u32 = 0x107;
 
 /// `COMPLETE`'s status: the command was done.
 pub const RGFX_STATUS_OK: u32 = 0;
@@ -1308,6 +1381,44 @@ pub const RGFX_CMD_HEAP_OVER_POOL: u32 = 0x23c;
 /// create among them, which waits for its block's view's address: the answer comes once the
 /// buffer lies there. Makes nothing.
 pub const RGFX_CMD_PAGES_BUFFER_ADDRESS: u32 = 0x23d;
+/// Command `SHARED_TEXTURE_CREATE` ([`RgfxSharedTextureCreate`]), where the host offers
+/// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: a texture of shape `desc` that other processes may
+/// open (`newSharedTextureWithDescriptor:`), with the guest-picked `resource_id`. The host makes
+/// the texture's storage itself, at an address and a resource index of its own, which no context
+/// holds, and the sender's texture `obj_id` over all of it at `resource_id`; each process that
+/// opens it later has its own texture over the same storage at its own index
+/// ([`RGFX_CMD_SHARED_TEXTURE_IMPORT`]). So the storage outlives the context that made it while
+/// another process's texture or a name holds it, and no context's addresses or indices are held
+/// past its close. Its storage mode is Private: a create of any other is refused. Not answered;
+/// a create the host refuses stands for a refused object, as a `TEXTURE_CREATE`'s does.
+/// `OBJECT_DESTROY` drops the sender's texture; the storage goes with its last texture and its
+/// last name.
+pub const RGFX_CMD_SHARED_TEXTURE_CREATE: u32 = 0x23e;
+/// Command `SHARED_TEXTURE_NAME` ([`RgfxSharedTextureName`]), which the accelerator kext posts for
+/// a process's handle of its shared texture `obj_id` (`newSharedTextureHandle`), where the host
+/// offers [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: the texture's storage is named `name`
+/// device-wide, so another process may open it ([`RGFX_CMD_SHARED_TEXTURE_IMPORT`]), until the kext
+/// lets go of the name ([`RGFX_CMD_SHARED_TEXTURE_UNNAME`]). A name holds the storage as a texture
+/// over it does. Answered by [`RGFX_EVT_COMPLETE`]: [`RGFX_STATUS_OK`], or
+/// [`RGFX_STATUS_NOT_FOUND`] where the sender holds no shared texture of that id (one whose
+/// create the host refused among them), and [`RGFX_STATUS_INVALID_ARGUMENT`] for a name of 0. The
+/// kext builds the message: `name` is the kext's, never the process's.
+pub const RGFX_CMD_SHARED_TEXTURE_NAME: u32 = 0x23f;
+/// Command `SHARED_TEXTURE_IMPORT` ([`RgfxSharedTextureImport`]), which the accelerator kext posts
+/// for a process that opens a handle another process's `SHARED_TEXTURE_NAME` named
+/// (`newSharedTextureWithHandle:`), where the host offers
+/// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: the process's new texture `obj_id` lies over all of
+/// the storage `name` names, in the shape it was made in, at the guest-picked `resource_id`.
+/// Answered by [`RGFX_EVT_SHARED_TEXTURE`] with the shape, which the process's texture answers,
+/// or [`RGFX_STATUS_NOT_FOUND`] where the name was let go of or never given, and
+/// [`RGFX_STATUS_INVALID_ARGUMENT`] for another context's id or a resource index the sender does
+/// not hold; nothing is made then. `OBJECT_DESTROY` drops it, as any texture.
+pub const RGFX_CMD_SHARED_TEXTURE_IMPORT: u32 = 0x240;
+/// Command `SHARED_TEXTURE_UNNAME` ([`RgfxSharedTextureUnname`]), which the accelerator kext posts
+/// once nothing but the kext holds the handle a `SHARED_TEXTURE_NAME` named, where the host offers
+/// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`]: no process can open the name from then on, and the
+/// storage goes once no texture lies over it. Context 0's, which no process is. Not answered.
+pub const RGFX_CMD_SHARED_TEXTURE_UNNAME: u32 = 0x241;
 
 /// `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
 /// held context `context` closed the device or died. The host ends the context's command queues
@@ -1631,6 +1742,10 @@ pub const RGFX_EVT_POOL_BLOCK: u32 = 0x410;
 /// [`RGFX_CMD_PRIVATE_TAKE`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the block's
 /// `gpu_address` and `length`; otherwise each 0.
 pub const RGFX_EVT_PRIVATE_BLOCK: u32 = 0x411;
+/// Event `SHARED_TEXTURE` ([`RgfxSharedTexture`], on the control completion ring), with a
+/// [`RGFX_CMD_SHARED_TEXTURE_IMPORT`]'s `seqno`: its answer. `status` [`RGFX_STATUS_OK`] with the
+/// shape the storage was made in; otherwise the shape is zeros.
+pub const RGFX_EVT_SHARED_TEXTURE: u32 = 0x412;
 
 /// A command buffer's status in [`RgfxCbComplete`]: finished with no error.
 pub const RGFX_CB_OK: u32 = 0;
@@ -2182,6 +2297,47 @@ pub struct RgfxScrollDevices {
     pub reserved_14: u32,
 }
 
+/// `HIDDEN_PLACES`: whether the guest reports where its hidden cursor goes (`reports` 1, else 0),
+/// which its driver sends once its mouse ([`RGFX_FEATURE_POINTER_MOTION`]) is up after each start.
+/// A guest that reports them is sent [`RGFX_EVT_POINTER_LOOK`] when the host's pointer moves its
+/// tablet while it hides its cursor, and answers with a `MOVE_CURSOR` of the cursor still hidden
+/// (`visible` 0) at each new place it reads for a while after; the device then counts a hide as a
+/// game's only once its hidden cursor has followed the tablet (docs/graphics-kext/design.md, "A
+/// pointer for games", "The hidden cursor's place"). A guest that sends none, or 0, is never sent
+/// `POINTER_LOOK`, and each hide of its counts as a game's as before, until the next reset. The
+/// x86-64 kext sends it; the arm64e kext, whose cursor is a layer of its swaps, sends none.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxHiddenPlaces {
+    /// [`RGFX_CMD_HIDDEN_PLACES`].
+    pub header: RgfxMsgHeader,
+    /// 1 where the guest reports where its hidden cursor goes, else 0.
+    pub reports: u32,
+    /// 0.
+    pub reserved_14: u32,
+}
+
+/// `POINTER_LOOK`: the host's pointer, over display `display`'s window, moved the guest's tablet
+/// while the guest hides its cursor on every display: the guest looks where its hidden cursor
+/// goes for a while, and reports each new place in a `MOVE_CURSOR` of the cursor still hidden
+/// (`visible` 0). Sent only to a guest whose [`RGFX_CMD_HIDDEN_PLACES`] said it reports them,
+/// while the hide has not shown its hidden cursor following the tablet, one at most every 50 ms;
+/// one that finds the ring held or full is not sent, and the next move sends it.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxPointerLook {
+    /// [`RGFX_EVT_POINTER_LOOK`], `seqno` 0.
+    pub header: RgfxMsgHeader,
+    /// The display whose window the host's pointer is over.
+    pub display: u32,
+    /// 0.
+    pub reserved_14: u32,
+}
+
 /// [`RgfxScrollDevices`]'s `devices`: the guest's mouse takes wheel notches, up and sideways
 /// ([`RgfxScroll`]'s `notches_up` and `notches_right`).
 pub const RGFX_SCROLL_DEVICE_WHEEL: u32 = 1 << 0;
@@ -2279,6 +2435,9 @@ const _: () = {
     assert!(offset_of!(RgfxPointerMotion, wheel) == 24);
     assert!(offset_of!(RgfxPointerMotion, buttons) == 28);
     assert!(size_of::<RgfxScrollDevices>() == 24);
+    assert!(size_of::<RgfxHiddenPlaces>() == 24);
+    assert!(size_of::<RgfxPointerLook>() == 24);
+    assert!(offset_of!(RgfxPointerLook, display) == 16);
     assert!(size_of::<RgfxScroll>() == 32);
     assert!(offset_of!(RgfxScroll, fine_up) == 24);
     assert!(size_of::<RgfxDisplayBounds>() == 40);
@@ -2469,6 +2628,87 @@ pub struct RgfxSharedEventValue {
     pub reserved_14: u32,
     /// The event's value; 0 where it was not made.
     pub value: u64,
+}
+
+/// `SHARED_TEXTURE_CREATE`: the sender's texture `obj_id`, of shape `desc`, over storage the host
+/// makes for it, which other processes may open.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxSharedTextureCreate {
+    /// [`RGFX_CMD_SHARED_TEXTURE_CREATE`].
+    pub header: RgfxMsgHeader,
+    /// The new texture's guest-picked id.
+    pub obj_id: u64,
+    /// The texture's guest-picked resource id.
+    pub resource_id: u64,
+    /// The texture's shape: Private storage.
+    pub desc: RgfxTextureDescriptor,
+}
+
+/// `SHARED_TEXTURE_NAME`: the storage of the sender's shared texture `obj_id` named `name`
+/// device-wide. The kext builds the message: `name` is the kext's, never the process's.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxSharedTextureName {
+    /// [`RGFX_CMD_SHARED_TEXTURE_NAME`].
+    pub header: RgfxMsgHeader,
+    /// The sender's shared texture, or a texture it opened from another's name.
+    pub obj_id: u64,
+    /// Its name, unique to the device from the kext's start: never 0.
+    pub name: u64,
+}
+
+/// `SHARED_TEXTURE_IMPORT`: the sender's new texture `obj_id` over the storage named `name`, at
+/// `resource_id`. The kext builds the message from the handle the process holds.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxSharedTextureImport {
+    /// [`RGFX_CMD_SHARED_TEXTURE_IMPORT`].
+    pub header: RgfxMsgHeader,
+    /// The sender's new texture's guest-picked id.
+    pub obj_id: u64,
+    /// The name the storage was given ([`RgfxSharedTextureName::name`]).
+    pub name: u64,
+    /// The new texture's guest-picked resource id.
+    pub resource_id: u64,
+}
+
+/// `SHARED_TEXTURE_UNNAME`: the name `name` is no longer the kext's to give out.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxSharedTextureUnname {
+    /// [`RGFX_CMD_SHARED_TEXTURE_UNNAME`].
+    pub header: RgfxMsgHeader,
+    /// 0: the message is context 0's, which no process is, so it waits for no process's
+    /// messages.
+    pub reserved_10: u64,
+    /// The name ([`RgfxSharedTextureName::name`]).
+    pub name: u64,
+}
+
+/// `SHARED_TEXTURE`: a `SHARED_TEXTURE_IMPORT`'s answer, with its `seqno`: the shape the storage
+/// was made in, which the new texture answers.
+#[repr(C)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct RgfxSharedTexture {
+    /// [`RGFX_EVT_SHARED_TEXTURE`], with the import's `seqno`.
+    pub header: RgfxMsgHeader,
+    /// An `RGFX_STATUS_*`: [`RGFX_STATUS_OK`] where the texture is made.
+    pub status: u32,
+    /// Pads to a multiple of 8; 0.
+    pub reserved_14: u32,
+    /// The storage's shape; zeros where the texture was not made.
+    pub desc: RgfxTextureDescriptor,
 }
 
 /// `QUEUE_CREATE`: a command queue and its submission+completion ring pair, each
@@ -5822,6 +6062,11 @@ const _: () = {
     assert!(size_of::<RgfxObjectCreate>() == 24);
     assert!(size_of::<RgfxSharedEventCreate>() == 32);
     assert!(size_of::<RgfxSharedEventSetValue>() == 32);
+    assert!(size_of::<RgfxSharedTextureCreate>() == 80);
+    assert!(size_of::<RgfxSharedTextureName>() == 32);
+    assert!(size_of::<RgfxSharedTextureImport>() == 40);
+    assert!(size_of::<RgfxSharedTextureUnname>() == 32);
+    assert!(size_of::<RgfxSharedTexture>() == 72);
     assert!(size_of::<RgfxQueueCreate>() == 56);
     assert!(RGFX_QUEUE_CREATE_FLAGS_OFFSET as usize == size_of::<RgfxQueueCreate>());
     assert!(size_of::<RgfxQueueCreateFlags>() == 8);

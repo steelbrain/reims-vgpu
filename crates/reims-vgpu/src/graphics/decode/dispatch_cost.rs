@@ -490,12 +490,13 @@ impl<P: ApiPlatform> Bench<P> {
                 match b {
                     Bound::Begin => unreachable!(),
                     Bound::End => {
-                        e.encode(o, ComputeCmd::EndEncoding).unwrap();
+                        e.encode(o, ComputeCmd::EndEncoding).unwrap().go_on();
                         enc = None;
                     }
                     Bound::Pipeline(p) => e
                         .encode(o, ComputeCmd::SetComputePipelineState { state: Some(p) })
-                        .unwrap(),
+                        .unwrap()
+                        .go_on(),
                     Bound::Texture(t, index) => e
                         .encode(
                             o,
@@ -504,7 +505,8 @@ impl<P: ApiPlatform> Bench<P> {
                                 index,
                             },
                         )
-                        .unwrap(),
+                        .unwrap()
+                        .go_on(),
                     Bound::Sampler(s) => e
                         .encode(
                             o,
@@ -513,7 +515,8 @@ impl<P: ApiPlatform> Bench<P> {
                                 range: NsRange::new(0, 1),
                             },
                         )
-                        .unwrap(),
+                        .unwrap()
+                        .go_on(),
                     Bound::Buffer(buffer, offset, index) => e
                         .encode(
                             o,
@@ -523,7 +526,8 @@ impl<P: ApiPlatform> Bench<P> {
                                 range: NsRange::new(index, 1),
                             },
                         )
-                        .unwrap(),
+                        .unwrap()
+                        .go_on(),
                     Bound::Dispatch => e
                         .encode(
                             o,
@@ -532,7 +536,8 @@ impl<P: ApiPlatform> Bench<P> {
                                 threads_per_threadgroup: MtlSize::new(THREADS, 1, 1),
                             },
                         )
-                        .unwrap(),
+                        .unwrap()
+                        .go_on(),
                 }
             }
             let tx = tx.clone();

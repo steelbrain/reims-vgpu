@@ -15,6 +15,12 @@
 #               Mesa's KosmicKrisp driver, which the library's rt platform
 #               loads from ../lib of a QEMU in build/qemu or in a directory
 #               beside it (make qemu makes them too); nothing elsewhere
+#   make check-ctl
+#               reims-ctl's checks (AGENTS.md, "Checking a change") in each
+#               of its two workspaces, crates/reims-ctl and crates/reims-restore
+#               (with reims-apfs), which cargo xtask check reaches neither of:
+#               rustfmt, clippy, clippy for x86-64 Windows and the tests; it
+#               stops where x86_64-w64-mingw32-gcc is not on the PATH
 #   make clean  remove build/, QEMU's build included
 #
 # QEMU_CONFIGURE adds options to QEMU's configure and runs it again.
@@ -38,7 +44,7 @@ RUST_DIST := $(RUST_TARGET)/dist-vulkan
 # (crates/reims-vgpu-vulkan/src/rt_platform/stage.rs).
 HELPER := reims-vgpu-compile$(if $(filter Windows_NT,$(OS)),.exe)
 
-.PHONY: all qemu vulkan-links clean
+.PHONY: all qemu vulkan-links check-ctl clean
 
 all:
 	CARGO_TARGET_DIR="$(RUST_TARGET)" cargo xtask dist
@@ -121,6 +127,50 @@ vulkan-links:
 			echo "vulkan-links: Homebrew's $${f%%/*} has no $$hb/opt/$$f: $${f##*/} not linked in $(VULKAN_LIBS)" >&2; \
 		fi; \
 	done
+
+# reims-ctl's checks, run in each of its workspaces by --manifest-path, never
+# through the library's xtask: reims-ctl and reims-restore are workspaces of
+# their own, so they build without the metal2vulkan the library's workspace
+# fetches. The cheapest step first, and the first failure stops it. clippy for
+# x86_64-pc-windows-gnullvm, the Windows build, is the one check on the Mac or
+# Linux that sees a break of it (docs/lessons.md): its build scripts compile
+# C for Windows (ring's, under ureq's rustls) with MinGW's gcc and ar, which
+# a Mac has from Homebrew's mingw-w64. Where they are missing it says so and
+# stops, before any step runs. On Windows, where reims-ctl builds for that
+# target natively (MSYS2's CLANG64), the host's clippy is that check, and it
+# says so in place of a second run.
+CTL_WORKSPACES := crates/reims-ctl crates/reims-restore
+CTL_WINDOWS := x86_64-pc-windows-gnullvm
+CTL_MINGW := x86_64-w64-mingw32
+
+check-ctl:
+ifneq ($(OS),Windows_NT)
+	@for t in gcc ar; do command -v $(CTL_MINGW)-$$t >/dev/null || { \
+		echo "check-ctl: $(CTL_MINGW)-$$t is not on the PATH, and clippy for $(CTL_WINDOWS) needs it for the C its dependencies build (on a Mac: brew install mingw-w64)" >&2; \
+		exit 1; }; done
+endif
+	@for w in $(CTL_WORKSPACES); do \
+		echo "check-ctl: rustfmt in $$w"; \
+		cargo fmt --manifest-path $$w/Cargo.toml --all --check || exit 1; \
+	done
+	@for w in $(CTL_WORKSPACES); do \
+		echo "check-ctl: clippy in $$w"; \
+		cargo clippy --manifest-path $$w/Cargo.toml --workspace --all-targets -- -D warnings || exit 1; \
+	done
+ifeq ($(OS),Windows_NT)
+	@echo "check-ctl: clippy for $(CTL_WINDOWS): the clippy above, this host's"
+else
+	@for w in $(CTL_WORKSPACES); do \
+		echo "check-ctl: clippy for $(CTL_WINDOWS) in $$w"; \
+		CC_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-gcc AR_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-ar \
+			cargo clippy --manifest-path $$w/Cargo.toml --workspace --all-targets --target $(CTL_WINDOWS) -- -D warnings || exit 1; \
+	done
+endif
+	@for w in $(CTL_WORKSPACES); do \
+		echo "check-ctl: tests in $$w"; \
+		cargo test --manifest-path $$w/Cargo.toml --workspace || exit 1; \
+	done
+	@echo "check-ctl: ok"
 
 clean:
 	rm -rf "$(BUILD_DIR)"

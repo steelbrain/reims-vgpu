@@ -61,6 +61,11 @@
 //             a plain event (newEvent), the last two on a buffer that retains its references and
 //             on one that does not: a line after the call, the buffer's status and error, the
 //             event's value.
+//   evsig_open_blit, evsig_open_compute, evsig_open_render, evwait_open_blit, evwait_open_compute,
+//   evwait_open_render, evsig_open_plain
+//             encodeSignalEvent:value: and encodeWaitForEvent:value: of a shared event (the last of
+//             a plain one, newEvent) with a blit, compute or render encoder of the buffer open: a
+//             line after the call, the buffer's status and error, the event's value.
 // Build: see README.md.
 #import "oracle_common.h"
 #include <dispatch/dispatch.h>
@@ -1371,6 +1376,161 @@ static void case_schedsig_misuse(const char *which)
 	printf("    the event's value: %llu\n", (unsigned long long)ev.signaledValue);
 }
 
+// The buffer's encoder `kind` (blit, compute, render or parallel, a parallel render encoder), made
+// on `cb`, with a fill in a blit.
+static id<MTLCommandEncoder> open_encoder(id<MTLCommandBuffer> cb, const char *kind,
+                                          id<MTLBuffer> small)
+{
+	if (!strcmp(kind, "compute"))
+		return [cb computeCommandEncoder];
+	if (!strcmp(kind, "render") || !strcmp(kind, "parallel")) {
+		MTLTextureDescriptor *td =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+		                                                       width:64
+		                                                      height:64
+		                                                   mipmapped:NO];
+		td.usage = MTLTextureUsageRenderTarget;
+		td.storageMode = MTLStorageModePrivate;
+		id<MTLTexture> t = [D newTextureWithDescriptor:td];
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		rp.colorAttachments[0].texture = t;
+		rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+		if (!strcmp(kind, "parallel"))
+			return [cb parallelRenderCommandEncoderWithDescriptor:rp];
+		return [cb renderCommandEncoderWithDescriptor:rp];
+	}
+	id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+	[b fillBuffer:small range:NSMakeRange(0, 256) value:1];
+	return b;
+}
+
+// Waits up to 5 s for `cb` to end, then prints its status and error.
+static void settle(const char *which, id<MTLCommandBuffer> cb)
+{
+	for (int i = 0; i < 500 && cb.status < MTLCommandBufferStatusCompleted; i++)
+		usleep(10000);
+	printf("case %s: status %lu, error %s\n", which, (unsigned long)cb.status,
+	       cb.error ? cb.error.description.UTF8String : "none");
+}
+
+// The other command-buffer calls with an encoder open, each in a child process of its own:
+// `which` is open_CALL_KIND, the encoder's kind (blit, compute, render, parallel) and the call:
+// commit, enqueue, newblit and newcompute (a second encoder), completed and scheduled (a handler
+// added), push (pushDebugGroup:), and release (the encoder let go without its end, then a commit;
+// with KIND sub, a parallel render encoder's sub-encoder). Prints a line after the call, so a line
+// missing says it ended the process.
+static void case_open_call(const char *which)
+{
+	char call[32] = {0}, kind[16] = {0};
+	if (sscanf(which, "open_%31[a-z]_%15[a-z]", call, kind) != 2) {
+		printf("case %s: not a case\n", which);
+		return;
+	}
+	id<MTLBuffer> small = [D newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+	id<MTLCommandBuffer> cb = [Q commandBuffer];
+	if (!strcmp(call, "release") && !strcmp(kind, "sub")) {
+		// A parallel render encoder's sub-encoder let go without its end, the parallel encoder
+		// then ended and the buffer committed.
+		id<MTLParallelRenderCommandEncoder> p =
+		    (id<MTLParallelRenderCommandEncoder>)open_encoder(cb, "parallel", small);
+		@autoreleasepool {
+			id<MTLRenderCommandEncoder> sub = [p renderCommandEncoder];
+			(void)sub;
+		}
+		printf("case %s: the sub-encoder went without its end\n", which);
+		[p endEncoding];
+		printf("case %s: the parallel encoder's end returned\n", which);
+		[cb commit];
+		printf("case %s: the commit returned\n", which);
+		settle(which, cb);
+		return;
+	}
+	if (!strcmp(call, "release")) {
+		@autoreleasepool {
+			id<MTLCommandEncoder> e = open_encoder(cb, kind, small);
+			(void)e;
+		}
+		printf("case %s: the encoder went without its end\n", which);
+		[cb commit];
+		printf("case %s: the commit returned\n", which);
+		settle(which, cb);
+		return;
+	}
+	id<MTLCommandEncoder> e = open_encoder(cb, kind, small);
+	id<MTLCommandEncoder> second = nil;
+	if (!strcmp(call, "commit"))
+		[cb commit];
+	else if (!strcmp(call, "enqueue"))
+		[cb enqueue];
+	else if (!strcmp(call, "newblit"))
+		second = [cb blitCommandEncoder];
+	else if (!strcmp(call, "newcompute"))
+		second = [cb computeCommandEncoder];
+	else if (!strcmp(call, "completed"))
+		[cb addCompletedHandler:^(id<MTLCommandBuffer> c) {
+			(void)c;
+		}];
+	else if (!strcmp(call, "scheduled"))
+		[cb addScheduledHandler:^(id<MTLCommandBuffer> c) {
+			(void)c;
+		}];
+	else if (!strcmp(call, "push"))
+		[cb pushDebugGroup:@"probe"];
+	else {
+		printf("case %s: not a call\n", which);
+		return;
+	}
+	printf("case %s: the call returned with the encoder open%s\n", which,
+	       second ? (second == e ? " (the same encoder)" : " (a second encoder)") : "");
+	if (!strcmp(call, "commit")) {
+		settle(which, cb);
+		[e endEncoding];
+		printf("case %s: the end after the commit returned\n", which);
+		return;
+	}
+	[e endEncoding];
+	if (second != nil)
+		[second endEncoding];
+	if (!strcmp(call, "push"))
+		[cb popDebugGroup];
+	[cb commit];
+	settle(which, cb);
+}
+
+// An event call with an encoder of the buffer open, each in a child process of its own: the
+// encoder's kind (blit, compute, render, parallel) and the call from `which` (evsig_open_* signals,
+// evwait_open_* waits; *_plain signals a plain event with a blit encoder open). Prints a line
+// after the call, so a line missing says it ended the process; the encoder is ended after the line.
+static void case_event_open(const char *which)
+{
+	id<MTLBuffer> small = [D newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+	id<MTLSharedEvent> shared = [D newSharedEvent];
+	id<MTLEvent> plain = [D newEvent];
+	const bool waits = !strncmp(which, "evwait_", 7);
+	const bool isPlain = strstr(which, "_plain") != NULL;
+	id<MTLEvent> ev = isPlain ? plain : shared;
+	id<MTLCommandBuffer> cb = [Q commandBuffer];
+	const char *kind = strstr(which, "_compute")    ? "compute"
+	                   : strstr(which, "_render")   ? "render"
+	                   : strstr(which, "_parallel") ? "parallel"
+	                                                : "blit";
+	id<MTLCommandEncoder> e = open_encoder(cb, kind, small);
+	if (waits) {
+		shared.signaledValue = 1;
+		[cb encodeWaitForEvent:ev value:1];
+	} else {
+		[cb encodeSignalEvent:ev value:1];
+	}
+	printf("case %s: the call returned with the encoder open\n", which);
+	[e endEncoding];
+	[cb commit];
+	[cb waitUntilCompleted];
+	usleep(10000);
+	print_status("the buffer", cb);
+	printf("    the shared event's value: %llu\n", (unsigned long long)shared.signaledValue);
+}
+
 enum { GPUTIMES_RUNS = 7, GPUTIMES_W = 1920, GPUTIMES_H = 1080 };
 
 static id<MTLRenderPipelineState> gBlend;
@@ -1540,6 +1700,10 @@ static int run_case(int argc, char **argv)
 		case_schedsig();
 	else if (!strncmp(argv[0], "schedsig_", 9))
 		case_schedsig_misuse(argv[0]);
+	else if (!strncmp(argv[0], "evsig_open", 10) || !strncmp(argv[0], "evwait_open", 11))
+		case_event_open(argv[0]);
+	else if (!strncmp(argv[0], "open_", 5))
+		case_open_call(argv[0]);
 	else
 		return 2;
 	return 0;
@@ -1563,7 +1727,19 @@ int main(int argc, char **argv)
 	static const char *const all[] = {"hazards",  "timing",        "submitted",     "events",
 	                                  "gputimes", "schedsig",      "schedsig_open", "schedsig_late",
 	                                  "schedsig_nil", "schedsig_nil_unretained", "schedsig_plain",
-	                                  "schedsig_plain_unretained"};
+	                                  "schedsig_plain_unretained", "evsig_open_blit",
+	                                  "evsig_open_compute", "evsig_open_render", "evwait_open_blit",
+	                                  "evwait_open_compute", "evwait_open_render",
+	                                  "evsig_open_plain", "evsig_open_parallel",
+	                                  "evwait_open_parallel", "open_commit_parallel",
+	                                  "open_commit_blit",
+	                                  "open_commit_compute", "open_commit_render",
+	                                  "open_enqueue_blit", "open_newblit_blit",
+	                                  "open_newcompute_render", "open_completed_blit",
+	                                  "open_scheduled_blit", "open_push_blit",
+	                                  "open_release_blit", "open_release_compute",
+	                                  "open_release_render", "open_release_parallel",
+	                                  "open_release_sub"};
 	for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
 		if (argc > 2 && strcmp(argv[2], all[i]))
 			continue;

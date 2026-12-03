@@ -325,15 +325,14 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		return nil;
 	}
 
-	NSError *unspecialised =
-	    [RgfxFunction rgfxUnspecialisedError:descriptor.vertexFunction role:@"vertexFunction"]
-	        ?: [RgfxFunction rgfxUnspecialisedError:descriptor.fragmentFunction
-	                                           role:@"fragmentFunction"];
-	if (unspecialised != nil) {
-		if (error)
-			*error = unspecialised;
-		return nil;
-	}
+	[RgfxFunction rgfxEndAtUnspecialised:descriptor.vertexFunction
+	                                 role:@"vertexFunction"
+	                             pipeline:@"Render"
+	                               device:device];
+	[RgfxFunction rgfxEndAtUnspecialised:descriptor.fragmentFunction
+	                                 role:@"fragmentFunction"
+	                             pipeline:@"Render"
+	                               device:device];
 
 	RgfxRenderPipelineParams p = {};
 	if (!fillFunctionRef(p.vertex, descriptor.vertexFunction) ||
@@ -370,6 +369,14 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		if (error)
 			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor, msg);
 		return nil;
+	}
+	for (SEL stage : { @selector(vertexLinkedFunctions), @selector(fragmentLinkedFunctions) }) {
+		if (NSError *unspecialised =
+		        RgfxUnspecialisedLinkedError(stageLinkedFunctions(descriptor, stage), device)) {
+			if (error)
+				*error = unspecialised;
+			return nil;
+		}
 	}
 	p.vertex_linked = vertexLinked.refs.empty() ? nullptr : vertexLinked.refs.data();
 	p.vertex_linked_count = static_cast<uint32_t>(vertexLinked.refs.size());
@@ -543,16 +550,18 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		return nil;
 	}
 
-	NSError *unspecialised =
-	    [RgfxFunction rgfxUnspecialisedError:descriptor.objectFunction role:@"objectFunction"]
-	        ?: [RgfxFunction rgfxUnspecialisedError:descriptor.meshFunction role:@"meshFunction"]
-	        ?: [RgfxFunction rgfxUnspecialisedError:descriptor.fragmentFunction
-	                                           role:@"fragmentFunction"];
-	if (unspecialised != nil) {
-		if (error)
-			*error = unspecialised;
-		return nil;
-	}
+	[RgfxFunction rgfxEndAtUnspecialised:descriptor.objectFunction
+	                                 role:@"objectFunction"
+	                             pipeline:@"Mesh Render"
+	                               device:device];
+	[RgfxFunction rgfxEndAtUnspecialised:descriptor.meshFunction
+	                                 role:@"meshFunction"
+	                             pipeline:@"Mesh Render"
+	                               device:device];
+	[RgfxFunction rgfxEndAtUnspecialised:descriptor.fragmentFunction
+	                                 role:@"fragmentFunction"
+	                             pipeline:@"Mesh Render"
+	                               device:device];
 
 	RgfxMeshRenderPipelineParams p = {};
 	id<MTLFunction> foreign = nil;
@@ -600,6 +609,15 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 		if (error)
 			*error = RgfxMakeError(RgfxMetalErrorInvalidDescriptor, msg);
 		return nil;
+	}
+	for (SEL stage : { @selector(objectLinkedFunctions), @selector(meshLinkedFunctions),
+	                   @selector(fragmentLinkedFunctions) }) {
+		if (NSError *unspecialised =
+		        RgfxUnspecialisedLinkedError(stageLinkedFunctions(descriptor, stage), device)) {
+			if (error)
+				*error = unspecialised;
+			return nil;
+		}
 	}
 	p.object_linked = objectLinked.refs.empty() ? nullptr : objectLinked.refs.data();
 	p.object_linked_count = static_cast<uint32_t>(objectLinked.refs.size());
@@ -971,7 +989,7 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 // --- MTLRenderPipelineStateSPI -------------------------------------------------------------
 // The members of Metal's render-pipeline SPI that the AMD 5300M's and the Intel 630's pipelines
 // both answer (measured with respondsToSelector:, macOS 26.7.1, tools/oracle/oracle_spi_members.m),
-// each as Metal's base pipeline, _MTLRenderPipelineState, answers it (read from code, macOS
+// each as Metal's base pipeline, _MTLRenderPipelineState, answers it (macOS
 // 27.0.1), and as a fresh pipeline of both x86 Macs answers those that take no argument (measured:
 // macOS 26.7.1, tools/oracle/oracle_spi_members.m answers).
 

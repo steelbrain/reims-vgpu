@@ -14,6 +14,11 @@
 //! complete, from present fences or Vulkan's rules ([`Presents`], [`Fences`]), and the one lock
 //! every call into the window system runs under ([`WSI`]), which the two platforms' windows share.
 //!
+//! **Which window systems the device presents to** is asked before a window opens, with no
+//! surface ([`RtSwapchain::presents_to`]): on Linux the window opens through a window system whose
+//! windows the device's queue family presents to (reims-vgpu-window's choice), since a window
+//! whose surface it does not present to gets no swapchain and stays empty.
+//!
 //! **The present mode is logged** at info at the first swapchain made, with the images asked
 //! for and the images made; a later make logs it again only where its counts differ from the
 //! last line's. Which mode a window presents with depends on what its surface offers, and no
@@ -52,12 +57,18 @@
 //!
 //! **Without present fences** (no `swapchainMaintenance1` on the device), a retired swapchain's
 //! last present is known complete from Vulkan's rules alone, and where it is not in time, the
-//! swapchain waits for the presenting queue to idle inside `with_present_queue`. Where the device
-//! has one queue, that queue is the runtime's, so the wait holds the lock of rt's submissions and
-//! waits for rt's submitted work too, which rt's contract of `with_present_queue` asks its callers
-//! not to do. The wait ends all the same: rt holds a command buffer that waits for an event's
-//! value until a signal of it is submitted, and submits no semaphore wait for it (rt's
-//! `encode_wait_for_event`), so submitted work waits on nothing a later submission signals.
+//! swapchain waits for the presenting queue to idle ([`RtSwapchain::wait_idle`]): it submits no
+//! batch with a fence of its own inside `with_present_queue`, and waits for the fence with the
+//! lock let go of. Vulkan signals such a fence once all work submitted to the queue before it has
+//! completed (`vkQueueSubmit`), as `vkQueueWaitIdle` waits for a fence on every submission
+//! before it. Where the device has one queue, that queue is the runtime's, so the wait waits for
+//! rt's submitted work too, but holds the lock of rt's submissions only for the submission: rt's
+//! submit thread goes on meanwhile, where `vkQueueWaitIdle` in the lock held it for the whole
+//! drain, a stall at a resize or a window's close. The wait ends: rt holds a command buffer that
+//! waits for an event's value until a signal of it is submitted, and submits no semaphore wait
+//! for it (rt's `encode_wait_for_event`), so submitted work waits on nothing a later submission
+//! signals. Where no fence can be made, or the submission is refused, it waits as before, with
+//! `vkQueueWaitIdle` inside the lock.
 //!
 //! **A lost device.** rt makes its device once and recovers none. Once the device is lost
 //! (`RtDevice::is_lost`, rt's `Device::loss`: set at rt's own Vulkan call that met the loss, before
@@ -75,6 +86,8 @@
 //! are destroyed before their device, which rt destroys at the host's let-go of it. None waits
 //! first: nothing runs on a lost device any more.
 
+use std::ffi::{c_ulong, c_void};
+
 use ash::{khr, vk};
 use metal2vulkan_runtime as rt;
 
@@ -85,8 +98,8 @@ use crate::core::sync::MutexGuard;
 use crate::core::trace;
 use crate::swapchain::{
     Acquired, COLOR_SPACE, END_WAIT_NS, FIFO_IMAGES, FORMAT, Fences, Frame, MAILBOX_IMAGES,
-    Presents, RETIRED, Refused, Remaking, USAGE, Unmade, WAIT_NS, WSI, extent_for, present_mode,
-    refused, remake, take_image,
+    Presents, RETIRED, Refused, Remaking, USAGE, Unmade, WAIT_NS, WSI, WindowSystem, extent_for,
+    present_mode, refused, remake, take_image,
 };
 
 use super::RtObj;
@@ -203,6 +216,10 @@ pub struct RtSwapchain {
     /// The queue a retire commits its clears on ([`RtSwapchain::settle_acquired`]), made at the
     /// first.
     settling: Option<rt::CommandQueue>,
+    /// The fence a wait for the presenting queue to idle submits with no batch and waits for
+    /// ([`RtSwapchain::wait_idle`]), made at the first such wait; unsignalled, with nothing
+    /// pending on it, between waits.
+    drained: Option<vk::Fence>,
 }
 
 impl std::fmt::Debug for RtSwapchain {
@@ -332,6 +349,7 @@ impl RtSwapchain {
             refusing: false,
             told: None,
             settling: None,
+            drained: None,
         })
     }
 
@@ -355,6 +373,76 @@ impl RtSwapchain {
         .ok_or_else(|| Refused("no surface".to_owned()))?;
         // SAFETY: the caller's.
         unsafe { RtSwapchain::new(device, surface) }
+    }
+
+    /// Whether `device`'s queue family, the one a swapchain presents on ([`RtSwapchain::new`]),
+    /// presents to windows of `system`, asked before any window is made and with no surface:
+    /// Vulkan's per-platform question, `vkGetPhysicalDeviceWaylandPresentationSupportKHR` or
+    /// `vkGetPhysicalDeviceXlibPresentationSupportKHR`. `false` where rt's instance did not enable
+    /// the window system's surface extension (the loader lists none), as no window of it can then
+    /// have a surface on the instance. Asked under [`WSI`], as every call into the window system.
+    ///
+    /// # Safety
+    ///
+    /// `system`'s connection is live, and no other thread uses it during the call.
+    pub unsafe fn presents_to(device: &RtObj<RtDevice>, system: WindowSystem) -> bool {
+        let (extension, command) = match system {
+            WindowSystem::Wayland { .. } => (
+                khr::wayland_surface::NAME,
+                c"vkGetPhysicalDeviceWaylandPresentationSupportKHR",
+            ),
+            WindowSystem::Xlib { .. } => (
+                khr::xlib_surface::NAME,
+                c"vkGetPhysicalDeviceXlibPresentationSupportKHR",
+            ),
+        };
+        if !(device.instance().extensions().iter()).any(|e| e.as_c_str() == extension) {
+            return false;
+        }
+        let (entry, instance) = device.instance().raw();
+        let raw = device.rt().raw();
+        let (physical, family) = (raw.physical_device, raw.queue_family_index);
+        let _wsi = WSI.lock();
+        // SAFETY: a live instance, which enabled the extension the command is of.
+        let found = unsafe { entry.get_instance_proc_addr(instance.handle(), command.as_ptr()) };
+        let Some(found) = found else {
+            return false;
+        };
+        let answer = match system {
+            WindowSystem::Wayland { display } => {
+                // SAFETY: the command of that name, of this type (vulkan_wayland.h), called with a
+                // physical device and a queue family of the instance's, and the caller's live
+                // `wl_display`.
+                unsafe {
+                    let ask = std::mem::transmute::<
+                        unsafe extern "system" fn(),
+                        unsafe extern "system" fn(
+                            vk::PhysicalDevice,
+                            u32,
+                            *mut c_void,
+                        ) -> vk::Bool32,
+                    >(found);
+                    ask(physical, family, display)
+                }
+            }
+            WindowSystem::Xlib { display, visual } => {
+                // SAFETY: as above (vulkan_xlib.h, whose `VisualID` is Xlib's, an unsigned long),
+                // with the caller's live `Display`.
+                unsafe {
+                    let ask = std::mem::transmute::<
+                        unsafe extern "system" fn(),
+                        unsafe extern "system" fn(
+                            vk::PhysicalDevice,
+                            u32,
+                            *mut c_void,
+                            c_ulong,
+                        ) -> vk::Bool32,
+                    >(found);
+                    ask(physical, family, display, visual)
+                }
+            }
+        };
+        answer == vk::TRUE
     }
 
     /// Whether the swapchain presents with MAILBOX (else FIFO).
@@ -849,7 +937,13 @@ impl RtSwapchain {
         command_buffer.render_command_encoder(&pass)?.end_encoding();
         let _listed = self.device.loss().listing(retire_clear(texture));
         command_buffer.commit()?;
-        command_buffer.wait_until_completed()
+        let waited = command_buffer.wait_until_completed();
+        // Its GPU times join the pacing line's GPU time (`crate::pacing`).
+        crate::pacing::gpu_ran(
+            command_buffer.gpu_start_time(),
+            command_buffer.gpu_end_time(),
+        );
+        waited
     }
 
     /// Image `index` of the swapchain was taken again, its fence waited for: its last present is
@@ -896,20 +990,72 @@ impl RtSwapchain {
 
     /// Waits for rt's presenting queue to idle (where the device has one queue, rt's own work on
     /// it included, the module doc), after which every present made is taken as complete; `why`
-    /// is logged.
+    /// is logged. The wait holds the queue's lock only to submit its fence ([`Self::drain`]);
+    /// where that cannot be, it waits with `vkQueueWaitIdle` inside the lock.
     fn wait_idle(&mut self, why: &str) {
         log::debug!(target: TARGET, "waiting for the presenting queue to idle: {why}");
-        let commands = &self.vk;
-        // SAFETY: the wait submits nothing, on rt's presenting queue inside its lock.
-        let wait = |queue: vk::Queue| unsafe { commands.queue_wait_idle(queue) };
-        let idle = self.device.rt().with_present_queue(wait);
-        if let Err(e) = idle {
-            self.note("vkQueueWaitIdle", e);
-            log::warn!(target: TARGET, kind:? = e; "vkQueueWaitIdle: {e}");
+        if !self.drain() {
+            let commands = &self.vk;
+            // SAFETY: the wait submits nothing, on rt's presenting queue inside its lock.
+            let wait = |queue: vk::Queue| unsafe { commands.queue_wait_idle(queue) };
+            let idle = self.device.rt().with_present_queue(wait);
+            if let Err(e) = idle {
+                self.note("vkQueueWaitIdle", e);
+                log::warn!(target: TARGET, kind:? = e; "vkQueueWaitIdle: {e}");
+            }
         }
         self.presents.idle();
         // Every enqueued present's fence has signalled.
         self.poll_fences();
+    }
+
+    /// Submits no batch with [`Self::drained`], made at the first, on rt's presenting queue inside
+    /// its lock, then waits for the fence with the lock let go of: it signals once all work
+    /// submitted to the queue before it has completed (the module doc, "Without present fences").
+    /// False, with nothing waited for, where the fence cannot be made or the submission is
+    /// refused; true once the wait ended. A wait or a reset the device answers with an error
+    /// (its loss) leaves the fence behind, and the next wait makes another.
+    fn drain(&mut self) -> bool {
+        let fence = match self.drained {
+            Some(fence) => fence,
+            // SAFETY: a valid create info, on rt's live device.
+            None => match unsafe { self.vk.create_fence(&vk::FenceCreateInfo::default(), None) } {
+                Ok(fence) => *self.drained.insert(fence),
+                Err(e) => {
+                    self.note("vkCreateFence", e);
+                    return false;
+                }
+            },
+        };
+        let commands = &self.vk;
+        // SAFETY: a submission of no batch, its fence the swapchain's own, unsignalled with
+        // nothing pending on it, on rt's presenting queue inside its lock.
+        let submit = |queue: vk::Queue| unsafe { commands.queue_submit(queue, &[], fence) };
+        if let Err(e) = self.device.rt().with_present_queue(submit) {
+            self.note("vkQueueSubmit", e);
+            log::warn!(
+                target: TARGET, kind:? = e;
+                "vkQueueSubmit of a fence for the presenting queue's idle: {e}; waiting for the \
+                 queue to idle in its lock"
+            );
+            return false;
+        }
+        let long = long_waits::begin();
+        // SAFETY: the fence is live, pending on the submission above.
+        let waited = unsafe { self.vk.wait_for_fences(&[fence], true, u64::MAX) };
+        long.end("window-idle");
+        // SAFETY: the fence has signalled.
+        let reset = || unsafe { self.vk.reset_fences(&[fence]) };
+        let ended = match waited {
+            Ok(()) => reset().map_err(|e| ("vkResetFences", e)),
+            Err(e) => Err(("vkWaitForFences", e)),
+        };
+        if let Err((call, e)) = ended {
+            self.note(call, e);
+            log::warn!(target: TARGET, kind:? = e; "{call} for the presenting queue's idle: {e}");
+            self.drained = None;
+        }
+        true
     }
 
     /// Takes as complete the presents whose fences have signalled, the oldest first, as far as
@@ -1214,6 +1360,9 @@ impl Drop for RtSwapchain {
                 self.vk.destroy_fence(fence, None);
             }
             self.vk.destroy_fence(self.fence, None);
+            if let Some(fence) = self.drained {
+                self.vk.destroy_fence(fence, None);
+            }
             self.surface_api.destroy_surface(self.surface, None);
         }
     }
@@ -1509,6 +1658,85 @@ mod tests {
         for spans in [acquires, presents, waits, frames, creates] {
             assert!(spans.longest <= spans.total, "{counted:?}");
         }
+    }
+
+    /// A window's swapchain over a headless surface, on the GPU the test holds, waiting for the
+    /// presenting queue to idle (as at a window's end, or past [`RETIRED`] retired swapchains,
+    /// without present fences) while rt's work runs there, holds the queue's lock only to enqueue
+    /// its wait, not for the work's drain: another thread's call inside the lock (rt's own
+    /// submissions, where the device's family has one queue and that queue is rt's) goes on
+    /// meanwhile. The work: fills of a Private buffer, scheduled before the wait. A device whose
+    /// presenting queue holds none of rt's work (a queue of its own, NVIDIA's) idles at once,
+    /// and the test then says so and shows nothing.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // a measurement, and real-time waits for the GPU's work
+    fn a_wait_for_the_presenting_queue_to_idle_holds_its_lock_for_no_drain_on_vulkan() {
+        const PRIVATE: u64 = 2 << 4;
+        const FILL: u64 = 64 << 20;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let Some(surface) = headless_surface(&device) else {
+            return;
+        };
+        // SAFETY: the surface is live, of the device's instance, and the swapchain's alone.
+        let made = unsafe { RtSwapchain::new(&device, surface) };
+        let mut swapchain = made.expect("a swapchain over the headless surface");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let buffer = device.new_buffer_of_length(on, FILL, PRIVATE);
+        let buffer = buffer.expect("never a raise").expect("a Private buffer");
+        // `count` fills of the buffer in a command buffer, committed.
+        let fills = |count: u64| {
+            let work = queue.command_buffer(on).expect("never a raise");
+            let work = work.expect("a command buffer");
+            let mut blit = work.rt().blit_command_encoder().expect("a blit encoder");
+            for n in 0..count {
+                let value = u8::try_from(n % 251).unwrap();
+                blit.fill_buffer(buffer.rt(), 0..FILL, value)
+                    .expect("a fill");
+            }
+            blit.end_encoding();
+            assert_eq!(work.commit(on), Ok(()));
+            work
+        };
+        // Work for about 200 ms on the GPU at hand, sized from 16 fills timed first.
+        let t0 = std::time::Instant::now();
+        let timed = fills(16);
+        assert_eq!(timed.wait_until_completed(on), Ok(()));
+        let per_fill = t0.elapsed().as_secs_f64() / 16.0;
+        let count = (0.2 / per_fill.max(1e-6)).clamp(64.0, 16384.0) as u64;
+        let work = fills(count);
+        assert_eq!(work.wait_until_scheduled(), Ok(()));
+        let (idle, held) = std::thread::scope(|scope| {
+            let (started, start) = std::sync::mpsc::channel::<()>();
+            let rt = device.rt();
+            // Another thread's call inside the presenting queue's lock, 10 ms into the wait.
+            let probe = scope.spawn(move || {
+                start.recv().expect("the wait started");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                let t0 = std::time::Instant::now();
+                rt.with_present_queue(|_| ());
+                t0.elapsed()
+            });
+            let t0 = std::time::Instant::now();
+            started.send(()).expect("the probe waits");
+            swapchain.wait_idle("the test's wait");
+            let idle = t0.elapsed();
+            (idle, probe.join().expect("the probe ended"))
+        });
+        drop(swapchain);
+        assert_eq!(work.wait_until_completed(on), Ok(()));
+        assert_eq!(work.status(), CommandBufferStatus::COMPLETED);
+        if idle < std::time::Duration::from_millis(40) {
+            eprintln!(
+                "the presenting queue idled in {idle:?}: it held none of rt's work, nothing shown"
+            );
+            return;
+        }
+        assert!(
+            held < idle / 4,
+            "the lock was held {held:?} into a wait for the queue to idle of {idle:?}"
+        );
     }
 
     /// A clear of `frame`'s drawable on `queue`, `swapchain`'s present of it encoded and the

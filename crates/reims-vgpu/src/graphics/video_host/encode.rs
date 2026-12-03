@@ -445,12 +445,16 @@ impl<P: Platform> HostEncodeSession<P> {
             device: device.clone_ref(),
             queue: None,
             buffer: None,
+            unmade: false,
         };
         let thread = {
             let (event, counts) = (event.clone_ref(), Arc::clone(&counts));
             std::thread::Builder::new()
                 .name("reims-vgpu.graphics-video-encode".into())
-                .spawn(move || finish_frames(&taken, stage, &event, &counts, name))
+                .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    finish_frames(&taken, stage, &event, &counts, name)
+                })
         };
         let thread = match thread {
             Ok(thread) => thread,
@@ -697,8 +701,12 @@ impl<P: Platform> Stage<P> {
         let staged = Staged {
             luma: luma_len.map(|_| 0),
             chroma: chroma_len.map(|_| chroma_at),
+            rows: [0; 2],
         };
         self.copy_with_caches(luma, chroma, staged, false)?;
+        if luma.image.is_some() || chroma.image.is_some() {
+            reims_vgpu_vulkan::answer::count_kind(super::ENCODE_FILLS_FROM_PLANE_CODE);
+        }
         Ok(staged)
     }
 }

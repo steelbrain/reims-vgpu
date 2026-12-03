@@ -1,7 +1,7 @@
 // RgfxLegacySwapInfo: the frame info an arm64 WindowServer learns its swaps' presentation times
 // from, sent as Apple's paravirtual display (AppleParavirtDisplay) sends its swap-info
-// notifications on each arm64 release the arm64e kext runs on (read from 14.6.1's, 15.6.1's,
-// 26.6.2's, 27.0.1's and 27.2.1's AppleParavirtGPU and IOMobileGraphicsFamily):
+// notifications on each arm64 release the arm64e kext runs on (14.6.1, 15.6.1,
+// 26.6.2, 27.0.1 and 27.2.1):
 // - IOMobileFramebufferLegacy's swap_complete_gated calls the display's notify_swap_done_gated with
 //   the completed swap's ID. The paravirtual display makes the swap's record (RgfxSwapInfoRecord)
 //   and hands it to the class's swap_info_notify_dispatch_gated, which calls the display's
@@ -17,9 +17,9 @@
 // notification type 3) only where IOMobileFramebufferSupportedFrameInfo answers a list of tags,
 // and its frame info callback is the only source of a composited frame's presentation time, which
 // SkyLight hands to each drawable the frame showed (its presentedTime; 0, dropped, without it).
-// Read from 27.0.1's QuartzCore (CA::WindowServer::AccelServer, IOMFBServer::frame_info_callback),
-// SkyLight (display_present_handler) and IOMobileFramebuffer.framework (InfoKeyInitialize,
-// figure_frame_info_mask, FrameInfoNotifyFunc). ReimsGraphics answers the tags it fills
+// So on 27.0.1, where QuartzCore, SkyLight and IOMobileFramebuffer.framework take the frame
+// info.
+// ReimsGraphics answers the tags it fills
 // (rgfxFrameInfoTag): the library asks each tag's name by its index, and a client's tag mask sets
 // bit i for tag i; a record's values come in the tags' order, each one word where the mask's
 // bit 31 is clear (two, its low and then its high word, where it is set), and the library turns
@@ -168,8 +168,8 @@ inline uint64_t rgfxFrameInfoTime(uint64_t shown, int64_t lead)
 
 // The presentation times a display's frame info carries, in mach_continuous_time's clock, as a
 // Mac's are: each a refresh after the one given before. QuartzCore takes each back into
-// mach_absolute_time's by the continuous clock's lead, which it reads with mach_get_times (its
-// frame_info_callback, read from 27.0.1's), so a time given here reaches its kdebug trace
+// mach_absolute_time's by the continuous clock's lead, which it reads with mach_get_times (on
+// 27.0.1), so a time given here reaches its kdebug trace
 // (0x31ca002c) and its presentation timing as the shown refresh plus the error of the lead used
 // here.
 //

@@ -63,6 +63,31 @@ constexpr uint64_t kRgfxMaxTextureBufferWidth = uint64_t{1} << 28;
 
 NS_ASSUME_NONNULL_BEGIN
 
+#ifdef __cplusplus
+/// The kext's two calls a shared texture makes (RgfxUserClientABI.hpp's SharedTextureExport and
+/// SharedTextureImport), which the device makes over its connection where the kext offers them
+/// (kRgfxKextFeatureSharedTextures), and a test over a stand-in. `exportTexture` names the
+/// process's texture `texture` by its token, the IOSurface `surfaceId`; `importTexture` opens the
+/// texture the token `surfaceId` names as the process's new texture `texture` at resource id
+/// `resourceId`, its descriptor in `*desc`. Each answers the device's status (RGFX_STATUS_OK),
+/// or kRgfxShareNoStatus where the kext answered none.
+struct RgfxTextureShareLink {
+	uint32_t (*exportTexture)(void *context, uint64_t texture, uint32_t surfaceId);
+	uint32_t (*importTexture)(void *context, uint64_t texture, uint64_t resourceId,
+	                          uint32_t surfaceId, RgfxTextureDescriptor *desc);
+	void *context;
+};
+constexpr uint32_t kRgfxShareNoStatus = ~0u;
+
+/// The calls the device's shared textures take: `kext`, where the kext's word `kextFeatures`
+/// offers them (kRgfxKextFeatureSharedTextures, which the kext sets only where the device's
+/// FEATURES_EXT offers shared texture names); else null. A host that reads 0 there, one built
+/// before the register among them, so gets nil from newSharedTextureWithDescriptor:,
+/// newSharedTextureHandle and newSharedTextureWithHandle:, and none of their messages.
+const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatures,
+                                                              const RgfxTextureShareLink *kext);
+#endif
+
 @interface RgfxTexture : RgfxResource <MTLTexture>
 
 /// MTLTextureSPI's `swizzleKey`, which the system's GL renderer asks of every texture it samples
@@ -123,6 +148,29 @@ NS_ASSUME_NONNULL_BEGIN
                                                 slabs:(nullable RgfxSlabs *)slabs
                                                device:(nullable id<MTLDevice>)device
                                            serializer:(RgfxSerializer *)serializer;
+
+/// newSharedTextureWithDescriptor:'s texture of shape `descriptor`, which the caller has checked
+/// as the device's plain create checks one: Private, other processes open it from its handles
+/// (newSharedTextureHandle), each over the one token the texture keeps, an IOSurface of a page
+/// that holds no texels, named to the kext at the first handle. Serialises an
+/// RGFX_CMD_SHARED_TEXTURE_CREATE. Nil where `share` is null (the kext or the device carries no
+/// shared textures), for any other storage mode, as Metal answers (measured:
+/// tools/oracle/oracle_shtex.m refuse, the M3 Max and the AMD 5300M and Intel 630), and where
+/// textureWithDescriptor: answers nil; nothing is posted then.
++ (nullable instancetype)sharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
+                                              device:(nullable id<MTLDevice>)device
+                                          serializer:(nullable RgfxSerializer *)serializer
+                                               share:(const RgfxTextureShareLink *_Nullable)share;
+
+/// newSharedTextureWithHandle:'s texture: the one another process's shared texture (or this
+/// process's) is, opened through the kext by the handle's token, of that texture's descriptor and
+/// the handle's label, shareable, its handles over the same token. Nil for a nil handle, a handle
+/// with no token this process holds, a token named nowhere, where `share` is null, and where the
+/// kext or the device opened nothing; the resource id goes back then.
++ (nullable instancetype)textureFromSharedHandle:(nullable MTLSharedTextureHandle *)handle
+                                          device:(nullable id<MTLDevice>)device
+                                      serializer:(nullable RgfxSerializer *)serializer
+                                           share:(const RgfxTextureShareLink *_Nullable)share;
 
 /// Designated initialiser: wraps an already-created host texture. `objId`,
 /// `gpuAddress` (0 when heap-placed) and `resourceId` are the guest-picked values
@@ -204,12 +252,19 @@ bool rgfxBlockCompressedFormat(uint64_t format, id<MTLDevice> _Nullable device);
 /// the Vulkan platform's tests that compare theirs with Metal's make them
 /// (two_plane_xr10_fills_off_a_surface_are_metals, heap_texture_sizes_are_metals), and 14.6.1's
 /// WindowServer, on a display that answers extended range, flattens a window's layers into a
-/// Private one of usage ShaderRead and RenderTarget and ends the process at a nil (read from
-/// SkyLight's determine_required_pixel_format and MetalBacking::PrepareForUse). A buffer's
+/// Private one of usage ShaderRead and RenderTarget and ends the process at a nil.
+/// A buffer's
 /// creator (`overBuffer`) answers nil for them too, as the Vulkan platform makes no texture of
 /// one over a buffer. The x86 Macs end the process at each of them in the validation.
 bool rgfxDeviceMakesNoTextureOf(MTLTextureDescriptor *_Nullable descriptor,
                                 id<MTLDevice> _Nullable device, bool overBuffer = false);
+
+/// Whether the device's texture creator answers nil for the raw format `format`, past Metal's
+/// validation, sending nothing: RGBA16Float_XR (556), as the AMD 5300M under macOS 26.7.1 answers
+/// at 1, 4 and 8 samples and the M3 Max under macOS 27 at 1 and 4 (measured: oracle_shtex
+/// formats, a Private 2D texture of each, the device's plain and shared creators alike). The Intel
+/// 630 makes it; the x86 guest answers as the 5300M does, and the arm64 guest as the M3 does.
+bool rgfxDeviceMakesNoTextureOfFormat(uint64_t format);
 
 /// Ends the process, with Metal's words, where a heap's texture creator ends it after the
 /// descriptor's validation, as the AMD 5300M and the Intel 630 under macOS 26.7.1 end it at a

@@ -4,6 +4,8 @@
 //! command it opens its interactive interface.
 
 mod ambrosia;
+#[cfg(test)]
+mod build_stamp;
 mod cli;
 mod copy;
 mod create;
@@ -21,6 +23,7 @@ mod opencore;
 mod os;
 mod paths;
 mod prebuilt;
+mod processor;
 mod qemu;
 mod qmp;
 mod reims_util;
@@ -38,6 +41,7 @@ use clap::Parser;
 
 fn main() {
     quiet_on_closed_stdout();
+    update::note_binary();
     let cli = cli::Cli::parse();
     match cli::main(cli) {
         Ok(code) => std::process::exit(code),

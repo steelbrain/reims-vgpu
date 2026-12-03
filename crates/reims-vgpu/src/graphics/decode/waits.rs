@@ -161,7 +161,10 @@ impl<P: Platform> WaitWatch<P> {
             let shared = Arc::clone(&self.shared);
             let spawned = std::thread::Builder::new()
                 .name("reims-vgpu.graphics-event-waits".into())
-                .spawn(move || run(&shared));
+                .spawn(move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    run(&shared)
+                });
             // Without the thread nothing is logged; the buffers run as before.
             state.started = spawned.is_ok();
             if spawned.is_err() {

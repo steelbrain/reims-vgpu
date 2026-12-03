@@ -13,13 +13,13 @@
 //!   Metal has no call for; an encoder's command is its enum's selector. The receiver and every
 //!   object an argument names are the objects' stream ids, which the recorder gives each object
 //!   as a call makes it (`State::register`) and never gives again, a texture of the platform's
-//!   own (its images for views and surfaces' planes) as any other `newTextureWithDescriptor:`,
-//!   of a descriptor whose
-//!   `m2v.textureDescriptor` map holds [`OUTSIDE`] (`outside: true`) so a player places it
-//!   outside the guest's texture indices, and a buffer whose memory the platform makes at its
-//!   first use (the rt platform's `new_deferred_buffer_of_length`, an IOSurface device cache's in
-//!   the per-shape form) as the `newBufferWithLength:options:` of its length and options; an
-//!   object's last reference going (`RtObj`'s drop) is its `release` record.
+//!   own (its images for views, and the planes of a surface over Direct3D 11 textures) as any
+//!   other `newTextureWithDescriptor:`, of a descriptor whose `m2v.textureDescriptor` map holds
+//!   [`OUTSIDE`] (`outside: true`) so a player places it outside the guest's texture indices, and a
+//!   buffer whose memory the platform makes at its first use (the rt platform's
+//!   `new_deferred_buffer_of_length`, an IOSurface device cache's in the per-shape form) as the
+//!   `newBufferWithLength:options:` of its length and options; an object's last reference going
+//!   (`RtObj`'s drop) is its `release` record.
 //! - **The device's identity.** Right after the record that made a device, an
 //!   [`IDENTITY`] record on it answers what decides how a player makes its resources: the
 //!   device's `name`, which the guest's device info gives, and `hasUnifiedMemory`, by which a
@@ -118,7 +118,12 @@
 //!   memory (`external_write_done`: the host's video landing a picture in a surface's device
 //!   cache) is an [`EXTERNAL_WRITE_DONE`] record on the buffer, with no arguments, queued as the
 //!   call returns, as any call's: the point from which the device's reads of the buffer see those
-//!   writes, which the stream does not hold.
+//!   writes, which the stream does not hold. An exported surface, whose planes another API
+//!   writes (`exported_surface`: the IOSurface device caches' surfaces the host's video lands its
+//!   pictures in), is the replay format's: a [`NEW_EXPORTED_SURFACE`] record on the device, a
+//!   [`SURFACE_PLANE`] record on the surface for each plane's texture, an [`EXPORT_SURFACE`]
+//!   record for each export and a [`SURFACE_WRITES_DONE`] record for each picture landed, with
+//!   none of its bytes, and the surface's `release` as its memory's last reference goes.
 //! - **The calling thread captures; the writer shapes.** Each call's record is queued, owned,
 //!   under one lock as the call returns, so the stream's order keeps each thread's, with what
 //!   only the call's moment has: its objects' ids, the bytes it consumes and the memory a commit
@@ -133,7 +138,7 @@
 //!   `<pid>.stats.txt` says what was written, every few seconds, and what the process counted by
 //!   code (a `counted <code> <n>` line for each kind, [`crate::answer::counted_kinds`]).
 //! - **Its build.** `<pid>.stats.txt` names the commit the library was built from
-//!   (`recorder_commit`, [`COMMIT`]), the device's own display library by the hex of its SHA-256
+//!   (`recorder_commit`, `crate::stamp::commit`), the device's own display library by the hex of its SHA-256
 //!   and its length (`display_library`, [`METALLIB`]), and each change to what a stream holds
 //!   that the recorder carries (a `recorder_fix` line for each of [`FIXES`]), so a recording says
 //!   which recorder made it. The stream records the display library's make as
@@ -184,14 +189,6 @@ const BUSY: Duration = Duration::from_micros(50);
 /// How often the counts are written.
 const STATS: Duration = Duration::from_secs(5);
 
-/// The commit the library was built from, which `cargo xtask dist` names for its Cargo steps in
-/// `RVG_BUILD_COMMIT` (`git rev-parse HEAD`, with `-dirty` where the tree differs from it), else
-/// `unknown`. The stats file writes it as `recorder_commit`.
-pub const COMMIT: &str = match option_env!("RVG_BUILD_COMMIT") {
-    Some(commit) => commit,
-    None => "unknown",
-};
-
 /// Each change to what a stream holds since format version 2, by name, in the order they
 /// landed, with the commit that made it. The stats file writes a `recorder_fix <name>` line for
 /// each.
@@ -234,13 +231,17 @@ pub const FIXES: &[&str] = &[
     "deferred-buffer-makes",
     // the commit that adds this name: the rt platform's memory, as the Vulkan platform's
     "rt-memory",
+    // the commit that adds this name: each exported surface's make, planes, exports and landings
+    "exported-surfaces",
+    // the commit that adds this name: one comparison point for host bytes two objects share
+    "shared-host-bytes",
 ];
 
-/// The stats file's lines that name the recorder's build: its commit ([`COMMIT`]), the display
+/// The stats file's lines that name the recorder's build: its commit ([`crate::stamp::commit`]), the display
 /// library the device makes ([`METALLIB`], by the hex of its SHA-256, as the `blobs` directory
 /// names a library, and its length), then one for each of [`FIXES`].
 fn write_build(out: &mut String) {
-    let _ = writeln!(out, "recorder_commit {COMMIT}");
+    let _ = writeln!(out, "recorder_commit {}", crate::stamp::commit());
     let _ = writeln!(
         out,
         "display_library {} {}",
@@ -1269,6 +1270,28 @@ pub fn buffer_escaped(b: &dyn Any, kind: u64) {
 /// made exportable) is recorded all the same, as any call's refusal.
 pub const EXTERNAL_WRITE_DONE: &str = "m2v.externalWriteDone";
 
+/// The selector of an exported surface's make (metal2vulkan's replay format, "Surfaces and the
+/// guest's RAM"): the rt platform's `exported_surface`, on the device, with the arguments
+/// `[handle, pitchMultiple, startMultiple, planes]`, each plane a map of its texture's
+/// `pixelFormat`, `width`, `height` and `usage` and its `rowsBelow`; its result the surface,
+/// whose memory's last reference going is its `release`, or nil where rt made none.
+pub const NEW_EXPORTED_SURFACE: &str = "m2v.newExportedSurface";
+
+/// The selector of an exported surface's plane texture: on the surface, `[plane]`, its result the
+/// texture, which the views, copies and commands of the plane name.
+pub const SURFACE_PLANE: &str = "m2v.surfacePlane";
+
+/// The selector of an exported surface's export, on the surface, with no arguments, recorded as
+/// the call returns: the surface was ready for the other API's writes, and the other API had its
+/// handle.
+pub const EXPORT_SURFACE: &str = "m2v.exportSurface";
+
+/// The selector of the acquire of a picture another API wrote into an exported surface, on the
+/// surface, `[planes]`, recorded as the call returns, as [`EXTERNAL_WRITE_DONE`] is of a buffer's:
+/// the host's video makes it once the picture landed, before every command that reads it. The
+/// picture's bytes are not in the stream: `planes` is nil.
+pub const SURFACE_WRITES_DONE: &str = "m2v.surfaceWritesDone";
+
 /// An object's last reference went, at `ptr`: its `release` record, after every record queued
 /// before it. Its pointer is no longer the object's at once, and memory reached through it is
 /// no longer read.
@@ -1280,7 +1303,7 @@ pub fn released(ptr: u64) {
     if let Some(info) = state.objects.lock().info.get_mut(&id) {
         info.dead = true;
     }
-    state.baselines.lock().remove(&id);
+    state.baselines.lock().forget(id);
     state.push(Item::Release(id));
 }
 
@@ -1827,6 +1850,117 @@ struct Chunk {
     recorded: u64,
 }
 
+/// The comparison points ([`Chunk`]) of every target, and where each target lies in host memory,
+/// so that a point moved through one target moves for every byte of host memory, whichever
+/// object the stream names it through.
+///
+/// Two targets can lie over the same host bytes: a block and a no-copy buffer the host made over
+/// some of the block's pages (a pool buffer, which the stream names by its own id and a player
+/// places in the block), or two such buffers. The stream holds one set of bytes there, which a
+/// write through either changes, and a GPU write taken at a completion through either changes:
+/// so where a write or a completion moves a target's point, each other target's chunks over any
+/// of those bytes lose theirs ([`Baselines::moved`]), and the next compare through that target
+/// writes them, where it would otherwise keep a point the stream no longer holds and leave out
+/// the guest's bytes there when they equal it (REPLAY-STREAM.md section 6: a write for every byte
+/// that changed since it was last recorded).
+#[derive(Default)]
+struct Baselines {
+    /// What the stream holds of each target's chunks, by the target's stream id.
+    chunks: KeyMap<Vec<Chunk>>,
+    /// Each target's host memory as a compare last read it: its first byte and its length.
+    hosts: KeyMap<(usize, u64)>,
+    /// The targets by their first byte in host memory, for [`Baselines::moved`]'s search.
+    by_start: BTreeMap<usize, KeySet>,
+    /// The longest target's length: how far below a range the search starts.
+    longest: u64,
+}
+
+impl Baselines {
+    /// Notes that the target `id` lies at `base` in host memory, `len` bytes long.
+    fn place(&mut self, id: u64, base: usize, len: u64) {
+        match self.hosts.insert(id, (base, len)) {
+            Some((old, _)) if old == base => {}
+            Some((old, _)) => {
+                if let Some(ids) = self.by_start.get_mut(&old) {
+                    ids.remove(&id);
+                    if ids.is_empty() {
+                        self.by_start.remove(&old);
+                    }
+                }
+                self.by_start.entry(base).or_default().insert(id);
+            }
+            None => {
+                self.by_start.entry(base).or_default().insert(id);
+            }
+        }
+        self.longest = self.longest.max(len);
+    }
+
+    /// Forgets the target `id`: released, or gone with no release seen.
+    fn forget(&mut self, id: u64) {
+        self.chunks.remove(&id);
+        if let Some((base, _)) = self.hosts.remove(&id)
+            && let Some(ids) = self.by_start.get_mut(&base)
+        {
+            ids.remove(&id);
+            if ids.is_empty() {
+                self.by_start.remove(&base);
+            }
+        }
+    }
+
+    /// The comparison points of `moved`, each a target's host bytes (its id, the first byte and
+    /// the length), moved: each chunk of every other target that lies over any of those bytes
+    /// loses its point and its recorded bytes, so the next compare through that target writes it.
+    fn moved(&mut self, moved: &[(u64, usize, usize)]) {
+        if moved.is_empty() || self.hosts.len() < 2 {
+            return;
+        }
+        // Runs of each target's moved bytes that meet, joined.
+        let mut runs: Vec<(u64, usize, usize)> = moved
+            .iter()
+            .map(|&(id, start, n)| (id, start, start + n))
+            .collect();
+        runs.sort_unstable();
+        let mut joined: Vec<(u64, usize, usize)> = Vec::with_capacity(runs.len());
+        for r in runs {
+            match joined.last_mut() {
+                Some(j) if j.0 == r.0 && r.1 <= j.2 => j.2 = j.2.max(r.2),
+                _ => joined.push(r),
+            }
+        }
+        let reach = usize::try_from(self.longest).unwrap_or(usize::MAX);
+        for (id, start, end) in joined {
+            let others: Vec<u64> = self
+                .by_start
+                .range(start.saturating_sub(reach)..end)
+                .flat_map(|(_, ids)| ids.iter().copied())
+                .filter(|&o| o != id)
+                .collect();
+            for other in others {
+                let Some(&(base, len)) = self.hosts.get(&other) else {
+                    continue;
+                };
+                let other_end = base.saturating_add(usize::try_from(len).unwrap_or(usize::MAX));
+                if other_end <= start || base >= end {
+                    continue;
+                }
+                let Some(chunks) = self.chunks.get_mut(&other) else {
+                    continue;
+                };
+                let chunk = usize::try_from(CHUNK).unwrap_or(usize::MAX);
+                let first = start.max(base) - base;
+                let last = end.min(other_end) - base - 1;
+                for c in first / chunk..=last / chunk {
+                    if let Some(slot) = chunks.get_mut(c) {
+                        *slot = Chunk::default();
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What a comparison of chunks with the stream's writes ([`State::compare`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Compare {
@@ -1977,8 +2111,9 @@ struct State {
     next: AtomicU64,
     objects: Mutex<Objects>,
     sync: Mutex<SyncState>,
-    /// What the stream holds of each target's chunks, by the target's stream id.
-    baselines: Mutex<KeyMap<Vec<Chunk>>>,
+    /// What the stream holds of each target's chunks, by the target's stream id, and where each
+    /// target lies in host memory ([`Baselines`]).
+    baselines: Mutex<Baselines>,
     selectors: Mutex<BTreeMap<String, u64>>,
     /// The identity record of each device whose identity the stream holds and whose release it
     /// does not, by its stream id: what each later segment starts with. Taken under `stream`.
@@ -2002,7 +2137,7 @@ impl State {
             next: AtomicU64::new(0),
             objects: Mutex::new(Objects::default()),
             sync: Mutex::new(SyncState::default()),
-            baselines: Mutex::new(KeyMap::default()),
+            baselines: Mutex::new(Baselines::default()),
             selectors: Mutex::new(BTreeMap::new()),
             identities: Mutex::new(BTreeMap::new()),
             stats: Stats::default(),
@@ -2315,7 +2450,7 @@ impl State {
                 info.dead = true;
             }
             // The object at this address went with no release seen: its release comes first.
-            self.baselines.lock().remove(&old);
+            self.baselines.lock().forget(old);
             self.push(Item::Release(old));
         }
         id
@@ -3041,6 +3176,9 @@ impl State {
         {
             let mut baselines = self.baselines.lock();
             let mut buf = vec![0u8; CHUNK as usize];
+            // The host bytes whose comparison point moved (written, or taken as the GPU's): each
+            // target's, its first byte in host memory and the length.
+            let mut moved: Vec<(u64, usize, usize)> = Vec::new();
             for s in spans {
                 if s.start >= s.end {
                     continue;
@@ -3053,7 +3191,8 @@ impl State {
                 let first = s.start / CHUNK;
                 let last = (s.end - 1) / CHUNK;
                 let chunks = s.len.div_ceil(CHUNK) as usize;
-                let base = baselines.entry(s.target).or_default();
+                baselines.place(s.target, s.base, s.len);
+                let base = baselines.chunks.entry(s.target).or_default();
                 if base.len() < chunks {
                     base.resize(chunks, Chunk::default());
                 }
@@ -3088,6 +3227,7 @@ impl State {
                             if slot.point != h {
                                 slot.point = h;
                                 refreshed += 1;
+                                moved.push((s.target, s.base + off as usize, n));
                             }
                             continue;
                         }
@@ -3099,12 +3239,14 @@ impl State {
                         point: h,
                         recorded: h,
                     };
+                    moved.push((s.target, s.base + off as usize, n));
                     writes
                         .entry(s.target)
                         .or_default()
                         .push((off, dst.to_vec()));
                 }
             }
+            baselines.moved(&moved);
         }
         let t1 = now_ns();
         let s = &self.stats;
@@ -3493,7 +3635,7 @@ mod tests {
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(
             lines.first().copied(),
-            Some(format!("recorder_commit {COMMIT}").as_str())
+            Some(format!("recorder_commit {}", crate::stamp::commit()).as_str())
         );
         let display: Vec<&str> = lines[1]
             .strip_prefix("display_library ")
@@ -3520,7 +3662,7 @@ mod tests {
         assert!(
             FIXES
                 .iter()
-                .chain([&COMMIT])
+                .chain([&crate::stamp::commit()])
                 .all(|n| !n.is_empty() && !n.contains(char::is_whitespace)),
             "{out}"
         );
@@ -4570,6 +4712,157 @@ mod tests {
         (platform, device)
     }
 
+    /// A draw batch records the original Metal calls in order, including each new buffer offset.
+    #[test]
+    fn on_vulkan_draw_batches_record_each_bind_and_draw() {
+        use crate::core::platform::Platform as _;
+        use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _, WorkNames};
+        use crate::core::platform::descriptor::RenderPassDescriptor as _;
+        use crate::core::platform::device::GpuDevice as _;
+        use crate::core::platform::render::{RenderCmd, RenderEncoder as _, VertexDraw};
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::values::{
+            ColorAttachmentDesc, ColorAttachmentSet, FullRenderPipelineDesc, TextureDesc,
+        };
+        use crate::core::raise::OnFault;
+
+        in_recording_child(
+            "recorder::tests::on_vulkan_draw_batches_record_each_bind_and_draw",
+            |streams| {
+                let run = || -> Result<(), &'static str> {
+                    let (platform, device) = recording_device();
+                    let on = OnFault::Return;
+                    let function = |bytes: &[u8], name| {
+                        let Ok(Ok(Some(library))) = device.new_library(bytes) else {
+                            return Err("no library");
+                        };
+                        library
+                            .new_function(on, name)
+                            .ok()
+                            .flatten()
+                            .ok_or("no function")
+                    };
+                    let vertex = function(
+                        include_bytes!("../../../tests/shaders/vert.metallib"),
+                        "tri_vert",
+                    )?;
+                    let fragment = function(
+                        include_bytes!("../../../tests/shaders/frag.metallib"),
+                        "tri_frag",
+                    )?;
+                    let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
+                    desc.colors = vec![(
+                        0,
+                        ColorAttachmentDesc {
+                            pixel_format: 80,
+                            ..ColorAttachmentDesc::default()
+                        },
+                    )];
+                    let Ok(Some(pipeline)) = device.new_render_pipeline_state_full(&desc) else {
+                        return Err("no pipeline");
+                    };
+                    let Ok(Some(buffer)) = device.new_buffer_of_length(on, 256, 0) else {
+                        return Err("no vertex buffer");
+                    };
+                    let Ok(Some(target)) = device.new_texture(
+                        on,
+                        &platform.texture_descriptor(&TextureDesc {
+                            pixel_format: 80,
+                            width: 4,
+                            height: 4,
+                            usage: 4,
+                            ..TextureDesc::default()
+                        }),
+                    ) else {
+                        return Err("no render target");
+                    };
+                    let queue = device.new_command_queue().ok_or("no queue")?;
+                    let Ok(Some(cb)) = queue.command_buffer(on) else {
+                        return Err("no command buffer");
+                    };
+                    cb.names_work(&std::sync::Arc::new(WorkNames::new(1)));
+                    let pass = platform.render_pass_descriptor();
+                    assert_eq!(
+                        pass.set_color_attachment(
+                            on,
+                            0,
+                            &ColorAttachmentSet {
+                                texture: Some(Some(&target)),
+                                load_action: Some(2),
+                                store_action: Some(1),
+                                ..ColorAttachmentSet::default()
+                            }
+                        ),
+                        Ok(())
+                    );
+                    let Ok(Some(encoder)) = cb.render_encoder(on, &pass) else {
+                        return Err("no render encoder");
+                    };
+                    assert_eq!(
+                        encoder.encode(
+                            on,
+                            RenderCmd::SetRenderPipelineState {
+                                pipeline_state: Some(&pipeline),
+                            }
+                        ),
+                        Ok(crate::core::platform::Encoded::RECORDED)
+                    );
+                    let draw = VertexDraw {
+                        buffer: Some(&buffer),
+                        offset: 0,
+                        index: 0,
+                        primitive_type: 3,
+                        vertex_start: 0,
+                        vertex_count: 3,
+                    };
+                    let draws = [draw, VertexDraw { offset: 16, ..draw }];
+                    assert_eq!(
+                        encoder.encode_draws(on, &draws),
+                        Ok(crate::core::platform::Encoded::RECORDED)
+                    );
+                    assert_eq!(
+                        encoder.encode(on, RenderCmd::EndEncoding),
+                        Ok(crate::core::platform::Encoded::RECORDED)
+                    );
+
+                    let receiver = id_at(encoder.rec_ptr()).ok_or("no encoder stream id")?;
+                    let buffer = id_at(buffer.rec_ptr()).ok_or("no buffer stream id")?;
+                    let (calls, _) = recorded(streams, |calls| {
+                        calls
+                            .iter()
+                            .any(|c| c.receiver == receiver && c.selector == "endEncoding")
+                    });
+                    let selectors_and_args: Vec<_> = calls
+                        .iter()
+                        .filter(|c| c.receiver == receiver)
+                        .map(|c| (c.selector.as_str(), c.args.as_slice()))
+                        .collect();
+                    assert_eq!(selectors_and_args.len(), 6, "{calls:?}");
+                    let bind =
+                        |offset| [Value::Object(buffer), Value::Uint(offset), Value::Uint(0)];
+                    let primitives = [Value::Uint(3), Value::Uint(0), Value::Uint(3)];
+                    assert_eq!(
+                        selectors_and_args[1..5],
+                        [
+                            ("setVertexBuffer:offset:atIndex:", bind(0).as_slice()),
+                            (
+                                "drawPrimitives:vertexStart:vertexCount:",
+                                primitives.as_slice()
+                            ),
+                            ("setVertexBuffer:offset:atIndex:", bind(16).as_slice()),
+                            (
+                                "drawPrimitives:vertexStart:vertexCount:",
+                                primitives.as_slice()
+                            ),
+                        ]
+                    );
+                    Ok(())
+                };
+                assert_eq!(run(), Ok(()));
+            },
+        );
+    }
+
     /// A stream starts with the device's making and then its identity, rt's `deviceName` and
     /// `hasUnifiedMemory`, before any call on the device.
     #[test]
@@ -4839,8 +5132,14 @@ mod tests {
                     destination_level: 0,
                     destination_origin: MtlOrigin::default(),
                 };
-                assert_eq!(encoder.encode(on, fill), Ok(()));
-                assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, fill),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
+                assert_eq!(
+                    encoder.encode(on, BlitCmd::EndEncoding),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
                 assert_eq!(made.commit(on), Ok(()));
                 assert_eq!(made.wait_until_completed(on), Ok(()));
                 let buffers = host_buffers::<crate::rt_platform::RtPlatform>(&device);
@@ -4968,11 +5267,11 @@ mod tests {
         );
     }
 
-    /// An rt exported surface's planes are each a `newTextureWithDescriptor:` on the device of a
-    /// descriptor whose `m2v.textureDescriptor` map ends with [`OUTSIDE`] `true`, as an image for
-    /// views is; the stream names a plane as the receiver of the view made of it and as the
-    /// source of a copy out of it, and counts no object it could not name. On a device that
-    /// exports no surface nothing is made, and nothing tested.
+    /// An rt exported surface's planes are each a [`SURFACE_PLANE`] of its index on the surface,
+    /// which a [`NEW_EXPORTED_SURFACE`] on the device made; the stream names a plane as the
+    /// receiver of the view made of it and as the source of a copy out of it, and counts no
+    /// object it could not name. On a device that exports no surface nothing is made, and
+    /// nothing tested.
     #[cfg(unix)]
     #[test]
     fn on_vulkan_an_rt_surface_s_planes_are_named_where_they_are_used() {
@@ -4989,8 +5288,6 @@ mod tests {
                 use crate::core::platform::types::{MtlOrigin, MtlSize};
                 use crate::core::raise::OnFault;
                 const VIEW: &str = "newTextureViewWithPixelFormat:";
-                const MADE: &str = "newTextureWithDescriptor:";
-                const DESCRIPTOR: &str = "m2v.textureDescriptor";
                 let platform = crate::rt_platform::RtPlatform::new();
                 assert!(on(), "the child does not record");
                 let registry_id = platform
@@ -5049,9 +5346,15 @@ mod tests {
                         destination_bytes_per_row: 64,
                         destination_bytes_per_image: 64 * desc.height,
                     };
-                    assert_eq!(encoder.encode(on, cmd), Ok(()));
+                    assert_eq!(
+                        encoder.encode(on, cmd),
+                        Ok(crate::core::platform::Encoded::RECORDED)
+                    );
                 }
-                assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, BlitCmd::EndEncoding),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
                 assert_eq!(made.commit(on), Ok(()));
                 assert_eq!(made.wait_until_completed(on), Ok(()));
                 let is_copy = |c: &&Call| c.selector.starts_with("copyFromTexture:");
@@ -5059,26 +5362,17 @@ mod tests {
                 let (calls, _) = recorded(streams, |calls| copies(calls) == planes.len());
                 assert_eq!(copies(&calls), planes.len(), "{calls:?}");
                 let device_id = id_at(device.rec_ptr()).expect("the device's stream id");
-                for plane in &surface.planes {
+                let surface_made = (calls.iter())
+                    .find(|c| c.selector == NEW_EXPORTED_SURFACE)
+                    .unwrap_or_else(|| panic!("nothing made the surface: {calls:?}"));
+                assert_eq!(surface_made.receiver, device_id, "{surface_made:?}");
+                for (at, plane) in (0_u64..).zip(&surface.planes) {
                     let id = id_at(plane.rec_ptr()).expect("the plane's stream id");
                     let made = (calls.iter())
-                        .find(|c| c.selector == MADE && c.result == id)
+                        .find(|c| c.selector == SURFACE_PLANE && c.result == id)
                         .unwrap_or_else(|| panic!("nothing made plane {id}: {calls:?}"));
-                    assert_eq!(made.receiver, device_id, "{made:?}");
-                    let Some(&Value::Object(descriptor)) = made.args.first() else {
-                        panic!("no descriptor named: {made:?}");
-                    };
-                    let record = (calls.iter())
-                        .find(|c| c.selector == DESCRIPTOR && c.result == descriptor)
-                        .unwrap_or_else(|| panic!("nothing made descriptor {descriptor}"));
-                    let Some(Value::Map(pairs)) = record.args.first() else {
-                        panic!("a descriptor's map: {record:?}");
-                    };
-                    assert_eq!(
-                        pairs.last(),
-                        Some(&(OUTSIDE.to_owned(), Value::Bool(true))),
-                        "{record:?}"
-                    );
+                    assert_eq!(made.receiver, surface_made.result, "{made:?}");
+                    assert_eq!(made.args, [Value::Uint(at)], "{made:?}");
                     assert!(
                         calls.iter().any(|c| c.selector == VIEW && c.receiver == id),
                         "no view of plane {id}: {calls:?}"
@@ -5173,8 +5467,14 @@ mod tests {
                     destination_bytes_per_row: size.0 * 4,
                     destination_bytes_per_image: size.0 * size.1 * 4,
                 };
-                assert_eq!(encoder.encode(on, cmd), Ok(()));
-                assert_eq!(encoder.encode(on, BlitCmd::EndEncoding), Ok(()));
+                assert_eq!(
+                    encoder.encode(on, cmd),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
+                assert_eq!(
+                    encoder.encode(on, BlitCmd::EndEncoding),
+                    Ok(crate::core::platform::Encoded::RECORDED)
+                );
                 assert!(swapchain.encode_ready(frame, &made));
                 assert_eq!(made.commit(on), Ok(()));
                 assert!(swapchain.present(frame, &made));

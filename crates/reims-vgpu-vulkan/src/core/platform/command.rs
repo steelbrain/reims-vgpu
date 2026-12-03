@@ -478,6 +478,13 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// ([`Buffer::make_memory`](super::resource::Buffer::make_memory)), and was dropped. Nothing
     /// by default, for a platform that defers no buffer's memory.
     fn fail_out_of_memory(&self) {}
+    /// The platform's own, no Metal call, before the commit: the command buffer ends with
+    /// Metal's `MTLCommandBufferErrorInternal` (1) in `MTLCommandBufferErrorDomain`, its status
+    /// an error, whatever its work does, unless it ends with an error of its own, or was failed
+    /// already ([`Self::fail_out_of_memory`]), the first kept: a command the caller added to it
+    /// for itself, which its work relies on, was refused by the platform (`reims-vgpu`'s surface
+    /// caches, "Refused copies"). Nothing by default.
+    fn fail_internal(&self) {}
     /// The platform's own, no Metal call: before any encoder, the caller's word that no
     /// compute encoder of the buffer, nor of the parts cut from it ([`Self::split`],
     /// [`Self::part`]), is sent a command predication record (`encodeStartIf:...`,

@@ -90,7 +90,7 @@ fn the_nvenc_settings_of_a_guests() {
     c.settings.sample_aspect_ratio = Some((4, 3));
     let (preset, tuning) = speed_of(DEFAULT_QUALITY);
     assert_eq!(
-        params_of(&c),
+        params_of(&c).unwrap(),
         EncodeParams {
             profile: EncodeProfile::H264High,
             width: 1920,
@@ -114,13 +114,13 @@ fn the_nvenc_settings_of_a_guests() {
         }
     );
     c.settings.entropy = Some(Entropy::Cavlc);
-    assert_eq!(params_of(&c).cabac, Some(false));
-    let baseline = params_of(&config(Profile::H264ConstrainedBaseline, None));
+    assert_eq!(params_of(&c).unwrap().cabac, Some(false));
+    let baseline = params_of(&config(Profile::H264ConstrainedBaseline, None)).unwrap();
     assert_eq!(
         (baseline.profile, baseline.cabac),
         (EncodeProfile::H264Baseline, Some(false))
     );
-    let hevc = params_of(&config(Profile::HevcMain10, None));
+    let hevc = params_of(&config(Profile::HevcMain10, None)).unwrap();
     assert_eq!(
         (hevc.profile, hevc.cabac),
         (EncodeProfile::HevcMain10, None)
@@ -132,13 +132,25 @@ fn the_nvenc_settings_of_a_guests() {
         (None, 50),
     ] {
         assert_eq!(
-            params_of(&config(Profile::HevcMain, quality)).preset,
+            params_of(&config(Profile::HevcMain, quality))
+                .unwrap()
+                .preset,
             speed_of(percent).0,
             "{quality:?}"
         );
     }
-    assert_eq!(params_of(&config(Profile::HevcMain, Some(0.0))).preset, 1);
-    assert_eq!(params_of(&config(Profile::HevcMain, Some(1.0))).preset, 7);
+    assert_eq!(
+        params_of(&config(Profile::HevcMain, Some(0.0)))
+            .unwrap()
+            .preset,
+        1
+    );
+    assert_eq!(
+        params_of(&config(Profile::HevcMain, Some(1.0)))
+            .unwrap()
+            .preset,
+        7
+    );
     for (rate, nvenc) in [
         (
             RateControl::ConstantQp {
@@ -182,7 +194,7 @@ fn the_nvenc_settings_of_a_guests() {
     ] {
         let mut c = config(Profile::H264Main, None);
         c.settings.rate_control = rate;
-        assert_eq!(params_of(&c).rate_control, nvenc, "{rate:?}");
+        assert_eq!(params_of(&c).unwrap().rate_control, nvenc, "{rate:?}");
     }
 }
 

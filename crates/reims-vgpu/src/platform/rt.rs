@@ -10,6 +10,28 @@ use reims_vgpu_vulkan::{RtPlatform, rt_platform};
 
 use super::*;
 
+/// The pool's blocks of host memory on `device` (`pool::HostMemoryBlocks`): memfds of the
+/// process's own imported as dma-bufs, each known to `device` from its take until just before it
+/// goes back, as rt's blocks are; `Err` with why where its first import, of 64 KiB, which it gives
+/// back, is refused (`HostMemoryBlocks::check`).
+#[cfg(target_os = "linux")]
+fn host_memory_blocks(
+    device: &<RtPlatform as Platform>::Device,
+) -> Option<Result<Arc<dyn crate::pool::BlockSource>, String>> {
+    let known = Box::new(device.known_blocks().clone());
+    let blocks = crate::pool::HostMemoryBlocks::new(device.clone_ref(), known);
+    let source = blocks.check().map(|()| Arc::new(blocks));
+    Some(source.map(|blocks| blocks as Arc<dyn crate::pool::BlockSource>))
+}
+
+/// None off Linux: macOS and Windows make no pool blocks of host memory.
+#[cfg(not(target_os = "linux"))]
+fn host_memory_blocks(
+    _device: &<RtPlatform as Platform>::Device,
+) -> Option<Result<Arc<dyn crate::pool::BlockSource>, String>> {
+    None
+}
+
 impl ApiPlatform for RtPlatform {
     /// rt keeps no texture over a device cache's buffer: each is a view of its shape's image
     /// (`graphics::decode::surface_shapes`), and every surface is cached.
@@ -60,6 +82,15 @@ impl ApiPlatform for RtPlatform {
             device.clone_ref(),
             known,
         )))
+    }
+
+    /// On Linux, memfds of the process's own imported into `device` as dma-bufs
+    /// ([`host_memory_blocks`]). None on macOS and Windows, whose hosts never ask for them.
+    fn host_memory_block_source(
+        &self,
+        device: &<Self as Platform>::Device,
+    ) -> Option<Result<Arc<dyn crate::pool::BlockSource>, String>> {
+        host_memory_blocks(device)
     }
 
     /// rt's import of a pages block's view ([`import_view`]).
@@ -130,6 +161,43 @@ impl ApiPlatform for RtPlatform {
         desc: &TextureDesc,
     ) -> Option<<Self as Platform>::Texture> {
         device.new_placed_texture_for_views(desc)
+    }
+
+    /// Where the device's memory is the host's (rt's `has_unified_memory`): rt makes a texture
+    /// over host memory's import in place on such a device alone, and refuses it on a discrete or
+    /// virtual one with the host-memory cause (`RtObj::<RtBuffer>::new_texture_in_place_for_views`),
+    /// so there a surface's shape lies in place over its pages where it may, the import of the
+    /// pages kept while one does (`graphics::decode::surface_cache`'s `shapes`, "In place").
+    fn shapes_in_place(&self, device: &<Self as Platform>::Device) -> bool {
+        device.rt().has_unified_memory()
+    }
+
+    /// The kind of memory the platform's imports of the host's pages lie in where it makes them
+    /// all by the pages' pointer (`reims_vgpu_vulkan::rt_platform::pages_memory_kind`).
+    fn pages_memory_kind(&self, device: &<Self as Platform>::Device) -> Option<&'static str> {
+        let _ = device;
+        reims_vgpu_vulkan::rt_platform::pages_memory_kind()
+    }
+
+    /// rt's texture over the import's buffer in place alone, an image for views
+    /// (`RtObj::<RtBuffer>::new_texture_in_place_for_views`): refused with rt's why where rt would
+    /// make it any other way, and the kind of memory the refusal holds for where rt's cause comes
+    /// from the descriptor and that kind alone (`RtObj::<RtBuffer>::kind_only_memory`).
+    fn shape_image_in_place(
+        &self,
+        device: &<Self as Platform>::Device,
+        over: &<Self as Platform>::Buffer,
+        desc: &TextureDesc,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Result<<Self as Platform>::Texture, InPlaceRefused> {
+        let _ = device;
+        (over.new_texture_in_place_for_views(desc, offset, bytes_per_row)).map_err(|why| {
+            InPlaceRefused {
+                why,
+                memory: over.kind_only_memory(why),
+            }
+        })
     }
 
     /// The first of the host's video arms that takes the device (`graphics::video_choice`): on

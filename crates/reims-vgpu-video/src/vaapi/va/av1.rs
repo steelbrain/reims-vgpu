@@ -237,7 +237,7 @@ impl Accelerator for VaAv1 {
             &self.display,
             AV1_PROFILE0,
             &mut attribs,
-            format,
+            (format, format.bit_depth()),
             (sequence.max_frame_width, sequence.max_frame_height),
             8,
         )?;

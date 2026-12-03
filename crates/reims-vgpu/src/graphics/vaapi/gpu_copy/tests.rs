@@ -1,4 +1,6 @@
 use reims_vgpu_video::core::fourcc::FourCc;
+use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+use reims_vgpu_vulkan::core::platform::types::NsRange;
 
 use super::*;
 
@@ -11,6 +13,7 @@ fn plane(length: u64, offset: u64, bytes_per_row: u64, row_bytes: u64, height: u
         bytes_per_row,
         row_bytes,
         height,
+        rows_held: height,
     }
 }
 
@@ -141,6 +144,56 @@ fn a_pictures_crop_is_copied_from_its_scratch_into_core_videos_planes() {
             f.plane.unit
         )),
         [(0, 32, 2560, 640, 0), (2560 * 720, chroma_at, 2560, 640, 0)]
+    );
+}
+
+/// A picture's coded rows below its crop that its planes hold (CoreVideo's 1080p planes hold 1088
+/// and 544 rows) are copied too, as far as its scratch holds them: H.264's 1088 coded rows, from
+/// a scratch the picture's coded rows lay out 1088 rows tall; a scratch of the crop's rows alone
+/// (HEVC's 1080 coded rows) copies those, and planes that hold no more rows than the crop take
+/// the crop's alone from a taller scratch.
+#[test]
+fn a_pictures_coded_rows_below_its_crop_are_copied_from_its_scratch() {
+    let [luma, chroma] = core_video_1080p();
+    let held = [
+        Source {
+            rows_held: 1088,
+            ..luma
+        },
+        Source {
+            rows_held: 544,
+            ..chroma
+        },
+    ];
+    let coded = ScratchLayout::of(1920, 1088, 8).expect("a scratch");
+    assert_eq!((coded.height, coded.chroma_at), (1088, 2048 * 1088));
+    let rows =
+        |fills: [PlaneFill; 2]| fills.map(|f| (f.bound, f.at, f.plane.rows, f.plane.coded_rows));
+    let fills = plane_copies(coded, (1920, 1080), held).expect("the copies");
+    assert_eq!(
+        rows(fills),
+        [
+            (0, 32, 1088, 1088),
+            (2048 * 1088, 32 + 1920 * 1088, 544, 544)
+        ]
+    );
+    assert_eq!(copied_kib(&fills), (1920 * 1088 + 1920 * 544) >> 10);
+    let crop = ScratchLayout::of(1920, 1080, 8).expect("a scratch");
+    let fills = plane_copies(crop, (1920, 1080), held).expect("the copies");
+    assert_eq!(
+        rows(fills),
+        [
+            (0, 32, 1080, 1080),
+            (2048 * 1080, 32 + 1920 * 1088, 540, 540)
+        ]
+    );
+    let fills = plane_copies(coded, (1920, 1080), core_video_1080p()).expect("the copies");
+    assert_eq!(
+        rows(fills),
+        [
+            (0, 32, 1080, 1080),
+            (2048 * 1088, 32 + 1920 * 1088, 540, 540)
+        ]
     );
 }
 
@@ -330,9 +383,10 @@ fn on_rt_the_kernel_copies_a_pictures_crop_from_its_scratch_and_nothing_else() {
 /// ([`ScratchCopier`]: written by the driver's video processing into its scratch, then by the
 /// kernel into the output's planes) into a dma-buf device cache laid out as CoreVideo lays a
 /// surface out (each plane 32 bytes into its memory's multiple of 256, rows of the width's bytes
-/// rounded up to 16, as no driver writes them in place), is the CPU's copy of the same picture
-/// byte for byte, the cache read back by a blit: each plane's crop rows, and every other byte of
-/// the cache as its fill left it. The first [`PICTURES`] pictures of each H.264 and HEVC stream in
+/// rounded up to 16, as no driver writes them in place, and the luma's rows rounded up to 16, the
+/// coded rows below the crop among them), is the CPU's copy of the same picture byte for byte
+/// (`ReadBack::copy_coded_into`), the cache read back by a blit: each plane's crop rows and the
+/// coded rows below them that it holds, and every other byte of the cache as its fill left it. The first [`PICTURES`] pictures of each H.264 and HEVC stream in
 /// `RVG_VA_STREAMS`'s directories, 8 and 10 bits; a picture the copier declines is counted and
 /// named, and a stream the decoder refuses is left at its refusal. Each copied picture is counted
 /// under [`COPIED_CODE`], and the copier's time for it, from the driver's write to the copy's end,
@@ -377,9 +431,10 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
             let blit = (cb.blit_encoder(OnFault::Return))
                 .expect("no raise")
                 .expect("a blit encoder");
-            blit.encode(OnFault::Return, cmd).expect(what);
+            blit.encode(OnFault::Return, cmd).expect(what).go_on();
             blit.encode(OnFault::Return, BlitCmd::EndEncoding)
-                .expect("its end");
+                .expect("its end")
+                .go_on();
             cb.commit(OnFault::Return).expect("the commit");
             cb.wait_until_completed(OnFault::Return).expect("the wait");
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
@@ -395,8 +450,10 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
             let chroma_rows = height.div_ceil(2);
             let pitch = (width.next_multiple_of(2) * sample).next_multiple_of(16);
             let luma_at = 32;
-            let chroma_at = luma_at + pitch * height.next_multiple_of(16);
-            let len = (chroma_at + pitch * chroma_rows).next_multiple_of(PAGE);
+            // The rows the planes hold, the coded rows below the crop among them.
+            let held = height.next_multiple_of(16);
+            let chroma_at = luma_at + pitch * held;
+            let len = (chroma_at + pitch * (held / 2)).next_multiple_of(PAGE);
             let cache = (device.new_dma_buf_buffer_of_length_padding_unobserved(
                 OnFault::Return,
                 len,
@@ -416,22 +473,29 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
                 },
                 "the cache's fill",
             );
-            let output = |offset: u64, row_bytes: u64, w: u64, rows: u64| OutputPlane {
-                buffer: cache.clone_ref(),
-                offset,
-                bytes_per_row: pitch,
-                row_bytes,
-                width: w,
-                height: rows,
-                rows_held: rows,
-                cached: true,
-                host: None,
-                pages: None,
-                cache: None,
-                surface: None,
-            };
-            let luma = output(luma_at, luma_bytes, width, height);
-            let chroma = output(chroma_at, chroma_bytes, width.div_ceil(2), chroma_rows);
+            let output =
+                |offset: u64, row_bytes: u64, w: u64, (rows, held): (u64, u64)| OutputPlane {
+                    buffer: cache.clone_ref(),
+                    offset,
+                    bytes_per_row: pitch,
+                    row_bytes,
+                    width: w,
+                    height: rows,
+                    rows_held: held,
+                    cached: true,
+                    host: None,
+                    pages: None,
+                    cache: None,
+                    image: None,
+                    surface: None,
+                };
+            let luma = output(luma_at, luma_bytes, width, (height, held));
+            let chroma = output(
+                chroma_at,
+                chroma_bytes,
+                width.div_ceil(2),
+                (chroma_rows, held / 2),
+            );
             let total = copier.total;
             match copier
                 .copy(frame, &writes, &luma, &chroma)
@@ -465,9 +529,9 @@ fn a_picture_copied_by_the_gpu_from_its_scratch_is_the_cpus_copy() {
             let mut cpu = vec![UNTOUCHED; usize_of(len)];
             let (y, uv) = cpu.split_at_mut(usize_of(chroma_at));
             (frame.read_back().expect("the read back"))
-                .copy_into(
-                    plane_rows(&mut y[usize_of(luma_at)..], pitch, height, luma_bytes),
-                    plane_rows(uv, pitch, chroma_rows, chroma_bytes),
+                .copy_coded_into(
+                    plane_rows(&mut y[usize_of(luma_at)..], pitch, held, luma_bytes),
+                    plane_rows(uv, pitch, held / 2, chroma_bytes),
                 )
                 .expect("the CPU's copy");
             // SAFETY: the read-back buffer's `len` bytes, which the blit finished writing

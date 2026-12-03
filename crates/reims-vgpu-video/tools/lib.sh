@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# What the VA-API checks share. Each sources it after `set -euo pipefail`:
+# What the decoder checks share. Each sources it after `set -euo pipefail`:
 #
 #   source "$(dirname "$0")/lib.sh"
 #

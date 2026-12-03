@@ -17,8 +17,14 @@ pub fn free_space(dir: &Path) -> Result<u64> {
     Ok(u64::from(s.f_bavail) * u64::from(s.f_frsize))
 }
 
-/// The space the file `m` describes takes on its file system: its 512-byte blocks, fewer than
-/// its length where it is sparse.
-pub fn allocated(m: &std::fs::Metadata) -> u64 {
+/// The space the file at `path`, which `m` describes, takes on its file system: its 512-byte
+/// blocks, fewer than its length where it is sparse.
+pub fn allocated_at(_path: &Path, m: &std::fs::Metadata) -> u64 {
     m.blocks() * 512
+}
+
+/// Nothing: a file here leaves the ranges of it never written unallocated, as holes, wherever
+/// its file system keeps them, with no flag to set first (NTFS needs one, `windows.rs`).
+pub fn set_sparse(_file: &std::fs::File) -> std::io::Result<()> {
+    Ok(())
 }

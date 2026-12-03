@@ -8,7 +8,10 @@
 # ours adopts, and its SPI counterpart, the members a guest's protocol has that the Mac's
 # protocol, with the protocols it adopts, lacks. Measured: macOS 11.7.11, 12.7.6, 13.7.8,
 # 14.8.9, 15.8.2 and 26.7.2 against macOS 27.0.1. A line whose member the Mac's protocol has fails, as it is walked
-# already.
+# already. MTLDynamicLibrary and MTLDynamicLibrarySPI, which a class of ours adopted after those
+# dumps, are measured on macOS 26.7.1 alone (the check's run there, with the AMD 5300M and the
+# Intel 630, which walks that Metal's protocols), so their lines name that release, and the guest
+# releases' members of them are not yet dumped.
 
 MTLArgumentEncoderSPI setFunctionPointer:atIndex: required 11.7.11
 MTLArgumentEncoderSPI setFunctionPointers:withRange: required 11.7.11
@@ -42,3 +45,5 @@ MTLRenderPipelineStateSPI setTileGlobalConstantsBase: required 26.7.2
 MTLRenderPipelineStateSPI setTileGlobalConstantsSize: required 26.7.2
 MTLRenderPipelineStateSPI setVertexGlobalConstantsBase: required 26.7.2
 MTLRenderPipelineStateSPI setVertexGlobalConstantsSize: required 26.7.2
+MTLDynamicLibrarySPI setGlobalConstantsBase: required 26.7.1
+MTLDynamicLibrarySPI setGlobalConstantsSize: required 26.7.1

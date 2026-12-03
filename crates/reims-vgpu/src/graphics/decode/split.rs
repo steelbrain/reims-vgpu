@@ -165,8 +165,8 @@
 //! parts for the walk of the next: from the first part's start to the last part's end the buffer
 //! spans the host's walk of it, which a Mac, whose GPU is handed the whole buffer at its commit,
 //! never waits for. The guest's compositor reads these times: macOS's SkyLight and QuartzCore,
-//! which composite WindowServer's frames, reference `GPUStartTime` and `GPUEndTime` (read from
-//! their selector references on macOS 27), and the bundle answers them with the record's span
+//! which composite WindowServer's frames, reference `GPUStartTime` and `GPUEndTime` (on
+//! macOS 27), and the bundle answers them with the record's span
 //! (`rgfxNoteGPUTimes:`). On a Mac one buffer spans its encoders' GPU time summed: on both x86
 //! Macs (macOS 26.7.1, an AMD Radeon Pro 5300M and an Intel UHD Graphics 630), a buffer of 8 or
 //! 32 compute encoders or render passes spanned what the same encoders committed one buffer each
@@ -192,7 +192,7 @@
 //! percentile, against 66 to 69 and 115 us for a buffer committed whole (measured, lane splitend's
 //! walk sb-base1, m3-max-35830). Of the readers of these times in macOS 27's frameworks
 //! (QuartzCore's `CA::OGL::MetalContext` completed handlers, SkyLight's hitch telemetry and debug
-//! HUD, RenderBox's frame statistics), none paces frames from them (read from their code). The
+//! HUD, RenderBox's frame statistics), none paces frames from them. The
 //! handler the merge runs reads the last part's own GPU end ([`last_part_end`]), for the presents'
 //! late-show lines (`graphics/present.rs`).
 //!

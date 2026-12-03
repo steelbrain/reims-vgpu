@@ -262,6 +262,53 @@ void RgfxReplyReader::close()
 	m_closed = true;
 }
 
+void RgfxReplyReader::stop()
+{
+	std::shared_ptr<RgfxRingRoomEvents> room;
+	{
+		std::lock_guard<std::mutex> guard(m_lock);
+		m_closed = true;
+		m_stopped.store(true, std::memory_order_release);
+		room = m_room;
+	}
+	// A commit waiting for room on the queue's submission ring ends too.
+	if (room != nullptr)
+		room->stop();
+	pump();
+}
+
+bool RgfxReplyReader::failExpected(std::vector<std::function<void()>> *calls)
+{
+	std::vector<std::pair<uint64_t, CompletionHandler>> completions;
+	// Let go after the lock: a handler holds its command buffer.
+	std::unordered_map<uint64_t, ScheduledHandler> scheduled;
+	std::unordered_map<uint64_t, SubmittedHandler> submitted;
+	{
+		std::lock_guard<std::mutex> guard(m_lock);
+		if (!m_stopped.load(std::memory_order_relaxed))
+			return false;
+		for (auto &entry : m_completions)
+			completions.emplace_back(entry.first, std::move(entry.second));
+		m_completions.clear();
+		scheduled.swap(m_scheduled);
+		submitted.swap(m_submitted);
+	}
+	// In the ring's order: a queue's seqnos rise with each post.
+	std::sort(completions.begin(), completions.end(),
+	          [](const auto &a, const auto &b) { return a.first < b.first; });
+	for (auto &entry : completions) {
+		RgfxCbComplete msg = {};
+		msg.header.type = RGFX_EVT_CB_COMPLETE;
+		msg.header.size = sizeof(msg);
+		msg.header.seqno = entry.first;
+		msg.status = RGFX_CB_INTERNAL;
+		msg.error_code = kStoppedError;
+		CompletionHandler handler = std::move(entry.second);
+		calls->emplace_back([handler, msg]() { handler(msg); });
+	}
+	return true;
+}
+
 bool RgfxReplyReader::awaitingCompletion(uint64_t seqno)
 {
 	std::lock_guard<std::mutex> guard(m_lock);
@@ -292,6 +339,12 @@ uint32_t RgfxReplyReader::pump()
 	// after releasing it (a handler may register again or release its wrapper without
 	// re-entering the reader's lock).
 	std::vector<std::function<void()>> calls;
+	// Stopped: the ring is read no more, and what is still expected fails (stop).
+	if (failExpected(&calls)) {
+		for (auto &call : calls)
+			call();
+		return static_cast<uint32_t>(calls.size());
+	}
 	if (m_header == nullptr)
 		return 0;
 	{

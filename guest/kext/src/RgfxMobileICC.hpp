@@ -8,7 +8,7 @@
 // What the guest sends: QuartzCore's IOMobileFramebufferSwapSetICCMatrix and
 // IOMobileFramebufferSwapSetICCCurve call IOMobileFramebufferSetBlock(fb, type, scalars, count,
 // data, size), which the user client hands the display's set_block with offset 0, in WindowServer's
-// thread and outside the display's gate (read on 27.0.1's QuartzCore, measured on 27.0.1). The
+// thread and outside the display's gate (27.0.1's QuartzCore; measured on 27.0.1). The
 // blocks, as the display gets them (measured on 27.0.1), in 27.0.1's numbers:
 //   matrix, type 0x33, 0x40 bytes; scalars {swap id, matrix location, layer}
 //     0x00  field_00: a word, 1
@@ -35,8 +35,8 @@
 //   Type3  y = (a x + b)^g            where x >= d, else c x
 //   Type4  y = (a x + b)^g + e        where x >= d, else c x + f
 // IOMobileFramebufferLegacy's own set_block answers every block kIOReturnUnsupported
-// (0xe00002c7) on 14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.2.1 (read from each release's
-// IOMobileGraphicsFamily), and WindowServer logs "Failed to set ICC matrix" or "Failed to set ICC
+// (0xe00002c7) on 14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.2.1, and
+// WindowServer logs "Failed to set ICC matrix" or "Failed to set ICC
 // curve" at each refused block of the four colour-space locations (Src2XYZ, XYZ2Blend, Blend2XYZ,
 // XYZ2Device), and nothing at the others' (27.0.1: 12 lines a burst, one for each of those
 // blocks).
@@ -166,7 +166,7 @@ struct RgfxICCRelease {
 // (11 a tone map stage 14.6.1 sends none at), Blend2XYZ 12, SystemGamma 14 and XYZ2Device 15; all
 // three sent the matrices at 0 to 5. The curve block is 0x248 bytes on 14.6.1, 0x258 on 15.6.1 and
 // 0x290 on 26.6.2 and 27, with the same fields where the display reads them. 27's locations are
-// read from 27.0.1's QuartzCore (its print tables); 27.2.1's kernel is Darwin 27 too and sends the
+// those of 27.0.1's QuartzCore; 27.2.1's kernel is Darwin 27 too and sends the
 // same numbers (measured, m3-max-36378).
 inline bool rgfxICCReleaseOf(int kernelMajor, RgfxICCRelease *release)
 {

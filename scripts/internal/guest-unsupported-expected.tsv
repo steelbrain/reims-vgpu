@@ -1,0 +1,12 @@
+# guest-unsupported-expected.tsv: the guest bundle's "RGFX: unsupported:" selectors a run may log (guest-unsupported.py).
+# selector<TAB>status (deliberate|open|fixed)<TAB>last seen<TAB>tree checked<TAB>note. Each line names the day it was last
+# seen and the tree whose code was checked; a fixed selector seen again fails the run.
+-[RgfxMetalDevice newResidencySetWithDescriptor:error:]	deliberate	12-02	0804c8a53a	residency sets on the x86 device, as the x86 Macs make none
+-[RgfxMetalDevice newSharedTextureWithDescriptor:]	fixed	12-02	905dff6204	shared textures across processes are made since 905dff6204; a host or kext without them answers nil, not unsupported
+-[RgfxMetalDevice newSharedTextureWithHandle:]	fixed	-	905dff6204	opened from their handles since 905dff6204
+-[RgfxMetalDevice newSharedTextureWithHandle:withResourceIndex:]	open	-	905dff6204	the SPI form at a resource index the caller picks: unsupported, the device picks every resource id itself; open by the planner's word (12-02)
+-[RgfxTexture newSharedTextureHandle]	fixed	-	905dff6204	handles of shared textures since 905dff6204; nil, not unsupported, for any other texture
+-[RgfxMetalDevice compileVisibleFunction:withDescriptor:error:]	open	11-16 (at 6bd35b8bc)	0804c8a53a	compiles answered as the x86 Macs do since 74869d936c; no macOS 12 or 13 guest has booted with it yet
+-[RgfxMetalDevice heapTextureSizeAndAlignWithDescriptor:]	fixed	12-02 (at 53e738599)	0804c8a53a	a heap texture buffer is sized and made since ea27c4943e
+-[RgfxHeap newTextureWithDescriptor:]	fixed	12-02 (at 53e738599)	0804c8a53a	a heap texture buffer is sized and made since ea27c4943e
+-[RgfxMetalDevice currentAllocatedSize]	fixed	11-15	0804c8a53a	answered from the allocation count since

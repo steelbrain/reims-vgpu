@@ -18,6 +18,7 @@
 #include "RgfxManagedLayout.hpp"
 #include "RgfxRegion.hpp"
 #include "RgfxSerializer.hpp" // RgfxSerializer, RgfxTextureDescriptor (wire)
+#include "../../kext/src/RgfxUserClientABI.hpp" // kRgfxKextFeatureSharedTextures
 #include "RgfxLog.hpp"
 
 #import <objc/runtime.h>
@@ -438,7 +439,6 @@ enum RgfxViewRefusal {
 	kSlices,
 	kTypeFamily,
 	kSliceCount,
-	kBufferSlices,
 	kViews
 };
 
@@ -789,6 +789,11 @@ bool rgfxDeviceMakesNoTextureOf(MTLTextureDescriptor *descriptor, id<MTLDevice> 
 	const uint64_t format = descriptor.pixelFormat;
 	const bool xr10 = format == 550 || format == 551; // made but over a buffer (RgfxTexture.h)
 	return (rgfxTwoPlaneFormat(format) && (overBuffer || !xr10)) || format == 263;
+}
+
+bool rgfxDeviceMakesNoTextureOfFormat(uint64_t format)
+{
+	return format == 556; // RGBA16Float_XR
 }
 
 // Metal's descriptor validation, `-[MTLTextureDescriptorInternal validateWithDevice:]`, which
@@ -1246,6 +1251,15 @@ bool rgfxTexturePastLength(MTLTextureDescriptor *d, uint64_t maxLength)
 	MTLTextureCompressionType _compressionType;
 	BOOL _framebufferOnly; // the descriptor's private framebufferOnly (RgfxMetalPrivate.h)
 	uint64_t _number;      // uniqueIdentifier
+	// A shared texture's (sharedTextureWithDescriptor:, textureFromSharedHandle:): the kext's
+	// calls, borrowed from the device as the serializer is; its token, made at its first handle,
+	// or the handle's for one opened, kept while the texture lives; and whether the kext named the
+	// texture by it, under _shareLock once made (a lock of the texture's own: an app may hold the
+	// texture's runtime lock, tests/bundle_sync_check.sh). Null and NO for any other texture.
+	const RgfxTextureShareLink *_share;
+	IOSurfaceRef _shareToken;
+	BOOL _shareNamed;
+	std::mutex _shareLock;
 }
 
 namespace {
@@ -1478,6 +1492,121 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	return t;
 }
 
++ (instancetype)sharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
+                                     device:(id<MTLDevice>)device
+                                 serializer:(RgfxSerializer *)serializer
+                                      share:(const RgfxTextureShareLink *)share
+{
+	if (share == nullptr || serializer == nullptr || descriptor == nil ||
+	    descriptor.storageMode != MTLStorageModePrivate)
+		return nil;
+	RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL(descriptor);
+	RgfxCreated created = serializer->createSharedTexture(desc);
+	if (created.resource_id == 0)
+		return nil; // no resource id left
+	if (serializer->refused(created))
+		return nil; // the device never got it
+	RgfxTexture *t = [[RgfxTexture alloc] initWithObjId:created.obj_id
+	                                        gpuAddress:0
+	                                        resourceId:created.resource_id
+	                                        descriptor:desc
+	                                            device:device
+	                                        serializer:serializer];
+	[t rgfxTakeDescriptor:descriptor];
+	if (t != nil)
+		t->_share = share;
+	return t;
+}
+
++ (instancetype)textureFromSharedHandle:(MTLSharedTextureHandle *)handle
+                                 device:(id<MTLDevice>)device
+                             serializer:(RgfxSerializer *)serializer
+                                  share:(const RgfxTextureShareLink *)share
+{
+	if (handle == nil || share == nullptr || serializer == nullptr ||
+	    ![handle respondsToSelector:@selector(ioSurface)])
+		return nil;
+	IOSurfaceRef token = [handle ioSurface];
+	if (token == nullptr)
+		return nil;
+	RgfxCreated created = serializer->takeTextureIds();
+	if (created.resource_id == 0)
+		return nil; // no resource id left
+	RgfxTextureDescriptor desc = {};
+	const uint32_t status = share->importTexture(share->context, created.obj_id,
+	                                             created.resource_id, IOSurfaceGetID(token), &desc);
+	if (status != RGFX_STATUS_OK) {
+		serializer->refused(created); // nothing was made: the resource id goes back
+		return nil;
+	}
+	RgfxTexture *t = [[RgfxTexture alloc] initWithObjId:created.obj_id
+	                                        gpuAddress:0
+	                                        resourceId:created.resource_id
+	                                        descriptor:desc
+	                                            device:device
+	                                        serializer:serializer];
+	if (t != nil) {
+		t->_share = share;
+		CFRetain(token);
+		t->_shareToken = token;
+		t->_shareNamed = YES;
+		t.label = handle.label;
+	}
+	return t;
+}
+
+const RgfxTextureShareLink *rgfxOfferedTextureShare(uint64_t kextFeatures,
+                                                    const RgfxTextureShareLink *kext)
+{
+	return (kextFeatures & kRgfxKextFeatureSharedTextures) != 0 ? kext : nullptr;
+}
+
+namespace {
+// A shared texture's token: an IOSurface of a page that holds no texels, made for `device`. The
+// process holds it while the texture or a handle of it lives, and any process the handle reaches
+// holds it once NSXPC carries the handle there, which is what lets the kext open the texture for
+// it (RgfxSharedTextureNames.hpp in the kext). Its creation properties name the device's
+// registryID under kMetalRegistryID: Metal's handle made over a surface (initWithIOSurface:label:)
+// answers the device of that ID, there and once NSXPC has carried it to another process, and
+// ends the process for a surface that names no device's ID or another's (measured:
+// tools/oracle/oracle_shtex.m made, the AMD 5300M under macOS 26.7.1). Null for a device of no
+// registryID.
+IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
+{
+	const uint64_t registryID = [device respondsToSelector:@selector(registryID)]
+	                                ? device.registryID
+	                                : 0;
+	if (registryID == 0)
+		return nullptr;
+	NSDictionary *properties = @{
+		(id)kIOSurfaceBytesPerElement : @1,
+		(id)kIOSurfaceAllocSize : @4096,
+		@"kMetalRegistryID" : @(registryID),
+	};
+	return IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+}
+} // namespace
+
+// The token the texture's handles carry, named to the kext at the first ask: null where the
+// texture is not a shared one, or the token or its name was not made (asked again at the next
+// handle).
+- (IOSurfaceRef)rgfxShareToken
+{
+	if (_share == nullptr)
+		return nullptr;
+	std::lock_guard<std::mutex> hold(_shareLock);
+	if (_shareNamed)
+		return _shareToken;
+	if (_shareToken == nullptr)
+		_shareToken = rgfxNewShareToken(self.device);
+	if (_shareToken == nullptr)
+		return nullptr;
+	const uint32_t status =
+	    _share->exportTexture(_share->context, self.rgfxObjId, IOSurfaceGetID(_shareToken));
+	_shareNamed = status == RGFX_STATUS_OK;
+	return _shareNamed ? _shareToken : nullptr;
+}
+
 - (instancetype)initWithObjId:(uint64_t)objId
                    gpuAddress:(uint64_t)gpuAddress
                    resourceId:(uint64_t)resourceId
@@ -1518,6 +1647,10 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	// command buffers committed before are done (RgfxRetireGate), so a texture made with the id
 	// later is created on ring 0 after this one's destroy and run by no buffer before it.
 	// A texture over a buffer keeps the buffer until then: the host's texture lies in it.
+	// A shared texture's token: the handles made of it hold it on their own, and the kext's name
+	// of the texture lasts while any process holds it.
+	if (_shareToken != nullptr)
+		CFRelease(_shareToken);
 	RgfxSerializer *serializer = _serializer;
 	uint64_t resourceId = _resourceId;
 	uint64_t address = _gpuAddress; // a device-placed texture's, picked by its create
@@ -1686,9 +1819,13 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 // Intel 630 measurably do, and on an Apple GPU where the M3 Max does (rgfxEndAtViewMetalEnds),
 // and answers nil, sending nothing, for the
 // others it can tell from the texture (rgfxView...); the host refuses any other its platform does
-// not make. It answers nil too for a view of more than one slice of a 2D array over a buffer,
-// which Metal asserts at on the M3 Max and an M4 (`sliceRange.length == 1`: read from
-// metal2vulkan's REFUSALS.md, measured there) and the host's platform ends the host's process at.
+// not make. A view of a range of more than one slice of a 2D array over a buffer (the linear
+// form's) ends the process too, as Metal asserts at it on the M3 Max and an M4, plain and
+// validated (`sliceRange.length == 1`: read from metal2vulkan's REFUSALS.md at 1366be1718,
+// measured there), where neither x86 Mac makes such an array; and so does one of every slice,
+// named by its pixel format alone, in its own format or another, as the M3 Max asserts there
+// (oracle_aborts array.view.*, dgpu-oracle.md Q52), which the host's platform would end the
+// host's process at.
 
 - (nullable id<MTLTexture>)rgfxViewInFormat:(MTLPixelFormat)format
                                        type:(MTLTextureType)type
@@ -1707,6 +1844,8 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	const uint64_t parentSlices = rgfxSlicesOf(parentType, self.arrayLength);
 	rgfxEndAtViewMetalEnds(self.pixelFormat, parentType, parentLevels, parentSlices, format, type,
 	                       levels, slices, subrange, self.device);
+	if ((subrange ? slices.length : parentSlices) > 1 && self.buffer != nil)
+		RgfxMetalAssertionFailed("newTextureView", @"sliceRange.length == 1");
 	RgfxViewRefusal refusal = kViews;
 	if (format == MTLPixelFormatInvalid) {
 		refusal = kNoFormat;
@@ -1723,16 +1862,13 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 		refusal = kTypeFamily;
 	} else if (subrange && !rgfxViewTakesSlices(type, slices.length)) {
 		refusal = kSliceCount;
-	} else if ((subrange ? slices.length : parentSlices) > 1 && self.buffer != nil) {
-		refusal = kBufferSlices;
 	}
 	if (refusal != kViews) {
 		static std::atomic<bool> logged[kViews];
 		static NSString *const what[kViews] = {
 		    @"in no pixel format", @"in a pixel format of another class",
 		    @"of levels outside it", @"of slices outside it", @"of a type of another family",
-		    @"of a slice count its type does not take",
-		    @"of more than one slice of an array over a buffer"};
+		    @"of a slice count its type does not take"};
 		if (!logged[refusal].exchange(true)) {
 			rgfxLogLine(@"RGFX: a view of texture 0x%llx (format %lu, type %lu) %@ (format %lu, type "
 			            @"%lu): answered nil",
@@ -2603,8 +2739,8 @@ RGFX_RESOURCE_SPI
 // The members of Metal's texture SPI that the AMD 5300M's and the Intel 630's textures both
 // answer (measured with respondsToSelector:, macOS 26.7.1, tools/oracle/oracle_spi_members.m).
 
-// Metal's IOAccel texture answers gpuResourceID with gpuHandle (read from code,
-// MTLIOAccelTexture, macOS 27.0.1), and both x86 Macs' fresh texture answers one value as its
+// Metal's IOAccel texture answers gpuResourceID with gpuHandle
+// (MTLIOAccelTexture, macOS 27.0.1), and both x86 Macs' fresh texture answers one value as its
 // handle, its resource index and its identifier (measured: macOS 26.7.1, oracle_spi_members
 // answers): the handle and the index are gpuResourceID's value, the id the host numbered the
 // texture by.
@@ -2619,7 +2755,7 @@ RGFX_RESOURCE_SPI
 }
 
 // Six faces for a cube texture and a cube array's, one for any other, as Metal's IOAccel texture
-// counts them (read from code, MTLIOAccelTexture's initializers, macOS 27.0.1; measured: 1 for a
+// counts them (MTLIOAccelTexture's initializers, macOS 27.0.1; measured: 1 for a
 // 2D texture, macOS 26.7.1).
 - (NSUInteger)numFaces
 {
@@ -2627,8 +2763,8 @@ RGFX_RESOURCE_SPI
 	return type == MTLTextureTypeCube || type == MTLTextureTypeCubeArray ? 6 : 1;
 }
 
-// No colour space conversion and no compression: the base answers 0 for each (read from code,
-// _MTLResource and MTLIOAccelTexture, macOS 27.0.1), and so do both x86 Macs' textures (measured:
+// No colour space conversion and no compression: the base answers 0 for each
+// (_MTLResource and MTLIOAccelTexture, macOS 27.0.1), and so do both x86 Macs' textures (measured:
 // macOS 26.7.1, oracle_spi_members answers).
 - (uint64_t)colorSpaceConversionMatrix
 {
@@ -2725,9 +2861,12 @@ RGFX_RESOURCE_SPI
 	return parent != nil ? (id<MTLResource>)parent : (id<MTLResource>)self.buffer;
 }
 
+// YES for a shared texture and one opened from its handle; a view of either is not one, as
+// Metal's answer (measured: tools/oracle/oracle_shtex.m views, the M3 Max and the AMD 5300M and
+// Intel 630).
 - (BOOL)isShareable
 {
-	return NO;
+	return _share != nullptr;
 }
 
 - (MTLTextureSparseTier)sparseTextureTier
@@ -2764,10 +2903,19 @@ RGFX_RESOURCE_SPI
 	return nil;
 }
 
+// A new handle at each ask, each Metal's own over the texture's one token, labelled as the texture
+// is, as Metal's handles are (measured: tools/oracle/oracle_shtex.m one, the M3 Max and the AMD
+// 5300M and Intel 630); nil for a texture that is not shareable (a view of one among them, as
+// Metal's), where the release's handle takes no IOSurface, or where the kext named nothing.
 - (MTLSharedTextureHandle *)newSharedTextureHandle
 {
-	RGFX_UNSUPPORTED("shared texture handles");
-	return nil;
+	if (_share == nullptr ||
+	    ![MTLSharedTextureHandle instancesRespondToSelector:@selector(initWithIOSurface:label:)])
+		return nil;
+	IOSurfaceRef token = [self rgfxShareToken];
+	if (token == nullptr)
+		return nil;
+	return [[MTLSharedTextureHandle alloc] initWithIOSurface:token label:self.label];
 }
 
 @end

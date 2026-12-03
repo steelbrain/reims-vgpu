@@ -390,9 +390,9 @@ void test_heap_buffers_answer_their_heap()
 
 // A linear texture is made by Metal's linear form on the host (LINEAR_TEXTURE_FROM_BUFFER), its
 // bytes per image carried as asked, a 2D array's and a texture buffer's among them, and answers
-// its buffer, offset and rows as a texture over a buffer does; more than one level is nil, logged,
-// posting nothing. (A type Metal's validation ends the process at ends it with Metal's words:
-// shell_tests.mm, test_buffer_texture_types_end_the_process.)
+// its buffer, offset and rows as a texture over a buffer does. (A type or more than one level,
+// which Metal's validation ends the process at, ends it with Metal's words: shell_tests.mm,
+// test_buffer_texture_types_end_the_process and test_mipmapped_buffer_texture_ends_the_process.)
 void test_buffer_linear_textures()
 {
 	Fixture fx;
@@ -437,11 +437,6 @@ void test_buffer_linear_textures()
 		id<MTLTexture> texels = linear(tb, 0, 256, 0);
 		posted(0, 256, 0, MTLTextureTypeTextureBuffer);
 		CHECK(texels != nil && texels.textureType == MTLTextureTypeTextureBuffer);
-
-		td.arrayLength = 1;
-		td.textureType = MTLTextureType2D;
-		td.mipmapLevelCount = 2;
-		CHECK(linear(td, 0, 256, 0) == nil);
 		CHECK(ringEmpty(fx.ring));
 	}
 	drainRing(fx.ring);

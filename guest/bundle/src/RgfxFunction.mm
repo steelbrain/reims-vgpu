@@ -13,6 +13,7 @@
 #import "RgfxMetalError.h"
 #import "RgfxPipelineReflection.h"
 #import "RgfxReflection.h"
+#import "RgfxTexture.h"
 #include "RgfxLog.hpp"
 
 #import <objc/message.h>
@@ -256,18 +257,34 @@ bool isRendererPluginData(NSData *data)
 	return _unspecialised != nil;
 }
 
-+ (NSError *)rgfxUnspecialisedError:(id<MTLFunction>)function role:(NSString *)role
+// Metal's validation ends the process at a pipeline of such a function, a required constant's
+// or an optional one's, with these words, on the AMD 5300M, the Intel 630 and the M3 Max alike:
+// compute (by a function, by a descriptor and at a binary archive's add of one), render (its
+// vertex and its fragment function) and mesh, in validateWithDevice: at the line each names
+// (oracle_aborts kernel.*, render.*, mesh.mesh and archive.kernel, dgpu-oracle.md Q52). A tile
+// pipeline's is not measured, and ends the process in its descriptor's words.
++ (void)rgfxEndAtUnspecialised:(id<MTLFunction>)function
+                          role:(NSString *)role
+                      pipeline:(NSString *)pipeline
+                        device:(id<MTLDevice>)device
 {
 	if (![(id)function isKindOfClass:[RgfxFunction class]] ||
 	    ![(RgfxFunction *)function rgfxUnspecialised])
-		return nil;
-	// Metal asserts here (measured: macOS 27 Metal, compute and render, with or without its
-	// validation layer); the lane ends no process on its input, so the pipeline is refused.
-	NSString *what = [NSString
-	    stringWithFormat:@"%@ %@ cannot be used to build a pipeline state. Use "
-	                     @"newFunctionWithName:constantValues:... to get the specialized function",
-	                     role, function.name];
-	return RgfxMakeError(RgfxMetalErrorInvalidDescriptor, what);
+		return;
+	const bool apple = rgfxAppleGPU(device);
+	const char *where = "validateWithDevice";
+	if ([pipeline isEqualToString:@"Compute"])
+		where = apple ? "validateWithDevice:1623" : "validateWithDevice:1530";
+	else if ([pipeline isEqualToString:@"Render"])
+		where = apple ? "validateWithDevice:5101" : "validateWithDevice:5044";
+	else if ([pipeline isEqualToString:@"Mesh Render"])
+		where = apple ? "validateWithDevice:1956" : "validateWithDevice:1884";
+	RgfxMetalAssertionFailed(
+	    where, [NSString stringWithFormat:@"%@ Pipeline Descriptor Validation\n%@ %@ cannot be used "
+	                                      @"to build a pipeline state. Use "
+	                                      @"newFunctionWithName:constantValues:... to get the "
+	                                      @"specialized function\n",
+	                                      pipeline, role, function.name]);
 }
 
 // --- MTLFunction -------------------------------------------------------------
@@ -332,8 +349,8 @@ bool isRendererPluginData(NSData *data)
 }
 
 // The MTLFunction SPI reflectionWithOptions:, which the system's GL renderer sends each kernel of
-// an OpenCL program it builds (gldBuildComputeProgram, with options 3, reading the arguments'
-// access, type, dataTypeDescription's isConstantBuffer and bufferDataSize; read from its code):
+// an OpenCL program it builds (with options 3, reading the arguments'
+// access, type, dataTypeDescription's isConstantBuffer and bufferDataSize):
 // the function's arguments, as a pipeline's reflection of it lists them, in Metal's
 // MTLFunctionReflectionInternal (RgfxFunctionReflectionOf). Metal's answers one for options 0, 1
 // and 3 alike (measured: macOS 26.7.1, the AMD 5300M and the Intel 630), whose contents for 0 and
@@ -587,7 +604,7 @@ bool isRendererPluginData(NSData *data)
 }
 
 // Metal's base function ends the process here, a failure Metal reports ("Driver needs to override
-// this"; read from code, _MTLFunction, macOS 27.0.1), which neither x86 Mac's function overrides:
+// this"; _MTLFunction, macOS 27.0.1), which neither x86 Mac's function overrides:
 // a fresh one of the AMD 5300M's and of the Intel 630's ends the process at it (measured, macOS
 // 26.7.1, oracle_spi_members answers). So does this.
 - (id)functionHandle
@@ -816,4 +833,39 @@ id<MTLFunction> RgfxCollectLinkedFunctions(MTLLinkedFunctions *linked, RgfxLinke
 			return foreign;
 	}
 	return add(linked.privateFunctions, RGFX_LINKED_PRIVATE_FUNCTIONS, nullptr);
+}
+
+// A pipeline that links a function made with no values for the constants it declares, a
+// required one's or an optional one's, is refused by Metal's compiler, never its validation, with
+// these words: CompilerError 2 on the AMD 5300M and the Intel 630, AGXMetalG15X_M1 3 on the M3
+// Max (oracle_aborts linked.*, dgpu-oracle.md Q52), as the host's platform refused it before the
+// host made each linked function with its values.
+NSError *RgfxUnspecialisedLinkedError(MTLLinkedFunctions *linked, id<MTLDevice> device)
+{
+	if (linked == nil)
+		return nil;
+	const bool apple = rgfxAppleGPU(device);
+	auto first = [apple](NSArray<id<MTLFunction>> *functions) -> NSError * {
+		for (id<MTLFunction> fn in functions) {
+			if ([(id)fn isKindOfClass:[RgfxFunction class]] && [(RgfxFunction *)fn rgfxUnspecialised])
+				return [NSError
+				    errorWithDomain:apple ? @"AGXMetalG15X_M1" : @"CompilerError"
+				               code:apple ? 3 : 2
+				           userInfo:@{
+					           NSLocalizedDescriptionKey :
+					               @"error: cannot lower module with unresolved function constants\n"
+				           }];
+		}
+		return nil;
+	};
+	if (NSError *refusal = first(linked.functions))
+		return refusal;
+	if (NSError *refusal = first(linked.binaryFunctions))
+		return refusal;
+	NSDictionary<NSString *, NSArray<id<MTLFunction>> *> *groups = linked.groups;
+	for (NSString *name in [groups.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+		if (NSError *refusal = first(groups[name]))
+			return refusal;
+	}
+	return first(linked.privateFunctions);
 }

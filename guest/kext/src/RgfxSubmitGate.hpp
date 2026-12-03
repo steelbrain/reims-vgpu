@@ -33,16 +33,20 @@
 #include "reims_graphics_wire.h"
 
 // Whether submitMethod accepts a message of `type`: an object create or destroy, strictly between
-// QUEUE_CREATE and CONTEXT_CLOSE, but a shared event's name, import and unname, which are the
-// kext's alone: a name is a port's (RgfxSharedEventUserClient.hpp), and a process that posted one
-// could make an event of another process's without holding its port. (The caller also checks the
-// obj_id lies in the sender's context.)
+// QUEUE_CREATE and CONTEXT_CLOSE, but a shared event's or a shared texture's name, import and
+// unname, which are the kext's alone: an event's name is a port's
+// (RgfxSharedEventUserClient.hpp), a texture's a token's (RgfxSharedTextureNames.hpp), and a
+// process that posted one could open another process's object without holding its port or its
+// token. (The caller also checks the obj_id lies in the sender's context.)
 inline bool rgfxSubmitAdmitted(uint32_t type)
 {
 	switch (type) {
 	case RGFX_CMD_SHARED_EVENT_NAME:
 	case RGFX_CMD_SHARED_EVENT_IMPORT:
 	case RGFX_CMD_SHARED_EVENT_UNNAME:
+	case RGFX_CMD_SHARED_TEXTURE_NAME:
+	case RGFX_CMD_SHARED_TEXTURE_IMPORT:
+	case RGFX_CMD_SHARED_TEXTURE_UNNAME:
 		return false;
 	default:
 		return type > RGFX_CMD_QUEUE_CREATE && type < RGFX_CMD_CONTEXT_CLOSE;
@@ -147,6 +151,7 @@ inline bool rgfxSubmitMakes(uint32_t type)
 	case RGFX_CMD_FUNCTION_HANDLE_CREATE:
 	case RGFX_CMD_FUNCTION_TABLE_CREATE:
 	case RGFX_CMD_DYNAMIC_LIBRARY_CREATE:
+	case RGFX_CMD_SHARED_TEXTURE_CREATE:
 		return true;
 	default:
 		return false;
@@ -159,9 +164,11 @@ inline bool rgfxSubmitMakes(uint32_t type)
 // submitting thread was aborted, its process ending, and the client takes the create as failed),
 // or the client's context closed between the submit's check and now (`closedSince`): a create
 // posted after its context's CONTEXT_CLOSE is one the device's close never dropped. The destroy
-// follows the create on the ring, which the device carries out in order, and context ids are
-// never reused, so it drops that object alone, cancelling a compile still under way; where the
-// create came before the close after all, it finds nothing, which is no error.
+// follows the create on the ring, which the device carries out in order, and a context's number
+// is given out again only once its client is freed (RgfxContextNumbers.hpp), so no call of the
+// client's is in flight and no later context's object has the id: it drops that object alone,
+// cancelling a compile still under way; where the create came before the close after all, it
+// finds nothing, which is no error.
 inline bool rgfxSubmitDestroysBehind(uint32_t type, bool posted, bool unanswered, bool closedSince)
 {
 	return posted && rgfxSubmitMakes(type) && (unanswered || closedSince);

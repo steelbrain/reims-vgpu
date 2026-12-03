@@ -147,9 +147,92 @@ pub(crate) fn windowed_size(
     )
 }
 
+/// `size`, a content size in `units` the person gave a window, made the largest up to it whose
+/// pixels are a multiple of [`geometry::MODE_WIDTH_STEP`] wide and of
+/// [`geometry::MODE_HEIGHT_STEP`] high, and at least [`MIN_CONTENT`] points: the size whose
+/// pixels the guest is offered whole ([`geometry::offered_mode`]), so the image fills the window
+/// with no black beside it.
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "Windows alone sets a size after the person's")
+)]
+pub(crate) fn offered_size(size: (i32, i32), units: Units) -> (i32, i32) {
+    let min = units.min_content();
+    (
+        units.aligned(size.0, min.0, geometry::MODE_WIDTH_STEP),
+        units.aligned(size.1, min.1, geometry::MODE_HEIGHT_STEP),
+    )
+}
+
+/// Where a window whose content the person resized from position `was` to `size` at `position`
+/// goes as its size is made `fitted`, all in SDL's sizes: where the person moved its left edge
+/// (its position's x changed) its right edge stays, and where the top edge, its bottom edge, so a
+/// drag of the left or top edge trims the edge the person dragged, as a drag of the right or
+/// bottom edge does.
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "Windows alone sets a size after the person's")
+)]
+pub(crate) fn fitted_position(
+    was: (i32, i32),
+    position: (i32, i32),
+    size: (i32, i32),
+    fitted: (i32, i32),
+) -> (i32, i32) {
+    let x = if position.0 == was.0 {
+        position.0
+    } else {
+        position.0 + (size.0 - fitted.0)
+    };
+    let y = if position.1 == was.1 {
+        position.1
+    } else {
+        position.1 + (size.1 - fitted.1)
+    };
+    (x, y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A drag of the left or top edge trims that edge: the opposite edge stays where it was
+    #[test]
+    fn a_left_or_top_edge_drag_trims_the_edge_dragged() {
+        let before = (100, 50);
+        // The right edge dragged: the left edge stays, and the trim takes the right's columns.
+        assert_eq!(
+            fitted_position(before, (100, 50), (1645, 1000), (1632, 1000)),
+            (100, 50)
+        );
+        // The left edge dragged from 100 to 55: the right edge stays at 1700.
+        let (x, y) = fitted_position(before, (55, 50), (1645, 1000), (1632, 1000));
+        assert_eq!((x, y), (68, 50));
+        assert_eq!(x + 1632, 55 + 1645);
+        // The top edge dragged up by 43 rows: the bottom edge stays.
+        let (x, y) = fitted_position(before, (100, 7), (1600, 1043), (1600, 1042));
+        assert_eq!((x, y), (100, 8));
+        assert_eq!(y + 1042, 7 + 1043);
+        // The top-left corner: both.
+        assert_eq!(
+            fitted_position(before, (55, 7), (1645, 1043), (1632, 1042)),
+            (68, 8)
+        );
+    }
+
+    /// A size the person gave is made the next smaller the guest is offered whole
+    #[test]
+    fn a_person_s_size_is_made_the_next_the_guest_is_offered_whole() {
+        let pixels = Units::new(1.0, 1.0);
+        assert_eq!(offered_size((1645, 1090), pixels), (1632, 1090));
+        assert_eq!(offered_size((2000, 1143), pixels), (2000, 1142));
+        assert_eq!(offered_size((1920, 1080), pixels), (1920, 1080));
+        // SDL's sizes are pixels at a content scale too (Windows, X11).
+        assert_eq!(
+            offered_size((2575, 1401), Units::new(1.0, 1.5)),
+            (2560, 1400)
+        );
+    }
 
     /// A screen's scale is its mode's density above 1, else its content scale
     #[test]

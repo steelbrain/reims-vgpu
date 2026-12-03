@@ -658,7 +658,7 @@ mod tests {
             },
             ComputeCmd::EndEncoding,
         ] {
-            enc.encode(OnFault::Return, cmd).unwrap();
+            enc.encode(OnFault::Return, cmd).unwrap().go_on();
         }
         cb.commit(OnFault::Return).unwrap();
         cb.wait_until_completed(OnFault::Return).unwrap();
@@ -887,5 +887,97 @@ mod tests {
             .map(|i| (i + 1) + (i + 64) * 2 * 3 + i * 11 + i * 100 + 5)
             .collect();
         assert_eq!(first_wrong(&got, &want), None);
+    }
+
+    /// On the Vulkan platform, a texture's descriptor in an argument buffer reads the image its
+    /// view was moved onto across an IOSurface shape's promotion (`surface_cache::shapes`,
+    /// "Promotion", condition 2): a view, at its own index, of a plain shape's image, whose
+    /// `gpuResourceID` the guest wrote into `mixed_args`' texture member, reads the plain image's
+    /// texels; once the plain image's views are moved onto the storage image
+    /// (`Texture::retarget_views`), its object, index and `gpuResourceID` are as they were, and
+    /// the same argument buffer, its bytes untouched, reads the storage image's
+    #[test]
+    fn on_vulkan_an_argument_buffers_texture_reads_its_storage_image_across_a_promotion() {
+        use crate::platform::ApiPlatform as _;
+        use reims_vgpu_vulkan::core::platform::Handle as _;
+        use reims_vgpu_vulkan::core::platform::host_range::HostRange;
+        use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
+        use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlRegion, MtlSize};
+        use reims_vgpu_vulkan::core::platform::values::TextureDesc;
+        let (platform, device, region, dec, reply) = on_vulkan();
+        let m = query(
+            RGFX_ARGUMENT_SOURCE_FUNCTION,
+            reply,
+            0x1000,
+            0x10,
+            &[],
+            "mixed_args",
+            &[],
+        );
+        assert_eq!(
+            dec.argument_layout(&device, &m).unwrap(),
+            (Some(9), RGFX_STATUS_OK)
+        );
+        let (_, layouts, members) = answer(&region, reply);
+        const N: usize = 256;
+        // Every word but the texture's reads zero: the kernel answers the texture's texels.
+        let zeros = words(&device, N + 64, |_| 0);
+        let inner = words(&device, layouts[2].encoded_length as usize / 4, |_| 0);
+        let nested = members_of(&layouts, &members, 2);
+        put(&inner, nested[0].2, zeros.gpu_address().as_bytes());
+        let image = |usage: u64, texel: u32| {
+            let made = platform.shape_image(
+                &device,
+                &TextureDesc {
+                    pixel_format: 53, // MTLPixelFormatR32Uint
+                    width: N as u64,
+                    height: 1,
+                    usage,
+                    ..TextureDesc::default()
+                },
+            );
+            let made = made.expect("an image for views");
+            let texels: Vec<u32> = (0..N as u32).map(|i| i * texel).collect();
+            let size = MtlSize::new(N as u64, 1, 1);
+            let whole = MtlRegion {
+                origin: MtlOrigin::default(),
+                size,
+            };
+            let bytes = HostRange::of_slice(texels.as_bytes());
+            made.replace_region(whole, 0, 0, bytes, N as u64 * 4, 0)
+                .unwrap();
+            made
+        };
+        let (plain, storage) = (image(0x5, 11), image(0, 7));
+        let view = plain.new_texture_view_at_index(53, 0).unwrap().unwrap();
+        let named = (view.id(), view.resource_index(), view.gpu_resource_id());
+        let args = words(&device, layouts[0].encoded_length as usize / 4, |_| 0);
+        let outer = members_of(&layouts, &members, 0);
+        let ptrs = members_of(&layouts, &members, 1)[0];
+        put(&args, outer[0].2 + ptrs.2, zeros.gpu_address().as_bytes());
+        put(
+            &args,
+            outer[0].2 + ptrs.2 + ptrs.3,
+            zeros.gpu_address().as_bytes(),
+        );
+        put(&args, outer[2].2, view.gpu_resource_id().as_bytes());
+        put(&args, outer[3].2, inner.gpu_address().as_bytes());
+        let read = || {
+            let resident = [
+                ResourceRef::Buffer(&zeros),
+                ResourceRef::Buffer(&inner),
+                ResourceRef::Texture(&view),
+            ];
+            run(&device, "mixed_args", &args, &resident, N as u64)
+        };
+        let want = |texel: u32| (0..N as u32).map(|i| i * texel).collect::<Vec<_>>();
+        assert_eq!(first_wrong(&read(), &want(11)), None);
+
+        assert_eq!(plain.retarget_views(&storage), Some(1));
+        assert_eq!(
+            (view.id(), view.resource_index(), view.gpu_resource_id()),
+            named
+        );
+        assert_eq!(first_wrong(&read(), &want(7)), None);
     }
 }

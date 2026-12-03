@@ -1,11 +1,15 @@
 //! The window on Linux: SDL3's, on Wayland or X11, on the library's UI thread
-//! (`super::sdl_thread`), and what only Linux has: the GPU a Wayland compositor composites on
-//! (`feedback`), which a window's render thread asks for (`compositor_device`), and Linux's names
-//! for the release chord's keys in the title ([`HOST_OS`]).
+//! (`super::sdl_thread`), and what only Linux has: the window system the windows open through,
+//! one the GPU presents to (`winsys`), which the UI thread asks for as SDL's video starts
+//! (`window_system`), the GPU a Wayland compositor composites on (`feedback`), which a window's
+//! render thread asks for (`compositor_device`), and Linux's names for the release chord's keys in
+//! the title ([`HOST_OS`]).
 
 mod feedback;
+mod winsys;
 
 pub(super) use feedback::main_device_of as compositor_device;
+pub(super) use winsys::window_system;
 
 use crate::capture::HostOs;
 

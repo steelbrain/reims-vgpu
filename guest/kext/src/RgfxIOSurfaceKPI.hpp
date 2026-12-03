@@ -47,8 +47,8 @@
 // The accelerator ID came from IOSurfaceRoot::generateUniqueAcceleratorID(the accelerator) on
 // both, 1 for IOGPU and 2 for the AMD's (taken before the trace began).
 //
-// A surface's seed, and its CPU locks, read from IOSurface 393.5.8's code (the guest's macOS
-// 26.6.1, 25G76) and measured in the guest with IOSurfaceGetSeed:
+// A surface's seed, and its CPU locks, in IOSurface 393.5.8 (the guest's macOS 26.6.1, 25G76),
+// where marked measured in the guest with IOSurfaceGetSeed:
 //   - getLockSeed is the seed IOSurfaceGetSeed reads: 0 for a fresh surface, 4K ones included;
 //     a read-only lock leaves it, a read-write lock moves it as it locks, and a command buffer
 //     that writes the surface moves it at its commit (the kext's setCurrent); a texture made
@@ -58,9 +58,9 @@
 //     read-write lock moves the seed after those calls, under the mutex again. A lock of a
 //     surface with no device cache never lets the mutex go. So a read-only lockSurface returns a
 //     seed that counts every read-write lock begun before it, and with no device cache current,
-//     calls no control function (read from code);
-//   - IOSurfaceDeviceCache::init retains its surface, which the cache holds until it is freed
-//     (read from code).
+//     calls no control function;
+//   - IOSurfaceDeviceCache::init retains its surface, which the cache holds until the cache is
+//     freed.
 //
 // Our own code.
 #ifndef RGFX_IOSURFACE_KPI_HPP_
@@ -92,8 +92,11 @@ uint32_t rgfxIOSurfaceRootAcceleratorID(void *root, void *accelerator)
     __asm__("__ZN13IOSurfaceRoot27generateUniqueAcceleratorIDEPv");
 // IOSurface::deviceCacheForAccelerator(void*, unsigned int, unsigned int): the surface's device
 // cache for `accelerator` of `acceleratorId`, made at the first call; `third` is 0 from both
-// drivers measured.
-RgfxDeviceCache *rgfxIOSurfaceDeviceCache(OSObject *surface, void *accelerator,
+// drivers measured. `accelerator` is an OSObject, which the cache's making may cast to
+// IORegistryEntry: a pointer to anything else took the guest's kernel down at the first export
+// of a shared texture (our walks, macOS 26.7.2 on x86-64, a panic in the cast under
+// IOSurfaceDeviceCache::init, and macOS 27.0.1 on arm64).
+RgfxDeviceCache *rgfxIOSurfaceDeviceCache(OSObject *surface, OSObject *accelerator,
                                           uint32_t acceleratorId, uint32_t third)
     __asm__("__ZN9IOSurface25deviceCacheForAcceleratorEPvjj");
 // IOSurface::getClientRetainCount() const: the surface's clients, one for each process's
@@ -117,8 +120,8 @@ uint32_t rgfxIOSurfaceLockSeed(const OSObject *surface) __asm__("__ZNK9IOSurface
 // IOSurface::getUnlockSeed() const: the surface's unlock seed, which unlockSurface moves at each
 // read-write unlock, as lockSurface moves the lock seed at the lock, and which a GPU write moves
 // with the lock seed (set_current_device_cache, which logs a GPU write made current while the two
-// differ); 0 for a fresh surface, as the lock seed is (read from IOSurface's x86_64 code in macOS
-// 26.7.1's KDK, 25G241, where IOAcceleratorFamily2 and IOGPUFamily import it). Referenced weakly:
+// differ); 0 for a fresh surface, as the lock seed is (on macOS 26.7.1, 25G241, IOSurface exports
+// it, and IOAcceleratorFamily2 and IOGPUFamily import it). Referenced weakly:
 // a release whose IOSurface does not export it binds it to gOSKextUnresolved or 0, and the kext
 // then reads no unlock seed (rgfxSurfaceUnlockSeedExported).
 uint32_t rgfxIOSurfaceUnlockSeed(const OSObject *surface)
@@ -132,11 +135,11 @@ IOReturn rgfxIOSurfaceUnlock(OSObject *surface, uint32_t options, uint32_t *seed
     __asm__("__ZN9IOSurface13unlockSurfaceEjPj");
 }
 
-// A GL window's buffers (RgfxGLUserClients.cpp), made as IOGPU makes them (read from IOGPUFamily's
-// x86_64 code in macOS 26.7.1's KDK, IOGPUSurfaceMTL::shape_buffers and its callers): createSurface
+// A GL window's buffers (RgfxGLUserClients.cpp), made as IOGPU makes them on macOS 26.7.1:
+// createSurface
 // in the window surface's task, clientRetain, and, when the buffer goes, release_surface_async
-// alone, which takes over the reference createSurface gave and the client retain (read from
-// IOSurface's code: it holds the surface in its pending set, releases the caller's reference, and
+// alone, which takes over the reference createSurface gave and the client retain (IOSurface
+// holds the surface in its pending set, releases the caller's reference, and
 // lets the rest go on a thread call of its own).
 extern "C" {
 // IOSurfaceRoot::createSurface(task*, OSDictionary*): a new IOSurface of `properties` in `task`,
@@ -161,8 +164,8 @@ IOReturn rgfxIOSurfaceSetValue(OSObject *surface, const char *key, const OSMetaC
 }
 
 // The rows IOSurface lays out (RgfxSurfaceRows.hpp), as a GPU's accelerator has IOSurface lay
-// them out at its start (read from the code of IOSurface and IOAcceleratorFamily2 in macOS 26.7's
-// KDK, 25G241): IOSurfaceRoot keeps two masks, one it aligns a surface's plane offsets to and one
+// them out at its start (IOSurface and IOAcceleratorFamily2 of macOS 26.7,
+// 25G241): IOSurfaceRoot keeps two masks, one it aligns a surface's plane offsets to and one
 // it aligns the bytes per row it works out for a surface to, each the cache line's bytes less one
 // until an accelerator ORs more bits in, and answers both to IOSurfaceGetPropertyAlignment.
 extern "C" {

@@ -53,8 +53,7 @@ impl Kext {
 }
 
 // What build.rs embeds: the sets, `SET` and `SET_ARM64E`, each None where the checkout it was
-// built from had none, and `AMBROSIA_MODULE`, None where clang could not build it; for Windows,
-// neither `SET_ARM64E` nor `AMBROSIA_MODULE`.
+// built from had none, and `AMBROSIA_MODULE`, None where clang could not build it.
 include!(concat!(env!("OUT_DIR"), "/set.rs"));
 
 /// The config.plist of the device's bundle for Ambrosia, `firmware/ambrosia/config.plist`: it
@@ -834,18 +833,17 @@ mod tests {
         );
     }
 
-    /// A reims-ctl for Windows, which runs no arm64 VM, carries neither the arm64 set nor the
-    /// module (build.rs).
-    #[cfg(windows)]
+    /// Every reims-ctl carries the arm64 guest's set, Windows' among them (build.rs): a checkout
+    /// without guest/prebuilt-arm64e fails here.
     #[test]
-    fn a_reims_ctl_for_windows_carries_no_arm64_guest() {
-        assert!(super::SET_ARM64E.is_none());
-        assert!(AMBROSIA_MODULE.is_none());
+    fn the_arm64_set_is_carried() {
+        let set = super::SET_ARM64E.expect("guest/prebuilt-arm64e/set.toml");
+        assert!(!set.is_empty());
     }
 
     /// The module build.rs built is an aarch64 ELF static PIE, the module format Ambrosia loads:
-    /// a checkout whose clang can't build it fails here, not at an arm64 VM's start.
-    #[cfg(not(windows))]
+    /// a checkout whose clang can't build it fails here, not at an arm64 VM's start, on every host
+    /// reims-ctl builds on, Windows among them.
     #[test]
     fn the_module_is_built() {
         let elf = AMBROSIA_MODULE.expect(

@@ -575,7 +575,8 @@ impl<P: Platform> PresentQueue<P> {
             late,
             ..
         } = state;
-        for (presents, presented) in waiting.iter_mut().zip(&self.presented) {
+        for (display, (presents, presented)) in waiting.iter_mut().zip(&self.presented).enumerate()
+        {
             loop {
                 let ready = presents.front().is_some_and(|front| {
                     front.fill.as_ref().is_none_or(FillWait::done)
@@ -604,6 +605,11 @@ impl<P: Platform> PresentQueue<P> {
                         },
                     });
                     late.shown(&shown.taken, shown.last, fill, past, now);
+                }
+                // A surface's show is a frame for the report's pacing line; a kept present shows
+                // none.
+                if matches!(shown.shows, Shows::Surface(..)) {
+                    reims_vgpu_vulkan::pacing::presented(display);
                 }
                 gone.extend(presented.show(shown.shows, shown.color, shown.answer, shown.taken));
             }
@@ -1159,6 +1165,12 @@ impl Drawing {
     /// Whether the draw took no present and holds no answer: none was shown when it began.
     pub(crate) fn is_empty(&self) -> bool {
         self.took.is_empty() && self.reads.is_none()
+    }
+
+    /// The number of the latest present shown when the draw began, where any was, and how many
+    /// presents the draw took: none where it draws again what an earlier draw took.
+    pub(crate) fn latest(&self) -> (Option<u64>, u64) {
+        (self.reads, self.took.end.saturating_sub(self.took.start))
     }
 }
 

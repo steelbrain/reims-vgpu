@@ -247,7 +247,7 @@ The guest can't keep such a policy through a change of its own (`policy_nonce.rs
 account (opendirectoryd's PlistFile module, when AppleVPKeyStore reports no owners), and at any
 later LocalPolicy change, the guest begins a local policy nonce update, decodes the current
 policy in libbootpolicy to re-sign it for the new nonce, and ends the update, which blesses the
-new nonce and removes the policies named for the old **[read from code, 27.0.1 and 27.2.1]**.
+new nonce and removes the policies named for the old, on 27.0.1 and 27.2.1.
 libbootpolicy checks the policy's chain against Apple's roots alone (production, QA and the
 Hacktivation one), compiled into it in the OS cryptex's dyld shared cache, which the project
 can't change; it skips a policy it can't decode, the update still ends, and the next boot stops
@@ -363,6 +363,17 @@ Data out and has the first boot make it, by EACS:
   guest wrote (the ean storage's keys among it), then removes the copies. It refuses while the
   ean storage holds only `aptk`. The next boot unwraps the D-key, unlocks Data (boot mode
   `_autounlock`) and goes to Setup Assistant **[measured]**.
+- `mobile_obliterator` clears `/<G>/` in Preboot item by item, the request's `var` among them,
+  and stops at the first item it can't delete. A 27.2.1 (26B131) first boot under TCG on an
+  x86-64 Linux host failed to delete `PreLoginData`, which that boot had made ("Operation not
+  permitted"), left `var/db/.com.apple.eacs`, `Library` and `System`, and still made Data and
+  reset ("EACS completed with warnings"); the next boot ran EACS again from the request and
+  deleted the LocalPolicy `finish_eacs` had put back. That second run's deletion of
+  `PreLoginData` succeeded and it removed the request **[measured, 2026-12-02]**. So
+  `finish_eacs` first reads Preboot for the request (`pipeline::eacs_request_left`): where it is
+  left, it puts the partition and the nonces back as usual but keeps the copies, counts the boot
+  in `eacs-again` and asks for one more first boot, then finishes after it; after 3 boots that
+  leave it, it asks for a new restore.
 - Its template migration (`templateMigrator`, in the BaseSystem) depends on how the restore left
   the Update volume. With every volume recording 26A434's OS version and no
   `Update/Hardware/Battery`, 9 of 16 fresh 14.6.1 restores failed it ("MobileObliteration

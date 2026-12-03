@@ -1,5 +1,6 @@
 //! The memory a recording holds, on the rt platform: what reaches the stream as `m2v.write`
-//! records around commits ([`super::before_commit`]), for the buffers of the guest's blocks.
+//! records around commits ([`super::before_commit`]), for the buffers of the guest's blocks; and
+//! the records of an exported surface, whose memory another API writes.
 //! The recorder is the process's, started once, so each test records in a child copy of the
 //! test binary of its own ([`in_recording_child`]).
 
@@ -17,7 +18,7 @@ use crate::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
 use crate::core::platform::device::GpuDevice;
 use crate::core::platform::resource::{Buffer as _, Heap as _, Library as _};
 use crate::core::platform::types::{MtlSize, NsRange};
-use crate::core::platform::values::{HeapDesc, OptionSet};
+use crate::core::platform::values::{BufferDesc, HeapDesc, OptionSet};
 use crate::core::platform::{HostRange, Platform};
 use crate::core::raise::OnFault;
 use crate::rt_platform::RtPlatform;
@@ -208,7 +209,7 @@ fn count_on<P: Platform>(q: &P::CommandQueue, inc: &P::ComputePipeline, c: &P::B
         },
         ComputeCmd::EndEncoding,
     ] {
-        e.encode(OnFault::Return, cmd).unwrap();
+        assert!(e.encode(OnFault::Return, cmd).unwrap().recorded());
     }
     cb.commit(OnFault::Return).unwrap();
     cb.wait_until_completed(OnFault::Return).unwrap();
@@ -227,7 +228,7 @@ fn read_on<P: Platform>(q: &P::CommandQueue, from: &P::Buffer, to: &P::Buffer) {
         size: IN_BLOCK.end - IN_BLOCK.start,
     };
     for cmd in [copy, BlitCmd::EndEncoding] {
-        e.encode(OnFault::Return, cmd).unwrap();
+        e.encode(OnFault::Return, cmd).unwrap().go_on();
     }
     cb.commit(OnFault::Return).unwrap();
     cb.wait_until_completed(OnFault::Return).unwrap();
@@ -351,6 +352,244 @@ fn on_vulkan_rt_a_buffer_in_reused_block_space_holds_the_equal_bytes_an_earlier_
     in_recording_child(test, |streams| {
         let d = rt_device();
         a_reused_block_space_holds_the_equal_bytes::<RtPlatform>(&d, streams);
+    });
+}
+
+/// The chunk of the block the aliasing test's GPU read-back writes whole.
+const READ_BACK: std::ops::Range<u64> = 0x4000..0x5000;
+
+/// The block's bytes a no-copy buffer of the aliasing test lies over: [`READ_BACK`] among them,
+/// as a host's pool buffer lies over pages of a block.
+const POOL: std::ops::Range<u64> = 0x3000..0x6000;
+
+/// `MTLResourceStorageModePrivate`, with no other option.
+const PRIVATE: u64 = 0x20;
+
+/// A GPU read-back into a block, then a no-copy buffer over the same pages written by the CPU
+/// under its own name, then a CPU write through the block of bytes equal to the read-back's: the
+/// last write is in the stream before the commit that reaches it, as the bytes it holds changed
+/// since the stream last held them (the pool buffer's write put others there), though they equal
+/// the read-back's, which the completion took as the stream's without a write. A player that
+/// plays the stream holds the CPU's bytes there at that commit, not the pool buffer's. On `d`, a
+/// device of `P`, the stream in `streams`.
+fn an_equal_write_after_a_pool_buffer_write_is_recorded<P: Platform>(d: &P::Device, streams: &Path)
+where
+    P::Device: GpuDevice<P>,
+{
+    let (heap, block) = block_on::<P>(d);
+    let q = d.new_command_queue().expect("a queue");
+    let n = READ_BACK.end - READ_BACK.start;
+    // The read-back: a Private buffer filled with 2s by the GPU, copied into a buffer of the
+    // block over a whole chunk, which the completion takes as the stream's with no write.
+    let to = heap.new_buffer_of_length(n, SHARED, READ_BACK.start);
+    let to = to.unwrap().expect("a buffer in the block");
+    let base = to.contents().addr() - READ_BACK.start as usize;
+    let private = d.new_buffer_of_length(OnFault::Return, n, PRIVATE);
+    let private = private.unwrap().expect("a Private buffer");
+    let cb = q.command_buffer(OnFault::Return).unwrap().unwrap();
+    let e = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+    for cmd in [
+        BlitCmd::FillBuffer {
+            buffer: &private,
+            range: NsRange::new(0, n),
+            value: 2,
+        },
+        BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&private),
+            source_offset: 0,
+            destination_buffer: Some(&to),
+            destination_offset: 0,
+            size: n,
+        },
+        BlitCmd::EndEncoding,
+    ] {
+        e.encode(OnFault::Return, cmd).unwrap().go_on();
+    }
+    cb.commit(OnFault::Return).unwrap();
+    cb.wait_until_completed(OnFault::Return).unwrap();
+    // SAFETY: the read-back's chunk of the test's block, whose pages stay mapped.
+    let read_back = unsafe {
+        std::slice::from_raw_parts(
+            HostPtr::from_addr(base + READ_BACK.start as usize).as_ptr::<u8>(),
+            n as usize,
+        )
+        .to_vec()
+    };
+    assert_eq!(read_back, bytes(2, n as usize), "the GPU's read-back");
+    // The pool buffer: a no-copy Managed buffer over the block's pages, written under its own
+    // name, which a compute encoder binds.
+    let pool_len = POOL.end - POOL.start;
+    // SAFETY: the block's pages, mapped until the process ends.
+    let pages = unsafe { HostRange::new(HostPtr::from_addr(base + POOL.start as usize), pool_len) };
+    let pool = d.new_buffer(BufferDesc {
+        length: pool_len,
+        options: vec![OptionSet::StorageMode(1)],
+        pinned_gpu_address: None,
+        contents: Some(pages),
+        no_copy: true,
+        deallocator: None,
+        zero_from: None,
+    });
+    let pool = pool
+        .unwrap()
+        .expect("a no-copy buffer over the block's pages");
+    write_at(base, POOL, 0x7f);
+    let inc = inc_on::<P>(d);
+    count_on::<P>(&q, &inc, &pool);
+    // The guest's write through the block: the read-back's bytes again, then a commit that
+    // reaches them.
+    write_at(base, READ_BACK, 2);
+    count_on::<P>(&q, &inc, &to);
+
+    let records = records_once(streams, |rs| place(rs, "commit", 2).is_some());
+    let commits = [0, 1, 2].map(|i| place(&records, "commit", i).expect("a commit's record"));
+    let pool_id = id_at(pool.id().0).expect("the pool buffer is recorded");
+    let pool_writes = writes_of(&records, pool_id, commits[0]..commits[1]);
+    assert!(
+        !pool_writes.is_empty(),
+        "no write of the pool buffer before its commit at {}",
+        commits[1]
+    );
+    // The stream's bytes of the read-back's chunk at the last commit: the last write of them,
+    // through the block or through the pool buffer, before it.
+    let chunk = READ_BACK.start;
+    let mut last: Option<(usize, Vec<u8>)> = None;
+    for i in commits[0]..commits[2] {
+        for (at, data) in writes_of(&records, block, i..i + 1) {
+            if at <= chunk && chunk + n <= at + data.len() as u64 {
+                let from = (chunk - at) as usize;
+                last = Some((i, data[from..from + n as usize].to_vec()));
+            }
+        }
+        for (at, data) in writes_of(&records, pool_id, i..i + 1) {
+            let at = at + POOL.start;
+            if at <= chunk && chunk + n <= at + data.len() as u64 {
+                let from = (chunk - at) as usize;
+                last = Some((i, data[from..from + n as usize].to_vec()));
+            }
+        }
+    }
+    let (at, held) = last.expect("a write of the read-back's chunk before the last commit");
+    assert_eq!(
+        held,
+        bytes(2, n as usize),
+        "the stream's bytes of the read-back's chunk at the last commit, from the write at {at} \
+         (the commits at {commits:?}): the pool buffer's write is the last one"
+    );
+}
+
+/// The rt platform's arm of [`an_equal_write_after_a_pool_buffer_write_is_recorded`], on its
+/// default device.
+#[test]
+fn on_vulkan_rt_an_equal_write_after_a_pool_buffer_write_over_a_block_is_recorded() {
+    let test = "recorder::memory_tests::\
+                on_vulkan_rt_an_equal_write_after_a_pool_buffer_write_over_a_block_is_recorded";
+    in_recording_child(test, |streams| {
+        let d = rt_device();
+        an_equal_write_after_a_pool_buffer_write_is_recorded::<RtPlatform>(&d, streams);
+    });
+}
+
+/// An exported surface is recorded as metal2vulkan's replay format's (`rt_platform::surface`,
+/// "Its records"), in its calls' order: its make on the device, `[handle, pitchMultiple,
+/// startMultiple, planes]`, each plane a map of its texture's format, size and usage and its rows
+/// below, its result the surface; each plane's texture on the surface, `[plane]`, each a texture
+/// of its own; the export, with no arguments; a picture landed, `[planes]` nil, as the stream
+/// holds none of its bytes; and the surface's `release`, once its memory's last reference goes.
+/// A dma-buf surface of a 4:2:0 picture's two planes, on the GPU the test holds; where its device
+/// makes none, the test says so and checks nothing.
+#[cfg(unix)]
+#[test]
+fn on_vulkan_rt_an_exported_surface_is_recorded_as_the_replay_format_s() {
+    use super::{EXPORT_SURFACE, NEW_EXPORTED_SURFACE, SURFACE_PLANE, SURFACE_WRITES_DONE};
+    use crate::core::platform::resource::{SurfaceDesc, SurfaceHandle, SurfacePlaneDesc};
+    let test = "recorder::memory_tests::\
+                on_vulkan_rt_an_exported_surface_is_recorded_as_the_replay_format_s";
+    in_recording_child(test, |streams| {
+        let d = rt_device();
+        // R8Unorm and RG8Unorm, sampled and rendered, each with the room below its rows a
+        // video cache asks: a multiple of 64 luma rows, 32 chroma.
+        let plane = |pixel_format, width, height, rows_below| SurfacePlaneDesc {
+            pixel_format,
+            width,
+            height,
+            usage: 0x1 | 0x4,
+            rows_below,
+        };
+        let planes = [plane(10, 64, 36, 28), plane(30, 32, 18, 14)];
+        let desc = SurfaceDesc {
+            handle: SurfaceHandle::DmaBuf,
+            pitch_multiple: 256,
+            start_multiple: 256,
+            planes: &planes,
+        };
+        let made = (d.new_exported_surface(OnFault::Return, &desc)).expect("never a raise");
+        let Some(surface) = made else {
+            eprintln!("recorder-test: the device makes no dma-buf surface: nothing recorded");
+            return;
+        };
+        drop(surface.memory.export().expect("the export"));
+        (surface.memory.external_writes_done()).expect("the acquire");
+        drop(surface);
+
+        let call = |r: &Record| match r {
+            Record::Call(c) => Some(c.clone()),
+            _ => None,
+        };
+        let made_at = |records: &[Record]| place(records, NEW_EXPORTED_SURFACE, 0);
+        let records = records_once(streams, |records| {
+            let Some(at) = made_at(records) else {
+                return false;
+            };
+            let id = call(&records[at]).map_or(0, |c| c.result);
+            (records[at..].iter().filter_map(call))
+                .any(|c| c.selector == "release" && c.receiver == id)
+        });
+        let at = made_at(&records).expect("the surface's make");
+        let surface = call(&records[at]).map_or(0, |c| c.result);
+        assert_ne!(surface, 0, "the surface an object");
+        // The calls from the make on, but the releases of other objects (the planes').
+        let ours: Vec<format::Call> = (records[at..].iter().filter_map(call))
+            .filter(|c| c.selector != "release" || c.receiver == surface)
+            .collect();
+        let make = &ours[0];
+        assert_ne!(make.receiver, 0, "on the device");
+        let map = |p: &SurfacePlaneDesc| {
+            Value::Map(vec![
+                ("pixelFormat".to_owned(), Value::Uint(p.pixel_format)),
+                ("width".to_owned(), Value::Uint(p.width)),
+                ("height".to_owned(), Value::Uint(p.height)),
+                ("usage".to_owned(), Value::Uint(p.usage)),
+                ("rowsBelow".to_owned(), Value::Uint(u64::from(p.rows_below))),
+            ])
+        };
+        assert_eq!(
+            make.args,
+            [
+                Value::Str("DmaBuf".to_owned()),
+                Value::Uint(256),
+                Value::Uint(256),
+                Value::List(planes.iter().map(map).collect()),
+            ]
+        );
+        let shape = |c: &format::Call| (c.selector.clone(), c.receiver, c.args.clone());
+        let rest: Vec<_> = ours[1..].iter().map(shape).collect();
+        assert_eq!(
+            rest,
+            [
+                (SURFACE_PLANE.to_owned(), surface, vec![Value::Uint(0)]),
+                (SURFACE_PLANE.to_owned(), surface, vec![Value::Uint(1)]),
+                (EXPORT_SURFACE.to_owned(), surface, vec![]),
+                (SURFACE_WRITES_DONE.to_owned(), surface, vec![Value::Nil]),
+                ("release".to_owned(), surface, vec![]),
+            ],
+            "{ours:?}"
+        );
+        let textures = [ours[1].result, ours[2].result];
+        assert!(
+            textures[0] != 0 && textures[1] != 0 && textures[0] != textures[1],
+            "each plane a texture of its own: {textures:?}"
+        );
     });
 }
 

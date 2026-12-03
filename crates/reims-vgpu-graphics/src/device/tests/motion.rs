@@ -199,6 +199,170 @@ fn a_guest_that_sees_one_display_hides_its_cursor_there() {
     assert!(link.cursor_hidden_for().is_some());
 }
 
+/// A `HIDDEN_PLACES` saying the guest reports where its hidden cursor goes (`reports`), or not,
+/// carried out: it carries out the answered `GET_DISPLAYS` after it.
+fn hidden_places(rig: &mut Rig, reports: bool) {
+    let command = RgfxHiddenPlaces {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_HIDDEN_PLACES,
+            ..Default::default()
+        },
+        reports: u32::from(reports),
+        reserved_14: 0,
+    };
+    moved(rig, command.as_bytes().to_vec());
+}
+
+/// The next event, as a `POINTER_LOOK`: its display.
+fn look(rig: &mut Rig) -> u32 {
+    let l = RgfxPointerLook::read_from_bytes(&rig.event().expect("a POINTER_LOOK")).unwrap();
+    assert_eq!(
+        (
+            l.header.r#type,
+            l.header.size,
+            l.header.seqno,
+            l.reserved_14
+        ),
+        (RGFX_EVT_POINTER_LOOK, 24, 0, 0)
+    );
+    l.display
+}
+
+/// A guest that reports where its hidden cursor goes (`HIDDEN_PLACES`) has a hide counted as a
+/// game's only once it reports its hidden cursor at a new place (a `MOVE_CURSOR` of the cursor
+/// still hidden): the tablet's moves of a game's hidden cursor move it (lane sharecur, potluck
+/// jobs m3-max-78716 and m3-max-78811). Until then the window's pointer is the tablet's, and each
+/// move of it over the window sends `POINTER_LOOK`, one every 50 ms at most, which has the guest
+/// read where its hidden cursor went; none goes while the cursor shows, nor once it followed.
+/// A show, and the next hide, count afresh
+#[test]
+fn a_hide_whose_cursor_follows_the_tablet_is_a_games() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let link = rig.device.pointer_link();
+    hidden_places(&mut rig, true);
+    link.tablet_moved(0);
+    assert!(
+        rig.quiet_for(20),
+        "no look before the guest moved its cursor"
+    );
+    moved(&mut rig, cursor_of(0, 100, 100, true));
+    link.tablet_moved(0);
+    assert!(rig.quiet_for(20), "no look while it shows");
+    moved(&mut rig, cursor_of(0, 100, 100, false));
+    assert_eq!(
+        link.cursor_hidden_for(),
+        None,
+        "a hide the tablet has not moved"
+    );
+    link.tablet_moved(0);
+    assert_eq!(look(&mut rig), 0);
+    link.tablet_moved(0);
+    assert!(rig.quiet_for(20), "one look every 50 ms at most");
+    moved(&mut rig, cursor_of(0, 100, 100, false));
+    assert_eq!(
+        link.cursor_hidden_for(),
+        None,
+        "reported where the hide left it"
+    );
+    moved(&mut rig, cursor_of(0, 130, 115, false));
+    assert!(
+        link.cursor_hidden_for().is_some(),
+        "reported where the tablet put it: a game's"
+    );
+    std::thread::sleep(Duration::from_millis(60));
+    link.tablet_moved(0);
+    assert!(rig.quiet_for(20), "no look once it followed");
+    moved(&mut rig, cursor_of(0, 140, 120, true));
+    assert_eq!(link.cursor_hidden_for(), None, "shown");
+    moved(&mut rig, cursor_of(0, 140, 120, false));
+    assert_eq!(link.cursor_hidden_for(), None, "a new hide counts afresh");
+    link.tablet_moved(0);
+    assert_eq!(look(&mut rig), 0, "and looks at its first move");
+}
+
+/// A hide whose cursor stays where the hide left it while the tablet moves is a system
+/// recording's: macOS draws the cursor into the recording and leaves the hidden cursor's place
+/// alone (lane sharecur, potluck job m3-max-78811, x86-64 26.7.2). It is never counted a game's,
+/// so the window's pointer stays the tablet's, absolute, and the guest is asked again every 50 ms
+/// while the tablet moves
+#[test]
+fn a_hide_whose_cursor_stays_put_under_the_tablet_is_no_games() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let link = rig.device.pointer_link();
+    hidden_places(&mut rig, true);
+    moved(&mut rig, cursor_of(0, 2922, 1952, true));
+    moved(&mut rig, cursor_of(0, 2922, 1952, false));
+    for _ in 0..3 {
+        link.tablet_moved(0);
+        assert_eq!(look(&mut rig), 0);
+        assert_eq!(link.cursor_hidden_for(), None, "never a game's");
+        std::thread::sleep(Duration::from_millis(60));
+    }
+}
+
+/// A guest that reports no hidden places (a kext built before `HIDDEN_PLACES`, which sends none,
+/// or one that says 0) hides as before: its hide counts from the hide, and it is sent no
+/// `POINTER_LOOK`; a reset forgets a guest's report, until it sends another
+#[test]
+fn a_guest_that_reports_no_hidden_places_hides_as_before() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let link = rig.device.pointer_link();
+    moved(&mut rig, cursor_of(0, 100, 100, true));
+    moved(&mut rig, cursor_of(0, 100, 100, false));
+    assert!(link.cursor_hidden_for().is_some(), "no HIDDEN_PLACES");
+    link.tablet_moved(0);
+    assert!(rig.quiet_for(20), "no look");
+    hidden_places(&mut rig, false);
+    moved(&mut rig, cursor_of(0, 120, 110, true));
+    moved(&mut rig, cursor_of(0, 120, 110, false));
+    assert!(link.cursor_hidden_for().is_some(), "HIDDEN_PLACES of 0");
+    link.tablet_moved(0);
+    assert!(rig.quiet_for(20), "no look");
+    hidden_places(&mut rig, true);
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    (rig.produced, rig.consumed, rig.seqno) = (0, 0, 0);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    moved(&mut rig, cursor_of(0, 130, 115, true));
+    moved(&mut rig, cursor_of(0, 130, 115, false));
+    assert!(
+        link.cursor_hidden_for().is_some(),
+        "the reset forgot the report"
+    );
+    link.tablet_moved(0);
+    assert!(rig.quiet_for(20), "no look");
+}
+
+/// A move of a cursor the guest hid already shows nothing: it is the device's alone (the guest's
+/// report of its hidden cursor), and the display's screen is told of the hide and the show, not
+/// of the moves between
+#[test]
+fn a_hidden_cursors_moves_are_not_the_screens() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    moved(&mut rig, cursor_of(0, 100, 100, true));
+    moved(&mut rig, cursor_of(0, 100, 100, false));
+    moved(&mut rig, cursor_of(0, 130, 115, false));
+    moved(&mut rig, cursor_of(0, 160, 130, false));
+    moved(&mut rig, cursor_of(0, 170, 135, true));
+    let moves: Vec<Told> = rig
+        .told()
+        .into_iter()
+        .filter(|told| matches!(told, Told::Moved(..)))
+        .collect();
+    assert_eq!(
+        moves,
+        [
+            Told::Moved(100, 100, true),
+            Told::Moved(100, 100, false),
+            Told::Moved(170, 135, true),
+        ]
+    );
+}
+
 /// Each `POINTER_MOTION` the window sends reaches the guest that took it as it was sent: motion,
 /// wheel and buttons
 #[test]

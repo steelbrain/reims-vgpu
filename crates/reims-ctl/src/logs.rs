@@ -1,7 +1,13 @@
 //! Bug reports: a zip of a VM's logs, its settings, the exact QEMU command, what the host is
 //! and vulkaninfo's whole report of it, in the downloads folder, for someone to attach to a
-//! report. A running VM's library is asked first for its degradation counts as they are then
-//! ([`ask_counts`]), so its QEMU log in the zip ends with them.
+//! report. A running VM's library is asked first for its degradation counts as they are then,
+//! twice, [`PACING_SPAN`] apart, before anything else of the report runs on the host
+//! ([`ask_pacing`]), so its QEMU log in the zip ends with them, its build, and its pacing line over
+//! those 10 s: what limits a slow app (docs/conventions.md, "The pacing line"). A stopped VM's
+//! state.txt says why it stopped, and whether the counts its log holds are as of the run's end
+//! ([`stopped_state`]): a QEMU killed or crashed wrote none at its end. system.txt's head
+//! names reims-ctl's build, the library's as the VM's QEMU log names it, and the install's, and
+//! says so where they differ ([`builds`]).
 
 use crate::gpu::GpuInfo;
 use crate::host::{Host, Os};
@@ -35,7 +41,8 @@ const ADAPTERS_QUERY: &str = "$ProgressPreference = 'SilentlyContinue'; \
     '{0}  [{1}]  driver {2}' -f $_.Name, $_.PNPDeviceID, $_.DriverVersion }";
 
 /// How long the ask for a running VM's counts waits for QMP's greeting and its answer: QMP takes
-/// one client at a time, so the ask waits while another holds it (reims-ctl's viewer).
+/// one client at a time, so the ask waits while another holds it (reims-ctl's viewer holds it
+/// for one exchange at a time, a frame or a batch of input).
 const COUNTS_WAIT: Duration = Duration::from_secs(3);
 
 /// The QOM path of a VM's display device, which qemu.rs names `gfx`.
@@ -45,13 +52,34 @@ const DISPLAY_PATH: &str = "/machine/peripheral/gfx";
 /// counts into QEMU's log before QMP answers (vendor/qemu hw/display/reims-graphics-pci.c).
 const COUNTS_PROPERTY: &str = "x-write-counts";
 
+/// How far apart the report's two asks for the counts are: the span the library's pacing line
+/// covers, which it writes at the second.
+pub const PACING_SPAN: Duration = Duration::from_secs(10);
+
 pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
     let stamp = runtime::now_stamp("%Y%m%d-%H%M%S");
     let out = crate::paths::downloads_dir().join(format!("reims-ctl-{}-{stamp}.zip", vm.name()));
     let mut zip = Zip::create(&out)?;
     let prefix = format!("reims-ctl-{}-{stamp}", vm.name());
+    // First, before vulkaninfo loads the host's GPU, and so before the logs are read: the
+    // counts, the build and the pacing line of the 10 s between the two asks.
+    let state = match runtime::pid(vm) {
+        Some(p) => format!(
+            "running, pid {p}\n{}\n",
+            ask_pacing(&vm.qmp_socket(), PACING_SPAN)
+        ),
+        None => stopped_state(&runtime::tail(&vm.qemu_log(), usize::MAX)),
+    };
     let vulkaninfo = run_limited(Command::new("vulkaninfo"), VULKANINFO_LIMIT);
-    let system = system_info(host, &runtime::warnings(vm, host), &vulkaninfo.end);
+    let library = read_tail(&vm.qemu_log(), LOG_CAP)
+        .ok()
+        .and_then(|log| library_build(&String::from_utf8_lossy(&log)));
+    let system = system_info(
+        host,
+        &runtime::warnings(vm, host),
+        &vulkaninfo.end,
+        library.as_ref(),
+    );
     zip.add(&format!("{prefix}/system.txt"), system.as_bytes())?;
     zip.add(
         &format!("{prefix}/vulkaninfo.txt"),
@@ -67,11 +95,6 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
                 .as_bytes(),
         )?;
     }
-    // Before the logs are read, so that QEMU's ends with the counts as of the report.
-    let state = match runtime::pid(vm) {
-        Some(p) => format!("running, pid {p}\n{}\n", ask_counts(&vm.qmp_socket())),
-        None => "stopped\n".to_string(),
-    };
     zip.add(&format!("{prefix}/state.txt"), state.as_bytes())?;
     if let Ok(rd) = std::fs::read_dir(vm.logs_dir()) {
         let mut files: Vec<PathBuf> = rd
@@ -93,19 +116,155 @@ pub fn bundle(vm: &Vm, host: Host) -> Result<PathBuf> {
 }
 
 /// Asks the VM on QMP's `socket` to write its library's degradation counts into its QEMU log now
-/// (reims-graphics-pci's [`COUNTS_PROPERTY`]): state.txt's line that says whether it did. A VM
-/// on VMware SVGA has no such property, and QMP says so.
+/// (reims-graphics-pci's [`COUNTS_PROPERTY`]), with its build and, at an ask 2 to 60 s after
+/// another, its pacing line. A VM on VMware SVGA has no such property, and QMP says so.
+fn ask(socket: &Path) -> Result<()> {
+    let mut qmp = crate::qmp::Qmp::connect(socket, COUNTS_WAIT)?;
+    let set = json!({ "path": DISPLAY_PATH, "property": COUNTS_PROPERTY, "value": true });
+    qmp.execute("qom-set", Some(set)).map(drop)
+}
+
+/// [`ask`]s once: state.txt's line that says whether the library wrote its counts.
 fn ask_counts(socket: &Path) -> String {
-    let asked = crate::qmp::Qmp::connect(socket, COUNTS_WAIT).and_then(|mut qmp| {
-        let set = json!({ "path": DISPLAY_PATH, "property": COUNTS_PROPERTY, "value": true });
-        qmp.execute("qom-set", Some(set))
-    });
-    match asked {
-        Ok(_) => "degradation counts: the library wrote them into logs/qemu.log for this report, \
-                  where it had counted any"
+    match ask(socket) {
+        Ok(()) => "degradation counts: the library wrote them into logs/qemu.log for this report, \
+                   where it had counted any"
             .to_string(),
         Err(e) => format!("degradation counts: not written for this report: {e:#}"),
     }
+}
+
+/// [`ask`]s twice, `apart` apart, so the library writes its pacing line over the span between
+/// the two at the second: state.txt's lines that say whether it did. Where the first ask fails,
+/// the second is not made.
+fn ask_pacing(socket: &Path, apart: Duration) -> String {
+    let first = Instant::now();
+    if let Err(e) = ask(socket) {
+        return format!("degradation counts: not written for this report: {e:#}");
+    }
+    std::thread::sleep(apart.saturating_sub(first.elapsed()));
+    let counts = ask_counts(socket);
+    let pacing = if counts.contains("not written") {
+        "pacing: not written for this report".to_string()
+    } else {
+        format!(
+            "pacing: the library wrote its line over the {} s between two asks into \
+             logs/qemu.log, where its build writes one",
+            apart.as_secs()
+        )
+    };
+    format!("{counts}\n{pacing}")
+}
+
+/// state.txt's lines for a VM that is not running, whose QEMU log ends with `log`: why it
+/// stopped ([`runtime::stopped`]), and whether the library's degradation counts in the log are as
+/// of the run's end, which they are where QEMU exited, as the library writes them at the
+/// process's exit; where it was killed, crashed or a fatal error ended it, the log's last are
+/// from earlier in the run, or there are none. Only "stopped" for a run whose end its log does
+/// not tell (an earlier reims-ctl's start).
+fn stopped_state(log: &str) -> String {
+    let Some(s) = runtime::stopped(log) else {
+        return "stopped\n".to_string();
+    };
+    let counted = runtime::last_run_has(log, COUNTS_LINE);
+    let counts = match (s.exited, counted) {
+        (true, _) => {
+            "degradation counts: as of the run's end: the library writes them into logs/qemu.log \
+             as QEMU exits, where it had counted any"
+        }
+        (false, true) => {
+            "degradation counts: not as of the run's end, which wrote none: logs/qemu.log's last \
+             are from earlier in the run"
+        }
+        (false, false) => {
+            "degradation counts: none in logs/qemu.log from this run, whose end wrote none"
+        }
+    };
+    format!("stopped: {}\n{counts}\n", s.why)
+}
+
+/// How the library's line of its degradation counts starts (docs/conventions.md).
+const COUNTS_LINE: &str = "reims-vgpu: degradation counts: ";
+
+/// The library's build as a VM's QEMU log names it ([`library_build`]): the commit it was built
+/// from and the metal2vulkan commit it was built on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LibraryBuild {
+    commit: String,
+    pin: String,
+    /// Whether a report's ask wrote it, rather than the device's start.
+    asked: bool,
+}
+
+/// The library's build as a VM's QEMU log `log` names it last: from the line a report's ask writes
+/// (`reims-vgpu: build <commit> on metal2vulkan <pin>`) or the one its device writes as it starts
+/// (`reims-vgpu <commit> on metal2vulkan <pin>; …`), whichever is later.
+fn library_build(log: &str) -> Option<LibraryBuild> {
+    log.lines().rev().find_map(|line| {
+        let (before, after) = line.split_once(" on metal2vulkan ")?;
+        let (lead, commit) = before.rsplit_once(' ')?;
+        let asked = lead.ends_with("reims-vgpu: build");
+        if !asked && !lead.ends_with("reims-vgpu") {
+            return None;
+        }
+        let pin = after.split([';', ' ']).next()?.trim();
+        (!commit.is_empty() && !pin.is_empty()).then(|| LibraryBuild {
+            commit: commit.to_string(),
+            pin: pin.to_string(),
+            asked,
+        })
+    })
+}
+
+/// The commit a build stamp names (`build_stamp.rs`), without its dirty mark; `None` for
+/// `unknown`.
+fn commit_of(stamp: &str) -> Option<&str> {
+    let commit = stamp.trim();
+    let commit = commit.strip_suffix("-dirty").unwrap_or(commit);
+    (!commit.is_empty() && commit != "unknown").then_some(commit)
+}
+
+/// The head of system.txt's reims-ctl section: reims-ctl's build `ctl` (its stamp, `-dirty`
+/// where its checkout had local changes, `unknown` outside one), the VM's library's `library` as
+/// its QEMU log names it, with the metal2vulkan commit it was built on, and the commit of the
+/// install record, `install`, where there is one. Where the commits of those known differ (a
+/// short commit matching a long one it begins), a first line says so: a reims-ctl or a QEMU from
+/// another build than the install's is itself the answer to many reports.
+fn builds(ctl: &str, library: Option<&LibraryBuild>, install: Option<&str>) -> String {
+    let mut known: Vec<(&str, &str)> = Vec::new();
+    if let Some(c) = commit_of(ctl) {
+        known.push(("reims-ctl", c));
+    }
+    if let Some(c) = library.and_then(|l| commit_of(&l.commit)) {
+        known.push(("the VM's library", c));
+    }
+    if let Some(c) = install.and_then(commit_of) {
+        known.push(("the install record", c));
+    }
+    let same = |a: &str, b: &str| a.starts_with(b) || b.starts_with(a);
+    let differ = known
+        .iter()
+        .any(|(_, a)| known.iter().any(|(_, b)| !same(a, b)));
+    let mut s = String::new();
+    if differ {
+        let names: Vec<String> = known.iter().map(|(n, c)| format!("{n} {c}")).collect();
+        s.push_str(&format!("builds differ: {}\n", names.join(", ")));
+    }
+    s.push_str(&format!("build {ctl}\n"));
+    match library {
+        Some(l) => s.push_str(&format!(
+            "library build {} on metal2vulkan {} ({})\n",
+            l.commit,
+            l.pin,
+            if l.asked {
+                "the running VM's, at this report's ask"
+            } else {
+                "the VM's last start, in logs/qemu.log"
+            }
+        )),
+        None => s.push_str("library build: not in logs/qemu.log\n"),
+    }
+    s
 }
 
 fn read_tail(p: &Path, cap: u64) -> Result<Vec<u8>> {
@@ -363,18 +522,33 @@ fn vulkan_gpus(gpus: &[GpuInfo]) -> String {
 /// What the host is: the parts a report about a guest's graphics needs.
 /// What the host is, and `warnings`, the ones reims-ctl gives the VM as the report is made: what
 /// its user was shown. `vulkaninfo` is how the run of vulkaninfo's whole report ended
-/// ([`vulkan_summary`]).
-fn system_info(host: Host, warnings: &[String], vulkaninfo: &End) -> String {
+/// ([`vulkan_summary`]); `library` the VM's library's build as its QEMU log names it. The head
+/// names the builds and says where they differ ([`builds`]).
+fn system_info(
+    host: Host,
+    warnings: &[String],
+    vulkaninfo: &End,
+    library: Option<&LibraryBuild>,
+) -> String {
+    let install = crate::install::Install::load();
     let mut s = String::new();
     let mut section = |title: &str, body: String| {
         s.push_str(&format!("== {title}\n{body}\n\n"));
     };
     section(
         "reims-ctl",
-        format!("version {}\nhost {host}", env!("CARGO_PKG_VERSION")),
+        format!(
+            "version {}\n{}host {host}",
+            env!("CARGO_PKG_VERSION"),
+            builds(
+                env!("REIMS_CTL_STAMP"),
+                library,
+                install.as_ref().map(|i| i.commit.as_str())
+            )
+        ),
     );
     section("warnings", warnings_list(warnings));
-    if let Some(i) = crate::install::Install::load() {
+    if let Some(i) = install {
         section(
             "install",
             format!(
@@ -620,6 +794,47 @@ mod tests {
         seen
     }
 
+    /// A stopped VM's state.txt says why it stopped, and whether the degradation counts in its
+    /// QEMU log are as of the run's end: they are where QEMU exited, as the library writes them
+    /// at its exit; where QEMU was killed or crashed, the log's last are from earlier in the run,
+    /// or there are none. A run whose end its log does not tell says "stopped" alone.
+    #[test]
+    fn a_stopped_vms_state_says_whether_its_counts_are_as_of_its_end() {
+        let run = |trace: &str, lines: &str| {
+            format!(
+                "reims-ctl 0.1.0 started t at 2026-12-02 11:00:00 -0800\n#!/bin/sh\n\
+                 exec qemu-system-x86_64 \\\n  -name t{trace}\n----\n{lines}"
+            )
+        };
+        let traced = " \\\n  -trace qemu_system_shutdown_request";
+        let counts = "reims-vgpu: degradation counts: rt-refused-x 2\n";
+        let shut = format!("{counts}qemu_system_shutdown_request reason=6\n{counts}");
+        assert_eq!(
+            stopped_state(&run(traced, &shut)),
+            "stopped: its guest shut down\n\
+             degradation counts: as of the run's end: the library writes them into \
+             logs/qemu.log as QEMU exits, where it had counted any\n"
+        );
+        let killed = "stopped: QEMU ended without shutting it down, as it does when killed or when it \
+             crashes\n";
+        assert_eq!(
+            stopped_state(&run(traced, counts)),
+            format!(
+                "{killed}degradation counts: not as of the run's end, which wrote none: \
+                 logs/qemu.log's last are from earlier in the run\n"
+            )
+        );
+        assert_eq!(
+            stopped_state(&run(traced, "")),
+            format!(
+                "{killed}degradation counts: none in logs/qemu.log from this run, whose end \
+                 wrote none\n"
+            )
+        );
+        assert_eq!(stopped_state(&run("", counts)), "stopped\n");
+        assert_eq!(stopped_state(""), "stopped\n");
+    }
+
     /// A running VM is asked to write its library's degradation counts with a qom-set of its
     /// display device's x-write-counts property, and state.txt's line says whether it did: a
     /// refusal, as a VM on VMware SVGA answers, and a socket nothing listens on say why not
@@ -671,6 +886,121 @@ mod tests {
             none.starts_with("degradation counts: not written for this report: connect to "),
             "{none}"
         );
+    }
+
+    /// A running VM is asked twice, the span apart, so its library writes its pacing line over
+    /// the span at the second ask; a VM whose first ask fails is asked no more.
+    #[test]
+    fn a_running_vm_is_asked_twice_for_its_pacing() {
+        let env = crate::testenv::Env::new("report-pacing");
+        let socket = |name: &str| {
+            let runtime = crate::paths::runtime_dir();
+            let short = crate::paths::short_runtime_dir();
+            let name = format!("report-pacing-{name}-{}", std::process::id());
+            let s = crate::vm::qmp_socket_in(&env.root.join(&name), &name, &runtime, &short);
+            std::fs::create_dir_all(s.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&s);
+            s
+        };
+        let (written, refused) = (socket("written"), socket("refused"));
+        let asked = fake_qmp(&written, "{\"return\": {}}");
+        let no = "{\"error\": {\"class\": \"GenericError\", \
+                  \"desc\": \"Property 'vmware-svga.x-write-counts' not found\"}}";
+        let refusals = fake_qmp(&refused, no);
+        let apart = Duration::from_millis(300);
+        let started = Instant::now();
+        let wrote = ask_pacing(&written, apart);
+        assert!(started.elapsed() >= apart);
+        let not = ask_pacing(&refused, apart);
+        for s in [&written, &refused] {
+            let _ = std::fs::remove_file(s);
+        }
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        assert_eq!(refusals.lock().unwrap().len(), 1);
+        assert_eq!(
+            wrote,
+            "degradation counts: the library wrote them into logs/qemu.log for this report, where \
+             it had counted any\npacing: the library wrote its line over the 0 s between two asks \
+             into logs/qemu.log, where its build writes one"
+        );
+        assert_eq!(
+            not,
+            "degradation counts: not written for this report: QMP qom-set: Property \
+             'vmware-svga.x-write-counts' not found"
+        );
+    }
+
+    /// The library's build is the last a QEMU log names: a report's ask's line, or the line its
+    /// device writes as it starts, in the library's log format; none where the log names none.
+    #[test]
+    fn the_library_s_build_is_the_last_the_log_names() {
+        let start = "reims-vgpu WARN reims_vgpu_vulkan::rt_platform::device: reims-vgpu \
+                     3731afd9b1aa-dirty on metal2vulkan 0b0ac58eb0f6; rt's Shared memory: type 2, \
+                     HOST_VISIBLE";
+        let ask = "reims-vgpu: build 41f0bba449cc on metal2vulkan 0b0ac58eb0f6";
+        let started = LibraryBuild {
+            commit: "3731afd9b1aa-dirty".into(),
+            pin: "0b0ac58eb0f6".into(),
+            asked: false,
+        };
+        let at_ask = LibraryBuild {
+            commit: "41f0bba449cc".into(),
+            pin: "0b0ac58eb0f6".into(),
+            asked: true,
+        };
+        assert_eq!(
+            library_build(&format!("qemu\n{start}\nmore\n")),
+            Some(started.clone())
+        );
+        assert_eq!(
+            library_build(&format!("{start}\n{ask}\n")),
+            Some(at_ask.clone())
+        );
+        assert_eq!(library_build(&format!("{ask}\n{start}\n")), Some(started));
+        assert_eq!(
+            library_build("qemu-system-x86_64: on metal2vulkan nothing\n"),
+            None
+        );
+        assert_eq!(library_build(""), None);
+    }
+
+    /// system.txt's head: reims-ctl's stamp, dirty or unknown as built, the library's build, and
+    /// a first line where the commits known differ, a short commit matching a long one it begins.
+    #[test]
+    fn the_head_names_the_builds_and_says_where_they_differ() {
+        let library = |commit: &str| LibraryBuild {
+            commit: commit.into(),
+            pin: "0b0ac58eb0f69ed3b37007fbdf3b135a46f90699".into(),
+            asked: true,
+        };
+        let long = "41f0bba449c1e1f1b2e5d3c4a5b6c7d8e9f00112";
+        // Stamped: one commit, long and short.
+        assert_eq!(
+            builds(long, Some(&library(long)), Some("41f0bba449")),
+            format!(
+                "build {long}\nlibrary build {long} on metal2vulkan \
+                 0b0ac58eb0f69ed3b37007fbdf3b135a46f90699 (the running VM's, at this report's \
+                 ask)\n"
+            )
+        );
+        // Dirty: the same commit, so no line says they differ.
+        let dirty = format!("{long}-dirty");
+        let head = builds(&dirty, Some(&library(&dirty)), Some("41f0bba449"));
+        assert!(head.starts_with(&format!("build {dirty}\n")), "{head}");
+        // Unknown: a build outside a checkout is compared with nothing.
+        let head = builds("unknown", None, Some("3731afd9b1"));
+        assert_eq!(head, "build unknown\nlibrary build: not in logs/qemu.log\n");
+        // Mismatch: the VM's library is another commit's.
+        let head = builds(long, Some(&library("3731afd9b1aa")), Some("41f0bba449"));
+        assert!(
+            head.starts_with(&format!(
+                "builds differ: reims-ctl {long}, the VM's library 3731afd9b1aa, the install \
+                 record 41f0bba449\nbuild {long}\n"
+            )),
+            "{head}"
+        );
+        let head = builds(long, None, Some("3731afd9b1"));
+        assert!(head.starts_with("builds differ: reims-ctl"), "{head}");
     }
 
     /// system.txt's Vulkan GPUs: each GPU's label, IDs and manifest on a line, and below it its

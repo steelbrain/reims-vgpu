@@ -1064,15 +1064,15 @@ impl<P: ApiPlatform> Bench<P> {
                 e.encoding(|| {
                     for s in pass_sent.drain(..) {
                         match s {
-                            Sent::Cmd(cmd) => e.encode(o, cmd).unwrap(),
+                            Sent::Cmd(cmd) => e.encode(o, cmd).unwrap().go_on(),
                             Sent::Draws(draws) => {
-                                e.encode_draws(o, &draws).unwrap();
+                                e.encode_draws(o, &draws).unwrap().go_on();
                                 kept.push(draws);
                             }
                         }
                     }
                 });
-                e.encode(o, RenderCmd::EndEncoding).unwrap();
+                e.encode(o, RenderCmd::EndEncoding).unwrap().go_on();
             }
             let tx = tx.clone();
             cb.add_completed_handler(o, Box::new(move |_| tx.send(()).unwrap()))

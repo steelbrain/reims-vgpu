@@ -392,8 +392,9 @@ fn make_opencore(image: &Path, args: &[&str], progress: &mut dyn FnMut(&str)) ->
     let r = run(&all, progress)?;
     if let Ok(o) = serde_json::from_value::<OpencoreResult>(r) {
         progress(&format!(
-            "OpenCore presents the VM as an {}, serial {}",
-            o.smbios.model, o.smbios.serial
+            "OpenCore presents the VM as {}; its serial is {}",
+            mac_named(&o.smbios.model),
+            o.smbios.serial
         ));
     }
     Ok(())
@@ -408,6 +409,64 @@ pub fn model_for(version: &str) -> Option<&'static str> {
     match (major(version), minor) {
         (10, Some(m)) if m < 15 => Some("iMacPro1,1"),
         _ => None,
+    }
+}
+
+/// The macOS releases the Mac `model` runs, of those an OpenCore image reims-util makes presents
+/// ([`model_for`]): the iMac20,1 runs macOS 10.15.6 to 26, and the iMacPro1,1 10.13 to 15. None
+/// for another model, which reims-ctl knows no releases of.
+pub fn model_runs(model: &str) -> Option<&'static str> {
+    match model {
+        "iMac20,1" => Some("macOS 10.15.6 to 26"),
+        "iMacPro1,1" => Some("macOS 10.13 to 15"),
+        _ => None,
+    }
+}
+
+/// The SMBIOS Memory Error Correction of the Mac `model`'s RAM, of those an OpenCore image
+/// reims-util makes presents ([`model_for`]), which System Information shows as the memory's
+/// "ECC": 3, none, for the iMac20,1, whose DDR4 has no ECC, and 6, multi-bit ECC, for the
+/// iMacPro1,1, whose DDR4 has ECC. None for another model, whose RAM reims-ctl does not know.
+pub fn model_memory_error_correction(model: &str) -> Option<u8> {
+    match model {
+        "iMac20,1" => Some(0x03),
+        "iMacPro1,1" => Some(0x06),
+        _ => None,
+    }
+}
+
+/// The memory slots of the Mac `model`, of those an OpenCore image reims-util makes presents
+/// ([`model_for`]), which System Information lists: the iMac20,1's four SO-DIMM slots (SMBIOS's
+/// Form Factor 13). None for another model, whose slots reims-ctl does not know.
+pub fn model_memory_slots(model: &str) -> Option<MemorySlots> {
+    match model {
+        "iMac20,1" => Some(MemorySlots {
+            count: 4,
+            form_factor: 0x0D,
+        }),
+        _ => None,
+    }
+}
+
+/// A Mac's memory slots ([`model_memory_slots`]): how many there are, and their SMBIOS Form Factor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemorySlots {
+    pub count: u16,
+    pub form_factor: u8,
+}
+
+/// The Mac `model` as reims-ctl names it, where it says which Mac a VM's image presents: with the
+/// macOS releases it runs ([`model_runs`]), which the VM's must be, as a kept image's Mac was
+/// chosen for another macOS.
+pub fn mac_named(model: &str) -> String {
+    let a = if model.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) {
+        "an"
+    } else {
+        "a"
+    };
+    match model_runs(model) {
+        Some(runs) => format!("{a} {model}, which runs {runs}"),
+        None => format!("{a} {model}, whose macOS releases reims-ctl does not know"),
     }
 }
 
@@ -658,6 +717,44 @@ mod tests {
         assert_eq!(model_for("26"), None);
         assert_eq!(model_for("26.6.2"), None);
         assert_eq!(model_for(""), None);
+    }
+
+    /// The iMac20,1's RAM has no ECC and the iMacPro1,1's has; another model's is unknown.
+    #[test]
+    fn a_macs_memory_has_ecc_as_its_ram_does() {
+        assert_eq!(model_memory_error_correction("iMac20,1"), Some(3));
+        assert_eq!(model_memory_error_correction("iMacPro1,1"), Some(6));
+        assert_eq!(model_memory_error_correction("MacPro7,1"), None);
+    }
+
+    /// The iMac20,1 has four SO-DIMM slots; another model's slots are unknown.
+    #[test]
+    fn a_macs_memory_has_the_slots_the_mac_has() {
+        let imac = MemorySlots {
+            count: 4,
+            form_factor: 13,
+        };
+        assert_eq!(model_memory_slots("iMac20,1"), Some(imac));
+        assert_eq!(model_memory_slots("iMacPro1,1"), None);
+        assert_eq!(model_memory_slots("MacPro7,1"), None);
+    }
+
+    /// Each model an image reims-util makes presents is named with the macOS releases it runs,
+    /// those model_for's choice rests on, and another model as one whose releases are unknown.
+    #[test]
+    fn a_mac_is_named_with_the_macos_it_runs() {
+        assert_eq!(
+            mac_named("iMac20,1"),
+            "an iMac20,1, which runs macOS 10.15.6 to 26"
+        );
+        assert_eq!(
+            mac_named("iMacPro1,1"),
+            "an iMacPro1,1, which runs macOS 10.13 to 15"
+        );
+        assert_eq!(
+            mac_named("MacPro7,1"),
+            "a MacPro7,1, whose macOS releases reims-ctl does not know"
+        );
     }
 
     #[test]

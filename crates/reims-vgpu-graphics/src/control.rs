@@ -11,7 +11,7 @@ use zerocopy::{FromBytes, IntoBytes};
 
 use crate::device::{CursorShape, Shared};
 use crate::display::cursor_color::CursorColor;
-use crate::display::{CursorImage, Scanout, straight_rgba};
+use crate::display::{CursorImage, Scanout, offered_modes, straight_rgba};
 use crate::ring::{Message, set_size, sized};
 use crate::wire::*;
 
@@ -32,11 +32,12 @@ pub(crate) fn answer(shared: &Shared, message: &Message) -> Option<Vec<u8>> {
                 && let Some(display) = shared.seen_display(command.display)
             {
                 // The device knows first, so a window the move reaches asks it of a cursor
-                // shown or hidden already.
-                shared.cursor_visible(command.display, command.visible != 0);
-                display
-                    .screen
-                    .cursor_moved(command.x, command.y, command.visible != 0);
+                // shown or hidden already. A move of a cursor hidden already, which shows
+                // nothing, is the device's alone (`Shared::cursor_visible`).
+                let visible = command.visible != 0;
+                if !shared.cursor_visible(command.display, command.x, command.y, visible) {
+                    display.screen.cursor_moved(command.x, command.y, visible);
+                }
                 if command.visible != 0 {
                     shared.cursor_shown_on(command.display, command.x, command.y);
                 }
@@ -56,6 +57,12 @@ pub(crate) fn answer(shared: &Shared, message: &Message) -> Option<Vec<u8>> {
         RGFX_CMD_SCROLL_DEVICES => {
             if let Some(command) = read::<RgfxScrollDevices>(message) {
                 shared.scroll_devices(command.devices);
+            }
+            return None;
+        }
+        RGFX_CMD_HIDDEN_PLACES => {
+            if let Some(command) = read::<RgfxHiddenPlaces>(message) {
+                shared.hidden_places(command.reports != 0);
             }
             return None;
         }
@@ -378,9 +385,11 @@ pub(crate) fn complete(seqno: u64, status: u32) -> Vec<u8> {
 
 /// `GET_DISPLAYS`' answer: each display the guest sees (`Shared::displays_seen`: display 0
 /// alone where it did not take [`RGFX_FEATURE_MULTI_DISPLAY`]), in order of id, connected, with
-/// the mode it offers (`Shared::offered_mode`) as its one mode, which it prefers, and, where the
-/// guest took [`RGFX_FEATURE_DISPLAY_SCALE`], its screen's scale between the display's record and
-/// its mode. The guest is told each display's mode from now on (`device`'s refresh).
+/// the modes it offers ([`offered_modes`]): first the mode `Shared::offered_mode` gives, which it
+/// prefers, then its smaller modes; and, where the guest took [`RGFX_FEATURE_DISPLAY_SCALE`], its
+/// screen's scale between the display's record and its modes. The record's count is the modes
+/// that follow it. The guest is told each display's first mode from now on (`device`'s
+/// refresh), which the smaller modes follow.
 fn displays(shared: &Shared, seqno: u64) -> Vec<u8> {
     let seen = shared.displays_seen();
     let mut bytes = RgfxMsgHeader {
@@ -392,28 +401,35 @@ fn displays(shared: &Shared, seqno: u64) -> Vec<u8> {
     .to_vec();
     bytes.extend_from_slice(&seen.to_le_bytes());
     for (id, display) in (0..seen).zip(shared.displays.iter()) {
-        let mode = shared.offered_mode(display);
-        display.state.lock().told = Some(mode);
+        let modes = offered_modes(display.screen.mode(), shared.display_count());
+        let first = modes[0];
+        display.state.lock().told = Some(first);
+        let mut records = Vec::new();
+        let mut mode_count = 0;
+        for mode in &modes {
+            let record = RgfxModeEntry {
+                width: mode.width,
+                height: mode.height,
+                refresh_mhz: mode.refresh_mhz,
+            };
+            records.extend_from_slice(record.as_bytes());
+            mode_count += 1;
+        }
         let entry = RgfxDisplayEntry {
             id,
             connected: 1,
             preferred_mode: 0,
-            mode_count: 1,
+            mode_count,
         };
         bytes.extend_from_slice(entry.as_bytes());
         if shared.driver_took(RGFX_FEATURE_DISPLAY_SCALE) {
             let scale = RgfxDisplayScale {
-                scale_120ths: mode.scale_120ths,
+                scale_120ths: first.scale_120ths,
                 reserved_4: 0,
             };
             bytes.extend_from_slice(scale.as_bytes());
         }
-        let mode = RgfxModeEntry {
-            width: mode.width,
-            height: mode.height,
-            refresh_mhz: mode.refresh_mhz,
-        };
-        bytes.extend_from_slice(mode.as_bytes());
+        bytes.extend_from_slice(&records);
     }
     bytes.resize(bytes.len().next_multiple_of(8), 0);
     set_size(&mut bytes);

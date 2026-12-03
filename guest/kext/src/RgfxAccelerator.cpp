@@ -135,8 +135,10 @@ struct BundleWatch {
 	RgfxBundlePaths paths;
 	// The check's own: whether it has said the bundle waits for the framebuffer.
 	bool toldFramebuffer;
+	// Under lock: whether the settling connection has told the host what it found (tellBundle).
+	bool toldHost;
 };
-BundleWatch bundle = {nullptr, kBundleWatching, nullptr, false, {}, false};
+BundleWatch bundle = {nullptr, kBundleWatching, nullptr, false, {}, false, false};
 
 // What the lookups find.
 enum BundleFound : UInt32 {
@@ -193,6 +195,37 @@ RgfxGatePass gatePass()
 	if (value)
 		value->release();
 	return pass;
+}
+
+// The number RgfxGate's last install pass published (kRgfxGateInstallResultKey) into `result`;
+// false where it published none.
+bool gateResult(uint32_t *result)
+{
+	IOService *resources = IOService::getResourceService();
+	OSObject *value = resources ? resources->copyProperty(kRgfxGateInstallResultKey) : nullptr;
+	OSNumber *number = OSDynamicCast(OSNumber, value);
+	if (number)
+		*result = number->unsigned32BitValue();
+	if (value)
+		value->release();
+	return number != nullptr;
+}
+
+// The wire version of the marker another version's bundle carries, 1 to kRgfxOtherMarkerMax,
+// `name` the accelerator's MetalPluginName; 0 where it carries none of theirs.
+unsigned otherMarker(const char *name)
+{
+	vfs_context_t context = vfs_context_create(nullptr);
+	if (!context)
+		return 0;
+	unsigned version = 0;
+	for (unsigned v = 1; v <= kRgfxOtherMarkerMax && version == 0; v++) {
+		RgfxBundlePaths paths;
+		if (v != RGFX_VERSION && rgfxBundlePaths(name, v, &paths) && onDisk(paths.marker, context))
+			version = v;
+	}
+	vfs_context_rele(context);
+	return version;
 }
 
 // Which bundle is on disk (above); none before the root file system is mounted.
@@ -297,8 +330,12 @@ bool RgfxAccelerator::watchBundle()
 
 void RgfxAccelerator::settleBundle()
 {
+	// What the host is told (tellBundle): the accelerator's own bundle, unless the last check
+	// below leaves it unregistered.
+	uint32_t told = RGFX_GUEST_BUNDLE_OURS;
+	unsigned version = 0;
+	RgfxGatePass gate = gatePass();
 	if (bundleState() == kBundleWatching) {
-		RgfxGatePass gate = gatePass();
 		for (UInt32 waited = 0; gate == kRgfxGateInstalling && waited < kGatePassWaitMs;
 		     waited += kGatePassLookMs) {
 			IOSleep(kGatePassLookMs);
@@ -311,6 +348,12 @@ void RgfxAccelerator::settleBundle()
 			if (leaveWatching(kBundleRegistering))
 				registerAccelerator(this, " as WindowServer opens the display");
 		} else if (leaveWatching(kBundleSettled)) {
+			told = gate == kRgfxGateInstalling          ? RGFX_GUEST_BUNDLE_GATE_BUSY
+			       : found == kBundleOtherVersion       ? RGFX_GUEST_BUNDLE_OTHER_VERSION
+			                                            : RGFX_GUEST_BUNDLE_ABSENT;
+			OSString *name = OSDynamicCast(OSString, getProperty("MetalPluginName"));
+			if (told == RGFX_GUEST_BUNDLE_OTHER_VERSION && name)
+				version = otherMarker(name->getCStringNoCopy());
 			if (gate == kRgfxGateInstalling)
 				IOLog("RgfxAccelerator: RgfxGate's install pass has not ended as WindowServer "
 				      "opens the display: not registered this boot\n");
@@ -329,6 +372,24 @@ void RgfxAccelerator::settleBundle()
 	for (UInt32 waited = 0; bundleState() == kBundleRegistering && waited < kBundleRegisterWaitMs;
 	     waited++)
 		IOSleep(1);
+	tellBundle(told, version, gate);
+}
+
+void RgfxAccelerator::tellBundle(uint32_t found, unsigned version, unsigned pass)
+{
+	if (!bundle.lock || !registers)
+		return;
+	IOLockLock(bundle.lock);
+	const bool first = !bundle.toldHost;
+	bundle.toldHost = true;
+	IOLockUnlock(bundle.lock);
+	if (!first)
+		return;
+	uint32_t result = 0;
+	const bool published = gateResult(&result);
+	writeRegister(RGFX_REG_GUEST_BUNDLE,
+	              rgfxGuestBundleValue(found, version, static_cast<RgfxGatePass>(pass), published,
+	                                   result));
 }
 
 #if defined(__arm64e__)
@@ -594,7 +655,7 @@ bool RgfxAccelerator::start(IOService *provider)
 	OSSafeReleaseNULL(fb);
 	return true;
 fail:
-	teardown();
+	// What the start mapped goes at the free.
 	return false;
 }
 
@@ -625,14 +686,18 @@ void RgfxAccelerator::stop(IOService *provider)
 		OSSafeReleaseNULL(kept);
 	}
 	super::stop(provider);
-	teardown();
 }
 
-void RgfxAccelerator::teardown()
+// The registers' mapping and the region's descriptor stay until the accelerator is freed, not
+// just stopped: a CPU lock of a surface in any process (the surfaces' control function,
+// RgfxAcceleratorLocks.cpp) and the release worker reach the accelerator with no client of its
+// own, and may write a block's runs through the region (writeRuns) after its stop.
+void RgfxAccelerator::free()
 {
 	OSSafeReleaseNULL(region);
 	OSSafeReleaseNULL(registerMap);
 	registers = nullptr;
+	super::free();
 }
 
 

@@ -302,9 +302,10 @@
 //! A block that asks is answered `RGFX_STATUS_CACHE` with no view made where the platform has no
 //! room for its view's mappings ([`HostVm::view_room`]) once the cached views no block holds went
 //! where they cover it ([`PagesRefusal::NoRoom`]): past that room a view is mapped another way,
-//! and on a device that imports a view's pages only mapped from their files (Intel's ANV), every
-//! buffer over such a view is copied rather than imported, which costs each command buffer a
-//! compare of its bytes. **Measured** 2026-11-08 on homelab-ms01-1 (Iris Xe, ANV), an 8 GiB
+//! and on a device that imports a view's pages only mapped from their files (one whose dma-buf of
+//! a view rt refused, `views_need_files`: NVIDIA's driver, and Intel's ANV before metal2vulkan
+//! d122da6ae3), every buffer over such a view is copied rather than imported, which costs each command
+//! buffer a compare of its bytes. **Measured** 2026-11-08 on homelab-ms01-1 (Iris Xe, ANV), an 8 GiB
 //! x86-64 macOS 26.7.2 guest at 3648 x 2038 with Safari playing two 4K HEVC clips at once, then
 //! three: every view's pages were imported, so the views held all they mapped, about 66,000
 //! mappings by the desktop and 273,000 to 282,000 with the clips, at the host's
@@ -566,19 +567,28 @@ impl<P: Platform> DeviceMemory for ViewMemory<P> {
     /// hold, which outlives the view while the caller keeps it. On Linux its pages are mapped from
     /// their files first, for the device that registers it, which pins a pointer's pages
     /// (`reims_vgpu_vulkan::os::map_for_pointer`): a view one dma-buf holds is mapped through it
-    /// on a GPU whose imports need files.
+    /// on a GPU whose imports need files. They are held so while the caller keeps the answer
+    /// (`reims_vgpu_vulkan::os::hold_mappings`), from before they are mapped so: no fold of the
+    /// views maps them through a dma-buf again, between the mapping and the registration, which a
+    /// `VM_PFNMAP` mapping fails, or under a live registration, which is undone by its pointer.
     fn host_view(&self) -> Result<HostView, SurfaceError> {
         let first = NonNull::new(self.base.as_ptr::<u8>())
             .ok_or_else(|| SurfaceError::Unreachable("a view at no address".to_owned()))?;
+        #[cfg(target_os = "linux")]
+        let held = reims_vgpu_vulkan::os::hold_mappings(first, self.length.to_u64());
         // Past the views' budget the pages stay where they are, and the registration is refused
         // as it is there.
         #[cfg(target_os = "linux")]
         let _ = reims_vgpu_vulkan::os::map_for_pointer(first, self.length.to_u64());
+        #[cfg(target_os = "linux")]
+        let hold: Box<dyn Send + Sync> = Box::new((Arc::clone(&self.held), held));
+        #[cfg(not(target_os = "linux"))]
+        let hold: Box<dyn Send + Sync> = Box::new(Arc::clone(&self.held));
         Ok(HostView {
             first,
             size: self.length,
             offset: 0,
-            hold: Box::new(Arc::clone(&self.held)),
+            hold,
         })
     }
 }
@@ -960,6 +970,29 @@ impl<P: Platform> Unmade<P> {
             Some(import) => Ok(Ok((view, Some(import)))),
             None => Ok(Err(PagesRefusal::NoBuffer)),
         }
+    }
+}
+
+impl<P: Platform> Unmade<P> {
+    /// The view, mapped now, and a Shared buffer over the whole of it on `device`, which holds the
+    /// view and the runtime's import of its pages, made whatever [`Self::make`] would take: for
+    /// the images that lie in place over a surface's pages, its device cache's
+    /// (`surface_cache::shapes`, "In place"). The refusal where either is not made.
+    pub(crate) fn make_import(
+        &self,
+        device: &P::Device,
+    ) -> RaiseResult<Result<P::Buffer, PagesRefusal>> {
+        let view = match map_view(
+            &self.memory,
+            Arc::clone(&self.lease),
+            self.teardown.clone(),
+            &self.key,
+            self.length,
+        ) {
+            Ok(view) => view,
+            Err(why) => return Ok(Err(why)),
+        };
+        Ok(import_over(device, &view, self.held)?.ok_or(PagesRefusal::NoBuffer))
     }
 }
 
@@ -2225,20 +2258,59 @@ impl<P: Platform> SurfaceViews<P> {
     /// memory map names, as runs ([`crate::device_writes::sorted`]): what the host's devices'
     /// writes of them name. A page the map does not hold is left out.
     pub(crate) fn host_runs(&self, runs: &[RgfxPageRun]) -> Vec<Range<u64>> {
+        crate::device_writes::page_runs(&self.host_pages(runs), GUEST_PAGE)
+    }
+
+    /// [`Self::host_runs`]'s pages, one host address each, run by run: each run's pages from its
+    /// first, a page apart, those the map holds. A run is walked only where it meets the map's
+    /// ranges, and the walk ends once it has walked as many pages as the map holds, so runs the
+    /// guest wrote wrong (one past its RAM, or the same RAM named again and again), which a
+    /// `SURFACE_PAGES`'s begin takes before its runs are checked, cost no more than the guest's
+    /// RAM.
+    fn host_pages(&self, runs: &[RgfxPageRun]) -> Vec<u64> {
         let Some((memory, _)) = &self.memory else {
             return Vec::new();
         };
+        let ranges = memory.ranges();
+        let mut left = (ranges.iter()).fold(0u64, |sum, r| {
+            sum.saturating_add(r.physical_length.div_ceil(GUEST_PAGE))
+        });
         let mut pages = Vec::new();
         for r in runs {
-            for at in (r.address..r.address.saturating_add(r.length)).step_by(GUEST_PAGE.to_usize())
-            {
-                let host = memory.virtual_address_for_physical(at, GUEST_PAGE);
-                if !host.is_null() {
-                    pages.push(host.addr().to_u64());
+            let end = r.address.saturating_add(r.length);
+            // The run's first page not walked yet: the ranges are in address order, and a page
+            // two of them hold is walked once.
+            let mut next = r.address;
+            for range in ranges {
+                let from = next.max(range.physical_address);
+                let to = end.min(range.physical_end);
+                if from >= to {
+                    continue;
                 }
+                let skip = (from - r.address).div_ceil(GUEST_PAGE);
+                let Some(mut at) =
+                    (skip.checked_mul(GUEST_PAGE)).and_then(|s| r.address.checked_add(s))
+                else {
+                    continue;
+                };
+                while at < to {
+                    if left == 0 {
+                        return pages;
+                    }
+                    left -= 1;
+                    let host = memory.virtual_address_for_physical(at, GUEST_PAGE);
+                    if !host.is_null() {
+                        pages.push(host.addr().to_u64());
+                    }
+                    let Some(after) = at.checked_add(GUEST_PAGE) else {
+                        break;
+                    };
+                    at = after;
+                }
+                next = next.max(at);
             }
         }
-        crate::device_writes::page_runs(&pages, GUEST_PAGE)
+        pages
     }
 
     /// A view of the guest RAM runs `runs`, `(address, length)` in order, that hold a surface of
@@ -2317,6 +2389,45 @@ impl<P: Platform> SurfaceViews<P> {
             }
         }
         Some(pages)
+    }
+
+    /// The host's mapping of the first `length` bytes `runs` hold, in order, as
+    /// [`Self::host_pages_in_order`] maps every byte of them: each run walked only as far as
+    /// those bytes reach, so a run past them costs nothing. `None` where the host has no mapping
+    /// of the guest's RAM, a byte of those lies outside it, the runs hold fewer, or `length` is
+    /// more than the guest RAM the memory map holds, which only runs that name the same RAM again
+    /// and again can hold.
+    pub(crate) fn host_pages_through(
+        &self,
+        runs: &[RgfxPageRun],
+        length: u64,
+    ) -> Option<Vec<(HostPtr, u64)>> {
+        let (memory, _) = self.memory.as_ref()?;
+        let ram =
+            (memory.ranges().iter()).fold(0u64, |sum, r| sum.saturating_add(r.physical_length));
+        if length > ram {
+            return None;
+        }
+        let mut pages = Vec::new();
+        let mut left = length;
+        for r in runs {
+            if left == 0 {
+                break;
+            }
+            let end = r.address.checked_add(r.length)?;
+            let mut at = r.address;
+            while at < end && left > 0 {
+                let bytes = (GUEST_PAGE - at % GUEST_PAGE).min(end - at).min(left);
+                let host = memory.virtual_address_for_physical(at, bytes);
+                if host.is_null() {
+                    return None;
+                }
+                pages.push((host, bytes));
+                at += bytes;
+                left -= bytes;
+            }
+        }
+        (left == 0).then_some(pages)
     }
 
     /// The block at `offset` went (its `BLOCK_RELEASE`): its view goes once the buffers over it
@@ -4430,6 +4541,31 @@ pub(super) mod tests {
         assert_eq!(Arc::strong_count(&view), 1, "the cache let it go");
     }
 
+    /// A view's host view, which a device that pins a pointer's pages registers (CUDA's
+    /// registration of a guest buffer), holds the view's pages as they are mapped while it lives
+    /// (`reims_vgpu_vulkan::os::hold_mappings`), so no fold of the views maps them through a
+    /// dma-buf under the registration, and lets go of them as it goes
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_view_s_host_view_holds_its_pages_as_mapped_while_it_lives() {
+        let mut r = rig(64);
+        let page = r.page;
+        assert_eq!(r.pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
+        let view = r.view(BLOCK);
+        let memory = view.memory().expect("a view's memory");
+        let host = memory.host_view().expect("the view's host view");
+        let (first, size) = (host.first, host.size.to_u64());
+        assert!(
+            reims_vgpu_vulkan::os::mappings_held(first, size),
+            "the host view holds its pages"
+        );
+        drop(host);
+        assert!(
+            !reims_vgpu_vulkan::os::mappings_held(first, size),
+            "let go of with the host view"
+        );
+    }
+
     /// A device's hold of a view's memory keeps the view's mapping past the view: the view's
     /// identity ends as the view goes, which tells a device to let go of what it made of the
     /// memory (a CUDA registration of its pages), and the mapping is torn down only once the
@@ -6387,5 +6523,84 @@ pub(super) mod tests {
             dec.surface_pages(&device, &m, &runs, 0),
             RGFX_STATUS_REFUSED
         );
+    }
+
+    /// A `VT_MESSAGE`'s bytes (`guest_bytes`) are the first `length` bytes its runs hold, read
+    /// no further: a run after them that the memory map does not hold, here one near 2^63 bytes
+    /// long, is not walked, and the bytes are the first run's. A `length` past the guest's RAM,
+    /// which only runs that name the RAM again and again hold, is refused before anything is read
+    #[test]
+    fn a_vt_message_s_bytes_are_read_no_further_than_its_length() {
+        let r = rig(4);
+        let ram = 4 * r.page;
+        assert!(r.ram.write(RAM, b"message"));
+        let far = [(RAM, ram), (RAM, 1 << 62)];
+        assert_eq!(r.dec.guest_bytes(&far, 7).as_deref(), Some(&b"message"[..]));
+        let again = vec![(RAM, ram); 64];
+        let once = r.dec.guest_bytes(&again, ram).map(|b| b.len());
+        assert_eq!(once, Some(usize::try_from(ram).unwrap()), "the RAM once");
+        assert_eq!(
+            r.dec.guest_bytes(&again, ram + 1),
+            None,
+            "past the guest's RAM"
+        );
+        assert_eq!(
+            r.dec.guest_bytes(&again, 64 * ram),
+            None,
+            "the RAM 64 times"
+        );
+    }
+
+    /// The host's pages of a `SURFACE_PAGES`'s runs (`host_runs`), which its begin takes before
+    /// the runs are checked, cost no more than the guest's RAM: runs that name the RAM again and
+    /// again walk no more pages than the memory map holds, and name the RAM once
+    #[test]
+    fn runs_that_name_the_ram_again_walk_it_once() {
+        let r = rig(4);
+        let ram = 4 * r.page;
+        let host = r.ram.host_addr(RAM).unwrap().addr().to_u64();
+        let again = vec![
+            RgfxPageRun {
+                address: RAM,
+                length: ram,
+            };
+            1024
+        ];
+        let views = r.dec.shared.surface_views.lock();
+        assert_eq!(
+            views.host_pages(&again).len(),
+            usize::try_from(ram / GUEST_PAGE).unwrap()
+        );
+        assert_eq!(
+            views.host_runs(&again),
+            std::slice::from_ref(&(host..host + ram))
+        );
+    }
+
+    /// A run of a `SURFACE_PAGES` near 2^63 bytes long from the RAM's first page is walked only
+    /// over the RAM: its host pages are the RAM's, at once
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test scaffolding: a thread and real time bound the walk
+    fn a_run_past_the_ram_is_walked_only_over_it() {
+        let r = rig(4);
+        let ram = 4 * r.page;
+        let host = r.ram.host_addr(RAM).unwrap().addr().to_u64();
+        let shared = Arc::clone(&r.dec.shared);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .spawn(move || {
+                let far = RgfxPageRun {
+                    address: RAM,
+                    length: 1 << 63,
+                };
+                let _ = tx.send(shared.surface_views.lock().host_runs(&[far]));
+            })
+            .unwrap();
+        let Ok(walked) = rx.recv_timeout(std::time::Duration::from_secs(10)) else {
+            // The walk holds the views' lock: the rig is not dropped, which would wait for it.
+            std::mem::forget(r);
+            panic!("the walk of a run near 2^63 bytes did not end in 10 s");
+        };
+        assert_eq!(walked, std::slice::from_ref(&(host..host + ram)));
     }
 }

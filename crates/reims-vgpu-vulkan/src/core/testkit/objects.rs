@@ -40,6 +40,7 @@ use super::clock::VirtualClock;
 use super::guest_ram::{PAGE_SIZE, RawRegion};
 use super::impls::descriptor::{PassModel, TextureDescriptorModel};
 use super::impls::device::DeviceModel;
+use super::impls::encoders::EncoderModel;
 use super::impls::function_table::FunctionTableModel;
 use super::impls::icb::{IcbCommandModel, IcbModel};
 use super::impls::rate_map::{RateMapDescriptorModel, RateMapModel};
@@ -308,10 +309,36 @@ pub struct TextureModel {
     pub desc: TexDesc,
     /// The texture or buffer it is a view of (retained, as Metal's views retain their parent).
     pub parent: Option<AnyHandle>,
+    /// The texture a retarget made its views views of (`Texture::retarget_views`), where one did:
+    /// a view made of it since is a view of that one, or of the texture a retarget of that one
+    /// names in turn; and it is retargeted no more.
+    pub onto: Option<ObjId>,
     /// Made shareable (`newSharedTexture…`).
     pub shareable: bool,
+    /// Where its memory lies that other resources may share, a texture placed in a heap's or in
+    /// place over a buffer's; `None` for any other texture, a view among them.
+    pub lies: Option<TextureLies>,
     /// Common resource state.
     pub common: ResourceCommon,
+}
+
+/// Where a texture's memory lies that other resources may share ([`TextureModel::lies`]), as
+/// the Vulkan platform's runtime keeps it (its `TextureObject::bound`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureLies {
+    /// Placed in its heap, its `parent`, at `offset` (`newTextureWithDescriptor:offset:`).
+    InHeap {
+        /// The texture's offset in the heap.
+        offset: u64,
+    },
+    /// In place over its buffer, its `parent`, from `offset`, rows `bytes_per_row` apart
+    /// (`newTextureWithDescriptor:offset:bytesPerRow:` and its tiled form).
+    OverBuffer {
+        /// The texture's first byte in the buffer.
+        offset: u64,
+        /// Its rows' pitch.
+        bytes_per_row: u64,
+    },
 }
 
 /// A heap's model.
@@ -319,6 +346,9 @@ pub struct TextureModel {
 pub struct HeapModel {
     /// `size`.
     pub size: u64,
+    /// `type` (`MTLHeapType`): a placement heap (1) places a resource at the offset its make
+    /// names; an automatic one (0) places none there.
+    pub heap_type: i64,
     /// `resourceOptions`.
     pub options: u64,
     /// `gpuAddress`.
@@ -335,6 +365,7 @@ impl std::fmt::Debug for HeapModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HeapModel")
             .field("size", &self.size)
+            .field("heap_type", &self.heap_type)
             .field("options", &self.options)
             .field("gpu_address", &self.gpu_address)
             .field("mem", &self.mem)
@@ -382,6 +413,10 @@ pub struct CommandBufferModel {
     /// skipped, as the rt platform fails its command buffer with `Internal` (1). A completion
     /// with no error of its own ends with this one, its status an error ([`complete_obj`]).
     pub failed: Option<NsErrorText>,
+    /// The encoder it made last: one of its encoders is open while that one lives and has not
+    /// ended, and the Vulkan platform then refuses its next encoder, signal and wait
+    /// (`impls::command`).
+    pub encoder: Option<Weak<FakeObj>>,
 }
 
 impl std::fmt::Debug for CommandBufferModel {
@@ -425,8 +460,13 @@ pub enum Model {
     Heap(HeapModel),
     /// A command buffer.
     CommandBuffer(CommandBufferModel),
-    /// A compute encoder: the command buffer that made it.
-    ComputeEncoder(ObjId),
+    /// A compute encoder: the command buffer that made it, and what its commands' refusals read
+    /// (`impls::encoders`).
+    ComputeEncoder(EncoderModel),
+    /// A render encoder: as a compute encoder's.
+    RenderEncoder(EncoderModel),
+    /// A blit encoder: the command buffer that made it, and whether it ended (`impls::command`).
+    BlitEncoder(EncoderModel),
     /// An `MTLEvent` or `MTLSharedEvent`: its signalled value.
     Event {
         /// The signalled value.
@@ -912,6 +952,19 @@ impl<K: Kind> Fk<K> {
     }
 }
 
+/// The command buffers committed and not settled ([`World::settle`]).
+#[derive(Debug, Default)]
+struct Settles {
+    /// The last commit's number, 0 before the first.
+    last: u64,
+    /// The command buffers committed whose completed handlers have not run, by commit number.
+    unsettled: std::collections::BTreeMap<u64, ObjId>,
+    /// Whether a settle waits for them ([`World::hold_settles`]).
+    holds: bool,
+    /// How many settles were asked for.
+    asked: u64,
+}
+
 /// Resource indices in use, per space.
 #[derive(Debug, Default)]
 struct Indices {
@@ -969,6 +1022,11 @@ pub struct World {
     /// Committed command buffers not yet completed, held strongly: Metal retains a committed
     /// buffer until it completes, whoever else lets it go.
     committed: Mutex<Vec<Arc<FakeObj>>>,
+    /// The command buffers committed and not settled, by commit number, for the devices'
+    /// `GpuDevice::settle` ([`World::settle`]).
+    settles: Mutex<Settles>,
+    /// Woken as one settles.
+    settled: Condvar,
     auto_complete: Mutex<Option<CompleteOn>>,
     library_functions: Mutex<Vec<String>>,
     /// What [`World::on_new`] runs on the next object of a kind, in the order added.
@@ -1144,6 +1202,8 @@ impl World {
             indices: Mutex::new(Indices::default()),
             registry: Mutex::new(Vec::new()),
             committed: Mutex::new(Vec::new()),
+            settles: Mutex::new(Settles::default()),
+            settled: Condvar::new(),
             auto_complete: Mutex::new(None),
             library_functions: Mutex::new(Vec::new()),
             on_new: Mutex::new(Vec::new()),
@@ -1735,10 +1795,112 @@ impl World {
 
     /// Keeps `cb` alive until it completes, as Metal retains a committed command buffer: a
     /// caller that drops its handle after `commit` (the GPU task does) still has it completed.
+    /// Numbered, and unsettled until its completed handlers have run ([`World::settle`]).
     pub(crate) fn note_committed(&self, cb: &Arc<FakeObj>) {
         let mut g = self.committed.lock();
         if !g.iter().any(|o| Arc::ptr_eq(o, cb)) {
             g.push(cb.clone());
+            let mut settles = self.settles.lock();
+            settles.last += 1;
+            let number = settles.last;
+            settles.unsettled.insert(number, cb.id);
+        }
+    }
+
+    /// `cb` ran its completed handlers ([`complete_obj`]): no settle waits for it any more.
+    fn note_settled(&self, cb: ObjId) {
+        let mut settles = self.settles.lock();
+        let before = settles.unsettled.len();
+        settles.unsettled.retain(|_, id| *id != cb);
+        if settles.unsettled.len() != before {
+            self.settled.notify_all();
+        }
+    }
+
+    /// From now on the devices' `GpuDevice::settle` waits, on virtual time, for the command
+    /// buffers committed before it to complete and run their completed handlers, as a test
+    /// completes them ([`World::complete`]), and answers past its bound as the platform does. Until
+    /// then a settle answers at once that it waited for none: the fake's GPU runs nothing a test
+    /// does not complete, so a test that leaves work committed and resets the device has not
+    /// asked for a GPU that runs it.
+    pub fn hold_settles(&self) {
+        self.settles.lock().holds = true;
+    }
+
+    /// How many settles the devices were asked for ([`World::settle`]).
+    pub fn settles_asked(&self) -> u64 {
+        self.settles.lock().asked
+    }
+
+    /// The devices' `GpuDevice::settle`: where the world holds settles ([`World::hold_settles`]),
+    /// waits on virtual time until every command buffer committed before the call has run its
+    /// completed handlers, while they do, each within `bounds.quiet` of the one before or of the
+    /// call, and `bounds.ceiling` at most in all, calling `waiting` once with how many are left
+    /// `bounds.notice` on, as the platform does: how many it waited for and the longest it waited
+    /// with none running them, else how many had not, the oldest, and which bound passed; and
+    /// where it does not hold them, answers none at once.
+    pub fn settle(
+        &self,
+        bounds: crate::core::platform::device::SettleBounds,
+        waiting: &mut dyn FnMut(usize),
+    ) -> Result<crate::core::platform::device::Settled, String> {
+        use crate::core::platform::device::Settled;
+        use crate::core::platform::os::{Clock as _, Deadline};
+        let start = self.clock.now_mono();
+        let ceiling = start.saturating_add(bounds.ceiling);
+        let notice = start.saturating_add(bounds.notice);
+        let mut settles = self.settles.lock();
+        settles.asked += 1;
+        if !settles.holds {
+            return Ok(Settled {
+                waited: 0,
+                quiet: std::time::Duration::ZERO,
+            });
+        }
+        let through = settles.last;
+        let waited = settles.unsettled.range(..=through).count();
+        let (mut last, mut before, mut quiet, mut told) =
+            (start, waited, std::time::Duration::ZERO, false);
+        loop {
+            let now = self.clock.now_mono();
+            let left: Vec<ObjId> = (settles.unsettled.range(..=through))
+                .map(|(_, &id)| id)
+                .collect();
+            if left.len() < before {
+                quiet = quiet.max(now.saturating_duration_since(last));
+                (last, before) = (now, left.len());
+            }
+            let Some(oldest) = left.first() else {
+                return Ok(Settled { waited, quiet });
+            };
+            if !told && now >= notice {
+                told = true;
+                waiting(left.len());
+            }
+            let quiet_end = last.saturating_add(bounds.quiet);
+            if now >= quiet_end || now >= ceiling {
+                let past = match now >= ceiling && quiet_end > ceiling {
+                    true => format!(
+                        "past the most it waits, {:?}, with command buffers settling",
+                        bounds.ceiling
+                    ),
+                    false => format!(
+                        "{:?} with none settling, {:.1} s in all",
+                        bounds.quiet,
+                        now.saturating_duration_since(start).as_secs_f64()
+                    ),
+                };
+                return Err(format!(
+                    "{} command buffers committed before it had not completed and run their \
+                     completed handlers: the oldest, {oldest:?} ({past})",
+                    left.len()
+                ));
+            }
+            let until = match told {
+                true => quiet_end.min(ceiling),
+                false => quiet_end.min(ceiling).min(notice),
+            };
+            let _ = (self.clock).wait_until(&self.settled, &mut settles, Deadline::Mono(until));
         }
     }
 
@@ -1985,6 +2147,7 @@ pub fn complete_obj(
         error,
         gpu_times_ns,
     };
+    let (world, id) = (Arc::clone(&cb.world), cb.id);
     let run = move || {
         super::calllog::as_completion_thread(|| {
             with_read_death(read_dies, || {
@@ -1992,7 +2155,8 @@ pub fn complete_obj(
                     h(info.clone());
                 }
             })
-        })
+        });
+        world.note_settled(id);
     };
     match on {
         CompleteOn::Caller => {

@@ -17,10 +17,10 @@
 //!
 //! Where the library has another way than mappings of its own, it takes it short of the budget,
 //! [`HEADROOM`] below it ([`claim`]): a view a device would need from its files goes through
-//! dma-bufs instead, and a no-copy buffer's or heap's import of such a view's pages is refused at
-//! the runtime's gate, the buffer or heap made over a copy (`super::vm`'s module docs, "Imports
-//! of views"). What has no other way has the headroom to itself: a view through dma-bufs and a
-//! range.
+//! dma-bufs instead, and a no-copy buffer's or heap's import of such a view's pages is made over a
+//! copy, its pages left where they lie (`super::vm`'s module docs, "Imports of views";
+//! `crate::rt_platform`'s `buffer` docs, "A copy at the refusal point"). What has no other way has
+//! the headroom to itself: a view through dma-bufs and a range.
 //!
 //! What would pass the budget first folds the views' runs mapped from their files that no import
 //! a device may pin holds back into dma-bufs (`super::vm::fold_idle`), a mapping per 4 MiB of

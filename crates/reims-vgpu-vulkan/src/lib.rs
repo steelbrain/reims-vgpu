@@ -33,9 +33,11 @@ pub mod gpu;
 #[cfg(target_os = "linux")]
 pub mod host_gpus;
 pub mod os;
+pub mod pacing;
 pub mod recorder;
 pub mod rt_platform;
 pub mod seam;
+pub mod stamp;
 pub mod swapchain;
 
 pub use rt_platform::RtPlatform;

@@ -32,6 +32,7 @@ fn source(length: u64, offset: u64, bytes_per_row: u64, row_bytes: u64, height: 
         bytes_per_row,
         row_bytes,
         height,
+        rows_held: height,
     }
 }
 
@@ -274,6 +275,70 @@ fn the_devices_fills_make_a_copier_and_a_filler_each_session() {
     assert!(fills.filler().is_ok());
 }
 
+/// A command of the fill's pass that the platform refuses, recording nothing (on the rt platform,
+/// metal2vulkan-runtime's refusal, counted under its kind), says why: the frame is declined with
+/// its command buffer never committed, for the frame to be uploaded instead (module doc,
+/// "Refusals"), and the next frame's pass is encoded as any.
+#[test]
+fn a_command_of_the_pass_the_platform_refuses_declines_the_frame() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+    const DISPATCH: &str = "dispatchThreadgroups:threadsPerThreadgroup:";
+    let platform = FakePlatform::new();
+    let device = platform.device();
+    let pipeline = Pipeline::<FakePlatform>::new(&device);
+    let pipeline = pipeline
+        .get()
+        .expect("the fake makes the kernel's pipeline");
+    let buffer = |length| {
+        (device.new_buffer_of_length(OnFault::Return, length, 0))
+            .ok()
+            .flatten()
+            .expect("the fake makes buffers")
+    };
+    let (arguments, input, source_buffer) = (
+        buffer(2 * ARGUMENTS_APART),
+        buffer(1 << 16),
+        buffer(1 << 16),
+    );
+    let nv12 = shape(TargetFormat::Nv12, (64, 32));
+    let sources = [
+        source(1 << 16, 0, 64, 64, 32),
+        source(1 << 16, 64 * 32, 64, 64, 16),
+    ];
+    let fills = plane_fills(sources, (64, 32), nv12, InputLayout::linear(nv12)).expect("the fills");
+    let planes = Planes::<FakePlatform> {
+        pipeline: &pipeline,
+        arguments: &arguments,
+        destinations: [&input, &input],
+        sources: [&source_buffer, &source_buffer],
+    };
+    let queue = device.new_command_queue().expect("the fake makes queues");
+    let cb = || {
+        (queue.command_buffer(OnFault::Return))
+            .expect("no raise")
+            .expect("a command buffer")
+    };
+    platform.script().push(DISPATCH, Step::Nil);
+    let refused = encode_planes::<FakePlatform>(&cb(), &planes, &fills);
+    assert_eq!(
+        refused.as_deref(),
+        Some("a plane's dispatch: refused by the platform")
+    );
+    assert_eq!(
+        platform.call_log().count(DISPATCH),
+        1,
+        "the refused dispatch alone"
+    );
+    assert_eq!(platform.call_log().count("commit"), 0, "nothing submitted");
+
+    assert_eq!(encode_planes::<FakePlatform>(&cb(), &planes, &fills), None);
+    assert_eq!(
+        platform.call_log().count(DISPATCH),
+        3,
+        "the next frame's two dispatches"
+    );
+}
+
 /// `length` bytes, each a pattern of its index that no two nearby bytes share.
 fn pattern(length: usize) -> Vec<u8> {
     (0..length)
@@ -296,6 +361,7 @@ fn on_rt_the_kernel_writes_a_frame_as_the_upload_writes_it() {
         let device = platform.system_default_device().expect("an rt device");
         let pipeline = Pipeline::<RtPlatform> {
             device: device.clone_ref(),
+            kernel: FILL_KERNEL,
             made: OnceLock::new(),
         };
         let pipeline = pipeline.get().expect("the kernel's pipeline");
@@ -426,6 +492,7 @@ fn on_rt_a_row_with_no_margin_keeps_the_bytes_past_it_in_its_last_word() {
         let device = platform.system_default_device().expect("an rt device");
         let pipeline = Pipeline::<RtPlatform> {
             device: device.clone_ref(),
+            kernel: FILL_KERNEL,
             made: OnceLock::new(),
         };
         let pipeline = pipeline.get().expect("the kernel's pipeline");
@@ -537,4 +604,589 @@ fn on_rt_a_row_with_no_margin_keeps_the_bytes_past_it_in_its_last_word() {
             }
         }
     });
+}
+
+/// A Y210 input's layout in iHD's Y tiles as `y_tiled` lays out a two-plane one: the coded row's
+/// 4 bytes a pixel rounded up to 128, the coded rows rounded up to 32, and no chroma plane.
+fn y210_tiled(coded: (u32, u32)) -> InputLayout {
+    let pitch = (u64::from(coded.0) * 4).next_multiple_of(128);
+    let rows = u64::from(coded.1).next_multiple_of(32);
+    InputLayout {
+        tiling: TargetTiling::IntelY,
+        pitch,
+        chroma_at: pitch * rows,
+        length: pitch * rows,
+    }
+}
+
+/// A 330x202 4:2:2 frame into a Y210 input coded 336x208: each plane bound from its first byte
+/// rounded down to 256, as many chroma rows as luma rows, the frame's and the input's pixels a
+/// row, and the input's pitch in words.
+#[test]
+fn a_422_frames_repack_reads_both_planes_into_the_y210_input() {
+    let y210 = shape(TargetFormat::Y210, (336, 208));
+    let sources = [
+        source(1 << 20, 64, 704, 660, 202),
+        source(1 << 20, 64 + 704 * 202 + 64, 704, 660, 202),
+    ];
+    let chroma_at = 64 + 704 * 202 + 64;
+    for (layout, tiling, pitch_words) in [
+        // The linear input's rows on the target's 256-byte alignment: 1344 bytes to 1536.
+        (InputLayout::linear(y210), TILING_LINEAR, 1536 / 4),
+        (y210_tiled((336, 208)), TILING_INTEL_Y, 1408 / 4),
+    ] {
+        let repack = repack_fill(sources, (330, 202), y210, layout).expect("the repack");
+        assert_eq!(
+            repack,
+            Repack {
+                bounds: [0, chroma_at - chroma_at % 256],
+                args: RepackY210 {
+                    luma_first: 64,
+                    luma_pitch: 704,
+                    chroma_first: (chroma_at % 256) as u32,
+                    chroma_pitch: 704,
+                    width: 330,
+                    rows: 202,
+                    coded_width: 336,
+                    coded_rows: 208,
+                    pitch_words,
+                    tiling,
+                },
+            },
+            "{layout:?}"
+        );
+        assert_eq!(repack.args.threadgroups(), MtlSize::new(6, 208, 1));
+        let bytes = repack.args.bytes();
+        assert_eq!(&bytes[16..20], &330u32.to_le_bytes());
+        assert_eq!(&bytes[36..40], &tiling.to_le_bytes());
+    }
+}
+
+/// A 4:2:2 frame the input or its planes cannot hold, or that the kernel cannot read by its
+/// 16-bit samples, is declined: an odd width, an input of a 4:2:0 format, smaller than the frame
+/// or narrower than its pitch says, planes short of the frame's rows or bytes, or on an odd byte.
+#[test]
+fn a_422_frame_the_repack_cannot_take_is_declined() {
+    let y210 = shape(TargetFormat::Y210, (336, 208));
+    let linear = InputLayout::linear(y210);
+    let plane = |offset, pitch, row_bytes, rows| source(1 << 20, offset, pitch, row_bytes, rows);
+    let good = [plane(0, 704, 660, 202), plane(1 << 18, 704, 660, 202)];
+    assert!(repack_fill(good, (330, 202), y210, linear).is_ok());
+    let declined =
+        |sources, size, shape, layout| repack_fill(sources, size, shape, layout).is_err();
+    assert!(declined(good, (329, 202), y210, linear), "an odd width");
+    let p010 = shape(TargetFormat::P010, (336, 208));
+    assert!(
+        declined(good, (330, 202), p010, InputLayout::linear(p010)),
+        "a 4:2:0 input"
+    );
+    assert!(
+        declined(good, (338, 202), y210, linear),
+        "wider than the input"
+    );
+    let short = InputLayout {
+        length: linear.length - 1,
+        ..linear
+    };
+    assert!(
+        declined(good, (330, 202), y210, short),
+        "an input short of its rows"
+    );
+    let narrow = InputLayout {
+        pitch: 1340,
+        ..linear
+    };
+    assert!(
+        declined(good, (330, 202), y210, narrow),
+        "a pitch short of the coded row"
+    );
+    let half_rows = [good[0], plane(1 << 18, 704, 660, 101)];
+    assert!(
+        declined(half_rows, (330, 202), y210, linear),
+        "a 4:2:0 chroma plane"
+    );
+    let odd = [plane(1, 704, 660, 202), good[1]];
+    assert!(
+        declined(odd, (330, 202), y210, linear),
+        "a plane on an odd byte"
+    );
+    let odd_pitch = [good[0], plane(1 << 18, 703, 660, 202)];
+    assert!(
+        declined(odd_pitch, (330, 202), y210, linear),
+        "an odd pitch"
+    );
+    let past = [
+        good[0],
+        source((1 << 18) + 704 * 201 + 659, 1 << 18, 704, 660, 202),
+    ];
+    assert!(
+        declined(past, (330, 202), y210, linear),
+        "a last row past its buffer"
+    );
+}
+
+/// On the host's GPU, the repack writes a 4:2:2 frame into a Y210 input, each word where the
+/// input's layout puts it: each pixel's luma sample and then its pair's Cb or Cr, the margin past
+/// the frame's pixels its last pixel's luma and its last pair, each pixel its own Cb or Cr, and
+/// past its rows the last row; and nothing else of the input. Frames with a margin and with none,
+/// from planes on 256 bytes and off them, into linear inputs and inputs in iHD's Y tiles.
+#[test]
+fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
+    use reims_vgpu_vulkan::RtPlatform;
+
+    const UNTOUCHED: u8 = 0xa5;
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|_| {
+        let device = platform.system_default_device().expect("an rt device");
+        let pipeline = Pipeline::<RtPlatform>::of(&device, REPACK_KERNEL);
+        let pipeline = pipeline.get().expect("the repack's pipeline");
+        let queue = device.new_command_queue().expect("a queue");
+        let shared = |length: u64| {
+            (device.new_buffer_of_length(OnFault::Return, length, 0))
+                .expect("no raise")
+                .expect("a buffer")
+        };
+        let arguments = shared(2 * ARGUMENTS_APART);
+        // (the frame's size, the input's coded size, the luma plane's first byte, the planes'
+        // pitch).
+        let cases = [
+            ((330, 202), (336, 208), 64, 704),
+            ((320, 192), (320, 192), 0, 640),
+            ((330, 202), (352, 224), 2, 662),
+            ((64, 48), (64, 64), 258, 192),
+        ];
+        let laid_out = |coded| {
+            [
+                InputLayout::linear(shape(TargetFormat::Y210, coded)),
+                y210_tiled(coded),
+            ]
+        };
+        let cases = cases
+            .into_iter()
+            .flat_map(|case| laid_out(case.1).map(|l| (case, l)));
+        for (((width, height), coded, first, pitch), layout) in cases {
+            let what =
+                format!("{width}x{height} in {coded:?} from {first} at {pitch}, into {layout:?}");
+            let y210 = shape(TargetFormat::Y210, coded);
+            let row_bytes = u64::from(width) * 2;
+            let chroma_first = first + pitch * u64::from(height) + 6;
+            let length = (chroma_first + pitch * u64::from(height) + 64).next_multiple_of(4);
+            let bytes = pattern(length as usize);
+            let source_buffer = shared(length);
+            // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    source_buffer.contents().as_ptr::<u8>(),
+                    bytes.len(),
+                );
+            }
+            let sources = [
+                source(length, first, pitch, row_bytes, u64::from(height)),
+                source(length, chroma_first, pitch, row_bytes, u64::from(height)),
+            ];
+            let repack = repack_fill(sources, (width, height), y210, layout).expect(&what);
+            let input = shared(layout.length);
+            // SAFETY: the input's host bytes, which no GPU work reaches yet.
+            unsafe {
+                std::ptr::write_bytes(
+                    input.contents().as_ptr::<u8>(),
+                    UNTOUCHED,
+                    layout.length as usize,
+                );
+            }
+            let cb = (queue.command_buffer(OnFault::Return))
+                .expect("no raise")
+                .expect("a command buffer");
+            let planes = Planes::<RtPlatform> {
+                pipeline: &pipeline,
+                arguments: &arguments,
+                destinations: [&input, &input],
+                sources: [&source_buffer, &source_buffer],
+            };
+            assert_eq!(
+                encode_repack::<RtPlatform>(&cb, &planes, &repack),
+                None,
+                "{what}"
+            );
+            cb.commit(OnFault::Return).expect("the commit");
+            cb.wait_until_completed(OnFault::Return).expect("the wait");
+            assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
+            // SAFETY: the input's host bytes, which the GPU wrote and the wait saw done.
+            let written = unsafe {
+                std::slice::from_raw_parts(input.contents().as_ptr::<u8>(), layout.length as usize)
+            };
+            let half = |at: u64| [bytes[at as usize], bytes[at as usize + 1]];
+            let mut want = vec![UNTOUCHED; layout.length as usize];
+            for row in 0..u64::from(coded.1) {
+                let y = row.min(u64::from(height) - 1);
+                for x in 0..u64::from(coded.0) {
+                    let (w, column) = (u64::from(width), x.min(u64::from(width) - 1));
+                    let c = if x < w { x } else { w - 2 + x % 2 };
+                    let luma = half(first + y * pitch + column * 2);
+                    let pair = half(chroma_first + y * pitch + c * 2);
+                    for (i, byte) in luma.into_iter().chain(pair).enumerate() {
+                        let at = layout.tiling.byte_at(layout.pitch, x * 4 + i as u64, row);
+                        want[at as usize] = byte;
+                    }
+                }
+            }
+            if let Some(at) = (0..want.len()).find(|&at| written[at] != want[at]) {
+                panic!(
+                    "{what}: byte {at} is {:#04x}, not {:#04x}",
+                    written[at], want[at]
+                );
+            }
+        }
+    });
+}
+
+/// The repack's pass is one dispatch, its luma and chroma sources bound from their offsets with
+/// the input and its arguments; a refusal of it by the platform declines the frame, nothing
+/// committed, as a plane's does.
+#[test]
+fn the_repacks_pass_binds_both_planes_and_a_refusal_declines_the_frame() {
+    use reims_vgpu_vulkan::core::testkit::Step;
+    const DISPATCH: &str = "dispatchThreadgroups:threadsPerThreadgroup:";
+    let platform = FakePlatform::new();
+    let device = platform.device();
+    let pipeline = Pipeline::<FakePlatform>::of(&device, REPACK_KERNEL);
+    let pipeline = pipeline
+        .get()
+        .expect("the fake makes the repack's pipeline");
+    let buffer = |length| {
+        (device.new_buffer_of_length(OnFault::Return, length, 0))
+            .ok()
+            .flatten()
+            .expect("the fake makes buffers")
+    };
+    let (arguments, input, source_buffer) = (
+        buffer(2 * ARGUMENTS_APART),
+        buffer(1 << 16),
+        buffer(1 << 16),
+    );
+    let y210 = shape(TargetFormat::Y210, (64, 32));
+    let sources = [
+        source(1 << 16, 0, 128, 128, 32),
+        source(1 << 16, 4096, 128, 128, 32),
+    ];
+    let repack =
+        repack_fill(sources, (64, 32), y210, InputLayout::linear(y210)).expect("the repack");
+    assert_eq!(repack.bounds, [0, 4096]);
+    let planes = Planes::<FakePlatform> {
+        pipeline: &pipeline,
+        arguments: &arguments,
+        destinations: [&input, &input],
+        sources: [&source_buffer, &source_buffer],
+    };
+    let queue = device.new_command_queue().expect("the fake makes queues");
+    let cb = || {
+        (queue.command_buffer(OnFault::Return))
+            .expect("no raise")
+            .expect("a command buffer")
+    };
+    platform.script().push(DISPATCH, Step::Nil);
+    assert_eq!(
+        encode_repack::<FakePlatform>(&cb(), &planes, &repack).as_deref(),
+        Some("its dispatch: refused by the platform")
+    );
+    assert_eq!(platform.call_log().count("commit"), 0, "nothing submitted");
+    assert_eq!(encode_repack::<FakePlatform>(&cb(), &planes, &repack), None);
+    assert_eq!(
+        platform.call_log().count(DISPATCH),
+        2,
+        "one dispatch a frame"
+    );
+}
+
+/// On the host's GPU, the texture kernels write a frame from its planes' images, read through
+/// their unsigned views, as the buffer kernels write it from the same rows in a buffer, byte for
+/// byte, every byte of the input: NV12's `R8Unorm` and `RG8Unorm` planes and P010's `R16Unorm`
+/// and `RG16Unorm`, images as wide as the frame and wider, frames with a margin of columns and
+/// rows and with none, into linear inputs and inputs in iHD's Y tiles; and a 4:2:2 frame's
+/// `R16Unorm` and `RG16Unorm` planes repacked into a Y210 input.
+#[test]
+fn on_rt_the_texture_kernels_write_a_frame_as_the_buffer_kernels_write_it() {
+    use reims_vgpu_vulkan::RtPlatform;
+    use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
+    use reims_vgpu_vulkan::core::platform::types::MtlOrigin;
+    use reims_vgpu_vulkan::core::platform::values::TextureDesc;
+
+    const UNTOUCHED: u8 = 0xa5;
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|_| {
+        let device = platform.system_default_device().expect("an rt device");
+        let pipeline = |kernel| {
+            (Pipeline::<RtPlatform>::of(&device, kernel).get()).expect("the kernel's pipeline")
+        };
+        let [fill, fill_texture, repack, repack_texture] = [
+            FILL_KERNEL,
+            FILL_TEXTURE_KERNEL,
+            REPACK_KERNEL,
+            REPACK_TEXTURE_KERNEL,
+        ]
+        .map(pipeline);
+        let queue = device.new_command_queue().expect("a queue");
+        let shared = |length: u64| {
+            (device.new_buffer_of_length(OnFault::Return, length, 0))
+                .expect("no raise")
+                .expect("a buffer")
+        };
+        let arguments = shared(2 * ARGUMENTS_APART);
+        let run = |what: &str, encode: &dyn Fn(&<RtPlatform as Platform>::CommandBuffer)| {
+            let cb = (queue.command_buffer(OnFault::Return))
+                .expect("no raise")
+                .expect("a command buffer");
+            encode(&cb);
+            cb.commit(OnFault::Return).expect("the commit");
+            cb.wait_until_completed(OnFault::Return).expect("the wait");
+            assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{what}");
+        };
+        // An input of `length` bytes, each UNTOUCHED.
+        let input = |length: u64| {
+            let input = shared(length);
+            // SAFETY: the input's host bytes, which no GPU work reaches yet.
+            unsafe {
+                std::ptr::write_bytes(input.contents().as_ptr::<u8>(), UNTOUCHED, length as usize)
+            };
+            input
+        };
+        let bytes_of = |buffer: &<RtPlatform as Platform>::Buffer| {
+            // SAFETY: the buffer's host bytes, which the GPU wrote and the wait saw done.
+            unsafe {
+                std::slice::from_raw_parts(
+                    buffer.contents().as_ptr::<u8>(),
+                    buffer.length() as usize,
+                )
+            }
+            .to_vec()
+        };
+        // An image of `format`, `texels` by `rows`, with `texel` bytes a texel, holding the rows
+        // of `source` from byte `from`, one after another: copied in on the GPU.
+        let image = |source: &<RtPlatform as Platform>::Buffer,
+                     from: u64,
+                     (format, texel): (u64, u64),
+                     (texels, rows): (u64, u64)| {
+            let made = platform.texture_descriptor(&TextureDesc {
+                pixel_format: format,
+                width: texels,
+                height: rows,
+                usage: 0x1 | 0x10,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            });
+            let image = (device.new_texture(OnFault::Return, &made))
+                .expect("no raise")
+                .expect("an image");
+            run("the image's copy", &|cb| {
+                let blit = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+                let copy = BlitCmd::CopyBufferToTexture {
+                    source_buffer: source,
+                    source_offset: from,
+                    source_bytes_per_row: texels * texel,
+                    source_bytes_per_image: texels * texel * rows,
+                    source_size: MtlSize::new(texels, rows, 1),
+                    destination_texture: &image,
+                    destination_slice: 0,
+                    destination_level: 0,
+                    destination_origin: MtlOrigin::default(),
+                };
+                assert!(blit.encode(OnFault::Return, copy).unwrap().recorded());
+                assert!(
+                    blit.encode(OnFault::Return, BlitCmd::EndEncoding)
+                        .unwrap()
+                        .recorded()
+                );
+            });
+            image
+        };
+        // (the input's format, the frame's size, the images' width in samples, the input's
+        // coded size).
+        let cases = [
+            (TargetFormat::Nv12, (330, 202), 330_u32, (336, 208)),
+            (TargetFormat::Nv12, (320, 192), 352, (320, 192)),
+            (TargetFormat::Nv12, (64, 48), 64, (64, 64)),
+            (TargetFormat::P010, (330, 202), 330, (336, 208)),
+            (TargetFormat::P010, (330, 202), 344, (352, 224)),
+            (TargetFormat::Y210, (330, 202), 330, (336, 208)),
+            (TargetFormat::Y210, (320, 192), 336, (320, 192)),
+        ];
+        let laid_out = |format, coded| {
+            let laid = InputLayout::linear(shape(format, coded));
+            match format {
+                TargetFormat::Y210 => [laid, y210_tiled(coded)],
+                _ => [laid, y_tiled(shape(format, coded))],
+            }
+        };
+        let cases = (cases.into_iter())
+            .flat_map(|case| laid_out(case.0, case.3).map(|layout| (case, layout)));
+        for ((format, (width, height), wide, coded), layout) in cases {
+            let what =
+                format!("{format:?} {width}x{height} from images {wide} wide into {layout:?}");
+            let shape = shape(format, coded);
+            let sample = format.bytes_per_sample();
+            let y210 = format == TargetFormat::Y210;
+            let (luma_format, chroma_format) = if sample == 1 { (10, 30) } else { (20, 60) };
+            let chroma_rows = if y210 { height } else { height / 2 };
+            let row = u64::from(wide) * sample;
+            let chroma_first = row * u64::from(height);
+            let length = (chroma_first + row * u64::from(chroma_rows)).next_multiple_of(4);
+            let bytes = pattern(length as usize);
+            let source_buffer = shared(length);
+            // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    source_buffer.contents().as_ptr::<u8>(),
+                    bytes.len(),
+                );
+            }
+            let images = [
+                image(
+                    &source_buffer,
+                    0,
+                    (luma_format, sample),
+                    (u64::from(wide), u64::from(height)),
+                ),
+                image(
+                    &source_buffer,
+                    chroma_first,
+                    (chroma_format, 2 * sample),
+                    (u64::from(wide / 2), u64::from(chroma_rows)),
+                ),
+            ];
+            let sources = [
+                source(length, 0, row, row, u64::from(height)),
+                source(length, chroma_first, row, row, u64::from(chroma_rows)),
+            ];
+            let from_images =
+                (images.each_ref()).map(|i| Source::image::<RtPlatform>(i).expect(&what));
+            // Each image's rows one after another, in whole words.
+            let laid = |rows: u32| Source {
+                length: (row * u64::from(rows)).next_multiple_of(4),
+                ..source(0, 0, row, row, u64::from(rows))
+            };
+            assert_eq!(from_images, [laid(height), laid(chroma_rows)], "{what}");
+            let views = images
+                .each_ref()
+                .map(|i| unsigned_view::<RtPlatform>(i).expect(&what));
+            let views = [&views[0], &views[1]];
+            let (by_buffers, by_images) = (input(layout.length), input(layout.length));
+            if y210 {
+                let laid = repack_fill(sources, (width, height), shape, layout).expect(&what);
+                let from = repack_fill(from_images, (width, height), shape, layout).expect(&what);
+                images_hold::<RtPlatform>(
+                    images.each_ref().map(|i| i),
+                    &Pass::Repack(from),
+                    sample,
+                )
+                .expect(&what);
+                let planes = Planes::<RtPlatform> {
+                    pipeline: &repack,
+                    arguments: &arguments,
+                    destinations: [&by_buffers, &by_buffers],
+                    sources: [&source_buffer, &source_buffer],
+                };
+                run(&what, &|cb| {
+                    assert_eq!(encode_repack::<RtPlatform>(cb, &planes, &laid), None)
+                });
+                let planes = ImagePlanes::<RtPlatform> {
+                    pipeline: &repack_texture,
+                    arguments: &arguments,
+                    destination: &by_images,
+                    images: views,
+                };
+                run(&what, &|cb| {
+                    assert_eq!(encode_image_repack::<RtPlatform>(cb, &planes, &from), None)
+                });
+            } else {
+                let fills = plane_fills(sources, (width, height), shape, layout).expect(&what);
+                let from = plane_fills(from_images, (width, height), shape, layout).expect(&what);
+                images_hold::<RtPlatform>(
+                    images.each_ref().map(|i| i),
+                    &Pass::Planes(from),
+                    sample,
+                )
+                .expect(&what);
+                let planes = Planes::<RtPlatform> {
+                    pipeline: &fill,
+                    arguments: &arguments,
+                    destinations: [&by_buffers, &by_buffers],
+                    sources: [&source_buffer, &source_buffer],
+                };
+                run(&what, &|cb| {
+                    assert_eq!(encode_planes::<RtPlatform>(cb, &planes, &fills), None)
+                });
+                let planes = ImagePlanes::<RtPlatform> {
+                    pipeline: &fill_texture,
+                    arguments: &arguments,
+                    destination: &by_images,
+                    images: views,
+                };
+                let from = from.map(|f| (f.at, FillTexture::of(&f.plane, sample as u32)));
+                run(&what, &|cb| {
+                    assert_eq!(encode_image_planes::<RtPlatform>(cb, &planes, &from), None)
+                });
+            }
+            let (want, written) = (bytes_of(&by_buffers), bytes_of(&by_images));
+            assert!(
+                want.iter().any(|&b| b != UNTOUCHED),
+                "{what}: the buffer kernel wrote"
+            );
+            if let Some(at) = (0..want.len()).find(|&at| written[at] != want[at]) {
+                panic!(
+                    "{what}: byte {at} is {:#04x}, not {:#04x}",
+                    written[at], want[at]
+                );
+            }
+        }
+    });
+}
+
+/// A frame's pass from plane images takes the images whose texels are the bytes the margin
+/// repeats, a sample for luma and a pair for chroma, and declines any other: an 8-bit pair of
+/// planes for a 10-bit input, or a luma image of pairs.
+#[test]
+fn a_frame_whose_images_hold_other_texels_than_its_input_is_declined() {
+    let p = FakePlatform::new();
+    let made = |format| {
+        let d = p.texture_descriptor(&reims_vgpu_vulkan::core::platform::values::TextureDesc {
+            pixel_format: format,
+            width: 64,
+            height: 48,
+            ..Default::default()
+        });
+        p.device()
+            .new_texture(OnFault::Return, &d)
+            .unwrap()
+            .unwrap()
+    };
+    let (r8, rg8, r16, rg16) = (made(10), made(30), made(20), made(60));
+    let nv12 = shape(TargetFormat::Nv12, (64, 48));
+    let p010 = shape(TargetFormat::P010, (64, 48));
+    let fills = |shape: TargetShape, images: [&<FakePlatform as Platform>::Texture; 2]| {
+        let sources = images.map(|i| Source::image::<FakePlatform>(i).unwrap());
+        let fills = plane_fills(sources, (64, 48), shape, InputLayout::linear(shape));
+        fills.map(|fills| {
+            images_hold::<FakePlatform>(
+                images,
+                &Pass::Planes(fills),
+                shape.format.bytes_per_sample(),
+            )
+        })
+    };
+    assert_eq!(fills(nv12, [&r8, &rg8]), Ok(Ok(())));
+    assert_eq!(fills(p010, [&r16, &rg16]), Ok(Ok(())));
+    assert!(
+        matches!(fills(p010, [&r8, &rg8]), Err(_) | Ok(Err(_))),
+        "8-bit planes for P010"
+    );
+    assert!(
+        matches!(fills(nv12, [&rg8, &rg8]), Err(_) | Ok(Err(_))),
+        "a luma image of pairs"
+    );
+    assert!(
+        matches!(fills(nv12, [&r16, &rg16]), Err(_) | Ok(Err(_))),
+        "16-bit planes for NV12"
+    );
 }

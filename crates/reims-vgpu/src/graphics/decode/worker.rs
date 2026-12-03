@@ -25,15 +25,28 @@
 //! busy, for the threads running, and its job runs where it is handed over only where none runs.
 //! What a release of the platform's may hand over ([`Worker::drop_from_release`]) never does:
 //! where no thread runs to take it, the process ends at the refused spawn, as core's threads do.
+//! A worker made with a bound ([`Worker::bounded`]) holds at most that many jobs waiting, every
+//! key's: a hand-over that finds that many waits, on its own thread, until one is taken, and is
+//! counted (logged at debug).
 //! - The surface worker's (`reims-vgpu.graphics-surfaces-<i>`) key is a block's offset: a
 //!   `SURFACE_PAGES` and a `BUFFER_OVER_PAGES` handed over (a pages block's first, or one behind
 //!   its block's or its context's still being made) are their block's, as are a released block's
 //!   views; an over-view buffer's drop at its destroy is its block's, or its id's where it has
-//!   none. A view's mapping, let go of there wherever the view's last hold goes, is under a key of
-//!   its own (`surface_pages::TEARDOWN`), and so is a `Managed` buffer's CPU copy's buffer, which
-//!   the platform's release of its import of the bytes, which drops no handle of the platform's,
-//!   hands over (`managed`). The cached views the views' cache's age lets go of are under one
-//!   more of their own (`surface_pages::AGED`).
+//!   none. A pages block's view made after its `SURFACE_PAGES`' answer goes on to the views
+//!   worker, and a job of the block's that finds one of its block's there runs behind it there
+//!   ([`Worker::behind`]). A view's mapping, let go of there wherever the view's last hold goes,
+//!   is under a key of its own (`surface_pages::TEARDOWN`), and so is a `Managed` buffer's CPU
+//!   copy's buffer, which the platform's release of its import of the bytes, which drops no
+//!   handle of the platform's, hands over (`managed`). The cached views the views' cache's age
+//!   lets go of are under one more of their own (`surface_pages::AGED`).
+//! - The views worker's (`reims-vgpu.graphics-views-<i>`) key is a block's offset: a pages
+//!   block's view made after its `SURFACE_PAGES`' answer (`IMPORT_ADDRESSES_LATER`), which holds
+//!   the block's settle until it is made, and behind it the block's later jobs from the surface
+//!   worker, a `BUFFER_OVER_PAGES` or the block's next `SURFACE_PAGES`, which then makes its view
+//!   itself. A view's mapping and import took up to 351 ms on an RTX 3090's boot (12-02), and on
+//!   the surface worker's threads other blocks' `SURFACE_PAGES` waited for a thread behind them,
+//!   their answers up to 133 ms. Its bound is the decoder's `VIEWS_WAITING`: a surface worker's
+//!   thread that finds that many waits for room.
 //! - The let-go worker's (`reims-vgpu.graphics-let-go-<i>`) key is a block's offset: a block's
 //!   device cache is let go of there, at its release or once the block is named again without
 //!   one, in its block's order. Those drops are off the surface worker's threads: a session's
@@ -58,14 +71,18 @@
 //! over before it and are done when it runs: a `BUFFER_OVER_PAGES` waits for its block's
 //! `SURFACE_PAGES` ([`Unsettled::wait`]), and a `SURFACE_PAGES` waits for nothing
 //! ([`Worker::submit_waitless`]). So jobs waiting for a thread never wait for each other, and the
-//! cap cannot deadlock. A debug build checks it where a wait would block.
+//! cap cannot deadlock. A debug build checks it where a wait would block. A surface worker's job
+//! that hands a job to the views worker may wait there for room; the views worker's jobs wait
+//! for no job of the surface worker's and hand none to the views worker (a `SURFACE_PAGES` run
+//! there makes its view itself), so that wait ends.
 //!
 //! What the keys keep of a single thread's order:
 //! - A doorbell's thread asks as before ([`Unsettled::try_any`]): the unsettled keys and their
 //!   counts are those of a single thread.
 //! - A pages block's jobs go in ring order: its `SURFACE_PAGES` and its `BUFFER_OVER_PAGES` share
 //!   its key, so the buffer is made after the views, and a later `SURFACE_PAGES` of the block waits
-//!   for its buffers before it is handed over.
+//!   for its buffers before it is handed over. A job of the block's that finds one of its block's
+//!   on the views worker runs behind it there, so the order holds across the two workers.
 //! - A message of another context that names a shared block waits for the block on its own ring-0
 //!   lane or queue ring, never on a worker's thread.
 //! - Each job still takes the reset gate and checks its begin's count of resets, or its poster's
@@ -84,7 +101,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use reims_vgpu_graphics::keep::{KEEP, Keep};
 use reims_vgpu_vulkan::core::platform::os::MonoTime;
 use reims_vgpu_vulkan::core::raise::death::{DeathId, DeathKind, fatal_with_detail};
-use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
+use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
 
 /// The most threads a [`Worker`] runs.
 pub(crate) const POOL_THREADS: usize = 4;
@@ -119,6 +136,13 @@ impl Drop for Turn {
     }
 }
 
+/// Runs `job` in a turn of `key` that waits for nothing (the module doc, "No job waits for
+/// another key's"), as a debug build checks: a job of `key`'s, on whichever worker runs it.
+pub(crate) fn waitless<R>(key: u64, job: impl FnOnce() -> R) -> R {
+    let _turn = Turn::enter(key, false);
+    job()
+}
+
 /// The library's threads named `<name>-<i>`, at most [`POOL_THREADS`] of them, that run the jobs
 /// handed over under each key one at a time, in the order handed over, inside a library entry (the
 /// module doc, "Keys"). Its drop ends the threads once the jobs handed over are done, without
@@ -135,6 +159,13 @@ struct Shared {
     state: Mutex<State>,
     /// The keys whose job found every thread busy.
     cap_hits: AtomicU64,
+    /// The most jobs that wait at once, where the worker has a bound ([`Worker::bounded`]): a
+    /// hand-over that finds that many waits for room.
+    most_waiting: Option<usize>,
+    /// Signalled as a waiting job is taken, where the worker has a bound.
+    room: Condvar,
+    /// The hand-overs that waited for room.
+    room_waits: AtomicU64,
     /// A thread could not be started (logged once).
     refused: AtomicBool,
     /// Signalled as a key's last job ends ([`Worker::flush`]).
@@ -152,6 +183,8 @@ struct Shared {
 struct State {
     /// Each key with a job waiting or running.
     keys: HashMap<u64, Jobs>,
+    /// How many jobs wait, every key's.
+    waiting: usize,
     /// The keys with a job waiting and none running, in the order they take their turns.
     ready: VecDeque<u64>,
     /// Which of the threads' names are taken, a thread's for its life.
@@ -190,6 +223,7 @@ impl State {
         let jobs = self.keys.get_mut(&key)?;
         let job = jobs.waiting.pop_front()?;
         jobs.running = true;
+        self.waiting -= 1;
         Some(job)
     }
 
@@ -214,14 +248,28 @@ impl Worker {
         Worker::with_keep(name, Keep::new(KEEP))
     }
 
+    /// [`Self::new`], at most `most` of whose jobs wait at once: a hand-over that finds that many
+    /// waits, on the thread that hands it over, until one is taken (the module doc, "Keys").
+    pub(crate) fn bounded(name: &'static str, most: usize) -> Self {
+        Worker::made(name, Keep::new(KEEP), Some(most))
+    }
+
     /// [`Self::new`], whose threads end once they have waited `keep` with nothing to do.
     fn with_keep(name: &'static str, keep: Keep) -> Self {
+        Worker::made(name, keep, None)
+    }
+
+    /// A worker of `name`, its threads' `keep`, and its bound on the jobs waiting.
+    fn made(name: &'static str, keep: Keep, most_waiting: Option<usize>) -> Self {
         Worker {
             shared: Arc::new(Shared {
                 name,
                 keep,
                 state: Mutex::new(State::default()),
                 cap_hits: AtomicU64::new(0),
+                most_waiting,
+                room: Condvar::new(),
+                room_waits: AtomicU64::new(0),
                 refused: AtomicBool::new(false),
                 done: Condvar::new(),
                 #[cfg(test)]
@@ -240,8 +288,28 @@ impl Worker {
     /// [`Self::submit`]; `here` is whether the job may run where it is handed over, where the OS
     /// refuses a thread and none runs. Where it may not, the process ends there.
     fn hand_over(&self, key: u64, job: Job, here: bool) {
+        self.hand_over_in(self.shared.state.lock(), key, job, here);
+    }
+
+    /// Runs `job` behind the jobs of `key` this worker holds, waiting or running, handed over
+    /// as [`Self::submit`] does; where it holds none, here, at once. Its argument says which:
+    /// true where it runs on the worker. The check and the hand-over are one step, so a job of
+    /// the key that ends meanwhile is still before it.
+    pub(crate) fn behind(&self, key: u64, job: impl FnOnce(bool) + Send + 'static) {
+        let state = self.shared.state.lock();
+        if !state.keys.contains_key(&key) {
+            drop(state);
+            job(false);
+            return;
+        }
+        self.hand_over_in(state, key, Box::new(move || job(true)), true);
+    }
+
+    /// [`Self::hand_over`], under the lock of the worker's state, `state`, which it lets go of.
+    fn hand_over_in(&self, state: MutexGuard<'_, State>, key: u64, job: Job, here: bool) {
         let shared = &self.shared;
-        let mut state = shared.state.lock();
+        let mut state = self.room(state, key);
+        state.waiting += 1;
         let jobs = state.keys.entry(key).or_default();
         jobs.waiting.push_back(job);
         if jobs.running || jobs.waiting.len() > 1 {
@@ -315,6 +383,7 @@ impl Worker {
         state.ready.remove(at);
         let mut job = state.take(key);
         drop(state);
+        shared.taken();
         while let Some(next) = job {
             {
                 let _turn = Turn::enter(key, true);
@@ -329,19 +398,38 @@ impl Worker {
             if job.is_none() {
                 shared.done.notify_all();
             }
+            drop(state);
+            shared.taken();
         }
+    }
+
+    /// `state`, once a job may be handed over: at once, but on a worker with a bound
+    /// ([`Self::bounded`]) that many jobs wait, once one is taken. A wait is counted, and logged
+    /// at debug.
+    fn room<'a>(&self, mut state: MutexGuard<'a, State>, key: u64) -> MutexGuard<'a, State> {
+        let shared = &self.shared;
+        let Some(most) = shared.most_waiting else {
+            return state;
+        };
+        if state.waiting < most {
+            return state;
+        }
+        let waits = shared.room_waits.fetch_add(1, Ordering::Relaxed) + 1;
+        log::debug!(
+            target: "reims_vgpu::graphics",
+            "{}: a job of key {key:#x} waits for room, {most} jobs waiting ({waits} such waits)",
+            shared.name
+        );
+        while state.waiting >= most {
+            shared.room.wait(&mut state);
+        }
+        state
     }
 
     /// [`Self::submit`], for a job that waits for nothing (the module doc, "No job waits for
     /// another key's"), as a debug build checks.
     pub(crate) fn submit_waitless(&self, key: u64, job: Job) {
-        self.submit(
-            key,
-            Box::new(move || {
-                let _turn = Turn::enter(key, false);
-                job();
-            }),
-        );
+        self.submit(key, Box::new(move || waitless(key, job)));
     }
 
     /// Lets `value` go on a thread, under `key`, in a refusal scope, as object `id`'s release
@@ -362,6 +450,12 @@ impl Worker {
     #[cfg(test)]
     pub(crate) fn cap_hits(&self) -> u64 {
         self.shared.cap_hits.load(Ordering::Relaxed)
+    }
+
+    /// The hand-overs that waited for room (tests only).
+    #[cfg(test)]
+    pub(crate) fn room_waits(&self) -> u64 {
+        self.shared.room_waits.load(Ordering::Relaxed)
     }
 
     /// How many threads wait for a job, and how many were made and ended (tests only).
@@ -429,6 +523,13 @@ impl Drop for Worker {
 }
 
 impl Shared {
+    /// A waiting job was taken: one hand-over waiting for room ([`Worker::room`]) may go on.
+    fn taken(&self) {
+        if self.most_waiting.is_some() {
+            self.room.notify_one();
+        }
+    }
+
     /// Starts the worker's thread `index`, whose name the caller took ([`State::named`]). Err
     /// where the OS refuses it, or, in the tests, where they refuse it (`Worker::refuse_threads`).
     fn start(self: &Arc<Self>, index: usize) -> std::io::Result<()> {
@@ -439,7 +540,10 @@ impl Shared {
         let shared = Arc::clone(self);
         std::thread::Builder::new()
             .name(format!("{}-{index}", self.name))
-            .spawn(move || work(&shared, index))
+            .spawn(move || {
+                reims_vgpu_vulkan::pacing::name_this_thread();
+                work(&shared, index)
+            })
             .map(drop)
     }
 }
@@ -455,6 +559,7 @@ fn work(shared: &Shared, index: usize) {
                 continue;
             };
             drop(state);
+            shared.taken();
             #[cfg(test)]
             shared.gate.pass();
             {
@@ -882,6 +987,93 @@ mod tests {
                 .iter()
                 .all(|n| n.starts_with("reims-vgpu.test-worker-"))
         );
+    }
+
+    /// A worker with a bound holds that many jobs waiting at most: a hand-over that finds them
+    /// waits, on its own thread, until one is taken, and is counted; the key's jobs keep their
+    /// order
+    #[test]
+    fn a_bounded_worker_s_hand_over_waits_for_room() {
+        let worker = Arc::new(Worker::bounded("reims-vgpu.test-worker", 2));
+        let (started, begun) = mpsc::channel();
+        let (first, go) = blocking(&started, 1);
+        worker.submit(1, first);
+        assert_eq!(begun.recv_timeout(Duration::from_secs(5)), Ok(1));
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let push = |i: u32| -> Job {
+            let ran = Arc::clone(&ran);
+            Box::new(move || ran.lock().push(i))
+        };
+        worker.submit(1, push(0));
+        worker.submit(1, push(1));
+        assert_eq!(worker.room_waits(), 0, "room for two");
+        let (handed, over) = mpsc::channel();
+        let third = {
+            let (worker, job) = (Arc::clone(&worker), push(2));
+            std::thread::Builder::new()
+                .name("reims-vgpu.test-hand-over".into())
+                .spawn(move || {
+                    worker.submit(1, job);
+                    let _ = handed.send(());
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            over.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "two jobs wait: no room"
+        );
+        until("the hand-over's wait was not counted", || {
+            worker.room_waits() == 1
+        });
+        drop(go);
+        assert_eq!(
+            over.recv_timeout(Duration::from_secs(5)),
+            Ok(()),
+            "room once a job is taken"
+        );
+        third.join().unwrap();
+        worker.flush();
+        assert_eq!(*ran.lock(), [0, 1, 2]);
+    }
+
+    /// A job handed over behind a key's jobs runs on the worker after them where the worker holds
+    /// one of the key's, waiting or running, and at once on the caller's thread where it holds
+    /// none
+    #[test]
+    fn a_job_behind_a_key_runs_after_its_jobs_or_here_where_it_has_none() {
+        let worker = Worker::new("reims-vgpu.test-worker");
+        let (started, begun) = mpsc::channel();
+        let (first, go) = blocking(&started, 1);
+        worker.submit(1, first);
+        assert_eq!(begun.recv_timeout(Duration::from_secs(5)), Ok(1));
+        let (seen, ran) = mpsc::channel();
+        let caller = std::thread::current().id();
+        let tell = |n: u64| {
+            let seen = seen.clone();
+            move |on_worker: bool| {
+                let here = std::thread::current().id() == caller;
+                let _ = seen.send((n, on_worker, here));
+            }
+        };
+        worker.behind(1, tell(1));
+        worker.behind(2, tell(2));
+        assert_eq!(
+            ran.try_recv(),
+            Ok((2, false, true)),
+            "key 2 has none: here, at once"
+        );
+        assert_eq!(
+            ran.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "key 1's waits behind its job"
+        );
+        drop(go);
+        assert_eq!(
+            ran.recv_timeout(Duration::from_secs(5)),
+            Ok((1, true, false))
+        );
+        worker.flush();
     }
 
     /// Waits for `done` as the graphics tests wait ([`crate::graphics::tests::eventually`]),

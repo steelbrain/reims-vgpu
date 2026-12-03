@@ -6,7 +6,9 @@
 //! on Windows on the adapter libva-win32 opens first, elsewhere on the render node
 //! `RVG_VAAPI_NODE` names (`/dev/dri/renderD128` where it is unset). The stream is the Annex B
 //! file `RVG_VA_H264` names, or else 4K noise the driver's own encoder makes; vaon12 on the UHD
-//! Graphics 630 has no H.264 encoder, so there `RVG_VA_H264` names a stream.
+//! Graphics 630 has no H.264 encoder, so there `RVG_VA_H264` names a stream. Where it names none
+//! and the driver lists no H.264 encoder, one that decodes alone, each test says so on stderr and
+//! passes ([`Stream::new`]).
 //!
 //! The churn test makes short decoders one after another beside a long one, as a guest's short
 //! sessions come and go beside a long playback, compares their pictures with the long one's,
@@ -36,7 +38,7 @@ use std::sync::mpsc;
 use crate::codec::encode::{EncoderSettings, InputFrame, Plane, Profile};
 
 use super::display::Display;
-use super::encoder::VideoEncoder;
+use super::encoder::{VideoEncoder, encoder_support};
 use super::h264::H264Decoder;
 
 /// The size the encoder's stream is made at.
@@ -72,31 +74,45 @@ pub(super) struct Stream {
 }
 
 impl Stream {
-    /// `RVG_VA_H264`'s access units, or [`FRAMES`] pictures of noise by the driver's encoder.
-    pub(super) fn new(display: &Display) -> Stream {
+    /// `RVG_VA_H264`'s access units, or [`FRAMES`] pictures of noise by the driver's encoder;
+    /// `None`, said on stderr, where `RVG_VA_H264` is unset and the driver lists no encode
+    /// entrypoint for an H.264 profile (`encoder_support`, from `vaQueryConfigEntrypoints`): the
+    /// test that asked does not apply to the driver, and passes.
+    pub(super) fn new(display: &Display) -> Option<Stream> {
         if let Some(path) = std::env::var_os("RVG_VA_H264") {
             let file = std::fs::read(&path).expect("RVG_VA_H264: an Annex B file");
             let samples = crate::codec::h264::nal::access_units(&file)
                 .into_iter()
                 .map(<[u8]>::to_vec)
                 .collect();
-            return Stream {
+            return Some(Stream {
                 avcc: None,
                 samples,
-            };
+            });
         }
-        let mut encoder = [
+        let listed = encoder_support(display);
+        let profiles = [
             Profile::H264High,
             Profile::H264Main,
             Profile::H264ConstrainedBaseline,
         ]
         .into_iter()
-        .find_map(|profile| {
-            let mut settings = EncoderSettings::new(profile, SIZE.0, SIZE.1);
-            settings.allow_frame_reordering = false;
-            VideoEncoder::new(display, settings).ok()
-        })
-        .expect("an H.264 encoder, or RVG_VA_H264");
+        .filter(|profile| listed.iter().any(|s| s.profile == *profile))
+        .collect::<Vec<_>>();
+        if profiles.is_empty() {
+            eprintln!(
+                "not run: RVG_VA_H264 names no stream, and the driver lists no encode entrypoint \
+                 for H.264"
+            );
+            return None;
+        }
+        let mut encoder = (profiles.into_iter())
+            .find_map(|profile| {
+                let mut settings = EncoderSettings::new(profile, SIZE.0, SIZE.1);
+                settings.allow_frame_reordering = false;
+                VideoEncoder::new(display, settings).ok()
+            })
+            .expect("an encoder of an H.264 profile the driver lists");
         let mut samples = Vec::new();
         for n in 0..FRAMES {
             let bytes = noise(n);
@@ -127,10 +143,10 @@ impl Stream {
                 .into_iter()
                 .map(|c| c.expect("a sample").data),
         );
-        Stream {
+        Some(Stream {
             avcc: Some(encoder.configuration().to_vec()),
             samples,
-        }
+        })
     }
 
     /// Its samples, sample `at`'s first NAL unit's `forbidden_zero_bit` set, so that the
@@ -205,7 +221,9 @@ fn rounds(display: &Display, stream: &Stream) -> usize {
 #[ignore = "needs a VA-API driver that decodes H.264 at 4K, on its GPU: run on a VA-API host"]
 fn a_decoder_let_go_while_another_decodes_leaves_it_whole() {
     let display = display();
-    let stream = Stream::new(&display);
+    let Some(stream) = Stream::new(&display) else {
+        return;
+    };
     let pictures = stream.samples.len();
     assert!(pictures > 1, "a stream of {pictures} pictures");
     let read = AtomicUsize::new(0);
@@ -233,7 +251,9 @@ const AT_ONCE: [usize; 4] = [2, 4, 2, 4];
 #[ignore = "needs a VA-API driver that decodes H.264 at 4K, on its GPU: run on a VA-API host"]
 fn decoders_let_go_beside_others_at_full_pace_leave_them_whole() {
     let display = display();
-    let stream = Stream::new(&display);
+    let Some(stream) = Stream::new(&display) else {
+        return;
+    };
     let pictures = stream.samples.len();
     assert!(pictures > 1, "a stream of {pictures} pictures");
     for at_once in AT_ONCE {
@@ -394,7 +414,9 @@ const HELD_CONTEXT_LOCAL: u64 = 34_905_201;
 #[ignore = "needs a VA-API driver that decodes H.264 at 4K, on its GPU: run on a VA-API host"]
 fn a_context_taken_back_starts_the_next_stream_with_none_of_the_last_ones_references() {
     let display = display();
-    let stream = Stream::new(&display);
+    let Some(stream) = Stream::new(&display) else {
+        return;
+    };
     let first = &stream.samples[..SHORT_SAMPLES.min(stream.samples.len())];
     let mut living = stream.decoder(&display);
     let reference = pictures(&mut living, first);
@@ -439,7 +461,9 @@ impl Drop for Ends<'_> {
 #[ignore = "needs a VA-API driver that decodes H.264 at 4K, on its GPU: run on a VA-API host"]
 fn short_decoders_let_go_beside_a_long_one_decode_alike_and_hold_no_more() {
     let display = display();
-    let stream = Stream::new(&display);
+    let Some(stream) = Stream::new(&display) else {
+        return;
+    };
     let short = &stream.samples[..SHORT_SAMPLES.min(stream.samples.len())];
     let ended = AtomicBool::new(false);
     let (decoding, first) = mpsc::channel();
@@ -530,7 +554,9 @@ fn short_decoders_let_go_beside_a_long_one_decode_alike_and_hold_no_more() {
 #[ignore = "needs a VA-API driver that decodes H.264 at 4K, on its GPU: run on a VA-API host"]
 fn two_decoders_at_once_on_one_display_decode_what_one_alone_does() {
     let display = display();
-    let stream = Stream::new(&display);
+    let Some(stream) = Stream::new(&display) else {
+        return;
+    };
     let samples = &stream.samples[..SHORT_SAMPLES.min(stream.samples.len())];
     let reference = pictures(&mut stream.decoder(&display), samples);
     assert!(
@@ -593,7 +619,9 @@ fn a_display_let_go_after_its_decodes_leaves_no_reference_on_the_adapters_device
         "the adapter's Direct3D 12 device, made alone, has no reference but ours"
     );
     let display = display();
-    let stream = Stream::new(&display);
+    let Some(stream) = Stream::new(&display) else {
+        return;
+    };
     let mut decoder = stream.decoder(&display);
     let mut frames = Vec::new();
     for (id, sample) in (0u64..).zip(stream.samples.iter().take(LET_GO_PICTURES)) {

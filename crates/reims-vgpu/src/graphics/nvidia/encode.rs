@@ -431,8 +431,8 @@ impl<P: Platform> Fills<P> {
     /// The packets of frame `index` of `size`, encoded by `encoder` from `planes`, luma and
     /// chroma, where they lie, copied by the GPU into memory NVENC reads (module doc); `None`
     /// where the copy or NVENC's read of it was declined, nothing encoded, which is said once a
-    /// session. `Err` where the copy failed once on the GPU, or NVENC did not take the frame it
-    /// read.
+    /// session. `Err` where the copy failed once on the GPU, where the platform refused a command
+    /// of it (the frame fails, nothing handed to NVENC), or NVENC did not take the frame it read.
     fn encode_filled(
         &mut self,
         encoder: &mut NvencEncoder,
@@ -472,6 +472,15 @@ impl<P: Platform> Fills<P> {
                         }
                     }
                     Ok(Filled::Declined(why)) => format!("the GPU's copy: {why}"),
+                    // Nothing was submitted, and NVENC is handed nothing: the frame fails, and
+                    // the session's next frames are copied as before.
+                    Ok(Filled::Refused(why)) => {
+                        return Err(format!(
+                            "the platform refused the GPU's copy of the frame into NVENC's \
+                             input: {why}"
+                        )
+                        .into());
+                    }
                     // The GPU may write the input still: the session's frames are uploaded from
                     // here on.
                     Err(error) => {

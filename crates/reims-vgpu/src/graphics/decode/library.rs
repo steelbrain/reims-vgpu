@@ -471,7 +471,10 @@ pub(crate) fn make_library<P: Platform>(
         Some(guest) if bytes.len() >= KEY_BESIDE_MIN => std::thread::scope(|scope| {
             let hashing = std::thread::Builder::new()
                 .name("reims-vgpu.graphics-key".into())
-                .spawn_scoped(scope, move || library_key(guest, bytes));
+                .spawn_scoped(scope, move || {
+                    reims_vgpu_vulkan::pacing::name_this_thread();
+                    library_key(guest, bytes)
+                });
             let made = device.new_library(bytes);
             let key = match hashing {
                 // The hash panics nowhere; a panic there unwinds here, as it would inline.
@@ -702,6 +705,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// block, and the library's whole bytes are handed back once the chunks reach its length. A
     /// span in no block of the sender's is a bad reference; a chunk out of order or past the
     /// length is malformed and drops what came before.
+    ///
+    /// The bytes kept are what came: nothing bounds the length a chunk states before the chunks
+    /// come, so none is reserved for it, and each chunk grows them to at most twice what came,
+    /// never past the stated length.
     fn take_library_chunk(
         &self,
         m: &RgfxLibraryFromRegion,
@@ -726,7 +733,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let mut bytes = if m.chunk_offset == 0 {
             chunks.remove(&m.obj_id);
-            Vec::with_capacity(usize::try_from(m.total_length).unwrap_or(0).min(1 << 30))
+            Vec::new()
         } else {
             match chunks.remove(&m.obj_id) {
                 Some(b) => b,
@@ -739,6 +746,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .is_none_or(|end| end > m.total_length)
         {
             return Err(DecodeError::Malformed);
+        }
+        // At most twice what came, and never past the stated length, which the check above
+        // holds the chunk within.
+        let came = bytes.len() + chunk.len();
+        if came > bytes.capacity() {
+            let stated = usize::try_from(m.total_length).unwrap_or(usize::MAX);
+            let grown = came.max(bytes.len().saturating_mul(2)).min(stated);
+            bytes.reserve_exact(grown - bytes.len());
         }
         bytes.extend_from_slice(&chunk);
         if (bytes.len() as u64) < m.total_length {
@@ -1006,5 +1021,72 @@ pub(crate) mod tests {
         assert_eq!(cache.len(), 2);
         assert!(cache.take(&b, 40).is_some());
         assert!(cache.take(&a, 40).is_some());
+    }
+
+    /// The bytes kept of a library's chunks are what came, not the length the chunks state,
+    /// which nothing bounds before they come: a first chunk of 64 bytes of a library said to be
+    /// 2^40 bytes long keeps 64 bytes, and each later chunk grows them to at most twice what came,
+    /// and never past the stated length. The chunks of one whose bytes all come are handed back
+    /// unchanged
+    #[test]
+    fn a_library_s_chunks_keep_no_more_than_came() {
+        use reims_vgpu_graphics::region::Region;
+        use reims_vgpu_graphics::wire::{
+            RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RgfxLibraryFromRegion,
+        };
+        use reims_vgpu_vulkan::core::testkit::FakePlatform;
+
+        let blocks = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+        let size = blocks + 0x10_0000 + RGFX_CURSOR_SPAN;
+        let region = Arc::new(Region::new(size as usize).unwrap());
+        let dec = GraphicsDecoder::<FakePlatform>::new(
+            Arc::new(FakePlatform::new()),
+            Arc::clone(&region),
+        );
+        let (staging, ack) = (blocks + 0x4000, blocks + 0x100);
+        let air: Vec<u8> = (0..100u32).map(|i| (i * 7) as u8).collect();
+        assert!(region.write(staging, &air));
+        let chunk = |obj_id: u64, at: u64, len: u64, total: u64| RgfxLibraryFromRegion {
+            obj_id,
+            region_offset: staging + at,
+            byte_length: len,
+            total_length: total,
+            chunk_offset: at,
+            ack_offset: ack,
+            ack_value: 1,
+            ..RgfxLibraryFromRegion::default()
+        };
+        let kept = |obj_id: u64| {
+            let libraries = dec.shared.libraries.lock();
+            libraries
+                .chunks
+                .get(&obj_id)
+                .map(|b| (b.len(), b.capacity()))
+        };
+
+        // A length past any library's.
+        let total = 1 << 40;
+        assert_eq!(dec.take_library_chunk(&chunk(30, 0, 64, total)), Ok(None));
+        let (len, capacity) = kept(30).unwrap();
+        assert_eq!(len, 64);
+        assert!(capacity <= 2 * len, "{capacity} kept for 64 bytes");
+        assert_eq!(dec.take_library_chunk(&chunk(30, 64, 32, total)), Ok(None));
+        let (len, capacity) = kept(30).unwrap();
+        assert_eq!(len, 96);
+        assert!(capacity <= 2 * len, "{capacity} kept for 96 bytes");
+
+        // The whole of a library: never past its length.
+        assert_eq!(dec.take_library_chunk(&chunk(31, 0, 64, 100)), Ok(None));
+        let whole = dec
+            .take_library_chunk(&chunk(31, 64, 36, 100))
+            .unwrap()
+            .unwrap();
+        assert_eq!(whole, air);
+        assert!(
+            whole.capacity() <= 100,
+            "{} kept for 100 bytes",
+            whole.capacity()
+        );
+        assert_eq!(kept(31), None);
     }
 }
