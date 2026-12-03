@@ -41,9 +41,9 @@ use reims_vgpu_graphics::ops::{
     RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_BEGIN_VIDEO,
     RGFX_OP_ENCODER_END, RGFX_OP_GUEST_TIMES, RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED,
     RGFX_OP_SURFACE_ORDER, RGFX_OP_SURFACE_USE, RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT,
-    RGFX_PASS_FLAG_RT_SIZE, RGFX_PASS_FLAG_VISIBILITY_RESULT, RgfxCommandBuffer, RgfxOpHeader,
-    RgfxOpVideoPass, RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassVisibility,
-    RgfxUploadWritten,
+    RGFX_PASS_FLAG_RT_SIZE, RGFX_PASS_FLAG_VISIBILITY_RESULT, RgfxCommandBuffer, RgfxOpEvent,
+    RgfxOpHeader, RgfxOpVideoPass, RgfxRenderPassColorAttachment, RgfxRenderPassDesc,
+    RgfxRenderPassVisibility, RgfxUploadWritten,
 };
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
@@ -3784,11 +3784,14 @@ type Run = (Vec<&'static str>, Vec<String>, Vec<(&'static str, u64)>);
 /// offered to the answer first, its ring refusing one record in four as a busy or full ring does,
 /// the platform sees the same calls in the same order (so the same commits, in the same order),
 /// each message gets the same outcome, and the decoder posts the same records in the same order,
-/// each buffer's `CB_SUBMITTED` once.
+/// each buffer's `CB_SUBMITTED` once. One buffer in eight first waits for event 6 or shared event
+/// 7, and none of those is answered: the answer takes only a buffer that waits for no event.
 #[test]
 fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
     let (seed, cases) = run("answers", 256);
     let mut answered = 0;
+    // Buffers that wait for an event, offered to the answer.
+    let mut waiting = 0;
     // Answered buffers whose `CB_SUBMITTED`, and whose `CB_SCHEDULED`, the ring refused.
     let mut refused = [0u64; 2];
     for case in cases.clone() {
@@ -3808,6 +3811,27 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
                 }
                 let cb_obj_id = OBJECTS + 1 + i;
                 let mut ops = op_stream(&mut rng);
+                let waits = rng.one_in(8);
+                if waits {
+                    let event_obj_id = 6 + rng.below(2);
+                    let value = rng.below(4);
+                    let mut wait = RgfxOpHeader {
+                        tag: RGFX_OP_WAIT_EVENT,
+                        flags: 0,
+                        len: (size_of::<RgfxOpHeader>() + size_of::<RgfxOpEvent>()) as u32,
+                    }
+                    .as_bytes()
+                    .to_vec();
+                    wait.extend_from_slice(
+                        RgfxOpEvent {
+                            event_obj_id,
+                            value,
+                        }
+                        .as_bytes(),
+                    );
+                    wait.extend(ops);
+                    ops = wait;
+                }
                 if rng.one_in(2) {
                     ops.extend(op(&mut rng, RGFX_OP_SUBMITTED, &[]));
                 }
@@ -3846,6 +3870,12 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
                     if let (true, Some(record)) = (yes, refusal.get()) {
                         refused[record] += 1;
                     }
+                    waiting += u64::from(waits);
+                    assert!(
+                        !(yes && waits),
+                        "case {case} (RGFX_FUZZ_SEED's mix {case_seed:#x}): a buffer that waits \
+                         for an event was answered at the doorbell"
+                    );
                 }
                 let begun = refusing(|| dec.begin_taken(&device, &m, Some(queue), false));
                 let outcome = match begun {
@@ -3879,7 +3909,7 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
     }
     println!(
         "answers: {answered} buffers answered, the ring refusing the CB_SUBMITTED of {} and the \
-         CB_SCHEDULED of {}",
+         CB_SCHEDULED of {}; {waiting} that wait for an event offered, none answered",
         refused[0], refused[1]
     );
     if cases.end - cases.start > 100 {
@@ -3892,6 +3922,11 @@ fn an_answer_at_the_doorbell_keeps_the_order_of_a_take() {
             refused.iter().all(|&n| n > 0),
             "no answered buffer of {} cases had its CB_SUBMITTED, or its CB_SCHEDULED, refused: \
              {refused:?}",
+            cases.end
+        );
+        assert!(
+            waiting > 0,
+            "no buffer that waits for an event of {} cases was offered to the answer",
             cases.end
         );
     }
