@@ -13,7 +13,9 @@ What each card lists comes from the drivers' own answers:
   m3-max-77188.
 - The UHD 630 on Windows: its list in devices.md, "Which hardware".
 - The M3 Max on a Mac host: the sessions that require the hardware decoder VideoToolbox makes,
-  of the streams the arm would list (`hardware_offers`, potluck job m3-max-79934).
+  of the streams the arm would list (`hardware_offers`, potluck job m3-max-79934), and the
+  sessions that require the hardware encoder it makes, of the profiles its encoders list
+  (`encoder_offers`, m3-max-85262).
 
 What the device offers comes from the code:
 - Each arm's caps: `caps_of` and `guest_encoders` in `graphics/vaapi.rs`, `vp9_caps`,
@@ -21,7 +23,8 @@ What the device offers comes from the code:
   `graphics/videotoolbox.rs`.
 - The x86-64 kext's keys: `guest/kext/src/RgfxVideoCodecs.hpp`.
 - The paravirtual decoders and their `dsta` refusals: `graphics.rs` and `graphics/vt.rs`, and
-  on a Mac host `decoder_list` and `declines` in `graphics/videotoolbox.rs`.
+  on a Mac host `decoder_list` and `declines` in `graphics/videotoolbox.rs`; its paravirtual
+  encoders, `guest_encoders` there.
 
 The key, for each cell:
 - **offered**: the guest decodes or encodes the format on the host's GPU.
@@ -72,16 +75,16 @@ in software.
 | format | dir | 780M, XTX (radeonsi) | Iris Xe (iHD) | RTX 3090 (NVDEC, NVENC) | UHD 630, Windows (vaon12) | M3 Max, Mac host (VideoToolbox) |
 |---|---|---|---|---|---|---|
 | H.264 Constrained Baseline, Main, High, 4:2:0 8-bit | decode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | offered (no run on file) | offered (80121; card test 80028) |
-| H.264 Constrained Baseline, Main, High | encode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | N1 | N2 |
+| H.264 Constrained Baseline, Main, High | encode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | N1 | offered (85341, 85616) |
 | H.264 High 10, 4:2:2 | decode | none listed | none listed | none listed | none listed | High 10 offered (card test 80028); 4:2:2 not listed by the arm |
 | HEVC Main, Main 10, Main Still Picture | decode | offered (780M: 77412; XTX: 77361) | offered (77302, 77386) | offered (77315, 77410) | offered (no run on file) | Main, Main 10 offered (80121; card test 80028); Main Still Picture not listed by the arm |
-| HEVC Main, Main 10 | encode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | N1 | N2 |
+| HEVC Main, Main 10 | encode | offered (780M: 38882, 38778) | offered (no run on file) | offered (no run on file) | N1 | offered (85341, 85616) |
 | HEVC range extensions, 4:2:0 at 8 and 10 bits | decode | none listed | offered (79059, 79060) | offered (listed, not run) | none listed | not listed by the arm |
 | HEVC Main 12 (4:2:0, 12 bits) | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | not listed by the arm |
 | HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | none listed | none listed | Main 4:2:2 10 offered (card test 80028); 8 and 12 bits not listed by the arm |
 | HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | not listed by the arm |
-| HEVC Main 4:2:2 10 | encode | none listed | offered (78959, 79699, 79800), one GPU repack a frame (below) | none listed | none listed | N2 |
-| HEVC 4:4:4, 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | N2 |
+| HEVC Main 4:2:2 10 | encode | none listed | offered (78959, 79699, 79800), one GPU repack a frame (below) | none listed | none listed | offered (no run on file) |
+| HEVC 4:4:4, 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | none listed |
 | VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
 | VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | offered (no run on file) | N2 |
 | VP9 profile 2 at 12 bits | decode | none listed | offered (77567, 77606) | offered (card test 78301) | none listed | N2 |
@@ -178,10 +181,11 @@ hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 
   through. On the lab's Windows GPU there is also nothing to encode with: the UHD 630's `vaon12`
   lists no encoder entrypoint ([devices.md](devices.md), "Which hardware"; potluck job
   m3-max-78560). Its decoders, and so the Windows column's cells, are the same paragraph's.
-- **N2. Mac hosts, beyond H.264 and HEVC decode.** A Mac host's arm, VideoToolbox's, decodes
-  H.264 and HEVC for arm64 guests ([devices.md](devices.md), "Which hardware"); its encoders,
-  and VP9 and AV1 decode, which the M3's VideoToolbox also has, are not built yet: encode is the
-  arm's second lane, after decode. No x86-64 guest runs on a Mac host, so the x86-64 table's
+- **N2. Mac hosts, beyond H.264 and HEVC.** A Mac host's arm, VideoToolbox's, decodes and
+  encodes H.264 and HEVC for arm64 guests ([devices.md](devices.md), "Which hardware"); VP9 and
+  AV1 decode, which the M3's VideoToolbox also has, are not built yet. An encode cell's runs are
+  an arm64 guest's encodes that required the hardware encoder, at 1080p, each decoded back in the
+  guest and on the host. No x86-64 guest runs on a Mac host, so the x86-64 table's
   column has no route at all. A stream "not listed by the arm" is one the arm does not probe the
   host for (`CANDIDATES` in `reims_vgpu_video::videotoolbox`'s probe), and the guest decodes it
   in software.
