@@ -358,11 +358,20 @@ object of two planes, `DRM_FORMAT_MOD_LINEAR`), as the import check
 imports its memory. The import is kept by the mapping's identity until the
 mapping goes (at most 96 at once, `MOST_IMPORTS`, the one used longest ago
 dropped first), and runs on its frame size's video-processing context, made
-on no surface with the size's first import and destroyed with its last: every
-import of a size shares it, as a driver's first run on a new context costs a
-few milliseconds (5.3 ms at the median on the Radeon 780M, Mesa 26.2.6,
+on no surface with the size's first import and kept past its last while the
+size is among the four imported last (`KEPT_CONTEXTS`), at most four at once
+beside those imports hold: a size imported past them pushes out the one
+imported longest ago, and the rest go with the arm's imports, at its teardown,
+with no time bound, as the decoder cache's idle epoch is Windows' alone, where
+no import is made. Four kept contexts, each run once, freed none of the
+process's GPU memory as they went by radeonsi's fdinfo (Radeon 780M, Mesa
+26.2.6), and 7,244 KiB of i915's `drm-total-system0`, 28 KiB of it resident,
+by iHD's (Iris Xe, intel-media-driver 26.3.5), both 2026-12-03. Every import
+of a size shares it, as a driver's first run on a new context costs a few
+milliseconds (5.3 ms at the median on the Radeon 780M, Mesa 26.2.6,
 2026-11-19, against 94 us on a shared one), and a guest's decoder makes new
-buffers for each stream. One import's runs are issued on it at a time.
+buffers for each stream, as its previews make a short session of one size
+after another. One import's runs are issued on it at a time.
 Each frame is then one run a strip, from the decode surface's rows into
 the strip, BT.709 on both sides as the staged run's, a wait for the runs'
 writes ("The driver's lock", below), and their syncs. The runs are issued

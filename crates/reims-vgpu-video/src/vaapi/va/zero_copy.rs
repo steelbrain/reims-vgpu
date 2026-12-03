@@ -23,14 +23,34 @@
 //! as the buffer's first does. The import is kept by the mapping's identity
 //! in core's [`DeviceImports`] until the mapping goes, and runs on the one
 //! video-processing context of its frame's size ([`Contexts`]), which every
-//! import of the size shares: made with the size's first import, and
-//! destroyed with its last. A driver's first run on a context costs it a few
-//! milliseconds its later runs do not, and a guest's decoder makes a new pool
-//! of buffers for each stream: measured on the Radeon 780M (radeonsi, Mesa
-//! 26.2.6, 2026-11-19, the start of three streams in Safari), a new import's
-//! first run was issued in 5.3 ms at the median on a context of its own, 43
-//! of them, against 94 us on its size's shared one; later runs took 81 and
-//! 88 us.
+//! import of the size shares: made with the size's first import, and kept past
+//! its last by the imports' table. The table keeps the contexts of the
+//! [`KEPT_CONTEXTS`] sizes imported last, 4, at most that many at once beside
+//! those imports hold: a size imported again moves to the back, and a size
+//! imported past them pushes out the one imported longest ago, destroyed where
+//! no import holds it. The table goes with the backend's imports, which the
+//! VA-API arm holds, so as the arm is torn down. No time bounds it: the
+//! decoder cache's idle epoch, which keeps decoders' contexts, is Windows'
+//! alone, where no import is made (below). Four kept contexts, each run once,
+//! freed none of the process's GPU memory as they went by radeonsi's fdinfo
+//! (**measured** on the Radeon 780M, Mesa 26.2.6, 2026-12-03, m3-max-83634),
+//! and 7,244 KiB of i915's `drm-total-system0`, 28 KiB of it resident, by
+//! iHD's: about 1.8 MiB a context (**measured** on the Iris Xe of a Core i9
+//! 13900H, intel-media-driver 26.3.5, 2026-12-03, m3-max-83635). A driver's
+//! first run on a context costs it a few milliseconds its later
+//! runs do not, and a guest's decoder makes a new pool of buffers for each
+//! stream: measured on the Radeon 780M (radeonsi, Mesa 26.2.6, 2026-11-19, the
+//! start of three streams in Safari), a new import's first run was issued in
+//! 5.3 ms at the median on a context of its own, 43 of them, against 94 us on
+//! its size's shared one; later runs took 81 and 88 us. A guest's previews
+//! make one short session after another, each with buffers of its own, whose
+//! imports go with it: with each size's context destroyed with its last
+//! import, the one picture of each session of a 400x258 HEVC movie's
+//! thumbnail ran on a new context, its run's `vaEndPicture` taking 4.83 to
+//! 6.14 ms of the 5.54 to 6.83 ms from the frame's take to its signal, 12
+//! sessions 80 ms to 5.3 s apart (**measured** on the Radeon 780M, Mesa
+//! 26.2.6, 2026-12-03, m3-max-83333). On Windows, which lends no dma-buf, no
+//! import is made, and so no context.
 //! Each frame is then one run a strip, from the decode surface's rows into
 //! it, and their syncs: the staged copy back's run, into the guest's pages
 //! instead of ours. The runs are issued right behind the frame's decode,
@@ -81,6 +101,7 @@
 //! fails to issue is declined only once the runs into the strips before it
 //! are done, or fails with them past the deadline.
 
+use std::collections::VecDeque;
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::sync::{Arc, Weak};
@@ -116,40 +137,73 @@ pub(crate) struct GuestImports {
     contexts: Contexts,
 }
 
+/// The most frame sizes whose video-processing contexts the table keeps past
+/// their last import (module docs): the sizes imported last, the one imported
+/// longest ago pushed out past them.
+const KEPT_CONTEXTS: usize = 4;
+
 /// The video-processing contexts a backend's imports run on, one a frame size
-/// (module docs): each import holds its size's, and this table none, so a
-/// context goes with the last import of its size, and holds nothing past
-/// them.
+/// (module docs): each import holds its size's, and the table keeps the
+/// contexts of the [`KEPT_CONTEXTS`] sizes imported last, so that a context
+/// outlives its size's last import until other sizes' imports push it out, or
+/// the backend's imports go.
 #[derive(Default)]
-struct Contexts(Mutex<Vec<SizeContext>>);
+struct Contexts(Mutex<ContextTable>);
+
+#[derive(Default)]
+struct ContextTable {
+    /// Each size's context, while an import or `kept` holds it.
+    held: Vec<SizeContext>,
+    /// The contexts of the sizes imported last, the last at the back.
+    kept: VecDeque<Arc<SharedContext>>,
+}
 
 /// A frame size, and the context its imports hold.
 type SizeContext = ((u32, u32), Weak<SharedContext>);
 
 impl Contexts {
-    /// The context of frames of `size`: the one its imports hold, or a new one
-    /// where none holds one.
+    /// The context of frames of `size`, kept as the size imported last: the
+    /// one its imports or the table hold, or a new one where none holds one.
     fn of(&self, display: &Display, size: (u32, u32)) -> Result<Arc<SharedContext>, Error> {
-        let mut contexts = self.0.lock();
-        contexts.retain(|(_, context)| context.strong_count() > 0);
-        let held = (contexts.iter())
-            .find(|(of, _)| *of == size)
-            .and_then(|(_, context)| context.upgrade());
-        if let Some(context) = held {
-            return Ok(context);
-        }
-        let context = Arc::new(SharedContext::new(display, size)?);
-        contexts.push((size, Arc::downgrade(&context)));
+        let (context, gone) = {
+            let mut table = self.0.lock();
+            table.held.retain(|(_, context)| context.strong_count() > 0);
+            let held = (table.held.iter())
+                .find(|(of, _)| *of == size)
+                .and_then(|(_, context)| context.upgrade());
+            let context = match held {
+                Some(context) => context,
+                None => {
+                    let context = Arc::new(SharedContext::new(display, size)?);
+                    table.held.push((size, Arc::downgrade(&context)));
+                    context
+                }
+            };
+            let gone = keep_last(&mut table.kept, &context, KEPT_CONTEXTS);
+            (context, gone)
+        };
+        // A context pushed out that no import holds is destroyed here, past the
+        // table's lock.
+        drop(gone);
         Ok(context)
     }
 
-    /// How many contexts imports hold.
+    /// How many contexts imports or the table hold.
     #[cfg(test)]
     fn held(&self) -> usize {
-        (self.0.lock().iter())
+        (self.0.lock().held.iter())
             .filter(|(_, context)| context.strong_count() > 0)
             .count()
     }
+}
+
+/// Puts `item` at the back of `kept`, once, and takes out the ones at the front
+/// past `most`.
+fn keep_last<T>(kept: &mut VecDeque<Arc<T>>, item: &Arc<T>, most: usize) -> Vec<Arc<T>> {
+    kept.retain(|other| !Arc::ptr_eq(other, item));
+    kept.push_back(Arc::clone(item));
+    let over = kept.len().saturating_sub(most);
+    kept.drain(..over).collect()
 }
 
 /// A video-processing context on no surface, which runs into any import of its
@@ -1141,6 +1195,73 @@ mod tests {
             .then(|| Error::Unsupported(format!("a test refused the issue of run {at}")))
     }
 
+    /// The table keeps the contexts of the sizes imported last, each once, the
+    /// one imported longest ago pushed out past the most; the ones it keeps go
+    /// as it goes.
+    #[test]
+    fn the_contexts_kept_are_the_sizes_imported_last_until_the_table_goes() {
+        let sizes: Vec<Arc<(u32, u32)>> = (1..=6).map(|n| Arc::new((n * 16, n * 16))).collect();
+        let mut kept = VecDeque::new();
+        for size in &sizes[..4] {
+            assert!(keep_last(&mut kept, size, KEPT_CONTEXTS).is_empty());
+        }
+        // The first size again: kept once, now the last imported.
+        assert!(keep_last(&mut kept, &sizes[0], KEPT_CONTEXTS).is_empty());
+        assert_eq!(kept.len(), KEPT_CONTEXTS);
+        let gone = keep_last(&mut kept, &sizes[4], KEPT_CONTEXTS);
+        assert_eq!(gone.len(), 1);
+        assert!(
+            Arc::ptr_eq(&gone[0], &sizes[1]),
+            "the one imported longest ago"
+        );
+        let order: Vec<_> = kept.iter().map(|size| **size).collect();
+        assert_eq!(order, [*sizes[2], *sizes[3], *sizes[0], *sizes[4]]);
+        let weak = Arc::downgrade(&sizes[5]);
+        assert!(keep_last(&mut kept, &sizes[5], KEPT_CONTEXTS).len() == 1);
+        drop(sizes);
+        assert!(weak.upgrade().is_some(), "kept past its last other holder");
+        drop(kept);
+        assert!(weak.upgrade().is_none(), "gone with the table");
+    }
+
+    /// Filled past its capacity, the table keeps no more than [`KEPT_CONTEXTS`]
+    /// contexts: each size imported past them pushes out the one imported
+    /// longest ago, and a size imported again moves to the back rather than
+    /// taking a second place, as a list of the sizes in the order last imported
+    /// has them.
+    #[test]
+    fn the_kept_contexts_never_grow_past_the_cap_and_the_oldest_goes() {
+        let count = 3 * KEPT_CONTEXTS;
+        let sizes: Vec<Arc<usize>> = (0..count).map(Arc::new).collect();
+        // Each size in turn, every third followed by the first again.
+        let order = (0..count).flat_map(|n| {
+            let again = (n % 3 == 2).then_some(0);
+            std::iter::once(n).chain(again)
+        });
+        let mut kept = VecDeque::new();
+        let mut last: Vec<usize> = Vec::new();
+        for (step, n) in order.enumerate() {
+            let gone = keep_last(&mut kept, &sizes[n], KEPT_CONTEXTS);
+            last.retain(|&other| other != n);
+            last.push(n);
+            let over = last.len().saturating_sub(KEPT_CONTEXTS);
+            let want_gone: Vec<usize> = last.drain(..over).collect();
+            assert!(
+                kept.len() <= KEPT_CONTEXTS,
+                "step {step}: {} kept",
+                kept.len()
+            );
+            let gone: Vec<usize> = gone.iter().map(|size| **size).collect();
+            assert_eq!(gone, want_gone, "step {step}: the ones gone");
+            let held: Vec<usize> = kept.iter().map(|size| **size).collect();
+            assert_eq!(
+                held, last,
+                "step {step}: the ones kept, the last at the back"
+            );
+        }
+        assert_eq!(kept.len(), KEPT_CONTEXTS, "filled");
+    }
+
     /// Strips cover the frame's rows once, top to bottom, each starting and
     /// ending on a chroma row, no more of them than asked for
     #[test]
@@ -1375,9 +1496,11 @@ mod tests {
     }
 
     /// The imports of one frame size run on one context, made on no surface,
-    /// which goes with the last of them, and another size's on another: each
-    /// import's run writes what its frame decoded, a new context's after the
-    /// old one went as well.
+    /// which is kept past the last of them for the size's next import, until as
+    /// many other sizes as are kept push it out, and another size's on another:
+    /// each import's run writes what its frame decoded, on a kept context as
+    /// well. Prints the process's GPU memory, as the driver's fdinfo counts
+    /// it, as the kept contexts were made and as they went.
     #[test]
     #[cfg(unix)]
     #[ignore = "needs a VA-API driver that decodes H.264 at 4K, on its GPU: run on a VA-API host"]
@@ -1513,17 +1636,105 @@ mod tests {
         check("the first import", &ia, &a);
         check("the second import of its size", &ib, &b);
         check("the other size's import", &ic, &c);
-        drop(ia);
-        assert_eq!(contexts.held(), 2, "an import of the size still holds it");
-        drop(ib);
+        let first = Arc::clone(ia.context.as_ref().expect("a context"));
+        drop((ia, ib));
         assert_eq!(
             contexts.held(),
-            1,
-            "the size's context went with its last import"
+            2,
+            "the size's context kept past its last import"
         );
         let again = import(&a);
-        assert_eq!(contexts.held(), 2);
-        check("an import on the size's new context", &again, &a);
+        assert!(
+            Arc::ptr_eq(again.context.as_ref().expect("a context"), &first),
+            "the size's next import takes its kept context"
+        );
+        check("an import on the size's kept context", &again, &a);
+        drop((again, first));
+        let before = drm_memory();
+        // Imports of as many other sizes as are kept push the size's context out.
+        let others: Vec<_> = (1..=KEPT_CONTEXTS)
+            .map(|n| buffer((1024 + 64 * n as u32, 576)))
+            .collect();
+        let imported: Vec<_> = others.iter().map(&import).collect();
+        for (import, buffer) in imported.iter().zip(&others) {
+            check("another size's import", import, buffer);
+        }
+        assert_eq!(
+            contexts.held(),
+            KEPT_CONTEXTS + 1,
+            "the other size's import still holds its own, and the first size's went"
+        );
+        drop(imported);
+        assert_eq!(
+            contexts.held(),
+            KEPT_CONTEXTS + 1,
+            "the sizes imported last, and the other size's held by its import"
+        );
+        // What the process's GPU memory grew by, as the driver's fdinfo counts it, with the four
+        // sizes' contexts kept, each run once, and their imports gone; what it fell by as the
+        // table went, and the four kept contexts with it, the other size's still held by its
+        // import; and what it fell by as that import and its context went.
+        let kept = drm_memory();
+        drop(contexts);
+        let table_gone = drm_memory();
+        drop(ic);
+        let none = drm_memory();
+        for (key, bytes) in &kept {
+            let at = |memory: &std::collections::BTreeMap<String, u64>| {
+                i128::from(memory.get(key).copied().unwrap_or(0))
+            };
+            eprintln!(
+                "{KEPT_CONTEXTS} kept contexts: {key} grew {} KiB, fell {} KiB as they went, then \
+                 {} KiB as the other size's import and context went",
+                i128::from(*bytes) - at(&before),
+                i128::from(*bytes) - at(&table_gone),
+                at(&table_gone) - at(&none)
+            );
+        }
+    }
+
+    /// The process's GPU memory as each DRM client's fdinfo counts it, in KiB by key
+    /// (`drm-total-*`, `drm-resident-*`), each client once.
+    #[cfg(unix)]
+    fn drm_memory() -> std::collections::BTreeMap<String, u64> {
+        let mut clients = std::collections::BTreeSet::new();
+        let mut sums = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir("/proc/self/fdinfo")
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let Ok(info) = std::fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            let field = |name: &str| {
+                info.lines()
+                    .find_map(|line| line.strip_prefix(name))
+                    .map(|value| value.trim().to_owned())
+            };
+            let Some(client) = field("drm-client-id:") else {
+                continue;
+            };
+            if !clients.insert(client) {
+                continue;
+            }
+            for line in info.lines() {
+                let Some((key, value)) = line.split_once(':') else {
+                    continue;
+                };
+                if !(key.starts_with("drm-total-") || key.starts_with("drm-resident-")) {
+                    continue;
+                }
+                let kib = value
+                    .trim()
+                    .strip_suffix(" KiB")
+                    .and_then(|n| n.parse::<u64>().ok());
+                if let Some(kib) = kib {
+                    *sums.entry(key.to_owned()).or_insert(0) += kib;
+                }
+            }
+        }
+        sums
     }
 
     /// A frame whose run into its second strip fails to issue is declined to
