@@ -9,6 +9,7 @@ use std::sync::Arc;
 use super::super::calllog::Arg;
 use super::super::objects::{CommandBufferModel, Fk, Model, completion_read, kind};
 use super::super::platform::FakePlatform;
+use super::encoders::EncoderModel;
 use super::fatal;
 use crate::core::platform::command::*;
 use crate::core::platform::types::{CommandBufferStatus, NsErrorText};
@@ -149,7 +150,8 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
     ) -> RaiseResult<Option<<FakePlatform as Platform>::ComputeEncoder>> {
         let made_by = self.obj().id();
         self.make(Policy::On(on), "computeCommandEncoder", vec![], |w| {
-            Some(w.new_obj::<kind::ComputeEncoder>(Model::ComputeEncoder(made_by)))
+            let model = Model::ComputeEncoder(EncoderModel::made_by(made_by));
+            Some(w.new_obj::<kind::ComputeEncoder>(model))
         })
     }
 
@@ -328,11 +330,15 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         on: OnFault,
         render_pass_descriptor: &<FakePlatform as Platform>::RenderPassDescriptor,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::RenderEncoder>> {
+        let made_by = self.obj().id();
         self.make(
             Policy::On(on),
             "renderCommandEncoderWithDescriptor:",
             vec![Arg::obj(render_pass_descriptor)],
-            |w| Some(w.new_obj::<kind::RenderEncoder>(Model::None)),
+            |w| {
+                let model = Model::RenderEncoder(EncoderModel::made_by(made_by));
+                Some(w.new_obj::<kind::RenderEncoder>(model))
+            },
         )
     }
 
@@ -373,7 +379,10 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
             Policy::Caught,
             "computeCommandEncoderWithDescriptor:",
             vec![Arg::val(desc)],
-            |w| Some(w.new_obj::<kind::ComputeEncoder>(Model::ComputeEncoder(made_by))),
+            |w| {
+                let model = Model::ComputeEncoder(EncoderModel::made_by(made_by));
+                Some(w.new_obj::<kind::ComputeEncoder>(model))
+            },
         )
     }
 }

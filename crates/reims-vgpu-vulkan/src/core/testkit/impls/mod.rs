@@ -18,6 +18,7 @@ pub mod command;
 pub mod compute;
 pub mod descriptor;
 pub mod device;
+pub mod encoders;
 pub mod event;
 pub mod function_table;
 pub mod icb;
@@ -371,6 +372,12 @@ mod tests {
         let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
         let pass = p.new_render_pass_descriptor();
         let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
+        // A draw with no pipeline state set is the platform's refusal (`impls::encoders`).
+        let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
+        let set = RenderCmd::SetRenderPipelineState {
+            pipeline_state: Some(&state),
+        };
+        assert_eq!(e.encode(OnFault::Die, set), Ok(Encoded::RECORDED));
         let draw = VertexDraw {
             buffer: None,
             offset: 0,
@@ -544,6 +551,12 @@ mod tests {
         let q = p.device().new_command_queue().unwrap();
         let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
         let e = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
+        // A dispatch with no pipeline state set is the platform's refusal (`impls::encoders`).
+        let state = p.world().new_obj::<kind::ComputePipeline>(Model::None);
+        let set = ComputeCmd::SetComputePipelineState {
+            state: Some(&state),
+        };
+        assert_eq!(e.encode(OnFault::Die, set), Ok(Encoded::RECORDED));
         let dispatch = || ComputeCmd::DispatchThreadgroups {
             threadgroups_per_grid: MtlSize::new(1, 1, 1),
             threads_per_threadgroup: MtlSize::new(1, 1, 1),
@@ -972,5 +985,150 @@ mod tests {
         let levels = p.texture_descriptor(&levels);
         assert!(b.new_tiled_texture(&levels, 0, 256).unwrap().is_some());
         assert!(b.new_tiled_texture(&levels, 0x100, 256).unwrap().is_none());
+    }
+
+    /// A compute command after `endEncoding`, a dispatch with no pipeline state set or with nil
+    /// set since, and a buffer offset set at a slot no buffer is bound at are refused, recording
+    /// nothing, as the Vulkan platform refuses them; a visible function table binds its slot as a
+    /// buffer does, and nil unbinds it ([`encoders`]).
+    #[test]
+    fn a_compute_command_its_encoder_keeps_nothing_for_is_refused() {
+        use crate::core::platform::Encoded;
+        const RECORDED: Encoded = Encoded::RECORDED;
+        const REFUSED: Encoded = Encoded::REFUSED;
+        use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
+        use crate::core::platform::types::NsRange;
+        let p = FakePlatform::new();
+        let d = p.device();
+        let q = d.new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let e = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
+        let state = p.world().new_obj::<kind::ComputePipeline>(Model::None);
+        let table = p.world().new_obj::<kind::VisibleFunctionTable>(Model::None);
+        let buffer = d
+            .new_buffer_of_length(OnFault::Die, 64, 0)
+            .unwrap()
+            .unwrap();
+        let buffers = [Some(&buffer)];
+        let send = |cmd| e.encode(OnFault::Die, cmd).unwrap();
+        let dispatch = || ComputeCmd::DispatchThreadgroups {
+            threadgroups_per_grid: MtlSize::new(1, 1, 1),
+            threads_per_threadgroup: MtlSize::new(1, 1, 1),
+        };
+        let offset = |index| ComputeCmd::SetBufferOffset { offset: 4, index };
+        let set = |state| ComputeCmd::SetComputePipelineState { state };
+        let table_at = |function_table| ComputeCmd::SetVisibleFunctionTable {
+            function_table,
+            buffer_index: 2,
+        };
+        let bind = ComputeCmd::SetBuffers {
+            buffers: &buffers,
+            offsets: &[0],
+            range: NsRange::new(0, 1),
+        };
+        assert_eq!(send(dispatch()), REFUSED, "no pipeline state set");
+        assert_eq!(send(set(Some(&state))), RECORDED);
+        assert_eq!(send(dispatch()), RECORDED);
+        assert_eq!(send(set(None)), RECORDED);
+        assert_eq!(send(dispatch()), REFUSED, "nil set since");
+        assert_eq!(send(offset(0)), REFUSED, "no buffer at 0");
+        assert_eq!(send(bind), RECORDED);
+        assert_eq!(send(offset(0)), RECORDED);
+        assert_eq!(send(offset(2)), REFUSED, "no buffer at 2");
+        assert_eq!(send(table_at(Some(&table))), RECORDED);
+        assert_eq!(send(offset(2)), RECORDED, "a table's slot");
+        assert_eq!(send(table_at(None)), RECORDED);
+        assert_eq!(send(offset(2)), REFUSED, "a table's slot unbound");
+        assert_eq!(send(ComputeCmd::EndEncoding), RECORDED);
+        assert_eq!(
+            send(ComputeCmd::MemoryBarrierWithScope { scope: 1 }),
+            REFUSED
+        );
+        assert_eq!(send(ComputeCmd::EndEncoding), REFUSED, "ended");
+        let sent = p
+            .call_log()
+            .count("dispatchThreadgroups:threadsPerThreadgroup:");
+        assert_eq!(sent, 3, "every dispatch sent");
+    }
+
+    /// A render command after `endEncoding`, a draw or an execution with no pipeline state set or
+    /// with nil set since, and a vertex or fragment buffer offset set at a slot no buffer of its
+    /// table is bound at are refused, recording nothing, as the Vulkan platform refuses them
+    /// ([`encoders`]).
+    #[test]
+    fn a_render_command_its_encoder_keeps_nothing_for_is_refused() {
+        use crate::core::platform::Encoded;
+        const RECORDED: Encoded = Encoded::RECORDED;
+        const REFUSED: Encoded = Encoded::REFUSED;
+        use crate::core::platform::render::{RenderCmd, RenderEncoder};
+        use crate::core::platform::types::NsRange;
+        let p = FakePlatform::new();
+        let d = p.device();
+        let q = d.new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let pass = p.new_render_pass_descriptor();
+        let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
+        let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
+        let icb = p.world().new_obj::<kind::Icb>(Model::None);
+        icb.set_size(4);
+        let buffer = d
+            .new_buffer_of_length(OnFault::Die, 64, 0)
+            .unwrap()
+            .unwrap();
+        let buffers = [Some(&buffer)];
+        let send = |cmd| e.encode(OnFault::Die, cmd).unwrap();
+        let draw = || RenderCmd::DrawPrimitives {
+            primitive_type: 3,
+            vertex_start: 0,
+            vertex_count: 3,
+        };
+        let execute = || RenderCmd::ExecuteCommandsInBuffer {
+            indirect_command_buffer: &icb,
+            execution_range: NsRange::new(0, 1),
+        };
+        let set = |pipeline_state| RenderCmd::SetRenderPipelineState { pipeline_state };
+        let vertex_offset = |index| RenderCmd::SetVertexBufferOffset { offset: 4, index };
+        let fragment_offset = |index| RenderCmd::SetFragmentBufferOffset { offset: 4, index };
+        assert_eq!(send(draw()), REFUSED, "no pipeline state set");
+        assert_eq!(send(execute()), REFUSED, "no pipeline state set");
+        assert_eq!(send(set(Some(&state))), RECORDED);
+        assert_eq!(send(draw()), RECORDED);
+        assert_eq!(send(execute()), RECORDED);
+        assert_eq!(send(set(None)), RECORDED);
+        assert_eq!(send(draw()), REFUSED, "nil set since");
+        assert_eq!(send(vertex_offset(1)), REFUSED, "no vertex buffer at 1");
+        let vertex = RenderCmd::SetVertexBuffer {
+            buffer: Some(&buffer),
+            offset: 0,
+            index: 1,
+        };
+        assert_eq!(send(vertex), RECORDED);
+        assert_eq!(send(vertex_offset(1)), RECORDED);
+        assert_eq!(
+            send(fragment_offset(1)),
+            REFUSED,
+            "the fragment table's slot"
+        );
+        let fragments = RenderCmd::SetFragmentBuffers {
+            buffers: &buffers,
+            offsets: &[0],
+            range: NsRange::new(1, 1),
+        };
+        assert_eq!(send(fragments), RECORDED);
+        assert_eq!(send(fragment_offset(1)), RECORDED);
+        let unbind = RenderCmd::SetVertexBuffer {
+            buffer: None,
+            offset: 0,
+            index: 1,
+        };
+        assert_eq!(send(unbind), RECORDED);
+        assert_eq!(send(vertex_offset(1)), REFUSED, "unbound");
+        assert_eq!(send(RenderCmd::EndEncoding), RECORDED);
+        assert_eq!(send(RenderCmd::SetCullMode { cull_mode: 0 }), REFUSED);
+        assert_eq!(send(RenderCmd::EndEncoding), REFUSED, "ended");
+        let sent = p
+            .call_log()
+            .count("drawPrimitives:vertexStart:vertexCount:");
+        assert_eq!(sent, 3, "every draw sent");
     }
 }

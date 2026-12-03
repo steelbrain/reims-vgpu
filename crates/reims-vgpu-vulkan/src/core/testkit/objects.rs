@@ -40,6 +40,7 @@ use super::clock::VirtualClock;
 use super::guest_ram::{PAGE_SIZE, RawRegion};
 use super::impls::descriptor::{PassModel, TextureDescriptorModel};
 use super::impls::device::DeviceModel;
+use super::impls::encoders::EncoderModel;
 use super::impls::function_table::FunctionTableModel;
 use super::impls::icb::{IcbCommandModel, IcbModel};
 use super::impls::rate_map::{RateMapDescriptorModel, RateMapModel};
@@ -429,8 +430,11 @@ pub enum Model {
     Heap(HeapModel),
     /// A command buffer.
     CommandBuffer(CommandBufferModel),
-    /// A compute encoder: the command buffer that made it.
-    ComputeEncoder(ObjId),
+    /// A compute encoder: the command buffer that made it, and what its commands' refusals read
+    /// (`impls::encoders`).
+    ComputeEncoder(EncoderModel),
+    /// A render encoder: as a compute encoder's.
+    RenderEncoder(EncoderModel),
     /// An `MTLEvent` or `MTLSharedEvent`: its signalled value.
     Event {
         /// The signalled value.
