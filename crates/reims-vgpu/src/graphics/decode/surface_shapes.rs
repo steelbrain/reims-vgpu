@@ -3712,7 +3712,7 @@ mod tests {
             };
         }
         let page = rig(1).page;
-        let pages = (3648 * (2048 + 1024)).div_ceil(page);
+        let pages = (3648_u64 * (2048 + 1024)).div_ceil(page);
         let mut r = rig(pages + 1);
         let made = take_shapes(&r);
         r.dec.set_exportable_caches();
