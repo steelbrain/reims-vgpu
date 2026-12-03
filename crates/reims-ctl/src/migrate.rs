@@ -343,7 +343,9 @@ pub fn run(say: &mut dyn FnMut(&str)) {
         // A VM that waited for its start since an earlier update still has every migration to run.
         let waited = state.deferred.iter().any(|d| same_dir(d, &vm.dir));
         let first = if waited { 1 } else { state.done + 1 };
-        let running = runtime::running(&vm);
+        // A VM whose restore was cut off part way waits too, as one that runs: its files change
+        // only as that restore, run again, finishes.
+        let running = runtime::running(&vm) || crate::snapshot::cut_off(&vm).is_some();
         let mut defer = false;
         for n in first..=CURRENT {
             let p = plan_of(n, &vm, running);

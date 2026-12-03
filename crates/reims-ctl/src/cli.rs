@@ -506,7 +506,9 @@ much it copies before it starts. Ctrl-C stops a take or restore and leaves the V
 
 Restoring puts the VM back exactly as it was in the snapshot, except for its installer, which \
 stays as it is now. Whatever changed since is lost, so take another snapshot first if you want \
-to keep it. The snapshot stays, so you can go back to it again, and so do the others.
+to keep it. The snapshot stays, so you can go back to it again, and so do the others. If a \
+restore is cut off part way, by a power cut say, the VM won't start and the other snapshot \
+commands wait until you run that same restore again, which finishes it.
 
 A disk used in place from outside the VM's directory, and a whole disk of this host's, aren't \
 in snapshots; reims-ctl snapshot list NAME says which. Deleting a VM deletes its snapshots too.
@@ -523,6 +525,7 @@ fn snapshot_cmd(action: SnapshotCmd) -> Result<()> {
     match action {
         SnapshotCmd::List { name } => {
             let vm = open(&name)?;
+            snapshot::refuse_cut_off(&vm)?;
             let list = snapshot::list(&vm)?;
             if list.is_empty() {
                 println!("{name} has no snapshots: reims-ctl snapshot take {name} takes one");
@@ -1392,7 +1395,14 @@ fn delete(name: &str, keep_files: bool, yes: bool) -> Result<()> {
         } else {
             format!("and {} with its disks", paths::tilde(&entry.dir))
         };
-        if !confirm(&format!("Delete {name}, {what}?")) {
+        // Deleting its files throws away the way back of a restore cut off part way.
+        let cut = (!keep_files)
+            .then(|| Vm::load(&entry.dir).ok())
+            .flatten()
+            .and_then(|vm| crate::snapshot::cut_off(&vm))
+            .map(|m| format!("{m}. Deleting {name}'s files loses the VM as it was before it. "))
+            .unwrap_or_default();
+        if !confirm(&format!("{cut}Delete {name}, {what}?")) {
             println!("nothing deleted");
             return Ok(());
         }

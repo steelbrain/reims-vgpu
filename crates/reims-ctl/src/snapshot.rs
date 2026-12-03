@@ -462,17 +462,22 @@ pub fn drop_carried(disk: &Path, profile: Profile) -> Result<usize> {
     Ok(mine.len())
 }
 
-/// Removes what a take, restore or delete that stopped part way left: the hidden directories in
-/// `snapshots`, and the internal snapshots of reims-ctl's in the VM's qcow2 disks that no
-/// snapshot of `existing` names, saying how many of those it removed.
+/// Removes what a take or delete cut off part way left: the hidden directories in `snapshots`,
+/// and the internal snapshots of reims-ctl's in the VM's qcow2 disks that no snapshot of
+/// `existing` names, saying how many of those it removed; then, where it found either, frees
+/// the clusters the cut left in use ([`reclaim`]). While a restore's [`Journal`] is there, its
+/// [`UNDO`] stays.
 fn tidy(vm: &Vm, p: &Parts, existing: &[Snapshot], progress: &mut dyn FnMut(&str)) {
+    let mut cut = false;
     if let Ok(entries) = std::fs::read_dir(vm.dir.join(DIR)) {
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with('.') {
-                let _ = std::fs::remove_dir_all(e.path());
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && e.path().is_dir() {
+                cut |= std::fs::remove_dir_all(e.path()).is_ok();
             }
         }
     }
+    let restoring = journal_file(vm).exists();
     for (rel, format) in &p.disks {
         if *format != ImageFormat::Qcow2 {
             continue;
@@ -481,8 +486,9 @@ fn tidy(vm: &Vm, p: &Parts, existing: &[Snapshot], progress: &mut dyn FnMut(&str
         let stray: Vec<String> = tags(&disk)
             .into_iter()
             .filter(|t| {
-                t.strip_prefix(TAG)
-                    .is_some_and(|id| !existing.iter().any(|s| s.id == id))
+                t.strip_prefix(TAG).is_some_and(|id| {
+                    !existing.iter().any(|s| s.id == id) && !(restoring && t == UNDO)
+                })
             })
             .collect();
         let gone = stray
@@ -490,6 +496,7 @@ fn tidy(vm: &Vm, p: &Parts, existing: &[Snapshot], progress: &mut dyn FnMut(&str
             .filter(|t| qemu_img(vm.config.profile, "-d", t, &disk).is_ok())
             .count();
         if gone > 0 {
+            cut = true;
             progress(&format!(
                 "removed {gone} snapshot{} inside {} that no snapshot of {} names, left by a \
                  take or restore that stopped part way, or by the VM the disk was copied from",
@@ -499,6 +506,36 @@ fn tidy(vm: &Vm, p: &Parts, existing: &[Snapshot], progress: &mut dyn FnMut(&str
             ));
         }
     }
+    if cut {
+        for (rel, format) in &p.disks {
+            if *format == ImageFormat::Qcow2
+                && let Some(m) = reclaim(vm.config.profile, &vm.dir.join(rel))
+            {
+                progress(&m);
+            }
+        }
+    }
+}
+
+/// Frees the clusters of the qcow2 disk `disk` that no table of the image refers to:
+/// `qemu-img check -r leaks`. qemu-img leaves such clusters in use where it is cut off part
+/// way through making, going back to or deleting an internal snapshot, as it changes the
+/// refcounts first; they hold space and nothing else, and nothing but this frees them. What
+/// it freed, to say; None where it freed nothing, or qemu-img's check did not run.
+fn reclaim(profile: Profile, disk: &Path) -> Option<String> {
+    let img = install::qemu_img(profile).ok()?;
+    let out = Command::new(&img)
+        .args(["check", "--output=json", "-r", "leaks", "-f", "qcow2"])
+        .arg(disk)
+        .output()
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let n = v.get("leaks-fixed")?.as_u64().filter(|&n| n > 0)?;
+    Some(format!(
+        "freed {n} cluster{} of {} that a cut-off snapshot step left in use",
+        if n == 1 { "" } else { "s" },
+        file_name(disk)
+    ))
 }
 
 // ------------------------------------------------------------------ raw disks
@@ -670,6 +707,7 @@ pub fn take(
     cancel: &AtomicBool,
 ) -> Result<Snapshot> {
     let _busy = Busy::new();
+    refuse_cut_off(vm)?;
     stopped(vm, "take the snapshot")?;
     take_parts(vm, &parts(vm), name, progress, cancel)
 }
@@ -875,6 +913,141 @@ fn beside(p: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// The journal of a restore under way, in the VM's `snapshots` ([`Journal`]).
+const JOURNAL: &str = ".restoring";
+
+/// A restore's steps, in their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Step {
+    /// The snapshot's files are copied beside the VM's: nothing of the VM's has changed.
+    Prepare,
+    /// Each qcow2 disk's state now is kept as [`UNDO`]: no disk's data has changed.
+    Undo,
+    /// The qcow2 disks are taken back to the snapshot.
+    Apply,
+    /// The snapshot's files take the place of the VM's.
+    Swap,
+    /// The settings are written.
+    Settings,
+    /// The VM is as the snapshot has it, and what the restore kept to undo itself goes.
+    Finish,
+}
+
+/// A restore's journal, `snapshots/.restoring`: written before the restore changes anything of
+/// the VM's, again as each step starts, each time synced to the disk, and removed as its last
+/// act. While it is there, the restore was cut off part way (the host died, or the process was
+/// killed): the VM does not start, its files are not deleted unasked, no snapshot command runs
+/// but the same restore, which finishes it ([`cut_off`]), and nothing removes [`UNDO`] or the
+/// files beside the VM's.
+#[derive(Debug, Serialize, Deserialize)]
+struct Journal {
+    /// The snapshot restored: its id, and its name, to say.
+    id: String,
+    name: String,
+    step: Step,
+    /// The OpenCore image no settings name once the restore is done, in the VM's directory: one
+    /// `opencore::renew` made since the snapshot, removed at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaced: Option<PathBuf>,
+}
+
+fn journal_file(vm: &Vm) -> PathBuf {
+    vm.dir.join(DIR).join(JOURNAL)
+}
+
+fn read_journal(vm: &Vm) -> Result<Option<Journal>> {
+    let f = journal_file(vm);
+    match std::fs::read_to_string(&f) {
+        Ok(t) => toml::from_str(&t)
+            .map(Some)
+            .with_context(|| format!("read {}", f.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("read {}", f.display())),
+    }
+}
+
+/// Writes the journal so that it is on the disk before the step it names starts: through a file
+/// beside it, synced, then renamed over it, and its directory synced.
+fn write_journal(vm: &Vm, j: &Journal) -> Result<()> {
+    use std::io::Write;
+    let f = journal_file(vm);
+    let tmp = f.with_extension("tmp");
+    let mut h = std::fs::File::create(&tmp).with_context(|| format!("write {}", tmp.display()))?;
+    h.write_all(toml::to_string(j)?.as_bytes())
+        .and_then(|()| h.sync_all())
+        .with_context(|| format!("write {}", tmp.display()))?;
+    drop(h);
+    std::fs::rename(&tmp, &f).with_context(|| format!("write {}", f.display()))?;
+    sync_dir(&vm.dir.join(DIR));
+    Ok(())
+}
+
+/// Syncs a file's data to the disk.
+fn sync_file(p: &Path) -> Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(p)
+        .and_then(|h| h.sync_all())
+        .with_context(|| format!("sync {}", p.display()))
+}
+
+/// Syncs a directory's entries, its renames among them, to the disk where the OS lets a program
+/// ask (on Windows, NTFS logs its renames itself).
+fn sync_dir(d: &Path) {
+    #[cfg(unix)]
+    if let Ok(h) = std::fs::File::open(d) {
+        let _ = h.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = d;
+}
+
+/// What to say where a restore of `vm`'s was cut off part way, its journal there: the VM does
+/// not start and no other snapshot command runs until that restore, run again, finishes it.
+pub fn cut_off(vm: &Vm) -> Option<String> {
+    let name = vm.name();
+    match read_journal(vm) {
+        Ok(None) => None,
+        Ok(Some(j)) => Some(format!(
+            "a restore of {:?} was cut off; run it again to finish it: reims-ctl snapshot \
+             restore {name} {:?}",
+            j.name, j.name
+        )),
+        Err(e) => Some(format!(
+            "a restore was cut off, and what it wrote of its progress doesn't read ({e:#})"
+        )),
+    }
+}
+
+/// Refuses what waits for a restore of `vm`'s that was cut off ([`cut_off`]).
+pub fn refuse_cut_off(vm: &Vm) -> Result<()> {
+    match cut_off(vm) {
+        Some(m) => bail!("{}: {m}", vm.name()),
+        None => Ok(()),
+    }
+}
+
+/// Where a test cuts a restore off, as a host that dies there would ([`tests::CUT`]).
+fn cut(_at: &str) -> Result<()> {
+    #[cfg(test)]
+    if tests::CUT.with(|c| c.borrow().as_deref() == Some(_at)) {
+        tests::CUT.with(|c| c.borrow_mut().take());
+        return Err(tests::Cut.into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn was_cut(e: &anyhow::Error) -> bool {
+    e.is::<tests::Cut>()
+}
+
+#[cfg(not(test))]
+fn was_cut(_: &anyhow::Error) -> bool {
+    false
+}
+
 /// What a restore has changed so far, to undo where it fails: the qcow2 disks given [`UNDO`],
 /// those it took back to the snapshot, the new files written beside the VM's, and the VM's files
 /// moved aside, each with the file it went to.
@@ -906,24 +1079,32 @@ impl Changes {
                 failed.push(format!("{e:#}"));
             }
         }
-        for d in &self.undo {
-            let _ = qemu_img(self.profile, "-d", UNDO, d);
+        if failed.is_empty() {
+            for d in &self.undo {
+                let _ = qemu_img(self.profile, "-d", UNDO, d);
+            }
         }
         for n in &self.new {
             let _ = std::fs::remove_file(n);
         }
         failed
     }
+}
 
-    /// Removes what the restore kept to undo itself, once it is done.
-    fn done(self) {
-        for (_, to) in &self.moved {
-            let _ = std::fs::remove_file(to);
-        }
-        for d in &self.undo {
-            let _ = qemu_img(self.profile, "-d", UNDO, d);
-        }
-    }
+/// The files a restore puts in place, by their paths in the VM's directory: its raw disks', then
+/// its small files'.
+fn swaps(s: &Snapshot) -> Vec<&Path> {
+    (s.disks.iter().filter(|x| x.how != How::Internal))
+        .map(|x| x.path.as_path())
+        .chain(s.files.iter().map(PathBuf::as_path))
+        .collect()
+}
+
+/// The qcow2 disks a restore takes back inside themselves.
+fn internal(vm: &Vm, s: &Snapshot) -> Vec<PathBuf> {
+    (s.disks.iter().filter(|x| x.how == How::Internal))
+        .map(|x| vm.dir.join(&x.path))
+        .collect()
 }
 
 /// Puts the stopped `vm` back as it was in its snapshot named `name`: its disks, its small files
@@ -931,7 +1112,8 @@ impl Changes {
 /// it has now (an installer is not the VM's state: its writes go to an overlay dropped at each
 /// stop). The snapshot stays, and so do the others. A raw disk the snapshot copied in full is
 /// copied back in full, said first through `progress`. A restore that fails, or that `cancel`
-/// stops before it puts the files in place, leaves the VM as it was. What it did, to say.
+/// stops before it puts the files in place, leaves the VM as it was. One cut off part way (its
+/// [`Journal`] there) finishes when run again. What it did, to say.
 pub fn restore(
     vm: &Vm,
     name: &str,
@@ -940,7 +1122,20 @@ pub fn restore(
 ) -> Result<String> {
     let _busy = Busy::new();
     stopped(vm, "restore the snapshot")?;
-    let s = find(vm, name)?;
+    let journal = read_journal(vm)?;
+    let s = match &journal {
+        Some(j) if j.name != name => return refuse_cut_off(vm).map(|()| String::new()),
+        Some(j) => (list(vm)?.into_iter())
+            .find(|s| s.id == j.id)
+            .with_context(|| {
+                format!(
+                    "{}: a restore of {:?} was cut off, and that snapshot is gone",
+                    vm.name(),
+                    j.name
+                )
+            })?,
+        None => find(vm, name)?,
+    };
     let d = dir_of(vm, &s.id);
     let file = d.join(CONFIG_FILE);
     let text =
@@ -949,8 +1144,7 @@ pub fn restore(
     let config: VmConfig =
         toml::from_str(&settings).with_context(|| format!("parse {}", file.display()))?;
     config.check()?;
-    for disk in s.disks.iter().filter(|d| d.how == How::Internal) {
-        let f = vm.dir.join(&disk.path);
+    for f in internal(vm, &s) {
         if !tags(&f).contains(&tag(&s.id)) {
             bail!(
                 "{} no longer holds the snapshot {name:?}: it was replaced or changed outside \
@@ -959,6 +1153,64 @@ pub fn restore(
             );
         }
     }
+    let done = format!(
+        "{}: back as it was in {:?}, taken {}",
+        vm.name(),
+        s.name,
+        s.taken
+    );
+    match journal {
+        // Cut off once it changed a disk's data: on to the end.
+        Some(mut j) if j.step >= Step::Apply => match resume(vm, &s, &settings, &mut j, progress) {
+            Ok(()) => Ok(format!("{done}, the restore that was cut off finished")),
+            Err(e) if was_cut(&e) => Err(e),
+            Err(e) => Err(e.context(format!(
+                "{}: the restore of {:?} is not finished; run it again to finish it",
+                vm.name(),
+                s.name
+            ))),
+        },
+        // Cut off before: from the start, as a restore the journal names.
+        j => {
+            // The OpenCore image the VM has, where the snapshot's settings name another file:
+            // one `opencore::renew` made since, which no settings name once the restore is done.
+            let replaced =
+                j.and_then(|j| j.replaced)
+                    .or_else(|| match (&vm.config.q35, &config.q35) {
+                        (Some(now), Some(then)) => {
+                            match (own(vm, &now.opencore), own(vm, &then.opencore)) {
+                                (Some(a), Some(b)) if a != b => Some(a),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    });
+            let mut j = Journal {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                step: Step::Prepare,
+                replaced,
+            };
+            fresh(vm, &s, &d, &settings, &mut j, progress, cancel).map(|()| done)
+        }
+    }
+}
+
+/// A restore from its start, `j` its journal: what it changes is undone where it fails or is
+/// stopped, and the journal removed then, unless the undo itself fails.
+#[allow(clippy::too_many_arguments)]
+fn fresh(
+    vm: &Vm,
+    s: &Snapshot,
+    d: &Path,
+    settings: &str,
+    j: &mut Journal,
+    progress: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    std::fs::create_dir_all(vm.dir.join(DIR))
+        .with_context(|| format!("make {}", vm.dir.join(DIR).display()))?;
+    write_journal(vm, j)?;
     let mut c = Changes {
         profile: vm.config.profile,
         undo: Vec::new(),
@@ -967,45 +1219,36 @@ pub fn restore(
         moved: Vec::new(),
         placed: Vec::new(),
     };
-    // The OpenCore image the VM has, where the snapshot's settings name another file: one
-    // `opencore::renew` made since, which no settings name once the restore is done.
-    let replaced = match (&vm.config.q35, &config.q35) {
-        (Some(now), Some(then)) => match (own(vm, &now.opencore), own(vm, &then.opencore)) {
-            (Some(a), Some(b)) if a != b => Some(vm.dir.join(a)),
-            _ => None,
-        },
-        _ => None,
-    };
-    let r = restore_with(vm, &s, &d, &settings, &mut c, progress, cancel);
-    match r {
-        Ok(()) => {
-            c.done();
-            if let Some(f) = replaced {
-                let _ = std::fs::remove_file(f);
+    match forward(vm, s, d, settings, j, &mut c, progress, cancel) {
+        Ok(()) => finish(vm, s, j).map_err(|e| {
+            if was_cut(&e) {
+                e
+            } else {
+                e.context(format!(
+                    "{}: the restore of {:?} is not finished; run it again to finish it",
+                    vm.name(),
+                    s.name
+                ))
             }
-            if s.migrations < crate::migrate::level() {
-                crate::migrate::defer(&vm.dir);
-            }
-            Ok(format!(
-                "{}: back as it was in {:?}, taken {}",
-                vm.name(),
-                s.name,
-                s.taken
-            ))
-        }
+        }),
+        Err(e) if was_cut(&e) => Err(e),
         Err(e) => {
             let failed = c.undo();
-            let stopped = cancel.load(Ordering::SeqCst);
-            let e = if stopped {
+            let e = if cancel.load(Ordering::SeqCst) {
                 anyhow::anyhow!("the restore was stopped")
             } else {
                 e
             };
             if failed.is_empty() {
+                let _ = std::fs::remove_file(journal_file(vm));
                 Err(e.context(format!("{} is as it was", vm.name())))
             } else {
+                // Run again, the restore starts over from the VM's files as they are.
+                j.step = Step::Prepare;
+                let _ = write_journal(vm, j);
                 Err(e.context(format!(
-                    "{} could not be put back as it was: {}",
+                    "{} could not be put back as it was ({}); run the restore again to finish \
+                     it",
                     vm.name(),
                     failed.join("; ")
                 )))
@@ -1014,12 +1257,14 @@ pub fn restore(
     }
 }
 
+/// A restore's steps from its start, each named in the journal `j` before it starts.
 #[allow(clippy::too_many_arguments)]
-fn restore_with(
+fn forward(
     vm: &Vm,
     s: &Snapshot,
     d: &Path,
     settings: &str,
+    j: &mut Journal,
     c: &mut Changes,
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
@@ -1047,11 +1292,14 @@ fn restore_with(
         c.new.push(to.clone());
         copy::file(&d.join("files").join(f), &to, progress)?;
     }
+    for n in &c.new {
+        sync_file(n)?;
+    }
+    cut("prepare")?;
     // The qcow2 disks: each one's state now kept as UNDO, then each taken back.
-    let internal: Vec<PathBuf> = (s.disks.iter())
-        .filter(|x| x.how == How::Internal)
-        .map(|x| vm.dir.join(&x.path))
-        .collect();
+    j.step = Step::Undo;
+    write_journal(vm, j)?;
+    let internal = internal(vm, s);
     for disk in &internal {
         check_cancel(cancel)?;
         if tags(disk).iter().any(|t| t == UNDO) {
@@ -1060,24 +1308,31 @@ fn restore_with(
         qemu_img(c.profile, "-c", UNDO, disk)?;
         c.undo.push(disk.clone());
     }
+    cut("undo")?;
     check_cancel(cancel)?;
+    j.step = Step::Apply;
+    write_journal(vm, j)?;
     for disk in &internal {
         c.applied.push(disk.clone());
         qemu_img(c.profile, "-a", &tag(&s.id), disk)?;
     }
+    cut("apply")?;
     // The files, each new one in place of the VM's, which moves aside until the restore is
     // done; a file the VM did not have then moves aside too.
-    let swaps = (raws.iter().map(|x| &x.path)).chain(&s.files);
-    for rel in swaps {
+    j.step = Step::Swap;
+    write_journal(vm, j)?;
+    for rel in swaps(s) {
         let live = vm.dir.join(rel);
         if live.exists() {
             let old = beside(&live, OLD);
             std::fs::rename(&live, &old).with_context(|| format!("move {}", live.display()))?;
             c.moved.push((live.clone(), old));
         }
+        cut(&format!("moved {}", rel.display()))?;
         let new = beside(&live, NEW);
         std::fs::rename(&new, &live).with_context(|| format!("replace {}", live.display()))?;
         c.placed.push(live);
+        cut(&format!("swapped {}", rel.display()))?;
     }
     for rel in &s.absent {
         let live = vm.dir.join(rel);
@@ -1087,18 +1342,104 @@ fn restore_with(
             c.moved.push((live, old));
         }
     }
+    sync_dir(&vm.dir);
     // The settings last.
+    j.step = Step::Settings;
+    write_journal(vm, j)?;
     let live = vm.dir.join(CONFIG_FILE);
     let old = beside(&live, OLD);
     std::fs::copy(&live, &old).with_context(|| format!("copy {}", live.display()))?;
     c.moved.push((live.clone(), old));
-    write_whole(&live, settings)
+    write_whole(&live, settings)?;
+    cut("settings")?;
+    j.step = Step::Finish;
+    write_journal(vm, j)
+}
+
+/// The rest of a restore cut off once it changed a disk's data, from what the VM's files show:
+/// each qcow2 disk taken back again, each new file beside the VM's put in place, each file the
+/// snapshot lacks moved aside, and the settings written. Each of those does the same run twice,
+/// so a cut here is finished by the next run too.
+fn resume(
+    vm: &Vm,
+    s: &Snapshot,
+    settings: &str,
+    j: &mut Journal,
+    progress: &mut dyn FnMut(&str),
+) -> Result<()> {
+    progress(&format!(
+        "finishing the restore of {:?} that was cut off part way",
+        s.name
+    ));
+    for disk in internal(vm, s) {
+        qemu_img(vm.config.profile, "-a", &tag(&s.id), &disk)?;
+    }
+    cut("apply")?;
+    j.step = j.step.max(Step::Swap);
+    write_journal(vm, j)?;
+    for rel in swaps(s) {
+        let live = vm.dir.join(rel);
+        let new = beside(&live, NEW);
+        if new.exists() {
+            std::fs::rename(&new, &live).with_context(|| format!("replace {}", live.display()))?;
+        }
+        cut(&format!("swapped {}", rel.display()))?;
+    }
+    for rel in &s.absent {
+        let live = vm.dir.join(rel);
+        if live.exists() {
+            std::fs::rename(&live, beside(&live, OLD))
+                .with_context(|| format!("move {}", live.display()))?;
+        }
+    }
+    sync_dir(&vm.dir);
+    j.step = j.step.max(Step::Settings);
+    write_journal(vm, j)?;
+    write_whole(&vm.dir.join(CONFIG_FILE), settings)?;
+    cut("settings")?;
+    j.step = Step::Finish;
+    write_journal(vm, j)?;
+    finish(vm, s, j)?;
+    for disk in internal(vm, s) {
+        if let Some(m) = reclaim(vm.config.profile, &disk) {
+            progress(&m);
+        }
+    }
+    Ok(())
+}
+
+/// The end of a restore: what it kept to undo itself goes (the VM's files moved aside, each
+/// qcow2 disk's [`UNDO`]), the OpenCore image no settings name, and the journal last. A restore
+/// of a snapshot older than reims-ctl's last migration has them run at the next start.
+fn finish(vm: &Vm, s: &Snapshot, j: &Journal) -> Result<()> {
+    for rel in swaps(s)
+        .into_iter()
+        .chain(s.absent.iter().map(PathBuf::as_path))
+        .chain([Path::new(CONFIG_FILE)])
+    {
+        let _ = std::fs::remove_file(beside(&vm.dir.join(rel), OLD));
+    }
+    for disk in internal(vm, s) {
+        if tags(&disk).iter().any(|t| t == UNDO) {
+            qemu_img(vm.config.profile, "-d", UNDO, &disk)?;
+        }
+    }
+    if let Some(r) = &j.replaced {
+        let _ = std::fs::remove_file(vm.dir.join(r));
+    }
+    if s.migrations < crate::migrate::level() {
+        crate::migrate::defer(&vm.dir);
+    }
+    cut("finish")?;
+    std::fs::remove_file(journal_file(vm))
+        .with_context(|| format!("remove {}", journal_file(vm).display()))
 }
 
 // ------------------------------------------------------------------ rename and delete
 
 /// Renames `vm`'s snapshot `name` to `new`, which only its record holds. What it did, to say.
 pub fn rename(vm: &Vm, name: &str, new: &str) -> Result<String> {
+    refuse_cut_off(vm)?;
     let s = find(vm, name)?;
     let new = check_name(new)?;
     if new == s.name {
@@ -1120,6 +1461,7 @@ pub fn rename(vm: &Vm, name: &str, new: &str) -> Result<String> {
 /// Deletes the stopped `vm`'s snapshot `name`, freeing the space it held: its qcow2 disks'
 /// internal snapshots and its directory. What it did, to say.
 pub fn delete(vm: &Vm, name: &str, progress: &mut dyn FnMut(&str)) -> Result<String> {
+    refuse_cut_off(vm)?;
     stopped(vm, "delete the snapshot")?;
     let s = find(vm, name)?;
     let held = held(vm, &s);

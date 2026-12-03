@@ -1230,8 +1230,12 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     let mut w = Vec::new();
     // A reims-ctl updated since it started would make the image again with its own build's
     // kexts, which don't match the installed QEMU: it leaves the VM as it is, and the start
-    // after this refuses (start).
-    if running(vm) || crate::update::binary_replaced().is_some() {
+    // after this refuses (start). So does a restore cut off part way, which changes nothing more
+    // until it is finished.
+    if running(vm)
+        || crate::update::binary_replaced().is_some()
+        || crate::snapshot::cut_off(vm).is_some()
+    {
         return w;
     }
     // An update's change that waited while the VM ran (crate::migrate).
@@ -1570,6 +1574,7 @@ pub fn start(
     if let Some(p) = pid(vm) {
         bail!("{} already runs (pid {p})", vm.name());
     }
+    crate::snapshot::refuse_cut_off(vm)?;
     if let Some(other) = running_on_disk(vm)? {
         bail!(
             "{other} is running on {}'s disk, {}: stop it first. Two VMs on one disk corrupt it",

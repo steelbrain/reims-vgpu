@@ -8,7 +8,22 @@ thread_local! {
     /// A qemu-img step that fails, by its option and disk, for the tests of a take or restore
     /// that fails part way ([`qemu_img`]).
     pub(super) static FAIL: RefCell<Option<(String, PathBuf)>> = const { RefCell::new(None) };
+    /// Where a restore is cut off, as a host that dies there would cut it ([`cut`]).
+    pub(super) static CUT: RefCell<Option<String>> = const { RefCell::new(None) };
 }
+
+/// A restore cut off by a test ([`CUT`]): nothing after the cut runs, as nothing would on a host
+/// that died there.
+#[derive(Debug)]
+pub(super) struct Cut;
+
+impl std::fmt::Display for Cut {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("cut off here, as the test asked")
+    }
+}
+
+impl std::error::Error for Cut {}
 
 const MIB: u64 = 1 << 20;
 
@@ -367,6 +382,178 @@ fn a_take_or_restore_that_fails_at_the_second_disk_leaves_the_vm_as_it_was() {
     for d in [&first, &second] {
         assert_eq!(read_qcow2(&img, d), filled(b'a'), "{}", d.display());
     }
+}
+
+/// A restore cut off after any of its steps (the files copied beside, the disks' state kept,
+/// the disks taken back, each file moved aside and put in place, the settings written, all but
+/// the journal removed) leaves its journal: until the restore is run again, the VM does not start
+/// and every other snapshot command refuses, saying so, and the next take's tidying keeps the
+/// disk's undo snapshot. Run again, the restore finishes from where it stopped, and a cut of
+/// that run is finished by the next: the VM is as the snapshot has it, its other snapshots kept,
+/// with no undo snapshot, file beside the VM's or journal left.
+#[test]
+fn a_restore_cut_off_at_any_step_is_refused_until_run_again_which_finishes_it() {
+    let env = Env::new("snap-cut");
+    let Some(img) = qemu_img_for(&env, "a_restore_cut_off_at_any_step") else {
+        return;
+    };
+    let vm = x86_vm(&env, Some(&img));
+    raw_image(&vm.dir.join("data.img"), b'a');
+    let p = Parts {
+        disks: vec![
+            ("disk.qcow2".into(), ImageFormat::Qcow2),
+            ("data.img".into(), ImageFormat::Raw),
+        ],
+        files: vec![
+            "OVMF_VARS.fd".into(),
+            "opencore.qcow2".into(),
+            "later.bin".into(),
+        ],
+        left_out: Vec::new(),
+    };
+    let cancel = AtomicBool::new(false);
+    let s = take_parts(&vm, &p, Some("s"), &mut |_| {}, &cancel).unwrap();
+    assert_eq!(s.absent, [PathBuf::from("later.bin")]);
+    let other = take_parts(&vm, &p, Some("other"), &mut |_| {}, &cancel).unwrap();
+    let settings = std::fs::read(vm.dir.join(CONFIG_FILE)).unwrap();
+    // The cuts, in the order a restore reaches them; a run again from the disks' going back
+    // on has neither the first two nor the moves aside.
+    let order: Vec<String> = (["prepare", "undo", "apply"].map(String::from).into_iter())
+        .chain(
+            ["data.img", "OVMF_VARS.fd", "opencore.qcow2"]
+                .iter()
+                .flat_map(|r| [format!("moved {r}"), format!("swapped {r}")]),
+        )
+        .chain(["settings", "finish"].map(String::from))
+        .collect();
+    let refused = "t: a restore of \"s\" was cut off; run it again to finish it: reims-ctl \
+                   snapshot restore t \"s\"";
+    for (i, at) in order.iter().enumerate() {
+        write_qcow2(&img, &vm.disk(), b'b');
+        raw_image(&vm.dir.join("data.img"), b'b');
+        std::fs::write(vm.dir.join("OVMF_VARS.fd"), b"vars two").unwrap();
+        std::fs::write(vm.dir.join("opencore.qcow2"), b"opencore two").unwrap();
+        std::fs::write(vm.dir.join("later.bin"), b"later").unwrap();
+        let mut changed = Vm::load(&vm.dir).unwrap();
+        changed.config.cpus = 2;
+        changed.save().unwrap();
+        CUT.with(|c| *c.borrow_mut() = Some(at.clone()));
+        let e = restore(&changed, "s", &mut |_| {}, &cancel).unwrap_err();
+        assert!(was_cut(&e), "{at}: {e:#}");
+        let now = Vm::load(&vm.dir).unwrap();
+        let refusals = [
+            take(&now, Some("x"), &mut |_| {}, &cancel).unwrap_err(),
+            rename(&now, "other", "x").unwrap_err(),
+            delete(&now, "other", &mut |_| {}).unwrap_err(),
+            restore(&now, "other", &mut |_| {}, &cancel).unwrap_err(),
+            runtime::start(&now, crate::host::Host::current(), true, &mut |_| {}).unwrap_err(),
+        ];
+        for e in refusals {
+            assert_eq!(format!("{e:#}"), refused, "{at}");
+        }
+        // Tidying, as a take does, keeps the undo snapshot while the journal is there.
+        let before = tags(&vm.disk());
+        tidy(&now, &parts(&now), &list(&now).unwrap(), &mut |_| {});
+        assert_eq!(tags(&vm.disk()), before, "{at}");
+        // Run again, cut once more at the next cut that run reaches.
+        let fresh_again = i < 2;
+        let next = (order.iter().enumerate())
+            .find(|(k, p)| *k > i && (fresh_again || !p.starts_with("moved ")))
+            .map_or("finish".to_string(), |(_, p)| p.clone());
+        CUT.with(|c| *c.borrow_mut() = Some(next.clone()));
+        let e = restore(&now, "s", &mut |_| {}, &cancel).unwrap_err();
+        assert!(was_cut(&e), "{at}, then {next}: {e:#}");
+        assert_eq!(
+            cut_off(&Vm::load(&vm.dir).unwrap()).as_deref(),
+            refused.strip_prefix("t: "),
+            "{at}, then {next}"
+        );
+        // And again, to the end.
+        let now = Vm::load(&vm.dir).unwrap();
+        let back = restore(&now, "s", &mut |_| {}, &cancel).unwrap();
+        assert!(back.starts_with("t: back as it was in \"s\""), "{back}");
+        assert_eq!(read_qcow2(&img, &vm.disk()), filled(b'a'), "{at}");
+        assert_eq!(
+            std::fs::read(vm.dir.join("data.img")).unwrap(),
+            filled(b'a')
+        );
+        assert_eq!(
+            std::fs::read(vm.dir.join("OVMF_VARS.fd")).unwrap(),
+            b"vars one"
+        );
+        assert_eq!(
+            std::fs::read(vm.dir.join("opencore.qcow2")).unwrap(),
+            b"opencore one"
+        );
+        assert!(!vm.dir.join("later.bin").exists(), "{at}");
+        assert_eq!(std::fs::read(vm.dir.join(CONFIG_FILE)).unwrap(), settings);
+        assert_eq!(tags(&vm.disk()), [tag(&s.id), tag(&other.id)], "{at}");
+        assert_eq!(leftovers(&vm), Vec::<String>::new(), "{at}");
+        assert_eq!(cut_off(&now), None);
+    }
+}
+
+/// Marks one cluster past the end of the qcow2 image at `disk` as in use, which no table refers
+/// to: what qemu-img leaves where it is cut off between raising a refcount and writing the table
+/// that refers to the cluster.
+fn leak_a_cluster(disk: &Path) {
+    use crate::os::FileExt;
+    let f = (std::fs::OpenOptions::new().read(true).write(true))
+        .open(disk)
+        .unwrap();
+    let mut h = [0u8; 104];
+    f.read_exact_at(&mut h, 0).unwrap();
+    let be32 = |o: usize| u32::from_be_bytes(h[o..o + 4].try_into().unwrap());
+    let be64 = |o: usize| u64::from_be_bytes(h[o..o + 8].try_into().unwrap());
+    let cluster = 1u64 << be32(20);
+    let bytes = (1u64 << be32(96)) / 8;
+    let mut e = [0u8; 8];
+    f.read_exact_at(&mut e, be64(48)).unwrap();
+    let block = u64::from_be_bytes(e);
+    let index = f.metadata().unwrap().len().div_ceil(cluster);
+    assert!(index < cluster / bytes, "past the first refcount block");
+    f.set_len((index + 1) * cluster).unwrap();
+    let mut one = vec![0u8; bytes as usize];
+    *one.last_mut().unwrap() = 1;
+    f.write_all_at(&one, block + index * bytes).unwrap();
+}
+
+/// What a cut-off take, restore or delete left (a hidden directory in `snapshots`, a stray
+/// internal snapshot) has the next take free the clusters qemu-img left in use, saying so; with
+/// nothing such left, a take leaves the image be.
+#[test]
+fn a_take_after_a_cut_off_one_frees_the_clusters_it_left_in_use() {
+    let env = Env::new("snap-leak");
+    let Some(img) = qemu_img_for(&env, "a_take_after_a_cut_off_one_frees") else {
+        return;
+    };
+    let vm = x86_vm(&env, Some(&img));
+    let check = || {
+        Command::new(&img)
+            .args(["check", "-f", "qcow2"])
+            .arg(vm.disk())
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+    let cancel = AtomicBool::new(false);
+    leak_a_cluster(&vm.disk());
+    // qemu-img check's 3: leaked clusters, and nothing else wrong.
+    assert_eq!(check(), Some(3));
+    let mut said = Vec::new();
+    take(&vm, Some("one"), &mut |l| said.push(l.to_string()), &cancel).unwrap();
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(check(), Some(3));
+    std::fs::create_dir(vm.dir.join(DIR).join(".0123456789abcdef.part")).unwrap();
+    take(&vm, Some("two"), &mut |l| said.push(l.to_string()), &cancel).unwrap();
+    assert_eq!(
+        said,
+        ["freed 1 cluster of disk.qcow2 that a cut-off snapshot step left in use"]
+    );
+    assert_eq!(check(), Some(0));
+    assert_eq!(names(&vm), ["one", "two"]);
+    assert_eq!(leftovers(&vm), Vec::<String>::new());
 }
 
 /// A raw disk is kept as a file of its own, a reflink or clone where the temporary directory's

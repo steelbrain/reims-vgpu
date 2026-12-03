@@ -714,6 +714,10 @@ impl App {
             items,
             choice: 0,
         });
+        // Enter on that snapshot runs the restore again.
+        if let Some(m) = crate::snapshot::cut_off(&v) {
+            self.say(&format!("{vm}: {m}"), Level::Warn);
+        }
     }
 
     /// Takes a snapshot of the VM named `vm`, by `name` or the time it is taken. Where its raw
@@ -1643,10 +1647,15 @@ impl App {
             return self.say_state(&s, Level::Warn, &name, Some(p));
         }
         let dir = paths::tilde(&row.dir);
+        // Deleting its files throws away the way back of a restore cut off part way.
+        let cut = (crate::vm::Vm::load(&row.dir).ok())
+            .and_then(|v| crate::snapshot::cut_off(&v))
+            .map(|m| format!("{m}. Deleting its files loses the VM as it was before it. "))
+            .unwrap_or_default();
         self.overlay = Some(Overlay::Confirm {
             title: format!("Delete {name}?"),
             body: format!(
-                "Deleting the VM and its files removes {dir}, with its disks, for good. Keeping its \
+                "{cut}Deleting the VM and its files removes {dir}, with its disks, for good. Keeping its \
                  files only takes it off this list. A disk used in place, outside that directory, stays either way."
             ),
             options: vec![
@@ -3598,7 +3607,9 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               name, and go back to them later. t takes one, Enter restores the selected
               one, n renames it and d deletes it. Take and restore them with the VM shut
               down; restoring loses whatever changed since, so take a snapshot first if
-              you want to keep it. More in reims-ctl snapshot --help
+              you want to keep it. A restore cut off part way (a power cut, say) holds
+              the VM until Enter on that snapshot finishes it. More in reims-ctl
+              snapshot --help
   c           show the QEMU command it runs, to write as launch.sh (w) or copy (y):
               run it yourself, without reims-ctl
   v           show a running VM's screen here, in the terminal, and use its keyboard and
