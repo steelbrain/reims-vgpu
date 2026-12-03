@@ -41,7 +41,8 @@ use reims_vgpu_graphics::ops::{
     RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
     RGFX_OP_GUEST_TIMES, RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER,
     RGFX_OP_SURFACE_USE, RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT, RGFX_PASS_FLAG_RT_SIZE,
-    RgfxCommandBuffer, RgfxOpHeader, RgfxRenderPassColorAttachment, RgfxRenderPassDesc,
+    RGFX_PASS_FLAG_VISIBILITY_RESULT, RgfxCommandBuffer, RgfxOpHeader,
+    RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassVisibility,
 };
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
@@ -49,11 +50,12 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_BUFFER_AT_OFFSET, RGFX_CMD_BUFFER_CREATE, RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
     RGFX_CMD_BUFFER_ESCAPED, RGFX_CMD_BUFFER_MANAGED_AT_OFFSET, RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
     RGFX_CMD_BUFFER_OVER_PAGES, RGFX_CMD_BUFFER_OVER_SURFACE_PAGES, RGFX_CMD_COMMAND_BUFFER,
-    RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_EVENT_CREATE,
-    RGFX_CMD_FENCE_CREATE, RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE,
-    RGFX_CMD_FUNCTION_TABLE_SET, RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY,
-    RGFX_CMD_HEAP_OVER_PAGES, RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN,
-    RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
+    RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_DEPTH_STENCIL_CREATE,
+    RGFX_CMD_DYNAMIC_LIBRARY_CREATE, RGFX_CMD_EVENT_CREATE, RGFX_CMD_FENCE_CREATE,
+    RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE, RGFX_CMD_FUNCTION_TABLE_SET,
+    RGFX_CMD_HEAP_CREATE, RGFX_CMD_HEAP_OVER_HOST_MEMORY, RGFX_CMD_HEAP_OVER_PAGES,
+    RGFX_CMD_HEAP_OVER_POOL, RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_CMD_ICB_CREATE,
+    RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
     RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
     RGFX_CMD_MANAGED_BUFFER_CREATE, RGFX_CMD_MANAGED_TEXTURE_CREATE,
     RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS,
@@ -73,16 +75,17 @@ use reims_vgpu_graphics::wire::{
     RgfxBufferAtOffset, RgfxBufferCreate, RgfxBufferDidModifyRange, RgfxBufferEscaped,
     RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory, RgfxBufferOverPages,
     RgfxBufferOverSurfacePages, RgfxCbScheduled, RgfxColorAttachmentDesc,
-    RgfxComputePipelineCreate, RgfxDynamicLibraryCreate, RgfxFunctionHandleCreate,
-    RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxHeapCreate, RgfxHeapOverHostMemory,
-    RgfxHeapOverPages, RgfxIcbCreate, RgfxIcbWrite, RgfxLibraryCreate, RgfxLibraryFromRegion,
-    RgfxLibraryLookup, RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxManagedBufferCreate,
-    RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
-    RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer,
-    RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSamplerCreate, RgfxSharedEventCreate,
-    RgfxSharedEventImport, RgfxSharedEventName, RgfxSurfaceFacts, RgfxSurfacePages,
-    RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureFromBuffer, RgfxTextureFromIOSurface,
-    RgfxTextureReplaceRegion, RgfxTextureView, RgfxVideoCodecCaps, RgfxVideoSessionCreate,
+    RgfxComputePipelineCreate, RgfxDepthStencilCreate, RgfxDynamicLibraryCreate,
+    RgfxFunctionHandleCreate, RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxHeapCreate,
+    RgfxHeapOverHostMemory, RgfxHeapOverPages, RgfxIcbCreate, RgfxIcbWrite, RgfxLibraryCreate,
+    RgfxLibraryFromRegion, RgfxLibraryLookup, RgfxLinearTextureFromBuffer, RgfxLinkedFunction,
+    RgfxManagedBufferCreate, RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader,
+    RgfxObjectCreate, RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate,
+    RgfxRateMapLayer, RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSamplerCreate,
+    RgfxSharedEventCreate, RgfxSharedEventImport, RgfxSharedEventName, RgfxStencilDescriptor,
+    RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate, RgfxTextureDescriptor,
+    RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxTextureReplaceRegion, RgfxTextureView,
+    RgfxVideoCodecCaps, RgfxVideoSessionCreate,
 };
 use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
 use reims_vgpu_vulkan::core::memory::map::MemoryMap;
@@ -138,9 +141,9 @@ const REGION_SIZE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + BLOCK_SIZE + RGFX_CUR
 /// The objects `setup` makes: queue 1, buffers 2 and 3, textures 4 and 5 (resource ids 4 and 5),
 /// event 6, shared event 7, fence 8, library 9 (bytes the fake platform takes as a library, whose
 /// every function name it finds), placement heap 10 ([`HEAP_SIZE`] bytes, Private), 11 to 24,
-/// which the seeded messages name ([`seeded`]), and sampler 25, which the seeded ops bind
+/// which the seeded messages name ([`seeded`]), and 25 to 27, which the seeded ops bind
 /// ([`seeded_op`]). A fuzzed create takes the ids after them.
-const OBJECTS: u64 = 25;
+const OBJECTS: u64 = 27;
 
 /// The bytes of buffers 2 and 3, the side of textures 4 and 5 (BGRA8), and fence 8, which `setup`
 /// makes and the seeded ops name ([`seeded_op`]).
@@ -188,8 +191,12 @@ const RATE_MAP: u64 = 23;
 /// memory, which a `BUFFER_DID_MODIFY_RANGE` brings over.
 const MANAGED_BUFFER: u64 = 24;
 const MANAGED_BUFFER_SIZE: u64 = 0x4000;
-/// A sampler of Metal's default descriptor, which the seeded compute ops bind.
+/// A sampler of Metal's default descriptor, which the seeded compute and render ops bind; a
+/// render pipeline of the library's `vmain` and `fmain` ([`render_pipeline`]), and a depth and
+/// stencil state, which the seeded render ops set.
 const SAMPLER: u64 = 25;
+const RENDER_PIPELINE: u64 = 26;
+const DEPTH_STENCIL: u64 = 27;
 /// The name `setup` gives shared event 7 device-wide, which a `SHARED_EVENT_IMPORT` of it finds.
 const SHARED_NAME: u64 = 0x5247_4e00;
 
@@ -609,6 +616,30 @@ fn setup_over(
         ..RgfxSamplerCreate::default()
     };
     assert_eq!(dec.decode(&device, sampler.as_bytes()).unwrap(), Ok(()));
+    let pipeline = render_pipeline(RENDER_PIPELINE);
+    assert_eq!(dec.decode(&device, &pipeline).unwrap(), Ok(()));
+    // Depth tested `Less` and written, and stencil tested `Always`, keeping its values.
+    let stencil = RgfxStencilDescriptor {
+        stencil_compare: 7,
+        read_mask: 0xff,
+        write_mask: 0xff,
+        ..RgfxStencilDescriptor::default()
+    };
+    let depth_stencil = RgfxDepthStencilCreate {
+        header: header(
+            RGFX_CMD_DEPTH_STENCIL_CREATE,
+            size_of::<RgfxDepthStencilCreate>(),
+        ),
+        obj_id: DEPTH_STENCIL,
+        depth_compare: 1,
+        depth_write_enabled: 1,
+        front: stencil,
+        back: stencil,
+    };
+    assert_eq!(
+        dec.decode(&device, depth_stencil.as_bytes()).unwrap(),
+        Ok(())
+    );
     // Shared event 7, named device-wide, the values others give it going to queue 1's ring.
     let name = RgfxSharedEventName {
         header: header(RGFX_CMD_SHARED_EVENT_NAME, size_of::<RgfxSharedEventName>()),
@@ -910,28 +941,7 @@ fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
         }
         .as_bytes()
         .to_vec(),
-        RGFX_CMD_RENDER_PIPELINE_CREATE => {
-            let head = size_of::<RgfxRenderPipelineCreate>();
-            let (spans, names) = tail(head, &[b"vmain", b"fmain"]);
-            let mut m = RgfxRenderPipelineCreate {
-                header: header(r#type, 0),
-                obj_id,
-                vertex_library_obj_id: LIBRARY,
-                fragment_library_obj_id: LIBRARY,
-                vertex_name_offset: spans[0].0,
-                vertex_name_len: spans[0].1,
-                fragment_name_offset: spans[1].0,
-                fragment_name_len: spans[1].1,
-                raster_sample_count: 1,
-                color_attachment_count: 1,
-                colors,
-                ..RgfxRenderPipelineCreate::default()
-            }
-            .as_bytes()
-            .to_vec();
-            m.extend_from_slice(&names);
-            m
-        }
+        RGFX_CMD_RENDER_PIPELINE_CREATE => render_pipeline(obj_id),
         RGFX_CMD_VIDEO_SESSION_CREATE => RgfxVideoSessionCreate {
             header: header(r#type, 0),
             obj_id,
@@ -1473,6 +1483,34 @@ fn compute_pipeline(obj_id: u64) -> Vec<u8> {
     sized(m)
 }
 
+/// A `RENDER_PIPELINE_CREATE` of object `obj_id`, of the library's `vmain` and `fmain`, drawing
+/// into one BGRA8 colour attachment.
+fn render_pipeline(obj_id: u64) -> Vec<u8> {
+    let head = size_of::<RgfxRenderPipelineCreate>();
+    let (spans, names) = tail(head, &[b"vmain", b"fmain"]);
+    let mut colors = [RgfxColorAttachmentDesc::default(); 8];
+    colors[0].pixel_format = 80; // BGRA8Unorm
+    colors[0].write_mask = 0xf;
+    let mut m = RgfxRenderPipelineCreate {
+        header: header(RGFX_CMD_RENDER_PIPELINE_CREATE, 0),
+        obj_id,
+        vertex_library_obj_id: LIBRARY,
+        fragment_library_obj_id: LIBRARY,
+        vertex_name_offset: spans[0].0,
+        vertex_name_len: spans[0].1,
+        fragment_name_offset: spans[1].0,
+        fragment_name_len: spans[1].1,
+        raster_sample_count: 1,
+        color_attachment_count: 1,
+        colors,
+        ..RgfxRenderPipelineCreate::default()
+    }
+    .as_bytes()
+    .to_vec();
+    m.extend_from_slice(&names);
+    sized(m)
+}
+
 /// A `FUNCTION_HANDLE_CREATE` of object `obj_id`: the compute pipeline's handle of the library's
 /// `fmain`.
 fn function_handle(obj_id: u64) -> Vec<u8> {
@@ -1868,15 +1906,17 @@ fn render_pass() -> Vec<u8> {
     body
 }
 
-/// The op groups the seeded streams open ([`seeded_stream`]): compute and blit.
-const SEEDED_GROUPS: [u16; 2] = [2, 3];
+/// The op groups the seeded streams open ([`seeded_stream`]): render, compute and blit.
+const SEEDED_GROUPS: [u16; 3] = [1, 2, 3];
 
 /// The ops of `group` the wire names, which [`seeded_op`] makes well-formed where the group is
-/// one of [`SEEDED_GROUPS`].
+/// one of [`SEEDED_GROUPS`]: all but `RENDER_RESET_STATE`, which every host faults, since none
+/// offers its feature yet.
 fn seeded_tags(group: u16) -> Vec<u16> {
+    use reims_vgpu_graphics::ops::render::RGFX_OP_RENDER_RESET_STATE;
     (named_tags().iter())
         .map(|&(tag, _)| tag)
-        .filter(|tag| tag >> 12 == group)
+        .filter(|&tag| tag >> 12 == group && tag != RGFX_OP_RENDER_RESET_STATE)
         .collect()
 }
 
@@ -1884,9 +1924,612 @@ fn seeded_tags(group: u16) -> Vec<u16> {
 /// decoder carries out.
 fn seeded_op(rng: &mut Rng, tag: u16) -> Vec<u8> {
     match tag >> 12 {
+        1 => seeded_render(rng, tag),
         2 => seeded_compute(rng, tag),
         3 => seeded_blit(rng, tag),
         _ => unreachable!("{tag:#06x} is no op of SEEDED_GROUPS"),
+    }
+}
+
+/// The body of a well-formed render op `tag` over `setup`'s objects ([`seeded_op`]), in a pass
+/// over texture 4 whose visibility results go to buffer 3 ([`seeded_stream`]): the render
+/// pipeline and the depth and stencil state set; buffers 2 and 3, or nil, bound to each stage at
+/// offsets in them, with strides, and offsets moved; textures 4 and 5 and the `Managed` one, the
+/// sampler, with LOD clamps, bound to each stage; viewports, scissor rects, vertex amplification,
+/// and each fixed-function state; draws of up to 64 vertices or indices, of up to 4 instances,
+/// given or read from buffer 2 or 3; patches, of a patch index buffer or none; mesh draws; tile
+/// dispatches; texture 5 to resolve into; a tessellation factor buffer; buffers, textures and the
+/// render indirect command buffer used, and the three heaps, of stages or not; a barrier between
+/// stages; the fence updated or waited for at stages; a range of the render indirect command
+/// buffer's commands carried out, given or read from buffer 2 or 3; visibility results counted
+/// at offsets in buffer 3; and the depth and stencil attachments cleared.
+fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
+    use reims_vgpu_graphics::ops::render::*;
+    let buffer = |rng: &mut Rng| -> u64 { if rng.one_in(2) { 2 } else { 3 } };
+    // A buffer to bind: one in eight nil.
+    let bound = |rng: &mut Rng| -> u64 { if rng.one_in(8) { 0 } else { buffer(rng) } };
+    let texture = |rng: &mut Rng| -> u64 {
+        match rng.below(3) {
+            0 => 4,
+            1 => 5,
+            _ => MANAGED_TEXTURE,
+        }
+    };
+    // An offset in a buffer, in words, that `bytes` fit after.
+    let offset = |rng: &mut Rng, bytes: u64| 4 * rng.below((BUFFER_LEN - bytes) / 4 + 1);
+    // A slot of a stage's, and a run of one to four of them.
+    let index = |rng: &mut Rng| rng.below(8);
+    let slots = |rng: &mut Rng| (rng.below(8), 1 + rng.below(4));
+    // A float's bits: a whole number of quarters, above 0 and at most `n`.
+    let float = |rng: &mut Rng, n: u64| ((1 + rng.below(4 * n)) as f32 / 4.0).to_bits();
+    // `MTLPrimitiveType`: points, lines, line strips, triangles or triangle strips.
+    let primitive = |rng: &mut Rng| rng.below(5);
+    // `MTLIndexType`: 16 or 32 bits.
+    let index_type = |rng: &mut Rng| rng.below(2);
+    // `MTLRenderStages`: vertex, fragment or both.
+    let stages = |rng: &mut Rng| 1 + rng.below(3);
+    // A viewport in the 256 by 256 target, as `MTLViewport`'s doubles' bits.
+    let viewport = |rng: &mut Rng| {
+        let (x, y) = (rng.below(64), rng.below(64));
+        let (w, h) = (1 + rng.below(256 - x), 1 + rng.below(256 - y));
+        [x, y, w, h].map(|v| (v as f64).to_bits())
+    };
+    // A scissor rect in the target.
+    let scissor = |rng: &mut Rng| {
+        let (x, y) = (rng.below(192), rng.below(192));
+        [x, y, 1 + rng.below(64), 1 + rng.below(64)]
+    };
+    // A resource of each kind, or nil.
+    let resource = |rng: &mut Rng| {
+        let (kind, obj_id) = match rng.below(4) {
+            0 => (RGFX_RESOURCE_KIND_BUFFER, buffer(rng)),
+            1 => (RGFX_RESOURCE_KIND_TEXTURE, texture(rng)),
+            2 => (RGFX_RESOURCE_KIND_ICB, RENDER_ICB),
+            _ => (RGFX_RESOURCE_KIND_NONE, 0),
+        };
+        RgfxResourceBinding {
+            obj_id,
+            kind,
+            reserved_0c: 0,
+        }
+    };
+    let heap = |rng: &mut Rng| [HEAP, PAGES_HEAP, MEMORY_HEAP][rng.below(3) as usize];
+    // A threadgroup's threads.
+    let threads = |rng: &mut Rng| [1 + rng.below(4), 1 + rng.below(4), 1 + rng.below(4)];
+    /// An op's head, then `n` records of `record`'s.
+    fn records(head: &[u8], n: u64, mut record: impl FnMut() -> Vec<u8>) -> Vec<u8> {
+        let mut body = head.to_vec();
+        for _ in 0..n {
+            body.extend(record());
+        }
+        body
+    }
+    match tag {
+        RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE => RENDER_PIPELINE.to_le_bytes().to_vec(),
+        RGFX_OP_RENDER_SET_DEPTH_STENCIL_STATE => DEPTH_STENCIL.to_le_bytes().to_vec(),
+        // The two stages' bodies are alike.
+        RGFX_OP_RENDER_SET_VERTEX_BUFFER | RGFX_OP_RENDER_SET_FRAGMENT_BUFFER => {
+            RgfxOpSetVertexBuffer {
+                buffer_obj_id: bound(rng),
+                offset: offset(rng, 4),
+                index: index(rng),
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE => RgfxOpSetFragmentTexture {
+            texture_obj_id: texture(rng),
+            index: index(rng),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_SET_VIEWPORT => {
+            let [origin_x_bits, origin_y_bits, width_bits, height_bits] = viewport(rng);
+            RgfxOpSetViewport {
+                origin_x_bits,
+                origin_y_bits,
+                width_bits,
+                height_bits,
+                znear_bits: 0.0f64.to_bits(),
+                zfar_bits: 1.0f64.to_bits(),
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_RENDER_SET_SCISSOR_RECT => {
+            let [x, y, width, height] = scissor(rng);
+            RgfxOpSetScissorRect {
+                x,
+                y,
+                width,
+                height,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_RENDER_DRAW_PRIMITIVES
+        | RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES
+        | RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE => {
+            let m = RgfxOpDrawPrimitivesBase {
+                primitive_type: primitive(rng),
+                vertex_start: rng.below(64),
+                vertex_count: 1 + rng.below(64),
+                instance_count: 1 + rng.below(4),
+                base_instance: rng.below(4),
+            };
+            // The plainer draws' bodies are this one's first words.
+            let words = match tag {
+                RGFX_OP_RENDER_DRAW_PRIMITIVES => 3,
+                RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES => 4,
+                _ => 5,
+            };
+            m.as_bytes()[..8 * words].to_vec()
+        }
+        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES
+        | RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES
+        | RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_BASE => {
+            let m = RgfxOpDrawIndexedPrimitivesBase {
+                primitive_type: primitive(rng),
+                index_count: 1 + rng.below(64),
+                index_type: index_type(rng),
+                index_buffer_obj_id: buffer(rng),
+                index_buffer_offset: offset(rng, 4 * 64),
+                instance_count: 1 + rng.below(4),
+                base_vertex: rng.below(16) as i64,
+                base_instance: rng.below(4),
+            };
+            let words = match tag {
+                RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES => 5,
+                RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INSTANCES => 6,
+                _ => 8,
+            };
+            m.as_bytes()[..8 * words].to_vec()
+        }
+        // `MTLDrawPrimitivesIndirectArguments`: four 32-bit words.
+        RGFX_OP_RENDER_DRAW_PRIMITIVES_INDIRECT => RgfxOpDrawPrimitivesIndirect {
+            primitive_type: primitive(rng),
+            indirect_buffer_obj_id: buffer(rng),
+            indirect_buffer_offset: offset(rng, 16),
+        }
+        .as_bytes()
+        .to_vec(),
+        // `MTLDrawIndexedPrimitivesIndirectArguments`: five 32-bit words.
+        RGFX_OP_RENDER_DRAW_INDEXED_PRIMITIVES_INDIRECT => RgfxOpDrawIndexedPrimitivesIndirect {
+            primitive_type: primitive(rng),
+            index_type: index_type(rng),
+            index_buffer_obj_id: buffer(rng),
+            index_buffer_offset: offset(rng, 4 * 64),
+            indirect_buffer_obj_id: buffer(rng),
+            indirect_buffer_offset: offset(rng, 20),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_DRAW_PATCHES => RgfxOpDrawPatches {
+            number_of_patch_control_points: 1 + rng.below(32),
+            patch_start: rng.below(16),
+            patch_count: 1 + rng.below(16),
+            patch_index_buffer_obj_id: bound(rng),
+            patch_index_buffer_offset: offset(rng, 4 * 32),
+            instance_count: 1 + rng.below(4),
+            base_instance: rng.below(4),
+        }
+        .as_bytes()
+        .to_vec(),
+        // `MTLDrawPatchIndirectArguments`: four 32-bit words.
+        RGFX_OP_RENDER_DRAW_PATCHES_INDIRECT => RgfxOpDrawPatchesIndirect {
+            number_of_patch_control_points: 1 + rng.below(32),
+            patch_index_buffer_obj_id: bound(rng),
+            patch_index_buffer_offset: offset(rng, 4 * 32),
+            indirect_buffer_obj_id: buffer(rng),
+            indirect_buffer_offset: offset(rng, 16),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_DRAW_INDEXED_PATCHES => RgfxOpDrawIndexedPatches {
+            number_of_patch_control_points: 1 + rng.below(32),
+            patch_start: rng.below(16),
+            patch_count: 1 + rng.below(16),
+            patch_index_buffer_obj_id: bound(rng),
+            patch_index_buffer_offset: offset(rng, 4 * 32),
+            control_point_index_buffer_obj_id: buffer(rng),
+            control_point_index_buffer_offset: offset(rng, 4 * 32 * 32),
+            instance_count: 1 + rng.below(4),
+            base_instance: rng.below(4),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_DRAW_INDEXED_PATCHES_INDIRECT => RgfxOpDrawIndexedPatchesIndirect {
+            number_of_patch_control_points: 1 + rng.below(32),
+            patch_index_buffer_obj_id: bound(rng),
+            patch_index_buffer_offset: offset(rng, 4 * 32),
+            control_point_index_buffer_obj_id: buffer(rng),
+            control_point_index_buffer_offset: offset(rng, 4 * 32 * 32),
+            indirect_buffer_obj_id: buffer(rng),
+            indirect_buffer_offset: offset(rng, 16),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE
+        | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION
+        | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX => {
+            let m = RgfxOpDispatchThreadsPerTileInRegionIndex {
+                width: 1 + rng.below(16),
+                height: 1 + rng.below(16),
+                depth: 1,
+                origin_x: rng.below(4),
+                origin_y: rng.below(4),
+                origin_z: 0,
+                region_width: 1 + rng.below(4),
+                region_height: 1 + rng.below(4),
+                region_depth: 1,
+                render_target_array_index: 0,
+                reserved_4c: 0,
+            };
+            // The plainer dispatches' bodies are this one's first words.
+            let words = match tag {
+                RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE => 3,
+                RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION => 9,
+                _ => 10,
+            };
+            m.as_bytes()[..8 * words].to_vec()
+        }
+        RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER => {
+            let range_location = rng.below(ICB_COMMANDS);
+            RgfxOpExecuteCommandsInBuffer {
+                indirect_command_buffer_obj_id: RENDER_ICB,
+                range_location,
+                range_length: 1 + rng.below(ICB_COMMANDS - range_location),
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        // `MTLIndirectCommandBufferExecutionRange`: two 32-bit words.
+        RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT => RgfxOpExecuteCommandsIndirect {
+            indirect_command_buffer_obj_id: RENDER_ICB,
+            indirect_range_buffer_obj_id: buffer(rng),
+            indirect_buffer_offset: offset(rng, 8),
+        }
+        .as_bytes()
+        .to_vec(),
+        // `MTLBarrierScopeBuffers`, `Textures` or both.
+        RGFX_OP_RENDER_MEMORY_BARRIER_WITH_SCOPE => RgfxOpMemoryBarrierWithScope {
+            scope: 1 + rng.below(3),
+            after: stages(rng),
+            before: stages(rng),
+        }
+        .as_bytes()
+        .to_vec(),
+        // The two ops' bodies are alike.
+        RGFX_OP_RENDER_UPDATE_FENCE | RGFX_OP_RENDER_WAIT_FOR_FENCE => RgfxOpUpdateFence {
+            fence_obj_id: FENCE,
+            stages: stages(rng),
+        }
+        .as_bytes()
+        .to_vec(),
+        // `MTLCullMode`: none, front or back.
+        RGFX_OP_RENDER_SET_CULL_MODE => rng.below(3).to_le_bytes().to_vec(),
+        // A choice of two: a winding, a fill mode, a depth clip mode, a provoking vertex, a store
+        // action (`DontCare` or `Store`) or its options.
+        RGFX_OP_RENDER_SET_FRONT_FACING_WINDING
+        | RGFX_OP_RENDER_SET_TRIANGLE_FILL_MODE
+        | RGFX_OP_RENDER_SET_DEPTH_CLIP_MODE_SPI
+        | RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE
+        | RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION
+        | RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION
+        | RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION_OPTIONS
+        | RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION_OPTIONS => rng.below(2).to_le_bytes().to_vec(),
+        // The colour attachment's, as both ops' bodies are.
+        RGFX_OP_RENDER_SET_COLOR_STORE_ACTION | RGFX_OP_RENDER_SET_COLOR_STORE_ACTION_OPTIONS => {
+            RgfxOpSetColorStoreAction {
+                store_action: rng.below(2),
+                color_attachment_index: 0,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        // `Disabled`, `Boolean` or `Counting`, at a result in buffer 3.
+        RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE => RgfxOpSetVisibilityResultMode {
+            mode: rng.below(3),
+            offset: 8 * rng.below(BUFFER_LEN / 8),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_SET_VERTEX_AMPLIFICATION_MODE => RgfxOpSetVertexAmplificationMode {
+            mode: rng.below(2),
+            value: rng.below(2),
+        }
+        .as_bytes()
+        .to_vec(),
+        // The stages' bodies are alike.
+        RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_OBJECT_BUFFER_OFFSET
+        | RGFX_OP_RENDER_SET_MESH_BUFFER_OFFSET => RgfxOpSetVertexBufferOffset {
+            offset: offset(rng, 4),
+            index: index(rng),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE => {
+            RgfxOpSetVertexBufferOffsetAttributeStride {
+                offset: offset(rng, 4),
+                stride: 4 * (1 + rng.below(16)),
+                index: index(rng),
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH => RgfxOpSetThreadgroupMemoryLength {
+            length: 16 * (1 + rng.below(64)),
+            offset: 16 * rng.below(4),
+            index: rng.below(4),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_SET_OBJECT_THREADGROUP_MEMORY_LENGTH => {
+            RgfxOpSetObjectThreadgroupMemoryLength {
+                length: 16 * (1 + rng.below(64)),
+                index: rng.below(4),
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        // One float, as each of these ops' bodies is: up to 1, or up to 8.
+        RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE => RgfxOpSetLineWidth {
+            line_width_bits: float(rng, 1),
+            reserved_04: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_SET_LINE_WIDTH
+        | RGFX_OP_RENDER_SET_POINT_SIZE
+        | RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE => RgfxOpSetLineWidth {
+            line_width_bits: float(rng, 8),
+            reserved_04: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_SET_BLEND_COLOR_RED => RgfxOpSetBlendColorRed {
+            red_bits: float(rng, 1),
+            green_bits: float(rng, 1),
+            blue_bits: float(rng, 1),
+            alpha_bits: float(rng, 1),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_SET_DEPTH_BIAS => RgfxOpSetDepthBias {
+            depth_bias_bits: float(rng, 8),
+            slope_scale_bits: float(rng, 8),
+            clamp_bits: float(rng, 1),
+            reserved_0c: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED => RgfxOpSetViewportTransformEnabled {
+            enabled: rng.below(2) as u32,
+            reserved_04: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED => RgfxOpSetPrimitiveRestartEnabled {
+            index: if rng.one_in(2) { 0xffff } else { 0xffff_ffff },
+            enabled: rng.below(2) as u32,
+            reserved_0c: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_SET_STENCIL_FRONT_REFERENCE_VALUE => RgfxOpSetStencilFrontReferenceValue {
+            front_reference_value: rng.below(256) as u32,
+            back_reference_value: rng.below(256) as u32,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_RENDER_SET_DEPTH_CLEARED | RGFX_OP_RENDER_SET_STENCIL_CLEARED => Vec::new(),
+        RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE => RgfxOpSetColorResolveTexture {
+            texture_obj_id: 5,
+            y_invert: rng.below(2) as u32,
+            ..RgfxOpSetColorResolveTexture::default()
+        }
+        .as_bytes()
+        .to_vec(),
+        // The two attachments' bodies are alike.
+        RGFX_OP_RENDER_SET_DEPTH_RESOLVE_TEXTURE | RGFX_OP_RENDER_SET_STENCIL_RESOLVE_TEXTURE => {
+            RgfxOpSetDepthResolveTexture {
+                texture_obj_id: 5,
+                y_invert: rng.below(2) as u32,
+                ..RgfxOpSetDepthResolveTexture::default()
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_BUFFER => RgfxOpSetTessellationFactorBuffer {
+            buffer_obj_id: bound(rng),
+            offset: offset(rng, 4 * 32),
+            instance_stride: 4 * 32 * rng.below(2),
+        }
+        .as_bytes()
+        .to_vec(),
+        // The stages' bodies are alike.
+        RGFX_OP_RENDER_SET_VERTEX_BUFFERS
+        | RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS
+        | RGFX_OP_RENDER_SET_TILE_BUFFERS
+        | RGFX_OP_RENDER_SET_OBJECT_BUFFERS
+        | RGFX_OP_RENDER_SET_MESH_BUFFERS => {
+            let (range_location, range_length) = slots(rng);
+            let head = RgfxOpSetVertexBuffers {
+                range_location,
+                range_length,
+            };
+            records(head.as_bytes(), range_length, || {
+                RgfxBufferBinding {
+                    buffer_obj_id: bound(rng),
+                    offset: offset(rng, 4),
+                }
+                .as_bytes()
+                .to_vec()
+            })
+        }
+        RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES => {
+            let (range_location, range_length) = slots(rng);
+            let head = RgfxOpSetVertexBuffersAttributeStrides {
+                range_location,
+                range_length,
+            };
+            records(head.as_bytes(), range_length, || {
+                RgfxBufferStrideBinding {
+                    buffer_obj_id: bound(rng),
+                    offset: offset(rng, 4),
+                    stride: 4 * (1 + rng.below(16)),
+                }
+                .as_bytes()
+                .to_vec()
+            })
+        }
+        RGFX_OP_RENDER_SET_VERTEX_TEXTURES
+        | RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES
+        | RGFX_OP_RENDER_SET_TILE_TEXTURES
+        | RGFX_OP_RENDER_SET_OBJECT_TEXTURES
+        | RGFX_OP_RENDER_SET_MESH_TEXTURES => {
+            let (range_location, range_length) = slots(rng);
+            let head = RgfxOpSetVertexTextures {
+                range_location,
+                range_length,
+            };
+            records(head.as_bytes(), range_length, || {
+                texture(rng).to_le_bytes().to_vec()
+            })
+        }
+        RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES
+        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => {
+            let (range_location, range_length) = slots(rng);
+            let head = RgfxOpSetVertexSamplerStates {
+                range_location,
+                range_length,
+            };
+            records(head.as_bytes(), range_length, || {
+                SAMPLER.to_le_bytes().to_vec()
+            })
+        }
+        RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS
+        | RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => {
+            let (range_location, range_length) = slots(rng);
+            let head = RgfxOpSetVertexSamplerStatesLodClamps {
+                range_location,
+                range_length,
+            };
+            records(head.as_bytes(), range_length, || {
+                let min = rng.below(4) as f32;
+                RgfxSamplerLodBinding {
+                    sampler_obj_id: SAMPLER,
+                    lod_min_clamp_bits: min.to_bits(),
+                    lod_max_clamp_bits: (min + rng.below(13) as f32).to_bits(),
+                }
+                .as_bytes()
+                .to_vec()
+            })
+        }
+        RGFX_OP_RENDER_SET_SCISSOR_RECTS => {
+            let count = 1 + rng.below(2);
+            let head = RgfxOpSetScissorRects { count };
+            records(head.as_bytes(), count, || {
+                let [x, y, width, height] = scissor(rng);
+                RgfxScissorRectElem {
+                    x,
+                    y,
+                    width,
+                    height,
+                }
+                .as_bytes()
+                .to_vec()
+            })
+        }
+        RGFX_OP_RENDER_SET_VIEWPORTS => {
+            let count = 1 + rng.below(2);
+            let head = RgfxOpSetViewports { count };
+            records(head.as_bytes(), count, || {
+                let [origin_x_bits, origin_y_bits, width_bits, height_bits] = viewport(rng);
+                RgfxViewportElem {
+                    origin_x_bits,
+                    origin_y_bits,
+                    width_bits,
+                    height_bits,
+                    znear_bits: 0.0f64.to_bits(),
+                    zfar_bits: 1.0f64.to_bits(),
+                }
+                .as_bytes()
+                .to_vec()
+            })
+        }
+        RGFX_OP_RENDER_SET_VERTEX_AMPLIFICATION_COUNT => {
+            let count = 1 + rng.below(2);
+            let head = RgfxOpSetVertexAmplificationCount { count };
+            records(head.as_bytes(), count, || {
+                RgfxViewMapping {
+                    viewport_array_index_offset: rng.below(2) as u32,
+                    render_target_array_index_offset: 0,
+                }
+                .as_bytes()
+                .to_vec()
+            })
+        }
+        RGFX_OP_RENDER_USE_HEAPS => {
+            let count = 1 + rng.below(3);
+            let head = RgfxOpUseHeaps { count };
+            records(head.as_bytes(), count, || heap(rng).to_le_bytes().to_vec())
+        }
+        RGFX_OP_RENDER_USE_HEAPS_STAGES => {
+            let count = 1 + rng.below(3);
+            let head = RgfxOpUseHeapsStages {
+                count,
+                stages: stages(rng),
+            };
+            records(head.as_bytes(), count, || heap(rng).to_le_bytes().to_vec())
+        }
+        // `MTLResourceUsageRead`, `Write` or both.
+        RGFX_OP_RENDER_USE_RESOURCES => {
+            let count = 1 + rng.below(4);
+            let head = RgfxOpUseResources {
+                count,
+                usage: 1 + rng.below(3),
+            };
+            records(head.as_bytes(), count, || resource(rng).as_bytes().to_vec())
+        }
+        RGFX_OP_RENDER_USE_RESOURCES_STAGES => {
+            let count = 1 + rng.below(4);
+            let head = RgfxOpUseResourcesStages {
+                count,
+                usage: 1 + rng.below(3),
+                stages: stages(rng),
+            };
+            records(head.as_bytes(), count, || resource(rng).as_bytes().to_vec())
+        }
+        // The two draws' bodies are alike: the grid's threadgroups, or its threads.
+        RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS | RGFX_OP_RENDER_DRAW_MESH_THREADS => {
+            RgfxOpDrawMeshThreadgroups {
+                threadgroups_per_grid: threads(rng),
+                threads_per_object_threadgroup: threads(rng),
+                threads_per_mesh_threadgroup: threads(rng),
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        // `MTLDispatchThreadgroupsIndirectArguments`: three 32-bit words.
+        RGFX_OP_RENDER_DRAW_MESH_THREADGROUPS_INDIRECT => RgfxOpDrawMeshThreadgroupsIndirect {
+            indirect_buffer_obj_id: buffer(rng),
+            indirect_buffer_offset: offset(rng, 12),
+            threads_per_object_threadgroup: threads(rng),
+            threads_per_mesh_threadgroup: threads(rng),
+        }
+        .as_bytes()
+        .to_vec(),
+        _ => unreachable!("{tag:#06x} is no render op seeded"),
     }
 }
 
@@ -2410,11 +3053,13 @@ fn seeded_blit(rng: &mut Rng, tag: u16) -> Vec<u8> {
     }
 }
 
-/// A stream the decoder carries out whole: an encoder of one of [`SEEDED_GROUPS`] (a compute or a
-/// blit pass) holding one to eight of its ops, each well-formed ([`seeded_op`]), every op's `len`
-/// its own; a compute pass sets its pipeline first, as the guest's do before they dispatch.
+/// A stream the decoder carries out whole: an encoder of one of [`SEEDED_GROUPS`] (a render pass
+/// over texture 4 whose visibility results go to buffer 3, a compute or a blit pass) holding one
+/// to eight of its ops, each well-formed ([`seeded_op`]), every op's `len` its own; a render or a
+/// compute pass sets its pipeline first, as the guest's do before they draw or dispatch.
 fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
     use reims_vgpu_graphics::ops::compute::RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE;
+    use reims_vgpu_graphics::ops::render::RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE;
     let exact = |tag: u16, mut body: Vec<u8>| {
         body.resize(body.len().next_multiple_of(8), 0);
         let len = (size_of::<RgfxOpHeader>() + body.len()) as u32;
@@ -2422,15 +3067,32 @@ fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
         v.extend_from_slice(&body);
         v
     };
-    let group = SEEDED_GROUPS[rng.below(SEEDED_GROUPS.len() as u64) as usize];
-    let begin = match group {
-        2 => RGFX_OP_ENCODER_BEGIN_COMPUTE,
-        3 => RGFX_OP_ENCODER_BEGIN_BLIT,
+    // A group as often as it has ops, so each op is seeded as often as any other.
+    let tags: Vec<u16> = SEEDED_GROUPS.into_iter().flat_map(seeded_tags).collect();
+    let group = tags[rng.below(tags.len() as u64) as usize] >> 12;
+    let (begin, body, first) = match group {
+        1 => {
+            let mut pass = render_pass();
+            let flags = RgfxRenderPassDesc::read_from_prefix(&pass).unwrap().0.flags;
+            let flags = flags | RGFX_PASS_FLAG_VISIBILITY_RESULT;
+            pass[4..8].copy_from_slice(&flags.to_le_bytes());
+            let results = RgfxRenderPassVisibility {
+                buffer_obj_id: 3,
+                ..RgfxRenderPassVisibility::default()
+            };
+            pass.extend_from_slice(results.as_bytes());
+            let first = Some(RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE);
+            (RGFX_OP_ENCODER_BEGIN_RENDER, pass, first)
+        }
+        2 => {
+            let first = Some(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE);
+            (RGFX_OP_ENCODER_BEGIN_COMPUTE, Vec::new(), first)
+        }
+        3 => (RGFX_OP_ENCODER_BEGIN_BLIT, Vec::new(), None),
         _ => unreachable!("group {group} is none of SEEDED_GROUPS"),
     };
-    let mut ops = exact(begin, Vec::new());
-    if group == 2 {
-        let tag = RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE;
+    let mut ops = exact(begin, body);
+    if let Some(tag) = first {
         ops.extend(exact(tag, seeded_op(rng, tag)));
     }
     let tags = seeded_tags(group);
@@ -2703,12 +3365,15 @@ impl Outcomes {
     }
 }
 
+/// The command buffer target's cases where the run sets none.
+const COMMAND_BUFFER_CASES: u64 = 768;
+
 /// Every command buffer a context sends is answered with a result, none panicking: one carried
 /// out gets exactly one completion from the decoder, and one not carried out none, which the
 /// device then posts; and a stream holding an op no group decodes is not carried out
 #[test]
 fn no_command_buffer_ends_the_host_or_goes_unanswered() {
-    let (seed, cases) = run("command buffers", 768);
+    let (seed, cases) = run("command buffers", COMMAND_BUFFER_CASES);
     let mut carried = 0;
     let mut outcomes = Outcomes::default();
     // By op tag: the ops in buffers carried out, and in every buffer whose stream frames.
@@ -2791,14 +3456,17 @@ fn no_command_buffer_ends_the_host_or_goes_unanswered() {
         "command buffers' ops, by tag (in buffers carried out/in all): {}",
         counts.join(", ")
     );
-    // The generator reaches the walk's end often enough to check its answers, and carries out
-    // each op it seeds.
+    // The generator reaches the walk's end often enough to check its answers, and, in a run of
+    // the default's cases or more, carries out each op it seeds: a seeded op lies in about one
+    // buffer in a hundred, which a run of fewer cases may miss by chance.
     if cases.end - cases.start > 100 {
         assert!(
             carried > 0,
             "no command buffer of {} cases was carried out",
             cases.end
         );
+    }
+    if cases.end - cases.start >= COMMAND_BUFFER_CASES {
         let unmade: Vec<String> = (SEEDED_GROUPS.iter())
             .flat_map(|&group| seeded_tags(group))
             .filter(|tag| ops_seen.get(tag).is_none_or(|[in_done, _]| *in_done == 0))
