@@ -19,8 +19,9 @@
 //! of whole alignments alone, its luma plane at the dma-buf's first byte and
 //! its chroma plane whole rows after it ([`ImportWrite::whole_rows`]), each
 //! strip but the last is a multiple of the rows after which a luma row
-//! starts a page again, so that every strip's luma plane starts its dma-buf
-//! as the buffer's first does. The import is kept by the mapping's identity
+//! starts a page again, and of twice those after which a chroma row does, so
+//! that every strip's luma plane starts its dma-buf and its chroma plane a
+//! page, as the buffer's do (`whole_rows_unit`). The import is kept by the mapping's identity
 //! in core's [`DeviceImports`] until the mapping goes, and runs on the one
 //! video-processing context of its frame's size ([`Contexts`]), which every
 //! import of the size shares: made with the size's first import, and kept past
@@ -921,10 +922,11 @@ fn strips(
     let memory = target.memory;
     let first = target.first;
     let count = u32::try_from(count).map_err(|_| refused("too many strips"))?;
-    // With rows of whole alignments, each strip's first plane at a page's start: its rows a
-    // multiple of those after which a row of it starts a page again.
     let unit = if write.whole_rows {
-        u32::try_from(PAGE / gcd(first.bytes_per_row, PAGE)).unwrap_or(u32::MAX)
+        whole_rows_unit(
+            first.bytes_per_row,
+            target.chroma.as_ref().map(|chroma| chroma.bytes_per_row),
+        )
     } else {
         1
     };
@@ -1001,6 +1003,25 @@ fn strip_rows(height: u32, count: u32, unit: u32) -> impl Iterator<Item = (u32, 
     (0..height)
         .step_by(usize::try_from(each).unwrap_or(usize::MAX))
         .map(move |top| (top, each.min(height - top)))
+}
+
+/// The rows a strip but the last is a multiple of where the driver writes rows of whole
+/// alignments ([`ImportWrite::whole_rows`]), of a luma plane of `luma` bytes a row and a 4:2:0
+/// chroma plane of `chroma` (or none): rows after which a luma row starts a page again, so that
+/// each strip's luma plane starts a page, as the buffer's first does; and, with a chroma plane,
+/// twice the rows after which a chroma row does, as a strip's chroma starts half its luma's rows
+/// in, so that each strip's chroma plane starts a page too, as the buffer's does. A strip whose
+/// chroma started inside a page would lie in its dma-buf that far past the luma's pages, not
+/// whole rows after the luma, and the driver would write none of the frame: at rows of 3840, 16
+/// luma rows start a page again but 8 chroma rows end half a page in.
+fn whole_rows_unit(luma: usize, chroma: Option<usize>) -> u32 {
+    let rows = |pitch: usize| PAGE / gcd(pitch, PAGE);
+    let luma = rows(luma);
+    let unit = chroma.map_or(luma, |chroma| {
+        let chroma = 2 * rows(chroma);
+        luma / gcd(luma, chroma) * chroma
+    });
+    u32::try_from(unit).unwrap_or(u32::MAX)
 }
 
 /// The greatest common divisor of `a` and `b`.
@@ -1321,6 +1342,34 @@ mod tests {
         }
         assert_eq!(gcd(3840, PAGE), 256);
         assert_eq!(gcd(1344, PAGE), 64);
+    }
+
+    /// Where the driver writes rows of whole alignments, every strip of a 4:2:0 frame starts its
+    /// chroma plane's rows at a page as well as its luma's ([`whole_rows_unit`]), at the pitches
+    /// a guest's buffers have, in any count of strips; at rows of 3840 that takes 32 rows, where
+    /// the luma alone takes 16.
+    #[test]
+    fn strips_of_whole_rows_start_their_chroma_rows_at_a_page_too() {
+        for pitch in [1920, 2048, 2176, 2560, 3840, 3904, 4096, 7680, 1344] {
+            let unit = whole_rows_unit(pitch, Some(pitch));
+            for count in 1..=8 {
+                for height in [1080, 2160, 4320] {
+                    for (top, rows) in strip_rows(height, count, unit) {
+                        let what = format!("rows of {pitch} in {count} strips of {height}");
+                        assert_eq!(top as usize * pitch % PAGE, 0, "{what}: luma at {top}");
+                        assert_eq!(
+                            top as usize / 2 * pitch % PAGE,
+                            0,
+                            "{what}: chroma at {top}"
+                        );
+                        assert_eq!(rows % 2, 0, "{what}: whole chroma rows");
+                    }
+                }
+            }
+        }
+        assert_eq!(whole_rows_unit(3840, None), 16);
+        assert_eq!(whole_rows_unit(3840, Some(3840)), 32);
+        assert_eq!(whole_rows_unit(4096, Some(4096)), 2);
     }
 
     /// A frame's runs are issued right behind its decode ([`runs_behind_the_decode`]): the runs'
