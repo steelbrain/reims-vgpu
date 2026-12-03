@@ -66,7 +66,9 @@ impl Marks {
                 let before = (before.parse())
                     .map_err(|_| format!("refused.txt: a count of pictures, not {before:?}"))?;
                 let says = says.to_owned();
-                marks.refused.insert(stream.to_owned(), Refusal { before, says });
+                marks
+                    .refused
+                    .insert(stream.to_owned(), Refusal { before, says });
             }
             let names = read("range-extensions.txt")?;
             let names = names.lines().filter(|line| !line.is_empty());
@@ -84,7 +86,12 @@ impl Marks {
     /// held to `refused.txt` (module doc): `Ok(Some(line))`, naming the stream and its refusal,
     /// where it was refused as the list says; `Ok(None)` where the list names no refusal it
     /// reached; `Err` saying how it differs otherwise.
-    pub fn judge(&self, name: &str, decoded: usize, ended: Ended<'_>) -> Result<Option<String>, String> {
+    pub fn judge(
+        &self,
+        name: &str,
+        decoded: usize,
+        ended: Ended<'_>,
+    ) -> Result<Option<String>, String> {
         let listed = self.refused.get(name);
         let said = |r: &Refusal| format!("after {} pictures: {}", r.before, r.says);
         match (ended, listed) {

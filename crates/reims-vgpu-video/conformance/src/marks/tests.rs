@@ -31,7 +31,11 @@ fn suites() -> Marks {
          kvz-720p-ref15.265|9|VA-API takes 8\r\n",
     )
     .unwrap();
-    std::fs::write(hevc.join("range-extensions.txt"), "main444-360p.265\nmain12-360p.265\n").unwrap();
+    std::fs::write(
+        hevc.join("range-extensions.txt"),
+        "main444-360p.265\nmain12-360p.265\n",
+    )
+    .unwrap();
     let marks = Marks::read([&h264, &hevc, &none]).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
     marks
@@ -47,7 +51,10 @@ fn the_lists_read_by_stream_name() {
     };
     assert_eq!(marks.refused.get("kvz-720p-ref15.265"), Some(&ref15));
     assert_eq!(
-        marks.refused.get("high-1080p-fakeint.264").map(|r| r.says.as_str()),
+        marks
+            .refused
+            .get("high-1080p-fakeint.264")
+            .map(|r| r.says.as_str()),
         Some("interlaced: ")
     );
     assert!(marks.is_range_extensions("main12-360p.265"));
@@ -75,7 +82,10 @@ fn a_listed_stream_refused_as_its_line_says_is_named() {
         )))
     );
     let ref15 = "the driver cannot: 9 pictures in the current reference sets: VA-API takes 8";
-    assert!(matches!(marks.judge("kvz-720p-ref15.265", 9, Ended::Refused(ref15)), Ok(Some(_))));
+    assert!(matches!(
+        marks.judge("kvz-720p-ref15.265", 9, Ended::Refused(ref15)),
+        Ok(Some(_))
+    ));
 }
 
 #[test]
@@ -83,9 +93,17 @@ fn a_listed_stream_refused_otherwise_fails() {
     let marks = suites();
     let ref15 = "the driver cannot: 9 pictures in the current reference sets: VA-API takes 8";
     // Earlier than its line says, or for another reason.
-    assert!(marks.judge("kvz-720p-ref15.265", 3, Ended::Refused(ref15)).is_err());
+    assert!(
+        marks
+            .judge("kvz-720p-ref15.265", 3, Ended::Refused(ref15))
+            .is_err()
+    );
     let other = "the driver cannot: HEVCMain: no YUV420 render targets";
-    assert!(marks.judge("kvz-720p-ref15.265", 9, Ended::Refused(other)).is_err());
+    assert!(
+        marks
+            .judge("kvz-720p-ref15.265", 9, Ended::Refused(other))
+            .is_err()
+    );
 }
 
 /// A stream that decoded, refused now: the planner's rule (12-03), that no refusal is skipped for
@@ -98,17 +116,35 @@ fn a_refusal_the_lists_do_not_name_fails() {
     assert!(judged.unwrap_err().contains("does not say"));
     let empty = Marks::default();
     let interlaced = "interlaced: the SPS's frame_mbs_only_flag is 0";
-    assert!(empty.judge("high-1080p-interlaced.264", 0, Ended::Refused(interlaced)).is_err());
+    assert!(
+        empty
+            .judge("high-1080p-interlaced.264", 0, Ended::Refused(interlaced))
+            .is_err()
+    );
 }
 
 #[test]
 fn a_listed_stream_that_decodes_past_its_refusal_fails() {
     let marks = suites();
-    assert!(marks.judge("high-1080p-fakeint.264", 30, Ended::Whole).is_err());
-    assert!(marks.judge("kvz-720p-ref15.265", 10, Ended::Stopped).is_err());
+    assert!(
+        marks
+            .judge("high-1080p-fakeint.264", 30, Ended::Whole)
+            .is_err()
+    );
+    assert!(
+        marks
+            .judge("kvz-720p-ref15.265", 10, Ended::Stopped)
+            .is_err()
+    );
     // Stopped by its caller before it.
-    assert_eq!(marks.judge("kvz-720p-ref15.265", 4, Ended::Stopped), Ok(None));
-    assert_eq!(marks.judge("kvz-720p-ref15.265", 9, Ended::Stopped), Ok(None));
+    assert_eq!(
+        marks.judge("kvz-720p-ref15.265", 4, Ended::Stopped),
+        Ok(None)
+    );
+    assert_eq!(
+        marks.judge("kvz-720p-ref15.265", 9, Ended::Stopped),
+        Ok(None)
+    );
 }
 
 #[test]

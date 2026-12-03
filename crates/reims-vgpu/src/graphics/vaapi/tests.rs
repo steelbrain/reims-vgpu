@@ -1223,7 +1223,9 @@ pub(super) fn va_marks() -> Marks {
 /// The SPS of the HEVC Annex B stream `file`: its first.
 fn first_hevc_sps(file: &[u8]) -> reims_vgpu_video::codec::hevc::sps::Sps {
     use reims_vgpu_video::codec::{encode::nal::split_annex_b, hevc::sps::Sps};
-    let sps = split_annex_b(file).into_iter().find(|unit| unit.first().is_some_and(|b| b >> 1 == 33));
+    let sps = split_annex_b(file)
+        .into_iter()
+        .find(|unit| unit.first().is_some_and(|b| b >> 1 == 33));
     Sps::parse(sps.expect("an SPS")).expect("its SPS")
 }
 
@@ -1302,7 +1304,10 @@ pub(super) fn each_picture(
         if range_extensions {
             // The arm's own check of the stream's profile, render targets, surfaces and size.
             let sps = first_hevc_sps(&file);
-            let configs = display.capabilities().expect("the driver's answers").configs;
+            let configs = display
+                .capabilities()
+                .expect("the driver's answers")
+                .configs;
             let declined = declines_range_extensions(
                 &configs,
                 &Stream {
