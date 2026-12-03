@@ -174,6 +174,9 @@ pub fn out_of_host_memory_count() -> u64 {
 /// GPU's copy declined (`rt-video-gpu-copy-declined`), and draws a picture into a cache's planes
 /// over Direct3D 11 textures there (`video-pictures-drawn`, and their crops' KiB,
 /// `video-drawn-kib`) or fails to, the CPU's copy landing it instead (`video-pictures-undrawn`),
+/// and as a draw or a clear into such planes waits by polling its fence's value, the wait on the
+/// fence's event failed (`video-drawn-waits-polled`), or on an event query, its signal of the
+/// fence refused (`video-drawn-waits-queried`),
 /// and as such a cache's surface uses a spare made ahead
 /// (`video-drawn-spares-used`) or makes its own (`video-drawn-spares-missed`), waits for the
 /// spare being made for it (`video-drawn-spares-waited`, its nanoseconds waited,
