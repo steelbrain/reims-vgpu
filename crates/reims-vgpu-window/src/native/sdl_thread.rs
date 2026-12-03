@@ -4,12 +4,13 @@
 //! thread (`ui`), where the window opens, changes and ends, as `sdl` places, sizes and ends it,
 //! and its events become the host's input (`input`, `keymap`); each window's render thread draws
 //! into its swapchain (`render`), on Linux with the question a close asks over the frame
-//! (`question`). What the OS under it adds is its own file (`super::linux`: the
+//! (`question`); the question a close asks in a dialog shows on a thread of its own (`dialog`). What the OS under it adds is its own file (`super::linux`: the
 //! GPU a Wayland compositor composites on; `super::windows`). This file is what the shared window
 //! code asks of it: the render thread (`render`, through the display's
 //! [`FrameSink`](crate::FrameSink)), the window's opening, changes and end, posted to the UI
 //! thread, and the host's screens as SDL lists them.
 
+pub(super) mod dialog;
 mod input;
 mod keymap;
 #[cfg(target_os = "linux")]
@@ -54,11 +55,10 @@ pub(crate) fn cursor_changed(id: u64) {
     ui::post(move || shell::cursor_changed(id));
 }
 
-/// Posts the close of window `id` to the UI thread, ending first a question of its that zenity
-/// shows, which the UI thread waits for (`sdl::end_dialog_of`).
+/// Posts the close of window `id` to the UI thread, ending first a question of its that a dialog
+/// shows on the question thread (`dialog::end_of`).
 pub(crate) fn close(id: u64) {
-    #[cfg(target_os = "linux")]
-    sdl::end_dialog_of(id);
+    dialog::end_of(id);
     ui::post(move || shell::close(id));
 }
 

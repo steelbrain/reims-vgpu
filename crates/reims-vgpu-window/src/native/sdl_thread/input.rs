@@ -40,9 +40,9 @@
 //!   every key and button to the answer. A key that goes down after the lift never reaches it,
 //!   nor does its up: SDL on Windows hands Alt+F4's close over before F4's down (read from SDL
 //!   3.4.18's code, `WIN_WindowProc`), and a question in a dialog of its own takes the ups of the
-//!   keys held as it shows (SDL's message box lifts the keys SDL holds as it shows,
-//!   `SDL_ResetKeyboard`, and their ups come once it is answered). The keys and clicks that answer
-//!   the question are the question's.
+//!   keys held as it shows (SDL lifts the keys it holds as the window loses the keyboard to the
+//!   dialog, and SDL's message box as it shows, `SDL_ResetKeyboard`, their ups coming once it is
+//!   answered). The keys and clicks that answer the question are the question's.
 //! - **With capture off** ([`crate::capture`], the VM's setting): a click in the image is sent,
 //!   but nothing is captured, grabbed, held or locked; the pointer is sent over the image alone,
 //!   and outside it only in a drag; keys go to the guest while the window has the keyboard, but
@@ -1013,8 +1013,8 @@ mod tests {
     /// While a close's question is open nothing reaches the guest, and no key is held there during
     /// it or after: Alt+F4 as SDL hands it over on Windows (Alt's down, the close, then F4's
     /// down), the clicks, moves and wheel the question gets, and the ups of Alt and F4 coming
-    /// once it is answered (SDL's message box lifts the keys SDL holds as it shows); after the
-    /// answer the input goes on
+    /// while it is up or once it is answered (SDL lifts the keys it holds as a dialog takes the
+    /// keyboard); after the answer the input goes on
     #[test]
     fn a_key_down_after_the_close_s_lift_never_reaches_the_guest() {
         const ALT: u16 = 0xE2;

@@ -56,7 +56,16 @@
 //!   one does (`super::sdl_thread::sdl::fit_offered`). Windows tells it by `IsWindowArranged`,
 //!   which the window looks up in user32 as it first asks, so the process starts on a Windows
 //!   whose user32 has no such export, where no window counts as arranged.
+//! - **The close's question** ([`ask_in_a_message_box`]) is the system's message box
+//!   (`MessageBoxW`), which the window owns, shown on the question thread
+//!   (`super::sdl_thread::dialog`), not the UI thread: a message box runs its modal loop on the
+//!   thread that shows it, and disables its owner, here another thread's window, until it ends,
+//!   so the UI thread runs on, the other windows' events and the work posted to it with it. Its
+//!   OK is named Turn Off as it activates, through a CBT hook of the question thread's own
+//!   (`SetDlgItemTextW`): Turn Off left of Cancel, the default, which Return and Escape answer. The
+//!   display's end sends it Cancel ([`end_message_box`]).
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::OnceLock;
@@ -66,19 +75,26 @@ use sdl3_sys::everything::{
     SDL_PROP_WINDOW_WIN32_HWND_POINTER, SDL_SetWindowsMessageHook, SDL_WINDOW_FULLSCREEN,
     SDL_Window,
 };
-use windows_sys::Win32::Foundation::{FALSE, HWND, RPC_E_CHANGED_MODE, S_FALSE, S_OK, TRUE};
+use windows_sys::Win32::Foundation::{
+    FALSE, HWND, LPARAM, LRESULT, RPC_E_CHANGED_MODE, S_FALSE, S_OK, TRUE, WPARAM,
+};
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Shell::TaskbarList;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MSG as WinMsg, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
+    CallNextHookEx, HCBT_ACTIVATE, HCBT_DESTROYWND, IDCANCEL, IDOK, MB_DEFBUTTON2, MB_ICONWARNING,
+    MB_OKCANCEL, MB_SETFOREGROUND, MSG as WinMsg, MessageBoxW, PostMessageW, SetDlgItemTextW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WM_COMMAND, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
 };
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
+use super::sdl_thread::dialog::{self, Ender};
 use crate::capture::HostOs;
+use crate::close::{self, Answer};
 
 /// The OS whose names the title gives the release chord's keys: Ctrl+Alt+Win (the module doc).
 pub(super) const HOST_OS: HostOs = HostOs::Windows;
@@ -183,6 +199,115 @@ unsafe extern "C" fn message_hook(_userdata: *mut c_void, msg: *mut MSG) -> bool
 /// sizing it (`WM_ENTERSIZEMOVE`), or its system menu (`WM_ENTERMENULOOP`).
 fn starts_modal_loop(message: u32) -> bool {
     message == WM_ENTERSIZEMOVE || message == WM_ENTERMENULOOP
+}
+
+/// The message box the question thread shows, while it shows one: the window whose close asks,
+/// and the box's window once it activates.
+#[derive(Clone, Copy)]
+struct Asking {
+    window: u64,
+    shown: Option<usize>,
+}
+
+thread_local! {
+    /// The message box this thread shows (the question thread's), while it shows one.
+    static ASKING: Cell<Option<Asking>> = const { Cell::new(None) };
+}
+
+/// Asks the question a close asks for window `window` (`crate::close`) in the system's message
+/// box (the module doc), owned by the window whose handle is `owner`, another thread's, on this
+/// thread, and waits for its answer ([`message_box_answer`]): `None` where it did not show. Its OK
+/// is named Turn Off as it activates ([`cbt`]), and the question thread is told it shows
+/// (`dialog::shown`) and goes (`dialog::gone`).
+pub(super) fn ask_in_a_message_box(owner: usize, window: u64) -> Option<Answer> {
+    // SAFETY: a hook of this thread's own, a function with no data of its own.
+    let hook = unsafe { SetWindowsHookExW(WH_CBT, Some(cbt), null_mut(), GetCurrentThreadId()) };
+    if hook.is_null() {
+        return None;
+    }
+    ASKING.with(|a| {
+        a.set(Some(Asking {
+            window,
+            shown: None,
+        }))
+    });
+    let text = wide(close::DETAIL);
+    let caption = wide(close::QUESTION);
+    // SAFETY: NUL-terminated strings that outlive the call; the owner a window of this process's.
+    let chosen = unsafe {
+        MessageBoxW(
+            owner as HWND,
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        )
+    };
+    ASKING.with(|a| a.set(None));
+    // SAFETY: the hook set above, on this thread.
+    unsafe { UnhookWindowsHookEx(hook) };
+    message_box_answer(chosen)
+}
+
+/// The answer of the message box, which returned `chosen`: Turn Off by its OK alone; Cancel, by
+/// its button, Return, Escape or its close, is Cancel; `None` where it did not show (0).
+fn message_box_answer(chosen: i32) -> Option<Answer> {
+    match chosen {
+        0 => None,
+        IDOK => Some(Answer::TurnOff),
+        _ => Some(Answer::Cancel),
+    }
+}
+
+/// The question thread's CBT hook while it shows the message box: the box's window, the one
+/// window the thread activates, gets Turn Off for its OK's name as it first activates, and the
+/// question thread is told it shows, and, as it is destroyed, that it goes.
+unsafe extern "system" fn cbt(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match u32::try_from(code) {
+        Ok(HCBT_ACTIVATE) => box_activated(wparam as HWND),
+        Ok(HCBT_DESTROYWND) => box_destroyed(wparam as HWND),
+        _ => {}
+    }
+    // SAFETY: the hook's own arguments, handed on.
+    unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+}
+
+/// The message box's window `hwnd` activates: the first time, its OK is named Turn Off and the
+/// question thread is told it shows.
+fn box_activated(hwnd: HWND) {
+    let Some(mut asking) = ASKING.with(Cell::get) else {
+        return;
+    };
+    if asking.shown.is_some() {
+        return;
+    }
+    asking.shown = Some(hwnd as usize);
+    ASKING.with(|a| a.set(Some(asking)));
+    let turn_off = wide(close::TURN_OFF);
+    // SAFETY: the box's window, on this thread, which shows it; a NUL-terminated name it copies.
+    unsafe { SetDlgItemTextW(hwnd, IDOK, turn_off.as_ptr()) };
+    dialog::shown(asking.window, Ender::Window(hwnd as usize));
+}
+
+/// A window of the question thread's, `hwnd`, is destroyed: where it is the message box's, the
+/// question thread is told it goes.
+fn box_destroyed(hwnd: HWND) {
+    if let Some(asking) = ASKING.with(Cell::get)
+        && asking.shown == Some(hwnd as usize)
+    {
+        dialog::gone(asking.window);
+    }
+}
+
+/// Ends the message box whose window is `hwnd` as Cancel, from any thread: its Cancel's command,
+/// posted to its window.
+pub(super) fn end_message_box(hwnd: usize) {
+    // SAFETY: a message posted, which the box's thread takes; a box gone takes none.
+    unsafe { PostMessageW(hwnd as HWND, WM_COMMAND, IDCANCEL as WPARAM, 0) };
+}
+
+/// `text` as a NUL-terminated UTF-16 string.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// `ITaskbarList2`'s interface ID, as the Windows SDK's `shobjidl.h` defines it (windows-sys has
@@ -400,6 +525,15 @@ mod tests {
             title.contains("Ctrl+Alt+Win") && !title.contains("Super"),
             "{title}"
         );
+    }
+
+    /// The message box's answer is Turn Off by its OK alone, Cancel by any other end, and none
+    /// where it did not show
+    #[test]
+    fn a_message_box_s_answer_is_turn_off_only_by_its_ok() {
+        assert_eq!(message_box_answer(IDOK), Some(Answer::TurnOff));
+        assert_eq!(message_box_answer(IDCANCEL), Some(Answer::Cancel));
+        assert_eq!(message_box_answer(0), None);
     }
 
     /// Moving or sizing the window and its system menu start a modal loop (the module doc); the

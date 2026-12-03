@@ -17,8 +17,10 @@
 //! held goes up and capture ends, the keys going to the guest first. A cancelled close leaves it
 //! so: nothing held in the guest, the input released, as after a loss of the keyboard.
 //!
-//! The question runs on the thread the windows run on (the main thread on macOS, the library's
-//! `reims-vgpu.ui` on Linux and Windows), which keeps the process's [`Asks`].
+//! The question is asked and answered on the thread the windows run on (the main thread on macOS,
+//! the library's `reims-vgpu.ui` on Linux and Windows), which keeps the process's [`Asks`]. On
+//! Linux and Windows a dialog of the OS's own shows it on a thread of its own, so that thread runs
+//! on while it is up (`native/sdl_thread/dialog.rs`).
 
 use std::cell::RefCell;
 

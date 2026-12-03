@@ -882,8 +882,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: reims-vgpu::graphics::sink::the_window_s_overlay_is_drawn_over_everything_in_a_pass_of_its_own`,
   `test: native::sdl_thread::sdl::the_question_s_default_is_cancel`,
   `test: native::sdl_thread::sdl::an_answer_is_turn_off_only_by_its_button`,
-  `test: native::sdl_thread::sdl::the_display_s_end_ends_its_question_s_zenity`,
-  `test: native::sdl_thread::sdl::a_child_is_told_by_its_parent_and_its_name`,
+  `test: native::sdl_thread::dialog::the_display_s_end_ends_its_question_s_zenity`,
   `manual` (the question on Wayland without zenity, X11 and Windows;
   Cancel, then Turn Off)
 - A GPU the driver reports lost, which the library makes no new device for:
