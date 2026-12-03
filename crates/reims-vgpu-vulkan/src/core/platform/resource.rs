@@ -431,6 +431,17 @@ pub trait Texture<P: Platform>: GpuResource<P> {
     fn usage(&self) -> u64;
     /// sel: width
     fn width(&self) -> u64;
+    /// No Metal counterpart: makes each live view of this texture, and each view of one, a view
+    /// of `onto` instead, in its own pixel format, type, levels, slices and swizzle, at its own
+    /// resource index, the view's object, `resourceIndex` and `gpuResourceID` unchanged
+    /// (`reims_vgpu`'s promotion of an IOSurface plane's plain shape, whose views move onto its
+    /// storage shape's image). The caller makes it where no work in flight reads a view, and
+    /// only of an image the platform made for views. How many views it moved: `None` where the
+    /// platform moves none, as by default, or refused one, every view then left as it was.
+    fn retarget_views(&self, onto: &P::Texture) -> Option<u64> {
+        let _ = onto;
+        None
+    }
 }
 
 /// `MTLHeap` (with `MTLHeapSPI`). Not an `MTLResource`: its purgeable state, storage mode and

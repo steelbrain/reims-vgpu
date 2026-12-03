@@ -25,6 +25,10 @@ use crate::core::testkit::script::{Policy, Step};
 /// is not made under: no selector of Metal's names it.
 pub const MAKE_MEMORY: &str = "makeMemory (deferred buffer)";
 
+/// The name the fake logs and scripts each view [`Texture::retarget_views`] moves under, on the
+/// view, with the image it moves onto and its resource index: no selector of Metal's names it.
+pub const RETARGET: &str = "retargetOnto:resourceIndex: (no Metal counterpart)";
+
 impl Fk<kind::Buffer> {
     /// `f` of the buffer's model; the default of `T` for a buffer a test made with no model.
     fn buffer<T: Default>(&self, f: impl FnOnce(&super::super::objects::BufferModel) -> T) -> T {
@@ -491,6 +495,32 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
 
     fn width(&self) -> u64 {
         self.texture(|m| m.desc.width)
+    }
+
+    /// Each live texture made as a view of this one is made a view of `onto`, each logged on
+    /// the view as [`RETARGET`] with `onto` and its resource index, in the order they were made;
+    /// a view of one of them keeps viewing it. A scripted `Nil` at any view refuses it: no view
+    /// moves, `None`.
+    fn retarget_views(&self, onto: &<FakePlatform as Platform>::Texture) -> Option<u64> {
+        let world = self.world();
+        let me = self.id();
+        let views: Vec<Fk<kind::Texture>> = (world.live(kind::Texture::CLASS).into_iter())
+            .filter_map(|id| world.find(id)?.cast::<kind::Texture>())
+            .filter(|view| view.texture(|m| m.parent.as_ref().map(|p| p.id())) == Some(me))
+            .collect();
+        let mut refused = false;
+        for view in &views {
+            let index = view.resource_index_value();
+            let step = view.call(RETARGET, vec![Arg::obj(onto), Arg::U64(index)]);
+            refused |= matches!(step, Step::Nil);
+        }
+        if refused {
+            return None;
+        }
+        for view in &views {
+            view.with_model_mut(|m: &mut TextureModel| m.parent = Some(onto.erase()));
+        }
+        Some(crate::core::num::ToU64::to_u64(views.len()))
     }
 }
 
