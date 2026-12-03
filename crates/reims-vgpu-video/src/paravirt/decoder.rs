@@ -193,6 +193,46 @@ pub(crate) fn output_row_alignment(width: u32, height: u32, sample_bytes: u32) -
         .unwrap_or(PAGE_ROW_ALIGNMENT)
 }
 
+/// The row and plane alignments the guest's output buffers are asked in, `Dpba`'s and `TDrs`'s
+/// `BytesPerRowAlignment` and `PlaneAlignment` (CoreVideo's documented
+/// `kCVPixelBufferBytesPerRowAlignmentKey` and `kCVPixelBufferPlaneAlignmentKey`): each arm's
+/// own ([`Backend::output_alignment`], [`Backend::tile_alignment`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputAlignment {
+    /// `BytesPerRowAlignment`.
+    pub row: u32,
+    /// `PlaneAlignment`.
+    pub plane: u32,
+}
+
+impl OutputAlignment {
+    /// The rows and planes of 64 and 256 bytes, which put a picture's rows at its own bytes
+    /// rounded to 64 and its luma plane 512 bytes into the buffer's first page (**measured**,
+    /// m3-max-84840, the module doc of [`output_row_alignment`]): for an arm that writes the lent
+    /// pages by a copy of its own at any pitch.
+    pub const PICTURES_OWN: OutputAlignment = OutputAlignment {
+        row: 64,
+        plane: 256,
+    };
+
+    /// A decoder's output buffers of `width` by `height` pictures whose luma samples are
+    /// `sample_bytes` bytes, laid as the host's drivers write them in place
+    /// ([`output_row_alignment`], [`OUTPUT_PLANE_ALIGNMENT`]).
+    pub fn in_place_of_drivers(width: u32, height: u32, sample_bytes: u32) -> OutputAlignment {
+        OutputAlignment {
+            row: output_row_alignment(width, height, sample_bytes),
+            plane: OUTPUT_PLANE_ALIGNMENT,
+        }
+    }
+
+    /// A tile session's output buffers, laid as the host's drivers write them in place
+    /// ([`TILE_ROW_ALIGNMENT`], [`OUTPUT_PLANE_ALIGNMENT`]).
+    pub const TILES_IN_PLACE_OF_DRIVERS: OutputAlignment = OutputAlignment {
+        row: TILE_ROW_ALIGNMENT,
+        plane: OUTPUT_PLANE_ALIGNMENT,
+    };
+}
+
 /// The property the guest's VideoToolbox keeps for itself.
 const PARAVIRTUALIZED: &str = "Paravirtualized";
 /// `kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder`.
@@ -281,6 +321,19 @@ pub trait Backend: Send + Sync {
             (stream.range_extensions)
                 .then(|| "the arm decodes no range extensions pictures".to_owned())
         }
+    }
+
+    /// The alignments `Dpba` asks the guest's output buffers of `width` by `height` pictures,
+    /// whose luma samples are `sample_bytes` bytes, in. The default lays them as the host's
+    /// drivers write them in place ([`OutputAlignment::in_place_of_drivers`]).
+    fn output_alignment(&self, width: u32, height: u32, sample_bytes: u32) -> OutputAlignment {
+        OutputAlignment::in_place_of_drivers(width, height, sample_bytes)
+    }
+
+    /// The alignments `TDrs` asks a tile session's output buffers in. The default lays them as
+    /// the host's drivers write them in place ([`OutputAlignment::TILES_IN_PLACE_OF_DRIVERS`]).
+    fn tile_alignment(&self) -> OutputAlignment {
+        OutputAlignment::TILES_IN_PLACE_OF_DRIVERS
     }
 }
 
@@ -602,9 +655,14 @@ impl Worker {
 
     /// `Dpba`: the attributes the guest's output buffers are to have: the format the picture
     /// lands in, the description's size, IOSurface backing, which the host needs to reach them,
-    /// the row and plane alignments the host's drivers write in place ([`output_row_alignment`],
-    /// [`OUTPUT_PLANE_ALIGNMENT`]), and the cache mode a hardware decoder's buffers have.
+    /// the row and plane alignments the backend asks ([`Backend::output_alignment`]), and the
+    /// cache mode a hardware decoder's buffers have.
     fn send_buffer_attributes(&self, config: &DecoderConfig, format: PixelFormat) {
+        let alignment = self.backend.output_alignment(
+            config.width,
+            config.height,
+            if format.bit_depth() > 8 { 2 } else { 1 },
+        );
         let attributes = Value::dictionary([
             (
                 "PixelFormatType",
@@ -615,16 +673,9 @@ impl Worker {
             ("IOSurfaceProperties", Value::Dictionary(Vec::new())),
             (
                 "BytesPerRowAlignment",
-                Value::Integer(i64::from(output_row_alignment(
-                    config.width,
-                    config.height,
-                    if format.bit_depth() > 8 { 2 } else { 1 },
-                ))),
+                Value::Integer(i64::from(alignment.row)),
             ),
-            (
-                "PlaneAlignment",
-                Value::Integer(i64::from(OUTPUT_PLANE_ALIGNMENT)),
-            ),
+            ("PlaneAlignment", Value::Integer(i64::from(alignment.plane))),
             (
                 "PreferRealTimeCacheModeIfEveryoneDoes",
                 Value::Boolean(true),
@@ -757,12 +808,13 @@ impl Worker {
     }
 
     /// `TDrs`: the attributes the guest's output buffers are to have (the format the tiles land
-    /// in, IOSurface backing, and the row and plane alignments the host's drivers write in place,
-    /// [`TILE_ROW_ALIGNMENT`] and [`OUTPUT_PLANE_ALIGNMENT`]), and the tiles the session
-    /// decodes: the backend's largest and smallest picture, [`TILE_PIXEL_ALIGNMENT`],
-    /// [`TILE_BYTE_ALIGNMENT`], and rows of an output buffer up to the widest tile's, at the
-    /// row alignment asked, so that a buffer as wide as the widest tile has rows within them.
+    /// in, IOSurface backing, and the row and plane alignments the backend asks,
+    /// [`Backend::tile_alignment`]), and the tiles the session decodes: the backend's largest and
+    /// smallest picture, [`TILE_PIXEL_ALIGNMENT`], [`TILE_BYTE_ALIGNMENT`], and rows of an output
+    /// buffer up to the widest tile's, at the row alignment asked, so that a buffer as wide as
+    /// the widest tile has rows within them.
     fn send_tile_requirements(&self, format: PixelFormat, limits: TileLimits) {
+        let alignment = self.backend.tile_alignment();
         let attributes = Value::dictionary([
             (
                 "PixelFormatType",
@@ -771,17 +823,14 @@ impl Worker {
             ("IOSurfaceProperties", Value::Dictionary(Vec::new())),
             (
                 "BytesPerRowAlignment",
-                Value::Integer(i64::from(TILE_ROW_ALIGNMENT)),
+                Value::Integer(i64::from(alignment.row)),
             ),
-            (
-                "PlaneAlignment",
-                Value::Integer(i64::from(OUTPUT_PLANE_ALIGNMENT)),
-            ),
+            ("PlaneAlignment", Value::Integer(i64::from(alignment.plane))),
         ]);
         let widest_row = limits
             .max_width
             .saturating_mul(WIDEST_SAMPLE_BYTES)
-            .next_multiple_of(TILE_BYTE_ALIGNMENT.max(TILE_ROW_ALIGNMENT));
+            .next_multiple_of(TILE_BYTE_ALIGNMENT.max(alignment.row));
         let requirements = Value::dictionary([
             (
                 "MaximumCanvasRowBytes",

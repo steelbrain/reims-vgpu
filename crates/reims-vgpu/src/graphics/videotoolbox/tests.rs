@@ -23,9 +23,9 @@ use reims_vgpu_graphics::wire::{
 };
 
 use super::{
-    CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GuestDecoder as _, GuestOutput, IMPORTS_KEPT,
-    IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy, VtGuestDecoder, caps_of, copied_by_cpu,
-    declines, decode_error, decoder_list, make_error, plane_copies,
+    CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GraphicsVideo as _, GuestDecoder as _, GuestOutput,
+    IMPORTS_KEPT, IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy, VtGuestDecoder, VtVideo,
+    caps_of, copied_by_cpu, declines, decode_error, decoder_list, make_error, plane_copies,
 };
 
 /// Each picture the CPU copies is counted ([`CPU_COPIED`]), and the first of each kind of why is
@@ -170,6 +170,34 @@ fn a_stream_the_host_answers_none_of_is_declined() {
     assert_eq!(declines(&offers, Codec::Hevc, &hevc(4, 2, 10)), None);
     let why = declines(&offers, Codec::Hevc, &hevc(4, 1, 8)).expect("declined");
     assert!(why.contains("profile 4, chroma format 1"), "{why}");
+}
+
+/// The arm asks its output buffers in the pictures' own alignments, rows of 64 bytes and planes of
+/// 256, at every size and depth and for tiles, not in those the host's drivers write in place at
+/// (the module doc, "Its output buffers"): its own copy lands a picture at any pitch.
+#[test]
+fn the_arm_asks_the_output_buffers_in_the_pictures_own_alignments() {
+    let video = VtVideo::<FakePlatform> {
+        offers: Vec::new(),
+        device: FakePlatform::new().device(),
+    };
+    let own = paravirt::OutputAlignment {
+        row: 64,
+        plane: 256,
+    };
+    for (width, height, sample_bytes) in [
+        (1920, 1080, 1),
+        (1920, 1080, 2),
+        (3840, 2160, 1),
+        (240, 135, 1),
+    ] {
+        assert_eq!(
+            video.guest_output_alignment(width, height, sample_bytes),
+            own,
+            "{width}x{height}, {sample_bytes}-byte samples"
+        );
+    }
+    assert_eq!(video.guest_tile_alignment(), own);
 }
 
 fn source(offset: usize, pitch: usize, width: usize, height: usize, bpe: usize) -> SurfacePlane {

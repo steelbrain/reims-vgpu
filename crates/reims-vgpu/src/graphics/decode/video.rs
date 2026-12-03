@@ -75,7 +75,7 @@ use reims_vgpu_video::core::device_memory::{DeviceMemory, HostView, MemoryIdenti
 #[cfg(target_os = "linux")]
 use reims_vgpu_video::core::device_memory::{DmaBufError, SurfaceDmaBuf};
 use reims_vgpu_video::core::surfaces::{SurfaceError, SurfaceLayout};
-use reims_vgpu_video::paravirt::{Encoder, EncoderConfig, SourceFrame, Stream};
+use reims_vgpu_video::paravirt::{Encoder, EncoderConfig, OutputAlignment, SourceFrame, Stream};
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
@@ -212,6 +212,25 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
             (stream.range_extensions)
                 .then(|| "the host's video decodes no range extensions pictures".to_owned())
         }
+    }
+    /// The alignments VideoToolbox's decoder sessions ask the guest's output buffers of `width`
+    /// by `height` pictures, whose luma samples are `sample_bytes` bytes, in
+    /// (`reims_vgpu_video::paravirt::Backend::output_alignment`). The default lays them as the
+    /// host's drivers write them in place, by their video processing
+    /// ([`OutputAlignment::in_place_of_drivers`]): the VA-API and NVDEC arms' answer.
+    fn guest_output_alignment(
+        &self,
+        width: u32,
+        height: u32,
+        sample_bytes: u32,
+    ) -> OutputAlignment {
+        OutputAlignment::in_place_of_drivers(width, height, sample_bytes)
+    }
+    /// The alignments of a tile session's output buffers
+    /// (`reims_vgpu_video::paravirt::Backend::tile_alignment`), as
+    /// [`Self::guest_output_alignment`]'s ([`OutputAlignment::TILES_IN_PLACE_OF_DRIVERS`]).
+    fn guest_tile_alignment(&self) -> OutputAlignment {
+        OutputAlignment::TILES_IN_PLACE_OF_DRIVERS
     }
     /// The encoders VideoToolbox's paravirtual encoder list names, whose source frames come in
     /// surfaces the guest lends ([`GuestEncoder`]): one for each codec the arm encodes so; none

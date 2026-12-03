@@ -51,7 +51,7 @@ use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::paravirt::status::{self, OsStatus};
 use reims_vgpu_video::paravirt::{
     Backend, BackendDecoder, BackendEncoder, Codec, Decoded, DecoderConfig, EncoderBackend,
-    EncoderConfig, LentSurface, SourceFrame, Stream, TileLimits, TileRegion,
+    EncoderConfig, LentSurface, OutputAlignment, SourceFrame, Stream, TileLimits, TileRegion,
 };
 use reims_vgpu_vulkan::core::num::ToUsize as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
@@ -132,6 +132,17 @@ impl<P: Platform> Backend for VtBackend<P> {
     /// The arm's answer ([`GraphicsVideo::guest_declines`]).
     fn declines(&self, stream: &Stream) -> Option<String> {
         self.video.guest_declines(codec_of(stream.codec), stream)
+    }
+
+    /// The arm's answer ([`GraphicsVideo::guest_output_alignment`]).
+    fn output_alignment(&self, width: u32, height: u32, sample_bytes: u32) -> OutputAlignment {
+        self.video
+            .guest_output_alignment(width, height, sample_bytes)
+    }
+
+    /// The arm's answer ([`GraphicsVideo::guest_tile_alignment`]).
+    fn tile_alignment(&self) -> OutputAlignment {
+        self.video.guest_tile_alignment()
     }
 
     fn open(&self, config: &DecoderConfig) -> Result<Box<dyn BackendDecoder>, OsStatus> {
@@ -758,6 +769,82 @@ mod tests {
                 VideoError::Malfunction("no session 1".to_owned())
             })
         }
+    }
+
+    /// An arm's video that asks its decoders' output buffers in the pictures' own alignments, as
+    /// VideoToolbox's on a Mac host does (`super::super::videotoolbox`).
+    struct PicturesOwn;
+
+    impl GraphicsVideo<FakePlatform> for PicturesOwn {
+        fn caps(&self) -> Vec<reims_vgpu_graphics::wire::RgfxVideoCodecCaps> {
+            Vec::new()
+        }
+
+        fn session(
+            &self,
+            _codec: u32,
+            _direction: u32,
+        ) -> Option<Arc<dyn super::super::decode::GraphicsVideoSession<FakePlatform>>> {
+            None
+        }
+
+        fn guest_output_alignment(&self, _: u32, _: u32, _: u32) -> OutputAlignment {
+            OutputAlignment::PICTURES_OWN
+        }
+
+        fn guest_tile_alignment(&self) -> OutputAlignment {
+            OutputAlignment::PICTURES_OWN
+        }
+    }
+
+    /// The decoders' output buffers are asked in their arm's alignments: those the host's
+    /// drivers write in place by default, the VA-API and NVDEC arms' answer, which neither
+    /// overrides (rows of 512 bytes at 1080p, 4096 at 240x135, planes on a page; tiles' rows of
+    /// 512), and the pictures' own where the arm answers them, as VideoToolbox's does.
+    #[test]
+    fn the_decoders_ask_the_output_buffers_in_their_arms_alignments() {
+        use reims_vgpu_graphics::region::Region;
+
+        use super::super::decode::GraphicsDecoder;
+
+        let p = Arc::new(FakePlatform::new());
+        let region = Arc::new(Region::new(0x10_0000).unwrap());
+        let dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), region);
+        let backend = |video: Arc<dyn GraphicsVideo<FakePlatform>>| {
+            VtBackend::new(video, dec.lent_views(), p.device(), StdRuntime::shared())
+        };
+        let drivers = backend(Arc::new(NoEncoders));
+        for (width, height, sample_bytes, row) in [
+            (1920, 1080, 1, 512),
+            (1920, 1080, 2, 512),
+            (3840, 2160, 1, 512),
+            (240, 135, 1, 4096),
+        ] {
+            let alignment = drivers.output_alignment(width, height, sample_bytes);
+            let what = format!("{width}x{height}, {sample_bytes}-byte samples");
+            assert_eq!(
+                alignment,
+                OutputAlignment::in_place_of_drivers(width, height, sample_bytes),
+                "{what}"
+            );
+            assert_eq!(alignment, OutputAlignment { row, plane: 4096 }, "{what}");
+        }
+        assert_eq!(
+            drivers.tile_alignment(),
+            OutputAlignment::TILES_IN_PLACE_OF_DRIVERS
+        );
+        let own = backend(Arc::new(PicturesOwn));
+        for (width, height, sample_bytes) in [(1920, 1080, 1), (1920, 1080, 2), (240, 135, 1)] {
+            assert_eq!(
+                own.output_alignment(width, height, sample_bytes),
+                OutputAlignment {
+                    row: 64,
+                    plane: 256
+                },
+                "{width}x{height}, {sample_bytes}-byte samples"
+            );
+        }
+        assert_eq!(own.tile_alignment(), OutputAlignment::PICTURES_OWN);
     }
 
     /// Each encoder session the arm makes no encoder for is refused with the error's status,

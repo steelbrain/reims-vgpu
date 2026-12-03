@@ -195,6 +195,24 @@ impl Backend for RangeExtensions {
     }
 }
 
+/// A fake backend that asks its output buffers in the pictures' own alignments
+/// ([`OutputAlignment::PICTURES_OWN`]), as VideoToolbox's arm on a Mac host does.
+struct PicturesOwn(FakeBackend);
+
+impl Backend for PicturesOwn {
+    fn open(&self, config: &DecoderConfig) -> Result<Box<dyn BackendDecoder>, OsStatus> {
+        self.0.open(config)
+    }
+
+    fn output_alignment(&self, _: u32, _: u32, _: u32) -> OutputAlignment {
+        OutputAlignment::PICTURES_OWN
+    }
+
+    fn tile_alignment(&self) -> OutputAlignment {
+        OutputAlignment::PICTURES_OWN
+    }
+}
+
 impl BackendDecoder for FakeDecoder {
     fn decode(
         &mut self,
@@ -284,7 +302,19 @@ impl Guest {
         range_extensions: bool,
         first_fails: Option<OsStatus>,
     ) -> Self {
-        Self::built(codec, result, tiles, range_extensions, first_fails, None)
+        let arm: fn(FakeBackend) -> Arc<dyn Backend> = if range_extensions {
+            |fake| Arc::new(RangeExtensions(fake))
+        } else {
+            |fake| Arc::new(fake)
+        };
+        Self::built(codec, result, tiles, arm, first_fails, None)
+    }
+
+    /// An H.264 session whose decoders land every picture and decode `tiles`, on an arm that
+    /// asks its output buffers in the pictures' own alignments ([`PicturesOwn`]).
+    fn in_pictures_own_alignment(tiles: Option<TileLimits>) -> Self {
+        let arm: fn(FakeBackend) -> Arc<dyn Backend> = |fake| Arc::new(PicturesOwn(fake));
+        Self::built(Codec::H264, Ok(Decoded::Landed), tiles, arm, None, None)
     }
 
     /// An H.264 session whose decoders land every picture and decode `tiles`, each decode held
@@ -295,19 +325,20 @@ impl Guest {
             Codec::H264,
             Ok(Decoded::Landed),
             tiles,
-            false,
+            |fake| Arc::new(fake),
             None,
             Some(gate),
         );
         (guest, held)
     }
 
-    /// [`Guest::failing_first`], its decoders holding each decode at `gate`, where given.
+    /// [`Guest::failing_first`], on the arm `arm` makes of the fake backend, its decoders
+    /// holding each decode at `gate`, where given.
     fn built(
         codec: Codec,
         result: Result<Decoded, OsStatus>,
         tiles: Option<TileLimits>,
-        range_extensions: bool,
+        arm: fn(FakeBackend) -> Arc<dyn Backend>,
         first_fails: Option<OsStatus>,
         gate: Option<Gate>,
     ) -> Self {
@@ -325,11 +356,7 @@ impl Guest {
             gate,
             dropped: Arc::clone(&dropped),
         };
-        let backend: Arc<dyn Backend> = if range_extensions {
-            Arc::new(RangeExtensions(fake))
-        } else {
-            Arc::new(fake)
-        };
+        let backend = arm(fake);
         let (fourcc, profiles, max_level) = match codec {
             Codec::H264 => (*b"avc1", vec![66, 77, 100], 52),
             Codec::Hevc => (*b"hvc1", vec![1, 2, 3], 156),
@@ -1290,6 +1317,42 @@ fn a_tile_session_sends_its_requirements_then_its_reply() {
     }
     let (header, reply) = guest.next_of(b"dsts");
     assert!(header.flags.contains(MessageFlags::REPLY_TO_GUEST));
+    assert_eq!(status_of(&reply), Some(0));
+}
+
+/// An arm answers the alignments its output buffers are asked in ([`Backend::output_alignment`],
+/// [`Backend::tile_alignment`]): one that asks the pictures' own, as VideoToolbox's arm on a Mac
+/// host does, gets `Dpba` and `TDrs` with rows of 64 bytes and planes of 256, where the default's
+/// are 512 and 4096 (the two tests above), and a canvas whose rows reach the widest tile's.
+#[test]
+fn an_arm_asks_the_output_buffers_in_its_own_alignments() {
+    let guest = Guest::in_pictures_own_alignment(None);
+    guest.start(&avcc(&SPS, 4));
+    let (_, dpba) = guest.next_of(b"Dpba");
+    let attributes = plist_of(&dpba, names::PIXEL_BUFFER_ATTRIBUTES);
+    assert_eq!(
+        attributes.get("BytesPerRowAlignment"),
+        Some(&Value::Integer(64))
+    );
+    assert_eq!(attributes.get("PlaneAlignment"), Some(&Value::Integer(256)));
+    let (_, reply) = guest.next_of(b"dsta");
+    assert_eq!(status_of(&reply), Some(0));
+
+    let guest = Guest::in_pictures_own_alignment(Some(TILES));
+    guest.start_tiles(&avcc(&SPS, 4));
+    let (_, requirements) = guest.next_of(b"TDrs");
+    let attributes = plist_of(&requirements, names::TILE_BUFFER_ATTRIBUTES);
+    assert_eq!(
+        attributes.get("BytesPerRowAlignment"),
+        Some(&Value::Integer(64))
+    );
+    assert_eq!(attributes.get("PlaneAlignment"), Some(&Value::Integer(256)));
+    let tiles = plist_of(&requirements, names::TILE_REQUIREMENTS);
+    assert_eq!(
+        tiles.get("MaximumCanvasRowBytes"),
+        Some(&Value::Integer(16384))
+    );
+    let (_, reply) = guest.next_of(b"dsts");
     assert_eq!(status_of(&reply), Some(0));
 }
 

@@ -49,7 +49,8 @@ mod session;
 pub mod status;
 
 pub use decoder::{
-    Backend, BackendDecoder, Decoded, DecoderConfig, Stream, TileLimits, TileRegion,
+    Backend, BackendDecoder, Decoded, DecoderConfig, OutputAlignment, Stream, TileLimits,
+    TileRegion,
 };
 pub use encoder::{BackendEncoder, Encoder, EncoderBackend, EncoderConfig, SourceFrame};
 pub use host::{Answer, Codec, Decoder, Host};
