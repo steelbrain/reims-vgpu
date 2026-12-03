@@ -1028,8 +1028,9 @@ fn a_picture_written_into_a_dma_buf_caches_surface_by_video_processing_is_the_cp
     /// `MTLPixelFormatR8Unorm` and `RG8Unorm`, then `R16Unorm` and `RG16Unorm`: the plane images'
     /// formats, by the bytes of a sample.
     const FORMATS: [[u64; 2]; 2] = [[10, 30], [20, 60]];
-    /// `ShaderRead | RenderTarget | PixelFormatView`.
-    const USAGE: u64 = 0x1 | 0x4 | 0x10;
+    /// `ShaderRead | ShaderWrite | RenderTarget | PixelFormatView`: the planes' usage the device
+    /// asks.
+    const USAGE: u64 = 0x1 | 0x2 | 0x4 | 0x10;
     /// The coded rows each plane holds: its rows rounded up to these, luma's and chroma's.
     const CODED_ROWS: [u64; 2] = [64, 32];
     let streams = va_streams();

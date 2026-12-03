@@ -3,14 +3,16 @@
 //! A cache made for the host's video (exportable for NVDEC, a dma-buf for VA-API:
 //! [`super::CacheMaker::make`]) of a surface of two planes, a 4:2:0 picture's luma and chroma,
 //! takes a surface of the platform's at the first texture the guest makes over one of its planes'
-//! whole extent, in a plain shape: each plane an image of `R8Unorm` and `RG8Unorm` (8-bit samples)
-//! or `R16Unorm` and `RG16Unorm` (16-bit), of `ShaderRead | RenderTarget | PixelFormatView`, so a
-//! guest texture over the plane in another format of the texel's size (an `R8Uint`) is a view of
-//! it, in the memory the host's video imports through the surface's handle
-//! (`GpuDevice::new_exported_surface`, on Unix hosts). The planes are the cache's plane shapes,
-//! which the bound never drops. Each plane holds room for a coded picture's rows below its own (a
-//! multiple of 64 luma rows, 32 chroma), for VA-API's decodes into it; the pitch and each plane's
-//! start are multiples of 256, as VA-API's imports and CUDA's copies take them.
+//! whole extent, in a plain shape, or one that writes it ("Writes", below): each plane an image
+//! of `R8Unorm` and `RG8Unorm` (8-bit samples) or `R16Unorm` and `RG16Unorm` (16-bit), of
+//! `ShaderRead | ShaderWrite | RenderTarget | PixelFormatView`, so a guest texture over the plane
+//! in another format of the texel's size (an `R8Uint`) is a view of it, in the memory the host's
+//! video imports through the surface's handle (`GpuDevice::new_exported_surface`, on Unix hosts).
+//! The platform decides the surface's form for that usage, in place or its copy form (below). The
+//! planes are the cache's plane shapes, which the bound never drops. Each plane holds room for a
+//! coded picture's rows below its own (a multiple of 64 luma rows, 32 chroma), for VA-API's
+//! decodes into it; the pitch and each plane's start are multiples of 256, as VA-API's imports
+//! and CUDA's copies take them.
 //!
 //! The surface's memory holds undefined bytes at its make, and the planes owe their fill from the
 //! cache's buffer, as any new shape does. A decode that takes a new cache's first fill as met,
@@ -36,6 +38,21 @@
 //! for it, 14 of 14 on the 780M, 1.9 ms at the median and 2.6 ms at most (26.1 ms in all), and
 //! 12 of 14 on the 3090, 0.23 ms and 0.32 ms; of the 1080p surfaces' first ops, 4 of 21 on the
 //! 780M (0.78 ms at most) and 7 of 28 on the 3090 (0.89 ms).
+//!
+//! **Writes.** A guest texture over a plane whole that takes storage (`shapes`, "The shape")
+//! while declaring `ShaderWrite` and no use the planes are not asked, no `ShaderAtomic` and not
+//! the Unknown usage, is a view of the plane's image too (`Caches::writable_plane`), as a
+//! recording's colour conversion writes its NV12 or P010 through `R8Uint` and `RG8Uint`, or
+//! `R16Uint` and `RG16Uint`, textures; such a writer asks the surface where it comes first. So
+//! no storage shape lies beside the plane, and no copy between two follows its write (rule 1):
+//! the write leaves the plane shape dirty, as any write leaves its shape. A texture that
+//! declares `ShaderAtomic` or the Unknown usage takes the storage shape of its extent, beside
+//! the plane, as before, and so does any texture of that extent once the cache holds that
+//! storage shape, which serves every texture of it. On Windows the drawn planes are asked no
+//! write (`DRAWN_USAGE`): each lies over a Direct3D 11 texture bound `RENDER_TARGET |
+//! SHADER_RESOURCE`, which rt imports with no storage use, so a texture that writes such a
+//! plane takes the storage shape of its extent, which rule 1 keeps current with the plane by
+//! copies, counted (`rt-shape-order-case`, `rt-shape-order-copies`; docs/video/bugs.md D31).
 //!
 //! A decode whose luma and chroma textures show the planes whole is given the surface's planes
 //! (`Caches::surface_targets`), and its picture lands there, by the hardware or by a copy into
@@ -120,7 +137,7 @@ use reims_vgpu_vulkan::core::platform::resource::{
 };
 #[cfg(unix)]
 use reims_vgpu_vulkan::core::platform::resource::{
-    ExportedSurface, SurfaceDesc, SurfaceHandle, SurfaceMemory, SurfacePlaneDesc,
+    ExportedSurface, SurfaceDesc, SurfaceHandle, SurfaceMemory, SurfacePlaneDesc, Texture as _,
 };
 use reims_vgpu_vulkan::core::platform::values::PagesPlane;
 use reims_vgpu_vulkan::core::raise::refusals;
@@ -132,6 +149,8 @@ use reims_vgpu_vulkan::core::raise::Raise;
 
 #[cfg(windows)]
 use super::super::super::drawn::{DrawnPlanes, DrawnTarget};
+#[cfg(unix)]
+use super::super::TEXTURE_USAGE_WRITES;
 #[cfg(unix)]
 use super::super::video::SurfaceTarget;
 #[cfg(windows)]
@@ -155,8 +174,17 @@ const PLANE_FORMATS: [(u64, [u64; 2]); 2] = [(1, [10, 30]), (2, [20, 60])];
 #[cfg(windows)]
 const DRAWN_FORMATS: [(u64, [u64; 2]); 2] = [(1, [10, 23]), (2, [20, 53])];
 
-/// A plane image's usage: `ShaderRead | RenderTarget | PixelFormatView`.
-const PLANE_USAGE: u64 = 0x1 | 0x4 | 0x10;
+/// A plane image's usage: `ShaderRead | ShaderWrite | RenderTarget | PixelFormatView`, so a
+/// texture over a plane whole that writes it is a view of it (module doc, "Writes").
+#[cfg(unix)]
+const PLANE_USAGE: u64 = 0x1 | 0x2 | 0x4 | 0x10;
+
+/// A drawn plane image's usage, on Windows: `ShaderRead | RenderTarget | PixelFormatView`. Its
+/// Direct3D 11 texture is bound `RENDER_TARGET | SHADER_RESOURCE`, with no
+/// `UNORDERED_ACCESS`, which rt imports with no storage use, so no write is asked of it (module
+/// doc, "Writes"; docs/video/bugs.md D31).
+#[cfg(windows)]
+const DRAWN_USAGE: u64 = 0x1 | 0x4 | 0x10;
 
 /// Each plane's start after the first a multiple of this many bytes, and a dma-buf's pitch:
 /// VA-API's imports of a surface's planes take them on 256. An exportable surface's pitch is a
@@ -537,6 +565,30 @@ pub(super) fn planes_filled<P: Platform>(surface: &CacheSurface<P>) {
 
 #[cfg(unix)]
 impl<P: Platform> SurfaceCaches<P> {
+    /// [`Caches::writable_plane`]'s find, under the caches' lock, for a texture that takes
+    /// storage of the shape `key` declaring `usage`: the plane shape of `key`'s extent of the
+    /// block at `block`'s cache, where its image takes every use `usage` declares, used now: a
+    /// reference to it and its image, counted found. `None` where the block has no cache, or its
+    /// cache holds the storage shape of `key`'s extent, which serves every texture of it
+    /// (`shapes`, "The shape"); `Some(None)` where it holds no such plane shape.
+    fn find_writable_plane(
+        &mut self,
+        block: u64,
+        key: &ShapeKey,
+        usage: u64,
+    ) -> Option<Option<Held<P::Texture>>> {
+        let now = self.tick_shapes();
+        let cache = self.by_block.get_mut(&block)?;
+        if cache.shapes.holds(&key.as_storage()) {
+            return None;
+        }
+        let takes = |image: &P::Texture| usage & !image.usage() == 0;
+        let found = (cache.shapes.find_plane(&key.as_plain(), now, takes))
+            .map(|(reference, shape)| (reference, shape.image.clone_ref()));
+        self.counts.shapes.found += u64::from(found.is_some());
+        Some(found)
+    }
+
     /// [`Caches::plane_shape`]'s ask, under the caches' lock: the surface to ask of the block at
     /// `block`'s cache for the shape `key` ([`CacheSurface::ask`]).
     fn surface_ask(&mut self, block: u64, key: &ShapeKey) -> Option<SurfaceAsk> {
@@ -685,6 +737,34 @@ impl<P: Platform> Caches<P> {
         found
     }
 
+    /// The plane image a texture that takes storage, of the shape `key` over the block at
+    /// `block`'s cache, views where it writes a plane of the cache's surface whole (module doc,
+    /// "Writes"): where `usage`, the usage it declares, asks `ShaderWrite` and no use the planes
+    /// are not asked ([`PLANE_USAGE`]: no `ShaderAtomic`, and not the Unknown usage), the plane
+    /// shape of `key`'s extent, made with its surface where the cache asks it now
+    /// ([`Self::plane_shape`]), where its image takes every use `usage` declares: a reference to
+    /// it and its image. `None` otherwise, for the caller to take the storage shape of `key` as
+    /// before: in the default form, where the cache holds the storage shape of `key`'s extent,
+    /// which serves every texture of it, and where `key`'s extent is no plane's whole.
+    pub(crate) fn writable_plane(
+        &self,
+        platform: &P,
+        device: &P::Device,
+        block: u64,
+        key: &ShapeKey,
+        usage: u64,
+    ) -> Option<Held<P::Texture>> {
+        let writes = usage & TEXTURE_USAGE_WRITES != 0 && usage & !PLANE_USAGE == 0;
+        if !writes || self.shape_maker.get().is_none() {
+            return None;
+        }
+        if let Some(found) = self.lock().find_writable_plane(block, key, usage)? {
+            return Some(found);
+        }
+        let held = self.plane_shape(platform, device, block, &key.as_plain())?;
+        (usage & !held.1.usage() == 0).then_some(held)
+    }
+
     /// The planes of the block at `block`'s surface (module doc), as the targets of a decode that
     /// shows them whole, where its cache has one: the command buffer being walked lands its
     /// picture there ([`owe_video`]). `None` where it has none.
@@ -795,7 +875,7 @@ impl DrawnAsk {
             pixel_format: self.formats[n],
             width: self.keys[n].width,
             height: self.keys[n].height,
-            usage: PLANE_USAGE,
+            usage: DRAWN_USAGE,
             bind_flags: bind_flags[n],
         });
         match device.import_d3d11_surface(ON, &planes) {
@@ -1027,6 +1107,20 @@ impl<P: Platform> Caches<P> {
         found
     }
 
+    /// The plane image a texture that takes storage views where it writes a plane whole, as on
+    /// Unix hosts: none on Windows, whose drawn planes are asked no write ([`DRAWN_USAGE`];
+    /// module doc, "Writes"), so such a texture takes the storage shape of its extent.
+    pub(crate) fn writable_plane(
+        &self,
+        _platform: &P,
+        _device: &P::Device,
+        _block: u64,
+        _key: &ShapeKey,
+        _usage: u64,
+    ) -> Option<Held<P::Texture>> {
+        None
+    }
+
     /// The planes of the block at `block`'s surface over Direct3D 11 textures (module doc), as
     /// the targets of a decode that shows them whole, where its cache has one: the command
     /// buffer being walked lands its picture there ([`owe_video`]). `None` where it has none.
@@ -1167,7 +1261,7 @@ mod rt_windows_tests {
                     pixel_format: views[n],
                     width: sizes[n].0,
                     height: sizes[n].1,
-                    usage: PLANE_USAGE,
+                    usage: DRAWN_USAGE,
                     bind_flags: bind_flags[n],
                 });
                 let made = (device.import_d3d11_surface(ON, &planes))
@@ -1248,7 +1342,7 @@ mod drawn_tests {
                 pixel_format: PLANE_FORMATS[0].1[n],
                 width: 64 >> n,
                 height: 48 >> n,
-                usage: PLANE_USAGE,
+                usage: DRAWN_USAGE,
                 ..TextureDesc::default()
             });
             (r.device.new_texture(ON, &desc).unwrap()).expect("a plane's image")

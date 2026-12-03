@@ -6,15 +6,18 @@
 //! Metal's Unknown usage (0), `ShaderWrite` or `ShaderAtomic` takes storage, and views the storage
 //! shape of its extent, made of the Unknown usage where the cache holds none; any other views the
 //! storage shape of its extent where the cache holds one, else its plain shape, made of
-//! `ShaderRead | RenderTarget` alone. A texture over a plain shape in a format neither the
-//! shape's nor its sRGB sibling, a view of the plain image that rt refuses as Metal refuses one
-//! of a texture with no `PixelFormatView` usage, takes the storage shape of its extent instead,
-//! counted ([`shapes::FORMAT_STORAGE`], logged once); one over a plain shape that declares
+//! `ShaderRead | RenderTarget` alone. A texture that takes storage over a video cache's plane
+//! whole, declaring `ShaderWrite` and no use the plane's image lacks, views the plane's image
+//! instead, where the cache holds no storage shape of its extent (`shapes`, "Plane shapes"; on
+//! Unix hosts). A texture over a plain shape in a format neither the shape's nor its sRGB sibling,
+//! a view of the plain image that rt refuses as Metal refuses one of a texture with no
+//! `PixelFormatView` usage, takes the storage shape of its extent instead, counted
+//! ([`shapes::FORMAT_STORAGE`], logged once); one over a plain shape that declares
 //! `PixelFormatView` is counted too. So does a texture over a drawn plane shape (on Windows, a
-//! video plane over a Direct3D 11 texture, which rt imports viewed in its own format and its
-//! sRGB sibling alone) in any other format, counted by its formats
-//! ([`shapes::DRAWN_FORMAT_STORAGE`], each pair's first logged): rt is never asked a view of a
-//! drawn plane it refuses (`shapes`, "Plane shapes").
+//! video plane over a Direct3D 11 texture, which rt imports viewed in its own format and its sRGB
+//! sibling alone) in any other format, counted by its formats ([`shapes::DRAWN_FORMAT_STORAGE`],
+//! each pair's first logged): rt is never asked a view of a drawn plane it refuses (`shapes`,
+//! "Plane shapes").
 //!
 //! A texture takes a shape where it is a 2D texture of one level, one slice and one sample in a
 //! colour format of texels ([`shapes::texel_bytes`]) lying wholly inside the cache's buffer; any
@@ -258,7 +261,15 @@ impl<P: Platform> GraphicsDecoder<P> {
             resource_options: Some(STORAGE_PRIVATE),
             ..TextureDesc::default()
         };
-        let Some(mut held) = caches.shape(&self.platform, device, block, key, &image) else {
+        // A texture that writes a video cache's plane whole views the plane (`shapes`, "Plane
+        // shapes"); any other that takes storage, its storage shape.
+        let usage = u64::from(d.usage);
+        let plane = match key.storage {
+            true => caches.writable_plane(&self.platform, device, block, &key, usage),
+            false => None,
+        };
+        let held = plane.or_else(|| caches.shape(&self.platform, device, block, key, &image));
+        let Some(mut held) = held else {
             return unshaped(|_| {});
         };
         let apart = if held.1.usage() == PLAIN_USAGE {
@@ -3735,6 +3746,19 @@ mod tests {
         r: &mut Rig,
         obj_id: u64,
         plane: u32,
+        format: (u32, &str),
+        usage: u32,
+    ) -> u64 {
+        laid_texture(r, &recording_planes(), obj_id, plane, format, usage)
+    }
+
+    /// [`recording_texture`] over plane `plane` of `planes`, buffer 10's layout.
+    #[cfg(unix)]
+    fn laid_texture(
+        r: &mut Rig,
+        planes: &[PagesPlane; 2],
+        obj_id: u64,
+        plane: u32,
         (format, name): (u32, &str),
         usage: u32,
     ) -> u64 {
@@ -3752,7 +3776,7 @@ mod tests {
         };
         r.p.script().clear();
         (r.p.script()).always("MTLPixelFormatGetInfoForDevice()", Step::value(info));
-        let laid = recording_planes()[plane as usize];
+        let laid = planes[plane as usize];
         let size = ((laid.row_bytes / texel) as u32, laid.rows as u32);
         let bytes = surface_texture_as(obj_id, 10, format, size, (usage, 0));
         let mut m = RgfxTextureFromIOSurface::read_from_bytes(&bytes).unwrap();
@@ -3840,6 +3864,66 @@ mod tests {
             "the storage shape's image"
         );
         assert_eq!(r.dec.caches().counts().shapes.order_case, 1);
+    }
+
+    /// A texture that writes a dma-buf cache's plane whole, the route VA-API's caches take, is a
+    /// view of the plane as an exportable cache's writer is
+    /// ([`a_write_texture_over_a_video_plane_is_a_view_of_the_plane`]), whichever form the
+    /// platform makes the surface in: in place, or its copy form, each plane its copy over a
+    /// buffer of an exported block, as rt makes a dma-buf surface where the device holds no
+    /// linear image of a plane's format for its usage. The writer comes first, asks the surface
+    /// writable and views its plane, which a reader after it views too; a write through it copies
+    /// into no other shape and leaves the plane dirty
+    #[cfg(unix)]
+    #[test]
+    fn a_write_texture_over_a_dma_buf_plane_is_a_view_of_it_in_either_form() {
+        use reims_vgpu_vulkan::core::testkit::impls::device::EXPORTED_SURFACE_PLANE;
+        const R8_UINT: (u32, &str) = (13, "MTLPixelFormatR8Uint");
+        for copied in [false, true] {
+            let (mut r, made) = video_shaped_made();
+            r.p.world().copy_exported_surfaces(copied);
+            let cache = cache_id(&r);
+            let mark = r.p.call_log().mark();
+            let writer = laid_texture(&mut r, &nv12_planes(), 21, 0, R8_UINT, 0x2);
+            let asked: Vec<u64> = (r.p.call_log().since(mark).iter())
+                .filter(|c| c.sel == EXPORTED_SURFACE_PLANE)
+                .map(|c| c.args[3].as_u64().unwrap_or(0))
+                .collect();
+            assert_eq!(
+                asked,
+                [0x17, 0x17],
+                "copied {copied}: the planes asked writable"
+            );
+            let reader = plane_texture(&mut r, 22, 0);
+            assert_eq!(
+                writer, reader,
+                "copied {copied}: the writer views the luma plane"
+            );
+            assert!(
+                made.lock().is_empty(),
+                "copied {copied}: no image of the decoder's own"
+            );
+
+            write(&mut r, 0x101, 21, (16, 16));
+            let counts = r.dec.caches().counts().shapes;
+            assert_eq!(
+                (counts.planes_made, counts.order_case, counts.order_copies),
+                (2, 0, 0),
+                "copied {copied}"
+            );
+            r.p.world().complete_all(CompleteOn::Caller);
+            let mark = r.p.call_log().mark();
+            let downloaded = download(&r, BLOCK);
+            let calls = r.p.call_log().since(mark);
+            let luma = nv12_planes()[0].offset;
+            assert_eq!(
+                written_back(&calls),
+                [(writer, cache, luma)],
+                "copied {copied}: the luma plane is dirty"
+            );
+            r.p.world().complete_all(CompleteOn::Caller);
+            assert!(downloaded.load(Ordering::SeqCst), "copied {copied}");
+        }
     }
 
     /// A decode over a new video cache's planes waits for no fill of them: the decode takes the

@@ -198,35 +198,41 @@
 //!
 //! **Plane shapes.** A cache of a two-plane surface the host's video writes keeps its planes in
 //! a surface the platform exports (`super::exported`): each plane's whole extent is a plane
-//! shape, its image the surface's plane, made with `PixelFormatView`, so a guest texture over the
-//! plane in another format of the texel's size (an `R8Uint` over an `R8Unorm` plane) is a view of
-//! it. The host's video writes its pictures into those images through the surface's memory: a
-//! video command buffer whose decodes land there leaves the plane shapes holding the picture and
-//! every other shape owing a fill ([`ShapeTable::owe_but_planes`]), and, while the cache's buffer
-//! is a copy of its own, the plane shapes dirty, so the copies out and the fills of the others
-//! take the picture from them (rule 3). The bound never drops a plane shape, referenced or not,
-//! and rule 1 copies a write through another shape of the plane into it. The surface's memory
-//! holds undefined bytes at its make, and the planes owe their fill from the buffer, as any new
-//! shape does: a decode that takes a new cache's first fill as met, the buffer holding its
-//! make's zeros, takes their fills as met too ([`ShapeTable::take_plane_fills`], counted in
+//! shape, its image the surface's plane, made with `ShaderWrite` and `PixelFormatView`, so a
+//! guest texture over the plane in another format of the texel's size (an `R8Uint` over an
+//! `R8Unorm` plane) is a view of it, and so is one over the plane whole that takes storage
+//! declaring `ShaderWrite` and no use the plane's image lacks ([`ShapeTable::find_plane`];
+//! `super::exported`, "Writes"), where the cache holds no storage shape of the plane's extent:
+//! such a texture makes no storage shape beside the plane, and its writes need no copy between
+//! two. One that declares `ShaderAtomic` or the Unknown usage takes the storage shape. The
+//! host's video writes its pictures into those images through the surface's memory: a video
+//! command buffer whose decodes land there leaves the plane shapes holding the picture and
+//! every other shape owing a fill ([`ShapeTable::owe_but_planes`]), and, while the cache's
+//! buffer is a copy of its own, the plane shapes dirty, so the copies out and the fills of the
+//! others take the picture from them (rule 3). The bound never drops a plane shape, referenced
+//! or not, and rule 1 copies a write through another shape of the plane into it. The surface's
+//! memory holds undefined bytes at its make, and the planes owe their fill from the buffer, as
+//! any new shape does: a decode that takes a new cache's first fill as met, the buffer holding
+//! its make's zeros, takes their fills as met too ([`ShapeTable::take_plane_fills`], counted in
 //! [`ShapeCounts::plane_fills_taken`]), as its picture lands over the planes whole, the host's
 //! video zeroing what a picture short of them does not write (`super::exported`); any other use
 //! fills them as it fills any shape, by a clear to zeros where the buffer holds no memory yet
-//! ("Zeros"). A CPU lock of the surface never reads the surface's memory beside the
-//! planes' texels (each row's padding, and the rows of room below): a fill and a write-back move
-//! the shapes' texels alone, and a copy out of a cache of a surface the kext laid out moves its
+//! ("Zeros"). A CPU lock of the surface never reads the surface's memory beside the planes'
+//! texels (each row's padding, and the rows of room below): a fill and a write-back move the
+//! shapes' texels alone, and a copy out of a cache of a surface the kext laid out moves its
 //! planes' texels alone (`super::SurfaceCache`'s `texels`), so those bytes of the pages stay as
-//! the guest's CPU wrote them, a new IOSurface's zeros. On Windows the planes lie over
-//! Direct3D 11 textures that the pictures are drawn into, the textures cleared to zeros wherever
-//! the picture's draw does not write them once a decode took the planes' fills as met
+//! the guest's CPU wrote them, a new IOSurface's zeros. On Windows the planes lie over Direct3D
+//! 11 textures that the pictures are drawn into, the textures cleared to zeros wherever the
+//! picture's draw does not write them once a decode took the planes' fills as met
 //! (`super::exported`). Such a drawn plane is rt's import of its texture, which takes the uses
 //! the texture's bind flags give and lists no view format but the texture's element format, the
-//! image's and the image's sRGB sibling: a texture over it in the image's format or that sibling
-//! is a view of it, and one in any other format takes the storage shape of its extent instead,
-//! as one over a plain shape does ("The shape"), counted by its formats
+//! image's and the image's sRGB sibling: a texture over it in the image's format or that
+//! sibling is a view of it, and one in any other format takes the storage shape of its extent
+//! instead, as one over a plain shape does ("The shape"), counted by its formats
 //! ([`DRAWN_FORMAT_STORAGE`], docs/video/bugs.md D26), so rt is never asked a view it refuses.
-//! Rule 1 and the fills keep that shape current with the plane, so the guest reads the same
-//! pixels through it, at a copy's cost.
+//! A drawn plane takes no storage use either, so a texture that writes it takes the storage
+//! shape of its extent too (docs/video/bugs.md D31). Rule 1 and the fills keep that shape
+//! current with the plane, so the guest reads the same pixels through it, at a copy's cost.
 //!
 //! **References.** Each guest texture over a shape, and each guest view of one, holds a
 //! [`ShapeRef`] in its decoder entry; the count of those is the shape's reference count, so every
@@ -452,6 +458,16 @@ impl ShapeKey {
     pub(crate) fn as_storage(&self) -> ShapeKey {
         ShapeKey {
             storage: true,
+            ..*self
+        }
+    }
+
+    /// The plain shape of the same extent, a plane shape's where the extent is a plane's whole
+    /// ("Plane shapes").
+    #[cfg(unix)]
+    pub(crate) fn as_plain(&self) -> ShapeKey {
+        ShapeKey {
+            storage: false,
             ..*self
         }
     }
@@ -937,12 +953,35 @@ impl<T> ShapeTable<T> {
         Some((ShapeRef::of(&shape.tag), shape))
     }
 
+    /// A reference to the plane shape `key`, a plain shape's, used now (`now`, the caches'
+    /// clock), where the table holds it and `takes` its image: a texture that takes storage
+    /// views it where its image takes every use the texture declares (the module doc, "Plane
+    /// shapes").
+    #[cfg(unix)]
+    pub(crate) fn find_plane(
+        &mut self,
+        key: &ShapeKey,
+        now: u64,
+        takes: impl Fn(&T) -> bool,
+    ) -> Option<(ShapeRef, &Shape<T>)> {
+        let shape =
+            (self.shapes.iter_mut()).find(|s| s.plane && s.key == *key && takes(&s.image))?;
+        shape.used = now;
+        Some((ShapeRef::of(&shape.tag), shape))
+    }
+
     /// The plane of the cache's surface whose image the shape `id` names is, where it is a plane
     /// shape ([`Self::insert_plane`]); `None` for any other shape, and where the table holds
     /// none of `id`.
     pub(crate) fn plane_of(&self, id: u64) -> Option<u64> {
         let shape = self.shapes.iter().find(|s| s.plane && s.id() == id)?;
         Some(shape.key.plane)
+    }
+
+    /// Whether the table holds the shape `key`.
+    #[cfg(unix)]
+    pub(crate) fn holds(&self, key: &ShapeKey) -> bool {
+        self.shapes.iter().any(|s| s.key == *key)
     }
 
     /// Whether the table holds a shape of `key`'s plane of the other kind, plain or storage.
@@ -2520,8 +2559,9 @@ mod tests {
 
     /// On the Vulkan platform, a fill by clears ([`fill_clears`]) leaves a plane shape's image of
     /// each of a video cache's planes' formats, `R8Unorm`, `RG8Unorm`, `R16Unorm` and
-    /// `RG16Unorm`, of the planes' `ShaderRead | RenderTarget | PixelFormatView` usage, holding
-    /// bytes of zeros where it held others: the zeros the cache's buffer reads
+    /// `RG16Unorm`, of the planes' `ShaderRead | ShaderWrite | RenderTarget | PixelFormatView`
+    /// usage on Unix hosts, holding bytes of zeros where it held others: the zeros the cache's
+    /// buffer reads
     #[test]
     fn on_vulkan_a_fill_by_clears_zeros_each_plane_format() {
         use reims_vgpu_vulkan::core::num::ToUsize as _;
@@ -2559,7 +2599,7 @@ mod tests {
                 pixel_format,
                 width: WIDTH,
                 height: HEIGHT,
-                usage: 0x1 | 0x4 | 0x10,
+                usage: 0x1 | 0x2 | 0x4 | 0x10,
                 resource_options: Some(super::super::STORAGE_PRIVATE),
                 ..TextureDesc::default()
             };
