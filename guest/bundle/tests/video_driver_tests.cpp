@@ -2138,8 +2138,11 @@ void checkHevcEncodeFrames()
 	g_encodeRates = 1u << RGFX_VIDEO_RATE_CQP;
 	g_encodes.clear();
 	g_encodeWork.clear();
-	constexpr uint32_t kBuffer = 0x1000;
-	const uint64_t bufferAt = allocate(g_driver, 0, kBuffer);
+	// The pool's buffers are whole pages of the process (4 KiB on x86-64, 16 KiB on arm64): an ask
+	// of 0x1000 bytes is a page's buffer.
+	constexpr uint32_t kAsked = 0x1000;
+	const uint32_t page = (uint32_t)getpagesize(), bufferBytes = (kAsked + page - 1) & ~(page - 1);
+	const uint64_t bufferAt = allocate(g_driver, 0, kAsked);
 	CHECK(bufferAt != 0, "the bitstream buffer refused");
 	const uint8_t *buffer = (const uint8_t *)bufferAt;
 	IOSurfaceRef source = canvas(640, 480, '420v');
@@ -2175,7 +2178,7 @@ void checkHevcEncodeFrames()
 	const SentEncode &sent = g_encodes[0];
 	const RgfxVideoEncodeSettings &st = sent.settings;
 	CHECK(sent.surface == IOSurfaceGetID(source) && sent.frameIndex == 0 && sent.forceKeyframe &&
-	          sent.capacity == kBuffer / 2,
+	          sent.capacity == bufferBytes / 2,
 	      "the IDR frame's encode: surface %u, frame %llu, keyframe %d, capacity %llu", sent.surface,
 	      (unsigned long long)sent.frameIndex, sent.forceKeyframe,
 	      (unsigned long long)sent.capacity);
@@ -2230,7 +2233,7 @@ void checkHevcEncodeFrames()
 	CHECK(scheduleHevcEncode(context, after, &token) == kNotSent,
 	      "the frame after one of no slice sent");
 	g_accessUnit.clear();
-	unit(g_accessUnit, std::vector<uint8_t>(kBuffer, 0x26), true);
+	unit(g_accessUnit, std::vector<uint8_t>(bufferBytes, 0x26), true);
 	HevcEncode past(source, 1, 31, 6);
 	CHECK(scheduleHevcEncode(context, past, &token) == kOk, "the frame past the buffer not scheduled");
 	CHECK(queryEncode(token) == kQueryDone && past.size() == 0,
