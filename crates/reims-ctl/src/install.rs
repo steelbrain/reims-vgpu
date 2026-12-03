@@ -31,7 +31,7 @@ pub const INSTALL_SCRIPT: &str = if cfg!(windows) {
     "scripts/install-ctl.sh"
 };
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Install {
     /// The reims-vgpu checkout the install built from, which `update` pulls.
     pub repo: PathBuf,
@@ -62,14 +62,21 @@ impl Install {
         toml::from_str(&text).ok()
     }
 
-    /// Writes the record into the data directory, and removes an earlier reims-ctl's record in
+    /// Writes the record into the data directory, over its file as it is, keeping what another
+    /// build of reims-ctl wrote there in its place and form ([`crate::record::text_over`]), and
+    /// refused, with the file left as it is, where it holds what this build can't keep
+    /// ([`crate::record::Refused`]). The text goes into a file beside it, renamed over it, so a
+    /// write cut short leaves the record whole. Then it removes an earlier reims-ctl's record in
     /// the config directory where that one named a QEMU build of this data directory: the same
     /// install's, which this replaces. One of another data directory's install stays.
     pub fn save(&self) -> Result<()> {
         let file = paths::install_file();
         std::fs::create_dir_all(file.parent().unwrap())?;
-        std::fs::write(&file, toml::to_string_pretty(self)?)
-            .with_context(|| format!("write {}", file.display()))?;
+        let old = std::fs::read_to_string(&file).ok();
+        let text = crate::record::text_over(self, &file, old.as_deref(), &[])?;
+        let tmp = file.with_extension("toml.tmp");
+        std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &file).with_context(|| format!("write {}", file.display()))?;
         let old = paths::config_install_file();
         if let Ok(text) = std::fs::read_to_string(&old)
             && let Ok(i) = toml::from_str::<Install>(&text)
@@ -1090,6 +1097,37 @@ mod tests {
         assert_eq!(Install::load().unwrap().commit, "ccccccc");
         env.set("REIMS_CTL_DATA_DIR", &scratch);
         assert_eq!(Install::load().unwrap().commit, "bbbbbbb");
+    }
+
+    /// The install's record keeps what a newer reims-ctl wrote into it: a key of its own and a
+    /// table of its own stay as written, byte for byte, as an install records another commit,
+    /// whose line is all that changes.
+    #[test]
+    fn the_install_record_keeps_what_a_newer_build_wrote() {
+        let env = crate::testenv::Env::new("newer-install-record");
+        let record = Install {
+            repo: env.root.join("repo"),
+            commit: "aaaaaaa".into(),
+            qemu: paths::qemu_root().join("20261118-000000-aaaaaaa"),
+            installed_at: "2026-12-03 10:00:00 -0800".into(),
+            shell: PathBuf::new(),
+        };
+        record.save().unwrap();
+        let file = paths::install_file();
+        let ours = std::fs::read_to_string(&file).unwrap();
+        let line = "commit = \"aaaaaaa\"\n";
+        let newer = ours.replacen(line, &format!("{line}channel = \"development\"\n"), 1)
+            + "\n[library]\nmetal2vulkan = \"0123abc\"\n";
+        assert!(newer.contains("channel = "), "{newer}");
+        std::fs::write(&file, &newer).unwrap();
+        let mut i = Install::load().unwrap();
+        assert_eq!(i, record);
+        i.commit = "bbbbbbb".into();
+        i.save().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            newer.replacen(line, "commit = \"bbbbbbb\"\n", 1)
+        );
     }
 
     #[test]

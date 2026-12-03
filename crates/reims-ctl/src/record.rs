@@ -1,5 +1,6 @@
-//! The TOML files reims-ctl keeps its records in, a VM's `vm.toml` first, written so that what
-//! another build of reims-ctl wrote into them stays as it was ([`text_over`]).
+//! The TOML files reims-ctl keeps its records in, written so that what another build of reims-ctl
+//! wrote into them stays as it was ([`text_over`]): each VM's `vm.toml`, the registry
+//! (`vms.toml`), the install's record (`install.toml`) and the migrations' (`migrations.toml`).
 //!
 //! A newer build may add keys to a record, and an older build may save the same file: one still
 //! open from before an update, or one a switch of channel installed. Re-serialising its own struct

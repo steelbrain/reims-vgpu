@@ -34,8 +34,9 @@ serde_json = "1.0.153"
 sha2 = "0.11.1"
 shlex = "2.0.1"
 toml = "1.1.2"
-# Writes a VM's settings over its vm.toml as the file is, keeping what another build of reims-ctl
-# wrote there in its place and form (record.rs).
+# Writes reims-ctl's TOML records (a VM's vm.toml, the registry, the install's and the migrations'
+# records) over their files as they are, keeping what another build of reims-ctl wrote there in
+# its place and form (record.rs).
 toml_edit = "0.25.17"
 # Downloads that release's zip from its release page (ambrosia.rs), with rustls, as reims-restore
 # downloads from Apple.

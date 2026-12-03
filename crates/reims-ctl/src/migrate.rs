@@ -86,11 +86,18 @@ fn load() -> State {
         .unwrap_or_default()
 }
 
+/// Writes `state` over its file as it is, keeping what another build of reims-ctl wrote there in
+/// its place and form ([`crate::record::text_over`]); refused, with the file left as it is, where
+/// it holds what this build can't keep ([`crate::record::Refused`]).
 fn save(state: &State) -> Result<()> {
     let file = state_file();
     std::fs::create_dir_all(file.parent().unwrap())?;
     let tmp = file.with_extension("toml.tmp");
-    std::fs::write(&tmp, toml::to_string_pretty(state)?)?;
+    let old = std::fs::read_to_string(&file).ok();
+    std::fs::write(
+        &tmp,
+        crate::record::text_over(state, &file, old.as_deref(), &[])?,
+    )?;
     std::fs::rename(&tmp, &file).with_context(|| format!("write {}", file.display()))
 }
 
@@ -920,6 +927,33 @@ mod tests {
         let saved = std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap();
         assert!(saved.contains("graphics = \"reims-vgpu\""), "{saved}");
         assert_eq!(plan_of(3, &Vm::load(&dir).unwrap(), false), Plan::Skip);
+    }
+
+    /// The migrations' record keeps what a newer reims-ctl wrote into it: a key of its own and a
+    /// table of its own stay as written, byte for byte, as the last migration run changes, whose
+    /// line is all that changes.
+    #[test]
+    fn the_migrations_record_keeps_what_a_newer_build_wrote() {
+        let env = crate::testenv::Env::new("newer-migrations");
+        save(&State {
+            done: 3,
+            deferred: vec![env.root.join("vms/a")],
+        })
+        .unwrap();
+        let file = state_file();
+        let ours = std::fs::read_to_string(&file).unwrap();
+        let newer = ours.replacen("done = 3\n", "done = 3\nstarted = \"2026-12-03\"\n", 1)
+            + "\n[notes]\nskipped = [\"b\"]\n";
+        assert!(newer.contains("started = "), "{newer}");
+        std::fs::write(&file, &newer).unwrap();
+        let mut state = load();
+        assert_eq!(state.done, 3);
+        state.done = 4;
+        save(&state).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            newer.replacen("done = 3\n", "done = 4\n", 1)
+        );
     }
 
     #[test]

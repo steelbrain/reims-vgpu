@@ -1078,7 +1078,7 @@ pub fn qmp_socket_in(dir: &Path, name: &str, runtime: &Path, short: &Path) -> Pa
 
 // ---------------------------------------------------------------- the registry
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Registry {
     #[serde(default, rename = "vm")]
     pub vms: Vec<Entry>,
@@ -1110,11 +1110,18 @@ impl Registry {
         Ok(reg)
     }
 
+    /// Writes the registry over its file as it is, keeping what another build of reims-ctl wrote
+    /// there in its place and form ([`crate::record::text_over`]); refused, with the file left as
+    /// it is, where it holds what this build can't keep ([`crate::record::Refused`]).
     pub fn save(&self) -> Result<()> {
         let file = paths::registry_file();
         std::fs::create_dir_all(file.parent().unwrap())?;
         let tmp = file.with_extension("toml.tmp");
-        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        let old = std::fs::read_to_string(&file).ok();
+        std::fs::write(
+            &tmp,
+            crate::record::text_over(self, &file, old.as_deref(), &[])?,
+        )?;
         std::fs::rename(&tmp, &file)?;
         Ok(())
     }
@@ -1761,6 +1768,35 @@ pub(crate) mod tests {
         assert_eq!(refused.file, file);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
         assert!(!dir.join(format!(".{CONFIG_FILE}.tmp")).exists());
+    }
+
+    /// The registry's save keeps what a newer reims-ctl wrote into it: a key of its own, a key in
+    /// a VM's `[[vm]]` table and a table of its own stay as written, byte for byte, as a VM is
+    /// added, whose table is all that changes.
+    #[test]
+    fn the_registry_s_save_keeps_what_a_newer_build_wrote() {
+        let env = crate::testenv::Env::new("newer-registry");
+        let (a, b) = (env.root.join("a"), env.root.join("b"));
+        let mut reg = Registry::default();
+        reg.add("a", &a).unwrap();
+        reg.save().unwrap();
+        let file = paths::registry_file();
+        let ours = std::fs::read_to_string(&file).unwrap();
+        let pinned = ours.replacen("name = \"a\"\n", "name = \"a\"\npinned = true\n", 1);
+        assert_ne!(pinned, ours);
+        let newer = format!("version = 2\n\n{pinned}\n[groups]\nwork = [\"a\"]\n");
+        std::fs::write(&file, &newer).unwrap();
+        let mut reg = Registry::load().unwrap();
+        reg.add("b", &b).unwrap();
+        reg.save().unwrap();
+        let mut both = Registry::default();
+        both.add("a", &a).unwrap();
+        both.add("b", &b).unwrap();
+        let both = toml::to_string_pretty(&both).unwrap();
+        let b_table = both.strip_prefix(ours.as_str()).unwrap();
+        let want = newer.replacen("\n[groups]", &format!("{b_table}\n[groups]"), 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), want);
+        assert_eq!(Registry::load().unwrap(), reg);
     }
 
     /// A VM has 1 to 4 displays, the device's most; any other count saved by hand is refused.
