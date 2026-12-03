@@ -330,15 +330,12 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         on: OnFault,
         render_pass_descriptor: &<FakePlatform as Platform>::RenderPassDescriptor,
     ) -> RaiseResult<Option<<FakePlatform as Platform>::RenderEncoder>> {
-        let made_by = self.obj().id();
+        let model = EncoderModel::for_render_pass(self.obj().id(), render_pass_descriptor);
         self.make(
             Policy::On(on),
             "renderCommandEncoderWithDescriptor:",
             vec![Arg::obj(render_pass_descriptor)],
-            |w| {
-                let model = Model::RenderEncoder(EncoderModel::made_by(made_by));
-                Some(w.new_obj::<kind::RenderEncoder>(model))
-            },
+            |w| Some(w.new_obj::<kind::RenderEncoder>(Model::RenderEncoder(model))),
         )
     }
 

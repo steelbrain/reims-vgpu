@@ -1441,4 +1441,210 @@ mod tests {
         assert_eq!(send(buffers), REFUSED, "another length");
         assert_eq!(send(RenderCmd::EndEncoding), RECORDED);
     }
+
+    /// An indirect dispatch whose arguments are at an offset not a multiple of 4, or without
+    /// their 12 bytes after it in the buffer, is refused, recording nothing, as the Vulkan
+    /// platform refuses it ([`encoders`]).
+    #[test]
+    fn a_dispatch_off_its_indirect_arguments_is_refused() {
+        use crate::core::platform::Encoded;
+        use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
+        const RECORDED: Encoded = Encoded::RECORDED;
+        const REFUSED: Encoded = Encoded::REFUSED;
+        let p = FakePlatform::new();
+        let d = p.device();
+        let q = d.new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let e = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
+        let state = p.world().new_obj::<kind::ComputePipeline>(Model::None);
+        let buffer = d
+            .new_buffer_of_length(OnFault::Die, 64, 0)
+            .unwrap()
+            .unwrap();
+        let send = |cmd| e.encode(OnFault::Die, cmd).unwrap();
+        let set = ComputeCmd::SetComputePipelineState {
+            state: Some(&state),
+        };
+        assert_eq!(send(set), RECORDED);
+        let at = |indirect_buffer_offset| ComputeCmd::DispatchThreadgroupsIndirect {
+            indirect_buffer: Some(&buffer),
+            indirect_buffer_offset,
+            threads_per_threadgroup: MtlSize::new(1, 1, 1),
+        };
+        assert_eq!(send(at(0)), RECORDED);
+        assert_eq!(send(at(52)), RECORDED, "its 12 bytes the buffer's last");
+        assert_eq!(send(at(2)), REFUSED, "not a multiple of 4");
+        assert_eq!(send(at(56)), REFUSED, "8 bytes left");
+        assert_eq!(send(at(u64::MAX - 3)), REFUSED, "past 64 bits");
+    }
+
+    /// A render command off its buffers or its pass is refused, recording nothing, as the Vulkan
+    /// platform refuses it ([`encoders`]): indirect arguments off 4 bytes or past their buffer,
+    /// indices off their size or past their buffer, a patch index buffer off 4 bytes, factors at
+    /// an odd address, an execution past its buffer's commands or off its range buffer, a
+    /// visibility result mode its pass has no buffer for, off 8 bytes, past the buffer or at an
+    /// offset taken before, and a store action the pass's rendering could not have begun with.
+    #[test]
+    fn a_render_command_off_its_buffers_or_its_pass_is_refused() {
+        use crate::core::platform::Encoded;
+        use crate::core::platform::descriptor::RenderPassDescriptor;
+        use crate::core::platform::render::{RenderCmd, RenderEncoder};
+        use crate::core::platform::types::NsRange;
+        use crate::core::platform::values::{ColorAttachmentSet, PassSet};
+        const RECORDED: Encoded = Encoded::RECORDED;
+        const REFUSED: Encoded = Encoded::REFUSED;
+        let p = FakePlatform::new();
+        let d = p.device();
+        let q = d.new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let buffer = d
+            .new_buffer_of_length(OnFault::Die, 64, 0)
+            .unwrap()
+            .unwrap();
+        let results = d
+            .new_buffer_of_length(OnFault::Die, 16, 0)
+            .unwrap()
+            .unwrap();
+        let texture = p.world().new_obj::<kind::Texture>(Model::None);
+        let pass = p.new_render_pass_descriptor();
+        let counts: PassSet<'_, FakePlatform> = PassSet {
+            visibility_result_buffer: Some(Some(&results)),
+            ..PassSet::default()
+        };
+        pass.set_pass(&counts);
+        let plain: ColorAttachmentSet<'_, FakePlatform> = ColorAttachmentSet {
+            texture: Some(Some(&texture)),
+            ..ColorAttachmentSet::default()
+        };
+        let resolved: ColorAttachmentSet<'_, FakePlatform> = ColorAttachmentSet {
+            texture: Some(Some(&texture)),
+            resolve_texture: Some(Some(&texture)),
+            ..ColorAttachmentSet::default()
+        };
+        pass.set_color_attachment(OnFault::Die, 0, &plain).unwrap();
+        pass.set_color_attachment(OnFault::Die, 1, &resolved)
+            .unwrap();
+        let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
+        let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
+        let icb = p.world().new_obj::<kind::Icb>(Model::None);
+        icb.set_size(4);
+        let send = |cmd| e.encode(OnFault::Die, cmd).unwrap();
+        let set = RenderCmd::SetRenderPipelineState {
+            pipeline_state: Some(&state),
+        };
+        assert_eq!(send(set), RECORDED);
+        let indirect = |indirect_buffer_offset| RenderCmd::DrawPrimitivesIndirect {
+            primitive_type: 3,
+            indirect_buffer: &buffer,
+            indirect_buffer_offset,
+        };
+        assert_eq!(
+            send(indirect(48)),
+            RECORDED,
+            "its 16 bytes the buffer's last"
+        );
+        assert_eq!(send(indirect(2)), REFUSED, "not a multiple of 4");
+        assert_eq!(send(indirect(52)), REFUSED, "12 bytes left");
+        let indexed_indirect = |indirect_buffer_offset| RenderCmd::DrawIndexedPrimitivesIndirect {
+            primitive_type: 3,
+            index_type: 1,
+            index_buffer: &buffer,
+            index_buffer_offset: 0,
+            indirect_buffer: &buffer,
+            indirect_buffer_offset,
+        };
+        assert_eq!(
+            send(indexed_indirect(44)),
+            RECORDED,
+            "its 20 bytes the buffer's last"
+        );
+        assert_eq!(send(indexed_indirect(48)), REFUSED, "16 bytes left");
+        let indexed =
+            |index_type, index_count, index_buffer_offset| RenderCmd::DrawIndexedPrimitives {
+                primitive_type: 3,
+                index_count,
+                index_type,
+                index_buffer: &buffer,
+                index_buffer_offset,
+            };
+        assert_eq!(
+            send(indexed(0, 32, 0)),
+            RECORDED,
+            "32 shorts fill the buffer"
+        );
+        assert_eq!(send(indexed(0, 33, 0)), REFUSED, "past the buffer");
+        assert_eq!(send(indexed(1, 1, 2)), REFUSED, "an int off its size");
+        assert_eq!(send(indexed(0, 1, 2)), RECORDED, "a short at its size");
+        let patches = |patch_index_buffer_offset| RenderCmd::DrawPatches {
+            number_of_patch_control_points: 3,
+            patch_start: 0,
+            patch_count: 1,
+            patch_index_buffer: Some(&buffer),
+            patch_index_buffer_offset,
+            instance_count: 1,
+            base_instance: 0,
+        };
+        assert_eq!(send(patches(4)), RECORDED);
+        assert_eq!(
+            send(patches(2)),
+            REFUSED,
+            "a patch index buffer off 4 bytes"
+        );
+        let factors = |offset| RenderCmd::SetTessellationFactorBuffer {
+            buffer: Some(&buffer),
+            offset,
+            instance_stride: 0,
+        };
+        assert_eq!(send(factors(2)), RECORDED);
+        assert_eq!(send(factors(1)), REFUSED, "factors at an odd address");
+        let execute = |location, length| RenderCmd::ExecuteCommandsInBuffer {
+            indirect_command_buffer: &icb,
+            execution_range: NsRange::new(location, length),
+        };
+        assert_eq!(send(execute(1, 3)), RECORDED);
+        assert_eq!(send(execute(1, 4)), REFUSED, "past its 4 commands");
+        let ranged = |indirect_buffer_offset| RenderCmd::ExecuteCommandsIndirect {
+            indirect_commandbuffer: &icb,
+            indirect_range_buffer: &buffer,
+            indirect_buffer_offset,
+        };
+        assert_eq!(send(ranged(56)), RECORDED, "its 8 bytes the buffer's last");
+        assert_eq!(send(ranged(58)), REFUSED, "not a multiple of 4");
+        assert_eq!(send(ranged(60)), REFUSED, "4 bytes left");
+        let mode = |mode, offset| RenderCmd::SetVisibilityResultMode { mode, offset };
+        assert_eq!(send(mode(1, 0)), RECORDED);
+        assert_eq!(send(mode(2, 0)), REFUSED, "an offset taken before");
+        assert_eq!(send(mode(2, 4)), REFUSED, "not a multiple of 8");
+        assert_eq!(send(mode(2, 16)), REFUSED, "past the buffer");
+        assert_eq!(send(mode(2, 8)), RECORDED);
+        assert_eq!(send(mode(0, 3)), RECORDED, "Disabled at any offset");
+        let store = |store_action, color_attachment_index| RenderCmd::SetColorStoreAction {
+            store_action,
+            color_attachment_index,
+        };
+        assert_eq!(send(store(1, 0)), RECORDED);
+        assert_eq!(
+            send(store(2, 0)),
+            REFUSED,
+            "a resolve with no resolve texture"
+        );
+        assert_eq!(send(store(2, 1)), RECORDED);
+        assert_eq!(
+            send(store(1, 1)),
+            REFUSED,
+            "no resolve of a resolved attachment"
+        );
+        assert_eq!(send(store(4, 1)), RECORDED, "Unknown resolves");
+        assert_eq!(send(store(5, 0)), REFUSED, "CustomSampleDepthStore");
+        assert_eq!(send(store(2, 7)), RECORDED, "no attachment takes any");
+        let depth = RenderCmd::SetDepthStoreAction { store_action: 2 };
+        assert_eq!(send(depth), RECORDED, "the pass names no depth attachment");
+        assert_eq!(send(RenderCmd::EndEncoding), RECORDED);
+        let none = p.new_render_pass_descriptor();
+        let bare = cb.render_encoder(OnFault::Die, &none).unwrap().unwrap();
+        let counted = bare.encode(OnFault::Die, mode(1, 0)).unwrap();
+        assert_eq!(counted, REFUSED, "a pass with no visibility result buffer");
+        let end = bare.encode(OnFault::Die, RenderCmd::EndEncoding).unwrap();
+        assert_eq!(end, RECORDED);
+    }
 }

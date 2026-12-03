@@ -7,7 +7,7 @@
 use super::super::calllog::Arg;
 use super::super::objects::{Fk, kind};
 use super::super::platform::FakePlatform;
-use super::encoders::{answered, render_kept, render_refusal, with_encoder};
+use super::encoders::{Lengths, answered, render_kept, render_refusal, with_encoder};
 use super::res_ids;
 use crate::core::platform::Encoded;
 use crate::core::platform::render::*;
@@ -41,8 +41,9 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
     /// refused where the Vulkan platform refuses it by what the encoder keeps
     /// ([`super::encoders`]).
     fn encode(&self, on: OnFault, cmd: RenderCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
+        let lengths = Lengths::render(&cmd);
         let (refusal, kept) = (
-            with_encoder(self, |m| render_refusal(m, &cmd)),
+            with_encoder(self, |m| render_refusal(m, &cmd, lengths)),
             render_kept(&cmd),
         );
         let sel = cmd.selector();

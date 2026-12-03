@@ -6,7 +6,7 @@
 use super::super::calllog::Arg;
 use super::super::objects::{Fk, Model, kind};
 use super::super::platform::FakePlatform;
-use super::encoders::{answered, compute_kept, compute_refusal, with_encoder};
+use super::encoders::{Lengths, answered, compute_kept, compute_refusal, with_encoder};
 use super::res_ids;
 use crate::core::platform::compute::*;
 use crate::core::platform::stage::{FillEnd, held};
@@ -110,8 +110,9 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
     ) -> RaiseResult<Encoded> {
         let _ = on;
         let cmd = ComputeCmd::UpdateFence { fence };
+        let lengths = Lengths::compute(&cmd);
         let (refusal, kept) = (
-            with_encoder(self, |m| compute_refusal(m, &cmd)),
+            with_encoder(self, |m| compute_refusal(m, &cmd, lengths)),
             compute_kept(&cmd),
         );
         let step = self.call("updateFence:", vec![Arg::obj(fence)]);
@@ -128,8 +129,9 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
     /// refused where the Vulkan platform refuses it by what the encoder keeps
     /// ([`super::encoders`]).
     fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, FakePlatform>) -> RaiseResult<Encoded> {
+        let lengths = Lengths::compute(&cmd);
         let (refusal, kept) = (
-            with_encoder(self, |m| compute_refusal(m, &cmd)),
+            with_encoder(self, |m| compute_refusal(m, &cmd, lengths)),
             compute_kept(&cmd),
         );
         let sel = cmd.selector();

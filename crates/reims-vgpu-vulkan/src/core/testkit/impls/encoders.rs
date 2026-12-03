@@ -30,15 +30,28 @@
 //!   alone on rt; an imageblock whose sides are not powers of two or of more than 1024 cells; a
 //!   nil indirect buffer; and a nil resource in a concurrent encoder's `useResources:`. A compute
 //!   pass of a dispatch type no `MTLDispatchType` is makes no encoder.
+//! - **Buffers**: an indirect dispatch's or draw's arguments at an offset not a multiple of 4 or
+//!   without their 12, 16 or 20 bytes after it in the buffer; an indexed draw's indices at an
+//!   offset not a multiple of the index size, or running past the buffer (an indirect draw's
+//!   first); a patch index buffer offset not a multiple of 4; tessellation factors at an odd
+//!   address; an execution's range past the indirect command buffer's commands, or a range buffer
+//!   offset not a multiple of 4 or without 8 bytes after it.
+//! - **The pass**: a `Boolean` or `Counting` visibility result mode in a pass with no visibility
+//!   result buffer, at an offset not a multiple of 8 or whose 8 bytes run past the buffer, or at
+//!   an offset the encoder took before; and a store action set for an attachment of the pass that
+//!   the rendering could not have begun with: one that resolves an attachment with no resolve
+//!   texture, one that does not of an attachment with one, and `CustomSampleDepthStore`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use metal2vulkan::metal::{
     CullMode, DepthClipMode, IndexType, PrimitiveType, TriangleFillMode, Winding,
 };
 
-use super::super::objects::{Fk, Kind, Model};
+use super::super::objects::{AnyHandle, Fk, Kind, Model, kind};
 use super::super::platform::FakePlatform;
+use super::descriptor::PassModel;
+use super::icb::IcbModel;
 use crate::core::platform::compute::ComputeCmd;
 use crate::core::platform::render::RenderCmd;
 use crate::core::platform::types::{MtlSize, MtlViewport, NsRange};
@@ -59,6 +72,10 @@ const SAMPLER_SLOTS: u64 = 16;
 const MAX_VIEWPORTS: usize = 16;
 /// Metal's most cells of an imageblock.
 const IMAGEBLOCK_CELLS: u64 = 1024;
+/// The depth attachment's key in [`EncoderModel::attachments`].
+pub const DEPTH: u64 = u64::MAX - 1;
+/// The stencil attachment's key in [`EncoderModel::attachments`].
+pub const STENCIL: u64 = u64::MAX;
 
 /// What a fake render or compute encoder keeps that the refusals of its commands read (the
 /// module's docs).
@@ -74,6 +91,13 @@ pub struct EncoderModel {
     pub buffers: BTreeSet<(u8, u64)>,
     /// Whether its dispatch type is concurrent (a compute encoder's).
     pub concurrent: bool,
+    /// The length of its pass's visibility result buffer, where it has one (a render encoder's).
+    pub visibility: Option<u64>,
+    /// The visibility result offsets a `Boolean` or `Counting` mode took.
+    pub taken: BTreeSet<u64>,
+    /// Its pass's attachments that name a texture, by colour index, [`DEPTH`] and [`STENCIL`],
+    /// and whether each names a resolve texture.
+    pub attachments: BTreeMap<u64, bool>,
 }
 
 impl EncoderModel {
@@ -100,10 +124,36 @@ impl EncoderModel {
         })
     }
 
+    /// The model of a render encoder that the command buffer `made_by` made for `pass`: its
+    /// visibility result buffer's length and its attachments.
+    pub fn for_render_pass(made_by: ObjId, pass: &Fk<kind::RenderPassDescriptor>) -> EncoderModel {
+        let (visibility, attachments) = pass.with_model(|m: &PassModel| {
+            let named = |h: &Option<Option<AnyHandle>>| matches!(h, Some(Some(_)));
+            let visibility = match &m.visibility_result_buffer {
+                Some(Some(buffer)) => Some(buffer.clone_ref()),
+                _ => None,
+            };
+            let colors = m.colors.iter().map(|(&index, a)| (index, a));
+            let all = colors.chain([(DEPTH, &m.depth), (STENCIL, &m.stencil)]);
+            let attachments = (all.filter(|(_, a)| named(&a.texture)))
+                .map(|(at, a)| (at, named(&a.resolve_texture)))
+                .collect();
+            (visibility, attachments)
+        });
+        EncoderModel {
+            visibility: visibility.map(|buffer| any_length(&buffer)),
+            attachments,
+            ..EncoderModel::made_by(made_by)
+        }
+    }
+
     /// Keeps what a recorded command changes.
     fn keep(&mut self, kept: Kept) {
         if let Some(set) = kept.pipeline {
             self.pipeline = set;
+        }
+        if let Some(offset) = kept.taken {
+            self.taken.insert(offset);
         }
         self.bind(kept.binds);
     }
@@ -144,6 +194,10 @@ pub(super) enum Refusal {
     Imageblock,
     /// A nil indirect buffer, or a nil resource in a concurrent encoder's `useResources:`.
     Nil,
+    /// Indirect arguments, indices, factors or a range off their buffer's rule.
+    Buffer,
+    /// A visibility result mode or a store action its pass does not take.
+    Pass,
 }
 
 /// What a command changes of what its encoder keeps.
@@ -155,6 +209,8 @@ pub(super) struct Kept {
     pipeline: Option<bool>,
     /// The buffer slots it binds or unbinds: table, index, and whether it binds.
     binds: Vec<(u8, u64, bool)>,
+    /// The visibility result offset it takes.
+    taken: Option<u64>,
 }
 
 impl Kept {
@@ -298,6 +354,154 @@ fn viewports(count: usize) -> Option<Refusal> {
     (count == 0 || count > MAX_VIEWPORTS).then_some(Refusal::Unbuilt)
 }
 
+/// A buffer's length.
+fn length_of(buffer: &Fk<kind::Buffer>) -> u64 {
+    match &buffer.state().model {
+        Model::Buffer(m) => m.length,
+        _ => 0,
+    }
+}
+
+/// A buffer's length, of any handle to it.
+fn any_length(buffer: &AnyHandle) -> u64 {
+    match &buffer.obj().state().model {
+        Model::Buffer(m) => m.length,
+        _ => 0,
+    }
+}
+
+/// What the buffers a command names hold, which its refusals read: its index buffer's length, its
+/// indirect arguments' or range's buffer's length, its indirect command buffer's commands, and its
+/// tessellation factor buffer's address.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Lengths {
+    index: u64,
+    indirect: u64,
+    commands: u64,
+    factors: u64,
+}
+
+impl Lengths {
+    /// What the compute command `cmd` names.
+    pub(super) fn compute(cmd: &ComputeCmd<'_, FakePlatform>) -> Lengths {
+        match cmd {
+            ComputeCmd::DispatchThreadgroupsIndirect {
+                indirect_buffer: Some(buffer),
+                ..
+            } => Lengths {
+                indirect: length_of(buffer),
+                ..Lengths::default()
+            },
+            _ => Lengths::default(),
+        }
+    }
+
+    /// What the render command `cmd` names.
+    pub(super) fn render(cmd: &RenderCmd<'_, FakePlatform>) -> Lengths {
+        let indirect = |buffer| Lengths {
+            indirect: length_of(buffer),
+            ..Lengths::default()
+        };
+        match *cmd {
+            RenderCmd::DrawIndexedPrimitives { index_buffer, .. }
+            | RenderCmd::DrawIndexedPrimitivesInstances { index_buffer, .. }
+            | RenderCmd::DrawIndexedPrimitivesBase { index_buffer, .. } => Lengths {
+                index: length_of(index_buffer),
+                ..Lengths::default()
+            },
+            RenderCmd::DrawIndexedPrimitivesIndirect {
+                index_buffer,
+                indirect_buffer,
+                ..
+            } => Lengths {
+                index: length_of(index_buffer),
+                ..indirect(indirect_buffer)
+            },
+            RenderCmd::DrawPrimitivesIndirect {
+                indirect_buffer, ..
+            }
+            | RenderCmd::DrawPatchesIndirect {
+                indirect_buffer, ..
+            }
+            | RenderCmd::DrawIndexedPatchesIndirect {
+                indirect_buffer, ..
+            } => indirect(indirect_buffer),
+            RenderCmd::ExecuteCommandsIndirect {
+                indirect_range_buffer,
+                ..
+            } => indirect(indirect_range_buffer),
+            RenderCmd::ExecuteCommandsInBuffer {
+                indirect_command_buffer,
+                ..
+            } => Lengths {
+                commands: indirect_command_buffer.with_model(|m: &IcbModel| m.size),
+                ..Lengths::default()
+            },
+            RenderCmd::SetTessellationFactorBuffer {
+                buffer: Some(buffer),
+                ..
+            } => Lengths {
+                factors: match &buffer.state().model {
+                    Model::Buffer(m) => m.gpu_address,
+                    _ => 0,
+                },
+                ..Lengths::default()
+            },
+            _ => Lengths::default(),
+        }
+    }
+}
+
+/// [`Refusal::Buffer`] for indirect arguments of `bytes` at `offset` of a buffer of `length`: an
+/// offset not a multiple of 4, or without the bytes after it.
+fn arguments(offset: u64, bytes: u64, length: u64) -> Option<Refusal> {
+    let past = offset.checked_add(bytes).is_none_or(|end| end > length);
+    (!offset.is_multiple_of(4) || past).then_some(Refusal::Buffer)
+}
+
+/// [`Refusal::Buffer`] for `count` indices of `MTLIndexType` `index_type` at `offset` of a buffer
+/// of `length`: an offset not a multiple of the index size, or indices past the buffer.
+fn indices(index_type: u64, offset: u64, count: u64, length: u64) -> Option<Refusal> {
+    let size = if index_type == 0 { 2 } else { 4 };
+    let end = count
+        .checked_mul(size)
+        .and_then(|bytes| offset.checked_add(bytes));
+    let past = end.is_none_or(|end| end > length);
+    (!offset.is_multiple_of(size) || past).then_some(Refusal::Buffer)
+}
+
+/// [`Refusal::Buffer`] for a patch index buffer at `offset` not a multiple of 4.
+fn patch_indices<T>(buffer: Option<T>, offset: u64) -> Option<Refusal> {
+    (buffer.is_some() && !offset.is_multiple_of(4)).then_some(Refusal::Buffer)
+}
+
+/// [`Refusal::Pass`] for a store action `action` set for the attachment `at` of the pass of an
+/// encoder that keeps `m`, which its rendering could not have begun with (the module's docs); an
+/// attachment the pass does not name takes any.
+fn store(m: &EncoderModel, action: u64, at: u64) -> Option<Refusal> {
+    let resolves = *m.attachments.get(&at)?;
+    match action {
+        5 => Some(Refusal::Pass),
+        2 | 3 => (!resolves).then_some(Refusal::Pass),
+        0 | 1 => resolves.then_some(Refusal::Pass),
+        _ => None,
+    }
+}
+
+/// [`Refusal::Pass`] for a visibility result mode `mode` at `offset` in the pass of an encoder that
+/// keeps `m` (the module's docs).
+fn visibility(m: &EncoderModel, mode: u64, offset: u64) -> Option<Refusal> {
+    if mode == 0 {
+        return None;
+    }
+    let Some(length) = m.visibility else {
+        return Some(Refusal::Pass);
+    };
+    let past = offset.checked_add(8).is_none_or(|end| end > length);
+    let taken = m.taken.contains(&offset);
+    (!offset.is_multiple_of(8) || past || taken).then_some(Refusal::Pass)
+}
+
 /// Whether `index` of `table` holds no buffer.
 fn no_buffer(m: &EncoderModel, table: u8, index: u64) -> Option<Refusal> {
     (!m.buffers.contains(&(table, index))).then_some(Refusal::NoBuffer)
@@ -307,6 +511,7 @@ fn no_buffer(m: &EncoderModel, table: u8, index: u64) -> Option<Refusal> {
 pub(super) fn compute_refusal(
     m: &EncoderModel,
     cmd: &ComputeCmd<'_, FakePlatform>,
+    lengths: Lengths,
 ) -> Option<Refusal> {
     if m.ended {
         return Some(Refusal::Ended);
@@ -323,11 +528,12 @@ pub(super) fn compute_refusal(
         } => pipeline.or(wide_size(grid)).or(wide_size(threads)),
         ComputeCmd::DispatchThreadgroupsIndirect {
             indirect_buffer,
+            indirect_buffer_offset,
             threads_per_threadgroup,
-            ..
         } => (indirect_buffer.is_none().then_some(Refusal::Nil))
             .or(pipeline)
-            .or(wide_size(threads_per_threadgroup)),
+            .or(wide_size(threads_per_threadgroup))
+            .or(arguments(indirect_buffer_offset, 12, lengths.indirect)),
         ComputeCmd::DispatchThreadsIndirect { .. }
         | ComputeCmd::EncodeStartDoWhile
         | ComputeCmd::EncodeStartElse
@@ -441,6 +647,7 @@ pub(super) fn compute_kept(cmd: &ComputeCmd<'_, FakePlatform>) -> Kept {
 pub(super) fn render_refusal(
     m: &EncoderModel,
     cmd: &RenderCmd<'_, FakePlatform>,
+    lengths: Lengths,
 ) -> Option<Refusal> {
     if m.ended {
         return Some(Refusal::Ended);
@@ -481,21 +688,25 @@ pub(super) fn render_refusal(
             primitive_type,
             index_count,
             index_type,
+            index_buffer_offset: offset,
             ..
         } => pipeline
             .or(any_wide(&[index_count]))
             .or(primitive(primitive_type))
-            .or(named::<IndexType>(index_type)),
+            .or(named::<IndexType>(index_type))
+            .or(indices(index_type, offset, index_count, lengths.index)),
         RenderCmd::DrawIndexedPrimitivesInstances {
             primitive_type,
             index_count,
             index_type,
+            index_buffer_offset: offset,
             instance_count,
             ..
         } => pipeline
             .or(any_wide(&[index_count, instance_count]))
             .or(primitive(primitive_type))
-            .or(named::<IndexType>(index_type)),
+            .or(named::<IndexType>(index_type))
+            .or(indices(index_type, offset, index_count, lengths.index)),
         RenderCmd::DrawIndexedPrimitivesBase {
             primitive_type,
             index_count,
@@ -503,53 +714,81 @@ pub(super) fn render_refusal(
             instance_count,
             base_vertex,
             base_instance,
+            index_buffer_offset: offset,
             ..
         } => pipeline
             .or(any_wide(&[index_count, instance_count, base_instance]))
             .or(i32::try_from(base_vertex).is_err().then_some(Refusal::Wide))
             .or(primitive(primitive_type))
-            .or(named::<IndexType>(index_type)),
-        RenderCmd::DrawPrimitivesIndirect { primitive_type, .. } => {
-            pipeline.or(primitive(primitive_type))
-        }
-        RenderCmd::DrawIndexedPrimitivesIndirect {
+            .or(named::<IndexType>(index_type))
+            .or(indices(index_type, offset, index_count, lengths.index)),
+        RenderCmd::DrawPrimitivesIndirect {
             primitive_type,
-            index_type,
+            indirect_buffer_offset: offset,
             ..
         } => pipeline
             .or(primitive(primitive_type))
-            .or(named::<IndexType>(index_type)),
+            .or(arguments(offset, 16, lengths.indirect)),
+        RenderCmd::DrawIndexedPrimitivesIndirect {
+            primitive_type,
+            index_type,
+            index_buffer_offset,
+            indirect_buffer_offset,
+            ..
+        } => pipeline
+            .or(primitive(primitive_type))
+            .or(named::<IndexType>(index_type))
+            .or(indices(index_type, index_buffer_offset, 1, lengths.index))
+            .or(arguments(indirect_buffer_offset, 20, lengths.indirect)),
         RenderCmd::DrawPatches {
             number_of_patch_control_points: points,
             patch_start: start,
             patch_count: count,
+            patch_index_buffer: patches,
+            patch_index_buffer_offset: offset,
             instance_count: instances,
             base_instance: base,
-            ..
         }
         | RenderCmd::DrawIndexedPatches {
             number_of_patch_control_points: points,
             patch_start: start,
             patch_count: count,
+            patch_index_buffer: patches,
+            patch_index_buffer_offset: offset,
             instance_count: instances,
             base_instance: base,
             ..
-        } => pipeline.or(any_wide(&[points, start, count, instances, base])),
+        } => pipeline
+            .or(any_wide(&[points, start, count, instances, base]))
+            .or(patch_indices(patches, offset)),
         RenderCmd::DrawPatchesIndirect {
             number_of_patch_control_points: points,
+            patch_index_buffer: patches,
+            patch_index_buffer_offset: offset,
+            indirect_buffer_offset,
             ..
         }
         | RenderCmd::DrawIndexedPatchesIndirect {
             number_of_patch_control_points: points,
+            patch_index_buffer: patches,
+            patch_index_buffer_offset: offset,
+            indirect_buffer_offset,
             ..
-        } => pipeline.or(any_wide(&[points])),
-        RenderCmd::ExecuteCommandsIndirect { .. } => pipeline,
+        } => pipeline
+            .or(any_wide(&[points]))
+            .or(patch_indices(patches, offset))
+            .or(arguments(indirect_buffer_offset, 16, lengths.indirect)),
+        RenderCmd::ExecuteCommandsIndirect {
+            indirect_buffer_offset: offset,
+            ..
+        } => pipeline.or(arguments(offset, 8, lengths.indirect)),
         RenderCmd::ExecuteCommandsInBuffer {
             execution_range: range,
             ..
         } => pipeline.or({
             let end = range.location.saturating_add(range.length);
-            any_wide(&[range.location, end])
+            (any_wide(&[range.location, end]))
+                .or((end > lengths.commands).then_some(Refusal::Buffer))
         }),
         RenderCmd::DrawMeshThreadgroups { .. }
         | RenderCmd::DrawMeshThreadgroupsIndirect { .. }
@@ -572,13 +811,30 @@ pub(super) fn render_refusal(
         RenderCmd::SetVertexAmplificationCount { view_mappings } => {
             unbuilt_unless(view_mappings.len() <= 1)
         }
-        RenderCmd::SetVisibilityResultMode { mode, .. } => (mode > 2).then_some(Refusal::Value),
+        RenderCmd::SetVisibilityResultMode { mode, offset } => (mode > 2)
+            .then_some(Refusal::Value)
+            .or(visibility(m, mode, offset)),
         RenderCmd::UseResources { usage: used, .. }
         | RenderCmd::UseResourcesStages { usage: used, .. } => usage(used),
-        RenderCmd::SetColorStoreAction { store_action, .. }
-        | RenderCmd::SetDepthStoreAction { store_action }
-        | RenderCmd::SetStencilStoreAction { store_action } => {
-            (store_action > 5).then_some(Refusal::Value)
+        RenderCmd::SetColorStoreAction {
+            store_action,
+            color_attachment_index: at,
+        } => (store_action > 5)
+            .then_some(Refusal::Value)
+            .or(store(m, store_action, at)),
+        RenderCmd::SetDepthStoreAction { store_action } => (store_action > 5)
+            .then_some(Refusal::Value)
+            .or(store(m, store_action, DEPTH)),
+        RenderCmd::SetStencilStoreAction { store_action } => (store_action > 5)
+            .then_some(Refusal::Value)
+            .or(store(m, store_action, STENCIL)),
+        RenderCmd::SetTessellationFactorBuffer {
+            buffer: Some(_),
+            offset,
+            ..
+        } => {
+            let at = lengths.factors.wrapping_add(offset);
+            (!at.is_multiple_of(2)).then_some(Refusal::Buffer)
         }
         RenderCmd::SetCullMode { cull_mode } => named::<CullMode>(cull_mode),
         RenderCmd::SetFrontFacingWinding {
@@ -660,6 +916,10 @@ pub(super) fn render_kept(cmd: &RenderCmd<'_, FakePlatform>) -> Kept {
         RenderCmd::SetRenderPipelineState { pipeline_state } => {
             Kept::pipeline(pipeline_state.is_some())
         }
+        RenderCmd::SetVisibilityResultMode { mode, offset } if *mode != 0 => Kept {
+            taken: Some(*offset),
+            ..Kept::default()
+        },
         RenderCmd::SetVertexBuffer { buffer, index, .. } => {
             Kept::binds(VERTEX, one(*index), [buffer.is_some()])
         }
