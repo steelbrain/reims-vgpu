@@ -171,6 +171,65 @@ fn profile_levels(profiles: &[Profile]) -> Vec<(String, Profile, Option<u8>)> {
     values
 }
 
+/// `profile` at `level` as `ProfileLevel` names it ([`profile_levels`]): at H.264's level where
+/// the name has one, else at `AutoLevel`, for a host's own VideoToolbox to be asked what the guest
+/// asked (`crate::videotoolbox`'s encoder).
+#[cfg(target_os = "macos")]
+pub(crate) fn profile_level_name(profile: Profile, level: Option<u8>) -> String {
+    let name = profile_name(profile);
+    let level = (profile.codec() == crate::codec::encode::Codec::H264)
+        .then(|| {
+            H264_LEVELS
+                .iter()
+                .find(|&&(_, number)| Some(number) == level)
+        })
+        .flatten();
+    match level {
+        Some((spelt, _)) => format!("{name}_{spelt}"),
+        None => format!("{name}_AutoLevel"),
+    }
+}
+
+/// The profile whose `AutoLevel` value `name` is, of those the encoders write: how a host's own
+/// VideoToolbox's `ProfileLevel` list says which profiles it encodes.
+#[cfg(target_os = "macos")]
+pub(crate) fn auto_level_profile(name: &str) -> Option<Profile> {
+    [
+        Profile::H264ConstrainedBaseline,
+        Profile::H264Main,
+        Profile::H264High,
+        Profile::HevcMain,
+        Profile::HevcMain10,
+        Profile::HevcMain42210,
+    ]
+    .into_iter()
+    .find(|&profile| name.strip_suffix("_AutoLevel") == Some(profile_name(profile)))
+}
+
+/// The `ColorPrimaries`, `TransferFunction` and `YCbCrMatrix` values of `colour`'s code points,
+/// as the guest names them; `None` for a code point none names (H.273's unspecified among them).
+#[cfg(target_os = "macos")]
+pub(crate) fn colour_names(colour: ColourDescription) -> [Option<&'static str>; 3] {
+    let name = |table: &[(&'static str, u8)], code: u8| {
+        (table.iter())
+            .find(|&&(_, known)| known == code)
+            .map(|&(name, _)| name)
+    };
+    [
+        name(PRIMARIES, colour.primaries),
+        name(TRANSFERS, colour.transfer),
+        name(MATRICES, colour.matrix),
+    ]
+}
+
+/// `entropy` as `H264EntropyMode` names it.
+#[cfg(target_os = "macos")]
+pub(crate) fn entropy_name(entropy: Entropy) -> &'static str {
+    (ENTROPY_MODES.iter())
+        .find(|&&(_, mode)| mode == entropy)
+        .map_or("CABAC", |&(name, _)| name)
+}
+
 /// The properties of one session: its encoder's profiles and the values the guest set.
 pub(super) struct Properties {
     codec: Codec,

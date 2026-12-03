@@ -54,6 +54,8 @@
 //! frame whose presentation time it is came.
 
 mod properties;
+#[cfg(target_os = "macos")]
+pub(crate) use properties::{auto_level_profile, colour_names, entropy_name, profile_level_name};
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;

@@ -22,10 +22,23 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps,
 };
 
+use reims_vgpu_video::codec::encode::{
+    Codec as EncodeCodec, EncoderSettings, InputFormat, Profile,
+};
+use reims_vgpu_video::codec::h264::avcc;
+use reims_vgpu_video::codec::h264::nal::LengthPrefixed;
+use reims_vgpu_video::codec::hevc::hvcc;
+use reims_vgpu_video::core::runtime::StdRuntime;
+use reims_vgpu_video::paravirt::encoder::TICKS_PER_SECOND;
+use reims_vgpu_video::paravirt::{EncoderConfig, SourceFrame};
+use reims_vgpu_video::videotoolbox as vt;
+
+use super::super::decode::GuestSource;
 use super::{
-    CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GraphicsVideo as _, GuestDecoder as _, GuestOutput,
-    IMPORTS_KEPT, IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy, VtGuestDecoder, VtVideo,
-    caps_of, copied_by_cpu, declines, decode_error, decoder_list, make_error, plane_copies,
+    CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GraphicsVideo as _, GuestDecoder as _,
+    GuestEncoder as _, GuestOutput, IMPORTS_KEPT, IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy,
+    VtGuestDecoder, VtGuestEncoder, VtVideo, caps_of, copied_by_cpu, declines, decode_error,
+    decoder_list, encode, make_error, plane_copies,
 };
 
 /// Each picture the CPU copies is counted ([`CPU_COPIED`]), and the first of each kind of why is
@@ -179,7 +192,9 @@ fn a_stream_the_host_answers_none_of_is_declined() {
 fn the_arm_asks_the_output_buffers_in_the_pictures_own_alignments() {
     let video = VtVideo::<FakePlatform> {
         offers: Vec::new(),
+        encoders: Vec::new(),
         device: FakePlatform::new().device(),
+        runtime: StdRuntime::shared(),
     };
     let own = paravirt::OutputAlignment {
         row: 64,
@@ -263,6 +278,136 @@ fn a_picture_that_does_not_fit_its_surface_is_refused() {
     assert!(plane_copies(&source, &wide, 1920 * 1080, 1 << 24).is_err());
 }
 
+/// A 1080p `420v` frame in a guest surface laid out as the pool buffer's IOSurface (rows of 1920
+/// bytes, chroma at the next 256-byte boundary) is one copy a plane, of the stream's rows.
+#[test]
+fn a_frame_at_the_pool_buffers_pitch_copies_whole() {
+    let chroma = 1920 * 1080;
+    let guest = [
+        destination(0, 1920, 1920, 1080),
+        destination(chroma, 1920, 960, 540),
+    ];
+    let pool = [
+        source(0, 1920, 1920, 1080, 1),
+        source(chroma, 1920, 960, 540, 2),
+    ];
+    let length = chroma * 3 / 2;
+    let copies = encode::source_copies(
+        &guest,
+        &pool,
+        (1920, 1080),
+        InputFormat::Nv12,
+        length,
+        length,
+    );
+    let copies = copies.unwrap();
+    let runs: Vec<_> = copies.iter().flat_map(PlaneCopy::runs).collect();
+    assert_eq!(runs, [(0, 0, 1920 * 1080), (chroma, chroma, 1920 * 540)]);
+    let bytes: usize = copies.iter().map(PlaneCopy::bytes).sum();
+    assert_eq!(bytes, 3_110_400, "a 1080p 8-bit frame's rows");
+}
+
+/// A 720p `x420` frame in a guest surface whose rows are 256 bytes wider than the pool buffer's,
+/// its planes elsewhere, copies a row at a time, each row the stream's samples' bytes alone:
+/// luma's 720 rows and chroma's 360.
+#[test]
+fn a_frame_at_another_pitch_copies_by_rows() {
+    let (pitch, wide) = (2560, 2560 + 256);
+    let chroma = (0x400 + wide * 720usize).next_multiple_of(0x1000);
+    let guest = [
+        destination(0x400, wide, 1280, 720),
+        destination(chroma, wide, 640, 360),
+    ];
+    let pool = [
+        source(0, pitch, 1280, 720, 2),
+        source(pitch * 720, pitch, 640, 360, 4),
+    ];
+    let lengths = (chroma + wide * 360, pitch * 1080);
+    let copies = encode::source_copies(
+        &guest,
+        &pool,
+        (1280, 720),
+        InputFormat::P010,
+        lengths.0,
+        lengths.1,
+    );
+    let runs: Vec<_> = copies.unwrap().iter().flat_map(PlaneCopy::runs).collect();
+    assert_eq!(runs.len(), 720 + 360);
+    assert_eq!(runs[0], (0x400, 0, pitch));
+    assert_eq!(runs[1], (0x400 + wide, pitch, pitch));
+    assert_eq!(runs[720], (chroma, pitch * 720, pitch));
+    assert_eq!(runs[720 + 359], (chroma + wide * 359, pitch * 1079, pitch));
+}
+
+/// A frame whose rows pass a plane of the pool buffer, or the guest's surface, or a pool buffer of
+/// another number of planes, is not copied.
+#[test]
+fn a_frame_that_does_not_fit_the_pool_buffer_is_refused() {
+    let chroma = 1920 * 1080;
+    let guest = [
+        destination(0, 1920, 1920, 1080),
+        destination(chroma, 1920, 960, 540),
+    ];
+    let pool = [
+        source(0, 1920, 1920, 1080, 1),
+        source(chroma, 1920, 960, 540, 2),
+    ];
+    let length = chroma * 3 / 2;
+    let copies =
+        |guest: &[PlaneLayout; 2], pool: &[SurfacePlane], size, lengths: (usize, usize)| {
+            encode::source_copies(guest, pool, size, InputFormat::Nv12, lengths.0, lengths.1)
+        };
+    assert!(copies(&guest, &pool, (1920, 1080), (length, length)).is_ok());
+    assert!(
+        copies(&guest, &pool, (2048, 1080), (length, length)).is_err(),
+        "wider"
+    );
+    assert!(
+        copies(&guest, &pool, (1920, 1088), (length, length)).is_err(),
+        "taller"
+    );
+    assert!(
+        copies(&guest, &pool, (1920, 1080), (length - 1, length)).is_err(),
+        "the guest's"
+    );
+    assert!(
+        copies(&guest, &pool, (1920, 1080), (length, length - 1)).is_err(),
+        "the pool's"
+    );
+    assert!(
+        copies(&guest, &pool[..1], (1920, 1080), (length, length)).is_err(),
+        "one plane"
+    );
+}
+
+/// Each frame the CPU copies is counted ([`encode::CPU_COPIED`]), and the first of each kind of
+/// why is logged at WARN, whatever encoder copied it, the rest at debug: two whys of two kinds
+/// twice each make two lines.
+#[test]
+fn each_frame_copied_by_the_cpu_is_counted_and_logged_once_a_kind() {
+    use reims_vgpu_vulkan::core::logging;
+    use reims_vgpu_vulkan::core::sync::Mutex;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let before = crate::platform::counted(encode::CPU_COPIED);
+    for _ in 0..2 {
+        encode::copied_by_cpu("the session handed no buffer over the guest's surface");
+        encode::copied_by_cpu("the frames' copies: no command queue");
+    }
+    logging::clear_hook();
+    assert_eq!(crate::platform::counted(encode::CPU_COPIED) - before, 4);
+    let lines = lines.lock().clone();
+    let said = (lines.iter())
+        .filter(|line| line.contains("a VideoToolbox source frame copied by the CPU ("))
+        .count();
+    assert_eq!(said, 2, "{lines:?}");
+}
+
 /// A session's make that VideoToolbox refuses (-12906, -12910, -12911) is a stream the arm does
 /// not take; a picture's decode answers as the host's VideoToolbox did, which the guest's then
 /// answers: -12909 bad data, -12910 a format it does not take, and -12911, as any other status,
@@ -334,7 +479,7 @@ fn an_import_is_kept_by_its_surface_and_counted_as_made_or_reused() {
     let refused = imports.kept_or_made(key(20), || Err("refused".to_owned()));
     assert!(refused.is_err());
     assert_eq!(counts(), (k + 3, k), "a make that fails is not counted");
-    assert_eq!(imports.0.len(), IMPORTS_KEPT, "no more than those kept");
+    assert_eq!(imports.kept.len(), IMPORTS_KEPT, "no more than those kept");
 }
 
 /// What a picture's copy must leave as it was: the bytes outside its planes' rows.
@@ -373,6 +518,16 @@ impl Pages {
     fn fill(&self, byte: u8) {
         // SAFETY: `len` bytes allocated from `first`, which no copy writes meanwhile.
         unsafe { std::ptr::write_bytes(self.first.as_ptr(), byte, self.len) };
+    }
+
+    /// Writes `bytes` at `at`, with no copy from or into them in flight.
+    fn write(&self, at: usize, bytes: &[u8]) {
+        assert!(at + bytes.len() <= self.len, "inside the pages");
+        // SAFETY: inside the `len` bytes allocated from `first` (checked above), which no copy
+        // reads or writes meanwhile.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.first.as_ptr().add(at), bytes.len());
+        }
     }
 
     /// Its bytes, which nothing writes while they are borrowed: a decode's copy is done when it
@@ -867,4 +1022,374 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
     assert_eq!(platform.call_log().count("commit"), 2);
     assert_eq!(count(GPU_COPIED), 1, "copied by the GPU");
     assert_eq!(count(CPU_COPIED), 0);
+}
+
+/// The side of the bright square each encode test frame carries.
+const SQUARE: usize = 64;
+
+/// Frame `n` of an encode test's stream of `format` at `width` by `height`, each plane's rows
+/// packed: a smooth gradient in luma and in each chroma, and a bright square [`SQUARE`] samples
+/// on a side that moves 12 samples right and 6 down a frame; and the square's top left.
+fn test_frame(
+    format: InputFormat,
+    (width, height): (usize, usize),
+    n: usize,
+) -> ([Vec<u8>; 2], (usize, usize)) {
+    let square = (
+        (40 + 12 * n) % (width - SQUARE),
+        (40 + 6 * n) % (height - SQUARE),
+    );
+    let ten = format.bytes_per_sample() == 2;
+    let push = |plane: &mut Vec<u8>, level: f64| {
+        if ten {
+            let value = (level * 1023.0).round() as u16;
+            plane.extend_from_slice(&(value << 6).to_le_bytes());
+        } else {
+            plane.push((level * 255.0).round() as u8);
+        }
+    };
+    let (w, h) = (width as f64, height as f64);
+    let mut luma = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let inside = (square.0..square.0 + SQUARE).contains(&x)
+                && (square.1..square.1 + SQUARE).contains(&y);
+            let level = match inside {
+                true => 0.85,
+                false => 0.2 + 0.25 * (x as f64 / w) + 0.2 * (y as f64 / h),
+            };
+            push(&mut luma, level);
+        }
+    }
+    let rows = format.chroma_rows(height as u32) as usize;
+    let mut chroma = Vec::new();
+    for y in 0..rows {
+        for x in 0..width / 2 {
+            push(&mut chroma, 0.5 + 0.2 * (x as f64 / (w / 2.0) - 0.5));
+            push(&mut chroma, 0.5 + 0.2 * (y as f64 / rows as f64 - 0.5));
+        }
+    }
+    ([luma, chroma], square)
+}
+
+/// `bytes`, samples of `format` (10 bits at the top of a 16-bit word), on an 8-bit scale.
+fn eight_bit(bytes: &[u8], format: InputFormat) -> Vec<f64> {
+    match format.bytes_per_sample() {
+        2 => (bytes.as_chunks::<2>().0.iter())
+            .map(|&pair| f64::from(u16::from_le_bytes(pair) >> 6) / 4.0)
+            .collect(),
+        _ => bytes.iter().map(|&b| f64::from(b)).collect(),
+    }
+}
+
+/// The mean signed difference of `decoded` from `source`, and its PSNR, on an 8-bit scale.
+fn mean_and_psnr(decoded: &[f64], source: &[f64]) -> (f64, f64) {
+    let n = decoded.len().min(source.len()).max(1) as f64;
+    let (mut sum, mut square) = (0.0, 0.0);
+    for (d, s) in decoded.iter().zip(source) {
+        sum += d - s;
+        square += (d - s) * (d - s);
+    }
+    let mse = (square / n).max(1e-9);
+    (sum / n, 10.0 * (255.0 * 255.0 / mse).log10())
+}
+
+/// The centre of the luma samples above 200 on an 8-bit scale: the bright square's.
+fn bright_centre(luma: &[f64], width: usize) -> (f64, f64) {
+    let (mut x, mut y, mut n) = (0.0f64, 0.0f64, 0.0f64);
+    for (i, &level) in luma.iter().enumerate() {
+        if level > 200.0 {
+            x += (i % width) as f64;
+            y += (i / width) as f64;
+            n += 1.0;
+        }
+    }
+    (x / n.max(1.0), y / n.max(1.0))
+}
+
+/// The parameter sets of `record`, a stream of `codec`'s configuration record, and the bytes
+/// before its samples' NAL units.
+fn record_sets(codec: EncodeCodec, record: &[u8]) -> (Vec<Vec<u8>>, u8) {
+    match codec {
+        EncodeCodec::H264 => {
+            let r = avcc::DecoderConfiguration::parse(record).expect("an avcC");
+            let sets = (r.sequence_parameter_sets.iter())
+                .chain(&r.picture_parameter_sets)
+                .map(|set| set.to_vec())
+                .collect();
+            (sets, r.length_size)
+        }
+        EncodeCodec::Hevc => {
+            let r = hvcc::DecoderConfiguration::parse(record).expect("an hvcC");
+            let sets = r.nal_units.iter().map(|u| u.to_vec()).collect();
+            (sets, r.length_size)
+        }
+    }
+}
+
+/// The profiles [`frames_in_the_lent_pages_encode_as_written_and_decode_back`] runs, where the
+/// host's hardware encodes them: an 8-bit and a 10-bit source.
+const ENCODED: [Profile; 2] = [Profile::H264High, Profile::HevcMain10];
+
+/// Thirty frames at 1280x720 of each profile of [`ENCODED`] the host's hardware encodes, written
+/// in a lent surface's pages, are encoded through the arm by the device's GPU's copy into
+/// VideoToolbox's pool buffer, from a surface at a pitch of its rows rounded up to 64 bytes and
+/// from one whose planes start elsewhere with rows 256 bytes wider, and by the CPU's copy where no
+/// buffer is handed over: each encode gives its own frame's sample back, at its frame's times,
+/// the first a sync sample with the configuration record; each sample decoded back on the
+/// hardware decoder is its frame on values (no bias, a PSNR floor, the moving square where the
+/// frame put it); the pages are as they were; each frame is counted as the GPU's copy, with its
+/// rows' KiB and an import made or kept, or the CPU's; and the three surfaces give the same
+/// samples, byte for byte past the first, which is of the same size, as VideoToolbox's hardware
+/// encoder gives the same frames from session to session.
+#[test]
+#[ignore = "needs VideoToolbox's hardware encoder and decoder and the GPU: run on a Mac host"]
+fn frames_in_the_lent_pages_encode_as_written_and_decode_back() {
+    let runtime = StdRuntime::shared();
+    let offered: Vec<Profile> = (vt::encoder_offers(&runtime).iter())
+        .map(|o| o.profile)
+        .collect();
+    let (width, height) = (1280usize, 720usize);
+    let frame_ticks = i64::from(TICKS_PER_SECOND / 30);
+    let platform = crate::rt_test_end::platform();
+    let count = |code| {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let mut ran = Vec::new();
+    crate::entry::run(|_| {
+        let device = platform.system_default_device().expect("an rt device");
+        for profile in ENCODED.into_iter().filter(|p| offered.contains(p)) {
+            let mut settings = EncoderSettings::new(profile, width as u32, height as u32);
+            settings.timescale = TICKS_PER_SECOND;
+            let config = EncoderConfig {
+                settings,
+                quality: None,
+            };
+            let format = config.settings.input_format();
+            let fourcc = FourCc(u32::from_be_bytes(match format.bytes_per_sample() {
+                2 => *b"x420",
+                _ => *b"420v",
+            }));
+            let row_bytes = width * format.bytes_per_sample();
+            let rows = [height, format.chroma_rows(height as u32) as usize];
+            let frames: Vec<_> = (0..30)
+                .map(|n| test_frame(format, (width, height), n))
+                .collect();
+            let pitch = row_bytes.next_multiple_of(64);
+            let wide = row_bytes + 256;
+            let wide_chroma = (0x400 + wide * rows[0]).next_multiple_of(0x1000);
+            let (gpu, cpu) = (count(encode::GPU_COPIED), count(encode::CPU_COPIED));
+            let mut routes = Vec::new();
+            for (what, at, by_gpu) in [
+                (
+                    "rows of a pitch rounded up to 64 bytes",
+                    [(0, pitch), (pitch * rows[0], pitch)],
+                    true,
+                ),
+                (
+                    "rows 256 bytes wider",
+                    [(0x400, wide), (wide_chroma, wide)],
+                    true,
+                ),
+                ("no buffer", [(0, pitch), (pitch * rows[0], pitch)], false),
+            ] {
+                let end = at[1].0 + at[1].1 * rows[1];
+                let len = end.next_multiple_of(TEST_PAGE);
+                let memory = PagesMemory {
+                    life: MemoryLife::new(),
+                    pages: Pages::new(len),
+                };
+                let buffer = by_gpu.then(|| {
+                    let keep = Arc::clone(&memory.pages);
+                    // SAFETY: the pages stay allocated while the buffer's deallocator holds them.
+                    let bytes = unsafe {
+                        HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64)
+                    };
+                    (device.new_buffer_over_host_memory(
+                        OnFault::Return,
+                        bytes,
+                        0,
+                        Some(Box::new(move || drop(keep))),
+                    ))
+                    .expect("no raise")
+                    .expect("a buffer over the pages")
+                });
+                let layout = SurfaceLayout {
+                    pixel_format: fourcc,
+                    width: width as u32,
+                    height: height as u32,
+                    planes: (at.iter().zip(rows))
+                        .zip([width, width / 2])
+                        .map(|((&(offset, bytes_per_row), rows), samples)| PlaneLayout {
+                            offset,
+                            bytes_per_row,
+                            width: samples as u32,
+                            height: rows as u32,
+                        })
+                        .collect(),
+                    bytes_per_row: 0,
+                };
+                let mut guest = VtGuestEncoder::<RtPlatform>::new(&device, &runtime, &config)
+                    .expect("a session");
+                let mut samples = Vec::new();
+                for (n, (planes, _)) in frames.iter().enumerate() {
+                    memory.pages.fill(UNTOUCHED);
+                    for ((&(offset, stride), plane), count) in at.iter().zip(planes).zip(rows) {
+                        for y in 0..count {
+                            let row = &plane[y * row_bytes..(y + 1) * row_bytes];
+                            memory.pages.write(offset + y * stride, row);
+                        }
+                    }
+                    let before = memory.pages.bytes().to_vec();
+                    let source = GuestSource::<RtPlatform> {
+                        layout: layout.clone(),
+                        memory: &memory,
+                        buffer: buffer.as_ref(),
+                    };
+                    let frame = SourceFrame {
+                        id: n as u64,
+                        pts: n as i64 * frame_ticks,
+                        duration: frame_ticks,
+                        force_key_frame: false,
+                    };
+                    let coded = guest.encode(&source, &frame).expect("an encode");
+                    assert!(
+                        memory.pages.bytes() == before.as_slice(),
+                        "{profile:?}, {what}: frame {n}: the pages as they were"
+                    );
+                    let [sample] = &coded[..] else {
+                        panic!("{profile:?}, {what}: frame {n}: one sample back: {coded:?}");
+                    };
+                    let sample = sample.as_ref().expect("a sample");
+                    assert_eq!(sample.id, n as u64, "{profile:?}, {what}: its frame's");
+                    assert_eq!(
+                        sample.pts, frame.pts,
+                        "{profile:?}, {what}: its frame's time"
+                    );
+                    assert!(
+                        !sample.data.is_empty(),
+                        "{profile:?}, {what}: frame {n} dropped"
+                    );
+                    samples.push(sample.clone());
+                }
+                let rest = guest.flush().expect("a flush");
+                assert!(
+                    rest.is_empty(),
+                    "{profile:?}, {what}: nothing held back: {rest:?}"
+                );
+                drop(guest);
+                drop(buffer);
+                routes.push((what, samples));
+            }
+            for (what, samples) in &routes {
+                assert!(
+                    samples[0].is_sync,
+                    "{profile:?}, {what}: the first sample is sync"
+                );
+                let record = (samples[0].configuration.clone()).expect("the first sample's record");
+                let (sets, length_size) = record_sets(profile.codec(), &record);
+                let sets: Vec<&[u8]> = sets.iter().map(Vec::as_slice).collect();
+                let codec = match profile.codec() {
+                    EncodeCodec::H264 => Codec::H264,
+                    EncodeCodec::Hevc => Codec::Hevc,
+                };
+                let destination = Destination {
+                    pixel_format: fourcc,
+                    width: 0,
+                    height: 0,
+                    bytes_per_row_alignment: 64,
+                    plane_alignment: 256,
+                };
+                let mut decoder =
+                    Decoder::new(codec, &sets, &destination, true).expect("a hardware decoder");
+                let mut worst = f64::INFINITY;
+                for (n, (sample, (planes, square))) in samples.iter().zip(&frames).enumerate() {
+                    let units: Vec<&[u8]> = (LengthPrefixed::new(&sample.data, length_size))
+                        .map(|unit| unit.expect("a length-prefixed unit"))
+                        .collect();
+                    let picture = (decoder.decode(&units))
+                        .expect("a decode")
+                        .expect("a picture a sample");
+                    let (_, decoded) = rows_of(&picture);
+                    let mut luma = Vec::new();
+                    for (p, (laid, source)) in decoded.iter().zip(planes).enumerate() {
+                        let got = eight_bit(&laid.concat(), format);
+                        let (mean, psnr) = mean_and_psnr(&got, &eight_bit(source, format));
+                        worst = worst.min(psnr);
+                        assert!(
+                            mean.abs() <= 0.5 && psnr >= 38.0,
+                            "{profile:?}, {what}: frame {n} plane {p}: mean {mean:.2}, \
+                             PSNR {psnr:.1}"
+                        );
+                        if p == 0 {
+                            luma = got;
+                        }
+                    }
+                    let want = (
+                        square.0 as f64 + (SQUARE as f64 - 1.0) / 2.0,
+                        square.1 as f64 + (SQUARE as f64 - 1.0) / 2.0,
+                    );
+                    let got = bright_centre(&luma, width);
+                    assert!(
+                        (got.0 - want.0).abs() <= 1.0 && (got.1 - want.1).abs() <= 1.0,
+                        "{profile:?}, {what}: frame {n}: the square at {got:?}, not {want:?}"
+                    );
+                }
+                let sizes: Vec<usize> = samples.iter().map(|s| s.data.len()).collect();
+                eprintln!("{profile:?}, {what}: worst PSNR {worst:.1} dB, sizes {sizes:?}");
+            }
+            let frames = frames.len() as u64;
+            assert_eq!(
+                count(encode::GPU_COPIED) - gpu,
+                2 * frames,
+                "{profile:?}: the GPU's copies"
+            );
+            assert_eq!(
+                count(encode::CPU_COPIED) - cpu,
+                frames,
+                "{profile:?}: the CPU's copies"
+            );
+            // The same samples from every route: VideoToolbox's hardware encoder gives the same
+            // frames the same samples from session to session but for one byte of the first
+            // (`reims_vgpu_video::videotoolbox`'s round trip, potluck job m3-max-85262), so the
+            // first is held to its size.
+            let samples: Vec<Vec<&[u8]>> = (routes.iter())
+                .map(|(_, samples)| samples.iter().map(|s| s.data.as_slice()).collect())
+                .collect();
+            for (route, what) in [(1, "from either pitch"), (2, "by the CPU's copy")] {
+                assert_eq!(
+                    samples[route][0].len(),
+                    samples[0][0].len(),
+                    "{profile:?}: the first sample's size {what}"
+                );
+                assert!(
+                    samples[route][1..] == samples[0][1..],
+                    "{profile:?}: the samples past the first {what}, byte for byte"
+                );
+            }
+            ran.push(profile);
+        }
+    });
+    let kib: u64 = (ran.iter())
+        .map(|p| {
+            let format = p.input_format();
+            let rows = height + format.chroma_rows(height as u32) as usize;
+            2 * 30 * (rows * width * format.bytes_per_sample()).div_ceil(1024) as u64
+        })
+        .sum();
+    assert_eq!(count(encode::GPU_COPIED_KIB), kib, "the GPU's copies' KiB");
+    let (made, reused) = (count(encode::IMPORTS_MADE), count(encode::IMPORTS_REUSED));
+    eprintln!("{ran:?}: pool buffer imports {made} made, {reused} reused");
+    assert_eq!(
+        made + reused,
+        count(encode::GPU_COPIED),
+        "an import asked for each GPU's copy"
+    );
+    assert_eq!(count(encode::OUTPUTS_LATE), 0, "no output late");
+    assert!(
+        ran.len() == 2,
+        "the host encodes both in hardware: {offered:?}"
+    );
 }

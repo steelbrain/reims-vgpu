@@ -51,8 +51,11 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps,
 };
 use reims_vgpu_video::core::backend::BackendError as VideoError;
-use reims_vgpu_video::paravirt::{self, Stream};
-use reims_vgpu_video::videotoolbox::{self as vt, Codec, Decoder, Destination, Offer};
+use reims_vgpu_video::core::runtime::Runtime;
+use reims_vgpu_video::paravirt::{self, EncoderConfig, Stream};
+use reims_vgpu_video::videotoolbox::{
+    self as vt, Codec, Decoder, Destination, EncoderOffer, Offer,
+};
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
@@ -61,7 +64,12 @@ use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange, Platform};
 use reims_vgpu_vulkan::core::raise::OnFault;
 
-use super::decode::{GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestOutput};
+use super::decode::{GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput};
+use super::vt_encode::encoders_of;
+
+mod encode;
+
+use encode::VtGuestEncoder;
 
 /// The counts' code of a picture the GPU copied into the guest's surface (module doc).
 pub(crate) const GPU_COPIED: &str = "video-vt-pictures-gpu-copied";
@@ -90,24 +98,36 @@ const PLANE_ALIGNMENT: u32 = 256;
 /// How many IOSurfaces' imports a decoder keeps: VideoToolbox's pool lends a few again and again.
 const IMPORTS_KEPT: usize = 8;
 
-/// The host's VideoToolbox as its video arm, for `device`'s GPU copies.
+/// The host's VideoToolbox as its video arm, for `device`'s GPU copies, its encoders' waits on
+/// `runtime`'s clock.
 pub(crate) struct VtVideo<P: Platform> {
     offers: Vec<Offer>,
+    encoders: Vec<EncoderOffer>,
     device: P::Device,
+    runtime: Arc<dyn Runtime>,
 }
 
 /// The arm, where the host's VideoToolbox decodes anything the arm offers in hardware; `None`,
-/// said at info, where it decodes none.
-pub(crate) fn open<P: Platform>(device: &P::Device) -> Option<Arc<dyn GraphicsVideo<P>>> {
+/// said at info, where it decodes none. What it encodes in hardware is said at info with it.
+pub(crate) fn open<P: Platform>(
+    device: &P::Device,
+    runtime: Arc<dyn Runtime>,
+) -> Option<Arc<dyn GraphicsVideo<P>>> {
     let offers = vt::hardware_offers();
     if offers.is_empty() {
         log::info!("hardware video: VideoToolbox decodes no H.264 or HEVC stream in hardware here");
         return None;
     }
-    log::info!("hardware video: VideoToolbox decodes in hardware: {offers:?}");
+    let encoders = vt::encoder_offers(&runtime);
+    log::info!(
+        "hardware video: VideoToolbox decodes in hardware: {offers:?}; encodes in hardware: \
+         {encoders:?}"
+    );
     Some(Arc::new(VtVideo::<P> {
         offers,
+        encoders,
         device: device.clone_ref(),
+        runtime,
     }))
 }
 
@@ -267,6 +287,27 @@ impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
     fn guest_tile_alignment(&self) -> paravirt::OutputAlignment {
         paravirt::OutputAlignment::PICTURES_OWN
     }
+
+    /// One encoder a codec of which the host's hardware encodes a profile
+    /// ([`vt::encoder_offers`]), with those profiles and the largest picture any of them takes.
+    fn guest_encoders(&self) -> Vec<paravirt::Encoder> {
+        encoders_of((self.encoders.iter()).map(|o| (o.profile, o.max_width, o.max_height)))
+    }
+
+    fn guest_encoder(
+        &self,
+        config: &EncoderConfig,
+    ) -> Result<Box<dyn GuestEncoder<P>>, VideoError> {
+        let offered = (self.encoders.iter()).any(|o| o.profile == config.settings.profile);
+        if !offered {
+            return Err(VideoError::Unsupported(format!(
+                "the host's VideoToolbox encodes no {:?} stream in hardware",
+                config.settings.profile
+            )));
+        }
+        let encoder = VtGuestEncoder::<P>::new(&self.device, &self.runtime, config)?;
+        Ok(Box::new(encoder))
+    }
 }
 
 /// A session's VideoToolbox decoder, made for its parameter sets and the surfaces it lands in.
@@ -294,12 +335,29 @@ struct VtGuestDecoder<P: Platform> {
     fail_makes: usize,
 }
 
-/// The imports of IOSurfaces' memory, by their `IOSurfaceID` and base address, the newest last.
-struct Imports<P: Platform>(Vec<(u32, usize, P::Buffer)>);
+/// The imports of IOSurfaces' memory, by their `IOSurfaceID` and base address, the newest last,
+/// and the counts' codes of an import made and of one kept.
+struct Imports<P: Platform> {
+    kept: Vec<(u32, usize, P::Buffer)>,
+    made: &'static str,
+    reused: &'static str,
+}
 
 impl<P: Platform> Default for Imports<P> {
+    /// A decoder's: counted as [`IMPORTS_MADE`] and [`IMPORTS_REUSED`].
     fn default() -> Self {
-        Self(Vec::new())
+        Self::counted(IMPORTS_MADE, IMPORTS_REUSED)
+    }
+}
+
+impl<P: Platform> Imports<P> {
+    /// None yet, each later made counted as `made` and each kept as `reused`.
+    fn counted(made: &'static str, reused: &'static str) -> Self {
+        Self {
+            kept: Vec::new(),
+            made,
+            reused,
+        }
     }
 }
 
@@ -582,25 +640,25 @@ impl<P: Platform> Imports<P> {
 
     /// The import kept for `key`, an IOSurface's ID and base address, used again, or the one
     /// `make` makes, kept as the newest, the oldest let go past [`IMPORTS_KEPT`]: each counted
-    /// ([`IMPORTS_REUSED`], [`IMPORTS_MADE`]).
+    /// (a decoder's [`IMPORTS_REUSED`] and [`IMPORTS_MADE`]).
     fn kept_or_made(
         &mut self,
         key: (u32, usize),
         make: impl FnOnce() -> Result<P::Buffer, String>,
     ) -> Result<P::Buffer, String> {
-        if let Some(at) = (self.0.iter()).position(|&(id, at, _)| (id, at) == key) {
-            let kept = self.0.remove(at);
+        if let Some(at) = (self.kept.iter()).position(|&(id, at, _)| (id, at) == key) {
+            let kept = self.kept.remove(at);
             let buffer = kept.2.clone_ref();
-            self.0.push(kept);
-            reims_vgpu_vulkan::answer::count_kind(IMPORTS_REUSED);
+            self.kept.push(kept);
+            reims_vgpu_vulkan::answer::count_kind(self.reused);
             return Ok(buffer);
         }
         let buffer = make()?;
-        reims_vgpu_vulkan::answer::count_kind(IMPORTS_MADE);
-        if self.0.len() == IMPORTS_KEPT {
-            self.0.remove(0);
+        reims_vgpu_vulkan::answer::count_kind(self.made);
+        if self.kept.len() == IMPORTS_KEPT {
+            self.kept.remove(0);
         }
-        self.0.push((key.0, key.1, buffer.clone_ref()));
+        self.kept.push((key.0, key.1, buffer.clone_ref()));
         Ok(buffer)
     }
 }

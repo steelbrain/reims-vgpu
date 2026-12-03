@@ -48,7 +48,9 @@ pub(crate) fn rt_graphics_video(
         return Some(video);
     }
     #[cfg(target_os = "macos")]
-    if let Some(video) = super::videotoolbox::open::<reims_vgpu_vulkan::RtPlatform>(device) {
+    if let Some(video) =
+        super::videotoolbox::open::<reims_vgpu_vulkan::RtPlatform>(device, Arc::clone(&runtime))
+    {
         return Some(video);
     }
     let _ = (device, runtime);

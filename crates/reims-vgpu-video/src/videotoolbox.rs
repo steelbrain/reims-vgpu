@@ -24,10 +24,12 @@ use std::ptr::{self, NonNull};
 use crate::core::fourcc::FourCc;
 
 mod decoder;
+mod encoder;
 mod ffi;
 mod probe;
 
 pub use decoder::{Decoder, Picture, Surface, SurfaceLock, SurfacePlane};
+pub use encoder::{Encoded, Encoder, EncoderOffer, FrameBuffer, Output, Sample, encoder_offers};
 pub use probe::{Offer, hardware_offers};
 
 /// A codec VideoToolbox decodes here.
@@ -147,6 +149,136 @@ fn number(value: i32) -> Result<Cf, VtError> {
         )
     };
     Cf::created(made).ok_or(VtError::new("CFNumberCreate", -1))
+}
+
+/// A `CFNumber` of `value`, 64 bits.
+fn number_i64(value: i64) -> Result<Cf, VtError> {
+    // SAFETY: `value` is a live `i64` the call copies.
+    let made = unsafe {
+        ffi::CFNumberCreate(
+            ptr::null(),
+            ffi::kCFNumberSInt64Type,
+            (&raw const value).cast(),
+        )
+    };
+    Cf::created(made).ok_or(VtError::new("CFNumberCreate", -1))
+}
+
+/// A `CFNumber` of `value`, a double.
+fn number_f64(value: f64) -> Result<Cf, VtError> {
+    // SAFETY: `value` is a live `f64` the call copies.
+    let made = unsafe {
+        ffi::CFNumberCreate(
+            ptr::null(),
+            ffi::kCFNumberFloat64Type,
+            (&raw const value).cast(),
+        )
+    };
+    Cf::created(made).ok_or(VtError::new("CFNumberCreate", -1))
+}
+
+/// A `CFString` of `text`.
+fn string(text: &str) -> Result<Cf, VtError> {
+    // SAFETY: `text`'s bytes, UTF-8, which the call copies.
+    let made = unsafe {
+        ffi::CFStringCreateWithBytes(
+            ptr::null(),
+            text.as_ptr(),
+            isize::try_from(text.len()).unwrap_or(isize::MAX),
+            ffi::kCFStringEncodingUTF8,
+            0,
+        )
+    };
+    Cf::created(made).ok_or(VtError::new("CFStringCreateWithBytes", -1))
+}
+
+/// A `CFArray` of `values`, each retained by it.
+fn array(values: &[&Cf]) -> Result<Cf, VtError> {
+    let pointers: Vec<*const c_void> = values.iter().map(|value| value.as_ptr()).collect();
+    // SAFETY: `pointers` holds `values.len()` live objects, which the array retains (the CFType
+    // callbacks, a static that lives for the process).
+    let made = unsafe {
+        ffi::CFArrayCreate(
+            ptr::null(),
+            pointers.as_ptr(),
+            isize::try_from(pointers.len()).unwrap_or(isize::MAX),
+            &raw const ffi::kCFTypeArrayCallBacks,
+        )
+    };
+    Cf::created(made).ok_or(VtError::new("CFArrayCreate", -1))
+}
+
+/// Whether `object`, null or a live CoreFoundation object, is of the type `type_id` answers.
+///
+/// # Safety
+/// `object` is null or a live CoreFoundation object.
+unsafe fn is_type(object: *const c_void, type_id: unsafe extern "C" fn() -> ffi::CFTypeID) -> bool {
+    // SAFETY: a live object (the caller's word); the type ID calls take nothing.
+    !object.is_null() && unsafe { ffi::CFGetTypeID(object) == type_id() }
+}
+
+/// The text of `object` where it is a `CFString`; `None` for null or anything else.
+///
+/// # Safety
+/// `object` is null or a live CoreFoundation object.
+unsafe fn text_of(object: *const c_void) -> Option<String> {
+    // SAFETY: as the caller says.
+    if !unsafe { is_type(object, ffi::CFStringGetTypeID) } {
+        return None;
+    }
+    // SAFETY: a live string; its UTF-16 length bounds its UTF-8 bytes at 4 a unit, with the NUL.
+    let units = usize::try_from(unsafe { ffi::CFStringGetLength(object) }).ok()?;
+    let mut buffer = vec![0u8; units.checked_mul(4)?.checked_add(1)?];
+    // SAFETY: `buffer` holds its length in bytes, which the call writes at most.
+    let done = unsafe {
+        ffi::CFStringGetCString(
+            object,
+            buffer.as_mut_ptr(),
+            isize::try_from(buffer.len()).ok()?,
+            ffi::kCFStringEncodingUTF8,
+        )
+    };
+    if done == 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&b| b == 0)?;
+    buffer.truncate(end);
+    String::from_utf8(buffer).ok()
+}
+
+/// The bytes of `object` where it is a `CFData`; `None` for null or anything else.
+///
+/// # Safety
+/// `object` is null or a live CoreFoundation object.
+unsafe fn bytes_of(object: *const c_void) -> Option<Vec<u8>> {
+    // SAFETY: as the caller says.
+    if !unsafe { is_type(object, ffi::CFDataGetTypeID) } {
+        return None;
+    }
+    // SAFETY: a live data object, whose bytes lie at its pointer for its length while it lives.
+    unsafe {
+        let length = usize::try_from(ffi::CFDataGetLength(object)).ok()?;
+        let first = ffi::CFDataGetBytePtr(object);
+        if length == 0 {
+            return Some(Vec::new());
+        }
+        (!first.is_null()).then(|| std::slice::from_raw_parts(first, length).to_vec())
+    }
+}
+
+/// The value of `key` in `dictionary` where both are live and the value is a `CFBoolean`.
+///
+/// # Safety
+/// `dictionary` is null or a live CoreFoundation object; `key` a live one.
+unsafe fn flag_in(dictionary: *const c_void, key: *const c_void) -> Option<bool> {
+    // SAFETY: as the caller says; a dictionary's value is got, not copied, and read at once.
+    unsafe {
+        if !is_type(dictionary, ffi::CFDictionaryGetTypeID) {
+            return None;
+        }
+        let value = ffi::CFDictionaryGetValue(dictionary, key);
+        is_type(value, ffi::CFBooleanGetTypeID).then(|| ffi::CFBooleanGetValue(value) != 0)
+    }
 }
 
 /// A `CFDictionary` of `pairs`, its keys and values retained by it.

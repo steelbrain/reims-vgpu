@@ -296,7 +296,7 @@ impl Picture {
 }
 
 /// An IOSurface of VideoToolbox's pool, held until this goes.
-pub struct Surface(Cf);
+pub struct Surface(pub(super) Cf);
 
 /// Where one plane of a [`Surface`] lies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,33 +361,31 @@ impl Surface {
 
     /// Locks it for reading, until the lock goes.
     pub fn lock_read(&self) -> Result<SurfaceLock<'_>, VtError> {
+        self.lock(ffi::kIOSurfaceLockReadOnly)
+    }
+
+    /// Locks it for writing, until the lock goes: its unlock tells the surface's other users
+    /// that its bytes changed (its seed moves).
+    pub fn lock_write(&self) -> Result<SurfaceLock<'_>, VtError> {
+        self.lock(0)
+    }
+
+    fn lock(&self, options: u32) -> Result<SurfaceLock<'_>, VtError> {
         // SAFETY: a live surface; no seed asked.
-        let status = unsafe {
-            ffi::IOSurfaceLock(
-                self.0.as_ptr(),
-                ffi::kIOSurfaceLockReadOnly,
-                ptr::null_mut(),
-            )
-        };
+        let status = unsafe { ffi::IOSurfaceLock(self.0.as_ptr(), options, ptr::null_mut()) };
         checked("IOSurfaceLock", status)?;
-        Ok(SurfaceLock(self))
+        Ok(SurfaceLock(self, options))
     }
 }
 
-/// A read lock of a [`Surface`], released as it goes.
-pub struct SurfaceLock<'a>(&'a Surface);
+/// A lock of a [`Surface`], for reading or for writing, released as it goes.
+pub struct SurfaceLock<'a>(&'a Surface, u32);
 
 impl Drop for SurfaceLock<'_> {
     fn drop(&mut self) {
-        // SAFETY: the surface this locked for reading, unlocked once. An unlock's failure leaves
-        // nothing to do.
-        let _ = unsafe {
-            ffi::IOSurfaceUnlock(
-                self.0.0.as_ptr(),
-                ffi::kIOSurfaceLockReadOnly,
-                ptr::null_mut(),
-            )
-        };
+        // SAFETY: the surface this locked with these options, unlocked once. An unlock's failure
+        // leaves nothing to do.
+        let _ = unsafe { ffi::IOSurfaceUnlock(self.0.0.as_ptr(), self.1, ptr::null_mut()) };
     }
 }
 

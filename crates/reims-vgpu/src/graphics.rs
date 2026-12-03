@@ -213,7 +213,6 @@ mod video_host;
 #[cfg(target_os = "macos")]
 mod videotoolbox;
 mod vt;
-#[cfg(any(target_os = "linux", windows))]
 mod vt_encode;
 mod walks;
 

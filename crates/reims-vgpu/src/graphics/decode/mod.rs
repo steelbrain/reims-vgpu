@@ -245,12 +245,13 @@ pub(crate) mod worker;
 
 #[cfg(unix)]
 pub use video::SurfaceTarget;
+pub(crate) use video::rate_past_first_frame;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) use video::same_rate_mode;
 pub use video::{
     Decoded, GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput,
     GuestSource, Landed, PlanePages, VideoDecode, VideoEncode, VideoPlane,
 };
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) use video::{rate_past_first_frame, same_rate_mode};
 
 pub(crate) use cmdbuf::Begun;
 pub(crate) use function_table::named_pipeline as function_table_pipeline;
