@@ -6491,16 +6491,20 @@ void test_dynamic_library_spi()
 		return reinterpret_cast<NSString *(*)(id, SEL, NSUInteger)>(objc_msgSend)(
 		    library, sel_registerName("formattedDescription:"), indent);
 	};
-	NSString *install = @"installName = @executable_path/liba.metallib";
-	CHECK([described(made, 0) isEqualToString:[NSString stringWithFormat:@"%@\n    label = <none> \n    %@ \n    loadPath = <none>",
-	                                                                     made.description, install]]);
-	CHECK([described(made, 4) isEqualToString:[NSString stringWithFormat:@"%@\n        label = <none> \n        %@ \n        loadPath = <none>",
-	                                                                     made.description, install]]);
+	NSString *madeAt0 = [made.description stringByAppendingString:@"\n    label = <none> \n    installName = "
+	                                                               @"@executable_path/liba.metallib \n    loadPath = <none>"];
+	NSString *madeAt4 = [made.description stringByAppendingString:@"\n        label = <none> \n        installName = "
+	                                                               @"@executable_path/liba.metallib \n        loadPath = <none>"];
+	NSString *labelled = [made.description stringByAppendingString:@"\n    label = a label \n    installName = "
+	                                                                @"@executable_path/liba.metallib \n    loadPath = <none>"];
+	NSString *readAt0 = [read.description stringByAppendingString:@"\n    label = <none> \n    installName = "
+	                                                               @"@executable_path/liba.metallib \n    loadPath = "
+	                                                               @"/var/tmp/rgfx-dylib/liba.metallib"];
+	CHECK([described(made, 0) isEqualToString:madeAt0]);
+	CHECK([described(made, 4) isEqualToString:madeAt4]);
 	made.label = @"a label";
-	CHECK([described(made, 0) isEqualToString:[NSString stringWithFormat:@"%@\n    label = a label \n    %@ \n    loadPath = <none>",
-	                                                                     made.description, install]]);
-	CHECK([described(read, 0) isEqualToString:[NSString stringWithFormat:@"%@\n    label = <none> \n    %@ \n    loadPath = /var/tmp/rgfx-dylib/liba.metallib",
-	                                                                     read.description, install]]);
+	CHECK([described(made, 0) isEqualToString:labelled]);
+	CHECK([described(read, 0) isEqualToString:readAt0]);
 
 	auto serialize = [](id library, NSURL *url, NSError **error) {
 		return reinterpret_cast<BOOL (*)(id, SEL, NSURL *, NSUInteger, NSError **)>(objc_msgSend)(
