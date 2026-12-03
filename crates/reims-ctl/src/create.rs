@@ -18,6 +18,10 @@
 //! directory is made; the restore checks the space it writes before it writes anything. An IPSW
 //! makes an arm64 VM on any host that runs one, so on Linux on x86-64, whose default is an x86-64
 //! VM, `--ipsw` picks it.
+//!
+//! A VM's directory on a FAT file system, which holds no file of 4 GiB or more, is refused for a
+//! disk that can grow past that, before any download or write, and so is a download that FAT
+//! can't hold into an installers directory on one ([`check_fits`]). exFAT holds any.
 
 use crate::copy;
 use crate::host::{Host, Profile};
@@ -216,6 +220,7 @@ pub fn create_with(
     {
         bail!("the disk {} does not exist", path.display());
     }
+    check_disk_fits(&spec, &dir)?;
     let mut spec = spec;
     // The macOS version, where an installer was downloaded for it.
     let mut macos = None;
@@ -246,6 +251,14 @@ pub fn create_with(
         );
     }
     if let Some(d) = spec.macos.take() {
+        if d.offline {
+            check_fits(
+                &paths::installers_dir(),
+                OFFLINE_INSTALLER,
+                "an offline installer is 13 to 20 GB",
+                DOWNLOAD_ELSEWHERE,
+            )?;
+        }
         let i = reims_util::installer(&d, progress)?;
         spec.installer = Some(i.image);
         macos = Some(i.version);
@@ -333,6 +346,13 @@ fn create_vmapple(
     }
     let dir = spec.dir.clone().unwrap_or_else(|| default_dir(&spec.name));
     check_free(&dir)?;
+    let disk = size_mib << 20;
+    check_fits(
+        &dir,
+        disk,
+        &format!("the VM's disk is {}", gib(disk)),
+        PUT_ELSEWHERE,
+    )?;
     // The IPSW, downloaded first where it isn't here: a download that stops leaves its part
     // for the next, and no VM.
     // The space a restore writes is checked by the restore, before it writes anything.
@@ -340,6 +360,12 @@ fn create_vmapple(
         ipsw::Found::Here(p) => p,
         ipsw::Found::Download { entry, total, have } => {
             let what = format!("macOS {} ({})", entry.version, entry.build);
+            check_fits(
+                &ipsw::dir(),
+                total,
+                &format!("the IPSW of {what} is {}", gib(total)),
+                DOWNLOAD_ELSEWHERE,
+            )?;
             restore::check_download_space(&what, total, have, &ipsw::dir(), &dir)?;
             restorer
                 .ipsws()
@@ -543,6 +569,118 @@ fn check_free(dir: &Path) -> Result<()> {
         return Ok(());
     }
     Err(not_empty(dir))
+}
+
+/// The largest file a FAT file system holds: 4 GiB less a byte, as its directory entries give a
+/// file's length in 32 bits. exFAT's is 16 EiB.
+const FAT_LARGEST: u64 = u32::MAX as u64;
+
+/// The least an offline installer's download takes, as the create form says ("13 to 20 GB",
+/// tui.rs): past what FAT holds in one file.
+const OFFLINE_INSTALLER: u64 = 13_000_000_000;
+
+/// What a refusal of a VM's directory, on a file system that can't hold one of its files, says
+/// to do.
+const PUT_ELSEWHERE: &str = "put the VM on another file system (--dir)";
+
+/// What a refusal of a download into the installers directory, on a file system that can't hold
+/// it, says to do.
+const DOWNLOAD_ELSEWHERE: &str = "move it to another file system for the download";
+
+/// The largest file the file system the host names `fs` holds, where that is FAT's
+/// ([`FAT_LARGEST`]): Linux's vfat, msdos and fat, macOS's msdos, Windows' FAT and FAT32. None for
+/// any other, exFAT among them.
+fn largest_file(fs: &str) -> Option<u64> {
+    ["vfat", "msdos", "fat", "fat32"]
+        .iter()
+        .any(|f| fs.eq_ignore_ascii_case(f))
+        .then_some(FAT_LARGEST)
+}
+
+/// Why `dir`, on the file system the host names `fs`, can't hold a file of `size` bytes, saying
+/// `what` that file is, its size included, and then `then`, what to do. None where it can.
+fn too_large(fs: &str, dir: &Path, size: u64, what: &str, then: &str) -> Option<String> {
+    let largest = largest_file(fs)?;
+    (size > largest).then(|| {
+        format!(
+            "{} is on a FAT file system ({fs}), which holds no file of 4 GiB or more, and {what}: \
+             {then}",
+            paths::tilde(dir)
+        )
+    })
+}
+
+/// Refuses a file of `size` bytes in `dir` where its file system can't hold one that large
+/// ([`too_large`]), before a download or a copy starts. A write past a FAT file's largest fails;
+/// QEMU stops a VM only where a write finds the disk full, and gives the guest any other write's
+/// failure ([`crate::runtime::DiskFull`]), so a VM whose disk grew past it would see its writes
+/// fail, and macOS's installer fail part way. Where the host names no file system for `dir` or
+/// the nearest directory above it that exists, `dir` is taken to hold it.
+fn check_fits(dir: &Path, size: u64, what: &str, then: &str) -> Result<()> {
+    match file_system(dir).and_then(|fs| too_large(&fs, dir, size, what, then)) {
+        Some(why) => bail!("{why}"),
+        None => Ok(()),
+    }
+}
+
+/// The file system `dir` is on, or the nearest directory above it that exists, as the host names
+/// it ([`copy::file_system_of`]); in a test, as the test gives it where it gives one.
+fn file_system(dir: &Path) -> Option<String> {
+    #[cfg(test)]
+    if let Some(fs) = tests::given_file_system(dir) {
+        return Some(fs);
+    }
+    copy::file_system_of(dir.ancestors().find(|p| p.exists())?)
+}
+
+/// Refuses `dir` for a VM whose disk can grow past what its file system holds in a file
+/// ([`check_fits`]): a new disk, which grows to its size, or a copy of one, which grows to its
+/// guest's size where that is more than its length, as a qcow2 image's is. A disk used in place
+/// stays where it is.
+fn check_disk_fits(spec: &Spec, dir: &Path) -> Result<()> {
+    match &spec.disk {
+        Some(DiskSource::New { size_mib }) => {
+            let size = *size_mib << 20;
+            check_fits(
+                dir,
+                size,
+                &format!("the VM's disk grows to {}", gib(size)),
+                PUT_ELSEWHERE,
+            )
+        }
+        Some(DiskSource::Existing {
+            path,
+            mode: ImportMode::Copy,
+        }) => {
+            let len = std::fs::metadata(path)
+                .with_context(|| format!("read {}", path.display()))?
+                .len();
+            let format = ImageFormat::detect(path)?;
+            let size = format.guest_bytes(path)?.max(len);
+            let grows = if format == ImageFormat::Qcow2 {
+                "grows to"
+            } else {
+                "is"
+            };
+            check_fits(
+                dir,
+                size,
+                &format!("the copy of {} {grows} {}", file_name(path), gib(size)),
+                PUT_ELSEWHERE,
+            )
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `bytes` in GiB, as reims-ctl takes a disk's size: "64 GiB", "4.5 GiB".
+fn gib(bytes: u64) -> String {
+    let g = bytes as f64 / (1u64 << 30) as f64;
+    if g.fract() == 0.0 {
+        format!("{g} GiB")
+    } else {
+        format!("{g:.1} GiB")
+    }
 }
 
 /// Removes everything in `dir` but the entry named `keep`: each entry it can, then the first
@@ -954,7 +1092,8 @@ pub fn is_dmg(p: &Path) -> Result<bool> {
 /// ADC ones never.
 ///
 /// The conversion writes the whole raw image, which no reflink can make from a DMG, so it says so
-/// first with the image's size, then how far it is, as a long full copy does ([`copy`]).
+/// first with the image's size, then how far it is, as a long full copy does ([`copy`]). A raw
+/// image `dir`'s file system can't hold, on FAT, is refused before it is written ([`check_fits`]).
 pub fn installer_media(src: &Path, dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<PathBuf> {
     if !is_dmg(src)? {
         return Ok(src.to_path_buf());
@@ -1003,6 +1142,14 @@ fn convert_dmg(src: &Path, dst: &Path, progress: &mut dyn FnMut(&str)) -> Result
     let img = install::qemu_img(Profile::Q35X86_64)?;
     let name = file_name(src);
     let total = raw_size(&img, src);
+    if let (Some(t), Some(dir)) = (total, dst.parent()) {
+        check_fits(
+            dir,
+            t,
+            &format!("the raw copy of {name} is {}", gib(t)),
+            "convert it to a raw image on another file system, which the VM uses in place",
+        )?;
+    }
     let of = total
         .map(|t| format!(" of {}", reims_util::size(t)))
         .unwrap_or_default();
@@ -1116,6 +1263,191 @@ fn own_firmware(opencore: &Path) -> Result<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The file systems a test gives directories ([`on_file_system`]).
+        static FILE_SYSTEMS: std::cell::RefCell<Vec<(PathBuf, String)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The file system the test running on this thread gave `dir`, or a directory above it.
+    pub(super) fn given_file_system(dir: &Path) -> Option<String> {
+        FILE_SYSTEMS.with(|g| {
+            (g.borrow().iter())
+                .find(|(d, _)| dir.starts_with(d))
+                .map(|(_, fs)| fs.clone())
+        })
+    }
+
+    /// Has each directory of `dirs`, and every one below it, on the file system the host names
+    /// as given, for [`file_system`], until the guard returned drops.
+    fn on_file_system(dirs: &[(&Path, &str)]) -> GivenFileSystems {
+        let given = dirs.iter().map(|(d, fs)| (d.to_path_buf(), fs.to_string()));
+        FILE_SYSTEMS.with(|g| *g.borrow_mut() = given.collect());
+        GivenFileSystems
+    }
+
+    /// Ends what [`on_file_system`] gave as it drops.
+    struct GivenFileSystems;
+
+    impl Drop for GivenFileSystems {
+        fn drop(&mut self) {
+            FILE_SYSTEMS.with(|g| g.borrow_mut().clear());
+        }
+    }
+
+    /// A FAT file system, as each host names one, holds no file of 4 GiB or more, and says so
+    /// with what the file is and what to do; exFAT, and every other file system, holds any.
+    #[test]
+    fn only_fat_holds_no_file_of_4_gib() {
+        let dir = Path::new("/media/u/STICK/vms/t");
+        let what = "the VM's disk grows to 128 GiB";
+        for fs in ["vfat", "msdos", "fat", "FAT", "FAT32"] {
+            assert_eq!(too_large(fs, dir, FAT_LARGEST, what, PUT_ELSEWHERE), None);
+            assert_eq!(
+                too_large(fs, dir, FAT_LARGEST + 1, what, PUT_ELSEWHERE),
+                Some(format!(
+                    "{} is on a FAT file system ({fs}), which holds no file of 4 GiB or more, and \
+                     the VM's disk grows to 128 GiB: put the VM on another file system (--dir)",
+                    paths::tilde(dir)
+                ))
+            );
+        }
+        for fs in ["exfat", "exFAT", "ntfs", "NTFS", "fuseblk", "apfs", "btrfs", "ext4"] {
+            assert_eq!(too_large(fs, dir, u64::MAX, what, PUT_ELSEWHERE), None, "{fs}");
+        }
+        assert_eq!(gib(4 << 30), "4 GiB");
+        assert_eq!(gib(9 << 29), "4.5 GiB");
+    }
+
+    /// A DMG installer's raw copy that the VM's directory, on FAT, can't hold is refused before
+    /// qemu-img writes it.
+    #[cfg(unix)]
+    #[test]
+    fn a_dmg_s_raw_copy_past_what_fat_holds_is_refused_before_it_is_written() {
+        let env = crate::testenv::Env::new("installer-fat");
+        let bin = env.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let wrote = env.root.join("wrote");
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in\ninfo) echo '{{\"virtual-size\": {}}}' ;;\n\
+             *) touch '{}' ;;\nesac\n",
+            8u64 << 30,
+            wrote.display()
+        );
+        crate::testenv::program(&bin.join("qemu-img"), &script);
+        env.set("REIMS_CTL_QEMU", bin.join("qemu-system-x86_64"));
+        let dmg = env.root.join("Install.dmg");
+        let mut udif = vec![0u8; 4096];
+        udif[4096 - 512..4096 - 508].copy_from_slice(b"koly");
+        std::fs::write(&dmg, &udif).unwrap();
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _given = on_file_system(&[(&dir, "FAT32")]);
+        let e = installer_media(&dmg, &dir, &mut |_| {}).unwrap_err();
+        assert_eq!(
+            format!("{e:#}"),
+            format!(
+                "{} is on a FAT file system (FAT32), which holds no file of 4 GiB or more, and the \
+                 raw copy of Install.dmg is 8 GiB: convert it to a raw image on another file \
+                 system, which the VM uses in place",
+                paths::tilde(&dir)
+            )
+        );
+        assert!(!wrote.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    /// An x86-64 create refuses a VM's directory on FAT, which holds no file of 4 GiB or more,
+    /// for a disk that can grow past that, a new one or a copy of a qcow2 image, and an offline
+    /// installer's download into an installers directory on FAT, before anything runs or is
+    /// made: reims-util has not run, and the VM's directory is not there. A disk of less fits,
+    /// and on exFAT any does.
+    #[test]
+    fn an_x86_create_refuses_what_fat_can_t_hold_before_anything_runs() {
+        use crate::host::{Arch, Os};
+        let env = crate::testenv::Env::new("create-fat");
+        let ran = env.root.join("ran");
+        let script = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display());
+        let util = crate::testenv::program(&env.root.join("reims-util"), &script);
+        env.set("REIMS_CTL_UTIL", &util);
+        let (stick, dir) = (env.root.join("stick"), env.root.join("stick/t"));
+        let installers = paths::installers_dir();
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let new = |size_mib, offline| Spec {
+            dir: Some(dir.clone()),
+            profile: Some(Profile::Q35X86_64),
+            disk: Some(DiskSource::New { size_mib }),
+            macos: Some(Download {
+                version: "tahoe".into(),
+                offline,
+            }),
+            ..Spec::new("t")
+        };
+        let refused = |spec: Spec| {
+            let e = format!("{:#}", create(spec, host, &mut |_| {}).unwrap_err());
+            assert!(!ran.exists(), "{e}");
+            assert!(!dir.exists(), "{e}");
+            e
+        };
+        let fat = |at: &Path, fs: &str, what: &str, then: &str| {
+            format!(
+                "{} is on a FAT file system ({fs}), which holds no file of 4 GiB or more, and \
+                 {what}: {then}",
+                paths::tilde(at)
+            )
+        };
+        let given = on_file_system(&[(&stick, "vfat")]);
+        assert_eq!(
+            refused(new(4 << 10, false)),
+            fat(&dir, "vfat", "the VM's disk grows to 4 GiB", PUT_ELSEWHERE)
+        );
+        // A copy of a qcow2 image grows to its guest's size.
+        let image = env.root.join("big.qcow2");
+        let mut header = vec![0u8; 32];
+        header[..4].copy_from_slice(b"QFI\xfb");
+        header[24..].copy_from_slice(&(8u64 << 30).to_be_bytes());
+        std::fs::write(&image, header).unwrap();
+        let copy = Spec {
+            dir: Some(dir.clone()),
+            profile: Some(Profile::Q35X86_64),
+            disk: Some(DiskSource::Existing {
+                path: image,
+                mode: ImportMode::Copy,
+            }),
+            ..Spec::new("t")
+        };
+        assert_eq!(
+            refused(copy),
+            fat(&dir, "vfat", "the copy of big.qcow2 grows to 8 GiB", PUT_ELSEWHERE)
+        );
+        // Less than 4 GiB fits: reims-util runs, for the download.
+        assert!(create(new((4 << 10) - 1, false), host, &mut |_| {}).is_err());
+        assert!(ran.exists());
+        std::fs::remove_file(&ran).unwrap();
+        drop(given);
+        let given = on_file_system(&[(&installers, "msdos")]);
+        assert_eq!(
+            refused(new(1 << 10, true)),
+            fat(
+                &installers,
+                "msdos",
+                "an offline installer is 13 to 20 GB",
+                DOWNLOAD_ELSEWHERE
+            )
+        );
+        // An online installer, about 1 GB, is downloaded there.
+        assert!(create(new(1 << 10, false), host, &mut |_| {}).is_err());
+        assert!(ran.exists());
+        std::fs::remove_file(&ran).unwrap();
+        drop(given);
+        let _given = on_file_system(&[(&stick, "exfat"), (&installers, "exfat")]);
+        assert!(create(new(128 << 10, true), host, &mut |_| {}).is_err());
+        assert!(ran.exists());
+    }
 
     /// A MAC QEMU would refuse stops a create before it makes anything.
     /// A storage directory that still says `<name>`, the form's placeholder typed in, stops a
@@ -1649,9 +1981,12 @@ mod tests {
         WaitsForCancel,
         /// Its download waits for the cancel.
         StopsDownloading,
+        /// Its IPSW is 15 GiB, which it neither downloads nor restores.
+        Large,
     }
 
-    /// An IPSW path is taken as it is; `latest` is a download, of an IPSW of 1 MiB.
+    /// An IPSW path is taken as it is; `latest` is a download, of an IPSW of 1 MiB, or of
+    /// 15 GiB for [`Fake::Large`].
     impl crate::ipsw::Source for Fake {
         fn find(&self, want: &str) -> Result<crate::ipsw::Found> {
             if crate::ipsw::is_path(want) {
@@ -1666,7 +2001,11 @@ mod tests {
                         .into(),
                     sha1: None,
                 },
-                total: 1 << 20,
+                total: if let Fake::Large = self {
+                    15 << 30
+                } else {
+                    1 << 20
+                },
                 have: 0,
             })
         }
@@ -1677,6 +2016,7 @@ mod tests {
             progress: &mut dyn FnMut(&str),
             cancel: &std::sync::atomic::AtomicBool,
         ) -> Result<PathBuf> {
+            assert!(!matches!(self, Fake::Large), "a 15 GiB IPSW downloaded");
             progress("Downloading macOS 27.2.1 (26B131): 0%");
             if let Fake::StopsDownloading = self {
                 while !cancel.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1728,6 +2068,7 @@ mod tests {
                             .context(format!("the restore failed: its log is {}", log.display())),
                     )
                 }
+                Fake::Large => panic!("a 15 GiB IPSW restored"),
                 Fake::WaitsForCancel | Fake::StopsDownloading => {
                     while !cancel.load(std::sync::atomic::Ordering::SeqCst) {
                         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1758,6 +2099,60 @@ mod tests {
             disk: Some(DiskSource::New { size_mib: 64 << 10 }),
             ..Spec::new("t")
         }
+    }
+
+    /// An arm64 create refuses a VM's directory on FAT, which holds no file of 4 GiB or more,
+    /// for its disk, and an IPSW's download into an installers directory on FAT, before the IPSW
+    /// is downloaded or restored: neither said a step, and the VM's directory is not there.
+    #[test]
+    fn an_arm64_create_refuses_what_fat_can_t_hold_before_its_download() {
+        let env = crate::testenv::Env::new("create-arm64-fat");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let spec = Spec {
+            ipsw: Some("latest".into()),
+            ..arm64_spec(&env)
+        };
+        let dir = env.root.join("vms/t");
+        let installers = crate::ipsw::dir();
+        let mut steps = Vec::new();
+        let given = on_file_system(&[(&env.root.join("vms"), "msdos")]);
+        let e = create_with(
+            spec.clone(),
+            arm64(),
+            &mut |p| steps.push(p.to_string()),
+            &Fake::Large,
+            &cancel,
+        )
+        .unwrap_err();
+        assert_eq!(
+            format!("{e:#}"),
+            format!(
+                "{} is on a FAT file system (msdos), which holds no file of 4 GiB or more, and the \
+                 VM's disk is 64 GiB: put the VM on another file system (--dir)",
+                paths::tilde(&dir)
+            )
+        );
+        drop(given);
+        let _given = on_file_system(&[(&installers, "vfat")]);
+        let e = create_with(
+            spec,
+            arm64(),
+            &mut |p| steps.push(p.to_string()),
+            &Fake::Large,
+            &cancel,
+        )
+        .unwrap_err();
+        assert_eq!(
+            format!("{e:#}"),
+            format!(
+                "{} is on a FAT file system (vfat), which holds no file of 4 GiB or more, and the \
+                 IPSW of macOS 27.2.1 (26B131) is 15 GiB: move it to another file system for the \
+                 download",
+                paths::tilde(&installers)
+            )
+        );
+        assert_eq!(steps, Vec::<String>::new());
+        assert!(!dir.exists());
     }
 
     /// The create names the one step left: the VM's first boot, then reims-restore's finish.

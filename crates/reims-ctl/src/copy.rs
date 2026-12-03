@@ -34,6 +34,13 @@ use windows::{APART, UNSUPPORTED, clone, create, data_ranges, file_system};
 /// without a word.
 const LONG: u64 = 1_000_000_000;
 
+/// The type of the file system the directory `dir` is on, as the host names it: Linux's mount
+/// table (btrfs, ext4, vfat), macOS's statfs (apfs, exfat, msdos), Windows' volume (NTFS, ReFS,
+/// FAT32). None where the host gives none, or `dir` does not exist.
+pub fn file_system_of(dir: &Path) -> Option<String> {
+    file_system(dir)
+}
+
 /// Copies `src` to `dst`, a file that does not exist yet, with `src`'s permissions: a reflink or
 /// clone where the file system makes one, else a full copy, which `progress` hears of first where
 /// it is long, with its size and why it is no reflink, and then how far it is.
