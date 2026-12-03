@@ -9128,9 +9128,13 @@ const HOLD_PASSING: [&str; 2] = ["busy", "unsettled"];
 
 /// The longest a begin, a release or a naming of pages waits for a make in place over the pages
 /// of a block it names to end ([`Caches::wait_unmade`]), after which it goes on, counted
-/// ([`shapes::HOLD_BEGIN_WAITS_GAVE_UP`]): far past a make's span (3.5 ms at most on the Iris
-/// Xe for a 1080p BGRA8 image, **measured** by metal2vulkan-runtime's seam tests, 2026-12-03), so
-/// a wait outlives one only where the make waits for work the waiting thread would commit.
+/// ([`shapes::HOLD_BEGIN_WAITS_GAVE_UP`]). A make's span took 63.9 ms at most over a guest's walk
+/// on the Iris Xe, none given up (**measured**, m3-max-83207, 2026-12-03, at metal2vulkan
+/// aed8b7eba3), against 3.5 ms for a 1080p BGRA8 image alone in metal2vulkan-runtime's seam
+/// tests: the runtime's restoring make shares one batch and signal with the command buffers that
+/// go out in its submission, so it waits for them too (read from the runtime's code by
+/// metal2vulkan, 2026-12-03). A wait outlives a span where those command buffers, or work the
+/// waiting thread would commit, run past the bound.
 const HOLD_BEGIN_BOUND: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The fence a make in place over the pages of the block at `block` runs around the span in
