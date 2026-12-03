@@ -267,6 +267,7 @@ impl<P: Platform> NvGuestEncoder<P> {
             fills: Fills {
                 filler,
                 said: Vec::new(),
+                _failed: None,
             },
         })
     }

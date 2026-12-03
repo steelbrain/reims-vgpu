@@ -29,7 +29,9 @@
 //! - **Refusals** ([`Filled::Declined`]) come before anything is submitted, and the frame is
 //!   uploaded instead; an input the device or CUDA refuses to make is not tried again in the
 //!   session. A copy that failed once submitted is an error: its input is kept out of
-//!   use while the session lives, as the GPU may write it still.
+//!   use while the session lives, as the GPU may write it still, with its filler, which the
+//!   session keeps and fills no more frames by (`super::Fills`): the session's later frames are
+//!   uploaded, so a session keeps one such input at most.
 //! - **A command of the copy the platform refuses** ([`Filled::Refused`]), which records nothing
 //!   (on the rt platform, metal2vulkan-runtime's refusal, counted under its kind), leaves the
 //!   input unwritten: nothing is submitted, NVENC is handed nothing of it, and the frame is
@@ -108,13 +110,18 @@ pub(in super::super) struct Filler<P: Platform> {
     /// Why no input is made, once a make was refused: the session's later frames are declined
     /// with it, and no make is tried again.
     refused: Option<String>,
-    /// Inputs whose copy failed on the GPU, which may write them still.
+    /// Inputs whose copy failed on the GPU, which may write them still: one at most, as the
+    /// session's `Fills` fills no more frames by a filler once its copy failed, and keeps it while
+    /// the session lives (`super::Fills::encode_filled`).
     failed: Vec<Input<P>>,
     /// Frames uploaded as the platform refused a command of their copy ([`Filled::Refused`]).
     refused_copies: u64,
     /// The copies the test refuses before they are made.
     #[cfg(test)]
     pub(super) refuse_copies: usize,
+    /// The copies the test fails once they are done, as one that failed once submitted.
+    #[cfg(test)]
+    pub(super) fail_copies: usize,
     /// Frames filled, and the time of their copies from submission to their wait's end.
     filled: u64,
     /// The clock the copies are timed on: the video's runtime's.
@@ -141,6 +148,8 @@ impl<P: Platform> Filler<P> {
             refused_copies: 0,
             #[cfg(test)]
             refuse_copies: 0,
+            #[cfg(test)]
+            fail_copies: 0,
             filled: 0,
             runtime: Arc::clone(runtime),
             total: Duration::ZERO,
@@ -152,6 +161,12 @@ impl<P: Platform> Filler<P> {
     #[cfg(test)]
     pub(super) fn filled(&self) -> u64 {
         self.filled
+    }
+
+    /// The inputs it keeps out of use, their copies failed.
+    #[cfg(test)]
+    pub(super) fn kept_out_of_use(&self) -> usize {
+        self.failed.len()
     }
 
     /// Writes the frame of `size`, of samples of `sample` bytes, in `luma` and `chroma` where
@@ -196,7 +211,13 @@ impl<P: Platform> Filler<P> {
             self.refuse_copies -= 1;
             Copied::Refused("a copy the test refuses".to_owned())
         } else {
-            self.copy(&destination, &copies, pitch, row_bytes)
+            match self.copy(&destination, &copies, pitch, row_bytes) {
+                Copied::Written if self.fail_copies > 0 => {
+                    self.fail_copies -= 1;
+                    Copied::Failed("a copy the test failed".to_owned())
+                }
+                copied => copied,
+            }
         };
         #[cfg(not(test))]
         let copied = self.copy(&destination, &copies, pitch, row_bytes);
