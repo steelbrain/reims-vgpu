@@ -76,6 +76,11 @@ pub(super) const VT_DECODE_FAILED: &str = "vt-decode-failed";
 /// ([`encode_failed`]).
 pub(super) const VT_ENCODE_FAILED: &str = "vt-encode-failed";
 
+/// Counted at each VideoToolbox encoder session the arm made no encoder for, the guest's session
+/// refused at its start: its line is logged once a boot for each kind of reason
+/// (`VtEncoderBackend`'s `open`; docs/conventions.md).
+pub(super) const VT_ENCODER_OPEN_FAILED: &str = "vt-encoder-open-failed";
+
 /// The landing [`answered_once_written`] holds, as its death names it.
 const IN_SURFACE: &str = "a VideoToolbox picture's landing in the surface the guest lent";
 
@@ -382,9 +387,11 @@ fn encoder_status(error: &VideoError) -> OsStatus {
 impl<P: Platform> EncoderBackend for VtEncoderBackend<P> {
     fn open(&self, config: &EncoderConfig) -> Result<Box<dyn BackendEncoder>, OsStatus> {
         let encoder = self.video.guest_encoder(config).map_err(|error| {
+            reims_vgpu_vulkan::answer::count_kind(VT_ENCODER_OPEN_FAILED);
             log::warn!(
-                target: "reims_vgpu::graphics::vt",
-                "hardware video: no VideoToolbox encoder of {:?} at {}x{}: {error}",
+                target: "reims_vgpu::graphics::vt", kind:% = error;
+                "hardware video: no VideoToolbox encoder of {:?} at {}x{}: {error} \
+                 ({VT_ENCODER_OPEN_FAILED}; the rest are counted)",
                 config.settings.profile,
                 config.settings.width,
                 config.settings.height
@@ -720,6 +727,79 @@ mod tests {
         let of = |what: &str| (lines.iter()).filter(|line| line.contains(what)).count();
         assert_eq!(of("a VideoToolbox decode failed"), 2, "{lines:?}");
         assert_eq!(of("a VideoToolbox encode failed"), 2, "{lines:?}");
+    }
+
+    /// An arm's video that makes no encoder: a width past 4096 is one it does not encode, any
+    /// other its malfunction.
+    struct NoEncoders;
+
+    impl GraphicsVideo<FakePlatform> for NoEncoders {
+        fn caps(&self) -> Vec<reims_vgpu_graphics::wire::RgfxVideoCodecCaps> {
+            Vec::new()
+        }
+
+        fn session(
+            &self,
+            _codec: u32,
+            _direction: u32,
+        ) -> Option<Arc<dyn super::super::decode::GraphicsVideoSession<FakePlatform>>> {
+            None
+        }
+
+        fn guest_encoder(
+            &self,
+            config: &EncoderConfig,
+        ) -> Result<Box<dyn GuestEncoder<FakePlatform>>, VideoError> {
+            let width = config.settings.width;
+            Err(if width > 4096 {
+                VideoError::Unsupported(format!("a width of {width}"))
+            } else {
+                VideoError::Malfunction("no session 1".to_owned())
+            })
+        }
+    }
+
+    /// Each encoder session the arm makes no encoder for is refused with the error's status,
+    /// counted ([`VT_ENCODER_OPEN_FAILED`]), and logged at WARN once a boot for each kind of
+    /// reason: two widths it does not encode and one malfunction make two lines.
+    #[test]
+    fn an_encoder_the_arm_makes_none_of_is_counted_each_time_and_logged_once_a_kind() {
+        use reims_vgpu_graphics::region::Region;
+        use reims_vgpu_video::codec::encode::{EncoderSettings, Profile};
+        use reims_vgpu_vulkan::core::logging;
+        use reims_vgpu_vulkan::core::sync::Mutex;
+
+        use super::super::decode::GraphicsDecoder;
+
+        let p = Arc::new(FakePlatform::new());
+        let region = Arc::new(Region::new(0x10_0000).unwrap());
+        let dec = GraphicsDecoder::<FakePlatform>::new(Arc::clone(&p), region);
+        let backend = VtEncoderBackend::new(Arc::new(NoEncoders), dec.lent_views(), p.device());
+        let config = |width| EncoderConfig {
+            settings: EncoderSettings::new(Profile::H264High, width, 1080),
+            quality: None,
+        };
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let before = counted(VT_ENCODER_OPEN_FAILED);
+        for (width, refused) in [
+            (8192, status::PARAMETER),
+            (6144, status::PARAMETER),
+            (1920, status::VIDEO_ENCODER_MALFUNCTION),
+        ] {
+            assert_eq!(backend.open(&config(width)).err(), Some(refused));
+        }
+        logging::clear_hook();
+        assert_eq!(counted(VT_ENCODER_OPEN_FAILED), before + 3);
+        let lines = lines.lock().clone();
+        let said = (lines.iter())
+            .filter(|line| line.contains("no VideoToolbox encoder of"))
+            .count();
+        assert_eq!(said, 2, "{lines:?}");
     }
 
     /// A decode that failed while the hardware's write into the guest's surface ran past its
