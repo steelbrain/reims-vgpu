@@ -1109,7 +1109,8 @@ static void test_protection_asks_are_noted_and_change_nothing()
 		CHECK(askedCreate.options == plainCreate.options);
 		CHECK(askedCreate.heap_type == plainCreate.heap_type);
 		CHECK(rgfxProtectionAsks(RgfxProtectionMake::heap) == heaps + 1);
-		(void)make();
+		RgfxHeap *again = make();
+		CHECK(again != nil);
 		(void)expectMessage<RgfxHeapCreate>(fx.ring, RGFX_CMD_HEAP_CREATE);
 		CHECK(rgfxProtectionAsks(RgfxProtectionMake::heap) == heaps + 2);
 
