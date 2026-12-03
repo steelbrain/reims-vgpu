@@ -153,6 +153,13 @@ pub(crate) const TEARDOWN_WAIT: Duration = Duration::from_secs(10);
 #[cfg(unix)]
 pub(crate) const STALL_HOLD: Duration = Duration::from_secs(10);
 
+/// The code of a host video session whose staging ended (`Stage::copy_with_caches`): a second
+/// copy into or out of its device caches whose wait failed (on the rt platform, a lost device),
+/// after which each later picture or frame that stages a plane fails. A failure path: counted,
+/// its first logged (docs/conventions.md, "Each degradation is logged once per boot, then
+/// counted").
+pub(crate) const STAGING_ENDED_CODE: &str = "video-staging-ended";
+
 /// `MTLResourceStorageModeShared`: the staging buffers' storage, host bytes the GPU reads.
 const STORAGE_SHARED: u64 = 0;
 
@@ -784,15 +791,71 @@ fn staged_len<P: Platform>(p: &OutputPlane<P>) -> u64 {
     plane_end(0, p.bytes_per_row, p.rows_held, p.row_bytes).unwrap_or(0)
 }
 
+/// What a route of GPU work keeps out of use of work that may run still: the buffer of a pass or
+/// copy whose wait failed once it was committed (on the rt platform, a lost device), which the
+/// GPU may read or write still, so that nothing else writes or reads it meanwhile. It keeps one
+/// such buffer at most, while the route's owner lives; at a second, the route ends instead
+/// ([`Self::park`]), the second buffer left where the route holds it and used no more. A GPU
+/// that keeps failing so holds two such buffers, not one more a picture. A pass or copy whose
+/// wait returned and which ended in an error is done: its buffer is used again, and nothing is
+/// kept. The staging buffers of the host's video sessions ([`Stage`]), the 4:4:4 gatherer's
+/// arguments (`super::gather`) and the decoders' 4:4:4 scratches (`super::nvidia`,
+/// `super::vaapi`'s `xyuv`) are kept so.
+pub(crate) struct OutOfUse<T> {
+    /// The buffer kept out of use.
+    kept: Option<T>,
+    /// Why the route ended, after which it takes no work.
+    ended: Option<String>,
+}
+
+impl<T> OutOfUse<T> {
+    /// Nothing kept, the route going on.
+    pub(crate) const fn new() -> Self {
+        Self {
+            kept: None,
+            ended: None,
+        }
+    }
+
+    /// Takes `slot`'s buffer out of use for `why`, its work perhaps running still: kept, where
+    /// none is kept yet; else the route ends for `why` ([`Self::end`]), the buffer left in `slot`,
+    /// which the route uses no more, and `Err` says why the route ended.
+    pub(crate) fn park(&mut self, slot: &mut Option<T>, why: &str) -> Result<(), String> {
+        if self.kept.is_none() && self.ended.is_none() {
+            self.kept = slot.take();
+            return Ok(());
+        }
+        Err(self.end(why.to_owned()).to_owned())
+    }
+
+    /// Ends the route for `why`, where it has not ended (the first reason stays); answers why it
+    /// ended. What it keeps, and what its owner holds, stay while the owner lives.
+    pub(crate) fn end(&mut self, why: String) -> &str {
+        self.ended.get_or_insert(why)
+    }
+
+    /// Why the route ended, if it did.
+    pub(crate) fn ended(&self) -> Option<&str> {
+        self.ended.as_deref()
+    }
+
+    /// Whether a buffer is kept out of use.
+    #[cfg(test)]
+    pub(crate) fn keeps(&self) -> bool {
+        self.kept.is_some()
+    }
+}
+
 /// What the landing thread keeps from one picture to the next: the staging buffer and the queue
 /// its copies into device caches go on, each made at the first picture that needs it.
 struct Stage<P: Platform> {
     device: P::Device,
     queue: Option<P::CommandQueue>,
     buffer: Option<P::Buffer>,
-    /// Staging buffers whose copy failed once committed, which the GPU may read or write still:
-    /// kept out of use while the session lives ([`Self::copy_with_caches`]).
-    failed: Vec<P::Buffer>,
+    /// The staging buffer of a copy whose wait failed once committed, which the GPU may read or
+    /// write still, and whether the session's staging ended at a second
+    /// ([`Self::copy_with_caches`]).
+    out_of_use: OutOfUse<P::Buffer>,
     /// A copy of a picture into its output's caches was not made since the landing last took it
     /// ([`Self::take_unmade`]): the platform made no blit encoder for it, or refused a staging
     /// copy ([`Self::copy_with_caches`]).
@@ -889,8 +952,11 @@ impl<P: Platform> Stage<P> {
     }
 
     /// The staging buffer, of at least `len` bytes: the last one where it is that long, else a
-    /// new one.
+    /// new one; none once the session's staging ended ([`Self::copy_with_caches`]).
     fn buffer_of(&mut self, len: u64) -> Result<&P::Buffer, BackendError> {
+        if let Some(why) = self.out_of_use.ended() {
+            return Err(format!("no staging buffer: the session's staging ended: {why}").into());
+        }
         let kept = self.buffer.take().filter(|b| b.length() >= len);
         let buffer = match kept {
             Some(buffer) => buffer,
@@ -934,12 +1000,17 @@ impl<P: Platform> Stage<P> {
     /// the command buffer is not committed, and the picture fails to land, or the frame fails.
     /// The process's first refused copy into the caches is logged at warn, as a staging copy's.
     ///
-    /// **A copy that fails once committed**, whose wait failed or which ended in an error, answers
-    /// an error too, and its staging buffer is kept out of use while the session lives, the next
-    /// copy staging in a new one: where the wait failed (on the rt platform, a lost device), the
-    /// GPU may run the copy still, reading the staging buffer into the caches or writing it out
-    /// of them, so no later picture or frame stages its bytes there. On a live device the wait
-    /// returns once the copy is done, and a guest sees none of this.
+    /// **A copy that fails once committed** answers an error too. Where its wait returned and it
+    /// ended in an error, the GPU is done with it, and the next copy stages in the same buffer.
+    /// Where its wait failed (on the rt platform, a lost device), the GPU may run the copy still,
+    /// reading the staging buffer into the caches or writing it out of them, so no later picture
+    /// or frame stages its bytes there: the buffer is kept out of use while the session lives,
+    /// the next copy staging in a new one ([`OutOfUse`]). At a second such copy the session's
+    /// staging ends: its buffer is kept where it lies, no new one is made, and each later picture
+    /// or frame that stages a plane fails ([`Self::buffer_of`]), a picture counted as a failure
+    /// to land, as it would fail on the lost device; the ending is counted
+    /// ([`STAGING_ENDED_CODE`]). On a live device the wait returns once the copy is done, and a
+    /// guest sees none of this.
     fn copy_with_caches(
         &mut self,
         luma: &OutputPlane<P>,
@@ -948,6 +1019,9 @@ impl<P: Platform> Stage<P> {
         into: bool,
     ) -> Result<(), BackendError> {
         let way = if into { "into" } else { "out of" };
+        if let Some(why) = self.out_of_use.ended() {
+            return Err(format!("the copy {way} a device cache: the staging ended: {why}").into());
+        }
         let fault =
             |what: &str, raise: Raise| format!("the copy {way} a device cache: {what}: {raise}");
         let queue = (self.queue())
@@ -1091,17 +1165,22 @@ impl<P: Platform> Stage<P> {
             .go_on();
         cb.commit(OnFault::Return)
             .map_err(|r| fault("its commit", r))?;
-        let failed = match cb.wait_until_completed(OnFault::Return) {
-            Err(raise) => Some(fault("its wait", raise)),
-            Ok(()) if cb.status() != CommandBufferStatus::COMPLETED => {
-                let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-                Some(format!("the copy {way} a device cache failed {error}"))
+        if let Err(raise) = cb.wait_until_completed(OnFault::Return) {
+            let failed = fault("its wait", raise);
+            if let Err(why) = self.out_of_use.park(&mut self.buffer, &failed) {
+                reims_vgpu_vulkan::answer::count_kind(STAGING_ENDED_CODE);
+                log::warn!(
+                    kind:% = STAGING_ENDED_CODE;
+                    "hardware video: a second copy {way} a device cache whose wait failed: the \
+                     session stages no more pictures or frames ({STAGING_ENDED_CODE}; the rest \
+                     are counted): {why}"
+                );
             }
-            Ok(()) => None,
-        };
-        if let Some(failed) = failed {
-            self.failed.extend(self.buffer.take());
             return Err(failed.into());
+        }
+        if cb.status() != CommandBufferStatus::COMPLETED {
+            let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
+            return Err(format!("the copy {way} a device cache failed {error}").into());
         }
         Ok(())
     }
@@ -1513,7 +1592,7 @@ impl<P: Platform> HostVideoSession<P> {
             device: device.clone_ref(),
             queue: None,
             buffer: None,
-            failed: Vec::new(),
+            out_of_use: OutOfUse::new(),
             unmade: false,
         };
         let landing = {

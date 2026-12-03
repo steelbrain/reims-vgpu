@@ -25,13 +25,16 @@
 //!   a queue, a command buffer or a buffer of its arguments; and the platform's refusal of a
 //!   command of the pass (on the rt platform, metal2vulkan-runtime's refusal, counted under its
 //!   kind), which records nothing, its command buffer then never committed.
-//! - **A pass that fails once submitted** ([`Ungathered::Failed`]), whose wait failed or which
-//!   ended in an error, fails the picture: no copy of the CPU's follows it. Where its wait failed
-//!   (on the rt platform, a lost device), the GPU may run the pass still, reading the source and
-//!   the arguments and writing the destination, so nothing else writes them meanwhile: the
-//!   gatherer keeps those arguments out of use while it lives, its next pass taking new ones, and
-//!   its caller keeps the source out of use. On a live device the wait returns once the pass is
-//!   done, and a guest sees none of this.
+//! - **A pass that fails once submitted** fails the picture: no copy of the CPU's follows it.
+//!   Where its wait returned and it ended in an error ([`Ungathered::Failed`]), the GPU is done
+//!   with it, and the next pass takes the same arguments and source. Where its wait failed
+//!   ([`Ungathered::Running`]; on the rt platform, a lost device), the GPU may run the pass still,
+//!   reading the source and the arguments and writing the destination, so nothing else writes
+//!   them meanwhile: the gatherer keeps those arguments out of use while it lives, its next pass
+//!   taking new ones, and its caller keeps the source out of use (`super::video_host::OutOfUse`).
+//!   At a second such pass the gatherer ends ([`Ungathered::Ended`]): it keeps no second, takes
+//!   no later picture, and its caller's route ends, its later pictures going the CPU's way. On a
+//!   live device the wait returns once the pass is done, and a guest sees none of this.
 //! - **A new scratch's zeros** ([`zero_fill`]), which the decoders' scratches are made as: a fill
 //!   whose command the platform refuses commits nothing and leaves the buffer unzeroed
 //!   ([`Unzeroed::Refused`]), so the decoder keeps no scratch, the picture goes the CPU's way, and
@@ -52,6 +55,8 @@ use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
 use reims_vgpu_vulkan::core::raise::OnFault;
+
+use super::video_host::OutOfUse;
 
 /// The platform library's kernel that writes a plane of the surface (`shaders.metal`).
 const GATHER_KERNEL: &str = "videoGather444";
@@ -270,14 +275,18 @@ pub(crate) struct Gatherer<P: Platform> {
     pipeline: Arc<GatherPipeline<P>>,
     queue: Option<P::CommandQueue>,
     /// The kernel's arguments, the luma plane's and the chroma's, which the CPU writes before each
-    /// gather: the last one was waited for.
+    /// gather: the last one was waited for, or ended in an error.
     arguments: Option<P::Buffer>,
-    /// The arguments of passes that failed once submitted, which the GPU may read still: kept out
-    /// of use while the gatherer lives (module doc).
-    failed: Vec<P::Buffer>,
+    /// The arguments of a pass whose wait failed, which the GPU may read still, kept out of use
+    /// while the gatherer lives, and whether it ended at a second (module doc).
+    out_of_use: OutOfUse<P::Buffer>,
     /// The waits the test fails, each once its pass is done (`fail_next_wait`).
     #[cfg(test)]
     fail_waits: usize,
+    /// The passes the test fails, each once it is done, as one that ended in an error
+    /// (`fail_next_pass`).
+    #[cfg(test)]
+    fail_passes: usize,
 }
 
 impl<P: Platform> Gatherer<P> {
@@ -287,9 +296,11 @@ impl<P: Platform> Gatherer<P> {
             pipeline,
             queue: None,
             arguments: None,
-            failed: Vec::new(),
+            out_of_use: OutOfUse::new(),
             #[cfg(test)]
             fail_waits: 0,
+            #[cfg(test)]
+            fail_passes: 0,
         }
     }
 
@@ -299,6 +310,14 @@ impl<P: Platform> Gatherer<P> {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn fail_next_wait(&mut self) {
         self.fail_waits += 1;
+    }
+
+    /// Fails the next gather's pass, once it is done, as one whose wait returned and which ended
+    /// in an error would: the test's stand-in for a pass the GPU failed and is done with. Its
+    /// callers' tests, the Linux arms', are its only users.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn fail_next_pass(&mut self) {
+        self.fail_passes += 1;
     }
 
     /// The device its passes run on.
@@ -330,38 +349,66 @@ impl<P: Platform> Gatherer<P> {
     /// Writes `planes` from `source` into `destination`, both bound from their first byte, by the
     /// kernel, and waits for it, on the gatherer's queue (module doc), counting the picture
     /// ([`GATHERED_CODE`]). `Err` says why it was not written: nothing submitted, for the CPU to
-    /// copy the picture, or a pass that failed once submitted, which fails it.
+    /// copy the picture, or a pass that failed once submitted, which fails it ([`Ungathered`]).
     pub(crate) fn gather(
         &mut self,
         source: &P::Buffer,
         destination: &P::Buffer,
         planes: &[GatherPlane; 2],
     ) -> Result<(), Ungathered> {
+        if let Some(why) = self.out_of_use.ended() {
+            return Err(Ungathered::Declined(format!(
+                "the GPU's passes ended: {why}"
+            )));
+        }
         let cb = (self.submit(source, destination, planes)).map_err(Ungathered::Declined)?;
-        let failed = match cb.wait_until_completed(OnFault::Return) {
-            Err(raise) => Some(format!("its wait: {raise}")),
+        let waited = cb.wait_until_completed(OnFault::Return);
+        let failed = match waited.map_err(|raise| format!("its wait: {raise}")) {
+            Err(why) => Some(Err(why)),
             Ok(()) if cb.status() != CommandBufferStatus::COMPLETED => {
                 let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-                Some(format!("the GPU's pass failed {error}"))
+                Some(Ok(format!("the GPU's pass failed {error}")))
             }
             Ok(()) => self.failed_by_test(),
         };
-        if let Some(why) = failed {
-            self.failed.extend(self.arguments.take());
-            return Err(Ungathered::Failed(why));
+        match failed {
+            None => {}
+            // Its wait returned: the GPU is done with the pass, and the next takes its arguments.
+            Some(Ok(why)) => return Err(Ungathered::Failed(why)),
+            Some(Err(why)) => {
+                return Err(match self.out_of_use.park(&mut self.arguments, &why) {
+                    Ok(()) => Ungathered::Running(why),
+                    Err(_) => Ungathered::Ended(why),
+                });
+            }
         }
         reims_vgpu_vulkan::answer::count_kind(GATHERED_CODE);
         Ok(())
     }
 
-    /// The failure of its wait the test asked for (`fail_next_wait`, in a test), if any.
-    fn failed_by_test(&mut self) -> Option<String> {
+    /// The failure the test asked for (`fail_next_wait`, `fail_next_pass`, in a test), if any:
+    /// `Err` a failed wait's, `Ok` a failed pass's, as [`Self::gather`] tells them.
+    fn failed_by_test(&mut self) -> Option<Result<String, String>> {
         #[cfg(test)]
         if self.fail_waits > 0 {
             self.fail_waits -= 1;
-            return Some("its wait: a wait the test failed".to_owned());
+            return Some(Err("its wait: a wait the test failed".to_owned()));
+        }
+        #[cfg(test)]
+        if self.fail_passes > 0 {
+            self.fail_passes -= 1;
+            return Some(Ok(
+                "the GPU's pass failed: a pass the test failed".to_owned()
+            ));
         }
         None
+    }
+
+    /// Whether it keeps the arguments of a pass whose wait failed out of use, and why it ended,
+    /// if it did (module doc).
+    #[cfg(test)]
+    pub(crate) fn out_of_use(&self) -> (bool, Option<&str>) {
+        (self.out_of_use.keeps(), self.out_of_use.ended())
     }
 
     /// Encodes the pass of `planes` from `source` into `destination` and commits it, answering
@@ -395,7 +442,8 @@ impl<P: Platform> Gatherer<P> {
             let bytes = plane.bytes();
             // SAFETY: the buffer's host bytes, two planes' arguments apart at least, hold each
             // plane's 40 at its multiple of 256; and no GPU work reads them: the gather before was
-            // waited for, or failed once submitted and took its arguments out of use.
+            // waited for or ended in an error, or its wait failed and it took its arguments out of
+            // use (a second such ended the gatherer, which then submits nothing).
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     bytes.as_ptr(),
@@ -457,15 +505,23 @@ impl<P: Platform> Gatherer<P> {
 pub(crate) enum Ungathered {
     /// Nothing was submitted: the caller copies the picture by the CPU.
     Declined(String),
-    /// The pass failed once submitted, and the GPU may run it still: the picture fails, and the
-    /// caller keeps the pass's source out of use.
+    /// The pass's wait returned, and it ended in an error: the GPU is done with it, the picture
+    /// fails, and the caller uses the pass's source again.
     Failed(String),
+    /// The pass's wait failed, and the GPU may run it still: the picture fails, the gatherer keeps
+    /// its arguments out of use, and the caller keeps the pass's source out of use.
+    Running(String),
+    /// As [`Self::Running`], at a second such pass: the picture fails, the gatherer ends, keeping
+    /// its arguments where they lie, and the caller's route ends, its source kept where it lies.
+    Ended(String),
 }
 
 impl std::fmt::Display for Ungathered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Declined(why) | Self::Failed(why) => f.write_str(why),
+            Self::Declined(why) | Self::Failed(why) | Self::Running(why) | Self::Ended(why) => {
+                f.write_str(why)
+            }
         }
     }
 }

@@ -282,17 +282,17 @@ fn a_command_of_the_pass_the_platform_refuses_gathers_nothing() {
     assert_eq!(platform.call_log().count("commit"), 1);
 }
 
-/// A pass whose wait fails once it was submitted (on the rt platform, a lost device), which the
-/// GPU may run still, reading its arguments, answers failed, apart from a refusal before
-/// anything was submitted, for its picture to fail with no copy of the CPU's; its arguments are
-/// kept out of use while the gatherer lives, and the next pass writes new ones and is waited for
-/// as any.
-#[test]
-fn a_pass_whose_wait_fails_keeps_its_arguments_out_of_use() {
-    use reims_vgpu_vulkan::core::testkit::{CompleteOn, Step};
-    const NEW_BUFFER: &str = "newBufferWithLength:options:";
+/// A rig of the gatherer's tests of a pass that fails once submitted: the stand-in device, a
+/// source, a destination, the planes of a picture between them, and a gatherer.
+#[allow(clippy::type_complexity)] // the rig's parts
+fn failing_rig() -> (
+    FakePlatform,
+    <FakePlatform as Platform>::Buffer,
+    <FakePlatform as Platform>::Buffer,
+    [GatherPlane; 2],
+    Gatherer<FakePlatform>,
+) {
     let platform = FakePlatform::new();
-    platform.world().set_auto_complete(Some(CompleteOn::Caller));
     let (source, destination) = (
         fake_buffer(&platform, 0x10000),
         fake_buffer(&platform, 0x3000),
@@ -300,25 +300,42 @@ fn a_pass_whose_wait_fails_keeps_its_arguments_out_of_use() {
     let good = [target(0, 64, 64, 48), target(0x1000, 128, 128, 48)];
     let planes = gathers(planar(256, 48), (64, 48), &good, 0x3000).expect("the planes");
     let pipeline = GatherPipeline::<FakePlatform>::new(&platform.device());
-    let mut gatherer = Gatherer::new(Arc::new(pipeline));
+    let gatherer = Gatherer::new(Arc::new(pipeline));
+    (platform, source, destination, planes, gatherer)
+}
+
+/// The stand-in device's answer to a wait on a lost device.
+fn lost_wait() -> reims_vgpu_vulkan::core::testkit::Step {
+    reims_vgpu_vulkan::core::testkit::Step::Raise {
+        name: "NSInternalInconsistencyException".to_owned(),
+        reason: "the device is lost".to_owned(),
+    }
+}
+
+const NEW_BUFFER: &str = "newBufferWithLength:options:";
+
+/// A pass whose wait fails once it was submitted (on the rt platform, a lost device), which the
+/// GPU may run still, reading its arguments, answers running, apart from a refusal before
+/// anything was submitted, for its picture to fail with no copy of the CPU's; its arguments are
+/// kept out of use while the gatherer lives, and the next pass writes new ones and is waited for
+/// as any.
+#[test]
+fn a_pass_whose_wait_fails_keeps_its_arguments_out_of_use() {
+    use reims_vgpu_vulkan::core::testkit::CompleteOn;
+    let (platform, source, destination, planes, mut gatherer) = failing_rig();
+    platform.world().set_auto_complete(Some(CompleteOn::Caller));
     let made = platform.call_log().count(NEW_BUFFER);
-    platform.script().push(
-        "waitUntilCompleted",
-        Step::Raise {
-            name: "NSInternalInconsistencyException".to_owned(),
-            reason: "the device is lost".to_owned(),
-        },
-    );
+    platform.script().push("waitUntilCompleted", lost_wait());
     let failed = gatherer.gather(&source, &destination, &planes);
     assert!(
-        matches!(&failed, Err(Ungathered::Failed(why)) if why.starts_with("its wait: ")),
+        matches!(&failed, Err(Ungathered::Running(why)) if why.starts_with("its wait: ")),
         "{failed:?}"
     );
     assert_eq!(platform.call_log().count("commit"), 1, "the pass submitted");
     assert!(gatherer.arguments.is_none(), "its arguments out of use");
     assert_eq!(
-        gatherer.failed.len(),
-        1,
+        gatherer.out_of_use(),
+        (true, None),
         "and kept while the gatherer lives"
     );
 
@@ -330,6 +347,93 @@ fn a_pass_whose_wait_fails_keeps_its_arguments_out_of_use() {
         "the first pass's arguments, then the next's"
     );
     assert_eq!(platform.call_log().count("waitUntilCompleted"), 2);
+}
+
+/// A second pass whose wait fails ends the gatherer (module doc): it answers ended, for its
+/// caller's route to end, keeps the one arguments buffer it kept out of use and the second where
+/// it lies, and submits no later pass, answering each declined, saying why, with no buffer made:
+/// passes whose waits keep failing hold two arguments buffers, however many come.
+#[test]
+fn a_second_pass_whose_wait_fails_ends_the_gatherer() {
+    use reims_vgpu_vulkan::core::testkit::CompleteOn;
+    let (platform, source, destination, planes, mut gatherer) = failing_rig();
+    platform.world().set_auto_complete(Some(CompleteOn::Caller));
+    let made = platform.call_log().count(NEW_BUFFER);
+    platform.script().push("waitUntilCompleted", lost_wait());
+    platform.script().push("waitUntilCompleted", lost_wait());
+    let first = gatherer.gather(&source, &destination, &planes);
+    assert!(matches!(&first, Err(Ungathered::Running(_))), "{first:?}");
+
+    let second = gatherer.gather(&source, &destination, &planes);
+    let Err(Ungathered::Ended(why)) = second else {
+        panic!("the second: {second:?}");
+    };
+    assert!(why.starts_with("its wait: "), "{why}");
+    assert!(
+        gatherer.arguments.is_some(),
+        "the second's arguments where they lie"
+    );
+    assert_eq!(gatherer.out_of_use(), (true, Some(why.as_str())));
+    assert_eq!(platform.call_log().count("commit"), 2);
+
+    for _ in 0..4 {
+        assert_eq!(
+            gatherer.gather(&source, &destination, &planes),
+            Err(Ungathered::Declined(format!(
+                "the GPU's passes ended: {why}"
+            )))
+        );
+    }
+    assert_eq!(platform.call_log().count("commit"), 2, "nothing submitted");
+    assert_eq!(
+        platform.call_log().count(NEW_BUFFER) - made,
+        2,
+        "two arguments buffers in all"
+    );
+    assert_eq!(gatherer.out_of_use(), (true, Some(why.as_str())));
+}
+
+/// A pass whose wait returns and which ended in an error (the GPU failed it and is done with
+/// it) answers failed, for its picture to fail with no copy of the CPU's, and keeps nothing out
+/// of use: the next pass writes the same arguments buffer. Passes that fail so in a row keep
+/// nothing and end nothing, and the next pass that completes writes its picture.
+#[test]
+fn a_pass_that_ends_in_an_error_takes_its_arguments_again() {
+    use crate::graphics::tests::completing;
+    let (platform, source, destination, planes, mut gatherer) = failing_rig();
+    let made = platform.call_log().count(NEW_BUFFER);
+    completing(
+        &platform,
+        |_| true,
+        || {
+            for n in 0..3 {
+                let failed = gatherer.gather(&source, &destination, &planes);
+                assert!(
+                    matches!(&failed, Err(Ungathered::Failed(why))
+                    if why.starts_with("the GPU's pass failed")),
+                    "pass {n}: {failed:?}"
+                );
+                assert!(gatherer.arguments.is_some(), "pass {n}: its arguments kept");
+                assert_eq!(gatherer.out_of_use(), (false, None), "pass {n}");
+            }
+        },
+    );
+    assert_eq!(platform.call_log().count("commit"), 3, "each submitted");
+    assert_eq!(platform.call_log().count("waitUntilCompleted"), 3);
+    assert_eq!(
+        completing(
+            &platform,
+            |_| false,
+            || gatherer.gather(&source, &destination, &planes)
+        ),
+        Ok(())
+    );
+    assert_eq!(platform.call_log().count("commit"), 4);
+    assert_eq!(
+        platform.call_log().count(NEW_BUFFER) - made,
+        1,
+        "one arguments buffer, written for each pass"
+    );
 }
 
 /// A new scratch's zero fill whose fill or end the platform refuses, recording nothing, commits

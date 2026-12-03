@@ -53,8 +53,8 @@ use zerocopy::IntoBytes;
 
 use super::super::decode::{Decoded, GraphicsVideoSession, VideoDecode, VideoEncode, op_fault};
 use super::{
-    BackendError, FAILURES_LOGGED, OutputPlane, SourcePlane, Stage, Staged, TEARDOWN_WAIT,
-    output_plane_of, plane_end,
+    BackendError, FAILURES_LOGGED, OutOfUse, OutputPlane, SourcePlane, Stage, Staged,
+    TEARDOWN_WAIT, output_plane_of, plane_end,
 };
 
 /// One frame a backend's encoder takes ([`HostEncoder::encode`]).
@@ -445,7 +445,7 @@ impl<P: Platform> HostEncodeSession<P> {
             device: device.clone_ref(),
             queue: None,
             buffer: None,
-            failed: Vec::new(),
+            out_of_use: OutOfUse::new(),
             unmade: false,
         };
         let thread = {

@@ -7507,6 +7507,56 @@ pub(crate) fn eventually(mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
+/// Runs `run` while a thread of the test's completes each command buffer committed on `p`
+/// meanwhile, in commit order, as a GPU done with its work: the `n`th it completes (from 0) with
+/// status Error and Metal's internal error (`MTLCommandBufferErrorInternal`, 1) where `errs(n)`,
+/// else Completed, its wait returning either way. `p`'s world completes no buffer at its commit
+/// (no auto-complete). The thread stops once `run` returns or panics. The video arms' tests of a
+/// pass or copy that ended in an error use it.
+pub(crate) fn completing<T>(
+    p: &FakePlatform,
+    errs: impl Fn(usize) -> bool + Sync,
+    run: impl FnOnce() -> T,
+) -> T {
+    use reims_vgpu_vulkan::core::platform::types::NsErrorText;
+    /// Stops the thread as `run` ends, a panic of its included: the scope joins the thread
+    /// before it hands the panic on.
+    struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let world = Arc::clone(p.world());
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut n = 0;
+            while !done.load(Ordering::SeqCst) {
+                for id in world.committed() {
+                    let (status, error) = match errs(n) {
+                        true => {
+                            let error = NsErrorText {
+                                domain: "MTLCommandBufferErrorDomain".to_owned(),
+                                code: 1,
+                                description: "Internal Error".to_owned(),
+                            };
+                            (CommandBufferStatus::ERROR, Some(error))
+                        }
+                        false => (CommandBufferStatus::COMPLETED, None),
+                    };
+                    if world.complete(id, status, error, CompleteOn::Caller) {
+                        n += 1;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let _stop = Stop(&done);
+        run()
+    })
+}
+
 unsafe extern "C" {
     /// The C library's `exit`, which runs the exit handlers ([`host_exit`]).
     #[link_name = "exit"]
