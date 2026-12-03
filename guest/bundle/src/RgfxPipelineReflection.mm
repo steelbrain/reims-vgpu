@@ -1301,6 +1301,12 @@ bool specialise(RgfxAirNode &n, const RgfxAirSpecialisation *spec, const RgfxAir
 		n.count = static_cast<uint32_t>(v);
 		n.countIsGlobal = false;
 	}
+	// Used or not (isUsed and isActive) as the reader follows the specialised code. A known
+	// difference, closed and not emulated: where the values give no value of a constant the
+	// function requires, which is undefined in Metal, Metal can answer an argument unused that the
+	// reader answers used (measured: tests/predicated_arguments.metal's v_pred made with kB alone,
+	// its positions, on the AMD Radeon Pro 5300M under macOS 26.7.1); no guest-visible failure
+	// traces to it (RgfxPipelineReflection.h).
 	if (spec != nullptr && spec->bodyRead && n.hasPosition && n.position < spec->used.size() && !spec->used[n.position])
 		n.unused = true;
 	return true;
