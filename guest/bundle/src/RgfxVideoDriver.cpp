@@ -2049,8 +2049,11 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 			return kBadArgument;
 		for (uint32_t i = 0; i < l->count; i++) {
 			ContextParam &param = l->params[i];
-			// A parameter the driver does not know is left as it came, success, as AMD's driver
-			// answers it.
+			// A parameter the driver does not know is left as it came, and the list is answered
+			// success. What AMD's driver answers for one has not been measured, and no guest was
+			// seen asking: 63 H.264 encode sessions and the decodes of their streams asked no
+			// GetContextParameter at all (measured on a macOS 26.7.2 guest, RTX 3090 host,
+			// 2026-12-03).
 			if (param.id != kParamTileInfo)
 				continue;
 			const uint32_t codec = param.sub_id == kCodecH264   ? RGFX_VIDEO_CODEC_H264

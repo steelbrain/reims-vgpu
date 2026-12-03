@@ -1348,7 +1348,7 @@ struct ContextParamList {
 
 // Each decoder's tile parameter (0xb) is answered whole, from the host decoder's caps and the
 // device's plane alignment, with no alignment or size 0 (H.264's canvas row alone is 0); a
-// parameter the driver does not know is left as it came, as AMD's driver leaves it.
+// parameter the driver does not know is left as it came, and the list is answered success.
 void checkTileInfo()
 {
 	for (uint64_t codec : {kCodecH264, kCodecHevc}) {
