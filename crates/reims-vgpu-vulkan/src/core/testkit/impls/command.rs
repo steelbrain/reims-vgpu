@@ -380,8 +380,8 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
             "computeCommandEncoderWithDescriptor:",
             vec![Arg::val(desc)],
             |w| {
-                let model = Model::ComputeEncoder(EncoderModel::made_by(made_by));
-                Some(w.new_obj::<kind::ComputeEncoder>(model))
+                let model = EncoderModel::for_pass(made_by, desc)?;
+                Some(w.new_obj::<kind::ComputeEncoder>(Model::ComputeEncoder(model)))
             },
         )
     }

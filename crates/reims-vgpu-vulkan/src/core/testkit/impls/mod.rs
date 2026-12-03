@@ -1131,4 +1131,314 @@ mod tests {
             .count("drawPrimitives:vertexStart:vertexCount:");
         assert_eq!(sent, 3, "every draw sent");
     }
+
+    /// A compute command past what the Vulkan platform takes is refused, recording nothing: a
+    /// size past 32 bits, a nil indirect buffer, what rt has not built, an execution of an
+    /// indirect command buffer, a list of another length than its range or past the slots (whose
+    /// entries before them bind), a bind past the slots, an imageblock off its rule, a usage past
+    /// sample, and a nil resource in a concurrent encoder; a compute pass of a dispatch type no
+    /// `MTLDispatchType` is makes no encoder ([`encoders`]).
+    #[test]
+    fn a_compute_command_past_what_the_platform_takes_is_refused() {
+        use crate::core::platform::Encoded;
+        const RECORDED: Encoded = Encoded::RECORDED;
+        const REFUSED: Encoded = Encoded::REFUSED;
+        use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
+        use crate::core::platform::types::NsRange;
+        use crate::core::platform::values::ComputePassDesc;
+        let p = FakePlatform::new();
+        let d = p.device();
+        let q = d.new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let e = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
+        let state = p.world().new_obj::<kind::ComputePipeline>(Model::None);
+        let icb = p.world().new_obj::<kind::Icb>(Model::None);
+        let buffer = d
+            .new_buffer_of_length(OnFault::Die, 64, 0)
+            .unwrap()
+            .unwrap();
+        let send = |cmd| e.encode(OnFault::Die, cmd).unwrap();
+        let one = MtlSize::new(1, 1, 1);
+        let wide = MtlSize::new(1 << 32, 1, 1);
+        let set = ComputeCmd::SetComputePipelineState {
+            state: Some(&state),
+        };
+        assert_eq!(send(set), RECORDED);
+        let dispatch = |threadgroups_per_grid| ComputeCmd::DispatchThreadgroups {
+            threadgroups_per_grid,
+            threads_per_threadgroup: one,
+        };
+        assert_eq!(send(dispatch(one)), RECORDED);
+        assert_eq!(send(dispatch(wide)), REFUSED, "a grid past 32 bits");
+        let indirect = ComputeCmd::DispatchThreadgroupsIndirect {
+            indirect_buffer: None,
+            indirect_buffer_offset: 0,
+            threads_per_threadgroup: one,
+        };
+        assert_eq!(send(indirect), REFUSED, "a nil indirect buffer");
+        let unbuilt = [
+            ComputeCmd::DispatchThreadsIndirect {
+                indirect_buffer: Some(&buffer),
+                indirect_buffer_offset: 0,
+            },
+            ComputeCmd::EncodeStartElse,
+            ComputeCmd::SetStageInRegionIndirect {
+                indirect_buffer: &buffer,
+                indirect_buffer_offset: 0,
+            },
+            ComputeCmd::ExecuteCommandsInBuffer {
+                indirect_command_buffer: &icb,
+                execution_range: NsRange::new(0, 1),
+            },
+        ];
+        for cmd in unbuilt {
+            assert_eq!(send(cmd), REFUSED, "rt builds none");
+        }
+        let buffers = [Some(&buffer), Some(&buffer)];
+        let bind = |range, offsets| ComputeCmd::SetBuffers {
+            buffers: &buffers,
+            offsets,
+            range,
+        };
+        let offset = |index| ComputeCmd::SetBufferOffset { offset: 4, index };
+        assert_eq!(
+            send(bind(NsRange::new(0, 2), &[0])),
+            REFUSED,
+            "another length"
+        );
+        assert_eq!(send(offset(0)), REFUSED, "nothing bound");
+        assert_eq!(
+            send(bind(NsRange::new(30, 2), &[0, 0])),
+            REFUSED,
+            "past 31 slots"
+        );
+        assert_eq!(
+            send(offset(30)),
+            RECORDED,
+            "the entry before the slots bound"
+        );
+        assert_eq!(send(offset(31)), REFUSED);
+        let texture = |index| ComputeCmd::SetTexture {
+            texture: None,
+            index,
+        };
+        assert_eq!(send(texture(127)), RECORDED);
+        assert_eq!(send(texture(128)), REFUSED, "past 128 slots");
+        let samplers = |location| ComputeCmd::SetSamplerStates {
+            samplers: &[None],
+            range: NsRange::new(location, 1),
+        };
+        assert_eq!(send(samplers(15)), RECORDED);
+        assert_eq!(send(samplers(16)), REFUSED, "past 16 slots");
+        let block = |width, height| ComputeCmd::SetImageblockWidth { width, height };
+        assert_eq!(send(block(32, 32)), RECORDED);
+        assert_eq!(send(block(3, 4)), REFUSED, "a side not a power of two");
+        assert_eq!(send(block(64, 32)), REFUSED, "past 1024 cells");
+        let memory = |length, index| ComputeCmd::SetThreadgroupMemoryLength { length, index };
+        assert_eq!(send(memory(16, 30)), RECORDED);
+        assert_eq!(send(memory(1 << 32, 0)), REFUSED, "a length past 32 bits");
+        assert_eq!(send(memory(16, 31)), REFUSED, "past 31 slots");
+        let uses = |usage| ComputeCmd::UseResources {
+            resources: &[None],
+            usage,
+        };
+        assert_eq!(send(uses(8)), REFUSED, "a usage past sample");
+        assert_eq!(send(uses(1)), RECORDED, "a serial encoder skips nil");
+        assert_eq!(send(ComputeCmd::EndEncoding), RECORDED);
+        let pass = |dispatch_type| ComputePassDesc { dispatch_type };
+        let concurrent = cb
+            .compute_encoder_for_pass(&pass(Some(1)))
+            .unwrap()
+            .unwrap();
+        let nil = ComputeCmd::UseResources {
+            resources: &[None],
+            usage: 1,
+        };
+        assert_eq!(
+            concurrent.encode(OnFault::Die, nil),
+            Ok(REFUSED),
+            "concurrent"
+        );
+        let end = concurrent.encode(OnFault::Die, ComputeCmd::EndEncoding);
+        assert_eq!(end, Ok(RECORDED));
+        assert!(
+            cb.compute_encoder_for_pass(&pass(Some(2)))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// A render command past what the Vulkan platform takes is refused, recording nothing: a count
+    /// or a base past 32 bits, a value no Metal enumeration has, a usage past sample, what rt has
+    /// not built or keeps none of away from Metal's default, a viewport rt takes no form of, and a
+    /// list or a bind past the slots ([`encoders`]).
+    #[test]
+    fn a_render_command_past_what_the_platform_takes_is_refused() {
+        use crate::core::platform::Encoded;
+        const RECORDED: Encoded = Encoded::RECORDED;
+        const REFUSED: Encoded = Encoded::REFUSED;
+        use crate::core::platform::render::{RenderCmd, RenderEncoder};
+        use crate::core::platform::types::{MtlScissorRect, MtlViewport, NsRange};
+        let p = FakePlatform::new();
+        let d = p.device();
+        let q = d.new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let pass = p.new_render_pass_descriptor();
+        let e = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
+        let state = p.world().new_obj::<kind::RenderPipeline>(Model::None);
+        let icb = p.world().new_obj::<kind::Icb>(Model::None);
+        let texture = p.world().new_obj::<kind::Texture>(Model::None);
+        let buffer = d
+            .new_buffer_of_length(OnFault::Die, 64, 0)
+            .unwrap()
+            .unwrap();
+        let send = |cmd| e.encode(OnFault::Die, cmd).unwrap();
+        let set = RenderCmd::SetRenderPipelineState {
+            pipeline_state: Some(&state),
+        };
+        assert_eq!(send(set), RECORDED);
+        let draw = |primitive_type, vertex_count| RenderCmd::DrawPrimitives {
+            primitive_type,
+            vertex_start: 0,
+            vertex_count,
+        };
+        assert_eq!(send(draw(4, 3)), RECORDED);
+        assert_eq!(send(draw(5, 3)), REFUSED, "no primitive type 5");
+        assert_eq!(send(draw(3, 1 << 32)), REFUSED, "a count past 32 bits");
+        let indexed = |index_type, base_vertex| RenderCmd::DrawIndexedPrimitivesBase {
+            primitive_type: 3,
+            index_count: 3,
+            index_type,
+            index_buffer: &buffer,
+            index_buffer_offset: 0,
+            instance_count: 1,
+            base_vertex,
+            base_instance: 0,
+        };
+        assert_eq!(send(indexed(1, -1)), RECORDED);
+        assert_eq!(send(indexed(2, 0)), REFUSED, "no index type 2");
+        let past = i64::from(i32::MAX) + 1;
+        assert_eq!(
+            send(indexed(0, past)),
+            REFUSED,
+            "a base vertex past 32 bits"
+        );
+        let execute = RenderCmd::ExecuteCommandsInBuffer {
+            indirect_command_buffer: &icb,
+            execution_range: NsRange::new(u64::MAX, 1),
+        };
+        assert_eq!(send(execute), REFUSED, "a range past 32 bits");
+        let values = [
+            RenderCmd::SetCullMode { cull_mode: 99 },
+            RenderCmd::SetFrontFacingWinding {
+                front_facing_winding: 99,
+            },
+            RenderCmd::SetTriangleFillMode { fill_mode: 99 },
+            RenderCmd::SetDepthClipModeSpi { mode: 99 },
+            RenderCmd::SetDepthStoreAction { store_action: 6 },
+            RenderCmd::SetVisibilityResultMode { mode: 3, offset: 0 },
+            RenderCmd::UseResources {
+                resources: &[None],
+                usage: 8,
+            },
+        ];
+        for cmd in values {
+            assert_eq!(send(cmd), REFUSED, "no Metal value");
+        }
+        let unbuilt = [
+            RenderCmd::DrawMeshThreads {
+                threads_per_grid: MtlSize::new(1, 1, 1),
+                threads_per_object_threadgroup: MtlSize::new(1, 1, 1),
+                threads_per_mesh_threadgroup: MtlSize::new(1, 1, 1),
+            },
+            RenderCmd::SetPointSize { point_size: 2.0 },
+            RenderCmd::SetDepthCleared,
+            RenderCmd::SetColorResolveTexture {
+                texture: Some(&texture),
+                slice: 0,
+                depth_plane: 0,
+                level: 0,
+                y_invert: false,
+                index: 0,
+            },
+            RenderCmd::SetLineWidth { line_width: 2.0 },
+            RenderCmd::SetTessellationFactorScale { scale: 2.0 },
+            RenderCmd::SetPrimitiveRestartEnabled {
+                enabled: false,
+                index: 0,
+            },
+            RenderCmd::SetViewportTransformEnabled { enabled: false },
+            RenderCmd::SetScissorRects { scissor_rects: &[] },
+            RenderCmd::SetViewports {
+                viewports: &[MtlViewport::default(); 17],
+            },
+        ];
+        for cmd in unbuilt {
+            assert_eq!(send(cmd), REFUSED, "rt keeps none");
+        }
+        let defaults = [
+            RenderCmd::SetColorResolveTexture {
+                texture: None,
+                slice: 0,
+                depth_plane: 0,
+                level: 0,
+                y_invert: false,
+                index: 0,
+            },
+            RenderCmd::SetLineWidth { line_width: 1.0 },
+            RenderCmd::SetTessellationFactorScale { scale: 1.0 },
+            RenderCmd::SetPrimitiveRestartEnabled {
+                enabled: true,
+                index: 0,
+            },
+            RenderCmd::SetScissorRects {
+                scissor_rects: &[MtlScissorRect::default(); 16],
+            },
+        ];
+        for cmd in defaults {
+            assert_eq!(send(cmd), RECORDED, "Metal's default");
+        }
+        let viewport = |origin_x, height| RenderCmd::SetViewport {
+            viewport: MtlViewport {
+                origin_x,
+                height,
+                ..MtlViewport::default()
+            },
+        };
+        assert_eq!(
+            send(viewport(f64::NAN, 1.0)),
+            RECORDED,
+            "a NaN x origin reads as 0"
+        );
+        assert_eq!(send(viewport(0.0, f64::NAN)), REFUSED, "a NaN height");
+        assert_eq!(
+            send(viewport(0.0, f64::INFINITY)),
+            REFUSED,
+            "an infinite height"
+        );
+        let vertex = |index| RenderCmd::SetVertexBuffer {
+            buffer: Some(&buffer),
+            offset: 0,
+            index,
+        };
+        assert_eq!(send(vertex(30)), RECORDED);
+        assert_eq!(send(vertex(31)), REFUSED, "past 31 slots");
+        let fragment_texture = |index| RenderCmd::SetFragmentTexture {
+            texture: None,
+            index,
+        };
+        assert_eq!(send(fragment_texture(128)), REFUSED, "past 128 slots");
+        let samplers = RenderCmd::SetFragmentSamplerStates {
+            samplers: &[None],
+            range: NsRange::new(16, 1),
+        };
+        assert_eq!(send(samplers), REFUSED, "past 16 slots");
+        let buffers = RenderCmd::SetVertexBuffers {
+            buffers: &[None],
+            offsets: &[],
+            range: NsRange::new(0, 1),
+        };
+        assert_eq!(send(buffers), REFUSED, "another length");
+        assert_eq!(send(RenderCmd::EndEncoding), RECORDED);
+    }
 }
