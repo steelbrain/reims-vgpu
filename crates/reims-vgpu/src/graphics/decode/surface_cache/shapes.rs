@@ -56,7 +56,11 @@
 //! fill and the plain one does not, on the transfer queue as a fill is, which every later use
 //! waits for on the GPU ([`PROMOTION_BYTES`]): a copy between textures of one pixel format, into
 //! a view of the storage image in the plain image's format where the two differ
-//! (`super::promotion_target`), as metal2vulkan-runtime refuses a copy between two formats
+//! (`super::promotion_target`), never a copy between two formats. Metal's texture copy takes one
+//! format on both sides (its header: "The source and destination pixel format must be
+//! identical"), and a copy between two formats of one texel's size is undefined across Macs: a UHD
+//! 630 completes it and leaves the destination unwritten, an M3's validation stops it, a 5300M
+//! copies the bytes (macOS 26.7.1 and 27.0.1, measured), and metal2vulkan-runtime refuses it
 //! (`Refusal::TextureCopyMismatch`). A storage image is of the Unknown usage, which Metal views in
 //! any colour format of its texel's size, or moved in place with `PixelFormatView` where the plain
 //! shape it would promote is in another format ([`ShapeTable::view_formats`]), so the view is made

@@ -8916,8 +8916,9 @@ fn let_go_of_shapes<T: Send + 'static>(block: u64, gone: Vec<T>) {
 
 /// Where a promotion's copy of a plain image of `from_format` into a storage image of
 /// `onto_format` and usage `onto_usage` writes ([`SurfaceCaches::copy_promoted`]): Metal's copy is
-/// between textures of one pixel format (metal2vulkan-runtime refuses any other copy,
-/// `Refusal::TextureCopyMismatch`), so into the storage image itself where the two formats are
+/// between textures of one pixel format, and one between two formats is undefined across Macs (a
+/// UHD 630 leaves its destination unwritten; [`shapes`]' "Promotion"), so into the storage image
+/// itself where the two formats are
 /// one, else into a view of it in the plain image's format, which Metal makes of an image of the
 /// Unknown usage or with `PixelFormatView` in another colour format of its texel's size, and of
 /// any in its sRGB sibling (`super::surface_shapes`'s `takes_view`). A plain image, of
