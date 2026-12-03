@@ -1572,6 +1572,146 @@ mod tests {
         assert_eq!(counts.order_copies, 4, "none past the promotion");
     }
 
+    /// A copy between two textures: `newTextureViewWithPixelFormat:` of an image, the view a
+    /// promotion's copy writes through where the two images' formats differ.
+    const PROMOTION_VIEW: &str = "newTextureViewWithPixelFormat:";
+
+    /// The (image, pixel format) of each view a promotion made of a storage image in `calls`.
+    fn promotion_views(calls: &[Call]) -> Vec<(u64, u64)> {
+        (calls.iter())
+            .filter(|c| c.sel == PROMOTION_VIEW)
+            .map(|c| (c.obj.0, c.args[0].as_u64().unwrap_or(0)))
+            .collect()
+    }
+
+    /// A plain shape in one colour format promoted into a storage shape in another of its
+    /// texel's size, as boot m3-max-85063's `R8Unorm` plain shape into an `R8Uint` storage one,
+    /// takes the plain image's bytes, a write among them, by one copy within one pixel format:
+    /// into a view of the storage image in the plain image's format, as Metal's copy between two
+    /// textures is of one format (metal2vulkan-runtime refuses any other). Nothing is refused, the
+    /// plain texture is a view of the storage image, and a write through either texture after
+    /// copies nothing between shapes: no order copies. One pair a texel size, and an sRGB sibling
+    #[test]
+    fn a_promotion_between_two_formats_copies_within_one_through_a_view() {
+        // (plain format, storage format, bytes a texel): R8Unorm and R8Uint, RG8Unorm and
+        // R16Uint, BGRA8Unorm and R32Uint, BGRA8Unorm_sRGB and BGRA8Unorm, RGBA16Float and
+        // RG32Uint, RGBA32Float and RGBA32Uint.
+        let pairs = [
+            (10, 13, 1),
+            (30, 23, 2),
+            (80, 53, 4),
+            (81, 80, 4),
+            (115, 103, 8),
+            (125, 123, 16),
+        ];
+        for (plain_format, storage_format, bytes) in pairs {
+            let (mut r, _) = shaped_made();
+            let info = PixelFormatInfo {
+                block_bytes: bytes,
+                block_width: 1,
+                block_height: 1,
+                block_depth: 1,
+                ..PixelFormatInfo::default()
+            };
+            (r.p.script()).always("MTLPixelFormatGetInfoForDevice()", Step::value(info));
+            r.dec.surface_caches.set_no_straight_downloads();
+            let plain = texture_as_image(&mut r, 21, plain_format, (32, 8), 0x5);
+            let named = handle(&r, 21);
+            use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+            r.p.world().complete_all(CompleteOn::Caller);
+            write(&mut r, 0x101, 21, (32, 8));
+            let storage = texture_as_image(&mut r, 25, storage_format, (32, 8), 0x2);
+            assert_ne!(storage, plain);
+            r.p.world().complete_all(CompleteOn::Caller);
+
+            let mark = r.p.call_log().mark();
+            write(&mut r, 0x102, 21, (32, 8));
+            write(&mut r, 0x103, 25, (32, 8));
+            let calls = r.p.call_log().since(mark);
+            let pair = (plain_format, storage_format);
+            assert_eq!(
+                retargets(&calls),
+                [(named.0, storage, 0x40 + 21)],
+                "{pair:?}"
+            );
+            assert_eq!(
+                promotion_views(&calls),
+                [(storage, plain_format)],
+                "{pair:?}: a view of the storage image in the plain image's format"
+            );
+            let copies = texture_copies(&calls);
+            assert_eq!(copies.len(), 1, "{pair:?}: {copies:?}");
+            assert_eq!(copies[0].0, plain, "{pair:?}");
+            assert_ne!(
+                copies[0].1, storage,
+                "{pair:?}: no copy between two formats"
+            );
+            let (out, into) = overlaps(&calls, &[plain, storage]);
+            assert!(
+                out.is_empty() && into.is_empty(),
+                "{pair:?}: {out:?} {into:?}"
+            );
+            let counts = r.dec.caches().counts().shapes;
+            let promoted = (counts.promotions, counts.promotions_refused);
+            assert_eq!(promoted, (1, 0), "{pair:?}");
+            assert_eq!(
+                (counts.order_copies, counts.overlap_copies),
+                (0, 0),
+                "{pair:?}"
+            );
+            assert_eq!(counts.promotion_bytes, 32 * 8 * bytes, "{pair:?}");
+            r.p.world().complete_all(CompleteOn::Caller);
+        }
+    }
+
+    /// Every pair of formats a promotion meets, a plain shape's and a storage shape's of one
+    /// texel's size (the shapes table keys shapes by the texel's bytes, and holds colour formats
+    /// alone: `shapes::texel_bytes`), has a copy within one format: into the storage image where
+    /// the two are one, else into a view of it in the plain image's format, whether the storage
+    /// image is of the Unknown usage, as one made is, or moved in place with the usage its move
+    /// takes for its own textures and the plain shape's ([`move_usage`] of the formats
+    /// `shapes::ShapeTable::view_formats` gives). No pair copies between two formats
+    #[test]
+    fn every_promotion_pair_copies_within_one_format() {
+        use super::super::surface_cache::{PromotionTarget, promotion_target};
+        let formats: Vec<u64> = (0..=700).filter(|&f| views_with_usage(f, f)).collect();
+        let mut pairs = 0;
+        for &storage in &formats {
+            for &plain in &formats {
+                // Formats Metal views as one another with `PixelFormatView`: colour formats of
+                // one texel's size, the pairs a promotion meets.
+                if !views_with_usage(storage, plain) {
+                    continue;
+                }
+                pairs += 1;
+                let want = match storage == plain {
+                    true => PromotionTarget::Image,
+                    false => PromotionTarget::View(plain),
+                };
+                assert_eq!(
+                    promotion_target(plain, storage, 0),
+                    want,
+                    "{plain} into {storage}"
+                );
+                for usage in [0x1, 0x2, 0x3, 0x5, 0x7] {
+                    let moved = move_usage(storage, usage, &[storage, plain]);
+                    let moved = moved.unwrap_or_else(|| panic!("{plain} into {storage}: a move"));
+                    let got = promotion_target(plain, storage, moved);
+                    assert_eq!(got, want, "{plain} into {storage}, moved of {moved:#x}");
+                }
+            }
+        }
+        assert!(pairs > 100, "the colour formats' pairs: {pairs}");
+        // A storage image moved in place for its own textures alone, with no `PixelFormatView`,
+        // is viewed in no other format: the pair its move now takes the plain shape's formats for.
+        assert_eq!(promotion_target(10, 13, 0x3), PromotionTarget::None);
+        assert_eq!(
+            promotion_target(81, 80, 0x3),
+            PromotionTarget::View(81),
+            "sRGB sibling"
+        );
+    }
+
     /// A promotion whose retarget the platform refuses leaves both shapes, counted: rule 1 keeps
     /// them current, a write through the plain shape reaching the storage shape at the end of
     /// its encoder, counted as a copy between the kinds

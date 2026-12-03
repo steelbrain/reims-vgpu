@@ -5779,6 +5779,7 @@ impl<P: Platform> SurfaceCaches<P> {
             return false;
         };
         let (from, onto) = (from.clone_ref(), onto.clone_ref());
+        let formats = (from.pixel_format(), onto.pixel_format());
         let copied = !copy
             || matches!(
                 self.copy_promoted(device, block, (&from, &onto), key),
@@ -5791,10 +5792,12 @@ impl<P: Platform> SurfaceCaches<P> {
                 log::info!(
                     target: "reims_vgpu::graphics", kind:% = shapes::PROMOTIONS_REFUSED;
                     "the IOSurface block at {block:#x}: the platform refused a plain shape's \
-                     promotion over plane {} ({}); rule 1 keeps both shapes current ({}; the \
-                     rest are counted)",
+                     promotion over plane {} ({}, format {} into format {}); rule 1 keeps both \
+                     shapes current ({}; the rest are counted)",
                     key.plane,
                     if copied { "the views' retarget" } else { "the copy of its image" },
+                    formats.0,
+                    formats.1,
                     shapes::PROMOTIONS_REFUSED
                 );
             }
@@ -5824,8 +5827,10 @@ impl<P: Platform> SurfaceCaches<P> {
     /// Copies `from`, a plain shape's image of the block at `block`'s cache, into `onto`, the
     /// storage shape's of its extent `key`, at its promotion ([`Self::promote`]): on the
     /// transfer queue as a fill of the shapes is ([`Self::fill_shapes`]), after the cache's
-    /// users, its value the cache's last fill, which every later use waits for on the GPU.
-    /// Whether it was recorded.
+    /// users, its value the cache's last fill, which every later use waits for on the GPU. The
+    /// copy is between two textures of one pixel format ([`promotion_target`]): where the two
+    /// images' formats differ, into a view of the storage image in the plain image's format, kept
+    /// until the copy has run. Whether it was recorded: not where the platform makes no such view.
     fn copy_promoted(
         &mut self,
         device: &P::Device,
@@ -5834,6 +5839,15 @@ impl<P: Platform> SurfaceCaches<P> {
         key: &ShapeKey,
     ) -> RaiseResult<bool> {
         use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
+        let view = match promotion_target(from.pixel_format(), onto.pixel_format(), onto.usage()) {
+            PromotionTarget::Image => None,
+            PromotionTarget::View(format) => match onto.new_texture_view(format)? {
+                Some(view) => Some(view),
+                None => return Ok(false),
+            },
+            PromotionTarget::None => return Ok(false),
+        };
+        let target = view.as_ref().unwrap_or(onto);
         if !self.make_transfer(device)? {
             return Ok(false);
         }
@@ -5856,7 +5870,7 @@ impl<P: Platform> SurfaceCaches<P> {
                 source_level: 0,
                 source_origin: MtlOrigin::default(),
                 source_size: MtlSize::new(key.width, key.height, 1),
-                destination_texture: onto,
+                destination_texture: target,
                 destination_slice: 0,
                 destination_level: 0,
                 destination_origin: MtlOrigin::default(),
@@ -5872,7 +5886,11 @@ impl<P: Platform> SurfaceCaches<P> {
         let fills = Arc::clone(&transfer.fills);
         cb.add_completion_seen_handler(
             ON,
-            Box::new(move |_: CompletedInfo| fills.finished(value)),
+            Box::new(move |_: CompletedInfo| {
+                // The view the copy wrote through goes once the copy has run.
+                drop(view);
+                fills.finished(value);
+            }),
         )?;
         self.owed_commits.push(cb);
         cache.filled_at = value;
@@ -6120,9 +6138,9 @@ impl<P: Platform> SurfaceCaches<P> {
         // as a texture of a usage the image lacks does, and a later begin makes that image; else
         // the move is declined as the check before the make declines it ([`Self::move_usage`]).
         let format = image.pixel_format();
-        let formats = cache.shapes.formats(moving.id);
+        let formats = cache.shapes.view_formats(moving.id);
         if !(formats.iter()).all(|&f| super::surface_shapes::takes_view(format, usage, f)) {
-            let raced = super::surface_shapes::move_usage(format, moving.usage, formats).is_some();
+            let raced = super::surface_shapes::move_usage(format, moving.usage, &formats).is_some();
             return Err((image, if raced { "raced" } else { "retarget" }));
         }
         let onto = image.clone_ref();
@@ -6148,14 +6166,15 @@ impl<P: Platform> SurfaceCaches<P> {
     /// over the shape, as the move makes each a view of it ([`shapes`]' "In place",
     /// `super::surface_shapes`'s `move_usage`): `desc`'s usage, the textures' together, with
     /// `PixelFormatView` where one is in another colour format of the texel's size, of the
-    /// formats kept with the usages ([`shapes::ShapeTable::formats`]); `desc`'s usage where the
-    /// cache holds no such shape; `None` where Metal views no image of that format so.
+    /// formats kept with the usages and those of the plain shape a storage shape would promote
+    /// ([`shapes::ShapeTable::view_formats`]); `desc`'s usage where the cache holds no such shape;
+    /// `None` where Metal views no image of that format so.
     fn move_usage(&self, block: u64, id: u64, desc: &TextureDesc) -> Option<u64> {
         let Some(cache) = self.by_block.get(&block) else {
             return Some(desc.usage);
         };
-        let formats = cache.shapes.formats(id);
-        super::surface_shapes::move_usage(desc.pixel_format, desc.usage, formats)
+        let formats = cache.shapes.view_formats(id);
+        super::surface_shapes::move_usage(desc.pixel_format, desc.usage, &formats)
     }
 
     /// A move in place of the shape `moving` names of the block at `block`'s cache found the cache
@@ -8892,6 +8911,44 @@ fn let_go_of_shapes<T: Send + 'static>(block: u64, gone: Vec<T>) {
             "the IOSurface block at {block:#x}'s shapes past their bound were let go of, and a \
              release was refused: {refusal}"
         );
+    }
+}
+
+/// Where a promotion's copy of a plain image of `from_format` into a storage image of
+/// `onto_format` and usage `onto_usage` writes ([`SurfaceCaches::copy_promoted`]): Metal's copy is
+/// between textures of one pixel format (metal2vulkan-runtime refuses any other copy,
+/// `Refusal::TextureCopyMismatch`), so into the storage image itself where the two formats are
+/// one, else into a view of it in the plain image's format, which Metal makes of an image of the
+/// Unknown usage or with `PixelFormatView` in another colour format of its texel's size, and of
+/// any in its sRGB sibling (`super::surface_shapes`'s `takes_view`). A plain image, of
+/// `ShaderRead | RenderTarget` alone, is viewed in no format of the storage image's but its sRGB
+/// sibling, which the storage image's view already takes, so the view is always the storage
+/// image's. `None` where Metal makes no such view: a storage image moved in place with neither,
+/// which its move gives `PixelFormatView` where the plain shape it would promote is in another
+/// format ([`shapes::ShapeTable::view_formats`]), so that no promotion the shapes table makes
+/// meets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PromotionTarget {
+    /// The storage image: the two formats are one.
+    Image,
+    /// A view of the storage image in this format, the plain image's.
+    View(u64),
+    /// No view Metal makes.
+    None,
+}
+
+/// [`PromotionTarget`]'s choice.
+pub(crate) fn promotion_target(
+    from_format: u64,
+    onto_format: u64,
+    onto_usage: u64,
+) -> PromotionTarget {
+    if from_format == onto_format {
+        PromotionTarget::Image
+    } else if super::surface_shapes::takes_view(onto_format, onto_usage, from_format) {
+        PromotionTarget::View(from_format)
+    } else {
+        PromotionTarget::None
     }
 }
 

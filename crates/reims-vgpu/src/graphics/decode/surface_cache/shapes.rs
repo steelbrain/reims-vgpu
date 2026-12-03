@@ -54,7 +54,13 @@
 //! texture through its index as it runs.
 //! The promotion copies the plain image into the storage image where the storage shape owes its
 //! fill and the plain one does not, on the transfer queue as a fill is, which every later use
-//! waits for on the GPU ([`PROMOTION_BYTES`]); makes each view of the plain image a view of the
+//! waits for on the GPU ([`PROMOTION_BYTES`]): a copy between textures of one pixel format, into
+//! a view of the storage image in the plain image's format where the two differ
+//! (`super::promotion_target`), as metal2vulkan-runtime refuses a copy between two formats
+//! (`Refusal::TextureCopyMismatch`). A storage image is of the Unknown usage, which Metal views in
+//! any colour format of its texel's size, or moved in place with `PixelFormatView` where the plain
+//! shape it would promote is in another format ([`ShapeTable::view_formats`]), so the view is made
+//! for every pair of formats a promotion meets; makes each view of the plain image a view of the
 //! storage image at its own resource index, its object, index and `gpuResourceID` unchanged
 //! (`Texture::retarget_views`); and drops the plain shape, whose references the storage shape
 //! takes ([`ShapeTable::promote`]): each names the storage shape from then on, and the storage
@@ -1455,6 +1461,26 @@ impl<T> ShapeTable<T> {
         (self.shapes.iter().find(|s| s.id() == id)).map_or(&[], |s| s.formats.as_slice())
     }
 
+    /// The formats an image in place of the shape `id` is viewed in: those of the textures over
+    /// it ([`Self::formats`]), and, for a storage shape, those of the textures over the plain
+    /// shape of its extent it would promote ([`Self::promotable`]), whose views its promotion
+    /// makes views of its image and whose image its copy writes through a view in the plain
+    /// image's format (the module doc, "Promotion").
+    pub(crate) fn view_formats(&self, id: u64) -> Vec<u64> {
+        let Some(shape) = self.shapes.iter().find(|s| s.id() == id) else {
+            return Vec::new();
+        };
+        let mut formats = shape.formats.clone();
+        let plain = (self.promotable(&shape.key))
+            .and_then(|(plain, _)| self.shapes.iter().find(|s| s.id() == plain));
+        for &format in plain.map_or(&[][..], |p| p.formats.as_slice()) {
+            if !formats.contains(&format) {
+                formats.push(format);
+            }
+        }
+        formats
+    }
+
     /// The shape `id` is not in place over the surface's pages for `why` ([`Shape::refused`]).
     pub(crate) fn refused(&mut self, id: u64, why: &'static str) {
         if let Some(shape) = self.shapes.iter_mut().find(|s| s.id() == id) {
@@ -2437,6 +2463,36 @@ mod tests {
     /// the plain image, its bytes counted with its own, until the plain shape's last reference
     /// goes, then gives it up. A plane shape, and a plain shape of another extent, is not
     /// promotable
+    /// A storage shape's image in place is viewed in its own textures' formats and in those of
+    /// the plain shape of its extent it would promote, whose views its promotion makes its own,
+    /// so its move takes `PixelFormatView` for them (an `R8Uint` storage shape beside an
+    /// `R8Unorm` plain one, boot m3-max-85063); a plain shape's are its textures' alone, and so
+    /// are a storage shape's with no plain shape of its extent
+    #[test]
+    fn a_storage_shape_is_viewed_in_the_formats_of_the_plain_shape_it_would_promote() {
+        let mut table: ShapeTable<u32> = ShapeTable::default();
+        let plain_key = ShapeKey {
+            storage: false,
+            ..key(32, 1)
+        };
+        let (plain, _) = table.insert(plain_key, 1, false, 0);
+        table.asked(plain.id(), 0x5, 10);
+        let (storage, _) = table.insert(key(32, 1), 2, true, 0);
+        table.asked(storage.id(), 0x3, 13);
+        let (alone, _) = table.insert(key(16, 1), 3, true, 0);
+        table.asked(alone.id(), 0x3, 13);
+        assert_eq!(table.view_formats(storage.id()), [13, 10]);
+        assert_eq!(table.view_formats(plain.id()), [10]);
+        assert_eq!(table.view_formats(alone.id()), [13]);
+        assert!(table.view_formats(99).is_empty());
+        let usage = super::super::super::surface_shapes::move_usage(13, 0x3, &[13, 10]);
+        assert_eq!(
+            usage,
+            Some(0x13),
+            "PixelFormatView beside the textures' usages"
+        );
+    }
+
     #[test]
     fn a_promotion_moves_a_plain_shapes_references_and_write_into_the_storage_shape() {
         let mut table: ShapeTable<u32> = ShapeTable::default();
