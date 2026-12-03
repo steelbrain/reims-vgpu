@@ -30,6 +30,11 @@ use super::{DecodeError, GraphicsDecoder, ObjHandle, read};
 /// The byte offset of a `FUNCTION_HANDLE_CREATE`'s function record.
 const FUNCTION_AT: u32 = std::mem::offset_of!(RgfxFunctionHandleCreate, function) as u32;
 
+/// The degradation code of a `FUNCTION_HANDLE_CREATE` whose function, made as a pipeline's linked
+/// function is, the platform made none of, answered refused: counted per create, its line logged
+/// once a boot for each kind of reason (docs/conventions.md).
+const FUNCTION_HANDLE_UNMADE: &str = "function-handle-unmade";
+
 /// The pipeline state id a `FUNCTION_HANDLE_CREATE` or `FUNCTION_TABLE_CREATE` names, which ring 0
 /// waits for while it is being compiled; `None` for another message, or one too short.
 pub(crate) fn named_pipeline(message: &[u8]) -> Option<u64> {
@@ -116,10 +121,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         let function = match super::linked_functions::<P>(refs)? {
             Ok(mut made) => made.functions.pop(),
             Err(reason) => {
+                reims_vgpu_vulkan::answer::count_kind(FUNCTION_HANDLE_UNMADE);
                 log::warn!(
-                    target: "reims_vgpu::graphics",
+                    target: "reims_vgpu::graphics", kind:% = reason;
                     "function handle {obj_id:#x} of pipeline state {pipeline_obj_id:#x} not \
-                     made: {reason}"
+                     made: {reason} ({FUNCTION_HANDLE_UNMADE}; the rest are counted)"
                 );
                 None
             }
@@ -348,6 +354,41 @@ mod tests {
             RGFX_STATUS_INVALID_ARGUMENT
         );
         assert!(dec.object(0x40).is_none() && dec.object(0x50).is_none());
+    }
+
+    /// A handle create of a function the library makes none of (the fake's nil) is answered
+    /// refused, makes nothing, and is counted ([`FUNCTION_HANDLE_UNMADE`]), its line logged at
+    /// WARN once a boot for each kind of reason: two such creates make one line.
+    #[test]
+    fn a_function_handle_the_platform_makes_none_of_is_counted_and_logged_once_a_kind() {
+        use reims_vgpu_vulkan::core::logging;
+        use reims_vgpu_vulkan::core::sync::Mutex;
+        use reims_vgpu_vulkan::core::testkit::Step;
+
+        let (p, dec) = decoder();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let before = crate::platform::counted(FUNCTION_HANDLE_UNMADE);
+        for (obj_id, name) in [(0x40, "fp_add1"), (0x41, "fp_mul2")] {
+            let made = "newFunctionWithName:constantValues:error:";
+            p.script().push(made, Step::Nil);
+            let m = handle_create(obj_id, PIPELINE, 1, name, RGFX_LINKED_FUNCTIONS);
+            let answer = dec.function_pointer_state(&m).unwrap().unwrap();
+            assert_eq!(answer.status, RGFX_STATUS_REFUSED);
+            assert!(dec.object(obj_id).is_none());
+        }
+        logging::clear_hook();
+        let unmade = crate::platform::counted(FUNCTION_HANDLE_UNMADE) - before;
+        assert_eq!(unmade, 2);
+        let lines = lines.lock().clone();
+        let said = (lines.iter())
+            .filter(|line| line.contains("not made: "))
+            .count();
+        assert_eq!(said, 1, "{lines:?}");
     }
 
     /// A set writes the entries through the platform's table, a 0 handle a nil entry; a handle
