@@ -5866,6 +5866,71 @@ mod tests {
         made
     }
 
+    /// The rig's decoder makes each new shape's image in place over its pages as rt makes one
+    /// over host memory's import on a device of one memory: the image made, the bytes under it
+    /// copied out of the surface's pages (the rig's RAM from page 1), and those bytes copied back
+    /// over the pages once the image is home (rt's restore, `rt-over-copies-host-memory-restore`;
+    /// metal2vulkan-runtime's `Buffer::new_texture` docs: "A host write to those bytes from
+    /// another thread while the make runs may be lost"). `window` runs between the copy out and
+    /// the copy back: the seam a test parks the make in. Each make asked, in order
+    /// ([`in_place`]).
+    fn in_place_restoring(r: &Rig, window: impl Fn() + Send + Sync + 'static) -> InPlaceMade {
+        use super::super::surface_pages::tests::RAM;
+        use reims_vgpu_vulkan::core::num::ToUsize as _;
+        let p = Arc::clone(&r.p);
+        let pages = r.ram.host_addr(RAM + r.page).unwrap().as_ptr::<u8>() as usize;
+        let made = InPlaceMade::default();
+        let kept = Arc::clone(&made);
+        r.dec.set_surface_in_place(
+            Arc::new(
+                move |_: &<FakePlatform as Platform>::Device,
+                      over: &<FakePlatform as Platform>::Buffer,
+                      desc: &TextureDesc,
+                      offset: u64,
+                      bytes_per_row: u64| {
+                    kept.lock().push((desc.usage, offset, bytes_per_row));
+                    let descriptor = p.texture_descriptor(desc);
+                    let image = match over.new_texture(ON, &descriptor, offset, bytes_per_row) {
+                        Ok(Some(image)) => image,
+                        _ => return Err(InPlaceRefused::of("fake")),
+                    };
+                    let length = over.length().to_usize();
+                    let start = offset.to_usize().min(length);
+                    let end = (start + (desc.height * bytes_per_row).to_usize()).min(length);
+                    // SAFETY: the surface's pages in the rig's RAM, as long as the import over
+                    // them, which no work of the test's uses now.
+                    let bytes = unsafe { std::slice::from_raw_parts(pages as *const u8, length) };
+                    let saved = bytes[start..end].to_vec();
+                    window();
+                    // SAFETY: as above.
+                    let bytes = unsafe { std::slice::from_raw_parts_mut(pages as *mut u8, length) };
+                    bytes[start..end].copy_from_slice(&saved);
+                    Ok(image)
+                },
+            ),
+            None,
+        );
+        made
+    }
+
+    /// The guest's read-write lock of the rig's surface, as the kext takes one of a surface its
+    /// GPU wrote nothing of since its pages last took the cache, which asks the host nothing:
+    /// the surface's CPU generation moved to `generation` in [`BLOCK`]'s header, then the first
+    /// KiB of the surface (from page 1 of the rig's RAM) written with `value` by the CPU, and
+    /// unlocked, which asks nothing either. Callable from the make's window
+    /// ([`in_place_restoring`]).
+    fn lock_and_write(r: &Rig, generation: u64, value: u8) -> impl Fn() + Send + Sync + 'static {
+        use super::super::surface_cache::CPU_GEN_OFFSET;
+        use super::super::surface_pages::tests::RAM;
+        let region = Arc::clone(&r.dec.region);
+        let pages = r.ram.host_addr(RAM + r.page).unwrap().as_ptr::<u8>() as usize;
+        move || {
+            assert!(region.write(BLOCK + CPU_GEN_OFFSET, &generation.to_le_bytes()));
+            // SAFETY: the rig's RAM, a KiB from page 1 of it, which no work of the test's uses now.
+            unsafe { std::ptr::write_bytes(pages as *mut u8, value, 1024) };
+        }
+    }
+
     /// The imports of a surface's pages in `calls`: the platform's no-copy buffers over them,
     /// each a buffer of a descriptor that sets `noCopy`.
     fn imports(calls: &[Call]) -> usize {
@@ -6051,6 +6116,30 @@ mod tests {
         writable_at(&mut r, 26, 2048);
         assert_eq!(*made.lock(), [(0x2, 2048, 128)]);
         assert_eq!(r.dec.caches().counts().shapes.in_place, 1);
+    }
+
+    /// A guest that makes a texture over a surface and then locks the surface, writes it and
+    /// unlocks it keeps its write, though the host's make of the texture's shape in place over
+    /// the pages, which the guest's call does not wait for, is between its copy of the bytes out
+    /// and its copy of them back as the guest writes: Metal touches no byte of a surface at a
+    /// texture's make. The lock asks the host nothing, as the GPU wrote nothing of the surface
+    /// since its pages last took the cache (`shapes`, "In place")
+    #[test]
+    fn a_write_under_a_lock_inside_a_make_in_place_is_kept() {
+        let mut r = shaped_staged();
+        let window = lock_and_write(&r, 1, 0x5a);
+        let written = Arc::new(AtomicBool::new(false));
+        let wrote = Arc::clone(&written);
+        let made = in_place_restoring(&r, move || {
+            window();
+            wrote.store(true, Ordering::SeqCst);
+        });
+        writable_at(&mut r, 25, 0);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "made in place");
+        assert!(written.load(Ordering::SeqCst), "the guest wrote inside the make");
+        let bytes = ram_bytes(&r, 1, 1024, None);
+        let kept = bytes.iter().filter(|&&b| b == 0x5a).count();
+        assert_eq!(kept, 1024, "the guest's write kept: {:x?}", &bytes[..8]);
     }
 
     /// A make the platform refuses leaves the shape on the platform's own image, as before,
@@ -6295,6 +6384,33 @@ mod tests {
         let shapes = r.dec.caches().counts().shapes;
         assert_eq!((shapes.in_place_writes, shapes.downloaded), (1, downloaded));
         assert_eq!(made.lock().len(), 1, "moved once");
+    }
+
+    /// A guest that locks a surface, writes it and unlocks it while the begin of a command buffer
+    /// that uses the surface moves its shape in place over the pages keeps its write, though the
+    /// move's make is between its copy of the bytes out and its copy of them back as the guest
+    /// writes. The lock asks the host nothing, as the pages took the GPU's write before the move
+    /// (`shapes`, "In place")
+    #[test]
+    fn a_write_under_a_lock_inside_a_move_in_place_is_kept() {
+        let mut r = shaped_staged_deferred();
+        let window = lock_and_write(&r, 1, 0x5a);
+        let written = Arc::new(AtomicBool::new(false));
+        let wrote = Arc::clone(&written);
+        let made = in_place_restoring(&r, move || {
+            window();
+            wrote.store(true, Ordering::SeqCst);
+        });
+        written_before_its_pages(&mut r);
+        assert!(made.lock().is_empty(), "no make asked before the pages");
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "moved in place");
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+        assert!(written.load(Ordering::SeqCst), "the guest wrote inside the move");
+        let bytes = ram_bytes(&r, 1, 1024, None);
+        let kept = bytes.iter().filter(|&&b| b == 0x5a).count();
+        assert_eq!(kept, 1024, "the guest's write kept: {:x?}", &bytes[..8]);
     }
 
     /// A guest's write to the pages after the download that lets a shape move in place, under a
