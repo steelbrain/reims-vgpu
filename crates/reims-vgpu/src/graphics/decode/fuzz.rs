@@ -79,9 +79,9 @@ use reims_vgpu_graphics::wire::{
     RgfxLibraryLookup, RgfxLinearTextureFromBuffer, RgfxLinkedFunction, RgfxManagedBufferCreate,
     RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader, RgfxObjectCreate,
     RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate, RgfxRateMapLayer,
-    RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSharedEventCreate, RgfxSharedEventImport,
-    RgfxSharedEventName, RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate,
-    RgfxTextureDescriptor, RgfxTextureFromBuffer, RgfxTextureFromIOSurface,
+    RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSamplerCreate, RgfxSharedEventCreate,
+    RgfxSharedEventImport, RgfxSharedEventName, RgfxSurfaceFacts, RgfxSurfacePages,
+    RgfxTextureCreate, RgfxTextureDescriptor, RgfxTextureFromBuffer, RgfxTextureFromIOSurface,
     RgfxTextureReplaceRegion, RgfxTextureView, RgfxVideoCodecCaps, RgfxVideoSessionCreate,
 };
 use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
@@ -137,9 +137,10 @@ const REGION_SIZE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + BLOCK_SIZE + RGFX_CUR
 
 /// The objects `setup` makes: queue 1, buffers 2 and 3, textures 4 and 5 (resource ids 4 and 5),
 /// event 6, shared event 7, fence 8, library 9 (bytes the fake platform takes as a library, whose
-/// every function name it finds), placement heap 10 ([`HEAP_SIZE`] bytes, Private), and 11 to 24,
-/// which the seeded messages name ([`seeded`]). A fuzzed create takes the ids after them.
-const OBJECTS: u64 = 24;
+/// every function name it finds), placement heap 10 ([`HEAP_SIZE`] bytes, Private), 11 to 24,
+/// which the seeded messages name ([`seeded`]), and sampler 25, which the seeded ops bind
+/// ([`seeded_op`]). A fuzzed create takes the ids after them.
+const OBJECTS: u64 = 25;
 
 /// The bytes of buffers 2 and 3, the side of textures 4 and 5 (BGRA8), and fence 8, which `setup`
 /// makes and the seeded ops name ([`seeded_op`]).
@@ -187,6 +188,8 @@ const RATE_MAP: u64 = 23;
 /// memory, which a `BUFFER_DID_MODIFY_RANGE` brings over.
 const MANAGED_BUFFER: u64 = 24;
 const MANAGED_BUFFER_SIZE: u64 = 0x4000;
+/// A sampler of Metal's default descriptor, which the seeded compute ops bind.
+const SAMPLER: u64 = 25;
 /// The name `setup` gives shared event 7 device-wide, which a `SHARED_EVENT_IMPORT` of it finds.
 const SHARED_NAME: u64 = 0x5247_4e00;
 
@@ -597,6 +600,15 @@ fn setup_over(
     let map = rate_map(RGFX_CMD_RATE_MAP_CREATE, RATE_MAP, 2, 2);
     let state = dec.rate_map_state(&device, &map, false).unwrap().unwrap();
     assert_eq!(state.status, RGFX_STATUS_OK);
+    let sampler = RgfxSamplerCreate {
+        header: header(RGFX_CMD_SAMPLER_CREATE, size_of::<RgfxSamplerCreate>()),
+        obj_id: SAMPLER,
+        max_anisotropy: 1,
+        lod_max_clamp_bits: f32::MAX.to_bits(),
+        flags: 1, // normalizedCoordinates
+        ..RgfxSamplerCreate::default()
+    };
+    assert_eq!(dec.decode(&device, sampler.as_bytes()).unwrap(), Ok(()));
     // Shared event 7, named device-wide, the values others give it going to queue 1's ring.
     let name = RgfxSharedEventName {
         header: header(RGFX_CMD_SHARED_EVENT_NAME, size_of::<RgfxSharedEventName>()),
@@ -1856,8 +1868,8 @@ fn render_pass() -> Vec<u8> {
     body
 }
 
-/// The op groups the seeded streams open ([`seeded_stream`]): blit.
-const SEEDED_GROUPS: [u16; 1] = [3];
+/// The op groups the seeded streams open ([`seeded_stream`]): compute and blit.
+const SEEDED_GROUPS: [u16; 2] = [2, 3];
 
 /// The ops of `group` the wire names, which [`seeded_op`] makes well-formed where the group is
 /// one of [`SEEDED_GROUPS`].
@@ -1869,13 +1881,304 @@ fn seeded_tags(group: u16) -> Vec<u16> {
 }
 
 /// The body of a well-formed op `tag` of [`SEEDED_GROUPS`] over `setup`'s objects, which the
-/// decoder carries out. Blit: copies between buffers 2 and 3, between them and textures 4 and 5,
-/// and between the textures, within their bytes and texels; a copy, an optimization and a reset of
-/// a range of an indirect command buffer's commands; fills of a buffer's range and of a texture's
-/// region, with bytes or a colour; a texture's mipmaps, invalidations and optimizations, whole or
-/// of its one slice and level; synchronizations of the `Managed` buffer and texture, of buffer 2,
-/// texture 4, the compute indirect command buffer or nil; and the fence updated or waited for.
+/// decoder carries out.
 fn seeded_op(rng: &mut Rng, tag: u16) -> Vec<u8> {
+    match tag >> 12 {
+        2 => seeded_compute(rng, tag),
+        3 => seeded_blit(rng, tag),
+        _ => unreachable!("{tag:#06x} is no op of SEEDED_GROUPS"),
+    }
+}
+
+/// The body of a well-formed compute op `tag` over `setup`'s objects ([`seeded_op`]): the compute
+/// pipeline set; buffers 2 and 3, or nil, bound at offsets in them, with strides, and offsets
+/// moved; textures 4 and 5 and the `Managed` one bound, the sampler, with LOD clamps, and the
+/// function table; threadgroup memory, a stage-in region, given or read from buffer 2 or 3, and an
+/// imageblock size; dispatches of up to 8 by 8 by 8 threadgroups of up to 4 by 4 by 4 threads,
+/// given or read from buffer 2 or 3; buffers, textures and the compute indirect command buffer used
+/// or behind a barrier, and the three heaps used; a barrier of a scope; the fence updated or waited
+/// for; a range of the compute indirect command buffer's commands carried out, given or read from
+/// buffer 2 or 3; predication's starts, of a word of buffer 2 or 3 where they read one; and the
+/// compressed textures' flush.
+fn seeded_compute(rng: &mut Rng, tag: u16) -> Vec<u8> {
+    use reims_vgpu_graphics::ops::compute::*;
+    let buffer = |rng: &mut Rng| -> u64 { if rng.one_in(2) { 2 } else { 3 } };
+    let texture = |rng: &mut Rng| -> u64 {
+        match rng.below(3) {
+            0 => 4,
+            1 => 5,
+            _ => MANAGED_TEXTURE,
+        }
+    };
+    // An offset in a buffer, in words, that `bytes` fit after.
+    let offset = |rng: &mut Rng, bytes: u64| 4 * rng.below((BUFFER_LEN - bytes) / 4 + 1);
+    // A slot of the kernel's, and a run of one to four of them.
+    let index = |rng: &mut Rng| rng.below(8);
+    let slots = |rng: &mut Rng| (rng.below(8), 1 + rng.below(4));
+    // A threadgroup's threads.
+    let threads = |rng: &mut Rng| [1 + rng.below(4), 1 + rng.below(4), 1 + rng.below(4)];
+    // A resource of each kind, or nil.
+    let resource = |rng: &mut Rng| {
+        let (kind, obj_id) = match rng.below(4) {
+            0 => (RGFX_RESOURCE_KIND_BUFFER, buffer(rng)),
+            1 => (RGFX_RESOURCE_KIND_TEXTURE, texture(rng)),
+            2 => (RGFX_RESOURCE_KIND_ICB, COMPUTE_ICB),
+            _ => (RGFX_RESOURCE_KIND_NONE, 0),
+        };
+        RgfxComputeResourceRef {
+            kind,
+            reserved_04: 0,
+            obj_id,
+        }
+    };
+    /// An op's head, then `n` records of `record`'s.
+    fn records(head: &[u8], n: u64, mut record: impl FnMut() -> Vec<u8>) -> Vec<u8> {
+        let mut body = head.to_vec();
+        for _ in 0..n {
+            body.extend(record());
+        }
+        body
+    }
+    match tag {
+        RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => RgfxComputeOpSetComputePipelineState {
+            pipeline_obj_id: PIPELINE,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_COMPUTE_SET_BUFFER_OFFSET => RgfxComputeOpSetBufferOffset {
+            offset: offset(rng, 4),
+            index: index(rng),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE => {
+            RgfxComputeOpSetBufferOffsetAttributeStride {
+                offset: offset(rng, 4),
+                stride: 4 * (1 + rng.below(16)),
+                index: index(rng),
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_COMPUTE_SET_BUFFERS => {
+            let (location, length) = slots(rng);
+            let head = RgfxComputeOpSetBuffers { location, length };
+            records(head.as_bytes(), length, || {
+                RgfxComputeBufferBinding {
+                    buffer_obj_id: if rng.one_in(8) { 0 } else { buffer(rng) },
+                    offset: offset(rng, 4),
+                }
+                .as_bytes()
+                .to_vec()
+            })
+        }
+        RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES => {
+            let (location, length) = slots(rng);
+            let head = RgfxComputeOpSetBuffersAttributeStrides { location, length };
+            records(head.as_bytes(), length, || {
+                RgfxComputeBufferStrideBinding {
+                    buffer_obj_id: if rng.one_in(8) { 0 } else { buffer(rng) },
+                    offset: offset(rng, 4),
+                    stride: 4 * (1 + rng.below(16)),
+                }
+                .as_bytes()
+                .to_vec()
+            })
+        }
+        RGFX_OP_COMPUTE_SET_TEXTURE => RgfxComputeOpSetTexture {
+            texture_obj_id: texture(rng),
+            index: index(rng),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_COMPUTE_SET_TEXTURES => {
+            let (location, length) = slots(rng);
+            let head = RgfxComputeOpSetTextures { location, length };
+            records(head.as_bytes(), length, || {
+                texture(rng).to_le_bytes().to_vec()
+            })
+        }
+        RGFX_OP_COMPUTE_SET_SAMPLER_STATES => {
+            let (location, length) = slots(rng);
+            let head = RgfxComputeOpSetSamplerStates { location, length };
+            records(head.as_bytes(), length, || SAMPLER.to_le_bytes().to_vec())
+        }
+        RGFX_OP_COMPUTE_SET_SAMPLER_STATES_LOD_CLAMPS => {
+            let (location, length) = slots(rng);
+            let head = RgfxComputeOpSetSamplerStatesLodClamps { location, length };
+            records(head.as_bytes(), length, || {
+                let min = rng.below(4) as f32;
+                RgfxComputeSamplerLodBinding {
+                    sampler_obj_id: SAMPLER,
+                    lod_min_clamp_bits: min.to_bits(),
+                    lod_max_clamp_bits: (min + rng.below(13) as f32).to_bits(),
+                }
+                .as_bytes()
+                .to_vec()
+            })
+        }
+        RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH => RgfxComputeOpSetThreadgroupMemoryLength {
+            length: 16 * (1 + rng.below(64)),
+            index: rng.below(4),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_COMPUTE_SET_STAGE_IN_REGION => RgfxComputeOpSetStageInRegion {
+            origin_x: rng.below(64),
+            origin_y: rng.below(64),
+            origin_z: 0,
+            width: 1 + rng.below(64),
+            height: 1 + rng.below(64),
+            depth: 1,
+        }
+        .as_bytes()
+        .to_vec(),
+        // `MTLStageInRegionIndirectArguments`: six words.
+        RGFX_OP_COMPUTE_SET_STAGE_IN_REGION_INDIRECT => RgfxComputeOpSetStageInRegionIndirect {
+            indirect_buffer_obj_id: buffer(rng),
+            indirect_buffer_offset: offset(rng, 24),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_COMPUTE_SET_IMAGEBLOCK_WIDTH => {
+            let side = [1, 8, 16, 32][rng.below(4) as usize];
+            RgfxComputeOpSetImageblockWidth {
+                width: side,
+                height: side,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS => {
+            let [threads_width, threads_height, threads_depth] = threads(rng);
+            RgfxComputeOpDispatchThreadgroups {
+                threadgroups_width: 1 + rng.below(8),
+                threadgroups_height: 1 + rng.below(8),
+                threadgroups_depth: 1 + rng.below(8),
+                threads_width,
+                threads_height,
+                threads_depth,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        // `MTLDispatchThreadgroupsIndirectArguments`: three words.
+        RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS_INDIRECT => {
+            let [threads_width, threads_height, threads_depth] = threads(rng);
+            RgfxComputeOpDispatchThreadgroupsIndirect {
+                indirect_buffer_obj_id: buffer(rng),
+                indirect_buffer_offset: offset(rng, 12),
+                threads_width,
+                threads_height,
+                threads_depth,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_COMPUTE_DISPATCH_THREADS => {
+            let [threads_width, threads_height, threads_depth] = threads(rng);
+            RgfxComputeOpDispatchThreads {
+                grid_width: 1 + rng.below(64),
+                grid_height: 1 + rng.below(64),
+                grid_depth: 1 + rng.below(4),
+                threads_width,
+                threads_height,
+                threads_depth,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        // `MTLDispatchThreadsIndirectArguments`: three words of grid, then three of threadgroup.
+        RGFX_OP_COMPUTE_DISPATCH_THREADS_INDIRECT => RgfxComputeOpDispatchThreadsIndirect {
+            indirect_buffer_obj_id: buffer(rng),
+            indirect_buffer_offset: offset(rng, 24),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_COMPUTE_USE_RESOURCES => {
+            let count = 1 + rng.below(4);
+            // `MTLResourceUsageRead`, `Write` or both.
+            let head = RgfxComputeOpUseResources {
+                count,
+                usage: 1 + rng.below(3),
+            };
+            records(head.as_bytes(), count, || resource(rng).as_bytes().to_vec())
+        }
+        RGFX_OP_COMPUTE_USE_HEAPS => {
+            let count = 1 + rng.below(3);
+            let head = RgfxComputeOpUseHeaps { count };
+            records(head.as_bytes(), count, || {
+                let heap = [HEAP, PAGES_HEAP, MEMORY_HEAP][rng.below(3) as usize];
+                heap.to_le_bytes().to_vec()
+            })
+        }
+        RGFX_OP_COMPUTE_MEMORY_BARRIER_RESOURCES => {
+            let count = 1 + rng.below(4);
+            let head = RgfxComputeOpMemoryBarrierResources { count };
+            records(head.as_bytes(), count, || resource(rng).as_bytes().to_vec())
+        }
+        // `MTLBarrierScopeBuffers`, `Textures` or both.
+        RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE => (1 + rng.below(3)).to_le_bytes().to_vec(),
+        RGFX_OP_COMPUTE_UPDATE_FENCE | RGFX_OP_COMPUTE_WAIT_FOR_FENCE => {
+            FENCE.to_le_bytes().to_vec()
+        }
+        // `MTLIndirectCommandBufferExecutionRange`: two 32-bit words.
+        RGFX_OP_COMPUTE_EXECUTE_COMMANDS_INDIRECT => RgfxComputeOpExecuteCommandsIndirect {
+            indirect_commandbuffer_obj_id: COMPUTE_ICB,
+            indirect_range_buffer_obj_id: buffer(rng),
+            indirect_buffer_offset: offset(rng, 8),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER => {
+            let location = rng.below(ICB_COMMANDS);
+            RgfxComputeOpExecuteCommandsInBuffer {
+                indirect_command_buffer_obj_id: COMPUTE_ICB,
+                location,
+                length: 1 + rng.below(ICB_COMMANDS - location),
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        // The two starts' bodies are alike: a 32-bit word of a buffer, compared with a value by
+        // an `MTLCompareFunction`.
+        RGFX_OP_COMPUTE_ENCODE_START_IF | RGFX_OP_COMPUTE_ENCODE_START_WHILE => {
+            RgfxComputeOpEncodeStartIf {
+                buffer_obj_id: buffer(rng),
+                offset: offset(rng, 4),
+                comparison: rng.below(8),
+                reference_value: rng.next() as u32,
+                reserved_1c: 0,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_COMPUTE_ENCODE_START_ELSE
+        | RGFX_OP_COMPUTE_ENCODE_START_DO_WHILE
+        | RGFX_OP_COMPUTE_COMPRESSED_TEXTURE_REINTERPRETATION_FLUSH => Vec::new(),
+        RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLE => RgfxComputeOpSetVisibleFunctionTable {
+            table_obj_id: TABLE,
+            index: index(rng),
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES => {
+            let (location, length) = slots(rng);
+            let head = RgfxComputeOpSetVisibleFunctionTables { location, length };
+            records(head.as_bytes(), length, || TABLE.to_le_bytes().to_vec())
+        }
+        _ => unreachable!("{tag:#06x} is no compute op"),
+    }
+}
+
+/// The body of a well-formed blit op `tag` over `setup`'s objects ([`seeded_op`]): copies between
+/// buffers 2 and 3, between them and textures 4 and 5, and between the textures, within their bytes
+/// and texels; a copy, an optimization and a reset of a range of an indirect command buffer's
+/// commands; fills of a buffer's range and of a texture's region, with bytes or a colour; a
+/// texture's mipmaps, invalidations and optimizations, whole or of its one slice and level;
+/// synchronizations of the `Managed` buffer and texture, of buffer 2, texture 4, the compute
+/// indirect command buffer or nil; and the fence updated or waited for.
+fn seeded_blit(rng: &mut Rng, tag: u16) -> Vec<u8> {
     use reims_vgpu_graphics::ops::blit::*;
     let buffer = |rng: &mut Rng| -> u64 { if rng.one_in(2) { 2 } else { 3 } };
     let texture = |rng: &mut Rng| -> u64 { if rng.one_in(2) { 4 } else { 5 } };
@@ -2103,13 +2406,15 @@ fn seeded_op(rng: &mut Rng, tag: u16) -> Vec<u8> {
         .as_bytes()
         .to_vec(),
         RGFX_OP_BLIT_UPDATE_FENCE | RGFX_OP_BLIT_WAIT_FOR_FENCE => FENCE.to_le_bytes().to_vec(),
-        _ => unreachable!("{tag:#06x} is no op of SEEDED_GROUPS"),
+        _ => unreachable!("{tag:#06x} is no blit op"),
     }
 }
 
-/// A stream the decoder carries out whole: an encoder of one of [`SEEDED_GROUPS`] (a blit pass)
-/// holding one to eight of its ops, each well-formed ([`seeded_op`]), every op's `len` its own.
+/// A stream the decoder carries out whole: an encoder of one of [`SEEDED_GROUPS`] (a compute or a
+/// blit pass) holding one to eight of its ops, each well-formed ([`seeded_op`]), every op's `len`
+/// its own; a compute pass sets its pipeline first, as the guest's do before they dispatch.
 fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
+    use reims_vgpu_graphics::ops::compute::RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE;
     let exact = |tag: u16, mut body: Vec<u8>| {
         body.resize(body.len().next_multiple_of(8), 0);
         let len = (size_of::<RgfxOpHeader>() + body.len()) as u32;
@@ -2119,10 +2424,15 @@ fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
     };
     let group = SEEDED_GROUPS[rng.below(SEEDED_GROUPS.len() as u64) as usize];
     let begin = match group {
+        2 => RGFX_OP_ENCODER_BEGIN_COMPUTE,
         3 => RGFX_OP_ENCODER_BEGIN_BLIT,
         _ => unreachable!("group {group} is none of SEEDED_GROUPS"),
     };
     let mut ops = exact(begin, Vec::new());
+    if group == 2 {
+        let tag = RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE;
+        ops.extend(exact(tag, seeded_op(rng, tag)));
+    }
     let tags = seeded_tags(group);
     for _ in 0..1 + rng.below(8) {
         let tag = tags[rng.below(tags.len() as u64) as usize];
