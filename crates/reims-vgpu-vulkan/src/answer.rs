@@ -149,7 +149,9 @@ pub fn out_of_host_memory_count() -> u64 {
     OUT_OF_HOST_MEMORY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The kinds counted by code ([`count_kind`], [`count_kind_by`]), each with how many times:
+/// The kinds counted by code ([`count_kind`], [`count_kind_by`]), each with how many times. The
+/// register of the codes and what each counts is docs/conventions.md ("Each degradation is logged
+/// once per boot, then counted"), and this list mirrors it:
 /// `reims-vgpu`'s, as its reims-graphics device tells it of its completion rings
 /// (`control-ring-full`, `control-ring-post-waited`, `vblank-dropped`, `queue-ring-full`,
 /// `queue-ring-post-waited`), as its decoder keeps a buffer dealt to two threads whole
@@ -157,10 +159,12 @@ pub fn out_of_host_memory_count() -> u64 {
 /// pipelines to its compile threads (`dispatch-prepass-handed`), hands none for a dispatch the
 /// platform would make nothing for (`dispatch-prepass-no-variant`), leaves those past a buffer's
 /// most to its walk (`dispatch-prepass-past-most`), drops those no thread took by the walk's end
-/// (`dispatch-prepass-dropped`) and the walk's end waits for those being made
+/// (`dispatch-prepass-dropped`), makes on the walk those no thread took
+/// (`dispatch-prepass-made-on-walk`) and the walk's end waits for those being made
 /// (`dispatch-prepass-waited`, its nanoseconds waited, `dispatch-prepass-wait-ns`, and the longest
 /// wait, `dispatch-prepass-wait-max-ns`), as it makes a no-copy buffer over pages their process
-/// maps read-only (`read-only-pages-buffers`, and their bytes' KiB, `read-only-pages-kib`), and as
+/// maps read-only (`read-only-pages-buffers`, and their bytes' KiB, `read-only-pages-kib`), and a
+/// copy or a fill writes such a buffer over the pages themselves (`read-only-pages-writes`), and as
 /// it makes a no-copy buffer (`no-copy-buffers`) and the guest notes that one's identity escaped,
 /// by the act that noted it (`buffer-escaped-gpu-address`, `-argument-encoder`, `-resource-id`,
 /// `-residency-set`), one over a copy of its pages counted too (`buffer-escaped-read-only-pages`),
@@ -169,7 +173,23 @@ pub fn out_of_host_memory_count() -> u64 {
 /// (`refused-object-named`) or an `UPLOADS_WRITTEN` record (`uploads-written-dropped`), makes a
 /// `Managed` texture two copies on unified memory (`managed-texture-two-copies`), answers a dynamic
 /// library's create other than OK (`dynamic-library-create-failed`) and makes no function handle
-/// (`function-handle-unmade`),
+/// (`function-handle-unmade`), fails a pipeline create's finish (`pipeline-finish-failed`),
+/// answers refused a compute pipeline create held for its stage's fill (`stage-create-refused`)
+/// and carries out no message a raise kept it from (`decode-faulted`), and as a pages block's runs
+/// meet another live block's (`pages-block-overlaps`, and the most live at once,
+/// `pages-block-overlaps-live-most`), the platform refuses a copy of the surfaces' device caches'
+/// own (`surface-copy-refused`) or a writers' fence update (`surface-fence-refused`) and the
+/// decoder a deferred block's `SURFACE_PAGES` (`surface-carry-refused`, and their bytes,
+/// `surface-carry-refused-bytes`), the platform refuses the display's view, colour table or frame
+/// (`display-view-refused`, `display-table-refused`, `display-frame-refused`), a ring-0 answer
+/// goes on its ring a frame or more late over a make (`slow-answer-over-make`, and the longest,
+/// `slow-answer-over-make-max-ns`) or meets the dispatches' first-use waits
+/// (`slow-answer-first-use-waits`, of `rt-first-use-variant-waits`), pipeline creates' replies
+/// are posted (`pipeline-create-replies`, with their nanoseconds, `pipeline-create-reply-ns`, the
+/// longest, `pipeline-create-reply-max-ns`, those of 16.7 ms or more,
+/// `pipeline-create-replies-over-16ms`, and the waits' union, `pipeline-create-waiting-ns`), the
+/// pool's host memory is refused (`pool-host-memory-refused`) and its takes and zeroer work
+/// (`pool-take-*`, `pool-zero*`, `pool-zeroed-ahead-bytes`: `reims-vgpu`'s `pool`),
 /// and as its VA-API video on the rt platform on Windows lands a picture by the CPU's copy, the
 /// GPU's copy declined (`rt-video-gpu-copy-declined`), and draws a picture into a cache's planes
 /// over Direct3D 11 textures there (`video-pictures-drawn`, and their crops' KiB,
@@ -192,38 +212,49 @@ pub fn out_of_host_memory_count() -> u64 {
 /// layout (`video-pictures-cpu-converted`), and as its VideoToolbox video on a Mac host copies a
 /// picture into the guest's lent surface on the GPU (`video-vt-pictures-gpu-copied`, and its
 /// planes' rows' KiB, `video-vt-gpu-copied-kib`) or on the CPU (`video-vt-pictures-cpu-copied`),
+/// with each import of an IOSurface's memory made for a copy or kept from an earlier picture
+/// (`video-vt-surface-imports-made`, `video-vt-surface-imports-reused`),
 /// and as its video session's picture does not land after its command buffer completed at its
 /// decode, the session's next decode failing in its stead
 /// (`video-landing-failure-carried`), or, at the session's last decode, never told
 /// (`video-landing-failure-untold`), or fails to land while the hardware's work ran past its
 /// deadline, held until the device is done with it (`video-landing-stall-held`), with the planes of
-/// a failed picture whose cache's acquire the platform refused (`video-cache-acquire-refused`), and
+/// a failed picture whose cache's acquire the platform refused (`video-cache-acquire-refused`),
+/// with each picture a decode handed the guest by its class (`video-pictures-handed-landed`,
+/// `video-pictures-handed-failed`, `video-pictures-handed-undecoded`), and
 /// as its video's GPU work ends at a second wait that failed, a session's staging
 /// (`video-staging-ended`), a VideoToolbox decoder's 4:4:4 writes (`video-nvdec-gathers-ended`,
 /// `video-xyuv-gathers-ended`) or a VA-API decode session's GPU copies (`video-gpu-copies-ended`),
 /// and as its decoder counts where a decode op's picture lands in a device cache made for the
 /// host's video, and why (`video-landing-surface-*`, `video-landing-buffer-*`: `reims-vgpu`'s
 /// `surface_cache::exported`, "The landing record"), and as its NVENC encodes upload a frame whose
-/// GPU copy the platform refused (`video-nvenc-copy-refused`), and as VideoToolbox's paravirtual
-/// path refuses a `VT_MESSAGE` (`vt-message-refused`), a session reads no message
-/// (`vt-message-unread`), a decode or an encode fails (`vt-decode-failed`, `vt-encode-failed`),
-/// such a decode's answer is held for a stalled write (`vt-decode-stall-held`), the arm makes no
-/// encoder (`vt-encoder-open-failed`) and a running encoder takes no property set
-/// (`vt-encoder-property-refused`); the rt platform's surfaces over Direct3D 11 textures on
-/// Windows, made (`rt-d3d11-surfaces`) and refused (`rt-refused-d3d11-surface`); and the objects
-/// made, live at once and imported by the kind of make ([`MadeCodes`], [`count_made`]), and, on a
-/// platform that keeps a pin only in its known blocks, the pins not kept by the kind of object
-/// (`rt-gpu-address-unpinned-<kind>`) and the textures placed at the guest's own pick
-/// (`rt-texture-address-guest-pick`); and its contexts' Private takes by cause, those that
-/// waited behind their context's earlier take (`private-take-queued`) and those their worker
-/// took from the source (`private-take-sourced`, with the source's time in microseconds,
-/// `private-take-sourced-us`), those of them longer than the guest's 16 MiB block, an object's
-/// own span (`private-take-span`, with the source's time, `private-take-span-us`), with the
-/// longest a take held the thread that carried it out (`private-take-lane-us-most`); and the
-/// `Managed` buffers' creates at their CPU copies' addresses that the platform made at others,
-/// where they are kept (`managed-at-copy-unkept`); and, on Linux with glibc, the trims of the heap
-/// after heavy pipeline makes (`heap-trims`), their time in microseconds (`heap-trim-us`) and the
-/// resident KiB they handed back (`heap-trim-returned-kib`, `os/linux/heap_trim.rs`).
+/// GPU copy the platform refused (`video-nvenc-copy-refused`), its encodes read a frame from its
+/// source's plane images (`video-encode-fills-from-plane`) and a VA-API encode's driver refuses
+/// its quality level (`video-encode-quality-level-adjusted`), and as VideoToolbox's paravirtual
+/// path's host gives lends back (`vt-lends-given-back`) or drops them held
+/// (`vt-lends-dropped-held`), refuses a `VT_MESSAGE` (`vt-message-refused`), a session reads no
+/// message (`vt-message-unread`), a decode or an encode fails (`vt-decode-failed`,
+/// `vt-encode-failed`), such a decode's answer is held for a stalled write
+/// (`vt-decode-stall-held`), the arm makes no encoder (`vt-encoder-open-failed`) and a running
+/// encoder takes no property set (`vt-encoder-property-refused`); the rt platform's surfaces over
+/// Direct3D 11 textures on Windows, made (`rt-d3d11-surfaces`) and refused
+/// (`rt-refused-d3d11-surface`); its stages' refusals of a make and a dispatch whose stage's
+/// compile is not in its store (`stage-unfilled-make`, `stage-unfilled-dispatch`) and the
+/// dispatches skipped after a stage's fill failed or breached (`stage-skipped-failed`,
+/// `stage-skipped-breached`: `rt_platform::stage`); and the objects made, live at once and imported
+/// by the kind of make ([`MadeCodes`], [`count_made`]), and, on a platform that keeps a pin only in
+/// its known blocks, the pins not kept by the kind of object (`rt-gpu-address-unpinned-<kind>`) and
+/// the textures placed at the guest's own pick (`rt-texture-address-guest-pick`); and its contexts'
+/// Private takes by cause, those that waited behind their context's earlier take
+/// (`private-take-queued`) and those their worker took from the source (`private-take-sourced`,
+/// with the source's time in microseconds, `private-take-sourced-us`), those of them longer than
+/// the guest's 16 MiB block, an object's own span (`private-take-span`, with the source's time,
+/// `private-take-span-us`), with the longest a take held the thread that carried it out
+/// (`private-take-lane-us-most`); and the `Managed` buffers' creates at their CPU copies' addresses
+/// that the platform made at others, where they are kept (`managed-at-copy-unkept`); and, on Linux
+/// with glibc, the trims of the heap after heavy pipeline makes (`heap-trims`), their time in
+/// microseconds (`heap-trim-us`) and the resident KiB they handed back (`heap-trim-returned-kib`,
+/// `os/linux/heap_trim.rs`).
 static COUNTED: crate::core::sync::Mutex<Vec<(&'static str, u64)>> =
     crate::core::sync::Mutex::new(Vec::new());
 

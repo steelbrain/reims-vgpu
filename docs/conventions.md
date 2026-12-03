@@ -162,7 +162,13 @@ repeats the ones code cites.
     on stderr, sorted by code, is every kind relayed or counted since the
     process began: the platform's (`rt-unbuilt-<piece>`,
     `rt-refused-<kind>`, `rt-refused-texture-format-<n>` and the other
-    `rt-…` codes, and rt's precision notes, `metal2vulkan-degrade-<note>`),
+    `rt-…` codes; its stages' `stage-unfilled-make` and
+    `stage-unfilled-dispatch`, a pipeline state's make and a dispatch rt
+    refused for a stage whose compile is not in its store, and
+    `stage-skipped-failed` and `stage-skipped-breached`, a dispatch
+    skipped after its stage's fill failed or breached, its command buffer
+    failing (`rt_platform::stage`); and rt's precision notes,
+    `metal2vulkan-degrade-<note>`),
     `out-of-host-memory`, and the reims-graphics device's completion
     rings' (`control-ring-full`, `control-ring-post-waited`,
     `vblank-dropped`, `vt-ring-full`, `queue-ring-full`,
@@ -188,11 +194,31 @@ repeats the ones code cites.
     dynamic library's create answered other than `RGFX_STATUS_OK`;
     `function-handle-unmade`, a `FUNCTION_HANDLE_CREATE` whose function the
     platform made none of, answered refused;
+    `pipeline-finish-failed`, a pipeline create whose make's second step
+    failed after its first made every answer of its reply, its draws and
+    dispatches making what the finish left again at their encode
+    (`graphics/decode/mod.rs`); `stage-create-refused`, a compute pipeline
+    create held for its stage's fill and answered refused, once a create
+    (`graphics/compile.rs`); the dispatch pre-pass's
+    `dispatch-prepass-handed`, the dispatches' pipelines it handed to its
+    compile threads, `dispatch-prepass-no-variant`, a dispatch the
+    platform would make nothing for, handed none,
+    `dispatch-prepass-past-most`, those past a buffer's most, left to its
+    walk, `dispatch-prepass-dropped`, those no thread took by the walk's
+    end, dropped, `dispatch-prepass-made-on-walk`, those the walk made
+    itself, and `dispatch-prepass-waited`, the walks' ends that waited for
+    those being made, with `dispatch-prepass-wait-ns` their nanoseconds
+    waited and `dispatch-prepass-wait-max-ns` the longest
+    (`graphics/decode/prepass.rs`);
     `read-only-pages-buffers`, the no-copy buffers it made
     over pages their process maps read-only, and `read-only-pages-kib`,
     their bytes' sum in KiB, rounded up: a copy of each on every host,
     whose GPU writes are dropped (`rt_platform/buffer.rs`, "Read-only
-    memory"); `no-copy-buffers`, the no-copy buffers it made, and
+    memory"); `read-only-pages-writes`, a copy into or a fill of such a
+    buffer where the platform makes it over the pages themselves, a write
+    that reaches pages Metal leaves as they are (a diagnostic:
+    `graphics/decode/surface_pages.rs`); `no-copy-buffers`, the no-copy
+    buffers it made, and
     `buffer-escaped-gpu-address`, `-argument-encoder`, `-resource-id` and
     `-residency-set`, those whose identity the guest noted escaped, by the
     act, with `buffer-escaped-read-only-pages`, those of them over a copy of
@@ -236,7 +262,10 @@ repeats the ones code cites.
     host (`video-vt-pictures-gpu-copied`, a picture the GPU copied into
     the guest's lent surface from VideoToolbox's IOSurface, and
     `video-vt-gpu-copied-kib`, the KiB of its planes' rows: one GPU pass a
-    picture that a Mac does not make, docs/video/bugs.md D29; and
+    picture that a Mac does not make, docs/video/bugs.md D29;
+    `video-vt-surface-imports-made` and `video-vt-surface-imports-reused`,
+    the imports of an IOSurface's memory made for a picture's copy, or kept
+    from an earlier picture and used for it; and
     `video-vt-pictures-cpu-copied`, a picture the CPU copied there instead,
     the GPU's copy not taken: the fallback, a degradation) and its
     decodes' (`video-landing-failure-carried`, a picture whose copy or
@@ -271,7 +300,11 @@ repeats the ones code cites.
     the quality level asked and coded at the nearest it takes, or at its
     own: one a session), its NVENC encodes' (`video-nvenc-copy-refused`, a
     frame whose GPU copy into NVENC's input the platform refused, uploaded
-    by the CPU), VideoToolbox's paravirtual path's (`vt-lends`,
+    by the CPU), its encodes' sources (`video-encode-fills-from-plane`, a
+    frame read from its source's plane images, its cache's surface's,
+    rather than its cache's buffer: by NVENC's filler's copy, VA-API's fill
+    kernel or a staging copy for an upload), VideoToolbox's paravirtual
+    path's (`vt-lends`,
     the lends of the guest's surfaces its `VT_MESSAGE`s gave the host,
     `vt-lends-live-most`, the most the host held at once, and
     `vt-lends-given-back`, those the host's sent `rels` gave back: no
@@ -342,7 +375,31 @@ repeats the ones code cites.
     are not whole guest pages summing to its surface's bytes in the guest's
     RAM, or carry no page, answered `RGFX_STATUS_INVALID_ARGUMENT` with
     nothing made, with `surface-carry-refused-bytes`, those surfaces' bytes
-    summed: `graphics/decode/mod.rs`), and the guest's
+    summed: `graphics/decode/mod.rs`; `pages-block-overlaps`, a pages
+    block whose runs met another live pages block's as its import was
+    made, once a block, and `pages-block-overlaps-live-most`, the most such
+    blocks live at once: `graphics/decode/surface_pages/overlaps.rs`), the
+    pool's (`pool-host-memory-refused`, a take of host memory refused, the
+    host giving no memory or the device not importing it:
+    `pool/host_memory_blocks.rs`; and its takes' and zeroer's work:
+    `pool-take-zeroed-bytes`, the bytes the take workers zeroed,
+    `pool-take-zero-skipped-prezeroed-bytes`, a carve's bytes they did not
+    zero as the zeroer had, `pool-zeroed-ahead-bytes`, the bytes the zeroer
+    zeroed ahead of their takes, `pool-zero-write-ns` and
+    `pool-zero-write-max-ns`, its writes' nanoseconds and the longest,
+    `pool-zero-hold-max-ns`, `pool-zero-hold-pick-max-ns` and
+    `pool-zero-hold-mark-max-ns`, its longest hold of the pool's lock for
+    one chunk and of each of its parts, `pool-zero-holds-over-50us`, its
+    holds longer than 50 µs, with `pool-zero-long-hold-pick-ns` and
+    `pool-zero-long-hold-mark-ns` their parts' nanoseconds,
+    `pool-take-claim-waits`, the takes that waited for the zeroer's
+    claimed chunk, with `pool-take-claim-wait-ns` and
+    `pool-take-claim-wait-max-ns`, and `pool-take-waits`, the takes
+    answered, with `pool-take-wait-ns`, `pool-take-wait-queue-ns`,
+    `pool-take-wait-growth-ns`, `pool-take-wait-zero-ns` and
+    `pool-take-wait-growth-source-ns`, their waits and its parts, each
+    with its `-max-ns`, the longest: `pool.rs`, `pool/takes.rs`), and the
+    guest's
     slow answers'
     (`slow-answer-over-make`, a ring-0 answer that went on its ring a frame,
     16.7 ms, or more after the device read its command, during which a make
