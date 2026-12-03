@@ -31,7 +31,8 @@
 //!   and their full-range twins), before its reply. A second `dsta` is answered
 //!   `kVTVideoDecoderBadDataErr`, and the session goes on as the first left it.
 //! - **`dfrm`** decodes one sample: the host asks the guest for an output buffer (`Dbuf`, waiting
-//!   [`BUFFER_REPLY_WAIT`]), which lends the buffer's surface; the backend decodes the sample's
+//!   [`BUFFER_REPLY_WAIT`]), which lends the buffer's surface, and whose reply past the wait has
+//!   its buffer named unused (`Dfub`) and its surface let go of; the backend decodes the sample's
 //!   access unit into it and returns once the picture is there; the host emits the frame
 //!   (`Demt`, waiting [`EMIT_REPLY_WAIT`]) and lets go of the surface (`rels`). A frame that does
 //!   not decode is emitted with the backend's status and no buffer, and its buffer named unused
@@ -106,7 +107,7 @@ use crate::paravirt::message::{
 use crate::paravirt::names;
 use crate::paravirt::plist::Value;
 use crate::paravirt::sample_buffer::{SampleBuffer, SerializedFormatDescription};
-use crate::paravirt::session::{GuestReply, Job, LentSurface, Link, Session, Shared};
+use crate::paravirt::session::{GuestReply, Job, Late, LentSurface, Link, Session, Shared};
 use crate::paravirt::status::{self, OsStatus};
 
 /// How long a `Dbuf` waits for the guest's buffer.
@@ -907,15 +908,32 @@ impl Worker {
         wait: Duration,
         fill: impl FnOnce(&mut MessageWriter),
     ) -> Result<GuestReply, OsStatus> {
+        self.request_then(kind, wait, fill, None)
+    }
+
+    /// [`Self::request`], and `then` for its reply past the wait ([`Shared::request_then`]).
+    fn request_then(
+        &self,
+        kind: FourCc,
+        wait: Duration,
+        fill: impl FnOnce(&mut MessageWriter),
+        then: Option<Late>,
+    ) -> Result<GuestReply, OsStatus> {
         let (id, message) = self.shared.request_message(kind, fill);
-        (self.shared).request(&*self.runtime, id, &[], &message.finish(), wait)
+        let last = message.finish();
+        (self.shared).request_then(&*self.runtime, id, &[], &last, wait, then)
     }
 
     /// `Dbuf`: the buffer the guest lends for frame `frame`, or the guest's status, or ours.
     fn create_pixel_buffer(&mut self, frame: i64) -> Result<GuestBuffer, OsStatus> {
-        let reply = self.request(names::CREATE_PIXEL_BUFFER, BUFFER_REPLY_WAIT, |message| {
-            message.s64(names::FRAME, frame);
-        })?;
+        let reply = self.request_then(
+            names::CREATE_PIXEL_BUFFER,
+            BUFFER_REPLY_WAIT,
+            |message| {
+                message.s64(names::FRAME, frame);
+            },
+            Some(Box::new(free_late_buffer)),
+        )?;
         let mut surfaces = reply.surfaces.into_iter();
         let surface = surfaces.next();
         // A buffer has one surface; more go back.
@@ -964,14 +982,7 @@ impl Worker {
 
     /// `Dfub`: the buffer `uuid` was let go of unemitted.
     fn free_unused(&self, uuid: GuestUuid) {
-        let mut message = MessageWriter::new(
-            names::FREE_UNUSED_PIXEL_BUFFERS,
-            MessageFlags::NONE,
-            Some(self.shared.uuid),
-            0,
-        );
-        message.uuid_array(names::PIXEL_BUFFER_UUIDS, &[uuid]);
-        self.send(&message.finish());
+        self.send(&free_unused(self.shared.uuid, uuid));
     }
 
     /// `dcan`: whether the decoder goes on with another format description: the same codec,
@@ -1163,6 +1174,34 @@ fn tile_region(origin: (i32, i32), size: (i32, i32), at: (i32, i32)) -> Option<T
     let even = (region.source_x | region.source_y) & 1 == 0;
     let aligned = (region.x | region.y).is_multiple_of(TILE_PIXEL_ALIGNMENT);
     (even && aligned && region.width != 0 && region.height != 0).then_some(region)
+}
+
+/// `Dfub` of session `session`: the buffer `uuid` was let go of unemitted.
+fn free_unused(session: GuestUuid, uuid: GuestUuid) -> Vec<u8> {
+    let mut message = MessageWriter::new(
+        names::FREE_UNUSED_PIXEL_BUFFERS,
+        MessageFlags::NONE,
+        Some(session),
+        0,
+    );
+    message.uuid_array(names::PIXEL_BUFFER_UUIDS, &[uuid]);
+    message.finish()
+}
+
+/// What a `Dbuf` reply past its wait gets ([`Late`]): the buffer it lends, which no frame takes,
+/// named unused (`Dfub`), so the guest's VideoToolbox has it back; its surface goes back as the
+/// reply's other lends do.
+fn free_late_buffer(shared: &Shared, reply: &GuestReply) {
+    let Ok(message) = Message::parse(&reply.bytes) else {
+        return;
+    };
+    let lent = message.s32(names::ERROR).ok().flatten().unwrap_or(0) == status::NO_ERROR;
+    let Ok(Some(uuid)) = message.uuid(names::PIXEL_BUFFER_UUID) else {
+        return;
+    };
+    if lent && !shared.send(&free_unused(shared.uuid, uuid)) {
+        log::warn!("hardware video: a late buffer's Dfub was not sent");
+    }
 }
 
 /// What the host reads of a configuration record.

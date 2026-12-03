@@ -11,9 +11,11 @@
 //! lets go of what it keeps none of; past its request's wait, at once; and as its wait ends, the
 //! reply that was handed over then is taken back from the ended wait and let go of
 //! ([`Shared::request`]), so the guest's kext gets its `rels`, and its lends, of which it holds a
-//! bounded number, are not held for good.
+//! bounded number, are not held for good. A request may leave what a reply past its wait gets
+//! besides ([`Shared::request_then`]: a decoder's `Dbuf` frees the buffer such a reply names), for
+//! the last [`LATE_KEPT`] requests that stopped waiting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -54,6 +56,14 @@ pub fn surface_release(ids: &[u64]) -> Vec<u8> {
     bytes
 }
 
+/// The requests that stopped waiting whose late reply a [`Late`] is kept for, the latest: past
+/// them, the oldest's goes, and its reply, should it come, only gives back what it lent.
+pub const LATE_KEPT: usize = 64;
+
+/// What a reply past its request's wait gets besides giving back what it lent
+/// ([`Shared::request_then`]).
+pub(crate) type Late = Box<dyn FnOnce(&Shared, &GuestReply) + Send>;
+
 /// The guest's reply to a host request, with the surfaces it lent.
 pub(crate) struct GuestReply {
     pub(crate) bytes: Vec<u8>,
@@ -67,6 +77,10 @@ pub(crate) struct Shared {
     link: Mutex<Option<Arc<dyn Link>>>,
     /// The host's requests waiting for the guest's reply, by reply identifier.
     waiting: Mutex<HashMap<u64, Answerer<GuestReply>>>,
+    /// What the late reply of each request that stopped waiting gets ([`Late`]), by reply
+    /// identifier, the oldest first, the last [`LATE_KEPT`]. Taken under `waiting`'s lock, so a
+    /// reply finds its request waiting or this.
+    late: Mutex<VecDeque<(u64, Late)>>,
     /// The next host request's reply identifier.
     next_request: AtomicU64,
     /// What runs as a request's wait ends with no answer, before the request stops waiting: the
@@ -86,6 +100,7 @@ impl Shared {
             uuid,
             link: Mutex::new(link),
             waiting: Mutex::new(HashMap::new()),
+            late: Mutex::new(VecDeque::new()),
             next_request: AtomicU64::new(1),
             #[cfg(test)]
             at_timeout: Mutex::new(None),
@@ -139,6 +154,20 @@ impl Shared {
         last: &[u8],
         wait: Duration,
     ) -> Result<GuestReply, OsStatus> {
+        self.request_then(runtime, id, before, last, wait, None)
+    }
+
+    /// [`Self::request`], and `then` for its reply where it comes past the wait, the one handed
+    /// over as the wait ended among them, before what it lent goes back.
+    pub(crate) fn request_then(
+        &self,
+        runtime: &dyn Runtime,
+        id: u64,
+        before: &[Vec<u8>],
+        last: &[u8],
+        wait: Duration,
+        then: Option<Late>,
+    ) -> Result<GuestReply, OsStatus> {
         let kind = crate::paravirt::message::read_header(last, 0)
             .map(|header| header.message_type)
             .unwrap_or(FourCc(0));
@@ -158,12 +187,18 @@ impl Shared {
                     at_timeout(self);
                 }
             }
-            if self.waiting.lock().remove(&id).is_none() {
+            let mut waiting = self.waiting.lock();
+            if waiting.remove(&id).is_some() {
+                if let Some(then) = then {
+                    self.keep_late(id, then);
+                }
+                drop(waiting);
+            } else {
+                drop(waiting);
                 // The reply came as the wait ended: its deliver took the answerer, and gives the
-                // reply to the ended wait at once. What it lent goes back, as a later reply's
-                // does.
+                // reply to the ended wait at once. It is a late reply, as a later one is.
                 if let Ok(late) = answer.wait_until(runtime, MonoTime::END) {
-                    self.let_go(&late.surfaces);
+                    self.late_reply(then, &late);
                 }
             }
             log::warn!("hardware video: no answer to {kind} in {wait:?}: {unanswered:?}");
@@ -172,22 +207,53 @@ impl Shared {
     }
 
     /// Hands the guest's reply `bytes` to the request of reply identifier `reply_id`, with the
-    /// surfaces it lent: to the request that waits for it, else, past its wait, they go back.
+    /// surfaces it lent: to the request that waits for it, else, past its wait, to what its
+    /// request left for it, and what it lent goes back.
     pub(crate) fn deliver_reply(
         &self,
         reply_id: u64,
         bytes: &[u8],
         surfaces: Vec<Arc<dyn LentSurface>>,
     ) {
-        let waiting = self.waiting.lock().remove(&reply_id);
-        match waiting {
-            Some(answerer) => answerer.give(GuestReply {
-                bytes: bytes.to_vec(),
-                surfaces,
-            }),
-            // A reply past its request's wait: what it lent goes back.
-            None => self.let_go(&surfaces),
+        let reply = GuestReply {
+            bytes: bytes.to_vec(),
+            surfaces,
+        };
+        let mut waiting = self.waiting.lock();
+        if let Some(answerer) = waiting.remove(&reply_id) {
+            drop(waiting);
+            answerer.give(reply);
+            return;
         }
+        let then = self.take_late(reply_id);
+        drop(waiting);
+        self.late_reply(then, &reply);
+    }
+
+    /// A reply past its request's wait: `then`, where its request left it, then what it lent
+    /// goes back.
+    fn late_reply(&self, then: Option<Late>, reply: &GuestReply) {
+        if let Some(then) = then {
+            then(self, reply);
+        }
+        self.let_go(&reply.surfaces);
+    }
+
+    /// Keeps `then` for the late reply of request `id`, the oldest kept going past
+    /// [`LATE_KEPT`].
+    fn keep_late(&self, id: u64, then: Late) {
+        let mut late = self.late.lock();
+        if late.len() == LATE_KEPT {
+            late.pop_front();
+        }
+        late.push_back((id, then));
+    }
+
+    /// What request `id` left for its late reply, where it is kept.
+    fn take_late(&self, id: u64) -> Option<Late> {
+        let mut late = self.late.lock();
+        let at = late.iter().position(|(kept, _)| *kept == id)?;
+        late.remove(at).map(|(_, then)| then)
     }
 }
 

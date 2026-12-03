@@ -640,6 +640,40 @@ fn a_frame_that_does_not_decode_is_emitted_without_its_buffer() {
     );
 }
 
+/// A `Dbuf` the guest answers past its wait fails its frame with no buffer; the buffer its late
+/// reply lends is then named unused (`Dfub`), so the guest has it back, and its surface goes
+/// back.
+#[test]
+fn a_buffer_lent_past_its_wait_is_named_unused_and_its_surface_goes_back() {
+    let guest = Guest::new(Ok(Decoded::Landed));
+    guest.start(&avcc(&SPS, 4));
+    guest.next_of(b"Dpba");
+    guest.next_of(b"dsta");
+    guest.frame(0, 0, &one_sample(&SAMPLE, None, false));
+    let (dbuf, _) = guest.next_of(b"Dbuf");
+    let (demt, emitted) = guest.next_of(b"Demt");
+    assert_eq!(
+        status_of(&emitted),
+        Some(status::PARAMETER),
+        "the frame whose buffer did not come in time"
+    );
+    guest.answer(&demt, 0, None);
+    let (_, reply) = guest.next_of(b"dfrm");
+    assert_eq!(status_of(&reply), Some(0));
+    let late = GuestUuid([9; 16]);
+    guest.answer(&dbuf, 0, Some((late, 40)));
+    let (_, unused) = guest.next_of(b"Dfub");
+    assert_eq!(
+        Message::parse(&unused)
+            .unwrap()
+            .uuid_array(names::PIXEL_BUFFER_UUIDS)
+            .unwrap(),
+        Some(vec![late])
+    );
+    assert_eq!(guest.next(), surface_release(&[40]));
+    assert!(guest.quiet());
+}
+
 #[test]
 fn a_skipped_picture_is_emitted_dropped_and_its_buffer_unused() {
     let guest = Guest::new(Ok(Decoded::Skipped));
