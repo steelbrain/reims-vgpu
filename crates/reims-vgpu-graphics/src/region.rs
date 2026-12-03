@@ -386,6 +386,14 @@ impl Region {
             .then(|| self.atomic_u64(offset).load(Ordering::Acquire))
     }
 
+    /// Swaps the `u32` the guest keeps at `offset` for `value`, atomically and in the order of
+    /// every sequentially consistent access (`SeqCst`), as the guest reads and writes it: the
+    /// value it held. `None`, swapping nothing, where it is not 4-aligned and inside the region.
+    pub fn swap_u32(&self, offset: u64, value: u32) -> Option<u32> {
+        (offset.is_multiple_of(4) && self.contains(offset, 4))
+            .then(|| self.atomic_u32(offset).swap(value, Ordering::SeqCst))
+    }
+
     /// The `u64` at `offset`, which is 8-aligned and inside the region, as an atomic.
     pub(crate) fn atomic_u64(&self, offset: u64) -> &AtomicU64 {
         assert!(

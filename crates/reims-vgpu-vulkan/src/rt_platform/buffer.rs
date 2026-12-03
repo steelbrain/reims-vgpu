@@ -2739,6 +2739,13 @@ fn over_cause_why(cause: rt::OverCause) -> &'static str {
     }
 }
 
+/// What a make of a texture in place over host memory's import on a device of one memory runs
+/// around the span in which it copies the bytes under the texture out and back (rt's
+/// `RestoreFence`): `before` once the make has waited for the GPU work submitted before it, whose
+/// refusal makes nothing in place (and runs no `after`); `after` once the bytes are back, on every
+/// exit of the make once `before` agreed; both on the make's own thread.
+pub use rt::RestoreFence;
+
 /// The whys ([`over_cause_why`]) of rt's causes of a texture over a buffer that is not in place
 /// which come from the device's queries of the descriptor alone (pixel format, usage and size) and
 /// the kind of memory the buffer's bytes lie in: each holds for every buffer of that kind at every
@@ -2838,12 +2845,15 @@ impl RtObj<RtBuffer> {
     /// copies' cause ([`over_cause_why`]); refused as "recording" while the process records,
     /// whose stream holds no such make, and as "refused" where rt refuses it otherwise, counted
     /// as rt's refusals are. Shaders reach it through its views alone, each at the guest's index:
-    /// it is never bound to a slot itself, as no guest texture is the image, only its views.
+    /// it is never bound to a slot itself, as no guest texture is the image, only its views. A
+    /// make that copies the bytes under it out and back runs `fence` around that span
+    /// ([`RestoreFence`]), and is refused with the fence's why where `before` refuses.
     pub fn new_texture_in_place_for_views(
         &self,
         desc: &TextureDesc,
         offset: u64,
         bytes_per_row: u64,
+        fence: &mut dyn RestoreFence,
     ) -> Result<RtObj<RtTexture>, &'static str> {
         if crate::recorder::on() {
             return Err("recording");
@@ -2851,7 +2861,10 @@ impl RtObj<RtBuffer> {
         let sel = "newTextureWithDescriptor:offset:bytesPerRow:";
         let d = rt_texture_descriptor(desc).map_err(|_| "descriptor")?;
         let made = self.made(Some(MemoryFor::Texture)).ok_or("memory")?;
-        let answer = made.new_texture_in_place(&d, None, offset, bytes_per_row);
+        let answer = made.new_texture_in_place_fenced(&d, None, offset, bytes_per_row, fence);
+        if let Err(rt::Error::Refused(rt::Refusal::RestoreFenceRefused { reason })) = &answer {
+            return Err(*reason);
+        }
         if let Err(rt::Error::Refused(rt::Refusal::TextureNotInPlace { cause })) = &answer {
             return Err(over_cause_why(*cause));
         }

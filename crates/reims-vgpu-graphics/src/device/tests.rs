@@ -5903,6 +5903,7 @@ fn the_host_is_told_each_time_the_driver_takes_the_pool() {
 #[derive(Clone, Default)]
 struct ReadyHost {
     ready: Arc<Mutex<Vec<u64>>>,
+    ready_ext: Arc<Mutex<Vec<u32>>>,
 }
 
 impl Host for ReadyHost {
@@ -5910,8 +5911,12 @@ impl Host for ReadyHost {
     fn features(&self) -> u64 {
         RGFX_FEATURE_MANAGED_AT_COPY | RGFX_FEATURE_POOL
     }
-    fn driver_ready(&self, taken: u64) {
+    fn driver_ready(&self, taken: u64, taken_ext: u32) {
         self.ready.lock().push(taken);
+        self.ready_ext.lock().push(taken_ext);
+    }
+    fn features_ext(&self) -> u32 {
+        RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES | RGFX_FEATURE_EXT_SURFACE_HOLD
     }
 }
 
@@ -5946,6 +5951,76 @@ fn the_host_is_told_the_driver_s_features_as_it_becomes_ready() {
         ready(),
         vec![RGFX_FEATURE_MANAGED_AT_COPY, RGFX_FEATURE_POOL]
     );
+}
+
+/// `DRIVER_FEATURES_EXT` takes, before the driver is ready, the bits written that
+/// `FEATURES_EXT` offers and that are taken (`SURFACE_HOLD`), never one used with no take
+/// (`SHARED_TEXTURE_NAMES`) nor one the host does not offer; a read answers the bits taken; a
+/// write while ready is ignored; the host is told them as the driver becomes ready
+/// ([`Host::driver_ready`]); a reset clears them
+#[test]
+fn driver_features_ext_takes_the_offered_taken_bits() {
+    let host = ReadyHost::default();
+    let rig = Rig::with_host(Box::new(host.clone()));
+    let read = || rig.device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into());
+    let write = |bits: u32| {
+        rig.device
+            .mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), bits);
+    };
+    assert_eq!(read(), 0);
+    write(u32::MAX);
+    assert_eq!(read(), RGFX_FEATURE_EXT_SURFACE_HOLD, "the taken bit alone");
+    write(RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES);
+    assert_eq!(read(), 0, "a bit used with no take is not taken");
+    write(RGFX_FEATURE_EXT_SURFACE_HOLD);
+    rig.start();
+    assert_eq!(*host.ready_ext.lock(), vec![RGFX_FEATURE_EXT_SURFACE_HOLD]);
+    write(0);
+    assert_eq!(read(), RGFX_FEATURE_EXT_SURFACE_HOLD, "fixed while ready");
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    assert_eq!(read(), 0, "a reset clears it");
+    rig.start();
+    assert_eq!(
+        *host.ready_ext.lock(),
+        vec![RGFX_FEATURE_EXT_SURFACE_HOLD, 0]
+    );
+
+    // A host that offers nothing there takes nothing.
+    let plain = Rig::new();
+    plain
+        .device
+        .mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), u32::MAX);
+    assert_eq!(
+        plain.device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into()),
+        0
+    );
+}
+
+/// The hold's waker posts a `SURFACE_HOLD_LOWERED` of the block onto the control completion
+/// ring, `seqno` 0, once the driver is ready, and nothing before (`HoldWaker::lowered`)
+#[test]
+fn the_hold_waker_posts_the_block_s_lowered_hold() {
+    let mut rig = Rig::new();
+    let waker = rig.device.hold_waker();
+    waker.lowered(0x4000);
+    rig.start();
+    waker.lowered(0x8000);
+    let event = rig.event().expect("a SURFACE_HOLD_LOWERED");
+    let lowered = RgfxSurfaceHoldLowered::read_from_bytes(&event).unwrap();
+    assert_eq!(
+        (
+            lowered.header.r#type,
+            lowered.header.size,
+            lowered.header.seqno
+        ),
+        (RGFX_EVT_SURFACE_HOLD_LOWERED, 24, 0)
+    );
+    assert_eq!(
+        lowered.block_offset, 0x8000,
+        "the one posted once ready alone"
+    );
+    assert!(rig.quiet_for(200));
 }
 
 /// A `POOL_TAKE`'s `POOL_BLOCK` on `rig`: its status, offset, length and GPU address.

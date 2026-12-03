@@ -276,6 +276,9 @@ pub(crate) use surface_cache::LARGEST as surface_cache_largest;
 pub(crate) use surface_cache::shapes::ShapesLive;
 pub(crate) use surface_cache::{CacheLive, CachesLive, FillHook, FillWait};
 use surface_cache::{Caches, Failure, MemoryOf};
+#[cfg(test)]
+pub(crate) use surface_pages::CREATES_ANSWERED;
+pub(crate) use surface_pages::count_create_answered;
 pub(crate) use tables::TableCounts;
 use tables::{BytesKeep, Context, Entry, GuestBytes, LaidUse, QueueCounts, View};
 
@@ -1748,6 +1751,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         let source: Arc<dyn super::summary::kept::Source> = Arc::clone(&shared) as _;
         super::summary::kept::watch(Arc::downgrade(&source));
         GraphicsDecoder::on(shared, None, Sinks::default())
+    }
+
+    /// Another handle on the decoder's state, for a message of any context's with no records'
+    /// sinks: a test's second thread of the host's.
+    #[cfg(test)]
+    pub(crate) fn sibling(&self) -> Self {
+        GraphicsDecoder::on(Arc::clone(&self.shared), None, Sinks::default())
     }
 
     /// A handle on `shared` for a message of `context`'s, its records going to `sinks`.

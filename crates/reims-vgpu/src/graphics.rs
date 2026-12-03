@@ -70,19 +70,20 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_FUNCTION_HANDLE_CREATE, RGFX_CMD_FUNCTION_TABLE_CREATE, RGFX_CMD_HEAP_OVER_PAGES,
     RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN, RGFX_CMD_ICB_CREATE, RGFX_CMD_ICB_SLOTS,
     RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_ICB_WRITE, RGFX_CMD_LIBRARY_CREATE,
-    RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
-    RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_PAGES_BUFFER_ADDRESS, RGFX_CMD_PIPELINE_ANSWERS,
-    RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_RATE_MAP_RESET,
-    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT,
-    RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SHARED_TEXTURE_IMPORT,
-    RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME, RGFX_CONTEXT_OBJ_ID_SHIFT,
-    RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH, RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX,
-    RGFX_EVT_FUNCTION_POINTER_STATE, RGFX_EVT_ICB_STATE, RGFX_EVT_RATE_MAP_ANSWER,
-    RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE, RGFX_EVT_SHARED_TEXTURE,
-    RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED, RGFX_FEATURE_COMMIT_ORDER,
-    RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR, RGFX_FEATURE_DISPLAY_POWER,
-    RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS, RGFX_FEATURE_DOORBELL_PAGES,
-    RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES,
+    RGFX_CMD_LIBRARY_FROM_REGION, RGFX_CMD_LIBRARY_LOOKUP, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER,
+    RGFX_CMD_MESH_RENDER_PIPELINE_CREATE, RGFX_CMD_OBJECT_DESTROY, RGFX_CMD_PAGES_BUFFER_ADDRESS,
+    RGFX_CMD_PIPELINE_ANSWERS, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
+    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
+    RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME, RGFX_CMD_SHARED_EVENT_UNNAME,
+    RGFX_CMD_SHARED_TEXTURE_IMPORT, RGFX_CMD_SHARED_TEXTURE_NAME, RGFX_CMD_SHARED_TEXTURE_UNNAME,
+    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH,
+    RGFX_DEVICE_INFO_OFFSET, RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE, RGFX_EVT_FUNCTION_POINTER_STATE,
+    RGFX_EVT_ICB_STATE, RGFX_EVT_RATE_MAP_ANSWER, RGFX_EVT_RATE_MAP_STATE, RGFX_EVT_SAMPLER_STATE,
+    RGFX_EVT_SHARED_TEXTURE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
+    RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
+    RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
+    RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES,
+    RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_SURFACE_HOLD,
     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HEAP_OVER_PAGES,
     RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES,
     RGFX_FEATURE_IMPORT_ADDRESSES, RGFX_FEATURE_IMPORT_ADDRESSES_LATER,
@@ -107,12 +108,12 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
     RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2,
     RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease, RgfxBufferOverPages,
-    RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry, RgfxDisplayColor,
-    RgfxEventSignalled, RgfxFunctionPointerState, RgfxHeapOverPages, RgfxIcbState,
-    RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun, RgfxPipelineAnswersQuery, RgfxPoolGive,
-    RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake, RgfxRateMapAnswer, RgfxRateMapState,
-    RgfxSamplerState, RgfxScheduledAsk, RgfxSharedEventName, RgfxSharedTexture, RgfxSurfacePages,
-    RgfxSurfacePagesLayout, RgfxVideoCaps,
+    RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry, RgfxComplete,
+    RgfxDisplayColor, RgfxEventSignalled, RgfxFunctionPointerState, RgfxHeapOverPages,
+    RgfxIcbState, RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun, RgfxPipelineAnswersQuery,
+    RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake, RgfxRateMapAnswer,
+    RgfxRateMapState, RgfxSamplerState, RgfxScheduledAsk, RgfxSharedEventName, RgfxSharedTexture,
+    RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
 };
 use reims_vgpu_graphics::{
     CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
@@ -132,6 +133,7 @@ use reims_vgpu_vulkan::core::platform::values::TextureDesc;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::rt_platform::RestoreFence;
 use reims_vgpu_vulkan::rt_platform::fault::Role;
 use reims_vgpu_window::{FrameSink, Window, WindowConfig, geometry};
 use zerocopy::{FromBytes, IntoBytes};
@@ -1096,15 +1098,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                             move |device: &P::Device,
                                   over: &P::Buffer,
                                   desc: &TextureDesc,
-                                  offset: u64,
-                                  bytes_per_row: u64| {
-                                platform.shape_image_in_place(
-                                    device,
-                                    over,
-                                    desc,
-                                    offset,
-                                    bytes_per_row,
-                                )
+                                  rows: (u64, u64),
+                                  fence: &mut dyn RestoreFence| {
+                                platform.shape_image_in_place(device, over, desc, rows, fence)
                             },
                         ),
                         memory,
@@ -1273,9 +1269,20 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     Arc::new(HostCursor::new(&platform, glyph, show, moved))
                 })
                 .collect();
+            // A host whose GPU's memory is its own may make an image in place over guest pages it
+            // imports by their pointer by copying the bytes out and back, so it offers the hold
+            // that orders a guest's CPU writes around such a make (`SURFACE_HOLD`,
+            // `decode::surface_cache`'s `shapes`, "The hold"), where it maps the pages at all.
+            let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
+                | if unified_memory && decoder.surface_pages_available() {
+                    RGFX_FEATURE_EXT_SURFACE_HOLD
+                } else {
+                    0
+                };
             let host = Box::new(CallbackHost {
                 callbacks: config.callbacks,
                 features: features | vt_features(&vt),
+                features_ext,
                 features_16k,
                 deferred_budget,
                 control: Arc::clone(&control),
@@ -1364,6 +1371,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             drop(first_shown);
             let device = reims_vgpu_graphics::Device::with_screens(region, host, screens)
                 .ok_or(Error::HostResources)?;
+            // A make in place that lowers a surface's hold word a lock waits on wakes the lock
+            // through the control ring's vector (`decode::surface_cache`'s `shapes`, "The hold").
+            let waker = device.hold_waker();
+            (control.decoder()).set_surface_hold_wake(Arc::new(move |block| waker.lowered(block)));
             desktop.set_windows(by_display);
             let _ = pointer.set(device.pointer_link());
             LIVE.fetch_add(1, Ordering::SeqCst);
@@ -3175,6 +3186,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     ) {
         let message: &[u8] = &bytes;
         let r#type = RgfxMsgHeader::read_from_prefix(message).map_or(0, |(h, _)| h.r#type);
+        // A texture over a buffer, which may be answered once made (`answers_create`): its wait
+        // counted from here.
+        let taken_at = matches!(
+            r#type,
+            RGFX_CMD_TEXTURE_FROM_BUFFER | RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER
+        )
+        .then(|| self.pool.now());
         // A queue's command buffer taken from its ring: the presents' late-show lines keep when
         // the host first saw it (`present`).
         if r#type == RGFX_CMD_COMMAND_BUFFER
@@ -3300,6 +3318,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 }
                 let mut decoder =
                     (self.decoders).sender(Some(sender_context(poster, message)), sinks);
+                // A texture over a pages buffer whose create the guest waits for, where it took
+                // the hold: answered once carried out, made or refused.
+                let answers = taken_at.is_some() && decoder.answers_create(message);
                 if r#type == RGFX_CMD_OBJECT_DESTROY {
                     let (_, _, obj_id) = message_identity(message);
                     self.pending.cancel(obj_id);
@@ -3345,10 +3366,28 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                         refusing(|| decoder.stand_in_for_failed(&self.device, message)),
                         Ok(true)
                     );
-                (outcome, stood_in)
+                (outcome, stood_in, answers)
             };
-            let (outcome, stood_in) = outcome;
+            let (outcome, stood_in, answers) = outcome;
             self.report(poster, message, outcome, stood_in);
+            if answers {
+                let (_, seqno, _) = message_identity(message);
+                let complete = RgfxComplete {
+                    header: RgfxMsgHeader {
+                        r#type: RGFX_EVT_COMPLETE,
+                        size: size_of::<RgfxComplete>() as u32,
+                        seqno,
+                    },
+                    status: RGFX_STATUS_OK,
+                    ..RgfxComplete::default()
+                };
+                poster.post(complete.as_bytes());
+                let ns = taken_at.map_or(0, |at| {
+                    let waited = self.pool.now().saturating_duration_since(at).as_nanos();
+                    u64::try_from(waited).unwrap_or(u64::MAX)
+                });
+                decode::count_create_answered(ns);
+            }
         });
     }
 
@@ -4814,6 +4853,8 @@ struct CallbackHost<P: ApiPlatform> {
     /// The `RGFX_FEATURE_*` the decoder carries out, fixed at the device's make: the guest reads
     /// them on a vCPU, which takes no lock of the decoder's.
     features: u64,
+    /// The `RGFX_FEATURE_EXT_*` it carries out, fixed at the device's make.
+    features_ext: u32,
     /// Those it carries out only for a guest that takes `RGFX_FEATURE_PAGES_16K`, also fixed at
     /// the make: the guest RAM's on a host of 16 KiB pages, else none.
     features_16k: u64,
@@ -4953,8 +4994,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         }
     }
 
-    fn driver_ready(&self, taken: u64) {
-        (self.control.decoder()).set_managed_at_copy(taken & RGFX_FEATURE_MANAGED_AT_COPY != 0);
+    fn driver_ready(&self, taken: u64, taken_ext: u32) {
+        let decoder = self.control.decoder();
+        decoder.set_managed_at_copy(taken & RGFX_FEATURE_MANAGED_AT_COPY != 0);
+        decoder.set_surface_hold(taken_ext & RGFX_FEATURE_EXT_SURFACE_HOLD != 0);
     }
 
     fn pool_take(&self, take: &RgfxPoolTake, answer: PoolAnswer) {
@@ -4989,9 +5032,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         self.features_16k
     }
 
-    /// Shared textures' names (`decode::shared_textures`), which every host carries out.
+    /// Shared textures' names (`decode::shared_textures`), which every host carries out, and the
+    /// hold of a surface's pages where the GPU's memory is the host's (`SURFACE_HOLD`).
     fn features_ext(&self) -> u32 {
-        RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
+        self.features_ext
     }
 
     fn deferred_budget(&self) -> u64 {
