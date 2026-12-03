@@ -201,7 +201,7 @@
 //! shape, its image the surface's plane, made with `ShaderWrite` and `PixelFormatView`, so a
 //! guest texture over the plane in another format of the texel's size (an `R8Uint` over an
 //! `R8Unorm` plane) is a view of it, and so is one over the plane whole that takes storage
-//! declaring `ShaderWrite` and no use the plane's image lacks ([`ShapeTable::find_plane`];
+//! declaring `ShaderWrite` and no use the plane's image lacks (`ShapeTable::find_plane`, on Unix;
 //! `super::exported`, "Writes"), where the cache holds no storage shape of the plane's extent:
 //! such a texture makes no storage shape beside the plane, and its writes need no copy between
 //! two. One that declares `ShaderAtomic` or the Unknown usage takes the storage shape. The
