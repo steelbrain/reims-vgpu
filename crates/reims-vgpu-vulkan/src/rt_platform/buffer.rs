@@ -4617,6 +4617,8 @@ mod tests {
         use crate::core::num::ToUsize as _;
         use crate::core::platform::os::vm::HostVm as _;
 
+        // As a process starts, whatever the tests before it in the process set.
+        let _fresh = crate::os::FreshImports::hold();
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -4848,6 +4850,8 @@ mod tests {
         use crate::core::num::ToUsize as _;
         use crate::core::platform::os::vm::HostVm as _;
 
+        // As a process starts, whatever the tests before it in the process set.
+        let _fresh = crate::os::FreshImports::hold();
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -5001,6 +5005,8 @@ mod tests {
         use crate::core::num::ToUsize as _;
         use crate::core::platform::os::vm::HostVm as _;
 
+        // As a process starts, whatever the tests before it in the process set.
+        let _fresh = crate::os::FreshImports::hold();
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -5072,6 +5078,8 @@ mod tests {
         use crate::core::num::ToUsize as _;
         use crate::core::platform::os::vm::HostVm as _;
 
+        // As a process starts, whatever the tests before it in the process set.
+        let _fresh = crate::os::FreshImports::hold();
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -5153,6 +5161,8 @@ mod tests {
         use crate::core::num::ToUsize as _;
         use crate::core::platform::os::vm::HostVm as _;
 
+        // As a process starts, whatever the tests before it in the process set.
+        let _fresh = crate::os::FreshImports::hold();
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -5232,6 +5242,8 @@ mod tests {
         use crate::core::num::ToUsize as _;
         use crate::core::platform::os::vm::HostVm as _;
 
+        // As a process starts, whatever the tests before it in the process set.
+        let _fresh = crate::os::FreshImports::hold();
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;

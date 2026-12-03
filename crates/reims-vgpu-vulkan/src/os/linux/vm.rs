@@ -1413,6 +1413,8 @@ pub(crate) mod tests {
     /// for the same pages remapped at once, one where views are mapped through dma-bufs
     #[test]
     fn a_views_mappings_are_the_kernels_in_its_range() {
+        // As a process starts, whatever the tests before it in the process set.
+        let _fresh = super::super::import::FreshImports::hold();
         let v = vm();
         let p = page();
         let n = 16u64;

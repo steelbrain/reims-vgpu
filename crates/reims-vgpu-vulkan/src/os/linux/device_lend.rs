@@ -391,6 +391,8 @@ mod tests {
     /// pointer ([`map_for_pointer`]), which then shows the same pages
     #[test]
     fn views_through_dma_bufs_are_told_from_pages_a_pin_takes() {
+        // As a process starts, whatever the tests before it in the process set.
+        let _fresh = super::super::import::FreshImports::hold();
         let page = vm::page_size();
         let ptr = |at: u64| {
             NonNull::new(std::ptr::with_exposed_provenance_mut::<u8>(at.to_usize())).unwrap()
@@ -440,6 +442,8 @@ mod tests {
     /// are not, showing the same pages, where views are mapped through dma-bufs here
     #[test]
     fn held_pages_stay_mapped_from_their_files_through_a_fold() {
+        // As a process starts, whatever the tests before it in the process set.
+        let _fresh = super::super::import::FreshImports::hold();
         let page = vm::page_size();
         if !super::super::import::views_through_dma_bufs() {
             eprintln!("views are mapped from their files here: unchecked");
