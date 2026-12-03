@@ -1490,7 +1490,7 @@ mod tests {
         }
         let mouse = Arc::new(Mouse::default());
         let mut logic = clicked_with(&mouse);
-        for (n, x) in [(0, 580.0), (2, 590.0), (40, 600.0)] {
+        for (n, x) in [(0, 580.0), (2, 640.0), (40, 600.0)] {
             mouse.hide_for(n * SETTLE_NS);
             let not_key = ViewContext {
                 window_is_key: false,
@@ -1503,7 +1503,7 @@ mod tests {
             sent(&mut logic),
             vec![
                 pointer(960, 600, 0),
-                pointer(980, 600, 0),
+                pointer(1080, 600, 0),
                 pointer(1000, 600, 0)
             ]
         );
