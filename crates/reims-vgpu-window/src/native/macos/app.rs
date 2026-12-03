@@ -65,7 +65,8 @@ unsafe extern "C" {
 /// What the application keeps for the process's life, on the main thread.
 struct AppState {
     /// Our delegate, which is also the screens' observer: the application's reference to it is
-    /// weak.
+    /// weak, so this one keeps it alive.
+    #[expect(dead_code, reason = "held for the process's life, never read")]
     delegate: Retained<AppDelegate>,
     /// The user-initiated activity that keeps App Nap away.
     activity: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
