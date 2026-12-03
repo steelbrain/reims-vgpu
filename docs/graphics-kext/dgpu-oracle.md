@@ -546,7 +546,7 @@ Probe: `oracle_caps DEVICE`. Where the x86 GPUs' answers differ from the M3's or
 | `maxBufferLength` | 3208642560 | 2147483648 | 41747087360 | 2147483648 (c795bf3d5; 12821200896 from 4ee4bcaf0, 1099511627776 before) |
 | `maxThreadgroupMemoryLength` | 65536 | 65536 | 32768 | 32768 |
 | `maxComputeThreadgroupMemory` (SPI; oracle_caps 12-02, m3-max-79873 and 79874) | 65536 | 65536 | 65536 | the device info's: for an x86-64 guest the device's `maxThreadgroupMemoryLength` (32752 or 32768), for an arm64 guest 65536, the M3 Max's (65536 for both before the bundle read it, Metal's base's under the feature profile) |
-| `maxArgumentBufferSamplerCount` | 2048 | 2048 | 500000 | 0 |
+| `maxArgumentBufferSamplerCount` | 2048 | 2048 | 500000 | 3999, the runtime's sampler indices, one of which each sampler state an argument buffer names takes (`crates/reims-vgpu-vulkan/src/rt_platform/answers.rs`, `sampler_count`) |
 | `readWriteTextureSupport` | 2 | 1 | 2 | 2 |
 | `minimumLinearTextureAlignmentForPixelFormat:`, `linearTextureAlignmentBytes` | 256 | 256 | 16 | 128, the platform's on the 5080's driver (256 from 4a329e614 to 2026-11-12) |
 | `iosurfaceTextureAlignmentBytes` | 16 | 16 | 16 | |
@@ -557,10 +557,10 @@ Probe: `oracle_caps DEVICE`. Where the x86 GPUs' answers differ from the M3's or
 | `supportsTextureWriteRoundingMode:` of 1 and 2 (oracle_caps 12-02, m3-max-79873 and 79874) | 0, 0 | 0, 0 | 1, 1 | 0, 0, as the x86 GPUs answer: no pipeline create carries a rounding mode (1, 1 before 2026-12-02, the M3's) |
 | `supportsPrimitiveType:` of the raw 5 to 9, which no public `MTLPrimitiveType` names (oracle_caps 12-02, m3-max-79873 and 79874) | 0 | 1 | 1 for 5 to 8, 0 for 9 | 0, as the AMD answers: the runtime draws only the public types (1 for 5 to 8 before 2026-12-02, the M3's) |
 | barycentrics | 1 | 0 | 1 | 1 |
-| `supportsRaytracing`, `supportsFunctionPointers`, `supportsDynamicLibraries` | 1 | 1 | 1 | 0 (lane) |
+| `supportsRaytracing`, `supportsFunctionPointers`, `supportsDynamicLibraries` | 1 | 1 | 1 | 0, the lane's; 1, the runtime's: its compute pipeline states make function handles and visible function tables; 0, the runtime's: it makes no dynamic library (Q30) (`crates/reims-vgpu-vulkan/src/rt_platform/answers.rs`) |
 | `gpuCoreCount` (SPI; oracle_caps 11-16, m3-max-37201 and 37202) | does not respond | does not respond | 40 | an x86-64 guest's device does not respond, and a call raises; an arm64 guest's answers the host's count, 0 where the driver has none (Intel's) |
 | `supportsPlacementSparse` | raises (not implemented) | raises | 1 | 0 |
-| sparse tile sizes | 0x0x0 | n/r | 64x64 and up | 64x64 and up |
+| sparse tile sizes | 0x0x0 | n/r | 64x64 and up | 0x0x0, as the AMD answers: the runtime has no sparse textures, and the device info carries no tile (`crates/reims-vgpu-vulkan/src/rt_platform/answers.rs`) |
 | families | Mac2, Common1-3, Metal3; no Apple | the same | Apple1-9, Metal4 too | as AMD |
 | `supportsFeatureSet:(10002)` | 1 | 0 | 0 | 0 |
 | `featureProfile` (SPI) | 10002 | 10002 | 10 | 10002, the x86 Macs' (Q11); 10001 where the guest's Metal lacks the MTLArchitecture class (macOS 11 and 12) |
@@ -1895,13 +1895,15 @@ nothing by it *(class 3, of the two x86 Macs; the M3 is not measured)*. A preloa
 a kernel on the Intel, and on the AMD only where its install name loads it from a file anyway
 *(class 2)*.
 
-What our stack does (m3-max-21422 on a Radeon 780M and m3-max-21423 on an Iris Xe, macOS 26.7.2
-guests): every answer above as the AMD gives it, but `serializeToURL:`, which writes the library's
-.metallib (3,364 bytes, the offline `metal -dynamiclib` output's bytes, which both Macs read back),
-and `airData`, which answers the same object at each call, with a reference for the caller. A
-preloaded library links only where an install name loads it, as on the AMD, so a kernel links
-only what its install names load from files: the bundle reads each file an install name names in
-the guest's process and sends its library to the host under that name.
+What our stack does: `supportsDynamicLibraries` and `supportsRenderDynamicLibraries` answer NO,
+where both Macs answer YES and NO: the runtime makes no dynamic library
+(`crates/reims-vgpu-vulkan/src/rt_platform/answers.rs`), and the lane carries no render
+pipeline's (`crates/reims-vgpu/src/graphics/device_info.rs`). A dynamic library's make that
+reaches the host answers nil, its refusal (`rt-unbuilt-dynamic-library`,
+`crates/reims-vgpu-vulkan/src/rt_platform/unbuilt.rs`), and the bundle answers it with an
+MTLDynamicLibraryDomain compilation failure that names the refusal (`newDynamicLibrary:error:`,
+`guest/bundle/src/RgfxMetalDevice+Pipelines.mm`); the refusals the bundle answers before the host,
+of a library not of type dynamic and of a URL or its file, are the AMD's above.
 
 ## Q31: residency sets
 
