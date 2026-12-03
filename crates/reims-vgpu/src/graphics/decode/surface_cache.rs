@@ -465,10 +465,10 @@
 //!   copy, a write's copy into the other shapes of its plane, a copy between the cache and its
 //!   home) takes the platform's answer to each of its commands ([`Encoded`]): one it refused, or
 //!   an encoder it made not, leaves what the copy was to move as not copied, counted at each
-//!   refusal ([`COPY_REFUSED`], the process's first logged). A shape whose fill was refused owes
-//!   it still, and one whose write-back was refused stays dirty; a fill of the buffer refused
-//!   leaves the cache at its older generation; a buffer whose refill was refused lacks the pages
-//!   still, and takes no write-back and makes no copy out over them. A copy out refused, a
+//!   refusal ([`COPY_REFUSED`], the first of each kind of copy logged). A shape whose fill was
+//!   refused owes it still, and one whose write-back was refused stays dirty; a fill of the buffer
+//!   refused leaves the cache at its older generation; a buffer whose refill was refused lacks the
+//!   pages still, and takes no write-back and makes no copy out over them. A copy out refused, a
 //!   command of it or a later round of one that circulates its pieces ([`Rounds`]), moves no
 //!   more of a piece's bytes into the pages, and leaves the cache written
 //!   ([`SurfaceCache::take_refused_out`]): the `SURFACE_DOWNLOAD` it answers, and each that waits
@@ -1921,16 +1921,18 @@ fn after_landings(mut landings: Vec<Arc<Landing>>, answers: CopyAnswers) {
 /// module doc, "Refused copies"; docs/conventions.md).
 pub(crate) const COPY_REFUSED: &str = "surface-copy-refused";
 
-/// The platform refused `what`, a copy of the host's own, a command of it or its encoder:
-/// counted under [`COPY_REFUSED`], and the process's first logged (the module doc, "Refused
-/// copies").
-fn copy_refused(what: std::fmt::Arguments<'_>) {
+/// The platform refused `copy`, a copy of the host's own of the block at `block`'s, where it is
+/// one block's, a command of it or its encoder: counted under [`COPY_REFUSED`], and the first of
+/// each kind of copy logged, the copy its line's kind, the rest at debug (the module doc,
+/// "Refused copies"; docs/conventions.md).
+fn copy_refused(block: Option<u64>, copy: std::fmt::Arguments<'_>) {
     reims_vgpu_vulkan::answer::count_kind(COPY_REFUSED);
-    // Once per boot; later ones at debug, counted (`core::logging`).
+    let of = block.map(|block| format!("the IOSurface block at {block:#x}: "));
+    let of = of.as_deref().unwrap_or_default();
     log::warn!(
-        target: "reims_vgpu::graphics", kind:% = COPY_REFUSED;
-        "{what}: the platform refused it, and what it was to move is left as not copied, for the \
-         guest's next use, download or release to copy again ({COPY_REFUSED})"
+        target: "reims_vgpu::graphics", kind:% = copy;
+        "{of}{copy}: the platform refused it, and what it was to move is left as not copied, for \
+         the guest's next use, download or release to copy again ({COPY_REFUSED})"
     );
 }
 
@@ -1942,10 +1944,12 @@ fn out_failed(info: &CompletedInfo, block: u64) -> bool {
     if info.error.is_none() {
         return false;
     }
-    copy_refused(format_args!(
-        "the IOSurface block at {block:#x}: a copy of its cache into its pages, its command buffer \
-         having ended in error"
-    ));
+    copy_refused(
+        Some(block),
+        format_args!(
+            "a copy of its cache into its pages, its command buffer having ended in error"
+        ),
+    );
     true
 }
 
@@ -3323,7 +3327,7 @@ fn zero_on<P: Platform>(
     // Refused, the fill is not made, its command buffer not committed (the module doc, "Refused
     // copies").
     if !filled.recorded() || !ended.recorded() {
-        copy_refused(format_args!("a device cache's fill with zeros"));
+        copy_refused(None, format_args!("a device cache's fill with zeros"));
         return Ok(None);
     }
     transfer.signalled += 1;
@@ -5131,9 +5135,10 @@ impl<P: Platform> SurfaceCaches<P> {
                     home.stale = true;
                 }
                 self.failed = self.failed.max(Failure::Internal);
-                copy_refused(format_args!(
-                    "the IOSurface block at {block:#x}: a copy of its cache into its wide home"
-                ));
+                copy_refused(
+                    Some(block),
+                    format_args!("a copy of its cache into its wide home"),
+                );
             }
             None => {}
         }
@@ -5167,9 +5172,10 @@ impl<P: Platform> SurfaceCaches<P> {
                 if let Some(home) = cache.wide.as_mut().filter(|_| !from_home) {
                     home.stale = true;
                 }
-                copy_refused(format_args!(
-                    "the IOSurface block at {block:#x}: a copy between its cache and its wide home"
-                ));
+                copy_refused(
+                    Some(block),
+                    format_args!("a copy between its cache and its wide home"),
+                );
                 return Ok(Failure::Internal);
             }
             None => {}
@@ -5456,10 +5462,10 @@ impl<P: Platform> SurfaceCaches<P> {
                 }
                 if !copied.recorded() {
                     *failed = (*failed).max(Failure::Internal);
-                    copy_refused(format_args!(
-                        "the IOSurface block at {block:#x}: a write's copy into the other shapes \
-                         of its plane"
-                    ));
+                    copy_refused(
+                        Some(block),
+                        format_args!("a write's copy into the other shapes of its plane"),
+                    );
                 }
             }
             for (id, _) in others.iter().filter(|o| !o.1) {
@@ -5537,10 +5543,12 @@ impl<P: Platform> SurfaceCaches<P> {
                     shape.owed = true;
                     shape.clean();
                 }
-                copy_refused(format_args!(
-                    "the IOSurface block at {block:#x}: a write through a texture over its \
-                     cache's buffer, copied into its shapes"
-                ));
+                copy_refused(
+                    Some(block),
+                    format_args!(
+                        "a write through a texture over its cache's buffer, copied into its shapes"
+                    ),
+                );
             }
         }
         let dropping: Vec<u64> = (cache.shapes.iter())
@@ -7184,10 +7192,10 @@ impl<P: Platform> SurfaceCaches<P> {
             if out.is_none() || !whole.recorded() {
                 (cache.lacks, cache.changed) = (lacks, changed);
                 if !whole.recorded() {
-                    copy_refused(format_args!(
-                        "the IOSurface block at {block:#x}: an early copy of its cache into its \
-                         pages"
-                    ));
+                    copy_refused(
+                        Some(block),
+                        format_args!("an early copy of its cache into its pages"),
+                    );
                 }
                 continue;
             }
@@ -7370,9 +7378,10 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         if !whole.recorded() {
             self.failed = self.failed.max(Failure::Internal);
-            copy_refused(format_args!(
-                "the IOSurface block at {block:#x}: a fill of its cache from its pages"
-            ));
+            copy_refused(
+                Some(block),
+                format_args!("a fill of its cache from its pages"),
+            );
         }
         if !copied.recorded() {
             return Ok(Some(value));
@@ -7392,9 +7401,7 @@ impl<P: Platform> SurfaceCaches<P> {
     /// copies").
     fn fill_not_made(&mut self, block: u64, what: &str, why: &str) {
         self.failed = self.failed.max(Failure::Internal);
-        copy_refused(format_args!(
-            "the IOSurface block at {block:#x}: {what} ({why})"
-        ));
+        copy_refused(Some(block), format_args!("{what} ({why})"));
     }
 
     /// Fills the block at `block`'s shapes that owe a fill from its cache's buffer on the transfer
@@ -7531,9 +7538,7 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         if !whole.recorded() {
             self.failed = self.failed.max(Failure::Internal);
-            copy_refused(format_args!(
-                "the IOSurface block at {block:#x}: a fill of its shapes"
-            ));
+            copy_refused(Some(block), format_args!("a fill of its shapes"));
         }
         self.counts.shapes.fills_made += 1;
         Ok(Some(value))
@@ -8342,9 +8347,10 @@ impl<P: Platform> SurfaceCaches<P> {
         let runs = (self.watched.0.lock().get(&block)).map_or_else(Vec::new, |p| p.runs.clone());
         self.note_into(runs, &landing);
         if !whole {
-            copy_refused(format_args!(
-                "the IOSurface block at {block:#x}: a copy of its cache into its pages"
-            ));
+            copy_refused(
+                Some(block),
+                format_args!("a copy of its cache into its pages"),
+            );
             return Ok(());
         }
         self.counts.downloads += 1;
@@ -8387,10 +8393,13 @@ impl<P: Platform> SurfaceCaches<P> {
             return Ok((Failure::None, Vec::new()));
         }
         if !cache.copy_through(MemoryFor::WriteBack) {
-            copy_refused(format_args!(
-                "the IOSurface block at {block:#x}: a synchronize's copy of its device cache into \
-                 its pages, whose buffer's memory the platform refused"
-            ));
+            copy_refused(
+                Some(block),
+                format_args!(
+                    "a synchronize's copy of its device cache into its pages, whose buffer's \
+                     memory the platform refused"
+                ),
+            );
             return Ok((Failure::OutOfMemory, Vec::new()));
         }
         let timed = self.staged.as_ref();
@@ -8466,10 +8475,10 @@ impl<P: Platform> SurfaceCaches<P> {
         if whole.recorded() {
             return Ok((Failure::None, stagings));
         }
-        copy_refused(format_args!(
-            "the IOSurface block at {block:#x}: a synchronize's copy of its device cache into its \
-             pages"
-        ));
+        copy_refused(
+            Some(block),
+            format_args!("a synchronize's copy of its device cache into its pages"),
+        );
         Ok((Failure::Internal, stagings))
     }
 
@@ -8493,9 +8502,10 @@ impl<P: Platform> SurfaceCaches<P> {
             after_landings(landings, answers);
             return;
         }
-        copy_refused(format_args!(
-            "the IOSurface block at {block:#x}: a copy of its cache into its pages ({why})"
-        ));
+        copy_refused(
+            Some(block),
+            format_args!("a copy of its cache into its pages ({why})"),
+        );
         answers.failed(copy_refused_raise());
     }
 
@@ -13194,11 +13204,13 @@ impl<P: Platform> Circulation<P> {
             return;
         };
         if failed {
-            copy_refused(format_args!(
-                "the IOSurface block at {:#x}: round {round} of its staged copy out, its command \
-                 buffer having ended in error, the copy ending with the rounds in flight",
-                self.block
-            ));
+            copy_refused(
+                Some(self.block),
+                format_args!(
+                    "its staged copy out, its command buffer having ended in error at round \
+                     {round}, the copy ending with the rounds in flight"
+                ),
+            );
             if let Some(rounds) = staging.rounds.as_mut() {
                 rounds.failed = true;
             }
@@ -13216,11 +13228,13 @@ impl<P: Platform> Circulation<P> {
         } else if next < rounds.count {
             let made = refusing(|| self.commit_round(&staging.pieces, rounds, next));
             if !matches!(made, Ok(true)) {
-                copy_refused(format_args!(
-                    "the IOSurface block at {:#x}: round {next} of its staged copy out \
-                     ({made:?}), the copy ending with the rounds before it",
-                    self.block
-                ));
+                copy_refused(
+                    Some(self.block),
+                    format_args!(
+                        "its staged copy out, refused at round {next} ({made:?}), the copy \
+                         ending with the rounds before it"
+                    ),
+                );
                 cut = true;
             }
         }
@@ -14199,6 +14213,34 @@ pub(super) mod tests {
     use super::super::surface_pages::tests::{BLOCK, RAM, Rig, rig};
     use super::super::{DecodeError, no_raise};
     use super::*;
+
+    /// Each copy of the host's own the platform refuses is counted ([`COPY_REFUSED`]), and the
+    /// first of each kind of copy is logged at WARN, whatever block it is of, the rest at debug
+    /// (the module doc, "Refused copies"; docs/conventions.md): two kinds of copy of two blocks
+    /// each make two lines.
+    #[test]
+    fn each_refused_copy_is_counted_and_logged_once_a_kind() {
+        use reims_vgpu_vulkan::core::logging;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let before = crate::platform::counted(COPY_REFUSED);
+        for block in [0x1000, 0x2000] {
+            copy_refused(Some(block), format_args!("a fill of its shapes"));
+            copy_refused(Some(block), format_args!("a fill of its home"));
+        }
+        logging::clear_hook();
+        assert_eq!(crate::platform::counted(COPY_REFUSED) - before, 4);
+        let lines = lines.lock().clone();
+        let said = (lines.iter())
+            .filter(|line| line.contains("the platform refused it, and what it was to move"))
+            .count();
+        assert_eq!(said, 2, "{lines:?}");
+    }
 
     const COPY: &str = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:";
     const WAIT: &str = "encodeWaitForEvent:value:";
