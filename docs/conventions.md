@@ -231,7 +231,8 @@ repeats the ones code cites.
     `video-pictures-handed-failed`, one that failed to land or whose
     decode was refused at its take, and `video-pictures-handed-undecoded`,
     one that no decode ran for), its video's GPU work whose wait failed
-    (on the rt platform, a lost device), each a failure path
+    (none on the rt platform, whose waits return once the work finished, a
+    lost device's in an error: the bounds are guards), each a failure path
     (`video_host::OutOfUse`: `video-staging-ended`, a host video session
     whose staging ended at a second copy into or out of its device caches
     whose wait failed, each later picture or frame that stages a plane

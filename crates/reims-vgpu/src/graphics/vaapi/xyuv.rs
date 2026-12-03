@@ -66,9 +66,10 @@ use super::super::video_host::OutOfUse;
 use super::{CacheBytes, CacheMemory, CacheOf, NAME, STORAGE_PRIVATE};
 
 /// The code of a VideoToolbox decoder whose 4:4:4 writes by the GPU ended at a second scratch
-/// kept out of use (module doc): a second pass whose wait failed (on the rt platform, a lost
-/// device), or a second driver's write that stalled. A failure path: counted, its first logged
-/// (docs/conventions.md, "Each degradation is logged once per boot, then counted").
+/// kept out of use (module doc): a second pass whose wait failed (none on the rt platform:
+/// `video_host::OutOfUse`), or a second driver's write that stalled. A failure path: counted,
+/// its first logged (docs/conventions.md, "Each degradation is logged once per boot, then
+/// counted").
 pub(crate) const ENDED_CODE: &str = "video-xyuv-gathers-ended";
 
 /// A decoder's route for its 4:4:4 pictures by the GPU, where the display's import check passed

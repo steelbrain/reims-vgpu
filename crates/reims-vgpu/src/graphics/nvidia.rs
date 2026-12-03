@@ -176,9 +176,9 @@ const MOST_IMPORTS: usize = 64;
 const SCRATCH_PITCH: u64 = 256;
 
 /// The code of a VideoToolbox decoder whose 4:4:4 writes by the GPU ended at a second pass whose
-/// wait failed (module doc; on the rt platform, a lost device), its later 4:4:4 pictures copied
-/// by the CPU. A failure path: counted, its first logged (docs/conventions.md, "Each degradation
-/// is logged once per boot, then counted").
+/// wait failed (module doc; none on the rt platform: `video_host::OutOfUse`), its later 4:4:4
+/// pictures copied by the CPU. A failure path: counted, its first logged (docs/conventions.md,
+/// "Each degradation is logged once per boot, then counted").
 pub(crate) const GATHERS_ENDED_CODE: &str = "video-nvdec-gathers-ended";
 
 /// The video of each platform device, by its registry ID, while one lives: an `NvidiaVideo` of

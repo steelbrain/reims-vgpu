@@ -28,10 +28,11 @@
 //! - **A pass that fails once submitted** fails the picture: no copy of the CPU's follows it.
 //!   Where its wait returned and it ended in an error ([`Ungathered::Failed`]), the GPU is done
 //!   with it, and the next pass takes the same arguments and source. Where its wait failed
-//!   ([`Ungathered::Running`]; on the rt platform, a lost device), the GPU may run the pass still,
-//!   reading the source and the arguments and writing the destination, so nothing else writes
-//!   them meanwhile: the gatherer keeps those arguments out of use while it lives, its next pass
-//!   taking new ones, and its caller keeps the source out of use (`super::video_host::OutOfUse`).
+//!   ([`Ungathered::Running`]; none on the rt platform: `super::video_host::OutOfUse`), the GPU
+//!   may run the pass still, reading the source and the arguments and writing the destination,
+//!   so nothing else writes them meanwhile: the gatherer keeps those arguments out of use while
+//!   it lives, its next pass taking new ones, and its caller keeps the source out of use
+//!   (`super::video_host::OutOfUse`).
 //!   At a second such pass the gatherer ends ([`Ungathered::Ended`]): it keeps no second, takes
 //!   no later picture, and its caller's route ends, its later pictures going the CPU's way. On a
 //!   live device the wait returns once the pass is done, and a guest sees none of this.

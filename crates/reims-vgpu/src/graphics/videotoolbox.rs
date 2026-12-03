@@ -24,13 +24,13 @@
 //!   of its planes' rows ([`GPU_COPIED_KIB`]), and so is each import of an IOSurface it asks for,
 //!   as made or kept from an earlier picture ([`IMPORTS_MADE`], [`IMPORTS_REUSED`]), which shows
 //!   whether [`IMPORTS_KEPT`] holds the surfaces VideoToolbox's pool lends.
-//! - **The CPU's copy is the fallback**, through the host's view of the guest's pages, where
-//!   the session hands no buffer or the platform takes no import: counted
-//!   ([`CPU_COPIED`], logged once a reason), so that a run that takes it shows. It follows only a
-//!   GPU copy refused before anything was committed ([`Uncopied::Declined`]): a copy that fails
-//!   once committed fails the picture ([`Uncopied::Failed`]), since where its wait failed (on the
-//!   rt platform, a lost device) the GPU may write the guest's surface still. On a live device
-//!   the wait returns once the copy is done, and a guest sees none of this.
+//! - **The CPU's copy is the fallback**, through the host's view of the guest's pages, where the
+//!   session hands no buffer or the platform takes no import: counted ([`CPU_COPIED`], logged once
+//!   a reason), so that a run that takes it shows. It follows only a GPU copy refused before
+//!   anything was committed ([`Uncopied::Declined`]): a copy that fails once committed fails the
+//!   picture ([`Uncopied::Failed`]), since where its wait failed (none on the rt platform:
+//!   `video_host::OutOfUse`) the GPU may write the guest's surface still. On a live device the wait
+//!   returns once the copy is done, and a guest sees none of this.
 
 use std::sync::Arc;
 
