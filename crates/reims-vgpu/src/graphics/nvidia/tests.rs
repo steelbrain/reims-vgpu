@@ -924,6 +924,106 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
     });
 }
 
+/// A 4:4:4 picture whose pass into the surface fails once submitted (the test fails the pass's
+/// wait once it is done, as a lost device's wait fails, the pass perhaps still running) fails,
+/// with no copy of the CPU's into the surface, and its scratch, which the pass read, is kept out
+/// of use: the next picture is written by the GPU through a new one. The 8-bit 4:4:4 stream
+/// `main444-360p` of the card test's ([`CARD_STREAMS`], in `RVG_NV_STREAMS`), in a `444v`
+/// surface's pages, which a Shared buffer of the device's lies over.
+#[test]
+#[ignore = "needs an NVIDIA GPU and the card test's streams in RVG_NV_STREAMS: run on the NVIDIA host"]
+fn a_4_4_4_picture_whose_pass_fails_once_submitted_fails_and_its_scratch_goes() {
+    use reims_vgpu_video::codec::hevc;
+    use reims_vgpu_vulkan::core::host::HostPtr;
+    use reims_vgpu_vulkan::core::platform::HostRange;
+
+    let dir = std::env::var_os("RVG_NV_STREAMS").expect("RVG_NV_STREAMS, the streams' directory");
+    let file = std::fs::read(std::path::Path::new(&dir).join("main444-360p.265"))
+        .expect("the 8-bit 4:4:4 stream");
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|_| {
+        let device = platform.system_default_device().expect("an rt device");
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
+        let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
+        let gpu = super::super::video_choice::rt_nvidia_gpu(&device);
+        let video = NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime);
+        let video = Arc::new(video.expect("NVDEC on the device's GPU"));
+        assert!(video.imports.is_some(), "CUDA imports the device's buffers");
+        let (width, height) = (640, 360);
+        let format = PixelFormat::of(Chroma::Yuv444, 8, false).expect("a guest format");
+        let layout = pool_layout(format, (width, height), 0x400);
+        let rows = usize::try_from(height).expect("rows");
+        let end = layout.planes[1].offset + layout.planes[1].bytes_per_row * rows;
+        let len = (end + 1).next_multiple_of(PAGE);
+        let memory = PagesMemory {
+            life: MemoryLife::new(),
+            pages: Pages::new(len),
+        };
+        let keep = Arc::clone(&memory.pages);
+        // SAFETY: the pages stay allocated while the buffer's deallocator holds them.
+        let bytes =
+            unsafe { HostRange::new(HostPtr::from_ptr(memory.pages.first.as_ptr()), len as u64) };
+        let surface = (device.new_buffer_over_host_memory(
+            OnFault::Return,
+            bytes,
+            0,
+            Some(Box::new(move || drop(keep))),
+        ))
+        .expect("no raise")
+        .expect("a buffer over the pages");
+        let output = GuestOutput {
+            layout,
+            memory: &memory,
+            buffer: Some(&surface),
+        };
+        let mut decoder = AnnexBDecoder::new(&video.gpu, AnnexBCodec::Hevc, &runtime);
+        decoder.lands_range_extensions();
+        let mut guest = NvGuestDecoder::<RtPlatform> {
+            decoder,
+            said: Vec::new(),
+            gathers: Ok(Gathers {
+                gpu: Arc::clone(&video.gpu),
+                gatherer: Gatherer::new(Arc::clone(&video.gathers)),
+                scratch: None,
+                failed: Vec::new(),
+            }),
+            gathered: 0,
+        };
+        let mut units = hevc::nal::access_units(&file).into_iter();
+        let mut next = |guest: &mut NvGuestDecoder<RtPlatform>| loop {
+            memory.pages.fill(UNTOUCHED);
+            let unit = units.next().expect("three pictures in the stream");
+            match guest.decode(&[], unit, &output) {
+                Ok(false) => continue,
+                landed => return landed,
+            }
+        };
+        assert_eq!(next(&mut guest), Ok(true), "the first picture");
+        assert_eq!(guest.gathered, 1, "written by the GPU");
+        let route = guest.gathers.as_mut().expect("the GPU's route");
+        assert!(route.scratch.is_some(), "the scratch it made");
+        route.gatherer.fail_next_wait();
+
+        let before = converted();
+        let failed = next(&mut guest);
+        assert!(
+            matches!(&failed, Err(VideoError::Malfunction(why)) if why.contains("its wait")),
+            "the second picture: {failed:?}"
+        );
+        assert_eq!(guest.said, Vec::<String>::new(), "no copy of the CPU's");
+        assert_eq!(converted(), before, "no interleave of the CPU's");
+        let route = guest.gathers.as_ref().expect("the route goes on");
+        assert!(route.scratch.is_none(), "the scratch out of use");
+        assert_eq!(route.failed.len(), 1, "kept while the decoder lives");
+
+        assert_eq!(next(&mut guest), Ok(true), "the third picture");
+        assert_eq!(guest.gathered, 2, "written by the GPU");
+        let route = guest.gathers.as_ref().expect("the route");
+        assert!(route.scratch.is_some(), "a new scratch");
+        assert_eq!(guest.said, Vec::<String>::new());
+    });
+}
+
 /// The CPU's copy of a picture read back lands each plane's rows at the surface's offset and
 /// pitch, as many of each row's bytes as the plane's rows hold, and as many rows as both have,
 /// leaving the bytes past each row as they were; a plane whose rows lie past the surface is

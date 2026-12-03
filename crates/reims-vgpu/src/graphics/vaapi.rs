@@ -1850,7 +1850,8 @@ impl<P: Platform> VaGuestDecoder<P> {
     }
 
     /// Writes `frame`, a 4:4:4 one, into `output`'s surface by the GPU (`xyuv`). The outer `Err`
-    /// is the frame's; the inner says why it was not written so, for the CPU's split.
+    /// is the frame's, or a pass that failed once submitted (`xyuv::Gathered::Failed`); the inner
+    /// says why it was not written so, for the CPU's split.
     #[cfg(unix)]
     fn gather(
         &mut self,
@@ -1867,7 +1868,7 @@ impl<P: Platform> VaGuestDecoder<P> {
         };
         let gathered =
             (route.land(frame, &self.imports, &planes, output.buffer)).map_err(video_error)?;
-        Ok(gathered.written())
+        gathered.written().map_err(VideoError::Malfunction)
     }
 
     /// On Windows, which makes no dma-buf of the driver's to write: the CPU splits each picture.

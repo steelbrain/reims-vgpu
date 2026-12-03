@@ -19,12 +19,19 @@
 //!   CPU's interleave of the picture read back writes (`nvidia`'s `interleave_planes`): each
 //!   plane's rows as far as both the picture's crop and the plane hold them, the chroma's in
 //!   whole Cb/Cr pairs, and nothing else of the surface. Then it is waited for.
-//! - **Refusals** ([`gathers`]) come before anything is submitted, and the picture is then copied
-//!   by the CPU: a picture past 8 bits, a plane off a 32-bit word, a plane whose rows lie past the
+//! - **Refusals** ([`gathers`], [`Ungathered::Declined`]) come before anything is submitted, and
+//!   the picture is then copied by the CPU: a picture past 8 bits, a plane off a 32-bit word, a plane whose rows lie past the
 //!   surface or the source, a value past 32 bits; the device's refusal of the kernel's pipeline,
 //!   a queue, a command buffer or a buffer of its arguments; and the platform's refusal of a
 //!   command of the pass (on the rt platform, metal2vulkan-runtime's refusal, counted under its
 //!   kind), which records nothing, its command buffer then never committed.
+//! - **A pass that fails once submitted** ([`Ungathered::Failed`]), whose wait failed or which
+//!   ended in an error, fails the picture: no copy of the CPU's follows it. Where its wait failed
+//!   (on the rt platform, a lost device), the GPU may run the pass still, reading the source and
+//!   the arguments and writing the destination, so nothing else writes them meanwhile: the
+//!   gatherer keeps those arguments out of use while it lives, its next pass taking new ones, and
+//!   its caller keeps the source out of use. On a live device the wait returns once the pass is
+//!   done, and a guest sees none of this.
 //! - **A new scratch's zeros** ([`zero_fill`]), which the decoders' scratches are made as: a fill
 //!   whose command the platform refuses commits nothing and leaves the buffer unzeroed
 //!   ([`Unzeroed::Refused`]), so the decoder keeps no scratch, the picture goes the CPU's way, and
@@ -265,6 +272,12 @@ pub(crate) struct Gatherer<P: Platform> {
     /// The kernel's arguments, the luma plane's and the chroma's, which the CPU writes before each
     /// gather: the last one was waited for.
     arguments: Option<P::Buffer>,
+    /// The arguments of passes that failed once submitted, which the GPU may read still: kept out
+    /// of use while the gatherer lives (module doc).
+    failed: Vec<P::Buffer>,
+    /// The waits the test fails, each once its pass is done (`fail_next_wait`).
+    #[cfg(test)]
+    fail_waits: usize,
 }
 
 impl<P: Platform> Gatherer<P> {
@@ -274,7 +287,18 @@ impl<P: Platform> Gatherer<P> {
             pipeline,
             queue: None,
             arguments: None,
+            failed: Vec::new(),
+            #[cfg(test)]
+            fail_waits: 0,
         }
+    }
+
+    /// Fails the next gather's wait, once its pass is done, as a failed wait would: the test's
+    /// stand-in for a wait the platform answers with an error, its pass perhaps still running.
+    /// Its callers' tests, the Linux arms', are its only users.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn fail_next_wait(&mut self) {
+        self.fail_waits += 1;
     }
 
     /// The device its passes run on.
@@ -305,14 +329,49 @@ impl<P: Platform> Gatherer<P> {
 
     /// Writes `planes` from `source` into `destination`, both bound from their first byte, by the
     /// kernel, and waits for it, on the gatherer's queue (module doc), counting the picture
-    /// ([`GATHERED_CODE`]). `Err` says why it was not written: nothing submitted, or a pass that
-    /// failed, after which the destination may hold part of the picture.
+    /// ([`GATHERED_CODE`]). `Err` says why it was not written: nothing submitted, for the CPU to
+    /// copy the picture, or a pass that failed once submitted, which fails it.
     pub(crate) fn gather(
         &mut self,
         source: &P::Buffer,
         destination: &P::Buffer,
         planes: &[GatherPlane; 2],
-    ) -> Result<(), String> {
+    ) -> Result<(), Ungathered> {
+        let cb = (self.submit(source, destination, planes)).map_err(Ungathered::Declined)?;
+        let failed = match cb.wait_until_completed(OnFault::Return) {
+            Err(raise) => Some(format!("its wait: {raise}")),
+            Ok(()) if cb.status() != CommandBufferStatus::COMPLETED => {
+                let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
+                Some(format!("the GPU's pass failed {error}"))
+            }
+            Ok(()) => self.failed_by_test(),
+        };
+        if let Some(why) = failed {
+            self.failed.extend(self.arguments.take());
+            return Err(Ungathered::Failed(why));
+        }
+        reims_vgpu_vulkan::answer::count_kind(GATHERED_CODE);
+        Ok(())
+    }
+
+    /// The failure of its wait the test asked for (`fail_next_wait`, in a test), if any.
+    fn failed_by_test(&mut self) -> Option<String> {
+        #[cfg(test)]
+        if self.fail_waits > 0 {
+            self.fail_waits -= 1;
+            return Some("its wait: a wait the test failed".to_owned());
+        }
+        None
+    }
+
+    /// Encodes the pass of `planes` from `source` into `destination` and commits it, answering
+    /// its command buffer; `Err` says why nothing was submitted.
+    fn submit(
+        &mut self,
+        source: &P::Buffer,
+        destination: &P::Buffer,
+        planes: &[GatherPlane; 2],
+    ) -> Result<P::CommandBuffer, String> {
         let pipeline = self.pipeline.get()?;
         if self.arguments.is_none() {
             let device = &self.pipeline.device;
@@ -336,7 +395,7 @@ impl<P: Platform> Gatherer<P> {
             let bytes = plane.bytes();
             // SAFETY: the buffer's host bytes, two planes' arguments apart at least, hold each
             // plane's 40 at its multiple of 256; and no GPU work reads them: the gather before was
-            // waited for.
+            // waited for, or failed once submitted and took its arguments out of use.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     bytes.as_ptr(),
@@ -389,13 +448,25 @@ impl<P: Platform> Gatherer<P> {
             .and_then(|encoded| recorded(encoded, "its compute end"))?;
         cb.commit(OnFault::Return)
             .map_err(|raise| format!("its commit: {raise}"))?;
-        (cb.wait_until_completed(OnFault::Return)).map_err(|raise| format!("its wait: {raise}"))?;
-        if cb.status() != CommandBufferStatus::COMPLETED {
-            let error = cb.error().map(|e| format!("{e:?}")).unwrap_or_default();
-            return Err(format!("the GPU's pass failed {error}"));
+        Ok(cb)
+    }
+}
+
+/// Why [`Gatherer::gather`] did not write its picture (module doc).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Ungathered {
+    /// Nothing was submitted: the caller copies the picture by the CPU.
+    Declined(String),
+    /// The pass failed once submitted, and the GPU may run it still: the picture fails, and the
+    /// caller keeps the pass's source out of use.
+    Failed(String),
+}
+
+impl std::fmt::Display for Ungathered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Declined(why) | Self::Failed(why) => f.write_str(why),
         }
-        reims_vgpu_vulkan::answer::count_kind(GATHERED_CODE);
-        Ok(())
     }
 }
 

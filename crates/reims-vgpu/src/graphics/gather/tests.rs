@@ -262,7 +262,9 @@ fn a_command_of_the_pass_the_platform_refuses_gathers_nothing() {
     platform.script().push(DISPATCH, Step::Nil);
     assert_eq!(
         gatherer.gather(&source, &destination, &planes),
-        Err("a plane's dispatch: refused by the platform".to_owned())
+        Err(Ungathered::Declined(
+            "a plane's dispatch: refused by the platform".to_owned()
+        ))
     );
     assert_eq!(
         platform.call_log().count(DISPATCH),
@@ -278,6 +280,56 @@ fn a_command_of_the_pass_the_platform_refuses_gathers_nothing() {
         "the next picture's two"
     );
     assert_eq!(platform.call_log().count("commit"), 1);
+}
+
+/// A pass whose wait fails once it was submitted (on the rt platform, a lost device), which the
+/// GPU may run still, reading its arguments, answers failed, apart from a refusal before
+/// anything was submitted, for its picture to fail with no copy of the CPU's; its arguments are
+/// kept out of use while the gatherer lives, and the next pass writes new ones and is waited for
+/// as any.
+#[test]
+fn a_pass_whose_wait_fails_keeps_its_arguments_out_of_use() {
+    use reims_vgpu_vulkan::core::testkit::{CompleteOn, Step};
+    const NEW_BUFFER: &str = "newBufferWithLength:options:";
+    let platform = FakePlatform::new();
+    platform.world().set_auto_complete(Some(CompleteOn::Caller));
+    let (source, destination) = (
+        fake_buffer(&platform, 0x10000),
+        fake_buffer(&platform, 0x3000),
+    );
+    let good = [target(0, 64, 64, 48), target(0x1000, 128, 128, 48)];
+    let planes = gathers(planar(256, 48), (64, 48), &good, 0x3000).expect("the planes");
+    let pipeline = GatherPipeline::<FakePlatform>::new(&platform.device());
+    let mut gatherer = Gatherer::new(Arc::new(pipeline));
+    let made = platform.call_log().count(NEW_BUFFER);
+    platform.script().push(
+        "waitUntilCompleted",
+        Step::Raise {
+            name: "NSInternalInconsistencyException".to_owned(),
+            reason: "the device is lost".to_owned(),
+        },
+    );
+    let failed = gatherer.gather(&source, &destination, &planes);
+    assert!(
+        matches!(&failed, Err(Ungathered::Failed(why)) if why.starts_with("its wait: ")),
+        "{failed:?}"
+    );
+    assert_eq!(platform.call_log().count("commit"), 1, "the pass submitted");
+    assert!(gatherer.arguments.is_none(), "its arguments out of use");
+    assert_eq!(
+        gatherer.failed.len(),
+        1,
+        "and kept while the gatherer lives"
+    );
+
+    assert_eq!(gatherer.gather(&source, &destination, &planes), Ok(()));
+    assert_eq!(platform.call_log().count("commit"), 2);
+    assert_eq!(
+        platform.call_log().count(NEW_BUFFER) - made,
+        2,
+        "the first pass's arguments, then the next's"
+    );
+    assert_eq!(platform.call_log().count("waitUntilCompleted"), 2);
 }
 
 /// A new scratch's zero fill whose fill or end the platform refuses, recording nothing, commits

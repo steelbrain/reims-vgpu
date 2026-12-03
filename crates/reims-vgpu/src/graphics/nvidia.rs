@@ -89,7 +89,10 @@
 //!     scratch the device or CUDA does not make, which the decoder does not ask again, no buffer
 //!     over the surface, a plane off a 32-bit word, the kernel's pipeline refused, a command of
 //!     the pass or of a new scratch's zero fill that the platform refused (`gather::zero_fill`),
-//!     which keeps no scratch, for the next picture to make one again.
+//!     which keeps no scratch, for the next picture to make one again. A pass that fails once
+//!     submitted fails the picture, with no copy of the CPU's into the surface the GPU may write
+//!     still, and its scratch, which the GPU may read still, is kept out of use while the decoder
+//!     lives, the next 4:4:4 picture making another (`gather::Ungathered::Failed`).
 //! - **VideoToolbox's paravirtual encoders** (`encode`'s `guest`): an arm64 guest's encode, of
 //!   each codec NVENC encodes a profile of, on an NVENC encoder of its own, each source frame read
 //!   from the IOSurface its kext lent: copied by the GPU into memory NVENC reads, as an x86
@@ -130,7 +133,7 @@ use super::decode::{
     GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput, PlanePages,
 };
 use super::decode_sizes::DecodeSizes;
-use super::gather::{GatherPipeline, Gatherer, Planar, Unzeroed, gathers};
+use super::gather::{GatherPipeline, Gatherer, Planar, Ungathered, Unzeroed, gathers};
 use super::video_host::{
     BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, HostDecoder, HostEncodeSession,
     HostPicture, HostVideoSession, Landing, OutputPlane, SourcePlane, picture_error,
@@ -788,6 +791,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
                 gpu: Arc::clone(&video.gpu),
                 gatherer: Gatherer::new(Arc::clone(&video.gathers)),
                 scratch: None,
+                failed: Vec::new(),
             }),
             None => Err("CUDA imports no exportable buffer of the device".to_owned()),
         };
@@ -1145,6 +1149,9 @@ struct Gathers<P: Platform> {
     gpu: Arc<Gpu>,
     gatherer: Gatherer<P>,
     scratch: Option<Scratch<P>>,
+    /// Scratches whose picture's pass failed once submitted, which the GPU may read still: kept
+    /// out of use while the decoder lives (module doc).
+    failed: Vec<Scratch<P>>,
 }
 
 /// A decoder's scratch of 4:4:4 pictures (module doc): an exportable buffer of the device's that
@@ -1303,7 +1310,7 @@ impl<P: Platform> NvGuestDecoder<P> {
         let size = (target.width(), target.height());
         let planes = target.planes();
         let written = if four_four_four {
-            self.gather(&picture, size, &planes, output.buffer)
+            self.gather(&picture, size, &planes, output.buffer)?
         } else {
             let [luma, chroma] = planes.map(|plane| MemoryPlane {
                 memory: target.memory(),
@@ -1316,9 +1323,9 @@ impl<P: Platform> NvGuestDecoder<P> {
             // inside its memory), which the guest's kext holds lent, its pages wired, until the
             // host's `rels`, sent once this returns, and which nothing of the host's writes
             // meanwhile; the registration the write keeps holds the view of its pages mapped.
-            unsafe { picture.write_into(size, luma, chroma, Box::new(())) }
+            unsafe { picture.write_into(size, luma, chroma, Box::new(())) }.map_err(video_error)?
         };
-        match written.map_err(video_error)? {
+        match written {
             Ok(()) => return Ok(true),
             Err(why) => self.copied_because(why),
         }
@@ -1350,16 +1357,17 @@ impl<P: Platform> NvGuestDecoder<P> {
 
     /// Writes `picture`, a 4:4:4 one, into `planes` of the surface `buffer` lies over, by the GPU
     /// (module doc): `size` of its crop copied within the GPU into the decoder's scratch, then
-    /// the kernel's pass from there into the surface. The outer `Err` is the picture's, as
-    /// `AnnexBPicture::write_4_4_4_into_device`'s; the inner says why it was not written so, for
-    /// the CPU to copy it: a refusal before anything was written, or a pass that failed.
+    /// the kernel's pass from there into the surface. The outer `Err` is the picture's:
+    /// `AnnexBPicture::write_4_4_4_into_device`'s, or a pass that failed once submitted, whose
+    /// scratch is then kept out of use (module doc). The inner says why it was not written so,
+    /// for the CPU to copy it: a refusal before the pass was submitted.
     fn gather(
         &mut self,
         picture: &AnnexBPicture,
         size: (u32, u32),
         planes: &[TargetPlane; 2],
         buffer: Option<&P::Buffer>,
-    ) -> Result<Result<(), String>, reims_vgpu_video::nvidia::Error> {
+    ) -> Result<Result<(), String>, VideoError> {
         let route = match &mut self.gathers {
             Ok(route) => route,
             Err(why) => return Ok(Err(why.clone())),
@@ -1407,7 +1415,8 @@ impl<P: Platform> NvGuestDecoder<P> {
         // decoder's own buffer, which nothing else writes: no guest message names it, and the
         // kernel's last pass that read it was waited for; the import, which a late copy keeps,
         // holds its memory.
-        let written = unsafe { picture.write_4_4_4_into_device(size, [y, cb, cr], Box::new(())) }?;
+        let written = unsafe { picture.write_4_4_4_into_device(size, [y, cb, cr], Box::new(())) }
+            .map_err(video_error)?;
         if let Err(why) = written {
             return Ok(Err(why));
         }
@@ -1415,8 +1424,15 @@ impl<P: Platform> NvGuestDecoder<P> {
             return Ok(Err(format!("the scratch's acquire: {why}")));
         }
         let source = scratch.buffer.clone_ref();
-        if let Err(why) = route.gatherer.gather(&source, surface, &passes) {
-            return Ok(Err(why));
+        match route.gatherer.gather(&source, surface, &passes) {
+            Ok(()) => {}
+            Err(Ungathered::Declined(why)) => return Ok(Err(why)),
+            Err(Ungathered::Failed(why)) => {
+                route.failed.extend(route.scratch.take());
+                return Err(VideoError::Malfunction(format!(
+                    "the GPU's write of a 4:4:4 picture into its surface: {why}"
+                )));
+            }
         }
         self.gathered += 1;
         Ok(Ok(()))
