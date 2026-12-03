@@ -24,8 +24,8 @@
 //! for its write to be done on the GPU, and only then calls it.
 //!
 //! **Refusals.** Where rt makes no surface, the call answers `None`, counted
-//! ([`D3D11_SURFACE_REFUSED_CODE`]). The process's first refusal also writes a line naming rt's
-//! error and the planes.
+//! ([`D3D11_SURFACE_REFUSED_CODE`]). The first of each kind of rt's error also writes a line
+//! naming it and the planes (docs/conventions.md).
 //!
 //! **Shared Usage counts every import.** Each import adds its textures' size to the process's
 //! `GPU Process Memory\Shared Usage` counter, which Task Manager shows as shared GPU memory, and
@@ -58,7 +58,6 @@
 //! m3-max-75692; reims-vgpu-video's `vaapi::va::d3d12`).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use metal2vulkan_runtime as rt;
 
@@ -84,9 +83,6 @@ const TEXTURE_TYPE_2D: u64 = 2;
 
 /// `MTLResourceStorageModePrivate`, in `MTLResourceOptions`: the planes' storage.
 const STORAGE_PRIVATE: u64 = 2 << 4;
-
-/// Whether the process has refused a surface yet.
-static REFUSED_SAID: AtomicBool = AtomicBool::new(false);
 
 /// What a surface over Direct3D 11 textures keeps: rt's surface, which holds the planes'
 /// images.
@@ -135,18 +131,16 @@ fn plane_spec<'a>(
 }
 
 /// Counts rt's refusal `why` of a surface of `planes` ([`D3D11_SURFACE_REFUSED_CODE`]). The
-/// process's first refusal also writes its line.
+/// first of each kind of `why` also writes its line, the rest at debug (docs/conventions.md).
 fn refused(planes: &[D3d11PlaneDesc<'_>], why: &dyn std::fmt::Display) {
     crate::answer::count_kind(D3D11_SURFACE_REFUSED_CODE);
-    if !REFUSED_SAID.swap(true, Ordering::Relaxed) {
-        log::warn!(
-            target: TARGET,
-            kind:% = D3D11_SURFACE_REFUSED_CODE;
-            "a surface over Direct3D 11 textures of {planes:?}: metal2vulkan-runtime makes none \
-             ({why}); its planes stay in images of their own, and the host's video lands its \
-             pictures another way ({D3D11_SURFACE_REFUSED_CODE}), counted from here"
-        );
-    }
+    log::warn!(
+        target: TARGET,
+        kind:% = why;
+        "a surface over Direct3D 11 textures of {planes:?}: metal2vulkan-runtime makes none \
+         ({why}); its planes stay in images of their own, and the host's video lands its \
+         pictures another way ({D3D11_SURFACE_REFUSED_CODE}), counted from here"
+    );
 }
 
 /// The surface over the Direct3D 11 textures `planes` name, on `device` (the module doc).
@@ -198,6 +192,34 @@ mod tests {
         (crate::answer::degradation_counts().into_iter())
             .find(|(c, _)| c == code)
             .map_or(0, |(_, n)| n)
+    }
+
+    /// Each refused surface is counted ([`D3D11_SURFACE_REFUSED_CODE`]), and the first of each
+    /// kind of rt's why is logged at WARN, the rest at debug (docs/conventions.md): two whys of
+    /// two kinds twice each make two lines.
+    #[test]
+    fn each_refused_surface_is_counted_and_logged_once_a_kind() {
+        use crate::core::logging;
+        use crate::core::sync::Mutex;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let before = counted(D3D11_SURFACE_REFUSED_CODE);
+        for _ in 0..2 {
+            refused(&[], &"the device imports no Direct3D 11 texture");
+            refused(&[], &"the plane's usage is not one its import takes");
+        }
+        logging::clear_hook();
+        assert_eq!(counted(D3D11_SURFACE_REFUSED_CODE) - before, 4);
+        let lines = lines.lock().clone();
+        let said = (lines.iter())
+            .filter(|line| line.contains("metal2vulkan-runtime makes none ("))
+            .count();
+        assert_eq!(said, 2, "{lines:?}");
     }
 
     /// A surface rt refuses is counted, for the host's video to land its pictures another way
