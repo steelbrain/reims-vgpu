@@ -1,25 +1,29 @@
-//! A pointer for games: what a window decides of its captured pointer while the guest hides its
+//! A pointer for games: what a window decides of the host's pointer while the guest hides its
 //! cursor, with no OS in it (the SDL window's input, `native/sdl_thread/input.rs`, drives it on
 //! Linux and Windows, and the macOS window's input on macOS).
 //!
-//! The guest's pointer is the host's absolute one (QEMU's USB tablet), held at the image's edge
-//! outside it, and captured, the host's pointer is held over the image (`capture`). A game that
-//! hides the cursor and turns its camera by the mouse's motion (a disassociated cursor's deltas,
-//! GCMouse) then gets no motion past the edge: the tablet stays where it is. Where the guest has
-//! its own mouse ([`PointerMotion`], the reims-graphics device's `POINTER_MOTION`), the window,
-//! captured, once the guest has hidden its cursor on every display and kept it hidden for
-//! [`SETTLE_NS`] past the hide's first move, which the tablet takes ([`Game::begin`]), holds the
-//! host's pointer still where it is ([`Hold::Raw`]: the OS's pointer lock, which hides it and
-//! reports its moves as the device's own counts) and hands each move to the guest's mouse
-//! ([`Game::moved`]), which the guest accelerates once, as its own settings say: the camera turns
-//! as far as the mouse moves. A cursor hidden until the mouse moves, as macOS hides it while text
-//! is typed, shows at that first move, so the pointer stays the window's and no move of it is
-//! lost. Once the guest shows its cursor again ([`Game::shown`]), the pointer is the window's
-//! again, the host's pointer let go over the guest's cursor where it shows on the window's
-//! display, else where it was held; letting go of capture (the release chord, the keyboard lost,
-//! the window's end) lets it go where it was held ([`Game::end`]). The person releasing capture
-//! (the release chord, or the menu's Release Input on macOS) also leaves the rest of that hide to
-//! the tablet, captured again or not, until the guest shows its cursor ([`Game::released`]): the
+//! The guest's pointer is the host's absolute one (QEMU's USB tablet), sent over the image alone.
+//! A game that hides the cursor and turns its camera by the mouse's motion (a disassociated
+//! cursor's deltas, GCMouse) then gets no motion past the image's edge: the tablet stays where it
+//! is. Where the guest has its own mouse ([`PointerMotion`], the reims-graphics device's
+//! `POINTER_MOTION`), the window, while it has the keyboard and the pointer is over the image,
+//! once the guest has hidden its cursor on every display and kept it hidden for [`SETTLE_NS`] past
+//! the hide's first move, which the tablet takes ([`Game::begin`]), holds the host's pointer still
+//! where it is ([`Hold::Raw`]: the OS's pointer lock, which hides it and reports its moves as the
+//! device's own counts) and hands each move to the guest's mouse ([`Game::moved`]), which the
+//! guest accelerates once, as its own settings say: the camera turns as far as the mouse moves.
+//! The hide is the one sign the window has: nothing the guest's kernel shows tells a game's lock
+//! from any other hide (measured on an x86-64 26.7.2 guest, potluck job m3-max-85480: `ioreg -l`
+//! and `hidutil list` stayed as they were, beyond the probing program's own user clients, while it
+//! disassociated the cursor, hid it, took GCMouse, hid it until the mouse moved, or did each with
+//! the cursor shown). A cursor hidden until the mouse moves, as macOS hides it while text is
+//! typed, shows at that first move, so the pointer stays the window's and no move of it is lost.
+//! Once the guest shows its cursor again ([`Game::shown`]), the pointer is the window's again, the
+//! host's pointer let go over the guest's cursor where it shows on the window's display, else
+//! where it was held; the release chord, the keyboard lost and the window's end let it go where it
+//! was held ([`Game::end`]). The release chord (Ctrl+Alt+Super, Ctrl+Alt+Win, or ⌃⌥⌘ on macOS,
+//! where it ends the lock alone: `crate::grab`) also leaves the rest of that hide to the tablet,
+//! with the keyboard regained or not, until the guest shows its cursor ([`Game::released`]): the
 //! way out of a hide that is not a game's, such as the one macOS keeps while the guest's screen is
 //! recorded or shared. The keyboard lost does not, so a player who switches away from a game and
 //! clicks back gets the guest's mouse again. On the desktop, where the guest shows its cursor, the
@@ -33,8 +37,8 @@
 use crate::beyond::Hold;
 use crate::config::PointerMotion;
 
-/// How long the guest's cursor stays hidden on every display it sees, past the hide's first
-/// captured move, which the tablet takes, before the captured pointer drives the guest's mouse
+/// How long the guest's cursor stays hidden on every display it sees, past the hide's first move
+/// over the image, which the tablet takes, before the host's pointer drives the guest's mouse
 /// ([`Game::begin`]). A hide that outlives a move is a game's: macOS hides the cursor while text
 /// is typed until the mouse moves and shows it at the move, about 1 ms after the move that
 /// reached the guest (lane ptrswitch, potluck job m3-max-75911, an x86-64 26.7.2 guest on an RX
@@ -45,7 +49,7 @@ use crate::config::PointerMotion;
 /// going from one display to the next is hidden on the one before it shows on the other.
 pub const SETTLE_NS: u64 = 50_000_000;
 
-/// The captured pointer driving the guest's mouse, or not (the module doc).
+/// The host's pointer driving the guest's mouse, or not (the module doc).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Game {
     /// Where the host's pointer was held as it began, in the window's points, while it drives the
@@ -55,16 +59,16 @@ pub struct Game {
     buttons: u32,
     /// The motion's parts below a count, not sent yet.
     rest: (f64, f64),
-    /// The OS refused to lock the host's pointer: no new start until capture changes.
+    /// The OS refused to lock the host's pointer: no new start until [`Self::end`].
     refused: bool,
-    /// How long the guest had hidden its cursor at the hide's first captured move, which the
+    /// How long the guest had hidden its cursor at the hide's first move over the image, which the
     /// tablet took ([`Self::begin`]): `None` while the guest shows its cursor, before that move,
     /// and while the pointer drives the guest's mouse.
     first_move: Option<u64>,
-    /// How long the guest had hidden its cursor when the person released capture while the pointer
-    /// drove the guest's mouse ([`Self::released`]): the rest of that hide is the tablet's. `None`
-    /// once the guest shows its cursor, or its hide reads shorter than it did then (a later hide).
-    /// Capture's end leaves it: every show and hide of the guest's reaches [`Self::shown`] (the
+    /// How long the guest had hidden its cursor when the person pressed the release chord while
+    /// the pointer drove the guest's mouse ([`Self::released`]): the rest of that hide is the
+    /// tablet's. `None` once the guest shows its cursor, or its hide reads shorter than it did then
+    /// (a later hide). [`Self::end`] leaves it: every show and hide of the guest's reaches [`Self::shown`] (the
     /// window asks at each), so it never outlives its hide.
     released_hide: Option<u64>,
 }
@@ -75,7 +79,7 @@ impl Game {
         Game::default()
     }
 
-    /// Whether the captured pointer drives the guest's mouse: the window reports its moves as
+    /// Whether the host's pointer drives the guest's mouse: the window reports its moves as
     /// motion alone ([`Self::moved`]).
     pub fn is_on(&self) -> bool {
         self.held.is_some()
@@ -86,11 +90,12 @@ impl Game {
         self.buttons
     }
 
-    /// Whether the captured pointer at `point`, in the window's points, begins to drive the
-    /// guest's mouse `motion`: the guest has hidden its cursor on every display and kept it
-    /// hidden for [`SETTLE_NS`] past the hide's first move, the person did not release capture on
-    /// this hide while the pointer drove the guest's mouse, and the OS did not refuse the lock
-    /// since capture last changed. Where it does, the host's pointer is held there
+    /// Whether the host's pointer at `point`, in the window's points, begins to drive the
+    /// guest's mouse `motion`, where the window has the keyboard and the pointer is over the image
+    /// (the caller's to check): the guest has hidden its cursor on every display and kept it
+    /// hidden for [`SETTLE_NS`] past the hide's first move, the person did not press the release
+    /// chord on this hide while the pointer drove the guest's mouse, and the OS did not refuse the
+    /// lock since [`Self::end`] last ran. Where it does, the host's pointer is held there
     /// ([`Hold::Raw`]). Where it does not, the move is the window's, as while the guest shows its
     /// cursor: the hide's first move goes to the tablet, and a cursor hidden until the mouse
     /// moves shows at it.
@@ -116,7 +121,7 @@ impl Game {
     }
 
     /// How long the guest has hidden its cursor on every display, `None` while it shows it on
-    /// one. The hide's first move, and a hide the person released capture on, are forgotten where
+    /// one. The hide's first move, and a hide the person pressed the release chord on, are forgotten where
     /// the guest shows its cursor, or where the hide reads shorter than it did then: a later hide,
     /// the cursor shown between.
     fn hidden_for(&mut self, motion: &dyn PointerMotion) -> Option<u64> {
@@ -224,10 +229,9 @@ impl Game {
         }
     }
 
-    /// Capture changed (released, the keyboard lost, the window's end): the pointer is the
-    /// window's again, the host's pointer let go where it was held, a refused lock may be tried
-    /// again at the next capture, and a hide counts from the next capture's first move. `None`
-    /// where it did not drive the mouse.
+    /// The release chord, the keyboard lost or the window's end: the pointer is the window's
+    /// again, the host's pointer let go where it was held, a refused lock may be tried again, and
+    /// a hide counts from its next first move. `None` where it did not drive the mouse.
     pub fn end(&mut self) -> Option<Hold> {
         self.refused = false;
         self.first_move = None;
@@ -235,9 +239,9 @@ impl Game {
         Some(Hold::Unlock(held))
     }
 
-    /// The person released capture (the release chord, or the menu's Release Input): as
-    /// [`Self::end`], and where the pointer drove the guest's `motion`, the rest of that hide is
-    /// the tablet's, captured again or not, until the guest shows its cursor ([`Self::begin`]).
+    /// The person pressed the release chord: as [`Self::end`], and where the pointer drove the
+    /// guest's `motion`, the rest of that hide is the tablet's, with the keyboard regained or not,
+    /// until the guest shows its cursor ([`Self::begin`]).
     pub fn released(&mut self, motion: Option<&dyn PointerMotion>) -> Option<Hold> {
         let hold = self.end()?;
         self.released_hide = motion.and_then(PointerMotion::hidden_for);
@@ -245,7 +249,7 @@ impl Game {
     }
 
     /// The OS refused to lock the host's pointer: the pointer is the window's again, where it
-    /// was held, and it does not try again until capture changes.
+    /// was held, and it does not try again until [`Self::end`].
     pub fn refused(&mut self) -> Option<Hold> {
         let held = self.held.take()?;
         self.refused = true;
@@ -326,7 +330,7 @@ pub(crate) mod tests {
         game.begin(mouse, point)
     }
 
-    /// The captured pointer drives the guest's mouse only once the guest's hide of its cursor
+    /// The host's pointer drives the guest's mouse only once the guest's hide of its cursor
     /// has outlived the hide's first move by the settle: not while it shows it, not at the hide's
     /// first move however long the guest has hidden it, not within the settle past that move, and
     /// not across a show
@@ -475,11 +479,11 @@ pub(crate) mod tests {
         assert_eq!(mouse.take(), vec![((0, 0), 0, 1), ((0, 0), -2, 1)]);
     }
 
-    /// Capture's end lets the host's pointer go where it was held, and a refused lock is tried
-    /// again only once capture changed, a hide counted from the next capture's first move; the
-    /// keyboard lost lifts the mouse's buttons
+    /// The end (the release chord, the keyboard lost, the window's end) lets the host's pointer go
+    /// where it was held, and a refused lock is tried again only after an end, a hide counted from
+    /// its next first move; the keyboard lost lifts the mouse's buttons
     #[test]
-    fn capture_s_end_and_a_refused_lock_give_the_pointer_back_where_held() {
+    fn the_end_and_a_refused_lock_give_the_pointer_back_where_held() {
         let mouse = Mouse::default();
         let mut game = Game::new();
         assert_eq!(begun(&mut game, &mouse, (3.0, 4.0)), Some(Hold::Raw));
@@ -494,10 +498,10 @@ pub(crate) mod tests {
         assert_eq!(
             game.begin(&mouse, (1.0, 1.0)),
             None,
-            "refused until capture changes"
+            "refused until the end"
         );
         assert_eq!(game.end(), None);
-        // Capture changed: the hide counts from the next capture's first move.
+        // Ended: the hide counts from its next first move.
         mouse.hide_for(0);
         assert_eq!(
             game.begin(&mouse, (1.0, 1.0)),
@@ -506,19 +510,15 @@ pub(crate) mod tests {
         );
         assert_eq!(game.end(), None);
         mouse.hide_for(SETTLE_NS);
-        assert_eq!(
-            game.begin(&mouse, (1.0, 1.0)),
-            None,
-            "the next capture's first move"
-        );
+        assert_eq!(game.begin(&mouse, (1.0, 1.0)), None, "the next first move");
         assert_eq!(begun(&mut game, &mouse, (1.0, 1.0)), Some(Hold::Raw));
     }
 
-    /// The person releasing capture while the pointer drives the guest's mouse leaves the rest of
-    /// that hide to the tablet, however long it goes on and however often capture comes back, as
-    /// a recorded or shared screen keeps the cursor hidden; once the guest shows its cursor the
-    /// next hide is a game's again, as is a later hide whose show went unseen. Capture's other
-    /// ends (the keyboard lost, the window's end) leave the hide a game's
+    /// The release chord while the pointer drives the guest's mouse leaves the rest of that hide to
+    /// the tablet, however long it goes on and however often the window regains the keyboard, as a
+    /// recorded or shared screen keeps the cursor hidden; once the guest shows its cursor the next
+    /// hide is a game's again, as is a later hide whose show went unseen. The other ends (the
+    /// keyboard lost, the window's end) leave the hide a game's
     #[test]
     fn the_person_s_release_leaves_the_rest_of_that_hide_to_the_tablet() {
         let mouse = Mouse::default();
@@ -526,13 +526,13 @@ pub(crate) mod tests {
         assert_eq!(begun(&mut game, &mouse, (3.0, 4.0)), Some(Hold::Raw));
         mouse.hide_for(2 * SETTLE_NS);
         assert_eq!(game.released(Some(&mouse)), Some(Hold::Unlock((3.0, 4.0))));
-        // Captured again, each capture's moves past the settle stay the tablet's.
+        // With the keyboard again, each time's moves past the settle stay the tablet's.
         for first in [3, 300] {
             for (n, at) in [(first, (5.0, 5.0)), (first + 20, (6.0, 5.0))] {
                 mouse.hide_for(n * SETTLE_NS);
                 assert_eq!(game.begin(&mouse, at), None, "{n} settles into the hide");
             }
-            assert_eq!(game.end(), None, "capture changes");
+            assert_eq!(game.end(), None, "the keyboard lost");
         }
         mouse.show();
         assert_eq!(game.shown(&mouse, None), None);
@@ -550,15 +550,11 @@ pub(crate) mod tests {
             "a later hide, its show unseen"
         );
 
-        // The keyboard lost: the same hide, captured again, is a game's.
+        // The keyboard lost: the same hide, with the keyboard again, is a game's.
         mouse.hide_for(40 * SETTLE_NS);
         assert_eq!(game.end(), Some(Hold::Unlock((6.0, 6.0))));
         mouse.hide_for(41 * SETTLE_NS);
-        assert_eq!(
-            game.begin(&mouse, (7.0, 7.0)),
-            None,
-            "the next capture's first move"
-        );
+        assert_eq!(game.begin(&mouse, (7.0, 7.0)), None, "the next first move");
         mouse.hide_for(42 * SETTLE_NS);
         assert_eq!(
             game.begin(&mouse, (7.0, 7.0)),

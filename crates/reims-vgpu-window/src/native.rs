@@ -34,8 +34,7 @@ pub(crate) use macos::sdl as sdl_os;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
     Surface, close, cursor_changed, guest_mode_changed, host_screens, input_takes, is_iso_keyboard,
-    key_input_captured, launched, monitored_events, now, open, quit_requested, release_key_input,
-    screens_changed,
+    launched, monitored_events, now, open, quit_requested, screens_changed,
 };
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use sdl_thread::{

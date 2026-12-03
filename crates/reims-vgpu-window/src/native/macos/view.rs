@@ -16,18 +16,15 @@
 //!
 //! **Events.** Every mouse, scroll and key event the view receives goes to the window's
 //! [`InputState`] with a [`ViewContext`]: the event's point in the view (a mouse or scroll event),
-//! the image's rectangle, the guest's mode and whether the window is key. A reaction that changed
-//! the capture refreshes the title, the cursor and the pointer's hold; one that passes the event on
-//! sends it to `super`, down AppKit's responder chain. The click that makes the window key is
-//! AppKit's alone (`acceptsFirstMouse:` is NO), but with capture off, where the view takes it
-//! (`acceptsFirstMouse:` is YES) and it goes to the input as any click does
-//! (`Capture::first_click_is_the_guest_s`). A tracking area gives the view the pointer's moves
-//! while its window is key.
+//! the image's rectangle, the guest's mode and whether the window is key. Each event's hold of the
+//! host's pointer is applied after it (a game's lock, [`InputState::apply_hold`]), and the title
+//! follows, naming the release chord while the lock holds. The view takes the click that makes
+//! the window key (`acceptsFirstMouse:` is YES), and it goes to the input as any click does. A
+//! tracking area gives the view the pointer's moves while its window is key.
 //!
 //! **The cursor.** A cursor rectangle over the image shows the guest's cursor
 //! ([`CursorCache`]), sized as the image shows it; the bars and the title bar keep the host's
-//! arrow. The rectangle is set again when the glyph, its visibility, the layout or the capture
-//! changes, and that puts the new cursor on screen at once, the pointer still. Measured on the
+//! arrow. The rectangle is set again when the glyph, its visibility or the layout changes, and that puts the new cursor on screen at once, the pointer still. Measured on the
 //! M3 Max, macOS 27.0.1 (26A434), with a scratch AppKit window opened under the pointer, key in
 //! the active application, the pointer never moving: after `invalidateCursorRectsForView:`,
 //! AppKit called `resetCursorRects` at once, and within 50 ms the rectangle's new cursor was the
@@ -35,43 +32,18 @@
 //! size), each of three changes. A window that is not key has no cursor rectangles in effect, as
 //! for any AppKit window.
 //!
-//! **The pointer's hold.** While the input is captured, the window holds the host's pointer over
-//! the image ([`InputState::pointer_confinement`]): NSWindow's `mouseConfinementRect`, the image's
-//! rectangle in the window's coordinates, set again whenever the capture or the layout changes,
-//! and freed (`NSZeroRect`) when capture ends and as the window closes. AppKit has had the
-//! property since macOS 10.13.2 and leaves it out of its headers; SDL3 holds its windows' pointers
-//! with it (read from SDL 3.4.18's code), so SDL's window on macOS gets the same hold through
-//! SDL's mouse rect (`crate::sdl::shell`). Where a window does not answer it, the pointer stays
-//! free, and one line says so. Measured on the M3 Max, macOS 27.0.1 (26A434): NSWindow answers
-//! it; a pointer warped (`CGWarpMouseCursorPosition`) or moved by events posted at the HID event
-//! tap lands outside the rectangle, so only a person's own mouse shows the hold (the manual walk,
-//! `scripts/internal/walk_window_macos.sh`).
-//!
-//! **The window's size.** While the input is captured, a windowed window cannot be resized
-//! ([`InputState::window_resizable`]): where the image reaches the window's edges, the pointer
-//! held over it is over the window's resize edges too, where a click meant for the guest would
-//! drag the window smaller. The view drops `Resizable` from the window's style as capture starts,
-//! and puts it back as capture ends and as the window closes
-//! ([`super::shell::resizable_change`]). It leaves the style alone in native full screen and on
-//! the way in or out, which the delegate tells it, and sets it again once the window has left; a
-//! borderless window's style has no `Resizable`. Measured on the M3 Max, macOS 27.0.1 (26A434),
-//! on a titled window not on screen: dropping `Resizable` and putting it back keeps the frame,
-//! the content's rectangle and the view's bounds, the first responder, the frame view, the
-//! minimum size, the collection behaviour and the `mouseConfinementRect`, and sends no
-//! `windowDidResize:` (which would end the following of the guest's mode) and no
-//! `viewDidMoveToWindow`.
+//! **The pointer and the window's size.** Nothing holds the host's pointer but a game's lock: it
+//! goes where the person moves it, onto the menu bar and other windows too, and the window stays
+//! resizable, as in native full screen.
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use objc2::rc::Retained;
-use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
-};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSEvent, NSEventType, NSResponder, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
-    NSWindowOcclusionState, NSWindowStyleMask,
+    NSWindowOcclusionState,
 };
 use objc2_core_foundation::{CGFloat, CGPoint};
 use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
@@ -81,8 +53,8 @@ use reims_vgpu_vulkan::core::rt::BlockEnv;
 use reims_vgpu_vulkan::os::msg;
 
 use super::cursor::CursorCache;
-use super::input::{InputState, Reaction, ViewContext};
-use super::main_thread::{ns_text, responds, shared_app};
+use super::input::{InputState, ViewContext};
+use super::main_thread::{ns_text, shared_app};
 use super::render::{LayerRef, configure_layer};
 use super::{alert, shell};
 use crate::close::{self, Answer, Step};
@@ -103,9 +75,6 @@ pub(crate) struct ViewIvars {
     cursors: RefCell<CursorCache>,
     /// The last layout.
     layout: Cell<Layout>,
-    /// Whether the window is in native full screen, or on its way in or out: its style is then
-    /// left alone (module doc).
-    full_screen: Cell<bool>,
 }
 
 define_class!(
@@ -138,14 +107,11 @@ define_class!(
             true
         }
 
-        /// The click that brings the window forward is not the guest's, but with capture off.
+        /// The click that brings the window forward is the guest's, as any other.
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
             let _env = BlockEnv::foreign();
-            self.ivars()
-                .input
-                .try_borrow()
-                .is_ok_and(|input| input.first_click_is_the_guest_s())
+            true
         }
 
         #[unsafe(method(setFrameSize:))]
@@ -187,143 +153,85 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.mouse(event, InputState::mouse_down) {
-                // SAFETY: an NSResponder event method takes the event and returns nothing.
-                pass("mouseDown:", || unsafe { msg_send![super(self), mouseDown: event] });
-            }
+            self.mouse(event, InputState::mouse_down);
         }
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.mouse(event, InputState::mouse_down) {
-                // SAFETY: as for `mouseDown:`.
-                pass("rightMouseDown:", || unsafe {
-                    msg_send![super(self), rightMouseDown: event]
-                });
-            }
+            self.mouse(event, InputState::mouse_down);
         }
 
         #[unsafe(method(otherMouseDown:))]
         fn other_mouse_down(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.mouse(event, InputState::mouse_down) {
-                // SAFETY: as for `mouseDown:`.
-                pass("otherMouseDown:", || unsafe {
-                    msg_send![super(self), otherMouseDown: event]
-                });
-            }
+            self.mouse(event, InputState::mouse_down);
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.mouse(event, InputState::mouse_up) {
-                // SAFETY: as for `mouseDown:`.
-                pass("mouseUp:", || unsafe { msg_send![super(self), mouseUp: event] });
-            }
+            self.mouse(event, InputState::mouse_up);
         }
 
         #[unsafe(method(rightMouseUp:))]
         fn right_mouse_up(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.mouse(event, InputState::mouse_up) {
-                // SAFETY: as for `mouseDown:`.
-                pass("rightMouseUp:", || unsafe {
-                    msg_send![super(self), rightMouseUp: event]
-                });
-            }
+            self.mouse(event, InputState::mouse_up);
         }
 
         #[unsafe(method(otherMouseUp:))]
         fn other_mouse_up(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.mouse(event, InputState::mouse_up) {
-                // SAFETY: as for `mouseDown:`.
-                pass("otherMouseUp:", || unsafe {
-                    msg_send![super(self), otherMouseUp: event]
-                });
-            }
+            self.mouse(event, InputState::mouse_up);
         }
 
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.mouse(event, InputState::mouse_moved) {
-                // SAFETY: as for `mouseDown:`.
-                pass("mouseMoved:", || unsafe { msg_send![super(self), mouseMoved: event] });
-            }
+            self.mouse(event, InputState::mouse_moved);
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.mouse(event, InputState::mouse_moved) {
-                // SAFETY: as for `mouseDown:`.
-                pass("mouseDragged:", || unsafe {
-                    msg_send![super(self), mouseDragged: event]
-                });
-            }
+            self.mouse(event, InputState::mouse_moved);
         }
 
         #[unsafe(method(rightMouseDragged:))]
         fn right_mouse_dragged(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.mouse(event, InputState::mouse_moved) {
-                // SAFETY: as for `mouseDown:`.
-                pass("rightMouseDragged:", || unsafe {
-                    msg_send![super(self), rightMouseDragged: event]
-                });
-            }
+            self.mouse(event, InputState::mouse_moved);
         }
 
         #[unsafe(method(otherMouseDragged:))]
         fn other_mouse_dragged(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.mouse(event, InputState::mouse_moved) {
-                // SAFETY: as for `mouseDown:`.
-                pass("otherMouseDragged:", || unsafe {
-                    msg_send![super(self), otherMouseDragged: event]
-                });
-            }
+            self.mouse(event, InputState::mouse_moved);
         }
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.mouse(event, InputState::scroll_wheel) {
-                // SAFETY: as for `mouseDown:`.
-                pass("scrollWheel:", || unsafe { msg_send![super(self), scrollWheel: event] });
-            }
+            self.mouse(event, InputState::scroll_wheel);
         }
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.key(event, InputState::key_down) {
-                // SAFETY: as for `mouseDown:`.
-                pass("keyDown:", || unsafe { msg_send![super(self), keyDown: event] });
-            }
+            self.key(event, InputState::key_down);
         }
 
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.key(event, InputState::key_up) {
-                // SAFETY: as for `mouseDown:`.
-                pass("keyUp:", || unsafe { msg_send![super(self), keyUp: event] });
-            }
+            self.key(event, InputState::key_up);
         }
 
         #[unsafe(method(flagsChanged:))]
         fn flags_changed(&self, event: &NSEvent) {
             let _env = BlockEnv::foreign();
-            if self.key(event, InputState::flags_changed) {
-                // SAFETY: as for `mouseDown:`.
-                pass("flagsChanged:", || unsafe {
-                    msg_send![super(self), flagsChanged: event]
-                });
-            }
+            self.key(event, InputState::flags_changed);
         }
     }
 
@@ -359,7 +267,6 @@ impl DisplayView {
             input: RefCell::new(input),
             cursors: RefCell::new(CursorCache::new()),
             layout: Cell::new(Layout::default()),
-            full_screen: Cell::new(false),
         };
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), size);
         // SAFETY: `initWithFrame:` is NSView's designated initializer, taking an NSRect.
@@ -432,11 +339,6 @@ impl DisplayView {
             );
             self.invalidate_cursor();
         }
-        // The image's rectangle in the window's coordinates moves with the window's height, which
-        // a layout in the view's flipped points may not show.
-        if self.is_captured() {
-            self.confine_pointer();
-        }
         ivars.window.surface().set_layout(layout);
     }
 
@@ -450,7 +352,7 @@ impl DisplayView {
         self.ivars().window.keeps_its_size()
     }
 
-    /// The window's title, without what the capture state adds.
+    /// The window's title, without what the release chord adds.
     pub(crate) fn title(&self) -> &str {
         self.ivars().window.title()
     }
@@ -468,7 +370,8 @@ impl DisplayView {
         self.ivars().window.surface().set_visible(visible);
     }
 
-    /// The window's title: its `Window`'s, then what the capture state adds.
+    /// The window's title: its `Window`'s, then the release chord while a game's lock holds
+    /// ([`InputState::title_suffix`]).
     pub(crate) fn refresh_title(&self) {
         let suffix = self
             .ivars()
@@ -503,10 +406,16 @@ impl DisplayView {
     }
 
     /// Holds the host's pointer still while it drives the guest's mouse, or lets it go, as the
-    /// input asks ([`InputState::apply_hold`]).
+    /// input asks ([`InputState::apply_hold`]); the title follows a hold applied, naming the
+    /// release chord while the lock holds.
     fn apply_hold(&self) {
-        if let Ok(mut input) = self.ivars().input.try_borrow_mut() {
-            input.apply_hold(|point| self.global_point(point));
+        let applied = self
+            .ivars()
+            .input
+            .try_borrow_mut()
+            .is_ok_and(|mut input| input.apply_hold(|point| self.global_point(point)));
+        if applied {
+            self.refresh_title();
         }
     }
 
@@ -576,121 +485,22 @@ impl DisplayView {
         }
     }
 
-    /// Gives a mouse or scroll event to the input with `f`: true when it passes the event on.
-    fn mouse(
-        &self,
-        event: &NSEvent,
-        f: impl FnOnce(&mut InputState, &NSEvent, &ViewContext) -> Reaction,
-    ) -> bool {
+    /// Gives a mouse or scroll event to the input with `f`, and applies its hold.
+    fn mouse(&self, event: &NSEvent, f: impl FnOnce(&mut InputState, &NSEvent, &ViewContext)) {
         let cx = self.context(event, true);
-        let reaction = match self.ivars().input.try_borrow_mut() {
-            Ok(mut input) => f(&mut input, event, &cx),
-            Err(_) => Reaction::default(),
-        };
-        self.react(reaction)
-    }
-
-    /// Gives a key event to the input with `f`: true when it passes the event on.
-    fn key(&self, event: &NSEvent, f: impl FnOnce(&mut InputState, &NSEvent) -> Reaction) -> bool {
-        let reaction = match self.ivars().input.try_borrow_mut() {
-            Ok(mut input) => f(&mut input, event),
-            Err(_) => Reaction::default(),
-        };
-        self.react(reaction)
-    }
-
-    /// Acts on the input's reaction: a changed capture refreshes the title, the cursor, the
-    /// pointer's hold and whether the window may be resized. True when the event goes on to
-    /// `super`.
-    fn react(&self, reaction: Reaction) -> bool {
-        if reaction.capture_changed {
-            self.refresh_title();
-            self.invalidate_cursor();
-            self.confine_pointer();
-            self.hold_size();
+        if let Ok(mut input) = self.ivars().input.try_borrow_mut() {
+            f(&mut input, event, &cx);
         }
         self.apply_hold();
-        reaction.pass_on
     }
 
-    /// Makes a windowed window not resizable while the input is captured, and resizable again
-    /// when not, but in native full screen and on the way in or out (module doc).
-    fn hold_size(&self) {
-        let Ok(input) = self.ivars().input.try_borrow() else {
-            return;
-        };
-        let resizable = input.window_resizable();
-        drop(input);
-        let Some(window) = msg::get("window", || self.window()) else {
-            return;
-        };
-        let mut style = msg::get("styleMask", || window.styleMask());
-        let ivars = self.ivars();
-        let Some(resizable) = super::shell::resizable_change(
-            style,
-            resizable,
-            ivars.borderless,
-            ivars.full_screen.get(),
-        ) else {
-            return;
-        };
-        style.set(NSWindowStyleMask::Resizable, resizable);
-        msg::get("setStyleMask:", || window.setStyleMask(style));
-        log::debug!(
-            "window {:?}: {}",
-            ivars.window.title(),
-            if resizable {
-                "resizable again"
-            } else {
-                "not resizable while captured"
-            }
-        );
-    }
-
-    /// The window is entering native full screen (`entering`), or has left it or failed to
-    /// enter it: its style is left alone until then, and follows the capture again after.
-    pub(crate) fn full_screen_changed(&self, entering: bool) {
-        self.ivars().full_screen.set(entering);
-        if !entering {
-            self.hold_size();
+    /// Gives a key event to the input with `f`, and applies its hold (the release chord's end of a
+    /// game's lock).
+    fn key(&self, event: &NSEvent, f: impl FnOnce(&mut InputState, &NSEvent)) {
+        if let Ok(mut input) = self.ivars().input.try_borrow_mut() {
+            f(&mut input, event);
         }
-    }
-
-    /// Holds the host's pointer over the image while the input is captured, and frees it when
-    /// not (module doc).
-    fn confine_pointer(&self) {
-        let Ok(input) = self.ivars().input.try_borrow() else {
-            return;
-        };
-        let held = input.pointer_confinement(self.ivars().layout.get().image);
-        drop(input);
-        let Some(window) = msg::get("window", || self.window()) else {
-            return;
-        };
-        let rect = held.map_or(NSRect::ZERO, |image| {
-            msg::get("convertRect:toView:", || {
-                self.convertRect_toView(ns_rect(image), None)
-            })
-        });
-        set_mouse_confinement(&window, rect);
-    }
-
-    /// Runs `f` on the input and refreshes the title, the cursor and the pointer's hold when the
-    /// capture changed under it.
-    fn with_input<R>(&self, f: impl FnOnce(&mut InputState) -> R) -> Option<R> {
-        let (result, changed) = {
-            let mut input = self.ivars().input.try_borrow_mut().ok()?;
-            let before = input.is_captured();
-            let result = f(&mut input);
-            (result, input.is_captured() != before)
-        };
-        if changed {
-            self.react(Reaction {
-                capture_changed: true,
-                pass_on: false,
-            });
-        }
-        Some(result)
+        self.apply_hold();
     }
 
     /// The application saw `event` while this view's window is key, before AppKit dispatches
@@ -698,8 +508,13 @@ impl DisplayView {
     pub(crate) fn app_send_event(&self, event: &NSEvent) -> bool {
         let located = self.is_located_here(event);
         let cx = self.context(event, located);
-        self.with_input(|input| input.app_send_event(event, &cx))
-            .unwrap_or(false)
+        let taken = self
+            .ivars()
+            .input
+            .try_borrow_mut()
+            .is_ok_and(|mut input| input.app_send_event(event, &cx));
+        self.apply_hold();
+        taken
     }
 
     /// Whether `event` is a mouse or scroll event in this view's window.
@@ -727,40 +542,19 @@ impl DisplayView {
 
     /// The window stopped being key.
     pub(crate) fn focus_lost(&self) {
-        let reaction = self
-            .ivars()
-            .input
-            .try_borrow_mut()
-            .map_or_else(|_| Reaction::default(), |mut input| input.focus_lost());
-        self.react(reaction);
+        if let Ok(mut input) = self.ivars().input.try_borrow_mut() {
+            input.focus_lost();
+        }
+        self.apply_hold();
     }
 
-    /// The person chose Release Input.
-    pub(crate) fn release_capture(&self) {
-        let reaction = self
-            .ivars()
-            .input
-            .try_borrow_mut()
-            .map_or_else(|_| Reaction::default(), |mut input| input.release_capture());
-        self.react(reaction);
-    }
-
-    /// Whether the window's input, the keyboard and the pointer, is captured.
-    pub(crate) fn is_captured(&self) -> bool {
-        self.ivars()
-            .input
-            .try_borrow()
-            .is_ok_and(|input| input.is_captured())
-    }
-
-    /// The window is closing, or about to: every key held goes up, capture ends, the pointer
-    /// goes free, and the window is resizable again.
+    /// The window is closing, or about to: every key held goes up, and a game's lock lets the
+    /// pointer go.
     pub(crate) fn window_closing(&self) {
         if let Ok(mut input) = self.ivars().input.try_borrow_mut() {
             input.window_closing();
         }
-        self.confine_pointer();
-        self.hold_size();
+        self.apply_hold();
     }
 
     /// The person closed the window: the input lets go, then the person is asked whether to turn
@@ -826,28 +620,6 @@ fn new_layer() -> Retained<CAMetalLayer> {
     let layer = msg::get("new", CAMetalLayer::new);
     configure_layer(&layer);
     layer
-}
-
-/// Whether a window not answering `mouseConfinementRect` was logged: it is said once.
-static NO_HOLD_SAID: AtomicBool = AtomicBool::new(false);
-
-/// Holds the pointer in `rect`, in `window`'s coordinates, or frees it for `NSRect::ZERO`: the
-/// window's `mouseConfinementRect` (module doc). Where the window does not answer it, the pointer
-/// stays free, and one line says so.
-fn set_mouse_confinement(window: &NSWindow, rect: NSRect) {
-    if !responds(window, sel!(setMouseConfinementRect:)) {
-        if rect != NSRect::ZERO && !NO_HOLD_SAID.swap(true, Ordering::Relaxed) {
-            log::warn!(
-                "the pointer is not held over the image while input is captured: NSWindow has \
-                 no mouseConfinementRect"
-            );
-        }
-        return;
-    }
-    // SAFETY: `setMouseConfinementRect:` takes an NSRect and returns nothing.
-    msg::get("setMouseConfinementRect:", || unsafe {
-        let _: () = msg_send![window, setMouseConfinementRect: rect];
-    });
 }
 
 /// `in_window`, a point in `window`'s coordinates, in the displays' global coordinates: the main

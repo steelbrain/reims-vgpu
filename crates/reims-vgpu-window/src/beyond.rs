@@ -15,8 +15,8 @@
 //! ([`Hold::Unlock`]: the host's pointer let go there, over the image where the guest's cursor
 //! is). The drag's last button up while away lets the host's pointer go where it is, moved
 //! nowhere ([`Hold::Free`], [`Beyond::dropped`]), and the guest's cursor stays where the drag left
-//! it. Letting go of capture (the release chord, the keyboard lost, the window's end) lets go of
-//! it too, the host's pointer where it was held; the guest's cursor stays where it is.
+//! it. The release chord, the keyboard lost and the window's end let go of it too, the host's
+//! pointer where it was held; the guest's cursor stays where it is.
 //!
 //! The pointer leaves within [`REACH`] of the edge, not only at it, as a compositor may hold a
 //! confined pointer short of the edge (KWin, [`REACH`]); the guest's cursor goes on from where it
@@ -61,15 +61,15 @@ struct Away {
     mode: (u16, u16),
 }
 
-/// Whether the window's captured pointer has gone past the image's edge (the module doc).
+/// Whether a drag has gone past the window's image's edge (the module doc).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Beyond {
     /// Where it left, while it is away.
     away: Option<Away>,
 }
 
-/// How near an edge another display meets, in the window's points, the captured pointer moving
-/// toward it leaves for that display. Not a point: a compositor may hold a confined pointer short
+/// How near an edge another display meets, in the window's points, a drag moving toward it leaves
+/// for that display. Not a point: a compositor may hold a confined pointer short
 /// of the edge. KWin keeps it where it was when a move would take it out of the region, rather
 /// than sliding it to the region's edge, so a push stops short by up to one move's length:
 /// measured on KWin on Wayland at a scale of 1.9 (lane dragcross, potluck job m3-max-35056), a
@@ -255,7 +255,7 @@ impl Beyond {
         true
     }
 
-    /// Capture let go while away (the release chord, the keyboard lost, the window's end): the
+    /// Let go while away (the release chord, the keyboard lost, the window's end): the
     /// pointer is the window's again, the host's pointer where it was held, and the guest's
     /// cursor stays where it is. `None` where it was not away.
     pub fn let_go(&mut self, beyond: Option<&dyn PointerBeyond>) -> Option<Back> {
@@ -368,7 +368,7 @@ mod tests {
     };
     const MODE: (u16, u16) = (1920, 1080);
 
-    /// The captured pointer moving toward the image's edge where the guest's desktop puts another
+    /// A drag moving toward the image's edge where the guest's desktop puts another
     /// display, within reach of it, leaves for it, the host's pointer locked; its moves go on over
     /// the other display, a button's change with them, and back across the edge, out of reach of
     /// it, it is the window's again, the host's pointer let go where the guest's cursor is
@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(desktop.told(), Vec::<String>::new());
     }
 
-    /// Letting go of capture while away gives the window the pointer where it was held, the
+    /// Letting go while away gives the window the pointer where it was held, the
     /// desktop told; a desktop that let go itself does the same; one that will not take the
     /// pointer leaves it the window's
     #[test]

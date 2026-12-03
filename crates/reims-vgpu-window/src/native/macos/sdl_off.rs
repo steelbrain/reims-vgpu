@@ -16,14 +16,6 @@ pub(crate) fn takes(_event: &NSEvent, _mtm: MainThreadMarker) -> bool {
     false
 }
 
-/// No SDL window has input to let go.
-pub(crate) fn release_key_input(_mtm: MainThreadMarker) {}
-
-/// No SDL window has the keyboard.
-pub(crate) fn key_input_captured(_mtm: MainThreadMarker) -> bool {
-    false
-}
-
 /// No SDL window is open to ask about.
 pub(crate) fn quit_requested(_mtm: MainThreadMarker) {}
 

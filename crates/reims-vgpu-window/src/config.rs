@@ -89,7 +89,7 @@ pub type KeyFn = Arc<dyn Fn(u16, bool) + Send + Sync>;
 /// first (`crate::close`): the host ends the VM.
 pub type CloseFn = Arc<dyn Fn() + Send + Sync>;
 
-/// Where a window's captured pointer goes past its image's edges: onto the guest's other
+/// Where a drag in a window goes past its image's edges: onto the guest's other
 /// displays, as the guest arranges them, through their own windows' pointers
 /// ([`WindowCallbacks::beyond`], [`crate::beyond`]). Its calls run on the window's UI thread, as
 /// the callbacks do.
@@ -98,7 +98,7 @@ pub trait PointerBeyond: Send + Sync {
     /// `outward` (across, then down: each -1, 0 or 1; both for a corner), at the row or column of
     /// its pixel `at` of `mode`.
     fn adjoins(&self, at: (u16, u16), mode: (u16, u16), outward: (i8, i8)) -> bool;
-    /// The captured pointer, at the window's pixel `at` of `mode`, within reach of an edge
+    /// The dragging pointer, at the window's pixel `at` of `mode`, within reach of an edge
     /// another display meets ([`crate::beyond::REACH`]), leaves the window for the guest's
     /// desktop, from that pixel: from now on its moves go to [`Self::moved`], until
     /// [`Self::come_back`]. Whether it went: where not, it stays the window's.
@@ -112,7 +112,7 @@ pub trait PointerBeyond: Send + Sync {
     fn come_back(&self);
 }
 
-/// The guest's own relative pointing device, a mouse, which a window's captured pointer drives
+/// The guest's own relative pointing device, a mouse, which the host's pointer over a window drives
 /// while the guest hides its cursor, as a game does that turns its camera by the mouse's motion
 /// ([`WindowCallbacks::motion`], [`crate::game`]): the reims-graphics device's `POINTER_MOTION`.
 /// Its calls run on the window's UI thread, as the callbacks do.
@@ -125,7 +125,7 @@ pub trait PointerMotion: Send + Sync {
     /// guest's mouse does the same. Whether the guest took it.
     fn moved(&self, by: (i32, i32), wheel: i32, buttons: u32) -> bool;
     /// The wheel turned `delta` notches (up, left), or, where `precise`, a precise device (a
-    /// trackpad) scrolled `delta` (up, left, in 1/256 point), captured or not. Where the guest's
+    /// trackpad) scrolled `delta` (up, left, in 1/256 point), in a game or not. Where the guest's
     /// own devices take scrolling (an x86-64 guest's, whose tablet has no sideways wheel: the
     /// reims-graphics device's `SCROLL`), they scroll, and the host's callbacks hear nothing of
     /// it. Whether they took it.
@@ -141,7 +141,7 @@ impl std::fmt::Debug for dyn PointerMotion {
     }
 }
 
-/// Where a captured pointer gone past the image's edge landed ([`PointerBeyond::moved`]).
+/// Where a drag gone past the image's edge landed ([`PointerBeyond::moved`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Landed {
     /// Over the window's own display, at the pixel `at` of `mode` (the display's), sent already.
@@ -174,11 +174,11 @@ pub struct WindowCallbacks {
     /// The wheel or a trackpad scrolled, smoothly and as notches. With it, scrolling comes here
     /// and not to `wheel`.
     pub scroll: Option<ScrollFn>,
-    /// Where the captured pointer goes past the image's edges, onto the guest's other displays.
-    /// Without it, it is held at the image's edges. Taken by the SDL window on Linux and Windows
+    /// Where a drag goes past the image's edges, onto the guest's other displays. Without it, the
+    /// drag is held at the image's edges. Taken by the SDL window on Linux and Windows
     /// alone: on macOS the window holds the pointer at its edges whatever this is.
     pub beyond: Option<Arc<dyn PointerBeyond>>,
-    /// The guest's own mouse, which the captured pointer drives while the guest hides its cursor
+    /// The guest's own mouse, which the host's pointer drives while the guest hides its cursor
     /// ([`crate::game`]). Without it, the pointer stays the host's absolute one. Taken by the SDL
     /// window on Linux and Windows and by the macOS window.
     pub motion: Option<Arc<dyn PointerMotion>>,

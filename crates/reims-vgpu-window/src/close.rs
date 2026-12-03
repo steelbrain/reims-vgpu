@@ -14,8 +14,9 @@
 //! next close asks again, and the OS's side logs why.
 //!
 //! Before the question shows, the window's input lets go as a close's does: every key and button
-//! held goes up and capture ends, the keys going to the guest first. A cancelled close leaves it
-//! so: nothing held in the guest, the input released, as after a loss of the keyboard.
+//! held goes up, the keys going to the guest first. A cancelled close leaves it so: nothing held
+//! in the guest, as after a loss of the keyboard. A window holding the keyboard's grab (on Linux
+//! and Windows, `crate::grab`) keeps it, so after a cancel the input goes on as before.
 //!
 //! The question is asked and answered on the thread the windows run on (the main thread on macOS,
 //! the library's `reims-vgpu.ui` on Linux and Windows), which keeps the process's [`Asks`]. On

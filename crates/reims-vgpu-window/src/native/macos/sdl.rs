@@ -18,10 +18,8 @@
 //!   (`super::render::configure_layer`) and drawn into by the same render thread
 //!   (`super::render`). The layout is the content view's points at the window's backing scale.
 //! - **Input**: AppKit's events, given to AppKit's window's input (`super::input`) by the
-//!   application before it dispatches them (`input`), with the system's hot keys held off while
-//!   captured; SDL's own input events are not taken.
-//! - **The size while captured**: as AppKit's window, a windowed window is not resizable while
-//!   captured, and is again once released ([`hold_size`]).
+//!   application before it dispatches them (`input`); SDL's own input events are not taken.
+//!   Nothing holds the pointer but a game's lock, and the window stays resizable.
 //! - **The end**: at the display's end the window lets its input go and hides, and SDL's window
 //!   and Metal view go at once: the render thread holds the layer itself, and lets go of it on
 //!   the main thread.
@@ -39,7 +37,7 @@ use objc2_quartz_core::CAMetalLayer;
 use reims_vgpu_vulkan::os::msg;
 use sdl3_sys::everything::*;
 
-pub(crate) use self::input::{Input, key_input_captured, quit_requested, release_key_input, takes};
+pub(crate) use self::input::{Input, quit_requested, takes};
 pub(crate) use self::ui::start;
 use super::alert;
 use super::main_thread::post_main;
@@ -308,47 +306,23 @@ pub(crate) fn input_event(_shell: &mut Shell, _kind: u32, _event: &SDL_Event) ->
     false
 }
 
-/// Capture changed: the input holds the system's hot keys off while captured (`super::hotkeys`),
-/// and nothing more is grabbed.
-pub(crate) fn grab_keyboard(_shell: &Shell, _captured: bool) {}
+/// Nothing: macOS's window holds no keyboard grab (`crate::grab`).
+pub(crate) fn grab_keyboard(_shell: &Shell, _wanted: bool) {}
 
-/// Nothing: AppKit's input holds the captured pointer at the image's edges, and never takes it
-/// past them (`crate::beyond` is the SDL window's on Linux and Windows).
-pub(crate) fn apply_hold(_shell: &mut Shell) {}
+/// Nothing: SDL acts on no key of its own here.
+pub(crate) fn keys_follow(_shell: &Shell) {}
+
+/// Holds the host's pointer for a game, or lets it go, as AppKit's window's input asks
+/// ([`input::apply_hold`]); nothing takes it past the image's edges (`crate::beyond` is the SDL
+/// window's on Linux and Windows).
+pub(crate) fn apply_hold(shell: &mut Shell) {
+    input::apply_hold(shell);
+}
 
 /// The guest showed or hid its cursor: AppKit's window's input follows it
 /// ([`input::cursor_changed`]).
 pub(crate) fn cursor_changed(shell: &mut Shell) {
     input::cursor_changed(shell);
-}
-
-/// Makes a windowed window not resizable while its input is captured, and resizable again when
-/// not, as AppKit's window does (`super::shell::resizable_change`): SDL's resizable flag, which
-/// SDL's Cocoa code makes the window's style. A borderless window keeps its style, which SDL would
-/// replace with its own windowed one. So does one in native full screen, where SDL's Cocoa code
-/// would still set the window's collection behaviour at once, to no full screen while not
-/// resizable (read from SDL 3.4.18's code); the shell asks again as the window leaves it.
-pub(crate) fn hold_size(shell: &Shell) {
-    // SAFETY: SDL's window, on the main thread.
-    let flags = unsafe { SDL_GetWindowFlags(shell.sdl) };
-    let style = msg::get("styleMask", || shell.os.ns_window.styleMask());
-    let Some(resizable) = appkit::resizable_change(
-        style,
-        shell.input.window_resizable(),
-        shell.os.borderless,
-        (flags & SDL_WINDOW_FULLSCREEN).0 != 0,
-    ) else {
-        return;
-    };
-    // SAFETY: as above.
-    if !unsafe { SDL_SetWindowResizable(shell.sdl, resizable) } {
-        let what = if resizable {
-            "the window stays not resizable"
-        } else {
-            "the window stays resizable while captured"
-        };
-        shell::refused(what, shell.window.title());
-    }
 }
 
 /// Asks the person whether to turn the VM off, for windows `ids` (`crate::close`), in a sheet on

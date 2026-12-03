@@ -18,10 +18,11 @@
 //!   pixels over its size are 1 at any scale, so the scale its guest is told is SDL's display
 //!   scale of the window, its monitor's content scale (`super::sdl_thread::sdl::screen_scale`):
 //!   1.5 at 150%.
-//! - **The keyboard grab** while captured (`SDL_SetWindowKeyboardGrab`) is a low-level keyboard
+//! - **The keyboard grab** (`SDL_SetWindowKeyboardGrab`, `crate::grab`) is a low-level keyboard
 //!   hook SDL installs on the UI thread while the window has the keyboard, which takes the
 //!   system's shortcuts (the Windows key, Alt+Tab, Alt+Esc) before Windows does (read from SDL
-//!   3.4.18's code, `WIN_GrabKeyboard`). Windows calls the hook on that thread, so it is answered
+//!   3.4.18's code, `WIN_GrabKeyboard`). No hook sees Win+L or Ctrl+Alt+Del: they stay
+//!   Windows' own. Windows calls the hook on that thread, so it is answered
 //!   between the thread's events and jobs.
 //! - **The compositor's GPU**: Windows names none to a window's client ([`compositor_device`]),
 //!   so the window presents on the runtime's device, as a window does where Linux names none.
@@ -93,8 +94,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
 use super::sdl_thread::dialog::{self, Ender};
-use crate::capture::HostOs;
 use crate::close::{self, Answer};
+use crate::grab::HostOs;
 
 /// The OS whose names the title gives the release chord's keys: Ctrl+Alt+Win (the module doc).
 pub(super) const HOST_OS: HostOs = HostOs::Windows;
@@ -520,7 +521,7 @@ mod tests {
     #[test]
     fn a_windows_build_names_the_release_chord_in_windows_keys() {
         assert_eq!(HOST_OS, HostOs::Windows);
-        let title = crate::capture::captured_suffix(HOST_OS);
+        let title = crate::grab::held_suffix(HOST_OS, true, false);
         assert!(
             title.contains("Ctrl+Alt+Win") && !title.contains("Super"),
             "{title}"

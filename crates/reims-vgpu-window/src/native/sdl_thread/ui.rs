@@ -15,9 +15,20 @@
 //! `SDL_MOUSE_DPI_SCALE_CURSORS`, which SDL 3.4.18's Windows driver alone reads: the window gives
 //! a cursor's image in SDL's sizes, pixels there, which the hint would scale again by the
 //! monitor's content scale; [`crate::sdl::cursor`]), no quit event when the last window closes,
-//! as the windows' end is the display's, and the locked pointer's motion as the compositor or
-//! window system accelerates it, so a captured pointer gone past the image's edge
-//! (`crate::beyond`) moves on as fast as it moved over the image.
+//! as the windows' end is the display's, the locked pointer's motion as the compositor or window
+//! system accelerates it, so a drag gone past the image's edge (`crate::beyond`) moves on as fast
+//! as it moved over the image, and Alt+Tab the guest's in a full screen window as in any other
+//! (`SDL_ALLOW_ALT_TAB_WHILE_GRABBED` 0): SDL 3.4.18 otherwise minimizes a full screen window
+//! that holds the keyboard grab at Alt+Tab, the keys still sent (read from its code,
+//! `SDL_SendKeyboardKeyInternal`). Measured without the hint, borderless with the grab: on KWin
+//! 6.8.3 Alt+Tab reached the guest in full and another window was then active, in each of 4
+//! trials on Wayland and through XWayland (potluck jobs m3-max-85442, 85443 and 85483); on Windows
+//! 11 the window minimized and the window before it was active, in 6 of 6 (m3-max-85459 and
+//! 85554), where a titled window kept the keyboard in 6 of 6.
+//!
+//! **X11's events** go through a hook of SDL's on Linux ([`x11_event`]): another client's grab of
+//! the keyboard, which SDL passes over, lifts what the focused window's input holds once the batch
+//! of events it came in has been handed over (`super::sdl`'s module doc).
 //!
 //! **The window system** the windows open through on Linux is chosen as SDL's video starts, by the
 //! GPU of the sink of the window whose opening starts the UI thread (`crate::winsys`,
@@ -39,6 +50,8 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::CStr;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -177,13 +190,14 @@ pub(crate) fn screens() -> Vec<HostScreen> {
 }
 
 /// SDL's settings (the module doc).
-const HINTS: [(&CStr, &CStr); 6] = [
+const HINTS: [(&CStr, &CStr); 7] = [
     (c"SDL_NO_SIGNAL_HANDLERS", c"1"),
     (c"SDL_VIDEO_ALLOW_SCREENSAVER", c"1"),
     (c"SDL_APP_ID", c"reims-vgpu"),
     (c"SDL_QUIT_ON_LAST_WINDOW_CLOSE", c"0"),
     (c"SDL_MOUSE_FOCUS_CLICKTHROUGH", c"1"),
     (c"SDL_MOUSE_RELATIVE_SYSTEM_SCALE", c"1"),
+    (c"SDL_ALLOW_ALT_TAB_WHILE_GRABBED", c"0"),
 ];
 
 /// Sets SDL's settings (the module doc).
@@ -228,6 +242,12 @@ fn start_video(sink: Option<&dyn FrameSink>) -> bool {
     // A modal loop of Windows' over a window lifts what its input holds as it starts.
     #[cfg(target_os = "windows")]
     super::super::windows::hook_messages();
+    // Another X client's grab of the keyboard lifts what the focused window's input holds.
+    // SAFETY: SDL's video runs on this thread; the hook is a function for the process's life.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        SDL_SetX11EventHook(Some(x11_event), std::ptr::null_mut());
+    }
     // SAFETY: SDL's video runs.
     let kind = unsafe { SDL_RegisterEvents(1) };
     WAKE.store(kind, Ordering::Release);
@@ -295,9 +315,65 @@ fn run(sink: Option<Arc<dyn FrameSink>>) {
             while unsafe { SDL_PollEvent(&mut event) } {
                 dispatch(&event);
             }
+            #[cfg(target_os = "linux")]
+            if KEYBOARD_TAKEN.swap(false, Ordering::Relaxed) {
+                crate::sdl::shell::keyboard_taken();
+            }
             crate::sdl::shell::batch_over();
         }
     }
+}
+
+/// X11's `FocusOut` event type and its `NotifyGrab` mode (`X11/X.h`).
+#[cfg(target_os = "linux")]
+const FOCUS_OUT: std::ffi::c_int = 10;
+#[cfg(target_os = "linux")]
+const NOTIFY_GRAB: std::ffi::c_int = 1;
+
+/// The fields of Xlib's `XFocusChangeEvent` the hook reads, as Xlib lays them out on a 64-bit
+/// host: the event's type, then, past its serial, `send_event`, display and window, its mode.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct FocusChange {
+    /// `type`.
+    kind: std::ffi::c_int,
+    /// `serial`.
+    _serial: std::ffi::c_ulong,
+    /// `send_event`.
+    _send_event: std::ffi::c_int,
+    /// `display`.
+    _display: *mut std::ffi::c_void,
+    /// `window`.
+    window: std::ffi::c_ulong,
+    /// `mode`: `NotifyNormal`, `NotifyGrab`, `NotifyUngrab` or `NotifyWhileGrabbed`.
+    mode: std::ffi::c_int,
+    /// `detail`.
+    detail: std::ffi::c_int,
+}
+
+/// Set where another X client grabbed the keyboard since the last batch of events was handed
+/// over ([`x11_event`]).
+#[cfg(target_os = "linux")]
+static KEYBOARD_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// SDL's hook of every X11 event, on this thread, before SDL handles it (the module doc): a
+/// window's `FocusOut` in `NotifyGrab` mode, which SDL passes over as a global hot key's, marks
+/// the keyboard taken. Every event goes on to SDL.
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn x11_event(_userdata: *mut std::ffi::c_void, event: *mut XEvent) -> bool {
+    // SAFETY: SDL hands an Xlib `XEvent`, a union whose every member starts with the event's type
+    // and which is larger than a focus event, so a focus event's fields are in it.
+    let focus = unsafe { &*event.cast::<FocusChange>() };
+    if focus.kind == FOCUS_OUT && focus.mode == NOTIFY_GRAB {
+        log::debug!(
+            target: "reims_vgpu_window",
+            "X window {:#x}: the keyboard grabbed by another client (detail {})",
+            focus.window,
+            focus.detail
+        );
+        KEYBOARD_TAKEN.store(true, Ordering::Relaxed);
+    }
+    true
 }
 
 /// Runs the work posted, in order, until there is none.
@@ -418,6 +494,45 @@ fn mode_pixels(points: i32, density: f64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hook reads an X focus event's fields where Xlib lays them out on a 64-bit host
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_hook_reads_a_focus_event_where_xlib_lays_it_out() {
+        assert_eq!(std::mem::offset_of!(FocusChange, window), 32);
+        assert_eq!(std::mem::offset_of!(FocusChange, mode), 40);
+        assert_eq!(std::mem::offset_of!(FocusChange, detail), 44);
+    }
+
+    /// Only a `FocusOut` in `NotifyGrab` mode, another client's grab, marks the keyboard taken;
+    /// every event goes on to SDL
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_client_s_grab_marks_the_keyboard_taken() {
+        const FOCUS_IN: std::ffi::c_int = 9;
+        const NOTIFY_NORMAL: std::ffi::c_int = 0;
+        for (kind, mode, taken) in [
+            (FOCUS_OUT, NOTIFY_NORMAL, false),
+            (FOCUS_IN, NOTIFY_GRAB, false),
+            (FOCUS_OUT, NOTIFY_GRAB, true),
+        ] {
+            // An Xlib `XEvent` is 24 longs.
+            let mut event = [0u64; 24];
+            let focus = event.as_mut_ptr().cast::<FocusChange>();
+            // SAFETY: the buffer is larger than a focus event and aligned as one.
+            unsafe {
+                (*focus).kind = kind;
+                (*focus).mode = mode;
+            }
+            // SAFETY: an event laid out as Xlib's, alive for the call.
+            assert!(unsafe { x11_event(std::ptr::null_mut(), event.as_mut_ptr().cast()) });
+            assert_eq!(
+                KEYBOARD_TAKEN.swap(false, Ordering::Relaxed),
+                taken,
+                "type {kind}, mode {mode}"
+            );
+        }
+    }
 
     /// X11 in a Wayland session is named XWayland, with why: the GPU presents to X11 and not to
     /// Wayland, or SDL took it; otherwise the driver

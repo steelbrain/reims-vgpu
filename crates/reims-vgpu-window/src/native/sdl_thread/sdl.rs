@@ -30,19 +30,35 @@
 //! surface of SDL's window (`super::render`), so SDL's window goes only once that thread has let
 //! its swapchain and surface go ([`close()`], `crate::sdl::shell::released`).
 //!
-//! **Input** is SDL's events ([`input_event`], `super::input`). While captured, the window grabs
-//! the keyboard (`SDL_SetWindowKeyboardGrab`), so the compositor's own shortcuts reach the guest:
-//! on Wayland through the compositor's shortcuts inhibitor (keyboard-shortcuts-inhibit), under
-//! XWayland through an X keyboard grab, which XWayland hands the compositor
-//! (xwayland-keyboard-grab). SDL holds the grab only while the window has the keyboard, and takes
-//! it when the window gains it. SDL 3.4.18 opens windows through XWayland on a Wayland compositor
-//! without fifo-v1 (read from its code), and cosmic-comp has none. Measured 2026-10-13 on
-//! cosmic-comp 1.9.0, nested: through either route, while captured, its shortcuts (Super alone,
-//! Super+Q, Super+A, Alt+Tab) stay unused and their keys reach the guest, a click that focuses the
-//! window included; not captured, Super+Q closes the window. Each capture and release is logged
-//! with whether SDL holds the grab ([`grab_keyboard`]). On Windows the grab is a low-level keyboard
-//! hook on this thread, which takes the system's shortcuts while the window has the keyboard
-//! (`super::super::windows`).
+//! **Input** is SDL's events ([`input_event`], `super::input`). The window asks SDL for the
+//! keyboard grab as it opens (`SDL_SetWindowKeyboardGrab`, [`grab_keyboard`]), so the compositor's
+//! own shortcuts reach the guest while the window has the keyboard: on Wayland through the
+//! compositor's shortcuts inhibitor (keyboard-shortcuts-inhibit), under XWayland through an X
+//! keyboard grab, which XWayland hands the compositor (xwayland-keyboard-grab). SDL holds the grab
+//! only while the window has the keyboard: it takes it each time the window gains the keyboard,
+//! and lets it go as the window loses it. No click is needed, and nothing holds the pointer, so a
+//! click on another window leaves. The release chord lets the grab go until the window next gains
+//! the keyboard (`crate::grab`), and the display's end lets it go; each is logged with whether SDL
+//! then holds the grab. SDL 3.4.18 opens windows through XWayland on a Wayland compositor without
+//! fifo-v1 (read from its code), and cosmic-comp has none. Measured 2026-10-13 on cosmic-comp
+//! 1.9.0, nested: through either route, with the grab, its shortcuts (Super alone, Super+Q,
+//! Super+A, Alt+Tab) stay unused and their keys reach the guest, a click that focuses the window
+//! included; without it, Super+Q closes the window. Measured 2026-12-03 on KWin 6.8.3 (potluck
+//! jobs m3-max-85442 on Wayland and m3-max-85443 through XWayland, titled and borderless): with
+//! the grab, Super+C, V, Z, Q, W, A, Tab and Space, a bare Super, Ctrl+C, Alt+Tab and Alt+F4 each
+//! reach the guest in full, and KWin asks for no permission; without it KWin takes Super+V, Q, W,
+//! A and Tab, a bare Super, Alt+Tab and Alt+F4, and the guest gets the modifier alone. On Windows
+//! the grab is a low-level keyboard hook on this thread, which takes the system's shortcuts while
+//! the window has the keyboard (`super::super::windows`).
+//!
+//! **The keyboard taken past the window's focus.** On X11 another client's grab of the keyboard
+//! (KWin's Overview after Super+W, with the grab let go) reaches the window as `FocusOut` in
+//! `NotifyGrab` mode, which SDL 3.4.18 passes over as a global hot key's (read from its code,
+//! `X11_DispatchEvent`): SDL keeps the window focused and never sends the ups of the keys the grab
+//! took, so the guest's ⌘ stayed down (measured through XWayland, potluck job m3-max-85443).
+//! `super::ui` hooks SDL's X11 events for it, and the window's input lifts every key and button
+//! held ([`Input::keyboard_taken`]). On Wayland the compositor's keyboard leave, and on Windows
+//! `WM_KILLFOCUS`, are SDL's focus loss, which lifts them too.
 
 use std::ffi::{CStr, c_int};
 use std::sync::Arc;
@@ -53,9 +69,8 @@ use super::input::{self, At, Wheel};
 use super::keymap;
 use super::render::Target;
 use crate::beyond::Hold;
-use crate::capture::Capture;
 use crate::close::{self, Answer};
-use crate::geometry::{Insets, Rect};
+use crate::geometry::Insets;
 use crate::handle::Window;
 use crate::screens;
 use crate::sdl::shell::{self, DEFAULT_MODE, Opened, Shell};
@@ -96,25 +111,32 @@ pub(crate) struct State {
 pub(crate) struct Input(input::Input);
 
 impl Input {
-    /// The window is closing: every key and button held is lifted, and capture ends.
+    /// The window is closing: every key and button held is lifted.
     pub(crate) fn closing(&mut self) {
         self.0.closing();
     }
 
-    /// The person closed the window: every key and button held goes up, and capture ends, before
-    /// the person is asked whether to turn the VM off, as on macOS.
+    /// The person closed the window: every key and button held goes up before the person is asked
+    /// whether to turn the VM off, as on macOS.
     pub(crate) fn close_requested(&mut self) {
         self.0.closing();
     }
 
-    /// The window gained the keyboard at `timestamp` (SDL's event clock).
-    pub(crate) fn focus_gained(&mut self, timestamp: u64) {
-        self.0.focus_gained(timestamp);
+    /// The window gained the keyboard: whether the keyboard's grab or the title follows.
+    pub(crate) fn focus_gained(&mut self) -> bool {
+        self.0.focus_gained().held_changed
     }
 
-    /// The window lost the keyboard: whether capture changed.
+    /// The window lost the keyboard: whether the title follows.
     pub(crate) fn focus_lost(&mut self) -> bool {
-        self.0.focus_lost().capture_changed
+        self.0.focus_lost().held_changed
+    }
+
+    /// The compositor took the keyboard while the window keeps its focus (the module doc): every
+    /// key and button held is lifted.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn keyboard_taken(&mut self) {
+        self.0.keyboard_taken();
     }
 
     /// A modal loop of Windows' started over the window ([`modal_loop_started`]): every key and
@@ -124,17 +146,13 @@ impl Input {
         self.0.modal_loop_started();
     }
 
-    /// Whether input, the keyboard and the pointer, is captured.
-    pub(crate) fn is_captured(&self) -> bool {
-        self.0.is_captured()
+    /// Whether the window asks for the keyboard grab ([`input::Input::holds_keyboard`]).
+    pub(crate) fn holds_keyboard(&self) -> bool {
+        self.0.holds_keyboard()
     }
 
-    /// Where the pointer is held over `image`, in the window's points: the image while captured.
-    pub(crate) fn pointer_confinement(&self, image: Rect) -> Option<Rect> {
-        self.0.pointer_confinement(image)
-    }
-
-    /// What the title ends with in the current capture state.
+    /// What the title ends with: the release chord while something holds
+    /// ([`input::Input::title_suffix`]).
     pub(crate) fn title_suffix(&self) -> &'static str {
         self.0.title_suffix()
     }
@@ -240,15 +258,12 @@ pub(crate) fn open(window: &Arc<Window>, borderless: bool, _taken: &[Frame]) -> 
     Some(Opened {
         sdl,
         asked: size,
-        input: Input(
-            input::Input::with_links(
-                callbacks
-                    .as_ref()
-                    .and_then(|callbacks| callbacks.beyond.clone()),
-                callbacks.and_then(|callbacks| callbacks.motion),
-            )
-            .with_capture(Capture::with_setting(crate::env::settings().capture)),
-        ),
+        input: Input(input::Input::with_links(
+            callbacks
+                .as_ref()
+                .and_then(|callbacks| callbacks.beyond.clone()),
+            callbacks.and_then(|callbacks| callbacks.motion),
+        )),
         state: State {
             display,
             #[cfg(target_os = "linux")]
@@ -418,7 +433,8 @@ pub(crate) fn cursor_changed(shell: &mut Shell) {
 }
 
 /// An input event of type `kind` for the window: the pointer, a button, the wheel or a key, to
-/// the window's input, or to the question open in the window ([`ask`]). Whether capture changed.
+/// the window's input, or to the question open in the window ([`ask`]). Whether the keyboard's grab
+/// or the title follows (the release chord).
 pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bool {
     #[cfg(target_os = "linux")]
     if shell.os.question.is_some() {
@@ -447,15 +463,11 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
             let at = at(shell, (b.x, b.y));
             let bit = input::button_bit(b.button);
             if b.down {
-                shell
-                    .input
-                    .0
-                    .button_down(bit, b.timestamp, &at)
-                    .capture_changed
+                shell.input.0.button_down(bit, &at);
             } else {
                 shell.input.0.button_up(bit, &at);
-                false
             }
+            false
         }
         k if k == SDL_EVENT_MOUSE_WHEEL.0 => {
             // SAFETY: a wheel event.
@@ -472,25 +484,21 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
         k if k == SDL_EVENT_KEY_DOWN.0 || k == SDL_EVENT_KEY_UP.0 => {
             // SAFETY: a key event.
             let key = unsafe { event.key };
-            keymap::usb_usage(key.scancode.0).is_some_and(|usage| {
-                shell
-                    .input
-                    .0
-                    .key(usage, key.down, key.repeat)
-                    .capture_changed
-            })
+            keymap::usb_usage(key.scancode.0)
+                .is_some_and(|usage| shell.input.0.key(usage, key.down, key.repeat).held_changed)
         }
         _ => false,
     }
 }
 
-/// Locks the host's pointer as the captured pointer goes past the image's edge, or lets it go
-/// where the pointer came back, as the input asks ([`input::Input::take_hold`]): SDL's relative
+/// Locks the host's pointer as a drag goes past the image's edge, or as it drives the guest's
+/// mouse, or lets it go, as the input asks ([`input::Input::take_hold`]): SDL's relative
 /// mode, which on Wayland locks the pointer (pointer-constraints' lock) and reports its motion
 /// (relative-pointer), hiding it; on X11 it holds it in the window, hidden, and reports its raw
 /// motion. Letting go warps the pointer to the point first, so SDL puts it there as the lock
 /// ends (on Wayland the lock's cursor position hint, or pointer-warp). A lock SDL refuses gives
-/// the pointer back to the window, where it was held.
+/// the pointer back to the window, where it was held. The title follows, naming the release chord
+/// while a game's lock holds.
 ///
 /// Gone past the edge, the motion is the host's pointer's, in the window's points, scaled as
 /// the host moves its pointer (`SDL_MOUSE_RELATIVE_SYSTEM_SCALE` 1); driving the guest's mouse,
@@ -512,7 +520,7 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
             };
             log::debug!(
                 target: "reims_vgpu_window",
-                "window {:?}: the captured pointer {} (locked: {locked})",
+                "window {:?}: the pointer {} (locked: {locked})",
                 shell.window.title(),
                 if raw {
                     "drives the guest's mouse"
@@ -559,57 +567,77 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
             shell.refresh_cursor();
         }
     }
+    shell.refresh_title();
 }
 
-/// Grabs the keyboard while captured, and lets it go (the module doc), logging what that left.
-pub(crate) fn grab_keyboard(shell: &Shell, captured: bool) {
+/// Asks SDL for the keyboard grab (`wanted`), or lets it go (the module doc), logging what that
+/// left.
+pub(crate) fn grab_keyboard(shell: &Shell, wanted: bool) {
     // SAFETY: the window is SDL's, on this thread.
-    let asked = unsafe { SDL_SetWindowKeyboardGrab(shell.sdl, captured) };
+    let asked = unsafe { SDL_SetWindowKeyboardGrab(shell.sdl, wanted) };
     let refused = (!asked).then(crate::sdl::sdl_error);
     // SAFETY: as above.
     let held = unsafe { SDL_GetWindowKeyboardGrab(shell.sdl) };
-    // SAFETY: as above.
-    let flags = unsafe { SDL_GetWindowFlags(shell.sdl) };
     log::info!(
         target: "reims_vgpu_window",
         "window {:?}: {}",
         shell.window.title(),
-        grab_outcome(
-            captured,
-            (flags & SDL_WINDOW_INPUT_FOCUS).0 != 0,
-            held,
-            refused.as_deref()
-        )
+        grab_outcome(wanted, held, refused.as_deref())
     );
 }
 
-/// Nothing: the window stays resizable while captured. The hold keeps the pointer on the window's
-/// own surface, and the window's resize edges lie outside it, the compositor's (xdg-decoration's
-/// decorations, libdecor's frame, an X11 window manager's frame window, Windows's non-client
-/// frame), where the pointer held over the image cannot go. A window SDL made not resizable would also be held on X11 at its
-/// size from before it was maximized or tiled (`X11_SetWindowMinMax`, read from SDL 3.4.18's
-/// code).
-pub(crate) fn hold_size(_shell: &Shell) {}
+/// Whether SDL turns Alt+F4 into a close request (`SDL_WINDOWS_CLOSE_ON_ALT_F4`) in the window
+/// that has the keyboard, `grabbed` whether it holds the keyboard grab: not while it does, so
+/// Alt+F4 reaches the guest as the shell's other shortcuts do; once the release chord gives the
+/// shell its keys, Alt+F4 closes the window, as the shell's own would. SDL answers a key message
+/// itself and never hands it to `DefWindowProc`, so Windows' own Alt+F4 never closes the window,
+/// and with the hint at its default SDL closes it at Alt+F4 even through its hook, F4 never
+/// reaching the guest (read from SDL 3.4.18's code, `WIN_WindowProc`; measured on Windows 11 with
+/// the grab, potluck job m3-max-85459: the guest got Alt alone, and the close's question opened).
+#[cfg_attr(
+    not(any(target_os = "windows", test)),
+    expect(dead_code, reason = "only SDL's Windows driver reads the hint")
+)]
+fn close_on_alt_f4(grabbed: bool) -> &'static CStr {
+    if grabbed { c"0" } else { c"1" }
+}
 
-/// What a change of capture left: whether `captured`, whether the window has the keyboard
-/// (`focused`), whether SDL then holds the keyboard grab (`held`), and the error where SDL refused
-/// it.
-fn grab_outcome(captured: bool, focused: bool, held: bool, refused: Option<&str>) -> String {
-    match (captured, held, refused) {
-        (true, true, _) => "keyboard captured; SDL holds the keyboard grab, so the compositor's \
+/// The keys SDL acts on itself follow the keyboard's grab of the window that has the keyboard: on
+/// Windows Alt+F4 ([`close_on_alt_f4`]). SDL reads the hint at each key, and the hint is the
+/// process's, so it is set for the window with the keyboard, as it gains it and at the release
+/// chord (`crate::sdl::shell::Shell::held_changed`).
+#[cfg(target_os = "windows")]
+pub(crate) fn keys_follow(shell: &Shell) {
+    // SAFETY: the window is SDL's, on this thread.
+    let flags = unsafe { SDL_GetWindowFlags(shell.sdl) };
+    if (flags & SDL_WINDOW_INPUT_FOCUS).0 == 0 {
+        return;
+    }
+    let close = close_on_alt_f4(shell.input.holds_keyboard());
+    // SAFETY: both are NUL-terminated strings SDL copies.
+    unsafe { SDL_SetHint(c"SDL_WINDOWS_CLOSE_ON_ALT_F4".as_ptr(), close.as_ptr()) };
+}
+
+/// Nothing: SDL acts on no key of its own on Linux.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn keys_follow(_shell: &Shell) {}
+
+/// What asking for the keyboard grab (`wanted`) or letting it go left: whether SDL then holds it
+/// (`held`), and the error where SDL refused it.
+fn grab_outcome(wanted: bool, held: bool, refused: Option<&str>) -> String {
+    match (wanted, held, refused) {
+        (true, true, _) => "keyboard grabbed: SDL holds the keyboard grab, so the compositor's \
                             shortcuts go to the guest"
             .into(),
         (true, false, Some(error)) => format!(
-            "keyboard captured, but SDL cannot grab the keyboard ({error}): the compositor keeps \
-             its own shortcuts"
+            "SDL cannot grab the keyboard ({error}): the compositor keeps its own shortcuts"
         ),
         (true, false, None) => {
-            "keyboard captured; SDL grabs the keyboard once the window has it".into()
+            "keyboard grab asked: SDL takes it each time the window gains the keyboard".into()
         }
-        (false, _, _) if !focused => "keyboard released: the window lost the keyboard, and the \
-                                      compositor's shortcuts are its own again"
-            .into(),
-        (false, _, _) => "keyboard released: the compositor's shortcuts are its own again".into(),
+        (false, _, _) => {
+            "keyboard grab let go: the compositor's shortcuts are its own again".into()
+        }
     }
 }
 
@@ -897,11 +925,11 @@ mod tests {
 
     /// The person's close lets the input go before the shell tells the host
     /// (`shell::Shell::close_requested`): a held key and button go up, queued for the host, and
-    /// capture ends
+    /// the keyboard's grab stays asked for, so the input goes on as before after a cancel
     #[test]
-    fn a_close_the_person_asks_for_lifts_every_key_and_ends_capture() {
+    fn a_close_the_person_asks_for_lifts_every_key_and_keeps_the_grab() {
         let mut input = Input(input::Input::new());
-        input.focus_gained(0);
+        input.focus_gained();
         let at = At {
             point: Some((10.0, 10.0)),
             image: Rect {
@@ -913,14 +941,12 @@ mod tests {
             guest: Some((200, 100)),
             cursor: None,
         };
-        input
-            .0
-            .button_down(crate::config::BUTTON_LEFT, 1_000_000_000, &at);
+        input.0.button_down(crate::config::BUTTON_LEFT, &at);
         input.0.key(0x04, true, false);
         input.0.take();
-        assert!(input.is_captured());
+        let grabbed = input.holds_keyboard();
         input.close_requested();
-        assert!(!input.is_captured());
+        assert_eq!(input.holds_keyboard(), grabbed);
         let pointer = ToHost::Pointer {
             at: (20, 20),
             mode: (200, 100),
@@ -959,32 +985,33 @@ mod tests {
         assert_eq!(answer_of(false, CANCEL_ID), Answer::Unshown);
     }
 
-    /// Each capture and release is logged with whether SDL holds the keyboard grab, and a release
-    /// with whether the window lost the keyboard
+    /// Alt+F4 is the guest's while the window holds the keyboard grab, and closes the window once
+    /// the release chord has let it go
     #[test]
-    fn a_change_of_capture_says_whether_sdl_holds_the_grab() {
+    fn alt_f4_closes_the_window_only_without_the_grab() {
+        assert_eq!(close_on_alt_f4(true), c"0");
+        assert_eq!(close_on_alt_f4(false), c"1");
+    }
+
+    /// Each ask for the keyboard grab and each letting go is logged with whether SDL holds it
+    #[test]
+    fn each_change_of_the_grab_says_whether_sdl_holds_it() {
         assert_eq!(
-            grab_outcome(true, true, true, None),
-            "keyboard captured; SDL holds the keyboard grab, so the compositor's shortcuts go to \
+            grab_outcome(true, true, None),
+            "keyboard grabbed: SDL holds the keyboard grab, so the compositor's shortcuts go to \
              the guest"
         );
         assert_eq!(
-            grab_outcome(true, false, false, None),
-            "keyboard captured; SDL grabs the keyboard once the window has it"
+            grab_outcome(true, false, None),
+            "keyboard grab asked: SDL takes it each time the window gains the keyboard"
         );
         assert_eq!(
-            grab_outcome(true, true, false, Some("no inhibitor")),
-            "keyboard captured, but SDL cannot grab the keyboard (no inhibitor): the compositor \
-             keeps its own shortcuts"
+            grab_outcome(true, false, Some("no inhibitor")),
+            "SDL cannot grab the keyboard (no inhibitor): the compositor keeps its own shortcuts"
         );
         assert_eq!(
-            grab_outcome(false, false, false, None),
-            "keyboard released: the window lost the keyboard, and the compositor's shortcuts are \
-             its own again"
-        );
-        assert_eq!(
-            grab_outcome(false, true, false, None),
-            "keyboard released: the compositor's shortcuts are its own again"
+            grab_outcome(false, false, None),
+            "keyboard grab let go: the compositor's shortcuts are its own again"
         );
     }
 }

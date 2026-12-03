@@ -19,7 +19,6 @@
 mod alert;
 mod app;
 mod cursor;
-mod hotkeys;
 mod input;
 mod iso;
 mod main_thread;
@@ -164,24 +163,6 @@ pub(crate) fn monitored_events() -> NSEventMask {
         | NSEventMask::OtherMouseDragged
         | NSEventMask::MouseMoved
         | NSEventMask::ScrollWheel
-}
-
-/// Window ▸ Release Input: the key window's input lets the keyboard and the pointer go.
-pub(crate) fn release_key_input(mtm: MainThreadMarker) {
-    if sdl_windows() {
-        sdl::release_key_input(mtm);
-    } else if let Some(view) = view::key_view(mtm) {
-        view.release_capture();
-    }
-}
-
-/// Whether the key window's input has the keyboard captured.
-pub(crate) fn key_input_captured(mtm: MainThreadMarker) -> bool {
-    if sdl_windows() {
-        sdl::key_input_captured(mtm)
-    } else {
-        view::key_view(mtm).is_some_and(|view| view.is_captured())
-    }
 }
 
 /// Quit: every window lets its input go, and the person is asked once whether to turn the VM

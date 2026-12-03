@@ -11,7 +11,7 @@ mod winsys;
 pub(super) use feedback::main_device_of as compositor_device;
 pub(super) use winsys::window_system;
 
-use crate::capture::HostOs;
+use crate::grab::HostOs;
 
 /// The OS whose names the title gives the release chord's keys: Ctrl+Alt+Super, SDL's GUI key
 /// being the Super key on Linux.

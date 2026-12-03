@@ -135,8 +135,8 @@ impl CursorLead {
         std::mem::replace(&mut self.guest_leads, false)
     }
 
-    /// A pointer that is not the window's own moved the guest's cursor (another window's captured
-    /// pointer gone past its image's edge, `crate::beyond`): the host's pointer is not over the
+    /// A pointer that is not the window's own moved the guest's cursor (a drag in another window
+    /// gone past its image's edge, `crate::beyond`): the host's pointer is not over the
     /// image, so the guest leads, and the window draws the cursor. Whether that changed who does.
     pub(crate) fn pointer_beyond(&mut self) -> bool {
         self.pointer_sent = None;
@@ -444,7 +444,7 @@ impl Window {
         }
     }
 
-    /// A captured pointer gone past an image's edge onto the guest's desktop is over this
+    /// A drag gone past an image's edge onto the guest's desktop is over this
     /// window's display at (`x`, `y`) of a `width` by `height` mode, with the `BUTTON_*`
     /// `buttons` held (`crate::beyond`, [`crate::PointerBeyond`]): the host's pointer callback
     /// gets it, while the window lives, as from the window's own pointer. The host's pointer is
@@ -855,7 +855,7 @@ mod tests {
         window.close();
     }
 
-    /// A captured pointer gone past another window's image's edge goes to this window's host
+    /// A drag gone past another window's image's edge goes to this window's host
     /// callback while the window lives, and the window draws the guest's cursor there, as the
     /// host's pointer is not over its image; its own pointer event gives the cursor back to the
     /// host's

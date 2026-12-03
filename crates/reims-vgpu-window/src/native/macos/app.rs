@@ -10,7 +10,7 @@
 //!   - becomes a regular one, with a Dock icon and a ⌘Tab entry (a process with no bundle starts
 //!     as one that may not);
 //!   - gets its main menu: the application's (Hide, Hide Others, Show All, Quit), titled with
-//!     the process's name, and Window (Minimize, Zoom, Enter Full Screen, Release Input);
+//!     the process's name, and Window (Minimize, Zoom, Enter Full Screen);
 //!   - opens the windows posted so far;
 //!   - activates. Launched from Terminal, macOS may refuse; the person's click on a window then
 //!     activates it;
@@ -19,14 +19,14 @@
 //!
 //! **Events.** The application's `sendEvent:` gives each event to the key window's input first
 //! ([`super::input::InputState::app_send_event`]), before AppKit dispatches it: so the input sees
-//! key-ups under ⌘ and ⌘ shortcuts, which AppKit sends to no view, and a captured keyboard's ⌘Q
-//! reaches the guest rather than the menu. In a host's application the monitor does the same for
+//! key-ups under ⌘ and ⌘ shortcuts, which AppKit sends to no view, and ⌘Q reaches the guest
+//! rather than the menu. In a host's application the monitor does the same for
 //! key events. SDL3's windows (`REIMS_VGPU_WINDOW_IMPL=sdl`) take every event of theirs there,
 //! their mouse and scroll events too, as SDL's view gives them no input of its own
 //! (`native/macos/sdl/input.rs`); SDL's video starts as the application launches, before the
 //! windows open.
 //!
-//! **The end.** Quit (⌘Q uncaptured, or the Dock's) lets every window's input go and asks the
+//! **The end.** Quit (the menu's, or the Dock's) lets every window's input go and asks the
 //! person once whether to turn the VM off (`crate::close`), in a sheet on the key window or else
 //! the first, brought forward (`super::alert`); Turn Off tells the host through every window's
 //! close callback. Quit always cancels AppKit's own termination, which would `exit()` behind the
@@ -42,7 +42,7 @@ use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationDidChangeScreenParametersNotification, NSApplicationTerminateReply, NSEvent,
-    NSEventModifierFlags, NSMenu, NSMenuItem, NSMenuItemValidation, NSResponder,
+    NSEventModifierFlags, NSMenu, NSMenuItem, NSResponder,
 };
 use objc2_foundation::{
     NSActivityOptions, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol,
@@ -64,8 +64,8 @@ unsafe extern "C" {
 
 /// What the application keeps for the process's life, on the main thread.
 struct AppState {
-    /// Our delegate, which is also the menu's target and the screens' observer: the
-    /// application's reference to it is weak.
+    /// Our delegate, which is also the screens' observer: the application's reference to it is
+    /// weak.
     delegate: Retained<AppDelegate>,
     /// The user-initiated activity that keeps App Nap away.
     activity: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
@@ -102,7 +102,7 @@ define_class!(
 );
 
 define_class!(
-    /// The application's delegate, the menu's target and the screens' observer (module doc).
+    /// The application's delegate and the screens' observer (module doc).
     // SAFETY:
     // - NSObject has no subclassing requirements.
     // - The delegate does not implement `Drop`.
@@ -111,13 +111,6 @@ define_class!(
     pub(crate) struct AppDelegate;
 
     impl AppDelegate {
-        /// Window ▸ Release Input: the key window's input lets the keyboard and the pointer go.
-        #[unsafe(method(releaseInput:))]
-        fn release_input(&self, _sender: Option<&AnyObject>) {
-            let _env = BlockEnv::foreign();
-            native::release_key_input(self.mtm());
-        }
-
         /// The screens were added, removed, moved or resized.
         #[unsafe(method(screensChanged:))]
         fn screens_changed(&self, _notification: &NSNotification) {
@@ -141,15 +134,6 @@ define_class!(
             let _env = BlockEnv::foreign();
             native::quit_requested(self.mtm());
             NSApplicationTerminateReply::TerminateCancel
-        }
-    }
-
-    unsafe impl NSMenuItemValidation for AppDelegate {
-        /// Release Input is on while the key window's keyboard is captured.
-        #[unsafe(method(validateMenuItem:))]
-        fn validate_menu_item(&self, _item: &NSMenuItem) -> bool {
-            let _env = BlockEnv::foreign();
-            native::key_input_captured(self.mtm())
         }
     }
 );
@@ -219,12 +203,7 @@ fn launched(mtm: MainThreadMarker) {
     if !regular {
         log::warn!("the application could not become a regular one");
     }
-    let target = APP
-        .get(mtm)
-        .borrow()
-        .as_ref()
-        .map(|state| state.delegate.clone());
-    let (main_menu, window_menu) = menus(target.as_deref(), mtm);
+    let (main_menu, window_menu) = menus(mtm);
     msg::get("setMainMenu:", || app.setMainMenu(Some(&main_menu)));
     msg::get("setWindowsMenu:", || app.setWindowsMenu(Some(&window_menu)));
     let activity = hold_activity();
@@ -264,12 +243,8 @@ fn hold_activity() -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
     })
 }
 
-/// The main menu and its Window menu (module doc). Release Input's target is `target`; the
-/// others go to the first responder.
-fn menus(
-    target: Option<&AppDelegate>,
-    mtm: MainThreadMarker,
-) -> (Retained<NSMenu>, Retained<NSMenu>) {
+/// The main menu and its Window menu (module doc), their items sent to the first responder.
+fn menus(mtm: MainThreadMarker) -> (Retained<NSMenu>, Retained<NSMenu>) {
     let name = msg::get("processName", || {
         msg::get("processInfo", NSProcessInfo::processInfo).processName()
     });
@@ -277,13 +252,12 @@ fn menus(
 
     let app_menu = new_menu(&name, mtm);
     let hide = ns_text(&format!("Hide {name}"));
-    add_item(&app_menu, &hide, sel!(hide:), "h", None, mtm);
+    add_item(&app_menu, &hide, sel!(hide:), "h", mtm);
     let others = add_item(
         &app_menu,
         ns_string!("Hide Others"),
         sel!(hideOtherApplications:),
         "h",
-        None,
         mtm,
     );
     msg::get("setKeyEquivalentModifierMask:", || {
@@ -296,12 +270,11 @@ fn menus(
         ns_string!("Show All"),
         sel!(unhideAllApplications:),
         "",
-        None,
         mtm,
     );
     add_separator(&app_menu, mtm);
     let quit = ns_text(&format!("Quit {name}"));
-    add_item(&app_menu, &quit, sel!(terminate:), "q", None, mtm);
+    add_item(&app_menu, &quit, sel!(terminate:), "q", mtm);
     add_submenu(&main_menu, &app_menu, mtm);
 
     let window_menu = new_menu(ns_string!("Window"), mtm);
@@ -310,7 +283,6 @@ fn menus(
         ns_string!("Minimize"),
         sel!(performMiniaturize:),
         "m",
-        None,
         mtm,
     );
     add_item(
@@ -318,7 +290,6 @@ fn menus(
         ns_string!("Zoom"),
         sel!(performZoom:),
         "",
-        None,
         mtm,
     );
     let full_screen = add_item(
@@ -326,7 +297,6 @@ fn menus(
         ns_string!("Enter Full Screen"),
         sel!(toggleFullScreen:),
         "f",
-        None,
         mtm,
     );
     msg::get("setKeyEquivalentModifierMask:", || {
@@ -334,15 +304,6 @@ fn menus(
             NSEventModifierFlags::Control | NSEventModifierFlags::Command,
         );
     });
-    add_separator(&window_menu, mtm);
-    add_item(
-        &window_menu,
-        ns_string!("Release Input"),
-        sel!(releaseInput:),
-        "",
-        target.map(|t| -> &AnyObject { t.as_ref() }),
-        mtm,
-    );
     add_submenu(&main_menu, &window_menu, mtm);
     (main_menu, window_menu)
 }
@@ -354,19 +315,17 @@ fn new_menu(title: &NSString, mtm: MainThreadMarker) -> Retained<NSMenu> {
     })
 }
 
-/// Adds an item titled `title` sending `action` to `target` (the first responder for `None`),
-/// with ⌘`key` for a `key` that is not empty.
+/// Adds an item titled `title` sending `action` to the first responder, with ⌘`key` for a `key`
+/// that is not empty.
 fn add_item(
     menu: &NSMenu,
     title: &NSString,
     action: Sel,
     key: &str,
-    target: Option<&AnyObject>,
     mtm: MainThreadMarker,
 ) -> Retained<NSMenuItem> {
     let key = ns_text(key);
-    // SAFETY: the action is a selector the target (or a responder along the chain) answers,
-    // taking the sender.
+    // SAFETY: the action is a selector a responder along the chain answers, taking the sender.
     let item = msg::get("initWithTitle:action:keyEquivalent:", || unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
@@ -375,11 +334,6 @@ fn add_item(
             &key,
         )
     });
-    if let Some(target) = target {
-        // SAFETY: the target lives for the process (the application's state holds it), and
-        // answers the action.
-        msg::get("setTarget:", || unsafe { item.setTarget(Some(target)) });
-    }
     msg::get("addItem:", || menu.addItem(&item));
     item
 }

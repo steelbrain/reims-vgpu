@@ -27,22 +27,20 @@ them; its `manual` checks are on a Linux host's guest boot.
 | `resolution=2560x1600` | the mode the window opens for, and the guest is offered until the window's pixels are known (QEMU's reims-graphics-pci property; 1920x1080 by default); with several displays, every window's |
 | `displays=2` | the reims-graphics device's displays, 1 to 4, a window each (QEMU's reims-graphics-pci property; 1 by default) |
 | `REIMS_VGPU_WINDOW_IMPL=sdl` | macOS, built with the `macos-sdl` feature (on by default): SDL3's window in place of AppKit's ("On macOS through SDL3" below) |
-| `REIMS_VGPU_WINDOW_CAPTURE=0` | capture off: no window ever captures the keyboard or the pointer ("Capture off" below); reims-ctl sets it for a VM whose capture setting is off |
 
 Unset or unparsable values give the defaults below.
 `test: env::unset_or_unparsable_values_are_the_defaults`,
 `test: env::the_window_is_appkits_unless_sdl_is_named`,
 `test: env::borderless_takes_the_usual_words`,
-`test: env::the_screen_list_is_all_or_nothing`,
-`test: env::capture_is_on_unless_turned_off`
+`test: env::the_screen_list_is_all_or_nothing`
 
 ## Opening
 
 - QEMU run with `-display none` on macOS opens one window per guest display
   by itself; a display created without a window config opens none. `manual`
 - The VM is an app: Dock icon, ⌘Tab entry, a menu bar with Quit, Hide and
-  Hide Others, and a Window menu with Minimize, Zoom, Full Screen and Release
-  Input. `manual`
+  Hide Others, and a Window menu with Minimize, Zoom and Full Screen.
+  `manual`
 - The title is "Reims vGPU", with " (port N)" for a display on port N above
   0. `test: handle::a_window_s_title_is_reims_vgpu_and_its_port`
 - Each window tells QEMU's stderr once whether it shows:
@@ -105,7 +103,7 @@ Unset or unparsable values give the defaults below.
 - Each guest frame is drawn as it arrives, up to the screen's refresh rate
   (120 Hz on ProMotion). `manual`
 - Colours are sRGB, not stretched over a P3 screen's gamut. `manual`
-- The window resizes while input is not captured (Capture), its content by
+- The window resizes, its content by
   16 pixels wide and 2 high at a time (AppKit's content resize increments,
   in points at the scale of the screen it opened on): the steps of the
   guest's modes, so a window the person resizes shows the guest's whole
@@ -229,10 +227,9 @@ Unset or unparsable values give the defaults below.
   `test: geometry::the_pointer_holds_at_the_nearest_edge`,
   `test: native::macos::input::a_click_in_the_image_is_sent_with_its_button`,
   `test: native::macos::input::a_drag_keeps_going_outside_the_window`
-- The click that brings the window forward is not sent to the guest, but
-  with capture off ("Capture off", below), where it is sent as any click is.
-  `test: native::macos::input::the_click_that_makes_the_window_key_is_not_sent`,
-  `test: native::macos::input::with_capture_off_the_click_that_makes_the_window_key_is_sent`,
+- The click that brings the window forward is sent to the guest, as any
+  click is: the view takes the first mouse.
+  `test: native::macos::input::the_click_that_makes_the_window_key_is_sent`,
   `manual`
 - With several reims-graphics displays, the pointer over a window reaches
   that window's display: moving the host's pointer from one window into
@@ -246,16 +243,15 @@ Unset or unparsable values give the defaults below.
   button going down or up is sent at once. The cursor is on the display that
   shows its hot spot: the part of its image another display shows over a
   shared edge (an arm64 guest's WindowServer gives each display its part)
-  does not count. Captured, the pointer is held
-  over its window's image (Capture), so on macOS a drag stays on the display
-  it began on, and the pointer reaches another display's window once capture
-  is released (on Linux it goes on past the edge: "On Linux").
+  does not count. On macOS a drag stays on the display it began on, held at
+  its image's edge (on Linux it goes on past the edge: "On Linux").
   `test: reims-vgpu::graphics::tests::displays::a_window_s_pointer_tells_the_guest_its_display_and_waits_for_its_cursor`,
   `test: reims-vgpu-graphics::device::tests::displays::the_pointer_over_another_display_tells_the_guest_once`,
   `test: reims-vgpu-graphics::device::tests::displays::a_crossing_holds_the_pointer_until_the_guest_s_cursor_is_there`,
   `test: reims-vgpu-graphics::device::tests::displays::the_image_over_the_edge_leaves_the_cursor_on_the_display_of_its_hot_spot`,
   `manual` (a VM with two displays)
-- In a game: captured, once the guest has hidden its cursor on every display
+- In a game: while the window is key and the pointer is over the image, once
+  the guest has hidden its cursor on every display
   and kept it hidden for 50 ms past the hide's first move, which the absolute
   pointer takes (a hide while the guest has yet to show the cursor on the
   display a crossing moves it to counts from a second after the crossing
@@ -277,7 +273,9 @@ Unset or unparsable values give the defaults below.
   hidden places needs one (the pointer drove its mouse 57 ms after a move's
   first report, at its 8th report). Through a system recording it never
   drove the guest's mouse, and macOS's Screen Sharing hid no cursor, so the
-  pointer stayed the absolute one through it too. A cursor
+  pointer stayed the absolute one through it too. The hide is the one sign:
+  nothing in the guest's kernel tells a game's pointer lock from any other
+  hide (measured on an x86-64 26.7.2 guest, potluck job m3-max-85480). A cursor
   hidden until the mouse moves, as macOS hides it while text is typed, shows
   at that first move, so the pointer never drives the guest's mouse for it
   and no move is lost. The window holds the
@@ -288,15 +286,16 @@ Unset or unparsable values give the defaults below.
   menu), the pointer is the absolute one again, the host's pointer let go over the guest's cursor where it shows
   on the window's display, else where it was held. A button comes up by the
   route it went down by, so one held across either switch is never left
-  down. Releasing capture, losing the keyboard and closing let the pointer go
-  where it was held. The release chord, or Release Input on macOS, also keeps
-  the absolute pointer until the guest next shows its cursor, captured again
-  or not: the way out of a hide that is not a game's, such as macOS's while
+  down. The title names the release chord, ⌃⌥⌘, while the pointer drives the
+  guest's mouse. The release chord, losing the keyboard and closing let the
+  pointer go where it was held. The release chord also keeps the absolute
+  pointer until the guest next shows its cursor, the window key again or
+  not: the way out of a hide that is not a game's, such as macOS's while
   it records the screen of a guest whose kext reports no hidden places (an
   arm64 guest's). So a player who presses it
   mid-game gets the guest's mouse back only once the game shows its cursor and
   hides it again, and switching away and back does not bring it back sooner.
-  Losing the keyboard keeps nothing: captured again in a game's hide, the
+  Losing the keyboard keeps nothing: back in the window in a game's hide, the
   pointer drives the guest's mouse as before. On the desktop, and with a guest
   whose kext does not take `POINTER_MOTION` (one built before it, the option
   ROM, Ambrosia's module), the pointer is the absolute one only.
@@ -307,7 +306,7 @@ Unset or unparsable values give the defaults below.
   `test: game::moves_go_to_the_guest_s_mouse_until_it_shows_its_cursor`,
   `test: game::a_button_comes_up_by_the_route_it_went_down_by`,
   `test: game::the_wheel_goes_to_the_driven_mouse`,
-  `test: game::capture_s_end_and_a_refused_lock_give_the_pointer_back_where_held`,
+  `test: game::the_end_and_a_refused_lock_give_the_pointer_back_where_held`,
   `test: native::macos::input::the_tablet_s_events_are_unchanged_outside_a_game`,
   `test: native::macos::input::a_hidden_cursor_s_motion_drives_the_guest_s_mouse_until_it_shows`,
   `test: native::macos::input::a_button_held_across_the_switch_comes_up_by_its_own_route`,
@@ -346,91 +345,41 @@ Unset or unparsable values give the defaults below.
 - Held keys repeat at the guest's own rate; host repeats are dropped.
   `test: keys::host_repeats_are_dropped`,
   `test: native::macos::input::host_repeats_are_dropped_at_the_view`
-- No stuck keys: losing focus, releasing capture or closing sends a key-up
+- No stuck keys: losing focus, the release chord or closing sends a key-up
   for every key still down. `test: keys::release_all_lifts_every_held_key`,
   `test: keys::a_missed_flags_changed_is_made_good`,
-  `test: native::macos::input::losing_focus_lifts_every_key_and_releases`,
-  `test: native::macos::input::releasing_capture_lifts_every_key`,
+  `test: native::macos::input::losing_focus_lifts_every_key_and_button`,
+  `test: native::macos::input::the_release_chord_lifts_every_key_and_ends_a_game_s_lock`,
   `test: native::macos::input::closing_lifts_every_key`
 - Key-ups under Command reach the guest.
   `test: native::macos::input::key_ups_under_command_reach_the_guest`, `manual`
 
-## Capture
+## The keyboard and the pointer
 
-- A click into the image captures the keyboard and the pointer together: ⌘
-  shortcuts and system keys (⌘Q, ⌘W, ⌘Tab, ⌘Space) go to the guest, and the
-  pointer stays over the image. Neither is captured without the other. With
-  capture off, nothing is ("Capture off", below).
-  `test: capture::a_click_in_the_image_captures`,
-  `test: capture::captured_keys_go_to_the_guest`,
-  `test: native::macos::input::captured_command_keys_reach_the_guest_not_the_menu`
-  (routing), `manual` (system keys)
-- Captured, the host's pointer is held over the image (the window's
-  `mouseConfinementRect`), so every click is the guest's: it cannot leave
-  for the bars, the title bar or the host's other windows, menu bar or Dock,
-  and the guest's own edges and corners (its menu bar, its Dock, its hot
-  corners) are in reach. Nor can the window be resized while captured, so a
-  click or a drag where the image meets the window's edges is the guest's
-  too, never a resize of the window. Released, the pointer goes where the
-  person moves it, and the window resizes again. In native full screen an
-  image that reaches the screen's top or bottom edge takes the pointer there,
-  where macOS slides its own menu bar or Dock in. While the pointer drives
-  the guest's mouse in a game (Pointer), the host's pointer is held still
-  instead, and capture's end lets it go where it was held.
-  `test: native::macos::input::letting_go_of_a_game_gives_the_pointer_back_where_it_was_held`,
-  `test: capture::captured_input_holds_the_pointer_over_the_image`,
-  `test: capture::a_captured_window_cannot_be_resized`,
-  `test: native::macos::shell::a_windowed_window_is_not_resizable_while_captured`,
-  `manual` (the hold, and edge clicks)
-- Pressing ⌃⌥⌘ together releases capture, of the keyboard and the pointer.
-  `test: capture::control_option_command_releases`,
-  `test: native::macos::input::the_release_chord_lifts_every_key_and_releases`
-- Losing focus releases capture and gives the host back its system keys and
-  its pointer.
-  `test: capture::losing_focus_releases`,
-  `test: native::macos::input::losing_focus_lifts_every_key_and_releases`,
-  `test: native::macos::hotkeys::the_hot_keys_come_back_when_the_last_holder_lets_go`
-- The title says whether input is captured: " - click to capture input"
-  while not, and how to release it while it is.
-  `test: capture::the_title_says_whether_input_is_captured`,
-  `test: capture::every_title_is_ascii_but_macos_s_chord`, `manual`
-- Uncaptured, ⌘ shortcuts drive the host's menu, and other keys go to the
-  guest. `test: capture::uncaptured_command_goes_to_the_host`,
-  `test: native::macos::input::uncaptured_command_keys_go_to_the_menu`
-
-## Capture off
-
-- With capture off (`REIMS_VGPU_WINDOW_CAPTURE=0`, which reims-ctl sets for a
-  VM whose capture setting is off), no window ever captures, on any host: a
-  click into the image goes to the guest, the one that brings the window
-  forward included, as no click is spent on capture, but captures nothing,
-  so the window
-  never takes the host's system keys, never holds or locks the host's
-  pointer, and never holds its own size, and there is nothing to release.
-  The pointer reaches the guest over the image alone, as the absolute
-  tablet; outside the image only a drag that began in it goes on, held at
-  the image's edge, and ends in the guest. Keys go to the guest while the
-  window has the keyboard: on macOS ⌘ shortcuts too, taken before the
-  window's menu as while captured (⌘Q among them; the menu's Quit and the
-  close button still end the VM, once the person chooses Turn Off at the
-  question Leaving describes), with the system's own (⌘Tab, ⌘Space) left
-  to macOS; on Linux and Windows what the compositor or Windows keeps for
-  itself (Super, Alt+Tab, the Windows key) stays its own. A game gets the
-  absolute pointer alone: the guest's mouse is never driven, so a camera
-  that turns by the mouse's motion stops where the pointer reaches the
-  image's edge. The title ends " - input capture off" on every host.
-  `test: capture::capture_off_never_captures`,
-  `test: capture::capture_off_sends_the_pointer_outside_the_image_only_in_a_drag`,
-  `test: env::capture_is_on_unless_turned_off`,
-  `test: native::sdl_thread::input::capture_off_captures_nothing_and_sends_the_pointer_over_the_image_alone`,
-  `test: native::macos::input::capture_off_sends_keys_and_the_pointer_over_the_image_and_holds_nothing`,
-  `test: native::sdl_thread::input::with_capture_off_the_click_that_focuses_the_window_is_sent`,
-  `test: native::macos::input::with_capture_off_the_click_that_makes_the_window_key_is_sent`,
-  `manual` (a VM with capture off: the title says so; a click on the
-  window from another one reaches the guest, as the guest's menu opening
-  shows; clicks, drags and
-  keys reach the guest; the pointer leaves the window freely, and Alt+Tab
-  or ⌘Tab switches away, with no release chord)
+- Every key goes to the guest while the window is key, ⌘ shortcuts included
+  (⌘Q, ⌘W, ⌘V, ⌘A among them): the application takes a ⌘ key from AppKit
+  before its menu sees it. The menu stays in the pointer's reach (Quit asks,
+  as Leaving says). With no click and no setting.
+  `test: native::macos::input::command_keys_reach_the_guest_not_the_menu`,
+  `test: grab::the_keyboard_grab_is_held_with_no_click_but_on_macos`
+- The system's own shortcuts stay the host's: ⌘Tab, ⌘Space, Mission
+  Control and the screenshot keys. Only an undocumented call turns them off,
+  and the window makes none. `manual`
+- Nothing holds the host's pointer but a game's lock (Pointer): it leaves
+  for the bars, the title bar, the menu bar, the Dock and the host's other
+  windows as the person moves it, one click elsewhere leaves the window, and
+  the window always resizes. The pointer reaches the guest over the image
+  alone, and outside it only in a drag, held at the image's edge.
+  `test: native::macos::input::the_pointer_is_sent_over_the_image_alone_and_the_chord_alone_lets_go_of_nothing`,
+  `test: native::macos::input::moves_are_sent_where_the_guest_pixel_changes`,
+  `test: grab::the_pointer_outside_the_image_is_sent_only_in_a_drag`
+- Pressing ⌃⌥⌘ together while a game's lock holds ends it, the pointer let go
+  where it was held; with no lock its keys are the guest's. The title names
+  ⌃⌥⌘ while the lock holds, and nothing else.
+  `test: grab::on_macos_the_chord_ends_a_lock_alone`,
+  `test: native::macos::input::the_release_chord_lifts_every_key_and_ends_a_game_s_lock`,
+  `test: grab::the_title_names_the_release_chord_while_something_holds`,
+  `test: grab::every_title_is_ascii_but_macos_s_chord`, `manual`
 
 ## Scrolling
 
@@ -530,16 +479,15 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
 
 ## Leaving
 
-- Closing any window (its close button), or Quit (⌘Q while uncaptured with
-  capture on, the application menu's Quit or the Dock's; with capture off
-  ⌘Q is the guest's, and the menu's Quit or the close button asks), first
-  lets every key and button go and ends any capture, the key-ups reaching
+- Closing any window (its close button), or Quit (the application menu's Quit
+  or the Dock's; ⌘Q is the guest's), first lets every key and button go and
+  ends a game's lock, the key-ups reaching
   the guest, then asks in an alert, a sheet on the window, which comes
   forward: "Turn off the VM?", "The VM turns off at once, as if its power
   were cut. Unsaved work in it is lost.", with Turn Off, marked
   destructive, and Cancel, the default. Turn Off powers the VM off, and
   QEMU exits cleanly. Cancel leaves the window and the VM running, nothing
-  held in the guest and the input released. Quit asks once for every
+  held in the guest, and the input goes on as before. Quit asks once for every
   window. A close while the question is up adds none; once Turn Off is
   chosen, a later close asks nothing. No question where the close would end
   nothing (the host gave no close callback) or where the VM is already
@@ -707,14 +655,15 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: sdl::shell::a_covered_window_stops_drawing_until_exposed`,
   `test: sdl::shell::the_last_show_or_hide_of_a_batch_decides`,
   `test: native::sdl_thread::render::a_hidden_window_takes_no_retry`, `manual`
-- Pointer: absolute, held at the image's nearest edge; five buttons; a
-  drag ends in the guest; the click that focuses the window is not sent, but
-  with capture off, where it is sent as any click is; nothing is sent before
-  the guest has a mode.
+- Pointer: absolute, over the image alone, held at the image's nearest edge
+  in a drag; five buttons; a drag ends in the guest; the click that focuses
+  the window is sent as any click is; a click outside the image starts
+  nothing; nothing is sent before the guest has a mode.
   `test: native::sdl_thread::input::sdl_buttons_are_the_hosts_bits`,
   `test: native::sdl_thread::input::a_drag_ends_in_the_guest_outside_the_window`,
-  `test: native::sdl_thread::input::the_click_that_focuses_the_window_is_not_sent`,
-  `test: native::sdl_thread::input::with_capture_off_the_click_that_focuses_the_window_is_sent`,
+  `test: native::sdl_thread::input::the_click_that_focuses_the_window_is_sent`,
+  `test: native::sdl_thread::input::a_click_in_the_image_is_sent_and_one_outside_starts_nothing`,
+  `test: native::sdl_thread::input::outside_the_image_the_pointer_is_sent_only_in_a_drag`,
   `test: native::sdl_thread::input::before_the_guest_has_a_mode_the_pointer_sends_nothing`,
   `test: native::sdl_thread::input::moves_are_sent_where_the_guest_pixel_changes`
 - With several reims-graphics displays, the pointer over a window reaches
@@ -738,7 +687,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   comes back over the window's own display, out of reach of that edge, the
   host's pointer let go there, over the guest's cursor. The drag's last button
   up while away lets the host's pointer go where it is, moved nowhere, and the
-  guest's cursor stays where the drag left it. Releasing capture
+  guest's cursor stays where the drag left it. The release chord
   (Ctrl+Alt+Super), losing the keyboard or closing lets the host's pointer
   go where it was held. Where the compositor
   refuses the lock, and with a guest that does not place its displays
@@ -758,18 +707,20 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: handle::a_pointer_from_beyond_reaches_the_host_and_the_window_draws_the_cursor`,
   `manual` (a VM with two displays: a Finder window dragged across and back,
   display 1 right of display 0 and left of it)
-- In a game, as on macOS (Pointer): the window locks the host's pointer
+- In a game, as on macOS (Pointer), while the window has the keyboard and the
+  pointer is over the image: the window locks the host's pointer
   (SDL's relative mode, the compositor's pointer lock on Wayland) and hands
   the guest's mouse its unaccelerated motion (`SDL_MOUSE_RELATIVE_SYSTEM_SCALE`
   0 while it does: relative-pointer's unaccelerated motion on Wayland, XInput2's
   raw motion on X11), its buttons pressed meanwhile and the wheel's notches,
   until the guest shows its cursor, where the host's pointer is let go over
-  it; a button comes up by the route it went down by; releasing capture
+  it; a button comes up by the route it went down by; the release chord
   (Ctrl+Alt+Super), losing the keyboard and closing let it go where it was held,
   and the release chord keeps the absolute pointer until the guest next shows
-  its cursor (Pointer). Gone past a shared edge when the guest hides its cursor,
-  the pointer drives the guest's mouse from there. Where the compositor refuses
-  the lock, the pointer stays the absolute one until capture changes.
+  its cursor (Pointer). The title names the chord while the lock holds. Gone
+  past a shared edge when the guest hides its cursor, the pointer drives the
+  guest's mouse from there. Where the compositor refuses the lock, the pointer
+  stays the absolute one until the window has lost the keyboard.
   `test: native::sdl_thread::input::the_tablet_s_events_are_unchanged_outside_a_game`,
   `test: native::sdl_thread::input::a_hidden_cursor_s_motion_drives_the_guest_s_mouse_until_it_shows`,
   `test: native::sdl_thread::input::a_button_held_across_the_switch_comes_up_by_its_own_route`,
@@ -784,48 +735,57 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::keymap::scancodes_are_usb_usages`,
   `test: native::sdl_thread::keymap::keys_off_the_keyboard_page_are_dropped`
 - Held keys repeat at the guest's rate; host repeats are dropped. No stuck
-  keys: losing the keyboard, releasing capture or closing lifts every key.
+  keys: losing the keyboard, the release chord or closing lifts every key, and
+  so does the compositor taking the keyboard while the window keeps its focus
+  (on X11 another client's grab, `FocusOut` in `NotifyGrab` mode, which SDL
+  passes over: KWin's Overview after Super+W once the release chord has let
+  the grab go), where the keys' ups never reach the window.
   `test: native::sdl_thread::input::host_repeats_are_dropped`,
   `test: native::sdl_thread::input::losing_the_keyboard_leaves_nothing_stuck`,
   `test: native::sdl_thread::input::closing_leaves_nothing_stuck`,
-  `test: native::sdl_thread::sdl::a_close_the_person_asks_for_lifts_every_key_and_ends_capture`,
-  `test: sdl::shell::a_close_sends_the_key_ups_and_ends_capture_before_it_asks`
+  `test: native::sdl_thread::input::the_compositor_taking_the_keyboard_leaves_nothing_stuck`,
+  `test: native::sdl_thread::ui::another_client_s_grab_marks_the_keyboard_taken`,
+  `test: native::sdl_thread::ui::the_hook_reads_a_focus_event_where_xlib_lays_it_out`,
+  `test: native::sdl_thread::sdl::a_close_the_person_asks_for_lifts_every_key_and_keeps_the_grab`,
+  `test: sdl::shell::a_close_sends_the_key_ups_before_it_asks_and_keeps_the_grab`,
+  `manual` (KDE X11: the release chord, then Super+W; the guest's ⌘ comes
+  up)
 - On a Windows host, moving or sizing the window or opening its system menu
-  lifts every key and button held in the guest as it starts, capture kept,
+  lifts every key and button held in the guest as it starts, the grab kept,
   rather than once the person lets go of the window or the menu.
   `test: native::sdl_thread::input::a_modal_loop_s_start_leaves_nothing_stuck`,
   `test: native::windows::moving_sizing_and_the_system_menu_start_modal_loops`,
   `test: native::windows::the_hook_lets_sdl_handle_every_message`,
   `manual` (on a Windows host's guest boot: hold a key in the guest, then drag
   the title bar; the key's up reaches the guest as the drag starts)
-- Capture: a click in the image captures the keyboard and the pointer, and
-  the window then grabs the keyboard, so the compositor's own shortcuts
-  (Super, Alt+Tab) reach the guest, and holds the pointer over the image, as
-  on macOS: SDL's mouse rect, in whole points rounded out, which the
-  compositor's pointer constraints keep on Wayland; on X11, where SDL keeps
-  the rect with XFixes barriers, which XWayland holds no pointer at, SDL's
-  mouse grab holds the pointer in the whole window too, a mouse and an
-  absolute device alike (and alone where SDL has no mouse rect), except
-  past an edge where the guest placed another display
-  and while it drives the guest's mouse in a game (Pointer, above); the
-  window stays resizable, its resize edges being the
-  compositor's, outside its surface and beyond the hold; Ctrl+Alt+Super
-  releases both; losing the keyboard releases; the window's end releases
-  both, and the grab and the hold go with the capture before it hides; the
-  title says whether input is captured, as on macOS, with Ctrl+Alt+Super to
-  release. On a Windows host, where the same SDL window runs, the Windows
-  key is that Super key (SDL's GUI key), and the title names the chord
-  Ctrl+Alt+Win. With capture off, nothing is captured, grabbed or held
-  ("Capture off", above).
-  `test: native::sdl_thread::input::a_click_in_the_image_captures_and_is_sent`,
-  `test: native::sdl_thread::input::ctrl_alt_super_releases_capture`,
-  `test: capture::the_title_names_the_release_chord_in_the_host_s_keys`,
-  `test: sdl::shell::the_end_lets_go_of_the_grab_and_the_holds`,
-  `test: sdl::shell::the_pointer_is_held_over_the_image_in_whole_points`,
-  `test: sdl::shell::on_x11_the_captured_pointer_is_held_by_the_grab_too`,
-  `manual` (the grab and the hold; through X11 under a Wayland compositor, a
-  mouse moved hard toward each edge and corner, and a tablet's pen or other
-  absolute device, stay inside the window while captured)
+- The keyboard grab: whenever the window has the keyboard, titled,
+  borderless and full screen alike, with no click and no setting, the window
+  holds the keyboard grab, so the compositor's own shortcuts reach the guest:
+  Super alone, Super+V, Q, W, A, Tab and Space, Alt+Tab and Alt+F4
+  (measured on KWin 6.8.3, Wayland and XWayland, 12 chords of 12). On
+  Wayland it is the compositor's shortcuts inhibitor, under XWayland an X
+  keyboard grab, and on a Windows host SDL's low-level keyboard hook, where
+  the Windows key is that Super key (SDL's GUI key). A full screen window
+  stays on screen at Alt+Tab, which is the guest's too, and on Windows
+  Alt+F4 is the guest's while the grab holds. Nothing holds the pointer: the
+  window stays resizable, and one click elsewhere leaves it. The release
+  chord, Ctrl+Alt+Super (Ctrl+Alt+Win on Windows), gives the shell its
+  shortcuts back until the window next gains the keyboard, Alt+F4 then
+  closing the window on Windows; the title names the chord while the grab
+  holds the window's keyboard or a game's lock holds the pointer. The
+  window's end lets the grab go. Win+L and Ctrl+Alt+Del stay Windows' own.
+  `test: grab::the_keyboard_grab_is_held_with_no_click_but_on_macos`,
+  `test: grab::the_release_chord_gives_the_shell_its_keys_until_the_next_focus`,
+  `test: native::sdl_thread::input::the_release_chord_gives_the_keyboard_back_until_the_window_next_gains_it`,
+  `test: native::sdl_thread::sdl::alt_f4_closes_the_window_only_without_the_grab`,
+  `test: native::sdl_thread::sdl::each_change_of_the_grab_says_whether_sdl_holds_it`,
+  `test: grab::the_title_names_the_release_chord_while_something_holds`,
+  `test: sdl::shell::the_end_lets_go_of_the_grab`,
+  `manual` (KDE Wayland and X11, titled and borderless, and a Windows
+  host: the 12 chords reach the guest, a click elsewhere leaves, the
+  release chord gives the shell its keys, regaining focus grabs again;
+  GNOME asks once whether the window may take its shortcuts, the answer
+  kept for the installed app's entry)
 - Scrolling: the wheel's notches, or, where the host takes smooth
   scrolling, its lines at 10 points each, in no gesture (SDL gives no
   phases); the guest gets the device's own direction.
@@ -854,9 +814,10 @@ runtime's own device. The switches above apply, and `resolution=` too.
   over the image the pointer is in as it is.
   `test: sdl::shell::a_window_the_pointer_is_not_in_leaves_the_cursor`,
   `manual` (a VM with two displays)
-- Leaving: closing a window (its close button, Alt+F4 or the window
-  system's close, the task bar's on Windows) lets every key and button go
-  and ends capture, the key-ups reaching the guest first, then asks, with
+- Leaving: closing a window (its close button, the window system's close,
+  Alt+F4 once the release chord has given the shell its keys, the task bar's
+  on Windows) lets every key and button go, the key-ups reaching the guest
+  first, then asks, with
   macOS's words and buttons (Leaving, above) in ASCII, Cancel the default
   for Return and Escape. On Linux the library asks in the window itself,
   with nothing installed on the host and the same on Wayland and X11 and
@@ -941,12 +902,9 @@ runs in the same application (its Dock icon, ⌘Tab entry, menu and Quit, App
 Nap held off), is drawn by the same render thread into the layer of SDL's
 Metal view, opens and follows the guest's mode in the frames AppKit's window
 takes, is borderless as AppKit's window is (the camera housing's room
-included), and gives AppKit's events to AppKit's window's input, so keys,
-capture, the system's hot keys and scrolling's phases and momentum are the
-same. The cursor is SDL's, with an image at the screen's scale, the
-pointer's hold while captured is SDL's mouse rect, which SDL keeps with the
-same `mouseConfinementRect`, and the window is held from resizing while
-captured through SDL's resizable flag. `manual`
+included), and gives AppKit's events to AppKit's window's input, so keys, a
+game's lock and scrolling's phases and momentum are the same. The cursor is
+SDL's, with an image at the screen's scale. `manual`
 
 ## Not provided
 

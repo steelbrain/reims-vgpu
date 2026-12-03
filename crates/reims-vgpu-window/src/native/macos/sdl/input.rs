@@ -1,20 +1,17 @@
 //! SDL's window's input on macOS: AppKit's events, given to AppKit's window's input
 //! ([`InputState`]) by the application before it dispatches them ([`takes`]), as AppKit's view
 //! would receive them, so the guest gets what it gets from AppKit's window: keys by position on
-//! ISO keyboards too, ⌘ shortcuts to the menu uncaptured and to the guest captured, key-ups under
-//! ⌘, scrolling with its phases and momentum, the system's hot keys held off while captured. The
-//! pointer is held over the image while captured by SDL's mouse rect (`crate::sdl::shell`).
+//! ISO keyboards too, ⌘ shortcuts to the guest, key-ups under ⌘, scrolling with its phases and
+//! momentum, and a game's lock of the pointer.
 //!
 //! Which events, and when:
 //! - **Keys** of the key window, where it is one of SDL's windows: those the input takes before
-//!   AppKit (a ⌘ key-down while captured, a key-up under ⌘) never reach AppKit; the others go to
-//!   the input as the view's `keyDown:`, `keyUp:` and `flagsChanged:`, and on to AppKit only where
-//!   the input passes them on (an uncaptured ⌘ shortcut, for the menu).
-//! - **Clicks** in a window that is key, as the view's: the click that makes a window key is
-//!   AppKit's alone, as the view does not take the first mouse, but with capture off, where it
-//!   goes to the input too, as the view takes it then. Releases, drags and the wheel go
-//!   to the window they are in; moves to the key window, while the pointer is over its content, as
-//!   the view's tracking area gives them.
+//!   AppKit (a key with ⌘ held) and the others alike go to the input, as the view's `keyDown:`,
+//!   `keyUp:` and `flagsChanged:`, and never on to AppKit.
+//! - **Clicks** over the content, as the view's, the click that makes a window key among them, as
+//!   the view takes the first mouse. Releases, drags and the wheel go to the window they are in;
+//!   moves to the key window, while the pointer is over its content, as the view's tracking area
+//!   gives them.
 //! - Every mouse and scroll event goes on to AppKit afterwards, which SDL's view takes and the
 //!   window ignores, so AppKit's own handling (key status, cursor rectangles, the title bar) is as
 //!   for any window.
@@ -30,9 +27,8 @@ use objc2_app_kit::{NSEvent, NSEventType, NSWindow};
 use objc2_foundation::NSPoint;
 use reims_vgpu_vulkan::os::msg;
 
-use crate::geometry::Rect;
 use crate::handle::Window;
-use crate::native::macos::input::{InputState, Reaction, ViewContext};
+use crate::native::macos::input::{InputState, ViewContext};
 use crate::native::macos::main_thread::shared_app;
 use crate::native::macos::view::global_of;
 use crate::sdl::shell::{self, Shell};
@@ -47,41 +43,36 @@ impl Input {
         Input(InputState::new(Arc::clone(window)))
     }
 
-    /// The window is closing: every key and button held goes up, and capture ends.
+    /// The window is closing: every key and button held goes up.
     pub(crate) fn closing(&mut self) {
         self.0.window_closing();
     }
 
     /// The person closed the window or chose Quit: as for AppKit's window, every key and button
-    /// held goes up, and capture ends, before the person is asked.
+    /// held goes up before the person is asked.
     pub(crate) fn close_requested(&mut self) {
         self.0.window_closing();
     }
 
-    /// The window gained the keyboard: AppKit gives the click that did it to no one.
-    pub(crate) fn focus_gained(&mut self, _timestamp: u64) {}
+    /// The window gained the keyboard: nothing follows, as macOS's window holds no keyboard grab
+    /// (`crate::grab`).
+    pub(crate) fn focus_gained(&mut self) -> bool {
+        false
+    }
 
-    /// The window lost the keyboard: whether capture changed.
+    /// The window lost the keyboard: every key and button held goes up, and a game's lock lets
+    /// the pointer go, which the hold's own refresh of the title follows ([`apply_hold`]).
     pub(crate) fn focus_lost(&mut self) -> bool {
-        self.0.focus_lost().capture_changed
+        self.0.focus_lost();
+        false
     }
 
-    /// Whether input, the keyboard and the pointer, is captured.
-    pub(crate) fn is_captured(&self) -> bool {
-        self.0.is_captured()
+    /// No keyboard grab: macOS's window holds none (`crate::grab`).
+    pub(crate) fn holds_keyboard(&self) -> bool {
+        false
     }
 
-    /// Where the pointer is held over `image`, in the window's points: the image while captured.
-    pub(crate) fn pointer_confinement(&self, image: Rect) -> Option<Rect> {
-        self.0.pointer_confinement(image)
-    }
-
-    /// Whether the person may resize the window: not while captured.
-    pub(crate) fn window_resizable(&self) -> bool {
-        self.0.window_resizable()
-    }
-
-    /// What the title ends with in the current capture state.
+    /// What the title ends with: ⌃⌥⌘ while a game's lock holds.
     pub(crate) fn title_suffix(&self) -> &'static str {
         self.0.title_suffix()
     }
@@ -141,10 +132,11 @@ pub(crate) fn cursor_changed(shell: &mut Shell) {
 }
 
 /// Holds the host's pointer still, or lets it go, as the input asks
-/// ([`InputState::apply_hold`]): points in the content's points, y down.
-fn apply_hold(shell: &mut Shell) {
+/// ([`InputState::apply_hold`]): points in the content's points, y down. The title follows a hold
+/// applied, naming the release chord while a game's lock holds.
+pub(crate) fn apply_hold(shell: &mut Shell) {
     let window = shell.os.ns_window().retain();
-    shell.input.0.apply_hold(|point| {
+    let applied = shell.input.0.apply_hold(|point| {
         let content = msg::get("contentView", || window.contentView())?;
         let height = msg::get("bounds", || content.bounds()).size.height;
         let in_window = msg::get("convertPoint:toView:", || {
@@ -152,6 +144,9 @@ fn apply_hold(shell: &mut Shell) {
         });
         Some(global_of(&window, in_window))
     });
+    if applied {
+        shell.refresh_title();
+    }
 }
 
 /// Whether `point` is over `shell`'s content, in its points.
@@ -161,15 +156,6 @@ fn over_content(shell: &Shell, point: (f64, f64)) -> bool {
     };
     let size = msg::get("bounds", || content.bounds()).size;
     (0.0..size.width).contains(&point.0) && (0.0..size.height).contains(&point.1)
-}
-
-/// Acts on the input's reaction: a changed capture refreshes the title, the cursor and the
-/// pointer's hold.
-fn react(shell: &mut Shell, reaction: Reaction) {
-    if reaction.capture_changed {
-        shell.capture_changed();
-    }
-    apply_hold(shell);
 }
 
 /// The application saw `event`, before AppKit dispatches it: true where one of SDL's windows'
@@ -202,32 +188,22 @@ pub(crate) fn takes(event: &NSEvent, mtm: MainThreadMarker) -> bool {
     }
 }
 
-/// A key event for `shell`'s window, the key window: true where AppKit must not see it.
+/// A key event for `shell`'s window, the key window: true, as AppKit must not see it.
 fn key(shell: &mut Shell, event: &NSEvent, kind: NSEventType) -> bool {
     if shell.closed {
         return false;
     }
     let cx = context(shell, event, false);
     let input = &mut shell.input.0;
-    let before = input.is_captured();
-    if input.app_send_event(event, &cx) {
-        let changed = input.is_captured() != before;
-        react(
-            shell,
-            Reaction {
-                capture_changed: changed,
-                pass_on: false,
-            },
-        );
-        return true;
+    if !input.app_send_event(event, &cx) {
+        match kind {
+            NSEventType::KeyDown => input.key_down(event),
+            NSEventType::KeyUp => input.key_up(event),
+            _ => input.flags_changed(event),
+        }
     }
-    let reaction = match kind {
-        NSEventType::KeyDown => input.key_down(event),
-        NSEventType::KeyUp => input.key_up(event),
-        _ => input.flags_changed(event),
-    };
-    react(shell, reaction);
-    !reaction.pass_on
+    apply_hold(shell);
+    true
 }
 
 /// A mouse or scroll event in `shell`'s window (the module doc).
@@ -238,51 +214,34 @@ fn mouse(shell: &mut Shell, event: &NSEvent, kind: NSEventType) {
     let cx = context(shell, event, true);
     let over = cx.point.filter(|&point| over_content(shell, point));
     let input = &mut shell.input.0;
-    let reaction = match kind {
+    match kind {
         NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown
-            if (cx.window_is_key || input.first_click_is_the_guest_s()) && over.is_some() =>
+            if over.is_some() =>
         {
-            input.mouse_down(event, &cx)
+            input.mouse_down(event, &cx);
         }
         NSEventType::LeftMouseUp | NSEventType::RightMouseUp | NSEventType::OtherMouseUp => {
-            input.mouse_up(event, &cx)
+            input.mouse_up(event, &cx);
         }
         NSEventType::LeftMouseDragged
         | NSEventType::RightMouseDragged
         | NSEventType::OtherMouseDragged
             if cx.window_is_key =>
         {
-            input.mouse_moved(event, &cx)
+            input.mouse_moved(event, &cx);
         }
         NSEventType::MouseMoved if cx.window_is_key && over.is_some() => {
-            input.mouse_moved(event, &cx)
+            input.mouse_moved(event, &cx);
         }
         NSEventType::ScrollWheel => input.scroll_wheel(event, &cx),
         _ => return,
-    };
-    react(shell, reaction);
+    }
+    apply_hold(shell);
     if let Some(point) = over
         && cx.window_is_key
     {
         shell.pointer_over(point);
     }
-}
-
-/// Window ▸ Release Input: the key window's input lets the keyboard and the pointer go.
-pub(crate) fn release_key_input(mtm: MainThreadMarker) {
-    if let Some(id) = key_shell(mtm) {
-        shell::with_shell(id, |shell| {
-            let reaction = shell.input.0.release_capture();
-            react(shell, reaction);
-        });
-    }
-}
-
-/// Whether the key window's input has the keyboard captured, which turns Release Input on.
-pub(crate) fn key_input_captured(mtm: MainThreadMarker) -> bool {
-    key_shell(mtm)
-        .and_then(|id| shell::with_shell(id, |shell| shell.input.is_captured()))
-        .unwrap_or(false)
 }
 
 /// Quit: every window lets its input go, and one question, over the key window or else the first
