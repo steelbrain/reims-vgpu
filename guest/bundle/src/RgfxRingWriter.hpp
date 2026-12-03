@@ -207,6 +207,20 @@ public:
 	             const std::function<void(uint64_t)> &beforePublish = {}, bool answered = false,
 	             uint32_t stampAt = 0, RgfxPublishVia *via = nullptr);
 
+	/// Where a forwarding writer posts a texture over a pages buffer the device answers once it is
+	/// made (the kext's answered submit, kRgfxSubmitAnswered, which the kext offers where it took
+	/// the device's SURFACE_HOLD: kRgfxKextFeatureAnsweredCreates), called with the forward's
+	/// context. Set once, before the first post.
+	void setAnswered(RgfxForward post) { m_answeredPost = post; }
+
+	/// Whether a texture over a pages buffer is posted answered (setAnswered).
+	bool answers() const { return m_forward != nullptr && m_answeredPost != nullptr; }
+
+	/// Posts a texture over a pages buffer as tryPost does, through the answered route where one
+	/// is set (setAnswered), which returns once the device made the texture, so the process
+	/// writes the buffer's bytes only after the make; else as tryPost.
+	bool tryPostAnswered(uint32_t type, const void *message, uint32_t size, uint64_t *out_seqno);
+
 	/// Where a forwarding writer posts a known pipeline create (RgfxForwardDeferred) and takes
 	/// its answer (RgfxAwaitAnswer), both called with `context`: the kext's deferred submit,
 	/// where it has one.
@@ -346,10 +360,17 @@ private:
 	bool m_doorbellAsks = false; // setDoorbellAsks'
 	RgfxForward m_forward;
 	void *m_forwardContext;
+	RgfxForward m_answeredPost = nullptr; // setAnswered'
 	RgfxForwardDeferred m_deferredPost = nullptr;
 	RgfxForwardShared m_sharedPost = nullptr;
 	RgfxAwaitAnswer m_await = nullptr;
 	void *m_deferredContext = nullptr;
+
+	// A forwarding writer's post through `forward` (tryPost's, tryPostAnswered's): what
+	// postLater() holds first, then the message, stamped.
+	bool forwardPost(RgfxForward forward, uint32_t type, const void *message, uint32_t size,
+	                 uint64_t *out_seqno, uint32_t *out_status,
+	                 const std::function<void(uint64_t)> &beforePublish);
 
 	// Counts one sleep of post's from `from` (byRecord: a room record ended it), and logs the
 	// counts at the first sleep and then at most every second.

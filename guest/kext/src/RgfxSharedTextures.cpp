@@ -178,6 +178,11 @@ uint32_t RgfxAccelerator::featureExt() const
 	return readRegister(RGFX_REG_FEATURES_EXT);
 }
 
+bool RgfxAccelerator::surfaceHold() const
+{
+	return (readRegister(RGFX_REG_DRIVER_FEATURES_EXT) & RGFX_FEATURE_EXT_SURFACE_HOLD) != 0;
+}
+
 UInt64 RgfxAccelerator::sharedTextureRefusals()
 {
 	if (!__atomic_load_n(&state.lock, __ATOMIC_ACQUIRE))

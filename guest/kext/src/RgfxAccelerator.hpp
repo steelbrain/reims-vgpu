@@ -468,6 +468,10 @@ public:
 	void unnameSharedTexture(UInt64 name);
 	static UInt64 sharedTextureRefusals();
 	uint32_t featureExt() const;
+	// Whether the framebuffer took SURFACE_HOLD in DRIVER_FEATURES_EXT as it started the device
+	// (RgfxSurfaceHold.hpp): a read-write lock of a cached surface then waits while its block's
+	// hold word is raised, and a texture over a pages buffer may be posted answered.
+	bool surfaceHold() const;
 
 	// The framebuffer on our PCI device (ReimsGraphics), retained for the caller, or nullptr
 	// before it is attached. A lookup that finds it names this accelerator on it by its path as

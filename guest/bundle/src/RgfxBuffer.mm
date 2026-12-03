@@ -265,6 +265,9 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
 	// and the block's offset; null for any other.
 	RgfxRegion *_pagesRegion;
 	uint64_t _pagesBlock;
+	// YES where the buffer itself is the one a BUFFER_OVER_PAGES made over the block: a Shared
+	// one, not a Managed one over its copy (rgfxOverPagesItself).
+	BOOL _overPagesItself;
 	// YES for the buffer newBufferWithBytesNoCopy: makes (bufferWithBytesNoCopy), over the
 	// caller's bytes, which stays NonVolatile (setPurgeableState:).
 	BOOL _noCopy;
@@ -696,6 +699,7 @@ void rgfxOwesEscapeNote(RgfxBuffer *buffer, MTLResourceOptions options, RgfxSeri
 	buffer->_asksAddress = asksAddress;
 	buffer->_pagesRegion = region;
 	buffer->_pagesBlock = at;
+	buffer->_overPagesItself = !managed;
 	rgfxOwesEscapeNote(buffer, options, serializer);
 	return buffer;
 }
@@ -920,6 +924,11 @@ RGFX_RESOURCE_SPI
 	if (_shadow != nullptr)
 		_shadow->syncIn();
 	_serializer->bufferDidModifyRange([self rgfxObjId], range.location, range.length);
+}
+
+- (BOOL)rgfxOverPagesItself
+{
+	return _pagesRegion != nullptr && _overPagesItself;
 }
 
 - (uint64_t)rgfxRangeObjId

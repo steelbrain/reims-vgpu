@@ -132,6 +132,10 @@ struct RgfxCachedSurface {
 	// reference, which the table holds from the block's let-go until its release is answered,
 	// opaque here.
 	volatile uint64_t *genAt;
+	// Where the host raises the block's hold word (the header's RGFX_SURFACE_HOLD_OFFSET,
+	// RgfxSurfaceHold.hpp), which the kext stores 0 into as it caches the block: a read-write
+	// lock waits while it is raised.
+	volatile uint32_t *holdAt;
 	void *map;
 	void *wire;
 	void *surface;

@@ -341,6 +341,46 @@ bool RgfxRingWriter::holdsBut(uint32_t type)
 	return later->holdsBut(type);
 }
 
+bool RgfxRingWriter::forwardPost(RgfxForward forward, uint32_t type, const void *message,
+                                 uint32_t size, uint64_t *out_seqno, uint32_t *out_status,
+                                 const std::function<void(uint64_t)> &beforePublish)
+{
+	// What postLater() holds goes first: refused where it does not.
+	if (!flushLater())
+		return false;
+	// The kext stamps the seqno; the type and size are the message's own.
+	uint8_t stack[256];
+	std::unique_ptr<uint8_t[]> heap;
+	uint8_t *buf = stack;
+	if (size > sizeof(stack)) {
+		heap.reset(new uint8_t[size]);
+		buf = heap.get();
+	}
+	std::memcpy(buf, message, size);
+	RgfxMsgHeader header = { type, size, 0 };
+	std::memcpy(buf, &header, sizeof(header));
+	// What the message names (a library's staging chunk) is written before the kext posts it.
+	storeFence();
+	uint64_t seqno = 0;
+	if (!forward(m_forwardContext, buf, size, &seqno, out_status))
+		return false;
+	if (beforePublish)
+		beforePublish(seqno);
+	if (out_seqno)
+		*out_seqno = seqno;
+	return true;
+}
+
+bool RgfxRingWriter::tryPostAnswered(uint32_t type, const void *message, uint32_t size,
+                                     uint64_t *out_seqno)
+{
+	if (!answers())
+		return tryPost(type, message, size, out_seqno);
+	if (size < kHeaderBytes || size % kMsgAlign != 0 || size > m_dataSize)
+		return false;
+	return forwardPost(m_answeredPost, type, message, size, out_seqno, nullptr, {});
+}
+
 bool RgfxRingWriter::tryPostKnown(uint32_t type, const void *message, uint32_t size,
                                   uint64_t *out_seqno, bool *out_deferred)
 {
@@ -487,32 +527,8 @@ bool RgfxRingWriter::tryPost(uint32_t type, const void *message, uint32_t size, 
 	if (out_status)
 		*out_status = kRgfxNoAnswer;
 
-	if (m_forward) {
-		// What postLater() holds goes first: refused where it does not.
-		if (!flushLater())
-			return false;
-		// The kext stamps the seqno; the type and size are the message's own.
-		uint8_t stack[256];
-		std::unique_ptr<uint8_t[]> heap;
-		uint8_t *buf = stack;
-		if (size > sizeof(stack)) {
-			heap.reset(new uint8_t[size]);
-			buf = heap.get();
-		}
-		std::memcpy(buf, message, size);
-		RgfxMsgHeader header = { type, size, 0 };
-		std::memcpy(buf, &header, sizeof(header));
-		// What the message names (a library's staging chunk) is written before the kext posts it.
-		storeFence();
-		uint64_t seqno = 0;
-		if (!m_forward(m_forwardContext, buf, size, &seqno, out_status))
-			return false;
-		if (beforePublish)
-			beforePublish(seqno);
-		if (out_seqno)
-			*out_seqno = seqno;
-		return true;
-	}
+	if (m_forward)
+		return forwardPost(m_forward, type, message, size, out_seqno, out_status, beforePublish);
 
 	std::lock_guard<std::mutex> guard(m_lock);
 

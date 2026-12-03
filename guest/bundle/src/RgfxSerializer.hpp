@@ -662,9 +662,11 @@ public:
 	RgfxCreated createTextureView(const RgfxTextureView &view);
 
 	/// A texture of shape `desc` over the buffer `buffer` from `offset`, each row
-	/// `bytes_per_row` apart. A resource id is picked.
+	/// `bytes_per_row` apart. A resource id is picked. `answered` (a buffer over pages a
+	/// BUFFER_OVER_PAGES made) posts it through the control ring's answered route, which returns
+	/// once the device made it, where the route has one (RgfxRingWriter::tryPostAnswered).
 	RgfxCreated createTextureFromBuffer(RgfxObjId buffer, uint64_t offset, uint64_t bytes_per_row,
-	                                    const RgfxTextureDescriptor &desc);
+	                                    const RgfxTextureDescriptor &desc, bool answered = false);
 
 	/// A texture of shape `desc` that other processes may open by its handle
 	/// (RGFX_CMD_SHARED_TEXTURE_CREATE, newSharedTextureWithDescriptor:): the host makes its
@@ -683,7 +685,8 @@ public:
 	/// the bytes between its slices the guest asked, `bytes_per_image`.
 	RgfxCreated createLinearTextureFromBuffer(RgfxObjId buffer, uint64_t offset,
 	                                          uint64_t bytes_per_row, uint64_t bytes_per_image,
-	                                          const RgfxTextureDescriptor &desc);
+	                                          const RgfxTextureDescriptor &desc,
+	                                          bool answered = false);
 
 	/// A texture of shape `desc` over plane `plane` of the IOSurface `iosurface_id`,
 	/// lying over the buffer `buffer` (this process's copy of the surface) from

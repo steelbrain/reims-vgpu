@@ -164,6 +164,12 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
 /// didModifyRange: tells the host what it must, or nothing.
 - (uint64_t)rgfxRangeObjId;
 
+/// Whether the buffer is one a BUFFER_OVER_PAGES made over the app's own pages
+/// (bufferOverPagesOf), a Shared one: a texture over it is posted answered
+/// (RgfxSerializer::createTextureFromBuffer). NO for any other, a Managed one over pages among
+/// them, whose own object is the Managed buffer over its copy.
+- (BOOL)rgfxOverPagesItself;
+
 /// Designated initialiser: wraps an already-created host buffer. `objId` and
 /// `gpuAddress` are the guest-picked values the create returned; `length` and
 /// `options` are the buffer's. Allocates the CPU-visible backing `contents` vends,

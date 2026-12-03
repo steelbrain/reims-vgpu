@@ -1395,10 +1395,17 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 		return nil;
 	}
 	RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL(descriptor);
+	// Over a buffer over the app's own pages, the create returns once the device made the
+	// texture, where the kext takes such creates answered: a make over pages may copy their bytes
+	// out and back, and the app's writes after the create are its own (RgfxRingWriter::
+	// tryPostAnswered).
+	const bool answered =
+	    [buffer isKindOfClass:[RgfxBuffer class]] && [(RgfxBuffer *)buffer rgfxOverPagesItself];
 	RgfxCreated created =
 	    linear ? serializer->createLinearTextureFromBuffer([buffer rgfxObjId], offset, bytesPerRow,
-	                                                       bytesPerImage, desc)
-	           : serializer->createTextureFromBuffer([buffer rgfxObjId], offset, bytesPerRow, desc);
+	                                                       bytesPerImage, desc, answered)
+	           : serializer->createTextureFromBuffer([buffer rgfxObjId], offset, bytesPerRow, desc,
+	                                                 answered);
 	if (created.resource_id == 0) {
 		return nil;
 	}

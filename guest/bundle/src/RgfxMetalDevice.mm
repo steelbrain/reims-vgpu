@@ -247,6 +247,28 @@ bool rgfxKextSubmit(void *context, const void *message, uint32_t size, uint64_t 
 	return true;
 }
 
+// The control ring's answered post (RgfxRingWriter::setAnswered): a texture over a pages buffer,
+// posted with kRgfxSubmitAnswered, which returns once the device made it, so the process writes
+// the buffer's bytes only after the make (the kext's RgfxSurfaceHold.hpp). Its COMPLETE is the
+// create's alone, handed to no reader.
+bool rgfxKextSubmitAnswered(void *context, const void *message, uint32_t size,
+                            uint64_t *out_seqno, uint32_t *out_status)
+{
+	RgfxKextLink *link = static_cast<RgfxKextLink *>(context);
+	const uint64_t flags = kRgfxSubmitAnswered;
+	uint64_t seqno = 0;
+	uint32_t outCount = 1;
+	RgfxComplete complete = {};
+	size_t replySize = sizeof(complete);
+	if (IOConnectCallMethod(link->conn, kRgfxAccelMethodSubmit, &flags, 1, message, size, &seqno,
+	                        &outCount, &complete, &replySize) != KERN_SUCCESS)
+		return false;
+	if (out_status)
+		*out_status = replySize >= sizeof(complete) ? complete.status : kRgfxNoAnswer;
+	*out_seqno = seqno;
+	return true;
+}
+
 // The control ring's batch (RgfxRingWriter::setBatch): the messages it held (destroys, and the
 // creates and writes no one waits for that name no block), posted in one call
 // (kRgfxAccelMethodSubmitBatch), which they go before: how many the kext posted, from the first.
@@ -1302,6 +1324,11 @@ RGFX_LOG_UNRECOGNIZED
 		    (_caps.features() & RGFX_FEATURE_PIPELINE_KEYS) != 0)
 			_controlRing->setShared(&rgfxKextSubmitShared);
 	}
+	// A texture over a pages buffer waits for the device's make, where the kext took the device's
+	// hold (kRgfxKextFeatureAnsweredCreates): a make over pages may copy their bytes out and
+	// back, and a write of the creating thread's after the create is the program's.
+	if ((_caps.kextFeatures() & kRgfxKextFeatureAnsweredCreates) != 0)
+		_controlRing->setAnswered(&rgfxKextSubmitAnswered);
 	_serializer = new RgfxSerializer(*_controlRing, _ids);
 	_link.serializer = _serializer;
 	_serializer->setQueueOpener(&rgfxKextQueueOpener, connContext);
