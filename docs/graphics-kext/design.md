@@ -7823,6 +7823,26 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   nothing. The accelerator, in turn, registers only once RgfxGate has signalled
   that its install pass has ended, so it never registers against a tree
   mid-swap.
+- **The bundle's place.** A sandbox profile built on the system's base profile
+  lets its process read under `/System`, and `/Library/GPUBundles` only where
+  it also takes the system's graphics rules. Sandboxed processes without them
+  (the 3D-preview service and the attributed-string agent on arm64, the
+  attributed-string and app-lifecycle agents on x86) were refused the bundle's
+  files and found no Metal device on our GPU. So on a full system RgfxGate
+  places the installed tree in
+  `/System/Library/Caches/ai.aneesiqbal.reims-graphics`, a Data-volume
+  directory whose path is under `/System` (the system's firmlink of
+  `/System/Library/Caches`), tagged with the same storage class and restricted
+  flag, and makes `/Library/GPUBundles/reims-graphics.bundle`, where Metal
+  looks, a symbolic link to it, also tagged. Metal follows the link, maps the
+  executable by the placed path, and IOGPU trusts it there; the signature
+  pin and the install writes take the placed directory as well as
+  `/Library/GPUBundles`. An install or update removes the link and the placed
+  tree first, writes the whole tree at the link's path as before (above), and
+  places it again; a pass that finds the link in place only tags it again. A
+  base system keeps the tree in `/Library/GPUBundles`. Placement admits reads
+  only: on arm64 the 3D-preview service then reads and maps the bundle, and its
+  profile still refuses it the open of our user client.
 - **Device class.** The bundle's device subclasses Apple's private IOAccel
   Metal base class and conforms to `<MTLDevice, MTLDeviceSPI>`; entry
   `-initWithAcceleratorPort:` (may return `nil` to decline). The base fills the

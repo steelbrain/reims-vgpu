@@ -32,6 +32,7 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/libkern.h>
 #include <mach/thread_act.h>
+#include <sys/errno.h>
 #include <sys/fcntl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -224,9 +225,9 @@ static const char kKextMgmtClass[] = "KernelExtensionManagement";
 // VNOP_SETXATTR and vnode_setattr run below the vn_* MAC layer, as VNOP_MKDIR
 // does for the directory creates, so the attributes are written from kernel
 // context without relaxing SIP for anything else; only this path is tagged.
-static void tagRootless(const char *path, vfs_context_t ctx) {
+static void tagRootlessAt(const char *path, int lookupFlags, vfs_context_t ctx) {
 	vnode_t vp = nullptr;
-	if (vnode_lookup(path, 0, &vp, ctx) != 0) {
+	if (vnode_lookup(path, lookupFlags, &vp, ctx) != 0) {
 		graft_client_log(kClientID, "tag: %s not found", path);
 		return;
 	}
@@ -246,6 +247,10 @@ static void tagRootless(const char *path, vfs_context_t ctx) {
 	if (ferr != 0)
 		graft_client_log(kClientID, "set restricted flag on %s failed (%d)", path, ferr);
 	vnode_put(vp);
+}
+
+static void tagRootless(const char *path, vfs_context_t ctx) {
+	tagRootlessAt(path, 0, ctx);
 }
 
 // Tag one tree (files, then directories deepest first, then its own root) with
@@ -548,6 +553,96 @@ static bool stageTree(const char *root, vfs_context_t ctx) {
 	return ok;
 }
 
+// The bundle's place on a full system. A sandbox profile built on the system's
+// base profile lets its process read under /System, and /Library/GPUBundles
+// only where it also takes the system's graphics rules; a sandboxed process
+// without them was refused the bundle's files, so it found no Metal device on
+// our GPU, where on a real Mac it has one. The tree therefore sits in
+// /System/Library/Caches/ai.aneesiqbal.reims-graphics, a directory of the Data
+// volume whose path is under /System (the system's firmlink of
+// /System/Library/Caches), with the same storage class and restricted flag, and
+// /Library/GPUBundles/NAME.bundle, where Metal looks for it, is a symbolic link
+// to it. The pass installs at the link's path as before (installBundle removes
+// the link and the placed tree first), then moves the tree and makes the link
+// (placeBundle); a pass that finds the link in place only tags the link again.
+// A base system keeps the tree in /Library/GPUBundles: x86-64's
+// installer and Recovery write nothing, and arm64's BaseSystem's WindowServer
+// reads /Library/GPUBundles under its own rules.
+static const char kPlaceDir[] = "/System/Library/Caches/ai.aneesiqbal.reims-graphics";
+
+static void placePath(char *out, size_t cap) {
+	const char *slash = nullptr;
+	for (const char *q = kBundlePath; *q; q++)
+		if (*q == '/')
+			slash = q;
+	joinPath(out, cap, kPlaceDir, slash != nullptr ? slash + 1 : kBundlePath);
+}
+
+static bool bundleIsLink(vfs_context_t ctx) {
+	vnode_t vp = nullptr;
+	if (vnode_lookup(kBundlePath, VNODE_LOOKUP_NOFOLLOW, &vp, ctx) != 0)
+		return false;
+	const bool link = vnode_vtype(vp) == VLNK;
+	vnode_put(vp);
+	return link;
+}
+
+// Drop the link and the placed tree, so the install writes a whole tree at the link's path again.
+static void unplaceBundle(vfs_context_t ctx) {
+	if (!bundleIsLink(ctx))
+		return;
+	char placed[1024];
+	placePath(placed, sizeof(placed));
+	clearRootless(kBundlePath, ctx);
+	removeFile(kBundlePath, ctx);
+	removeTree(placed, ctx);
+}
+
+static void placeBundle(vfs_context_t ctx) {
+	char placed[1024];
+	placePath(placed, sizeof(placed));
+	if (bundleIsLink(ctx)) {
+		tagRootlessAt(kBundlePath, VNODE_LOOKUP_NOFOLLOW, ctx);
+		graft_client_log(kClientID, "place: the link is in place");
+		return;
+	}
+	if (!ensureDir(kPlaceDir, ctx)) {
+		graft_client_log(kClientID, "place: %s not made", kPlaceDir);
+		return;
+	}
+	removeTree(placed, ctx);
+	if (!rgfxRenameNode(kBundlePath, placed, false, ctx)) {
+		graft_client_log(kClientID, "place: the tree did not move");
+		return;
+	}
+	char leaf[256];
+	struct componentname cn;
+	vnode_t dvp = parentAndLeaf(kBundlePath, CREATE, &cn, leaf, sizeof(leaf), ctx);
+	int err = ENOENT;
+	if (dvp != nullptr) {
+		struct vnode_attr va;
+		VATTR_INIT(&va);
+		VATTR_SET(&va, va_type, VLNK);
+		VATTR_SET(&va, va_mode, 0755);
+		VATTR_SET(&va, va_uid, 0);
+		VATTR_SET(&va, va_gid, 0);
+		vnode_t lvp = nullptr;
+		err = rgfxVnopSymlink(dvp, &lvp, &cn, &va, placed, ctx);
+		if (lvp != nullptr)
+			vnode_put(lvp);
+		vnode_put(dvp);
+	}
+	if (err != 0) {
+		// No link: move the tree back, so the bundle stays where Metal looks for it.
+		graft_client_log(kClientID, "place: link failed (%d); the tree goes back", err);
+		rgfxRenameNode(placed, kBundlePath, false, ctx);
+		return;
+	}
+	tagRootlessAt(kBundlePath, VNODE_LOOKUP_NOFOLLOW, ctx);
+	tagRootless(kPlaceDir, ctx);
+	graft_client_log(kClientID, "place: the tree is in %s, linked from %s", kPlaceDir, kBundlePath);
+}
+
 // The sibling staging directory's suffix: NAME.bundle.new beside NAME.bundle,
 // under the same container, so its writes are admitted (installWriteAllowed)
 // and its rename onto the bundle stays on one volume.
@@ -567,6 +662,7 @@ static bool installBundle(vfs_context_t ctx) {
 		return false;
 	}
 	bool ok = ensureDir(kContainerPath, ctx);
+	unplaceBundle(ctx);
 	// Clear a staging tree a crashed earlier install may have left.
 	removeTree(stageRoot, ctx);
 	if (ok)
@@ -707,9 +803,11 @@ static void doInstall() {
 	// A base system (rgfx_pass.h): x86-64's installer and Recovery, where nothing
 	// is written; arm64's BaseSystem, where the bundle goes into its temporary
 	// Data volume.
+	bool baseSystem = false;
 	vnode_t inst = nullptr;
 	if (vnode_lookup("/System/Installation", 0, &inst, ctx) == 0) {
 		vnode_put(inst);
+		baseSystem = true;
 		if (rgfx_pass_kind(true, kInstallsInBaseSystem) == kRgfxPassSkip) {
 			recordInstallState(RGFX_GATE_SKIPPED, "skipped", "installer or Recovery environment");
 			vfs_context_rele(ctx);
@@ -773,6 +871,8 @@ static void doInstall() {
 		gInstalling = false;
 		gInstallThread = nullptr;
 #endif
+		if (!baseSystem)
+			placeBundle(ctx);
 		graft_client_log(kClientID, "bundle current and tagged; no install");
 		recordInstallState(RGFX_GATE_PRESENT, "present", "bundle already installed and tagged");
 		vfs_context_rele(ctx);
@@ -800,6 +900,8 @@ static void doInstall() {
 	if (ok)
 		linkHevcDriver(ctx);
 #endif
+	if (ok && !baseSystem)
+		placeBundle(ctx);
 
 	gInstalling = false;
 	gInstallThread = nullptr;

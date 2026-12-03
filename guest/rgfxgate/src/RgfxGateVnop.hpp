@@ -47,6 +47,8 @@ extern "C" int VNOP_RENAMEX(vnode_t, vnode_t, struct componentname *, vnode_t, v
                             struct componentname *, vfs_rename_flags_t, vfs_context_t);
 extern "C" int VNOP_REMOVEXATTR(vnode_t, const char *, int, vfs_context_t);
 extern "C" int VNOP_READDIR(vnode_t, struct uio *, int, int *, int *, vfs_context_t);
+extern "C" int VNOP_SYMLINK(vnode_t, vnode_t *, struct componentname *, struct vnode_attr *, char *,
+                            vfs_context_t);
 #endif
 
 namespace rgfxgate {
@@ -319,6 +321,25 @@ static inline int rgfxVnopReaddir(vnode_t vp, struct uio *uio, int flags, int *e
 	return rgfxVnodeCall(vp, &vnop_readdir_desc, &a);
 #else
 	return VNOP_READDIR(vp, uio, flags, eofflag, numdirent, ctx);
+#endif
+}
+
+// Create one symbolic link below the MAC layer: VNOP_SYMLINK, through the op vector on arm64.
+// The placement measurement's link from /Library/GPUBundles to the bundle (RgfxGateInstall.cpp).
+static inline int rgfxVnopSymlink(vnode_t dvp, vnode_t *vpp, struct componentname *cnp,
+                                  struct vnode_attr *vap, char *target, vfs_context_t ctx) {
+#if defined(__arm64e__)
+	struct vnop_symlink_args a;
+	a.a_desc = &vnop_symlink_desc;
+	a.a_dvp = dvp;
+	a.a_vpp = vpp;
+	a.a_cnp = cnp;
+	a.a_vap = vap;
+	a.a_target = target;
+	a.a_context = ctx;
+	return rgfxVnodeCall(dvp, &vnop_symlink_desc, &a);
+#else
+	return VNOP_SYMLINK(dvp, vpp, cnp, vap, target, ctx);
 #endif
 }
 
