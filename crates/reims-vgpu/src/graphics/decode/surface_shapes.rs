@@ -1615,18 +1615,20 @@ mod tests {
             };
             (r.p.script()).always("MTLPixelFormatGetInfoForDevice()", Step::value(info));
             r.dec.surface_caches.set_no_straight_downloads();
-            let plain = texture_as_image(&mut r, 21, plain_format, (32, 8), 0x5);
+            // As wide as the surface's 128-byte rows hold.
+            let size = (32.min(128 / bytes as u32), 8);
+            let plain = texture_as_image(&mut r, 21, plain_format, size, 0x5);
             let named = handle(&r, 21);
             use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
             r.p.world().complete_all(CompleteOn::Caller);
-            write(&mut r, 0x101, 21, (32, 8));
-            let storage = texture_as_image(&mut r, 25, storage_format, (32, 8), 0x2);
+            write(&mut r, 0x101, 21, size);
+            let storage = texture_as_image(&mut r, 25, storage_format, size, 0x2);
             assert_ne!(storage, plain);
             r.p.world().complete_all(CompleteOn::Caller);
 
             let mark = r.p.call_log().mark();
-            write(&mut r, 0x102, 21, (32, 8));
-            write(&mut r, 0x103, 25, (32, 8));
+            write(&mut r, 0x102, 21, size);
+            write(&mut r, 0x103, 25, size);
             let calls = r.p.call_log().since(mark);
             let pair = (plain_format, storage_format);
             assert_eq!(
@@ -1659,7 +1661,11 @@ mod tests {
                 (0, 0),
                 "{pair:?}"
             );
-            assert_eq!(counts.promotion_bytes, 32 * 8 * bytes, "{pair:?}");
+            assert_eq!(
+                counts.promotion_bytes,
+                u64::from(size.0 * size.1) * bytes,
+                "{pair:?}"
+            );
             r.p.world().complete_all(CompleteOn::Caller);
         }
     }
