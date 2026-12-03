@@ -1313,8 +1313,14 @@ mod tests {
                 ))
             );
         }
-        for fs in ["exfat", "exFAT", "ntfs", "NTFS", "fuseblk", "apfs", "btrfs", "ext4"] {
-            assert_eq!(too_large(fs, dir, u64::MAX, what, PUT_ELSEWHERE), None, "{fs}");
+        for fs in [
+            "exfat", "exFAT", "ntfs", "NTFS", "fuseblk", "apfs", "btrfs", "ext4",
+        ] {
+            assert_eq!(
+                too_large(fs, dir, u64::MAX, what, PUT_ELSEWHERE),
+                None,
+                "{fs}"
+            );
         }
         assert_eq!(gib(4 << 30), "4 GiB");
         assert_eq!(gib(9 << 29), "4.5 GiB");
@@ -1422,7 +1428,12 @@ mod tests {
         };
         assert_eq!(
             refused(copy),
-            fat(&dir, "vfat", "the copy of big.qcow2 grows to 8 GiB", PUT_ELSEWHERE)
+            fat(
+                &dir,
+                "vfat",
+                "the copy of big.qcow2 grows to 8 GiB",
+                PUT_ELSEWHERE
+            )
         );
         // Less than 4 GiB fits: reims-util runs, for the download.
         assert!(create(new((4 << 10) - 1, false), host, &mut |_| {}).is_err());
