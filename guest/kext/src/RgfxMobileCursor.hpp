@@ -14,7 +14,7 @@
 //   origin, is refused and logged, the cursor left as it was. Otherwise the image's rows go to the
 //   host from the origin, with the hot spot less the origin, and the cursor moves to the two words
 //   plus the hot spot.
-// (Read from macOS 26.6.2's and 27.0.1's AppleParavirtGPU.) Unlike the paravirtual display, which
+// (So on macOS 26.6.2 and 27.0.1.) Unlike the paravirtual display, which
 // records the surface before it checks it and so moves a refused or image-less surface's cursor at
 // its next swap, the display here keeps what it found of a surface and seed, and answers the same
 // for them until either changes.

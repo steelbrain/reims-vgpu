@@ -16,8 +16,8 @@
 // first) has none stated; on an x86-64 guest it has "AMD - reims-graphics", as the bundle
 // answers.
 //
-// Why the x86-64 name holds no vendor word: WindowServer's compositor (SkyLight, read from its
-// code) takes a Metal device whose name holds "Intel" for an Intel GPU, and then scales a
+// Why the x86-64 name holds no vendor word: WindowServer's compositor (SkyLight)
+// takes a Metal device whose name holds "Intel" for an Intel GPU, and then scales a
 // full-screen video's YUV layer through Intel's video pixel processor (AppleGVACore). That
 // processor keeps only plugins of Intel's renderer IDs, so with the device's own ID it has none,
 // and WindowServer ends on its assert. Measured: a 4K video full screen in QuickTime Player

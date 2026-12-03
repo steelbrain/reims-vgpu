@@ -5,7 +5,7 @@
 // A process's IOMobileFramebuffer.framework counts the displays it expects from the device tree,
 // then takes the IOMobileFramebuffer services already registered and, where it has fewer than it
 // counted, waits once, up to 30 seconds, for the next batch of matching notifications, and goes on
-// with what it has (read from macOS 27.0.1's framework). A service that registers after that batch
+// with what it has (macOS 27.0.1). A service that registers after that batch
 // is never driven by the process. IOMobileFramebufferLegacy's start registers its service as it
 // ends, so display 0's would register before any head starts, and each head's a head's start
 // later. Display 0's framebuffer opens the hold before the class's start where it drives two
@@ -24,14 +24,14 @@
 // display 0's). So the release opens a window (RgfxRegisterWindow) until every service released
 // has matched, its notifications delivered, or the window's deadline has passed. In the window a
 // process's read of one of the properties the framework reads of each service it takes, before it
-// asks for the next (read from macOS 27.0.1's iomfb_match_callback: "dfr", "AppleTV" and
+// asks for the next (macOS 27.0.1: "dfr", "AppleTV" and
 // "external"), waits until the next display's service has matched, so it is in the process's
 // batch by the time the process asks for it. The kernel's own reads, the services' matching among
 // them, never wait, nor does a read of any other key, which a process's matching may make with the
 // registry's notification lock held.
 //
 // The window also keeps the order. A process's notifications hand it the services waiting for it
-// last first (read from macOS 27.0.1's kernel: the user notification's next object is the last its
+// last first (macOS 27.0.1: the user notification's next object is the last its
 // handler added), so with two waiting it takes display 1's before display 0's, and the first it
 // takes is its main display (an arm64 15.6.1 guest under TCG with the window alone: display 1
 // main, at the left). So the release registers one display at a time: the next display's service only once

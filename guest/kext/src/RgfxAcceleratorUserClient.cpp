@@ -22,7 +22,7 @@ OSDefineMetaClassAndStructors(RgfxAcceleratorUserClient, IOUserClient);
 // WindowServer's that Apple alone can grant: AMFI lets no binary hold a com.apple.private
 // entitlement unless Apple signed it, so a process merely named WindowServer fails the test.
 // WindowServer holds com.apple.private.graphics-restart-no-kill on macOS 26.7.1 (an Intel Mac)
-// and macOS 27 (an Apple-silicon Mac), read from its signature. The client is made on the
+// and macOS 27 (an Apple-silicon Mac). The client is made on the
 // opening thread, so the current process is the task's.
 static bool rgfxIsWindowServer(task_t task)
 {

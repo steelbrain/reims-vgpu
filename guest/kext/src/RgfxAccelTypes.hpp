@@ -1,7 +1,7 @@
 // RgfxAccelTypes: the framebuffer's IOAccelTypes, the service-plane path of the accelerator that
 // draws for it. IOAccelFindAccelerator follows it from a framebuffer to its accelerator, and so
 // does OpenGL's list of renderers in a process with no WindowServer connection (libGFXShared's
-// plugin data, from each framebuffer: read from macOS 11.7.11's code).
+// plugin data, from each framebuffer, on macOS 11.7.11).
 //
 // The path names the PCI device by its name, so a rename of the device after the path was set
 // leaves the path leading nowhere. On macOS 11.7.11, with the PCI device renamed GFX0 after the

@@ -10,10 +10,10 @@
  *
  * Its user client, AppleVideoToolboxParavirtualizationUserClient, of the class name the guest's
  * sandboxes let a process open (VideoToolbox's encoder and decoder XPC services' profiles and
- * the app sandbox's name it alone, read from macOS 27's; a sandboxed process's VideoToolbox finds
+ * the app sandbox's name it alone, on macOS 27; a sandboxed process's VideoToolbox finds
  * no paravirtual codec through a user client of another name), answers the framework's five
  * selectors as Apple's kext of the class does (AppleVideoToolboxParavirtualization.kext 15.0.0,
- * read from the macOS 27.2.1 arm64e VM kernel collection; RgfxVtRoutes.hpp):
+ * in macOS 27.2.1's arm64e VMs; RgfxVtRoutes.hpp):
  *  - 0, one scalar in, three out: sizes the client's message buffer to at least the size asked,
  *    at most RGFX_VT_MESSAGE_MAX, and answers its capacity and the process's addresses of the
  *    buffer and of its host-message queue, an IOSharedDataQueue of kRgfxVtQueueBytes;

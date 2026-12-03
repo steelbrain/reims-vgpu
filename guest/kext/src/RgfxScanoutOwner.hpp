@@ -28,7 +28,7 @@
 // sets the display up inside the open (its open()), before the connection exists. The VRAM range
 // it asks for there is refused (rgfxMayMapVram). An open while a connection is held fails, so it
 // marks nothing. IOFramebuffer sets the display up again for each new mode (setupForCurrentConfig,
-// its only caller of the full setup, read from macOS 26.7.1's IOGraphicsFamily), on the thread of
+// its only caller of the full setup, on macOS 26.7.1), on the thread of
 // the task that set the mode, the owner's: the record marks that thread while the setup runs, and
 // the VRAM range it asks for there is refused too. So the framebuffer never publishes a memory
 // size (kIOFBMemorySizeKey), as the Intel 630's and the stock paravirtual framebuffer do not.

@@ -20,7 +20,7 @@
 //     from them (screen dumps of both views showed the frames drawn), and opens no user client
 //     of the accelerator for it;
 //   - a resize sets the shape again, and then the surface on the drawable.
-// The rules below are IOGPU's, read from IOGPUFamily's x86_64 code in macOS 26.7.1's KDK
+// The rules below are IOGPU's, on macOS 26.7.1
 // (IOGPUSurfaceMTL and IOGPUGLDrawableUserClient), with what the kext serves of them:
 //   - a surface takes its id once (another id answers kIOReturnBadArgument), and a mode with bits
 //     of 0xff8033c0 (after 0x4000) is refused as a bad argument, one with both bits of 0xc00 or

@@ -210,7 +210,7 @@ struct ContextState {
 	// set, no setCurrent, no CPU lock, and no release of a surface or a device cache, which may
 	// free it inside IOSurface (letGo hands those to the release worker). The getters read under
 	// them, IOSurface's getClientRetainCount, getLockSeed and getMemoryDescriptor, each load a
-	// field and take no lock (read from IOSurface's x86_64 code in macOS 26.6's KDK). Seen on a
+	// field and take no lock (IOSurface of macOS 26.6). Seen on a
 	// 12.7.6 boot, in a spindump: an ask holding contextLock in a lookup, and a client's release
 	// holding the lock it waited for, its op 5 waiting for contextLock in wakeReleases, held
 	// WindowServer for good.

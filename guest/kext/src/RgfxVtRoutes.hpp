@@ -4,8 +4,8 @@
  * the kext sends the host as a client lets go of a session UUID, the runs of a client's message
  * buffer a message lies in, and whether the host's caps list a decoder for the service to serve.
  *
- * Apple's kext of the service, AppleVideoToolboxParavirtualization.kext 15.0.0 (read from the
- * macOS 27.2.1 arm64e VM kernel collection), routes as this does: a host message goes to every
+ * Apple's kext of the service, AppleVideoToolboxParavirtualization.kext 15.0.0 (in macOS
+ * 27.2.1's arm64e VMs), routes as this does: a host message goes to every
  * client that registered the UUID its `vtpv` header names, once each, and a `Bye!` to every
  * client once for each UUID it registered, that UUID written in; each deregistration of a UUID the
  * client registered, and each UUID a closing client holds, sends the host a `-uui` of it.

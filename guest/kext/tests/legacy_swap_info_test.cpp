@@ -36,7 +36,7 @@ void check(bool ok, const char *what, const char *about)
 // copies from its record and the word abort_swap_gated sets bit 0 of, both of which
 // notify_swap_done_gated reads, with the state word it tests; and in a notify request, the user
 // client add_notification_gated stores, and the tag mask and last time do_swap_info_notify_gated
-// and set_notify_tag_mask_gated use. Read from 14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.2.1.
+// and set_notify_tag_mask_gated use, on 14.6.1, 15.6.1, 26.6.2, 27.0.1 and 27.2.1.
 struct Release {
 	const char *name;
 	uint32_t classSize, vblankTime, notifyHeld;
@@ -456,8 +456,8 @@ void refreshEdges()
 }
 
 // What IOMobileFramebuffer.framework makes of an entry of the client's shared data queue
-// (FrameInfoNotifyFuncIOShq, PackAndDispatchFrameInfoNotifictionData; read from 14.6.1's and
-// 27.0.1's): the entry's bytes copied into a buffer of 0x100 bytes; word 0 the mask, whose bit 31
+// (on 14.6.1 and
+// 27.0.1): the entry's bytes copied into a buffer of 0x100 bytes; word 0 the mask, whose bit 31
 // makes a value two words, low first; word 1's low half the swap's ID; then a value for each bit
 // of the mask, in the bits' order, under the name of the tag of the bit's index.
 struct Parsed {

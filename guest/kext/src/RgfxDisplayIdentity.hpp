@@ -68,7 +68,7 @@ constexpr RgfxDisplayChromaticity kRgfxDisplayWhite = {313, 329};
 // The x86-64 framebuffer's connection flags (IOFramebuffer's kConnectionFlags): built in
 // (IOGraphicsTypes.h's kIOConnectionBuiltIn), as a Mac's own panel is; the VM's window is the
 // machine's one screen. x86-64 macOS picks the default scale of a built-in display by its
-// density, and of any other by its width (read from macOS 26.7.2's CoreDisplay): a built-in
+// density, and of any other by its width (CoreDisplay, macOS 26.7.2): a built-in
 // display starts HiDPI where its default mode is at least 2048 x 1536 pixels at more than 160
 // pixels per inch across its diagonal, so on a host screen at 1.5x or more it runs HiDPI at every
 // window size from 2048 x 1536; any other starts at 1x below 3800 pixels wide whatever its
@@ -79,7 +79,7 @@ constexpr uint32_t kRgfxDisplayConnectionFlags = 0x800;
 // The size the x86-64 framebuffer's EDID gives, in whole centimetres: that of a 1920 x 1080
 // display at the display's density, whatever the window's size, so the EDID is at most 20 inches
 // across (at 1x, or before the host gives a scale). x86-64 macOS starts a display HiDPI from 3800
-// pixels wide where its EDID is 32 inches across or more, built in or not (read from macOS
+// pixels wide where its EDID is 32 inches across or more, built in or not (macOS
 // 26.7.2's CoreDisplay; measured: a 3888 x 2072 window on a host screen at 1x started HiDPI with
 // an EDID of 90 x 48 cm). Each mode's own size, in millimetres, is still its native mode's at the
 // density (ReimsGraphics::imageSize), and that is the size CoreGraphics reports.

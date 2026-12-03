@@ -19,7 +19,7 @@
 // IOAVFamily's IOAVVideoTimingData, the 0x50 bytes IOAVVideoTimingElement's withData copies into the
 // element it makes. Each field is named by the key IOAVVideoTimingElement's copyProperties, or
 // IOAVVideoTimingAxisCopy for an axis, publishes it under, at the same offsets on every release
-// from 14 to 27.2.1 (read from each release's IOAVFamily).
+// from 14 to 27.2.1 (IOAVFamily).
 struct RgfxIOAVTimingAxis {
 	uint32_t total;
 	uint32_t active;

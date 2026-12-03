@@ -9,7 +9,7 @@
 // calls through that field unchecked.
 //
 // For each release the arm64e kexts run on, kReleases records that field and the vtable slot of
-// each method ReimsGraphics overrides for it, read from the release's IOMobileGraphicsFamily. Graft
+// each method ReimsGraphics overrides for it, in the release's IOMobileGraphicsFamily. Graft
 // binds an override by its method, not its slot, so the test checks what the bind needs on every
 // release: the vendored SDK stand-in declares each method, ReimsGraphics overrides it, and
 // graft-arm64e.json requires it, so a release without the method refuses the bind rather than keep
