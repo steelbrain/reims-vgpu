@@ -153,6 +153,40 @@ fn libvpx_streams_on_a_kept_larger_decoder_decode_to_libvpx_frames() {
     check("resize", RESIZE_IVF, RESIZE_MD5, 8, &resize_size);
 }
 
+/// A VP9 stream takes no kept decoder short of the surfaces it asks
+/// (`nvdec::decoder`'s `adds_surfaces`): with a 1024x1024 decoder of its bit
+/// depth made with 2 surfaces kept, one is made for profile 0 and for profile 2
+/// at 10 bits, and each frame, every one held until no surface is free, more of
+/// them than 2, is libvpx's. The streams' second samples, superframes of two
+/// frames, are the ones that kept decoder, reconfigured to the streams' 11
+/// surfaces, did not decode (m3-max-83719).
+#[test]
+#[ignore = "needs an NVIDIA GPU that decodes VP9 profiles 0 and 2: run on the NVIDIA host"]
+fn libvpx_streams_take_no_kept_decoder_short_of_surfaces() {
+    use std::sync::atomic::Ordering;
+
+    use super::tests::{held_md5s, keep_one_of_2_surfaces};
+    use crate::nvidia::nvdec::NvdecCodec;
+    use crate::nvidia::nvdec::decoder::{MADE, TAKEN};
+
+    let gpu = gpu();
+    let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
+    for (name, file, md5s, bit_depth) in [
+        ("profile 0", PROFILE_0_IVF, PROFILE_0_MD5, 8),
+        ("profile 2", PROFILE_2_IVF, PROFILE_2_MD5, 10),
+    ] {
+        let (taken, made) = keep_one_of_2_surfaces(&gpu, NvdecCodec::Vp9, bit_depth);
+        let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::Vp9, &runtime);
+        let got = held_md5s(&mut decoder, ivf_frames(file));
+        assert_eq!(TAKEN.load(Ordering::Relaxed), taken, "{name}: none taken");
+        assert_eq!(MADE.load(Ordering::Relaxed), made + 1, "{name}: one made");
+        assert!(got.len() > 2, "{name}: {} pictures held", got.len());
+        let want: Vec<&str> = md5s.lines().take(got.len()).collect();
+        assert_eq!(got, want, "{name}: libvpx's frames");
+        eprintln!("{name}: {} pictures held", got.len());
+    }
+}
+
 /// Each frame of the stream whose inter frames change size is libvpx's, at its
 /// own size: the frames after each change predict from frames of the size
 /// before, which NVDEC scales, as it names them by their surfaces in one

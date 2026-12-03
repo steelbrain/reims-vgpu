@@ -543,3 +543,167 @@ fn a_smaller_stream_on_a_kept_larger_decoder_decodes_as_on_its_own() {
         drop((taken_kept, made, small_alone, large_alone));
     }
 }
+
+/// The pictures `units` decode to on `decoder`, each held, until a unit finds every surface
+/// held ([`Error::OutOfSurfaces`]) or the units end: each read back at its crop and hashed, or
+/// `failed` where NVDEC reports its decode failed. A unit that shows no frame adds none.
+pub(super) fn held_md5s<U: AsRef<[u8]>>(
+    decoder: &mut AnnexBDecoder,
+    units: impl IntoIterator<Item = U>,
+) -> Vec<String> {
+    use reims_vgpu_video_conformance::md5::Md5;
+
+    let mut held = Vec::new();
+    for (n, unit) in units.into_iter().enumerate() {
+        match decoder.decode(unit.as_ref()) {
+            Ok(Some(picture)) => held.push(Some(picture)),
+            Ok(None) => {}
+            Err(Error::OutOfSurfaces) => break,
+            Err(Error::DecodeFailed(_)) => held.push(None),
+            Err(error) => panic!("unit {n}: {error}"),
+        }
+    }
+    (held.iter())
+        .map(|picture| {
+            let Some(picture) = picture else {
+                return "failed".to_owned();
+            };
+            let (_, _, width, height) = picture.crop();
+            match picture.read_back((width, height)) {
+                Ok(read) => {
+                    let mut md5 = Md5::new();
+                    for plane in read.planes() {
+                        md5.update(plane.bytes);
+                    }
+                    md5.hex()
+                }
+                Err(Error::DecodeFailed(_)) => "failed".to_owned(),
+                Err(error) => panic!("a read back: {error}"),
+            }
+        })
+        .collect()
+}
+
+/// Keeps a 1024x1024 4:2:0 decoder of `codec` at `bit_depth` made with 2 surfaces, the one
+/// decoder kept; the counts of decoders taken and made after it.
+pub(super) fn keep_one_of_2_surfaces(
+    gpu: &Arc<Gpu>,
+    codec: crate::nvidia::nvdec::NvdecCodec,
+    bit_depth: u32,
+) -> (u64, u64) {
+    use std::sync::atomic::Ordering;
+
+    use crate::nvidia::nvdec::decoder::{Decoder, DecoderSpec, MADE, TAKEN, destroy_kept};
+
+    destroy_kept();
+    let spec = DecoderSpec {
+        codec,
+        chroma: ChromaFormat::Yuv420,
+        bit_depth,
+        width: 1024,
+        height: 1024,
+        surfaces: 2,
+    };
+    drop(Decoder::new(Arc::clone(gpu), &spec).expect("a decoder made"));
+    (TAKEN.load(Ordering::Relaxed), MADE.load(Ordering::Relaxed))
+}
+
+/// What `held` gives, each picture held ([`held_md5s`]), on a decoder made for its stream and
+/// on a kept 1024x1024 one of `codec` at `bit_depth` made with 2 surfaces, taken and given as
+/// many as the stream asks ([`keep_one_of_2_surfaces`]): the two the same, the kept one taken
+/// and none made. The pictures held.
+pub(super) fn held_on_a_kept_decoder_of_2_surfaces(
+    gpu: &Arc<Gpu>,
+    codec: crate::nvidia::nvdec::NvdecCodec,
+    bit_depth: u32,
+    held: &dyn Fn() -> Vec<String>,
+    what: &str,
+) -> usize {
+    use std::sync::atomic::Ordering;
+
+    use crate::nvidia::nvdec::decoder::{MADE, TAKEN, destroy_kept};
+
+    destroy_kept();
+    eprintln!("{what}: on a decoder made for it");
+    let want = held();
+    let (taken, made) = keep_one_of_2_surfaces(gpu, codec, bit_depth);
+    eprintln!("{what}: on the kept decoder of 2 surfaces");
+    let got = held();
+    assert_eq!(
+        TAKEN.load(Ordering::Relaxed),
+        taken + 1,
+        "{what}: the kept decoder taken"
+    );
+    assert_eq!(MADE.load(Ordering::Relaxed), made, "{what}: none made");
+    assert_eq!(got, want, "{what}: {} pictures held", want.len());
+    want.len()
+}
+
+/// A kept decoder with fewer surfaces than a new one asks for is reconfigured to as many as it
+/// asks and taken (`nvdec::decoder`): a 400x258 H.264, HEVC Main and HEVC Main 10 stream, its
+/// pictures held until no surface is free, more of them than the kept decoder's 2, decodes on
+/// a kept 1024x1024 decoder made with 2 surfaces to the pictures it decodes to on a decoder
+/// made for it. Prints the pictures held, and a take's time for 400x272 with 8 surfaces, its
+/// reconfiguration to them from 2 included, against a make's.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_kept_decoder_short_of_surfaces_is_given_more_and_decodes_as_one_made() {
+    use std::sync::atomic::Ordering;
+
+    use crate::core::runtime::StdRuntime;
+    use crate::nvidia::nvdec::NvdecCodec;
+    use crate::nvidia::nvdec::decoder::{Decoder, DecoderSpec, MADE, TAKEN};
+
+    let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
+    let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
+    for (profile, codec, nvdec) in [
+        (EncodeProfile::H264High, AnnexBCodec::H264, NvdecCodec::H264),
+        (EncodeProfile::HevcMain, AnnexBCodec::Hevc, NvdecCodec::Hevc),
+        (
+            EncodeProfile::HevcMain10,
+            AnnexBCodec::Hevc,
+            NvdecCodec::Hevc,
+        ),
+    ] {
+        let params = EncodeParams {
+            width: 400,
+            height: 258,
+            b_frames: 0,
+            ..params(profile)
+        };
+        let (sets, units) = encoded(&gpu, &params, 16);
+        let held = || {
+            let mut decoder = AnnexBDecoder::new(&gpu, codec, &runtime);
+            decoder.parameter_sets(&sets).expect("the parameter sets");
+            held_md5s(&mut decoder, &units)
+        };
+        let bit_depth = profile.bit_depth();
+        let what = format!("{profile:?}");
+        let pictures = held_on_a_kept_decoder_of_2_surfaces(&gpu, nvdec, bit_depth, &held, &what);
+        assert!(pictures > 2, "{what}: {pictures} pictures held");
+        // A take's time, its reconfiguration to 8 surfaces and 400x272 included, against a
+        // make's.
+        let (taken, made) = keep_one_of_2_surfaces(&gpu, nvdec, bit_depth);
+        let thumbnail = DecoderSpec {
+            codec: nvdec,
+            chroma: ChromaFormat::Yuv420,
+            bit_depth,
+            width: 400,
+            height: 272,
+            surfaces: 8,
+        };
+        let started = StdRuntime.now();
+        let taken_kept = Decoder::new(Arc::clone(&gpu), &thumbnail).expect("a decoder taken");
+        let take = StdRuntime.elapsed_since(started);
+        assert_eq!(TAKEN.load(Ordering::Relaxed), taken + 1, "{what}");
+        let started = StdRuntime.now();
+        let one_made = Decoder::new(Arc::clone(&gpu), &thumbnail).expect("a decoder made");
+        let make = StdRuntime.elapsed_since(started);
+        assert_eq!(MADE.load(Ordering::Relaxed), made + 1, "{what}");
+        eprintln!(
+            "{what}: {pictures} pictures held; a kept 1024x1024 decoder of 2 surfaces taken for \
+             400x272 with 8 in {take:?}, its reconfiguration included; one made in {make:?}"
+        );
+        drop((taken_kept, one_made));
+    }
+}

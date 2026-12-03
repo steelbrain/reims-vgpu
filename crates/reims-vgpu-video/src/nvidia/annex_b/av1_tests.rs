@@ -152,6 +152,55 @@ fn our_av1_streams_on_a_kept_larger_decoder_decode_to_their_reference_frames() {
     our_streams_decode_to_their_reference_frames(true);
 }
 
+/// Each stream at 8 and 10 bits, every picture held until no surface is free, decodes on a kept
+/// 1024x1024 decoder of its bit depth made with 2 surfaces, taken and given as many as the
+/// stream asks (`nvdec::decoder`), as on a decoder made for it: more pictures held than 2 where
+/// it shows more than 2 frames.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn our_av1_streams_on_a_kept_decoder_short_of_surfaces_decode_as_on_one_made() {
+    use super::tests::{held_md5s, held_on_a_kept_decoder_of_2_surfaces};
+    use crate::codec::av1::tests::md5s;
+
+    let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
+    let Some(limits) = limits(&gpu) else {
+        return;
+    };
+    let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
+    let mut depths = Vec::new();
+    for stream in card_streams() {
+        let (width, height) = stream.size;
+        if width < limits.min_width || height < limits.min_height {
+            continue;
+        }
+        let held = || {
+            let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::Av1(limits), &runtime);
+            let units = samples(stream.ivf);
+            held_md5s(
+                &mut decoder,
+                units.into_iter().map(without_temporal_delimiters),
+            )
+        };
+        let bit_depth = u32::from(stream.bit_depth);
+        let pictures = held_on_a_kept_decoder_of_2_surfaces(
+            &gpu,
+            NvdecCodec::Av1,
+            bit_depth,
+            &held,
+            stream.name,
+        );
+        if md5s(stream.md5).len() > 2 {
+            assert!(pictures > 2, "{}: {pictures} pictures held", stream.name);
+            depths.push(bit_depth);
+        }
+        eprintln!("{}: {pictures} pictures held", stream.name);
+    }
+    assert!(
+        depths.contains(&8) && depths.contains(&10),
+        "streams at 8 and 10 bits held more pictures than 2"
+    );
+}
+
 /// The two tests above, each stream's decoders taken from a kept larger one with `kept_larger`.
 fn our_streams_decode_to_their_reference_frames(kept_larger: bool) {
     let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
