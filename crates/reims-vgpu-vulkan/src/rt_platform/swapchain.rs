@@ -108,7 +108,7 @@ use super::device::RtDevice;
 use super::diag::Point;
 use super::fault::{CommittedBy, EncoderKind, EncoderNames, Flight};
 use super::texture::{self, RtTexture};
-use super::unbuilt::rt_refused;
+use super::unbuilt::{class, classed, rt_refused};
 use super::window_times;
 
 /// The log target.
@@ -658,7 +658,7 @@ impl RtSwapchain {
             Err(e) => {
                 rt_refused(NEXT_DRAWABLE, &e);
                 log::warn!(
-                    target: TARGET, kind:? = e;
+                    target: TARGET, kind:% = class(&e);
                     "rt refused a window image's acquire ({e}): the window stops presenting"
                 );
                 Acquired::Failed
@@ -746,8 +746,12 @@ impl RtSwapchain {
             }
             // It signals nothing, and the image stays taken, its move home perhaps not run: the
             // swapchain is made again, its retire settling the image (the module doc).
+            let kind = match &scheduled {
+                Ok(()) => "a status of Error".to_owned(),
+                Err(e) => class(e),
+            };
             log::warn!(
-                target: TARGET, kind:? = scheduled;
+                target: TARGET, kind:% = kind;
                 "a window frame ended without running ({scheduled:?}): the swapchain is made again"
             );
             image.acquired = true;
@@ -907,7 +911,7 @@ impl RtSwapchain {
             image.acquired = false;
             if let Err(e) = self.clear(&image.texture) {
                 log::warn!(
-                    target: TARGET, kind:? = e;
+                    target: TARGET, kind:% = class(&e);
                     "rt refused the clear of a window image taken and not presented ({e}), which \
                      settles its move home before its swapchain goes"
                 );
@@ -1292,7 +1296,8 @@ impl RtSwapchain {
                         self.device.indices().give_back(own);
                     }
                     rt_refused(NEXT_DRAWABLE, &e);
-                    return Err(undo(images, Refused(format!("new_drawable_texture: {e}"))));
+                    let why = Refused(format!("new_drawable_texture: {}", classed(&e)));
+                    return Err(undo(images, why));
                 }
             };
             // SAFETY: a valid create info, on rt's live device.
