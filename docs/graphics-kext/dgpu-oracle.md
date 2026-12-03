@@ -335,12 +335,14 @@ Probe: `oracle_passes DEVICE features`.
 | raster-order-group pipeline | made (`areRasterOrderGroupsSupported` 1) | made (1) | made (1) |
 | `supportsTileShaders`, `supportsImageBlocks` (SPI) | 0, 0 | 0, 0 | 1, 1 |
 
-Our stack: memoryless textures are made (m2v). The lane answers `isFramebufferReadSupported`
+Our stack: metal2vulkan's runtime refuses a memoryless texture at its create (`Gap::MemorylessTexture`,
+at pin 208360ab6d), so our device answers nil to it, counted under `rt-refused-gap`
+(`rt_platform/unbuilt.rs`, `rt_refused_texture_create`). The lane answers `isFramebufferReadSupported`
 no to an x86-64 guest, as AMD does *(class 2: the Vulkan platform's fetch costs most)*, and the
 host GPU's answer to an arm64 guest, as the M3 does (`device_info.rs`, `lane_flags`). It answers
 `supportsTileShaders` and `supportsImageBlocks` no, as both x86 GPUs do (4ee4bcaf0). **Relaxation: none.** With no
 Apple family claimed, guests should ask for none of these; a guest that makes a memoryless
-texture ends on x86 and goes on with ours.
+texture ends on x86 and is answered nil by ours.
 
 ## Q6: hazard tracking
 
