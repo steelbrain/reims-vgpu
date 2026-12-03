@@ -63,18 +63,18 @@ use reims_vgpu_graphics::wire::{
     RGFX_CMD_QUEUE_CREATE, RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_QUERY,
     RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_SAMPLER_CREATE,
     RGFX_CMD_SHARED_EVENT_CREATE, RGFX_CMD_SHARED_EVENT_IMPORT, RGFX_CMD_SHARED_EVENT_NAME,
-    RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SURFACE_PAGES, RGFX_CMD_TEXTURE_CREATE,
-    RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE, RGFX_CMD_TEXTURE_REPLACE_REGION,
-    RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE, RGFX_CONTEXT_ALLOCATIONS_OFFSET,
-    RGFX_CURSOR_SPAN, RGFX_EVT_CB_SCHEDULED, RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS,
-    RGFX_MANAGED_TEXTURE_LINEAR, RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA,
-    RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE, RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN,
-    RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK, RGFX_SURFACE_NO_WRITERS,
-    RGFX_SURFACE_PAGES_PRIVATE, RGFX_TEXTURE_VIEW_SUBRANGE, RGFX_TEXTURE_VIEW_SWIZZLE,
-    RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE,
-    RGFX_VIDEO_ENCODE, RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor, RgfxArgumentLayoutQuery,
-    RgfxBufferAtOffset, RgfxBufferCreate, RgfxBufferDidModifyRange, RgfxBufferEscaped,
-    RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory, RgfxBufferOverPages,
+    RGFX_CMD_SHARED_EVENT_SET_VALUE, RGFX_CMD_SHARED_EVENT_UNNAME, RGFX_CMD_SURFACE_PAGES,
+    RGFX_CMD_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER, RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+    RGFX_CMD_TEXTURE_REPLACE_REGION, RGFX_CMD_TEXTURE_VIEW, RGFX_CMD_VIDEO_SESSION_CREATE,
+    RGFX_CONTEXT_ALLOCATIONS_OFFSET, RGFX_CURSOR_SPAN, RGFX_EVT_CB_SCHEDULED,
+    RGFX_LIBRARY_FLAG_KEYED, RGFX_LINKED_FUNCTIONS, RGFX_MANAGED_TEXTURE_LINEAR,
+    RGFX_RATE_MAP_QUERY_COPY_PARAMETER_DATA, RGFX_RATE_MAP_QUERY_PHYSICAL_SIZE,
+    RGFX_RATE_MAP_QUERY_PHYSICAL_TO_SCREEN, RGFX_RATE_MAP_QUERY_SCREEN_TO_PHYSICAL, RGFX_STATUS_OK,
+    RGFX_SURFACE_NO_WRITERS, RGFX_SURFACE_PAGES_PRIVATE, RGFX_TEXTURE_VIEW_SUBRANGE,
+    RGFX_TEXTURE_VIEW_SWIZZLE, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9,
+    RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE, RGFX_YCBCR_MATRIX_NONE, RgfxArgumentDescriptor,
+    RgfxArgumentLayoutQuery, RgfxBufferAtOffset, RgfxBufferCreate, RgfxBufferDidModifyRange,
+    RgfxBufferEscaped, RgfxBufferManagedAtOffset, RgfxBufferOverHostMemory, RgfxBufferOverPages,
     RgfxBufferOverSurfacePages, RgfxCbScheduled, RgfxColorAttachmentDesc,
     RgfxComputePipelineCreate, RgfxDepthStencilCreate, RgfxDynamicLibraryCreate,
     RgfxFunctionHandleCreate, RgfxFunctionTableCreate, RgfxFunctionTableSet, RgfxHeapCreate,
@@ -83,10 +83,10 @@ use reims_vgpu_graphics::wire::{
     RgfxManagedBufferCreate, RgfxManagedTextureCreate, RgfxMeshRenderPipelineCreate, RgfxMsgHeader,
     RgfxObjectCreate, RgfxPageRun, RgfxPagesBufferAddress, RgfxQueueCreate, RgfxRateMapCreate,
     RgfxRateMapLayer, RgfxRateMapQuery, RgfxRenderPipelineCreate, RgfxSamplerCreate,
-    RgfxSharedEventCreate, RgfxSharedEventImport, RgfxSharedEventName, RgfxStencilDescriptor,
-    RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate, RgfxTextureDescriptor,
-    RgfxTextureFromBuffer, RgfxTextureFromIOSurface, RgfxTextureReplaceRegion, RgfxTextureView,
-    RgfxVideoCodecCaps, RgfxVideoSessionCreate,
+    RgfxSharedEventCreate, RgfxSharedEventImport, RgfxSharedEventName, RgfxSharedEventSetValue,
+    RgfxStencilDescriptor, RgfxSurfaceFacts, RgfxSurfacePages, RgfxTextureCreate,
+    RgfxTextureDescriptor, RgfxTextureFromBuffer, RgfxTextureFromIOSurface,
+    RgfxTextureReplaceRegion, RgfxTextureView, RgfxVideoCodecCaps, RgfxVideoSessionCreate,
 };
 use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
 use reims_vgpu_vulkan::core::memory::map::MemoryMap;
@@ -142,9 +142,10 @@ const REGION_SIZE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + BLOCK_SIZE + RGFX_CUR
 /// The objects `setup` makes: queue 1, buffers 2 and 3, textures 4 and 5 (resource ids 4 and 5),
 /// event 6, shared event 7, fence 8, library 9 (bytes the fake platform takes as a library, whose
 /// every function name it finds), placement heap 10 ([`HEAP_SIZE`] bytes, Private), 11 to 24,
-/// which the seeded messages name ([`seeded`]), and 25 to 34, which the seeded ops bind
-/// ([`seeded_op`]). A fuzzed create takes the ids after them.
-const OBJECTS: u64 = 34;
+/// which the seeded messages name ([`seeded`]), 25 to 34, which the seeded ops bind
+/// ([`seeded_op`]), and shared event 35, which the seeded messages name. A fuzzed create takes
+/// the ids after them.
+const OBJECTS: u64 = 35;
 
 /// The bytes of buffers 2 and 3, the side of textures 4 and 5 (BGRA8), and fence 8, which `setup`
 /// makes and the seeded ops name ([`seeded_op`]).
@@ -214,6 +215,9 @@ const VIDEO_SESSIONS: [(u64, u32, u32); 4] = [
 ];
 /// The name `setup` gives shared event 7 device-wide, which a `SHARED_EVENT_IMPORT` of it finds.
 const SHARED_NAME: u64 = 0x5247_4e00;
+/// A shared event `setup` makes and leaves unnamed, which the seeded `SHARED_EVENT_NAME`s name,
+/// with names no `SHARED_EVENT_IMPORT` asks for.
+const UNNAMED_EVENT: u64 = 35;
 
 /// `MTLResourceStorageModePrivate`, the heap's storage and its buffers', and
 /// `MTLResourceStorageModeManaged`, the seeded `Managed` objects'.
@@ -234,6 +238,10 @@ const MEMORY_HEAP_AT: u64 = BLOCK + 0xc_0000;
 const MEMORY_BUFFER_AT: u64 = BLOCK + 0xd_0000;
 const MEMORY_SIZE: u64 = 0x1_0000;
 const ARGUMENT_REPLY: u64 = BLOCK + 0xe_0000;
+/// The first half of the context's block, which `setup` lays nothing out in: the seeded heaps and
+/// buffers over host memory lie over its pages.
+const HOST_SPAN: u64 = BLOCK;
+const HOST_SPAN_SIZE: u64 = 0x8_0000;
 const ARGUMENT_REPLY_SIZE: u64 = 0x1000;
 
 /// The guest RAM behind the decoder's memory map: its first byte, and its pages, of the host's
@@ -308,11 +316,13 @@ fn setup() -> (Arc<FakePlatform>, GraphicsDecoder<FakePlatform>, Seen) {
     (p, dec, seen)
 }
 
-/// What the seeded messages name beside `setup`'s objects: the host's page, and the context's
-/// block of the pool, its pool offset and GPU address, where the decoder has a pool.
+/// What the seeded messages name beside `setup`'s objects: the host's page, the context's
+/// block of the pool, its pool offset and GPU address, where the decoder has a pool, and the
+/// value the seeded `SHARED_EVENT_SET_VALUE`s last gave shared event 7, which each raises.
 struct Made {
     page: u64,
     pool: Option<(u64, u64)>,
+    value: std::cell::Cell<u64>,
 }
 
 /// [`setup`], the decoder taking `pool`, of which the context holds a block, where there is one.
@@ -414,6 +424,17 @@ fn setup_over(
         .as_bytes(),
     );
     made(create(RGFX_CMD_FENCE_CREATE, FENCE).as_bytes());
+    made(
+        RgfxSharedEventCreate {
+            header: header(
+                RGFX_CMD_SHARED_EVENT_CREATE,
+                size_of::<RgfxSharedEventCreate>(),
+            ),
+            obj_id: UNNAMED_EVENT,
+            ..RgfxSharedEventCreate::default()
+        }
+        .as_bytes(),
+    );
     let air = [1u8, 2, 3, 4];
     let mut library = RgfxLibraryCreate {
         header: header(RGFX_CMD_LIBRARY_CREATE, 0),
@@ -719,7 +740,8 @@ fn setup_over(
         dec.set_pool(pool.ledger.clone());
         pool.take()
     });
-    (p, dec, seen, Made { page, pool })
+    let value = std::cell::Cell::new(0);
+    (p, dec, seen, Made { page, pool, value })
 }
 
 /// The guest's Shared pool, over the process's own memory ([`HostBlocks`]), on a clock that stands
@@ -892,7 +914,7 @@ fn sized(mut m: Vec<u8>) -> Vec<u8> {
 /// message names are rarely right at random. The fuzz seeds its messages with them well-formed
 /// ([`seeded`]), over `setup`'s objects and video, so each is carried out, and later messages are
 /// mutated from them.
-const SEEDED: [u32; 32] = [
+const SEEDED: [u32; 36] = [
     RGFX_CMD_TEXTURE_CREATE,
     RGFX_CMD_BUFFER_AT_OFFSET,
     RGFX_CMD_TEXTURE_FROM_BUFFER,
@@ -926,6 +948,10 @@ const SEEDED: [u32; 32] = [
     RGFX_CMD_BUFFER_DID_MODIFY_RANGE,
     RGFX_CMD_DYNAMIC_LIBRARY_CREATE,
     RGFX_CMD_VIDEO_SESSION_CREATE,
+    RGFX_CMD_HEAP_OVER_HOST_MEMORY,
+    RGFX_CMD_BUFFER_OVER_HOST_MEMORY,
+    RGFX_CMD_SHARED_EVENT_SET_VALUE,
+    RGFX_CMD_SHARED_EVENT_NAME,
 ];
 
 /// A well-formed message of one of [`SEEDED`], its create of an object after `setup`'s:
@@ -952,7 +978,10 @@ const SEEDED: [u32; 32] = [
 ///   host memory or over pages noted as escaped by one of the acts; a range of the `Managed`
 ///   buffer's CPU copy brought over, of none of its bytes to all of them; and a dynamic library of
 ///   the library or of the keyed one;
-/// - a video session of one of the codecs and directions `setup`'s video makes ([`FuzzVideo`]).
+/// - a video session of one of the codecs and directions `setup`'s video makes ([`FuzzVideo`]);
+/// - a heap or a buffer over pages of [`HOST_SPAN`], at the guest's GPU address or the host's;
+///   a value above the last for shared event 7; and a name for [`UNNAMED_EVENT`], the values
+///   given it going to queue 1.
 fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
     let obj_id = OBJECTS + 1 + rng.below(6);
     let page = made.page;
@@ -1016,6 +1045,55 @@ fn seeded(rng: &mut Rng, made: &Made) -> Vec<u8> {
         .as_bytes()
         .to_vec(),
         RGFX_CMD_COMPUTE_PIPELINE_CREATE => compute_pipeline(obj_id),
+        // One to four heap pages of the span, which a heap over host memory takes whole.
+        RGFX_CMD_HEAP_OVER_HOST_MEMORY | RGFX_CMD_BUFFER_OVER_HOST_MEMORY => {
+            let pages = 1 + rng.below(4);
+            let at = HOST_SPAN + HEAP_PAGE * rng.below(HOST_SPAN_SIZE / HEAP_PAGE - pages + 1);
+            let gpu_address = if rng.one_in(2) { 0 } else { address };
+            if r#type == RGFX_CMD_HEAP_OVER_HOST_MEMORY {
+                RgfxHeapOverHostMemory {
+                    header: header(r#type, 0),
+                    obj_id,
+                    gpu_address,
+                    region_offset: at,
+                    size_bytes: pages * HEAP_PAGE,
+                    options: 0,
+                    heap_type: 1, // MTLHeapTypePlacement
+                }
+                .as_bytes()
+                .to_vec()
+            } else {
+                RgfxBufferOverHostMemory {
+                    header: header(r#type, 0),
+                    obj_id,
+                    gpu_address,
+                    region_offset: at,
+                    length: pages * HEAP_PAGE,
+                    options: 0,
+                    reserved_34: 0,
+                }
+                .as_bytes()
+                .to_vec()
+            }
+        }
+        RGFX_CMD_SHARED_EVENT_SET_VALUE => {
+            made.value.set(made.value.get() + 1 + rng.below(16));
+            RgfxSharedEventSetValue {
+                header: header(r#type, 0),
+                obj_id: 7,
+                value: made.value.get(),
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_CMD_SHARED_EVENT_NAME => RgfxSharedEventName {
+            header: header(r#type, 0),
+            obj_id: UNNAMED_EVENT,
+            name: SHARED_NAME + 2 + rng.below(4),
+            listen_queue_obj_id: 1,
+        }
+        .as_bytes()
+        .to_vec(),
         RGFX_CMD_MESH_RENDER_PIPELINE_CREATE => {
             let head = size_of::<RgfxMeshRenderPipelineCreate>();
             let (spans, names) = tail(head, &[b"mmain", b"fmain"]);
