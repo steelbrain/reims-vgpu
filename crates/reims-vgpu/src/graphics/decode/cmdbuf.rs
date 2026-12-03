@@ -9673,6 +9673,9 @@ mod tests {
         // A platform of the test's own, whose device goes before the process exits.
         let platform = crate::rt_test_end::platform();
         let device = platform.metal_device(None).unwrap();
+        // The two processes' resource ids, kept from the platform's own textures as the device's
+        // first call, as the host keeps the guest's.
+        device.reserve_resource_indices(0, &[3, 65]).unwrap();
         let mut dec = GraphicsDecoder::<RtPlatform>::new(
             Arc::clone(&platform),
             Arc::new(crate::platform::test_region(&*platform, 0x10000)),
