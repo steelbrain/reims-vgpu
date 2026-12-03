@@ -247,6 +247,12 @@ void rgfxSurfaceLocksStopped();
 // The IOSurface of ID `surfaceId` that `task` may see, retained, or null. Under no lock of the
 // kext's: it calls into IOSurface (the contexts' lock order, RgfxAcceleratorContexts.cpp).
 OSObject *rgfxSurfaceLocksLookup(RgfxAccelerator *accel, task_t task, uint32_t surfaceId);
+// IOSurfaceRoot, found at the first call (the accelerator ID of the kext's caches for CPU locks
+// is its), or null where there is none. Under no lock of the kext's.
+void *rgfxSurfaceLocksRoot(RgfxAccelerator *accel);
+// The device stopped (RgfxSharedTextures.cpp): the host forgot every shared texture's name at its
+// reset, so the kext lets go of its tokens, on the sweep's thread call.
+void rgfxSharedTexturesStopped();
 // Whether this release's IOSurface exports its unlock seed (rgfxIOSurfaceUnlockSeed).
 bool rgfxSurfaceUnlockSeedExported();
 // The lock seed and the unlock seed of the IOSurface of ID `surfaceId` that `task` may see
@@ -443,6 +449,25 @@ public:
 	RgfxAcceleratorUserClient *copyContextClient(task_t caller, UInt64 ctx);
 	UInt64 takeSharedEventName();
 	void unnameSharedEvent(UInt64 name);
+
+	// Shared textures (RgfxSharedTextureNames.hpp, RgfxSharedTextures.cpp): the export of the
+	// caller's shared texture `objId` by its token, the IOSurface `surfaceId` that `task` holds,
+	// posted through `client` (its SHARED_TEXTURE_NAME of a name unique from the kext's start, the
+	// device's status in `*status`), and the import of the texture a token names as the caller's
+	// new texture `objId` at resource id `resourceId` (its SHARED_TEXTURE_IMPORT, the status and
+	// the texture's descriptor in `*status` and `*desc`); each returns as
+	// kRgfxAccelMethodSharedTextureExport and Import say (RgfxUserClientABI.hpp). Each calls into
+	// IOSurface, so under no lock of the kext's. A name's SHARED_TEXTURE_UNNAME, posted once its
+	// token is held by nothing but the kext, waiting for no answer; the exports refused for want of
+	// room in the table, since the kext's start; and the device's FEATURES_EXT.
+	IOReturn exportSharedTexture(RgfxAcceleratorUserClient *client, task_t task, UInt64 ctx,
+	                             UInt64 objId, UInt32 surfaceId, UInt32 *status);
+	IOReturn importSharedTexture(RgfxAcceleratorUserClient *client, task_t task, UInt64 ctx,
+	                             UInt64 objId, UInt64 resourceId, UInt32 surfaceId,
+	                             UInt32 *status, RgfxTextureDescriptor *desc);
+	void unnameSharedTexture(UInt64 name);
+	static UInt64 sharedTextureRefusals();
+	uint32_t featureExt() const;
 
 	// The framebuffer on our PCI device (ReimsGraphics), retained for the caller, or nullptr
 	// before it is attached. A lookup that finds it names this accelerator on it by its path as

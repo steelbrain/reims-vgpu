@@ -2209,6 +2209,7 @@ void ReimsGraphics::quiesce()
 		IOLockWakeup(stateLock, &room, false);
 		IOLockUnlock(stateLock);
 		rgfxSurfaceLocksStopped();
+		rgfxSharedTexturesStopped();
 	} else {
 		ready = false;
 	}

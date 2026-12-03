@@ -33,16 +33,20 @@
 #include "reims_graphics_wire.h"
 
 // Whether submitMethod accepts a message of `type`: an object create or destroy, strictly between
-// QUEUE_CREATE and CONTEXT_CLOSE, but a shared event's name, import and unname, which are the
-// kext's alone: a name is a port's (RgfxSharedEventUserClient.hpp), and a process that posted one
-// could make an event of another process's without holding its port. (The caller also checks the
-// obj_id lies in the sender's context.)
+// QUEUE_CREATE and CONTEXT_CLOSE, but a shared event's or a shared texture's name, import and
+// unname, which are the kext's alone: an event's name is a port's
+// (RgfxSharedEventUserClient.hpp), a texture's a token's (RgfxSharedTextureNames.hpp), and a
+// process that posted one could open another process's object without holding its port or its
+// token. (The caller also checks the obj_id lies in the sender's context.)
 inline bool rgfxSubmitAdmitted(uint32_t type)
 {
 	switch (type) {
 	case RGFX_CMD_SHARED_EVENT_NAME:
 	case RGFX_CMD_SHARED_EVENT_IMPORT:
 	case RGFX_CMD_SHARED_EVENT_UNNAME:
+	case RGFX_CMD_SHARED_TEXTURE_NAME:
+	case RGFX_CMD_SHARED_TEXTURE_IMPORT:
+	case RGFX_CMD_SHARED_TEXTURE_UNNAME:
 		return false;
 	default:
 		return type > RGFX_CMD_QUEUE_CREATE && type < RGFX_CMD_CONTEXT_CLOSE;
@@ -147,6 +151,7 @@ inline bool rgfxSubmitMakes(uint32_t type)
 	case RGFX_CMD_FUNCTION_HANDLE_CREATE:
 	case RGFX_CMD_FUNCTION_TABLE_CREATE:
 	case RGFX_CMD_DYNAMIC_LIBRARY_CREATE:
+	case RGFX_CMD_SHARED_TEXTURE_CREATE:
 		return true;
 	default:
 		return false;

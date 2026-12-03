@@ -686,6 +686,11 @@ bool rgfxSurfaceLocksAttach(RgfxAccelerator *accel, task_t task, uint32_t surfac
 	return true;
 }
 
+void *rgfxSurfaceLocksRoot(RgfxAccelerator *accel)
+{
+	return startRoot(accel) ? state.root : nullptr;
+}
+
 OSObject *rgfxSurfaceLocksLookup(RgfxAccelerator *accel, task_t task, uint32_t surfaceId)
 {
 	if (!startRoot(accel))

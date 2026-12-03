@@ -106,6 +106,7 @@ OBJECTS = $(BUILD)/obj/ReimsGraphics.o \
 	$(BUILD)/obj/RgfxAcceleratorUserClientWindow.o \
 	$(BUILD)/obj/RgfxAcceleratorLocks.o \
 	$(BUILD)/obj/RgfxSharedEventUserClient.o \
+	$(BUILD)/obj/RgfxSharedTextures.o \
 	$(BUILD)/obj/RgfxGLUserClients.o
 
 all: $(BINARY)
@@ -154,7 +155,8 @@ TESTS = $(BUILD)/tests/spans_test $(BUILD)/tests/blocks_test $(BUILD)/tests/surf
 	$(BUILD)/tests/close_table_test $(BUILD)/tests/ask_gate_test \
 	$(BUILD)/tests/pipe_color_test $(BUILD)/tests/id_chunks_test $(BUILD)/tests/boot_console_test \
 	$(BUILD)/tests/gamma_capability_test \
-	$(BUILD)/tests/shared_event_ports_test $(BUILD)/tests/gl_surfaces_test \
+	$(BUILD)/tests/shared_event_ports_test $(BUILD)/tests/shared_texture_names_test \
+	$(BUILD)/tests/gl_surfaces_test \
 	$(BUILD)/tests/surface_rows_test $(BUILD)/tests/surface_limits_test $(BUILD)/tests/surface_block_shape_test $(BUILD)/tests/accel_types_test \
 	$(BUILD)/tests/pci_class_test \
 	$(BUILD)/tests/defer_carry_test $(BUILD)/tests/arm64_region_test $(BUILD)/tests/features_arm64_test \
