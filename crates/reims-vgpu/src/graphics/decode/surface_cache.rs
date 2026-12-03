@@ -10904,11 +10904,12 @@ impl<P: Platform> Caches<P> {
                 .collect(),
             false => Vec::new(),
         };
-        // Their first fills read the pages: none inside a make's span over them.
-        let blocks: Vec<u64> = reached.iter().map(|&(block, _)| block).collect();
-        self.wait_unmade(&mut state, &blocks);
         reserve_ahead(&mut state, device, &reached);
         state.after_recovery(device);
+        // Their first fills read the pages: none inside a make's span over them, waited for once
+        // the lock was let go of for the last time before the fills.
+        let blocks: Vec<u64> = reached.iter().map(|&(block, _)| block).collect();
+        self.wait_unmade(&mut state, &blocks);
         // What this begin's fills find refused, alone.
         state.failed = Failure::None;
         let reached = match reach.work {
@@ -11247,8 +11248,6 @@ impl<P: Platform> Caches<P> {
         generation: u64,
     ) -> RaiseResult<Option<FillWait>> {
         let mut state = self.lock();
-        // Its fill reads the pages: none inside a make's span over them.
-        self.wait_unmade(&mut state, &[block]);
         recover(&mut state, device);
         state.touch_shapes(block);
         if !state.needs_fill_at(block, generation) {
@@ -11260,9 +11259,12 @@ impl<P: Platform> Caches<P> {
             && let Some((lens, first)) = state.lacking(block, Way::In)
         {
             reserve_unlocked(&mut state, device, vec![(block, lens, first)]);
-            if !state.needs_fill_at(block, generation) {
-                return Ok(None);
-            }
+        }
+        // Its fill reads the pages: none inside a make's span over them, waited for once the lock
+        // was let go of for the last time before the fill.
+        self.wait_unmade(&mut state, &[block]);
+        if !state.needs_fill_at(block, generation) {
+            return Ok(None);
         }
         state.fill_now(device, block, generation)
     }
