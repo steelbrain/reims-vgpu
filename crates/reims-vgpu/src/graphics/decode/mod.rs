@@ -2421,7 +2421,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                     "IOSurface device caches' shapes: {} made of {} MiB, {} textures of a shape \
                      held, {} made again after their drop ({} after their age); {} filled from \
                      their buffers ({} MiB), in {} fills of the shapes alone ({} behind command \
-                     buffers); {} written back ({} MiB), {} kept dirty past the bound; {} took \
+                     buffers); {} written back ({} MiB), {} copied straight into the pages ({} \
+                     MiB), {} kept dirty past the bound; {} took \
                      another shape's write ({} MiB), {} texels in part, {} dropped at one; {} \
                      encoders wrote two shapes of a plane; {} writes no shape's, {} taken as \
                      their block's one storage shape's; {} owed a fill \
@@ -2438,7 +2439,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                      with no view of their pages cached with them copied",
                     sh.made, sh.made_bytes >> 20, sh.found, sh.again, sh.aged_again, sh.fills,
                     sh.filled_bytes >> 20, sh.fills_made, sh.fills_deferred, sh.written_back,
-                    sh.written_back_bytes >> 20, sh.kept_dirty, sh.overlap_copies,
+                    sh.written_back_bytes >> 20, sh.downloaded, sh.downloaded_bytes >> 20,
+                    sh.kept_dirty, sh.overlap_copies,
                     sh.overlap_bytes >> 20, sh.straddled, sh.overlap_dropped, sh.unordered,
                     sh.unseen, sh.unseen_taken, sh.video_owed, sh.dropped, sh.dropped_bytes >> 20, sh.aged,
                     surface_cache::shapes::UNREFERENCED_FOR.as_secs(), sh.aged_bytes >> 20,

@@ -1243,6 +1243,7 @@ mod tests {
     #[test]
     fn a_plain_shape_written_in_flight_is_promoted_at_the_next_begin_after_its_write() {
         let (mut r, made) = shaped_made();
+        r.dec.surface_caches.set_no_straight_downloads();
         let cache = cache_id(&r);
         let plain = texture_as_image(&mut r, 21, 80, (32, 8), 0x5);
         let named = handle(&r, 21);
@@ -1763,6 +1764,7 @@ mod tests {
     #[test]
     fn a_download_or_release_writes_a_dirty_shape_back_before_its_copy() {
         let mut r = shaped();
+        r.dec.surface_caches.set_no_straight_downloads();
         buffer_made(&r);
         let cache = cache_id(&r);
         let image = texture_image(&mut r, 21, 80, (32, 8));
@@ -1811,6 +1813,7 @@ mod tests {
         assert_eq!((counts.early, counts.shapes.written_back), (1, 2));
 
         let mut r = shaped();
+        r.dec.surface_caches.set_no_straight_downloads();
         buffer_made(&r);
         let cache = cache_id(&r);
         let image = texture_image(&mut r, 21, 80, (32, 8));
@@ -1835,6 +1838,7 @@ mod tests {
     #[test]
     fn a_shape_whose_write_back_the_platform_refuses_stays_dirty() {
         let mut r = shaped();
+        r.dec.surface_caches.set_no_straight_downloads();
         buffer_made(&r);
         let cache = cache_id(&r);
         let image = texture_image(&mut r, 21, 80, (32, 8));
@@ -1867,6 +1871,7 @@ mod tests {
     #[test]
     fn a_download_given_no_command_buffer_is_refused_while_a_shape_holds_a_write() {
         let mut r = shaped();
+        r.dec.surface_caches.set_no_straight_downloads();
         let (cache, pages) = (cache_id(&r), pages_id(&r));
         let image = texture_image(&mut r, 21, 80, (32, 8));
         write(&mut r, 0x100, 21, (32, 8));
@@ -1907,6 +1912,7 @@ mod tests {
     fn a_download_whose_buffer_memory_is_refused_is_refused_while_a_shape_holds_a_write() {
         use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
         let mut r = shaped();
+        r.dec.surface_caches.set_no_straight_downloads();
         let (cache, pages) = (cache_id(&r), pages_id(&r));
         let image = texture_image(&mut r, 21, 80, (32, 8));
         write(&mut r, 0x100, 21, (32, 8));
@@ -2114,6 +2120,7 @@ mod tests {
         use reims_vgpu_vulkan::core::testkit::impls::device::DEFERRED_BUFFER;
         use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
         let mut r = shaped();
+        r.dec.surface_caches.set_no_straight_downloads();
         let deferred = r.p.call_log().count(DEFERRED_BUFFER);
         assert_eq!(deferred, 1, "the cache's buffer, deferred");
         texture_image(&mut r, 21, 80, (32, 8));
@@ -2509,6 +2516,7 @@ mod tests {
         use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
         let written = || {
             let mut r = shaped();
+            r.dec.surface_caches.set_no_straight_downloads();
             let image = texture_image(&mut r, 21, 80, (32, 8));
             write(&mut r, 0x100, 21, (32, 8));
             r.p.world().complete_all(CompleteOn::Caller);
@@ -4337,6 +4345,7 @@ mod tests {
         ops: &[(u16, Vec<u8>)],
     ) -> ((bool, u64, u64), Vec<u64>) {
         let mut r = shaped();
+        r.dec.surface_caches.set_no_straight_downloads();
         let cache = cache_id(&r);
         compute_pipeline(&mut r, 31);
         if let Some(answer) = answer {
@@ -4578,6 +4587,7 @@ mod tests {
     #[test]
     fn a_staged_download_moves_only_the_shapes_written_back() {
         let mut r = shaped_staged();
+        r.dec.surface_caches.set_no_straight_downloads();
         let cache = cache_id(&r);
         let length = 2 * r.page;
         let first = writable_at(&mut r, 25, 0);
@@ -4660,6 +4670,10 @@ mod tests {
         let counts = r.dec.caches().counts();
         assert_eq!(counts.shapes.written_back, 0, "none into the buffer");
         assert_eq!(counts.downloads, 1);
+        assert_eq!(
+            (counts.shapes.downloaded, counts.shapes.downloaded_bytes),
+            (1, 32 * 8 * 4)
+        );
         let made = r.dec.caches().buffer(BLOCK).unwrap().memory_made();
         assert!(!made, "no memory made for the buffer");
 
@@ -4672,6 +4686,51 @@ mod tests {
         assert_eq!(copies(&calls), [(pages, cache)], "the pages into the buffer first");
         assert_eq!(fills(&calls), [(cache, 0, new)]);
         assert_eq!(r.dec.caches().counts().buffer_refills, 1);
+    }
+
+    /// A download goes through the buffer where the buffer may hold a byte the pages lack beyond
+    /// the dirty shapes' writes: here after a blit from buffer 10, the buffer over the surface's
+    /// pages, whose bytes the walk cannot tell. A release after a shape's write alone goes
+    /// straight, the shape into the pages' view and nothing out of the buffer, as a download
+    /// does (`surface_cache`'s module doc, "Straight downloads"). The writer after a download
+    /// that read back its one write takes an early copy instead (`surface_cache`'s
+    /// `SurfaceCaches::early_copies`), which goes through the buffer, so the release is of a
+    /// cache no download read back
+    #[test]
+    fn a_download_after_a_write_over_the_buffer_goes_through_it() {
+        let mut r = shaped();
+        buffer_made(&r);
+        let (cache, pages) = (cache_id(&r), pages_id(&r));
+        let image = texture_image(&mut r, 25, 80, (32, 8));
+        write_from(&mut r, 0x100, 25, (32, 8), 10);
+        r.p.world().complete_all(CompleteOn::Caller);
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(image, cache, 0)], "into the buffer");
+        let out = copies_out(&calls, cache);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].0, pages, "and the buffer into the pages");
+
+        let mut r = shaped();
+        let (cache, pages) = (cache_id(&r), pages_id(&r));
+        let image = texture_image(&mut r, 25, 80, (32, 8));
+        write(&mut r, 0x100, 25, (32, 8));
+        r.p.world().complete_all(CompleteOn::Caller);
+        let mark = r.p.call_log().mark();
+        let released = release(&r, BLOCK);
+        r.p.world().complete_all(CompleteOn::Caller);
+        assert!(released.load(Ordering::SeqCst), "answered");
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(written_back(&calls), [(image, pages, 0)], "straight");
+        assert!(copies_out(&calls, cache).is_empty(), "none out of the buffer");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.written_back, shapes.downloaded, shapes.downloaded_bytes),
+            (0, 1, 32 * 8 * 4)
+        );
     }
 
     /// Where the caches' copies are staged, a download copies the dirty shapes straight into a
@@ -4712,7 +4771,8 @@ mod tests {
             before[1024..],
             "the rest as the pages held them"
         );
-        assert_eq!(r.dec.caches().counts().shapes.written_back, 0);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.written_back, shapes.downloaded), (0, 1));
     }
 
     /// A command buffer that may write the block and names an object over the cache's buffer
@@ -4725,6 +4785,7 @@ mod tests {
     #[test]
     fn a_writer_over_the_caches_buffer_makes_the_download_whole() {
         let mut r = shaped_staged();
+        r.dec.surface_caches.set_no_straight_downloads();
         buffer_made(&r);
         let cache = cache_id(&r);
         let length = 2 * r.page;
@@ -5015,6 +5076,7 @@ mod tests {
         use reims_vgpu_vulkan::core::platform::types::MtlOrigin;
         use reims_vgpu_vulkan::core::testkit::impls::resource::MAKE_MEMORY;
         let mut r = shaped_staged();
+        r.dec.surface_caches.set_no_straight_downloads();
         r.dec.surface_caches.set_staging_piece(1024);
         let cache = cache_id(&r);
         let length = 2 * r.page;

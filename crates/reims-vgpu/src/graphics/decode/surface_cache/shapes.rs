@@ -5,7 +5,9 @@
 //! cache's buffer. In the per-shape form, which the rt platform takes
 //! (`ApiPlatform::SURFACE_SHAPES`), no texture lies over the buffer. The buffer stays the device's
 //! copy of the surface's pages, and every fill, download, early copy and release moves bytes
-//! between it and the pages as in the default form. Each shape of texture the guest makes over the
+//! between it and the pages as in the default form, but for the straight fills and downloads,
+//! which move them between the pages and the shapes' images (`super`'s module doc, "Straight
+//! fills" and "Straight downloads"). Each shape of texture the guest makes over the
 //! surface has an image of its own (a [`Shape`]). The guest's texture is a view of that image at
 //! the guest's resource index, in the guest's own pixel format, so two textures of one shape are
 //! two views of one image.
@@ -32,7 +34,7 @@
 //! two shapes of a plane are: counted while a plane holds both kinds
 //! ([`ShapeCounts::order_case`], [`ShapeCounts::order_copies`]). The bound drops a plain shape
 //! that a storage shape of its extent supersedes as soon as no texture references it, and a dirty
-//! one once a copy out of the cache has written it back (rule 3, [`ShapeTable::sweep`]).
+//! one once a copy out of the cache has taken its write (rule 3, [`ShapeTable::sweep`]).
 //!
 //! **Promotion.** A plane holds one image of an extent: where a storage shape is made, or found,
 //! beside a plain shape of its extent (not a plane shape), the plain shape is promoted, at once
@@ -339,6 +341,15 @@ pub(crate) const WHOLE_OUT_BYTES: &str = "rt-shape-whole-out-bytes";
 pub(crate) const OVERLAP_COPIES: &str = "rt-shape-overlap-copies";
 pub(crate) const OVERLAP_COPY_BYTES: &str = "rt-shape-overlap-copy-bytes";
 
+/// The counts' codes of the dirty shapes a download or a release copied straight into the
+/// surface's pages, or into the staging pieces a copied cache's pages take them from, with no
+/// write-back into the buffer (`super`'s module doc, "Straight downloads"; [`download_into`],
+/// [`ShapeTable::downloaded`]): how many, and their bytes. Not a keeper: the path goes with the
+/// batch that lays a Mac's surfaces' shapes in place over their pages, unless another caller is
+/// named then.
+pub(crate) const DOWNLOADS: &str = "rt-shape-downloads";
+pub(crate) const DOWNLOAD_BYTES: &str = "rt-shape-download-bytes";
+
 /// The counts' codes of the promotions (the module doc, "Promotion"): those made, the bytes their
 /// copies of a plain image into a storage image moved, those asked while the cache was not idle,
 /// the begins that waited for its users on the CPU, the nanoseconds they waited and the longest
@@ -624,6 +635,10 @@ pub(crate) struct ShapeCounts {
     /// Dirty shapes copied into their cache's buffer, and their bytes ([`write_back`]).
     pub(crate) written_back: u64,
     pub(crate) written_back_bytes: u64,
+    /// Dirty shapes a download or a release copied straight into the surface's pages, or the
+    /// staging pieces of copied pages, and their bytes ([`DOWNLOADS`]).
+    pub(crate) downloaded: u64,
+    pub(crate) downloaded_bytes: u64,
     /// Command buffers' uses that may write a cache with shapes and wrote none of them that the
     /// walk saw (through an argument buffer with no use named, or a video op beside other work),
     /// of a block with no storage shape or several: the write is not known to be any shape's, and
@@ -1253,6 +1268,20 @@ impl<T> ShapeTable<T> {
         }
     }
 
+    /// The shapes `ids` were copied straight into the surface's pages by a download or a
+    /// release whose command buffer is now committed ([`download_into`]): the pages hold their
+    /// writes, which the cache's buffer lacks, as a straight fill leaves it (`super`'s module doc,
+    /// "Straight downloads"), so they hold none the next copy out must take; counted in `counts`.
+    pub(crate) fn downloaded(&mut self, ids: &[u64], counts: &mut ShapeCounts) {
+        for shape in (self.shapes.iter_mut()).filter(|s| s.dirty && ids.contains(&s.id())) {
+            shape.clean();
+            counts.downloaded += 1;
+            counts.downloaded_bytes += shape.bytes;
+            reims_vgpu_vulkan::answer::count_kind(DOWNLOADS);
+            reims_vgpu_vulkan::answer::count_kind_by(DOWNLOAD_BYTES, shape.bytes);
+        }
+    }
+
     /// The shapes.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Shape<T>> {
         self.shapes.iter()
@@ -1677,6 +1706,66 @@ pub(crate) fn write_back_on<P: Platform>(
         )?;
         fold(&mut whole, encoded);
         if encoded.recorded() {
+            ids.push(shape.id());
+        }
+    }
+    Ok((ids, whole))
+}
+
+/// Encodes on `blit` a copy of each shape of `table` that `pick` picks straight into `targets`,
+/// with none into the cache's buffer (`super`'s module doc, "Straight downloads"): the pages'
+/// view, or the staging pieces a copied cache's pages take its bytes from, each holding the
+/// surface's bytes of its range at its offset there, at the surface's pitch. A shape's rows go in
+/// runs, each of the rows that lie whole in one target, at their places, so the bytes beside them
+/// are left as the target holds them; the caller made sure that each row lies in one target
+/// (`SurfaceCache::straight_out`). The ids of the shapes copied whole, and whether every copy was
+/// recorded; a row no target holds whole refuses its shape's copy. Refused where the platform
+/// refused a command (`super`'s module doc, "Refused copies"), the shape not among the ids.
+pub(crate) fn download_into<P: Platform>(
+    blit: &P::BlitEncoder,
+    targets: &[Source<'_, P::Buffer>],
+    table: &ShapeTable<P::Texture>,
+    pick: &dyn Fn(&Shape<P::Texture>) -> bool,
+) -> RaiseResult<(Vec<u64>, Encoded)> {
+    const ON: OnFault = OnFault::Return;
+    let mut ids = Vec::new();
+    let mut whole = Encoded::RECORDED;
+    for shape in table.iter().filter(|s| pick(s)) {
+        let key = shape.key;
+        let mut took = Encoded::RECORDED;
+        let row = key.width.saturating_mul(key.texel_bytes);
+        let mut y = 0;
+        while y < key.height {
+            let start = (key.offset).saturating_add(y.saturating_mul(key.bytes_per_row));
+            let end = start.saturating_add(row);
+            let target = (targets.iter()).find(|(_, held, _)| held.start <= start && end <= held.end);
+            let Some(&(buffer, ref held, at)) = target else {
+                took = Encoded::REFUSED;
+                break;
+            };
+            // The rows from `y` that end in this target.
+            let rows = ((held.end - end).checked_div(key.bytes_per_row))
+                .map_or(1, |more| more.saturating_add(1))
+                .min(key.height - y);
+            let encoded = blit.encode(
+                ON,
+                BlitCmd::CopyTextureToBuffer {
+                    source_texture: &shape.image,
+                    source_slice: 0,
+                    source_level: 0,
+                    source_origin: MtlOrigin { x: 0, y, z: 0 },
+                    source_size: MtlSize::new(key.width, rows, 1),
+                    destination_buffer: buffer,
+                    destination_offset: at + (start - held.start),
+                    destination_bytes_per_row: key.bytes_per_row,
+                    destination_bytes_per_image: key.bytes_per_row.saturating_mul(rows),
+                },
+            )?;
+            fold(&mut took, encoded);
+            y += rows;
+        }
+        fold(&mut whole, took);
+        if took.recorded() {
             ids.push(shape.id());
         }
     }
