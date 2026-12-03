@@ -9335,6 +9335,16 @@ impl<P: Platform> Caches<P> {
         self.lock().straight = false;
     }
 
+    /// The surface's bytes the host's CPU would move into the pages of the block at `block` if
+    /// a straight download were made now ([`SurfaceCache::straight_out`]); `None` where none
+    /// would be.
+    #[cfg(test)]
+    pub(crate) fn straight_spans(&self, block: u64) -> Option<Vec<Range<u64>>> {
+        let state = self.lock();
+        let piece = state.spares.piece;
+        Some(state.by_block.get(&block)?.straight_out(piece)?.cpu)
+    }
+
     /// Whether every cache's copies are staged ([`Self::set_staged`]).
     pub(crate) fn staged(&self) -> bool {
         self.staged.load(Ordering::Acquire)

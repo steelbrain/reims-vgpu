@@ -4854,11 +4854,17 @@ mod tests {
     /// of 128 (1 KiB from `offset`), whose usage lets a shader write it, and the image of its
     /// shape.
     fn writable_at(r: &mut Rig, obj_id: u64, offset: u64) -> u64 {
+        writable_pitched(r, obj_id, offset, 128)
+    }
+
+    /// [`writable_at`]'s texture at a pitch of `bytes_per_row`.
+    fn writable_pitched(r: &mut Rig, obj_id: u64, offset: u64, bytes_per_row: u64) -> u64 {
         use reims_vgpu_graphics::wire::RgfxTextureFromIOSurface;
         use zerocopy::{FromBytes as _, IntoBytes as _};
         let message = surface_texture_as(obj_id, 10, 80, (32, 8), (0x2, 0));
         let mut m = RgfxTextureFromIOSurface::read_from_bytes(&message).unwrap();
         m.offset = offset;
+        m.bytes_per_row = bytes_per_row;
         let mark = r.p.call_log().mark();
         assert_eq!(r.dec.decode(&r.device, m.as_bytes()).unwrap(), Ok(()));
         views(&r.p.call_log().since(mark))[0].0
@@ -5103,6 +5109,57 @@ mod tests {
         );
         let shapes = r.dec.caches().counts().shapes;
         assert_eq!((shapes.written_back, shapes.downloaded), (0, 1));
+    }
+
+    /// A staged straight download's CPU copy takes a dirty shape's rows that lie at its pitch
+    /// with no byte between them as one span, and the rows of a shape whose pitch leaves bytes
+    /// between them each apart, those bytes as the pages hold them (`surface_cache`'s module doc,
+    /// "Straight downloads")
+    #[test]
+    fn a_straight_download_copies_rows_at_their_pitch_as_one_span() {
+        let mut r = shaped_staged();
+        let length = 2 * r.page;
+        writable_at(&mut r, 25, 0);
+        writable_pitched(&mut r, 26, 2048, 256);
+        let before = ram_bytes(&r, 1, length, None);
+
+        shader_writes(&mut r, 0x100, 25);
+        complete_staged(&r);
+        let whole = 0..1024;
+        assert_eq!(
+            r.dec.surface_caches.straight_spans(BLOCK),
+            Some(vec![whole.clone()]),
+            "8 rows of 128 bytes at a pitch of 128: one span"
+        );
+        shader_writes(&mut r, 0x101, 26);
+        complete_staged(&r);
+        let apart: Vec<_> = (0..8)
+            .map(|row| 2048 + row * 256..2048 + row * 256 + 128)
+            .collect();
+        assert_eq!(
+            r.dec.surface_caches.straight_spans(BLOCK),
+            Some([vec![whole], apart.clone()].concat()),
+            "8 rows of 128 bytes at a pitch of 256: one span a row"
+        );
+
+        let cache = cache_id(&r);
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        let calls = r.p.call_log().since(mark);
+        assert!(copies_out(&calls, cache).is_empty(), "none out of the buffer");
+        let back = written_back(&calls);
+        assert_eq!(back.len(), 2, "{back:?}");
+        assert!(back.iter().all(|&(_, piece, _)| piece == back[0].1 && piece != cache));
+        buffer_bytes(&r, back[0].1, Some(0xc3));
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        let pages = ram_bytes(&r, 1, length, None);
+        for (at, (&now, &was)) in pages.iter().zip(&before).enumerate() {
+            let at = at as u64;
+            let moved = at < 1024 || apart.iter().any(|row| row.contains(&at));
+            assert_eq!(now, if moved { 0xc3 } else { was }, "byte {at}");
+        }
+        assert_eq!(r.dec.caches().counts().shapes.downloaded, 2);
     }
 
     /// A command buffer that may write the block and names an object over the cache's buffer
