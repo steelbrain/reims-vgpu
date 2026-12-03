@@ -29,9 +29,10 @@ std::atomic<uint64_t> g_lastAllocationId{0};
 // `g_landedLock` until the count they wait on is 0: RgfxInFlightEnd wakes them where it makes a
 // count 0 and any waits. A waiter is counted before it reads its count, and a count is lowered
 // before the waiters are read, both sequentially consistent, so one of the two sees the other.
+// The lock and the wake are never destroyed: a completion may end a count while the process exits.
 std::atomic<uint32_t> g_landedWaiters{0};
-std::mutex g_landedLock;
-std::condition_variable g_landedWake;
+std::mutex &g_landedLock = *new std::mutex();
+std::condition_variable &g_landedWake = *new std::condition_variable();
 // Set by RgfxResourceWaitsStop: the waits end, and no later one waits.
 std::atomic<bool> g_waitsStopped{false};
 

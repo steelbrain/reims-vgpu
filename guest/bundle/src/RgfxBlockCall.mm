@@ -61,8 +61,9 @@ NSString *withoutClassName(const char *type)
 
 void logUncalled(SEL cmd, id handler)
 {
-	static std::mutex lock;
-	static std::set<SEL> logged;
+	// Never destroyed: a handler may be called on any thread while the process exits.
+	static std::mutex &lock = *new std::mutex();
+	static std::set<SEL> &logged = *new std::set<SEL>();
 	{
 		std::lock_guard<std::mutex> hold(lock);
 		if (!logged.insert(cmd).second)

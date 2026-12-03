@@ -598,9 +598,10 @@ struct Context {
 	std::atomic<bool> output_said{false};
 };
 
-// The live sessions, whose output textures go when AppleGVA frees its frames' pool.
-std::mutex g_sessionLock;
-std::vector<Context *> g_sessions;
+// The live sessions, whose output textures go when AppleGVA frees its frames' pool. Never
+// destroyed, as the other locks and lists here: a decode's thread may run while the process exits.
+std::mutex &g_sessionLock = *new std::mutex();
+std::vector<Context *> &g_sessions = *new std::vector<Context *>();
 
 // Bitstream buffers, by AppleGVA's pool type: whole pages, which a decode copies its access unit
 // out of (RgfxVideoChannel.hpp).
@@ -623,8 +624,8 @@ struct Driver {
 };
 
 // The live drivers, and their pools, under g_poolLock.
-std::mutex g_poolLock;
-std::vector<Driver *> g_drivers;
+std::mutex &g_poolLock = *new std::mutex();
+std::vector<Driver *> &g_drivers = *new std::vector<Driver *>();
 
 // `handle` as a live driver, under g_poolLock; null where it names none.
 Driver *liveDriver(uint64_t handle)
@@ -692,7 +693,7 @@ struct Token {
 	bool published;
 };
 constexpr size_t kTokens = 1024;
-std::mutex g_tokenLock;
+std::mutex &g_tokenLock = *new std::mutex();
 Token g_tokens[kTokens];
 uint64_t g_seqno;
 

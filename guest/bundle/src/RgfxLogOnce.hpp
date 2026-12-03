@@ -20,8 +20,8 @@ constexpr std::size_t kRgfxLogKindsKept = 256;
 // Whether this is the first call of `kind` at `site` in this process.
 inline bool rgfxLogFirst(const void *site, uint64_t kind = 0)
 {
-	static std::mutex lock;
 	// Never destroyed: a thread may log while the process exits.
+	static std::mutex &lock = *new std::mutex();
 	static auto *seen = new std::set<std::pair<const void *, uint64_t>>();
 	std::lock_guard<std::mutex> hold(lock);
 	if (seen->size() >= kRgfxLogKindsKept)

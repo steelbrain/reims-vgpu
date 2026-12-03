@@ -479,7 +479,8 @@ uint64_t nowNs()
 /// since it.
 void reportCopies(uint64_t now)
 {
-	static std::mutex lock;
+	// Never destroyed: a copy may end on any thread while the process exits.
+	static std::mutex &lock = *new std::mutex();
 	static uint64_t last = 0, upCount = 0, upBytes = 0, upNs = 0, upMidWrite = 0, syncsAtUnlock = 0,
 	                unlockAsks = 0, wbCount = 0, wbBytes = 0, wbNs = 0, inPlace = 0, cached = 0,
 	                forAlignment = 0, unsupported = 0, refused = 0, noRoom = 0, uncached = 0,

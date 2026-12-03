@@ -93,8 +93,9 @@ std::string installNamePath(const std::string &name, NSURL *loader)
 	};
 	if (!name.empty() && name[0] == '/')
 		return name;
-	static const std::string executable = "@executable_path/";
-	static const std::string loaderPath = "@loader_path/";
+	// Never destroyed: a pipeline may be made on any thread while the process exits.
+	static const std::string &executable = *new std::string("@executable_path/");
+	static const std::string &loaderPath = *new std::string("@loader_path/");
 	if (name.compare(0, executable.size(), executable) == 0) {
 		char path[PATH_MAX];
 		uint32_t size = sizeof(path);
@@ -168,7 +169,8 @@ bool pipelineLibraries(MTLComputePipelineDescriptor *descriptor, RgfxFunction *k
 {
 	// On an Apple GPU a library of no file loads its names from the executable's directory too.
 	const bool apple = rgfxAppleGPU(device);
-	static const std::string executable = "@executable_path/";
+	// Never destroyed, as installNamePath's.
+	static const std::string &executable = *new std::string("@executable_path/");
 	std::set<std::string> loadedNames;
 	std::deque<std::pair<std::string, NSURL *>> pending;
 	auto dependenciesOf = [&](RgfxResource *resource) {

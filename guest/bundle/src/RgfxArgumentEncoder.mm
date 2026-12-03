@@ -97,8 +97,9 @@ uint64_t resourceId(MTLResourceID id)
 }
 
 /// The functions the device's reflections of buffer bindings were noted for, by binding, each
-/// held while its binding lives.
-std::mutex g_bindingsLock;
+/// held while its binding lives. The lock is never destroyed: a binding may go while the process
+/// exits.
+std::mutex &g_bindingsLock = *new std::mutex();
 NSMapTable<id, RgfxFunction *> *g_bindings;
 
 RgfxFunction *notedFunction(id binding)

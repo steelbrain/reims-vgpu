@@ -272,7 +272,8 @@ void rgfxNoteCopyRefused(std::atomic<bool> &logged, NSString *what, RgfxTexture 
 id<MTLCommandQueue> rgfxCopyQueue(id<MTLDevice> device)
 {
 	static char key;
-	static std::mutex lock;
+	// Never destroyed: a copy may be made on any thread while the process exits.
+	static std::mutex &lock = *new std::mutex();
 	if (device == nil) {
 		return nil;
 	}

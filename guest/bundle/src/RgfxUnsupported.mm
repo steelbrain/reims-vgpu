@@ -13,7 +13,7 @@
 
 namespace {
 
-std::mutex g_lock;
+std::mutex &g_lock = *new std::mutex(); // never destroyed: a thread may ask while the process exits
 std::set<std::pair<const void *, const void *>> *g_logged; // (class, selector) pairs asked
 
 /// Records (cls, cmd); answers whether it is the first time.

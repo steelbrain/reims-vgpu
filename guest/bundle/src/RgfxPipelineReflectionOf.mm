@@ -21,8 +21,9 @@ namespace {
 // Logs `why` for a pipeline of `what`, once per reason.
 void logOnce(NSString *what, NSString *why)
 {
-	static std::mutex lock;
-	static std::set<std::string> said;
+	// Never destroyed: a pipeline may be made on any thread while the process exits.
+	static std::mutex &lock = *new std::mutex();
+	static std::set<std::string> &said = *new std::set<std::string>();
 	std::lock_guard<std::mutex> hold(lock);
 	if (said.insert(why.UTF8String).second)
 		rgfxLogLine(@"RGFX: %@: no reflection (%@); answered nil", what, why);
