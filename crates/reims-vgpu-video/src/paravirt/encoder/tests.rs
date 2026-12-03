@@ -4,6 +4,7 @@
 //! parameter sets, and the guest's format description the QuickTime layout written field by
 //! field ([`hand_written`]).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 
 use super::*;
@@ -67,6 +68,39 @@ struct FakeBackend {
     mode: Mode,
     /// What a reconfigure answers.
     reconfigure: Result<(), OsStatus>,
+    /// Where its encoders hold each encode before it reads its source.
+    gate: Option<Gate>,
+    /// How many of its encoders were dropped.
+    dropped: Arc<AtomicUsize>,
+}
+
+/// Where a fake encoder holds each encode before it reads its source ([`FakeEncoder::hold`]): it
+/// says on `entered` that it holds one, then waits for a release on `release`.
+#[derive(Clone)]
+struct Gate {
+    entered: Arc<Mutex<mpsc::Sender<()>>>,
+    release: Arc<Mutex<mpsc::Receiver<()>>>,
+}
+
+/// The test's side of a [`Gate`]: an encode's hold heard, and its release.
+struct Held {
+    entered: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+}
+
+/// A gate, and the test's side of it.
+fn gate() -> (Gate, Held) {
+    let (entered, heard) = mpsc::channel();
+    let (released, release) = mpsc::channel();
+    let gate = Gate {
+        entered: Arc::new(Mutex::new(entered)),
+        release: Arc::new(Mutex::new(release)),
+    };
+    let held = Held {
+        entered: heard,
+        release: released,
+    };
+    (gate, held)
 }
 
 struct FakeEncoder {
@@ -76,6 +110,14 @@ struct FakeEncoder {
     held: Vec<SourceFrame>,
     /// Whether a sample carried the record yet.
     configured: bool,
+    gate: Option<Gate>,
+    dropped: Arc<AtomicUsize>,
+}
+
+impl Drop for FakeEncoder {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl EncoderBackend for FakeBackend {
@@ -87,11 +129,21 @@ impl EncoderBackend for FakeBackend {
             reconfigure: self.reconfigure,
             held: Vec::new(),
             configured: false,
+            gate: self.gate.clone(),
+            dropped: Arc::clone(&self.dropped),
         }))
     }
 }
 
 impl FakeEncoder {
+    /// Holds an encode at the gate, where there is one, before it reads its source.
+    fn hold(&self) {
+        if let Some(gate) = &self.gate {
+            let _ = gate.entered.lock().send(());
+            let _ = gate.release.lock().recv();
+        }
+    }
+
     fn sample(&mut self, frame: &SourceFrame, bytes: usize) -> Coded<OsStatus> {
         let mut data = SLICE.to_vec();
         data.resize(bytes.max(SLICE.len()), 0x5a);
@@ -118,6 +170,7 @@ impl BackendEncoder for FakeEncoder {
         source: &dyn LentSurface,
         frame: &SourceFrame,
     ) -> Result<Vec<Coded<OsStatus>>, OsStatus> {
+        self.hold();
         self.calls.lock().frames.push((*frame, source.id()));
         match self.mode {
             Mode::AtOnce(bytes) => Ok(vec![self.sample(frame, bytes)]),
@@ -165,6 +218,8 @@ struct Guest {
     sent: mpsc::Receiver<Vec<u8>>,
     uuid: GuestUuid,
     calls: Recorded,
+    /// How many of the backend's encoders were dropped.
+    dropped: Arc<AtomicUsize>,
     /// The codec its `+enc` names.
     codec: [u8; 4],
 }
@@ -175,6 +230,14 @@ impl Guest {
         Self::of(mode, reconfigure, encoders(), *b"avc1", LISTED)
     }
 
+    /// A session of the H.264 encoder [`encoders`] lists, whose encoders answer `mode` and hold
+    /// each encode at a gate before it reads its source: the test's side of the gate with it.
+    fn gated(mode: Mode) -> (Self, Held) {
+        let (gate, held) = gate();
+        let guest = Self::built(mode, Ok(()), encoders(), *b"avc1", LISTED, Some(gate));
+        (guest, held)
+    }
+
     /// A session of `codec`'s encoder among `encoders`, created naming `listed`.
     fn of(
         mode: Mode,
@@ -183,11 +246,26 @@ impl Guest {
         codec: [u8; 4],
         listed: &str,
     ) -> Self {
+        Self::built(mode, reconfigure, encoders, codec, listed, None)
+    }
+
+    /// [`Guest::of`], its encoders holding each encode at `gate`, where given.
+    fn built(
+        mode: Mode,
+        reconfigure: Result<(), OsStatus>,
+        encoders: Vec<Encoder>,
+        codec: [u8; 4],
+        listed: &str,
+        gate: Option<Gate>,
+    ) -> Self {
         let calls = Recorded::default();
+        let dropped = Arc::<AtomicUsize>::default();
         let backend = Arc::new(FakeBackend {
             calls: Arc::clone(&calls),
             mode,
             reconfigure,
+            gate,
+            dropped: Arc::clone(&dropped),
         });
         let (sender, sent) = mpsc::channel();
         let guest = Self {
@@ -196,6 +274,7 @@ impl Guest {
             sent,
             uuid: GuestUuid([0x5e; 16]),
             calls,
+            dropped,
             codec,
         };
         assert_eq!(guest.create(Some(listed)), 0, "the create is taken");
@@ -269,6 +348,11 @@ impl Guest {
 
     fn quiet(&self) -> bool {
         self.sent.recv_timeout(Duration::from_millis(200)).is_err()
+    }
+
+    /// The surfaces the backend's encodes read their frames from, in order.
+    fn read(&self) -> Vec<u64> {
+        self.calls.lock().frames.iter().map(|f| f.1).collect()
     }
 
     /// Answers the host's request `request` with `,err` `status`, filled by `fill`.
@@ -655,6 +739,50 @@ fn an_invalidate_lets_go_of_the_frames_the_encoder_holds() {
     assert_eq!(guest.next_release(), vec![20, 21]);
     let (_, reply) = guest.next_of(b"einv");
     assert_eq!(status_of(&reply), Some(0));
+}
+
+/// The device's reset ends a session whose frame is encoding ([`Host::end_sessions`]): the
+/// reset's wait ([`Host::sessions_left`]) does not end while that encode may still read the
+/// guest's surface, and ends once it has. Past the wait nothing of the session reads the guest's
+/// memory or reaches the guest: the frame the guest sent behind it is never encoded, however
+/// long after, its encoder is dropped, and the session's UUID is answered as one with none.
+#[test]
+fn a_reset_waits_for_the_read_in_hand_and_no_session_reads_past_it() {
+    let (guest, held) = Guest::gated(Mode::AtOnce(0));
+    guest.started(64, 48);
+    guest.frame(0, 30, None);
+    held.entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the first frame's encode holds");
+    guest.frame(1, 31, None);
+
+    guest.host.end_sessions();
+    assert_eq!(
+        guest.host.sessions_left(Duration::from_millis(200)),
+        1,
+        "an encode in hand may still read"
+    );
+    assert!(guest.read().is_empty());
+    // Two releases: a second encode, were it to come, would not hold the session's thread.
+    for _ in 0..2 {
+        held.release.send(()).unwrap();
+    }
+    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    assert_eq!(
+        guest.read(),
+        [30],
+        "the encode in hand, before the wait ended"
+    );
+    assert_eq!(guest.dropped.load(Ordering::SeqCst), 1, "its encoder");
+    assert!(
+        guest.quiet(),
+        "nothing reaches the guest from the ended session"
+    );
+    assert_eq!(guest.read(), [30], "the frame behind it, never");
+
+    let answer = guest.request(b"efrm", 202, vec![Arc::new(Surface(32))], |_| {});
+    assert_eq!(answer.status, status::SESSION_NOT_FOUND);
+    assert_eq!(guest.next_release(), vec![32]);
 }
 
 /// A frame of the number of one the encoder holds takes its place: the one held gives back its

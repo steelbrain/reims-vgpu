@@ -251,7 +251,10 @@ pub trait GuestDecoder<P: Platform>: Send {
 pub trait GuestEncoder<P: Platform>: Send {
     /// Encodes `frame` from `source`, whose top left holds the picture at the stream's size, and
     /// returns each frame that comes out, in decode order, with its own result: none while the
-    /// encoder holds it back. `Err` is a frame not taken.
+    /// encoder holds it back. `Err` is a frame not taken. It returns only once its reads of
+    /// `source` are done, the device GPU's through `source.buffer` among them: once it returns,
+    /// the session may give the surface back to the guest (`rels`), and a device reset's wait for
+    /// the session's message in hand ends (`reims_vgpu_video::paravirt::Host::sessions_left`).
     fn encode(
         &mut self,
         source: &GuestSource<'_, P>,
