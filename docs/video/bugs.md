@@ -201,6 +201,34 @@ Bugs in drivers, libraries and tools that our code or our checks work around.
   GPU (`media_ddi_encode_avc.cpp`). Ours: the VA crate renders the level alone,
   first, so the refusal is the render's answer, and codes at the nearest level the driver takes
   ([vaapi.md](vaapi.md), "Shape"); reims-vgpu counts and logs each session that does.
+- **U38. radeonsi on UVD decodes an HEVC picture wrong when its slice header predicts its own
+  short-term set from an SPS set.** On an RX 550 (Polaris 12, UVD firmware 0x01821000, Mesa
+  26.2.6), six of `hevc-check.sh`'s crafted streams decode wrong from their first inter
+  picture, every call succeeding: `main-720p-sets-slice`, `main-720p-closed-all`,
+  `main-1080p-slices-all`, `main10-720p-all`, `kvz-1080p-dependent-cra-all` and
+  `kvz-720p-lowdelay-all`. These are the streams whose slice headers code their own sets
+  (`hevc-info`'s `st-own`) with SPS sets to predict them from (`st-sets`).
+  The suite's other 171 checks pass there (**measured**, 2026-12-03, m3-max-85224). Those include the streams whose
+  headers name the SPS's sets, the ones that code their own outright, and
+  `kvz-1080p-ref1-long-term`, whose headers predict from an empty SPS set.
+  ffmpeg n9.0.2's own VA-API decode fails the same six from frame 1 (m3-max-85263). Our
+  picture and slice parameters equalled ffmpeg's in every reference field over the 120
+  pictures of `main-720p-sets-slice` in libva traces: `st_rps_bits`,
+  `slice_data_byte_offset`, the reference frames and their flags, and the lists by order
+  count. They differ only where we follow `va_dec_hevc.h` and ffmpeg doesn't:
+  - `NoBiPredFlag` on pictures without B slices;
+  - the one tile column's width and row's height with tiles off;
+  - `num_entry_point_offsets`.
+
+  Mesa's VA frontend never sets `NumDeltaPocsOfRefRpsIdx`, so it stays 0: VA-API has no field
+  for it. It passes `st_rps_bits` on as the bit count. VCN's message carries that count
+  (`ac_vcn_dec.c`), and UVD's has no field for it, only `num_delta_pocs_ref_rps_idx`, at 0
+  (`ac_uvd_dec.c`, `ac_uvd_dec.h`) (**read** in Mesa 26.2.6). VCN (an RX 7900 XTX and a
+  Radeon 780M) and NVDEC decode the same streams right (T1, T16). A report with a 16-picture
+  repro in three forms (sets predicted in the header, named from the SPS, coded outright) is
+  written (the upstream folder's 158) and not filed. Ours: nothing to fix within VA-API's
+  fields. A guest's stream with such headers decodes wrong on a UVD card, every call
+  succeeding. x265 4.3 and kvazaar 2.3.2 write no such headers, since their SPSs carry no sets.
 
 ## Untested, or tested by unit tests only
 
