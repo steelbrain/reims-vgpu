@@ -1099,7 +1099,7 @@ pub fn refusal_name(error: &rt::Error) -> Option<String> {
 
 /// The variant `debug` names, the `{:?}` of an enum's value: up to its first character that is not
 /// alphanumeric.
-fn variant(debug: &str) -> &str {
+pub(super) fn variant(debug: &str) -> &str {
     let end = debug.find(|c: char| !c.is_alphanumeric());
     &debug[..end.unwrap_or(debug.len())]
 }

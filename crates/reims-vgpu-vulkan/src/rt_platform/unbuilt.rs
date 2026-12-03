@@ -526,6 +526,42 @@ impl std::fmt::Display for Said<'_> {
     }
 }
 
+/// The class of rt's `error`, without its values: the kind of a line that says it
+/// (`core::logging`'s `KIND`). Its name in the boot diagnostics, where they name it
+/// (`super::diag::refusal_name`: `Refused-MipmapFormat`, `Limit-TextureSize`, `TextureFormat`,
+/// `Translation-Lowering`), which holds no pixel format, number or place of the error's; a failed
+/// Vulkan call's call and result (`Vulkan-vkAllocateMemory-ERROR_OUT_OF_DEVICE_MEMORY`); and any
+/// other error's variant (`Quiesced`, `Loader`, `Fd`), with no text of the loader's or the host's.
+/// The logger's own class of a cause's text ends at its first digit, quote or `;`, so it sees no
+/// number, but rt's text can carry a value before one: `no texture of BGRA8Unorm` and `no texture
+/// of Depth32Float` are two classes of that text, and one of this.
+pub fn class(error: &rt::Error) -> String {
+    if let Some(name) = super::diag::refusal_name(error) {
+        return name;
+    }
+    match error {
+        rt::Error::Vulkan { call, result } => format!("Vulkan-{call}-{result:?}"),
+        error => super::diag::variant(&format!("{error:?}")).to_owned(),
+    }
+}
+
+/// rt's `error` for a line whose kind is the text it is said in (`core::logging`'s `KIND`): its
+/// [`class`], then `; ` and the error as [`said`] gives it. The logger's class of a cause's text
+/// ends at its first `;`, so the line's kind is the error's class alone, and the line still says
+/// its values.
+pub fn classed(error: &rt::Error) -> Classed<'_> {
+    Classed(error)
+}
+
+/// rt's error as [`classed`] gives it.
+pub struct Classed<'a>(&'a rt::Error);
+
+impl std::fmt::Display for Classed<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}; {}", class(self.0), said(self.0))
+    }
+}
+
 /// The most characters [`translator_structure`] gives, past which it ends with `…`. Each line
 /// that says it is one line of stderr, and a request's debug can run long: a list of capabilities,
 /// say.
@@ -951,6 +987,46 @@ mod tests {
         crate::answer::refusing_as(making, || refused_again(RtRefusal::Quiesced));
         assert_eq!(counted(making), ours + 2);
         assert!(counted(code) >= made + 2, "{code}");
+    }
+
+    /// rt's error's class holds none of its values: two errors of one class that differ by a
+    /// pixel format, which the logger's class of their text tells apart, are one class, and so is
+    /// the logger's class of each as [`classed`] says it; a failed Vulkan call's two results are
+    /// two classes
+    #[test]
+    fn an_rt_error_s_class_holds_none_of_its_values() {
+        use crate::core::logging;
+        use ash::vk::Result as VkResult;
+
+        let format = |pixel_format| rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format });
+        let (a, b) = (
+            format(rt::PixelFormat::BGRA8Unorm),
+            format(rt::PixelFormat::Depth32Float),
+        );
+        assert_ne!(
+            logging::class(&a.to_string()),
+            logging::class(&b.to_string())
+        );
+        assert_eq!(class(&a), "TextureFormat");
+        assert_eq!(class(&b), "TextureFormat");
+        for error in [&a, &b] {
+            let text = classed(error).to_string();
+            assert_eq!(logging::class(&text), "TextureFormat", "{text}");
+            assert!(text.ends_with(&said(error).to_string()), "{text}");
+        }
+        let vulkan = |result| rt::Error::Vulkan {
+            call: "vkAllocateMemory",
+            result,
+        };
+        assert_eq!(
+            class(&vulkan(VkResult::ERROR_OUT_OF_DEVICE_MEMORY)),
+            "Vulkan-vkAllocateMemory-ERROR_OUT_OF_DEVICE_MEMORY"
+        );
+        assert_ne!(
+            class(&vulkan(VkResult::ERROR_OUT_OF_DEVICE_MEMORY)),
+            class(&vulkan(VkResult::ERROR_DEVICE_LOST))
+        );
+        assert_eq!(class(&rt::Error::Quiesced), "Quiesced");
     }
 
     /// rt's refusal of a texture for its format is counted under the format's own code, each
