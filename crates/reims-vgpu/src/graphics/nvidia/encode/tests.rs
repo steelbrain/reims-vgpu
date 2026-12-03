@@ -1335,3 +1335,114 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
         }
     }
 }
+
+/// [`a_frame_whose_copy_the_platform_refuses_is_uploaded`] on the rt platform, whose exported
+/// buffers CUDA imports (`fill`'s module doc). The rt device must be of a GPU the arm runs on
+/// (`video_choice::tested_gpu::check_rt`).
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_frame_whose_copy_the_platform_refuses_is_uploaded_on_rt() {
+    use reims_vgpu_vulkan::RtPlatform;
+
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|_| {
+        let device = platform.system_default_device().expect("an rt device");
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
+        let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
+        let gpu = crate::graphics::video_choice::rt_nvidia_gpu(&device);
+        let video = super::super::NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
+            .expect("NVENC on the GPU");
+        assert!(video.imports.is_some(), "CUDA imports no rt export");
+        a_frame_whose_copy_the_platform_refuses_is_uploaded(&device, &video);
+    });
+}
+
+/// A frame whose copy into NVENC's input the platform refuses (here the test, in its stead:
+/// `Filler::refuse_copies`), which submits nothing, is uploaded by the CPU and encoded, its
+/// result OK as any frame's, and the session's next frames are copied by the GPU as before.
+fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
+    device: &P::Device,
+    video: &super::super::NvidiaVideo<P>,
+) {
+    let (codec, profile) = (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH);
+    let (width, height) = (1280u32, 720u32);
+    let entry = (video.encode.iter())
+        .find(|e| e.codec == codec)
+        .expect("an H.264 encode entry");
+    let caps = encode_caps(entry, &video.encoders);
+    let s = settings(codec, profile, width, height);
+    let pitch = 1536usize;
+    let planes = [(0x20, pitch), (0x20 + pitch * height as usize, pitch)];
+    let len = (planes[1].0 + pitch * height as usize / 2) as u64;
+    let buffer = |len, options| {
+        (device.new_buffer_of_length(OnFault::Return, len, options))
+            .expect("no raise")
+            .expect("a buffer")
+    };
+    let source = buffer(len, SHARED);
+    let (bitstream, result) = (buffer(4 << 20, SHARED), buffer(64, SHARED));
+    let plane = |(offset, pitch): (usize, usize), rows| VideoPlane {
+        buffer: &source,
+        offset: offset as u64,
+        bytes_per_row: pitch as u64,
+        row_bytes: u64::from(width),
+        width: u64::from(width),
+        height: rows,
+        cached: false,
+        pages: None,
+        cache: None,
+        rows_room: None,
+        image: None,
+        #[cfg(unix)]
+        surface: None,
+    };
+    let mut filler = Filler::new(device, &video.gpu, &video.runtime);
+    filler.refuse_copies = 1;
+    let encoder =
+        NvencHostEncoder::<P>::new(&video.gpu, codec, &video.encoders, entry, &caps, Ok(filler));
+    let fills = Arc::clone(&encoder.fills);
+    let session =
+        HostEncodeSession::new(device, codec, "NVENC", Box::new(encoder)).expect("a session");
+    let event = match session.event() {
+        EventRef::Shared(event) => event,
+        EventRef::Event(_) => panic!("a plain event"),
+    };
+    for n in 0..4u64 {
+        write_planes::<P>(&source, &s, planes, n as usize);
+        let encode = VideoEncode {
+            luma: plane(planes[0], u64::from(height)),
+            chroma: plane(planes[1], u64::from(height / 2)),
+            bitstream: &bitstream,
+            bitstream_offset: 0,
+            bitstream_capacity: 4 << 20,
+            result: &result,
+            result_offset: 0,
+            frame_index: n,
+            force_keyframe: false,
+            in_place: false,
+            settings: (n == 0).then_some(s),
+        };
+        let value = session
+            .encode(&encode)
+            .expect("an encode the session takes");
+        assert!(event.wait_until_signaled_value(value, 10_000), "frame {n}");
+        // SAFETY: the Shared buffer holds its bytes, which the session wrote before its signal
+        // and writes no more until the next encode.
+        let result_bytes =
+            unsafe { std::slice::from_raw_parts(result.contents().as_ptr::<u8>(), 32) };
+        let r = RgfxVideoEncodeResult::read_from_bytes(result_bytes).expect("a result");
+        assert_eq!(r.status, RGFX_VIDEO_ENCODE_OK, "frame {n}: {r:?}");
+        if n == 0 {
+            let wanted = RGFX_VIDEO_ENCODED_KEYFRAME | RGFX_VIDEO_ENCODED_PARAMETER_SETS;
+            assert_eq!(r.flags & wanted, wanted, "frame 0, uploaded: {r:?}");
+        }
+    }
+    drop(session);
+    let fills = fills.lock();
+    let filled = fills.filler.as_ref().map(Filler::filled);
+    assert_eq!(
+        filled,
+        Ok(3),
+        "the frames after the refused one, copied by the GPU"
+    );
+}

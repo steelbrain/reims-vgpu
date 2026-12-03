@@ -32,11 +32,12 @@
 //!   use while the session lives, as the GPU may write it still.
 //! - **A command of the copy the platform refuses** ([`Filled::Refused`]), which records nothing
 //!   (on the rt platform, metal2vulkan-runtime's refusal, counted under its kind), leaves the
-//!   input unwritten: nothing is submitted, NVENC is handed nothing, and the frame fails, an
-//!   encode error to the guest. The session's next frames are copied as before.
+//!   input unwritten: nothing is submitted, NVENC is handed nothing of it, and the frame is
+//!   uploaded instead, as a declined one is, so that NVENC codes the frame's own bytes. The
+//!   session's next frames are copied as before.
 //!
 //! Each session logs at its end how many frames went this way, and the copies' times, and how
-//! many frames failed as the platform refused their copy.
+//! many frames were uploaded as the platform refused their copy.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -70,7 +71,7 @@ pub(super) enum Filled {
     /// Nothing was written, for the reason given: the frame is uploaded.
     Declined(String),
     /// The platform refused a command of the copy, which recorded nothing, for the reason given:
-    /// nothing was submitted, the input holds no frame, and the frame fails.
+    /// nothing was submitted, the input holds no frame, and the frame is uploaded.
     Refused(String),
 }
 
@@ -109,8 +110,11 @@ pub(in super::super) struct Filler<P: Platform> {
     refused: Option<String>,
     /// Inputs whose copy failed on the GPU, which may write them still.
     failed: Vec<Input<P>>,
-    /// Frames that failed as the platform refused a command of their copy ([`Filled::Refused`]).
+    /// Frames uploaded as the platform refused a command of their copy ([`Filled::Refused`]).
     refused_copies: u64,
+    /// The copies the test refuses before they are made.
+    #[cfg(test)]
+    pub(super) refuse_copies: usize,
     /// Frames filled, and the time of their copies from submission to their wait's end.
     filled: u64,
     /// The clock the copies are timed on: the video's runtime's.
@@ -135,6 +139,8 @@ impl<P: Platform> Filler<P> {
             refused: None,
             failed: Vec::new(),
             refused_copies: 0,
+            #[cfg(test)]
+            refuse_copies: 0,
             filled: 0,
             runtime: Arc::clone(runtime),
             total: Duration::ZERO,
@@ -151,8 +157,8 @@ impl<P: Platform> Filler<P> {
     /// Writes the frame of `size`, of samples of `sample` bytes, in `luma` and `chroma` where
     /// they lie, into the session's input (module doc), and returns once the GPU wrote it.
     /// [`Filled::Refused`] where the platform refused a command of the copy: nothing was
-    /// submitted, and the frame fails. `Err` where the copy failed once submitted: the input is
-    /// kept out of use, and the caller fills no more frames of the session.
+    /// submitted, and the frame is uploaded. `Err` where the copy failed once submitted: the
+    /// input is kept out of use, and the caller fills no more frames of the session.
     pub(super) fn fill(
         &mut self,
         luma: &OutputPlane<P>,
@@ -185,7 +191,16 @@ impl<P: Platform> Filler<P> {
         let destination = input.buffer.clone_ref();
         let copies = [(luma, 0, height), (chroma, pitch * height, chroma_rows)];
         let start = self.runtime.now();
-        match self.copy(&destination, &copies, pitch, row_bytes) {
+        #[cfg(test)]
+        let copied = if self.refuse_copies > 0 {
+            self.refuse_copies -= 1;
+            Copied::Refused("a copy the test refuses".to_owned())
+        } else {
+            self.copy(&destination, &copies, pitch, row_bytes)
+        };
+        #[cfg(not(test))]
+        let copied = self.copy(&destination, &copies, pitch, row_bytes);
+        match copied {
             Copied::Written => {
                 let took = self.runtime.elapsed_since(start);
                 self.filled += 1;
@@ -197,8 +212,9 @@ impl<P: Platform> Filler<P> {
                 if self.refused_copies == 0 {
                     log::warn!(
                         "hardware video: {ENCODE_NAME}: the platform refused the GPU's copy of a \
-                         frame into NVENC's input ({why}): the frame fails, as does each of the \
-                         session's frames whose copy it refuses (counted at the session's end)"
+                         frame into NVENC's input ({why}): the frame is uploaded by the CPU, as is \
+                         each of the session's frames whose copy it refuses (counted at the \
+                         session's end)"
                     );
                 }
                 self.refused_copies += 1;
@@ -438,7 +454,7 @@ impl<P: Platform> Drop for Filler<P> {
         let mean = self.total / u32::try_from(self.filled.max(1)).unwrap_or(u32::MAX);
         let refused = if self.refused_copies > 0 {
             format!(
-                "; {} failed as the platform refused their copy",
+                "; {} uploaded as the platform refused their copy",
                 self.refused_copies
             )
         } else {
@@ -487,8 +503,8 @@ mod tests {
 
     /// A copy the platform refuses, recording nothing (on the rt platform, metal2vulkan-runtime's
     /// refusal, counted under its kind), writes no frame: the command buffer is not committed, so
-    /// nothing is submitted and the frame's fill answers refused, for its frame to fail; the next
-    /// frame's copy is written as any.
+    /// nothing is submitted and the frame's fill answers refused, for its frame to be uploaded;
+    /// the next frame's copy is written as any.
     #[test]
     fn a_copy_the_platform_refuses_writes_no_frame_and_submits_nothing() {
         use reims_vgpu_vulkan::core::testkit::{CompleteOn, Step};

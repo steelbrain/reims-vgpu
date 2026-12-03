@@ -37,12 +37,12 @@
 //!   By the runtime device's GPU, where CUDA imports the device's exportable buffers
 //!   (`super::imports_caches`): a copy of the source's planes, where they lie, in the surface's
 //!   pages or its device caches, into memory NVENC registers as input ([`fill`]), so that no CPU
-//!   copies the frame. Else, and where the copy or NVENC's read of it is declined (said once a
-//!   session, with why, at info), from the source's host bytes, which NVENC's input buffer takes
-//!   by the CPU's copy. NVENC encodes the same bytes either way. It writes the access unit in
-//!   Annex-B form, its parameter sets before each IDR picture (the crate's `repeatSPSPPS`), so it
-//!   is written as it comes. One that does not fit the capacity is not written, and the next
-//!   frame is made an IDR picture.
+//!   copies the frame. Else, and where the copy or NVENC's read of it is declined, or the
+//!   platform refuses a command of the copy (said once a session, with why, at info), from the
+//!   source's host bytes, which NVENC's input buffer takes by the CPU's copy. NVENC encodes the
+//!   same bytes either way. It writes the access unit in Annex-B form, its parameter sets before
+//!   each IDR picture (the crate's `repeatSPSPPS`), so it is written as it comes. One that does
+//!   not fit the capacity is not written, and the next frame is made an IDR picture.
 //! - **VideoToolbox's paravirtual encoders** ([`guest`]) take the same preset and tuning of the
 //!   device's quality ([`speed_of`]), and their frames reach NVENC the same two ways
 //!   ([`Fills::encode_filled`]).
@@ -458,9 +458,9 @@ impl<P: Platform> Fills<P> {
 
     /// The packets of frame `index` of `size`, encoded by `encoder` from `planes`, luma and
     /// chroma, where they lie, copied by the GPU into memory NVENC reads (module doc); `None`
-    /// where the copy or NVENC's read of it was declined, nothing encoded, which is said once a
-    /// session. `Err` where the copy failed once on the GPU, where the platform refused a command
-    /// of it (the frame fails, nothing handed to NVENC), or NVENC did not take the frame it read.
+    /// where the copy or NVENC's read of it was declined, or the platform refused a command of
+    /// the copy, nothing encoded, which is said once a session: the frame is uploaded. `Err`
+    /// where the copy failed once on the GPU.
     fn encode_filled(
         &mut self,
         encoder: &mut NvencEncoder,
@@ -500,14 +500,11 @@ impl<P: Platform> Fills<P> {
                         }
                     }
                     Ok(Filled::Declined(why)) => format!("the GPU's copy: {why}"),
-                    // Nothing was submitted, and NVENC is handed nothing: the frame fails, and
-                    // the session's next frames are copied as before.
+                    // Nothing was submitted, and NVENC is handed nothing of the copy: the frame
+                    // is uploaded, as a declined one is, and the session's next frames are copied
+                    // as before.
                     Ok(Filled::Refused(why)) => {
-                        return Err(format!(
-                            "the platform refused the GPU's copy of the frame into NVENC's \
-                             input: {why}"
-                        )
-                        .into());
+                        format!("the platform refused the GPU's copy: {why}")
                     }
                     // The GPU may write the input still: the session's frames are uploaded from
                     // here on.
