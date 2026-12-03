@@ -5852,23 +5852,32 @@ impl<P: Platform> SurfaceCaches<P> {
         Ok(())
     }
 
-    /// The platform made no image in place for the shape `id` of the block at `block`'s cache
-    /// that a begin would move there, for `why` ([`Caches::make_in_place`]): the shape keeps its
-    /// own image for good, its why that one ([`shapes::ShapeTable::refused`]); counted by why
-    /// ([`shapes::MOVED_IN_PLACE_REFUSED`]), the first of each why logged.
-    fn refuse_move(&mut self, block: u64, id: u64, why: &'static str) {
+    /// The platform made no image of `desc` in place for the shape `moving` names of the block at
+    /// `block`'s cache, which a begin would move there, for `why` ([`Caches::make_in_place`]): the
+    /// shape keeps its own image for good, its why that one ([`shapes::ShapeTable::refused`]);
+    /// counted by why ([`shapes::MOVED_IN_PLACE_REFUSED`]), the first of each kind, its why and
+    /// the image's format, size and usage, logged ([`first_move_kind`]).
+    fn refuse_move(
+        &mut self,
+        block: u64,
+        moving: &Moving<P>,
+        desc: &TextureDesc,
+        why: &'static str,
+    ) {
         if let Some(cache) = self.by_block.get_mut(&block) {
-            cache.shapes.refused(id, why);
+            cache.shapes.refused(moving.id, why);
         }
         self.counts.shapes.moved_in_place_refused += 1;
-        let (code, first) = why_code(shapes::MOVED_IN_PLACE_REFUSED, why);
+        let (code, _) = why_code(shapes::MOVED_IN_PLACE_REFUSED, why);
         reims_vgpu_vulkan::answer::count_kind(code);
-        if first {
+        let (format, width, height, usage) = (desc.pixel_format, desc.width, desc.height, desc.usage);
+        if first_move_kind(why, (format, width, height, usage)) {
             log::info!(
                 target: "reims_vgpu::graphics", kind:% = code;
-                "the IOSurface block at {block:#x}: a shape made before it could lie in place over \
-                 its pages was not moved there ({why}); it keeps the platform's own image ({code}; \
-                 the rest are counted)"
+                "the IOSurface block at {block:#x}: a shape of pixel format {format}, {width} by \
+                 {height}, of usage {usage:#x} in all its textures, made before it could lie in \
+                 place over its pages, was not moved there ({why}); it keeps the platform's own \
+                 image ({code}; each such kind logged once, the rest counted)"
             );
         }
     }
@@ -8465,6 +8474,22 @@ fn why_code(prefix: &'static str, why: &str) -> (&'static str, bool) {
     (code, true)
 }
 
+/// Whether a move in place refused for `why`, of an image of `kind` (its pixel format, width,
+/// height and usage), is the first of its kind for the process: each kind is logged once, of
+/// the first [`MOVE_KINDS_LOGGED`] kinds (docs/conventions.md).
+fn first_move_kind(why: &'static str, kind: (u64, u64, u64, u64)) -> bool {
+    static KINDS: Mutex<Vec<(&'static str, (u64, u64, u64, u64))>> = Mutex::new(Vec::new());
+    let mut kinds = KINDS.lock();
+    if kinds.len() >= MOVE_KINDS_LOGGED || kinds.contains(&(why, kind)) {
+        return false;
+    }
+    kinds.push((why, kind));
+    true
+}
+
+/// The kinds of refused move in place whose first is logged ([`first_move_kind`]).
+const MOVE_KINDS_LOGGED: usize = 64;
+
 /// Lets go of `gone`, shapes' images of the block at `block` that went, with no lock held, a
 /// refusal logged.
 fn let_go_of_shapes<T: Send + 'static>(block: u64, gone: Vec<T>) {
@@ -9553,7 +9578,7 @@ impl<P: Platform> Caches<P> {
                     image
                 }
                 Err(why) => {
-                    state.refuse_move(block, moving.id, why);
+                    state.refuse_move(block, &moving, &desc, why);
                     continue;
                 }
             };
