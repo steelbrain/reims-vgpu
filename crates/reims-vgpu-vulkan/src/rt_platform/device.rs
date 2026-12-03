@@ -3544,11 +3544,7 @@ mod tests {
             .collect();
         let reserve_counts = || {
             let all = crate::answer::degradation_counts();
-            let count = |code: &&str| {
-                (all.iter())
-                    .find(|(c, _)| c == code)
-                    .map_or(0, |(_, n)| *n)
-            };
+            let count = |code: &&str| (all.iter()).find(|(c, _)| c == code).map_or(0, |(_, n)| *n);
             reservable.iter().map(count).collect::<Vec<u64>>()
         };
         let before = reserve_counts();
