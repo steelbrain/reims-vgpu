@@ -1786,6 +1786,7 @@ void test_render_tile_size()
 	id<MTLParallelRenderCommandEncoder> par = [cb parallelRenderCommandEncoderWithDescriptor:rp];
 	id<MTLRenderCommandEncoder> sub = [par renderCommandEncoder];
 	CHECK(sub.tileWidth == 16 && sub.tileHeight == 32);
+	[sub endEncoding];
 	[par endEncoding];
 	id<MTLRenderCommandEncoder> chosen = [cb renderCommandEncoderWithDescriptor:onePass(target)];
 	CHECK(chosen.tileWidth == 0);
