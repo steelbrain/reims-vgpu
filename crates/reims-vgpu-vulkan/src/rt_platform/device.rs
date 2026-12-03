@@ -3459,9 +3459,10 @@ mod tests {
     /// The rt platform's device on the GPU the test holds: made once and answered at every ask,
     /// its registry ID opening it again; its answers bounded by its GPU, its texture-buffer
     /// alignments and `maxThreadgroupMemoryLength` rt's; its queues, events and fences made; the
-    /// guest's texture indices granted, twice without a refusal; a heap texture's size rt's, and a
-    /// shape rt or Metal refuses a counted raise, never 0 bytes at 0; every creator of an unbuilt
-    /// piece nil and counted.
+    /// guest's texture indices granted, twice without a refusal (the codes a reservation can
+    /// count unchanged, whatever another thread counts meanwhile, as the gauges' look does); a heap
+    /// texture's size rt's, and a shape rt or Metal refuses a counted raise, never 0 bytes at 0;
+    /// every creator of an unbuilt piece nil and counted.
     #[test]
     fn the_device_and_its_answers_on_vulkan() {
         use crate::core::platform::device::GpuDevice as _;
@@ -3536,10 +3537,25 @@ mod tests {
         assert!(matches!(device.new_event(OnFault::Return), Ok(Some(_))));
         assert!(matches!(device.new_fence(), Ok(Some(_))));
         let guests: Vec<u64> = (1..=16320).collect();
-        let before = crate::answer::degradation_counts();
+        // What a reservation can count: rt's refusals, by kind, and its unbuilt pieces'. Another
+        // thread counts its own meanwhile (the gauges' look, `rt_platform::gauge_log`), as here.
+        let reservable: Vec<&str> = (RtRefusal::ALL.iter().map(|kind| kind.code()))
+            .chain([Unbuilt::Icb.code(), Unbuilt::ResourceType.code()])
+            .collect();
+        let reserve_counts = || {
+            let all = crate::answer::degradation_counts();
+            let count = |code: &&str| {
+                (all.iter())
+                    .find(|(c, _)| c == code)
+                    .map_or(0, |(_, n)| *n)
+            };
+            reservable.iter().map(count).collect::<Vec<u64>>()
+        };
+        let before = reserve_counts();
+        crate::answer::count_kind("a-count-of-another-thread");
         assert_eq!(device.reserve_resource_indices(0, &guests), Ok(()));
         assert_eq!(device.reserve_resource_indices(0, &guests[..64]), Ok(()));
-        assert_eq!(crate::answer::degradation_counts(), before);
+        assert_eq!(reserve_counts(), before);
         let sparse = HeapDesc {
             size: 0x4000,
             heap_type: 2,
