@@ -188,14 +188,18 @@ fn refused_graphics_configs() {
             rvg_graphics_device_create(&c, &mut device),
             RVG_ERR_INVALID_ARGUMENT
         );
-        let mut big = [0u8; 96];
+        // A config 8 bytes longer than the library's, aligned as the config is, with a byte set
+        // past the library's size.
+        let ours = size_of::<RvgGraphicsDeviceConfig>();
+        let mut big = [0u64; size_of::<RvgGraphicsDeviceConfig>() / 8 + 1];
+        let bytes = big.as_mut_ptr().cast::<u8>();
         std::ptr::copy_nonoverlapping(
             std::ptr::from_ref(&config(&cb)).cast::<u8>(),
-            big.as_mut_ptr(),
-            size_of::<RvgGraphicsDeviceConfig>(),
+            bytes,
+            ours,
         );
-        big[0] = 96;
-        big[88] = 1;
+        bytes.cast::<u32>().write(u32::try_from(ours + 8).unwrap());
+        bytes.add(ours).write(1);
         assert_eq!(
             rvg_graphics_device_create(big.as_ptr().cast(), &mut device),
             RVG_ERR_UNSUPPORTED
@@ -465,6 +469,9 @@ fn each_headless_display_offers_its_own_of_the_configs_modes() {
     assert_eq!(reads[0], (RVG_ERR_INVALID_ARGUMENT, 1920, 1080));
     assert_eq!(reads[1], (RVG_ERR_INVALID_ARGUMENT, 1360, 768));
     c.struct_size = std::mem::offset_of!(RvgGraphicsDeviceConfig, headless_modes) as u32;
+    assert_eq!(displays_of(&c).1, one);
+    // Past that size the field is not read: not even a pointer no array of sizes can start at.
+    c.headless_modes = std::ptr::without_provenance(1);
     assert_eq!(displays_of(&c).1, one);
 }
 
