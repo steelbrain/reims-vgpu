@@ -1567,7 +1567,7 @@ mod tests {
     /// long that takes, as the buffer's GPU wait would hold the work on a Mac's GPU: past the 2 s
     /// after which it once went on unordered. A reset of the device ends the wait.
     #[test]
-    #[allow(clippy::disallowed_methods)] // test scaffolding: a thread waits, real time paces it
+    #[allow(clippy::disallowed_methods)] // test scaffolding: the wait runs on a thread of its own
     fn work_off_a_buffer_waits_on_the_cpu_until_the_buffers_it_runs_after_finish() {
         use std::time::Duration;
         for reset in [false, true] {
@@ -1579,17 +1579,25 @@ mod tests {
             let (event, _) = r.dec.shared.surface_order.lock().state(A).unwrap();
             let shared = Arc::clone(&r.dec.shared);
             let Rig { p, dec, .. } = r;
+            let clock = p.virtual_clock();
+            let mut waits = clock.timed_waits();
             let waiting = std::thread::spawn(move || {
                 dec.wait_for_order_on_cpu();
                 dec
             });
-            // Five seconds of the platform's clock, a slice at a time.
+            // Five seconds of the platform's clock, a slice at a time, each passing the slice the
+            // wait waits in once it waits in it.
+            let real = Duration::from_secs(10);
             for _ in 0..50 {
-                p.virtual_clock()
-                    .advance(Duration::from_millis(CPU_WAIT_SLICE_MS));
-                std::thread::sleep(Duration::from_millis(1));
+                assert!(
+                    clock.wait_for_timed_waits(waits + 1, real, || waiting.is_finished()),
+                    "the wait did not wait its next slice"
+                );
+                waits = clock.timed_waits();
+                clock.advance(Duration::from_millis(CPU_WAIT_SLICE_MS));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            // It waits on: a slice more.
+            assert!(clock.wait_for_timed_waits(waits + 1, real, || waiting.is_finished()));
             assert!(
                 !waiting.is_finished(),
                 "the wait went on before A's buffer finished"

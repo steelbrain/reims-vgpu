@@ -98,6 +98,9 @@ mod tests {
 
     use super::Walks;
 
+    /// The real time a test gives the wait's thread to reach its wait.
+    const REAL: Duration = Duration::from_secs(10);
+
     /// The settle's wait for the walks begun before it waits for each until it ends, and for none
     /// begun after it; with none under way it answers 0 at once
     #[test]
@@ -110,10 +113,15 @@ mod tests {
         let second = walks.begin(2, 20);
         std::thread::scope(|scope| {
             let waiting = scope.spawn(|| walks.wait_begun_before(&clock, until));
-            std::thread::sleep(Duration::from_millis(20));
+            // It waits, the walks before it counted: a walk begun from here is after it.
+            assert!(
+                clock.wait_for_timed_waits(1, REAL, || waiting.is_finished()),
+                "the wait did not begin"
+            );
             let after = walks.begin(3, 30);
             drop(first);
-            std::thread::sleep(Duration::from_millis(20));
+            // The first's end wakes it, and it waits again, for the second.
+            assert!(clock.wait_for_timed_waits(2, REAL, || waiting.is_finished()));
             assert!(
                 !waiting.is_finished(),
                 "the wait ended with a walk under way"
@@ -135,9 +143,12 @@ mod tests {
         let _second = walks.begin(0x100_0002, 9);
         std::thread::scope(|scope| {
             let waiting = scope.spawn(|| walks.wait_begun_before(&clock, until));
-            std::thread::sleep(Duration::from_millis(20));
+            assert!(
+                clock.wait_for_timed_waits(1, REAL, || waiting.is_finished()),
+                "the wait did not begin"
+            );
             clock.advance(Duration::from_secs(29));
-            std::thread::sleep(Duration::from_millis(20));
+            assert_eq!(clock.timeouts(), 0, "the wait's deadline came before its own");
             assert!(!waiting.is_finished(), "the wait ended before its deadline");
             clock.advance(Duration::from_secs(1));
             assert_eq!(

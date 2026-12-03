@@ -3119,29 +3119,47 @@ mod tests {
             notice: Duration::from_secs(2),
         };
         let clock = Arc::new(VirtualClock::new());
-        // A settle on a thread of its own, the counts it was told with.
+        const REAL: Duration = Duration::from_secs(10);
+        // The settle waits again after what woke it, or it ended: it took that up. Each time it
+        // waits it makes a timed wait on the clock, the only one on it.
+        let took_up = |waits: u64, settle: &std::thread::JoinHandle<_>| {
+            assert!(
+                clock.wait_for_timed_waits(waits + 1, REAL, || settle.is_finished()),
+                "the settle neither waited again nor ended"
+            );
+        };
+        // A settle on a thread of its own, once it waits, the counts it was told with.
         let settling = |through: u64| {
-            let (flights, clock) = (Arc::clone(&flights), Arc::clone(&clock));
-            std::thread::Builder::new()
+            let (flights, clock2) = (Arc::clone(&flights), Arc::clone(&clock));
+            let waits = clock.timed_waits();
+            let settle = std::thread::Builder::new()
                 .spawn(move || {
                     let mut told = Vec::new();
-                    let end = flights.settle(through, bounds, &mut |n| told.push(n), &*clock);
+                    let end = flights.settle(through, bounds, &mut |n| told.push(n), &*clock2);
                     (end, told)
                 })
-                .expect("a thread")
+                .expect("a thread");
+            took_up(waits, &settle);
+            settle
         };
-        let step = |by: u64, number: u64| {
-            std::thread::sleep(Duration::from_millis(50));
+        // `by` seconds on, which the settle takes up where they end its wait, then `number`
+        // settles, which it takes up.
+        let step = |settle: &std::thread::JoinHandle<_>, by: u64, number: u64| {
+            let (waits, timeouts) = (clock.timed_waits(), clock.timeouts());
             clock.advance(Duration::from_secs(by));
-            std::thread::sleep(Duration::from_millis(50));
+            if clock.timeouts() > timeouts {
+                took_up(waits, settle);
+            }
+            let waits = clock.timed_waits();
             flights.settled(number);
+            took_up(waits, settle);
         };
 
         let numbers = [add(), add(), add()];
         let settle = settling(flights.last());
-        step(20, numbers[0]);
-        step(20, numbers[1]);
-        step(10, numbers[2]);
+        step(&settle, 20, numbers[0]);
+        step(&settle, 20, numbers[1]);
+        step(&settle, 10, numbers[2]);
         let (end, told) = settle.join().expect("the settle ends");
         assert_eq!(
             end,
@@ -3155,8 +3173,7 @@ mod tests {
         // None settles for the quiet bound.
         let numbers = [add(), add()];
         let settle = settling(flights.last());
-        step(20, numbers[0]);
-        std::thread::sleep(Duration::from_millis(50));
+        step(&settle, 20, numbers[0]);
         clock.advance(Duration::from_secs(30));
         let (end, told) = settle.join().expect("the settle ends");
         assert_eq!(
@@ -3173,9 +3190,8 @@ mod tests {
         // Each settles within the quiet bound, past the ceiling in all.
         let numbers = [add(), add(), add(), add()];
         let settle = settling(flights.last());
-        step(25, numbers[0]);
-        step(25, numbers[1]);
-        std::thread::sleep(Duration::from_millis(50));
+        step(&settle, 25, numbers[0]);
+        step(&settle, 25, numbers[1]);
         clock.advance(Duration::from_secs(25));
         let (end, _) = settle.join().expect("the settle ends");
         assert_eq!(

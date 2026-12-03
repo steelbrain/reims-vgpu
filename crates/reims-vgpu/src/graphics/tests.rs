@@ -11298,6 +11298,39 @@ fn a_reset_returns_once_the_guest_s_command_buffers_before_it_have_completed() {
     reset_done(&device);
 }
 
+/// Advances the world's clock by `d`; where that passes the deadline of the wait the devices'
+/// settle is in, waits until the settle took it up: it waits again, or `reset` ended.
+fn advance_taken_up<T>(
+    world: &reims_vgpu_vulkan::core::testkit::objects::World,
+    d: Duration,
+    reset: &std::thread::JoinHandle<T>,
+) {
+    use reims_vgpu_vulkan::core::platform::os::Clock as _;
+    let (waits, until) = world.settle_waits();
+    world.clock.advance(d);
+    if until.is_some_and(|until| world.clock.now_mono() >= until) {
+        assert!(
+            eventually(|| world.settle_waits().0 > waits || reset.is_finished()),
+            "the reset's settle did not take up the clock"
+        );
+    }
+}
+
+/// Completes the command buffer `cb`, then waits until the devices' settle took that up: it
+/// waits again, or `reset` ended.
+fn complete_taken_up<T>(
+    world: &reims_vgpu_vulkan::core::testkit::objects::World,
+    cb: ObjId,
+    reset: &std::thread::JoinHandle<T>,
+) {
+    let (waits, _) = world.settle_waits();
+    assert!(world.complete(cb, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller));
+    assert!(
+        eventually(|| world.settle_waits().0 > waits || reset.is_finished()),
+        "the reset's settle did not take up the completion"
+    );
+}
+
 /// A reset whose GPU work from before it has not completed [`RESET_SETTLE_BOUND`] on ends the
 /// process there, at the device's reset: the GPU is one no driver recovered, since the drivers
 /// end hung work well within the bound as a lost device, whose command buffers the platform then
@@ -11325,10 +11358,7 @@ fn a_reset_whose_gpu_work_runs_past_the_bound_ends_the_process() {
         eventually(|| world.settles_asked() == 1),
         "the reset did not wait for the GPU"
     );
-    world
-        .clock
-        .advance(RESET_SETTLE_BOUND - Duration::from_millis(1));
-    std::thread::sleep(Duration::from_millis(100));
+    advance_taken_up(world, RESET_SETTLE_BOUND - Duration::from_millis(1), &reset);
     assert!(!reset.is_finished(), "the reset ended before the bound");
     world.clock.advance(Duration::from_millis(1));
     assert_eq!(
@@ -11379,11 +11409,11 @@ fn a_reset_returns_once_the_videotoolbox_sessions_messages_in_hand_have_ended() 
         .name("host".into())
         .spawn(move || catch_death(|| resetter.reset()))
         .unwrap();
+    // A second read: the first answered a session left, and the reset went on waiting.
     assert!(
-        eventually(|| reads.load(Ordering::SeqCst) > 0),
+        eventually(|| reads.load(Ordering::SeqCst) >= 2 || reset.is_finished()),
         "the reset did not wait for the sessions"
     );
-    std::thread::sleep(Duration::from_millis(100));
     assert!(
         !reset.is_finished(),
         "the reset ended with a session's message in hand"
@@ -11420,7 +11450,13 @@ fn a_reset_whose_videotoolbox_session_outlives_the_bound_ends_the_process() {
     world
         .clock
         .advance(RESET_SETTLE_BOUND - Duration::from_millis(1));
-    std::thread::sleep(Duration::from_millis(100));
+    // Two reads begun since: the second follows the first's answer read against the time left
+    // after the advance, and the reset went on waiting.
+    let read = reads.load(Ordering::SeqCst);
+    assert!(
+        eventually(|| reads.load(Ordering::SeqCst) >= read + 2 || reset.is_finished()),
+        "the reset did not read the sessions again"
+    );
     assert!(!reset.is_finished(), "the reset ended before the bound");
     world.clock.advance(Duration::from_millis(1));
     assert_eq!(
@@ -11492,14 +11528,13 @@ fn a_reset_waits_on_while_its_gpu_work_completes() {
     let said = || device.control.reset_said.lock().clone();
     assert!(said().is_empty(), "the reset said it waits before it did");
     for (i, &cb) in cbs.iter().enumerate() {
-        world.clock.advance(step);
-        std::thread::sleep(Duration::from_millis(100));
+        advance_taken_up(world, step, &reset);
         assert!(
             !reset.is_finished(),
             "the reset ended {} s on, with its GPU work completing",
             step.as_secs() * (i as u64 + 1)
         );
-        assert!(world.complete(cb, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller));
+        complete_taken_up(world, cb, &reset);
     }
     assert_eq!(reset.join().unwrap(), Ok(()));
     let said = said();
@@ -11529,11 +11564,9 @@ fn a_reset_whose_gpu_work_completes_past_the_most_ends_the_process() {
     } = resetting_with_buffers_on_the_gpu(steps + 1);
     let world = platform.world();
     for &cb in &cbs[..steps as usize - 1] {
-        world.clock.advance(step);
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(world.complete(cb, CommandBufferStatus::COMPLETED, None, CompleteOn::Caller));
+        advance_taken_up(world, step, &reset);
+        complete_taken_up(world, cb, &reset);
     }
-    std::thread::sleep(Duration::from_millis(100));
     assert!(
         !reset.is_finished(),
         "the reset ended before the most it waits, with its GPU work completing"

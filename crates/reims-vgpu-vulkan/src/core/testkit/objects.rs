@@ -963,6 +963,10 @@ struct Settles {
     holds: bool,
     /// How many settles were asked for.
     asked: u64,
+    /// How many times a settle waited on the clock, and the deadline of the last such wait
+    /// ([`World::settle_waits`]).
+    waits: u64,
+    until: Option<crate::core::platform::os::MonoTime>,
 }
 
 /// Resource indices in use, per space.
@@ -1832,6 +1836,16 @@ impl World {
         self.settles.lock().asked
     }
 
+    /// How many times the devices' settles have waited on the clock so far, and until when the
+    /// last of them waits or waited ([`World::settle`]). A settle holds the list's lock from its
+    /// count to its park, so a settle that is under way waits in the wait counted: a test reads
+    /// this before it acts, and waits for the count to grow to know the settle took up what it
+    /// did (a completion, or an advance past that deadline) and waits again, or ended.
+    pub fn settle_waits(&self) -> (u64, Option<crate::core::platform::os::MonoTime>) {
+        let settles = self.settles.lock();
+        (settles.waits, settles.until)
+    }
+
     /// The devices' `GpuDevice::settle`: where the world holds settles ([`World::hold_settles`]),
     /// waits on virtual time until every command buffer committed before the call has run its
     /// completed handlers, while they do, each within `bounds.quiet` of the one before or of the
@@ -1900,6 +1914,8 @@ impl World {
                 true => quiet_end.min(ceiling),
                 false => quiet_end.min(ceiling).min(notice),
             };
+            settles.waits += 1;
+            settles.until = Some(until);
             let _ = (self.clock).wait_until(&self.settled, &mut settles, Deadline::Mono(until));
         }
     }
