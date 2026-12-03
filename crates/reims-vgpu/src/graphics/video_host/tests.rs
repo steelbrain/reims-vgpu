@@ -2358,3 +2358,53 @@ fn each_refused_cache_acquire_is_counted_and_logged_once_a_kind() {
         .count();
     assert_eq!(said, 2, "{lines:?}");
 }
+
+/// Each session whose staging ends is counted ([`STAGING_ENDED_CODE`]), and each held stall
+/// ([`STALL_HELD_CODE`]), and the first of each kind of why, or of the picture's error, is logged
+/// at WARN, the rest at debug (docs/conventions.md): two of two kinds twice each make two lines
+/// of each.
+#[test]
+fn each_staging_end_and_held_stall_is_counted_and_logged_once_a_kind() {
+    use reims_vgpu_vulkan::core::logging;
+    use reims_vgpu_vulkan::core::sync::Mutex;
+
+    use crate::platform::counted;
+    let runtime = StdRuntime::shared();
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Warn,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let before = [STAGING_ENDED_CODE, STALL_HELD_CODE].map(counted);
+    let errors: [BackendError; 2] = [
+        "the hardware's write ran past its deadline".into(),
+        "the copies into the pages ran past their deadline".into(),
+    ];
+    for _ in 0..2 {
+        staging_ended("into", "its wait: the device is lost");
+        staging_ended("out of", "its wait returned unfinished");
+    }
+    for error in errors.iter().chain(&errors) {
+        // A stalled write, kept until the device is done with it a moment into the hold.
+        let since = KeptMark::here();
+        let done = Arc::new(AtomicBool::new(false));
+        let kept = Box::new(Stuck(Arc::clone(&done)));
+        Lingering::process(&runtime).keep("a test's stalled write", kept);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                done.store(true, Ordering::SeqCst);
+            });
+            hold_stalled_landing(&*runtime, since, error, "a test's session");
+        });
+    }
+    logging::clear_hook();
+    let after = [STAGING_ENDED_CODE, STALL_HELD_CODE].map(counted);
+    assert_eq!([after[0] - before[0], after[1] - before[1]], [4, 4]);
+    let lines = lines.lock().clone();
+    let said = |what: &str| (lines.iter()).filter(|line| line.contains(what)).count();
+    let ended = said("whose wait failed: the session stages no more");
+    let held = said("ran past its deadline: its failure");
+    assert_eq!((ended, held), (2, 2), "{lines:?}");
+}

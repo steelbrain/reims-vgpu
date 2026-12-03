@@ -1197,13 +1197,7 @@ impl<P: Platform> Stage<P> {
         };
         if let Err(failed) = waited {
             if let Err(why) = self.out_of_use.park(&mut self.buffer, &failed) {
-                reims_vgpu_vulkan::answer::count_kind(STAGING_ENDED_CODE);
-                log::warn!(
-                    kind:% = STAGING_ENDED_CODE;
-                    "hardware video: a second copy {way} a device cache whose wait failed: the \
-                     session stages no more pictures or frames ({STAGING_ENDED_CODE}; the rest \
-                     are counted): {why}"
-                );
+                staging_ended(way, &why);
             }
             return Err(failed.into());
         }
@@ -2117,25 +2111,38 @@ fn cache_acquire_refused(error: &BackendError, why: &str) {
 #[cfg(unix)]
 const IN_CACHES: &str = "a picture's landing in its device caches";
 
+/// Counts a session's staging ended for `why`, a second copy `way` a device cache whose wait
+/// failed ([`STAGING_ENDED_CODE`]): the first of each kind of `why` logged, the rest at debug
+/// (docs/conventions.md).
+fn staging_ended(way: &str, why: &str) {
+    reims_vgpu_vulkan::answer::count_kind(STAGING_ENDED_CODE);
+    log::warn!(
+        kind:% = why;
+        "hardware video: a second copy {way} a device cache whose wait failed: the session stages \
+         no more pictures or frames ({STAGING_ENDED_CODE}; the rest are counted): {why}"
+    );
+}
+
 /// The landing [`hold_stalled_landing`] holds, as its death names it.
 const IN_PAGES: &str = "a picture's landing in its output";
 
 /// A picture's failed landing, `error`, held while work the landing thread kept since `since`,
 /// which may still write the output's pages, is held, its device not done with it
 /// ([`kept_since`]): NVDEC's copies into the output's registered pages, VA-API's video
-/// processing into their import. Counted ([`STALL_HELD_CODE`]) and logged once a boot, it waits
-/// on `clock` up to [`STALL_HOLD`], and the process dies past it ([`hold_while_kept`]), so the
-/// output's clear and the session's signal of its value, which completes the decode's command
-/// buffer and lets a reset's wait for that buffer end, come only once nothing of the host's
-/// writes the output. A landing that failed in device caches waited for its work there
-/// (`Landing::failed_in_caches`), so nothing it kept is held any more, and none is held twice.
+/// processing into their import. Counted ([`STALL_HELD_CODE`]) and logged once a boot for each
+/// kind of `error`, it waits on `clock` up to [`STALL_HOLD`], and the process dies past it
+/// ([`hold_while_kept`]), so the output's clear and the session's signal of its value, which
+/// completes the decode's command buffer and lets a reset's wait for that buffer end, come only
+/// once nothing of the host's writes the output. A landing that failed in device caches waited
+/// for its work there (`Landing::failed_in_caches`), so nothing it kept is held any more, and
+/// none is held twice.
 fn hold_stalled_landing(clock: &dyn Runtime, since: KeptMark, error: &BackendError, name: &str) {
     if !kept_since(since) {
         return;
     }
     reims_vgpu_vulkan::answer::count_kind(STALL_HELD_CODE);
     log::warn!(
-        kind:% = STALL_HELD_CODE;
+        kind:% = error;
         "hardware video: {name}: a picture failed to land ({error}) while the hardware's work, \
          which may still write its output, ran past its deadline: its failure, and the signal \
          its command buffer waits for, wait until the device is done, up to {STALL_HOLD:?}, and \
