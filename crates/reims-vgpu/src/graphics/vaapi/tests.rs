@@ -1,6 +1,7 @@
 use super::*;
 use crate::graphics::video_choice::tested_gpu::Arm;
 use reims_vgpu_video::vaapi::{Fourcc, ImportWrite, SurfaceCapabilities, TargetFormat};
+use reims_vgpu_video_conformance::marks::{Ended, Marks};
 
 /// A VLD config of `profile`, decoding `rt_formats`, up to `max` with surfaces from `min`.
 fn config(
@@ -1212,12 +1213,30 @@ pub(super) fn va_streams() -> Vec<std::path::PathBuf> {
     streams
 }
 
+/// What the conformance suite's scripts say of the streams in `RVG_VA_STREAMS`'s directories,
+/// beside them ([`Marks`]): the streams the decoder refuses, and the range extensions' streams.
+pub(super) fn va_marks() -> Marks {
+    let dirs = std::env::var("RVG_VA_STREAMS").expect("RVG_VA_STREAMS: the streams' directories");
+    Marks::read(dirs.split(':')).expect("the suite's lists")
+}
+
+/// The SPS of the HEVC Annex B stream `file`: its first.
+fn first_hevc_sps(file: &[u8]) -> reims_vgpu_video::codec::hevc::sps::Sps {
+    use reims_vgpu_video::codec::{encode::nal::split_annex_b, hevc::sps::Sps};
+    let sps = split_annex_b(file).into_iter().find(|unit| unit.first().is_some_and(|b| b >> 1 == 33));
+    Sps::parse(sps.expect("an SPS")).expect("its SPS")
+}
+
 /// Decodes each of `streams` on `display`, in decode order, and hands each frame to `each` with
 /// its stream and its access unit's id, until `each` answered `true` (written) for `most` of the
-/// stream's frames or the stream ends. With `four_four_four`, an HEVC decoder decodes the range
-/// extensions' streams too (`HevcDecoder::lands_range_extensions`), 4:4:4 among them. A stream the
-/// decoder refuses is left at its refusal,
-/// which is answered.
+/// stream's frames or the stream ends. Each stream's decode is held to what the suite's lists say
+/// of it ([`va_marks`], [`Marks::judge`]): a stream they name as refused is refused as they say,
+/// after the pictures they say, and answered; any other refusal, and a named stream decoded past
+/// its refusal, fails the test. A leading picture the HEVC decoder skips is no refusal. The range
+/// extensions' streams, which the lists name, are left out, and answered, unless
+/// `four_four_four`: an HEVC decoder then lands them (`HevcDecoder::lands_range_extensions`), and
+/// one is refused, naming its profile, where the arm's own check finds the driver decodes none of
+/// its pictures (`declines_range_extensions`), and must decode where it finds it does.
 pub(super) fn each_picture(
     display: &Display,
     streams: &[std::path::PathBuf],
@@ -1226,9 +1245,19 @@ pub(super) fn each_picture(
     each: &mut dyn FnMut(&std::path::Path, u64, &Frame) -> bool,
 ) -> Vec<String> {
     use reims_vgpu_video::codec::{h264, hevc};
+    use reims_vgpu_video::paravirt::Codec as StreamCodec;
 
-    let mut refused = Vec::new();
+    let marks = va_marks();
+    let mut answered = Vec::new();
     for stream in streams {
+        let name = (stream.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let range_extensions = marks.is_range_extensions(&name);
+        if range_extensions && !four_four_four {
+            answered.push(format!("{name}: left out: a range extensions stream"));
+            continue;
+        }
         let file = std::fs::read(stream).expect("a stream");
         let (units, mut decoder) = if stream.to_string_lossy().ends_with(".265") {
             let mut decoder = HevcDecoder::new_annex_b(display);
@@ -1240,7 +1269,7 @@ pub(super) fn each_picture(
             let decoder = H264Decoder::new_annex_b(display);
             (h264::nal::access_units(&file), Codec::H264(decoder))
         };
-        let mut written = 0;
+        let (mut written, mut decoded, mut stopped, mut refusal) = (0, 0, false, None);
         'units: for (id, unit) in units.iter().enumerate() {
             let id = u64::try_from(id).expect("an id");
             let frames = match &mut decoder {
@@ -1255,21 +1284,74 @@ pub(super) fn each_picture(
                     hevc::Error::SkippedLeadingPicture,
                 )) => continue,
                 Err(error) => {
-                    refused.push(format!("{}: {error}", stream.display()));
+                    refusal = Some(error.to_string());
                     break;
                 }
             };
+            decoded += frames.len();
             for frame in &frames {
                 if each(stream, id, frame) {
                     written += 1;
                     if written == most {
+                        stopped = true;
                         break 'units;
                     }
                 }
             }
         }
+        if range_extensions {
+            // The arm's own check of the stream's profile, render targets, surfaces and size.
+            let sps = first_hevc_sps(&file);
+            let configs = display.capabilities().expect("the driver's answers").configs;
+            let declined = declines_range_extensions(
+                &configs,
+                &Stream {
+                    codec: StreamCodec::Hevc,
+                    profile: sps.profile_tier_level.general_profile_idc,
+                    chroma_format_idc: sps.chroma_format_idc,
+                    luma_bits: sps.bit_depth_luma_minus8 + 8,
+                    chroma_bits: sps.bit_depth_chroma_minus8 + 8,
+                    width: sps.pic_width_in_luma_samples,
+                    height: sps.pic_height_in_luma_samples,
+                    range_extensions: true,
+                },
+            );
+            let bits = sps.bit_depth_luma_minus8 + 8;
+            let profiles = range_extensions_decoders(sps.chroma_format_idc, bits);
+            let names_its_profile = |error: &str| {
+                (profiles.iter()).any(|(profile, _, _)| {
+                    let name = profile.name().unwrap_or("HEVC");
+                    error.contains(&format!("the driver cannot: {name}: "))
+                })
+            };
+            match (&declined, &refusal) {
+                (Some(why), Some(error)) if decoded == 0 && names_its_profile(error) => {
+                    answered.push(format!("{name}: refused: {error} (the arm: {why})"));
+                }
+                (None, None) => {}
+                (Some(why), _) => panic!(
+                    "{name}: {decoded} pictures, refused: {refusal:?}, where the arm's check \
+                     finds the driver decodes none of its pictures: {why}"
+                ),
+                (None, Some(error)) => panic!(
+                    "{name}: refused after {decoded} pictures, where the arm's check finds the \
+                     driver decodes its pictures: {error}"
+                ),
+            }
+            continue;
+        }
+        let ended = match (&refusal, stopped) {
+            (Some(error), _) => Ended::Refused(error),
+            (None, true) => Ended::Stopped,
+            (None, false) => Ended::Whole,
+        };
+        match marks.judge(&name, decoded, ended) {
+            Ok(Some(line)) => answered.push(line),
+            Ok(None) => {}
+            Err(why) => panic!("{why}"),
+        }
     }
-    refused
+    answered
 }
 
 /// What the GPU's copies leave as it was: every byte past the planes' rows (`gpu_copy`'s tests

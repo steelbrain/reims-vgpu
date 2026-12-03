@@ -108,9 +108,11 @@ and `examples/hevc-framemd5` from its MP4 and its Annex B form, against ffmpeg's
 decode, MD5 by MD5, and the streams the decoder must refuse refused ([vaapi.md](vaapi.md),
 "Testing"). Beside the streams, each script writes `refused.txt`, the streams the decoder refuses
 on every host, a line each with the pictures it decodes before its refusal and what the refusal
-says, and hevc-check.sh `range-extensions.txt`, the range extensions' streams; the tests that
-decode the streams elsewhere, `vaapi::va::d3d11`'s on the Windows host, read them from a copy of
-the streams. The `nvidia` module has no such suite: its decoder is tested by its unit tests and its
+says, and hevc-check.sh `range-extensions.txt`, the range extensions' streams. The tests that
+decode the streams elsewhere, `vaapi::va::d3d11`'s on the Windows host and reims-vgpu's VA-API
+arm's, read them beside the streams (the conformance crate's `marks`) and hold each stream's
+decode to them: a stream they name as refused must be refused as they say, and any other
+refusal fails the test. The `nvidia` module has no such suite: its decoder is tested by its unit tests and its
 ignored hardware tests ([nvidia.md](nvidia.md)).
 
 `crates/reims-vgpu-video/tools/vt-check.sh [--make] [stream name]...`, on a Mac: the streams of
