@@ -38,11 +38,12 @@ use reims_vgpu_graphics::icb::{
 };
 use reims_vgpu_graphics::ops::{
     RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_COMMIT_ORDER, RGFX_OP_ENCODER_BEGIN_BLIT,
-    RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_END,
-    RGFX_OP_GUEST_TIMES, RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER,
-    RGFX_OP_SURFACE_USE, RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT, RGFX_PASS_FLAG_RT_SIZE,
-    RGFX_PASS_FLAG_VISIBILITY_RESULT, RgfxCommandBuffer, RgfxOpHeader,
-    RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassVisibility, RgfxUploadWritten,
+    RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_BEGIN_RENDER, RGFX_OP_ENCODER_BEGIN_VIDEO,
+    RGFX_OP_ENCODER_END, RGFX_OP_GUEST_TIMES, RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED,
+    RGFX_OP_SURFACE_ORDER, RGFX_OP_SURFACE_USE, RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT,
+    RGFX_PASS_FLAG_RT_SIZE, RGFX_PASS_FLAG_VISIBILITY_RESULT, RgfxCommandBuffer, RgfxOpHeader,
+    RgfxOpVideoPass, RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassVisibility,
+    RgfxUploadWritten,
 };
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::wire::{
@@ -141,9 +142,9 @@ const REGION_SIZE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + BLOCK_SIZE + RGFX_CUR
 /// The objects `setup` makes: queue 1, buffers 2 and 3, textures 4 and 5 (resource ids 4 and 5),
 /// event 6, shared event 7, fence 8, library 9 (bytes the fake platform takes as a library, whose
 /// every function name it finds), placement heap 10 ([`HEAP_SIZE`] bytes, Private), 11 to 24,
-/// which the seeded messages name ([`seeded`]), and 25 to 27, which the seeded ops bind
+/// which the seeded messages name ([`seeded`]), and 25 to 34, which the seeded ops bind
 /// ([`seeded_op`]). A fuzzed create takes the ids after them.
-const OBJECTS: u64 = 27;
+const OBJECTS: u64 = 34;
 
 /// The bytes of buffers 2 and 3, the side of textures 4 and 5 (BGRA8), and fence 8, which `setup`
 /// makes and the seeded ops name ([`seeded_op`]).
@@ -197,6 +198,20 @@ const MANAGED_BUFFER_SIZE: u64 = 0x4000;
 const SAMPLER: u64 = 25;
 const RENDER_PIPELINE: u64 = 26;
 const DEPTH_STENCIL: u64 = 27;
+/// A buffer of [`BUFFER_LEN`] bytes, and a texture over each plane of an IOSurface of 64 by 64
+/// pixels laid out in it, 4:2:0, 8 bits (`R8Unorm` luma at its start and `RG8Unorm` chroma after
+/// it, 64 bytes a row), which the seeded video ops decode into and encode from; and a video
+/// session of each codec in each direction the ops name ([`VIDEO_SESSIONS`]).
+const VIDEO_PLANES: u64 = 28;
+const LUMA: u64 = 29;
+const CHROMA: u64 = 30;
+/// The sessions `setup` makes, by object: of H.264 and of HEVC, decoding, then encoding.
+const VIDEO_SESSIONS: [(u64, u32, u32); 4] = [
+    (31, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_DECODE),
+    (32, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE),
+    (33, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_ENCODE),
+    (34, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE),
+];
 /// The name `setup` gives shared event 7 device-wide, which a `SHARED_EVENT_IMPORT` of it finds.
 const SHARED_NAME: u64 = 0x5247_4e00;
 
@@ -640,6 +655,56 @@ fn setup_over(
         dec.decode(&device, depth_stencil.as_bytes()).unwrap(),
         Ok(())
     );
+    let buffer = RgfxBufferCreate {
+        header: header(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>()),
+        obj_id: VIDEO_PLANES,
+        length: BUFFER_LEN,
+        ..RgfxBufferCreate::default()
+    };
+    assert_eq!(dec.decode(&device, buffer.as_bytes()).unwrap(), Ok(()));
+    // R8Unorm and RG8Unorm, 64 bytes a row each.
+    let planes = [(LUMA, 0, 10, 64, 0), (CHROMA, 1, 30, 32, 64 * 64)];
+    for (obj_id, plane, pixel_format, side, offset) in planes {
+        let texture = RgfxTextureFromIOSurface {
+            header: header(
+                RGFX_CMD_TEXTURE_FROM_IOSURFACE,
+                size_of::<RgfxTextureFromIOSurface>(),
+            ),
+            obj_id,
+            resource_id: obj_id,
+            buffer_obj_id: VIDEO_PLANES,
+            offset,
+            bytes_per_row: 64,
+            iosurface_id: 0x99,
+            plane,
+            desc: RgfxTextureDescriptor {
+                pixel_format,
+                texture_type: 2, // 2D
+                width: side,
+                height: side,
+                depth: 1,
+                mipmap_level_count: 1,
+                array_length: 1,
+                sample_count: 1,
+                usage: 3, // ShaderRead | ShaderWrite
+                ..RgfxTextureDescriptor::default()
+            },
+            writers_offset: RGFX_SURFACE_NO_WRITERS,
+        };
+        assert_eq!(dec.decode(&device, texture.as_bytes()).unwrap(), Ok(()));
+    }
+    for (obj_id, codec, direction) in VIDEO_SESSIONS {
+        let session = RgfxVideoSessionCreate {
+            header: header(
+                RGFX_CMD_VIDEO_SESSION_CREATE,
+                size_of::<RgfxVideoSessionCreate>(),
+            ),
+            obj_id,
+            codec,
+            direction,
+        };
+        assert_eq!(dec.decode(&device, session.as_bytes()).unwrap(), Ok(()));
+    }
     // Shared event 7, named device-wide, the values others give it going to queue 1's ring.
     let name = RgfxSharedEventName {
         header: header(RGFX_CMD_SHARED_EVENT_NAME, size_of::<RgfxSharedEventName>()),
@@ -1906,8 +1971,8 @@ fn render_pass() -> Vec<u8> {
     body
 }
 
-/// The op groups the seeded streams open ([`seeded_stream`]): render, compute and blit.
-const SEEDED_GROUPS: [u16; 3] = [1, 2, 3];
+/// The op groups the seeded streams open ([`seeded_stream`]): render, compute, blit and video.
+const SEEDED_GROUPS: [u16; 4] = [1, 2, 3, 4];
 
 /// The ops of `group` the wire names, which [`seeded_op`] makes well-formed where the group is
 /// one of [`SEEDED_GROUPS`]: all but `RENDER_RESET_STATE`, which every host faults, since none
@@ -1927,6 +1992,7 @@ fn seeded_op(rng: &mut Rng, tag: u16) -> Vec<u8> {
         1 => seeded_render(rng, tag),
         2 => seeded_compute(rng, tag),
         3 => seeded_blit(rng, tag),
+        4 => seeded_video(rng, tag),
         _ => unreachable!("{tag:#06x} is no op of SEEDED_GROUPS"),
     }
 }
@@ -2533,6 +2599,75 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
     }
 }
 
+/// The body of a well-formed video op `tag` over `setup`'s objects ([`seeded_op`]), on a session
+/// of its codec and direction ([`seeded_stream`]): a decode of an access unit in buffer 2 or 3,
+/// with an SPS and a PPS or none, into the IOSurface's planes; an encode of the planes into
+/// buffer 2 or 3, its result into the other, a keyframe or not, with settings or none.
+fn seeded_video(rng: &mut Rng, tag: u16) -> Vec<u8> {
+    use reims_vgpu_graphics::ops::video::*;
+    let buffer = |rng: &mut Rng| -> u64 { if rng.one_in(2) { 2 } else { 3 } };
+    match tag {
+        // The two codecs' bodies are alike; the parameter sets are an SPS and a PPS NAL unit's
+        // headers in Annex-B form, H.264's or HEVC's.
+        RGFX_OP_VIDEO_DECODE_H264 | RGFX_OP_VIDEO_DECODE_H265 => {
+            let sets: &[u8] = match (rng.one_in(2), tag) {
+                (true, _) => &[],
+                (false, RGFX_OP_VIDEO_DECODE_H264) => &[0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68],
+                (false, _) => &[0, 0, 0, 1, 0x42, 0x01, 0, 0, 0, 1, 0x44, 0x01],
+            };
+            let bitstream_size = 1 + rng.below(0x1000);
+            let mut body = RgfxVideoOpDecodeH264 {
+                bitstream_buffer_obj_id: buffer(rng),
+                bitstream_offset: rng.below(BUFFER_LEN - bitstream_size + 1),
+                bitstream_size,
+                luma_texture_obj_id: LUMA,
+                chroma_texture_obj_id: CHROMA,
+                parameter_sets_size: sets.len() as u32,
+                output_rows: 64,
+            }
+            .as_bytes()
+            .to_vec();
+            body.extend_from_slice(sets);
+            body
+        }
+        RGFX_OP_VIDEO_ENCODE_H264 | RGFX_OP_VIDEO_ENCODE_H265 => {
+            let bitstream_capacity = 1 + rng.below(0x4000);
+            let bitstream_buffer_obj_id = buffer(rng);
+            let result = size_of::<RgfxVideoEncodeResult>() as u64;
+            let settings = rng.one_in(2).then(|| RgfxVideoEncodeSettings {
+                width: 64,
+                height: 64,
+                frame_rate_num: 30,
+                frame_rate_den: 1,
+                ..RgfxVideoEncodeSettings::default()
+            });
+            let mut body = RgfxVideoOpEncode {
+                source_luma_texture_obj_id: LUMA,
+                source_chroma_texture_obj_id: CHROMA,
+                bitstream_buffer_obj_id,
+                bitstream_offset: rng.below(BUFFER_LEN - bitstream_capacity + 1),
+                bitstream_capacity,
+                result_buffer_obj_id: 5 - bitstream_buffer_obj_id,
+                result_offset: 8 * rng.below((BUFFER_LEN - result) / 8 + 1),
+                frame_index: rng.below(64),
+                flags: if rng.one_in(4) {
+                    RGFX_VIDEO_ENCODE_FORCE_KEYFRAME
+                } else {
+                    0
+                },
+                settings_size: settings.map_or(0, |s| size_of_val(&s) as u32),
+            }
+            .as_bytes()
+            .to_vec();
+            if let Some(settings) = settings {
+                body.extend_from_slice(settings.as_bytes());
+            }
+            body
+        }
+        _ => unreachable!("{tag:#06x} is no video op"),
+    }
+}
+
 /// The body of a well-formed compute op `tag` over `setup`'s objects ([`seeded_op`]): the compute
 /// pipeline set; buffers 2 and 3, or nil, bound at offsets in them, with strides, and offsets
 /// moved; textures 4 and 5 and the `Managed` one bound, the sampler, with LOD clamps, and the
@@ -3069,9 +3204,14 @@ fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
         v.extend_from_slice(&body);
         v
     };
-    // A group as often as it has ops, so each op is seeded as often as any other.
-    let tags: Vec<u16> = SEEDED_GROUPS.into_iter().flat_map(seeded_tags).collect();
-    let group = tags[rng.below(tags.len() as u64) as usize] >> 12;
+    // A group as often as it has ops, so each op is seeded in about as many streams as any
+    // other; a video op five times as often, as its stream holds it alone, where another
+    // group's holds four and a half of its ops on average.
+    let tags: Vec<u16> = (SEEDED_GROUPS.into_iter().flat_map(seeded_tags))
+        .flat_map(|tag| std::iter::repeat_n(tag, if tag >> 12 == 4 { 5 } else { 1 }))
+        .collect();
+    let drawn = tags[rng.below(tags.len() as u64) as usize];
+    let group = drawn >> 12;
     let (begin, body, first) = match group {
         1 => {
             let mut pass = render_pass();
@@ -3091,7 +3231,12 @@ fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
             (RGFX_OP_ENCODER_BEGIN_COMPUTE, Vec::new(), first)
         }
         3 => (RGFX_OP_ENCODER_BEGIN_BLIT, Vec::new(), None),
-        _ => unreachable!("group {group} is none of SEEDED_GROUPS"),
+        // The session of the drawn op's codec and direction, in the order of the op tags'.
+        _ => {
+            let session_obj_id = VIDEO_SESSIONS[usize::from(drawn & 3)].0;
+            let pass = RgfxOpVideoPass { session_obj_id };
+            (RGFX_OP_ENCODER_BEGIN_VIDEO, pass.as_bytes().to_vec(), None)
+        }
     };
     let mut ops = Vec::new();
     if rng.one_in(2) {
@@ -3101,7 +3246,12 @@ fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
     if let Some(tag) = first {
         ops.extend(exact(tag, seeded_op(rng, tag)));
     }
-    let tags = seeded_tags(group);
+    // A video encoder's ops are all of its session's codec and direction: the drawn op's.
+    let tags = if group == 4 {
+        vec![drawn]
+    } else {
+        seeded_tags(group)
+    };
     for _ in 0..1 + rng.below(8) {
         let tag = tags[rng.below(tags.len() as u64) as usize];
         let body = seeded_op(rng, tag);
