@@ -195,6 +195,32 @@ fn an_unreadable_vt_message_is_answered_malformed() {
     assert!(handed.lock().is_empty() && taken_handed.lock().is_empty());
 }
 
+/// An unreadable `VT_MESSAGE` whose struct reads gives back the lends it names, as a `rels` before
+/// its `VT_STATUS`: the guest's kext holds each lend of a message it posted until a `rels` names
+/// it, and the host never sees this one. One that names none gets no `rels`, and neither does a
+/// guest that did not take `VT_MESSAGES`, which sends none
+#[test]
+fn an_unreadable_vt_message_gives_back_the_lends_it_names() {
+    let (mut rig, handed) = vt_rig();
+    take_and_start(&rig, RGFX_FEATURE_VT_MESSAGES);
+    let seqno = rig.send(vt_message(0x4001, &[(0x4000, 0x4000)], &[7, 9]));
+    let mut release = 24u32.to_be_bytes().to_vec();
+    release.extend_from_slice(b"rels");
+    release.extend_from_slice(&7u64.to_be_bytes());
+    release.extend_from_slice(&9u64.to_be_bytes());
+    assert_eq!(vt_event(&mut rig), release);
+    assert_eq!(status(&mut rig), (seqno, RGFX_VT_STATUS_MALFORMED));
+    let seqno = rig.send(vt_message(0x4001, &[(0x4000, 0x4000)], &[]));
+    assert_eq!(status(&mut rig), (seqno, RGFX_VT_STATUS_MALFORMED));
+
+    let (mut untaken, untaken_handed) = vt_rig();
+    untaken.start();
+    let seqno = untaken.send(vt_message(64, &[(0x4000, 0x4000)], &[7]));
+    assert_eq!(status(&mut untaken), (seqno, RGFX_VT_STATUS_MALFORMED));
+    assert!(untaken.quiet_for(20));
+    assert!(handed.lock().is_empty() && untaken_handed.lock().is_empty());
+}
+
 /// A host message is dropped for a guest that did not take `VT_MESSAGES` and once the device is
 /// reset, and a link made before the reset says it is stale.
 #[test]

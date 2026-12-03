@@ -193,7 +193,9 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
         }
         RGFX_CMD_VT_MESSAGE => {
             // A guest that took no VT_MESSAGES sends none; one it sends anyway is answered as
-            // one the device could not read, as is one whose runs or length do not hold.
+            // one the device could not read, as is one whose runs or length do not hold. The
+            // lends such a message names go back first, where the guest took VT_MESSAGES: the
+            // kext holds each lend of a message it posted until a `rels` names it.
             let read = shared
                 .driver_took(RGFX_FEATURE_VT_MESSAGES)
                 .then(|| crate::device::vt_read(message))
@@ -207,7 +209,12 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
                     );
                     None
                 }
-                None => Some(crate::device::vt_status(seqno, RGFX_VT_STATUS_MALFORMED)),
+                None => {
+                    if let Some(release) = crate::device::vt_unread_release(message) {
+                        shared.vt_link(epoch).send(&release);
+                    }
+                    Some(crate::device::vt_status(seqno, RGFX_VT_STATUS_MALFORMED))
+                }
             }
         }
         RGFX_CMD_SURFACE_DOWNLOAD => match read::<RgfxSurfaceDownload>(message) {

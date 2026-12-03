@@ -110,6 +110,32 @@ impl VtLink {
     }
 }
 
+/// The `rels` box that gives back the lends a `VT_MESSAGE` the device could not read names
+/// ([`read_message`]), where its struct reads and names any: its big-endian size, `rels`, then
+/// each nonzero lend of its first `surface_count` (at most [`RGFX_VT_MESSAGE_SURFACES`]),
+/// big-endian. The guest's kext holds each lend of a message it posted until a `rels` names it,
+/// so a message the host never sees would hold them to the kext's stop. `None` where the struct
+/// does not read or names no lend.
+pub(crate) fn unread_lends_release(message: &Message) -> Option<Vec<u8>> {
+    let (command, _) = RgfxVtMessage::read_from_prefix(&message.bytes).ok()?;
+    let lends: Vec<u64> = (command.surfaces.iter())
+        .take(command.surface_count as usize)
+        .copied()
+        .filter(|&lend| lend != 0)
+        .collect();
+    if lends.is_empty() {
+        return None;
+    }
+    let size = u32::try_from(8 + 8 * lends.len()).ok()?;
+    let mut release = Vec::with_capacity(size as usize);
+    release.extend_from_slice(&size.to_be_bytes());
+    release.extend_from_slice(b"rels");
+    for lend in lends {
+        release.extend_from_slice(&lend.to_be_bytes());
+    }
+    Some(release)
+}
+
 /// A `VT_MESSAGE`'s answer: `VT_STATUS` with `status`.
 pub(crate) fn vt_status(seqno: u64, status: i32) -> Vec<u8> {
     RgfxVtStatus {

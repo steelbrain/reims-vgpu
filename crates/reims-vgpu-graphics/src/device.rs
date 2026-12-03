@@ -266,7 +266,9 @@ mod lanes;
 mod vt;
 
 pub use vt::{VtAnswer, VtLink, VtMessage, VtSurface};
-pub(crate) use vt::{read_message as vt_read, vt_status};
+pub(crate) use vt::{
+    read_message as vt_read, unread_lends_release as vt_unread_release, vt_status,
+};
 
 /// How many of ring 0's messages a doorbell's take reads ([`Backlog::read`]) before it leaves the
 /// buffer to its queue's thread.

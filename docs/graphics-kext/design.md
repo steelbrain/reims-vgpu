@@ -2938,7 +2938,10 @@ only where no negotiation can carry it.
   `RgfxVtHostMessage`, its bytes inline, `seqno` 0), sent only to a guest that
   took the bit (item 17 of "Decided", above). The device refuses a
   `VT_MESSAGE` of a guest that did not take it as one it could not read
-  (`RGFX_VT_STATUS_MALFORMED`). The arm64e kext takes it, and publishes the
+  (`RGFX_VT_STATUS_MALFORMED`). For one it cannot read from a guest that
+  took it, it first sends a `rels` of the nonzero lends the message's
+  struct names, so the kext, which holds each lend of a message it posted
+  until a `rels` names it, gets them back. The arm64e kext takes it, and publishes the
   service only where the caps list a decoder; the x86-64 kext and the firmware
   drivers do not. The host offers it where its video arm lands VideoToolbox's
   decodes in the guest's surfaces (item 17).
