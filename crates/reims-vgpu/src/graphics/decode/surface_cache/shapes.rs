@@ -197,7 +197,7 @@
 //! keeping blocks ahead of their takes is rt's to shorten.
 //!
 //! **In place.** Where the platform makes a shape's image in place over its surface's pages
-//! (`ApiPlatform::SHAPES_IN_PLACE`), a new shape asks for one first
+//! (`ApiPlatform::shapes_in_place`), a new shape asks for one first
 //! (`ApiPlatform::shape_image_in_place`, `super::Caches::shape`): a texture over a buffer over the
 //! host's import of the block's pages, at the shape's place and pitch, whose texels are the pages'
 //! bytes, read and written there by every use with no copy. The block's import is made at its first

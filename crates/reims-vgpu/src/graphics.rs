@@ -1083,10 +1083,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     ),
                     P::PLACED_SHAPE_IMAGES,
                 );
-                // A platform that makes a shape's image in place over its surface's pages has each
-                // new shape ask for one first (`ApiPlatform::shape_image_in_place`,
+                // A platform whose device makes a shape's image in place over its surface's pages
+                // has each new shape ask for one first (`ApiPlatform::shapes_in_place`,
                 // `decode::surface_cache::shapes`, "In place").
-                if P::SHAPES_IN_PLACE {
+                if in_place.shapes_in_place(&gpu_device) {
                     let platform = in_place;
                     decoder.set_surface_in_place(Arc::new(
                         move |device: &P::Device,

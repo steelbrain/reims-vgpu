@@ -89,12 +89,6 @@ pub trait ApiPlatform: Platform {
     /// events. A pages block, an app's own no-copy memory, still takes its view. True by default.
     const SURFACE_VIEWS: bool = true;
 
-    /// Whether a shape's image may lie in place over its surface's pages
-    /// ([`ApiPlatform::shape_image_in_place`]): a graphics device on the platform asks for one at
-    /// each new shape of a surface whose pages it can import (`graphics::decode::surface_cache`'s
-    /// `shapes`, "In place"). False by default.
-    const SHAPES_IN_PLACE: bool = false;
-
     /// The process's platform, made on first use.
     fn process() -> Arc<Self>;
 
@@ -139,8 +133,19 @@ pub trait ApiPlatform: Platform {
         None
     }
 
+    /// Whether a shape's image may lie in place over its surface's pages on `device`
+    /// ([`ApiPlatform::shape_image_in_place`]): where true, a graphics device on `device` asks for
+    /// one at each new shape of a surface whose pages it can import
+    /// (`graphics::decode::surface_cache`'s `shapes`, "In place"). False where the device makes
+    /// no image in place over the host's memory at all, so that no shape imports its surface's
+    /// pages only to be refused. False by default.
+    fn shapes_in_place(&self, device: &Self::Device) -> bool {
+        let _ = device;
+        false
+    }
+
     /// A shape's image of `desc` on `device` in place over its surface's pages
-    /// ([`ApiPlatform::SHAPES_IN_PLACE`]): a texture over `over`, a buffer over the host's import
+    /// ([`ApiPlatform::shapes_in_place`]): a texture over `over`, a buffer over the host's import
     /// of the pages, whose texels are the pages' bytes from `offset`, rows `bytes_per_row` apart,
     /// read and written there by every use with no copy, the bytes the guest's CPU wrote there
     /// before the make and after its return kept. Refused where the platform would make it any
