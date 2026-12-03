@@ -23,8 +23,9 @@ use reims_vgpu_graphics::wire::{
 };
 
 use super::{
-    CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GuestDecoder as _, GuestOutput, Imports, PlaneCopy,
-    VtGuestDecoder, caps_of, declines, decode_error, decoder_list, make_error, plane_copies,
+    CPU_COPIED, GPU_COPIED, GPU_COPIED_KIB, GuestDecoder as _, GuestOutput, IMPORTS_KEPT,
+    IMPORTS_MADE, IMPORTS_REUSED, Imports, PlaneCopy, VtGuestDecoder, caps_of, declines,
+    decode_error, decoder_list, make_error, plane_copies,
 };
 
 fn offer(codec: Codec, profile_idc: u8, chroma_format_idc: u8, bit_depth: u8) -> Offer {
@@ -240,6 +241,44 @@ fn a_make_and_a_decode_take_videotoolboxs_statuses_each_its_own_way() {
             "a decode's {status}"
         );
     }
+}
+
+/// The imports of IOSurfaces' memory are kept by each surface's ID and base address, the newest
+/// last and the oldest let go past [`IMPORTS_KEPT`], and each asked for is counted, as made or
+/// reused; a make that fails keeps and counts nothing.
+#[test]
+fn an_import_is_kept_by_its_surface_and_counted_as_made_or_reused() {
+    let p = FakePlatform::new();
+    let buffer = || {
+        (p.device().new_buffer_of_length(OnFault::Return, 64, 0))
+            .expect("no raise")
+            .expect("a buffer")
+    };
+    let count = |code| {
+        (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
+            .find(|&(c, _)| c == code)
+            .map_or(0, |(_, n)| n)
+    };
+    let counts = || (count(IMPORTS_MADE), count(IMPORTS_REUSED));
+    let key = |id: u32| (id, 0x4000 * id as usize);
+    let kept = u32::try_from(IMPORTS_KEPT).expect("a count");
+    let k = u64::from(kept);
+    let mut imports = Imports::<FakePlatform>::default();
+    for id in 0..kept {
+        (imports.kept_or_made(key(id), || Ok(buffer()))).expect("an import made");
+    }
+    for id in 0..kept {
+        (imports.kept_or_made(key(id), || panic!("surface {id} kept"))).expect("an import kept");
+    }
+    assert_eq!(counts(), (k, k), "each made once, then reused");
+    (imports.kept_or_made(key(kept), || Ok(buffer()))).expect("one past those kept");
+    (imports.kept_or_made(key(0), || Ok(buffer()))).expect("the oldest, let go, made again");
+    (imports.kept_or_made((1, 0x1000), || Ok(buffer()))).expect("another base address");
+    assert_eq!(counts(), (k + 3, k));
+    let refused = imports.kept_or_made(key(20), || Err("refused".to_owned()));
+    assert!(refused.is_err());
+    assert_eq!(counts(), (k + 3, k), "a make that fails is not counted");
+    assert_eq!(imports.0.len(), IMPORTS_KEPT, "no more than those kept");
 }
 
 /// What a picture's copy must leave as it was: the bytes outside its planes' rows.
@@ -552,6 +591,13 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
             "their KiB"
         );
         assert_eq!(count(CPU_COPIED), pictures, "the CPU's copies");
+        let (made, reused) = (count(IMPORTS_MADE), count(IMPORTS_REUSED));
+        eprintln!("{pictures} pictures a surface: IOSurface imports {made} made, {reused} reused");
+        assert_eq!(
+            made + reused,
+            2 * pictures,
+            "an import asked for each GPU's copy"
+        );
     });
 }
 
