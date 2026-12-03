@@ -66,6 +66,7 @@ use crate::core::platform::values::TextureDesc;
 
 use super::descriptor::rt_texture_descriptor;
 use super::device::RtDevice;
+use super::unbuilt::classed;
 use super::{RtObj, RtPlatform, texture};
 
 /// The log target of the surfaces' lines.
@@ -143,6 +144,13 @@ fn refused(planes: &[D3d11PlaneDesc<'_>], why: &dyn std::fmt::Display) {
     );
 }
 
+/// Counts rt's refusal `error` of a surface of `planes` as [`refused`] does, the error said with
+/// its class first, which is then its line's kind ([`classed`]): two errors of one class that
+/// differ by a value are one kind.
+fn refused_by_rt(planes: &[D3d11PlaneDesc<'_>], error: &rt::Error) {
+    refused(planes, &classed(error));
+}
+
 /// The surface over the Direct3D 11 textures `planes` name, on `device` (the module doc).
 /// `None` where rt makes none, counted, or where a plane's texture is not one rt takes.
 pub(super) fn imported_surface(
@@ -166,7 +174,7 @@ pub(super) fn imported_surface(
     let surface = match device.rt().import_d3d11_surface(&specs) {
         Ok(surface) => surface,
         Err(error) => {
-            refused(planes, &error);
+            refused_by_rt(planes, &error);
             return None;
         }
     };
@@ -220,6 +228,36 @@ mod tests {
             .filter(|line| line.contains("metal2vulkan-runtime makes none ("))
             .count();
         assert_eq!(said, 2, "{lines:?}");
+    }
+
+    /// rt's refusals of one class that differ by a value, a pixel format, are one kind: the
+    /// first logged at WARN, the next at debug, both counted
+    #[test]
+    fn rt_s_refusals_of_one_class_are_one_kind() {
+        use crate::core::logging;
+        use crate::core::sync::Mutex;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let before = counted(D3D11_SURFACE_REFUSED_CODE);
+        let format = |pixel_format| rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format });
+        refused_by_rt(&[], &format(rt::PixelFormat::BGRA8Unorm));
+        refused_by_rt(&[], &format(rt::PixelFormat::Depth32Float));
+        logging::clear_hook();
+        assert_eq!(counted(D3D11_SURFACE_REFUSED_CODE) - before, 2);
+        let lines = lines.lock().clone();
+        let said: Vec<_> = (lines.iter())
+            .filter(|line| line.contains("metal2vulkan-runtime makes none ("))
+            .collect();
+        assert_eq!(said.len(), 1, "{lines:?}");
+        assert!(
+            said[0].contains("(TextureFormat; no texture of BGRA8Unorm "),
+            "{said:?}"
+        );
     }
 
     /// A surface rt refuses is counted, for the host's video to land its pictures another way
