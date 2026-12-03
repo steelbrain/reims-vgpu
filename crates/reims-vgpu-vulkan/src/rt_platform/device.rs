@@ -713,8 +713,8 @@ static GAUGES_HIGHEST: crate::core::sync::Mutex<[u64; HIGHEST_GAUGES]> =
     crate::core::sync::Mutex::new([0; HIGHEST_GAUGES]);
 
 /// The over-copy metrics the counts line and the trace's `rtcounts` carry ([`over_copy_counts`]):
-/// the over-copies and their bytes, those over an imported block, and the 12 causes' pairs.
-pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 12;
+/// the over-copies and their bytes, those over an imported block, and the 13 causes' pairs.
+pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 13;
 
 /// The metrics the counts line carries ([`folded_counts`]): the over-copy metrics, then the
 /// command buffers held for room, the cache writes dropped, the cache bytes written, the
@@ -1084,6 +1084,7 @@ pub(super) fn over_copy_counts(m: &rt::Metrics) -> [(&'static str, u64); OVER_CO
     }
     by_cause!(
         "host-memory" over_copies_host_memory over_copy_bytes_host_memory,
+        "host-memory-restore" over_copies_host_memory_restore over_copy_bytes_host_memory_restore,
         "dma-buf" over_copies_dma_buf over_copy_bytes_dma_buf,
         "dma-bufs" over_copies_dma_bufs over_copy_bytes_dma_bufs,
         "dedicated" over_copies_dedicated over_copy_bytes_dedicated,

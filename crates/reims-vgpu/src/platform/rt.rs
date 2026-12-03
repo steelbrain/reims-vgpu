@@ -163,6 +163,30 @@ impl ApiPlatform for RtPlatform {
         device.new_placed_texture_for_views(desc)
     }
 
+    /// Where the device's memory is the host's (rt's `has_unified_memory`): rt makes a texture
+    /// over host memory's import in place on such a device alone, and refuses it on a discrete or
+    /// virtual one with the host-memory cause (`RtObj::<RtBuffer>::new_texture_in_place_for_views`),
+    /// so there a surface's shape lies in place over its pages where it may, the import of the
+    /// pages kept while one does (`graphics::decode::surface_cache`'s `shapes`, "In place").
+    fn shapes_in_place(&self, device: &<Self as Platform>::Device) -> bool {
+        device.rt().has_unified_memory()
+    }
+
+    /// rt's texture over the import's buffer in place alone, an image for views
+    /// (`RtObj::<RtBuffer>::new_texture_in_place_for_views`): refused with rt's why where rt would
+    /// make it any other way.
+    fn shape_image_in_place(
+        &self,
+        device: &<Self as Platform>::Device,
+        over: &<Self as Platform>::Buffer,
+        desc: &TextureDesc,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Result<<Self as Platform>::Texture, InPlaceRefused> {
+        let _ = device;
+        (over.new_texture_in_place_for_views(desc, offset, bytes_per_row)).map_err(InPlaceRefused)
+    }
+
     /// The first of the host's video arms that takes the device (`graphics::video_choice`): on
     /// Linux, NVDEC's decodes on an NVIDIA GPU, then VA-API's on the GPU's render node; on
     /// Windows, VA-API's on the GPU's DXGI adapter; none on macOS.

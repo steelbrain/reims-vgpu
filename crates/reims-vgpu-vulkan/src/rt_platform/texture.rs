@@ -925,6 +925,20 @@ fn answered(
     })
 }
 
+/// The image for views of rt's answer `made` to `sel`, a texture of `desc` over a buffer that
+/// lies in place over its bytes, of the resource options `options`, at no index of its own
+/// (`RtObj::<RtBuffer>::new_texture_in_place_for_views`): nil where rt refused it, counted.
+pub(super) fn in_place_for_views(
+    device: &RtObj<RtDevice>,
+    sel: &'static str,
+    desc: &TextureDesc,
+    options: u64,
+    made: Result<rt::Texture, rt::Error>,
+) -> Option<RtObj<RtTexture>> {
+    let diag = |shape: &Shape| Made::new(Call::SurfaceImage, shape);
+    for_views(answered(device, sel, desc, options, None, made, diag))
+}
+
 /// `image`, an image for views, keeping its views from now on, which a retarget makes views of
 /// another (the module's docs, "Retargets").
 fn for_views(image: Option<RtObj<RtTexture>>) -> Option<RtObj<RtTexture>> {

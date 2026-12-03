@@ -2717,6 +2717,28 @@ fn texel_bytes(desc: &TextureDesc, offset: u64, bytes_per_row: u64, length: u64)
     start.min(length)..offset.saturating_add(span).min(length)
 }
 
+/// The name a texture not made in place counts its why under, of rt's cause `cause`
+/// (`OverCause`): rt's own counts' name for it (`rt-over-copies-<why>`, `super::device`'s
+/// `over_copy_counts`).
+fn over_cause_why(cause: rt::OverCause) -> &'static str {
+    match cause {
+        rt::OverCause::HostMemory => "host-memory",
+        rt::OverCause::HostMemoryRestore => "host-memory-restore",
+        rt::OverCause::DmaBuf => "dma-buf",
+        rt::OverCause::DmaBufs => "dma-bufs",
+        rt::OverCause::Dedicated => "dedicated",
+        rt::OverCause::Surface => "surface",
+        rt::OverCause::Spilled => "spilled",
+        rt::OverCause::Linear => "linear",
+        rt::OverCause::LinearFeatures => "linear-features",
+        rt::OverCause::Pitch => "pitch",
+        rt::OverCause::RenderReach => "render-reach",
+        rt::OverCause::Alignment => "alignment",
+        rt::OverCause::ImageMemory => "image-memory",
+        _ => "other-cause",
+    }
+}
+
 impl RtObj<RtBuffer> {
     /// The texture `sel` makes of `descriptor` over the buffer's bytes from `offset`, rows
     /// `bytes_per_row` apart (`super::texture::make_over`), which keeps what bytes of the buffer
@@ -2759,6 +2781,42 @@ impl RtObj<RtBuffer> {
         let texture = texture::make_over(&self.device, sel, &desc, held, over, diag, copied);
         self.lies_under(texture.as_ref(), &desc, offset, bytes_per_row);
         texture
+    }
+
+    /// rt's texture of `desc` over the buffer's bytes from `offset`, rows `bytes_per_row` apart,
+    /// in place alone, an image for views with no index of its own (rt's
+    /// `Buffer::new_texture_in_place` with none, reached through its views alone): the image under
+    /// the guest's textures over an IOSurface shape in place over its pages (reims-vgpu's
+    /// `surface_cache::shapes`, "In place"). Over host memory's import on a device of one memory,
+    /// rt's make moves the image home in a submission of its own and returns once it completed,
+    /// so the bytes the host wrote before the make and after its return are kept. Refused, with
+    /// no texture made and no copy counted, where rt would make the counted copy, its why the
+    /// copies' cause ([`over_cause_why`]); refused as "recording" while the process records,
+    /// whose stream holds no such make, and as "refused" where rt refuses it otherwise, counted
+    /// as rt's refusals are. Shaders reach it through its views alone, each at the guest's index:
+    /// it is never bound to a slot itself, as no guest texture is the image, only its views.
+    pub fn new_texture_in_place_for_views(
+        &self,
+        desc: &TextureDesc,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Result<RtObj<RtTexture>, &'static str> {
+        if crate::recorder::on() {
+            return Err("recording");
+        }
+        let sel = "newTextureWithDescriptor:offset:bytesPerRow:";
+        let d = rt_texture_descriptor(desc).map_err(|_| "descriptor")?;
+        let made = self.made(Some(MemoryFor::Texture)).ok_or("memory")?;
+        let answer = made.new_texture_in_place(&d, None, offset, bytes_per_row);
+        if let Err(rt::Error::Refused(rt::Refusal::TextureNotInPlace { cause })) = &answer {
+            return Err(over_cause_why(*cause));
+        }
+        let options = desc.resource_options.unwrap_or(0);
+        let options = (options & !texture::STORAGE_BITS) | (self.options & texture::STORAGE_BITS);
+        let texture = texture::in_place_for_views(&self.device, sel, desc, options, answer)
+            .ok_or("refused")?;
+        self.lies_under(Some(&texture), desc, offset, bytes_per_row);
+        Ok(texture)
     }
 
     /// Notes that `texture`, where made, of `desc` from `offset`, rows `bytes_per_row` apart,
