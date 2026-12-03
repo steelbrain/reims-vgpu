@@ -1714,6 +1714,9 @@ pub mod tests {
         Ok(())
     }
 
+    /// A coded size, and the rectangle an SPS shows: x, y, width and height.
+    type Shown = ((u32, u32), (u32, u32, u32, u32));
+
     /// The coded size of an encoder of `profile` at `width` x `height`, under a driver that
     /// states the alignment `(width, height)`, and the rectangle its SPS shows, as a decoder's
     /// parser reads it.
@@ -1721,7 +1724,7 @@ pub mod tests {
         profile: Profile,
         (width, height): (u32, u32),
         alignment: (u32, u32),
-    ) -> Result<((u32, u32), (u32, u32, u32, u32)), Unsupported> {
+    ) -> Result<Shown, Unsupported> {
         let limits = DriverLimits {
             width_alignment: alignment.0,
             height_alignment: alignment.1,
