@@ -46,6 +46,11 @@ impl Fk<kind::Buffer> {
             _ => T::default(),
         }
     }
+
+    /// Its length; `None` for a buffer a test made with no model, whose length nothing checks.
+    pub(super) fn modelled_length(&self) -> Option<u64> {
+        self.buffer(|m| Some(m.length))
+    }
 }
 
 impl Fk<kind::Texture> {
@@ -90,6 +95,34 @@ impl Fk<kind::Texture> {
         };
         outside(levels, d.mipmap_level_count) || outside(slices, slice_count(&d))
     }
+}
+
+/// The extent of level `level` of a texture of `d`: its width, height and depth halved `level`
+/// times, each at least 1.
+pub(super) fn level_extent(d: &TexDesc, level: u64) -> [u64; 3] {
+    let shift = u32::try_from(level).unwrap_or(u32::MAX);
+    [d.width, d.height, d.depth].map(|e| e.checked_shr(shift).unwrap_or(0).max(1))
+}
+
+/// The Vulkan platform's texel block of `pixel_format` for copies and textures over a buffer,
+/// from metal2vulkan's format tables as `rt_platform::blit` sizes one: its bytes (a colour
+/// format's Vulkan format's block, 1 for `Stencil8`, 2 for `Depth16Unorm`, 4 for
+/// `Depth32Float`), its extent in texels, and whether it is a colour format's. `None` for any
+/// other format, whose bytes the fake does not size, and which nothing checks.
+pub(super) fn texel_unit(pixel_format: u64) -> Option<(u64, [u64; 2], bool)> {
+    use metal2vulkan::metal::{PixelFormat as P, format};
+    let pf = P::try_from(u32::try_from(pixel_format).ok()?).ok()?;
+    let color = format::aspects(pf) == Some(metal2vulkan::vk::ImageAspectFlags::COLOR);
+    let bytes = match pf {
+        P::Stencil8 => 1,
+        P::Depth16Unorm => 2,
+        P::Depth32Float => 4,
+        _ if color => format::byte_format(pf)?.block()?.size,
+        _ => return None,
+    };
+    let [width, height] = format::block_extent(pf).unwrap_or([1, 1]);
+    let block = [u64::from(width.max(1)), u64::from(height.max(1))];
+    Some((u64::from(bytes), block, color))
 }
 
 /// The slices of a texture of `d`, as the Vulkan platform's runtime counts them: each face of a

@@ -809,4 +809,107 @@ mod tests {
             "every make sent"
         );
     }
+
+    /// A copy or fill is refused, recording nothing, where the Vulkan platform refuses it for
+    /// where it reaches: a range past a buffer or meeting its own source, a fill of no bytes or
+    /// past its buffer, a region outside a texture, rows closer than the region's or bytes past
+    /// the buffer (each texel of RGBA8Unorm 4 bytes), and slices past a texture's; the same
+    /// commands inside are recorded
+    #[test]
+    fn a_blit_past_what_it_names_is_refused() {
+        use crate::core::platform::Encoded;
+        use crate::core::platform::blit::{BlitCmd, BlitEncoder};
+        use crate::core::platform::types::{MtlOrigin, NsRange};
+        const FILL: &str = "fillBuffer:range:value:";
+        let p = FakePlatform::new();
+        let d = p.device();
+        let q = d.new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let e = cb.blit_encoder(OnFault::Die).unwrap().unwrap();
+        let a = d
+            .new_buffer_of_length(OnFault::Die, 0x1000, 0)
+            .unwrap()
+            .unwrap();
+        let b = d
+            .new_buffer_of_length(OnFault::Die, 0x1000, 0)
+            .unwrap()
+            .unwrap();
+        let td = p.texture_descriptor(&TextureDesc {
+            width: 16,
+            height: 16,
+            ..TextureDesc::default()
+        });
+        let t = d.new_texture(OnFault::Die, &td).unwrap().unwrap();
+        let u = d.new_texture(OnFault::Die, &td).unwrap().unwrap();
+        let copy = |from: u64, to: u64, size: u64| BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&a),
+            source_offset: from,
+            destination_buffer: Some(&b),
+            destination_offset: to,
+            size,
+        };
+        let fill = |location: u64, length: u64| BlitCmd::FillBuffer {
+            buffer: &a,
+            range: NsRange::new(location, length),
+            value: 0,
+        };
+        let upload = |offset: u64, bytes_per_row: u64, size: MtlSize, origin: MtlOrigin| {
+            BlitCmd::CopyBufferToTexture {
+                source_buffer: &a,
+                source_offset: offset,
+                source_bytes_per_row: bytes_per_row,
+                source_bytes_per_image: 0x400,
+                source_size: size,
+                destination_texture: &t,
+                destination_slice: 0,
+                destination_level: 0,
+                destination_origin: origin,
+            }
+        };
+        let slices = |level: u64, levels: u64| BlitCmd::CopyTextureSlices {
+            source_texture: &t,
+            source_slice: 0,
+            source_level: level,
+            destination_texture: &u,
+            destination_slice: 0,
+            destination_level: level,
+            slice_count: 1,
+            level_count: levels,
+        };
+        let (at, whole) = (MtlOrigin::new(0, 0, 0), MtlSize::new(16, 16, 1));
+        let recorded = [
+            copy(0, 0x800, 0x800),
+            fill(0, 0x1000),
+            upload(0, 64, whole, at),
+            upload(0x400, 64, MtlSize::new(8, 8, 1), MtlOrigin::new(8, 8, 0)),
+            slices(0, 1),
+        ];
+        for cmd in recorded {
+            assert_eq!(e.encode(OnFault::Die, cmd), Ok(Encoded::RECORDED));
+        }
+        let same = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&a),
+            source_offset: 0,
+            destination_buffer: Some(&a),
+            destination_offset: 0x10,
+            size: 0x20,
+        };
+        let refused = [
+            copy(0x800, 0, 0x801),
+            copy(0, u64::MAX, 2),
+            same,
+            fill(0, 0),
+            fill(0xf00, 0x101),
+            upload(0, 60, whole, at),
+            upload(2, 64, whole, at),
+            upload(0xc04, 64, whole, at),
+            upload(0, 64, whole, MtlOrigin::new(1, 0, 0)),
+            slices(0, 2),
+            slices(1, 1),
+        ];
+        for cmd in refused {
+            assert_eq!(e.encode(OnFault::Die, cmd), Ok(Encoded::REFUSED));
+        }
+        assert_eq!(p.call_log().count(FILL), 3, "every fill sent");
+    }
 }
