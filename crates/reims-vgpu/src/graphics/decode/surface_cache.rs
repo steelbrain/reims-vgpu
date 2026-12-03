@@ -551,10 +551,10 @@
 //!   ([`Caches::memory_of`]), its memory made or not. The shapes copied and their bytes are
 //!   counted ([`shapes::DOWNLOADS`], [`shapes::DOWNLOAD_BYTES`]), the copies through pieces among
 //!   the staged downloads too (`rt-downloads-cache-view`). A shape in place over its pages
-//!   ([`shapes`]' "In place") is never dirty, as its write is in them: the straight download is
-//!   the copy of the shapes that do not lie in place, every shape on a device whose imports of the
-//!   host's memory are not in place (a discrete one) and the shapes a device of one memory
-//!   refuses in place.
+//!   ([`shapes`]' "In place") holds its write in them: where it is dirty (the buffer held bytes
+//!   the pages lack as it was written), the CPU's copy out of the pieces passes by its rows
+//!   ([`SurfaceCache::past_in_place`]), as it does those of every shape in place that owes no
+//!   fill.
 //!
 //! [`GpuDevice::new_deferred_buffer_of_length`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::new_deferred_buffer_of_length
 //! [`Buffer::make_memory`]: reims_vgpu_vulkan::core::platform::resource::Buffer::make_memory
@@ -1402,6 +1402,50 @@ impl<P: Platform> SurfaceCache<P> {
             }),
             Some(CachePages::Runs { .. }) | None => false,
         }
+    }
+
+    /// Of `spans`, sorted and apart, the bytes no shape in place over the pages holds, a shape
+    /// that owes no fill from the buffer ([`shapes`]' "In place"): its image is the pages, which
+    /// hold its bytes, its writes and those copied into it, already. A staged copy's CPU copy
+    /// into the pages takes these alone ([`copy`]): it moves its bytes once the GPU's copy into
+    /// the pieces has ended, and a write through such an image after that, which no wait for the
+    /// copy orders behind the CPU's, would be undone by it.
+    fn past_in_place(&self, spans: Vec<Range<u64>>) -> Vec<Range<u64>> {
+        let mut rows: Vec<Range<u64>> = Vec::new();
+        for shape in (self.shapes.iter()).filter(|s| s.in_place.is_some() && !s.owed) {
+            let key = &shape.key;
+            let row = key.width.saturating_mul(key.texel_bytes);
+            for y in 0..key.height {
+                let start = (key.offset).saturating_add(y.saturating_mul(key.bytes_per_row));
+                rows.push(start..start.saturating_add(row));
+            }
+        }
+        if rows.is_empty() {
+            return spans;
+        }
+        rows.sort_by_key(|r| r.start);
+        let mut held: Vec<Range<u64>> = Vec::with_capacity(rows.len());
+        for row in rows {
+            match held.last_mut() {
+                Some(last) if row.start <= last.end => last.end = last.end.max(row.end),
+                _ => held.push(row),
+            }
+        }
+        let mut out = Vec::with_capacity(spans.len());
+        for span in spans {
+            let mut at = span.start;
+            let first = held.partition_point(|h| h.end <= span.start);
+            for h in held[first..].iter().take_while(|h| h.start < span.end) {
+                if h.start > at {
+                    out.push(at..h.start);
+                }
+                at = at.max(h.end);
+            }
+            if at < span.end {
+                out.push(at..span.end);
+            }
+        }
+        out
     }
 
     /// The bytes a copy of the cache out to its pages moves where it goes straight from its dirty
@@ -13675,6 +13719,8 @@ fn copy_on<P: Platform>(
         // A staged copy out's bytes, the CPU's and the GPU's ([`SurfaceCache::out_bytes`]).
         // A straight download's are its dirty shapes' rows, and the extent the GPU writes them
         // in ("Straight downloads").
+        // The CPU's pass by the rows of the shapes in place over the pages, which hold them
+        // ([`SurfaceCache::past_in_place`]).
         let out = match (&cache.pages, way) {
             (Some(CachePages::Copied(_)), Way::Out) => match straight {
                 Some(_) => (cache.straight_out(spares.piece)).map(|o| (o.cpu, Some(vec![o.gpu]))),
@@ -13682,6 +13728,7 @@ fn copy_on<P: Platform>(
             },
             _ => None,
         };
+        let out = out.map(|(cpu, gpu)| (cache.past_in_place(cpu), gpu));
         // Nothing of the cache differs from its pages: the copy is made with nothing to move,
         // and no buffer.
         let nothing = out.as_ref().is_some_and(|(cpu, _)| cpu.is_empty());

@@ -306,7 +306,10 @@
 //! write waits for that write's command buffer, as for any (Decided 14). A fill from the buffer
 //! that a shape owes (a write the buffer took, rule 1's and the video's) copies into the image, so
 //! into the pages, as a GPU's write lands in a Mac's surface. Rule 1 and the promotions treat an
-//! in-place image as any.
+//! in-place image as any. A staged copy into the pages (a download's, a release's, a
+//! synchronize's, `super::SurfaceCache`'s `past_in_place`) moves none of the rows of a shape in
+//! place that owes no fill, which hold their bytes already: its CPU copy lands once the GPU's copy
+//! has ended, and a write through the image after that would otherwise be undone by it.
 //!
 //! **Plane shapes.** A cache of a two-plane surface the host's video writes keeps its planes in
 //! a surface the platform exports (`super::exported`): each plane's whole extent is a plane

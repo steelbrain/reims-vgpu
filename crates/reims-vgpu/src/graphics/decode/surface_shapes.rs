@@ -5698,6 +5698,35 @@ mod tests {
         assert_eq!(r.dec.caches().counts().synchronized, 1);
     }
 
+    /// A guest's `synchronizeTexture:slice:level:` of a texture whose shape lies in place over
+    /// the surface's pages, after the blit that wrote it, lands none of the shape's rows in the
+    /// pages through a staging piece: the image is the pages, which hold the write already, and
+    /// the host's CPU moves a piece's bytes into the pages only once the command buffer
+    /// completes, so it would land the bytes as of the synchronize over what the buffer's later
+    /// work wrote through the image. The rig's image in place is a buffer of the fake's own, not
+    /// its RAM, so a landing shows in the pages as the piece's bytes, as the test sets them
+    /// (`shapes`, "In place")
+    #[test]
+    fn a_synchronize_of_a_shape_in_place_lands_none_of_its_rows() {
+        let mut r = shaped_staged();
+        let made = in_place(&r, |_| None);
+        let cache = cache_id(&r);
+        let length = 2 * r.page;
+        let before = ram_bytes(&r, 1, length, None);
+        let (calls, _, write, end) = write_and_sync(&mut r, false);
+        assert_eq!(made.lock().len(), 1, "its shape in place");
+        let out = copies_out(&calls[write..end], cache);
+        for &(piece, ..) in &out {
+            buffer_bytes(&r, piece, Some(0xc3));
+        }
+        complete_staged(&r);
+        let after = ram_bytes(&r, 1, length, None);
+        let landed = (after.iter().zip(&before)).filter(|(a, b)| a != b).count();
+        assert_eq!(landed, 0, "the pages took a piece's bytes: {out:?}");
+        assert!(out.is_empty(), "no piece takes the shape's rows: {out:?}");
+        assert_eq!(r.dec.caches().counts().synchronized, 1);
+    }
+
     /// A staged download after a writer that wrote nothing the host copied into the cache's
     /// buffer (the block's one shape plain, which no shader writes, so a writer whose walk saw
     /// it write no shape wrote none) moves nothing and makes no staging buffer, counted, and is
