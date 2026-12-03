@@ -9185,17 +9185,15 @@ const NO_LOCK_HOLD: &str = "no-lock-hold";
 /// tried again at a later begin, as one whose cache changed meanwhile.
 const HOLD_PASSING: [&str; 2] = ["busy", "unsettled"];
 
-/// The longest a begin, a release or a naming of pages waits for a make in place over the pages
-/// of a block it names to end ([`Caches::wait_unmade`]), after which it goes on, counted
-/// ([`shapes::HOLD_BEGIN_WAITS_GAVE_UP`]). A make's span took 63.9 ms at most over a guest's walk
-/// on the Iris Xe, none given up (**measured**, m3-max-83207, 2026-12-03, at metal2vulkan
-/// aed8b7eba3), against 3.5 ms for a 1080p BGRA8 image alone in metal2vulkan-runtime's seam
-/// tests: at aed8b7eba3 the runtime's restoring make shared one batch and signal with the command
-/// buffers that went out in its submission, so it waited for them too (read from the runtime's
-/// code by metal2vulkan, 2026-12-03). From 14c37cc76d on it waits for its restore's batch,
-/// which goes ahead of the command buffers of a group that goes in it, and for those only where
-/// an upload in that batch uses memory another API shares (the runtime's `Surface` docs). A wait
-/// outlives a span where that batch, or work the waiting thread would commit, runs past the bound.
+/// The longest a begin, a release or a naming of pages waits for a make in place over the pages of
+/// a block it names to end ([`Caches::wait_unmade`]), after which it goes on, counted
+/// ([`shapes::HOLD_BEGIN_WAITS_GAVE_UP`]). The runtime's restoring make waits for its restore's
+/// batch, which goes ahead of the command buffers of a group that goes in it, and for those only
+/// where an upload in that batch uses memory another API shares (the runtime's `Surface` docs). A
+/// make's span took 57.3 ms at most over a guest's walk on a Linux host's Iris Xe, no wait given up
+/// (**measured**), against 3.5 ms for a 1080p BGRA8 image alone in metal2vulkan-runtime's seam
+/// tests. A wait outlives a span where that batch, or work the waiting thread would commit, runs
+/// past the bound.
 const HOLD_BEGIN_BOUND: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The fence a make in place over the pages of the block at `block` runs around the span in
