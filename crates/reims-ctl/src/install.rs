@@ -62,8 +62,8 @@ impl Install {
         for file in [paths::install_file(), paths::config_install_file()] {
             match std::fs::read_to_string(&file) {
                 Ok(text) => {
-                    let read = toml::from_str(&text);
-                    return read.map(Some).with_context(|| format!("parse {}", file.display()));
+                    let read = toml::from_str(&text).map(Some);
+                    return read.with_context(|| format!("parse {}", file.display()));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e).with_context(|| format!("read {}", file.display())),
