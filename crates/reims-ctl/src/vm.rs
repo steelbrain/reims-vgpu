@@ -1152,7 +1152,15 @@ pub(crate) mod tests {
         );
         assert_eq!(d("1920x1080").qemu_resolution(), None);
         assert!(d("2560x1600").check().is_ok());
-        for bad in ["host", "2560", "19x", "0x1080", "70000x10", "", "2560x1440,"] {
+        for bad in [
+            "host",
+            "2560",
+            "19x",
+            "0x1080",
+            "70000x10",
+            "",
+            "2560x1440,",
+        ] {
             assert!(d(bad).check().is_err(), "{bad}");
             assert_eq!(d(bad).qemu_resolution(), None, "{bad}");
         }
@@ -1184,19 +1192,13 @@ pub(crate) mod tests {
             Some("1280x720")
         );
         assert_eq!(d(2, "1920x1080,1920x1080").qemu_resolution(), None);
-        let wrong = d(3, "2560x1440,1920x1080")
-            .check()
-            .unwrap_err()
-            .to_string();
+        let wrong = d(3, "2560x1440,1920x1080").check().unwrap_err().to_string();
         assert_eq!(
             wrong,
             "the resolution gives 2 sizes for 3 displays: give one size for every display, or one \
              for each display, comma-separated, as 2560x1440,1920x1080"
         );
-        let one = d(1, "2560x1440,1920x1080")
-            .check()
-            .unwrap_err()
-            .to_string();
+        let one = d(1, "2560x1440,1920x1080").check().unwrap_err().to_string();
         assert!(
             one.starts_with("the resolution gives 2 sizes for 1 display: "),
             "{one}"

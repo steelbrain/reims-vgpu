@@ -2365,7 +2365,10 @@ pub(crate) mod tests {
     fn each_display_s_size_reaches_the_device() {
         let gfx = |vm: &Vm, c: &Ctx| {
             let a = invocation(vm, c).unwrap().args;
-            let i = a.iter().position(|x| x.starts_with("reims-graphics-pci,")).unwrap();
+            let i = a
+                .iter()
+                .position(|x| x.starts_with("reims-graphics-pci,"))
+                .unwrap();
             a[i].clone()
         };
         let mut vm = q35_vm();
