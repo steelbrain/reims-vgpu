@@ -25,9 +25,14 @@
 //! runs. Deleting a VM deletes its directory, and with it its snapshots.
 //!
 //! A record a newer reims-ctl wrote may hold keys and tables this one does not know, and so may
-//! the copy of `vm.toml`: a rename edits the record's name in place and leaves every other byte
-//! ([`rename_record`]), and a restore puts the copy's bytes back, with the VM's name and
-//! installer now edited in where they differ ([`settings_now`]).
+//! the copy of `vm.toml`: both are written as reims-ctl's other records are
+//! ([`crate::record::text_over`]). A rename edits the record's name in place and leaves every
+//! other byte ([`rename_record`]); a restore puts the copy's bytes back, with the VM's name and
+//! installer now edited in where they differ ([`settings_now`]); either is refused, with nothing
+//! changed, where the file holds what this build can't keep. They are read as those records are
+//! too ([`read_text`]): only a file that is not there is none. A record this build can't read as
+//! a snapshot, as a newer build may write one, is left out of the list, and its snapshot kept:
+//! what tidies the disks goes by the snapshots' directories ([`tidy`]).
 
 mod qcow2;
 
@@ -201,8 +206,25 @@ pub fn left_out(vm: &Vm) -> Vec<LeftOut> {
 
 // ------------------------------------------------------------------ the list
 
-/// `vm`'s snapshots, in the order they were taken. A directory whose record does not read is
-/// left out.
+/// The text of `file`, a snapshot's record or settings, or a restore's journal, as reims-ctl
+/// reads its records: None where there is no file; refused ([`crate::record::Refused`]) where
+/// there is one this build can't read, one that isn't UTF-8 or that a permission or an I/O error
+/// keeps from it, as taking it for none could drop or overwrite what it holds.
+fn read_text(file: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(file) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(crate::record::Refused {
+            file: file.to_path_buf(),
+            why: format!("this reims-ctl can't read it ({e})"),
+        }
+        .into()),
+    }
+}
+
+/// `vm`'s snapshots, in the order they were taken. A directory with no record, or whose record
+/// this build can't read as a snapshot (a newer build's), is left out; a record that is there and
+/// can't be read at all is refused ([`read_text`]).
 pub fn list(vm: &Vm) -> Result<Vec<Snapshot>> {
     let root = vm.dir.join(DIR);
     let entries = match std::fs::read_dir(&root) {
@@ -216,7 +238,7 @@ pub fn list(vm: &Vm) -> Result<Vec<Snapshot>> {
         if id.starts_with('.') {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(e.path().join(RECORD)) else {
+        let Some(text) = read_text(&e.path().join(RECORD))? else {
             continue;
         };
         if let Ok(mut s) = toml::from_str::<Snapshot>(&text) {
@@ -463,19 +485,32 @@ pub fn drop_carried(disk: &Path, profile: Profile) -> Result<usize> {
 }
 
 /// Removes what a take or delete cut off part way left: the hidden directories in `snapshots`,
-/// and the internal snapshots of reims-ctl's in the VM's qcow2 disks that no snapshot of
-/// `existing` names, saying how many of those it removed; then, where it found either, frees
-/// the clusters the cut left in use ([`reclaim`]). While a restore's [`Journal`] is there, its
-/// [`UNDO`] stays.
-fn tidy(vm: &Vm, p: &Parts, existing: &[Snapshot], progress: &mut dyn FnMut(&str)) {
+/// and the internal snapshots of reims-ctl's in the VM's qcow2 disks whose id no snapshot's
+/// directory has, saying how many of those it removed; then, where it found either, frees the
+/// clusters the cut left in use ([`reclaim`]). It goes by the directories, not the records, so a
+/// snapshot whose record this build can't read keeps its internal snapshots; where it can't read
+/// the directories, it removes nothing. While a restore's [`Journal`] is there, its [`UNDO`]
+/// stays.
+fn tidy(vm: &Vm, p: &Parts, progress: &mut dyn FnMut(&str)) {
     let mut cut = false;
-    if let Ok(entries) = std::fs::read_dir(vm.dir.join(DIR)) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') && e.path().is_dir() {
-                cut |= std::fs::remove_dir_all(e.path()).is_ok();
+    let mut kept = Vec::new();
+    match std::fs::read_dir(vm.dir.join(DIR)) {
+        Ok(entries) => {
+            for e in entries {
+                let Ok(e) = e else { return };
+                let name = e.file_name().to_string_lossy().into_owned();
+                let dir = e.path().is_dir();
+                if name.starts_with('.') {
+                    if dir {
+                        cut |= std::fs::remove_dir_all(e.path()).is_ok();
+                    }
+                } else if dir {
+                    kept.push(name);
+                }
             }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return,
     }
     let restoring = journal_file(vm).exists();
     for (rel, format) in &p.disks {
@@ -486,9 +521,8 @@ fn tidy(vm: &Vm, p: &Parts, existing: &[Snapshot], progress: &mut dyn FnMut(&str
         let stray: Vec<String> = tags(&disk)
             .into_iter()
             .filter(|t| {
-                t.strip_prefix(TAG).is_some_and(|id| {
-                    !existing.iter().any(|s| s.id == id) && !(restoring && t == UNDO)
-                })
+                t.strip_prefix(TAG)
+                    .is_some_and(|id| !kept.iter().any(|k| k == id) && !(restoring && t == UNDO))
             })
             .collect();
         let gone = stray
@@ -728,7 +762,7 @@ fn take_parts(
     if existing.iter().any(|s| s.name == name) {
         bail!("{} already has a snapshot named {name:?}", vm.name());
     }
-    tidy(vm, p, &existing, progress);
+    tidy(vm, p, progress);
     let id = new_id();
     let root = vm.dir.join(DIR);
     std::fs::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
@@ -845,55 +879,33 @@ fn write_whole(file: &Path, text: &str) -> Result<()> {
 
 // ------------------------------------------------------------------ edits in place
 
-/// Sets the string `key` of `table` to `now` in its place, with what is written around it kept,
-/// where it reads otherwise; adds it at the table's end where the table lacks it, and removes it
-/// where `now` is None. The rest of the table stays as written, with the keys and tables a newer
-/// reims-ctl wrote among it, which this one does not know.
-fn put_str(table: &mut toml_edit::Table, key: &str, now: Option<&str>) {
-    let Some(now) = now else {
-        table.remove(key);
-        return;
-    };
-    match table.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
-        Some(v) if v.as_str() == Some(now) => {}
-        Some(v) => {
-            let decor = v.decor().clone();
-            *v = now.into();
-            *v.decor_mut() = decor;
-        }
-        None => {
-            table.insert(key, toml_edit::value(now));
-        }
-    }
+/// Renames `s`, a snapshot of `vm`'s, to `new` in its record, written over the file as it is
+/// ([`crate::record::text_over`]): its `name` alone changes.
+fn rename_record(vm: &Vm, s: &Snapshot, new: &str) -> Result<()> {
+    let file = dir_of(vm, &s.id).join(RECORD);
+    let old = read_text(&file)?.with_context(|| format!("{} is gone", file.display()))?;
+    // The id is the directory's name, not in the record.
+    let mut renamed = s.clone();
+    renamed.id = String::new();
+    renamed.name = new.to_string();
+    let text = crate::record::text_over(&renamed, &file, Some(&old), &[])?;
+    write_whole(&file, &text)
 }
 
-/// Renames the snapshot whose record is `file` to `new`: its `name` alone changes, and every
-/// other byte of the record stays.
-fn rename_record(file: &Path, new: &str) -> Result<()> {
-    let text = std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
-    let mut doc: toml_edit::DocumentMut =
-        (text.parse()).with_context(|| format!("parse {}", file.display()))?;
-    put_str(&mut doc, "name", Some(new));
-    write_whole(file, &doc.to_string())
-}
-
-/// The settings a restore writes: `then`, a snapshot's copy of `vm.toml`, with `vm`'s name now
-/// and its installer now in place of the ones then (an installer is not the VM's state). Every
-/// other byte is the copy's.
-fn settings_now(vm: &Vm, then: &str) -> Result<String> {
-    let mut doc: toml_edit::DocumentMut = then.parse()?;
-    let now: toml_edit::DocumentMut = toml::to_string_pretty(&vm.config)?.parse()?;
-    put_str(
-        &mut doc,
-        "name",
-        now.get("name").and_then(toml_edit::Item::as_str),
-    );
-    let installer =
-        (now.get("q35").and_then(|q| q.get("installer"))).and_then(toml_edit::Item::as_str);
-    if let Some(q) = doc.get_mut("q35").and_then(toml_edit::Item::as_table_mut) {
-        put_str(q, "installer", installer);
+/// The settings a restore writes, and what they read as: `then`, the text of `file`, a
+/// snapshot's copy of `vm.toml`, with `vm`'s name now and its installer now in place of the ones
+/// then (an installer is not the VM's state), written over it as a save writes the VM's settings
+/// ([`crate::record::text_over`]). Every other byte is the copy's, but for the keys a save drops
+/// ([`crate::vm::RETIRED`]).
+fn settings_now(vm: &Vm, file: &Path, then: &str) -> Result<(String, VmConfig)> {
+    let mut config: VmConfig =
+        toml::from_str(then).with_context(|| format!("parse {}", file.display()))?;
+    config.name = vm.config.name.clone();
+    if let (Some(t), Some(n)) = (&mut config.q35, &vm.config.q35) {
+        t.installer = n.installer.clone();
     }
-    Ok(doc.to_string())
+    let text = crate::record::text_over(&config, file, Some(then), &crate::vm::RETIRED)?;
+    Ok((text, config))
 }
 
 /// A new snapshot's id: 16 hex digits from the OS's random source.
@@ -958,12 +970,11 @@ fn journal_file(vm: &Vm) -> PathBuf {
 
 fn read_journal(vm: &Vm) -> Result<Option<Journal>> {
     let f = journal_file(vm);
-    match std::fs::read_to_string(&f) {
-        Ok(t) => toml::from_str(&t)
+    match read_text(&f)? {
+        Some(t) => toml::from_str(&t)
             .map(Some)
             .with_context(|| format!("read {}", f.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("read {}", f.display())),
+        None => Ok(None),
     }
 }
 
@@ -1138,11 +1149,8 @@ pub fn restore(
     };
     let d = dir_of(vm, &s.id);
     let file = d.join(CONFIG_FILE);
-    let text =
-        std::fs::read_to_string(&file).with_context(|| format!("read {}", file.display()))?;
-    let settings = settings_now(vm, &text).with_context(|| format!("parse {}", file.display()))?;
-    let config: VmConfig =
-        toml::from_str(&settings).with_context(|| format!("parse {}", file.display()))?;
+    let text = read_text(&file)?.with_context(|| format!("{} is gone", file.display()))?;
+    let (settings, config) = settings_now(vm, &file, &text)?;
     config.check()?;
     for f in internal(vm, &s) {
         if !tags(&f).contains(&tag(&s.id)) {
@@ -1451,7 +1459,7 @@ pub fn rename(vm: &Vm, name: &str, new: &str) -> Result<String> {
     if list(vm)?.iter().any(|o| o.name == new) {
         bail!("{} already has a snapshot named {new:?}", vm.name());
     }
-    rename_record(&dir_of(vm, &s.id).join(RECORD), &new)?;
+    rename_record(vm, &s, &new)?;
     Ok(format!(
         "{}: renamed the snapshot {name:?} to {new:?}",
         vm.name()
@@ -1476,8 +1484,7 @@ pub fn delete(vm: &Vm, name: &str, progress: &mut dyn FnMut(&str)) -> Result<Str
         }
     }
     std::fs::remove_dir_all(&going).with_context(|| format!("remove {}", going.display()))?;
-    let others = list(vm)?;
-    tidy(vm, &parts(vm), &others, progress);
+    tidy(vm, &parts(vm), progress);
     let freed = if held.unknown {
         String::new()
     } else {

@@ -322,6 +322,31 @@ fn a_snapshot_keeps_and_restores_a_vms_disk_files_and_settings() {
     // A take leaves a user's own snapshot be.
     take(&vm, Some("later"), &mut |_| {}, &cancel).unwrap();
     assert!(tags(&disk).contains(&"mine".to_string()));
+    // A record this build can't read as a snapshot, as a newer build's may be, leaves that
+    // snapshot out of the list, and a take's tidying keeps its internal snapshot.
+    let later = find(&vm, "later").unwrap();
+    let record = dir_of(&vm, &later.id).join(RECORD);
+    let text = std::fs::read_to_string(&record).unwrap();
+    assert!(text.contains("how = \"internal\""), "{text}");
+    std::fs::write(
+        &record,
+        text.replace("how = \"internal\"", "how = \"overlay\""),
+    )
+    .unwrap();
+    assert_eq!(names(&vm), ["clean"]);
+    take(&vm, Some("after"), &mut |_| {}, &cancel).unwrap();
+    assert!(tags(&disk).contains(&tag(&later.id)));
+    // One there that this build can't read at all is refused, naming it, and left as it is.
+    let bytes = b"name = \"\xff\"\n";
+    std::fs::write(&record, bytes).unwrap();
+    for e in [
+        list(&vm).unwrap_err(),
+        rename(&vm, "clean", "x").unwrap_err(),
+    ] {
+        let r = (e.downcast_ref::<crate::record::Refused>()).unwrap_or_else(|| panic!("{e:#}"));
+        assert_eq!(r.file, record);
+    }
+    assert_eq!(std::fs::read(&record).unwrap(), bytes);
 }
 
 /// A take whose second disk's internal snapshot fails leaves no snapshot: the first disk's is
@@ -453,7 +478,7 @@ fn a_restore_cut_off_at_any_step_is_refused_until_run_again_which_finishes_it() 
         }
         // Tidying, as a take does, keeps the undo snapshot while the journal is there.
         let before = tags(&vm.disk());
-        tidy(&now, &parts(&now), &list(&now).unwrap(), &mut |_| {});
+        tidy(&now, &parts(&now), &mut |_| {});
         assert_eq!(tags(&vm.disk()), before, "{at}");
         // Run again, cut once more at the next cut that run reaches.
         let fresh_again = i < 2;

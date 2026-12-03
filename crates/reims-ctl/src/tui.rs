@@ -4379,6 +4379,31 @@ mod tests {
         done(&mut app);
         press(&mut app, [KeyCode::Char('S')]);
         assert!(names(&app).is_empty());
+        // A restore of t's cut off part way: the view says so, and the question before a delete
+        // names it first.
+        std::fs::write(
+            env.root.join("vms/t/snapshots/.restoring"),
+            "id = \"0123456789abcdef\"\nname = \"second\"\nstep = \"swap\"\n",
+        )
+        .unwrap();
+        let cut = "a restore of \"second\" was cut off; run it again to finish it: reims-ctl \
+                   snapshot restore t \"second\"";
+        press(&mut app, [KeyCode::Esc, KeyCode::Char('S')]);
+        assert_eq!(app.status.as_ref().unwrap().0, format!("t: {cut}"));
+        press(&mut app, [KeyCode::Esc, KeyCode::Char('d')]);
+        match &app.overlay {
+            Some(Overlay::Confirm { title, body, .. }) => {
+                assert_eq!(title, "Delete t?");
+                assert!(
+                    body.starts_with(&format!(
+                        "{cut}. Deleting its files loses the VM as it was before it. Deleting the \
+                         VM and its files removes "
+                    )),
+                    "{body}"
+                );
+            }
+            _ => panic!("no question before the delete"),
+        }
     }
 
     /// The arm64 form offers the current macOS from Apple once its catalog is read, each IPSW

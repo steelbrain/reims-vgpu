@@ -20,7 +20,7 @@ pub const CONFIG_FILE: &str = "vm.toml";
 /// The settings an older reims-ctl wrote that this one reads past, and leaves out of a VM's next
 /// save ([`Vm::save`]): apple-gfx's video acceleration, HiDPI and refresh rate, and an x86-64
 /// VM's installer kind and SMC key, which settings held before 2026-10-12.
-const RETIRED: [&str; 5] = [
+pub(crate) const RETIRED: [&str; 5] = [
     "video_acceleration",
     "display.hidpi",
     "display.refresh",
