@@ -848,12 +848,14 @@ runtime's own device. The switches above apply, and `resolution=` too.
   the focused button, a click answers the button it went down and up on,
   the host's arrow shows over the window, and a minimized window is
   restored and raised. Where the window draws no more (its GPU lost, or no
-  swapchain), the question shows in SDL's message box instead: zenity's
-  where zenity is installed, else SDL's own X11 dialog. zenity's question
-  is a window of another process, which the window does not own, so the
-  display's end (the guest's own shutdown, the host's stop) ends it, as
-  Cancel, and none stays on the screen after the VM. On Windows a task
-  dialog the window owns, Turn Off left of Cancel. Turn Off asks the host
+  swapchain), the question shows in a dialog instead: zenity's where
+  zenity is installed, run as SDL runs it for a message box, else SDL's
+  own X11 dialog. zenity's question is a window of another process, which
+  the window does not own, so the display's end (the guest's own
+  shutdown, the host's stop) ends it, as Cancel, and none stays on the
+  screen after the VM. On Windows the system's message box, which the
+  window owns, its OK named Turn Off, left of Cancel; the display's end
+  ends it as Cancel too. Turn Off asks the host
   to end the VM; Cancel, or the question dismissed, leaves the window and
   the VM running, nothing held in the guest and the input released. From
   the close to the answer nothing of the window's input reaches the guest:
@@ -864,8 +866,12 @@ runtime's own device. The switches above apply, and `resolution=` too.
   by the guest's own shutdown or the host's stop (reims-ctl stop). The one
   case known to reach it is a Linux host whose window draws no more (its
   GPU lost, or no swapchain) in a Wayland session without zenity, or with
-  no X server. While a dialog is up, the library's UI thread waits for it:
-  the windows' frames keep drawing, and their events wait. When to ask is
+  no X server. zenity's question and Windows' message box show on a
+  thread of their own, so while either is up the windows' frames keep
+  drawing and the library's UI thread runs on: another display's window
+  takes its clicks and keys, and the guest's cursor and modes reach the
+  windows. Only SDL's own X11 dialog holds the UI thread while it is up:
+  the frames keep drawing, and the windows' events wait. When to ask is
   as on macOS. The window closes at the display's release, once its
   swapchain is gone.
   `test: close::a_close_asks_only_where_the_host_would_hear_of_it`,
@@ -883,8 +889,14 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::sdl::the_question_s_default_is_cancel`,
   `test: native::sdl_thread::sdl::an_answer_is_turn_off_only_by_its_button`,
   `test: native::sdl_thread::dialog::the_display_s_end_ends_its_question_s_zenity`,
+  `test: native::sdl_thread::dialog::the_display_s_end_ends_its_dialog_shown_or_not`,
+  `test: native::sdl_thread::dialog::zenity_asks_with_sdl_s_arguments_and_its_stdout_answers`,
+  `test: native::sdl_thread::dialog::zenity_s_answer_is_turn_off_only_by_its_button`,
+  `test: native::sdl_thread::dialog::the_message_box_says_turn_off_left_of_cancel_the_default`,
+  `test: native::windows::a_message_box_s_answer_is_turn_off_only_by_its_ok`,
   `manual` (the question on Wayland without zenity, X11 and Windows;
-  Cancel, then Turn Off)
+  Cancel, then Turn Off; on Windows with two displays, the other window
+  taking clicks and keys while the question is up)
 - A GPU the driver reports lost, which the library makes no new device for:
   the window stays open and keeps the last frame it showed, and draws no
   more. Its swapchain makes no Vulkan call on the lost device from then on,
