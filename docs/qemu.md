@@ -3317,8 +3317,10 @@ lacks the patch.
   installed, tagged or present, and `/Library/GPUBundles/reims-graphics.bundle`
   carries the restricted flag and the `KernelExtensionManagement` rootless
   class. `amfi-map`: WindowServer maps the bundle's executable (`sudo lsof`
-  on its pid) and the boot's log has no AMFI or library-validation denial
-  naming it. `page-count`: the kext's count of a surface's pages
+  on its pid), by the bundle's path or by the path RgfxGate placed it at,
+  `/System/Library/Caches/ai.aneesiqbal.reims-graphics`, which Metal maps
+  through the link, and the boot's log has no AMFI or library-validation
+  denial naming it. `page-count`: the kext's count of a surface's pages
   (`mach_vm_region` over `kernel_map`, inside IOKit's pageable maps by
   `IOIteratePageableMaps`) did not take the guest down: after the Metal work,
   its `kern.bootsessionuuid` is the login's (each boot sets a new one;
