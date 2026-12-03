@@ -2438,18 +2438,18 @@ only where no negotiation can carry it.
     it, the fence's own drop (`HoldFence`). So a lock waits as long as the
     host's span lasts, with no bound of its own: a lock that went on with the
     word raised would lose its writes to the span's copy back, and no process
-    can hold the word up, as only the kext and the host write it. The longest
-    span a guest's walk measured on a Linux host's Iris Xe took 57.9 ms
-    (**measured**; its cause not yet split): the longest a lock waited on the
-    hold there. The host also keeps its own writers of the pages out of the
-    span: a make refuses (`busy`) where a command buffer that uses the cache is
-    begun and not finished or committed and not ended, a copy into the pages or
-    a fill out of them is in flight, or the pages lack a write the cache holds
-    (one that ended since the make was decided, which a download inside the span
-    would copy into them). A begin that uses the block, the block's
-    `BLOCK_RELEASE` and a `SURFACE_PAGES` that names its pages again wait for
-    the span's end: at the answer of either of the last two the guest takes the
-    pages back.
+    can hold the word up, as only the kext and the host write it. A lock's wait
+    is not bounded by the host. The longest span seen over a guest's walk on a
+    Linux host's Iris Xe was 57.9 ms (**measured**; its cause not yet split),
+    which is what one walk showed, not a limit. The host also keeps its own
+    writers of the pages out of the span: a make refuses (`busy`) where a
+    command buffer that uses the cache is begun and not finished or committed
+    and not ended, a copy into the pages or a fill out of them is in flight, or
+    the pages lack a write the cache holds (one that ended since the make was
+    decided, which a download inside the span would copy into them). A begin
+    that uses the block, the block's `BLOCK_RELEASE` and a `SURFACE_PAGES` that
+    names its pages again wait for the span's end: at the answer of either of
+    the last two the guest takes the pages back.
   - A `TEXTURE_FROM_BUFFER` or `LINEAR_TEXTURE_FROM_BUFFER` over a buffer a
     `BUFFER_OVER_PAGES` made (the host's refusal of it among them) is answered
     by a `COMPLETE` of `OK` once carried out, the texture made or refused. The
