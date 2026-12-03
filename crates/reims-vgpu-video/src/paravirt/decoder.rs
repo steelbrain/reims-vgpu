@@ -249,9 +249,10 @@ pub struct Stream {
 /// One open decoder, called on its session's thread, one call at a time.
 pub trait BackendDecoder: Send {
     /// Decodes `access_unit`, NAL units in Annex-B form, or a VP9 sample whole, after
-    /// `parameter_sets` (the record's, Annex-B, at the first decode of a configuration; else, and
-    /// for VP9, empty), into `output`, and returns once the picture is there, or the status the
-    /// guest sees for a sample that does not decode.
+    /// `parameter_sets` (the record's, Annex-B, at the first decode of a configuration, and again
+    /// at each next one until a decode does not fail; else, and for VP9, empty), into `output`,
+    /// and returns once the picture is there, or the status the guest sees for a sample that does
+    /// not decode.
     fn decode(
         &mut self,
         parameter_sets: &[u8],
@@ -325,7 +326,8 @@ struct TileSession {
     decoder: Box<dyn BackendDecoder>,
     /// The bytes before each NAL unit of the tiles' samples.
     length_size: u8,
-    /// The configuration's parameter sets in Annex-B form, for its first decode; empty after it.
+    /// The configuration's parameter sets in Annex-B form, for its first decode that does not
+    /// fail; empty after it.
     parameter_sets: Vec<u8>,
 }
 
@@ -348,7 +350,8 @@ struct Worker {
     config: Option<DecoderConfig>,
     /// The bytes before each NAL unit of the configuration's samples.
     length_size: u8,
-    /// The configuration's parameter sets in Annex-B form, for its first decode; empty after it.
+    /// The configuration's parameter sets in Annex-B form, for its first decode that does not
+    /// fail; empty after it.
     parameter_sets: Vec<u8>,
     /// Whether a `dsta` was answered.
     started: bool,
@@ -838,6 +841,11 @@ impl Worker {
             Some(decoder) => decoder.decode(&parameter_sets, &au, &*buffer.surface),
             None => Err(status::VIDEO_DECODER_MALFUNCTION),
         });
+        if decoded.is_err() {
+            // The next frame gets the parameter sets this one did not land with, as a tile does:
+            // an arm that makes its decoder from them at the first decode makes it at the next.
+            self.parameter_sets = parameter_sets;
+        }
         match decoded {
             Ok(Decoded::Landed) => {
                 self.emit(frame, status::NO_ERROR, reply.info, Some(buffer.uuid))

@@ -14,6 +14,7 @@ use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::{Handle as _, HostRange};
 use reims_vgpu_vulkan::core::raise::OnFault;
+use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_DECODE, RGFX_VIDEO_FORMAT_NV12,
@@ -462,10 +463,12 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
             let mut guest = VtGuestDecoder::<RtPlatform> {
                 codec,
                 device: device.clone_ref(),
+                parameter_sets: Vec::new(),
                 session: None,
                 imports: Imports::default(),
                 queue: None,
                 said: Vec::new(),
+                fail_makes: 0,
             };
             for (n, (units, want)) in aus.iter().zip(&want).enumerate() {
                 memory.pages.fill(UNTOUCHED);
@@ -514,4 +517,99 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
         );
         assert_eq!(count(CPU_COPIED), pictures, "the CPU's copies");
     });
+}
+
+/// A session not made at a change of surface is made at the next picture from the guest's last
+/// parameter sets, which the decoder keeps apart from its session: the first picture of the
+/// stream `RVG_VT_STREAM` names (Annex B: H.264 for a name ending `.264`, else HEVC; 8-bit 4:2:0)
+/// lands in a `420v` surface, its session's make for a `420f` surface then fails (the test's
+/// hook), and the same picture, given no parameter sets, lands in that surface at the next
+/// decode, by the CPU's copy, with no device of the platform's in use.
+#[test]
+#[ignore = "needs VideoToolbox's hardware decoder and a stream: run on a Mac host"]
+fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
+    let path = std::env::var("RVG_VT_STREAM").expect("RVG_VT_STREAM names a stream");
+    let codec = if path.ends_with(".264") {
+        Codec::H264
+    } else {
+        Codec::Hevc
+    };
+    let stream = std::fs::read(&path).expect("the stream");
+    let sets: Vec<&[u8]> = (split_annex_b(&stream).into_iter())
+        .filter(|unit| parameter_set(codec, unit))
+        .collect();
+    let first: Vec<&[u8]> = match codec {
+        Codec::H264 => h264::nal::access_units(&stream),
+        Codec::Hevc => hevc::nal::access_units(&stream),
+    }
+    .into_iter()
+    .map(|au| {
+        (split_annex_b(au).into_iter())
+            .filter(|unit| !parameter_set(codec, unit))
+            .collect::<Vec<_>>()
+    })
+    .find(|units| !units.is_empty())
+    .expect("a first picture");
+    let au = annex_b(&first);
+    let destination = Destination {
+        pixel_format: FourCc::new(*b"420v"),
+        width: 0,
+        height: 0,
+        bytes_per_row_alignment: 64,
+        plane_alignment: 256,
+    };
+    let mut reference = Decoder::new(codec, &sets, &destination, true).expect("a session");
+    let picture = (reference.decode(&first))
+        .expect("a decode")
+        .expect("a picture");
+    let size = picture.size();
+    let (planes, _) = rows_of(&picture);
+    let own: Vec<_> = (planes.iter())
+        .map(|p| (p.offset, p.bytes_per_row, p))
+        .collect();
+    let sets = annex_b(&sets);
+    let platform = FakePlatform::new();
+    let mut guest = VtGuestDecoder::<FakePlatform> {
+        codec,
+        device: platform.device().clone_ref(),
+        parameter_sets: Vec::new(),
+        session: None,
+        imports: Imports::default(),
+        queue: None,
+        said: Vec::new(),
+        fail_makes: 0,
+    };
+    let land = |guest: &mut VtGuestDecoder<FakePlatform>, format: &[u8; 4], sets: &[u8]| {
+        let layout = guest_layout(FourCc::new(*format), size, &own);
+        let end = (own.iter())
+            .map(|&(offset, pitch, p)| offset + pitch * p.height)
+            .max()
+            .expect("planes");
+        let memory = PagesMemory {
+            life: MemoryLife::new(),
+            pages: Pages::new(end.next_multiple_of(TEST_PAGE)),
+        };
+        memory.pages.fill(UNTOUCHED);
+        let output = GuestOutput::<FakePlatform> {
+            layout,
+            memory: &memory,
+            buffer: None,
+        };
+        guest.decode(sets, &au, &output)
+    };
+    assert_eq!(
+        land(&mut guest, b"420v", &sets),
+        Ok(true),
+        "the first picture"
+    );
+    guest.fail_makes = 1;
+    assert!(
+        land(&mut guest, b"420f", &[]).is_err(),
+        "the make for another surface, failed"
+    );
+    assert_eq!(
+        land(&mut guest, b"420f", &[]),
+        Ok(true),
+        "the next picture, its session made from the kept sets"
+    );
 }

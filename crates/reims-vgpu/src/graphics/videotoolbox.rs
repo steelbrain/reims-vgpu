@@ -209,10 +209,13 @@ impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
         Some(Box::new(VtGuestDecoder::<P> {
             codec,
             device: self.device.clone_ref(),
+            parameter_sets: Vec::new(),
             session: None,
             imports: Imports::default(),
             queue: None,
             said: Vec::new(),
+            #[cfg(test)]
+            fail_makes: 0,
         }))
     }
 
@@ -245,12 +248,18 @@ struct Session {
 struct VtGuestDecoder<P: Platform> {
     codec: Codec,
     device: P::Device,
+    /// The last parameter sets the guest gave (Annex B), kept apart from the session, so that a
+    /// session not made is made at the next picture from them.
+    parameter_sets: Vec<u8>,
     session: Option<Session>,
     imports: Imports<P>,
     /// The queue of its pictures' copies, made at the first.
     queue: Option<P::CommandQueue>,
     /// The reasons a picture was copied by the CPU, each logged once.
     said: Vec<String>,
+    /// How many of the next makes of a session a test fails, before VideoToolbox is asked.
+    #[cfg(test)]
+    fail_makes: usize,
 }
 
 /// The imports of IOSurfaces' memory, by their `IOSurfaceID` and base address, the newest last.
@@ -439,31 +448,35 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
 }
 
 impl<P: Platform> VtGuestDecoder<P> {
-    /// The session for `parameter_sets` (Annex B; empty: the last's) landing in `destination`:
-    /// the one made, or a new one.
+    /// The session for `parameter_sets` (Annex B; empty: the last the guest gave) landing in
+    /// `destination`: the one made, or a new one, made from the sets kept apart from it.
     fn session(
         &mut self,
         parameter_sets: &[u8],
         destination: Destination,
     ) -> Result<&mut Session, VideoError> {
-        let same = |s: &Session| {
-            s.destination == destination
-                && (parameter_sets.is_empty() || s.parameter_sets == parameter_sets)
-        };
-        if !self.session.as_ref().is_some_and(same) {
-            let sets = match parameter_sets.is_empty() {
-                true => (self.session.take())
-                    .map(|s| s.parameter_sets)
-                    .ok_or_else(|| VideoError::BadData("no parameter sets yet".to_owned()))?,
-                false => parameter_sets.to_vec(),
-            };
+        if !parameter_sets.is_empty() && parameter_sets != self.parameter_sets {
+            self.parameter_sets = parameter_sets.to_vec();
+        }
+        if self.parameter_sets.is_empty() {
+            return Err(VideoError::BadData("no parameter sets yet".to_owned()));
+        }
+        let same = (self.session.as_ref()).is_some_and(|s| {
+            s.destination == destination && s.parameter_sets == self.parameter_sets
+        });
+        if !same {
             self.session = None;
-            let units = reims_vgpu_video::codec::encode::nal::split_annex_b(&sets);
+            #[cfg(test)]
+            if self.fail_makes > 0 {
+                self.fail_makes -= 1;
+                return Err(VideoError::Malfunction("a test failed the make".to_owned()));
+            }
+            let units = reims_vgpu_video::codec::encode::nal::split_annex_b(&self.parameter_sets);
             let decoder =
                 Decoder::new(self.codec, &units, &destination, true).map_err(video_error)?;
             self.session = Some(Session {
                 decoder,
-                parameter_sets: sets,
+                parameter_sets: self.parameter_sets.clone(),
                 destination,
             });
         }
