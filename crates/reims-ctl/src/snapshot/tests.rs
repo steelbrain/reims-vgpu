@@ -1,6 +1,6 @@
 use super::*;
 use crate::testenv::Env;
-use crate::vm::{Entry, HostDiskChoice, Vmapple};
+use crate::vm::{Entry, HostDiskChoice, Registry, Vmapple};
 use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 
@@ -881,6 +881,37 @@ fn a_running_vm_is_refused_and_names_are_checked() {
     );
     assert_eq!(names(&vm), ["first", "two"]);
     assert_eq!(leftovers(&vm), Vec::<String>::new());
+}
+
+/// A take, restore or delete is refused where the list of VMs can't be read, naming its error,
+/// since it may name a running VM that uses the VM's files in place; the snapshots stay as they
+/// were. A list that isn't there names none.
+#[test]
+fn a_take_restore_or_delete_is_refused_where_the_list_of_vms_can_t_be_read() {
+    let env = Env::new("snap-unread-list");
+    let vm = x86_vm(&env, None);
+    let cancel = AtomicBool::new(false);
+    take(&vm, Some("one"), &mut |_| {}, &cancel).unwrap();
+    let list = paths::registry_file();
+    std::fs::write(&list, b"[[vm]\n").unwrap();
+    let refused = [
+        take(&vm, Some("two"), &mut |_| {}, &cancel).map(|_| String::new()),
+        restore(&vm, "one", &mut |_| {}, &cancel),
+        delete(&vm, "one", &mut |_| {}),
+    ];
+    let said = format!(
+        "can't tell whether another VM runs on t's files: the list of VMs can't be read (parse {}",
+        list.display()
+    );
+    for r in refused {
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.starts_with(&said), "{e}");
+    }
+    assert_eq!(names(&vm), ["one"]);
+    assert_eq!(leftovers(&vm), Vec::<String>::new());
+    std::fs::remove_file(&list).unwrap();
+    delete(&vm, "one", &mut |_| {}).unwrap();
+    assert_eq!(names(&vm), Vec::<String>::new());
 }
 
 /// A snapshot keeps the level of reims-ctl's migrations ([`crate::migrate::level`]), and the

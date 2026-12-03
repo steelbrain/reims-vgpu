@@ -43,7 +43,7 @@ use crate::paths;
 use crate::record::old_text;
 use crate::reims_util::size;
 use crate::runtime;
-use crate::vm::{CONFIG_FILE, ImageFormat, Registry, Vm, VmConfig};
+use crate::vm::{CONFIG_FILE, ImageFormat, Vm, VmConfig};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
@@ -381,7 +381,8 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
 // ------------------------------------------------------------------ the checks
 
 /// Refuses a VM that runs, or one whose own files another VM that runs uses in place: `what` is
-/// what to do once it is shut down.
+/// what to do once it is shut down. Refuses too where that can't be told: the list of VMs can't
+/// be read, or a VM whose settings don't read runs ([`runtime::other_using`]).
 fn stopped(vm: &Vm, what: &str) -> Result<()> {
     let name = vm.name();
     if let Some(p) = runtime::pid(vm) {
@@ -396,18 +397,11 @@ fn stopped(vm: &Vm, what: &str) -> Result<()> {
         .chain(&p.files)
         .map(|f| real(&vm.dir.join(f)))
         .collect();
-    if let Ok(reg) = Registry::load() {
-        for e in reg.vms.iter().filter(|e| e.name != name) {
-            if let Ok(other) = Vm::load(&e.dir)
-                && runtime::pid(&other).is_some()
-                && other.files().iter().any(|f| ours.contains(&real(f)))
-            {
-                bail!(
-                    "{} is running on {name}'s files: shut it down first, then {what}",
-                    e.name
-                );
-            }
-        }
+    let whether = format!("another VM runs on {name}'s files");
+    if let Some(other) = runtime::other_using(Some(name), &whether, |other| {
+        runtime::pid(other).is_some() && other.files().iter().any(|f| ours.contains(&real(f)))
+    })? {
+        bail!("{other} is running on {name}'s files: shut it down first, then {what}");
     }
     Ok(())
 }
