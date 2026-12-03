@@ -39,7 +39,7 @@
 //!   a modal loop of Windows' over the window ([`Input::modal_loop_started`]: moving or sizing
 //!   it, its system menu), where SDL's own ups of the keys come only once the loop ends, and the
 //!   compositor taking the keyboard for itself while the window keeps its focus
-//!   ([`Input::keyboard_taken`]: an X client's grab, KWin's Overview among them), whose ups
+//!   ([`Input::keyboard_taken`]: another X client's keyboard grab), whose ups
 //!   never reach the window.
 //! - **While a close's question is open** ([`Input::question_opened`], `crate::close`), nothing of
 //!   the window's reaches the guest, no key, button, pointer or wheel, from the close's lift of
@@ -579,10 +579,9 @@ impl Input {
     }
 
     /// The compositor took the keyboard for itself while the window keeps its focus (on X11 a
-    /// grab of another client's, `FocusOut` in `NotifyGrab` mode, which SDL passes over: KWin's
-    /// Overview after Super+W, with the keyboard grab released): every key and button held is
-    /// lifted at once, as their ups never reach the window. The keys pressed after it come as
-    /// ever, once the window has the keyboard back.
+    /// grab of another client's, `FocusOut` in `NotifyGrab` mode, which SDL passes over): every
+    /// key and button held is lifted at once, as their ups never reach the window. The keys
+    /// pressed after it come as ever, once the window has the keyboard back.
     #[cfg_attr(
         not(any(target_os = "linux", test)),
         expect(
@@ -985,10 +984,9 @@ mod tests {
         assert_eq!(input.take(), vec![ToHost::Key(KeyEvent::down(0x05))]);
     }
 
-    /// The compositor taking the keyboard while the window keeps its focus (an X client's grab:
-    /// KWin's Overview after Super+W, the keyboard grab released) lifts every key and button held
-    /// at once, Super among them: their ups never reach the window. A window without the keyboard
-    /// sends nothing, and the input goes on
+    /// The compositor taking the keyboard while the window keeps its focus (another X client's
+    /// keyboard grab) lifts every key and button held at once, Super among them: their ups never
+    /// reach the window. A window without the keyboard sends nothing, and the input goes on
     #[test]
     fn the_compositor_taking_the_keyboard_leaves_nothing_stuck() {
         let mut input = focused();

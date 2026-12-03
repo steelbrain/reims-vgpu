@@ -737,9 +737,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
 - Held keys repeat at the guest's rate; host repeats are dropped. No stuck
   keys: losing the keyboard, the release chord or closing lifts every key, and
   so does the compositor taking the keyboard while the window keeps its focus
-  (on X11 another client's grab, `FocusOut` in `NotifyGrab` mode, which SDL
-  passes over: KWin's Overview after Super+W once the release chord has let
-  the grab go), where the keys' ups never reach the window.
+  (on X11 another X client's keyboard grab, `FocusOut` in `NotifyGrab` mode,
+  which SDL passes over), where the keys' ups never reach the window. KWin's
+  Overview under XWayland sends no such event: after the release chord,
+  Super+W leaves the guest's ⌘ down while the Overview is open (3.8 s
+  measured on KWin 6.8.3), and it comes up as the Overview closes.
   `test: native::sdl_thread::input::host_repeats_are_dropped`,
   `test: native::sdl_thread::input::losing_the_keyboard_leaves_nothing_stuck`,
   `test: native::sdl_thread::input::closing_leaves_nothing_stuck`,
@@ -748,8 +750,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::ui::the_hook_reads_a_focus_event_where_xlib_lays_it_out`,
   `test: native::sdl_thread::sdl::a_close_the_person_asks_for_lifts_every_key_and_keeps_the_grab`,
   `test: sdl::shell::a_close_sends_the_key_ups_before_it_asks_and_keeps_the_grab`,
-  `manual` (KDE X11: the release chord, then Super+W; the guest's ⌘ comes
-  up)
+  `manual` (KDE through XWayland: the release chord, then Super+W; the
+  guest's ⌘ comes up as the Overview closes)
 - On a Windows host, moving or sizing the window or opening its system menu
   lifts every key and button held in the guest as it starts, the grab kept,
   rather than once the person lets go of the window or the menu.
