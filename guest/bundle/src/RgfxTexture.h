@@ -211,6 +211,13 @@ bool rgfxBlockCompressedFormat(uint64_t format, id<MTLDevice> _Nullable device);
 bool rgfxDeviceMakesNoTextureOf(MTLTextureDescriptor *_Nullable descriptor,
                                 id<MTLDevice> _Nullable device, bool overBuffer = false);
 
+/// Whether the device's texture creator answers nil for the raw format `format`, past Metal's
+/// validation, sending nothing: RGBA16Float_XR (556), as the AMD 5300M under macOS 26.7.1 answers
+/// at 1, 4 and 8 samples and the M3 Max under macOS 27 at 1 and 4 (measured: oracle_shtex
+/// formats, a Private 2D texture of each, the device's plain and shared creators alike). The Intel
+/// 630 makes it; the x86 guest answers as the 5300M does, and the arm64 guest as the M3 does.
+bool rgfxDeviceMakesNoTextureOfFormat(uint64_t format);
+
 /// Ends the process, with Metal's words, where a heap's texture creator ends it after the
 /// descriptor's validation, as the AMD 5300M and the Intel 630 under macOS 26.7.1 end it at a
 /// Private heap (oracle_texdesc heap): a descriptor of another storage mode than the heap's, but,

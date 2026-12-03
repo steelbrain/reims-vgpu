@@ -790,6 +790,11 @@ bool rgfxDeviceMakesNoTextureOf(MTLTextureDescriptor *descriptor, id<MTLDevice> 
 	return (rgfxTwoPlaneFormat(format) && (overBuffer || !xr10)) || format == 263;
 }
 
+bool rgfxDeviceMakesNoTextureOfFormat(uint64_t format)
+{
+	return format == 556; // RGBA16Float_XR
+}
+
 // Metal's descriptor validation, `-[MTLTextureDescriptorInternal validateWithDevice:]`, which
 // every texture creator runs first: one assertion listing every rule the descriptor breaks, a line
 // each, in the order the x86 Macs list them. Where `device` is an Apple GPU (rgfxAppleGPU), the

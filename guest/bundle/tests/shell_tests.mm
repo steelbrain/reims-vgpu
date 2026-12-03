@@ -4565,6 +4565,38 @@ void test_texture_descriptor_validation_as_the_x86_macs()
 		checkDies(c.name, c.words);
 }
 
+// The device's texture creator answers nil for RGBA16Float_XR (556) past the validation, which
+// lets it through, as the AMD 5300M answers at 1, 4 and 8 samples and the M3 Max at 1 and 4
+// (oracle_shtex formats): on the x86 Macs' rules and on an Apple GPU's alike, for no other format.
+void test_device_makes_no_rgba16float_xr_texture()
+{
+	auto ofSamples = [](NSUInteger samples) {
+		MTLTextureDescriptor *d = [MTLTextureDescriptor new];
+		d.pixelFormat = static_cast<MTLPixelFormat>(556);
+		d.textureType = samples > 1 ? MTLTextureType2DMultisample : MTLTextureType2D;
+		d.sampleCount = samples;
+		d.width = 64;
+		d.height = 64;
+		d.storageMode = MTLStorageModePrivate;
+		d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+		return d;
+	};
+	id<MTLDevice> apple = (id<MTLDevice>)[RgfxAppleFamilyDevice new];
+	for (NSUInteger samples : {1, 4, 8}) {
+		rgfxEndAtInvalidTextureDescriptor(ofSamples(samples));
+		g_checks++;
+	}
+	for (NSUInteger samples : {1, 4}) {
+		rgfxEndAtInvalidTextureDescriptor(ofSamples(samples), apple);
+		g_checks++;
+	}
+	CHECK(rgfxDeviceMakesNoTextureOfFormat(556));
+	CHECK(!rgfxDeviceMakesNoTextureOf(ofSamples(1), nil) &&
+	      !rgfxDeviceMakesNoTextureOf(ofSamples(1), apple));
+	for (uint64_t f : {0, 1, 80, 115, 550, 551, 552, 553, 554, 555, 557, 263, 65535})
+		CHECK(!rgfxDeviceMakesNoTextureOfFormat(f));
+}
+
 // gpuCoreCount is answered by an Apple GPU's device alone, as the M3 Max answers it: an arm64
 // guest's device (its Apple GPU rules) responds to it, and an x86-64 guest's, which answers no Apple
 // family, does not, as the AMD 5300M's and the Intel 630's devices do not (oracle_caps, macOS
@@ -23267,6 +23299,7 @@ int main(int argc, char **argv)
 		test_invalid_texture_descriptors_end_the_process();
 		test_texture_descriptor_validation_as_the_x86_macs();
 		test_texture_descriptor_validation_as_an_apple_gpu();
+		test_device_makes_no_rgba16float_xr_texture();
 		test_gpu_core_count_is_an_apple_gpus();
 		test_invalid_surface_textures_end_the_process();
 		test_surface_textures_as_an_apple_gpu();

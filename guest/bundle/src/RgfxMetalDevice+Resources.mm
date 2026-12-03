@@ -189,6 +189,12 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 		        textureAsked(descriptor));
 		return nil;
 	}
+	// None of RGBA16Float_XR, as the AMD 5300M and the M3 Max make none
+	// (rgfxDeviceMakesNoTextureOfFormat).
+	if (descriptor != nil && rgfxDeviceMakesNoTextureOfFormat(descriptor.pixelFormat)) {
+		noteNil(creator, "RGBA16Float_XR", textureAsked(descriptor));
+		return nil;
+	}
 	// None of more bytes than maxBufferLength, as the Intel 630 makes none
 	// (rgfxTexturePastLength).
 	if (descriptor != nil && rgfxTexturePastLength(descriptor, [self maxBufferLength])) {
