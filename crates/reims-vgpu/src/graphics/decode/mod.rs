@@ -2488,12 +2488,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                 log::info!(
                     target: "reims_vgpu::graphics",
                     "IOSurface device caches' shapes in place over their pages: {} made ({} MiB), \
-                     {} refused (rt-shape-in-place-refused-*), the makes {} us in all and {} us \
-                     at the longest; {} writes the pages took with no copy, {} kept dirty as \
-                     their buffer held bytes the pages lacked; {} moved to an image of their \
-                     kind's usage for a texture theirs did not take, {} such textures over the \
-                     buffer instead",
-                    sh.in_place, sh.in_place_bytes >> 20, sh.in_place_refused,
+                     {} refused (rt-shape-in-place-refused-*), {} moved there after their make \
+                     ({} MiB), {} moves refused (rt-shape-moved-in-place-refused-*), the makes \
+                     {} us in all and {} us at the longest; {} writes the pages took with no \
+                     copy, {} kept dirty as their buffer held bytes the pages lacked; {} moved \
+                     to an image of their kind's usage for a texture theirs did not take, {} \
+                     such textures over the buffer instead",
+                    sh.in_place, sh.in_place_bytes >> 20, sh.in_place_refused, sh.moved_in_place,
+                    sh.moved_in_place_bytes >> 20, sh.moved_in_place_refused,
                     sh.in_place_make_ns / 1_000, sh.in_place_make_most_ns / 1_000,
                     sh.in_place_writes, sh.in_place_dirty, sh.moved_widened, sh.widened_unshaped
                 );

@@ -216,7 +216,21 @@
 //! CPU generation is settled, either never moved by a read-write lock (0) or seen unlocked by a
 //! use's `RGFX_SURFACE_USE_REFILL` at that generation (`SurfaceCaches`'s `settle`). Anywhere else,
 //! and where the platform refuses (its why), the shape takes the platform's own image as before,
-//! counted by why ([`IN_PLACE_REFUSED`]). The make's time is counted ([`IN_PLACE_MAKE_NS`]): on rt,
+//! counted by why ([`IN_PLACE_REFUSED`]), and keeps the why. One refused for a why of the
+//! caches' that may pass ([`MOVABLE`]) moves in place once it has, as a deferred surface's shapes
+//! made before the CPU's first lock named its pages do: at the first begin of a command buffer
+//! that uses its cache, as a promotion is made, where the cache is idle ("Promotion"), the
+//! generation settled and the cache holding nothing the pages lack, so the pages hold every byte
+//! its image holds, an image in place is made over them of its textures' usages together, its
+//! views made that image's with no copy, and its own image
+//! held as a promoted plain image is, counted ([`MOVED_IN_PLACE`]). A guest's write to the pages
+//! after the shape's last copy moves the generation, which stays unsettled until a use carrying
+//! `RGFX_SURFACE_USE_REFILL` shows its unlock, whose fill takes the newer bytes first; a GPU's
+//! write marks it dirty until a copy out takes it. A move the platform refuses leaves the shape on
+//! its own image for good, counted by why ([`MOVED_IN_PLACE_REFUSED`]); a begin makes at most
+//! [`MOVES_A_BEGIN`] a block. A straight download of a shape not in place is counted by the why
+//! its make was refused for ([`DOWNLOADS_REFUSED`]). The make's time is counted, a move's among
+//! them ([`IN_PLACE_MAKE_NS`]): on rt,
 //! over host memory on a device of one memory, it moves the image home in a submission of its own
 //! before it returns, so the bytes the guest's CPU wrote before the make and after its return are
 //! kept, as Metal touches no byte at a texture's make; a write by another of the guest's threads
@@ -471,6 +485,27 @@ pub(crate) const IN_PLACE_DIRTY: &str = "rt-shape-in-place-dirty";
 /// cache was in use (the module doc, "In place").
 pub(crate) const MOVED_WIDENED: &str = "rt-shape-moved-widened";
 pub(crate) const WIDENED_UNSHAPED: &str = "rt-shape-widened-unshaped";
+
+/// The counts' code of the shapes made before they could lie in place over their pages that
+/// moved there later, and their bytes (the module doc, "In place"); and the prefix of the codes
+/// of the moves the platform refused, a code a why (`rt-shape-moved-in-place-refused-<why>`).
+pub(crate) const MOVED_IN_PLACE: &str = "rt-shape-moved-in-place";
+pub(crate) const MOVED_IN_PLACE_BYTES: &str = "rt-shape-moved-in-place-bytes";
+pub(crate) const MOVED_IN_PLACE_REFUSED: &str = "rt-shape-moved-in-place-refused";
+
+/// The prefix of the counts' codes of the straight downloads of shapes not in place, by the why
+/// their make was not (`rt-shape-downloads-refused-<why>`; the module doc, "In place").
+pub(crate) const DOWNLOADS_REFUSED: &str = "rt-shape-downloads-refused";
+
+/// The whys of the caches' own for a shape not made in place over its pages that may pass while
+/// the shape lives, for which a begin moves it there once they have (the module doc, "In
+/// place"): the cache's layout (pages it carries until its pages are named), a texture over its
+/// buffer, its pages not named yet, its CPU generation not settled, and a write the pages lack.
+pub(crate) const MOVABLE: [&str; 5] = ["layout", "over-buffer", "no-pages", "unsettled", "behind"];
+
+/// The moves in place a begin makes at most for a block (the module doc, "In place"): a bound on
+/// its work, as each move's image is made with the caches' lock let go of.
+pub(crate) const MOVES_A_BEGIN: usize = 8;
 
 /// The degradation code of an encoder that may have written two shapes of one plane: Metal
 /// would write the plane's one texture memory through both in the order the GPU ran them, which
@@ -855,6 +890,11 @@ pub(crate) struct ShapeCounts {
     pub(crate) in_place_dirty: u64,
     pub(crate) moved_widened: u64,
     pub(crate) widened_unshaped: u64,
+    /// Shapes made before they could lie in place over their pages that moved there at a begin,
+    /// and their bytes; and the moves the platform refused (the module doc, "In place").
+    pub(crate) moved_in_place: u64,
+    pub(crate) moved_in_place_bytes: u64,
+    pub(crate) moved_in_place_refused: u64,
 }
 
 /// What an entry's shapes hold now, for the host's summary (`crate::graphics::summary::kept`),
@@ -930,6 +970,12 @@ pub(crate) struct Shape<T> {
     /// Its image lies in place over the surface's pages, of this usage (the module doc, "In
     /// place"); `None` for an image of the platform's own.
     pub(crate) in_place: Option<u64>,
+    /// The usages of the textures made over it together, Metal's Unknown (0) taking every one:
+    /// what an image in place it moves to takes ([`ShapeTable::asked`]); `None` before the first.
+    asked: Option<u64>,
+    /// Why it was not made in place over the surface's pages, where it was asked
+    /// ([`ShapeTable::refused`]): one of [`MOVABLE`] lets a later begin move it there.
+    refused: Option<&'static str>,
 }
 
 /// A plain shape's image promoted into a storage shape, held while a texture made over the plain
@@ -968,6 +1014,17 @@ impl<T> Shape<T> {
     /// Its identity, as its references name it ([`ShapeRef::id`]).
     pub(crate) fn id(&self) -> u64 {
         Arc::as_ptr(&self.tag).addr() as u64
+    }
+
+    /// Whether it may move in place over the surface's pages ([`ShapeTable::any_movable`]).
+    fn movable(&self) -> bool {
+        self.in_place.is_none()
+            && !self.plane
+            && !self.drawn
+            && !self.dirty
+            && !self.video
+            && self.asked.is_some()
+            && self.refused.is_some_and(|why| MOVABLE.contains(&why))
     }
 
     /// It holds no write the buffer lacks: a copy into the buffer, a fill from it, or a loss of
@@ -1183,13 +1240,15 @@ impl<T> ShapeTable<T> {
             cleared: false,
             used: now,
             in_place: None,
+            asked: None,
+            refused: None,
         });
         (reference, again)
     }
 
     /// Adds the shape of `key` as [`Self::insert`] does, its image `image` in place over the
     /// surface's pages, of `usage` (the module doc, "In place"): it holds the pages, so it owes no
-    /// fill.
+    /// fill, and its image is the pages' memory, so it counts no bytes of the caches' budget.
     pub(crate) fn insert_in_place(
         &mut self,
         key: ShapeKey,
@@ -1200,8 +1259,48 @@ impl<T> ShapeTable<T> {
         let made = self.insert(key, image, false, now);
         if let Some(shape) = self.shapes.last_mut() {
             shape.in_place = Some(usage);
+            shape.bytes = 0;
         }
         made
+    }
+
+    /// A texture declaring `usage` was made over the shape `id`: the shape's textures' usages
+    /// together ([`Shape::asked`]), Metal's Unknown (0) taking every one.
+    pub(crate) fn asked(&mut self, id: u64, usage: u64) {
+        if let Some(shape) = self.shapes.iter_mut().find(|s| s.id() == id) {
+            shape.asked = Some(match shape.asked {
+                None => usage,
+                Some(asked) if asked == 0 || usage == 0 => 0,
+                Some(asked) => asked | usage,
+            });
+        }
+    }
+
+    /// The shape `id` is not in place over the surface's pages for `why` ([`Shape::refused`]).
+    pub(crate) fn refused(&mut self, id: u64, why: &'static str) {
+        if let Some(shape) = self.shapes.iter_mut().find(|s| s.id() == id) {
+            shape.refused = Some(why);
+        }
+    }
+
+    /// Whether a shape may move in place over the surface's pages (the module doc, "In place"):
+    /// one of the platform's own image, no plane shape, refused in place at its make for a why
+    /// that may pass ([`MOVABLE`]), with a texture made over it, holding no write the buffer
+    /// lacks. A cache that holds none is passed by at once.
+    pub(crate) fn any_movable(&self) -> bool {
+        self.shapes.iter().any(Shape::movable)
+    }
+
+    /// The first shape that may move in place over the surface's pages ([`Self::any_movable`])
+    /// whose key `fits`: its identity, key and image, and the usage an image in place takes for
+    /// it, its textures' together ([`Shape::asked`]), as a shape made in place takes the usage
+    /// its texture declares.
+    pub(crate) fn movable(
+        &self,
+        fits: impl Fn(&ShapeKey) -> bool,
+    ) -> Option<(u64, ShapeKey, &T, u64)> {
+        let shape = (self.shapes.iter()).find(|s| s.movable() && fits(&s.key))?;
+        Some((shape.id(), shape.key, &shape.image, shape.asked?))
     }
 
     /// The usage of the image of the shape `id`, where it lies in place over the surface's pages
@@ -1438,6 +1537,9 @@ impl<T> ShapeTable<T> {
             counts.downloaded_bytes += shape.bytes;
             reims_vgpu_vulkan::answer::count_kind(DOWNLOADS);
             reims_vgpu_vulkan::answer::count_kind_by(DOWNLOAD_BYTES, shape.bytes);
+            if let Some(why) = shape.refused {
+                reims_vgpu_vulkan::answer::count_kind(super::why_code(DOWNLOADS_REFUSED, why).0);
+            }
         }
     }
 

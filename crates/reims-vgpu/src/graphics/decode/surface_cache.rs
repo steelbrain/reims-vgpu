@@ -869,6 +869,29 @@ impl<P: Platform> Default for InPlace<P> {
     }
 }
 
+impl<P: Platform> InPlace<P> {
+    /// What an image in place over the pages is made over: the import kept, else what makes one;
+    /// `None` where the block is not named by its runs.
+    fn source(&self) -> Option<Result<P::Buffer, Arc<Unmade<P>>>> {
+        match (&self.import, &self.unmade) {
+            (Some(import), _) => Some(Ok(import.clone_ref())),
+            (None, Some(unmade)) => Some(Err(Arc::clone(unmade))),
+            (None, None) => None,
+        }
+    }
+}
+
+/// A shape a begin moves in place over its surface's pages ([`shapes`]' "In place",
+/// [`SurfaceCaches::movable`]): its identity, key and image, the usage its image in place takes,
+/// and what that image is made over ([`InPlace::source`]).
+struct Moving<P: Platform> {
+    id: u64,
+    key: ShapeKey,
+    from: P::Texture,
+    usage: u64,
+    source: Result<P::Buffer, Arc<Unmade<P>>>,
+}
+
 impl<P: Platform> SurfaceCache<P> {
     /// Whether a guest texture that lies over the buffer itself lives ([`Unshaped`]).
     fn unshaped_live(&self) -> bool {
@@ -4193,6 +4216,12 @@ impl<P: Platform> SurfaceCaches<P> {
         let Some(length) = self.unattached(block) else {
             return Ok(None);
         };
+        // Staged and named by their runs, the pages are what a shape's image in place over them
+        // is made over ([`shapes`]' "In place"), as at a make by runs.
+        let unmade = match (&named, self.staged.is_some()) {
+            (Named::Runs(_, unmade), true) => Some(Arc::clone(unmade)),
+            _ => None,
+        };
         let ends = match named {
             // Staged, the pages are copied whichever way they are named.
             _ if self.staged.is_some() => match named.copied(length) {
@@ -4215,6 +4244,9 @@ impl<P: Platform> SurfaceCaches<P> {
             cache.pages = Some(ends);
             cache.carried = None;
             cache.changed = Changed::All;
+            if unmade.is_some() {
+                cache.in_place.unmade = unmade;
+            }
         }
         let pages = Pages {
             runs: host_pages,
@@ -5731,6 +5763,112 @@ impl<P: Platform> SurfaceCaches<P> {
         counts.in_place_make_most_ns += rise;
         reims_vgpu_vulkan::answer::count_kind_by(shapes::IN_PLACE_MAKE_NS, ns);
         reims_vgpu_vulkan::answer::count_kind_by(shapes::IN_PLACE_MAKE_NS_MOST, rise);
+    }
+
+    /// The import `import` an image in place over the block at `block`'s pages lies over, kept
+    /// by its cache where it keeps none ([`InPlace::import`]); else let go of with the lock: the
+    /// image holds its own, so one made meanwhile goes with it.
+    fn keep_import(&mut self, block: u64, import: P::Buffer) {
+        match self.by_block.get_mut(&block) {
+            Some(cache) if cache.in_place.import.is_none() => cache.in_place.import = Some(import),
+            _ => self.let_go.push(import),
+        }
+    }
+
+    /// The first shape of the block at `block`'s cache that may move in place over its pages
+    /// now ([`shapes`]' "In place"): one refused in place at its make for a why that may pass
+    /// ([`shapes::ShapeTable::movable`]), the cache idle ([`Self::promotion_idle`]), so no work
+    /// in flight reads the shape's views, and a new shape of its key would be made in place at
+    /// the CPU's `generation` ([`SurfaceCache::not_in_place`]): the pages then hold every byte
+    /// the cache holds, with no write of the GPU's or a guest's lock since its last copy.
+    fn movable(&mut self, block: u64, generation: u64) -> Option<Moving<P>> {
+        if !(self.by_block.get(&block))?.shapes.any_movable() {
+            return None;
+        }
+        if self.promotion_idle(block).is_err() {
+            return None;
+        }
+        let dirty_since = !self.dirty_since(block).is_empty();
+        let cache = self.by_block.get(&block)?;
+        let fits =
+            |key: &ShapeKey| (cache.not_in_place(key, Some(generation), dirty_since)).is_none();
+        let (id, key, from, usage) = cache.shapes.movable(fits)?;
+        Some(Moving {
+            id,
+            key,
+            from: from.clone_ref(),
+            usage,
+            source: cache.in_place.source()?,
+        })
+    }
+
+    /// Moves the shape `moving` names of the block at `block`'s cache to `image`, in place over
+    /// its pages ([`shapes`]' "In place"), where it may still move at the CPU's `generation`
+    /// ([`Self::movable`]): `image` added as an in-place shape of its key, the shape's views made
+    /// `image`'s ([`Texture::retarget_views`]) with no copy, as the pages hold every byte the
+    /// cache holds, and the shape taken out as at a promotion, its references the new shape's
+    /// and its image held, its bytes still the caches', until no texture made over it before
+    /// lives ([`shapes::ShapeTable::promote`]); counted. `Err` with `image`, for the caller to
+    /// let go of with no lock held, where the cache changed meanwhile or the platform refused the
+    /// retarget.
+    fn move_in_place(
+        &mut self,
+        block: u64,
+        moving: &Moving<P>,
+        image: P::Texture,
+        generation: u64,
+    ) -> Result<(), P::Texture> {
+        if self.promotion_idle(block).is_err() {
+            return Err(image);
+        }
+        let dirty_since = !self.dirty_since(block).is_empty();
+        let now = self.tick_shapes();
+        let Some(cache) = self.by_block.get_mut(&block) else {
+            return Err(image);
+        };
+        let same = |key: &ShapeKey| *key == moving.key;
+        let still = (cache.shapes.movable(same)).is_some_and(|(id, ..)| id == moving.id);
+        if !still || (cache.not_in_place(&moving.key, Some(generation), dirty_since)).is_some() {
+            return Err(image);
+        }
+        let onto = image.clone_ref();
+        let (reference, _) = cache
+            .shapes
+            .insert_in_place(moving.key, image, moving.usage, now);
+        let new = reference.id();
+        drop(reference);
+        if moving.from.retarget_views(&onto).is_none() {
+            return Err(cache.shapes.take_id(new).map_or(onto, |shape| shape.image));
+        }
+        cache.shapes.promote(moving.id, new, true);
+        let bytes = moving.key.bytes();
+        let counts = &mut self.counts.shapes;
+        counts.moved_in_place += 1;
+        counts.moved_in_place_bytes += bytes;
+        reims_vgpu_vulkan::answer::count_kind(shapes::MOVED_IN_PLACE);
+        reims_vgpu_vulkan::answer::count_kind_by(shapes::MOVED_IN_PLACE_BYTES, bytes);
+        Ok(())
+    }
+
+    /// The platform made no image in place for the shape `id` of the block at `block`'s cache
+    /// that a begin would move there, for `why` ([`Caches::make_in_place`]): the shape keeps its
+    /// own image for good, its why that one ([`shapes::ShapeTable::refused`]); counted by why
+    /// ([`shapes::MOVED_IN_PLACE_REFUSED`]), the first of each why logged.
+    fn refuse_move(&mut self, block: u64, id: u64, why: &'static str) {
+        if let Some(cache) = self.by_block.get_mut(&block) {
+            cache.shapes.refused(id, why);
+        }
+        self.counts.shapes.moved_in_place_refused += 1;
+        let (code, first) = why_code(shapes::MOVED_IN_PLACE_REFUSED, why);
+        reims_vgpu_vulkan::answer::count_kind(code);
+        if first {
+            log::info!(
+                target: "reims_vgpu::graphics", kind:% = code;
+                "the IOSurface block at {block:#x}: a shape made before it could lie in place over \
+                 its pages was not moved there ({why}); it keeps the platform's own image ({code}; \
+                 the rest are counted)"
+            );
+        }
     }
 
     /// Moves the in-place shape `id` of the block at `block`'s cache to `image`, of its kind's
@@ -8303,19 +8441,25 @@ pub(crate) struct Caches<P: Platform> {
 }
 
 /// The counts' code of a shape not made in place over its pages for `why`
-/// ([`shapes::IN_PLACE_REFUSED`]), made once a why and kept for the process (the counts keep
-/// codes as `&'static str`), and whether the why is met for the first time: its line is logged
-/// the first time alone, the rest counted (docs/conventions.md). The whys are bounded: the
-/// caches' own and the platform's.
+/// ([`shapes::IN_PLACE_REFUSED`]), and whether the why is met for the first time
+/// ([`why_code`]).
 fn in_place_refused_code(why: &str) -> (&'static str, bool) {
-    static CODES: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
+    why_code(shapes::IN_PLACE_REFUSED, why)
+}
+
+/// The counts' code `<prefix>-<why>`, made once a code and kept for the process (the counts keep
+/// codes as `&'static str`), and whether it is met for the first time: its line is logged the
+/// first time alone, the rest counted (docs/conventions.md). The whys are bounded: the caches'
+/// own and the platform's.
+fn why_code(prefix: &'static str, why: &str) -> (&'static str, bool) {
+    static CODES: Mutex<Vec<(&'static str, String, &'static str)>> = Mutex::new(Vec::new());
     let mut codes = CODES.lock();
-    if let Some(&(_, code)) = codes.iter().find(|(w, _)| w == why) {
+    if let Some(&(_, _, code)) = (codes.iter()).find(|(p, w, _)| *p == prefix && w == why) {
         return (code, false);
     }
-    let code = format!("{}-{why}", shapes::IN_PLACE_REFUSED);
+    let code = format!("{prefix}-{why}");
     let code: &'static str = Box::leak(code.into_boxed_str());
-    codes.push((why.to_owned(), code));
+    codes.push((prefix, why.to_owned(), code));
     (code, true)
 }
 
@@ -9179,8 +9323,13 @@ impl<P: Platform> Caches<P> {
         (desc, ask): (&TextureDesc, InPlaceAsk),
     ) -> Option<Held<P::Texture>> {
         let held = self.shape_of(platform, device, block, key, (desc, ask))?;
+        let mut st = self.lock();
+        // What an image in place it may move to later takes ([`shapes`]' "In place").
+        if let Some(cache) = st.by_block.get_mut(&block) {
+            cache.shapes.asked(held.0.id(), ask.usage);
+        }
         if key.storage {
-            self.lock().ask_promotion(device, block, key);
+            st.ask_promotion(device, block, key);
         }
         Some(held)
     }
@@ -9192,7 +9341,8 @@ impl<P: Platform> Caches<P> {
         self.lock().promoted_at_make(block, key)
     }
 
-    /// [`Self::shape`]'s shape, before the promotion it asks.
+    /// [`Self::shape`]'s shape, before the promotion it asks. One not made in place over its
+    /// pages keeps the why ([`shapes::ShapeTable::refused`]), which a later begin may see pass.
     fn shape_of(
         &self,
         platform: &P,
@@ -9211,15 +9361,25 @@ impl<P: Platform> Caches<P> {
         if let Some(found) = self.plane_shape(platform, device, block, &key) {
             return Some(found);
         }
-        if let Some(found) = self.in_place_shape(device, block, key, desc, ask) {
-            return found;
-        }
+        let refused = match self.in_place_shape(device, block, key, desc, ask) {
+            Some(Ok(found)) => return found,
+            Some(Err(why)) => Some(why),
+            None => None,
+        };
+        let note = |held: &Option<Held<P::Texture>>| {
+            if let (Some(why), Some((reference, _))) = (refused, held)
+                && let Some(cache) = self.lock().by_block.get_mut(&block)
+            {
+                cache.shapes.refused(reference.id(), why);
+            }
+        };
         if self.shapes_placed.load(Ordering::Acquire)
             && self.fills_at_once(block)
             && !self.fills_zeros(block)
             && let Some(image) = maker(device, desc, true)
             && let Some(placed) = self.placed_shape(device, block, key, image)
         {
+            note(&placed);
             return placed;
         }
         let Some(image) = maker(device, desc, false) else {
@@ -9228,16 +9388,17 @@ impl<P: Platform> Caches<P> {
         };
         let (shape, gone) = self.lock().add_shape(block, key, image, (true, None));
         let_go_of_shapes(block, gone);
+        note(&shape);
         shape
     }
 
     /// The shape `key` of the block at `block`'s cache made in place over its pages where it may
     /// ([`shapes`]' "In place"), its image of `desc` but of the usage the texture declares
     /// (`ask`): the pages' import made first where the cache holds none, with the lock let go
-    /// of, as the image is ([`InPlaceMaker`]), whose make is timed and counted. `Some` with the
-    /// shape where it was made, or the cache held it meanwhile, `Some(None)` where the block lost
-    /// its cache meanwhile; `None` where it is not made in place, counted by why, for the caller
-    /// to make it as before.
+    /// of, as the image is ([`Self::make_in_place`]). `Ok` with the shape where it was made, or
+    /// the cache held it meanwhile, `Ok(None)` where the block lost its cache meanwhile; `Err`
+    /// with the why where it is not made in place, counted by why, for the caller to make it as
+    /// before; `None` where no make in place is asked here.
     fn in_place_shape(
         &self,
         device: &P::Device,
@@ -9245,22 +9406,75 @@ impl<P: Platform> Caches<P> {
         key: ShapeKey,
         desc: &TextureDesc,
         ask: InPlaceAsk,
-    ) -> Option<Option<Held<P::Texture>>> {
+    ) -> Option<Result<Option<Held<P::Texture>>, &'static str>> {
         let maker = self.in_place_maker.get()?;
-        let (source, now) = {
+        let source = {
             let mut st = self.lock();
             if let Some(why) = st.not_in_place(block, &key, ask.generation) {
                 st.refuse_in_place(block, why);
-                return None;
+                return Some(Err(why));
             }
-            let in_place = &st.by_block.get(&block)?.in_place;
-            let source = match (&in_place.import, &in_place.unmade) {
-                (Some(import), _) => Ok(import.clone_ref()),
-                (None, Some(unmade)) => Err(Arc::clone(unmade)),
-                (None, None) => return None,
-            };
-            (source, st.shape_now.clone())
+            st.by_block.get(&block)?.in_place.source()?
         };
+        let narrowed = TextureDesc {
+            usage: ask.usage,
+            ..*desc
+        };
+        let (image, import) =
+            match self.make_in_place(maker, device, block, source, &narrowed, &key) {
+                Ok(made) => made,
+                Err(why) => {
+                    self.lock().refuse_in_place(block, why);
+                    return Some(Err(why));
+                }
+            };
+        let mut st = self.lock();
+        // Looked at again: the cache may have changed with the lock let go of.
+        match st.find_shape(block, &key) {
+            None => {
+                st.let_go.push(import);
+                drop(st);
+                let_go_of_shapes(block, vec![image]);
+                return Some(Ok(None));
+            }
+            Some(Some(found)) => {
+                st.let_go.push(import);
+                drop(st);
+                let_go_of_shapes(block, vec![image]);
+                return Some(Ok(Some(found)));
+            }
+            Some(None) => {}
+        }
+        if let Some(why) = st.not_in_place(block, &key, ask.generation) {
+            st.refuse_in_place(block, why);
+            st.let_go.push(import);
+            drop(st);
+            let_go_of_shapes(block, vec![image]);
+            return Some(Err(why));
+        }
+        st.keep_import(block, import);
+        let (shape, gone) = st.add_shape(block, key, image, (false, Some(ask.usage)));
+        drop(st);
+        let_go_of_shapes(block, gone);
+        Some(Ok(shape))
+    }
+
+    /// An image of `desc` in place over the block at `block`'s pages at `key`'s place and pitch,
+    /// made with no lock held by `maker` ([`InPlaceMaker`]) over `source`, the cache's import of
+    /// the pages or what makes one ([`InPlace::source`]): the image and the import it lies over,
+    /// for the caller to keep ([`SurfaceCaches::keep_import`]) or let go of. The make is timed
+    /// and counted, refused or not ([`SurfaceCaches::count_in_place_make`]). `Err` with the why
+    /// where there is no import (`no-import`, logged) or the platform refused the image (its why),
+    /// the import then let go of.
+    fn make_in_place(
+        &self,
+        maker: &InPlaceMaker<P>,
+        device: &P::Device,
+        block: u64,
+        source: Result<P::Buffer, Arc<Unmade<P>>>,
+        desc: &TextureDesc,
+        key: &ShapeKey,
+    ) -> Result<(P::Texture, P::Buffer), &'static str> {
         let import = match source {
             Ok(import) => import,
             Err(unmade) => match unmade.make_import(device) {
@@ -9271,8 +9485,7 @@ impl<P: Platform> Caches<P> {
                         "the IOSurface block at {block:#x}: no import of its pages for a shape in \
                          place ({why:?})"
                     );
-                    self.lock().refuse_in_place(block, "no-import");
-                    return None;
+                    return Err("no-import");
                 }
                 Err(raise) => {
                     log::warn!(
@@ -9280,65 +9493,73 @@ impl<P: Platform> Caches<P> {
                         "the IOSurface block at {block:#x}: the platform raised at the import of \
                          its pages for a shape in place ({raise:?})"
                     );
-                    self.lock().refuse_in_place(block, "no-import");
-                    return None;
+                    return Err("no-import");
                 }
             },
         };
-        let narrowed = TextureDesc {
-            usage: ask.usage,
-            ..*desc
-        };
+        let now = self.lock().shape_now.clone();
         let start = now.as_ref().map(|now| now());
-        let made = maker(device, &import, &narrowed, key.offset, key.bytes_per_row);
+        let made = maker(device, &import, desc, key.offset, key.bytes_per_row);
         let ns = match (now, start) {
             (Some(now), Some(start)) => now().saturating_duration_since(start).as_nanos(),
             _ => 0,
         };
         let mut st = self.lock();
         st.count_in_place_make(u64::try_from(ns).unwrap_or(u64::MAX));
-        let image = match made {
-            Ok(image) => image,
+        match made {
+            Ok(image) => Ok((image, import)),
             Err(refused) => {
-                st.refuse_in_place(block, refused.0);
                 st.let_go.push(import);
-                return None;
+                Err(refused.0)
             }
+        }
+    }
+
+    /// Moves in place over their pages the shapes of the block `u` names that its cache made
+    /// before they could lie there, where they now may ([`shapes`]' "In place"), as a begin's
+    /// promotions are made, before it counts its uses: each move's image made with the lock let
+    /// go of ([`Self::make_in_place`]), and the move made once it is taken again where nothing
+    /// changed meanwhile ([`SurfaceCaches::move_in_place`]). One the platform refuses leaves the
+    /// shape on its own image for good, counted by why ([`SurfaceCaches::refuse_move`]). None
+    /// while the process records (`reims_vgpu_vulkan::recorder`), whose stream holds no retarget;
+    /// at most [`shapes::MOVES_A_BEGIN`] a block a begin.
+    fn move_in_place(&self, state: &mut Locked<'_, P>, device: &P::Device, u: &RgfxOpSurfaceUse) {
+        let Some(maker) = self.in_place_maker.get() else {
+            return;
         };
-        // Looked at again: the cache may have changed with the lock let go of.
-        match st.find_shape(block, &key) {
-            None => {
-                st.let_go.push(import);
-                drop(st);
-                let_go_of_shapes(block, vec![image]);
-                return Some(None);
-            }
-            Some(Some(found)) => {
-                st.let_go.push(import);
-                drop(st);
-                let_go_of_shapes(block, vec![image]);
-                return Some(Some(found));
-            }
-            Some(None) => {}
+        if reims_vgpu_vulkan::recorder::on() {
+            return;
         }
-        if let Some(why) = st.not_in_place(block, &key, ask.generation) {
-            st.refuse_in_place(block, why);
-            st.let_go.push(import);
-            drop(st);
-            let_go_of_shapes(block, vec![image]);
-            return None;
-        }
-        // The image holds its own import: a second one made meanwhile goes with it.
-        if let Some(cache) = st.by_block.get_mut(&block) {
-            match &cache.in_place.import {
-                Some(_) => st.let_go.push(import),
-                None => cache.in_place.import = Some(import),
+        let block = u.block_offset;
+        for _ in 0..shapes::MOVES_A_BEGIN {
+            let Some(moving) = state.movable(block, u.cpu_gen) else {
+                return;
+            };
+            let desc = TextureDesc {
+                usage: moving.usage,
+                ..super::surface_shapes::shape_image_desc(moving.from.pixel_format(), &moving.key)
+            };
+            let source = match &moving.source {
+                Ok(import) => Ok(import.clone_ref()),
+                Err(unmade) => Err(Arc::clone(unmade)),
+            };
+            let made = state
+                .unlocked(|| self.make_in_place(maker, device, block, source, &desc, &moving.key));
+            let image = match made {
+                Ok((image, import)) => {
+                    state.keep_import(block, import);
+                    image
+                }
+                Err(why) => {
+                    state.refuse_move(block, moving.id, why);
+                    continue;
+                }
+            };
+            if let Err(image) = state.move_in_place(block, &moving, image, u.cpu_gen) {
+                state.unlocked(|| let_go_of_shapes(block, vec![image]));
+                return;
             }
         }
-        let (shape, gone) = st.add_shape(block, key, image, (false, Some(ask.usage)));
-        drop(st);
-        let_go_of_shapes(block, gone);
-        Some(shape)
     }
 
     /// The usage of the image of the shape `reference` names of the block at `block`'s cache,
@@ -10116,6 +10337,11 @@ impl<P: Platform> Caches<P> {
             if !gone.is_empty() {
                 state.unlocked(|| let_go_of_shapes(u.block_offset, gone));
             }
+        }
+        // The shapes its uses' caches made before they could lie in place over their pages move
+        // there where they now may, the caches idle ([`shapes`]' "In place").
+        for u in uses {
+            self.move_in_place(&mut state, device, u);
         }
         let picked: Vec<RgfxOpSurfaceUse> = by_block(&state, uses).into_iter().copied().collect();
         let decoded_of = |block: u64| {

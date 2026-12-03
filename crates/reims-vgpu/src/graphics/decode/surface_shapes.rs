@@ -77,6 +77,22 @@ const TEXTURE_USAGE_PIXEL_FORMAT_VIEW: u64 = 0x10;
 /// (`shapes`, "The shape").
 const PLAIN_USAGE: u64 = 0x1 | 0x4;
 
+/// The image of the shape `key` in `pixel_format`: the guest's format and size, Private, at no
+/// index of the guest's; a storage shape's of Metal's Unknown usage, which takes every use and a
+/// view in any format of the texel's size, a plain shape's `ShaderRead | RenderTarget` alone
+/// (`shapes`, "The shape").
+pub(super) fn shape_image_desc(pixel_format: u64, key: &ShapeKey) -> TextureDesc {
+    TextureDesc {
+        texture_type: TEXTURE_TYPE_2D,
+        pixel_format,
+        width: key.width,
+        height: key.height,
+        usage: if key.storage { 0 } else { PLAIN_USAGE },
+        resource_options: Some(STORAGE_PRIVATE),
+        ..TextureDesc::default()
+    }
+}
+
 /// Whether a texture over a plain shape took the storage shape for its format was logged
 /// ([`FORMAT_STORAGE`]): its line is logged the first time alone, the rest counted
 /// (docs/conventions.md).
@@ -260,19 +276,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         };
         let d = &m.desc;
         let pixel_format = u64::from(d.pixel_format);
-        // The image: the guest's format and size, Private, at no index of the guest's; a storage
-        // shape's of Metal's Unknown usage, which takes every use and a view in any format of the
-        // texel's size, a plain shape's `ShaderRead | RenderTarget` alone (`shapes`, "The
-        // shape").
-        let image = TextureDesc {
-            texture_type: TEXTURE_TYPE_2D,
-            pixel_format,
-            width: key.width,
-            height: key.height,
-            usage: if key.storage { 0 } else { PLAIN_USAGE },
-            resource_options: Some(STORAGE_PRIVATE),
-            ..TextureDesc::default()
-        };
+        let image = shape_image_desc(pixel_format, &key);
         // A texture that writes a video cache's plane whole views the plane (`shapes`, "Plane
         // shapes"); any other that takes storage, its storage shape. A new shape is made in place
         // over the pages where it may, of the usage the texture declares (`shapes`, "In place").
@@ -5648,5 +5652,181 @@ mod tests {
         let shapes = r.dec.caches().counts().shapes;
         assert_eq!((shapes.moved_widened, shapes.widened_unshaped), (1, 0));
         assert_eq!(made.lock().len(), 1, "no second make in place");
+    }
+
+    /// [`shaped_staged`]'s rig over a deferred block of two pages (`surface_cache`'s module doc,
+    /// "Deferred blocks"), a surface the CPU has not locked: its pages, whose bytes are set (from
+    /// page 1), are not named until [`attach_pages`].
+    fn shaped_staged_deferred() -> Rig {
+        use reims_vgpu_graphics::wire::{RGFX_SURFACE_PAGES_CACHED, RGFX_SURFACE_PAGES_DEFERRED};
+        let mut r = rig(8);
+        r.dec.set_staged_surface_copies();
+        let page = r.page;
+        r.dec.set_deferred_budget(8 * page);
+        take_shapes(&r);
+        r.dec.hold_resource_ids(0, 1);
+        ram_bytes(&r, 1, 2 * page, Some(0x11));
+        let flags = RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_DEFERRED;
+        assert_eq!(
+            r.pages_flagged(BLOCK, 0, &[], 2 * page, flags),
+            RGFX_STATUS_OK
+        );
+        queues(&mut r);
+        assert_eq!(r.buffer(10, BLOCK, 2 * page), Ok(()));
+        compute_pipeline(&mut r, 31);
+        r.p.script()
+            .always(TEXTURE_SLOT_WRITES, Step::value(Some(true)));
+        r
+    }
+
+    /// The deferred block's pages named at the CPU's first lock, by their runs, pages 1 and 2.
+    fn attach_pages(r: &mut Rig) {
+        use reims_vgpu_graphics::wire::{RGFX_SURFACE_PAGES_ATTACH, RGFX_SURFACE_PAGES_CACHED};
+        let page = r.page;
+        let flags = RGFX_SURFACE_PAGES_CACHED | RGFX_SURFACE_PAGES_ATTACH;
+        assert_eq!(
+            r.pages_flagged(BLOCK, 7, &[(1, 2)], 2 * page, flags),
+            RGFX_STATUS_OK
+        );
+    }
+
+    /// [`shaped_staged_deferred`]'s texture 25 made before the pages are named, written by a
+    /// shader; then the pages named and the write downloaded into them: the image of its shape,
+    /// the platform's own.
+    fn written_before_its_pages(r: &mut Rig) -> u64 {
+        let own = writable_at(r, 25, 0);
+        shader_writes(r, 0x100, 25);
+        complete_staged(r);
+        attach_pages(r);
+        let done = download(r, BLOCK);
+        complete_staged(r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        own
+    }
+
+    /// A deferred surface's shape made before the CPU's first lock named its pages takes the
+    /// platform's own image, refused in place as `no-pages`. Once the pages are named and its
+    /// write is downloaded into them, the next begin of a command buffer that uses the surface
+    /// moves it in place with no copy: an image in place over the pages of its texture's usage,
+    /// the texture's view made a view of it, counted. A write through it is then in the pages,
+    /// and the download that follows copies nothing (`shapes`, "In place")
+    #[test]
+    fn a_deferred_surfaces_shape_moves_in_place_once_its_pages_hold_its_bytes() {
+        let mut r = shaped_staged_deferred();
+        let made = in_place(&r, |_| None);
+        let cache = cache_id(&r);
+        let code = "rt-shape-in-place-refused-no-pages";
+        let was = counted(code);
+        let own = written_before_its_pages(&mut r);
+        assert!(made.lock().is_empty(), "no make asked before the pages");
+        assert_eq!(counted(code) - was, 1);
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 0);
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)], "of the texture's usage");
+        let moved = retargets(&calls);
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert_eq!(moved[0].0, handle(&r, 25).0, "texture 25's view");
+        assert_ne!(moved[0].1, own, "onto an image of its own");
+        assert!(texture_copies(&calls).is_empty(), "no copy");
+        assert!(fills(&calls).is_empty(), "no fill");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.moved_in_place, shapes.moved_in_place_bytes),
+            (1, 32 * 8 * 4)
+        );
+
+        let downloaded = shapes.downloaded;
+        shader_writes(&mut r, 0x102, 25);
+        complete_staged(&r);
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        complete_staged(&r);
+        let calls = r.p.call_log().since(mark);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        assert!(written_back(&calls).is_empty(), "no write-back");
+        assert!(
+            copies_out(&calls, cache).is_empty(),
+            "nothing out of the buffer"
+        );
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.in_place_writes, shapes.downloaded), (1, downloaded));
+        assert_eq!(made.lock().len(), 1, "moved once");
+    }
+
+    /// A guest's write to the pages after the download that lets a shape move in place, under a
+    /// read-write lock that moves the surface's CPU generation, holds the move: the begin whose
+    /// use carries `RGFX_SURFACE_USE_REFILL` at the new generation fills the shape's own image
+    /// from the pages, with the newer bytes, and moves nothing; the next begin moves it, its
+    /// image in place over the pages that hold those bytes, with no copy (`shapes`, "In place")
+    #[test]
+    fn a_guest_write_after_the_download_holds_the_move_until_its_unlock_shows() {
+        use super::super::surface_cache::CPU_GEN_OFFSET;
+        use reims_vgpu_graphics::ops::RGFX_SURFACE_USE_REFILL;
+        let mut r = shaped_staged_deferred();
+        let made = in_place(&r, |_| None);
+        let page = r.page;
+        let own = written_before_its_pages(&mut r);
+        ram_bytes(&r, 1, 2 * page, Some(0x22));
+        assert!(
+            r.dec
+                .region
+                .write(BLOCK + CPU_GEN_OFFSET, &1u64.to_le_bytes())
+        );
+
+        let mark = r.p.call_log().mark();
+        use_flagged(&mut r, 1, 0x101, &[(BLOCK, 1, RGFX_SURFACE_USE_REFILL)]);
+        complete_staged(&r);
+        let calls = r.p.call_log().since(mark);
+        assert!(made.lock().is_empty(), "no move at the unlock's begin");
+        assert!(retargets(&calls).is_empty());
+        let filled: Vec<u64> = fills(&calls).into_iter().map(|(_, _, to)| to).collect();
+        assert!(filled.contains(&own), "the newer bytes filled: {filled:?}");
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 0);
+
+        let mark = r.p.call_log().mark();
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 1, false)]);
+        complete_staged(&r);
+        let calls = r.p.call_log().since(mark);
+        assert_eq!(*made.lock(), [(0x2, 0, 128)]);
+        assert_eq!(retargets(&calls).len(), 1);
+        assert!(texture_copies(&calls).is_empty(), "no copy");
+        assert!(fills(&calls).is_empty(), "no fill");
+        assert_eq!(r.dec.caches().counts().shapes.moved_in_place, 1);
+    }
+
+    /// A move in place the platform refuses leaves the shape on its own image for good, counted
+    /// by the platform's why and not asked again at later begins; its later straight downloads
+    /// are counted by that why (`shapes`, "In place")
+    #[test]
+    fn a_refused_move_in_place_leaves_the_shape_on_its_own_image() {
+        let mut r = shaped_staged_deferred();
+        let made = in_place(&r, |_| Some("linear-features"));
+        let code = "rt-shape-moved-in-place-refused-linear-features";
+        let downloads = "rt-shape-downloads-refused-linear-features";
+        let (was, downloads_was) = (counted(code), counted(downloads));
+        written_before_its_pages(&mut r);
+        use_surfaces(&mut r, 1, 0x101, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        assert_eq!(made.lock().len(), 1, "asked once");
+        assert_eq!(counted(code) - was, 1);
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!(
+            (shapes.moved_in_place, shapes.moved_in_place_refused),
+            (0, 1)
+        );
+
+        shader_writes(&mut r, 0x102, 25);
+        complete_staged(&r);
+        let done = download(&r, BLOCK);
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered");
+        use_surfaces(&mut r, 1, 0x103, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        assert_eq!(made.lock().len(), 1, "not asked again");
+        assert_eq!(counted(downloads) - downloads_was, 1);
     }
 }
