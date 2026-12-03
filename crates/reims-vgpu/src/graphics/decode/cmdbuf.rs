@@ -11893,6 +11893,60 @@ mod tests {
         );
     }
 
+    /// A walk that passes a shared event's signal it runs more work after, and then faults, asked
+    /// for a notification as the event reaches the value ([`Signals`]); its stand-in carries the
+    /// signal too. The guest is told of the value once: the faulted walk's notification posts
+    /// nothing once its signals are dropped ([`Finisher`]), and the stand-in's completion posts it,
+    /// ahead of the buffer's failure, however the event reached it before.
+    #[test]
+    fn a_faulted_walk_s_signal_is_posted_once() {
+        use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
+        let (p, mut dec) = setup();
+        let device = p.device();
+        create_events(&p, &mut dec, 0);
+        let posted = Arc::new(Mutex::new(Vec::<(u32, u64, u64)>::new()));
+        let signals = Arc::clone(&posted);
+        dec.set_signal_sink(Arc::new(move |m| {
+            signals.lock().push((m.header.r#type, m.obj_id, m.value));
+        }));
+        let completions = Arc::clone(&posted);
+        dec.set_completion_sink(Arc::new(move |m| {
+            completions
+                .lock()
+                .push((m.header.r#type, m.cb_obj_id, u64::from(m.status)));
+        }));
+        // A signal of 7 to 2 with a blit after it, then a wait for event 99, which the process
+        // does not hold: the walk faults there, past the signal.
+        let mut ops = event_op(RGFX_OP_SIGNAL_EVENT, 7, 2);
+        ops.extend(op(RGFX_OP_ENCODER_BEGIN_BLIT, &[]));
+        ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+        ops.extend(event_op(RGFX_OP_WAIT_EVENT, 99, 1));
+        let mark = p.call_log().mark();
+        let message = command_buffer_message(160, 80, &ops);
+        assert!(dec.decode(&device, &message).is_err());
+        let asked = (p.call_log().sels_since(mark).into_iter())
+            .filter(|sel| *sel == "notifyListener:atValue:block:")
+            .count();
+        assert_eq!(asked, 1, "the walk asked as it passed the signal");
+        assert!(dec.stand_in_for_failed(&device, &message).unwrap());
+        // The GPU reaches the signal (the CPU's set stands in for it), then the stand-in ends.
+        let Some(ObjHandle::SharedEvent(event)) = dec.object(7) else {
+            panic!("no shared event 7");
+        };
+        event.set_signaled_value(2).unwrap();
+        p.world().complete_all(CompleteOn::Caller);
+        let posted = posted.lock();
+        let told = (posted.iter())
+            .filter(|&&post| post == (RGFX_EVT_EVENT_SIGNALLED, 7, 2))
+            .count();
+        assert_eq!(told, 1, "{posted:?}");
+        assert_eq!(
+            posted.last().map(|&(kind, cb, _)| (kind, cb)),
+            Some((RGFX_EVT_CB_COMPLETE, 160)),
+            "{posted:?}"
+        );
+    }
+
     /// A signal of a shared event whose create the host refused goes to the guest with its buffer's
     /// completion, ahead of it, though the buffer runs more work after it: the host holds no event
     /// a notification could watch, and a post as the walk reaches it could come before the GPU's
