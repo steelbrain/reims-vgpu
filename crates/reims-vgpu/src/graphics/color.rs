@@ -29,8 +29,8 @@
 //! (`sink`) while any stage is on: each gamma stage interpolates linearly between its entries,
 //! entry `k` of `n` at input `k / (n - 1)`, its input clamped to [0, 1]; the matrix gives output
 //! channel `i` as `m[i][0] * red + m[i][1] * green + m[i][2] * blue + m[i][3]`, the transaction's
-//! twelve floats as it carries them, three rows (read from macOS 26's IOPresentment, which puts
-//! CoreDisplay's matrix into the transaction's rows, and IOAccelerator, which sends them). How a
+//! twelve floats as it carries them, three rows (on macOS 26 IOPresentment puts
+//! CoreDisplay's matrix into the transaction's rows, and IOAccelerator sends them). How a
 //! Mac's display engine samples between entries is not measured.
 
 use std::sync::Arc;

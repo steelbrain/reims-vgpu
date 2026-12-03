@@ -247,7 +247,7 @@ The guest can't keep such a policy through a change of its own (`policy_nonce.rs
 account (opendirectoryd's PlistFile module, when AppleVPKeyStore reports no owners), and at any
 later LocalPolicy change, the guest begins a local policy nonce update, decodes the current
 policy in libbootpolicy to re-sign it for the new nonce, and ends the update, which blesses the
-new nonce and removes the policies named for the old **[read from code, 27.0.1 and 27.2.1]**.
+new nonce and removes the policies named for the old, on 27.0.1 and 27.2.1.
 libbootpolicy checks the policy's chain against Apple's roots alone (production, QA and the
 Hacktivation one), compiled into it in the OS cryptex's dyld shared cache, which the project
 can't change; it skips a policy it can't decode, the update still ends, and the next boot stops

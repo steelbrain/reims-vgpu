@@ -169,8 +169,8 @@ pub(crate) fn decoder_capabilities(
 /// encoder of it is listed by. The guest registers the entry as `paravirtualized:<ID>`; its own
 /// two paravirtual encoders, the hardware encoders its apps get
 /// (`VTVPParavirtualizedH264VideoEncoder` and its HEVC twin), open the one of this ID, sending
-/// it as `,cid`, and fail (`kVTInvalidSessionErr`) where the host lists none (read from code,
-/// VideoToolbox of macOS 27, 2026-11-16; seen on a macOS 26.6.2 guest: a session that requires
+/// it as `,cid`, and fail (`kVTInvalidSessionErr`) where the host lists none (VideoToolbox
+/// of macOS 27; seen on a macOS 26.6.2 guest: a session that requires
 /// a hardware encoder fails so, and one that allows one is given a software encoder, while the
 /// list names this host's encoders by IDs of its own).
 /// No arm encodes AV1 or VP9, so no encoder of either is listed: their IDs are ours, and never
