@@ -7,7 +7,7 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::codec::hevc::tests::BitWriter;
-use crate::core::runtime::StdRuntime;
+use crate::core::runtime::{Runtime as _, StdRuntime};
 use crate::core::sync::Mutex;
 use crate::paravirt::host::Decoder;
 use crate::paravirt::image_description::tests::hand_written;
@@ -1738,7 +1738,7 @@ fn a_guests_close_ends_the_sessions_wait_for_its_buffer_at_once() {
     guest.frame(0, 0, &one_sample(&SAMPLE, None, false));
     guest.frame(1, 0, &one_sample(&SAMPLE, None, false));
     guest.next_of(b"Dbuf");
-    let closed = std::time::Instant::now();
+    let closed = StdRuntime.now();
     let answer = guest.send(
         b"-dec",
         MessageFlags::GUEST_EXPECTS_REPLY,
@@ -1747,10 +1747,12 @@ fn a_guests_close_ends_the_sessions_wait_for_its_buffer_at_once() {
         |_| {},
     );
     assert_eq!(answer.status, 0, "the close is taken");
-    while guest.dropped.load(Ordering::SeqCst) == 0 && closed.elapsed() < 4 * BUFFER_REPLY_WAIT {
+    while guest.dropped.load(Ordering::SeqCst) == 0
+        && StdRuntime.elapsed_since(closed) < 4 * BUFFER_REPLY_WAIT
+    {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let ended = closed.elapsed();
+    let ended = StdRuntime.elapsed_since(closed);
     assert!(
         ended < BUFFER_REPLY_WAIT / 2,
         "the session's decoder dropped {ended:?} after the close"
@@ -1779,7 +1781,7 @@ fn a_session_a_create_replaces_is_closed_at_once() {
     guest.next_of(b"dsta");
     guest.frame(0, 0, &one_sample(&SAMPLE, None, false));
     guest.next_of(b"Dbuf");
-    let replaced = std::time::Instant::now();
+    let replaced = StdRuntime.now();
     let answer = guest.send(
         b"+dec",
         MessageFlags::GUEST_EXPECTS_REPLY,
@@ -1794,10 +1796,12 @@ fn a_session_a_create_replaces_is_closed_at_once() {
         .unwrap()
         .s32(names::ERROR);
     assert_eq!(created.unwrap(), Some(0), "the create is taken");
-    while guest.dropped.load(Ordering::SeqCst) == 0 && replaced.elapsed() < 4 * BUFFER_REPLY_WAIT {
+    while guest.dropped.load(Ordering::SeqCst) == 0
+        && StdRuntime.elapsed_since(replaced) < 4 * BUFFER_REPLY_WAIT
+    {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let ended = replaced.elapsed();
+    let ended = StdRuntime.elapsed_since(replaced);
     assert!(
         ended < BUFFER_REPLY_WAIT / 2,
         "the replaced session's decoder dropped {ended:?} after the create"
@@ -1823,21 +1827,26 @@ fn a_hosts_teardown_closes_each_session() {
     guest.frame(0, 0, &one_sample(&SAMPLE, None, false));
     guest.next_of(b"Dbuf");
     let Guest {
-        host, sent, dropped, ..
+        host,
+        sent,
+        dropped,
+        ..
     } = guest;
-    let torn = std::time::Instant::now();
+    let torn = StdRuntime.now();
     drop(host);
-    while dropped.load(Ordering::SeqCst) == 0 && torn.elapsed() < 4 * BUFFER_REPLY_WAIT {
+    while dropped.load(Ordering::SeqCst) == 0
+        && StdRuntime.elapsed_since(torn) < 4 * BUFFER_REPLY_WAIT
+    {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let ended = torn.elapsed();
+    let ended = StdRuntime.elapsed_since(torn);
     assert!(
         ended < BUFFER_REPLY_WAIT / 2,
         "the session's decoder dropped {ended:?} after the teardown"
     );
     let after = sent.recv_timeout(BUFFER_REPLY_WAIT + Duration::from_millis(500));
     assert!(
-        !matches!(after, Ok(_)),
+        after.is_err(),
         "nothing of the session reaches the guest: {after:02x?}"
     );
 }
