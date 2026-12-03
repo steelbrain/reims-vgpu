@@ -48,6 +48,7 @@ pub fn of_mesh_descriptor(
         Vec::new()
     };
     let (rt, lease) = naming_functions(named, || taking.made(WITH_MESH_DESCRIPTOR, made))?;
+    super::super::precision::noted(WITH_MESH_DESCRIPTOR, rt.precision_notes());
     let object_written = written_slots(rt.texture_accesses(rt::Stage::Object));
     let mesh_written = written_slots(rt.texture_accesses(rt::Stage::Mesh));
     let fragment_written = written_slots(rt.texture_accesses(rt::Stage::Fragment));

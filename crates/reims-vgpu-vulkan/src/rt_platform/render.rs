@@ -1892,10 +1892,21 @@ mod tests {
             mesh_linked: Default::default(),
             fragment_linked: Default::default(),
         };
-        let state = device
-            .new_mesh_render_pipeline_state_full(&descriptor)
-            .unwrap()
-            .unwrap();
+        // A mesh pipeline records its own precision notes at its make, as a vertex
+        // pipeline does. The fixture reaches interpolation, so this is not vacuous.
+        let state = made_with(
+            || {
+                device
+                    .new_mesh_render_pipeline_state_full(&descriptor)
+                    .unwrap()
+                    .unwrap()
+            },
+            |state| {
+                let notes = state.rt().precision_notes();
+                assert!(!notes.is_empty());
+                notes
+            },
+        );
         assert!(state.max_total_threads_per_object_threadgroup() > 0);
         assert!(state.max_total_threads_per_mesh_threadgroup() >= 3);
         assert_eq!(state.mesh_thread_execution_width(), 32);
