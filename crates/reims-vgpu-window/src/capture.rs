@@ -14,8 +14,8 @@
 //! the window losing the keyboard. Uncaptured, a key with ⌘ held drives the host's menu and every
 //! other key goes to the guest, and the pointer goes where the person moves it.
 //!
-//! The click that makes the window key only brings it forward: the view does not take a first
-//! click (`acceptsFirstMouse:`), so that click neither captures nor reaches the guest. Clicks
+//! With capture enabled, the click that makes the window key only brings it forward: the view
+//! does not take a first click (`acceptsFirstMouse:`), so that click neither captures nor reaches the guest. Clicks
 //! after it capture, and are sent to the guest.
 //!
 //! With capture off, the host's setting for the VM ([`Capture::with_setting`],
@@ -105,12 +105,13 @@ impl Capture {
 
     /// A click landed in the image: the keyboard and the pointer are captured. `window_was_key`
     /// is whether the window already had the keyboard before the click; a click that made it
-    /// key, where one reaches the input, is not forwarded.
-    /// With capture off, the click captures nothing.
+    /// key, where one reaches the input, is forwarded only with capture off.
+    /// With capture off, even a focusing click delivered by the host is forwarded and captures
+    /// nothing.
     pub fn click_in_image(&mut self, window_was_key: bool) -> ClickAction {
         self.captured = !self.off;
         ClickAction {
-            forward: window_was_key,
+            forward: self.off || window_was_key,
         }
     }
 
@@ -380,10 +381,7 @@ mod tests {
             height: 600.0,
         };
         let mut capture = Capture::with_setting(false);
-        assert_eq!(
-            capture.click_in_image(false),
-            ClickAction { forward: false }
-        );
+        assert_eq!(capture.click_in_image(false), ClickAction { forward: true });
         assert_eq!(capture.click_in_image(true), ClickAction { forward: true });
         assert!(!capture.is_captured());
         assert_eq!(capture.pointer_confinement(image), None);

@@ -12,7 +12,8 @@
 //! - **The pointer** once the guest has a mode, at the guest pixel under the host's pointer, held
 //!   at the image's nearest edge outside it; a move is sent where that pixel changes. A click in
 //!   the image captures the keyboard and the pointer; the click that focuses the window (one that
-//!   comes within [`FOCUS_CLICK_NS`] of the window gaining the keyboard) is not sent. A click
+//!   comes within [`FOCUS_CLICK_NS`] of the window gaining the keyboard) is not sent while
+//!   capture is enabled; with capture disabled that first click is sent too. A click
 //!   outside the image is not sent and starts nothing. A button's release is sent wherever it
 //!   happens, so a drag that leaves the image ends in the guest. The left, middle and right
 //!   buttons and the two side buttons each have their bit.
@@ -783,6 +784,21 @@ mod tests {
         assert_eq!(input.take(), vec![]);
         input.button_down(BUTTON_LEFT, 2_000_000_000, &at((10.0, 10.0)));
         assert_eq!(input.take(), vec![pointer(20, 20, BUTTON_LEFT)]);
+    }
+
+    /// With capture disabled, switching from the host must not consume the first click.
+    #[test]
+    fn capture_off_forwards_the_first_click_after_focus() {
+        let mut input = Input::new().with_capture(Capture::with_setting(false));
+        input.focus_gained(1_000_000_000);
+        let r = input.button_down(BUTTON_LEFT, 1_010_000_000, &at((10.0, 10.0)));
+        assert!(!r.capture_changed && !input.is_captured());
+        input.button_up(BUTTON_LEFT, &at((10.0, 10.0)));
+        assert_eq!(
+            input.take(),
+            vec![pointer(20, 20, BUTTON_LEFT), pointer(20, 20, 0)]
+        );
+        assert_eq!(input.pointer_confinement(at((0.0, 0.0)).image), None);
     }
 
     /// A click in the image captures and is sent; one outside starts nothing

@@ -698,11 +698,13 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: sdl::shell::the_last_show_or_hide_of_a_batch_decides`,
   `test: native::sdl_thread::render::a_hidden_window_takes_no_retry`, `manual`
 - Pointer: absolute, held at the image's nearest edge; five buttons; a
-  drag ends in the guest; the click that focuses the window is not sent;
+  drag ends in the guest; the click that focuses the window is sent with
+  capture off, and not sent with capture on;
   nothing is sent before the guest has a mode.
   `test: native::sdl_thread::input::sdl_buttons_are_the_hosts_bits`,
   `test: native::sdl_thread::input::a_drag_ends_in_the_guest_outside_the_window`,
   `test: native::sdl_thread::input::the_click_that_focuses_the_window_is_not_sent`,
+  `test: native::sdl_thread::input::capture_off_forwards_the_first_click_after_focus`,
   `test: native::sdl_thread::input::before_the_guest_has_a_mode_the_pointer_sends_nothing`,
   `test: native::sdl_thread::input::moves_are_sent_where_the_guest_pixel_changes`
 - With several reims-graphics displays, the pointer over a window reaches
