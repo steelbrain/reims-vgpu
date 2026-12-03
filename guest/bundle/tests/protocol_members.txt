@@ -28,7 +28,7 @@
 %absent-as-metal none of Metal's own devices answers it either (measured with respondsToSelector:, M3 Max on macOS 27 and the AMD 5300M and Intel 630 on macOS 26.7.1), so a caller that sends it to any device checks first
 %base-creator left to the base, as tests/inherited_tests.mm lists, with why
 %base-spi an MTLDeviceSPI query, setter or tool hook the IOGPU base answers from its own state; the device answers every member of MTLDevice itself. tools/base_answers_probe.m compares what the base answers on this device with Metal's own devices (aud-tests-04)
-%spi-unverified an MTLDeviceSPI feature query the M3 Max, the AMD 5300M and the Intel UHD 630 all answer YES (measured, tools/base_answers_probe.m), and the IOGPU base answers NO here: what it gates, and whether the lane carries that, is not established, so the base's NO stands until it is (aud-tests-04)
+%spi-unverified an MTLDeviceSPI feature query the M3 Max, the AMD 5300M and the Intel UHD 630 all answer YES (measured, tools/base_answers_probe.m), and the IOGPU base answers NO here: what it gates, and whether the lane carries that, is not established, so the device answers as the base does, the base's NO, until it is, and notes each ask: the first in a process logged with the process's name, every one counted (src/RgfxUnverifiedQueries.h, a diagnostic) (aud-tests-04)
 %spi-no-ray-tracing the IOGPU base answers NO, the lane's answer: it makes no acceleration structures (ray tracing is RGFX_UNSUPPORTED, and supportsRaytracing answers the host's NO), where Metal's devices answer YES
 %icb-render-states the macOS 26 render states of an indirect command: the AMD 5300M and the Intel 630 raise an unrecognized selector for each, answering respondsToSelector: YES (measured, tools/oracle/oracle_icb.m), and so does the command (the M3 Max raises an API-not-supported exception)
 %spi-no-counters the IOGPU base answers NO, the lane's answer: it samples no counters (counter sampling is RGFX_UNSUPPORTED, and counterSets is nil), where Metal's devices answer YES
@@ -790,7 +790,7 @@ sparseTileSizeWithTextureType:pixelFormat:sampleCount: implemented
 sparseTileSizeWithTextureType:pixelFormat:sampleCount:sparsePageSize: implemented
 startCollectingPipelineDescriptors base %base-spi
 startCollectingPipelineDescriptorsUsingPrefixForNames: base %base-spi
-supportPriorityBand base %spi-unverified
+supportPriorityBand gap %spi-unverified
 supports2DLinearTexArraySPI base %base-spi
 supports32BitFloatFiltering implemented
 supports32BitMSAA implemented
@@ -814,10 +814,10 @@ supportsAtomicWaitNotify base %base-spi
 supportsBCTextureCompression implemented
 supportsBGR10A2 base %base-spi
 supportsBaseVertexInstanceDrawing implemented
-supportsBfloat16Buffers base %spi-unverified
+supportsBfloat16Buffers gap %spi-unverified
 supportsBfloat16Format base %base-spi
 supportsBinaryArchives implemented
-supportsBinaryLibraries base %spi-unverified
+supportsBinaryLibraries gap %spi-unverified
 supportsBlackOrWhiteSamplerBorderColors implemented
 supportsBufferBoundsChecking base %base-spi
 supportsBufferPrefetchStatistics base %base-spi
@@ -841,7 +841,7 @@ supportsCustomBorderColor base %base-spi
 supportsDeadlineProfile base %base-spi
 supportsDepthBoundsTesting base %base-spi
 supportsDepthClipMode implemented
-supportsDepthClipModeClampExtended base %spi-unverified
+supportsDepthClipModeClampExtended gap %spi-unverified
 supportsDeviceCoherency base %base-spi
 supportsDevicePartitioning base %base-spi
 supportsDynamicAttributeStride implemented
@@ -850,19 +850,19 @@ supportsDynamicLibraries implemented
 supportsExplicitVisibilityGroups base %base-spi
 supportsExtendedIndirectRenderCommand base %base-spi
 supportsExtendedSamplerLODBiasRange base %base-spi
-supportsExtendedVertexFormats base %spi-unverified
+supportsExtendedVertexFormats gap %spi-unverified
 supportsExtendedXR10Formats base %base-spi
 supportsExtendedYUVFormats base %base-spi
 supportsFP32TessFactors base %base-spi
 supportsFP8 base %base-spi
 supportsFamily: implemented
-supportsFastMathInfNaNPropagation base %spi-unverified
+supportsFastMathInfNaNPropagation gap %spi-unverified
 supportsFeatureSet: implemented
 supportsFillTexture base %base-spi
 supportsFixedLinePointFillDepthGradient base %base-spi
 supportsFloat16BCubicFiltering base %base-spi
-supportsFloat16InfNanFiltering base %spi-unverified
-supportsForceSeamsOnCubemaps base %spi-unverified
+supportsFloat16InfNanFiltering gap %spi-unverified
+supportsForceSeamsOnCubemaps gap %spi-unverified
 supportsForkJoin base %base-spi
 supportsFragmentBufferWrites implemented
 supportsFragmentOnlyEncoders base %base-spi
@@ -884,8 +884,8 @@ supportsImageBlocks implemented
 supportsIndirectDrawAndDispatch implemented
 supportsIndirectStageInRegion implemented
 supportsIndirectTessellation implemented
-supportsIndirectTextures base %spi-unverified
-supportsIndirectWritableTextures base %spi-unverified
+supportsIndirectTextures gap %spi-unverified
+supportsIndirectWritableTextures gap %spi-unverified
 supportsInt64 implemented
 supportsInterchangeTiled base %base-spi
 supportsIntersectionFunctionBuffers base %base-spi
@@ -919,10 +919,10 @@ supportsMemorylessRenderTargets base %base-spi
 supportsMeshRenderDynamicLibraries base %base-spi
 supportsMeshShaders implemented
 supportsMeshShadersInICB base the IOGPU base answers NO, as the AMD 5300M and the Intel 630 do (the M3 Max answers YES; measured, tools/base_answers_probe.m): no mesh pipeline of the device supports indirect command buffers
-supportsMipLevelsSmallerThanBlockSize base %spi-unverified
+supportsMipLevelsSmallerThanBlockSize gap %spi-unverified
 supportsMirrorClampToEdgeSamplerMode implemented
 supportsMultiPlaneTensors base %base-spi
-supportsMutableTier1ArgumentBuffers base %spi-unverified
+supportsMutableTier1ArgumentBuffers gap %spi-unverified
 supportsNativeHardwareFP16 base %base-spi
 supportsNonPrivateDepthStencilTextures base %base-spi
 supportsNonPrivateMSAATextures base %base-spi
@@ -930,11 +930,11 @@ supportsNonSquareTileShaders implemented
 supportsNonUniformThreadgroupSize implemented
 supportsNonZeroTextureWriteLOD base %base-spi
 supportsNorm16BCubicFiltering base %base-spi
-supportsOpenCLTextureWriteSwizzles base %spi-unverified
+supportsOpenCLTextureWriteSwizzles gap %spi-unverified
 supportsPVRTC base %base-spi
 supportsPackUnpackSmallInteger base %base-spi
-supportsPacked32TextureBufferWrites base %spi-unverified
-supportsPartialRenderMemoryBarrier base %spi-unverified
+supportsPacked32TextureBufferWrites gap %spi-unverified
+supportsPartialRenderMemoryBarrier gap %spi-unverified
 supportsPerPlaneCompression base %base-spi
 supportsPerformanceStateAssertion base %base-spi
 supportsPipelineLibraries base %spi-no-pipeline-libraries
@@ -949,7 +949,7 @@ supportsProgrammableSamplePositions base %base-spi
 supportsPublicXR10Formats base %base-spi
 supportsPullModelInterpolation implemented
 supportsQuadGroup implemented
-supportsQuadReduction base %spi-unverified
+supportsQuadReduction gap %spi-unverified
 supportsQuadShufflesAndBroadcast implemented
 supportsQueryTextureLOD implemented
 supportsRGBA10A2Gamma base %base-spi
@@ -973,11 +973,11 @@ supportsRayTracingPerPrimitiveData base %spi-no-ray-tracing
 supportsRayTracingTraversalMetrics base %base-spi
 supportsRaytracing implemented
 supportsRaytracingFromRender implemented
-supportsReadWriteBufferArguments base %spi-unverified
+supportsReadWriteBufferArguments gap %spi-unverified
 supportsReadWriteTextureArguments implemented
 supportsReadWriteTextureArgumentsTier2 base %base-spi
-supportsReadWriteTextureCubeArguments base %spi-unverified
-supportsRelaxedTextureViewRequirements base %spi-unverified
+supportsReadWriteTextureCubeArguments gap %spi-unverified
+supportsRelaxedTextureViewRequirements gap %spi-unverified
 supportsRenderDynamicLibraries implemented
 supportsRenderMemoryBarrier base %base-spi
 supportsRenderPassWithoutRenderTarget implemented
@@ -1021,7 +1021,7 @@ supportsTexture2DMultisampleArray implemented
 supportsTextureAccessPatterns base %base-spi
 supportsTextureCubeArray implemented
 supportsTextureMultifetch base %base-spi
-supportsTextureOutOfBoundsReads base %spi-unverified
+supportsTextureOutOfBoundsReads gap %spi-unverified
 supportsTextureSampleCount: implemented
 supportsTextureSwizzle implemented
 supportsTextureViewMinLOD base %base-spi
@@ -1033,7 +1033,7 @@ supportsVertexAmplification base %base-spi
 supportsVertexAmplificationCount: implemented
 supportsViewportAndScissorArray implemented
 supportsVirtualSubstreams base %base-spi
-supportsWritableArrayOfTextures base %spi-unverified
+supportsWritableArrayOfTextures gap %spi-unverified
 supportsYCBCRFormats base %base-spi
 supportsYCBCRFormats12 base %base-spi
 supportsYCBCRFormatsPQ base %base-spi

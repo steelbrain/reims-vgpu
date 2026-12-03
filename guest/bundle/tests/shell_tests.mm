@@ -51,6 +51,7 @@
 #import "RgfxMetalError.h"
 #import "RgfxPipelineReflection.h"
 #import "RgfxProtectionAsks.h"
+#import "RgfxUnverifiedQueries.h"
 #import "RgfxRasterizationRateMap.h"
 #import "RgfxRenderPipelineState.h"
 #include <set>
@@ -1130,6 +1131,126 @@ static void test_protection_asks_are_noted_and_change_nothing()
 		CHECK(ringEmpty(fx.ring));
 	}
 	drainRing(fx.ring);
+}
+
+static BOOL unverifiedYes(id, SEL)
+{
+	return YES;
+}
+
+static BOOL unverifiedNo(id, SEL)
+{
+	return NO;
+}
+
+static NSUInteger unverifiedSeven(id, SEL)
+{
+	return 7;
+}
+
+static BOOL unverifiedOfCount(id, SEL, NSUInteger)
+{
+	return YES;
+}
+
+// The %spi-unverified queries are noted, a diagnostic (RgfxUnverifiedQueries.h): over a base class
+// standing for the device's IOGPU base, each of the 21 the base answers with no argument and a
+// BOOL joins the class it is installed on, with the base's type encoding, answering the base's
+// answer and counted at each ask, a subclass's ask too; a query the base answers otherwise (a
+// count, an argument), one the class answers itself, one the base lacks and a name outside the 21
+// are left as they were, answering, responding and counting nothing as before; a second install
+// adds nothing.
+static void test_unverified_queries_are_noted_and_change_nothing()
+{
+	CHECK(kRgfxUnverifiedQueryCount == 21);
+	std::set<std::string> names(std::begin(kRgfxUnverifiedQueryNames),
+	                            std::end(kRgfxUnverifiedQueryNames));
+	CHECK(names.size() == kRgfxUnverifiedQueryCount);
+
+	const std::string boolType = std::string(@encode(BOOL)) + "@:";
+	const std::string countType = std::string(@encode(NSUInteger)) + "@:";
+	const std::string ofCountType = boolType + @encode(NSUInteger);
+	Class base = objc_allocateClassPair([NSObject class], "UnverifiedQueriesTestBase", 0);
+	CHECK(base != Nil);
+	if (base == Nil)
+		return;
+	const SEL quad = sel_registerName("supportsQuadReduction");
+	const SEL binary = sel_registerName("supportsBinaryLibraries");
+	const SEL bfloat = sel_registerName("supportsBfloat16Buffers");
+	const SEL indirect = sel_registerName("supportsIndirectTextures");
+	const SEL outOfBounds = sel_registerName("supportsTextureOutOfBoundsReads");
+	const SEL seams = sel_registerName("supportsForceSeamsOnCubemaps");
+	const SEL other = sel_registerName("supportsRaytracing");
+	class_addMethod(base, quad, (IMP)unverifiedYes, boolType.c_str());
+	class_addMethod(base, binary, (IMP)unverifiedNo, boolType.c_str());
+	class_addMethod(base, bfloat, (IMP)unverifiedYes, boolType.c_str());
+	class_addMethod(base, indirect, (IMP)unverifiedSeven, countType.c_str());
+	class_addMethod(base, outOfBounds, (IMP)unverifiedOfCount, ofCountType.c_str());
+	class_addMethod(base, other, (IMP)unverifiedYes, boolType.c_str());
+	objc_registerClassPair(base);
+	Class device = objc_allocateClassPair(base, "UnverifiedQueriesTestDevice", 0);
+	CHECK(device != Nil);
+	if (device == Nil)
+		return;
+	// The class's own answer, which stays.
+	class_addMethod(device, bfloat, (IMP)unverifiedNo, boolType.c_str());
+	objc_registerClassPair(device);
+	Class sub = objc_allocateClassPair(device, "UnverifiedQueriesTestSub", 0);
+	CHECK(sub != Nil);
+	if (sub == Nil)
+		return;
+	objc_registerClassPair(sub);
+
+	auto asks = [](SEL sel) { return rgfxUnverifiedQueryAsks(sel_getName(sel)); };
+	auto ownMethod = [](Class cls, SEL sel) {
+		unsigned n = 0;
+		Method *ms = class_copyMethodList(cls, &n);
+		bool found = false;
+		for (unsigned i = 0; i < n && !found; i++)
+			found = method_getName(ms[i]) == sel;
+		free(ms);
+		return found;
+	};
+	const uint64_t quadAsks = asks(quad);
+	const uint64_t binaryAsks = asks(binary);
+	const uint64_t bfloatAsks = asks(bfloat);
+	const uint64_t indirectAsks = asks(indirect);
+	const uint64_t outOfBoundsAsks = asks(outOfBounds);
+	CHECK(rgfxUnverifiedQueryAsks("supportsRaytracing") == 0);
+
+	CHECK(rgfxInstallUnverifiedQueries(device) == 2);
+	CHECK(rgfxInstallUnverifiedQueries(device) == 0);
+	CHECK(ownMethod(device, quad) && ownMethod(device, binary) && ownMethod(device, bfloat));
+	CHECK(!ownMethod(device, indirect) && !ownMethod(device, outOfBounds));
+	CHECK(!ownMethod(device, seams) && !ownMethod(device, other));
+	CHECK(strcmp(method_getTypeEncoding(class_getInstanceMethod(device, quad)),
+	             method_getTypeEncoding(class_getInstanceMethod(base, quad))) == 0);
+	CHECK(class_getMethodImplementation(device, bfloat) == (IMP)unverifiedNo);
+
+	@autoreleasepool {
+		id obj = [device new];
+		id subObj = [sub new];
+		auto answer = [](id o, SEL sel) { return ((BOOL(*)(id, SEL))objc_msgSend)(o, sel); };
+		CHECK([obj respondsToSelector:quad] && [obj respondsToSelector:binary]);
+		CHECK(![obj respondsToSelector:seams]);
+		CHECK(answer(obj, quad) == YES);
+		CHECK(asks(quad) == quadAsks + 1);
+		CHECK(answer(obj, quad) == YES);
+		CHECK(asks(quad) == quadAsks + 2);
+		CHECK(answer(subObj, quad) == YES);
+		CHECK(asks(quad) == quadAsks + 3);
+		CHECK(answer(obj, binary) == NO);
+		CHECK(asks(binary) == binaryAsks + 1);
+		CHECK(answer(obj, bfloat) == NO);
+		CHECK(asks(bfloat) == bfloatAsks);
+		CHECK(((NSUInteger(*)(id, SEL))objc_msgSend)(obj, indirect) == 7);
+		CHECK(asks(indirect) == indirectAsks);
+		CHECK(((BOOL(*)(id, SEL, NSUInteger))objc_msgSend)(obj, outOfBounds, 4) == YES);
+		CHECK(asks(outOfBounds) == outOfBoundsAsks);
+		CHECK(answer(obj, other) == YES);
+		CHECK(rgfxUnverifiedQueryAsks("supportsRaytracing") == 0);
+		CHECK(asks(quad) == quadAsks + 3);
+	}
 }
 
 // The device's newTextureWithDescriptor: makes no texture of more bytes than maxBufferLength,
@@ -23341,6 +23462,7 @@ int main(int argc, char **argv)
 		test_managed_buffers_place_their_cpu_copies_in_heaps();
 		test_device_heaps_answer_as_metal();
 		test_protection_asks_are_noted_and_change_nothing();
+		test_unverified_queries_are_noted_and_change_nothing();
 		test_textures_past_max_buffer_length_are_nil();
 		test_shared_heaps_and_cpu_depth_textures_end_the_process();
 		test_shared_heaps_on_an_apple_gpu();
