@@ -15,7 +15,10 @@
 //!   (`nvEncRestoreEncoderState`) as the next frame comes: a frame coded in place is coded from
 //!   the state before the last one (the NVIDIA crate's `NvencEncoder::new_in_place`). A frame
 //!   coded in place that fails, or is refused, drops the last one: the next frame is coded from
-//!   the state before it.
+//!   the state before it. One NVENC cannot code in place (none to replace, another frame, an IDR
+//!   picture in place of one that is not) is refused before any copy of it
+//!   (`NvencEncoder::check_in_place`): the refusal is the frame's, and the session's frames go
+//!   on reaching NVENC the way they did.
 //! - **The settings** ([`params_of`]) map onto the NVIDIA crate's: the profile, size, level,
 //!   entropy coder and colour; a VBR with no peak peaks at 1.05 times its average, as the VA-API
 //!   arm's does; `quality` 0 to 100 onto NVENC's presets ([`preset_of`]): P1 (the fastest) up
@@ -620,7 +623,8 @@ impl<P: Platform> HostEncodedFrame<P> for NvencFrame<P> {
 impl<P: Platform> NvencFrame<P> {
     /// [`HostEncodedFrame::finish`] on the locked `state`. A new frame first takes the last one
     /// as the stream's, before its settings change NVENC's (module doc); a frame coded in place
-    /// replaces the last one, which may be one that did not fit.
+    /// replaces the last one, which may be one that did not fit, and one NVENC cannot code in its
+    /// place fails before any copy of it (module doc).
     fn encode_into(
         &self,
         state: &mut State,
@@ -642,6 +646,10 @@ impl<P: Platform> NvencFrame<P> {
             state.apply(settings)?;
         }
         let force_idr = self.frame.force_keyframe || (state.key_next && !in_place);
+        if in_place {
+            let encoder = state.encoder.as_mut().ok_or("an encode with no settings")?;
+            encoder.check_in_place(self.frame.frame_index, force_idr)?;
+        }
         if let Some(packets) = self.filled(state, source, force_idr)? {
             return finish_packets(state, packets, out);
         }
