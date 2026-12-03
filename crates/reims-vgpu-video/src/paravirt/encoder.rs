@@ -262,7 +262,14 @@ impl Worker {
     fn run(mut self) {
         while let Ok(job) = self.jobs.recv() {
             let mut surfaces = job.surfaces;
-            if let Err(error) = self.handle(&job.bytes, &mut surfaces) {
+            // Past the device's reset, which closed the session, no message is carried out: none
+            // writes the guest's memory.
+            let handled = if self.shared.closed() {
+                Ok(())
+            } else {
+                self.handle(&job.bytes, &mut surfaces)
+            };
+            if let Err(error) = handled {
                 log::warn!("hardware video: a VideoToolbox message the host cannot read: {error}");
             }
             // What a message lent and the session did not keep goes back.

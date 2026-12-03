@@ -689,6 +689,15 @@ pub(crate) const RESET_SETTLE_BOUND: std::time::Duration = std::time::Duration::
 pub(crate) const RESET_SETTLE_MOST: std::time::Duration =
     reims_vgpu_vulkan::os::COMPILE_HELPER_TIME_MOST;
 
+/// How long the device's reset waits for VideoToolbox's paravirtual sessions at a time, between
+/// its reads of the platform's clock ([`GraphicsControl::sessions_ended`]).
+const RESET_SESSIONS_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// What the tests' reset reads as the VideoToolbox sessions left
+/// ([`GraphicsControl::sessions_ended`]).
+#[cfg(test)]
+type SessionsLeft = Arc<dyn Fn(std::time::Duration) -> usize + Send + Sync>;
+
 /// How long the device's reset waits for the GPU work committed before it before it writes
 /// [`RESET_WAITING`]'s line, once: the guest is held meanwhile, as QEMU holds its lock around the
 /// reset.
@@ -1251,6 +1260,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 settles_begun: AtomicUsize::new(0),
                 #[cfg(test)]
                 reset_said: Mutex::default(),
+                #[cfg(test)]
+                sessions_left: Mutex::default(),
                 inline_walk_max: AtomicUsize::new(INLINE_WALK_MAX),
                 inline_walk_alone_max: AtomicUsize::new(INLINE_WALK_ALONE_MAX),
                 shared_pool: pool_ledger,
@@ -1802,6 +1813,11 @@ struct GraphicsControl<P: ApiPlatform> {
     /// The reset's lines its settles wrote on stderr (for the tests).
     #[cfg(test)]
     reset_said: Mutex<Vec<String>>,
+    /// What the reset's settle reads as the VideoToolbox sessions left, in place of the paravirtual
+    /// host's ([`Self::sessions_ended`]): the tests' sessions, whose messages in hand end when the
+    /// tests say.
+    #[cfg(test)]
+    sessions_left: Mutex<Option<SessionsLeft>>,
     /// The longest `COMMAND_BUFFER` message, in bytes, carried out on its queue's service thread
     /// where it would wait for nothing ([`Self::carry_out`]): [`INLINE_WALK_MAX`]; the tests that
     /// hold a walk to stand for a long one set it to 0, as a long buffer goes to its lane.
@@ -2565,6 +2581,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     ///   completed handlers ([`GpuDevice::settle`]), and ends its cut-shorts, which nest with the
     ///   control thread's reset's.
     ///
+    /// Before all of it, it waits for the threads of VideoToolbox's paravirtual sessions, which the
+    /// reset ended (`paravirt::Host::end_sessions`): `sessions_left` answers how many have not
+    /// ended, waiting up to the time it is given ([`Self::sessions_ended`]). A session's message
+    /// in hand may still write a surface the guest lent, in pages the rebooted guest may use, and
+    /// its GPU work then committed is the GPU's settle's.
+    ///
     /// The decoder's locks it takes and the walks it waits for within [`RESET_SETTLE_BOUND`] of
     /// its start, on the platform's clock. The GPU work it waits for while that work completes,
     /// each command buffer within [`RESET_SETTLE_BOUND`] of the one before, and
@@ -2577,8 +2599,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// time, how many walks and command buffers it waited for and the longest it waited with none
     /// of those completing are logged. A lock held or a walk under way past the bound, or a GPU
     /// that completes none of that work for that long, or runs it past the most, is one no driver
-    /// recovered, and the process ends there, naming the lock or the oldest walk or command buffer.
-    fn settle_for_reset(&self) {
+    /// recovered, and the process ends there, naming the lock or the oldest walk or command buffer;
+    /// so does a session whose message in hand has not ended within the bound.
+    fn settle_for_reset(&self, sessions_left: &dyn Fn(std::time::Duration) -> usize) {
         entry::run(|_| {
             let began = reims_vgpu_graphics::trip::now_ns();
             let clock = self.platform.clock();
@@ -2604,7 +2627,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                     .map_err(|lock| format!("after {RESET_SETTLE_BOUND:?}, {lock} was not taken"))
             };
             let mut walks_ns = 0;
-            let settled = release().and_then(|()| {
+            let sessions = self.sessions_ended(sessions_left, &left);
+            let settled = sessions.and_then(|()| release()).and_then(|()| {
                 let walks = (self.walks.wait_begun_before(clock, until))
                     .map_err(|why| format!("after {RESET_SETTLE_BOUND:?}, {why}"))?;
                 walks_ns = reims_vgpu_graphics::trip::now_ns().saturating_sub(began);
@@ -2654,6 +2678,39 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 ),
             }
         });
+    }
+
+    /// Waits, while `left` of the reset's bound is left, for the threads of VideoToolbox's
+    /// paravirtual sessions the reset ended (`sessions_left`, which waits up to the time it is
+    /// given: `paravirt::Host::sessions_left`), [`RESET_SESSIONS_POLL`] at a time, so a bound on
+    /// the platform's clock ends it. Err past the bound, naming how many are left, which the reset
+    /// dies of, as of GPU work that outlives it: a session's message in hand may be a hardware
+    /// decoder's write into a surface the guest lent, or the GPU's copy into it, which nothing
+    /// takes back once begun, and past the reset its pages may be the rebooted guest's.
+    fn sessions_ended(
+        &self,
+        sessions_left: &dyn Fn(std::time::Duration) -> usize,
+        left: &dyn Fn() -> std::time::Duration,
+    ) -> Result<(), String> {
+        #[cfg(test)]
+        let stand_in = self.sessions_left.lock().clone();
+        #[cfg(test)]
+        let sessions_left: &dyn Fn(std::time::Duration) -> usize = match &stand_in {
+            Some(stand_in) => &**stand_in,
+            None => sessions_left,
+        };
+        loop {
+            let ending = sessions_left(left().min(RESET_SESSIONS_POLL));
+            if ending == 0 {
+                return Ok(());
+            }
+            if left().is_zero() {
+                return Err(format!(
+                    "after {RESET_SETTLE_BOUND:?}, {ending} VideoToolbox sessions had not ended \
+                     their messages in hand"
+                ));
+            }
+        }
     }
 
     /// Writes `line`, one of the reset's lines ([`RESET_WAITING`], [`RESET_WAITED`]), on stderr
@@ -5016,12 +5073,19 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         stepped(|| self.control.give_private_block(give, answer));
     }
 
+    /// VideoToolbox's paravirtual sessions end first, as at `-all`: the guest's kext let go of
+    /// every lend at its stop, and the rebooted guest may use the pages a lent surface named.
     fn device_reset(&self) {
+        self.vt.end_sessions();
         stepped(|| self.control.reset());
     }
 
+    /// The sessions end here too, the reset's settle waiting for their threads, whichever of the
+    /// two comes first.
     fn reset_settles(&self) {
-        stepped(|| self.control.settle_for_reset());
+        self.vt.end_sessions();
+        let sessions_left = |within| self.vt.sessions_left(within);
+        stepped(|| self.control.settle_for_reset(&sessions_left));
     }
 
     fn features(&self) -> u64 {

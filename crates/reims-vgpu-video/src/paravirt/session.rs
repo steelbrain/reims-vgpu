@@ -14,15 +14,21 @@
 //! bounded number, are not held for good. A request may leave what a reply past its wait gets
 //! besides ([`Shared::request_then`]: a decoder's `Dbuf` frees the buffer such a reply names), for
 //! the last [`LATE_KEPT`] requests that stopped waiting.
+//!
+//! The device's reset ends every session ([`Session::close`]): the guest's kext let go of every
+//! lend at its stop, and the pages a lent surface named may be the rebooted guest's. A closed
+//! session sends nothing, its requests end at once unanswered, and its thread carries out no
+//! message past the one in hand, letting go of what each lent; [`Ended`] waits for the thread's
+//! end, past which nothing of the session writes the guest's memory.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use crate::core::fourcc::FourCc;
-use crate::core::runtime::{self, Answerer, MonoTime, Runtime};
+use crate::core::runtime::{self, Answer, Answerer, MonoTime, Runtime, Unanswered};
 use crate::core::sync::Mutex;
 use crate::paravirt::message::{GuestUuid, MessageFlags, MessageHeader, MessageWriter};
 use crate::paravirt::status::{self, OsStatus};
@@ -87,6 +93,8 @@ pub(crate) struct Shared {
     late: Mutex<VecDeque<(u64, Late)>>,
     /// The next host request's reply identifier.
     next_request: AtomicU64,
+    /// The device's reset ended the session ([`Self::close`]).
+    closed: AtomicBool,
     /// What runs as a request's wait ends with no answer, before the request stops waiting: the
     /// tests' way into the instant a reply may come in.
     #[cfg(test)]
@@ -106,15 +114,35 @@ impl Shared {
             waiting: Mutex::new(HashMap::new()),
             late: Mutex::new(VecDeque::new()),
             next_request: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
             #[cfg(test)]
             at_timeout: Mutex::new(None),
         }
     }
 
-    /// Sends `message` on the last link; false where there is none or it was not sent.
+    /// Sends `message` on the last link; false where there is none, the session is closed, or it
+    /// was not sent.
     pub(crate) fn send(&self, message: &[u8]) -> bool {
+        if self.closed() {
+            return false;
+        }
         let link = self.link.lock().clone();
         link.is_some_and(|link| link.send(message))
+    }
+
+    /// Ends the session's exchange with the guest, as the device's reset does: nothing more is
+    /// sent, and the host's requests waiting for a reply end at once unanswered, as one that
+    /// begins after this does. Its thread then carries out no further message
+    /// ([`Self::closed`]).
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let waiting = std::mem::take(&mut *self.waiting.lock());
+        drop(waiting);
+    }
+
+    /// Whether the device's reset ended the session ([`Self::close`]).
+    pub(crate) fn closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// Lets go of `surfaces`, where there are any: a `rels` of their IDs.
@@ -275,6 +303,19 @@ pub(crate) struct Job {
 pub(crate) struct Session {
     queue: Sender<Job>,
     shared: Arc<Shared>,
+    /// Ends, unanswered, as the session's thread ends ([`Ended`]).
+    ended: Answer<()>,
+}
+
+/// The end of a closed session's thread ([`Session::close`]): once it has ended, nothing of the
+/// session writes the guest's memory.
+pub(crate) struct Ended(Answer<()>);
+
+impl Ended {
+    /// Waits on `runtime` until `deadline` for the thread's end: whether it has ended.
+    pub(crate) fn wait_until(&self, runtime: &dyn Runtime, deadline: MonoTime) -> bool {
+        self.0.wait_until(runtime, deadline) != Err(Unanswered::TimedOut)
+    }
 }
 
 impl Session {
@@ -290,8 +331,28 @@ impl Session {
         let shared = Arc::new(Shared::new(uuid, link));
         let (queue, jobs) = channel();
         let theirs = Arc::clone(&shared);
-        runtime.spawn(thread, Box::new(move || worker(theirs, jobs)))?;
-        Ok(Self { queue, shared })
+        let (done, ended) = runtime::answer();
+        let run = move || {
+            worker(theirs, jobs);
+            // The thread's end, which `ended` hears as `done` goes unanswered.
+            drop(done);
+        };
+        runtime.spawn(thread, Box::new(run))?;
+        Ok(Self {
+            queue,
+            shared,
+            ended,
+        })
+    }
+
+    /// Ends the session as the device's reset does ([`Shared::close`]): its thread carries out
+    /// no message past the one in hand, and ends once that one is done and its queue let go of,
+    /// which the [`Ended`] answered waits for.
+    pub(crate) fn close(self) -> Ended {
+        self.shared.close();
+        let Self { queue, ended, .. } = self;
+        drop(queue);
+        Ended(ended)
     }
 
     /// Takes the guest's message `bytes` for the session, with the surfaces it lent and the link

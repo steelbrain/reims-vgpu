@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::core::fourcc::FourCc;
 use crate::core::runtime::Runtime;
@@ -13,7 +14,7 @@ use crate::paravirt::lists::{self, MotionEstimationAnswer};
 use crate::paravirt::message::{GuestUuid, Message, read_header};
 use crate::paravirt::names::{self, HostMessage};
 use crate::paravirt::plist::{self, Value};
-use crate::paravirt::session::{LentSurface, Link, Session, surface_release};
+use crate::paravirt::session::{Ended, LentSurface, Link, Session, surface_release};
 use crate::paravirt::status::{self, OsStatus};
 
 /// A codec the host's decoders decode.
@@ -101,6 +102,9 @@ pub struct Host {
     /// lists no encoder and refuses every encoder create.
     encoder_backend: Option<(Arc<dyn EncoderBackend>, Arc<dyn Runtime>)>,
     sessions: Mutex<HashMap<GuestUuid, Session>>,
+    /// The sessions the device's reset ended whose threads have not been seen to end
+    /// ([`Host::end_sessions`], [`Host::sessions_left`]).
+    ending: Mutex<Vec<Ended>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -163,6 +167,41 @@ impl Host {
         } else {
             &[]
         }
+    }
+
+    /// Ends every session, as `-all` does, for the device's reset: the guest's kext let go of
+    /// every lend at its stop, and the rebooted guest may use the pages a lent surface named.
+    /// Each session sends nothing more, its requests waiting for the guest end at once, and its
+    /// thread carries out no message past the one in hand, letting go of what each lent; its
+    /// UUID is answered as one with no session. [`Self::sessions_left`] waits for the threads.
+    pub fn end_sessions(&self) {
+        // Under `ending`'s lock, so a wait that finds none ending finds none taken but not yet
+        // ending, whichever of the reset's two ends them.
+        let mut ending = self.ending.lock();
+        let ended: Vec<Session> = std::mem::take(&mut *self.sessions.lock())
+            .into_values()
+            .collect();
+        ending.extend(ended.into_iter().map(Session::close));
+    }
+
+    /// Waits up to `within` for the threads of the sessions [`Self::end_sessions`] ended, and
+    /// answers how many have not ended: none once nothing of any of them can write the guest's
+    /// memory, their messages in hand done and their decoders and encoders dropped.
+    pub fn sessions_left(&self, within: Duration) -> usize {
+        let ending = std::mem::take(&mut *self.ending.lock());
+        // A session's thread runs on its backend's runtime; a host with neither opened none.
+        let runtime: &dyn Runtime = match (&self.backend, &self.encoder_backend) {
+            (Some((_, runtime)), _) | (None, Some((_, runtime))) => &**runtime,
+            (None, None) => return 0,
+        };
+        let deadline = runtime.deadline_in(within);
+        let left: Vec<Ended> = (ending.into_iter())
+            .filter(|ended| !ended.wait_until(runtime, deadline))
+            .collect();
+        // With any the other of the reset's two ended meanwhile.
+        let mut ending = self.ending.lock();
+        ending.extend(left);
+        ending.len()
     }
 
     /// [`Self::deliver_lending`] of a message that lends nothing, with no link for sessions.

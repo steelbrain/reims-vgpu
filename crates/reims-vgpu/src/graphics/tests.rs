@@ -11217,6 +11217,98 @@ fn a_reset_whose_gpu_work_runs_past_the_bound_ends_the_process() {
     world.complete_all(CompleteOn::Caller);
 }
 
+/// The tests' VideoToolbox sessions as the reset's settle reads them (`GraphicsControl`'s
+/// `sessions_left`): one whose message in hand ends once `ended` is set, each read waiting the
+/// time it is given, as `paravirt::Host::sessions_left` does. The reads it took are counted.
+fn session_in_hand(
+    device: &GraphicsDevice<FakePlatform>,
+) -> (Arc<std::sync::atomic::AtomicBool>, Arc<AtomicU32>) {
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reads = Arc::new(AtomicU32::new(0));
+    let (says, counts) = (Arc::clone(&ended), Arc::clone(&reads));
+    let left: SessionsLeft = Arc::new(move |within: Duration| {
+        counts.fetch_add(1, Ordering::SeqCst);
+        if says.load(Ordering::SeqCst) {
+            return 0;
+        }
+        std::thread::sleep(within);
+        usize::from(!says.load(Ordering::SeqCst))
+    });
+    *device.control.sessions_left.lock() = Some(left);
+    (ended, reads)
+}
+
+/// A reset returns only once the VideoToolbox sessions it ended have ended their messages in
+/// hand (`paravirt::Host::sessions_left`): such a message may be a decode writing a surface the
+/// guest lent, whose pages may be the rebooted guest's once the reset returns
+#[test]
+fn a_reset_returns_once_the_videotoolbox_sessions_messages_in_hand_have_ended() {
+    use reims_vgpu_vulkan::core::testkit::capture::catch_death;
+
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    let (ended, reads) = session_in_hand(&device);
+    let device = Arc::new(device);
+    let resetter = Arc::clone(&device);
+    let reset = std::thread::Builder::new()
+        .name("host".into())
+        .spawn(move || catch_death(|| resetter.reset()))
+        .unwrap();
+    assert!(
+        eventually(|| reads.load(Ordering::SeqCst) > 0),
+        "the reset did not wait for the sessions"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !reset.is_finished(),
+        "the reset ended with a session's message in hand"
+    );
+    ended.store(true, Ordering::SeqCst);
+    assert_eq!(reset.join().unwrap(), Ok(()));
+    reset_done(&device);
+}
+
+/// A reset whose VideoToolbox session has not ended its message in hand [`RESET_SETTLE_BOUND`] on
+/// ends the process there, at the device's reset, as one whose GPU work runs past it does: the
+/// write that message may still make, a hardware decoder's or the GPU's copy into a surface the
+/// guest lent, is not taken back once begun, and the rebooted guest may use those pages. Before
+/// the bound it waits
+#[test]
+fn a_reset_whose_videotoolbox_session_outlives_the_bound_ends_the_process() {
+    use reims_vgpu_vulkan::core::raise::death::{DeathKind, DeathSite};
+    use reims_vgpu_vulkan::core::testkit::capture::catch_death;
+
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, platform) = headless_on(&raised);
+    let world = platform.world();
+    let (ended, reads) = session_in_hand(&device);
+    let device = Arc::new(device);
+    let resetter = Arc::clone(&device);
+    let reset = std::thread::Builder::new()
+        .name("host".into())
+        .spawn(move || catch_death(|| resetter.reset()))
+        .unwrap();
+    assert!(
+        eventually(|| reads.load(Ordering::SeqCst) > 0),
+        "the reset did not wait for the sessions"
+    );
+    world
+        .clock
+        .advance(RESET_SETTLE_BOUND - Duration::from_millis(1));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!reset.is_finished(), "the reset ended before the bound");
+    world.clock.advance(Duration::from_millis(1));
+    assert_eq!(
+        reset.join().unwrap(),
+        Err(DeathSite {
+            kind: DeathKind::Abort,
+            file: "the device's reset",
+            line: 0
+        })
+    );
+    ended.store(true, Ordering::SeqCst);
+}
+
 /// What [`resetting_with_buffers_on_the_gpu`] leaves: the device, its platform, the guest's
 /// command buffers on the GPU and the reset's thread.
 struct ResettingOnGpu {

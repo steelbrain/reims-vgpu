@@ -2,6 +2,7 @@
 //! it is given. Every stream here is written by hand: an H.264 SPS and PPS of a 64x48 baseline
 //! stream, their `avcC`, and slices of a few bytes, which the fake backend never decodes.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 
 use super::*;
@@ -71,6 +72,39 @@ struct FakeBackend {
     first_fails: Option<OsStatus>,
     /// The opens it refuses next, each with [`REFUSED_OPEN`].
     fail_opens: Arc<Mutex<usize>>,
+    /// Where its decoders hold each decode before it writes anything.
+    gate: Option<Gate>,
+    /// How many of its decoders were dropped.
+    dropped: Arc<AtomicUsize>,
+}
+
+/// Where a fake decoder holds each decode before it writes its output ([`FakeDecoder::hold`]): it
+/// says on `entered` that it holds one, then waits for a release on `release`.
+#[derive(Clone)]
+struct Gate {
+    entered: Arc<Mutex<mpsc::Sender<()>>>,
+    release: Arc<Mutex<mpsc::Receiver<()>>>,
+}
+
+/// The test's side of a [`Gate`]: a decode's hold heard, and its release.
+struct Held {
+    entered: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+}
+
+/// A gate, and the test's side of it.
+fn gate() -> (Gate, Held) {
+    let (entered, heard) = mpsc::channel();
+    let (released, release) = mpsc::channel();
+    let gate = Gate {
+        entered: Arc::new(Mutex::new(entered)),
+        release: Arc::new(Mutex::new(release)),
+    };
+    let held = Held {
+        entered: heard,
+        release: released,
+    };
+    (gate, held)
 }
 
 /// What the fake backend refuses an open with (`FakeBackend::fail_opens`): not the status a
@@ -83,6 +117,24 @@ struct FakeDecoder {
     result: Result<Decoded, OsStatus>,
     tiles: Option<TileLimits>,
     first_fails: Option<OsStatus>,
+    gate: Option<Gate>,
+    dropped: Arc<AtomicUsize>,
+}
+
+impl FakeDecoder {
+    /// Holds a decode at the gate, where there is one, before it writes anything.
+    fn hold(&self) {
+        if let Some(gate) = &self.gate {
+            let _ = gate.entered.lock().send(());
+            let _ = gate.release.lock().recv();
+        }
+    }
+}
+
+impl Drop for FakeDecoder {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl FakeBackend {
@@ -95,6 +147,8 @@ impl FakeBackend {
             tiles: None,
             first_fails: None,
             fail_opens: Arc::default(),
+            gate: None,
+            dropped: Arc::default(),
         }
     }
 }
@@ -112,6 +166,8 @@ impl Backend for FakeBackend {
             result: self.result,
             tiles: self.tiles,
             first_fails: self.first_fails,
+            gate: self.gate.clone(),
+            dropped: Arc::clone(&self.dropped),
         }))
     }
 }
@@ -138,6 +194,7 @@ impl BackendDecoder for FakeDecoder {
         access_unit: &[u8],
         output: &dyn LentSurface,
     ) -> Result<Decoded, OsStatus> {
+        self.hold();
         self.calls
             .lock()
             .push((parameter_sets.to_vec(), access_unit.to_vec(), output.id()));
@@ -176,6 +233,8 @@ struct Guest {
     regions: Regions,
     /// The opens the backend refuses next ([`FakeBackend::fail_opens`]).
     fail_opens: Arc<Mutex<usize>>,
+    /// How many of the backend's decoders were dropped.
+    dropped: Arc<AtomicUsize>,
     /// The session's codec, as its descriptions name it.
     codec: [u8; 4],
 }
@@ -215,9 +274,37 @@ impl Guest {
         range_extensions: bool,
         first_fails: Option<OsStatus>,
     ) -> Self {
+        Self::built(codec, result, tiles, range_extensions, first_fails, None)
+    }
+
+    /// An H.264 session whose decoders land every picture and decode `tiles`, each decode held
+    /// at a gate before it writes: the test's side of the gate with it.
+    fn gated(tiles: Option<TileLimits>) -> (Self, Held) {
+        let (gate, held) = gate();
+        let guest = Self::built(
+            Codec::H264,
+            Ok(Decoded::Landed),
+            tiles,
+            false,
+            None,
+            Some(gate),
+        );
+        (guest, held)
+    }
+
+    /// [`Guest::failing_first`], its decoders holding each decode at `gate`, where given.
+    fn built(
+        codec: Codec,
+        result: Result<Decoded, OsStatus>,
+        tiles: Option<TileLimits>,
+        range_extensions: bool,
+        first_fails: Option<OsStatus>,
+        gate: Option<Gate>,
+    ) -> Self {
         let calls = Calls::default();
         let regions = Regions::default();
         let fail_opens = Arc::<Mutex<usize>>::default();
+        let dropped = Arc::<AtomicUsize>::default();
         let fake = FakeBackend {
             calls: Arc::clone(&calls),
             regions: Arc::clone(&regions),
@@ -225,6 +312,8 @@ impl Guest {
             tiles,
             first_fails,
             fail_opens: Arc::clone(&fail_opens),
+            gate,
+            dropped: Arc::clone(&dropped),
         };
         let backend: Arc<dyn Backend> = if range_extensions {
             Arc::new(RangeExtensions(fake))
@@ -251,6 +340,7 @@ impl Guest {
             calls,
             regions,
             fail_opens,
+            dropped,
             codec: fourcc,
         };
         let answer = guest.send(
@@ -1477,6 +1567,61 @@ fn a_tile_lands_its_region_in_the_surface_it_lends_then_is_emitted_and_let_go() 
 /// A `dtil` in fragments that lends its surface with its first fragment lands in that surface:
 /// the surface is held, with nothing sent, until the tile's last fragment, and goes back after
 /// the tile's reply.
+/// The device's reset ends a session whose tile is decoding ([`Host::end_sessions`]): the
+/// reset's wait ([`Host::sessions_left`]) does not end while that decode may still write the
+/// guest's surface, and ends once it has. Past the wait nothing of the session writes the guest's
+/// memory or reaches the guest: the tile the guest sent behind it is never decoded, however long
+/// after, its decoder is dropped, and the session's UUID is answered as one with none
+#[test]
+fn a_reset_waits_for_the_write_in_hand_and_no_session_writes_past_it() {
+    let (guest, held) = Guest::gated(Some(TILES));
+    guest.start_tiles(&avcc(&SPS, 4));
+    guest.next_of(b"TDrs");
+    guest.next_of(b"dsts");
+    let sample = one_sample(&SAMPLE, None, false);
+    let whole = ((0, 0), (64, 48), (0, 0));
+    guest.tile(0, whole, GuestUuid([0xc1; 16]), 40, &sample);
+    held.entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the first tile's decode holds");
+    guest.tile(1, whole, GuestUuid([0xc2; 16]), 41, &sample);
+
+    guest.host.end_sessions();
+    assert_eq!(
+        guest.host.sessions_left(Duration::from_millis(200)),
+        1,
+        "a decode in hand may still write"
+    );
+    assert!(guest.calls.lock().is_empty());
+    // Two releases: a second decode, were it to come, would not hold the session's thread.
+    for _ in 0..2 {
+        held.release.send(()).unwrap();
+    }
+    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    let written = |guest: &Guest| -> Vec<u64> { guest.calls.lock().iter().map(|c| c.2).collect() };
+    assert_eq!(
+        written(&guest),
+        [40],
+        "the decode in hand, before the wait ended"
+    );
+    assert_eq!(guest.dropped.load(Ordering::SeqCst), 1, "its decoder");
+    assert!(
+        guest.quiet(),
+        "nothing reaches the guest from the ended session"
+    );
+    assert_eq!(written(&guest), [40], "the tile behind it, never");
+
+    let answer = guest.send(
+        b"dtil",
+        MessageFlags::GUEST_EXPECTS_REPLY,
+        202,
+        vec![Arc::new(Surface(42))],
+        |_| {},
+    );
+    assert_eq!(answer.status, status::SESSION_NOT_FOUND);
+    assert_eq!(guest.next(), surface_release(&[42]));
+}
+
 #[test]
 fn a_tile_in_fragments_lands_in_the_surface_its_first_fragment_lends() {
     let guest = Guest::with_tiles(Ok(Decoded::Landed), Some(TILES));
