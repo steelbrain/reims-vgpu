@@ -3526,7 +3526,7 @@ mod tests {
             },
         });
         let dispatch = rt::Error::Unsupported(rt::Gap::KernelInput {
-            kind: rt::KernelInputKind::PointerTranslation,
+            kind: rt::KernelInputKind::Slot,
         });
         let other = rt::Error::Refused(rt::Refusal::TextureBufferNotOverBuffer);
         let kept = [&translation, &draw, &dispatch, &other].map(air_kept_of);
