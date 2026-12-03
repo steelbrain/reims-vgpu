@@ -513,6 +513,7 @@ fn make(
         Vec::new()
     };
     let (rt, lease) = naming_functions(named, || taking.made(WITH_DESCRIPTOR, made))?;
+    super::precision::noted(WITH_DESCRIPTOR, rt.precision_notes());
     let vertex_written = written_slots(rt.texture_accesses(rt::Stage::Vertex));
     let fragment_written = written_slots(rt.texture_accesses(rt::Stage::Fragment));
     Ok(RtObj::new(RtRenderPipeline {

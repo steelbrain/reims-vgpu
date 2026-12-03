@@ -22,6 +22,11 @@
 //! `rt-unbuilt-<piece>`, in the process's degradation counts, and the first of each kind writes a
 //! line on stderr. Never a death or a panic.
 //!
+//! **rt's precision notes** of what it makes, where an object's answers can differ from Metal's
+//! on the device, are read at each make and counted under rt's code of each note,
+//! `metal2vulkan-degrade-<note>`, the first of each code writing a line on stderr
+//! ([`precision`]). None is read at a draw or a dispatch.
+//!
 //! **An object of a kind no call makes yet is [`Unmade`]**: a type with no values, so its methods
 //! are never reached. The piece that makes the kind gives it a type of its own.
 //!
@@ -58,6 +63,7 @@ pub mod icb;
 pub mod library;
 pub mod overlap;
 pub mod pipeline;
+pub mod precision;
 pub mod queue;
 pub mod render;
 pub mod render_pipeline;

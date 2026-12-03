@@ -1381,9 +1381,9 @@ mod tests {
     use crate::core::platform::types::{ClearColor, CommandBufferStatus, MtlSize, NsRange};
     use crate::core::platform::values::IcbDesc;
     use crate::core::platform::values::{
-        AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc, ColorAttachmentSet,
-        FullRenderPipelineDesc, HeapDesc, OptionSet, PassSet, TessellationDesc, TextureDesc,
-        VertexDesc,
+        AttributeDesc, BufferLayoutDesc, ColorAttachmentDesc, ColorAttachmentSet, DepthStencilDesc,
+        FullRenderPipelineDesc, HeapDesc, OptionSet, PassSet, SamplerDesc, TessellationDesc,
+        TextureDesc, VertexDesc,
     };
     use crate::rt_platform::unbuilt::RtRefusal;
     use crate::rt_platform::{
@@ -3253,6 +3253,231 @@ mod tests {
         let refused = made().render_encoder(on, &pass(resolve, None));
         assert!(matches!(refused, Ok(None)));
         assert_eq!(counted(metal), before + 1);
+    }
+
+    /// The counts of rt's precision notes in the process's degradation counts, by code
+    /// (`super::super::precision`).
+    fn note_counts() -> Vec<(String, u64)> {
+        (crate::answer::degradation_counts().into_iter())
+            .filter(|(code, _)| code.starts_with("metal2vulkan-degrade-"))
+            .collect()
+    }
+
+    /// What `after` counts more than `before` ([`note_counts`]), by code.
+    fn rise(before: &[(String, u64)], after: &[(String, u64)]) -> Vec<(String, u64)> {
+        (after.iter())
+            .map(|(code, n)| {
+                let was = (before.iter())
+                    .find(|(c, _)| c == code)
+                    .map_or(0, |&(_, n)| n);
+                (code.clone(), n - was)
+            })
+            .filter(|&(_, n)| n > 0)
+            .collect()
+    }
+
+    /// `make`'s object, whose make raised the note counts by its own notes (`notes` of it), one
+    /// each, and by nothing else.
+    fn made_with<T>(
+        make: impl FnOnce() -> T,
+        notes: impl FnOnce(&T) -> Vec<rt::PrecisionNote>,
+    ) -> T {
+        let before = note_counts();
+        let made = make();
+        let mut own: Vec<(String, u64)> = (notes(&made).into_iter())
+            .map(|note| (note.code().to_owned(), 1))
+            .collect();
+        own.sort();
+        own.dedup();
+        assert_eq!(rise(&before, &note_counts()), own);
+        made
+    }
+
+    /// rt's precision notes of what the device makes are counted at each make, each under rt's
+    /// code of it, the first of each code with its line (`super::super::precision`), and none at
+    /// a draw or a dispatch: a sampler state that reads an opaque-black border, a depth-stencil
+    /// state that tests and writes depth, a render pipeline state, a compute pipeline state whose
+    /// kernel writes a texture it does not read, and a block-compressed texture (where the device
+    /// makes one) each count their own notes once, at their make; three draws under those states
+    /// and three dispatches of that kernel count none; and a pass that resolves counts its note
+    /// at each encoder made of it.
+    #[test]
+    fn precision_notes_are_counted_at_each_make_and_never_at_a_draw_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let made = || {
+            let made = queue.command_buffer(on).expect("never a raise");
+            made.expect("a command buffer")
+        };
+        let done = CommandBufferStatus::COMPLETED;
+        let texture = |desc: TextureDesc| {
+            let made = device.new_texture(on, &platform.texture_descriptor(&desc));
+            made.expect("never a raise")
+        };
+        let texture_notes = |t: &Option<RtObj<RtTexture>>| -> Vec<rt::PrecisionNote> {
+            t.iter().filter_map(|t| t.rt().precision_note()).collect()
+        };
+
+        // `MTLSamplerAddressModeClampToBorderColor` and `MTLSamplerBorderColorOpaqueBlack`.
+        let border = SamplerDesc {
+            s_address_mode: Some(5),
+            border_color: Some(1),
+            ..SamplerDesc::default()
+        };
+        let sampler = made_with(
+            || {
+                let made = device.new_sampler_state(&border).expect("never a raise");
+                made.expect("a sampler state")
+            },
+            |s| s.rt().precision_note().into_iter().collect(),
+        );
+        let border = rt::PrecisionNote::SwizzledOpaqueBlackBorder;
+        assert_eq!(sampler.rt().precision_note(), Some(border));
+        // `MTLCompareFunctionLess`, writing depth.
+        let tested = DepthStencilDesc {
+            depth_compare_function: Some(1),
+            depth_write_enabled: Some(true),
+            ..DepthStencilDesc::default()
+        };
+        let depth = made_with(
+            || {
+                let made = device.new_depth_stencil_state(&tested);
+                made.expect("never a raise").expect("a depth-stencil state")
+            },
+            |d| d.precision_note().into_iter().collect(),
+        );
+        let denormals = rt::PrecisionNote::DepthDenormals;
+        assert_eq!(depth.precision_note(), Some(denormals));
+        let fragment = function(&device, COLOR, "render_color");
+        let state = made_with(
+            || vdesc_state(&device, &fragment),
+            |s| s.rt().precision_notes(),
+        );
+        let kernel = function(&device, TEXWRITE, "tex_write");
+        let tex_write = made_with(
+            || {
+                let made = device.new_compute_pipeline_state_for_function(Some(&kernel));
+                made.expect("a compute state").expect("a compute state")
+            },
+            |s| s.rt().precision_notes(),
+        );
+        let packs = rt::PrecisionNote::DevicePackConversion;
+        assert!(tex_write.rt().precision_notes().contains(&packs));
+        // `MTLPixelFormatBC1_RGBA`, which a device without BC formats refuses.
+        let compressed = TextureDesc {
+            pixel_format: 130,
+            width: 4,
+            height: 4,
+            ..TextureDesc::default()
+        };
+        made_with(|| texture(compressed), texture_notes);
+        let target = TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        };
+        let target = made_with(|| texture(target), texture_notes).expect("a render target");
+        let written = TextureDesc {
+            usage: 3,
+            ..TextureDesc::default()
+        };
+        let written = made_with(|| texture(written), texture_notes).expect("a written texture");
+        for code in [border.code(), denormals.code(), packs.code()] {
+            assert!(crate::rt_platform::precision::said(code), "{code}");
+        }
+
+        // Three draws under the states, bound, and three dispatches of the kernel, none refused.
+        let vertices = triangle(&device);
+        let (before, refused) = (note_counts(), refusals());
+        let draw = || RenderCmd::DrawPrimitives {
+            primitive_type: TRIANGLE,
+            vertex_start: 0,
+            vertex_count: 3,
+        };
+        let samplers = [Some(&sampler)];
+        let cmds = vec![
+            RenderCmd::SetRenderPipelineState {
+                pipeline_state: Some(&state),
+            },
+            RenderCmd::SetDepthStencilState {
+                depth_stencil_state: Some(&depth),
+            },
+            RenderCmd::SetFragmentSamplerStates {
+                samplers: &samplers,
+                range: NsRange {
+                    location: 0,
+                    length: 1,
+                },
+            },
+            RenderCmd::SetVertexBuffer {
+                buffer: Some(&vertices),
+                offset: 0,
+                index: 0,
+            },
+            draw(),
+            draw(),
+            draw(),
+        ];
+        assert_eq!(run(&made(), &pass(&target, 2), cmds), done);
+        let commands = made();
+        let encoder = commands.compute_encoder(on).expect("never a raise");
+        let encoder = encoder.expect("a compute encoder");
+        let dispatch = || ComputeCmd::DispatchThreads {
+            threads_per_grid: MtlSize::new(1, 1, 1),
+            threads_per_threadgroup: MtlSize::new(1, 1, 1),
+        };
+        let cmds = [
+            ComputeCmd::SetComputePipelineState {
+                state: Some(&tex_write),
+            },
+            ComputeCmd::SetTexture {
+                texture: Some(&written),
+                index: 0,
+            },
+            dispatch(),
+            dispatch(),
+            dispatch(),
+            ComputeCmd::EndEncoding,
+        ];
+        for cmd in cmds {
+            let encoded = encoder.encode(on, cmd);
+            assert_eq!(encoded.map(crate::core::platform::Encoded::go_on), Ok(()));
+        }
+        assert_eq!(commands.commit(on), Ok(()));
+        assert_eq!(commands.wait_until_completed(on), Ok(()));
+        assert_eq!(commands.status(), done);
+        assert_eq!((note_counts(), refusals()), (before, refused));
+
+        // A pass that resolves, its encoder made twice.
+        // `MTLTextureType2DMultisample` of 4 samples, render target usage and Private storage.
+        let samples = TextureDesc {
+            texture_type: 4,
+            sample_count: 4,
+            width: 4,
+            height: 4,
+            usage: 4,
+            resource_options: Some(0x20),
+            ..TextureDesc::default()
+        };
+        let samples = made_with(|| texture(samples), texture_notes).expect("a 4-sample texture");
+        let resolving = RtObj::new(PassFields::default());
+        let set = ColorAttachmentSet {
+            texture: Some(Some(&samples)),
+            resolve_texture: Some(Some(&target)),
+            load_action: Some(2),
+            store_action: Some(2),
+            ..ColorAttachmentSet::default()
+        };
+        assert_eq!(resolving.set_color_attachment(on, 0, &set), Ok(()));
+        let resolve = rt::PrecisionNote::DeviceRoundedResolve.code();
+        let before = note_counts();
+        assert_eq!(run(&made(), &resolving, Vec::new()), done);
+        assert_eq!(run(&made(), &resolving, Vec::new()), done);
+        assert_eq!(rise(&before, &note_counts()), [(resolve.to_owned(), 2)]);
+        assert!(crate::rt_platform::precision::said(resolve));
     }
 
     /// The draw commands of `state` over the triangle at vertex buffer 0, with `argument` at

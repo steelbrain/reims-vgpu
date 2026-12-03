@@ -1287,7 +1287,10 @@ impl RtObj<RtDevice> {
         texture: impl FnOnce(rt::Texture) -> RtTexture,
     ) -> Option<RtObj<RtTexture>> {
         match made {
-            Ok(made) => Some(RtObj::new(texture(made))),
+            Ok(made) => {
+                super::precision::noted(sel, made.precision_note());
+                Some(RtObj::new(texture(made)))
+            }
             Err(error) => {
                 if let Some(index) = own {
                     self.indices().give_back(index);
