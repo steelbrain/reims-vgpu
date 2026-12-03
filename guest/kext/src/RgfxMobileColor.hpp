@@ -12,7 +12,7 @@
 //   0x00  field_00: three words
 //   0x18  the matrix's nine words, row by row: row i is output channel i's red, green and blue
 //   0x60  field_60: three words
-// (read on macOS 14.6.1, 15.6.1, 26.6.2 and 27.0.1, which lay it out alike). WindowServer sets its
+// (on macOS 14.6.1, 15.6.1, 26.6.2 and 27.0.1, which lay it out alike). WindowServer sets its
 // accessibility matrix so at each swap until the call succeeds, with function 2, field 0, its
 // matrix's three rows at 0x18 and zeros in field_00 and field_60, and logs "IOMFB was not able to
 // set accessibility matrix." at each refusal (27.0.1). IOMobileFramebufferLegacy refuses the call

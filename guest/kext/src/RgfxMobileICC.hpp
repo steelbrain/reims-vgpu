@@ -8,7 +8,7 @@
 // What the guest sends: QuartzCore's IOMobileFramebufferSwapSetICCMatrix and
 // IOMobileFramebufferSwapSetICCCurve call IOMobileFramebufferSetBlock(fb, type, scalars, count,
 // data, size), which the user client hands the display's set_block with offset 0, in WindowServer's
-// thread and outside the display's gate (read on 27.0.1's QuartzCore, measured on 27.0.1). The
+// thread and outside the display's gate (27.0.1's QuartzCore; measured on 27.0.1). The
 // blocks, as the display gets them (measured on 27.0.1), in 27.0.1's numbers:
 //   matrix, type 0x33, 0x40 bytes; scalars {swap id, matrix location, layer}
 //     0x00  field_00: a word, 1
