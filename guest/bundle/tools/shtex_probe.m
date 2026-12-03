@@ -399,6 +399,8 @@ static void caseLife(id<MTLDevice> d, id<MTLCommandQueue> q, mach_port_t port)
 
 int main(int argc, char **argv)
 {
+	// A line at a time, so the processes' lines interleave as they ran where stdout is a pipe.
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	@autoreleasepool {
 		if (argc == 4 && !strcmp(argv[1], "--open"))
 			return runOpener((uint32_t)strtoul(argv[2], NULL, 0),
