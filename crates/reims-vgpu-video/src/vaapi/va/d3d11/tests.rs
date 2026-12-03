@@ -729,6 +729,62 @@ fn a_draw_whose_wait_on_its_fences_event_fails_returns_once_the_gpu_ran_it() {
     each_draw_returns_once_the_gpu_ran_it(&[Call::WaitForSingleObject]);
 }
 
+/// The context's signal of the draws' fence refused: each draw and each clear of the zeros its
+/// targets owe still returns only once the GPU ran it ([`each_draw_returns_once_the_gpu_ran_it`]),
+/// as where the signal succeeds, and never with its work recorded and not submitted, which a later
+/// flush would submit with no wait for it. Run holding the GPU, on the default adapter.
+#[test]
+#[ignore = "needs Direct3D 11 on the default adapter: run on the Windows host"]
+fn a_draw_whose_fence_signal_is_refused_returns_once_the_gpu_ran_it() {
+    each_draw_returns_once_the_gpu_ran_it(&[Call::Signal]);
+}
+
+/// The context's signal of the draws' fence refused, and then the event query's answer too: a
+/// draw and a clear of the zeros its targets owe are each [`super::DrawError::Unwaited`], their
+/// caller to end the process, naming both calls; and their work was submitted all the same, the
+/// probe of the context's stream (`super::Probe`), which the context signals after it, passing
+/// soon after. Run holding the GPU, on the default adapter.
+#[test]
+#[ignore = "needs Direct3D 11 on the default adapter: run on the Windows host"]
+fn a_draw_whose_signal_and_query_are_refused_is_unwaited() {
+    let draw = PlaneDraw::new(None, StdRuntime::shared()).expect("the plane draws");
+    (draw.probe_the_stream()).unwrap_or_else(|why| failed(&draw, "the stream's probe", &why));
+    let texture = source(false);
+    let to =
+        (draw.targets((64, 48), false)).unwrap_or_else(|why| failed(&draw, "the targets", &why));
+    let submitted = || {
+        let clock = StdRuntime;
+        let start = clock.now();
+        while draw.probe_passed() != Some(true) {
+            assert!(
+                clock.elapsed_since(start) < Duration::from_secs(10),
+                "the work was not submitted; {}",
+                draw.removed_reasons()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let met = refusing(&[Call::Signal, Call::GetData], || {
+        let drawn = draw.draw(&texture, (0, 0), &to, (64, 48));
+        let Err(super::DrawError::Unwaited(why)) = &drawn else {
+            panic!("the draw: {drawn:?}");
+        };
+        assert!(
+            why.contains("ID3D11DeviceContext4::Signal") && why.contains("GetData"),
+            "the draw: {why}"
+        );
+        submitted();
+        to.owe_zeros();
+        let cleared = draw.zero_owed(&to);
+        assert!(
+            matches!(cleared, Err(super::DrawError::Unwaited(_))),
+            "the clear: {cleared:?}"
+        );
+        submitted();
+    });
+    assert!(met >= 4, "refused {met} times");
+}
+
 /// A wait that polls takes the answer its question gives before the bound, and is
 /// [`super::DrawError::Unwaited`] once [`super::DEVICE_WAIT`] has passed on its runtime's clock
 /// with none, naming what it polled, its question asked again and again meanwhile (module doc,

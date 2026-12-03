@@ -43,8 +43,10 @@
 //! the textures (reims-vgpu-video's `DrawError::Failed`), since the CPU's copy, or the commit's
 //! later work, writes them after it. Where a call of its wait on its fence's event fails, it
 //! polls the fence instead (reims-vgpu-video's `d3d11` module doc, "When a wait fails"), and each
-//! draw or clear that did is counted ([`POLLED_CODE`]): a degradation, the first failure of each
-//! call logged there. Where no wait answers that the GPU is done with it
+//! draw or clear that did is counted ([`POLLED_CODE`]); where the context's signal of its fence
+//! is refused, it is flushed and waits on an event query instead, counted too
+//! ([`QUERIED_CODE`]). Each is a degradation, the first failure of each call logged there. Where
+//! no wait answers that the GPU is done with it
 //! (`DrawError::Unwaited`: the poll found the fence short of its value
 //! [`DEVICE_WAIT`](reims_vgpu_video::core::device_wait::DEVICE_WAIT) on), the process ends at
 //! that draw or clear ([`unwaited`]): the GPU may still write the textures, from a pool texture
@@ -75,6 +77,11 @@ pub(crate) const UNDRAWN_CODE: &str = "video-pictures-undrawn";
 /// its fence's event failed, which polled the fence instead (the module doc, "A wait that
 /// fails"), counted per draw or clear.
 pub(crate) const POLLED_CODE: &str = "video-drawn-waits-polled";
+
+/// The code of a draw or a clear into a cache's planes over Direct3D 11 textures whose context's
+/// signal of its fence was refused, which waited on an event query instead (the module doc, "A
+/// wait that fails"), counted per draw or clear.
+pub(crate) const QUERIED_CODE: &str = "video-drawn-waits-queried";
 
 /// What the process's death at a draw or a clear that no wait answered names (the module doc,
 /// "A wait that fails"): `reims-vgpu: fatal: platform call <this>: <why>`.
@@ -207,11 +214,12 @@ fn undrawn(why: String) -> String {
 }
 
 /// A draw's or a clear's wait, `how` it was made, counted by its code where it polled the fence
-/// ([`POLLED_CODE`]; the module doc, "A wait that fails").
+/// ([`POLLED_CODE`]) or an event query ([`QUERIED_CODE`]; the module doc, "A wait that fails").
 fn waited(how: Waited) {
     match how {
         Waited::Fence => {}
         Waited::Polled => reims_vgpu_vulkan::answer::count_kind(POLLED_CODE),
+        Waited::Queried => reims_vgpu_vulkan::answer::count_kind(QUERIED_CODE),
     }
 }
 
@@ -324,28 +332,33 @@ mod tests {
         );
     }
 
-    /// Each draw or clear whose wait polled its fence is counted by its code, one a wait, in the
-    /// degradation counts; one that waited on the fence's event is not (the module doc, "A wait
-    /// that fails").
+    /// Each draw or clear whose wait polled its fence, or an event query, is counted by its code,
+    /// one a wait, in the degradation counts; one that waited on the fence's event is not (the
+    /// module doc, "A wait that fails").
     #[test]
     fn a_wait_that_polled_is_counted_by_its_code() {
-        let counted = || {
+        let counted = |of: &str| {
             (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
-                .find(|&(code, _)| code == POLLED_CODE)
+                .find(|&(code, _)| code == of)
                 .map_or(0, |(_, n)| n)
         };
-        let before = counted();
-        waited(Waited::Fence);
-        assert_eq!(counted(), before);
-        for n in 1..=2 {
-            waited(Waited::Polled);
-            assert_eq!(counted(), before + n);
+        for (how, code) in [
+            (Waited::Polled, POLLED_CODE),
+            (Waited::Queried, QUERIED_CODE),
+        ] {
+            let before = counted(code);
+            waited(Waited::Fence);
+            assert_eq!(counted(code), before);
+            for n in 1..=2 {
+                waited(how);
+                assert_eq!(counted(code), before + n);
+            }
+            let in_counts = reims_vgpu_vulkan::answer::degradation_counts();
+            assert!(
+                (in_counts.iter()).any(|(c, n)| c == code && *n >= 2),
+                "{in_counts:?}"
+            );
         }
-        let in_counts = reims_vgpu_vulkan::answer::degradation_counts();
-        assert!(
-            (in_counts.iter()).any(|(code, n)| code == POLLED_CODE && *n >= 2),
-            "{in_counts:?}"
-        );
     }
 
     /// A draw or a clear that no wait answered ends the process there, named by its wait, with
