@@ -30,7 +30,7 @@
 //! other byte ([`rename_record`]); a restore puts the copy's bytes back, with the VM's name and
 //! installer now edited in where they differ ([`settings_now`]); either is refused, with nothing
 //! changed, where the file holds what this build can't keep. They are read as those records are
-//! too ([`read_text`]): only a file that is not there is none. A record this build can't read as
+//! too ([`old_text`]): only a file that is not there is none. A record this build can't read as
 //! a snapshot, as a newer build may write one, is left out of the list, and its snapshot kept:
 //! what tidies the disks goes by the snapshots' directories ([`tidy`]).
 
@@ -40,6 +40,7 @@ use crate::copy;
 use crate::host::Profile;
 use crate::install;
 use crate::paths;
+use crate::record::old_text;
 use crate::reims_util::size;
 use crate::runtime;
 use crate::vm::{CONFIG_FILE, ImageFormat, Registry, Vm, VmConfig};
@@ -206,25 +207,9 @@ pub fn left_out(vm: &Vm) -> Vec<LeftOut> {
 
 // ------------------------------------------------------------------ the list
 
-/// The text of `file`, a snapshot's record or settings, or a restore's journal, as reims-ctl
-/// reads its records: None where there is no file; refused ([`crate::record::Refused`]) where
-/// there is one this build can't read, one that isn't UTF-8 or that a permission or an I/O error
-/// keeps from it, as taking it for none could drop or overwrite what it holds.
-fn read_text(file: &Path) -> Result<Option<String>> {
-    match std::fs::read_to_string(file) {
-        Ok(t) => Ok(Some(t)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(crate::record::Refused {
-            file: file.to_path_buf(),
-            why: format!("this reims-ctl can't read it ({e})"),
-        }
-        .into()),
-    }
-}
-
 /// `vm`'s snapshots, in the order they were taken. A directory with no record, or whose record
 /// this build can't read as a snapshot (a newer build's), is left out; a record that is there and
-/// can't be read at all is refused ([`read_text`]).
+/// can't be read at all is refused ([`old_text`]).
 pub fn list(vm: &Vm) -> Result<Vec<Snapshot>> {
     let root = vm.dir.join(DIR);
     let entries = match std::fs::read_dir(&root) {
@@ -238,7 +223,7 @@ pub fn list(vm: &Vm) -> Result<Vec<Snapshot>> {
         if id.starts_with('.') {
             continue;
         }
-        let Some(text) = read_text(&e.path().join(RECORD))? else {
+        let Some(text) = old_text(&e.path().join(RECORD))? else {
             continue;
         };
         if let Ok(mut s) = toml::from_str::<Snapshot>(&text) {
@@ -883,7 +868,7 @@ fn write_whole(file: &Path, text: &str) -> Result<()> {
 /// ([`crate::record::text_over`]): its `name` alone changes.
 fn rename_record(vm: &Vm, s: &Snapshot, new: &str) -> Result<()> {
     let file = dir_of(vm, &s.id).join(RECORD);
-    let old = read_text(&file)?.with_context(|| format!("{} is gone", file.display()))?;
+    let old = old_text(&file)?.with_context(|| format!("{} is gone", file.display()))?;
     // The id is the directory's name, not in the record.
     let mut renamed = s.clone();
     renamed.id = String::new();
@@ -970,7 +955,7 @@ fn journal_file(vm: &Vm) -> PathBuf {
 
 fn read_journal(vm: &Vm) -> Result<Option<Journal>> {
     let f = journal_file(vm);
-    match read_text(&f)? {
+    match old_text(&f)? {
         Some(t) => toml::from_str(&t)
             .map(Some)
             .with_context(|| format!("read {}", f.display())),
@@ -1149,7 +1134,7 @@ pub fn restore(
     };
     let d = dir_of(vm, &s.id);
     let file = d.join(CONFIG_FILE);
-    let text = read_text(&file)?.with_context(|| format!("{} is gone", file.display()))?;
+    let text = old_text(&file)?.with_context(|| format!("{} is gone", file.display()))?;
     let (settings, config) = settings_now(vm, &file, &text)?;
     config.check()?;
     for f in internal(vm, &s) {
