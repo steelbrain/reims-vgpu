@@ -17,7 +17,7 @@ values to the same two registers with plain stores:
   Replace mov w9, #0x81ffffff; str w9, [x8, #128];  mov w9, #0x8000000; str w9, [x8, #256]
 
 x8 then keeps its value instead of growing by 128, and the next instruction, `mrs x8,
-icc_sre_el1`, overwrites it (read in the kernelcaches below). The four instructions are in
+icc_sre_el1`, overwrites it. The four instructions are in
 com.apple.kernel's __TEXT_EXEC once in each VirtualMac2,1 kernelcache of macOS 13.6, 14.0,
 14.6.1, 15.0, 15.6.1, 26.0, 26.6.2, 27.0.1 and 27.2.1 (measured, 2026-11-23), so Expect is 1: a
 kernel they are no longer in stops at Ambrosia with a named error instead of booting unpatched.
