@@ -2,7 +2,7 @@
 //!
 //! Every render command is ordered: each logs its selector and arguments (`fake::calllog`) and
 //! consults the script (`fake::script`); see `fake::impls` for the outcome channels. The tile
-//! size getters are free, and answer the fake's constant.
+//! size getters are free, and answer 0, as the Vulkan platform's: its pass has no tiles.
 
 use super::super::calllog::Arg;
 use super::super::objects::{Fk, kind};
@@ -627,11 +627,13 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
         Ok(answered(self, refusal, kept, encoded))
     }
 
+    /// 0, as the Vulkan platform's pass, which has no tiles (`rt_platform/render.rs`).
     fn tile_height(&self) -> u64 {
-        32
+        0
     }
 
+    /// 0, as [`Self::tile_height`].
     fn tile_width(&self) -> u64 {
-        32
+        0
     }
 }

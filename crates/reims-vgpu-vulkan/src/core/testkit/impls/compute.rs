@@ -371,6 +371,8 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
         Ok(answered(self, refusal, kept, encoded))
     }
 
+    /// NO, as the Vulkan platform answers: it builds no command predication, so none is open
+    /// (`rt_platform/compute.rs`).
     fn encode_end_do_while(
         &self,
         buffer: Option<&<FakePlatform as Platform>::Buffer>,
@@ -387,15 +389,17 @@ impl ComputeEncoder<FakePlatform> for Fk<kind::ComputeEncoder> {
                 Arg::U64(comparison),
                 Arg::U32(reference_value),
             ],
-            || true,
+            || false,
         )
     }
 
+    /// NO, as [`Self::encode_end_do_while`].
     fn encode_end_if(&self) -> RaiseResult<bool> {
-        self.thr(Policy::Caught, "encodeEndIf", vec![], || true)
+        self.thr(Policy::Caught, "encodeEndIf", vec![], || false)
     }
 
+    /// NO, as [`Self::encode_end_do_while`].
     fn encode_end_while(&self) -> RaiseResult<bool> {
-        self.thr(Policy::Caught, "encodeEndWhile", vec![], || true)
+        self.thr(Policy::Caught, "encodeEndWhile", vec![], || false)
     }
 }

@@ -1647,4 +1647,28 @@ mod tests {
         let end = bare.encode(OnFault::Die, RenderCmd::EndEncoding).unwrap();
         assert_eq!(end, RECORDED);
     }
+
+    /// The tile size answers 0 and an `encodeEnd*` answers NO, as the Vulkan platform's: its
+    /// pass has no tiles, and it builds no command predication, so none is open.
+    #[test]
+    fn tiles_and_predication_answer_as_the_platform_does() {
+        use crate::core::platform::compute::{ComputeCmd, ComputeEncoder};
+        use crate::core::platform::render::{RenderCmd, RenderEncoder};
+        let p = FakePlatform::new();
+        let q = p.device().new_command_queue().unwrap();
+        let cb = q.command_buffer(OnFault::Die).unwrap().unwrap();
+        let pass = p.new_render_pass_descriptor();
+        let r = cb.render_encoder(OnFault::Die, &pass).unwrap().unwrap();
+        assert_eq!((r.tile_width(), r.tile_height()), (0, 0));
+        r.encode(OnFault::Die, RenderCmd::EndEncoding)
+            .unwrap()
+            .go_on();
+        let c = cb.compute_encoder(OnFault::Die).unwrap().unwrap();
+        assert_eq!(c.encode_end_if(), Ok(false));
+        assert_eq!(c.encode_end_while(), Ok(false));
+        assert_eq!(c.encode_end_do_while(None, 0, 0, 0), Ok(false));
+        c.encode(OnFault::Die, ComputeCmd::EndEncoding)
+            .unwrap()
+            .go_on();
+    }
 }
