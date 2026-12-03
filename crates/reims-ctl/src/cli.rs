@@ -712,7 +712,7 @@ pub struct CreateArgs {
     /// A new disk of this size, such as 128G
     #[arg(long)]
     pub disk_size: Option<String>,
-    /// An existing disk image
+    /// An existing disk image, qcow2 or raw
     #[arg(long, conflicts_with = "disk_size")]
     pub disk: Option<PathBuf>,
     /// How an existing disk is used: copy (instant, a reflink, where the disk and the VM's

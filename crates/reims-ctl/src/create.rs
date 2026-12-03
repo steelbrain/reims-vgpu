@@ -24,6 +24,10 @@
 //! can't hold into an installers directory on one ([`check_fits`]), and a qcow2 disk on one
 //! that grows past it, used in place, at a create and at each start ([`check_image_fits`]).
 //! exFAT holds any.
+//!
+//! A disk QEMU reads as neither qcow2 nor raw, a VDI, VMDK or VHD among them, is refused at a
+//! create, before anything is copied or made, and at each start, with how to convert it
+//! ([`check_disk_format`]).
 
 use crate::copy;
 use crate::host::{Host, Profile};
@@ -217,12 +221,15 @@ pub fn create_with(
     // Checked here, before a download, and again as the directory is taken, after it (claim).
     check_free(&dir)?;
     // What was given is checked before the slow steps: a download, a disk's copy.
-    if let Some(DiskSource::Existing { path, .. }) = &spec.disk
-        && !path.is_file()
-    {
-        bail!("the disk {} does not exist", path.display());
+    if let Some(DiskSource::Existing { path, .. }) = &spec.disk {
+        if !path.is_file() {
+            bail!("the disk {} does not exist", path.display());
+        }
+        check_disk_format(path, profile, "give the copy")?;
     }
     check_disk_fits(&spec, &dir)?;
+    // Asked before the copy: where the list of VMs can't tell, the create stops here.
+    let copy_of = copy_of_a_vm(&spec)?;
     let mut spec = spec;
     // The macOS version, where an installer was downloaded for it.
     let mut macos = None;
@@ -266,7 +273,14 @@ pub fn create_with(
         macos = Some(i.version);
     }
     let taken = claim(&dir, progress)?;
-    let result = make_q35(&spec, graphics, &dir, macos.as_deref(), progress);
+    let result = make_q35(
+        &spec,
+        graphics,
+        &dir,
+        macos.as_deref(),
+        copy_of.as_deref(),
+        progress,
+    );
     finish(&spec.name, &dir, taken, result, progress)
 }
 
@@ -705,6 +719,60 @@ pub fn check_image_fits(path: &Path, format: ImageFormat) -> Result<()> {
     )
 }
 
+/// What a start of a VM whose disk is neither qcow2 nor raw says to do with the converted copy
+/// ([`check_disk_format`]).
+pub const MAKE_A_VM_OF_THE_COPY: &str =
+    "make a VM of the copy (reims-ctl create <name> --disk <new>.qcow2)";
+
+/// Refuses the disk image at `path` where QEMU's probe, `qemu-img info`'s, reads it as neither
+/// qcow2 nor raw: a VDI, VMDK, VHD, VHDX or UDIF DMG among them. QEMU is given a VM's disk as
+/// the [`ImageFormat`] its settings name, which [`ImageFormat::detect`] reads as qcow2 by its
+/// magic and as raw otherwise, so the guest would see such an image's own bytes as its disk,
+/// with no partitions it knows, and an installer told to erase it would overwrite the image.
+/// Says how to convert it to qcow2, then `then`. A create checks a disk given, copied or used
+/// in place, before it copies or makes anything, and a start every VM's disk, which a VM made
+/// before this check or edited by hand can hold. Where qemu-img isn't there or doesn't open the
+/// image, the disk goes on as `detect` reads it. `profile` names the QEMU whose qemu-img reads
+/// it.
+pub fn check_disk_format(path: &Path, profile: Profile, then: &str) -> Result<()> {
+    let Ok(img) = install::qemu_img(profile) else {
+        return Ok(());
+    };
+    let Some(format) = probed_format(&img, path) else {
+        return Ok(());
+    };
+    if format == "qcow2" || format == "raw" {
+        return Ok(());
+    }
+    bail!(
+        "{} is a {format} image: a VM's disk is qcow2 or raw, and the guest would see this \
+         file's bytes as its disk, not the disk in it, and could overwrite it. Convert it, `{} \
+         convert -O qcow2 {} <new>.qcow2`, and {then}",
+        paths::tilde(path),
+        crate::qemu::quote(&img.to_string_lossy()),
+        crate::qemu::quote(&path.to_string_lossy())
+    )
+}
+
+/// The format QEMU's probe reads the image at `path` as, by `qemu-img info`'s name ("qcow2",
+/// "raw", "vmdk"), shared with a QEMU that may hold it open: none where qemu-img doesn't open
+/// the image.
+fn probed_format(img: &Path, path: &Path) -> Option<String> {
+    // Absolute, so that a name starting with `-` is no option.
+    let path = std::path::absolute(path).ok()?;
+    let out = Command::new(img)
+        .args(["info", "--output=json", "-U"])
+        .arg(&path)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let info: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some(info.get("format")?.as_str()?.to_owned())
+}
+
 /// `bytes` in GiB, as reims-ctl takes a disk's size: "64 GiB", "4.5 GiB".
 fn gib(bytes: u64) -> String {
     let g = bytes as f64 / (1u64 << 30) as f64;
@@ -880,22 +948,24 @@ fn image_beside(disk: &Path) -> Option<PathBuf> {
 /// image beside the disk presents ([`image_beside`]), with that image. The VM's image is made to
 /// present it, so the disk's macOS boots on the Mac it knows and opens no Setup Assistant, which
 /// would hold up its shutdowns ([`new_mac_note`]). None for a copy of the disk of a VM reims-ctl
-/// has ([`vm_with_disk`]): that copy runs beside the VM, so it is a Mac of its own, as two VMs
-/// running as one Mac would be one Mac to Apple's services, which know a Mac by its serial
-/// number, MLB and ROM. A VM given that disk in place runs the VM's own macOS, never beside it
-/// (runtime.rs refuses a start on a disk another VM runs on), so it keeps the Mac. `progress`
-/// hears why an image beside the disk is not taken.
-fn disks_mac(spec: &Spec, progress: &mut dyn FnMut(&str)) -> Option<(PathBuf, Identity)> {
-    let Some(DiskSource::Existing { path, mode }) = &spec.disk else {
+/// has, `copy_of` ([`copy_of_a_vm`]): that copy runs beside the VM, so it is a Mac of its own,
+/// as two VMs running as one Mac would be one Mac to Apple's services, which know a Mac by its
+/// serial number, MLB and ROM. A VM given that disk in place runs the VM's own macOS, never
+/// beside it (runtime.rs refuses a start on a disk another VM runs on), so it keeps the Mac.
+/// `progress` hears why an image beside the disk is not taken.
+fn disks_mac(
+    spec: &Spec,
+    copy_of: Option<&str>,
+    progress: &mut dyn FnMut(&str),
+) -> Option<(PathBuf, Identity)> {
+    let Some(DiskSource::Existing { path, .. }) = &spec.disk else {
         return None;
     };
     if spec.opencore.is_some() {
         return None;
     }
     let image = image_beside(path)?;
-    if *mode == ImportMode::Copy
-        && let Some(vm) = vm_with_disk(path)
-    {
+    if let Some(vm) = copy_of {
         progress(&format!(
             "this is a copy of {vm}'s disk, so it runs beside {vm} as a Mac of its own"
         ));
@@ -916,13 +986,25 @@ fn disks_mac(spec: &Spec, progress: &mut dyn FnMut(&str)) -> Option<(PathBuf, Id
     }
 }
 
-/// The VM of those reims-ctl has whose disk `disk` is, by name.
-fn vm_with_disk(disk: &Path) -> Option<String> {
-    let disk = std::fs::canonicalize(disk).ok()?;
-    Registry::load().ok()?.vms.iter().find_map(|e| {
-        let vm = Vm::load(&e.dir).ok()?;
-        let theirs = std::fs::canonicalize(vm.path(&vm.config.disk)).ok()?;
-        (theirs == disk).then(|| e.name.clone())
+/// The VM of those reims-ctl has whose disk the spec's copied disk is, where the image beside the
+/// disk would otherwise present its Mac ([`disks_mac`]); none for any other disk.
+fn copy_of_a_vm(spec: &Spec) -> Result<Option<String>> {
+    match &spec.disk {
+        Some(DiskSource::Existing {
+            path,
+            mode: ImportMode::Copy,
+        }) if spec.opencore.is_none() && image_beside(path).is_some() => vm_with_disk(path),
+        _ => Ok(None),
+    }
+}
+
+/// The VM of those reims-ctl has whose disk `disk` is, by name: an error where that can't be
+/// told ([`crate::runtime::other_using`]).
+fn vm_with_disk(disk: &Path) -> Result<Option<String>> {
+    let disk = std::fs::canonicalize(disk).with_context(|| format!("read {}", disk.display()))?;
+    let whether = format!("{} is a VM's disk", paths::tilde(&disk));
+    crate::runtime::other_using(None, &whether, |vm| {
+        std::fs::canonicalize(vm.path(&vm.config.disk)).is_ok_and(|theirs| theirs == disk)
     })
 }
 
@@ -946,6 +1028,7 @@ fn make_q35(
     graphics: Graphics,
     dir: &Path,
     macos: Option<&str>,
+    copy_of: Option<&str>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Vm> {
     // The disk.
@@ -977,7 +1060,7 @@ fn make_q35(
     // of its own. A Mac's ROM is its first network card's address: a new Mac's ROM is the VM's
     // card's, and a VM presenting the disk's Mac takes that Mac's ROM for its card, unless a MAC
     // was given.
-    let kept = disks_mac(spec, progress);
+    let kept = disks_mac(spec, copy_of, progress);
     let mac = spec
         .mac
         .clone()
@@ -1568,6 +1651,151 @@ mod tests {
         qcow2((4 << 30) - (1 << 20));
         let e = format!("{:#}", crate::runtime::preflight(&vm, host).unwrap_err());
         assert!(e.starts_with("the OpenCore image"), "{e}");
+    }
+
+    /// A stand-in qemu-img beside the QEMU `env` names, whose `info` says the image's format is
+    /// the one the file `answer` holds and fails where there is none, writing its arguments to
+    /// `asked`: the stand-in, `answer` and `asked`.
+    #[cfg(unix)]
+    fn fake_qemu_img(env: &crate::testenv::Env) -> (PathBuf, PathBuf, PathBuf) {
+        let bin = env.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let (answer, asked) = (env.root.join("answer"), env.root.join("asked"));
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{asked}'\n\
+             [ \"$1\" = info ] && [ -f '{answer}' ] || exit 1\n\
+             printf '{{\"format\": \"%s\"}}\\n' \"$(cat '{answer}')\"\n",
+            asked = asked.display(),
+            answer = answer.display()
+        );
+        let img = crate::testenv::program(&bin.join("qemu-img"), &script);
+        env.set("REIMS_CTL_QEMU", bin.join("qemu-system-x86_64"));
+        (img, answer, asked)
+    }
+
+    /// What a disk QEMU reads as neither qcow2 nor raw is refused with, then `then`.
+    #[cfg(unix)]
+    fn foreign(disk: &Path, format: &str, img: &Path, then: &str) -> String {
+        format!(
+            "{} is a {format} image: a VM's disk is qcow2 or raw, and the guest would see this \
+             file's bytes as its disk, not the disk in it, and could overwrite it. Convert it, \
+             `{} convert -O qcow2 {} <new>.qcow2`, and {then}",
+            paths::tilde(disk),
+            crate::qemu::quote(&img.to_string_lossy()),
+            crate::qemu::quote(&disk.to_string_lossy())
+        )
+    }
+
+    /// A create refuses a disk QEMU's probe reads as neither qcow2 nor raw, copied or used in
+    /// place, before anything runs or is made, saying how to convert it: QEMU would give the
+    /// guest the image's own bytes as its disk. qcow2 and raw go on, and so does a disk qemu-img
+    /// doesn't open, as its magic reads.
+    #[cfg(unix)]
+    #[test]
+    fn a_create_refuses_a_disk_qemu_reads_as_neither_qcow2_nor_raw() {
+        use crate::host::{Arch, Os};
+        let env = crate::testenv::Env::new("create-format");
+        let (img, answer, asked) = fake_qemu_img(&env);
+        let ran = env.root.join("ran");
+        let script = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", ran.display());
+        let util = crate::testenv::program(&env.root.join("reims-util"), &script);
+        env.set("REIMS_CTL_UTIL", &util);
+        let disk = env.root.join("old.vdi");
+        std::fs::write(&disk, b"<<< Oracle VM VirtualBox Disk Image >>>\n").unwrap();
+        let dir = env.root.join("vms/t");
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let create_from = |mode| {
+            let spec = Spec {
+                dir: Some(dir.clone()),
+                profile: Some(Profile::Q35X86_64),
+                disk: Some(DiskSource::Existing {
+                    path: disk.clone(),
+                    mode,
+                }),
+                ..Spec::new("t")
+            };
+            format!("{:#}", create(spec, host, &mut |_| {}).unwrap_err())
+        };
+        std::fs::write(&answer, "vdi").unwrap();
+        for mode in [ImportMode::Copy, ImportMode::InPlace] {
+            let e = create_from(mode);
+            assert_eq!(e, foreign(&disk, "vdi", &img, "give the copy"));
+            assert!(!ran.exists(), "{e}");
+            assert!(!dir.exists(), "{e}");
+            let args = std::fs::read_to_string(&asked).unwrap();
+            let path = disk.display().to_string();
+            assert_eq!(
+                args.lines().collect::<Vec<_>>(),
+                ["info", "--output=json", "-U", path.as_str()]
+            );
+        }
+        // These go on to reims-util, which makes the OpenCore image after the disk's copy.
+        for format in ["qcow2", "raw", "unopened"] {
+            if format == "unopened" {
+                std::fs::remove_file(&answer).unwrap();
+            } else {
+                std::fs::write(&answer, format).unwrap();
+            }
+            for mode in [ImportMode::Copy, ImportMode::InPlace] {
+                let e = create_from(mode);
+                assert!(ran.exists(), "{format}, {mode:?}: {e}");
+                std::fs::remove_file(&ran).unwrap();
+            }
+        }
+    }
+
+    /// A start refuses a VM whose disk QEMU's probe reads as neither qcow2 nor raw, as a VM made
+    /// before a create checked that, or edited by hand, can have, saying how to convert it; a
+    /// qcow2 one goes on to the start's next check.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_refuses_a_disk_qemu_reads_as_neither_qcow2_nor_raw() {
+        use crate::host::{Arch, Os};
+        let env = crate::testenv::Env::new("start-format");
+        let (img, answer, _) = fake_qemu_img(&env);
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let disk = dir.join("disk.qcow2");
+        std::fs::write(&disk, b"KDMV").unwrap();
+        let vm = Vm {
+            dir: dir.clone(),
+            config: crate::vm::tests::x86_64_config(),
+        };
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        std::fs::write(&answer, "vmdk").unwrap();
+        let e = format!("{:#}", crate::runtime::preflight(&vm, host).unwrap_err());
+        assert_eq!(e, foreign(&disk, "vmdk", &img, MAKE_A_VM_OF_THE_COPY));
+        std::fs::write(&answer, "qcow2").unwrap();
+        let e = format!("{:#}", crate::runtime::preflight(&vm, host).unwrap_err());
+        assert!(e.starts_with("the OpenCore image"), "{e}");
+    }
+
+    /// Whether a disk given to copy is a VM's, whose copy is then a Mac of its own, is refused
+    /// where the list of VMs can't be read, naming its error, as the guards over a VM's files
+    /// are: it may name that VM. A list that isn't there names none.
+    #[test]
+    fn whether_a_disk_is_a_vm_s_is_refused_where_the_list_of_vms_can_t_be_read() {
+        let env = crate::testenv::Env::new("disk-of-unread-list");
+        let disk = env.root.join("disk.qcow2");
+        std::fs::write(&disk, b"a disk").unwrap();
+        let list = paths::registry_file();
+        std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+        std::fs::write(&list, b"[[vm]\n").unwrap();
+        let e = format!("{:#}", vm_with_disk(&disk).unwrap_err());
+        let said = format!(
+            "can't tell whether {} is a VM's disk: the list of VMs can't be read (parse {}",
+            paths::tilde(&std::fs::canonicalize(&disk).unwrap()),
+            list.display()
+        );
+        assert!(e.starts_with(&said), "{e}");
+        std::fs::remove_file(&list).unwrap();
+        assert_eq!(vm_with_disk(&disk).unwrap(), None);
     }
 
     /// A MAC QEMU would refuse stops a create before it makes anything.
