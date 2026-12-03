@@ -20,10 +20,13 @@
 //! it carried out (`Ok(Ok(()))`) gets exactly one completion, and one it did not gets none from the
 //! decoder (the device posts its failure: `GraphicsDevice::report`), so no buffer is answered twice
 //! or left without an answer; and a stream holding an op of a tag the wire does not name, which no
-//! group decodes, is never carried out. The answer target checks that a command buffer answered
-//! on a doorbell's thread is carried out as one its queue's thread takes unanswered: the same
-//! platform calls in the same order, so the same commits, and the same outcomes and records, in
-//! the same order.
+//! group decodes, is never carried out. A quarter of its streams are seeded (`seeded_stream`): an
+//! encoder of a seeded group whose ops are each well-formed over `setup`'s objects, which the
+//! decoder carries out, as fuzzed ones rarely all are. It prints, by op tag, how many ops were in
+//! buffers carried out, and fails where an op of a seeded group never was. The answer target checks
+//! that a command buffer answered on a doorbell's thread is carried out as one its queue's thread
+//! takes unanswered: the same platform calls in the same order, so the same commits, and the same
+//! outcomes and records, in the same order.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, mpsc};
@@ -137,6 +140,12 @@ const REGION_SIZE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + BLOCK_SIZE + RGFX_CUR
 /// every function name it finds), placement heap 10 ([`HEAP_SIZE`] bytes, Private), and 11 to 24,
 /// which the seeded messages name ([`seeded`]). A fuzzed create takes the ids after them.
 const OBJECTS: u64 = 24;
+
+/// The bytes of buffers 2 and 3, the side of textures 4 and 5 (BGRA8), and fence 8, which `setup`
+/// makes and the seeded ops name ([`seeded_op`]).
+const BUFFER_LEN: u64 = 65536;
+const TEXTURE_SIDE: u64 = 256;
+const FENCE: u64 = 8;
 
 /// The library and the heap `setup` makes, which the seeded creates name ([`seeded`]).
 const LIBRARY: u64 = 9;
@@ -334,7 +343,7 @@ fn setup_over(
             RgfxBufferCreate {
                 header: header(RGFX_CMD_BUFFER_CREATE, size_of::<RgfxBufferCreate>()),
                 obj_id,
-                length: 65536,
+                length: BUFFER_LEN,
                 ..RgfxBufferCreate::default()
             }
             .as_bytes(),
@@ -349,8 +358,8 @@ fn setup_over(
                 desc: RgfxTextureDescriptor {
                     pixel_format: 80, // BGRA8Unorm
                     texture_type: 2,  // 2D
-                    width: 256,
-                    height: 256,
+                    width: TEXTURE_SIDE as u32,
+                    height: TEXTURE_SIDE as u32,
                     depth: 1,
                     mipmap_level_count: 1,
                     array_length: 1,
@@ -379,7 +388,7 @@ fn setup_over(
         }
         .as_bytes(),
     );
-    made(create(RGFX_CMD_FENCE_CREATE, 8).as_bytes());
+    made(create(RGFX_CMD_FENCE_CREATE, FENCE).as_bytes());
     let air = [1u8, 2, 3, 4];
     let mut library = RgfxLibraryCreate {
         header: header(RGFX_CMD_LIBRARY_CREATE, 0),
@@ -1748,14 +1757,14 @@ const OP_SOURCES: [&str; 5] = [
     include_str!("../../../../reims-vgpu-graphics/src/ops/video.rs"),
 ];
 
-/// The highest tag the wire names in each op group (framing, render, compute, blit, video), read
-/// from the op modules' own constants ([`OP_SOURCES`]), so an op added to a group is in its range
-/// as it is written. A tag in a group of its own panics here, for a slot to be added.
-fn last_tags() -> &'static [u16; 5] {
-    static LAST: OnceLock<[u16; 5]> = OnceLock::new();
-    LAST.get_or_init(|| {
-        let mut last = [0u16; 5];
-        for line in OP_SOURCES.iter().flat_map(|source| source.lines()) {
+/// Every op tag the wire names, with its name, read from the op modules' own constants
+/// ([`OP_SOURCES`]), the groups' own (`RGFX_OP_GROUP_…`) aside, in tag order.
+fn named_tags() -> &'static [(u16, &'static str)] {
+    static NAMED: OnceLock<Vec<(u16, &'static str)>> = OnceLock::new();
+    NAMED.get_or_init(|| {
+        let mut named = Vec::new();
+        let lines: Vec<&'static str> = OP_SOURCES.into_iter().flat_map(str::lines).collect();
+        for line in lines {
             let Some(rest) = line.trim_start().strip_prefix("pub const RGFX_OP_") else {
                 continue;
             };
@@ -1771,6 +1780,21 @@ fn last_tags() -> &'static [u16; 5] {
                 .replace('_', "");
             let tag = u16::from_str_radix(&hex, 16)
                 .unwrap_or_else(|_| panic!("RGFX_OP_{name}'s value {value} is not a hex literal"));
+            named.push((tag, name));
+        }
+        named.sort_unstable();
+        named
+    })
+}
+
+/// The highest tag the wire names in each op group (framing, render, compute, blit, video)
+/// ([`named_tags`]), so an op added to a group is in its range as it is written. A tag in a group
+/// of its own panics here, for a slot to be added.
+fn last_tags() -> &'static [u16; 5] {
+    static LAST: OnceLock<[u16; 5]> = OnceLock::new();
+    LAST.get_or_init(|| {
+        let mut last = [0u16; 5];
+        for &(tag, _) in named_tags() {
             let group = usize::from(tag >> 12);
             last[group] = last[group].max(tag);
         }
@@ -1832,6 +1856,283 @@ fn render_pass() -> Vec<u8> {
     body
 }
 
+/// The op groups the seeded streams open ([`seeded_stream`]): blit.
+const SEEDED_GROUPS: [u16; 1] = [3];
+
+/// The ops of `group` the wire names, which [`seeded_op`] makes well-formed where the group is
+/// one of [`SEEDED_GROUPS`].
+fn seeded_tags(group: u16) -> Vec<u16> {
+    (named_tags().iter())
+        .map(|&(tag, _)| tag)
+        .filter(|tag| tag >> 12 == group)
+        .collect()
+}
+
+/// The body of a well-formed op `tag` of [`SEEDED_GROUPS`] over `setup`'s objects, which the
+/// decoder carries out. Blit: copies between buffers 2 and 3, between them and textures 4 and 5,
+/// and between the textures, within their bytes and texels; a copy, an optimization and a reset of
+/// a range of an indirect command buffer's commands; fills of a buffer's range and of a texture's
+/// region, with bytes or a colour; a texture's mipmaps, invalidations and optimizations, whole or
+/// of its one slice and level; synchronizations of the `Managed` buffer and texture, of buffer 2,
+/// texture 4, the compute indirect command buffer or nil; and the fence updated or waited for.
+fn seeded_op(rng: &mut Rng, tag: u16) -> Vec<u8> {
+    use reims_vgpu_graphics::ops::blit::*;
+    let buffer = |rng: &mut Rng| -> u64 { if rng.one_in(2) { 2 } else { 3 } };
+    let texture = |rng: &mut Rng| -> u64 { if rng.one_in(2) { 4 } else { 5 } };
+    // A region of up to 64 by 64 texels in a texture: its origin and size.
+    let region = |rng: &mut Rng| {
+        let (w, h) = (1 + rng.below(64), 1 + rng.below(64));
+        let (x, y) = (
+            rng.below(TEXTURE_SIDE - w + 1),
+            rng.below(TEXTURE_SIDE - h + 1),
+        );
+        (x, y, w, h)
+    };
+    // An offset in a buffer, in words, that `bytes` fit after.
+    let offset = |rng: &mut Rng, bytes: u64| 4 * rng.below((BUFFER_LEN - bytes) / 4 + 1);
+    // A range of an indirect command buffer's commands, of either kind.
+    let commands = |rng: &mut Rng| {
+        let icb = if rng.one_in(2) {
+            COMPUTE_ICB
+        } else {
+            RENDER_ICB
+        };
+        let at = rng.below(ICB_COMMANDS);
+        (icb, at, 1 + rng.below(ICB_COMMANDS - at))
+    };
+    match tag {
+        RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER => {
+            let size = 4 * (1 + rng.below(0x1000));
+            let source_buffer_obj_id = buffer(rng);
+            RgfxBlitOpCopyBufferToBuffer {
+                source_buffer_obj_id,
+                destination_buffer_obj_id: 5 - source_buffer_obj_id,
+                source_offset: offset(rng, size),
+                destination_offset: offset(rng, size),
+                size,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE | RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE_OPTIONS => {
+            let (x, y, w, h) = region(rng);
+            let m = RgfxBlitOpCopyBufferToTextureOptions {
+                source_buffer_obj_id: buffer(rng),
+                destination_texture_obj_id: texture(rng),
+                source_offset: offset(rng, 4 * w * h),
+                source_bytes_per_row: 4 * w,
+                source_bytes_per_image: 4 * w * h,
+                source_size_width: w,
+                source_size_height: h,
+                source_size_depth: 1,
+                destination_origin_x: x,
+                destination_origin_y: y,
+                ..RgfxBlitOpCopyBufferToTextureOptions::default()
+            };
+            let mut body = m.as_bytes().to_vec();
+            if tag == RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE {
+                body.truncate(size_of::<RgfxBlitOpCopyBufferToTexture>());
+            }
+            body
+        }
+        RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER | RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER_OPTIONS => {
+            let (x, y, w, h) = region(rng);
+            let m = RgfxBlitOpCopyTextureToBufferOptions {
+                source_texture_obj_id: texture(rng),
+                destination_buffer_obj_id: buffer(rng),
+                source_origin_x: x,
+                source_origin_y: y,
+                source_size_width: w,
+                source_size_height: h,
+                source_size_depth: 1,
+                destination_offset: offset(rng, 4 * w * h),
+                destination_bytes_per_row: 4 * w,
+                destination_bytes_per_image: 4 * w * h,
+                ..RgfxBlitOpCopyTextureToBufferOptions::default()
+            };
+            let mut body = m.as_bytes().to_vec();
+            if tag == RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER {
+                body.truncate(size_of::<RgfxBlitOpCopyTextureToBuffer>());
+            }
+            body
+        }
+        RGFX_OP_BLIT_COPY_TEXTURE_REGION | RGFX_OP_BLIT_COPY_TEXTURE_REGION_OPTIONS => {
+            let (x, y, w, h) = region(rng);
+            let source_texture_obj_id = texture(rng);
+            let m = RgfxBlitOpCopyTextureRegionOptions {
+                source_texture_obj_id,
+                destination_texture_obj_id: 9 - source_texture_obj_id,
+                source_origin_x: x,
+                source_origin_y: y,
+                source_size_width: w,
+                source_size_height: h,
+                source_size_depth: 1,
+                destination_origin_x: rng.below(TEXTURE_SIDE - w + 1),
+                destination_origin_y: rng.below(TEXTURE_SIDE - h + 1),
+                ..RgfxBlitOpCopyTextureRegionOptions::default()
+            };
+            let mut body = m.as_bytes().to_vec();
+            if tag == RGFX_OP_BLIT_COPY_TEXTURE_REGION {
+                body.truncate(size_of::<RgfxBlitOpCopyTextureRegion>());
+            }
+            body
+        }
+        RGFX_OP_BLIT_COPY_TEXTURE_SLICES => {
+            let source_texture_obj_id = texture(rng);
+            RgfxBlitOpCopyTextureSlices {
+                source_texture_obj_id,
+                destination_texture_obj_id: 9 - source_texture_obj_id,
+                slice_count: 1,
+                level_count: 1,
+                ..RgfxBlitOpCopyTextureSlices::default()
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_BLIT_COPY_INDIRECT_COMMAND_BUFFER => {
+            let (icb, at, n) = commands(rng);
+            RgfxBlitOpCopyIndirectCommandBuffer {
+                source_obj_id: icb,
+                destination_obj_id: icb,
+                source_range_location: at,
+                source_range_length: n,
+                destination_index: rng.below(ICB_COMMANDS - n + 1),
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_BLIT_OPTIMIZE_INDIRECT_COMMAND_BUFFER | RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER => {
+            let (icb_obj_id, range_location, range_length) = commands(rng);
+            // The two ops' bodies are alike.
+            RgfxBlitOpResetCommandsInBuffer {
+                icb_obj_id,
+                range_location,
+                range_length,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_BLIT_FILL_BUFFER | RGFX_OP_BLIT_FILL_BUFFER_PATTERN4 => {
+            let range_length = 4 * (1 + rng.below(0x1000));
+            let m = RgfxBlitOpFillBufferPattern4 {
+                buffer_obj_id: buffer(rng),
+                range_location: offset(rng, range_length),
+                range_length,
+                pattern: rng.next() as u32,
+                reserved_1c: 0,
+            };
+            let mut body = m.as_bytes().to_vec();
+            if tag == RGFX_OP_BLIT_FILL_BUFFER {
+                // FILL_BUFFER's one byte where PATTERN4's word lies, and its reserved bytes 0.
+                body[25..].fill(0);
+            }
+            body
+        }
+        RGFX_OP_BLIT_FILL_TEXTURE => {
+            let (x, y, w, h) = region(rng);
+            let mut body = RgfxBlitOpFillTexture {
+                texture_obj_id: texture(rng),
+                region_origin_x: x,
+                region_origin_y: y,
+                region_size_width: w,
+                region_size_height: h,
+                region_size_depth: 1,
+                // One BGRA8 texel's bytes.
+                length: 4,
+                ..RgfxBlitOpFillTexture::default()
+            }
+            .as_bytes()
+            .to_vec();
+            body.extend_from_slice(&(rng.next() as u32).to_le_bytes());
+            body
+        }
+        RGFX_OP_BLIT_FILL_TEXTURE_COLOR => {
+            let (x, y, w, h) = region(rng);
+            let channel = |rng: &mut Rng| (rng.below(256) as f64 / 255.0).to_bits();
+            RgfxBlitOpFillTextureColor {
+                texture_obj_id: texture(rng),
+                region_origin_x: x,
+                region_origin_y: y,
+                region_size_width: w,
+                region_size_height: h,
+                region_size_depth: 1,
+                color_bits: [channel(rng), channel(rng), channel(rng), channel(rng)],
+                pixel_format: 80, // BGRA8Unorm
+                ..RgfxBlitOpFillTextureColor::default()
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        // A texture whole, as each of these ops' bodies starts.
+        RGFX_OP_BLIT_GENERATE_MIPMAPS
+        | RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE
+        | RGFX_OP_BLIT_OPTIMIZE_FOR_CPU
+        | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU => texture(rng).to_le_bytes().to_vec(),
+        // Its one slice and level, as these ops' bodies continue.
+        RGFX_OP_BLIT_INVALIDATE_COMPRESSED_TEXTURE_SLICE
+        | RGFX_OP_BLIT_OPTIMIZE_FOR_CPU_SLICE
+        | RGFX_OP_BLIT_OPTIMIZE_FOR_GPU_SLICE => RgfxBlitOpOptimizeForGpuSlice {
+            texture_obj_id: texture(rng),
+            slice: 0,
+            level: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE => {
+            let (resource_kind, resource_obj_id) = match rng.below(6) {
+                0 => (RGFX_BLIT_RESOURCE_NIL, 0),
+                1 => (RGFX_BLIT_RESOURCE_BUFFER, MANAGED_BUFFER),
+                2 => (RGFX_BLIT_RESOURCE_BUFFER, 2),
+                3 => (RGFX_BLIT_RESOURCE_TEXTURE, MANAGED_TEXTURE),
+                4 => (RGFX_BLIT_RESOURCE_TEXTURE, 4),
+                _ => (RGFX_BLIT_RESOURCE_ICB, COMPUTE_ICB),
+            };
+            RgfxBlitOpSynchronizeResource {
+                resource_obj_id,
+                resource_kind,
+                reserved_0c: 0,
+            }
+            .as_bytes()
+            .to_vec()
+        }
+        RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE => RgfxBlitOpSynchronizeTexture {
+            texture_obj_id: if rng.one_in(2) { MANAGED_TEXTURE } else { 4 },
+            slice: 0,
+            level: 0,
+        }
+        .as_bytes()
+        .to_vec(),
+        RGFX_OP_BLIT_UPDATE_FENCE | RGFX_OP_BLIT_WAIT_FOR_FENCE => FENCE.to_le_bytes().to_vec(),
+        _ => unreachable!("{tag:#06x} is no op of SEEDED_GROUPS"),
+    }
+}
+
+/// A stream the decoder carries out whole: an encoder of one of [`SEEDED_GROUPS`] (a blit pass)
+/// holding one to eight of its ops, each well-formed ([`seeded_op`]), every op's `len` its own.
+fn seeded_stream(rng: &mut Rng) -> Vec<u8> {
+    let exact = |tag: u16, mut body: Vec<u8>| {
+        body.resize(body.len().next_multiple_of(8), 0);
+        let len = (size_of::<RgfxOpHeader>() + body.len()) as u32;
+        let mut v = RgfxOpHeader { tag, flags: 0, len }.as_bytes().to_vec();
+        v.extend_from_slice(&body);
+        v
+    };
+    let group = SEEDED_GROUPS[rng.below(SEEDED_GROUPS.len() as u64) as usize];
+    let begin = match group {
+        3 => RGFX_OP_ENCODER_BEGIN_BLIT,
+        _ => unreachable!("group {group} is none of SEEDED_GROUPS"),
+    };
+    let mut ops = exact(begin, Vec::new());
+    let tags = seeded_tags(group);
+    for _ in 0..1 + rng.below(8) {
+        let tag = tags[rng.below(tags.len() as u64) as usize];
+        let body = seeded_op(rng, tag);
+        ops.extend(exact(tag, body));
+    }
+    ops.extend(exact(RGFX_OP_ENCODER_END, Vec::new()));
+    ops
+}
+
 /// A fuzzed op stream. Half of them start with the guest's times of fuzzed stamps
 /// (`GUEST_TIMES`), as the bundle puts them first. Most streams open
 /// one encoder as the bundle does (a render pass over texture 4, a compute or a blit pass), then
@@ -1839,12 +2140,23 @@ fn render_pass() -> Vec<u8> {
 /// among them. No stream waits for an event or uses an IOSurface's device cache, so each buffer
 /// the decoder carries out completes at its commit.
 fn op_stream(rng: &mut Rng) -> Vec<u8> {
+    if rng.one_in(4) {
+        return seeded_stream(rng);
+    }
     let mut ops = Vec::new();
     if rng.one_in(2) {
         let times = words(rng, 3);
         ops.extend(op(rng, RGFX_OP_GUEST_TIMES, &times));
     }
     let fuzzed = |rng: &mut Rng, group: u16, ops: &mut Vec<u8>| {
+        // One in four of a seeded group's ops well-formed among the fuzzed ones.
+        if SEEDED_GROUPS.contains(&group) && rng.one_in(4) {
+            let tags = seeded_tags(group);
+            let tag = tags[rng.below(tags.len() as u64) as usize];
+            let body = seeded_op(rng, tag);
+            ops.extend(op(rng, tag, &body));
+            return;
+        }
         let mut tag = tag_of(rng, group);
         // Framing's event, surface and order ops wait or fill, so a buffer that holds one need
         // not complete at its commit: none here.
@@ -2089,6 +2401,8 @@ fn no_command_buffer_ends_the_host_or_goes_unanswered() {
     let (seed, cases) = run("command buffers", 768);
     let mut carried = 0;
     let mut outcomes = Outcomes::default();
+    // By op tag: the ops in buffers carried out, and in every buffer whose stream frames.
+    let mut ops_seen: std::collections::BTreeMap<u16, [u64; 2]> = Default::default();
     for case in cases.clone() {
         let case_seed = mix(seed ^ case);
         let mut rng = Rng(case_seed);
@@ -2122,6 +2436,11 @@ fn no_command_buffer_ends_the_host_or_goes_unanswered() {
             drop(input);
             let done = matches!(outcome, Ok(Ok(())));
             carried += u64::from(done);
+            for tag in framed_tags(walked).unwrap_or_default() {
+                let [in_done, in_all] = ops_seen.entry(tag).or_default();
+                *in_done += u64::from(done);
+                *in_all += 1;
+            }
             outcomes.add(RGFX_CMD_COMMAND_BUFFER, &outcome);
             let mut answers: HashMap<&str, usize> = HashMap::new();
             for (kind, cb) in seen.lock().drain(..) {
@@ -2152,12 +2471,32 @@ fn no_command_buffer_ends_the_host_or_goes_unanswered() {
         }
     }
     outcomes.print("command buffers");
-    // The generator reaches the walk's end often enough to check its answers.
+    let counts: Vec<String> = (named_tags().iter())
+        .map(|&(tag, _)| {
+            let [in_done, in_all] = ops_seen.get(&tag).copied().unwrap_or_default();
+            format!("{tag:#06x} {in_done}/{in_all}")
+        })
+        .collect();
+    println!(
+        "command buffers' ops, by tag (in buffers carried out/in all): {}",
+        counts.join(", ")
+    );
+    // The generator reaches the walk's end often enough to check its answers, and carries out
+    // each op it seeds.
     if cases.end - cases.start > 100 {
         assert!(
             carried > 0,
             "no command buffer of {} cases was carried out",
             cases.end
+        );
+        let unmade: Vec<String> = (SEEDED_GROUPS.iter())
+            .flat_map(|&group| seeded_tags(group))
+            .filter(|tag| ops_seen.get(tag).is_none_or(|[in_done, _]| *in_done == 0))
+            .map(|tag| format!("{tag:#06x}"))
+            .collect();
+        assert!(
+            unmade.is_empty(),
+            "seeded ops the command buffers never carried out: {unmade:?}"
         );
     }
 }
