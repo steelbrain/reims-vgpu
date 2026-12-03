@@ -343,11 +343,15 @@ jobs:
         run: *bound
 
   # The guest's kexts, loader and Metal bundle: their own tests, with Xcode and its Metal
-  # compiler, which the image carries. Rebuilding the prebuilt kext sets stays in the lab.
+  # compiler, which the image carries. The bundle builds against the macOS 27 SDK (it names its
+  # Metal types, MTLTensorPlaneType among them), so the job runs on the Xcode 27 image, macOS 27,
+  # with Xcode 27.2, the lab's. Rebuilding the prebuilt kext sets stays in the lab.
   macos-guest:
     name: macOS, guest tests
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Xcode's Metal compiler
