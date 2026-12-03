@@ -189,7 +189,10 @@ pub fn out_of_host_memory_count() -> u64 {
 /// (`video-landing-failure-carried`), and as its video's GPU work ends at a second wait that
 /// failed, a session's staging (`video-staging-ended`), a VideoToolbox decoder's 4:4:4 writes
 /// (`video-nvdec-gathers-ended`, `video-xyuv-gathers-ended`) or a VA-API decode session's GPU
-/// copies (`video-gpu-copies-ended`); the rt platform's surfaces over Direct3D 11 textures on
+/// copies (`video-gpu-copies-ended`), and as its decoder counts where a decode op's picture lands
+/// in a device cache made for the host's video, and why (`video-landing-surface-*`,
+/// `video-landing-buffer-*`: `reims-vgpu`'s `surface_cache::exported`, "The landing record");
+/// the rt platform's surfaces over Direct3D 11 textures on
 /// Windows, made (`rt-d3d11-surfaces`) and refused (`rt-refused-d3d11-surface`); and the objects
 /// made, live at once and imported by the kind of make ([`MadeCodes`], [`count_made`]), and, on a
 /// platform that keeps a pin only in its known blocks, the pins not kept by the kind of object

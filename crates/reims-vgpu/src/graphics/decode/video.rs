@@ -135,6 +135,10 @@ impl<P: Platform> HandOff<P> {
 /// milliseconds even across a slow bus, unless the GPU stalls.
 const CACHE_WAIT_LOGGED: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The log target of the landing record's lines ([`GraphicsDecoder::note_landing`]), logged at
+/// `debug`: off unless the library's log filter switches the target on.
+const LANDING_TARGET: &str = "reims_vgpu::graphics::video_landing";
+
 /// The host's hardware video for a graphics device: the codecs it takes, which the device's video
 /// caps answer, and its sessions.
 pub trait GraphicsVideo<P: Platform>: Send + Sync {
@@ -1384,6 +1388,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                 self.wait_for_cache(tag, block, decode)?;
             }
         }
+        if decode && let Some(block) = luma_cache {
+            let planes = [(luma_id, &luma_place), (chroma_id, &chroma_place)];
+            self.note_landing(tag, block, whole, landed_apart, planes);
+        }
         let plane = |place: PlanePlace, buffer, cache: Option<u64>| VideoPlane {
             buffer,
             offset: place.offset,
@@ -1429,6 +1437,47 @@ impl<P: Platform> GraphicsDecoder<P> {
                 ..plane(chroma_place, chroma, chroma_cache)
             },
         ))
+    }
+
+    /// Counts the decode op `tag` over the block at `block`'s cache in the landing record (the
+    /// `exported` module doc of `surface_cache`, "The landing record"): its textures `planes`
+    /// (luma's and chroma's, each with its id) show both planes whole in the cache where `whole`,
+    /// and it was given the surface's planes where `apart`. Where the cache gives its side of the
+    /// record's line, the line is logged at `debug` under [`LANDING_TARGET`], with each texture's
+    /// place in the surface, its size, the plane it shows whole and whether it is a view of a
+    /// shape's image or lies over the cache's buffer itself.
+    fn note_landing(
+        &self,
+        tag: u16,
+        block: u64,
+        whole: bool,
+        apart: bool,
+        planes: [(u64, &PlanePlace); 2],
+    ) {
+        let Some(cache) = self.surface_caches.note_landing(block, whole, apart) else {
+            return;
+        };
+        if !log::log_enabled!(target: LANDING_TARGET, log::Level::Debug) {
+            return;
+        }
+        let texture = |(id, place): (u64, &PlanePlace)| {
+            let held = match self.entry(id) {
+                Some(e) if e.shape.is_some() => "a view of a shape's image",
+                Some(e) if e.unshaped.is_some() => "over the cache's buffer itself",
+                _ => "no shape's view and not over the cache's buffer",
+            };
+            format!(
+                "at {} rows of {}, {} by {}, whole plane {:?}, {held}",
+                place.in_surface.0, place.in_surface.1, place.width, place.height, place.whole
+            )
+        };
+        log::debug!(
+            target: LANDING_TARGET,
+            "video op {tag:#06x}: the IOSurface block at {block:#x}: {cache}; the decode's luma \
+             texture {}; its chroma texture {}",
+            texture(planes[0]),
+            texture(planes[1])
+        );
     }
 
     /// Waits on the calling thread, before the video op `tag` reads or writes the device cache of
