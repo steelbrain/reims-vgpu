@@ -63,6 +63,23 @@ use super::super::{ENCODE_NAME, STORAGE_PRIVATE};
 /// The alignment of the input's rows where the source's pitch is not taken: 256 bytes.
 const PITCH_ALIGNMENT: u64 = 256;
 
+/// The frames whose GPU copy into NVENC's input the platform refused, uploaded by the CPU
+/// instead ([`Filled::Refused`]): counted per frame, its line logged once a boot for each kind of
+/// reason (docs/conventions.md, "Each degradation is logged once per boot, then counted").
+const NVENC_COPY_REFUSED: &str = "video-nvenc-copy-refused";
+
+/// Counts a frame whose GPU copy into NVENC's input the platform refused for `why`
+/// ([`NVENC_COPY_REFUSED`]), and logs it once a boot for each kind of reason.
+fn copy_refused(why: &str) {
+    reims_vgpu_vulkan::answer::count_kind(NVENC_COPY_REFUSED);
+    log::warn!(
+        kind:% = why;
+        "hardware video: {ENCODE_NAME}: the platform refused the GPU's copy of a frame into \
+         NVENC's input ({why}): the frame is uploaded by the CPU, as is each frame whose copy it \
+         refuses ({NVENC_COPY_REFUSED}; the rest are counted)"
+    );
+}
+
 /// What came of a frame's fill.
 pub(super) enum Filled {
     /// The frame lies in `input` at `pitch`, written and waited for.
@@ -230,14 +247,7 @@ impl<P: Platform> Filler<P> {
             }
             Copied::Declined(why) => return Ok(Filled::Declined(why)),
             Copied::Refused(why) => {
-                if self.refused_copies == 0 {
-                    log::warn!(
-                        "hardware video: {ENCODE_NAME}: the platform refused the GPU's copy of a \
-                         frame into NVENC's input ({why}): the frame is uploaded by the CPU, as is \
-                         each of the session's frames whose copy it refuses (counted at the \
-                         session's end)"
-                    );
-                }
+                copy_refused(&why);
                 self.refused_copies += 1;
                 return Ok(Filled::Refused(why));
             }
@@ -644,5 +654,37 @@ mod tests {
             row_copies(&other, 512, 3, 128, 100),
             [(32, 512, 100), (224, 640, 100), (416, 768, 100)]
         );
+    }
+
+    /// Each frame whose GPU copy the platform refused is counted ([`NVENC_COPY_REFUSED`]), and
+    /// logged at WARN once a boot for each kind of reason: two of one and one of another make
+    /// two lines.
+    #[test]
+    fn each_refused_copy_is_counted_and_logged_once_a_kind() {
+        use reims_vgpu_vulkan::core::logging;
+        use reims_vgpu_vulkan::core::sync::Mutex;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Warn,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let before = crate::platform::counted(NVENC_COPY_REFUSED);
+        for why in [
+            "the blit encoder of command buffer 1",
+            "the blit encoder of command buffer 2",
+            "a command buffer",
+        ] {
+            copy_refused(why);
+        }
+        logging::clear_hook();
+        let refused = crate::platform::counted(NVENC_COPY_REFUSED) - before;
+        assert_eq!(refused, 3);
+        let lines = lines.lock().clone();
+        let said = (lines.iter())
+            .filter(|line| line.contains("the platform refused the GPU's copy"))
+            .count();
+        assert_eq!(said, 2, "{lines:?}");
     }
 }
