@@ -1578,6 +1578,8 @@ reflectionData pending %dylib-spi
 relocations pending %dylib-spi
 serializeToURL:options:error: pending %dylib-spi
 setDebugInstrumentationData: pending %dylib-spi
+setGlobalConstantsBase: pending %dylib-spi
+setGlobalConstantsSize: pending %dylib-spi
 setRelocations: pending %dylib-spi
 shaderValidationEnabled pending %dylib-spi
 [RgfxEvent]
