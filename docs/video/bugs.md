@@ -115,6 +115,13 @@ Everything known to be wrong, untested or put off in the reims-graphics device's
 - **Trigger:** a user report of a data rate limit not held.
 - **Fix, once triggered:** first a real AMD-only Mac's row under the same limit, if one is reachable; else the sizing of the Intel-path route, to the owner.
 
+### B102. An arm64 guest on a Mac host decodes 4K at about a third of the host's own rate
+
+- **What:** decoding as fast as it can, an arm64 macOS 27.0.1 guest on an M3 Max decodes a 4K60 stream through the device at 31 to 35% of the rate the host decodes the same stream at natively: 211 against 662 frames a second for H.264 High, 255 against 739 for HEVC Main, and 227 against 737 for HEVC Main 10. This is 3.4 to 4.6 times the streams' 60 frames a second, so playback keeps up; a decode that runs ahead of real time, an export or a transcode, takes three times as long as on the host.
+- **Evidence:** **measured**, 2026-12-03, potluck job m3-max-85175, with the host's whole machine, tree d4ed7362dd at metal2vulkan b531238180f1. It used three 300-frame 3840x2160 streams written by x264 and x265 (40 and 30 Mbit/s, three B frames, a key frame every 120). `guest/bundle/tools/decode_md5 -l 4`, the same arm64 binary on the host and in the guest, decoded each with the hardware decoder required, 1200 frames a pass that the CPU never read. The host and the guest alternated stream by stream, three rounds. The medians are above. The host's runs spread 0.1 to 0.2%, the guest's 4.4 to 19.4%. **Read**: the host does not decode the guest's frames as the host's own run does. The paravirtual session hands its backend one access unit at a time and waits until the picture is there (`BackendDecoder::decode`, `crates/reims-vgpu-video/src/paravirt/decoder.rs`). VideoToolbox's arm decodes that access unit with no asynchronous flag, then waits for it (`videotoolbox::Decoder::decode`). decode_md5 on the host keeps frames in flight (`kVTDecodeFrame_EnableAsynchronousDecompression`). The arm's GPU copy of a 4K picture took 0.07 to 0.19 ms in the probe m3-max-79653, 1.5 to 4.8% of the guest's 3.9 to 4.7 ms a frame, so the copy (D29) is not most of the gap.
+- **Why it waits:** a measure-only run of the Mac host's order (3447). Playback, the owner's bar for video, keeps up.
+- **Fix:** keep several of the guest's asynchronous decodes in flight in the session and its backends, landing their pictures in decode order. First, a native run of decode_md5 that decodes one frame at a time, to show whether the one-at-a-time decode is the gap.
+
 ## Upstream bugs
 
 Bugs in drivers, libraries and tools that our code or our checks work around.
