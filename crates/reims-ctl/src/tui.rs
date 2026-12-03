@@ -73,6 +73,7 @@ pub fn run() -> Result<()> {
     let _ = app.hand_over();
     ratatui::restore();
     stop_restores();
+    stop_snapshots();
     result?;
     if app.update_requested {
         return run_update(app.update_channel);
@@ -95,6 +96,17 @@ fn stop_restores() {
         eprintln!(
             "warning: a restore did not stop within 2 minutes: its VM's directory may be left, \
              which the next create of the VM removes"
+        );
+    }
+}
+
+/// Stops the snapshots being taken or restored as the interface ends, and waits while each puts
+/// its VM back as it was.
+fn stop_snapshots() {
+    if !crate::snapshot::stop_all(Duration::from_secs(120)) {
+        eprintln!(
+            "warning: a snapshot being taken or restored did not stop within 2 minutes: check its \
+             VM with reims-ctl snapshot list before you start it"
         );
     }
 }
@@ -212,6 +224,13 @@ enum Overlay {
         own: Vec<disks::Dev>,
         choice: usize,
     },
+    /// A VM's snapshots (snapshot.rs), each with the space it takes, as last read: `choice` is
+    /// the selected row.
+    Snapshots {
+        vm: String,
+        items: Vec<(crate::snapshot::Snapshot, crate::snapshot::Held)>,
+        choice: usize,
+    },
     /// A VM's menu, hanging from a cell: the one right-clicked, or the VM's name in the list.
     /// `all` holds every command, as Ctrl with Enter or the right click opens it.
     Menu {
@@ -227,6 +246,12 @@ enum FormKind {
     /// A new VM of the profile.
     Create(Profile),
     Edit(String),
+    /// A snapshot's name: a new one's for the VM, or, with Some, the new name of its snapshot
+    /// of that name.
+    Snapshot {
+        vm: String,
+        rename: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -255,6 +280,25 @@ enum Action {
     Downloads,
     /// Opens the form of a new VM of the profile.
     Create(Profile),
+    /// Takes a snapshot of the VM, by the name given or the time; with `copy`, the full copy of
+    /// its raw disks it makes on a file system that makes no reflink is agreed to.
+    TakeSnapshot {
+        vm: String,
+        name: Option<String>,
+        copy: bool,
+    },
+    /// Puts the VM back as it was in its snapshot of that name.
+    RestoreSnapshot {
+        vm: String,
+        snapshot: String,
+    },
+    /// Deletes the VM's snapshot of that name.
+    DeleteSnapshot {
+        vm: String,
+        snapshot: String,
+    },
+    /// Shows the VM's snapshots again.
+    Snapshots(String),
     Quit,
 }
 
@@ -270,6 +314,7 @@ enum VmCommand {
     Edit,
     Usb,
     Disks,
+    Snapshots,
     ShowCommand,
     ToggleLogs,
     ViewLogs,
@@ -280,7 +325,7 @@ enum VmCommand {
 
 impl VmCommand {
     /// Each with its key, in the menu's order.
-    const ALL: [(VmCommand, char); 14] = [
+    const ALL: [(VmCommand, char); 15] = [
         (VmCommand::Start, 's'),
         (VmCommand::View, 'v'),
         (VmCommand::Stop, 'x'),
@@ -289,6 +334,7 @@ impl VmCommand {
         (VmCommand::Edit, 'e'),
         (VmCommand::Usb, 'p'),
         (VmCommand::Disks, 'P'),
+        (VmCommand::Snapshots, 'S'),
         (VmCommand::ShowCommand, 'c'),
         (VmCommand::ToggleLogs, 'l'),
         (VmCommand::ViewLogs, 'L'),
@@ -630,6 +676,219 @@ impl App {
         }
     }
 
+    /// The VM named `name` as the list last read it, where its settings read.
+    fn vm_named(&self, name: &str) -> Option<Vm> {
+        self.rows
+            .iter()
+            .find(|r| r.name == name)
+            .and_then(|r| r.vm.as_ref().ok())
+            .cloned()
+    }
+
+    /// Whether the VM named `name` runs, as the list last read it.
+    fn runs(&self, name: &str) -> bool {
+        self.rows.iter().any(|r| r.name == name && r.pid.is_some())
+    }
+
+    /// Opens the selected VM's snapshots.
+    fn open_snapshots(&mut self) {
+        let Some(vm) = self.selected_vm() else { return };
+        self.open_snapshots_of(vm.name());
+    }
+
+    /// Opens the snapshots of the VM named `vm`, each with the space it takes, read now.
+    fn open_snapshots_of(&mut self, vm: &str) {
+        let Some(v) = self.vm_named(vm) else { return };
+        let items = match crate::snapshot::list(&v) {
+            Ok(l) => l
+                .into_iter()
+                .map(|s| {
+                    let h = crate::snapshot::held(&v, &s);
+                    (s, h)
+                })
+                .collect(),
+            Err(e) => return self.say(&format!("{vm}: {e:#}"), Level::Error),
+        };
+        self.overlay = Some(Overlay::Snapshots {
+            vm: vm.to_string(),
+            items,
+            choice: 0,
+        });
+    }
+
+    /// Takes a snapshot of the VM named `vm`, by `name` or the time it is taken. Where its raw
+    /// disk is on a file system that makes no reflink, the full copy that takes is asked about
+    /// first, unless `copy` agreed to it.
+    fn take_snapshot(&mut self, vm: &str, name: Option<String>, copy: bool) {
+        let Some(v) = self.vm_named(vm) else { return };
+        if self.runs(vm) {
+            let s = format!("{vm} is running: shut it down first (x), then take the snapshot");
+            return self.say(&s, Level::Warn);
+        }
+        if !copy {
+            match crate::snapshot::take_copy(&v) {
+                Ok(None) => {}
+                Ok(Some(c)) => {
+                    self.overlay = Some(Overlay::Confirm {
+                        title: format!("Copy {vm}'s disk in full?"),
+                        body: format!(
+                            "This disk's file system can't clone it, so the snapshot keeps a \
+                             full copy of its data: {}.\n\nreims-ctl checks there's room \
+                             first, and the copy shows how far it is. Esc stops nothing once \
+                             it starts; quitting reims-ctl does, and leaves no snapshot.",
+                            c.line
+                        ),
+                        options: vec![
+                            ("Cancel", Action::Snapshots(vm.to_string())),
+                            (
+                                "Copy it",
+                                Action::TakeSnapshot {
+                                    vm: vm.to_string(),
+                                    name,
+                                    copy: true,
+                                },
+                            ),
+                        ],
+                        choice: 0,
+                    });
+                    return;
+                }
+                Err(e) => return self.say(&format!("{vm}: {e:#}"), Level::Error),
+            }
+        }
+        self.spawn(vm, "taking a snapshot", move |p| {
+            let s = crate::snapshot::take(&v, name.as_deref(), p, crate::snapshot::cancel_flag())?;
+            Ok(format!(
+                "{}: took the snapshot {:?}, which takes {}",
+                v.name(),
+                s.name,
+                crate::snapshot::held(&v, &s).describe()
+            ))
+        });
+    }
+
+    fn snapshots_key(
+        &mut self,
+        k: KeyEvent,
+        vm: String,
+        items: Vec<(crate::snapshot::Snapshot, crate::snapshot::Held)>,
+        choice: usize,
+    ) {
+        let last = items.len().saturating_sub(1);
+        let mut choice = choice.min(last);
+        let selected = items.get(choice).map(|(s, _)| s.clone());
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => return,
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => choice = (choice + 1).min(last),
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
+                choice = choice.saturating_sub(1)
+            }
+            KeyCode::Home => choice = 0,
+            KeyCode::End => choice = last,
+            KeyCode::Char('r') => return self.open_snapshots_of(&vm),
+            KeyCode::Char('t') => {
+                if self.runs(&vm) {
+                    let s =
+                        format!("{vm} is running: shut it down first (x), then take the snapshot");
+                    self.say(&s, Level::Warn);
+                } else {
+                    let field = Field::text(
+                        "name",
+                        "Name",
+                        "",
+                        "What to call the snapshot, such as before the update. Left empty, it's \
+                         named by the date and time it's taken.",
+                    )
+                    .placeholder("the date and time");
+                    let form =
+                        Form::new(&format!("Take a snapshot of {vm}"), "Take it", vec![field]);
+                    self.overlay =
+                        Some(Overlay::Form(FormKind::Snapshot { vm, rename: None }, form));
+                    return;
+                }
+            }
+            KeyCode::Char('n') => {
+                if let Some(s) = selected {
+                    let field = Field::text("name", "Name", &s.name, "The snapshot's new name.");
+                    let form = Form::new(&format!("Rename {:?}", s.name), "Rename it", vec![field]);
+                    self.overlay = Some(Overlay::Form(
+                        FormKind::Snapshot {
+                            vm,
+                            rename: Some(s.name),
+                        },
+                        form,
+                    ));
+                    return;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(s) = selected {
+                    if self.runs(&vm) {
+                        let m = format!(
+                            "{vm} is running: shut it down first (x), then restore the snapshot"
+                        );
+                        self.say(&m, Level::Warn);
+                    } else {
+                        let copy = self
+                            .vm_named(&vm)
+                            .and_then(|v| crate::snapshot::restore_copy(&v, &s))
+                            .map(|c| format!("\n\nThis takes a while: {}.", c.line))
+                            .unwrap_or_default();
+                        self.overlay = Some(Overlay::Confirm {
+                            title: format!("Restore {vm} to {:?}?", s.name),
+                            body: format!(
+                                "{vm} goes back to the way it was when {:?} was taken, {}: its \
+                                 disks, firmware variables and settings. Whatever changed since \
+                                 is lost, unless you take a snapshot first (t). The snapshot \
+                                 stays, and so do the others.{copy}",
+                                s.name, s.taken
+                            ),
+                            options: vec![
+                                ("Cancel", Action::Snapshots(vm.clone())),
+                                (
+                                    "Restore",
+                                    Action::RestoreSnapshot {
+                                        vm,
+                                        snapshot: s.name,
+                                    },
+                                ),
+                            ],
+                            choice: 0,
+                        });
+                        return;
+                    }
+                }
+            }
+            KeyCode::Char('d') | KeyCode::Delete => {
+                if let Some(s) = selected {
+                    let held = items[choice].1.describe();
+                    self.overlay = Some(Overlay::Confirm {
+                        title: format!("Delete the snapshot {:?}?", s.name),
+                        body: format!(
+                            "It was taken {}, and takes {held}. Once it's deleted, {vm} can't go \
+                             back to it.",
+                            s.taken
+                        ),
+                        options: vec![
+                            ("Cancel", Action::Snapshots(vm.clone())),
+                            (
+                                "Delete",
+                                Action::DeleteSnapshot {
+                                    vm,
+                                    snapshot: s.name,
+                                },
+                            ),
+                        ],
+                        choice: 0,
+                    });
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.overlay = Some(Overlay::Snapshots { vm, items, choice });
+    }
+
     /// Runs `work` on a thread of its own and returns its id, or None, saying so, if the VM is
     /// busy.
     fn spawn<F, S>(&mut self, vm: &str, first: &str, work: F) -> Option<u64>
@@ -906,6 +1165,9 @@ impl App {
                 choice,
             }) => self.disks_key(k, vm, found, own, choice),
             Some(Overlay::Downloads { items, choice }) => self.downloads_key(k, items, choice),
+            Some(Overlay::Snapshots { vm, items, choice }) => {
+                self.snapshots_key(k, vm, items, choice)
+            }
             None => self.main_key(k),
         }
         self.open_failed_form();
@@ -1154,7 +1416,8 @@ impl App {
                 "{busy}\n\nQuitting stops this work where it is: a guest asked to shut down still does, \
                  but is no longer powered off if it does not; a VM being created is left unfinished, \
                  though a download of macOS picks up where it stopped when you create it again; an \
-                 arm64 VM being restored is stopped, and its files removed."
+                 arm64 VM being restored is stopped, and its files removed; a snapshot being taken or \
+                 restored stops, and leaves its VM as it was."
             ),
             options: vec![("Keep working", Action::None), ("Quit", Action::Quit)],
             choice: 0,
@@ -1200,6 +1463,7 @@ impl App {
             VmCommand::Edit => self.open_edit(),
             VmCommand::Usb => self.open_usb(),
             VmCommand::Disks => self.open_disks(),
+            VmCommand::Snapshots => self.open_snapshots(),
             VmCommand::ShowCommand => self.show_command(),
             VmCommand::ToggleLogs => self.toggle_logs(),
             VmCommand::ViewLogs => self.view_logs(),
@@ -1236,6 +1500,20 @@ impl App {
                 self.open_downloads();
             }
             Action::Quit => self.quit = true,
+            Action::Snapshots(vm) => self.open_snapshots_of(&vm),
+            Action::TakeSnapshot { vm, name, copy } => self.take_snapshot(&vm, name, copy),
+            Action::RestoreSnapshot { vm, snapshot } => {
+                let Some(v) = self.vm_named(&vm) else { return };
+                self.spawn(&vm, "restoring a snapshot", move |p| {
+                    crate::snapshot::restore(&v, &snapshot, p, crate::snapshot::cancel_flag())
+                });
+            }
+            Action::DeleteSnapshot { vm, snapshot } => {
+                let Some(v) = self.vm_named(&vm) else { return };
+                self.spawn(&vm, "deleting a snapshot", move |p| {
+                    crate::snapshot::delete(&v, &snapshot, p)
+                });
+            }
             Action::Create(profile) => {
                 if profile == Profile::VmappleArm64 {
                     self.ask_ipsws();
@@ -2257,6 +2535,31 @@ impl App {
 
     fn submit(&mut self, kind: &FormKind, f: &mut Form) -> Result<()> {
         match kind {
+            FormKind::Snapshot { vm, rename } => {
+                let name = f.text("name");
+                let v = self
+                    .vm_named(vm)
+                    .with_context(|| format!("no VM named {vm}"))?;
+                match rename {
+                    Some(old) => {
+                        let said = crate::snapshot::rename(&v, old, &name)?;
+                        self.say(&said, Level::Ok);
+                        self.open_snapshots_of(vm);
+                    }
+                    None => {
+                        let name = (!name.trim().is_empty())
+                            .then(|| crate::snapshot::check_name(&name))
+                            .transpose()?;
+                        if let Some(n) = &name
+                            && crate::snapshot::list(&v)?.iter().any(|s| &s.name == n)
+                        {
+                            bail!("{vm} already has a snapshot named {n:?}");
+                        }
+                        self.take_snapshot(vm, name, false);
+                    }
+                }
+                Ok(())
+            }
             FormKind::Create(profile) => {
                 let spec = self.spec_from(*profile, f)?;
                 let host = self.host;
@@ -2572,6 +2875,15 @@ impl App {
                 draw_disks(f, area, vm, running, &rows, own, most, *choice);
             }
             Some(Overlay::Downloads { items, choice }) => draw_downloads(f, area, items, *choice),
+            Some(Overlay::Snapshots { vm, items, choice }) => {
+                let of = self.rows.iter().find(|r| &r.name == vm);
+                let running = of.is_some_and(|r| r.pid.is_some());
+                let left_out = of
+                    .and_then(|r| r.vm.as_ref().ok())
+                    .map(crate::snapshot::left_out)
+                    .unwrap_or_default();
+                draw_snapshots(f, area, vm, running, items, &left_out, *choice);
+            }
             // A menu whose VM has left the list closes.
             Some(Overlay::Menu {
                 vm,
@@ -2821,6 +3133,7 @@ fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)>
                     "Host disks…",
                     vm.is_some_and(|vm| disks_available(host, vm).is_ok()),
                 ),
+                VmCommand::Snapshots => ("Snapshots…", true),
                 VmCommand::ShowCommand => ("Show QEMU command", true),
                 VmCommand::ToggleLogs => match vm.map(|vm| vm.config.logs.enabled) {
                     Some(true) => ("Turn logs off", true),
@@ -3281,6 +3594,11 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
   P           give it whole disks of this host's: Space gives the selected one to the
               guest or takes it back, from the VM's next start; a disk this host uses can't
               be given. More in reims-ctl disks --help
+  S           its snapshots: keep its disks, firmware variables and settings under a
+              name, and go back to them later. t takes one, Enter restores the selected
+              one, n renames it and d deletes it. Take and restore them with the VM shut
+              down; restoring loses whatever changed since, so take a snapshot first if
+              you want to keep it. More in reims-ctl snapshot --help
   c           show the QEMU command it runs, to write as launch.sh (w) or copy (y):
               run it yourself, without reims-ctl
   v           show a running VM's screen here, in the terminal, and use its keyboard and
@@ -3751,6 +4069,95 @@ fn draw_downloads(f: &mut Frame, area: Rect, items: &[crate::downloads::Item], c
     );
 }
 
+/// Draws the snapshots of the VM `vm`, `running` or not: each one's name, when it was taken and
+/// the space it takes, and what its snapshots leave out.
+fn draw_snapshots(
+    f: &mut Frame,
+    area: Rect,
+    vm: &str,
+    running: bool,
+    items: &[(crate::snapshot::Snapshot, crate::snapshot::Held)],
+    left_out: &[crate::snapshot::LeftOut],
+    choice: usize,
+) {
+    let width = area.width.saturating_sub(4).min(110);
+    let inner_w = width.saturating_sub(2) as usize;
+    let mut intro = format!(
+        "A snapshot keeps {vm}'s disks, firmware variables and settings as they are, to go back \
+         to later. Take and restore them with the VM shut down."
+    );
+    if running {
+        intro.push_str(&format!(" {vm} is running now."));
+    }
+    let mut lines: Vec<Line> = vec![Line::from(intro).dim(), Line::from("")];
+    let first_row = lines.len();
+    if items.is_empty() {
+        lines.push(Line::from("No snapshots yet: t takes one."));
+    }
+    let name_w = (items.iter())
+        .map(|(s, _)| s.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(inner_w.saturating_sub(40).max(12));
+    for (n, (s, held)) in items.iter().enumerate() {
+        let mut name: String = s.name.chars().take(name_w).collect();
+        if s.name.chars().count() > name_w {
+            name.pop();
+            name.push('…');
+        }
+        let mut text = format!(
+            "{} {name:<name_w$}  {}  {}",
+            if n == choice { "›" } else { " " },
+            s.taken,
+            held.describe()
+        );
+        if text.chars().count() > inner_w {
+            text = text.chars().take(inner_w.saturating_sub(1)).collect();
+            text.push('…');
+        }
+        lines.push(if n == choice {
+            Line::from(text).style(Style::new().fg(Color::Black).bg(Color::Cyan))
+        } else {
+            Line::from(text)
+        });
+    }
+    lines.push(Line::from(""));
+    for o in left_out {
+        lines.push(
+            Line::from(format!(
+                "Not in snapshots: {} ({})",
+                paths::tilde(&o.path),
+                o.why
+            ))
+            .dim(),
+        );
+    }
+    lines.push(
+        Line::from("t take · Enter restore · n rename · d delete · r reload · Esc close").dim(),
+    );
+    let rows_of = |l: &Line| (l.width().max(1)).div_ceil(inner_w.max(1)) as u16;
+    let need: u16 = lines.iter().map(rows_of).sum::<u16>() + 2;
+    let height = need.min(area.height);
+    let popup = area.centered(Constraint::Length(width), Constraint::Length(height));
+    f.render_widget(Clear, popup);
+    let block = Block::bordered()
+        .title(Line::from(format!(" {vm}'s snapshots ")).bold())
+        .border_style(Style::new().fg(Color::Cyan));
+    let body = block.inner(popup);
+    let above: u16 = lines[..first_row + choice.min(items.len().saturating_sub(1))]
+        .iter()
+        .map(rows_of)
+        .sum();
+    let scroll = (above + 1).saturating_sub(body.height);
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
+        popup,
+    );
+}
+
 /// Draws a VM's menu below the cell `at`, or above it where the screen has no room below,
 /// and as far left or up as the screen needs; returns where. Each item shows its key at its
 /// right.
@@ -3879,6 +4286,88 @@ mod tests {
                 .0
                 .starts_with(&format!("deleted {b}"))
         );
+    }
+
+    /// S shows a VM's snapshots: t takes one by the name typed (asking first where the disk is
+    /// copied in full), n renames the selected one, and d deletes it once asked.
+    #[test]
+    fn the_snapshots_view_takes_renames_and_deletes() {
+        let env = crate::testenv::Env::new("tui-snapshots");
+        let dir = env.root.join("vms/t");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut vm = vm_row("t").vm.unwrap();
+        vm.dir = dir.clone();
+        vm.config.disk = "disk.img".into();
+        vm.config.disk_format = crate::vm::ImageFormat::Raw;
+        for f in ["disk.img", "OVMF_VARS.fd", "opencore.qcow2"] {
+            std::fs::write(dir.join(f), f).unwrap();
+        }
+        vm.save().unwrap();
+        Registry {
+            vms: vec![crate::vm::Entry {
+                name: "t".into(),
+                dir,
+            }],
+        }
+        .save()
+        .unwrap();
+        let mut app = App::with(LINUX);
+        app.reload().unwrap();
+        app.table.select(Some(0));
+        let done = |app: &mut App| {
+            loop {
+                let m = app.rx.recv_timeout(Duration::from_secs(30)).unwrap();
+                let last = matches!(m, Msg::Done(..));
+                app.message(m);
+                if last {
+                    break;
+                }
+            }
+        };
+        let names = |app: &App| match &app.overlay {
+            Some(Overlay::Snapshots { items, .. }) => items
+                .iter()
+                .map(|(s, _)| s.name.clone())
+                .collect::<Vec<_>>(),
+            _ => panic!("the snapshots view is not open"),
+        };
+        press(&mut app, [KeyCode::Char('S')]);
+        assert!(names(&app).is_empty());
+        press(&mut app, [KeyCode::Char('t')]);
+        press(&mut app, "first".chars().map(KeyCode::Char));
+        app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        // Where the temporary directory makes no reflink (tmpfs), the copy is asked about.
+        if let Some(Overlay::Confirm { title, .. }) = &app.overlay {
+            assert_eq!(title, "Copy t's disk in full?");
+            press(&mut app, [KeyCode::Right, KeyCode::Enter]);
+        }
+        done(&mut app);
+        assert!(
+            app.status
+                .as_ref()
+                .unwrap()
+                .0
+                .starts_with("t: took the snapshot \"first\""),
+            "{:?}",
+            app.status
+        );
+        press(&mut app, [KeyCode::Char('S')]);
+        assert_eq!(names(&app), ["first"]);
+        press(&mut app, [KeyCode::Char('n')]);
+        press(&mut app, [KeyCode::Backspace; 5]);
+        press(&mut app, "second".chars().map(KeyCode::Char));
+        app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert_eq!(names(&app), ["second"]);
+        // Cancel, the default, goes back to the list; Delete deletes.
+        press(&mut app, [KeyCode::Char('d'), KeyCode::Enter]);
+        assert_eq!(names(&app), ["second"]);
+        press(
+            &mut app,
+            [KeyCode::Char('d'), KeyCode::Right, KeyCode::Enter],
+        );
+        done(&mut app);
+        press(&mut app, [KeyCode::Char('S')]);
+        assert!(names(&app).is_empty());
     }
 
     /// The arm64 form offers the current macOS from Apple once its catalog is read, each IPSW
@@ -4227,7 +4716,7 @@ mod tests {
         };
         let every = [ShowCommand, ToggleLogs, ViewLogs, Report];
         let stopped = [
-            &[Start, Edit, Usb, Disks][..],
+            &[Start, Edit, Usb, Disks, Snapshots][..],
             &every,
             &[UpdateOpencore, Delete],
         ]
@@ -4235,14 +4724,18 @@ mod tests {
         assert_eq!(commands(&vm_row("t")), stopped);
         let mut running = vm_row("t");
         running.pid = Some(1);
-        let running_menu = [&[View, Stop, PowerOff, Edit, Usb, Disks][..], &every].concat();
+        let running_menu = [
+            &[View, Stop, PowerOff, Edit, Usb, Disks, Snapshots][..],
+            &every,
+        ]
+        .concat();
         assert_eq!(commands(&running), running_menu);
         // One QEMU paused because the host's disk is full can be resumed.
         let mut paused = vm_row("t");
         paused.pid = Some(1);
         paused.paused = Some(runtime::DiskFull { file: None });
         let paused_menu = [
-            &[View, Stop, Resume, PowerOff, Edit, Usb, Disks][..],
+            &[View, Stop, Resume, PowerOff, Edit, Usb, Disks, Snapshots][..],
             &every,
         ]
         .concat();

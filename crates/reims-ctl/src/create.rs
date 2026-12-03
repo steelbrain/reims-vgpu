@@ -1089,6 +1089,23 @@ fn import_disk(
             let name = format!("{stem}.{ext}");
             copy::file(&src, &dir.join(&name), progress)?;
             let _ = crate::os::make_writable(&dir.join(&name));
+            // The snapshots reims-ctl kept inside the disk are its VM's: their records stay with
+            // it, and the copy has no use for them.
+            if format == ImageFormat::Qcow2 {
+                match crate::snapshot::drop_carried(&dir.join(&name), Profile::Q35X86_64) {
+                    Ok(0) => {}
+                    Ok(n) => progress(&format!(
+                        "left out the {n} snapshot{} its VM keeps inside {}: they stay that VM's",
+                        if n == 1 { "" } else { "s" },
+                        file_name(&src)
+                    )),
+                    Err(e) => progress(&format!(
+                        "could not leave out the snapshots its VM keeps inside {}, which take \
+                         space in the copy: {e:#}",
+                        file_name(&src)
+                    )),
+                }
+            }
             (PathBuf::from(name), format)
         }
     })

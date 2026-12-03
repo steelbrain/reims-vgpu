@@ -373,6 +373,25 @@ pub fn run(say: &mut dyn FnMut(&str)) {
     }
 }
 
+/// The last migration run: the level a VM's snapshot records ([`crate::snapshot`]). 0 where the
+/// migrations' record can't be read ([`load`]): a snapshot taken then counts as one from before
+/// every migration, so its restore has them run on the VM again ([`defer`], [`at_start`]).
+pub fn level() -> u32 {
+    load().map_or(0, |state| state.done)
+}
+
+/// Has the migrations run again on the VM in `dir` at its next start ([`at_start`]): its
+/// snapshot, restored, is of an older level, from before some of them ran. Nothing where the
+/// migrations' record can't be read, as its save would be refused over it ([`save`]).
+pub fn defer(dir: &Path) {
+    let Some(_lock) = lock() else { return };
+    let Ok(mut state) = load() else { return };
+    if !state.deferred.iter().any(|d| same_dir(d, dir)) {
+        state.deferred.push(dir.to_path_buf());
+        let _ = save(&state);
+    }
+}
+
 /// At a start of a stopped VM, a migration that waited while it ran, now, telling `progress`.
 /// None where the migrations' record can't be read, which [`run`] tells.
 pub fn at_start(vm: &mut Vm, progress: &mut dyn FnMut(&str)) {

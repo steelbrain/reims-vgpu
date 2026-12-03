@@ -17,6 +17,7 @@ use anyhow::{Context, Result};
 use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -61,47 +62,136 @@ fn copy(src: &Path, dst: &Path, long: u64, progress: &mut dyn FnMut(&str)) -> Re
     let ranges = data_ranges(&from, len);
     let total: u64 = ranges.iter().map(|(a, b)| b - a).sum();
     if total <= long {
-        return full(&from, &to, &ranges, len, &mut |_| {}).with_context(fail);
+        return full(&from, &to, &ranges, len, &mut |_| {}, None).with_context(fail);
     }
     let why = Why::of(&refused, src, dst);
-    let name = src
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
     progress(&format!(
-        "copying {name} in full, {}, not as a reflink: {}",
+        "copying {} in full, {}, not as a reflink: {}",
+        name_of(src),
         size(total),
         why.note(src, dst)
     ));
-    // Each whole percent, at most once a second but for the first and the last.
-    let short = why.short();
+    full_told(&from, &to, &ranges, len, &why.short(), src, progress, None).with_context(fail)
+}
+
+/// The file name of `p`, for what a copy says.
+fn name_of(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// [`full`], telling `progress` each whole percent of the data copied, at most once a second but
+/// for the first and the last, with `short`, why it is no reflink.
+#[allow(clippy::too_many_arguments)]
+fn full_told(
+    from: &File,
+    to: &File,
+    ranges: &[(u64, u64)],
+    len: u64,
+    short: &str,
+    src: &Path,
+    progress: &mut dyn FnMut(&str),
+    cancel: Option<&AtomicBool>,
+) -> io::Result<()> {
+    let total: u64 = ranges.iter().map(|(a, b)| b - a).sum();
+    let name = name_of(src);
     let mut shown: Option<(u64, Instant)> = None;
-    full(&from, &to, &ranges, len, &mut |done| {
-        let pct = done.min(total) * 100 / total;
-        let due = match shown {
-            None => true,
-            Some((p, t)) => p != pct && (pct == 100 || t.elapsed() >= Duration::from_secs(1)),
-        };
-        if due {
-            shown = Some((pct, Instant::now()));
-            progress(&format!(
-                "copying {name} in full ({short}): {pct}% of {}",
-                size(total)
-            ));
+    full(
+        from,
+        to,
+        ranges,
+        len,
+        &mut |done| {
+            let pct = (done.min(total) * 100).checked_div(total).unwrap_or(100);
+            let due = match shown {
+                None => true,
+                Some((p, t)) => p != pct && (pct == 100 || t.elapsed() >= Duration::from_secs(1)),
+            };
+            if due {
+                shown = Some((pct, Instant::now()));
+                progress(&format!(
+                    "copying {name} in full ({short}): {pct}% of {}",
+                    size(total)
+                ));
+            }
+        },
+        cancel,
+    )
+}
+
+/// Makes `dst`, a file that does not exist yet, a reflink or clone of `src`; else why not, in a
+/// few words ("ext4 makes no reflinks"), and no `dst` is left.
+pub fn reflink(src: &Path, dst: &Path) -> std::result::Result<(), String> {
+    match clone(src, dst) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(dst);
+            Err(Why::of(&e, src, dst).short())
         }
-    })
-    .with_context(fail)
+    }
+}
+
+/// Whether a file in the directory `from` can be made a reflink or clone in the directory `to`,
+/// tried with a file of a few bytes made for it and removed; else why not, as [`reflink`] says.
+pub fn reflinks_between(from: &Path, to: &Path) -> std::result::Result<(), String> {
+    let tag = format!(".reims-ctl-reflink-{}", std::process::id());
+    let (a, b) = (from.join(&tag), to.join(format!("{tag}.copy")));
+    std::fs::write(&a, b"reflink").map_err(|e| format!("could not write {}: {e}", a.display()))?;
+    let r = reflink(&a, &b);
+    let _ = std::fs::remove_file(&a);
+    let _ = std::fs::remove_file(&b);
+    r
+}
+
+/// The bytes of `src` a full copy reads and writes: those of its parts that hold data, its holes
+/// left out.
+pub fn data_bytes(src: &Path) -> Result<u64> {
+    let f = File::open(src).with_context(|| format!("open {}", src.display()))?;
+    let len = f.metadata()?.len();
+    Ok(data_ranges(&f, len).iter().map(|(a, b)| b - a).sum())
+}
+
+/// A full copy of `src` to `dst`, a file that does not exist yet, where no reflink is made, `why`
+/// in a few words ([`reflink`]): only the parts of `src` that hold data are read and written, and
+/// its holes, and blocks of zeros, stay holes in `dst`. `progress` hears how far it is, as
+/// [`file()`]'s full copy tells it; it stops once `cancel` is set. A copy that fails or stops
+/// leaves no `dst`.
+pub fn full_copy(
+    src: &Path,
+    dst: &Path,
+    why: &str,
+    progress: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let fail = || format!("could not copy {} to {}", src.display(), dst.display());
+    let from = File::open(src).with_context(fail)?;
+    let len = from.metadata().with_context(fail)?.len();
+    let to = create(&from, dst).with_context(fail)?;
+    let ranges = data_ranges(&from, len);
+    let r = full_told(&from, &to, &ranges, len, why, src, progress, Some(cancel))
+        .and_then(|()| to.sync_all());
+    drop(to);
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(dst);
+        if e.kind() == io::ErrorKind::Interrupted {
+            anyhow::bail!("the copy of {} was stopped", name_of(src));
+        }
+        return Err(e).with_context(fail);
+    }
+    Ok(())
 }
 
 /// Copies `ranges` of `from` to `to`, then makes `to` `len` bytes long; `copied` hears how many
 /// bytes of the ranges are copied, from 0. Blocks of zeros are left holes, as `cp --sparse=always`
-/// leaves them.
+/// leaves them. Once `cancel` is set, it stops with an error of kind `Interrupted`.
 fn full(
     from: &File,
     to: &File,
     ranges: &[(u64, u64)],
     len: u64,
     copied: &mut dyn FnMut(u64),
+    cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
     const BLOCK: usize = 4096;
     let mut buf = vec![0u8; 1 << 20];
@@ -110,6 +200,9 @@ fn full(
     for &(start, end) in ranges {
         let mut at = start;
         while at < end {
+            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+            }
             let n = ((end - at) as usize).min(buf.len());
             from.read_exact_at(&mut buf[..n], at)?;
             // Each run of blocks not all zeros, written at once.
@@ -331,7 +424,7 @@ mod tests {
         let to = create(&from, &d.join("dst")).unwrap();
         let ranges = data_ranges(&from, len);
         let mut seen = Vec::new();
-        full(&from, &to, &ranges, len, &mut |n| seen.push(n)).unwrap();
+        full(&from, &to, &ranges, len, &mut |n| seen.push(n), None).unwrap();
         assert_eq!(std::fs::read(d.join("dst")).unwrap(), bytes);
         #[cfg(unix)]
         {

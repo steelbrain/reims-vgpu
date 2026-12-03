@@ -154,6 +154,13 @@ pub enum Cmd {
         #[arg(long, value_name = "DISK")]
         remove: Vec<String>,
     },
+    /// Keep a VM's disks, firmware variables and settings under a name, and go back to them
+    /// later
+    #[command(after_help = SNAPSHOT_HELP)]
+    Snapshot {
+        #[command(subcommand)]
+        action: SnapshotCmd,
+    },
     /// List what's downloaded for new VMs (macOS installers and IPSWs) and the space each
     /// takes, or delete one
     Downloads {
@@ -449,6 +456,171 @@ fn create_examples_on(host: Host) -> String {
         opencore = path("~/vms/OpenCore.qcow2"),
         ipsw = path("~/Downloads/UniversalMac_14.6.1_23G93_Restore.ipsw"),
     )
+}
+
+#[derive(Subcommand)]
+pub enum SnapshotCmd {
+    /// List a VM's snapshots: when each was taken, and the space it takes
+    List { name: String },
+    /// Take a snapshot of a VM that's shut down
+    Take {
+        name: String,
+        /// The snapshot's name (by default, the date and time it's taken)
+        snapshot: Option<String>,
+    },
+    /// Put a VM that's shut down back the way it was in a snapshot; everything since is lost
+    Restore {
+        name: String,
+        snapshot: String,
+        /// Do not ask
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Give a snapshot another name
+    Rename {
+        name: String,
+        snapshot: String,
+        new_name: String,
+    },
+    /// Delete a snapshot, freeing the space it takes
+    Delete {
+        name: String,
+        snapshot: String,
+        /// Do not ask
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+/// What `reims-ctl snapshot --help` ends with.
+const SNAPSHOT_HELP: &str = "\
+A snapshot keeps everything a VM has on disk at one moment: its disks, its firmware's \
+variables (where its boot entries live) and its settings. It doesn't keep what's in the VM's \
+memory, so you take and restore snapshots with the VM shut down.
+
+Taking one is instant. A qcow2 disk keeps the snapshot inside itself, and only what changes \
+after it takes new space. A raw disk, which every arm64 VM has, is cloned instead, which is \
+instant too on APFS, btrfs, XFS and ReFS. On a file system that can't clone, such as ext4 or \
+NTFS, the disk's data is copied in full: reims-ctl checks there's room first and tells you how \
+much it copies before it starts. Ctrl-C stops a take or restore and leaves the VM as it was.
+
+Restoring puts the VM back exactly as it was in the snapshot, except for its installer, which \
+stays as it is now. Whatever changed since is lost, so take another snapshot first if you want \
+to keep it. The snapshot stays, so you can go back to it again, and so do the others.
+
+A disk used in place from outside the VM's directory, and a whole disk of this host's, aren't \
+in snapshots; reims-ctl snapshot list NAME says which. Deleting a VM deletes its snapshots too.
+
+Examples:
+  reims-ctl snapshot take mac \"before the update\"
+  reims-ctl snapshot list mac
+  reims-ctl snapshot restore mac \"before the update\"";
+
+/// `snapshot`'s commands.
+fn snapshot_cmd(action: SnapshotCmd) -> Result<()> {
+    use crate::snapshot;
+    let open = |name: &str| Registry::load()?.open(name);
+    match action {
+        SnapshotCmd::List { name } => {
+            let vm = open(&name)?;
+            let list = snapshot::list(&vm)?;
+            if list.is_empty() {
+                println!("{name} has no snapshots: reims-ctl snapshot take {name} takes one");
+            } else {
+                let w = list
+                    .iter()
+                    .map(|s| s.name.chars().count())
+                    .max()
+                    .unwrap_or(0);
+                println!("{:<w$}  {:<19}  space", "name", "taken");
+                for s in &list {
+                    println!(
+                        "{:<w$}  {:<19}  {}",
+                        s.name,
+                        s.taken,
+                        snapshot::held(&vm, s).describe()
+                    );
+                }
+            }
+            for o in snapshot::left_out(&vm) {
+                println!("not in snapshots: {} ({})", paths::tilde(&o.path), o.why);
+            }
+        }
+        SnapshotCmd::Take { name, snapshot: s } => {
+            let vm = open(&name)?;
+            snapshot::stop_at_interrupt();
+            let taken = snapshot::take(
+                &vm,
+                s.as_deref(),
+                &mut |p| println!("{name}: {p}"),
+                snapshot::cancel_flag(),
+            )?;
+            println!(
+                "{name}: took the snapshot {:?}, which takes {}",
+                taken.name,
+                snapshot::held(&vm, &taken).describe()
+            );
+        }
+        SnapshotCmd::Restore {
+            name,
+            snapshot: s,
+            yes,
+        } => {
+            let vm = open(&name)?;
+            let found = snapshot::find(&vm, &s)?;
+            if !yes {
+                let copy = snapshot::restore_copy(&vm, &found)
+                    .map(|c| format!(" It's slow: {}.", c.line))
+                    .unwrap_or_default();
+                if !confirm(&format!(
+                    "Put {name} back the way it was in {:?}, taken {}? Whatever changed on its \
+                     disks and in its settings since then is lost; take a snapshot first to \
+                     keep it.{copy}",
+                    found.name, found.taken
+                )) {
+                    println!("nothing restored");
+                    return Ok(());
+                }
+            }
+            snapshot::stop_at_interrupt();
+            println!(
+                "{}",
+                snapshot::restore(
+                    &vm,
+                    &s,
+                    &mut |p| println!("{name}: {p}"),
+                    snapshot::cancel_flag()
+                )?
+            );
+        }
+        SnapshotCmd::Rename {
+            name,
+            snapshot: s,
+            new_name,
+        } => println!("{}", snapshot::rename(&open(&name)?, &s, &new_name)?),
+        SnapshotCmd::Delete {
+            name,
+            snapshot: s,
+            yes,
+        } => {
+            let vm = open(&name)?;
+            let found = snapshot::find(&vm, &s)?;
+            if !yes
+                && !confirm(&format!(
+                    "Delete {name}'s snapshot {:?}, taken {}?",
+                    found.name, found.taken
+                ))
+            {
+                println!("nothing deleted");
+                return Ok(());
+            }
+            println!(
+                "{}",
+                snapshot::delete(&vm, &s, &mut |p| println!("{name}: {p}"))?
+            );
+        }
+    }
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -786,6 +958,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             );
         }
         Cmd::Gpus => gpus(host),
+        Cmd::Snapshot { action } => snapshot_cmd(action)?,
         Cmd::Downloads { action } => match action {
             None => downloads(),
             Some(DownloadsCmd::Delete { names, yes }) => delete_downloads(&names, yes)?,
@@ -1274,6 +1447,19 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
         add("aux", paths::tilde(&vm.path(&a.aux)));
         add("ecid", format!("{:#018x}", a.ecid));
     }
+    let snapshots = crate::snapshot::list(vm).unwrap_or_default();
+    add(
+        "snapshots",
+        match snapshots.last() {
+            None => "none".into(),
+            Some(last) => format!(
+                "{} (the last {:?}, taken {})",
+                snapshots.len(),
+                last.name,
+                last.taken
+            ),
+        },
+    );
     let graphics = c.graphics();
     match graphics {
         vm::Graphics::VmwareSvga => add(

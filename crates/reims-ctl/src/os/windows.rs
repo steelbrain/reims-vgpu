@@ -1192,6 +1192,12 @@ pub fn allocated(m: &std::fs::Metadata) -> u64 {
     m.len()
 }
 
+/// The bytes of the file at `p` that no other file shares: None, as Windows tells no file's
+/// share of the clusters a block clone shares.
+pub fn private_bytes(_p: &Path) -> Option<u64> {
+    None
+}
+
 /// Whether `a` and `b`, which exist, are on one volume: the same volume path
 /// (`GetVolumePathNameW`, which a folder a volume is mounted on answers too).
 pub fn same_file_system(a: &Path, b: &Path) -> bool {
