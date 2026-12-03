@@ -21,7 +21,14 @@
 //!   of 4 is Metal's refusal (`Refusal::IndirectOffset`, whose basis is Metal's documented rule),
 //!   counted as Metal's; one without the arguments' 16 or 20 bytes after it in the buffer is rt's
 //!   refusal on a rule of its own (`Refusal::IndirectArgumentsPastEnd`), counted
-//!   (`rt-refused-ours`); and a patch index buffer is rt's gap, as the direct patch draw's is.
+//!   (`rt-refused-ours`).
+//! - **Patch draws** (`drawPatches:...`, direct and indirect) are rt's, through a state whose
+//!   vertex function is post-tessellation, with the encoder's tessellation factor buffer: each
+//!   patch reads its factors at its position, and, through a patch index buffer, takes its
+//!   `[[patch_id]]` from the `uint` at its position there (the position itself without one).
+//!   Metal's refusals, each drawing nothing, counted (`rt-refused-metal`): a patch index buffer
+//!   offset that is not a multiple of 4 (`Refusal::PatchIndexBufferOffset`), and a state whose
+//!   control-point index type is not `None` (`Refusal::PatchDrawWithIndexType`).
 //! - **Attribute strides** (`setVertexBufferOffset:attributeStride:atIndex:`,
 //!   `setVertexBuffers:offsets:attributeStrides:withRange:`) bind as the calls without them: only a
 //!   layout of `MTLBufferLayoutStrideDynamic` reads a stride, and rt refuses such a state as it is
@@ -82,13 +89,14 @@
 //!   rt's private alpha test reads at its draws. No state of the platform's has that test
 //!   (`super::render_pipeline`'s private state has none), so no draw reads the reference.
 //! - **Unbuilt** ([`Unbuilt::RenderCommand`]), each encoding nothing, counted: indexed patch
-//!   draws, direct and indirect (rt has none, and refuses every state of a control point index
-//!   type), mesh draws, tile dispatches, a resolve texture, and the private settings of other than
-//!   Metal's default rt has none of (a point size, the provoking vertex, primitive restart
-//!   disabled, the viewport transform disabled, vertex amplification, and an attachment marked
-//!   cleared). So is a line width other than 1, which is set nowhere, so the encoder's later lines
-//!   draw 1 pixel wide: rt keeps such a width but refuses each draw of lines under it
-//!   (`Gap::Draw` of `LineWidth`), which would draw them not at all. `tileWidth` and `tileHeight`
+//!   draws, direct and indirect (rt makes a state of a control-point index type, but the platform
+//!   calls none of rt's indexed patch draws), mesh draws, tile dispatches, a resolve texture, and
+//!   the private settings of other than Metal's default rt has none of (a point size, the
+//!   provoking vertex, primitive restart disabled, the viewport transform disabled, vertex
+//!   amplification, and an attachment marked cleared). So is a line width other than 1, which is
+//!   set nowhere, so the encoder's later lines draw 1 pixel wide: rt keeps such a width but
+//!   refuses each draw of lines under it (`Gap::Draw` of `LineWidth`), which would draw them not
+//!   at all. `tileWidth` and `tileHeight`
 //!   answer 0, counted under
 //!   [`Unbuilt::RenderPass`]: rt's pass has no tiles. A tessellation factor scale other than 1
 //!   is counted under [`Unbuilt::TessellationFactorScale`]: rt has no call of it, and the
@@ -2626,10 +2634,12 @@ mod tests {
     /// Indirect draws of primitives, indexed primitives and patches each draw what the arguments
     /// written into their buffer say, read at the draw's offset as the draw runs: a vertex start,
     /// an index start and a base vertex, a patch start. Arguments of no vertices or patches draw
-    /// nothing. An offset off a multiple of 4 is Metal's refusal (`Refusal::IndirectOffset`), one
-    /// without the arguments' bytes after it rt's refusal on a rule of its own
-    /// (`Refusal::IndirectArgumentsPastEnd`), and a patch index buffer rt's gap, each counted and
-    /// drawing nothing. None is counted unbuilt.
+    /// nothing. Through a patch index buffer, the patch at the draw's position is the one the
+    /// `uint` there names, read past the buffer's offset. An offset off a multiple of 4 is Metal's
+    /// refusal (`Refusal::IndirectOffset`), and so is a patch index buffer's
+    /// (`Refusal::PatchIndexBufferOffset`); one without the arguments' bytes after it is rt's
+    /// refusal on a rule of its own (`Refusal::IndirectArgumentsPastEnd`); each is counted and
+    /// draws nothing. None is counted unbuilt or as a gap.
     #[test]
     fn indirect_draws_on_vulkan() {
         let platform = RtPlatform::new();
@@ -2741,11 +2751,14 @@ mod tests {
         // A word no draw reads; at byte 4 `MTLDrawPatchIndirectArguments` of 1 patch from patch 1
         // (patch count, instance count, patch start, base instance); at byte 20 of no patches.
         let patch_arguments = &shared(&device, &words(&[0xeeee_eeee, 1, 1, 1, 0, 0, 1, 1, 0]));
-        let patch_draw = move |offset: u64, indexed: bool| {
+        // Patch indices: a word no draw reads, then patch 0 and patch 1.
+        let patch_indices = &shared(&device, &words(&[0xeeee_eeee, 0, 1]));
+        // The draw of the arguments at `offset`, through the patch indices from byte `indexed`.
+        let patch_draw = move |offset: u64, indexed: Option<u64>| {
             let draw = RenderCmd::DrawPatchesIndirect {
                 number_of_patch_control_points: 3,
-                patch_index_buffer: indexed.then_some(indices),
-                patch_index_buffer_offset: 0,
+                patch_index_buffer: indexed.map(|_| patch_indices),
+                patch_index_buffer_offset: indexed.unwrap_or(0),
                 indirect_buffer: patch_arguments,
                 indirect_buffer_offset: offset,
             };
@@ -2760,12 +2773,18 @@ mod tests {
             );
             cmds
         };
-        assert_eq!(drawn(patch_draw(4, false)), every(blue));
-        assert_eq!(drawn(patch_draw(20, false)), every(red));
-        assert_eq!(drawn(patch_draw(4, true)), every(red));
-        assert_eq!(counted(gap), before.1 + 1);
-        assert_eq!(counted(ours), before.3 + 1);
+        assert_eq!(drawn(patch_draw(4, None)), every(blue));
+        assert_eq!(drawn(patch_draw(20, None)), every(red));
+        // The patch at position 1 through the patch indices: the word at byte 4 names patch 0,
+        // the one at byte 8 patch 1.
+        assert_eq!(drawn(patch_draw(4, Some(0))), every(red));
+        assert_eq!(drawn(patch_draw(4, Some(4))), every(blue));
         assert_eq!(counted(metal), before.0 + 1);
+        // Patch indices at an offset off a multiple of 4.
+        assert_eq!(drawn(patch_draw(4, Some(2))), every(red));
+        assert_eq!(counted(metal), before.0 + 2);
+        assert_eq!(counted(gap), before.1);
+        assert_eq!(counted(ours), before.3 + 1);
         assert_eq!(counted(unbuilt), before.2);
     }
 
