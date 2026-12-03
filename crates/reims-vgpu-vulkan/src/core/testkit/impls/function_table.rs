@@ -3,10 +3,12 @@
 //! A table holds its entries, each the identity of the handle set there or none; a compute
 //! pipeline state's `functionHandleWithFunction:` and `newVisibleFunctionTableWithDescriptor:`
 //! (`impls/resource.rs`) make them. `setFunctions:withRange:` is logged and scripted, then writes
-//! the entries in the table's range. Only the entries set to a handle are kept: a table may hold
-//! as many entries as the Vulkan platform takes (`rt_refuses_function_table`), over 500 million,
-//! which a fuzzed create asks for, and one kept whole held 16 bytes of the test's memory for each
-//! (8.3 GB for one of 517 million in the decoder's message fuzz).
+//! the entries in the range. A range past the table, or of another length than the list, it
+//! refuses and sets none of them, as the trait's doc says and the Vulkan platform does. Only the
+//! entries set to a handle are kept: a table may hold as many entries as the Vulkan platform takes
+//! (`rt_refuses_function_table`), over 500 million, which a fuzzed create asks for, and one kept
+//! whole held 16 bytes of the test's memory for each (8.3 GB for one of 517 million in the
+//! decoder's message fuzz).
 
 use std::collections::BTreeMap;
 
@@ -56,10 +58,15 @@ impl VisibleFunctionTable<FakePlatform> for Fk<kind::VisibleFunctionTable> {
             vec![Arg::objs(functions), Arg::val(&range)],
         )?;
         self.with_model_mut(|m: &mut FunctionTableModel| {
-            for (function, at) in functions.iter().zip(range.location..) {
-                if at >= m.count {
-                    break;
-                }
+            // A range past the table, or of another length than the list: refused, none set.
+            let end = (range.location.checked_add(range.length)).filter(|&end| end <= m.count);
+            let Some(end) = end else {
+                return;
+            };
+            if u64::try_from(functions.len()).ok() != Some(range.length) {
+                return;
+            }
+            for (function, at) in functions.iter().zip(range.location..end) {
                 match function {
                     Some(function) => m.set.insert(at, function.id()),
                     None => m.set.remove(&at),
