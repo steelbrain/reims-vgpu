@@ -378,3 +378,21 @@ fn a_run_that_breaks_a_rule_fails() {
         "{faults:?}"
     );
 }
+
+/// Audit row S12: the hardware's write into the surface the guest lent runs 6 s, past the device's
+/// 5 s wait (`DEVICE_WAIT`), and is done then. The decode fails as a malfunction, and its surface
+/// goes back to the guest (`rels`) only once the write is done, so that the guest, which writes
+/// the surface once it has it back, finds nothing of the host's written into it after. Fails in
+/// a second of real time where the session answers at the wait's end.
+#[test]
+fn a_stalled_writes_surface_goes_back_only_once_the_write_is_done() {
+    let schedule = Schedule::new().with(Point::WriteWait, 0, Duration::from_secs(6));
+    let played = played(Some(3), schedule);
+    let first = &played.frames[0];
+    assert!(
+        first.emitted.is_some_and(|status| status != 0),
+        "the stalled write's picture fails: {}",
+        played.report()
+    );
+    played.assert_kept();
+}

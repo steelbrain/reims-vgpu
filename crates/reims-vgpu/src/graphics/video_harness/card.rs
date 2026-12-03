@@ -176,3 +176,38 @@ fn every_picture_lands_as_the_stream_has_it_on_nvdec() {
 fn seeded_delays_keep_the_rules_on_nvdec() {
     seeded_delays_keep_the_rules(Arm::Nvidia);
 }
+
+/// Audit row S12 on `arm`: the hardware's write into the surface the guest lent is answered done
+/// 6 s after it began, past the device's 5 s wait (`DEVICE_WAIT`). The decode fails as a
+/// malfunction, and its surface goes back to the guest (`rels`) only once the write is done.
+/// Fails within the run's bounds, about 6 s, where the session answers at the wait's end.
+fn a_stalled_writes_surface_goes_back_only_once_the_write_is_done(arm: Arm) {
+    let schedule = Schedule::new().with(Point::WriteWait, 0, Duration::from_secs(6));
+    let played = played(arm, Some(3), schedule);
+    assert!(
+        played.reached(Point::WriteWait) > 0,
+        "a hardware write: {}",
+        played.report()
+    );
+    let first = &played.frames[0];
+    assert!(
+        first.emitted.is_some_and(|status| status != 0),
+        "the stalled write's picture fails: {}",
+        played.report()
+    );
+    played.assert_kept();
+}
+
+/// [`a_stalled_writes_surface_goes_back_only_once_the_write_is_done`] on VA-API.
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn a_stalled_writes_surface_goes_back_only_once_the_write_is_done_on_va_api() {
+    a_stalled_writes_surface_goes_back_only_once_the_write_is_done(Arm::VaApi);
+}
+
+/// [`a_stalled_writes_surface_goes_back_only_once_the_write_is_done`] on NVDEC.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_stalled_writes_surface_goes_back_only_once_the_write_is_done_on_nvdec() {
+    a_stalled_writes_surface_goes_back_only_once_the_write_is_done(Arm::Nvidia);
+}
