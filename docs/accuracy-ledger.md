@@ -53,8 +53,7 @@ many times. The pieces, by code:
 | `rt-unbuilt-iosurface-texture` | a texture over a plane of an IOSurface of a format that reads beside its plane (a two-plane YCbCr or XR10 format over a surface of two planes or more): nil |
 | `rt-unbuilt-shared-texture` | shared textures and their handles (`newSharedTextureWithDescriptor:`): nil |
 | `rt-unbuilt-heap` | sparse heaps: nil |
-| `rt-unbuilt-mesh-pipeline` | mesh render pipeline states: nil and an `NSError` |
-| `rt-unbuilt-render-command` | indexed patch draws (direct and indirect), mesh draws, tile dispatches, resolve textures, and private settings other than Metal's default: nothing encoded, a line width other than 1 drawing later lines 1 pixel wide |
+| `rt-unbuilt-render-command` | indexed patch draws (direct and indirect), tile dispatches, resolve textures, and private settings other than Metal's default: nothing encoded, a line width other than 1 drawing later lines 1 pixel wide |
 | `rt-unbuilt-compute-command` | an indirect `dispatchThreads`: nothing encoded |
 | `rt-unbuilt-predication` | command predication: a start encodes nothing, an end answers NO |
 | `rt-unbuilt-protection` | protection options other than 0: the command buffer runs as one with none |

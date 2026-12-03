@@ -76,7 +76,7 @@
 //!   (`super::render_pipeline`'s private state has none), so no draw reads the reference.
 //! - **Unbuilt** ([`Unbuilt::RenderCommand`]), each encoding nothing, counted: indexed patch
 //!   draws, direct and indirect (rt has none, and refuses every state of a control point index
-//!   type), mesh draws, tile dispatches, a resolve texture, and the private settings of other than
+//!   type), tile dispatches, a resolve texture, and the private settings of other than
 //!   Metal's default rt has none of (a point size, the provoking vertex, primitive restart
 //!   disabled, the viewport transform disabled, vertex amplification, and an attachment marked
 //!   cleared). So is a line width other than 1, which is set nowhere, so the encoder's later lines
@@ -121,6 +121,7 @@ use super::compute::{declared, resource_usage, slots, small};
 use super::copied::Used;
 use super::diag::{self, Bound, Point, Target, Use};
 use super::fault::{EncoderKind, EncoderNames, Naming};
+use super::pipeline::dimensions;
 use super::render_pipeline::{Formats, Raster, RtRenderPipeline};
 use super::texture::RtTexture;
 use super::unbuilt::{Unbuilt, naming_functions, refuse};
@@ -392,11 +393,46 @@ impl RtRenderEncoder {
                 let (arguments, offset) = (indirect_buffer.rt(), indirect_buffer_offset);
                 e.draw_patches_indirect(points, patch_indices, arguments, offset)?;
             }
+            RenderCmd::DrawMeshThreadgroups {
+                threadgroups_per_grid,
+                threads_per_object_threadgroup,
+                threads_per_mesh_threadgroup,
+            } => {
+                set(*pipeline)?;
+                e.draw_mesh_threadgroups(
+                    dimensions(threadgroups_per_grid),
+                    dimensions(threads_per_object_threadgroup),
+                    dimensions(threads_per_mesh_threadgroup),
+                )?;
+            }
+            RenderCmd::DrawMeshThreads {
+                threads_per_grid,
+                threads_per_object_threadgroup,
+                threads_per_mesh_threadgroup,
+            } => {
+                set(*pipeline)?;
+                e.draw_mesh_threads(
+                    dimensions(threads_per_grid),
+                    dimensions(threads_per_object_threadgroup),
+                    dimensions(threads_per_mesh_threadgroup),
+                )?;
+            }
+            RenderCmd::DrawMeshThreadgroupsIndirect {
+                indirect_buffer,
+                indirect_buffer_offset,
+                threads_per_object_threadgroup,
+                threads_per_mesh_threadgroup,
+            } => {
+                set(*pipeline)?;
+                e.draw_mesh_threadgroups_indirect(
+                    indirect_buffer.rt(),
+                    indirect_buffer_offset,
+                    dimensions(threads_per_object_threadgroup),
+                    dimensions(threads_per_mesh_threadgroup),
+                )?;
+            }
             RenderCmd::DrawIndexedPatchesIndirect { .. }
             | RenderCmd::DrawIndexedPatches { .. }
-            | RenderCmd::DrawMeshThreadgroups { .. }
-            | RenderCmd::DrawMeshThreadgroupsIndirect { .. }
-            | RenderCmd::DrawMeshThreads { .. }
             | RenderCmd::DispatchThreadsPerTile { .. }
             | RenderCmd::DispatchThreadsPerTileInRegion { .. }
             | RenderCmd::DispatchThreadsPerTileInRegionIndex { .. }
@@ -441,22 +477,14 @@ impl RtRenderEncoder {
                     e.use_heap(heap.block_id())?;
                 }
             }
+            RenderCmd::SetObjectThreadgroupMemoryLength { length, index } => {
+                e.set_object_threadgroup_memory_length(small(length)?, small(index)?)?;
+            }
             RenderCmd::EndEncoding
             | RenderCmd::SetColorStoreActionOptions { .. }
             | RenderCmd::SetDepthStoreActionOptions { .. }
             | RenderCmd::SetStencilStoreActionOptions { .. }
             | RenderCmd::SetThreadgroupMemoryLength { .. }
-            | RenderCmd::SetObjectThreadgroupMemoryLength { .. }
-            | RenderCmd::SetMeshBufferOffset { .. }
-            | RenderCmd::SetMeshBuffers { .. }
-            | RenderCmd::SetMeshSamplerStatesLodClamps { .. }
-            | RenderCmd::SetMeshSamplerStates { .. }
-            | RenderCmd::SetMeshTextures { .. }
-            | RenderCmd::SetObjectBufferOffset { .. }
-            | RenderCmd::SetObjectBuffers { .. }
-            | RenderCmd::SetObjectSamplerStatesLodClamps { .. }
-            | RenderCmd::SetObjectSamplerStates { .. }
-            | RenderCmd::SetObjectTextures { .. }
             | RenderCmd::SetTileBufferOffset { .. }
             | RenderCmd::SetTileBuffers { .. }
             | RenderCmd::SetTileSamplerStatesLodClamps { .. }
@@ -581,6 +609,100 @@ impl RtRenderEncoder {
             RenderCmd::SetVertexBufferOffset { offset, index }
             | RenderCmd::SetVertexBufferOffsetAttributeStride { offset, index, .. } => {
                 e.set_vertex_buffer_offset(offset, small(index)?)?;
+            }
+            RenderCmd::SetObjectBufferOffset { offset, index } => {
+                e.set_object_buffer_offset(offset, small(index)?)?
+            }
+            RenderCmd::SetObjectBuffers {
+                buffers,
+                offsets,
+                range,
+            } => {
+                let at = slots(range, &[buffers.len(), offsets.len()])?;
+                for ((buffer, &offset), index) in buffers.iter().zip(offsets).zip(at) {
+                    e.set_object_buffer(buffer.map(|b| b.rt()), offset, index)?;
+                }
+            }
+            RenderCmd::SetObjectTextures { textures, range } => {
+                let at = slots(range, &[textures.len()])?;
+                for (texture, index) in textures.iter().zip(at) {
+                    e.set_object_texture(texture.map(|t| t.rt()), index)?;
+                    self.bound(seen, 2, index, *texture);
+                }
+            }
+            RenderCmd::SetObjectSamplerStates { samplers, range } => {
+                let at = slots(range, &[samplers.len()])?;
+                for (sampler, index) in samplers.iter().zip(at) {
+                    e.set_object_sampler_state(sampler.map(|s| s.rt()), index)?;
+                }
+            }
+            RenderCmd::SetObjectSamplerStatesLodClamps {
+                samplers,
+                lod_min_clamps,
+                lod_max_clamps,
+                range,
+            } => {
+                let lengths = [samplers.len(), lod_min_clamps.len(), lod_max_clamps.len()];
+                let at = slots(range, &lengths)?;
+                for ((sampler, (&min, &max)), index) in samplers
+                    .iter()
+                    .zip(lod_min_clamps.iter().zip(lod_max_clamps))
+                    .zip(at)
+                {
+                    e.set_object_sampler_state_with_lod_clamps(
+                        sampler.map(|s| s.rt()),
+                        min,
+                        max,
+                        index,
+                    )?;
+                }
+            }
+            RenderCmd::SetMeshBufferOffset { offset, index } => {
+                e.set_mesh_buffer_offset(offset, small(index)?)?
+            }
+            RenderCmd::SetMeshBuffers {
+                buffers,
+                offsets,
+                range,
+            } => {
+                let at = slots(range, &[buffers.len(), offsets.len()])?;
+                for ((buffer, &offset), index) in buffers.iter().zip(offsets).zip(at) {
+                    e.set_mesh_buffer(buffer.map(|b| b.rt()), offset, index)?;
+                }
+            }
+            RenderCmd::SetMeshTextures { textures, range } => {
+                let at = slots(range, &[textures.len()])?;
+                for (texture, index) in textures.iter().zip(at) {
+                    e.set_mesh_texture(texture.map(|t| t.rt()), index)?;
+                    self.bound(seen, 3, index, *texture);
+                }
+            }
+            RenderCmd::SetMeshSamplerStates { samplers, range } => {
+                let at = slots(range, &[samplers.len()])?;
+                for (sampler, index) in samplers.iter().zip(at) {
+                    e.set_mesh_sampler_state(sampler.map(|s| s.rt()), index)?;
+                }
+            }
+            RenderCmd::SetMeshSamplerStatesLodClamps {
+                samplers,
+                lod_min_clamps,
+                lod_max_clamps,
+                range,
+            } => {
+                let lengths = [samplers.len(), lod_min_clamps.len(), lod_max_clamps.len()];
+                let at = slots(range, &lengths)?;
+                for ((sampler, (&min, &max)), index) in samplers
+                    .iter()
+                    .zip(lod_min_clamps.iter().zip(lod_max_clamps))
+                    .zip(at)
+                {
+                    e.set_mesh_sampler_state_with_lod_clamps(
+                        sampler.map(|s| s.rt()),
+                        min,
+                        max,
+                        index,
+                    )?;
+                }
             }
             RenderCmd::SetFragmentBufferOffset { offset, index } => {
                 e.set_fragment_buffer_offset(offset, small(index)?)?;
@@ -730,6 +852,9 @@ fn draws(cmd: &RenderCmd<'_, RtPlatform>) -> bool {
                 | RenderCmd::DrawPatchesIndirect { .. }
                 | RenderCmd::DrawIndexedPatches { .. }
                 | RenderCmd::DrawIndexedPatchesIndirect { .. }
+                | RenderCmd::DrawMeshThreadgroups { .. }
+                | RenderCmd::DrawMeshThreads { .. }
+                | RenderCmd::DrawMeshThreadgroupsIndirect { .. }
         )
 }
 
@@ -1009,6 +1134,10 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
             index_buffer: buffer,
             ..
         }
+        | RenderCmd::DrawMeshThreadgroupsIndirect {
+            indirect_buffer: buffer,
+            ..
+        }
         | RenderCmd::DrawPrimitivesIndirect {
             indirect_buffer: buffer,
             ..
@@ -1018,6 +1147,8 @@ fn note_copies(used: &Used, cmd: &RenderCmd<'_, RtPlatform>) {
             ..
         } => used.buffer_read(buffer),
         RenderCmd::SetFragmentBuffers { buffers, .. }
+        | RenderCmd::SetObjectBuffers { buffers, .. }
+        | RenderCmd::SetMeshBuffers { buffers, .. }
         | RenderCmd::SetVertexBuffersAttributeStrides { buffers, .. }
         | RenderCmd::SetVertexBuffers { buffers, .. } => {
             buffers.iter().flatten().for_each(|b| used.buffer(b));
@@ -1053,6 +1184,8 @@ fn note_names(names: &mut EncoderNames, cmd: &RenderCmd<'_, RtPlatform>) {
             }
         }
         RenderCmd::SetFragmentBuffers { buffers, .. }
+        | RenderCmd::SetObjectBuffers { buffers, .. }
+        | RenderCmd::SetMeshBuffers { buffers, .. }
         | RenderCmd::SetVertexBuffersAttributeStrides { buffers, .. }
         | RenderCmd::SetVertexBuffers { buffers, .. } => {
             for buffer in buffers.iter().flatten() {
@@ -1425,6 +1558,356 @@ mod tests {
         assert_eq!(made.commit(on), Ok(()));
         assert_eq!(made.wait_until_completed(on), Ok(()));
         made.status()
+    }
+
+    fn mesh_fixture(path: &str, entries: &[(&str, u8, &str)]) -> Vec<u8> {
+        let source =
+            std::fs::read_to_string(metal2vulkan_devtools::fixtures_dir().join(path)).unwrap();
+        use metal2vulkan_devtools::metallib::{MtlbFunction, metallib, wrap};
+        // Each metallib function owns exactly one AIR entry. The fixture's
+        // function bodies and numbered metadata remain unchanged.
+        metallib(
+            &entries
+                .iter()
+                .map(|&(name, type_code, stage)| {
+                    let start = format!(" = !{{ptr @{name},");
+                    let id = source
+                        .lines()
+                        .find(|l| l.contains(&start))
+                        .unwrap()
+                        .split(" = ")
+                        .next()
+                        .unwrap();
+                    let mut selected = source
+                        .lines()
+                        .filter(|line| {
+                            !["!air.object", "!air.mesh", "!air.fragment"]
+                                .iter()
+                                .any(|s| line.starts_with(s))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    selected.push_str(&format!("\n{stage} = !{{{id}}}\n"));
+                    let air = metal2vulkan_devtools::llvm_assemble_text(&selected).unwrap();
+                    MtlbFunction {
+                        name,
+                        type_code,
+                        bitcode: wrap(&air),
+                        constants: vec![],
+                        public: vec![],
+                        tags: vec![],
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// The actual descriptor and command adapters, including independent object/mesh bindings.
+    #[test]
+    #[ignore = "CPU Vulkan ICD only; explicitly select isolated lavapipe"]
+    fn mesh_backend_cpu_pixels() {
+        use crate::core::platform::resource::RenderPipeline as _;
+        let instance = rt::Instance::new(&[]).unwrap();
+        let physical = instance.physical_devices().unwrap();
+        assert!(!physical.is_empty());
+        assert!(
+            physical.iter().all(|p| {
+                // SAFETY: properties only, before creating any logical Vulkan device.
+                unsafe {
+                    instance
+                        .raw()
+                        .1
+                        .get_physical_device_properties(p.raw())
+                        .device_type
+                        == ash::vk::PhysicalDeviceType::CPU
+                }
+            }),
+            "this test requires an exclusively CPU Vulkan ICD"
+        );
+        let platform = RtPlatform::new();
+        let device = platform.system_default_device().expect("CPU rt device");
+        let bytes = mesh_fixture(
+            "reflection/mesh_functions.ll",
+            &[
+                ("reflection_object", 8, "!air.object"),
+                ("reflection_mesh", 7, "!air.mesh"),
+                ("reflection_mesh_fragment", 1, "!air.fragment"),
+            ],
+        );
+        let object = function(&device, &bytes, "reflection_object");
+        let mesh = function(&device, &bytes, "reflection_mesh");
+        let fragment = function(&device, &bytes, "reflection_mesh_fragment");
+        let descriptor = crate::core::platform::values::FullMeshRenderPipelineDesc {
+            label: None,
+            object: Some(&object),
+            mesh: &mesh,
+            fragment: Some(&fragment),
+            colors: vec![(
+                0,
+                ColorAttachmentDesc {
+                    pixel_format: 70,
+                    ..Default::default()
+                },
+            )],
+            depth_pixel_format: 0,
+            stencil_pixel_format: 0,
+            raster_sample_count: 1,
+            alpha_to_coverage: false,
+            alpha_to_one: false,
+            rasterization_enabled: true,
+            max_total_threads_per_object_threadgroup: 0,
+            max_total_threads_per_mesh_threadgroup: 0,
+            max_total_threadgroups_per_mesh_grid: 0,
+            object_threadgroup_size_is_multiple_of_execution_width: false,
+            mesh_threadgroup_size_is_multiple_of_execution_width: false,
+            payload_memory_length: 0,
+            max_vertex_amplification_count: 1,
+            required_threads_per_object_threadgroup: MtlSize::new(0, 0, 0),
+            required_threads_per_mesh_threadgroup: MtlSize::new(0, 0, 0),
+            support_indirect_command_buffers: false,
+            object_linked: Default::default(),
+            mesh_linked: Default::default(),
+            fragment_linked: Default::default(),
+        };
+        let state = device
+            .new_mesh_render_pipeline_state_full(&descriptor)
+            .unwrap()
+            .unwrap();
+        assert!(state.max_total_threads_per_object_threadgroup() > 0);
+        assert!(state.max_total_threads_per_mesh_threadgroup() >= 3);
+        assert_eq!(state.mesh_thread_execution_width(), 32);
+        let floats = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+        let tint = shared(&device, &floats(&[0., 1., 0., 1.]));
+        let corners = shared(&device, &floats(&[-0.75, -0.75, 0.75, -0.75, 0., 0.75]));
+        let target = device
+            .new_texture(
+                OnFault::Return,
+                &platform.texture_descriptor(&TextureDesc {
+                    pixel_format: 70,
+                    width: 64,
+                    height: 64,
+                    usage: 5,
+                    ..TextureDesc::default()
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        let queue = device.new_command_queue().unwrap();
+        let made = queue.command_buffer(OnFault::Return).unwrap().unwrap();
+        let status = run(
+            &made,
+            &pass(&target, 2),
+            vec![
+                RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(&state),
+                },
+                RenderCmd::SetObjectBuffers {
+                    buffers: &[Some(&tint)],
+                    offsets: &[0],
+                    range: NsRange::new(0, 1),
+                },
+                RenderCmd::SetMeshBuffers {
+                    buffers: &[Some(&corners)],
+                    offsets: &[0],
+                    range: NsRange::new(1, 1),
+                },
+                RenderCmd::DrawMeshThreadgroups {
+                    threadgroups_per_grid: MtlSize::new(1, 1, 1),
+                    threads_per_object_threadgroup: MtlSize::new(1, 1, 1),
+                    threads_per_mesh_threadgroup: MtlSize::new(3, 1, 1),
+                },
+            ],
+        );
+        assert_eq!(status, CommandBufferStatus::COMPLETED);
+        let mut pixels = vec![0; 64 * 64 * 4];
+        target
+            .rt()
+            .get_bytes(
+                &mut pixels,
+                64 * 4,
+                64 * 64 * 4,
+                rt::Region {
+                    origin: [0; 3],
+                    size: [64, 64, 1],
+                },
+                0,
+                0,
+            )
+            .unwrap();
+        assert_eq!(
+            &pixels[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4],
+            &[0, 255, 0, 255]
+        );
+        assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    #[ignore = "CPU Vulkan ICD only; explicitly select isolated lavapipe"]
+    fn mesh_backend_cpu_independent_bindings_and_offsets() {
+        let instance = rt::Instance::new(&[]).unwrap();
+        let physical = instance.physical_devices().unwrap();
+        assert!(!physical.is_empty());
+        assert!(physical.iter().all(|p| {
+            // SAFETY: properties only; create no logical device until CPU-only is established.
+            unsafe {
+                instance
+                    .raw()
+                    .1
+                    .get_physical_device_properties(p.raw())
+                    .device_type
+                    == ash::vk::PhysicalDeviceType::CPU
+            }
+        }));
+        let platform = RtPlatform::new();
+        let device = platform.system_default_device().unwrap();
+        let bytes = mesh_fixture(
+            "engine/mesh_barrier.ll",
+            &[
+                ("mesh_barrier_object", 8, "!air.object"),
+                ("mesh_barrier_grid", 7, "!air.mesh"),
+                ("mesh_barrier_fragment", 1, "!air.fragment"),
+            ],
+        );
+        let object = function(&device, &bytes, "mesh_barrier_object");
+        let mesh = function(&device, &bytes, "mesh_barrier_grid");
+        let fragment = function(&device, &bytes, "mesh_barrier_fragment");
+        let format = rt::PixelFormat::RGBA32Uint as u64;
+        let desc = crate::core::platform::values::FullMeshRenderPipelineDesc {
+            label: None,
+            object: Some(&object),
+            mesh: &mesh,
+            fragment: Some(&fragment),
+            colors: vec![(
+                0,
+                ColorAttachmentDesc {
+                    pixel_format: format,
+                    ..Default::default()
+                },
+            )],
+            depth_pixel_format: 0,
+            stencil_pixel_format: 0,
+            raster_sample_count: 1,
+            alpha_to_coverage: false,
+            alpha_to_one: false,
+            rasterization_enabled: true,
+            max_total_threads_per_object_threadgroup: 0,
+            max_total_threads_per_mesh_threadgroup: 0,
+            max_total_threadgroups_per_mesh_grid: 0,
+            object_threadgroup_size_is_multiple_of_execution_width: false,
+            mesh_threadgroup_size_is_multiple_of_execution_width: false,
+            payload_memory_length: 0,
+            max_vertex_amplification_count: 1,
+            required_threads_per_object_threadgroup: MtlSize::new(0, 0, 0),
+            required_threads_per_mesh_threadgroup: MtlSize::new(0, 0, 0),
+            support_indirect_command_buffers: false,
+            object_linked: Default::default(),
+            mesh_linked: Default::default(),
+            fragment_linked: Default::default(),
+        };
+        let state = device
+            .new_mesh_render_pipeline_state_full(&desc)
+            .unwrap()
+            .unwrap();
+        let object_buffer = shared(
+            &device,
+            &words(&[0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 2, 1, 7, 9]),
+        );
+        let mesh_buffer = shared(
+            &device,
+            &words(&[0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 8, 8, 42, 99]),
+        );
+        let target = device
+            .new_texture(
+                OnFault::Return,
+                &platform.texture_descriptor(&TextureDesc {
+                    pixel_format: format,
+                    width: 8,
+                    height: 8,
+                    usage: 5,
+                    ..TextureDesc::default()
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        let queue = device.new_command_queue().unwrap();
+        for threads in [false, true] {
+            let made = queue.command_buffer(OnFault::Return).unwrap().unwrap();
+            let size = MtlSize::new(1, 1, 1);
+            let draw = if threads {
+                RenderCmd::DrawMeshThreads {
+                    threads_per_grid: size,
+                    threads_per_object_threadgroup: size,
+                    threads_per_mesh_threadgroup: size,
+                }
+            } else {
+                RenderCmd::DrawMeshThreadgroups {
+                    threadgroups_per_grid: size,
+                    threads_per_object_threadgroup: size,
+                    threads_per_mesh_threadgroup: size,
+                }
+            };
+            let status = run(
+                &made,
+                &pass(&target, 2),
+                vec![
+                    RenderCmd::SetRenderPipelineState {
+                        pipeline_state: Some(&state),
+                    },
+                    RenderCmd::SetObjectBuffers {
+                        buffers: &[Some(&object_buffer)],
+                        offsets: &[0],
+                        range: NsRange::new(0, 1),
+                    },
+                    RenderCmd::SetMeshBuffers {
+                        buffers: &[Some(&mesh_buffer)],
+                        offsets: &[0],
+                        range: NsRange::new(0, 1),
+                    },
+                    RenderCmd::SetObjectBufferOffset {
+                        offset: 16,
+                        index: 0,
+                    },
+                    RenderCmd::SetMeshBufferOffset {
+                        offset: 16,
+                        index: 0,
+                    },
+                    draw,
+                ],
+            );
+            assert_eq!(status, CommandBufferStatus::COMPLETED);
+            let mut pixels = vec![0; 8 * 8 * 16];
+            target
+                .rt()
+                .get_bytes(
+                    &mut pixels,
+                    128,
+                    1024,
+                    rt::Region {
+                        origin: [0; 3],
+                        size: [8, 8, 1],
+                    },
+                    0,
+                    0,
+                )
+                .unwrap();
+            for y in 0..8 {
+                for x in 0..8 {
+                    let expected = if x < 2 && y == 0 {
+                        [x as u32, 0, 42, 99]
+                    } else {
+                        [1, 0, 0, 1]
+                    };
+                    let actual: Vec<_> = pixels[(y * 8 + x) * 16..(y * 8 + x + 1) * 16]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u32::from_le_bytes)
+                        .collect();
+                    assert_eq!(actual, expected, "threads={threads} pixel {x},{y}");
+                }
+            }
+        }
     }
 
     /// The function `name` of the metallib `bytes`, made on `device`.

@@ -68,6 +68,9 @@ windows-sys = { workspace = true, features = [
 sha2.workspace = true
 
 [dev-dependencies]
+# Owned AIR fixtures and a synthetic metallib writer for mesh execution tests.
+metal2vulkan-devtools = { git = "https://github.com/charlysound/metal2vulkan", rev = "ee0737b246e828887ba1fb599876096197c087bd" }
+
 # core's testkit for the integration tests (`tests/`), which link the library as other
 # crates do.
 reims-vgpu-vulkan = { path = ".", features = ["testkit"] }

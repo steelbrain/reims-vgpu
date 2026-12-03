@@ -79,11 +79,7 @@ pub enum Unbuilt {
     /// What of heaps is not built yet (`super::heap`): a sparse heap, whose ranges rt maps no
     /// tiles of. Each answers nil.
     Heap,
-    /// Mesh render pipeline states
-    /// (`newRenderPipelineStateWithMeshDescriptor:options:reflection:error:`): rt has none. Each
-    /// answers nil and an `NSError`.
-    MeshPipeline,
-    /// Render commands rt has no form of: indexed patch draws, mesh draws, tile dispatches,
+    /// Render commands rt has no form of: indexed patch draws, tile dispatches,
     /// resolve textures, the private settings of other than Metal's default rt has none of, and a
     /// line width other than 1, at which rt draws no line (`super::render`). Each encodes nothing.
     RenderCommand,
@@ -132,12 +128,11 @@ pub enum Unbuilt {
 
 impl Unbuilt {
     /// Every piece, once, in the order of their codes' places.
-    pub const ALL: [Unbuilt; 17] = [
+    pub const ALL: [Unbuilt; 16] = [
         Unbuilt::Buffer,
         Unbuilt::IosurfaceTexture,
         Unbuilt::SharedTexture,
         Unbuilt::Heap,
-        Unbuilt::MeshPipeline,
         Unbuilt::RenderCommand,
         Unbuilt::ComputeCommand,
         Unbuilt::Predication,
@@ -159,7 +154,6 @@ impl Unbuilt {
             Unbuilt::IosurfaceTexture => "rt-unbuilt-iosurface-texture",
             Unbuilt::SharedTexture => "rt-unbuilt-shared-texture",
             Unbuilt::Heap => "rt-unbuilt-heap",
-            Unbuilt::MeshPipeline => "rt-unbuilt-mesh-pipeline",
             Unbuilt::RenderCommand => "rt-unbuilt-render-command",
             Unbuilt::ComputeCommand => "rt-unbuilt-compute-command",
             Unbuilt::Predication => "rt-unbuilt-predication",
@@ -182,7 +176,6 @@ impl Unbuilt {
             Unbuilt::IosurfaceTexture => "a texture over an IOSurface's plane",
             Unbuilt::SharedTexture => "a shared texture",
             Unbuilt::Heap => "a sparse heap",
-            Unbuilt::MeshPipeline => "a mesh render pipeline state",
             Unbuilt::RenderCommand => "an indexed patch, mesh or tile draw, resolve or GL setting",
             Unbuilt::ComputeCommand => "an indirect dispatchThreads",
             Unbuilt::Predication => "command predication",

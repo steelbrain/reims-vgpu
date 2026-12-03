@@ -38,8 +38,8 @@
 //! - **Its slots' writes** are the vertex and fragment functions' own, as a compute state's are
 //!   its kernel's (rt's interface of each, `texture_accesses`). A drawing state has no tile,
 //!   object or mesh function, so it writes no slot of theirs.
-//! - **Mesh render pipeline states** are unbuilt: rt has none. The creator answers its `NSError`,
-//!   counted (`rt-unbuilt-mesh-pipeline`).
+//! - **Mesh render pipeline states** use rt's native task/mesh stages. Descriptor values and
+//!   function limits are checked by the translator; the state's queries come from rt's metadata.
 
 use metal2vulkan::metal::{
     BlendFactor, BlendOperation, ColorWriteMask, PixelFormat, PrimitiveTopologyClass,
@@ -68,8 +68,7 @@ use super::pipeline::{
 };
 use super::state::value;
 use super::unbuilt::{
-    Named, RtRefusal, Unbuilt, naming_functions, refused_error, refused_error_as,
-    rt_refused_imageblock, stage_function,
+    Named, RtRefusal, naming_functions, refused_error_as, rt_refused_imageblock, stage_function,
 };
 use super::{RtObj, RtPlatform};
 
@@ -98,6 +97,10 @@ pub struct RtRenderPipeline {
     vertex_written: Box<[u32]>,
     /// The texture slots the fragment function may write.
     fragment_written: Box<[u32]>,
+    /// Object-stage texture writes, independent of the mesh stage's slots.
+    object_written: Box<[u32]>,
+    /// Mesh-stage texture writes.
+    mesh_written: Box<[u32]>,
     /// Its colour attachments' pixel formats, by index, and its sample count, as the guest's
     /// descriptor gave them: what the boot diagnostics key its `imageblockSampleLength` asks by.
     colors: ([u32; 8], u32),
@@ -294,22 +297,9 @@ pub fn of_descriptor(
     make(device, &d, (formats, samples))
 }
 
-/// Unbuilt ([`Unbuilt::MeshPipeline`]): the creator's `NSError`, the first refusal's line naming
-/// the descriptor's functions (`super::unbuilt::naming_functions`).
-pub fn of_mesh_descriptor(
-    desc: &FullMeshRenderPipelineDesc<'_, RtPlatform>,
-) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
-    let stages = [
-        ("object", desc.object),
-        ("mesh", Some(desc.mesh)),
-        ("fragment", desc.fragment),
-    ];
-    let named = (stages.into_iter())
-        .filter_map(|(role, f)| f.map(|f| (role, f.linked().function.clone())))
-        .collect();
-    let refused = || refused_error(Unbuilt::MeshPipeline, WITH_MESH_DESCRIPTOR);
-    Err(naming_functions(named, refused))
-}
+#[path = "render_pipeline_mesh.rs"]
+mod mesh;
+pub use mesh::of_mesh_descriptor;
 
 /// The `NSError` of Metal's refusal of the value named by `why`, counted.
 fn refused(why: String) -> NsErrorText {
@@ -507,6 +497,8 @@ fn make(
         unique_identifier: next_identifier(),
         vertex_written,
         fragment_written,
+        object_written: Box::new([]),
+        mesh_written: Box::new([]),
         colors,
         raster: Raster::of(descriptor),
         formats: Formats::of(descriptor),
@@ -553,27 +545,37 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
 
     /// 0: no object stage.
     fn max_total_threads_per_object_threadgroup(&self) -> u64 {
-        0
+        self.rt
+            .mesh_pipeline_info()
+            .map_or(0, |i| u64::from(i.max_total_threads_per_object_threadgroup))
     }
 
     /// 0: no mesh stage.
     fn max_total_threads_per_mesh_threadgroup(&self) -> u64 {
-        0
+        self.rt
+            .mesh_pipeline_info()
+            .map_or(0, |i| u64::from(i.max_total_threads_per_mesh_threadgroup))
     }
 
     /// 0: no object stage.
     fn object_thread_execution_width(&self) -> u64 {
-        0
+        self.rt
+            .mesh_pipeline_info()
+            .map_or(0, |i| u64::from(i.object_thread_execution_width))
     }
 
     /// 0: no mesh stage.
     fn mesh_thread_execution_width(&self) -> u64 {
-        0
+        self.rt
+            .mesh_pipeline_info()
+            .map_or(0, |i| u64::from(i.mesh_thread_execution_width))
     }
 
     /// 0: no mesh stage.
     fn max_total_threadgroups_per_mesh_grid(&self) -> u64 {
-        0
+        self.rt
+            .mesh_pipeline_info()
+            .map_or(0, |i| u64::from(i.max_total_threadgroups_per_mesh_grid))
     }
 
     /// 0, as [`gpu_resource_id`](Self::gpu_resource_id).
@@ -601,9 +603,9 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
         let written = match function {
             RenderFunction::Vertex => &self.vertex_written,
             RenderFunction::Fragment => &self.fragment_written,
-            RenderFunction::Tile | RenderFunction::Object | RenderFunction::Mesh => {
-                return Some(false);
-            }
+            RenderFunction::Object => &self.object_written,
+            RenderFunction::Mesh => &self.mesh_written,
+            RenderFunction::Tile => return Some(false),
         };
         Some(writes(written, index))
     }
@@ -984,9 +986,9 @@ mod tests {
         assert!(device.new_render_pipeline_state_full(&refused).is_err());
         assert_eq!(counted(gap), before + 1);
 
-        // Mesh states: unbuilt.
-        let mesh = Unbuilt::MeshPipeline.code();
-        let before = counted(mesh);
+        // A vertex function is not accepted as a mesh function by the translator.
+        let translation = RtRefusal::Translation.code();
+        let before = counted(translation);
         let desc = FullMeshRenderPipelineDesc {
             label: None,
             object: None,
@@ -1014,7 +1016,7 @@ mod tests {
             fragment_linked: LinkedFunctionsDesc::default(),
         };
         assert!(device.new_mesh_render_pipeline_state_full(&desc).is_err());
-        assert_eq!(counted(mesh), before + 1);
+        assert_eq!(counted(translation), before + 1);
     }
 
     /// A render state's finish, on the GPU the test holds, is the driver's create of its main
