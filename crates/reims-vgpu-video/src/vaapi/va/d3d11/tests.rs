@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::core::runtime::{Runtime as _, StdRuntime, virtual_time::VirtualRuntime};
+use crate::core::runtime::{MonoTime, Runtime as _, StdRuntime, virtual_time::VirtualRuntime};
 
 use super::super::d3d12::{
     Com, Device, Guid, Hresult, SharedTexture, check, default_adapter_device_references,
@@ -147,7 +147,7 @@ fn each_picture_drawn_into_its_targets_is_what_get_image_reads_back() {
             });
             assert_eq!(to.size(), size, "one size a stream");
             let start = clock.now();
-            draw.draw(&texture, frame.crop_origin(), to, size)
+            draw.draw(&texture, frame.crop_origin(), to, size, frame.deadline())
                 .expect("the draw");
             draws.push(clock.elapsed_since(start));
             let drawn = draw.read_back(to).expect("the targets' read back");
@@ -261,7 +261,7 @@ fn a_draw_short_of_its_targets_leaves_zeros_past_the_picture_only_where_they_owe
             if owed {
                 to.owe_zeros();
             }
-            draw.draw(&texture, (0, 0), &to, (32, 16))
+            draw.draw(&texture, (0, 0), &to, (32, 16), draw.due_from_now())
                 .expect("the draw");
             assert!(
                 !to.owes_zeros(),
@@ -358,7 +358,7 @@ fn zero_owed_clears_only_targets_that_owe_zeros() {
         draw.clear_to(&to, [255.0; 4]).expect("the targets' clear");
         let before = draw.read_back(&to).expect("the targets' read back");
         assert!(before.iter().all(|plane| plane.iter().any(|&b| b != 0)));
-        draw.zero_owed(&to).expect("no clear");
+        draw.zero_owed(&to, draw.due_from_now()).expect("no clear");
         assert_eq!(
             draw.read_back(&to).expect("a read back"),
             before,
@@ -366,14 +366,14 @@ fn zero_owed_clears_only_targets_that_owe_zeros() {
         );
         to.owe_zeros();
         to.written();
-        draw.zero_owed(&to).expect("no clear");
+        draw.zero_owed(&to, draw.due_from_now()).expect("no clear");
         assert_eq!(
             draw.read_back(&to).expect("a read back"),
             before,
             "{ten_bit}: written"
         );
         to.owe_zeros();
-        draw.zero_owed(&to).expect("the clear");
+        draw.zero_owed(&to, draw.due_from_now()).expect("the clear");
         assert!(!to.owes_zeros(), "{ten_bit}: none owed after");
         let after = draw.read_back(&to).expect("a read back");
         assert!(
@@ -459,7 +459,7 @@ fn reads_as_draws_return(signal_ahead: bool) -> ([Arm; 3], u32, usize) {
     // A draw, its read at once, and whether the probe had passed as the draw returned and as
     // the read did.
     let draw_and_read = |texture: &Arc<SharedTexture>, to: &PlaneTargets| {
-        (draw.draw(texture, (0, 0), to, SIZE))
+        (draw.draw(texture, (0, 0), to, SIZE, draw.due_from_now()))
             .unwrap_or_else(|why| failed(&draw, "the draw", &why.to_string()));
         let passed = draw.probe_passed() == Some(true);
         let got = read(to);
@@ -471,7 +471,7 @@ fn reads_as_draws_return(signal_ahead: bool) -> ([Arm; 3], u32, usize) {
     // it is drawn over, which it differs from in every byte.
     clear(&to);
     let cleared = read(&to);
-    (draw.draw(&texture, (0, 0), &to, SIZE))
+    (draw.draw(&texture, (0, 0), &to, SIZE, draw.due_from_now()))
         .unwrap_or_else(|why| failed(&draw, "a draw", &why.to_string()));
     std::thread::sleep(Duration::from_millis(500));
     let picture = read(&to);
@@ -682,14 +682,14 @@ fn each_draw_returns_once_the_gpu_ran_it(calls: &'static [Call]) {
     };
     let picture = {
         let to = new_targets();
-        (draw.draw(&texture, (0, 0), &to, SIZE))
+        (draw.draw(&texture, (0, 0), &to, SIZE, draw.due_from_now()))
             .unwrap_or_else(|why| failed(&draw, "a draw", &why.to_string()));
         read(&to)
     };
     let met = refusing(calls, || {
         for n in 0..REFUSED_DRAWS {
             let to = new_targets();
-            let drawn = draw.draw(&texture, (0, 0), &to, SIZE);
+            let drawn = draw.draw(&texture, (0, 0), &to, SIZE, draw.due_from_now());
             let ran = draw.probe_passed() == Some(true);
             assert!(
                 drawn.is_ok() && ran,
@@ -698,7 +698,7 @@ fn each_draw_returns_once_the_gpu_ran_it(calls: &'static [Call]) {
             );
             assert!(read(&to) == picture, "{calls:?}, draw {n}: not the picture");
             to.owe_zeros();
-            let cleared = draw.zero_owed(&to);
+            let cleared = draw.zero_owed(&to, draw.due_from_now());
             let ran = draw.probe_passed() == Some(true);
             assert!(
                 cleared.is_ok() && ran,
@@ -769,7 +769,7 @@ fn a_draw_whose_signal_and_query_are_refused_is_unwaited() {
     let clock = StdRuntime;
     let met = refusing(&[Call::Signal, Call::GetData], || {
         let start = clock.now();
-        let drawn = draw.draw(&texture, (0, 0), &to, (64, 48));
+        let drawn = draw.draw(&texture, (0, 0), &to, (64, 48), draw.due_from_now());
         let took = clock.elapsed_since(start);
         let Err(super::DrawError::Unwaited(why)) = &drawn else {
             panic!("the draw: {drawn:?}");
@@ -782,7 +782,7 @@ fn a_draw_whose_signal_and_query_are_refused_is_unwaited() {
         submitted();
         to.owe_zeros();
         let start = clock.now();
-        let cleared = draw.zero_owed(&to);
+        let cleared = draw.zero_owed(&to, draw.due_from_now());
         let took = clock.elapsed_since(start);
         assert!(
             matches!(cleared, Err(super::DrawError::Unwaited(_))),
@@ -803,13 +803,20 @@ const HOLD: Duration = Duration::from_secs(10);
 /// for one with no bound.
 const PAST_THE_BOUND: Duration = Duration::from_secs(20);
 
+/// How long the decode's sync before each draw or clear of
+/// [`a_draw_the_gpu_never_finishes_is_unwaited_at_its_bound`] takes, from its frame's first wait.
+const SYNC: Duration = Duration::from_secs(2);
+
 /// The context's signal of the draws' fence held back, so that the fence never reaches the
 /// draws' value, as where the GPU never finishes them: a draw and a clear of the zeros its
-/// targets owe each wait on the fence's event for [`super::DEVICE_WAIT`] and then [`HOLD`] after
-/// it, the hold the draws were made with, on the clock of the runtime they were made with, and
-/// are then [`super::DrawError::Unwaited`], their caller to end the process, naming the event;
-/// never waiting for good. A draw after them, signalled, returns as it would have. Run holding
-/// the GPU, on the default adapter.
+/// targets owe, each of a frame whose first wait came [`SYNC`] before it (its decode's sync
+/// between, a sleep standing in), each wait on the fence's event until the frame's deadline,
+/// [`super::DEVICE_WAIT`] from that first wait, and then [`HOLD`] after it, the hold the draws
+/// were made with, on the clock of the runtime they were made with; and are then
+/// [`super::DrawError::Unwaited`], their caller to end the process, naming the event, 15 s from
+/// the frame's first wait, not a fresh 15 s from the draw's start after its sync; never waiting
+/// for good. A draw after them, signalled, returns as it would have. Run holding the GPU, on the
+/// default adapter.
 #[test]
 #[ignore = "needs Direct3D 11 on the default adapter: run on the Windows host"]
 fn a_draw_the_gpu_never_finishes_is_unwaited_at_its_bound() {
@@ -820,29 +827,35 @@ fn a_draw_the_gpu_never_finishes_is_unwaited_at_its_bound() {
         let to = (draw.targets((64, 48), false))
             .unwrap_or_else(|why| failed(&draw, "the targets", &why));
         let clock = StdRuntime;
+        // A frame's first wait, then its decode's sync, then `wait`, given the frame's deadline:
+        // timed from the first wait.
         let timed =
-            |what: &'static str, wait: &dyn Fn() -> Result<super::Waited, super::DrawError>| {
-                let start = clock.now();
-                let answer = wait();
+            |what: &'static str,
+             wait: &dyn Fn(MonoTime) -> Result<super::Waited, super::DrawError>| {
+                let first = clock.now();
+                std::thread::sleep(SYNC);
+                let answer = wait(first.saturating_add(super::DEVICE_WAIT));
                 answers
-                    .send((what, answer, clock.elapsed_since(start)))
+                    .send((what, answer, clock.elapsed_since(first)))
                     .expect("the test's thread");
             };
         let met = refusing(&[Call::HeldSignal], || {
-            timed("the draw", &|| draw.draw(&texture, (0, 0), &to, (64, 48)));
+            timed("the draw", &|due| {
+                draw.draw(&texture, (0, 0), &to, (64, 48), due)
+            });
             to.owe_zeros();
-            timed("the clear", &|| draw.zero_owed(&to));
+            timed("the clear", &|due| draw.zero_owed(&to, due));
         });
         assert_eq!(met, 2, "signals held back");
-        timed("a draw after them", &|| {
-            draw.draw(&texture, (0, 0), &to, (64, 48))
+        timed("a draw after them", &|due| {
+            draw.draw(&texture, (0, 0), &to, (64, 48), due)
         });
     })
     .expect("the draws' thread");
     let mut draws = Some(draws);
     let total = super::DEVICE_WAIT + HOLD;
     for step in ["the draw", "the clear", "a draw after them"] {
-        let (what, answer, took) = match answered.recv_timeout(total + PAST_THE_BOUND) {
+        let (what, answer, took) = match answered.recv_timeout(SYNC + total + PAST_THE_BOUND) {
             Ok(answered) => answered,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!(
                 "{step}: no answer {PAST_THE_BOUND:?} past its bound, {total:?}, its fence held \
@@ -862,7 +875,10 @@ fn a_draw_the_gpu_never_finishes_is_unwaited_at_its_bound() {
             panic!("{what}: {answer:?} in {took:?}");
         };
         assert!(why.starts_with("the fence's event"), "{what}: {why}");
-        assert!(took >= total, "{what}: unwaited in {took:?}");
+        assert!(
+            took >= total && took < total + SYNC,
+            "{what}: unwaited {took:?} after its frame's first wait, its bound {total:?} from it"
+        );
     }
     if let Some(draws) = draws {
         draws.join().expect("the draws' thread");
@@ -898,7 +914,7 @@ fn a_draw_the_gpu_finishes_in_its_hold_returns_held() {
     };
     let mut drawn = None;
     let met = refusing(&[Call::HeldSignal], || {
-        drawn = Some(draw.draw(&texture, (0, 0), &to, (64, 48)));
+        drawn = Some(draw.draw(&texture, (0, 0), &to, (64, 48), draw.due_from_now()));
     });
     let took = clock.elapsed_since(start);
     let passed = passes.join().expect("the late GPU");
@@ -914,7 +930,7 @@ fn a_draw_the_gpu_finishes_in_its_hold_returns_held() {
         "the draw: {drawn:?} in {took:?}"
     );
     assert!(took > super::DEVICE_WAIT, "the draw: returned in {took:?}");
-    let after = draw.draw(&texture, (0, 0), &to, (64, 48));
+    let after = draw.draw(&texture, (0, 0), &to, (64, 48), draw.due_from_now());
     assert!(
         matches!(after, Ok(super::Waited { held: false, .. })),
         "a draw after it: {after:?}"
@@ -1113,7 +1129,7 @@ fn pool_textures_let_go_give_back_their_memory() {
             })
             .collect();
         for texture in &textures {
-            draw.draw(texture, (0, 0), &to, (64, 48)).expect("the draw");
+            (draw.draw(texture, (0, 0), &to, (64, 48), draw.due_from_now())).expect("the draw");
         }
         let held = memory_used(&draw).saturating_sub(start);
         assert!(
@@ -1240,7 +1256,7 @@ fn a_plane_draw_let_go_leaves_no_reference_on_the_adapters_device() {
     for ten_bit in [false, true] {
         let texture = source(ten_bit);
         let to = draw.targets((64, 48), ten_bit).expect("the targets");
-        draw.draw(&texture, (0, 0), &to, (64, 48))
+        draw.draw(&texture, (0, 0), &to, (64, 48), draw.due_from_now())
             .expect("the draw");
         drop(to);
         drop(texture);
@@ -1300,7 +1316,7 @@ fn a_video_let_go_leaves_no_reference_on_the_adapters_device() {
             draw.targets(size, texture.is_10_bit())
                 .expect("the targets")
         });
-        draw.draw(&texture, frame.crop_origin(), to, size)
+        draw.draw(&texture, frame.crop_origin(), to, size, frame.deadline())
             .expect("the draw");
     }
     drop(targets);

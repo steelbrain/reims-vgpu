@@ -109,6 +109,19 @@ const _: () = assert!(
     "a failure's post waits for handed-off work within a reset's settle bound"
 );
 
+// A Windows host's landing of a picture drawn into a cache's planes over Direct3D 11 textures
+// ends within the same bound, so that a failure's post's wait for it, and a session's end
+// (`super::super::video_host::TEARDOWN_WAIT`), outlast it: its decode's sync and its draw wait by
+// its frame's one deadline, and the draw holds past it no longer than a stalled landing does
+// (`super::super::drawn::DRAWN_LANDING`).
+#[cfg(windows)]
+const _: () = assert!(
+    super::super::drawn::DRAWN_LANDING.as_nanos() <= HAND_OFF_WAIT.as_nanos()
+        && super::super::drawn::DRAWN_LANDING.as_nanos()
+            <= super::super::video_host::TEARDOWN_WAIT.as_nanos(),
+    "a Windows host's drawn landing ends within a failure's post's wait and a session's end"
+);
+
 /// Work of a video op that its session took ([`decode_op`], [`encode_op`]; the module docs, "A
 /// walk that faults after a hand-off"): from the session's answer on, the session writes the
 /// output or reads the source until its event reaches the value.

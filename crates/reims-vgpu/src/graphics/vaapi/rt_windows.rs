@@ -23,7 +23,8 @@ use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::vaapi::{Frame, GuestWrites, PlaneDraw};
 use reims_vgpu_vulkan::RtPlatform;
 
-use super::super::video_host::{BackendError, OutputPlane, STALL_HOLD};
+use super::super::drawn::DRAW_HOLD;
+use super::super::video_host::{BackendError, OutputPlane};
 use super::{GpuCopier, GpuCopies, GpuFiller};
 
 /// The code of a picture the rt platform's GPU copy declined on Windows, which the CPU copied
@@ -43,11 +44,11 @@ pub(super) struct RtCopies {
 
 impl RtCopies {
     /// The copies of the video on the DXGI adapter of `luid`, with its draws made there, their
-    /// waits bounded on `runtime`'s clock, by the device's deadline and then [`STALL_HOLD`] where
+    /// waits bounded on `runtime`'s clock, by their frame's deadline and then [`DRAW_HOLD`] where
     /// the GPU's work stalled, as a landing's are; where none are made, the line says why (module
     /// doc's "The draws").
     pub(super) fn new(luid: [u8; 8], runtime: Arc<dyn Runtime>) -> RtCopies {
-        let draw = match PlaneDraw::new(Some(luid), runtime, STALL_HOLD) {
+        let draw = match PlaneDraw::new(Some(luid), runtime, DRAW_HOLD) {
             Ok(draw) => Some(Arc::new(draw)),
             Err(why) => {
                 log::info!(

@@ -45,13 +45,16 @@
 //! polls the fence instead (reims-vgpu-video's `d3d11` module doc, "When a wait fails"), and each
 //! draw or clear that did is counted ([`POLLED_CODE`]); where the context's signal of its fence
 //! is refused, it is flushed and waits on an event query instead, counted too
-//! ([`QUERIED_CODE`]). Each is a degradation, the first failure of each call logged there. The
-//! draws are made with [`STALL_HOLD`](super::video_host::STALL_HOLD) as their hold: where the
-//! GPU has not finished one by
-//! [`DEVICE_WAIT`](reims_vgpu_video::core::device_wait::DEVICE_WAIT), its fence or event query
-//! still answering, its wait holds up to that long more, as a landing whose hardware work stalled
-//! does (`super::video_host`), and each draw or clear the GPU finished only then is counted
-//! ([`HELD_CODE`]), the first stall logged there. Where no wait answers that the GPU is done with
+//! ([`QUERIED_CODE`]). Each is a degradation, the first failure of each call logged there. A
+//! picture's draw, and a clear after a draw that failed, wait by the deadline of the picture's
+//! frame, [`DEVICE_WAIT`] from its first wait, which its decode's sync waited by too
+//! (`Frame::deadline`), so that the landing's work has one deadline; a clear at a commit, which
+//! lands no frame, by `DEVICE_WAIT` from its start. The draws are made with [`DRAW_HOLD`] as
+//! their hold: where the GPU has not finished one by its deadline, its fence or event query still
+//! answering, its wait holds up to that long more, as a landing whose hardware work stalled does
+//! (`super::video_host`), and each draw or clear the GPU finished only then is counted
+//! ([`HELD_CODE`]), the first stall logged there. So a picture's landing ends within
+//! [`DRAWN_LANDING`] of its frame's first wait. Where no wait answers that the GPU is done with
 //! it by then (`DrawError::Unwaited`: the fence short of its value, on its event or by the poll,
 //! or the event query not done; or at once, the event query refused too), the process ends at
 //! that draw or clear ([`unwaited`]): the GPU may still write the textures, from a pool texture
@@ -59,8 +62,11 @@
 //! follow it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use reims_vgpu_video::core::device_memory::MemoryIdentity;
+use reims_vgpu_video::core::device_wait::DEVICE_WAIT;
+use reims_vgpu_video::core::runtime::MonoTime;
 use reims_vgpu_video::vaapi::{DrawError, Frame, PlaneDraw, PlaneTargets, Waited, WaitedOn};
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -73,6 +79,19 @@ pub(crate) const DRAWN_CODE: &str = "video-pictures-drawn";
 
 /// The code of the KiB of the planes' crops drawn (the module doc), counted per picture.
 pub(crate) const DRAWN_KIB_CODE: &str = "video-drawn-kib";
+
+/// The hold the draws into the textures are made with (`super::vaapi`'s `rt_windows`): how long a
+/// draw's or a clear's wait holds past its deadline for the GPU still at it (the module doc, "A
+/// wait that fails"), as a landing whose hardware work stalled holds:
+/// [`STALL_HOLD`](super::video_host::STALL_HOLD).
+pub(crate) const DRAW_HOLD: Duration = super::video_host::STALL_HOLD;
+
+/// The longest a picture's landing into the textures takes from its frame's first wait: the
+/// frame's deadline, [`DEVICE_WAIT`] from that wait, which its decode's sync, its draw and a clear
+/// after a draw that failed all wait by, and [`DRAW_HOLD`] past it (the module doc, "A wait that
+/// fails"): 15 s. A failure's post's wait for the work its sessions took, and a session's end,
+/// outlast it (the assertion beside `super::decode`'s `HAND_OFF_WAIT`).
+pub(crate) const DRAWN_LANDING: Duration = DEVICE_WAIT.saturating_add(DRAW_HOLD);
 
 /// The code of a picture not drawn into a cache's planes over Direct3D 11 textures, its draw
 /// failed, which the CPU's copy lands there instead (the module doc), counted per picture.
@@ -137,6 +156,9 @@ impl DrawnPlanes {
         memory: &dyn ImportedSurfaceMemory,
         decoded: &mut dyn FnMut(),
     ) -> Result<(), String> {
+        // The frame's one deadline, which its decode's sync waits by (the module doc, "A wait
+        // that fails").
+        let due = frame.deadline();
         let drawn = frame
             .sync()
             .map_err(|error| DrawError::Failed(error.to_string()))
@@ -150,12 +172,11 @@ impl DrawnPlanes {
                 if extent.0 < size.0 || extent.1 < size.1 {
                     self.targets.owe_zeros();
                 }
-                self.draw
-                    .draw(&texture, frame.crop_origin(), &self.targets, extent)
+                (self.draw).draw(&texture, frame.crop_origin(), &self.targets, extent, due)
             });
         match drawn {
             Ok(how) => waited(how),
-            Err(DrawError::Failed(why)) => return Err(self.not_drawn(memory, why)),
+            Err(DrawError::Failed(why)) => return Err(self.not_drawn(memory, why, due)),
             Err(DrawError::Unwaited(why)) => unwaited(&why),
         }
         reims_vgpu_vulkan::answer::count_kind(DRAWN_CODE);
@@ -180,11 +201,12 @@ impl DrawnPlanes {
         self.targets.owes_zeros()
     }
 
-    /// A picture whose draw failed, `why`: the textures cleared to the zeros they owe and said
-    /// written to `memory` ([`Self::unwritten`]) before the CPU's copy lands the picture, and
-    /// the picture counted ([`UNDRAWN_CODE`]). Answers `why`.
-    fn not_drawn(&self, memory: &dyn ImportedSurfaceMemory, why: String) -> String {
-        self.unwritten(memory);
+    /// A picture whose draw failed, `why`: the textures cleared to the zeros they owe, by `due`,
+    /// its frame's deadline, and the hold past it, and said written to `memory`
+    /// ([`Self::unwritten_by`]) before the CPU's copy lands the picture, and the picture counted
+    /// ([`UNDRAWN_CODE`]). Answers `why`.
+    fn not_drawn(&self, memory: &dyn ImportedSurfaceMemory, why: String, due: MonoTime) -> String {
+        self.unwritten_by(memory, due);
         undrawn(why)
     }
 
@@ -193,9 +215,16 @@ impl DrawnPlanes {
     /// where they owe none. Then says them written to `memory`, the surface's, so that the
     /// platform's later uses of the planes see what the clear wrote. A failure of either is
     /// logged; a clear that failed is not said written. The process ends at a clear no wait
-    /// answered ([`unwaited`]).
+    /// answered ([`unwaited`]). Its wait's deadline is `DEVICE_WAIT` from its start: a clear at a
+    /// commit, which lands no frame (the module doc, "A wait that fails").
     pub(crate) fn unwritten(&self, memory: &dyn ImportedSurfaceMemory) {
-        match self.draw.zero_owed(&self.targets) {
+        self.unwritten_by(memory, self.draw.due_from_now());
+    }
+
+    /// Clears the textures to the zeros they owe as [`Self::unwritten`] does, its wait by `due`
+    /// and the hold past it.
+    fn unwritten_by(&self, memory: &dyn ImportedSurfaceMemory, due: MonoTime) {
+        match self.draw.zero_owed(&self.targets, due) {
             Ok(how) => waited(how),
             Err(DrawError::Failed(why)) => {
                 log::warn!(
@@ -317,7 +346,7 @@ mod tests {
         drawn.fill_taken();
         assert!(drawn.owes_zeros(), "owed before");
         let memory = Told::default();
-        let why = drawn.not_drawn(&memory, "the draw failed".to_owned());
+        let why = drawn.not_drawn(&memory, "the draw failed".to_owned(), draw.due_from_now());
         assert_eq!(why, "the draw failed");
         assert!(!drawn.owes_zeros(), "the zeros written");
         assert_eq!(memory.0.load(Ordering::SeqCst), 1, "said written once");

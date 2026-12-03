@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::core::backend::{Chroma, DeviceWrite};
 use crate::core::device_memory::GuestTarget;
+use crate::core::runtime::MonoTime;
 use crate::core::surfaces::crop_within;
 
 use super::display::{Display, Error};
@@ -187,6 +188,16 @@ impl Frame {
     /// decoded ([`Frame::sync`]), and nothing is to be copied.
     pub fn is_in_target(&self) -> bool {
         self.surface.target().is_some()
+    }
+
+    /// The deadline of the frame's work: [`DEVICE_WAIT`](crate::core::device_wait::DEVICE_WAIT)
+    /// from its first wait, its decode call's or its sync's (`super::wait`, "One deadline a
+    /// frame"), on its display's clock, that of the runtime the display was opened on; from now
+    /// where none of its waits has asked for it yet. Work that lands the frame after its sync
+    /// waits by it too (a Windows host's draw of it, `super::d3d11`), so that the frame's work
+    /// has one deadline.
+    pub fn deadline(&self) -> MonoTime {
+        self.deadline.at(self.surface.display())
     }
 
     /// Waits until the frame is decoded.
