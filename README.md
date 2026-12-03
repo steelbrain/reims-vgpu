@@ -152,9 +152,9 @@ yet, whichever GPU you have, so the guest encodes video in software there.
 
 `reims-ctl` with no command opens its interactive interface: create a VM, start it (each of its
 displays opens in a window), stop it (the guest shuts down, or is powered off after a timeout),
-edit its CPUs, memory, displays (up to four), resolution, borderless windows, input capture,
-GPU, audio and logs, change its installer, print the exact QEMU command it runs, and zip its
-logs with the host's details into Downloads for a bug report.
+edit its CPUs, memory, displays (up to four), resolution, borderless windows, GPU, audio and
+logs, change its installer, print the exact QEMU command it runs, and zip its logs with the
+host's details into Downloads for a bug report.
 
 ```sh
 reims-ctl list                  # the VMs and whether they run
@@ -169,31 +169,32 @@ reims-ctl update --channel development   # switch to the development branch firs
 `reims-ctl help` lists every command; every option takes `--name value` or `--name=value`. A running
 VM keeps the QEMU it started with across an update.
 
-### The window takes your keyboard shortcuts and your mouse
+### The window takes your keyboard shortcuts
 
-Each of the guest's displays opens in a window the library owns (`crates/reims-vgpu-window`). **Click into the
-guest's picture to capture the keyboard and the mouse:** shortcuts and system keys then go to the
-guest instead of the host, and the pointer stays inside the picture until you release it, so you
-can throw it at the guest's corners and edges without landing on another window. Keys reach the
-guest by position, so the guest's own layout applies, and the Super key (the Windows key on Windows)
-is the guest's ⌘. While captured, the window grabs the whole keyboard (SDL3's window, on Wayland or
-X11), so the compositor's shortcuts, Super and Alt+Tab among them, reach the guest; on Windows, the
-Windows key and Alt+Tab do too. **Ctrl+Alt+Super** together (**Ctrl+Alt+Win** on Windows) releases
-it.
+Each of the guest's displays opens in a window the library owns (`crates/reims-vgpu-window`).
+While the window has the keyboard, your shortcuts go to the guest instead of the host. On Linux
+the window grabs the whole keyboard (SDL3's window, on Wayland or X11), so the compositor's
+shortcuts, Super and Alt+Tab among them, reach the guest; on Windows the Windows key, Alt+Tab and
+Alt+F4 do too. Keys reach the guest by position, so the guest's own layout applies, and the Super
+key (the Windows key on Windows) is the guest's ⌘. There's nothing to click first, and the mouse
+is never held: it moves in and out of the window freely, the window resizes as any other does,
+and a click on another window or the taskbar takes you out. **Ctrl+Alt+Super** together
+(**Ctrl+Alt+Win** on Windows) gives the host its shortcuts back until you next switch to the
+window; the title names those keys while the window holds the keyboard.
 
-The title says when input is captured and how to release it. Losing focus releases capture too,
-and gives the host back its system keys and its pointer. Losing focus, releasing capture or closing the window sends a key-up for every key
-still down, so nothing sticks. Closing a window first asks "Turn off the VM?": Turn Off powers the
-VM off at once, as if its power were cut, and Cancel keeps it running.
+On a Mac, every ⌘ shortcut goes to the guest while its window is in front, ⌘Q among them, so quit
+the VM from the menu or by closing its window. Some keys never reach the guest, because the system
+keeps them before any app sees them: Ctrl+Alt+Del and Win+L on Windows, and on a Mac ⌘Space, ⌘Tab,
+Mission Control and the screenshot keys.
 
-If you'd rather the window never capture anything, turn off **Capture input** in the VM's
-settings (`e` in `reims-ctl`, or `reims-ctl set <vm> --capture false`; it applies at the VM's
-next start). The title then ends "- input capture off". Clicks and keys still reach the guest
-while its window is in front, but nothing is grabbed or held: the pointer moves out of the window
-freely, and the host keeps its own shortcuts, such as Alt+Tab or ⌘Tab. On a Mac, other ⌘
-shortcuts go to the guest, ⌘Q among them, so quit the VM from the menu or by closing its window.
-A game that steers by the mouse's motion gets the plain pointer, which stops at the edge of the
-guest's picture.
+When a game hides the guest's cursor to steer by the mouse, the window holds the pointer still
+and hands the guest the mouse's motion, while the window has the keyboard and the pointer is over
+the picture. The title then names the keys that let the pointer go: Ctrl+Alt+Super, Ctrl+Alt+Win
+on Windows, ⌃⌥⌘ on a Mac.
+
+Losing focus, those keys or closing the window sends a key-up for every key still down, so
+nothing sticks. Closing a window first asks "Turn off the VM?": Turn Off powers the VM off at
+once, as if its power were cut, and Cancel keeps it running.
 
 Fn/Globe does not reach the guest (QEMU's USB keyboard cannot carry it), and there is no HDR output.
 [`crates/reims-vgpu-window/features.md`](crates/reims-vgpu-window/features.md) lists everything the
