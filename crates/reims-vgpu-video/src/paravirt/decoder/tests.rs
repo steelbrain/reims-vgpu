@@ -824,6 +824,11 @@ fn can_accept_answers_whether_the_decoder_goes_on() {
         Some(0),
         "a record it would refuse"
     );
+    assert_eq!(
+        can(&avcc(&high_sps(244, 3, 2), 4), 64),
+        Some(0),
+        "a stream the host decodes none of, which a reopen would refuse"
+    );
 }
 
 #[test]

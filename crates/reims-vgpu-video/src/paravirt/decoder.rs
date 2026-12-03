@@ -59,7 +59,10 @@
 //! - **The rest**: `dsup` lists `UsingHardwareAcceleratedVideoDecoder` (true, read-only),
 //!   `RealTime` and `MaximizePowerEfficiency` (taken); `dcop` and `dset` answer them;
 //!   `Paravirtualized` is the guest's own, and a `dset` of it gets no reply; `dcan` answers
-//!   whether the decoder goes on with another format description; `dinv` drops the decoder;
+//!   whether the decoder goes on with another format description: one of the same codec, NAL
+//!   unit length and size, which a reopen takes, so that it answers no to a stream the host
+//!   would refuse at `dsta` and the guest's VideoToolbox makes a new session for it; `dinv`
+//!   drops the decoder;
 //!   `dfin` (FinishDelayedFrames) answers noErr, as every frame sent before it is out by then:
 //!   the session reads its messages in order, and a `dfrm` emits its frame or its failure
 //!   before the next message is read; `dmul` and `dsav` answer `kVTUnimplementedErr`.
@@ -954,7 +957,9 @@ impl Worker {
     }
 
     /// `dcan`: whether the decoder goes on with another format description: the same codec,
-    /// NAL unit length and size, and a record it would start a session on; 0 with no decoder.
+    /// NAL unit length and size, and a record it would start a session on, by the refusals
+    /// [`Self::open`] makes (a record that reads, in a format the pictures land in, of a stream
+    /// the host decodes, [`undecoded`]); 0 with no decoder.
     fn can_accept(&self, message: &Message<'_>) -> Handled {
         let description = message.image_description(names::FORMAT_DESCRIPTION)?;
         let next = description
@@ -966,7 +971,11 @@ impl Worker {
             (Some(_), Some(current), Some(next)) => {
                 next.codec == current.codec
                     && (next.width, next.height) == (current.width, current.height)
-                    && read_record(&next).is_ok_and(|r| r.length_size == self.length_size)
+                    && read_record(&next).is_ok_and(|r| {
+                        r.length_size == self.length_size
+                            && r.format.is_some()
+                            && undecoded(&*self.backend, &r).is_none()
+                    })
             }
             _ => false,
         };
