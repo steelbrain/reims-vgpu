@@ -416,8 +416,9 @@ fn preflight_on(vm: &Vm, host: Host, kernel: &dyn Fn() -> Option<(u32, u32)>) ->
         }
     }
     // The host's disks the VM is given: refused where the host uses one, as it may have since
-    // it was given.
+    // it was given; so are its USB devices that hold one.
     crate::disks::check_start(vm, host)?;
+    crate::usb::check_start(vm)?;
     if host.os == Os::Linux && c.profile.accel(host) == "kvm" {
         let kvm = std::fs::OpenOptions::new()
             .read(true)

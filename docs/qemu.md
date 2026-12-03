@@ -1849,6 +1849,16 @@ hw/usb/host-libusb.c):
   again comes back. A device it fails to open three times (`libusb_open:
   -3 [ACCESS]` in QEMU's log, where the user may not write its file in
   `/dev/bus/usb`) is tried again only once it is unplugged.
+- QEMU takes a device from the host's drivers as it opens it
+  (`libusb_detach_kernel_driver`), so a file system the host has mounted from
+  a USB stick or disk loses its disk mid-use, with what the host had not
+  written to it yet. reims-ctl refuses to give a guest a USB device that holds
+  a disk the host uses (mounted, swap, part of another device), as the device
+  is chosen and at each start (usb.rs, `refuse_in_use`). It does not see a
+  chosen device plugged in while its VM runs, which QEMU takes within 2 s,
+  whether or not the host's desktop has mounted it by then: write nothing to
+  such a device on the host in those seconds, and take it back from the VM
+  (`reims-ctl usb VM --remove DEVICE`) before using it on the host.
 
 **Measured** on a CachyOS host (kernel 7.3.1) with a macOS 26.7.2 (25G332)
 guest on reims-graphics-pci, given a USB stick the host's kernel makes

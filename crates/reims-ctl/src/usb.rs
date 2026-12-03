@@ -23,6 +23,7 @@
 //!   udev rule says otherwise: scripts/install-ctl.sh adds one ([`UDEV_RULE`]), which gives USB
 //!   devices other than hubs to the kvm group and to the user at the host's screen.
 
+use crate::disks::HostDisk;
 use crate::host::{Host, Os, Profile};
 use crate::vm::{UsbDevice, Vm, parse_usb_port};
 use crate::{qmp, runtime};
@@ -40,6 +41,9 @@ pub const UDEV_RULE: &str = r#"SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATT
 
 /// Where Linux lists the host's USB devices, and lsusb's names for them.
 const SYSFS: &str = "/sys/bus/usb/devices";
+/// Linux's sysfs, where `block/<disk>` leads to the disk's device, below its bus's and, on USB,
+/// its USB device's ([`disks_on`]).
+const SYS: &str = "/sys";
 const USB_IDS: &str = "/usr/share/hwdata/usb.ids";
 
 /// A USB device plugged into the host, other than a hub.
@@ -461,9 +465,10 @@ pub fn apply(
     if now.config.usb == old {
         return Ok((now, vec![format!("{name}: nothing changed")]));
     }
+    let new: Vec<&UsbDevice> = now.config.usb.iter().filter(|u| !old.contains(u)).collect();
+    refuse_in_use_here(&new)?;
     now.save()?;
     let gone: Vec<&UsbDevice> = old.iter().filter(|u| !now.config.usb.contains(u)).collect();
-    let new: Vec<&UsbDevice> = now.config.usb.iter().filter(|u| !old.contains(u)).collect();
     let label = |u: &UsbDevice| match u.name.as_str() {
         "" => u.id.clone(),
         n => n.to_string(),
@@ -521,6 +526,68 @@ pub fn apply(
         }
     }
     Ok((now, said))
+}
+
+/// The host's disks on `d`, a USB stick's or a USB disk's: each of `disks` whose device, where
+/// `sys` (Linux's sysfs) leads `block/<disk>`, lies below `d`'s port.
+fn disks_on<'a>(d: &HostDevice, sys: &Path, disks: &'a [HostDisk]) -> Vec<&'a HostDisk> {
+    let below = |k: &&HostDisk| {
+        std::fs::canonicalize(sys.join("block").join(&k.kernel))
+            .is_ok_and(|p| p.components().any(|c| c.as_os_str() == d.port.as_str()))
+    };
+    disks.iter().filter(below).collect()
+}
+
+/// Why `d` can't be the guest's while the host uses a disk on it (mounted, swap, part of another
+/// device), a sentence in [`crate::disks::refusal`]'s form; None where it uses none. QEMU takes
+/// the device from the host's drivers (`libusb_detach_kernel_driver`), and a file system the
+/// host has mounted on it would lose its disk mid-use, with what the host had not written yet.
+fn in_use(d: &HostDevice, sys: &Path, disks: &[HostDisk]) -> Option<String> {
+    let k = disks_on(d, sys, disks).into_iter().find(|k| !k.uses.is_empty())?;
+    Some(format!(
+        "USB device {} ({}) holds {} ({}), which is this host's: {}. Unmount or eject it on the \
+         host first: a guest given a disk the host uses would destroy it",
+        d.name,
+        d.id(),
+        k.label(),
+        k.path.display(),
+        k.uses.join(", ")
+    ))
+}
+
+/// Refuses to give a guest any of `chosen` that is plugged in, among `devices`, while the host
+/// uses a disk on it ([`in_use`]), `disks` the host's disks as `sys` leads to them.
+fn refuse_in_use(
+    chosen: &[&UsbDevice],
+    devices: &[HostDevice],
+    sys: &Path,
+    disks: &[HostDisk],
+) -> Result<()> {
+    let found = chosen
+        .iter()
+        .flat_map(|u| devices.iter().filter(|d| d.is(u)))
+        .find_map(|d| in_use(d, sys, disks));
+    match found {
+        Some(why) => bail!("{why}"),
+        None => Ok(()),
+    }
+}
+
+/// [`refuse_in_use`] on this host's USB devices and disks; none where `chosen` is empty.
+fn refuse_in_use_here(chosen: &[&UsbDevice]) -> Result<()> {
+    if chosen.is_empty() {
+        return Ok(());
+    }
+    let disks = crate::disks::host_disks();
+    refuse_in_use(chosen, &host_devices(), Path::new(SYS), &disks)
+}
+
+/// Refuses a start that would give the guest a USB device the host uses a disk on
+/// ([`in_use`]): one chosen and plugged in. One plugged in while the VM runs is QEMU's to take
+/// (`usb_host_auto_check`), unseen here.
+pub fn check_start(vm: &Vm) -> Result<()> {
+    let chosen: Vec<&UsbDevice> = vm.config.usb.iter().collect();
+    refuse_in_use_here(&chosen)
 }
 
 /// Why `d` can't be opened, and what lets QEMU open it.
@@ -666,6 +733,86 @@ mod tests {
     impl Drop for Sysfs {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A USB device holding a disk the host uses (a stick with a partition it has mounted) is
+    /// refused, saying what the host uses it for and to unmount or eject it first; one whose
+    /// disk nothing uses goes through, as does one chosen but not plugged in. Each disk's
+    /// `block` entry leads to its device below its USB device's port, as Linux's sysfs does; a
+    /// disk on another bus is on no USB device.
+    #[cfg(unix)]
+    #[test]
+    fn a_usb_device_holding_a_disk_the_host_uses_is_refused() {
+        let f = Sysfs::new("in-use");
+        let (sys, by_id) = (f.0.join("sys"), f.0.join("by-id"));
+        std::fs::create_dir_all(sys.join("block")).unwrap();
+        std::fs::create_dir_all(&by_id).unwrap();
+        // A disk below `device` in sys/devices, with one partition, `block/<name>` leading to it.
+        let disk = |name: &str, device: &str, dev: &str, part: &str| {
+            let d = sys.join("devices").join(device).join("block").join(name);
+            let write = |rel: &str, v: &str| {
+                let p = d.join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, format!("{v}\n")).unwrap();
+            };
+            write("dev", dev);
+            write("size", "62530624");
+            write("ro", "0");
+            write("device/model", "Ultra Fit");
+            write(&format!("{name}1/partition"), "1");
+            write(&format!("{name}1/dev"), part);
+            std::os::unix::fs::symlink(&d, sys.join("block").join(name)).unwrap();
+        };
+        let usb = "pci0000:00/0000:00:14.0/usb2";
+        disk("sdb", &format!("{usb}/2-1/2-1:1.0/host6/6:0:0:0"), "8:16", "8:17");
+        disk("sdc", &format!("{usb}/2-2/2-2:1.0/host7/7:0:0:0"), "8:32", "8:33");
+        disk("nvme0n1", "pci0000:00/0000:00:1d.0/nvme/nvme0", "259:0", "259:1");
+        let used = crate::disks::HostUse {
+            mounts: vec![
+                (Some((8, 17)), "/media/u/STICK".into()),
+                (Some((259, 1)), "/".into()),
+            ],
+            swaps: vec![],
+        };
+        let disks = crate::disks::read_disks(&sys, &by_id, &used);
+        assert_eq!(disks.len(), 3, "{disks:?}");
+        let device = |port: &str, product: u16| HostDevice {
+            vendor: 0x0781,
+            product,
+            port: port.into(),
+            bus: 2,
+            address: 3,
+            name: "SanDisk Ultra Fit".into(),
+            kinds: vec!["storage"],
+        };
+        let devices = [device("2-1", 0x5583), device("2-2", 0x5584)];
+        let mounted = choice_of(&devices[0], &devices);
+        let free = choice_of(&devices[1], &devices);
+        let sdb = disks.iter().find(|k| k.kernel == "sdb").unwrap();
+        let e = refuse_in_use(&[&mounted], &devices, &sys, &disks).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "USB device SanDisk Ultra Fit (0781:5583) holds {} (/dev/sdb), which is this \
+                 host's: sdb1 mounted at /media/u/STICK. Unmount or eject it on the host first: a \
+                 guest given a disk the host uses would destroy it",
+                sdb.label()
+            )
+        );
+        refuse_in_use(&[&free], &devices, &sys, &disks).unwrap();
+        let absent = UsbDevice {
+            id: "1234:5678".into(),
+            port: None,
+            name: String::new(),
+        };
+        refuse_in_use(&[&absent], &devices, &sys, &disks).unwrap();
+        // The host's NVMe disk, mounted at /, is on neither.
+        for d in &devices {
+            let on: Vec<&str> = (disks_on(d, &sys, &disks).iter())
+                .map(|k| k.kernel.as_str())
+                .collect();
+            assert_eq!(on, [if d.port == "2-1" { "sdb" } else { "sdc" }]);
         }
     }
 

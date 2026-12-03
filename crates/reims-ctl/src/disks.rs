@@ -149,7 +149,7 @@ pub fn host_disks() -> Vec<HostDisk> {
 /// link in `by_id`, with what `used` says the host uses it for. Left out: optical drives
 /// (`sr`), floppies, read-only and empty devices, the kernel's own (zram, device-mapper, md,
 /// RAM disks, which have no `device`), and loop devices without a file.
-fn read_disks(sys: &Path, by_id: &Path, used: &HostUse) -> Vec<HostDisk> {
+pub(crate) fn read_disks(sys: &Path, by_id: &Path, used: &HostUse) -> Vec<HostDisk> {
     let Ok(dir) = std::fs::read_dir(sys.join("block")) else {
         return Vec::new();
     };
