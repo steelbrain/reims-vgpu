@@ -48,24 +48,27 @@ Unset or unparsable values give the defaults below.
   `reims-vgpu: window shown: display N` at its first frame presented, or
   `reims-vgpu: no window:` and why, where it stays empty, drawing no more
   before a frame (no swapchain, swapchains that end again and again, a lost
-  device), or where its opening has not returned 10 s after it began ("the
-  window system has not shown it in 10 s"): SDL's opening waits for the
-  window system to show the window with no bound, and the UI thread with
-  it, so the window's later work and every other display's wait too, and at
-  QEMU's exit the quiesce waits its 5 s for it, then the exit goes on (four
-  X11 opens on um870's KWin session, m3-max-87109 to m3-max-87130). Where
-  the GPU the desktop is drawn on is known (the Wayland compositor's, from
-  its dma-buf feedback, where the GPU does not present to its window), a
-  no-window line ends naming its DRM node, and reims-ctl's start names that
-  GPU's number in `reims-ctl gpus` and the `reims-ctl set NAME --gpu N`
-  that gives it to the VM. reims-ctl's start says a VM's window is open only
-  after the first line, and otherwise why there is none, on every host.
+  device), or where its opening has not returned 10 s after it began ("has
+  not opened yet: it opens once a screen is on; if a screen is on and it
+  does not, this GPU may not show a window on this desktop"): SDL's opening
+  waits for the window system to show the window with no bound, and KWin
+  shows no X window while every screen is off, so the UI thread waits until
+  a screen comes on, the window's later work and every other display's with
+  it, and at QEMU's exit the quiesce waits its 5 s for it, then the exit goes
+  on (four X11 opens on um870's KWin session, its one screen off,
+  m3-max-87109 to m3-max-87130). Where the GPU the desktop is drawn on is
+  known (the Wayland compositor's, from its dma-buf feedback, where the GPU
+  does not present to its window), a no-window line ends naming its DRM
+  node, and reims-ctl's start names that GPU's number in `reims-ctl gpus`
+  and the `reims-ctl set NAME --gpu N` that gives it to the VM; for a window
+  not opened yet it says first that the window opens once a screen is on.
+  reims-ctl's start says a VM's window is open only after the first line,
+  and otherwise why there is none, on every host.
   `test: present::the_host_is_told_once_whether_the_window_shows`,
   `test: told::the_window_s_lines_start_as_the_host_reads_them`,
   `test: told::a_no_window_line_names_the_desktop_s_gpu_where_it_is_known`,
   `test: reims-ctl::runtime::a_no_window_reason_names_the_gpu_the_desktop_is_drawn_on`,
-  `manual` (the not-shown line, on a session whose window manager does not
-  show an X window)
+  `manual` (the not-opened line, on a session whose screens are off)
 - A new window shows its mode a guest pixel per host point, shrunk to fit
   the screen's visible area, on whole pixels, a multiple of 16 wide and even
   high (the steps of the guest's modes, below): on a Retina screen the
@@ -599,15 +602,14 @@ runtime's own device. The switches above apply, and `resolution=` too.
 - The window system: once, before the first window opens, its GPU is asked
   whether it presents to a window of the session's Wayland compositor, and
   where it does not, to one of its X server: a window made for the question
-  (a `wl_surface` with no role, which is never shown; a 1 x 1 X window), of
+  and never shown (a `wl_surface` with no role, an unmapped X window), of
   which a Vulkan surface is made and asked what the window's swapchain asks
   (surface support for its queue family, and the swapchain's format), then
-  destroyed with the window and its connection, whatever the answer. Where
-  the GPU presents to the X window, the window is mapped, and the X server
-  counts only where its window manager shows it within 3 s: SDL's opening
-  of an X window waits for that with no bound, and on um870's KWin session
-  no X client's window was shown, SDL's nor the question's
-  (m3-max-87158).
+  destroyed with the window and its connection, whatever the answer. The X
+  window is not mapped for the question: KWin shows no X window while every
+  screen is off, and a bound on its showing refused the X route on a
+  blanked screen (m3-max-87158, m3-max-87192), where SDL's window opens
+  once a screen comes on.
   Vulkan's per-platform question, which names no window, is not asked: a
   laptop's NVIDIA GPU beside the Intel GPU KWin composites on, in a user's
   reports, answered it yes for Wayland and no for the window's own surface,
@@ -615,8 +617,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   SDL picks the window system as it does on its own (Wayland, or XWayland
   where the compositor has no fifo-v1); where it does not, the windows open
   through X11, XWayland's under a Wayland compositor, where it presents to
-  the X server's window (that laptop). Where neither shows a window it
-  presents to, no
+  the X server's window (that laptop). Where it presents to neither, no
   window opens, the guest runs headless, and QEMU's stderr says so in a
   `reims-vgpu: no window:` line ("this GPU cannot show a window on this
   desktop"): a window it does not present to would stay empty, and on
@@ -626,7 +627,6 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: winsys::the_window_opens_through_a_window_system_its_gpu_presents_to`,
   `test: winsys::a_gpu_presenting_to_x11_alone_opens_its_window_through_x11`,
   `test: reims-vgpu-vulkan::rt_platform::swapchain::a_device_whose_queue_family_a_wayland_surface_refuses_presents_to_x11_windows_alone`,
-  `test: native::linux::winsys::an_x_window_the_window_manager_does_not_show_is_given_up_on_at_the_wait_s_end`,
   `manual` (a window through X11 on an NVIDIA GPU beside the compositor's)
 - The title, the first size (a guest point per host point, shrunk to fit
   the screen less 48 points for the title bar and a panel, on whole pixels)
