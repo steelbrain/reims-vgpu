@@ -1235,7 +1235,10 @@ mod tests {
     }
 
     /// 2048 busy queues, the most a process may make, hold one thread each and the budget's, at
-    /// most: the threads a device makes are bounded whatever its processes do.
+    /// most: the threads a device makes are bounded whatever its processes do. Where the host
+    /// refuses a lane its own thread, the lane runs its jobs where they are taken, on the test's
+    /// thread, and such a job counts itself and passes, since that thread opens the gate only
+    /// after: waiting there, it would hold the test for good.
     #[test]
     fn busy_lanes_hold_one_thread_each_and_the_budget_s() {
         const QUEUES: u64 = 2048;
@@ -1246,12 +1249,15 @@ mod tests {
         let lanes: Vec<Arc<Lane>> = (0..QUEUES)
             .map(|queue| Lane::new(queue, Arc::clone(&budget)))
             .collect();
+        let test = std::thread::current().id();
         for lane in &lanes {
             for _ in 0..3 {
                 let (gate, running) = (Arc::clone(&gate), Arc::clone(&running));
                 lane.run(Box::new(move || {
                     running.fetch_add(1, Ordering::AcqRel);
-                    gate.pass();
+                    if std::thread::current().id() != test {
+                        gate.pass();
+                    }
                 }));
             }
         }
