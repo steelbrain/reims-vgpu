@@ -1031,6 +1031,18 @@
 // limit (VideoToolbox's `DataRateLimits`), not the rate control's peak alone.
 #define RGFX_VIDEO_ENCODE_HARD_LIMIT (1 << 0)
 
+// [`RgfxVideoEncodeSettings::flags`]: the guest sends frames in the order it codes them, each
+// at its own `frame_index`, its place in display order, which may come before the place of a
+// frame sent ahead of it: one frame ahead at most, as a B picture's encoder sends its reference
+// before it. The host codes each frame as it comes, at its place: a reference where the place
+// is past every place since the last keyframe, and a picture no other predicts from where it
+// is not; and its SPS says that one frame may come out of display order. Without it, each
+// frame's place is past the last one's. Taken from a host whose
+// [`RgfxVideoEncodeCaps::flags`](crate::wire::RgfxVideoEncodeCaps) has
+// [`RGFX_VIDEO_ENCODE_CAP_REORDERED`](crate::wire::RGFX_VIDEO_ENCODE_CAP_REORDERED) for the
+// codec.
+#define RGFX_VIDEO_ENCODE_REORDERED (1 << 1)
+
 // [`RgfxVideoEncodeSettings::entropy`]: H.264's CAVLC.
 #define RGFX_VIDEO_ENTROPY_CAVLC 1
 
@@ -3679,6 +3691,10 @@
 // ([`RGFX_VIDEO_ENCODE_IN_PLACE`](crate::ops::video::RGFX_VIDEO_ENCODE_IN_PLACE)), a session of
 // no B pictures.
 #define RGFX_VIDEO_ENCODE_CAP_IN_PLACE (1 << 0)
+
+// [`RgfxVideoEncodeCaps::flags`]: the host takes frames in the order the guest codes them
+// ([`RGFX_VIDEO_ENCODE_REORDERED`](crate::ops::video::RGFX_VIDEO_ENCODE_REORDERED)).
+#define RGFX_VIDEO_ENCODE_CAP_REORDERED (1 << 1)
 
 // A pipeline reflection reply's status: the pipeline was created.
 #define RGFX_PIPELINE_OK 0
@@ -8973,8 +8989,8 @@ typedef struct {
   // The most consecutive B pictures an encode takes
   // ([`RgfxVideoEncodeSettings::b_frames`](crate::ops::video::RgfxVideoEncodeSettings)).
   uint32_t max_b_frames;
-  // `RGFX_VIDEO_ENCODE_CAP_*`: [`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`]. Zero from a host older
-  // than these.
+  // `RGFX_VIDEO_ENCODE_CAP_*`: [`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`],
+  // [`RGFX_VIDEO_ENCODE_CAP_REORDERED`]. Zero from a host older than these.
   uint32_t flags;
   // Zero.
   uint32_t reserved_0c;
@@ -9042,9 +9058,10 @@ typedef struct {
 } RgfxVideoEncodeResult;
 
 // An encode session's settings, after an [`RgfxVideoOpEncode`] whose `settings_size` says so.
-// A change of the size, format, profile, level, entropy, B-frames, keyframe interval or colour
-// starts a new sequence: the next access unit is a keyframe with its parameter sets. The
-// bitrates, QPs, quality and frame rate apply from the next frame, with no keyframe.
+// A change of the size, format, profile, level, entropy, B-frames, keyframe interval, colour or
+// [`RGFX_VIDEO_ENCODE_REORDERED`] starts a new sequence: the next access unit is a keyframe with
+// its parameter sets. The bitrates, QPs, quality and frame rate apply from the next frame, with
+// no keyframe.
 typedef struct {
   // The coded picture's width, the sources' size: even.
   uint32_t width;
@@ -9091,7 +9108,8 @@ typedef struct {
   // The speed and quality trade, 0 the fastest to 100 the best, which the host maps onto its
   // API's presets.
   uint32_t quality;
-  // `RGFX_VIDEO_ENCODE_*` settings bits: [`RGFX_VIDEO_ENCODE_HARD_LIMIT`].
+  // `RGFX_VIDEO_ENCODE_*` settings bits: [`RGFX_VIDEO_ENCODE_HARD_LIMIT`],
+  // [`RGFX_VIDEO_ENCODE_REORDERED`].
   uint32_t flags;
   // The VUI's `colour_primaries` (ITU-T H.273), in the SPS the host packs.
   uint8_t color_primaries;
