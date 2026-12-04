@@ -28,13 +28,15 @@
 //!
 //! **An opening that does not return.** SDL's opening of the window on the UI thread waits for
 //! the window system to show it, with no bound of its own: on X11, `X11_ShowWindow` waits for the
-//! window manager's `MapNotify` (SDL 3.4.18's `SDL_x11window.c`). Under KWin on Wayland with its
-//! session locked, XWayland's window was never mapped and the opening never returned (**measured**
-//! 2026-12-04 on `homelab-um870-1`, on an RTX 2080 and on the Radeon 780M KWin composites on,
-//! potluck m3-max-87109 and m3-max-87121), so the UI thread waited to the process's end and the
-//! start said nothing. The render thread, which starts before the opening is posted, waits for SDL's
-//! window up to `told::OPEN_WAIT` first; where it has not come, it logs so and tells the host
-//! (`crate::told`), then waits on as before.
+//! window manager's `MapNotify` (SDL 3.4.18's `SDL_x11window.c`). KWin on Wayland maps no X window
+//! while every screen is off (docs/lessons.md): with `homelab-um870-1`'s one screen off, its
+//! session locked and unlocked, XWayland's window was never mapped and the opening never returned
+//! (**measured** 2026-12-04, on an RTX 2080 and on the Radeon 780M KWin composites on, potluck
+//! m3-max-87109, m3-max-87121 and m3-max-87130), so the UI thread waited to the process's end and
+//! the start said nothing. The render thread, which starts before the opening is posted, waits for
+//! SDL's window up to `told::OPEN_WAIT` first; where it has not come, it logs so and tells the host
+//! (`crate::told`), with both readings, a screen off or a GPU the window system does not show, then
+//! waits on as before.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -305,8 +307,8 @@ fn run(window: &Window) {
         // than a start that says nothing (the module doc, "An opening that does not return").
         log::warn!(
             target: "reims_vgpu_window",
-            "window {:?} has not opened in {} s: the window system has not shown it, and SDL's \
-             opening still waits for it",
+            "window {:?} has not opened in {} s: the window system has not shown it (on X11 under \
+             KWin, not while every screen is off), and SDL's opening still waits for it",
             window.title(),
             told::OPEN_WAIT.as_secs()
         );

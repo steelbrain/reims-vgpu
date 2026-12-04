@@ -282,11 +282,13 @@ Each display's window writes one line on stderr, in one write, once it is known 
   mapped only once a frame is presented to it, so a window without this line never appeared;
 - `reims-vgpu: no window: display <n>'s window stays empty: <why>` where it draws no more before
   a frame: its swapchain was not made, or ended again and again, or the GPU's device was lost;
-- `reims-vgpu: no window: display <n>'s window has not opened: the window system has not shown it
-  in 10 s` where SDL's opening of the window has not returned 10 s after it began: SDL waits for
-  the window system to show the window with no bound of its own, and the library's UI thread with
-  it, so the window's later work, and every other display's, waits too. At the process's exit the
-  quiesce waits its 5 s for that opening, then the exit goes on.
+- `reims-vgpu: no window: display <n>'s window has not opened yet: it opens once a screen is on;
+  if a screen is on and it does not, this GPU may not show a window on this desktop` where SDL's
+  opening of the window has not returned 10 s after it began: SDL waits for the window system to
+  show the window with no bound of its own (KWin shows no X window while every screen is off), and
+  the library's UI thread with it, so the window's later work, and every other display's, waits
+  too, until it opens. At the process's exit the quiesce waits its 5 s for that opening, then the
+  exit goes on.
 
 And on Linux, where the GPU presents to none of the session's window systems (the Wayland
 compositor, and the X server where it does not present to the compositor; each asked once, before

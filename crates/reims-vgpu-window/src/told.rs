@@ -6,7 +6,8 @@
 //! - [`NONE`], once a window, where it draws no more and presented no frame: its swapchain was
 //!   not made, or ended again and again, or its GPU's device was lost: the window stays empty;
 //!   or where its opening has not returned within [`OPEN_WAIT`] (`crate::native`'s opening
-//!   watch): the window system has not shown it;
+//!   watch): the window system has not shown it yet, which it does once a screen is on, or, with
+//!   a screen on, may not do for this GPU's window ([`NOT_OPENED`]);
 //! - [`NONE`], once a process, where no window opens at all because the GPU presents to no
 //!   window system of the host's session (`crate::winsys`).
 //!
@@ -29,6 +30,20 @@ pub(crate) const NONE: &str = "reims-vgpu: no window: ";
 /// How a no-window line names the GPU the desktop is drawn on, before its DRM node's
 /// `<major>:<minor>`: `...; the desktop is drawn on DRM node 226:128`.
 pub(crate) const DESKTOP: &str = "; the desktop is drawn on DRM node ";
+
+/// What a window's line says where its opening has not returned within [`OPEN_WAIT`], after the
+/// display: both readings, since the library does not ask whether a screen is on. KWin shows no X
+/// window while every screen is off, and SDL's opening returns once one comes on
+/// (docs/lessons.md), so a blanked screen is told so as well as a GPU the window system does not
+/// show.
+#[cfg_attr(
+    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
+    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
+)]
+pub(crate) const NOT_OPENED: &str = concat!(
+    "'s window has not opened yet: it opens once a screen is on; ",
+    "if a screen is on and it does not, this GPU may not show a window on this desktop"
+);
 
 /// How long a window's opening may take before the host is told the window has not opened: SDL's
 /// opening waits, with no bound of its own, for the window system to show the window (on X11, for
@@ -97,14 +112,12 @@ fn empty_line(display: u64, why: &str, desktop: Option<(u32, u32)>) -> String {
 }
 
 /// [`not_opened`]'s line, naming `desktop` where it is known.
+#[cfg_attr(
+    all(not(any(target_os = "linux", target_os = "windows")), not(test)),
+    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
+)]
 fn not_opened_line(display: u64, desktop: Option<(u32, u32)>) -> String {
-    none_line(
-        &format!(
-            "display {display}'s window has not opened: the window system has not shown it in {} s",
-            OPEN_WAIT.as_secs()
-        ),
-        desktop,
-    )
+    none_line(&format!("display {display}{NOT_OPENED}"), desktop)
 }
 
 /// [`none`]'s line, naming `desktop` where it is known.
@@ -155,13 +168,15 @@ mod tests {
         );
         assert_eq!(
             not_opened_line(0, intel),
-            "reims-vgpu: no window: display 0's window has not opened: the window system has not \
-             shown it in 10 s; the desktop is drawn on DRM node 226:128\n"
+            "reims-vgpu: no window: display 0's window has not opened yet: it opens once a screen \
+             is on; if a screen is on and it does not, this GPU may not show a window on this \
+             desktop; the desktop is drawn on DRM node 226:128\n"
         );
         assert_eq!(
             not_opened_line(2, None),
-            "reims-vgpu: no window: display 2's window has not opened: the window system has not \
-             shown it in 10 s\n"
+            "reims-vgpu: no window: display 2's window has not opened yet: it opens once a screen \
+             is on; if a screen is on and it does not, this GPU may not show a window on this \
+             desktop\n"
         );
     }
 }
