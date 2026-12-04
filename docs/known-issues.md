@@ -259,7 +259,10 @@ screen. In our tests on a 120 Hz screen, a fresh guest disk started at 60 Hz in 
 and the next start of one of those disks ran at 120 Hz; that second part rests on one pair of
 boots. Switching the guest's display to 120 Hz takes effect at once. To have it start at your
 screen's rate, set the VM's refresh rate to it (`reims-ctl set NAME --refresh-rate 120`), and
-the guest is offered that one rate alone.
+the guest is offered that one rate alone. macOS may then start at a smaller size. In our tests on
+a 3840x2400 screen at 120 Hz, a fresh guest disk started at 1680x1050, scaled up to fill the
+window, in all three boots, and macOS didn't list the full 3840x2400 size at 120 Hz. You can
+pick another size, such as 1920x1200, in Displays settings.
 
 A rate that doesn't divide your screen's rate evenly also judders a little: at 50 Hz on a 120 Hz
 screen, each frame stays up for two or three of the screen's refreshes in turn. Rates that divide
