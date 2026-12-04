@@ -239,7 +239,8 @@ impl RtRenderEncoder {
     /// Notes `texture` bound to slot `slot` of stage `stage` (0 vertex, 1 fragment) for the boot
     /// diagnostics, and as a tiled texture's use (`super::tiled`).
     fn bound(&self, seen: &mut Seen, stage: usize, slot: u32, texture: Option<&RtObj<RtTexture>>) {
-        seen.bound.set(stage, slot, texture);
+        let made = texture.map(|t| t.made());
+        seen.bound.set(stage, slot, made, &self.targets);
         if let Some(t) = texture {
             self.kept.used(t, Use::Sampled);
         }

@@ -1345,23 +1345,33 @@ pub struct Target {
     pub made: Arc<Made>,
 }
 
-/// The textures a render encoder bound, by stage (vertex, fragment) and slot.
+/// The textures a render encoder bound whose image a target of its pass renders, by stage (vertex,
+/// fragment) and slot: the only bound textures [`attachment_read`] reads, a slot of any other
+/// holding none. A bind of a texture of another image takes no hold of it.
 #[derive(Default)]
 pub struct Bound([Vec<Option<Arc<Made>>>; 2]);
 
 impl Bound {
-    /// Slot `slot` of stage `stage` (0 vertex, 1 fragment) holds `texture`.
-    pub fn set(&mut self, stage: usize, slot: u32, texture: Option<&RtObj<RtTexture>>) {
+    /// Slot `slot` of stage `stage` (0 vertex, 1 fragment) holds the texture `made` is, in a pass
+    /// of `targets`.
+    pub fn set(&mut self, stage: usize, slot: u32, made: Option<&Arc<Made>>, targets: &[Target]) {
+        let meets = made.filter(|made| targets.iter().any(|t| t.made.image == made.image));
         let (Some(slots), Ok(slot)) = (self.0.get_mut(stage), usize::try_from(slot)) else {
             return;
         };
-        if slot >= 256 {
-            return;
+        match meets {
+            Some(made) if slot < 256 => {
+                if slots.len() <= slot {
+                    slots.resize(slot + 1, None);
+                }
+                slots[slot] = Some(Arc::clone(made));
+            }
+            _ => {
+                if let Some(held) = slots.get_mut(slot) {
+                    *held = None;
+                }
+            }
         }
-        if slots.len() <= slot {
-            slots.resize(slot + 1, None);
-        }
-        slots[slot] = texture.map(|t| Arc::clone(t.made()));
     }
 }
 
@@ -3370,6 +3380,51 @@ mod tests {
         let fetches = FETCHES.lock();
         let counted = (fetches.iter()).find(|(k, _)| k.class == class);
         assert_eq!(counted.map(|(_, &n)| n), Some(2), "{:?}", fetches.keys());
+    }
+
+    /// A render encoder's bound textures keep those whose image a target of its pass renders (the
+    /// target's own texture, a view of its image), the only ones an attachment read through a
+    /// texture reads, and take no hold of another: its bind, or nil's, empties the slot.
+    #[test]
+    fn bound_textures_keep_those_a_target_renders() {
+        let shape = Shape {
+            format: 80,
+            width: 4,
+            height: 4,
+            storage: 2,
+            usage: 0x5,
+        };
+        let rendered = Made::new(Call::Plain, &shape);
+        let view = Made::view(&rendered, 80, (0, 0));
+        let apart = Made::new(Call::Plain, &shape);
+        let targets = [Target {
+            point: Point::Color(0),
+            level: 0,
+            slice: 0,
+            texture_type: 2,
+            format: rt::PixelFormat::BGRA8Unorm,
+            samples: 1,
+            index: 0,
+            name: super::super::fault::Name::default(),
+            made: Arc::clone(&rendered),
+        }];
+        let held = |bound: &Bound, stage: usize, slot: usize| {
+            (bound.0[stage].get(slot)).and_then(|m| m.as_ref().map(|m| m.id))
+        };
+        let mut bound = Bound::default();
+        bound.set(1, 3, Some(&view), &targets);
+        assert_eq!(held(&bound, 1, 3), Some(view.id));
+        bound.set(1, 3, Some(&apart), &targets);
+        assert_eq!(held(&bound, 1, 3), None);
+        assert_eq!(Arc::strong_count(&apart), 1);
+        bound.set(0, 2, Some(&apart), &targets);
+        assert!(bound.0[0].is_empty());
+        bound.set(0, 2, Some(&rendered), &targets);
+        assert_eq!(held(&bound, 0, 2), Some(rendered.id));
+        bound.set(0, 2, None, &targets);
+        assert_eq!(held(&bound, 0, 2), None);
+        bound.set(1, 300, Some(&rendered), &targets);
+        assert_eq!(bound.0[1].len(), 4);
     }
 
     /// Each sampler state made is counted, and one that clamps to its border colour in some
