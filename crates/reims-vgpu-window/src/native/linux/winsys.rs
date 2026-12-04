@@ -4,32 +4,23 @@
 //! its X server ([`answers`]), once, as SDL's video starts. Each question is asked of a window
 //! made for it, over a connection of this module's own, and both are destroyed after it, whatever
 //! the answer: on Wayland a `wl_surface` given no role, which the compositor never shows, and on
-//! X11 a 1 x 1 window on the default screen's root, of its default visual, the one SDL's window
-//! takes. The sink makes a Vulkan surface of the window and asks what its swapchain asks of a
-//! window's surface ([`FrameSink::presents_to`]). Where the GPU presents to the X server's
-//! window, the window is then mapped, and an X server that does not show it within [`SHOW_WAIT`]
-//! is no route ([`Shown`]): SDL's opening of a window on X11 (`X11_ShowWindow`) waits for the
-//! window manager to show it, with no bound. Measured on homelab-um870's KWin session: its window
-//! manager showed no X client's window, neither SDL's (potluck jobs m3-max-87109, m3-max-87121,
-//! m3-max-87122 and m3-max-87130, the session locked and unlocked), whose opening never returned,
-//! nor a 1 x 1 one made as this module makes it, while an override-redirect one, which no window
-//! manager handles, was shown in 10 ms (m3-max-87158). Where it does not present to the Wayland
+//! X11 an unmapped window on the default screen's root, of its default visual, the one SDL's
+//! window takes. The sink makes a Vulkan surface of the window and asks what its swapchain asks of
+//! a window's surface ([`FrameSink::presents_to`]). Where it does not present to the Wayland
 //! window, the GPU the compositor composites on is read from that window's dma-buf feedback
 //! (`feedback.rs`) for the host's no-window lines (`crate::told`), which name it as the GPU the
-//! desktop is drawn on. libwayland-client and libX11 are the
-//! libraries SDL opens, opened here by their names and their calls and interface tables looked up
-//! by name, so nothing is linked; a library or a call missing, a connection refused, or a
-//! compositor that lists no `wl_compositor` is a window system the session does not have.
+//! desktop is drawn on. libwayland-client and libX11 are the libraries SDL opens, opened here by
+//! their names and their calls and interface tables looked up by name, so nothing is linked; a
+//! library or a call missing, a connection refused, or a compositor that lists no `wl_compositor`
+//! is a window system the session does not have.
 //!
 //! Where the session hands its Wayland connection over in `WAYLAND_SOCKET`, which a client can
 //! take once, nothing is asked and SDL picks: a connection of this module's would take it from
 //! SDL.
 
-use std::ffi::{CStr, c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use std::ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_void};
 use std::sync::OnceLock;
-use std::time::Duration;
 
-use reims_vgpu_vulkan::core::platform::os::MonoTime;
 use reims_vgpu_vulkan::swapchain::WindowSystem;
 
 use super::feedback::{Argument, RegistryListener, global_remove, main_device_of_surface};
@@ -122,7 +113,6 @@ fn answers(sink: &dyn FrameSink) -> Option<Asked> {
     });
     let x11 = if asks_x11(wayland.as_ref().map(Result::is_ok)) {
         with_xlib(|display, window| ask(WindowSystem::Xlib { display, window }))
-            .map(|(answer, shown)| answer.and_then(|()| shown.ask()))
     } else {
         None
     };
@@ -229,15 +219,8 @@ type CreateSimpleWindow = unsafe extern "C" fn(
     c_ulong,
     c_ulong,
 ) -> c_ulong;
-/// `XDestroyWindow` and `XMapWindow`.
-type OfWindow = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_int;
-/// `XSelectInput`.
-type SelectInput = unsafe extern "C" fn(*mut c_void, c_ulong, c_long) -> c_int;
-/// `XCheckTypedWindowEvent`, the event an `XEvent`.
-type CheckTypedWindowEvent =
-    unsafe extern "C" fn(*mut c_void, c_ulong, c_int, *mut c_void) -> c_int;
-/// `XConnectionNumber`.
-type ConnectionNumber = unsafe extern "C" fn(*mut c_void) -> c_int;
+/// `XDestroyWindow`.
+type DestroyWindow = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_int;
 /// `XCloseDisplay`.
 type CloseDisplay = unsafe extern "C" fn(*mut c_void) -> c_int;
 
@@ -248,11 +231,7 @@ struct Xlib {
     default_screen: DefaultScreen,
     root_window: RootWindow,
     create_simple_window: CreateSimpleWindow,
-    destroy_window: OfWindow,
-    map_window: OfWindow,
-    select_input: SelectInput,
-    check_typed_window_event: CheckTypedWindowEvent,
-    connection_number: ConnectionNumber,
+    destroy_window: DestroyWindow,
     close_display: CloseDisplay,
 }
 
@@ -294,10 +273,6 @@ fn xlib_calls() -> Option<Xlib> {
                 root_window: lib.call(c"XRootWindow")?,
                 create_simple_window: lib.call(c"XCreateSimpleWindow")?,
                 destroy_window: lib.call(c"XDestroyWindow")?,
-                map_window: lib.call(c"XMapWindow")?,
-                select_input: lib.call(c"XSelectInput")?,
-                check_typed_window_event: lib.call(c"XCheckTypedWindowEvent")?,
-                connection_number: lib.call(c"XConnectionNumber")?,
                 close_display: lib.call(c"XCloseDisplay")?,
             })
         }
@@ -478,13 +453,9 @@ unsafe fn with_compositor<T>(
 }
 
 /// `ask` with a connection to the session's X server (`DISPLAY`'s) and an unmapped window of it,
-/// on its default screen's root, of the root's visual, its default one, each made for it, with
-/// them as a [`Shown`], which asks whether the X server shows the window once mapped and destroys
-/// both as it drops, whatever was asked; `None` where there is no server to connect to, or no
-/// window is made.
-fn with_xlib(
-    ask: impl FnOnce(*mut c_void, c_ulong) -> Result<(), String>,
-) -> Option<(Result<(), String>, Shown)> {
+/// on its default screen's root, of the root's visual, its default one: each made for it and
+/// destroyed after, whatever it answers; `None` where there is no server to connect to.
+fn with_xlib<T>(ask: impl FnOnce(*mut c_void, c_ulong) -> T) -> Option<T> {
     let calls = xlib_calls()?;
     // SAFETY: libX11's call; NULL connects to the session's server.
     let display = unsafe { (calls.open_display)(std::ptr::null()) };
@@ -492,167 +463,20 @@ fn with_xlib(
         return None;
     }
     // SAFETY: the live connection made above, and the screen and root window it names; the
-    // window is 1 x 1 pixels, with no border.
+    // window is 1 x 1 pixels, with no border, never mapped.
     let window = unsafe {
         let screen = (calls.default_screen)(display);
         let root = (calls.root_window)(display, screen);
         (calls.create_simple_window)(display, root, 0, 0, 1, 1, 0, 0, 0)
     };
-    let shown = Shown {
-        calls,
-        display,
-        window,
-    };
-    // Where no window is made, `shown` drops here, closing the connection.
-    (window != 0).then(|| (ask(display, window), shown))
-}
-
-/// How long the X server is given to show a window of the question's ([`shown`]).
-const SHOW_WAIT: Duration = Duration::from_secs(3);
-
-/// `MapNotify`'s event type.
-const MAP_NOTIFY: c_int = 19;
-/// `StructureNotifyMask`.
-const STRUCTURE_NOTIFY_MASK: c_long = 1 << 17;
-
-/// The connection and window of the X server's question, destroyed and closed as it drops,
-/// whether or not it was asked whether the X server shows the window.
-struct Shown {
-    calls: Xlib,
-    display: *mut c_void,
-    /// The window; 0 where none was made.
-    window: c_ulong,
-}
-
-impl Shown {
-    /// Maps the window and waits for the X server to say it is shown ([`shown`]).
-    fn ask(self) -> Result<(), String> {
-        let (calls, display, window) = (self.calls, self.display, self.window);
-        // SAFETY: the live connection and window, the Vulkan surface the question made of it
-        // destroyed.
-        let fd = unsafe {
-            (calls.select_input)(display, window, STRUCTURE_NOTIFY_MASK);
-            (calls.map_window)(display, window);
-            (calls.connection_number)(display)
-        };
-        // An `XEvent`: a union of 24 longs.
-        let mut event = [0 as c_long; 24];
-        let now = super::super::sdl_thread::now;
-        let is_shown = shown(
-            now().saturating_add(SHOW_WAIT),
-            now,
-            // SAFETY: the live connection and window; `event` is an `XEvent`'s size. It flushes
-            // the requests and reads what the server sent without blocking.
-            || unsafe {
-                (calls.check_typed_window_event)(
-                    display,
-                    window,
-                    MAP_NOTIFY,
-                    event.as_mut_ptr().cast(),
-                ) != 0
-            },
-            |left| {
-                let mut fd = libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                let ms = c_int::try_from(left.as_millis())
-                    .unwrap_or(c_int::MAX)
-                    .max(1);
-                // SAFETY: one pollfd, of the connection's socket.
-                unsafe { libc::poll(&mut fd, 1, ms) };
-            },
-        );
-        if is_shown {
-            Ok(())
-        } else {
-            Err(format!(
-                "its window manager has not shown a window in {} s",
-                SHOW_WAIT.as_secs()
-            ))
-        }
-    }
-}
-
-impl Drop for Shown {
-    fn drop(&mut self) {
-        // SAFETY: the window made of the connection, nothing made of it left: the question
-        // destroyed the Vulkan surface it made of it; then the connection, used by no one else.
-        unsafe {
-            if self.window != 0 {
-                (self.calls.destroy_window)(self.display, self.window);
-            }
-            (self.calls.close_display)(self.display);
-        }
-    }
-}
-
-/// Whether `is_shown` says yes before `until` on the clock `now`, asked again each time `wait`,
-/// given the time left, returns: as soon as it says yes, and no later than `until`.
-fn shown(
-    until: MonoTime,
-    mut now: impl FnMut() -> MonoTime,
-    mut is_shown: impl FnMut() -> bool,
-    mut wait: impl FnMut(Duration),
-) -> bool {
-    loop {
-        if is_shown() {
-            return true;
-        }
-        let left = until.saturating_duration_since(now());
-        if left.is_zero() {
-            return false;
-        }
-        wait(left);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    use super::*;
-
-    /// The X server's question waits for the window manager to show the window no longer than
-    /// [`SHOW_WAIT`], where it never does, and returns at the first yes where it does: SDL's
-    /// own opening, which has no bound, starts only after a window of the X server's was shown.
-    #[test]
-    fn an_x_window_the_window_manager_does_not_show_is_given_up_on_at_the_wait_s_end() {
-        let clock = Cell::new(MonoTime::from_nanos(1_000));
-        let until = clock.get().saturating_add(SHOW_WAIT);
-        let waits = Cell::new(0u32);
-        let wait = |left: Duration| {
-            waits.set(waits.get() + 1);
-            clock.set(
-                clock
-                    .get()
-                    .saturating_add(left.min(Duration::from_millis(250))),
-            );
-        };
-
-        assert!(!shown(until, || clock.get(), || false, wait));
-        assert_eq!(
-            clock.get(),
-            until,
-            "given up on at the wait's end, no sooner"
-        );
-        assert_eq!(waits.get(), 12);
-
-        let start = MonoTime::from_nanos(1_000);
-        clock.set(start);
-        waits.set(0);
-        let asked = Cell::new(0u32);
-        let is_shown = || {
-            asked.set(asked.get() + 1);
-            asked.get() == 3
-        };
-        assert!(shown(
-            start.saturating_add(SHOW_WAIT),
-            || clock.get(),
-            is_shown,
-            wait
-        ));
-        assert_eq!(waits.get(), 2, "the first yes ends the wait");
-    }
+    let answer = (window != 0).then(|| {
+        let answer = ask(display, window);
+        // SAFETY: the window made above, nothing made of it left: the question destroyed the
+        // Vulkan surface it made of it.
+        unsafe { (calls.destroy_window)(display, window) };
+        answer
+    });
+    // SAFETY: the connection made above, used by no one else.
+    unsafe { (calls.close_display)(display) };
+    answer
 }

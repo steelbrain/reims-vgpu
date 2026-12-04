@@ -288,12 +288,10 @@ Each display's window writes one line on stderr, in one write, once it is known 
   it, so the window's later work, and every other display's, waits too. At the process's exit the
   quiesce waits its 5 s for that opening, then the exit goes on.
 
-And on Linux, where the GPU presents to no window the session's window systems show (the
-Wayland compositor, and the X server where it does not present to the compositor; each asked
-once, before the first window opens, as the swapchain asks of a window's surface, of a window made
-for the question: on Wayland a surface never shown, on X11 a 1 x 1 window, which is then mapped
-and counts only where the window manager shows it within 3 s, since SDL's opening of an X window
-waits for that with no bound), no window opens, and the process writes
+And on Linux, where the GPU presents to none of the session's window systems (the Wayland
+compositor, and the X server where it does not present to the compositor; each asked once, before
+the first window opens, of a window made for the question and never shown, as the swapchain asks
+of a window's surface), no window opens, and the process writes
 `reims-vgpu: no window: this GPU cannot show a window on this desktop: ...` once
 (`reims-vgpu-window`'s `winsys`). Where the GPU does not present to the compositor's window,
 each no-window line ends with `; the desktop is drawn on DRM node <major>:<minor>`, the GPU the

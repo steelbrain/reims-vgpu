@@ -234,12 +234,9 @@ fn set_hints() {
     }
 }
 
-/// What the host is told where the GPU presents to no window the session's window systems show:
-/// it presents to no window of the Wayland compositor's, nor to one of the X server's, or the X
-/// server does not show it (`super::super::window_system`).
-const PRESENTS_TO_NEITHER: &str = "this GPU cannot show a window on this desktop: neither its \
-                                   Wayland compositor nor its X server shows a window it presents \
-                                   to";
+/// What the host is told where the GPU presents to none of the session's window systems.
+const PRESENTS_TO_NEITHER: &str = "this GPU cannot show a window on this desktop: it presents to \
+                                   neither its Wayland compositor nor its X server";
 
 /// Starts SDL's video, through the window system `sink`'s GPU presents to (the module doc):
 /// whether it started.
