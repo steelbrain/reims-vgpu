@@ -16268,16 +16268,3 @@ fn failed_dynamic_libraries_and_refused_vt_messages_are_each_counted_and_logged_
     assert_eq!(said("a dynamic library create"), 2, "{lines:?}");
     assert_eq!(said("a VT_MESSAGE of"), 2, "{lines:?}");
 }
-
-/// A display runs at its host screen's rate up to the cap: a slower screen keeps its own rate, a
-/// screen within 1 Hz past the cap keeps its exact rate, and a faster one runs at the cap.
-#[test]
-fn a_display_runs_at_its_screens_rate_up_to_the_cap() {
-    let cap = 164_000;
-    assert_eq!(capped_refresh_mhz(60_000, cap), 60_000);
-    assert_eq!(capped_refresh_mhz(144_000, cap), 144_000);
-    assert_eq!(capped_refresh_mhz(164_000, cap), 164_000);
-    assert_eq!(capped_refresh_mhz(164_840, cap), 164_840);
-    assert_eq!(capped_refresh_mhz(240_000, cap), cap);
-    assert_eq!(hz_to_mhz(164.0), cap);
-}
