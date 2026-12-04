@@ -55,7 +55,7 @@
 //! reaches the window as `FocusOut` in `NotifyGrab` mode, which SDL 3.4.18 passes over as a global
 //! hot key's (read from its code, `X11_DispatchEvent`): SDL keeps the window focused and never
 //! sends the ups of the keys the grab took. `super::ui` hooks SDL's X11 events for it, and the
-//! window's input lifts every key and button held ([`Input::keyboard_taken`]). KWin's Overview
+//! window's input lifts every key and button held (`Input::keyboard_taken`). KWin's Overview
 //! under XWayland sends no such event: after the release chord, Super+W left the guest's ⌘ down
 //! without the hook (potluck job m3-max-85443) and with it, until the Overview closed 3.8 s later
 //! (m3-max-85904). On Wayland the compositor's keyboard leave, and on Windows `WM_KILLFOCUS`, are

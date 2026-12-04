@@ -26,7 +26,7 @@
 //! 11 the window minimized and the window before it was active, in 6 of 6 (m3-max-85459 and
 //! 85554), where a titled window kept the keyboard in 6 of 6.
 //!
-//! **X11's events** go through a hook of SDL's on Linux ([`x11_event`]): another client's grab of
+//! **X11's events** go through a hook of SDL's on Linux (`x11_event`): another client's grab of
 //! the keyboard, which SDL passes over, lifts what the focused window's input holds once the batch
 //! of events it came in has been handed over (`super::sdl`'s module doc).
 //!
