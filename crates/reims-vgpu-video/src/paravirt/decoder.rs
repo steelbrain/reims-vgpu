@@ -894,6 +894,17 @@ impl Worker {
             .sample_buffer(names::SAMPLE_BUFFER)?
             .ok_or(WireError::Malformed("no sample buffer"))?;
         let sample = SampleBuffer::parse(&serialization)?;
+        if let Some(timing) = sample.timings.first() {
+            let at = timing.presentation;
+            (self.shared).trace(
+                "vtdfrm",
+                &[
+                    frame.cast_unsigned(),
+                    at.value.cast_unsigned(),
+                    u64::from(at.timescale.cast_unsigned()),
+                ],
+            );
+        }
         let flags = message.u32(names::DECODE_FLAGS)?.unwrap_or(0);
         let info = if flags & DECODE_ASYNCHRONOUSLY != 0 {
             INFO_ASYNCHRONOUS
@@ -1333,11 +1344,12 @@ impl Worker {
     fn emit(&mut self, frame: i64, outcome: Outcome, info: u32) {
         video_delay::at(Point::Answer).wait();
         self.counts.note(outcome);
-        let (status, buffer) = match outcome {
-            Outcome::Landed(_, uuid) => (status::NO_ERROR, Some(uuid)),
-            Outcome::Dropped => (status::NO_ERROR, None),
-            Outcome::Failed(_, status) => (status, None),
+        let (status, buffer, traced) = match outcome {
+            Outcome::Landed(_, uuid) => (status::NO_ERROR, Some(uuid), 1),
+            Outcome::Dropped => (status::NO_ERROR, None, 2),
+            Outcome::Failed(_, status) => (status, None, 3),
         };
+        (self.shared).trace("vtdemt", &[frame.cast_unsigned(), traced]);
         let sent = self.request(names::EMIT_DECODED_FRAME, EMIT_REPLY_WAIT, |message| {
             message.s64(names::FRAME, frame);
             message.s32(names::ERROR, status);

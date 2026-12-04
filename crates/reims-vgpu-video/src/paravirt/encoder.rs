@@ -666,6 +666,14 @@ impl Worker {
             .time(names::PRESENTATION_TIME)?
             .unwrap_or(MediaTime::INVALID);
         let duration = message.time(names::DURATION)?.unwrap_or(MediaTime::INVALID);
+        (self.shared).trace(
+            "vtefrm",
+            &[
+                frame.cast_unsigned(),
+                pts.value.cast_unsigned(),
+                u64::from(pts.timescale.cast_unsigned()),
+            ],
+        );
         let frame_properties = property_list(message, names::FRAME_PROPERTIES)?;
         let uuid = message.uuid(names::PIXEL_BUFFER_UUID)?;
         message.property_list_bytes(names::PIXEL_BUFFER_ATTACHMENTS)?;

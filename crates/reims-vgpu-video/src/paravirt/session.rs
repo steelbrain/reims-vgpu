@@ -57,6 +57,14 @@ pub trait Link: Send + Sync {
     /// (docs/conventions.md, "Each degradation is logged once per boot, then counted"). Nothing
     /// by default.
     fn count(&self, _code: &'static str) {}
+
+    /// Writes one event of the host's profiling trace, `kind` and its `values`, timed as it is
+    /// called: a diagnostic, which changes nothing the session does. The sessions' events: a
+    /// decoder's `vtdfrm frame value timescale`, a `dfrm` taken, its first sample's presentation
+    /// time; `vtdemt frame outcome`, its `Demt` about to be sent, 1 landed, 2 dropped, 3 failed;
+    /// an encoder's `vtefrm frame value timescale`, an `efrm` taken, its presentation time.
+    /// Nothing by default.
+    fn trace(&self, _kind: &'static str, _values: &[u64]) {}
 }
 
 /// The `rels` box that tells the guest the host holds these surfaces no longer: a big-endian size
@@ -160,6 +168,15 @@ impl Shared {
         let link = self.link.lock().clone();
         if let Some(link) = link {
             link.count(code);
+        }
+    }
+
+    /// Writes one event of the host's trace on the last link, where there is one
+    /// ([`Link::trace`]).
+    pub(crate) fn trace(&self, kind: &'static str, values: &[u64]) {
+        let link = self.link.lock().clone();
+        if let Some(link) = link {
+            link.trace(kind, values);
         }
     }
 
