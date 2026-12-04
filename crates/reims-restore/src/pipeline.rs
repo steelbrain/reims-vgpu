@@ -505,10 +505,7 @@ impl Files {
 
     /// [`Files::keep_disk_for_eacs`], making the clone with `clone`, whose refusal, for any
     /// reason, falls back to the sparse copy.
-    fn keep_disk_for_eacs_with(
-        &self,
-        clone: &dyn Fn(&Path, &Path) -> bool,
-    ) -> Result<Option<u64>> {
+    fn keep_disk_for_eacs_with(&self, clone: &dyn Fn(&Path, &Path) -> bool) -> Result<Option<u64>> {
         let (from, to) = (self.part(DISK), self.part(EACS_DISK));
         if clone(&from, &to) {
             return Ok(None);

@@ -419,8 +419,10 @@ mod tests {
         // ERROR_INVALID_PARAMETER.
         #[cfg(windows)]
         const OTHER: i32 = 87;
-        let refusals: [(fn() -> io::Error, &str); 3] = [
-            (|| io::Error::from_raw_os_error(UNSUPPORTED[0]), "makes none"),
+        type Refusal = fn() -> io::Error;
+        let unsupported: Refusal = || io::Error::from_raw_os_error(UNSUPPORTED[0]);
+        let refusals: [(Refusal, &str); 3] = [
+            (unsupported, "makes none"),
             (|| io::Error::from_raw_os_error(OTHER), "refused one"),
             (|| io::Error::other("no reflink here"), "refused one"),
         ];
