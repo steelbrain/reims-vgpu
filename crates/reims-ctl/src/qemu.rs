@@ -81,7 +81,9 @@
 //!   device's `resolution`: one size for every window, or one for each, comma-separated, each
 //!   comma doubled on QEMU's line; 1920x1080 by default) and follows its window's size at the
 //!   rate of the host screen the window is on; borderless reaches every window as
-//!   `REIMS_VGPU_WINDOW_BORDERLESS`.
+//!   `REIMS_VGPU_WINDOW_BORDERLESS`, and the VM's refresh rate, where it has one, as
+//!   `REIMS_VGPU_WINDOW_REFRESH_RATE`, its hertz, which every display then offers each size at
+//!   alone, at most its screen's rate ([`crate::vm::Display::refresh_rate`]).
 //! - QEMU's `vmware-svga` (`graphics = "vmware-svga"`). The library then draws nothing, so the
 //!   window's and the GPU's variables are left out, and QEMU's own window, GTK's (`-display
 //!   gtk`), shows the display. Where QEMU's environment names no Wayland compositor or X server,
@@ -250,6 +252,9 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
     }
     if library && c.display.borderless {
         env.push(("REIMS_VGPU_WINDOW_BORDERLESS".into(), "1".into()));
+    }
+    if let Some(hz) = c.display.refresh_rate.filter(|_| library) {
+        env.push(("REIMS_VGPU_WINDOW_REFRESH_RATE".into(), hz.to_string()));
     }
     if library && c.profile.gpu_choice(ctx.host) {
         let dri_prime = c.gpu.dri_prime()?;
@@ -2295,6 +2300,15 @@ pub(crate) mod tests {
         let env: BTreeMap<_, _> = inv.env.iter().cloned().collect();
         assert_eq!(env["REIMS_VGPU_LOG"], "trace");
         assert_eq!(env["REIMS_VGPU_WINDOW_BORDERLESS"], "1");
+        // No refresh rate set: none given, and the display offers its screen's.
+        assert!(!env.contains_key("REIMS_VGPU_WINDOW_REFRESH_RATE"));
+        for (hz, given) in [(60.0, "60"), (59.94, "59.94"), (120.0, "120")] {
+            let mut rated = q35_vm();
+            rated.config.display.refresh_rate = Some(hz);
+            let inv = invocation(&rated, &ctx(linux())).unwrap();
+            let env: BTreeMap<_, _> = inv.env.iter().cloned().collect();
+            assert_eq!(env["REIMS_VGPU_WINDOW_REFRESH_RATE"], given);
+        }
         // The GPU first, by its IDs, the loader limited to no driver.
         assert_eq!(env["MESA_VK_DEVICE_SELECT"], "10de:2204");
         assert_eq!(env["VK_LOADER_DEVICE_SELECT"], "0x10de:0x2204");

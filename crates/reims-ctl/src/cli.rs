@@ -768,6 +768,13 @@ pub struct CreateArgs {
     /// Borderless windows that fill their screens, one for each display
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub borderless: Option<bool>,
+    /// The one refresh rate, in Hz, such as 60 or 59.94, that each of reims-vgpu's displays
+    /// offers the guest every size at, titled or borderless (default: auto, the rate of the
+    /// screen a titled window opens on, and the rates of the screen a borderless window fills);
+    /// a rate above the screen's is lowered to the screen's, which the VM's logs/qemu.log says;
+    /// on a headless start (start --headless), 60 Hz
+    #[arg(long, value_name = "HZ|auto")]
+    pub refresh_rate: Option<String>,
     /// The GPU: auto, a number or name from `reims-ctl gpus`, or a Vulkan ICD JSON file
     #[arg(long)]
     pub gpu: Option<String>,
@@ -822,6 +829,13 @@ pub struct SetArgs {
     /// Borderless windows that fill their screens, one for each display
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub borderless: Option<bool>,
+    /// The one refresh rate, in Hz, such as 60 or 59.94, that each of reims-vgpu's displays
+    /// offers the guest every size at, titled or borderless, or auto, the rate of the screen a
+    /// titled window opens on, and the rates of the screen a borderless window fills; a rate
+    /// above the screen's is lowered to the screen's, which the VM's logs/qemu.log says; on a
+    /// headless start (start --headless), 60 Hz
+    #[arg(long, value_name = "HZ|auto")]
+    pub refresh_rate: Option<String>,
     /// auto, a number or name from `reims-ctl gpus`, or a Vulkan ICD JSON file
     #[arg(long)]
     pub gpu: Option<String>,
@@ -1234,6 +1248,9 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
         s.display.resolution = r.clone();
     }
     s.display.borderless = a.borderless.unwrap_or(false);
+    if let Some(r) = &a.refresh_rate {
+        s.display.refresh_rate = vm::parse_refresh_rate(r)?;
+    }
     s.display.check()?;
     if let Some(g) = &a.gpu {
         s.gpu = resolve_gpu(g)?;
@@ -1483,7 +1500,7 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
         g => add("graphics", g.describe().into()),
     }
     // reims-vgpu's displays follow their windows: of the settings, only their count, the
-    // windows' first sizes and borderless reach them.
+    // windows' first sizes, borderless and the refresh rate reach them.
     if graphics == vm::Graphics::ReimsVgpu {
         let n = c.display.count;
         let at = window_sizes_named(&c.display);
@@ -1501,6 +1518,12 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
                 "displays",
                 format!("{n}, in {n} windows opening at {at}, whose sizes the guest follows"),
             ),
+        }
+        if let Some(hz) = c.display.refresh_rate {
+            add(
+                "refresh rate",
+                format!("{hz} Hz, or its screen's where that is lower"),
+            );
         }
     }
     if graphics.library() && c.profile.gpu_choice(host) {
@@ -1720,6 +1743,9 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     }
     if let Some(b) = a.borderless {
         c.display.borderless = b;
+    }
+    if let Some(r) = &a.refresh_rate {
+        c.display.refresh_rate = vm::parse_refresh_rate(r)?;
     }
     if let Some(g) = &a.gpu {
         c.gpu = resolve_gpu(g)?;
@@ -2844,6 +2870,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(count(), 1);
+    }
+
+    /// `set --refresh-rate` takes a number of hertz, which the VM's settings keep and its summary
+    /// names, and auto clears it, saving none; 0, a negative rate and what is no number are
+    /// refused with a plain message, saving nothing.
+    #[test]
+    fn set_takes_a_refresh_rate_and_auto_clears_it() {
+        let env = Env::new("set-refresh-rate");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &config(""));
+        let rate = || Vm::load(&dir).unwrap().config.display.refresh_rate;
+        let host = Host::current();
+        let set_rate = |r: &str| {
+            let given = format!("--refresh-rate={r}");
+            set(set_args(&["reims-ctl", "set", "t", &given]), host)
+        };
+        assert_eq!(rate(), None);
+        set_rate("60").unwrap();
+        assert_eq!(rate(), Some(60.0));
+        let said = describe(&Vm::load(&dir).unwrap(), host, None);
+        let line = (
+            "refresh rate".to_string(),
+            "60 Hz, or its screen's where that is lower".to_string(),
+        );
+        assert!(said.contains(&line), "{said:?}");
+        for bad in ["0", "-60", "fast", "NaN", "2000"] {
+            let e = format!("{:#}", set_rate(bad).unwrap_err());
+            assert!(e.contains("a refresh rate is "), "{bad}: {e}");
+            assert_eq!(rate(), Some(60.0), "{bad}");
+        }
+        set_rate("auto").unwrap();
+        assert_eq!(rate(), None);
+        let file = std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
+        assert!(!file.contains("refresh"), "{file}");
     }
 
     /// A VM's summary and its printed command say how many windows it opens: one, as before

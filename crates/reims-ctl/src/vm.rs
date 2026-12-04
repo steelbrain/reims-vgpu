@@ -247,7 +247,7 @@ impl DiskController {
 /// reims-vgpu's displays, one by default and up to [`DISPLAYS_MAX`], each in a window of its own:
 /// each window opens at its display's size of the resolution ([`Display::window_sizes`]) and keeps
 /// the size the person gives it, which its display follows, at the refresh rate of the host
-/// screen it is on. The guest starts a HiDPI desktop by itself on a display whose window is at
+/// screen it is on, or at the VM's own refresh rate ([`Display::refresh_rate`]). The guest starts a HiDPI desktop by itself on a display whose window is at
 /// least 3840 pixels wide, and offers one in its Displays settings from 2880 (the kext's HiDPI
 /// modes, whose pixels halve exactly: the guest is offered the window's pixels, the width rounded
 /// down to a multiple of 16 and the height to even). The count an older reims-ctl saved for
@@ -269,7 +269,21 @@ pub struct Display {
     pub resolution: String,
     /// Borderless windows that fill their screens: every display's.
     pub borderless: bool,
+    /// The one refresh rate, in hertz, 1 to [`REFRESH_RATE_MAX_HZ`], that every display offers
+    /// the guest each of its sizes at, titled or borderless, and no other; at most the rate of
+    /// the host screen its window is on, which a higher one is lowered to (the library's
+    /// `REIMS_VGPU_WINDOW_REFRESH_RATE`). None, the default, which is not saved: a titled
+    /// window's display offers the rate of the screen it opened on, and a borderless one's the
+    /// rates of the screen it fills. Its key is `refresh_rate`, a key of its own: the `refresh`
+    /// an older reims-ctl saved for apple-gfx is retired ([`RETIRED`]), read past and left out
+    /// of the next save, and never sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_rate: Option<f64>,
 }
+
+/// The highest refresh rate a VM's displays take, in hertz ([`Display::refresh_rate`]), the
+/// library's own top for `REIMS_VGPU_WINDOW_REFRESH_RATE`.
+pub const REFRESH_RATE_MAX_HZ: f64 = 1000.0;
 
 /// The most displays reims-vgpu's device takes (the device's `RGFX_DISPLAYS_MAX`, QEMU's
 /// `displays` property's top).
@@ -294,6 +308,7 @@ impl Default for Display {
             count: 1,
             resolution: "1920x1080".into(),
             borderless: false,
+            refresh_rate: None,
         }
     }
 }
@@ -363,8 +378,34 @@ impl Display {
         if !(1..=DISPLAYS_MAX).contains(&self.count) {
             bail!("a VM has 1 to {DISPLAYS_MAX} displays, not {}", self.count);
         }
+        if let Some(hz) = self.refresh_rate {
+            check_refresh_rate(hz)?;
+        }
         self.window_sizes().map(|_| ())
     }
+}
+
+/// A refresh rate as `--refresh-rate` and the interface take it: a number of hertz, 1 to
+/// [`REFRESH_RATE_MAX_HZ`], such as 60 or 59.94; or `auto`, none ([`Display::refresh_rate`]).
+pub fn parse_refresh_rate(s: &str) -> Result<Option<f64>> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    let hz: f64 = s.parse().ok().with_context(|| {
+        format!("a refresh rate is a number of hertz, such as 60 or 59.94, or auto, not {s:?}")
+    })?;
+    check_refresh_rate(hz)?;
+    Ok(Some(hz))
+}
+
+/// An error for a refresh rate a VM does not take: 0, a negative one, one above
+/// [`REFRESH_RATE_MAX_HZ`], or no number at all (NaN or an infinity).
+fn check_refresh_rate(hz: f64) -> Result<()> {
+    if !(1.0..=REFRESH_RATE_MAX_HZ).contains(&hz) {
+        bail!("a refresh rate is 1 to {REFRESH_RATE_MAX_HZ} Hz, not {hz}");
+    }
+    Ok(())
 }
 
 pub fn parse_resolution(s: &str) -> Result<(u32, u32)> {
@@ -1635,6 +1676,7 @@ pub(crate) mod tests {
             let mut want = c.clone();
             want.display.count = count;
             assert_eq!(loaded, want, "{saved}");
+            assert_eq!(loaded.display.refresh_rate, None, "refresh sets no rate");
             assert!(loaded.check().is_ok(), "{saved}");
             let saved_again = toml::to_string_pretty(&loaded).unwrap();
             if count == 1 {
@@ -1645,6 +1687,50 @@ pub(crate) mod tests {
                     text.replace("[display]\n", &format!("[display]\ncount = {count}\n"))
                 );
             }
+        }
+    }
+
+    /// A VM's refresh rate is a number of hertz, 1 to 1000, or auto, none; 0, a negative rate, one
+    /// above 1000 and what is no number are refused with a plain message, at set and at save.
+    /// It is saved as `refresh_rate`, and comes back as it was, a whole number written by hand
+    /// too; none is not saved. apple-gfx's retired `refresh` never sets it
+    /// ([`apple_gfx_s_settings_are_read_past`]).
+    #[test]
+    fn a_refresh_rate_is_a_number_of_hertz() {
+        assert_eq!(parse_refresh_rate("60").unwrap(), Some(60.0));
+        assert_eq!(parse_refresh_rate(" 59.94 ").unwrap(), Some(59.94));
+        assert_eq!(parse_refresh_rate("1").unwrap(), Some(1.0));
+        assert_eq!(parse_refresh_rate("1000").unwrap(), Some(1000.0));
+        assert_eq!(parse_refresh_rate("auto").unwrap(), None);
+        assert_eq!(parse_refresh_rate("Auto").unwrap(), None);
+        for (bad, says) in [
+            ("0", "a refresh rate is 1 to 1000 Hz, not 0"),
+            ("-60", "not -60"),
+            ("0.5", "not 0.5"),
+            ("1000.5", "not 1000.5"),
+            ("NaN", "not NaN"),
+            ("inf", "not inf"),
+            ("60Hz", "a number of hertz, such as 60 or 59.94, or auto, not \"60Hz\""),
+            ("", "a number of hertz"),
+            ("fast", "a number of hertz"),
+        ] {
+            let e = parse_refresh_rate(bad).unwrap_err().to_string();
+            assert!(e.contains(says), "{bad:?}: {e}");
+        }
+        let mut c = x86_64_config();
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(!text.contains("refresh"), "none is not saved: {text}");
+        c.display.refresh_rate = Some(120.0);
+        assert!(c.check().is_ok());
+        let saved = toml::to_string_pretty(&c).unwrap();
+        assert!(saved.contains("refresh_rate = 120.0\n"), "{saved}");
+        assert_eq!(toml::from_str::<VmConfig>(&saved).unwrap(), c);
+        let whole = saved.replace("refresh_rate = 120.0\n", "refresh_rate = 120\n");
+        assert_eq!(toml::from_str::<VmConfig>(&whole).unwrap(), c);
+        for bad in [0.0, -60.0, 1001.0, f64::NAN] {
+            c.display.refresh_rate = Some(bad);
+            let e = c.check().unwrap_err().to_string();
+            assert!(e.contains("a refresh rate is 1 to 1000 Hz"), "{bad}: {e}");
         }
     }
 

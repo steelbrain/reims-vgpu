@@ -2353,6 +2353,8 @@ impl App {
         fields.extend([
             Field::text("resolution", "Resolution", "1920x1080", RESOLUTION_HELP)
                 .show_if("graphics", LIBRARY),
+            Field::text("refresh_rate", "Refresh rate", "auto", REFRESH_RATE_HELP)
+                .show_if("graphics", LIBRARY),
             Field::toggle(
                 "logs",
                 "Logs",
@@ -2398,7 +2400,8 @@ impl App {
             self.overlay = Some(Overlay::Form(FormKind::Edit(c.name.clone()), form));
             return;
         }
-        // The displays', the resolution's, borderless's and the GPU's fields are reims-vgpu's.
+        // The displays', the resolution's, borderless's, the refresh rate's and the GPU's fields
+        // are reims-vgpu's.
         fields.push(graphics_field(c.graphics()));
         fields.extend([
             displays_field(c.display.count).show_if("graphics", LIBRARY),
@@ -2414,6 +2417,13 @@ impl App {
                 "Borderless",
                 c.display.borderless,
                 "Windows without borders that fill their screens, one for each display.",
+            )
+            .show_if("graphics", LIBRARY),
+            Field::text(
+                "refresh_rate",
+                "Refresh rate",
+                &refresh_rate_named(c.display.refresh_rate),
+                REFRESH_RATE_HELP,
             )
             .show_if("graphics", LIBRARY),
         ]);
@@ -2725,6 +2735,9 @@ impl App {
         // Hidden on VMware SVGA, which opens at the firmware's resolution: the default.
         if f.is_shown("resolution") {
             s.display.resolution = f.text("resolution");
+        }
+        if f.is_shown("refresh_rate") {
+            s.display.refresh_rate = crate::vm::parse_refresh_rate(&f.text("refresh_rate"))?;
         }
         s.display.check()?;
         // The arm64 form has neither: its VM takes the defaults.
@@ -3231,6 +3244,17 @@ const RESOLUTION_HELP: &str = "The size each window opens at, WIDTHxHEIGHT in th
      is at least 3840 pixels wide. On a headless start (reims-ctl start NAME --headless) it is \
      each display's mode.";
 
+const REFRESH_RATE_HELP: &str = "The one refresh rate, in Hz, such as 60 or 59.94, that each \
+     display offers the guest every size at, titled or borderless; auto, the rate of the screen a \
+     titled window opens on, and the rates of the screen a borderless window fills. A rate above \
+     the screen's is lowered to the screen's, which the VM's logs/qemu.log says. On a headless \
+     start (reims-ctl start NAME --headless) it is 60 Hz.";
+
+/// A VM's refresh rate as its edit form shows it: its hertz, or auto where it has none.
+fn refresh_rate_named(rate: Option<f64>) -> String {
+    rate.map_or_else(|| "auto".into(), |hz| hz.to_string())
+}
+
 /// The choice of a VM's displays on reims-vgpu, at `current`.
 fn displays_field(current: u32) -> Field {
     let options = (1..=crate::vm::DISPLAYS_MAX)
@@ -3359,7 +3383,7 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
         q.disk_controller = DiskController::parse(&f.choice("disk_controller"))?;
     }
     // Hidden on VMware SVGA, which has one display, the displays, the resolution, the windows'
-    // first size, and borderless stay as they were.
+    // first size, borderless and the refresh rate stay as they were.
     if f.is_shown("displays") {
         c.display.count = f.choice("displays").parse().context("displays: a number")?;
     }
@@ -3369,6 +3393,9 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
     }
     if f.is_shown("borderless") {
         c.display.borderless = f.toggle("borderless");
+    }
+    if f.is_shown("refresh_rate") {
+        c.display.refresh_rate = crate::vm::parse_refresh_rate(&f.text("refresh_rate"))?;
     }
     if f.is_shown("gpu") {
         let id = f.choice("gpu");
@@ -3577,15 +3604,15 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               says so): free space on that disk first; its guest carries on from where it
               stopped
   K           kill it: power it off at once
-  e           edit its settings: CPUs, memory, displays, resolution, borderless, GPU,
-              audio, network, logs, extra QEMU arguments (they apply at its next start), its
-              disk controller (SATA, NVMe or virtio), its installer image, its boot selection
-              (OpenCore's picker, which makes it a new OpenCore image) and
+  e           edit its settings: CPUs, memory, displays, resolution, borderless, refresh
+              rate, GPU, audio, network, logs, extra QEMU arguments (they apply at its next
+              start), its disk controller (SATA, NVMe or virtio), its installer image, its
+              boot selection (OpenCore's picker, which makes it a new OpenCore image) and
               graphics: reims-vgpu, its own GPU device, on one to four displays, each in a
               window whose size the guest follows, with the macOS drivers reims-ctl puts in
               its OpenCore image (made again on a change); or QEMU's VMware SVGA, one display
               with no GPU acceleration, in QEMU's own window. Displays, resolution,
-              borderless and GPU are reims-vgpu's
+              borderless, refresh rate and GPU are reims-vgpu's
   p           give it this host's USB devices: Space gives the selected one to
               the guest or takes it back, at once while the VM runs; a device you gave it
               joins the guest when it is plugged in. More in reims-ctl usb --help
@@ -5077,6 +5104,36 @@ mod tests {
         assert_eq!(form(&app).choice("disk_controller"), "ahci");
     }
 
+    /// A VM's edit form shows its refresh rate, auto where it has none, and saves what is typed
+    /// there: a number of hertz, or auto for none; 0 is refused with the rate's own message.
+    #[test]
+    fn the_edit_form_takes_a_refresh_rate() {
+        let mut row = vm_row("t");
+        let c = &mut row.vm.as_mut().unwrap().config;
+        c.graphics = None;
+        c.display.refresh_rate = Some(59.94);
+        let mut app = test_app(vec![row]);
+        app.open_edit();
+        assert_eq!(form(&app).text("refresh_rate"), "59.94");
+        let mut vm = app.rows[0].vm.as_ref().unwrap().clone();
+        apply_edit(&mut vm, form(&app), None).unwrap();
+        assert_eq!(vm.config.display.refresh_rate, Some(59.94));
+        let mut typed = |rate: &str| {
+            let Some(Overlay::Form(_, f)) = &mut app.overlay else {
+                unreachable!()
+            };
+            let field = (f.fields.iter_mut()).find(|f| f.key == "refresh_rate");
+            if let Some(form::Value::Text { text, .. }) = field.map(|f| &mut f.value) {
+                *text = rate.into();
+            }
+            apply_edit(&mut vm, form(&app), None).map(|()| vm.config.display.refresh_rate)
+        };
+        assert_eq!(typed("120").unwrap(), Some(120.0));
+        assert_eq!(typed("auto").unwrap(), None);
+        let e = typed("0").unwrap_err().to_string();
+        assert!(e.contains("a refresh rate is 1 to 1000 Hz, not 0"), "{e}");
+    }
+
     /// A VM's edit form shows the resolution and borderless on reims-vgpu, and hides them on
     /// VMware SVGA, whose settings keep them as they were.
     #[test]
@@ -5089,9 +5146,12 @@ mod tests {
         app.open_edit();
         assert_eq!(form(&app).choice("graphics"), "reims-vgpu");
         assert!(form(&app).is_shown("borderless") && form(&app).is_shown("resolution"));
+        assert!(form(&app).is_shown("refresh_rate"));
+        assert_eq!(form(&app).text("refresh_rate"), "auto");
         let mut vm = app.rows[0].vm.as_ref().unwrap().clone();
         apply_edit(&mut vm, form(&app), None).unwrap();
         assert_eq!(vm.config.graphics, Some(Graphics::ReimsVgpu));
+        assert_eq!(vm.config.display.refresh_rate, None, "auto keeps none");
         for _ in 0..form(&app).fields.len() {
             if form(&app).focused_key() == "graphics" {
                 break;

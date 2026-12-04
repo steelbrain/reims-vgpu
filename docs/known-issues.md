@@ -257,7 +257,9 @@ lower rates your screen offers. The first time an Intel Mac guest's disk starts 
 hasn't seen, macOS starts it at 60 Hz whenever 60 Hz is one of those rates, even on a faster
 screen. In our tests on a 120 Hz screen, a fresh guest disk started at 60 Hz in all four boots,
 and the next start of one of those disks ran at 120 Hz; that second part rests on one pair of
-boots. Switching the guest's display to 120 Hz takes effect at once.
+boots. Switching the guest's display to 120 Hz takes effect at once. To have it start at your
+screen's rate, set the VM's refresh rate to it (`reims-ctl set NAME --refresh-rate 120`), and
+the guest is offered that one rate alone.
 
 A rate that doesn't divide your screen's rate evenly also judders a little: at 50 Hz on a 120 Hz
 screen, each frame stays up for two or three of the screen's refreshes in turn. Rates that divide
