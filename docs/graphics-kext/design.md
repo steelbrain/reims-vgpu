@@ -3101,11 +3101,18 @@ until its close, from
 which its bundle picks every buffer's, heap's and texture's address
 (`guest/kext/src/RgfxContextSlots.hpp`). The guest's addresses are
 `[2^46, 2^47)` (`RGFX_CONTEXT_VA_BASE` to `RGFX_CONTEXT_VA_END`), which the
-host's own ranges never reach, in 1024 units of 64 GiB
+host's own ranges do not reach on a GPU, in 1024 units of 64 GiB
 (`RGFX_CONTEXT_VA_UNIT`); a context holds an aligned run of units: one, unless
 the device's `maxBufferLength` is more than 32 GiB, and then the least power of
 two that holds twice it (at most 32), so a buffer of `maxBufferLength` always
 fits. The kext reads `maxBufferLength` from the device info at the first open.
+A CPU device is a known limit: its device addresses are the host process's own,
+and lavapipe (Mesa 26.2.4, on GitHub's ubuntu-26.04 runner, 2026-12-03) put a
+buffer of the host's in the process's mmap area, inside the range, in each of
+three runs (at `0x7322_e400_0000`, `0x7d3a_5800_0000` and `0x788f_6400_0000`),
+where reims-vgpu's `on_vulkan_the_host_s_own_ranges_lie_outside_every_unit`
+fails; the GPUs' drivers measured place none there
+(`reims_vgpu_vulkan::rt_platform::buffer`, "A pinned address").
 `OpenContext` answers the range's span sixth (kext feature `ContextSpan`); a
 bundle that asks for five values picks through `RGFX_CONTEXT_VA_SPAN`, 2 TiB,
 and gets an aligned run of 32 units, so an older bundle keeps working on a
