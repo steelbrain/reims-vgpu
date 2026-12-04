@@ -5424,8 +5424,8 @@ mod tests {
             started_line("t", 42, &StartWindow::None(None)),
             "t: running (pid 42) without a window; v shows its screen in this terminal"
         );
-        let why = "this GPU cannot show a window on this desktop: it presents to neither its \
-                   Wayland compositor nor its X server";
+        let why = "this GPU cannot show a window on this desktop: neither its Wayland compositor \
+                   nor its X server shows a window it presents to";
         assert_eq!(
             started_line("t", 42, &StartWindow::None(Some(why.into()))),
             format!(
