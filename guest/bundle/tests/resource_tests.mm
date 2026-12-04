@@ -154,7 +154,7 @@ void test_heap_answers()
 
 		// Metal's heap SPI: memory pool 0; a backing is neither detached nor replaced (each raises an
 		// unrecognized selector); the description is Metal's base heap's, field by field.
-		auto raises = [](void (^body)(void)) {
+		auto raises = [](void (^body)(void)) -> bool {
 			@try {
 				body();
 			} @catch (NSException *e) {

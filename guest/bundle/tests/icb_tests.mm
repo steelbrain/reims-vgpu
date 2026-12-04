@@ -455,7 +455,7 @@ void test_command_lookups()
 		                            @"getFragmentBufferAddressAtIndex:" ])
 			CHECK(at(a, member) == 0);
 		CHECK(RgfxUnsupportedWasLogged([RgfxIndirectRenderCommand class], NSSelectorFromString(@"getCommandType")));
-		auto raises = [](void (^body)(void)) {
+		auto raises = [](void (^body)(void)) -> bool {
 			@try {
 				body();
 			} @catch (NSException *e) {

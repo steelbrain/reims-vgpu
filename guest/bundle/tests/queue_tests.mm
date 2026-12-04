@@ -2219,9 +2219,10 @@ void test_async_waits_run_after_their_handlers()
 	}
 }
 
+#if RgfxMakesResidencySets
 // Whether `body` raises the NSInvalidArgumentException of a counted set given nil to insert, as
 // Metal's queue and command buffer raise at a nil residency set (measured: the M3 Max, macOS
-// 27.0.1, oracle_residency).
+// 27.0.1, oracle_residency). Only where the device makes residency sets.
 bool raisesInsertingNil(void (^body)(void))
 {
 	@try {
@@ -2232,6 +2233,7 @@ bool raisesInsertingNil(void (^body)(void))
 	}
 	return false;
 }
+#endif
 
 // The SPI's state a buffer keeps, as Metal's base buffer keeps it, and the answers a fresh buffer
 // of the AMD 5300M's and the Intel 630's gives; profilingResults times each stage the buffer
