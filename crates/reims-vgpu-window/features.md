@@ -611,6 +611,17 @@ runtime's own device. The switches above apply, and `resolution=` too.
   screen rounded to whole points, so its pixels can pass the screen's by one
   (3841 × 2161 on a 3840 × 2160 screen at 2.1); the reims-graphics guest is
   offered the screen's own 3840 × 2160 (above). `manual`
+- A borderless window's screen that SDL lists no rate of but its current one
+  (on Wayland SDL keeps a screen's current mode alone) takes the rates its
+  DRM connector lists at the screen's size ("Borderless", above). Each
+  card's connectors are read as the compositor's last probe left them, with
+  no new probe, and the one connected connector that lists the screen's size
+  within 0.5 Hz of its rate is the screen's. Where none does, two do (two
+  screens of one model at one mode), or a card cannot be opened or read, the
+  guest is offered the screen's rate alone.
+  `test: native::linux::connectors::a_screen_takes_the_rates_of_the_one_connector_listing_its_mode`,
+  `test: native::linux::connectors::two_connectors_listing_the_mode_or_none_give_no_rates`,
+  `manual` (a borderless boot on Wayland on a screen of two rates)
 - On a Windows host a borderless window is SDL's full screen, and it tells
   the shell so (`ITaskbarList2::MarkFullscreenWindow`) from when it shows
   until it hides at the display's end: a taskbar set to hide itself stays

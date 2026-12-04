@@ -23,9 +23,10 @@ mod sdl_thread;
 mod windows;
 
 // What the OS adds under the SDL thread's windows: the window system they open through, the GPU
-// its compositor composites on, and its names for the release chord's keys in the title.
+// its compositor composites on, its names for the release chord's keys in the title, and on Linux
+// the rates a screen's DRM connector lists.
 #[cfg(target_os = "linux")]
-use linux::{HOST_OS, compositor_device, window_system};
+use linux::{HOST_OS, compositor_device, connector_rates, window_system};
 #[cfg(target_os = "windows")]
 use windows::{HOST_OS, compositor_device, window_system};
 

@@ -323,15 +323,32 @@ pub(crate) fn resized(shell: &mut Shell, size: (i32, i32)) -> bool {
 }
 
 /// The host screen `shell`'s window is on, as SDL places it (`SDL_GetDisplayForWindow`): for a
-/// borderless window, the screen the compositor shows it full screen on. `None` where SDL names
-/// none or gives it no current mode.
+/// borderless window, the screen the compositor shows it full screen on, with its DRM connector's
+/// rates on Linux ([`with_connector_rates`]). `None` where SDL names none or gives it no current
+/// mode.
 pub(crate) fn filled_screen(shell: &Shell) -> Option<screens::HostScreen> {
     // SAFETY: the window is SDL's, on this thread.
     let display = unsafe { SDL_GetDisplayForWindow(shell.sdl) };
     if display.0 == 0 {
         return None;
     }
-    super::ui::host_screen(display)
+    let screen = super::ui::host_screen(display)?;
+    #[cfg(target_os = "linux")]
+    let screen = with_connector_rates(screen);
+    Some(screen)
+}
+
+/// `screen`, where SDL lists no rate of it but its own, as on Wayland, with the rates its DRM
+/// connector lists at its size, where one connector is plainly its
+/// (`super::super::linux::connector_rates`); else `screen` as SDL lists it.
+#[cfg(target_os = "linux")]
+fn with_connector_rates(mut screen: screens::HostScreen) -> screens::HostScreen {
+    if screen.rates_hz.len() <= 1
+        && let Some(rates) = super::super::connector_rates(screen.pixels, screen.refresh_hz)
+    {
+        screen.rates_hz = rates;
+    }
+    screen
 }
 
 /// After the person's resize to `size` from position `was` (SDL's sizes), makes the window the
