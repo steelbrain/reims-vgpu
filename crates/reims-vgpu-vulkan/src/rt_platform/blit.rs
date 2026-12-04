@@ -910,17 +910,18 @@ fn encode(
     Ok(())
 }
 
-/// Counts the command `sel` that `stopped` stopped, if any, under its kind: Metal's refusal, the
-/// unbuilt piece's code, or rt's refusal's kind (a texture's pixel format's own).
-pub(super) fn report(sel: &'static str, stopped: Option<Stop>) {
+/// Counts the command `sel` that `stopped` stopped under its kind: Metal's refusal, the unbuilt
+/// piece's code, or rt's refusal's kind (a texture's pixel format's own). Called for a refused
+/// command alone: one rt records counts nothing.
+#[cold]
+pub(super) fn report(sel: &'static str, stopped: Stop) {
     match stopped {
-        None => {}
-        Some(Stop::Metal(what)) => refused_as(sel, RtRefusal::Refused, &what),
-        Some(Stop::Unbuilt(piece)) => refuse(piece, sel),
-        Some(Stop::Rt(error)) => {
+        Stop::Metal(what) => refused_as(sel, RtRefusal::Refused, &what),
+        Stop::Unbuilt(piece) => refuse(piece, sel),
+        Stop::Rt(error) => {
             rt_refused_texture(sel, &error);
         }
-        Some(Stop::Counted) => {}
+        Stop::Counted => {}
     }
 }
 
@@ -949,12 +950,11 @@ impl BlitEncoder<RtPlatform> for RtObj<RtBlitEncoder> {
                 open.naming.end();
             }
             drop(open);
-            let encoded = match stopped {
-                None => Encoded::RECORDED,
-                Some(_) => Encoded::REFUSED,
+            let Some(stop) = stopped else {
+                return Ok(Encoded::RECORDED);
             };
-            report(sel, stopped);
-            Ok(encoded)
+            report(sel, stop);
+            Ok(Encoded::REFUSED)
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer

@@ -560,6 +560,15 @@ pub enum RenderCmd<'a, P: Platform> {
     WaitForFence { fence: &'a P::Fence, stages: u64 },
 }
 
+// Written out: a derive would require `P: Clone`/`P: Copy`. A command borrows what it names, so a
+// platform reads what a refusal of it asks after sending it.
+impl<P: Platform> Clone for RenderCmd<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<P: Platform> Copy for RenderCmd<'_, P> {}
+
 impl<P: Platform> RenderCmd<'_, P> {
     /// The selector this sends.
     pub fn selector(&self) -> &'static str {

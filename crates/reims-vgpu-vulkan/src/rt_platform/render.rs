@@ -306,6 +306,33 @@ impl RtRenderEncoder {
         functions
     }
 
+    /// What the count of a refusal of `cmd`, which `stopped` stopped, names, read under the
+    /// encoder's hold with what it set, `seen`: the command's selector and the functions
+    /// ([`Self::refusal_functions`]), the first line of each kind of rt's refusals of a draw or of
+    /// an execution of an indirect command buffer written. Read only where a command is refused:
+    /// a command rt records pays for none of it.
+    #[cold]
+    fn refusal(
+        &self,
+        seen: &Seen,
+        cmd: &RenderCmd<'_, RtPlatform>,
+        stopped: &Stop,
+    ) -> (&'static str, Named) {
+        let sel = cmd.selector();
+        let (draw, primitive) = (draws(cmd), drawn_primitive(cmd));
+        let functions =
+            self.refusal_functions(seen, sel, stopped, draw, primitive, set_viewports(cmd));
+        if let (Stop::Rt(error), Some(what)) = (stopped, execution(cmd))
+            && matches!(
+                error,
+                rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers { .. })
+            )
+        {
+            super::unbuilt::refusal_detail(sel, error, Some(&what));
+        }
+        (sel, functions)
+    }
+
     /// Encodes `cmd` but `endEncoding`, which the caller ends.
     fn command(&self, open: &mut Open, cmd: RenderCmd<'_, RtPlatform>) -> Result<(), Stop> {
         let Open {
@@ -1254,7 +1281,7 @@ impl RtObj<RtRenderEncoder> {
             if let Err(stop) = bound {
                 drop(open);
                 drop(held);
-                report(draw.vertex_buffer().selector(), Some(stop));
+                report(draw.vertex_buffer().selector(), stop);
                 if let Err(raise) = self.encode(on, draw.primitives()) {
                     return Some(Err(raise));
                 }
@@ -1272,7 +1299,7 @@ impl RtObj<RtRenderEncoder> {
                     self.refusal_functions(seen, sel, &stop, true, Some(draw.primitive_type), None);
                 drop(open);
                 drop(held);
-                naming_functions(functions, || report(sel, Some(stop)));
+                naming_functions(functions, || report(sel, stop));
                 // The draw was refused: so is the run, whatever the rest answer.
                 return Some(encode_each(self, on, &draws[i + 1..]).map(|_| Encoded::REFUSED));
             }
@@ -1289,33 +1316,15 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
         let recorded_call = crate::recorder::rec_call!(@cmd self, cmd);
         let recorded_answer = crate::recorder::run(|| -> RaiseResult<Encoded> {
             let _ = on;
-            let sel = cmd.selector();
             let ending = matches!(cmd, RenderCmd::EndEncoding);
             note_copies(self.kept.copies(), &cmd);
-            let primitive = drawn_primitive(&cmd);
-            let execution = execution(&cmd);
-            let draw = draws(&cmd);
-            let viewports = set_viewports(&cmd);
             let held = self.open.lock();
             let mut open = held.borrow_mut();
             if let Some(names) = open.naming.names() {
                 note_names(names, &cmd);
             }
-            let stopped = self.command(&mut open, cmd).err();
-            let functions = stopped.as_ref().map_or_else(Vec::new, |stop| {
-                self.refusal_functions(&open.seen, sel, stop, draw, primitive, viewports)
-            });
-            let icb_gap = |error: &rt::Error| {
-                matches!(
-                    error,
-                    rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers { .. })
-                )
-            };
-            if let (Some(Stop::Rt(error)), Some(what)) = (&stopped, &execution)
-                && icb_gap(error)
-            {
-                super::unbuilt::refusal_detail(sel, error, Some(what));
-            }
+            let refused = (self.command(&mut open, cmd).err())
+                .map(|stop| (self.refusal(&open.seen, &cmd, &stop), stop));
             if ending && let Some(e) = open.rt.take() {
                 e.end_encoding();
                 self.mark.end();
@@ -1323,12 +1332,11 @@ impl RenderEncoder<RtPlatform> for RtObj<RtRenderEncoder> {
             }
             drop(open);
             drop(held);
-            let encoded = match stopped {
-                None => Encoded::RECORDED,
-                Some(_) => Encoded::REFUSED,
+            let Some(((sel, functions), stop)) = refused else {
+                return Ok(Encoded::RECORDED);
             };
-            naming_functions(functions, || report(sel, stopped));
-            Ok(encoded)
+            naming_functions(functions, || report(sel, stop));
+            Ok(Encoded::REFUSED)
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer

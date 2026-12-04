@@ -588,12 +588,11 @@ impl RtObj<RtComputeEncoder> {
             open.naming.end();
         }
         drop(open);
-        let encoded = match stopped {
-            None => Encoded::RECORDED,
-            Some(_) => Encoded::REFUSED,
+        let Some(stop) = stopped else {
+            return Encoded::RECORDED;
         };
-        naming_functions(functions, || report(sel, stopped));
-        encoded
+        naming_functions(functions, || report(sel, stop));
+        Encoded::REFUSED
     }
 }
 
