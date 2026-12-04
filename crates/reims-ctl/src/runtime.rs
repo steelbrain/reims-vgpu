@@ -1491,6 +1491,11 @@ const NO_WINDOW: &str = "reims-vgpu: no window: ";
 /// that GPU's DRM node, `<major>:<minor>` (docs/api.md, "The window's lines").
 const DESKTOP: &str = "; the desktop is drawn on DRM node ";
 
+/// How the library's line says a display's window has not opened yet, after the display and
+/// before its readings: it opens once a screen is on, or the GPU may not show a window on this
+/// desktop (docs/api.md, "The window's lines").
+const NOT_OPENED: &str = "'s window has not opened yet: ";
+
 /// What [`start`] started.
 #[derive(Debug)]
 pub struct Started {
@@ -2040,9 +2045,16 @@ fn start_window(vm: &Vm, ctx: &Ctx, progress: &mut dyn FnMut(&str)) -> StartWind
         let said = window_said(&tail(&vm.qemu_log(), usize::MAX), vm.config.display.count);
         if let Some(window) = said {
             return match window {
-                StartWindow::None(Some(why)) if why.contains(DESKTOP) => StartWindow::None(Some(
-                    desktop_named(&why, &vm.config.name, &crate::gpu::list(), drm_node_gpu),
-                )),
+                StartWindow::None(Some(why))
+                    if why.contains(DESKTOP) || why.contains(NOT_OPENED) =>
+                {
+                    StartWindow::None(Some(desktop_named(
+                        &why,
+                        &vm.config.name,
+                        &crate::gpu::list(),
+                        drm_node_gpu,
+                    )))
+                }
                 window => window,
             };
         }
@@ -2088,23 +2100,31 @@ fn drm_node_gpu(node: (u32, u32)) -> Option<NodeGpu> {
 }
 
 /// `why`, the library's reason no window shows, for the user of VM `name`, where it ends naming
-/// the GPU the desktop is drawn on by its DRM node ([`DESKTOP`]): that GPU's number among
-/// `gpus`, as `reims-ctl gpus` numbers them, found by `node_gpu` (its PCI address, else its IDs
-/// where one GPU of `gpus` has them), and how to give it to the VM, since it can show a window on
-/// that desktop; where none of `gpus` is that GPU, how to list them and give the VM one.
+/// the GPU the desktop is drawn on by its DRM node ([`DESKTOP`]), or says a display's window has
+/// not opened yet ([`NOT_OPENED`]): that GPU's number among `gpus`, as `reims-ctl gpus` numbers
+/// them, found by `node_gpu` (its PCI address, else its IDs where one GPU of `gpus` has them), and
+/// how to give it to the VM, since it can show a window on that desktop; where none of `gpus` is
+/// that GPU, or none is named, how to list them and give the VM one. A window not opened yet
+/// opens once a screen is on, which the start does not ask, so it is told both: that, and the GPU
+/// to pick where a screen is on and the window does not open. Any other reason stays as it is.
 pub fn desktop_named(
     why: &str,
     name: &str,
     gpus: &[crate::gpu::GpuInfo],
     node_gpu: impl Fn((u32, u32)) -> Option<NodeGpu>,
 ) -> String {
-    let Some((reason, node)) = why.split_once(DESKTOP) else {
-        return why.to_string();
+    let (reason, node) = match why.split_once(DESKTOP) {
+        Some((reason, node)) => (reason, Some(node)),
+        None => (why, None),
     };
-    let node = node
-        .trim()
-        .split_once(':')
-        .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)));
+    let not_opened = reason.split_once(NOT_OPENED).map(|(display, _)| display);
+    if node.is_none() && not_opened.is_none() {
+        return why.to_string();
+    }
+    let node = node.and_then(|n| {
+        let (major, minor) = n.trim().split_once(':')?;
+        Some((major.parse().ok()?, minor.parse().ok()?))
+    });
     let found = node.and_then(&node_gpu).and_then(|g| {
         let by_pci = gpus
             .iter()
@@ -2118,15 +2138,26 @@ pub fn desktop_named(
             _ => None,
         })
     });
-    match found {
-        Some(i) => format!(
-            "{reason}. Your desktop is drawn by GPU {n}, {gpu}, which can show the window:              `reims-ctl set {name} --gpu {n}` gives the VM that GPU",
+    let list = format!(
+        "`reims-ctl gpus` lists the GPUs, and `reims-ctl set {name} --gpu NUMBER` gives the VM \
+         the one your screen is plugged into"
+    );
+    let pick = match (found, node) {
+        (Some(i), _) => format!(
+            "your desktop is drawn by GPU {n}, {gpu}, which can show the window: `reims-ctl set \
+             {name} --gpu {n}` gives the VM that GPU",
             n = i + 1,
             gpu = gpus[i].name,
         ),
-        None => format!(
-            "{reason}. Your desktop is drawn by another GPU: `reims-ctl gpus` lists the GPUs, and              `reims-ctl set {name} --gpu NUMBER` gives the VM the one your screen is plugged into"
+        (None, Some(_)) => format!("your desktop is drawn by another GPU: {list}"),
+        (None, None) => list,
+    };
+    match not_opened {
+        Some(display) => format!(
+            "{display}{NOT_OPENED}it opens once a screen is on. If a screen is on and it does not, \
+             {pick}"
         ),
+        None => format!("{reason}. Y{}", pick.strip_prefix('y').unwrap_or(&pick)),
     }
 }
 
@@ -2282,8 +2313,8 @@ mod tests {
             gpu("NVIDIA GeForce RTX 2080", (0x10de, 0x1e87), "0000:67:00.0"),
             gpu("AMD Radeon 780M Graphics", (0x1002, 0x1900), "0000:c5:00.0"),
         ];
-        let reason = "this GPU cannot show a window on this desktop: neither its Wayland \
-                      compositor nor its X server shows a window it presents to";
+        let reason = "this GPU cannot show a window on this desktop: it presents to neither \
+                      its Wayland compositor nor its X server";
         let why = format!("{reason}; the desktop is drawn on DRM node 226:0");
         let igpu = |node: (u32, u32)| {
             (node == (226, 0)).then(|| NodeGpu {
@@ -2315,6 +2346,22 @@ mod tests {
         assert_eq!(desktop_named(&why, "mac", &gpus[..1], igpu), unlisted);
         assert_eq!(desktop_named(&why, "mac", &gpus, |_| None), unlisted);
         assert_eq!(desktop_named(reason, "mac", &gpus, igpu), reason);
+        // A window not opened yet: both readings, a screen off or a GPU to pick.
+        let library = "display 0's window has not opened yet: it opens once a screen is on; if a \
+                       screen is on and it does not, this GPU may not show a window on this \
+                       desktop";
+        assert_eq!(
+            desktop_named(&format!("{library}{DESKTOP}226:0"), "mac", &gpus, igpu),
+            "display 0's window has not opened yet: it opens once a screen is on. If a screen is \
+             on and it does not, your desktop is drawn by GPU 2, AMD Radeon 780M Graphics, which \
+             can show the window: `reims-ctl set mac --gpu 2` gives the VM that GPU"
+        );
+        assert_eq!(
+            desktop_named(library, "mac", &gpus, igpu),
+            "display 0's window has not opened yet: it opens once a screen is on. If a screen is \
+             on and it does not, `reims-ctl gpus` lists the GPUs, and `reims-ctl set mac --gpu \
+             NUMBER` gives the VM the one your screen is plugged into"
+        );
         let head = "reims-ctl 0.1.0 started t at now\nqemu-system-x86_64 -display none\n----\n";
         assert_eq!(
             window_said(&format!("{head}reims-vgpu: no window: {why}\n"), 1),
@@ -2341,8 +2388,8 @@ mod tests {
             Some(StartWindow::Open)
         );
         // The user's report: the GPU presents to neither window system.
-        let neither = "this GPU cannot show a window on this desktop: neither its Wayland \
-                       compositor nor its X server shows a window it presents to";
+        let neither = "this GPU cannot show a window on this desktop: it presents to neither \
+                       its Wayland compositor nor its X server";
         assert_eq!(
             window_said(&at(&format!("reims-vgpu: no window: {neither}\n")), 1),
             Some(StartWindow::None(Some(neither.into())))
