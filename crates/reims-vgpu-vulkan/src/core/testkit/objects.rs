@@ -1067,6 +1067,9 @@ pub struct World {
     guest_ram_copies: AtomicBool,
     /// The kernels' stand-ins, by function name ([`World::stand_in`]).
     stand_ins: Mutex<Vec<(String, super::stand_in::StandIn)>>,
+    /// Whether the devices' dma-buf buffers hold memory their export hands out
+    /// ([`World::give_dma_buf_memory`]).
+    dma_buf_memory: AtomicBool,
     /// Whether the devices' `GpuDevice::new_exported_surface` makes a surface
     /// ([`World::give_exported_surfaces`]).
     exported_surfaces: AtomicBool,
@@ -1226,6 +1229,7 @@ impl World {
             splits: AtomicBool::new(false),
             guest_ram_copies: AtomicBool::new(false),
             stand_ins: Mutex::new(Vec::new()),
+            dma_buf_memory: AtomicBool::new(false),
             exported_surfaces: AtomicBool::new(false),
             exported_surfaces_copied: AtomicBool::new(false),
             recoveries: AtomicU64::new(0),
@@ -1484,6 +1488,33 @@ impl World {
             .iter()
             .find(|(name, _)| name == function)
             .map(|(_, run)| Arc::clone(run))
+    }
+
+    /// Whether the committed command buffer `id` holds a dispatch a stand-in runs at its
+    /// completion ([`World::stand_in`]); `false` for no such live buffer.
+    pub fn runs_stand_in(&self, id: ObjId) -> bool {
+        let Some(h) = self.find(id) else {
+            return false;
+        };
+        match &h.obj().state.lock().model {
+            Model::CommandBuffer(m) => !m.stand_ins.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Has the devices' later dma-buf buffers
+    /// (`GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved`) hold memory whatever their
+    /// storage, on Linux a memfd's shared mapping of their own, which their export
+    /// (`Buffer::export_dma_buf`) hands out, so that a write through the export lands in the
+    /// bytes the device's work reads (a stand-in's, [`World::stand_in`]); or, off, as at first,
+    /// each a buffer as `newBufferWithLength:options:` makes, which exports nothing.
+    pub fn give_dma_buf_memory(&self, on: bool) {
+        self.dma_buf_memory.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether the devices' dma-buf buffers hold memory ([`World::give_dma_buf_memory`]).
+    pub fn gives_dma_buf_memory(&self) -> bool {
+        self.dma_buf_memory.load(Ordering::SeqCst)
     }
 
     /// Has the devices make an exported surface (`GpuDevice::new_exported_surface`, on Unix
@@ -2157,7 +2188,25 @@ pub fn complete_obj(
     error: Option<NsErrorText>,
     on: CompleteOn,
 ) {
-    let (handlers, signals, read_dies, gpu_times_ns, status, error, stand_ins) = {
+    // The stand-ins' writes land before anything can learn of the completion: its status, its
+    // events, its waiters and its completed handlers; none where it ends in an error.
+    let (stand_ins, ends_completed) = {
+        let mut s = cb.state.lock();
+        let Model::CommandBuffer(m) = &mut s.model else {
+            return;
+        };
+        let fails = m.failed.is_some() && error.is_none();
+        (
+            std::mem::take(&mut m.stand_ins),
+            status == CommandBufferStatus::COMPLETED && !fails,
+        )
+    };
+    if ends_completed {
+        for pending in stand_ins {
+            pending.run();
+        }
+    }
+    let (handlers, signals, read_dies, gpu_times_ns, status, error) = {
         let mut s = cb.state.lock();
         let Model::CommandBuffer(m) = &mut s.model else {
             return;
@@ -2179,16 +2228,8 @@ pub fn complete_obj(
             m.gpu_times_ns,
             status,
             error,
-            std::mem::take(&mut m.stand_ins),
         )
     };
-    // The stand-ins' writes land before anything that learns of the completion: its events, its
-    // waiters and its completed handlers; none where it ended in an error.
-    if status == CommandBufferStatus::COMPLETED {
-        for pending in stand_ins {
-            pending.run();
-        }
-    }
     for (ev, v) in &signals {
         signal_event(ev.obj(), *v);
     }

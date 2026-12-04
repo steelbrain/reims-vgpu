@@ -11,6 +11,10 @@
 //! stream's samples, and the stream's MD5s are theirs; they are smaller than the stream's
 //! ([`SIZE`]), so that a run reads and writes little of the fake platform's RAM, whose every
 //! read brings each of its aliases up to date (`FakeVm::sync`) byte by byte.
+//!
+//! On Linux the arm has a second way into the surface, its copied mode (`copied`): its device
+//! writes each picture into a scratch, which the device's GPU copies into the surface, by the VA
+//! arm's GPU copy.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -38,6 +42,9 @@ use super::{
     GuestBytes, Picture, QuietClock, RAM_BYTES, Rig, Stream, Verdict,
     failed_decodes_said_once_a_kind, host_of, run, seeds,
 };
+
+#[cfg(target_os = "linux")]
+mod copied;
 
 /// The guest RAM's first byte.
 const RAM: u64 = 0x10_0000;
@@ -69,6 +76,9 @@ pub(super) fn picture(n: u64, (width, height): (u32, u32)) -> Picture {
 /// The fake arm's video: one VP9 decoder whose pictures land in the surfaces the guest lends.
 struct FakeVideo {
     runtime: Arc<dyn Runtime>,
+    /// The device's GPU, where the arm lands its pictures in its copied mode.
+    #[cfg(target_os = "linux")]
+    copied: Option<Arc<copied::Gpu>>,
 }
 
 impl GraphicsVideo<FakePlatform> for FakeVideo {
@@ -90,6 +100,8 @@ impl GraphicsVideo<FakePlatform> for FakeVideo {
                 runtime: Arc::clone(&self.runtime),
                 decodes: 0,
                 stalled: false,
+                #[cfg(target_os = "linux")]
+                copied: (self.copied.as_ref()).map(|gpu| copied::Arm::new(gpu, &self.runtime)),
             }) as Box<dyn GuestDecoder<FakePlatform>>
         })
     }
@@ -106,6 +118,9 @@ struct FakeArm {
     decodes: u64,
     /// Whether a write of its ran past its wait, after which it fails each decode at once.
     stalled: bool,
+    /// Its copied mode's copies, where it lands its pictures so.
+    #[cfg(target_os = "linux")]
+    copied: Option<copied::Arm>,
 }
 
 /// The fake device's write of a picture into a surface the guest lent.
@@ -172,6 +187,27 @@ impl GuestDecoder<FakePlatform> for FakeArm {
         }
         let n = self.decodes;
         self.decodes += 1;
+        let delay = video_delay::at(Point::WriteWait);
+        // In its copied mode, a picture whose copy the copier declines is written in place.
+        #[cfg(target_os = "linux")]
+        if let Some(copied) = &mut self.copied
+            && copied.land(n, output, delay)?.is_none()
+        {
+            return Ok(true);
+        }
+        self.write_in_place(n, output, delay)
+    }
+}
+
+impl FakeArm {
+    /// Writes picture `n` into `output`'s surface by the device, done once `delay` has passed
+    /// (module doc).
+    fn write_in_place(
+        &mut self,
+        n: u64,
+        output: &GuestOutput<'_, FakePlatform>,
+        delay: Delay,
+    ) -> Result<bool, VideoError> {
         let layout = output.layout.clone();
         let view = (output.memory.host_view())
             .map_err(|e| VideoError::Malfunction(format!("no view of the surface: {e}")))?;
@@ -181,7 +217,6 @@ impl GuestDecoder<FakePlatform> for FakeArm {
             layout,
             picture,
         };
-        let delay = video_delay::at(Point::WriteWait);
         let deadline = self.runtime.deadline_in(DEVICE_WAIT);
         if poll_until(&*self.runtime, deadline, || (!delay.holds()).then_some(())).is_some() {
             write.land();
@@ -220,6 +255,18 @@ impl GuestBytes for FakeBytes {
 
 /// A rig on the fake platform and the fake arm (module doc), and what it keeps alive.
 fn rig() -> (Rig, Box<dyn Any>) {
+    rig_of(|_, runtime| FakeVideo {
+        runtime,
+        #[cfg(target_os = "linux")]
+        copied: None,
+    })
+}
+
+/// A rig on the fake platform and the video `make_video` makes on it, its clock the runtime it is
+/// handed, and what the rig keeps alive.
+fn rig_of(
+    make_video: impl FnOnce(&Arc<FakePlatform>, Arc<dyn Runtime>) -> FakeVideo,
+) -> (Rig, Box<dyn Any>) {
     let p = Arc::new(FakePlatform::new());
     let quiet = QuietClock::over(crate::video::runtime::PlatformRuntime::of(&p));
     let runtime: Arc<dyn Runtime> = Arc::clone(&quiet) as Arc<dyn Runtime>;
@@ -239,9 +286,7 @@ fn rig() -> (Rig, Box<dyn Any>) {
         });
     }
     dec.set_guest_memory(MemoryMap::new(Arc::clone(&p), &desc).unwrap(), Arc::new(()));
-    let video = Arc::new(FakeVideo {
-        runtime: Arc::clone(&runtime),
-    });
+    let video = Arc::new(make_video(&p, Arc::clone(&runtime)));
     let backend = VtBackend::new(video, dec.lent_views(), p.device(), Arc::clone(&runtime));
     let host = host_of(Codec::Vp9, Arc::new(backend), Arc::clone(&runtime));
     let clock = Arc::clone(&p);

@@ -222,6 +222,11 @@ pub enum Backing {
     Fresh,
     /// The caller's memory (no-copy buffers, descriptor contents, IOSurfaces, heap placement).
     At(HostPtr),
+    /// Memory the fake made for a buffer whatever its storage: a dma-buf buffer's, which another
+    /// API writes through its export, and whose `contents` stay NULL where its storage is
+    /// private, as the Vulkan platform's do.
+    #[cfg(target_os = "linux")]
+    Region(Arc<RawRegion>),
 }
 
 /// A new buffer of `length` bytes with `options`. `None` when the fake cannot back it
@@ -236,6 +241,15 @@ pub fn new_buffer(
     let storage = options.wrapping_shr(4) & 0xf;
     let (mem, contents) = match backing {
         Backing::At(p) => (None, p),
+        #[cfg(target_os = "linux")]
+        Backing::Region(r) => {
+            let a = if storage >= 2 {
+                HostPtr::NULL
+            } else {
+                r.addr()
+            };
+            (Some(r), a)
+        }
         Backing::Fresh if storage >= 2 => (None, HostPtr::NULL),
         Backing::Fresh => {
             if length > FAKE_MAX_BYTES {

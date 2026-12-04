@@ -438,6 +438,118 @@ fn a_copy_on_the_fake_platform_writes_the_kernels_bytes() {
     );
 }
 
+/// Where the fake platform gives dma-buf buffers memory (`World::give_dma_buf_memory`), the
+/// copier makes its scratch as on the rt platform: a private dma-buf buffer, exported and zeroed
+/// (`ScratchCopier::scratch_for`), with no host contents; and what is written through its memory
+/// as the driver's video processing reaches it ([`CacheBytes`], its dma-buf) is what the kernel
+/// copies from it, each plane's rows at the output's pitch.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scratch_on_the_fake_platform_is_an_exported_dma_buf_the_kernel_reads() {
+    use std::os::unix::fs::FileExt as _;
+
+    use reims_vgpu_video::core::device_memory::DeviceMemory as _;
+    use reims_vgpu_vulkan::core::testkit::CompleteOn;
+    use reims_vgpu_vulkan::core::testkit::objects::{BufferModel, Model};
+    let platform = FakePlatform::new();
+    super::super::fill::stand_in_fills(platform.world());
+    platform.world().give_dma_buf_memory(true);
+    platform.world().set_auto_complete(Some(CompleteOn::Caller));
+    let mut rig = Rig::new(&platform);
+    assert_eq!(rig.copier.scratch_for(rig.layout), Ok(None));
+    let scratch = rig.copier.scratch.as_ref().expect("a scratch");
+    assert!(scratch.buffer.contents().is_null(), "a private scratch");
+    let length = rig.layout.length;
+    let dma_buf = (scratch.bytes)
+        .dma_buf_of(&[(0, length as usize)])
+        .expect("its dma-buf");
+    let source: Vec<u8> = (0..length).map(|i| (i * 7 + 3) as u8).collect();
+    let file = std::fs::File::from(dma_buf.fd);
+    (file.write_all_at(&source, dma_buf.offsets[0])).expect("a write through its dma-buf");
+    scratch.buffer.external_write_done().expect("its acquire");
+    assert_eq!(rig.copy(), Ok(None));
+    let got = match &rig.output.state().model {
+        Model::Buffer(BufferModel { mem: Some(mem), .. }) => mem.read_vec(0, 1 << 16),
+        _ => None,
+    };
+    let got = got.expect("the output's bytes");
+    let pitch = rig.layout.pitch as usize;
+    for (at, from, rows) in [(0, 0, 48), (64 * 48, rig.layout.chroma_at as usize, 24)] {
+        for y in 0..rows {
+            let (to, from) = (at + 64 * y, from + pitch * y);
+            assert_eq!(
+                got[to..to + 64],
+                source[from..from + 64],
+                "row {y} from {from}"
+            );
+        }
+    }
+}
+
+/// A picture none of whose source's bytes the copier may write: its write is never reached.
+struct Unwritten;
+
+impl ScratchSource for Unwritten {
+    fn bit_depth(&self) -> u32 {
+        8
+    }
+
+    fn crop_origin(&self) -> (u32, u32) {
+        (0, 0)
+    }
+
+    fn coded_size(&self) -> (u32, u32) {
+        (64, 48)
+    }
+
+    fn width(&self) -> u32 {
+        64
+    }
+
+    fn height(&self) -> u32 {
+        48
+    }
+
+    fn write_into(&self, _: &GuestTarget<'_>) -> Result<DeviceWrite, BackendError> {
+        unreachable!("a declined picture written into its scratch")
+    }
+}
+
+/// A picture either of whose planes lies in the guest's pages, not in a device cache, is
+/// declined before anything is written (the module doc's refusals): its source writes nothing, no
+/// scratch is made and nothing is submitted, and the CPU copies it.
+#[test]
+fn a_plane_in_the_guests_pages_is_declined_before_anything_is_written() {
+    let platform = FakePlatform::new();
+    let mut rig = Rig::new(&platform);
+    let plane = |offset: u64, width: u64, height: u64, cached: bool| OutputPlane {
+        buffer: rig.output.clone_ref(),
+        offset,
+        bytes_per_row: 64,
+        row_bytes: 64,
+        width,
+        height,
+        rows_held: height,
+        cached,
+        host: None,
+        pages: None,
+        cache: None,
+        image: None,
+        surface: None,
+    };
+    for (luma, chroma) in [(false, false), (true, false), (false, true)] {
+        let luma = plane(0, 64, 48, luma);
+        let chroma = plane(64 * 48, 32, 24, chroma);
+        let declined = rig.copier.copy_picture(&Unwritten, &luma, &chroma);
+        assert!(
+            matches!(&declined, Ok(DeviceWrite::Declined(why)) if why == "a plane in the guest's pages"),
+            "{declined:?}"
+        );
+    }
+    assert_eq!(platform.call_log().count("commit"), 0, "nothing submitted");
+    assert!(rig.copier.scratch.is_none(), "no scratch made");
+}
+
 /// A rig of the copier's tests of a copy that fails once submitted, on the stand-in device: a
 /// session's copier, the kernel's pipeline, and the copies of a 64x48 picture from its scratch
 /// into an output's planes.

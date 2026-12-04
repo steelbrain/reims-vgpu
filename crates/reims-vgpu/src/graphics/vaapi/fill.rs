@@ -205,7 +205,7 @@ pub(super) fn fill_stand_in(d: &reims_vgpu_vulkan::core::testkit::Dispatch) {
 /// Has the fake platform of `world` run [`fill_stand_in`] for each dispatch of
 /// `videoEncodeFill`.
 #[cfg(test)]
-pub(super) fn stand_in_fills(world: &reims_vgpu_vulkan::core::testkit::World) {
+pub(crate) fn stand_in_fills(world: &reims_vgpu_vulkan::core::testkit::World) {
     world.stand_in(FILL_KERNEL, fill_stand_in);
 }
 

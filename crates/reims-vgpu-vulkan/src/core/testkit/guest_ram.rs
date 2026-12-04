@@ -35,7 +35,20 @@ pub const PAGE_SIZE: u64 = if cfg!(target_arch = "x86_64") {
 pub struct RawRegion {
     ptr: *mut u8,
     len: usize,
-    layout: Option<Layout>,
+    held: Held,
+}
+
+/// What holds a region's bytes, which its drop lets go of.
+#[derive(Debug)]
+enum Held {
+    /// None: an empty region.
+    Nothing,
+    /// The allocator's, of this layout.
+    Heap(Layout),
+    /// A shared mapping of a memfd, which a dma-buf export of a fake buffer hands out again
+    /// ([`RawRegion::shared`]).
+    #[cfg(target_os = "linux")]
+    Memfd(std::os::fd::OwnedFd),
 }
 
 // SAFETY: the region is plain bytes; concurrent access through raw addresses is what core does to
@@ -53,7 +66,7 @@ impl RawRegion {
             return Some(Arc::new(RawRegion {
                 ptr: std::ptr::without_provenance_mut(PAGE_SIZE.to_usize()),
                 len: 0,
-                layout: None,
+                held: Held::Nothing,
             }));
         }
         let layout = Layout::from_size_align(len, PAGE_SIZE.to_usize()).ok()?;
@@ -65,8 +78,60 @@ impl RawRegion {
         Some(Arc::new(RawRegion {
             ptr,
             len,
-            layout: Some(layout),
+            held: Held::Heap(layout),
         }))
+    }
+
+    /// `len` zero bytes, page aligned, in a shared mapping of a memfd of their own: another
+    /// mapping of the file ([`Self::file`]) sees the same bytes, as a dma-buf's importer sees an
+    /// exported buffer's. `None` where the kernel refuses the file or its mapping, or `len` is 0.
+    #[cfg(target_os = "linux")]
+    pub fn shared(len: u64) -> Option<Arc<RawRegion>> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let size = libc::off_t::try_from(len).ok()?;
+        let len = usize::try_from(len).ok().filter(|&len| len > 0)?;
+        let name = c"rvg-fake-dma-buf";
+        // SAFETY: a NUL-terminated name.
+        let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: a descriptor just made, owned from here on, once.
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        // SAFETY: the descriptor is a memfd of ours; the size is not negative.
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), size) } != 0 {
+            return None;
+        }
+        // SAFETY: a new shared mapping of `len` bytes of the file, which holds them (truncated to
+        // `size` above, its pages zeros); the kernel picks the address, page aligned.
+        let at = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            )
+        };
+        if at == libc::MAP_FAILED {
+            return None;
+        }
+        Some(Arc::new(RawRegion {
+            ptr: at.cast(),
+            len,
+            held: Held::Memfd(fd),
+        }))
+    }
+
+    /// The memfd a region of [`Self::shared`] maps, a new descriptor of it; `None` for any other
+    /// region, or where the kernel refuses the duplicate.
+    #[cfg(target_os = "linux")]
+    pub fn file(&self) -> Option<std::os::fd::OwnedFd> {
+        match &self.held {
+            Held::Memfd(fd) => fd.try_clone().ok(),
+            _ => None,
+        }
     }
 
     /// The first byte's host address.
@@ -199,9 +264,18 @@ impl RawRegion {
 
 impl Drop for RawRegion {
     fn drop(&mut self) {
-        if let Some(layout) = self.layout {
-            // SAFETY: `ptr` came from `alloc_zeroed(layout)` and is freed once, here.
-            unsafe { std::alloc::dealloc(self.ptr, layout) };
+        match &self.held {
+            Held::Nothing => {}
+            Held::Heap(layout) => {
+                // SAFETY: `ptr` came from `alloc_zeroed(layout)` and is freed once, here.
+                unsafe { std::alloc::dealloc(self.ptr, *layout) };
+            }
+            #[cfg(target_os = "linux")]
+            Held::Memfd(_) => {
+                // SAFETY: `ptr` and `len` are the mapping `shared` made, unmapped once, here; the
+                // descriptor closes as the region drops it.
+                unsafe { libc::munmap(self.ptr.cast(), self.len) };
+            }
         }
     }
 }

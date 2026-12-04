@@ -253,6 +253,30 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         self.buffer(|m| m.contents)
     }
 
+    /// A dma-buf buffer's memory ([`GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved`]
+    /// on Linux): a new descriptor of the memfd its bytes are a shared mapping of, the whole of
+    /// them its allocation, so that a write through a mapping of it lands in the bytes the
+    /// device's work reads. `Err` for any other buffer, as the platform's default.
+    ///
+    /// [`GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved`]: crate::core::platform::device::GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved
+    #[cfg(target_os = "linux")]
+    fn export_dma_buf(&self) -> Result<ExportedMemory, String> {
+        let (mem, length) = match &self.state().model {
+            Model::Buffer(m) => (m.mem.clone(), m.length),
+            _ => (None, 0),
+        };
+        let fd = (mem.as_ref())
+            .and_then(|region| region.file())
+            .ok_or_else(|| "the platform exports no buffer's memory as a dma-buf".to_owned())?;
+        Ok(ExportedMemory {
+            fd,
+            allocation_size: mem.map_or(length, |region| region.len()),
+            offset: 0,
+            length,
+            dedicated: true,
+        })
+    }
+
     fn did_modify_range(&self, on: OnFault, range: NsRange) -> RaiseResult<()> {
         self.act(Policy::On(on), "didModifyRange:", vec![Arg::val(&range)])
     }

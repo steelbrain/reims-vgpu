@@ -205,6 +205,11 @@ mod encode;
 mod fill;
 #[cfg(unix)]
 mod gpu_copy;
+// The GPU copy's pieces the video harness's fake arm copies its pictures with.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use fill::stand_in_fills;
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use gpu_copy::{ScratchCopier, ScratchSource};
 #[cfg(windows)]
 mod rt_windows;
 #[cfg(unix)]
