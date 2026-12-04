@@ -619,11 +619,12 @@ fn video_driver() -> String {
 
 /// Whether SDL's warp moves the host's pointer, with SDL's `driver` and a Wayland compositor
 /// running or not (`wayland_session`): on an X server and on Windows. Not on Wayland, and not
-/// through XWayland, whose warp moves only XWayland's own pointer: the compositor's stays where it
-/// was, and the next motion puts XWayland's back there (measured on KWin 6.8.3 with Xwayland
-/// 24.1.15: a drop's warp put XWayland's pointer over the guest's cursor and left KWin's 50 points
-/// short of it, and the next move of the mouse took XWayland's back to KWin's; potluck job
-/// m3-max-86210).
+/// through XWayland, whose warp moves only XWayland's own pointer: the compositor's, the one the
+/// person sees, stays where it was (measured on KWin 6.8.3 with Xwayland 24.1.15, potluck job
+/// m3-max-86210: each of two drops' warps put XWayland's pointer over the guest's cursor and left
+/// KWin's apart from it; after one, 50 points short, the next move of the mouse took XWayland's
+/// back to KWin's; after the other, 168 points away, XWayland's moved on from the warp's point,
+/// and the guest's cursor with it, away from the pointer the person sees).
 fn warp_moves_the_pointer(driver: &str, wayland_session: bool) -> bool {
     match driver {
         "wayland" => false,
