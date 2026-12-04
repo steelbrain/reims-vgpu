@@ -582,24 +582,30 @@ runtime's own device. The switches above apply, and `resolution=` too.
   Ctrl+C in QEMU's terminal ends QEMU as before. Without a Wayland
   compositor or an X server, no window opens, the guest runs headless, and
   the reason is logged once. `manual`
-- The window system: before the first window opens, its GPU is asked, with
-  no window, whether it presents to the session's Wayland compositor, and
-  where it does not, to its X server (Vulkan's per-platform
-  presentation-support questions). Where it presents to the compositor, SDL
-  picks the window system as it does on its own (Wayland, or XWayland where
-  the compositor has no fifo-v1); where it does not, the windows open through
-  X11, XWayland's under a Wayland compositor, where it presents to the X
-  server (a laptop's NVIDIA
-  GPU beside the Intel GPU KWin composites on, in a user's report). Where it
-  presents to neither, no window opens, the guest runs headless, and QEMU's
-  stderr says so in a `reims-vgpu: no window:` line ("this GPU cannot show a
-  window on this desktop"): a window it does not present to would stay
-  empty, and on Wayland would never appear, its task bar entry alone
-  showing. SDL's own
-  `SDL_VIDEO_DRIVER` still names its driver over the choice. The answers and
-  the choice are logged.
+- The window system: once, before the first window opens, its GPU is asked
+  whether it presents to a window of the session's Wayland compositor, and
+  where it does not, to one of its X server: a window made for the question
+  and never shown (a `wl_surface` with no role, an unmapped X window), of
+  which a Vulkan surface is made and asked what the window's swapchain asks
+  (surface support for its queue family, and the swapchain's format), then
+  destroyed with the window and its connection, whatever the answer.
+  Vulkan's per-platform question, which names no window, is not asked: a
+  laptop's NVIDIA GPU beside the Intel GPU KWin composites on, in a user's
+  reports, answered it yes for Wayland and no for the window's own surface,
+  and its window stayed empty. Where it presents to the compositor's window,
+  SDL picks the window system as it does on its own (Wayland, or XWayland
+  where the compositor has no fifo-v1); where it does not, the windows open
+  through X11, XWayland's under a Wayland compositor, where it presents to
+  the X server's window (that laptop). Where it presents to neither, no
+  window opens, the guest runs headless, and QEMU's stderr says so in a
+  `reims-vgpu: no window:` line ("this GPU cannot show a window on this
+  desktop"): a window it does not present to would stay empty, and on
+  Wayland would never appear, its task bar entry alone showing. SDL's own
+  `SDL_VIDEO_DRIVER` still names its driver over the choice. One log line
+  gives each answer, why each no, and the route taken.
   `test: winsys::the_window_opens_through_a_window_system_its_gpu_presents_to`,
   `test: winsys::a_gpu_presenting_to_x11_alone_opens_its_window_through_x11`,
+  `test: reims-vgpu-vulkan::rt_platform::swapchain::a_device_whose_queue_family_a_wayland_surface_refuses_presents_to_x11_windows_alone`,
   `manual` (a window through X11 on an NVIDIA GPU beside the compositor's)
 - The title, the first size (a guest point per host point, shrunk to fit
   the screen less 48 points for the title bar and a panel, on whole pixels)
