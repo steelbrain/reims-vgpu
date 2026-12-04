@@ -6,11 +6,12 @@
 
 use std::sync::{Arc, OnceLock, Weak};
 
-use reims_vgpu_graphics::PointerLink;
 use reims_vgpu_graphics::wire::{
     RGFX_POINTER_BUTTON_EXTRA, RGFX_POINTER_BUTTON_LEFT, RGFX_POINTER_BUTTON_MIDDLE,
     RGFX_POINTER_BUTTON_RIGHT, RGFX_POINTER_BUTTON_SIDE,
 };
+use reims_vgpu_graphics::{PointerLink, Spot};
+use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_window::{
     BUTTON_EXTRA, BUTTON_LEFT, BUTTON_MIDDLE, BUTTON_RIGHT, BUTTON_SIDE, Landed, PointerBeyond,
     PointerMotion, Window, WindowConfig,
@@ -130,6 +131,13 @@ pub(crate) struct Desktop {
     link: Arc<OnceLock<PointerLink>>,
     /// Each display's window, by its id, once they are made: `None` for a display without one.
     windows: OnceLock<Vec<Option<Weak<Window>>>>,
+    /// Where the drag's pointer last landed while away, until it comes back or drops: the
+    /// display whose window puts the host's pointer over it at the drag's end
+    /// ([`PointerBeyond::dropped`]).
+    landed: Mutex<Option<Spot>>,
+    /// The drops handed to a display's window, for the tests' look at them.
+    #[cfg(test)]
+    pub(crate) handed: Mutex<Vec<Spot>>,
 }
 
 impl Desktop {
@@ -138,6 +146,9 @@ impl Desktop {
         Arc::new(Desktop {
             link,
             windows: OnceLock::new(),
+            landed: Mutex::new(None),
+            #[cfg(test)]
+            handed: Mutex::new(Vec::new()),
         })
     }
 
@@ -195,8 +206,10 @@ impl PointerBeyond for DisplayBeyond {
             .get()
             .and_then(|link| link.away_moved(by.0, by.1))
         else {
+            *self.desktop.landed.lock() = None;
             return Landed::Lost;
         };
+        *self.desktop.landed.lock() = Some(spot);
         if let Some(window) = self.desktop.window(spot.display) {
             window.pointer_from_beyond(spot.x, spot.y, spot.width, spot.height, buttons);
         }
@@ -211,8 +224,26 @@ impl PointerBeyond for DisplayBeyond {
     }
 
     fn come_back(&self) {
+        *self.desktop.landed.lock() = None;
         if let Some(link) = self.desktop.link.get() {
             link.come_back();
+        }
+    }
+
+    /// As [`Self::come_back`], and the window of the display where the drag last landed puts the
+    /// host's pointer over the guest's cursor there.
+    fn dropped(&self) {
+        let landed = self.desktop.landed.lock().take();
+        if let Some(link) = self.desktop.link.get() {
+            link.come_back();
+        }
+        let Some(spot) = landed else {
+            return;
+        };
+        #[cfg(test)]
+        self.desktop.handed.lock().push(spot);
+        if let Some(window) = self.desktop.window(spot.display) {
+            window.pointer_dropped_from_beyond(spot.x, spot.y, spot.width, spot.height);
         }
     }
 }

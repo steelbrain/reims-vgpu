@@ -110,6 +110,20 @@ pub trait PointerBeyond: Send + Sync {
     fn moved(&self, by: (f64, f64), buttons: u32) -> Landed;
     /// The pointer is the window's again.
     fn come_back(&self);
+    /// The drag that took the pointer past the edge ended there, its last button up
+    /// ([`crate::beyond::Beyond::dropped`]): the pointer is the window's again, and the host's
+    /// pointer goes to the guest's cursor, through the window of the display the cursor is on
+    /// ([`crate::Window::pointer_dropped_from_beyond`]), so that the two agree. By default only
+    /// [`Self::come_back`].
+    fn dropped(&self) {
+        self.come_back();
+    }
+}
+
+impl std::fmt::Debug for dyn PointerBeyond {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PointerBeyond")
+    }
 }
 
 /// The guest's own relative pointing device, a mouse, which the host's pointer over a window drives
@@ -175,8 +189,8 @@ pub struct WindowCallbacks {
     /// and not to `wheel`.
     pub scroll: Option<ScrollFn>,
     /// Where a drag goes past the image's edges, onto the guest's other displays. Without it, the
-    /// drag is held at the image's edges. Taken by the SDL window on Linux and Windows
-    /// alone: on macOS the window holds the pointer at its edges whatever this is.
+    /// drag is held at the image's edges. Taken by the SDL window on Linux and Windows and by the
+    /// macOS window.
     pub beyond: Option<Arc<dyn PointerBeyond>>,
     /// The guest's own mouse, which the host's pointer drives while the guest hides its cursor
     /// ([`crate::game`]). Without it, the pointer stays the host's absolute one. Taken by the SDL

@@ -28,7 +28,7 @@ use objc2_foundation::NSPoint;
 use reims_vgpu_vulkan::os::msg;
 
 use crate::handle::Window;
-use crate::native::macos::input::{InputState, ViewContext};
+use crate::native::macos::input::{self, InputState, ViewContext};
 use crate::native::macos::main_thread::shared_app;
 use crate::native::macos::view::global_of;
 use crate::sdl::shell::{self, Shell};
@@ -147,6 +147,24 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
     if applied {
         shell.refresh_title();
     }
+}
+
+/// Puts the host's pointer at `point`, in the content's points, y down, as AppKit's window does
+/// ([`input::put_pointer`]).
+pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
+    let window = shell.os.ns_window().retain();
+    let Some(content) = msg::get("contentView", || window.contentView()) else {
+        return;
+    };
+    let height = msg::get("bounds", || content.bounds()).size.height;
+    let in_window = msg::get("convertPoint:toView:", || {
+        content.convertPoint_toView(NSPoint::new(point.0, height - point.1), None)
+    });
+    input::put_pointer(global_of(&window, in_window));
+    log::debug!(
+        "window {:?}: the drag past another image's edge ended here: the pointer goes to {point:?}",
+        shell.window.title()
+    );
 }
 
 /// Whether `point` is over `shell`'s content, in its points.

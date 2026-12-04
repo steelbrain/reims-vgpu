@@ -938,6 +938,15 @@ pub(crate) fn cursor_changed(id: u64, mtm: MainThreadMarker) {
     }
 }
 
+/// A drag gone past another window's image's edge ended with the guest's cursor over window
+/// `id`'s display, at its pixel `at` of `mode`: the window puts the host's pointer over it
+/// ([`crate::Window::pointer_dropped_from_beyond`]).
+pub(crate) fn pointer_dropped(id: u64, at: (u16, u16), mode: (u16, u16), mtm: MainThreadMarker) {
+    if let Some(view) = view_of(id, mtm) {
+        view.put_pointer(at, mode);
+    }
+}
+
 /// The screens changed: each borderless window fills its screen again, or the main screen while
 /// its own is gone, and every view lays out again.
 pub(crate) fn screens_changed(mtm: MainThreadMarker) {

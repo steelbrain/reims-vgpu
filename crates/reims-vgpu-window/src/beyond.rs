@@ -13,10 +13,15 @@
 //! other display as a Mac's does, and a drag goes on there. Where it lands back on the window's
 //! own display, out of reach of an edge another display meets, the pointer is the window's again
 //! ([`Hold::Unlock`]: the host's pointer let go there, over the image where the guest's cursor
-//! is). The drag's last button up while away lets the host's pointer go where it is, moved
-//! nowhere ([`Hold::Free`], [`Beyond::dropped`]), and the guest's cursor stays where the drag left
-//! it. The release chord, the keyboard lost and the window's end let go of it too, the host's
-//! pointer where it was held; the guest's cursor stays where it is.
+//! is). The drag's last button up while away lets the host's pointer go where it is
+//! ([`Hold::Free`], [`Beyond::dropped`]), the guest's cursor stays where the drag left it, and the
+//! window of the display it is on puts the host's pointer over it
+//! ([`crate::PointerBeyond::dropped`], [`crate::Window::pointer_dropped_from_beyond`]), where its
+//! OS lets a window place the pointer: X11, Windows and macOS do; a Wayland compositor lets a
+//! client place it only inside the surface it is over, which is the window it left, so there the
+//! host's pointer stays where it was held. The release chord, the keyboard lost and the window's
+//! end let go of it too, the host's pointer where it was held; the guest's cursor stays where it
+//! is.
 //!
 //! The pointer leaves within [`REACH`] of the edge, not only at it, as a compositor may hold a
 //! confined pointer short of the edge (KWin, [`REACH`]); the guest's cursor goes on from where it
@@ -37,7 +42,8 @@ pub enum Hold {
     /// Lets it go at the window's point (in points), over the image.
     Unlock((f64, f64)),
     /// Lets it go where it is, moving it nowhere: a drag gone on onto another display ended
-    /// ([`Beyond::dropped`]), and whatever shows the pointer next puts it where it belongs.
+    /// ([`Beyond::dropped`]), and the window of the display the guest's cursor is on puts it
+    /// over the cursor next ([`crate::Window::pointer_dropped_from_beyond`]).
     Free,
 }
 
@@ -242,15 +248,16 @@ impl Beyond {
     }
 
     /// The drag that took the pointer away ended, its last button up while away: the pointer is
-    /// the window's again, the host's pointer let go where it is ([`Hold::Free`]), moved nowhere,
-    /// and the guest's cursor stays where the drag left it, on whichever display. Whether it was
-    /// away.
+    /// the window's again, the host's pointer let go where it is ([`Hold::Free`]), and the guest's
+    /// cursor stays where the drag left it, on whichever display; the guest's desktop then has
+    /// the window of that display put the host's pointer over the cursor
+    /// ([`PointerBeyond::dropped`]). Whether it was away.
     pub fn dropped(&mut self, beyond: Option<&dyn PointerBeyond>) -> bool {
         if self.away.take().is_none() {
             return false;
         }
         if let Some(beyond) = beyond {
-            beyond.come_back();
+            beyond.dropped();
         }
         true
     }
@@ -357,6 +364,11 @@ mod tests {
             self.told.lock().push("back".into());
             *self.at.lock() = None;
         }
+
+        fn dropped(&self) {
+            self.told.lock().push("dropped".into());
+            *self.at.lock() = None;
+        }
     }
 
     /// A 960 x 540 image at (10, 20) showing a 1920 x 1080 mode: two pixels a point.
@@ -446,9 +458,10 @@ mod tests {
     }
 
     /// A drag's end while away gives the window the pointer with no place to put the host's
-    /// pointer ([`Hold::Free`]: moved nowhere), the desktop told once; not away, it does nothing
+    /// pointer ([`Hold::Free`]), the desktop told once that the drag dropped (it has the window
+    /// under the guest's cursor put the host's pointer there); not away, it does nothing
     #[test]
-    fn a_drag_s_end_while_away_moves_the_pointer_nowhere() {
+    fn a_drag_s_end_while_away_tells_the_desktop_once_that_it_dropped() {
         let desktop = TwoSideBySide::new(MODE);
         let mut beyond = Beyond::new();
         assert!(!beyond.dropped(Some(&desktop)), "not away");
@@ -460,9 +473,51 @@ mod tests {
         assert!(beyond.dropped(Some(&desktop)));
         assert!(!beyond.is_away());
         assert_eq!(beyond.held(), None);
-        assert_eq!(desktop.told(), ["back"]);
+        assert_eq!(desktop.told(), ["dropped"]);
         assert!(!beyond.dropped(Some(&desktop)));
         assert_eq!(desktop.told(), Vec::<String>::new());
+    }
+
+    /// Where a drop puts the host's pointer, the centre of the guest's pixel in the image
+    /// ([`point_of`]), is over that very pixel: the window's pointer and the guest's cursor agree,
+    /// at the image's corners and edges and inside it, for images of fewer and of more points than
+    /// the mode has pixels, and of fractional points
+    #[test]
+    fn the_drop_s_point_is_over_the_guest_s_cursor_pixel() {
+        let images = [
+            IMAGE,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+            },
+            Rect {
+                x: 3.5,
+                y: 27.25,
+                width: 1439.984375,
+                height: 809.984375,
+            },
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 3840.0,
+                height: 2160.0,
+            },
+        ];
+        for image in images {
+            for mode in [MODE, (1280, 800), (3840, 2160)] {
+                let (w, h) = (mode.0 - 1, mode.1 - 1);
+                for at in [(0, 0), (w, 0), (0, h), (w, h), (w / 2, h / 3), (1, h - 1)] {
+                    let point = point_of(at, image, mode);
+                    assert_eq!(
+                        geometry::pointer_to_guest(point, image, mode),
+                        at,
+                        "{at:?} of {mode:?} over {image:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// Letting go while away gives the window the pointer where it was held, the

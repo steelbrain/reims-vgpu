@@ -285,6 +285,18 @@ pub(crate) fn cursor_changed(id: u64) {
     });
 }
 
+/// A drag gone past another window's image's edge ended with the guest's cursor over window
+/// `id`'s display, at its pixel `at` of `mode`: the window puts the host's pointer over that pixel
+/// of its image ([`os::put_pointer`], [`crate::Window::pointer_dropped_from_beyond`]).
+pub(crate) fn pointer_dropped(id: u64, at: (u16, u16), mode: (u16, u16)) {
+    with_shell(id, |shell| {
+        if !shell.closed {
+            let point = crate::beyond::point_of(at, shell.layout.image, mode);
+            os::put_pointer(shell, point);
+        }
+    });
+}
+
 /// The screens changed: every window takes its OS's say ([`os::screens_changed`]) and lays out
 /// again.
 pub(crate) fn screens_changed() {

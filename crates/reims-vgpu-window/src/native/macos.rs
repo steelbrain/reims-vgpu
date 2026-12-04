@@ -100,6 +100,19 @@ pub(crate) fn cursor_changed(id: u64) {
     });
 }
 
+/// Posts to the main thread that window `id` puts the host's pointer over the guest's pixel `at`
+/// of `mode`, where a drag gone past another window's image's edge ended
+/// ([`crate::Window::pointer_dropped_from_beyond`]).
+pub(crate) fn pointer_dropped(id: u64, at: (u16, u16), mode: (u16, u16)) {
+    post_main(move |mtm| {
+        if sdl_windows() {
+            sdl::windows::pointer_dropped(id, at, mode);
+        } else {
+            shell::pointer_dropped(id, at, mode, mtm);
+        }
+    });
+}
+
 /// Posts the close of window `id` to the main thread.
 pub(crate) fn close(id: u64) {
     post_main(move |mtm| {

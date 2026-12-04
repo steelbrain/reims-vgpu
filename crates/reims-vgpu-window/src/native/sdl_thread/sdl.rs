@@ -556,7 +556,8 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
             shell.refresh_cursor();
         }
         Hold::Free => {
-            // SAFETY: as above. No warp: SDL shows the pointer where it last put it.
+            // SAFETY: as above. No warp here: the window of the display the guest's cursor is on
+            // puts the pointer over it next ([`put_pointer`]), posted behind this.
             unsafe {
                 SDL_SetWindowRelativeMouseMode(shell.sdl, false);
             }
@@ -569,6 +570,48 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
         }
     }
     shell.refresh_title();
+}
+
+/// Puts the host's pointer at `point`, in the window's points, where a drag gone past another
+/// window's image's edge ended over this window's display, so that the host's pointer and the
+/// guest's cursor agree (`crate::sdl::shell::pointer_dropped`): SDL's warp, which on X11 moves the
+/// pointer there (`XWarpPointer`, under XWayland too) and on Windows (`SetCursorPos`). The window
+/// the drag left let the pointer go first, on this thread ([`Hold::Free`]). Not on Wayland: a
+/// client places the pointer only inside the surface it is over (the pointer lock's cursor
+/// position hint as the lock ends, or pointer-warp with the pointer's enter on that surface), and
+/// it is over the window the drag left, so the compositor leaves it where that window let it go.
+pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
+    if on_wayland() {
+        log::debug!(
+            target: "reims_vgpu_window",
+            "window {:?}: the drag past another image's edge ended here; on Wayland the pointer stays where the other window let it go",
+            shell.window.title()
+        );
+        return;
+    }
+    // SAFETY: the window is SDL's, on this thread.
+    unsafe { SDL_WarpMouseInWindow(shell.sdl, point.0 as f32, point.1 as f32) };
+    log::debug!(
+        target: "reims_vgpu_window",
+        "window {:?}: the drag past another image's edge ended here: the pointer goes to {point:?}",
+        shell.window.title()
+    );
+    shell.refresh_cursor();
+}
+
+/// Whether SDL's windows open through its Wayland driver: never on Windows.
+fn on_wayland() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: SDL's video runs on this thread; the driver's name is a string SDL keeps.
+        let name = unsafe { SDL_GetCurrentVideoDriver() };
+        // SAFETY: a NUL-terminated string SDL keeps, where not null.
+        !name.is_null() && unsafe { CStr::from_ptr(name) }.to_bytes() == b"wayland"
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 /// Asks SDL for the keyboard grab (`wanted`), or lets it go (the module doc), logging what that

@@ -53,10 +53,11 @@ use reims_vgpu_vulkan::core::rt::BlockEnv;
 use reims_vgpu_vulkan::os::msg;
 
 use super::cursor::CursorCache;
-use super::input::{InputState, ViewContext};
+use super::input::{self, InputState, ViewContext};
 use super::main_thread::{ns_text, shared_app};
 use super::render::{LayerRef, configure_layer};
 use super::{alert, shell};
+use crate::beyond;
 use crate::close::{self, Answer, Step};
 use crate::geometry::{self, Insets, Layout, Rect};
 use crate::handle::Window;
@@ -416,6 +417,20 @@ impl DisplayView {
             .is_ok_and(|mut input| input.apply_hold(|point| self.global_point(point)));
         if applied {
             self.refresh_title();
+        }
+    }
+
+    /// Puts the host's pointer over the guest's pixel `at` of `mode` in the image, where a drag
+    /// gone past another window's image's edge ended over this window's display
+    /// ([`input::put_pointer`]).
+    pub(crate) fn put_pointer(&self, at: (u16, u16), mode: (u16, u16)) {
+        let point = beyond::point_of(at, self.ivars().layout.get().image, mode);
+        if let Some(global) = self.global_point(point) {
+            input::put_pointer(global);
+            log::debug!(
+                "window {:?}: the drag past another image's edge ended here: the pointer goes to {point:?}",
+                self.ivars().window.title()
+            );
         }
     }
 

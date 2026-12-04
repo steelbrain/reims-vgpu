@@ -1226,6 +1226,10 @@ mod tests {
         fn come_back(&self) {
             self.told.lock().push("back".into());
         }
+
+        fn dropped(&self) {
+            self.told.lock().push("dropped".into());
+        }
     }
 
     /// An input whose window has the keyboard, with `desktop` beyond its image's edges.
@@ -1241,10 +1245,12 @@ mod tests {
     /// desktop, keys and the wheel to the host as ever. A move with no button held stays the
     /// window's. Back over the window's display, out of reach of the edge, the drag is the
     /// window's again, the host's pointer let go there; its last button up while away lets the
-    /// host's pointer go where it is, moved nowhere ([`Hold::Free`]), and the guest's cursor stays
-    /// where the drag left it, so the window's next move is sent
+    /// host's pointer go where it is ([`Hold::Free`]) and tells the desktop the drag dropped,
+    /// which has the window under the guest's cursor put the host's pointer over it (where the
+    /// window system lets it: not on Wayland), and the guest's cursor stays where the drag left
+    /// it, so the window's next move is sent
     #[test]
-    fn a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_moves_the_pointer_nowhere() {
+    fn a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_drops_there() {
         let desktop = Arc::new(RightOfIt::default());
         let mut input = focused_beside(&desktop);
         input.moved(&at((99.9, 25.0)));
@@ -1301,7 +1307,7 @@ mod tests {
         input.button_up(BUTTON_LEFT, &at((99.9, 25.0)));
         assert_eq!(
             desktop.told(),
-            ["0 199,50 1", "1 19,50 1", "1 19,50 0", "back"]
+            ["0 199,50 1", "1 19,50 1", "1 19,50 0", "dropped"]
         );
         assert_eq!(input.take_hold(), Some(Hold::Free));
         assert!(!input.is_away());

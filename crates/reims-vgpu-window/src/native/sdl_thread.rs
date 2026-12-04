@@ -55,6 +55,13 @@ pub(crate) fn cursor_changed(id: u64) {
     ui::post(move || shell::cursor_changed(id));
 }
 
+/// Posts to the UI thread that window `id` puts the host's pointer over the guest's pixel `at` of
+/// `mode`, where a drag gone past another window's image's edge ended
+/// ([`crate::Window::pointer_dropped_from_beyond`]).
+pub(crate) fn pointer_dropped(id: u64, at: (u16, u16), mode: (u16, u16)) {
+    ui::post(move || shell::pointer_dropped(id, at, mode));
+}
+
 /// Posts the close of window `id` to the UI thread, ending first a question of its that a dialog
 /// shows on the question thread (`dialog::end_of`).
 pub(crate) fn close(id: u64) {

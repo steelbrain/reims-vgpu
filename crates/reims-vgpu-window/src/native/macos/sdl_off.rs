@@ -34,6 +34,9 @@ pub(crate) mod windows {
     /// No SDL window shows the guest's cursor.
     pub(crate) fn cursor_changed(_id: u64) {}
 
+    /// No SDL window takes the host's pointer.
+    pub(crate) fn pointer_dropped(_id: u64, _at: (u16, u16), _mode: (u16, u16)) {}
+
     /// No SDL window closes.
     pub(crate) fn close(_id: u64) {}
 

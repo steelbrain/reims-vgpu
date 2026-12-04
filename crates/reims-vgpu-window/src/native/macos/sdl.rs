@@ -19,7 +19,8 @@
 //!   (`super::render`). The layout is the content view's points at the window's backing scale.
 //! - **Input**: AppKit's events, given to AppKit's window's input (`super::input`) by the
 //!   application before it dispatches them (`input`); SDL's own input events are not taken.
-//!   Nothing holds the pointer but a game's lock, and the window stays resizable.
+//!   Nothing holds the pointer but a game's lock and a drag gone on onto another display, and the
+//!   window stays resizable.
 //! - **The end**: at the display's end the window lets its input go and hides, and SDL's window
 //!   and Metal view go at once: the render thread holds the layer itself, and lets go of it on
 //!   the main thread.
@@ -312,11 +313,16 @@ pub(crate) fn grab_keyboard(_shell: &Shell, _wanted: bool) {}
 /// Nothing: SDL acts on no key of its own here.
 pub(crate) fn keys_follow(_shell: &Shell) {}
 
-/// Holds the host's pointer for a game, or lets it go, as AppKit's window's input asks
-/// ([`input::apply_hold`]); nothing takes it past the image's edges (`crate::beyond` is the SDL
-/// window's on Linux and Windows).
+/// Holds the host's pointer for a game or a drag gone past the image's edge, or lets it go, as
+/// AppKit's window's input asks ([`input::apply_hold`]).
 pub(crate) fn apply_hold(shell: &mut Shell) {
     input::apply_hold(shell);
+}
+
+/// Puts the host's pointer at `point`, in the content's points, where a drag gone past another
+/// window's image's edge ended over this window's display ([`input::put_pointer`]).
+pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
+    input::put_pointer(shell, point);
 }
 
 /// The guest showed or hid its cursor: AppKit's window's input follows it
