@@ -15685,19 +15685,12 @@ fn the_pool_s_blocks_are_the_gpu_s_memory_unless_the_host_s_hypervisor_maps_none
 /// The no-pool line names each reason a device offers no pool for, and none where it offers one
 #[test]
 fn the_no_pool_line_names_why_the_device_offers_no_pool() {
-    assert_eq!(no_pool(true, true, true), None);
+    assert_eq!(no_pool(true, true), None);
     assert_eq!(
-        no_pool(false, false, false),
+        no_pool(false, false),
         Some("the host gave the device no guest addresses for one")
     );
-    assert_eq!(
-        no_pool(true, false, false),
-        Some("the GPU answers no memory heap")
-    );
-    assert_eq!(
-        no_pool(true, true, false),
-        Some("a Windows host offers one to an x86-64 guest alone")
-    );
+    assert_eq!(no_pool(true, false), Some("the GPU answers no memory heap"));
 }
 
 /// A `POOL_TAKE` by context `context` of `length` bytes, as the kext posts it.
@@ -15845,8 +15838,8 @@ fn a_guest_s_pool_block_is_taken_held_by_its_heap_and_given_back() {
     assert_eq!(device.decoder_object_count(), 0);
 }
 
-/// A guest of either architecture is offered the pool on a Linux or macOS host, an x86-64 guest on
-/// a Windows host too, and a guest of a device with none is offered none
+/// A guest of either architecture is offered the pool where its device has one, and a guest of a
+/// device with none is offered none
 #[test]
 fn a_guest_of_either_architecture_is_offered_the_pool() {
     let pool_of = |guest_arch: GuestArch| {
@@ -15870,7 +15863,7 @@ fn a_guest_of_either_architecture_is_offered_the_pool() {
             device.control.shared_pool.is_some(),
         )
     };
-    assert_eq!(pool_of(GuestArch::Arm64), (!cfg!(windows), !cfg!(windows)));
+    assert_eq!(pool_of(GuestArch::Arm64), (true, true));
     assert_eq!(pool_of(GuestArch::X86_64), (true, true));
     let raised = Arc::new(AtomicU32::new(0));
     assert!(headless(&raised).control.shared_pool.is_none());
