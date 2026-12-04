@@ -344,13 +344,25 @@ fn runs_x86_64() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// The halves of `check` its flags ask for, (its lints, its tests): `--lints` every step but the
+/// tests, `--tests` the tests alone (the test libraries' links on a Mac among them), and neither
+/// flag both. CI runs the two halves in jobs of their own on a Mac, where the whole check outgrew
+/// an hour on GitHub's runner. The two flags together would run nothing and answer ok, so they
+/// are refused.
+fn check_halves(args: &[String]) -> Res<(bool, bool)> {
+    match (flag(args, "--lints"), flag(args, "--tests")) {
+        (true, true) => Err(
+            "--lints and --tests together run nothing: give one of them, or neither for the \
+             whole check"
+                .to_owned(),
+        ),
+        (lints_alone, tests_alone) => Ok((!tests_alone, !lints_alone)),
+    }
+}
+
 fn cmd_check(args: &[String]) -> Res<bool> {
     let mut ok = true;
-    // `--lints` runs every step but the tests, and `--tests` the tests alone (the test libraries'
-    // links on a Mac among them): CI runs the two halves in jobs of their own on a Mac, where the
-    // whole check outgrew an hour on GitHub's runner.
-    let lints = !flag(args, "--tests");
-    let tests = !flag(args, "--lints");
+    let (lints, tests) = check_halves(args)?;
     if lints {
         // First, as the cheapest: a path Windows refuses stops every checkout there.
         ok &= cmd_paths(&[])?;
@@ -446,6 +458,20 @@ fn cmd_check(args: &[String]) -> Res<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--lints` and `--tests` each ask one half of the check and neither asks both, while the
+    /// two together, which would run nothing and answer ok, are refused.
+    #[test]
+    fn check_runs_the_half_each_flag_asks_and_refuses_both() {
+        let halves = |flags: &[&str]| {
+            check_halves(&flags.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(halves(&[]), Ok((true, true)));
+        assert_eq!(halves(&["--lints"]), Ok((true, false)));
+        assert_eq!(halves(&["--tests"]), Ok((false, true)));
+        assert_eq!(halves(&["--no-cargo", "--lints"]), Ok((true, false)));
+        assert!(halves(&["--lints", "--tests"]).is_err());
+    }
 
     /// A target the check type-checks that the toolchain file does not install fails the check
     /// on a host that never added it by hand.
