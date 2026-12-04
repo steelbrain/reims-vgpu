@@ -114,6 +114,14 @@ outside the host decoder's sizes" and "HEVC's range extensions on arm64 guests",
 x86-64 kext carries the same service, but the host lists an x86-64 guest no paravirtual decoder
 or encoder, so it publishes none ("VideoToolbox's paravirtual path on x86-64 guests", below).
 
+With `REIMS_VGPU_TRACE` set, the paravirtual sessions write three events into the host's trace,
+their fields given by `Link::trace` in `paravirt/session.rs`: a decoder's `vtdfrm` as it takes a
+`dfrm`, with its sample's presentation time; its `vtdemt` as its `Demt` hands the picture back,
+with how it landed; and an encoder's `vtefrm` as it takes an `efrm`, with its presentation time.
+With ring 0's takes, which time each `PRESENT_SURFACE` (`r0take`), a traced play lines up the
+decoder's hand-backs and the guest's presents against a recording the guest made, each of its
+frames at its encoder's `vtefrm`.
+
 A decoder session's `Dpba` asks the guest's output buffers for planes on a page and rows of the
 least of 512, 1024, 2048 and 4096 bytes that makes the luma plane's rows whole pages
 (`output_row_alignment` in `paravirt/decoder.rs`, which says what it costs), and a tile session's
