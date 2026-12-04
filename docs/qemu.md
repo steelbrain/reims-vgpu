@@ -2272,6 +2272,15 @@ for KVM's own x2APIC, TSC deadline timer and ARAT on a CPU whose CPUID
 lacks them. An AMD CPU gets the Intel model whose features it has, since no
 Mac has an AMD CPU.
 
+**Measured** 2026-12-03, potluck job m3-max-86438: the lab's macOS 26.7.2
+guest booted on that line, with the Xeon E5-2697 v2's brand string, on the
+Core i9-13900H as above (QMP's `qom-get`: PCID, F16C, RDRAND, FSGSBASE and
+ERMS on; AVX2, FMA, BMI1, BMI2, MOVBE, LZCNT, RDSEED, ADX, SMAP, INVPCID
+and XSAVEC off; QEMU warned of no feature). The kernel (Darwin 25.6.0)
+starts, launchd cannot load `/usr/lib/libSystem.B.dylib` ("no dyld cache"),
+and the VM restarts at "initproc failed to start", as under the other
+lines.
+
 **AVX-512 state on hosts with AVX-512.** A Zen 4 core runs
 a thread's code from its decoders, its op cache unused, while the thread's
 XCR0 leaves the AVX-512 state components (opmask, ZMM_Hi256 and Hi16_ZMM,
