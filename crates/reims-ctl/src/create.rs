@@ -1710,8 +1710,8 @@ mod tests {
 
     /// The macOS `--macos` asks for is known before its download by its number, its release, its
     /// name or `latest`, the newest of reims-util's list; a build is not, nor a name where the
-    /// list can't be read. A create refuses macOS 26 before its download on a CPU without AVX2
-    /// by it (crate::host::without_avx2).
+    /// list can't be read. A create refuses macOS 13 and later before its download on a CPU
+    /// without AVX2 by it (crate::host::without_avx2).
     #[test]
     fn the_asked_macos_is_known_before_its_download_but_a_build_s() {
         let v = |name: &str, slug: &str| reims_util::Version {

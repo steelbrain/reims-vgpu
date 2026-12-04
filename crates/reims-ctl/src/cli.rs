@@ -2153,14 +2153,14 @@ fn doctor_on(
         ),
     );
     let Some(profile) = profile else { return Ok(1) };
-    // The host's CPU, where it runs x86-64 VMs: one without AVX2 runs no macOS 26 in them
-    // (crate::host::without_avx2), which a create refuses.
+    // The host's CPU, where it runs x86-64 VMs: one without AVX2 runs no macOS from 13 in them
+    // (crate::host::AVX2_FROM_MACOS), which a create refuses.
     if Profile::supported_on(host).contains(&Profile::Q35X86_64)
         && let Some(avx2) = crate::host::has_avx2()
     {
         let cpu = crate::host::cpu_brand().unwrap_or_else(|| "the host's CPU".into());
-        let detail = crate::host::without_avx2(crate::host::AVX2_FROM_MACOS)
-            .unwrap_or_else(|| format!("{cpu}, with AVX2"));
+        let detail =
+            crate::host::without_avx2_from().unwrap_or_else(|| format!("{cpu}, with AVX2"));
         line(avx2, "cpu", detail);
     }
     for &p in Profile::supported_on(host) {
@@ -2603,7 +2603,7 @@ mod tests {
     }
 
     /// On an x86-64 host without AVX2 (a fake of its CPU's features), doctor fails its cpu line,
-    /// naming AVX2, macOS 26 and the CPU; with AVX2 the line is ok.
+    /// naming AVX2, every macOS from 13 and the CPU; with AVX2 the line is ok.
     #[test]
     fn doctor_fails_a_cpu_without_avx2_on_its_cpu_line() {
         let _env = Env::new("doctor-avx2");
@@ -2626,7 +2626,7 @@ mod tests {
         };
         let without = cpu_line(false);
         assert!(
-            without.starts_with("FAIL cpu: x86-64 macOS 26 needs"),
+            without.starts_with("FAIL cpu: x86-64 macOS 13 and later need"),
             "{without}"
         );
         assert!(

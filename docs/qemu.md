@@ -2238,18 +2238,24 @@ whose `Cpuid1Data` is `0x00050654`:
 **Unknown**: a boot on Skylake-Client-noTSX-IBRS itself, and a boot behind
 an OpenCore that leaves leaf 1 as it is.
 
-**Measured** 2026-12-03, a CPU without AVX2: the lab's macOS 26.7.2 guest
-(its image's `Cpuid1Data` as above) under KVM on the Core i9-13900H, with
-`-avx2` added to reims-ctl's line, and with `IvyBridge-IBRS` and
+**Measured** 2026-12-03, a CPU without AVX2: the lab's x86-64 guests (their
+images' `Cpuid1Data` as above) under KVM on the Core i9-13900H. macOS
+26.7.2 with `-avx2` added to reims-ctl's line; with `IvyBridge-IBRS` and
 reims-ctl's flags, which lacks AVX2, FMA, BMI1, BMI2, MOVBE, LZCNT, RDSEED,
-ADX, SMAP, INVPCID, XSAVEC and PCID (QMP's `qom-get` on vCPU 0 read each).
-Under both the kernel (Darwin 25.6.0) starts, mounts the system and its
-cryptexes, and launchd cannot load `/usr/lib/libSystem.B.dylib` ("no dyld
-cache"); the kernel panics, "initproc failed to start", and the VM restarts:
-six panics in about 155 s, each boot. Neither stopped at OpenCore's handoff,
-and the guest's family and model are OpenCore's spoof under either model.
-reims-ctl refuses to make an x86-64 VM of macOS 26 on such a host
-(`AVX2_FROM_MACOS` in `crates/reims-ctl/src/host.rs`).
+ADX, SMAP, INVPCID, XSAVEC and PCID among others; and with reims-ctl's line
+and those features hidden, as an Ivy Bridge host gives it. macOS 13.7.8,
+14.8.9 and 15.8.2 with `-avx2` added to reims-ctl's line. QMP's `qom-get`
+on vCPU 0 read each feature.
+
+In every boot the kernel (Darwin 22.6.0, 23.6.0, 24.6.0 and 25.6.0) starts,
+mounts the system and its cryptexes, and launchd cannot load
+`/usr/lib/libSystem.B.dylib` ("no dyld cache"); the kernel panics,
+"initproc failed to start", and the VM restarts, about every 25 s. None
+stopped at OpenCore's handoff, and the guest's family and model are
+OpenCore's spoof under either model. reims-ctl refuses to make an x86-64 VM
+of macOS 13 or later on such a host (`AVX2_FROM_MACOS` in
+`crates/reims-ctl/src/host.rs`); no macOS before 13 was booted without
+AVX2.
 
 **AVX-512 state on hosts with AVX-512.** A Zen 4 core runs
 a thread's code from its decoders, its op cache unused, while the thread's

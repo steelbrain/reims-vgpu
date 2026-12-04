@@ -108,20 +108,20 @@ pub fn avx512_xstate_offsets() -> Option<[u32; 3]> {
 
 /// The first macOS whose x86-64 guests need AVX2 of the host's CPU, which a KVM or WHPX guest's
 /// CPU has only where the host's has: QEMU drops a feature the host lacks from any CPU model.
-/// **Measured** 2026-12-03 with macOS 26.7.2 under KVM on a Core i9-13900H, with AVX2 hidden
-/// from the guest (reims-ctl's Skylake-Client-noTSX-IBRS line with `-avx2`, and
-/// IvyBridge-IBRS, which also lacks FMA, BMI1, BMI2, MOVBE and the rest of Haswell's
-/// additions): the kernel starts and mounts the system, then launchd cannot load
-/// `/usr/lib/libSystem.B.dylib` ("no dyld cache": the system's shared cache is built for CPUs
-/// with AVX2 alone), the kernel panics ("initproc failed to start") and the VM restarts, over
-/// and over. A user's report of macOS 26.7.3 on a Xeon E5 v2 (Ivy Bridge-EP, no AVX2) stopping
-/// at OpenCore's handoff did not reproduce. Public reports say every macOS from 13 carries its
-/// Intel shared cache for AVX2 alone; no earlier macOS was booted without AVX2 here, so none is
-/// refused: the bound moves only on evidence. A create refuses such a VM, and doctor names the
-/// CPU; a start refuses nothing, since a user's own CPU arguments and kexts run macOS 26 on
-/// such a CPU, so a VM of it made elsewhere still restarts at its first process with no word of
-/// ours.
-pub const AVX2_FROM_MACOS: u32 = 26;
+/// **Measured** 2026-12-03 under KVM on a Core i9-13900H, with AVX2 hidden from the guest
+/// (potluck jobs m3-max-86342 and m3-max-86386): macOS 13.7.8, 14.8.9, 15.8.2 and 26.7.2 on
+/// reims-ctl's Skylake-Client-noTSX-IBRS line with `-avx2`, and 26.7.2 also on that line with
+/// what an Ivy Bridge lacks hidden too (FMA, BMI1, BMI2, MOVBE, LZCNT, RDSEED, ADX, SMAP,
+/// INVPCID, XSAVEC and PCID) and on IvyBridge-IBRS. In every boot the kernel starts and mounts
+/// the system, then launchd cannot load `/usr/lib/libSystem.B.dylib` ("no dyld cache": the
+/// system's shared cache is built for CPUs with AVX2 alone), the kernel panics ("initproc failed
+/// to start") and the VM restarts, over and over. A user's report of macOS 26.7.3 on a Xeon E5
+/// v2 (Ivy Bridge-EP, no AVX2) stopping at OpenCore's handoff did not reproduce. No macOS before
+/// 13 was booted without AVX2 here, so none is refused: the bound moves only on evidence. A
+/// create refuses such a VM, and doctor names the CPU; a start refuses nothing, since a user's
+/// own CPU arguments and kexts run such a macOS on such a CPU, so a VM of it made elsewhere
+/// still restarts at its first process with no word of ours.
+pub const AVX2_FROM_MACOS: u32 = 13;
 
 /// Whether the host's CPU runs AVX2 code, as CPUID and the OS's saved state say
 /// (`is_x86_feature_detected!`); None on a host other than x86-64, whose x86-64 VMs reims-ctl
@@ -147,14 +147,29 @@ fn cpu_has_avx2() -> Option<bool> {
 /// Why an x86-64 VM of macOS `major` does not run on this host, where that macOS needs AVX2
 /// ([`AVX2_FROM_MACOS`]) and the host's CPU has none; None where it runs.
 pub fn without_avx2(major: u32) -> Option<String> {
-    if major < AVX2_FROM_MACOS || has_avx2() != Some(false) {
+    if major < AVX2_FROM_MACOS {
+        return None;
+    }
+    no_avx2(&format!("x86-64 macOS {major} needs"))
+}
+
+/// Why no x86-64 macOS from [`AVX2_FROM_MACOS`] on runs on this host, whose CPU has no AVX2:
+/// doctor's cpu line. None where they run.
+pub fn without_avx2_from() -> Option<String> {
+    no_avx2(&format!("x86-64 macOS {AVX2_FROM_MACOS} and later need"))
+}
+
+/// The reason [`without_avx2`] and [`without_avx2_from`] give, after `needs` ("x86-64 macOS 13
+/// needs"), where the host's CPU has no AVX2.
+fn no_avx2(needs: &str) -> Option<String> {
+    if has_avx2() != Some(false) {
         return None;
     }
     let cpu = cpu_brand().map(|b| format!(", {b},")).unwrap_or_default();
     Some(format!(
-        "x86-64 macOS {major} needs a CPU with AVX2, and this host's CPU{cpu} has none: its \
-         system libraries are built for CPUs with AVX2 alone, so its first process cannot \
-         start, and the VM restarts over and over"
+        "{needs} a CPU with AVX2, and this host's CPU{cpu} has none: the system libraries are \
+         built for CPUs with AVX2 alone, so the first process cannot start, and the VM restarts \
+         over and over"
     ))
 }
 
@@ -370,29 +385,37 @@ pub(crate) mod tests {
         out
     }
 
-    /// An x86-64 VM of macOS 26 is refused on a CPU without AVX2, naming AVX2, the CPU and what
-    /// needs it, the system libraries; an earlier macOS, a CPU with AVX2 and a host other than
-    /// x86-64 are not.
+    /// An x86-64 VM of macOS 13 or later is refused on a CPU without AVX2, naming AVX2, the CPU
+    /// and what needs it, the system libraries; macOS 12, a CPU with AVX2 and a host other than
+    /// x86-64 are not. Doctor's reason names every macOS from 13.
     #[test]
-    fn macos_26_is_refused_on_a_cpu_without_avx2() {
+    fn macos_13_and_later_is_refused_on_a_cpu_without_avx2() {
         let ivy = "Intel(R) Xeon(R) CPU E5-2697 v2 @ 2.70GHz";
-        let why = with_cpu_brand(Some(ivy), || with_avx2(Some(false), || without_avx2(26)));
-        let why = why.expect("refused");
-        assert!(
-            why.starts_with("x86-64 macOS 26 needs a CPU with AVX2"),
-            "{why}"
-        );
-        assert!(
-            why.contains("system libraries are built for CPUs with AVX2 alone"),
-            "{why}"
-        );
-        let cpu = format!("this host's CPU, {ivy}, has none");
-        assert!(why.contains(&cpu), "{why}");
-        assert_eq!(with_avx2(Some(false), || without_avx2(15)), None);
-        assert_eq!(with_avx2(Some(true), || without_avx2(26)), None);
+        for major in [13, 14, 15, 26] {
+            let why = with_cpu_brand(Some(ivy), || with_avx2(Some(false), || without_avx2(major)));
+            let why = why.expect("refused");
+            assert!(
+                why.starts_with(&format!("x86-64 macOS {major} needs a CPU with AVX2")),
+                "{why}"
+            );
+            assert!(
+                why.contains("system libraries are built for CPUs with AVX2 alone"),
+                "{why}"
+            );
+            let cpu = format!("this host's CPU, {ivy}, has none");
+            assert!(why.contains(&cpu), "{why}");
+        }
+        assert_eq!(with_avx2(Some(false), || without_avx2(12)), None);
+        assert_eq!(with_avx2(Some(true), || without_avx2(13)), None);
         assert_eq!(with_avx2(None, || without_avx2(26)), None);
         let unnamed = with_cpu_brand(None, || with_avx2(Some(false), || without_avx2(26)));
         assert!(unnamed.unwrap().contains("this host's CPU has none"));
+        let from = with_avx2(Some(false), without_avx2_from).expect("refused");
+        assert!(
+            from.starts_with("x86-64 macOS 13 and later need a CPU with AVX2"),
+            "{from}"
+        );
+        assert_eq!(with_avx2(Some(true), without_avx2_from), None);
     }
 
     /// Runs `f` with [`cpu_brand`] answering `brand` on this thread.
