@@ -31,8 +31,6 @@
 //! memory of QEMU's RAM backend (`memory-backend-ram,share=on`), which reims-vgpu's QEMU makes a
 //! pagefile-backed section there, as the library needs, each page touched as QEMU starts
 //! (`prealloc`, unless `REIMS_CTL_WIN_PREALLOC=off`); the rest of its command line is Linux's.
-//! `REIMS_CTL_WHPX_SSD=off` runs WHPX without its separate security domain
-//! ([`crate::host::Profile::accel_arg`]).
 //!
 //! The machine, `q35-x86_64`, follows the command line the x86-64 guests were measured on
 //! (docs/qemu.md): RAM as a shared memfd, which the library on Linux requires, allocated whole as
@@ -366,7 +364,7 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         };
         push(&["-object", &backend]);
     }
-    push(&["-accel", c.profile.accel_arg(ctx.host), "-m", &mem]);
+    push(&["-accel", c.profile.accel(ctx.host), "-m", &mem]);
     // On a host whose CPU lacks AVX2, a VM on reims-ctl's own model runs on a model the host's CPU
     // is, and the features of reims-ctl's model that the host has and that one lacks follow
     // reims-ctl's flags, before the VM's own, less those the host lacks

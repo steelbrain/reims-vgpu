@@ -1471,10 +1471,7 @@ guest's other vCPUs faulted the rest of the process back too.
   resident and dirty from the start, so a host short of RAM may page them
   out. The gain over a guest's run, and how far the threads scale, are not
   measured. `REIMS_CTL_WIN_PREALLOC=off` leaves the pages to the guest's
-  first touches, as before. `REIMS_CTL_WHPX_SSD=off` runs WHPX without its
-  separate security domain (QEMU's `ssd=off`): faster VM exits, without
-  those speculative-execution mitigations, and the guest's CPUID loses
-  IBRS, STIBP, IBPB, SSBD, IBRS_ALL and PSFD; not measured either.
+  first touches, as before.
 
 ### Windows hosts: the Shared pool
 
