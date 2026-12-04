@@ -266,7 +266,15 @@
 //! (`Metrics::attachment_read_copies`, and their bytes, `attachment_read_copy_bytes`, which count
 //! in `bytes_copied` too). The counts line carries all three as amounts,
 //! [`ATTACHMENT_LOOP_READS_CODE`], [`ATTACHMENT_READ_COPIES_CODE`] and
-//! [`ATTACHMENT_READ_COPY_BYTES_CODE`], so a host's line says which route its draws took.
+//! [`ATTACHMENT_READ_COPY_BYTES_CODE`], so a host's line says which route its draws took, and
+//! those bytes split two ways: by read, at the fragment's own pixel or of the whole texture
+//! ([`ATTACHMENT_READ_COPY_OWN_PIXEL_CODE`], [`ATTACHMENT_READ_COPY_WHOLE_TEXTURE_CODE`]), and by
+//! moment, the pass's first copy into a shadow, a copy after a barrier left it holding nothing, or
+//! one of what it did not hold yet ([`ATTACHMENT_READ_COPY_FIRST_IN_PASS_CODE`],
+//! [`ATTACHMENT_READ_COPY_AFTER_BARRIER_CODE`], [`ATTACHMENT_READ_COPY_BEYOND_HELD_CODE`]); each
+//! split sums to the bytes. [`ATTACHMENT_READ_COPY_AFTER_BARRIER_NARROWED_CODE`] is what a
+//! barrier forgetting only what its pass's draws rendered would have copied in place of the
+//! after-barrier bytes, at most them: a sizing count, rt copies the whole.
 //!
 //! **Its draws of stencil output by bits.** On a device without `VK_EXT_shader_stencil_export`, a
 //! draw through a pipeline state whose fragment function writes `[[stencil]]` is drawn once, then
@@ -683,6 +691,41 @@ pub const ATTACHMENT_READ_COPIES_CODE: &str = "rt-attachment-read-copies";
 /// the counts line ([`fold_metrics`]).
 pub const ATTACHMENT_READ_COPY_BYTES_CODE: &str = "rt-attachment-read-copy-bytes";
 
+/// The code of those bytes copied for reads at the fragment's own pixel
+/// (`Metrics::attachment_read_copy_bytes_own_pixel`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const ATTACHMENT_READ_COPY_OWN_PIXEL_CODE: &str = "rt-attachment-read-copy-bytes-own-pixel";
+
+/// The code of those bytes copied for reads of the whole texture
+/// (`Metrics::attachment_read_copy_bytes_whole_texture`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const ATTACHMENT_READ_COPY_WHOLE_TEXTURE_CODE: &str =
+    "rt-attachment-read-copy-bytes-whole-texture";
+
+/// The code of those bytes a pass's first copy into a shadow took
+/// (`Metrics::attachment_read_copy_bytes_first_in_pass`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const ATTACHMENT_READ_COPY_FIRST_IN_PASS_CODE: &str =
+    "rt-attachment-read-copy-bytes-first-in-pass";
+
+/// The code of those bytes copied into a shadow a barrier left holding nothing
+/// (`Metrics::attachment_read_copy_bytes_after_barrier`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const ATTACHMENT_READ_COPY_AFTER_BARRIER_CODE: &str =
+    "rt-attachment-read-copy-bytes-after-barrier";
+
+/// The code of those bytes copied of what a shadow did not hold yet
+/// (`Metrics::attachment_read_copy_bytes_beyond_held`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const ATTACHMENT_READ_COPY_BEYOND_HELD_CODE: &str =
+    "rt-attachment-read-copy-bytes-beyond-held";
+
+/// The code of what a narrower barrier would have copied in place of the after-barrier bytes
+/// (`Metrics::attachment_read_copy_bytes_after_barrier_narrowed`), a sizing amount on the counts
+/// line ([`fold_metrics`]).
+pub const ATTACHMENT_READ_COPY_AFTER_BARRIER_NARROWED_CODE: &str =
+    "rt-attachment-read-copy-bytes-after-barrier-narrowed";
+
 /// The code of the draws beyond a draw's own that a pipeline state whose fragment function writes
 /// `[[stencil]]` takes on a device without `VK_EXT_shader_stencil_export`, one for each stencil
 /// bit and one for the depth (`Metrics::stencil_bit_draws`), an amount on the counts line
@@ -775,14 +818,15 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// handed Direct3D 11 planes over, the dispatches and draws that pushed a storage texture's level
 /// fields, the heap textures moved out of the undefined
 /// layout, the draws that read an attachment of their own pass through the feedback loop, the
-/// copies into attachments' shadows on a device without it and their bytes, the draws of stencil
+/// copies into attachments' shadows on a device without it, their bytes and those bytes by read
+/// and by moment, with the narrower barrier's sizing count, the draws of stencil
 /// output by bits, the main pipelines the states' finishes made and their nanoseconds, the
 /// first-use waits for an unfinished main pipeline and their nanoseconds, the over-copies of a
 /// kind rt kept none of, the flushes and invalidates of Shared memory, their bytes and the calls
 /// that failed, and the restoring makes, their two waits' nanoseconds, the submissions their
 /// waits began behind, and those of them whose restore rode uploads of shared memory and their
 /// waits' nanoseconds.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + 54;
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + 60;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1097,6 +1141,30 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (
             ATTACHMENT_READ_COPY_BYTES_CODE,
             m.attachment_read_copy_bytes,
+        ),
+        (
+            ATTACHMENT_READ_COPY_OWN_PIXEL_CODE,
+            m.attachment_read_copy_bytes_own_pixel,
+        ),
+        (
+            ATTACHMENT_READ_COPY_WHOLE_TEXTURE_CODE,
+            m.attachment_read_copy_bytes_whole_texture,
+        ),
+        (
+            ATTACHMENT_READ_COPY_FIRST_IN_PASS_CODE,
+            m.attachment_read_copy_bytes_first_in_pass,
+        ),
+        (
+            ATTACHMENT_READ_COPY_AFTER_BARRIER_CODE,
+            m.attachment_read_copy_bytes_after_barrier,
+        ),
+        (
+            ATTACHMENT_READ_COPY_BEYOND_HELD_CODE,
+            m.attachment_read_copy_bytes_beyond_held,
+        ),
+        (
+            ATTACHMENT_READ_COPY_AFTER_BARRIER_NARROWED_CODE,
+            m.attachment_read_copy_bytes_after_barrier_narrowed,
         ),
         (STENCIL_BIT_DRAWS_CODE, m.stencil_bit_draws),
         (FINISHED_PIPELINES_CODE, m.finished_pipelines),
@@ -3077,6 +3145,12 @@ mod tests {
         m.attachment_loop_reads = 7;
         m.attachment_read_copies = 1;
         m.attachment_read_copy_bytes = 1_048_576;
+        m.attachment_read_copy_bytes_own_pixel = 786_432;
+        m.attachment_read_copy_bytes_whole_texture = 262_144;
+        m.attachment_read_copy_bytes_first_in_pass = 524_288;
+        m.attachment_read_copy_bytes_after_barrier = 262_144;
+        m.attachment_read_copy_bytes_beyond_held = 262_144;
+        m.attachment_read_copy_bytes_after_barrier_narrowed = 131_072;
         m.stencil_bit_draws = 8;
         m.finished_pipelines = 2;
         m.finished_pipeline_nanos = 12_000_000;
@@ -3138,6 +3212,12 @@ mod tests {
         m.attachment_loop_reads = 7 + 12;
         m.attachment_read_copies = 3;
         m.attachment_read_copy_bytes = 3 * 1_048_576;
+        m.attachment_read_copy_bytes_own_pixel = 3 * 786_432;
+        m.attachment_read_copy_bytes_whole_texture = 3 * 262_144;
+        m.attachment_read_copy_bytes_first_in_pass = 3 * 524_288;
+        m.attachment_read_copy_bytes_after_barrier = 3 * 262_144;
+        m.attachment_read_copy_bytes_beyond_held = 3 * 262_144;
+        m.attachment_read_copy_bytes_after_barrier_narrowed = 3 * 131_072;
         m.stencil_bit_draws = 8 + 16;
         m.finished_pipelines = 5;
         m.finished_pipeline_nanos = 12_000_000 + 6_750_000;
@@ -3165,7 +3245,7 @@ mod tests {
                 3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 5, 3, 98_304, 9, 4,
                 4_250_000, 6, 28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2, 10, 4,
                 14_745_600, 5, 41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 3, 3_145_728,
-                24, 5, 18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000,
+                2_359_296, 786_432, 1_572_864, 786_432, 786_432, 393_216, 24, 5, 18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000,
                 10_000_000, 7, 2, 7_000_000
             ]
         );
