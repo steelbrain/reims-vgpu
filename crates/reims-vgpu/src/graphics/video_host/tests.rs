@@ -3,6 +3,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use reims_vgpu_graphics::wire::RGFX_VIDEO_CODEC_H264;
+#[cfg(target_os = "linux")]
+use reims_vgpu_video::core::backend::DeviceWrite;
+#[cfg(target_os = "linux")]
+use reims_vgpu_video::core::device_memory::GuestTarget;
 use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::device_wait::Unfinished;
 use reims_vgpu_video::core::runtime::StdRuntime;
@@ -10,6 +14,8 @@ use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use reims_vgpu_vulkan::core::testkit::calllog::Arg;
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
 
+#[cfg(target_os = "linux")]
+use super::super::vaapi::{ScratchCopier, ScratchSource, stand_in_fills};
 use super::*;
 
 type P = FakePlatform;
@@ -135,6 +141,43 @@ enum Picture {
     /// fail: the work it keeps on the landing's thread, which its device is done with once the
     /// flag is set ([`Stuck`]).
     StallInPages(Arc<AtomicBool>),
+    /// Copied into the output's device caches by the VA-API arm's GPU copier, as it lands a
+    /// picture the driver declined to write there (`super::vaapi`'s `gpu_copy`), from a scratch
+    /// the picture leaves as the copier made it ([`Blank`]).
+    #[cfg(target_os = "linux")]
+    CopiedByGpu(Arc<Mutex<ScratchCopier<P>>>),
+}
+
+/// A 96x64 picture of 8 bits, the size of [`planes`]' luma plane, whose source leaves the
+/// copier's scratch as it was made.
+#[cfg(target_os = "linux")]
+struct Blank;
+
+#[cfg(target_os = "linux")]
+impl ScratchSource for Blank {
+    fn bit_depth(&self) -> u32 {
+        8
+    }
+
+    fn crop_origin(&self) -> (u32, u32) {
+        (0, 0)
+    }
+
+    fn coded_size(&self) -> (u32, u32) {
+        (96, 64)
+    }
+
+    fn width(&self) -> u32 {
+        96
+    }
+
+    fn height(&self) -> u32 {
+        64
+    }
+
+    fn write_into(&self, _: &GuestTarget<'_>) -> Result<DeviceWrite, BackendError> {
+        Ok(DeviceWrite::Written)
+    }
 }
 
 /// A stalled picture's work, kept on the process's list until its device is done with it, once
@@ -262,6 +305,16 @@ impl HostPicture<P> for Picture {
                 let runtime = StdRuntime::shared();
                 Lingering::process(&runtime).keep("a test's stalled write", Box::new(Stuck(done)));
                 Err("the hardware's write ran past its deadline".into())
+            }
+            #[cfg(target_os = "linux")]
+            Picture::CopiedByGpu(copier) => {
+                match (copier.lock()).copy_picture(&Blank, to.luma, to.chroma)? {
+                    DeviceWrite::Written => {
+                        to.copied_by_gpu();
+                        Ok(())
+                    }
+                    DeviceWrite::Declined(why) => Err(why.into()),
+                }
             }
         }
     }
@@ -885,6 +938,73 @@ fn a_stalled_landing_in_its_pages_is_signalled_once_its_kept_work_is_let_go() {
     assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
     assert_eq!(s.counts.lock().failed, 1);
     assert_eq!(counted(STALL_HELD_CODE), held + 1);
+}
+
+/// A picture the VA-API arm's GPU copy lands in its output's device caches, whose copy's wait
+/// failed (on the stand-in device, as a lost device's does) while the copy still runs, writing
+/// the caches, fails; the copier keeps the copy on `Lingering` from the landing's thread
+/// (`super::vaapi`'s `gpu_copy`), so the session signals its value only once the copy's command
+/// buffer ends ([`hold_stalled_landing`]), the held stall counted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_landing_whose_gpu_copy_lost_its_wait_is_signalled_once_the_copy_ends() {
+    use crate::platform::counted;
+    let p = FakePlatform::new();
+    let world = p.world();
+    stand_in_fills(world);
+    world.give_dma_buf_memory(true);
+    let copier = ScratchCopier::on(&p.device(), StdRuntime::shared());
+    let copier = Arc::new(Mutex::new(copier));
+    let log = Log::default();
+    let answers = vec![Ok(Some(Picture::CopiedByGpu(Arc::clone(&copier))))];
+    let s = session(&p, answers, &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    // A device cache with memory, which the copy's stand-in writes: a dma-buf buffer's.
+    let cache = (p.device().new_dma_buf_buffer_of_length_padding_unobserved(
+        OnFault::Return,
+        16384,
+        PRIVATE,
+        Some(0),
+    ))
+    .expect("no raise")
+    .expect("a cache");
+    // The scratch's zero fill is waited for as any, and the copy's wait is lost.
+    p.script().after("waitUntilCompleted", 1, lost_wait());
+    let (copy_ends, stop) = (AtomicBool::new(false), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        // The device's GPU: each command buffer done at once, but the copy's, until it may end.
+        let gpu = scope.spawn(|| {
+            let clock = StdRuntime;
+            poll_until(&clock, clock.deadline_in(Duration::from_secs(20)), || {
+                for id in world.committed() {
+                    if !world.runs_stand_in(id) || copy_ends.load(Ordering::SeqCst) {
+                        let done = CommandBufferStatus::COMPLETED;
+                        world.complete(id, done, None, CompleteOn::Caller);
+                    }
+                }
+                stop.load(Ordering::SeqCst).then_some(())
+            })
+        });
+        let held = counted(STALL_HELD_CODE);
+        let stalled = s
+            .decode(&decode(&bitstream, &[], planes(&cache, &cache, 96)))
+            .unwrap();
+        assert_eq!(stalled.value, 1);
+        assert!(
+            !signalled_within(&s, 1, Duration::from_millis(500)),
+            "no signal while the copy runs"
+        );
+        assert_eq!(counted(STALL_HELD_CODE), held + 1, "the held stall");
+        copy_ends.store(true, Ordering::SeqCst);
+        assert!(
+            signalled_within(&s, 1, Duration::from_secs(10)),
+            "signalled once the copy ended"
+        );
+        assert!(stalled.landed.as_deref().is_some_and(Landed::failed));
+        assert_eq!(s.counts.lock().failed, 1);
+        stop.store(true, Ordering::SeqCst);
+        assert!(gpu.join().expect("the GPU's thread").is_some());
+    });
 }
 
 /// A copy into the output's caches that the platform makes no blit encoder for fails the

@@ -62,11 +62,17 @@
 //!   platform a lost device ends a copy so. Where its wait failed, or returned with the copy
 //!   unfinished (on the rt platform none fails, and only a wait rt refuses returns so:
 //!   `video_host::OutOfUse`), the GPU may run it still, reading the scratch and the kernel's
-//!   arguments: both are kept out of use while the session lives, and the next picture's copy makes
-//!   new ones. One copy's are kept at most: at a second such copy, the session's GPU copies end,
-//!   that copy's scratch and arguments kept where they lie, the ending counted ([`ENDED_CODE`]) and
-//!   logged once a kind, and the session's later pictures are declined, so the CPU copies them. A
-//!   GPU that keeps failing so holds two scratches a session, not one more a picture.
+//!   arguments, and writing the picture's planes. The copy is kept on `Lingering` until its
+//!   command buffer ends, as the driver's work past its deadline is, so that a picture's failure
+//!   waits for it as for that work: a VideoToolbox decode's answer, and its surface's return to
+//!   the guest (`vt`'s `answered_once_written`), and a landing's failure and its decode's signal
+//!   (`video_host`'s `hold_stalled_landing`), each up to its hold, the process dying past it. Its
+//!   scratch and arguments are kept out of use while the session lives, and the next picture's
+//!   copy makes new ones. One copy's are kept at most: at a second such copy, the session's GPU
+//!   copies end, that copy's scratch and arguments kept where they lie, the ending counted
+//!   ([`ENDED_CODE`]) and logged once a kind, and the session's later pictures are declined, so
+//!   the CPU copies them. A GPU that keeps failing so holds two scratches a session, not one more
+//!   a picture.
 //!
 //! Each picture copied into caches is counted ([`COPIED_CODE`]), with the KiB of its planes' rows
 //! copied ([`COPIED_KIB_CODE`]): a GPU pass a picture that a Mac, whose decoder writes the guest's
@@ -78,6 +84,7 @@ use std::time::Duration;
 
 use reims_vgpu_video::core::backend::DeviceWrite;
 use reims_vgpu_video::core::device_memory::{GuestTarget, MemoryLife};
+use reims_vgpu_video::core::device_wait::{Lingering, Unfinished};
 use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::vaapi::{Frame, GuestWrites, TARGET_ALIGNMENT};
@@ -365,6 +372,16 @@ pub(crate) struct ScratchCopier<P: Platform> {
 /// What a copy whose wait failed leaves out of use (module doc): its scratch and the kernel's
 /// arguments.
 type Parked<P> = (Option<Scratch<P>>, Option<<P as Platform>::Buffer>);
+
+/// A copy whose wait failed, kept on `Lingering` until its command buffer ends (module doc): the
+/// GPU may write its planes until then.
+struct Unended<P: Platform>(P::CommandBuffer);
+
+impl<P: Platform> Unfinished for Unended<P> {
+    fn finished(&mut self) -> bool {
+        self.0.status().raw() >= CommandBufferStatus::COMPLETED.raw()
+    }
+}
 
 /// A copy that failed once submitted ([`ScratchCopier::write`]), with why.
 enum Failed {
@@ -800,7 +817,12 @@ impl<P: Platform> ScratchCopier<P> {
         };
         let what = "the GPU's copy of a picture from its scratch into its caches";
         match failed {
-            Some(Failed::Wait(why)) => Err(Failed::Wait(format!("{what}: {why}"))),
+            Some(Failed::Wait(why)) => {
+                // The GPU may run it still, writing the planes: kept until it ends (module doc).
+                let why = format!("{what}: {why}");
+                Lingering::process(&self.runtime).keep(why.clone(), Box::new(Unended::<P>(cb)));
+                Err(Failed::Wait(why))
+            }
             Some(Failed::Copy(why)) => Err(Failed::Copy(format!("{what}: {why}"))),
             None => Ok(None),
         }

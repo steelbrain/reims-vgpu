@@ -2131,7 +2131,8 @@ const IN_PAGES: &str = "a picture's landing in its output";
 /// A picture's failed landing, `error`, held while work the landing thread kept since `since`,
 /// which may still write the output's pages, is held, its device not done with it
 /// ([`kept_since`]): NVDEC's copies into the output's registered pages, VA-API's video
-/// processing into their import. Counted ([`STALL_HELD_CODE`]) and logged once a boot for each
+/// processing into their import, and the VA-API arm's GPU copy into the output's planes
+/// (`super::vaapi`'s `gpu_copy`). Counted ([`STALL_HELD_CODE`]) and logged once a boot for each
 /// kind of `error`, it waits on `clock` up to [`STALL_HOLD`], and the process dies past it
 /// ([`hold_while_kept`]), so the output's clear and the session's signal of its value, which
 /// completes the decode's command buffer and lets a reset's wait for that buffer end, come only

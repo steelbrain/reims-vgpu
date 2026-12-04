@@ -554,7 +554,8 @@ impl<P: Platform> BackendEncoder for VtEncoder<P> {
 /// The arm's answer `decoded` to a decode that began at `since`: at once, but where it failed
 /// while work the hardware began, which may still write the guest's surface, ran past its
 /// deadline and is kept until the device is done with it ([`kept_since`]; NVDEC's copies into the
-/// surface's registered pages, VA-API's video processing into its import). That answer waits on
+/// surface's registered pages, VA-API's video processing into its import, and the VA-API arm's
+/// GPU copy into the surface, `vaapi`'s `gpu_copy`). That answer waits on
 /// `clock` until the device is done, counted ([`VT_DECODE_STALL_HELD`]) and logged once a boot
 /// for each kind of its error, up to `within`; past it, the process dies ([`hold_while_kept`]).
 /// The session gives the surface back to the guest only with the answer, so no write of the

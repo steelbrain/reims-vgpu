@@ -12,7 +12,10 @@
 //!   [`Point::WriteWait`]'s delay has passed since the arm began the picture, as a GPU that slow
 //!   would, and every other command buffer committed since (the scratch's zero fill) at once: a
 //!   thread of the fake's for each picture, on the run's clock.
-//! - **Its fault**: a copy that ends in an error ([`Gpu::fail_copy`]), whose picture fails.
+//! - **Its faults**: a copy that ends in an error ([`Gpu::fail_copy`]), whose picture fails, and
+//!   a wait that fails while the copy still runs ([`Gpu::lose_wait`], a raise of the copy's
+//!   `waitUntilCompleted`, as a lost device answers), whose picture fails, the surface going back
+//!   to the guest only once the copy is done (the copier keeps it on `Lingering`).
 //! - **What it does not reach**: the copier's copy into an x86-64 guest's device caches
 //!   (`GpuCopier::copy`, the video host's landing), which shares the scratch, the kernel and the
 //!   waits with the lent path, and whose refusal of a plane in the guest's pages
@@ -33,7 +36,7 @@ use reims_vgpu_video::video_delay::{Delay, Point, Schedule};
 use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::sync::Mutex;
-use reims_vgpu_vulkan::core::testkit::{CompleteOn, FakePlatform};
+use reims_vgpu_vulkan::core::testkit::{CompleteOn, FakePlatform, Step};
 
 use super::super::super::decode::GuestOutput;
 use super::super::super::vaapi::{ScratchCopier, ScratchSource, stand_in_fills};
@@ -55,6 +58,8 @@ pub(super) struct Gpu {
 /// The decodes, by number from a decoder's first, whose copy shows a fault.
 #[derive(Default)]
 struct Faults {
+    /// Whose copy's wait fails while the copy still runs.
+    lost_waits: BTreeSet<u64>,
     /// Whose copy ends in an error.
     failed: BTreeSet<u64>,
 }
@@ -69,6 +74,11 @@ impl Gpu {
             platform,
             faults: Mutex::new(Faults::default()),
         })
+    }
+
+    /// Has decode `n`'s copy's wait fail while the copy still runs, until [`Gpu::clear_faults`].
+    fn lose_wait(&self, n: u64) {
+        self.faults.lock().lost_waits.insert(n);
     }
 
     /// Has decode `n`'s copy end in an error, until [`Gpu::clear_faults`].
@@ -87,6 +97,10 @@ pub(super) struct Arm {
     gpu: Arc<Gpu>,
     copier: ScratchCopier<FakePlatform>,
     runtime: Arc<dyn Runtime>,
+    /// Whether the copier holds a scratch, so that its next copy makes none: a copy whose wait
+    /// failed takes its scratch out of use, and the next makes one, with a zero fill and its wait
+    /// first.
+    scratch: bool,
 }
 
 impl Arm {
@@ -96,6 +110,7 @@ impl Arm {
             gpu: Arc::clone(gpu),
             copier: ScratchCopier::on(&gpu.platform.device(), Arc::clone(runtime)),
             runtime: Arc::clone(runtime),
+            scratch: false,
         }
     }
 
@@ -111,7 +126,14 @@ impl Arm {
     ) -> Result<Option<String>, VideoError> {
         let layout = &output.layout;
         let picture = picture(n, (layout.width, layout.height));
-        let failed = self.gpu.faults.lock().failed.contains(&n);
+        let (lost, failed) = {
+            let faults = self.gpu.faults.lock();
+            (faults.lost_waits.contains(&n), faults.failed.contains(&n))
+        };
+        if lost {
+            let skip = u64::from(!self.scratch);
+            (self.gpu.platform.script()).after("waitUntilCompleted", skip, lost_wait());
+        }
         let status = if failed {
             CommandBufferStatus::ERROR
         } else {
@@ -128,12 +150,28 @@ impl Arm {
         let copied = self.copier.copy_picture_into_lent(&source, lent, &surface);
         copy.returned();
         match copied {
-            Ok(DeviceWrite::Written) => Ok(None),
+            Ok(DeviceWrite::Written) => {
+                self.scratch = true;
+                Ok(None)
+            }
             Ok(DeviceWrite::Declined(why)) => Ok(Some(why)),
-            Err(error) => Err(VideoError::Malfunction(format!(
-                "the GPU's copy of a picture into its surface: {error}"
-            ))),
+            Err(error) => {
+                if lost {
+                    self.scratch = false;
+                }
+                Err(VideoError::Malfunction(format!(
+                    "the GPU's copy of a picture into its surface: {error}"
+                )))
+            }
         }
+    }
+}
+
+/// The fake platform's raise of a wait on a lost device.
+fn lost_wait() -> Step {
+    Step::Raise {
+        name: "NSInternalInconsistencyException".to_owned(),
+        reason: "the device is lost".to_owned(),
     }
 }
 
@@ -344,5 +382,35 @@ fn seeded_failed_copies_fail_their_pictures_alone() {
         &menu,
         |seed, gpu| gpu.fail_copy(fault_frame(seed)),
         |seed| vec![fault_frame(seed) as i64],
+    );
+}
+
+/// A copy whose wait fails while the copy still runs, at a seeded frame, the copies slowed as
+/// above: its picture fails, its surface goes back to the guest only once the copy is done (the
+/// copier keeps the copy on `Lingering`), and the session's later copies, on a new scratch, land
+/// theirs.
+#[test]
+fn seeded_lost_waits_hold_their_surfaces_until_their_copies_end() {
+    let menu = MENU_MS.map(Duration::from_millis);
+    each_seed_keeps_the_rules(
+        &menu,
+        |seed, gpu| gpu.lose_wait(fault_frame(seed)),
+        |seed| vec![fault_frame(seed) as i64],
+    );
+}
+
+/// At a second copy whose wait fails, the session's GPU copies end: both pictures fail, and the
+/// later ones, which the copier declines, are written into their surfaces by the device in place,
+/// each the stream's.
+#[test]
+fn a_second_lost_wait_ends_the_copies_and_the_rest_land_in_place() {
+    let menu = MENU_MS.map(Duration::from_millis);
+    each_seed_keeps_the_rules(
+        &menu,
+        |_, gpu| {
+            gpu.lose_wait(2);
+            gpu.lose_wait(5);
+        },
+        |_| vec![2, 5],
     );
 }

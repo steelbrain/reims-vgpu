@@ -749,6 +749,38 @@ fn a_copy_whose_wait_returns_unfinished_is_kept_out_of_use_and_a_second_ends_the
     );
 }
 
+/// A copy whose wait failed, or returned before it finished, which the GPU may run still, writing
+/// the picture's planes, is kept on `Lingering` from the copier's thread until its command buffer
+/// ends, so that a landing's or a decoder's hold for that thread's kept work holds its surface
+/// until then (`video_host`'s `kept_since`); a copy that ends so is let go.
+#[test]
+fn a_copy_whose_wait_ends_unfinished_is_kept_until_its_command_buffer_ends() {
+    use reims_vgpu_video::core::device_wait::{KeptMark, poll_until};
+    use reims_vgpu_vulkan::core::testkit::{CompleteOn, Step};
+    let platform = FakePlatform::new();
+    let mut rig = Rig::new(&platform);
+    let kept_since = |since| Lingering::made().is_some_and(|l| l.holds_since(since));
+    let clock = reims_vgpu_video::core::runtime::StdRuntime;
+    for wait in [lost_wait(), Step::value(false)] {
+        platform.script().push("waitUntilCompleted", wait);
+        let since = KeptMark::here();
+        let copied = rig.copy();
+        assert!(
+            matches!(&copied, Err(why) if why.contains("wait")),
+            "{copied:?}"
+        );
+        assert!(kept_since(since), "kept while its command buffer runs");
+        let world = platform.world();
+        let running = world.committed();
+        assert_eq!(running.len(), 1, "the copy's command buffer, running");
+        let done = CommandBufferStatus::COMPLETED;
+        assert!(world.complete(running[0], done, None, CompleteOn::Caller));
+        let deadline = clock.deadline_in(Duration::from_secs(10));
+        let let_go = poll_until(&clock, deadline, || (!kept_since(since)).then_some(()));
+        assert!(let_go.is_some(), "let go once its command buffer ended");
+    }
+}
+
 /// A copy whose wait returned and which ended in an error is done on the GPU: its picture fails,
 /// and the next picture's copy takes its scratch and arguments again, nothing kept out of use and
 /// nothing made, however many end so.
