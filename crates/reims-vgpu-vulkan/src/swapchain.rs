@@ -404,24 +404,8 @@ pub(crate) fn take_image(
 }
 
 /// The present mode of a swapchain over a surface offering `modes` (the module doc): MAILBOX
-/// where offered, else FIFO, which every surface offers. `REIMS_VGPU_PRESENT_MODE` (`fifo`,
-/// `mailbox` or `immediate`) chooses another where the surface offers it, for comparing a host's
-/// latency and pacing under each; one the surface does not offer is ignored.
+/// where offered, else FIFO, which every surface offers.
 pub(crate) fn present_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
-    // Read once per process, as the library's other environment is (docs/api.md section 2).
-    static ASKED: std::sync::OnceLock<Option<vk::PresentModeKHR>> = std::sync::OnceLock::new();
-    let asked = *ASKED.get_or_init(|| {
-        let v = std::env::var("REIMS_VGPU_PRESENT_MODE").ok()?;
-        match v.trim().to_ascii_lowercase().as_str() {
-            "fifo" => Some(vk::PresentModeKHR::FIFO),
-            "mailbox" => Some(vk::PresentModeKHR::MAILBOX),
-            "immediate" => Some(vk::PresentModeKHR::IMMEDIATE),
-            _ => None,
-        }
-    });
-    if let Some(mode) = asked.filter(|m| modes.contains(m)) {
-        return mode;
-    }
     if modes.contains(&vk::PresentModeKHR::MAILBOX) {
         vk::PresentModeKHR::MAILBOX
     } else {
