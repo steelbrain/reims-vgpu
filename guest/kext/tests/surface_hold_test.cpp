@@ -1,8 +1,8 @@
-// The native test of RgfxSurfaceHold.hpp: the kext takes SURFACE_HOLD (bit 2) alone of
-// FEATURES_EXT, never bit 1, the hold with its word in the block's header, so on a host that
-// offers bit 1 it takes no hold and answers no create, both halves off; says so in its own word;
-// admits the answered flag only for a texture over a buffer where it took the hold; posts such a
-// create as an ask its context's close waits for. The hold word lies in the block's own part,
+// The native test of RgfxSurfaceHold.hpp: the kext takes SURFACE_HOLD (bit 2) and DISPLAY_RATE
+// (bit 3) of FEATURES_EXT where offered, never bit 1, the hold with its word in the block's
+// header, so on a host that offers bit 1 it takes no hold and answers no create, both halves off;
+// says so in its own word; admits the answered flag only for a texture over a buffer where it
+// took the hold; posts such a create as an ask its context's close waits for. The hold word lies in the block's own part,
 // past every byte the kext maps into a holder's window and before the runs, where the host finds
 // it: no user client can store into it. A lock on a raised hold word marks it waited and waits
 // until the host lowers it, however long that takes, as a host thread does here around a span of
@@ -69,7 +69,19 @@ int main()
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES) ==
 	          RGFX_FEATURE_EXT_SURFACE_HOLD,
 	      "the hold alone of the offer: the names are used with no take");
-	check(rgfxDriverFeaturesExt(~0u) == RGFX_FEATURE_EXT_SURFACE_HOLD, "no unknown bit taken");
+	// The display's rate (bit 3), taken where offered: each mode set then tells the host the
+	// mode's rate. A host from before it offers no bit 3, so this kext takes none there and tells
+	// no rate, and the host lists its screen's rate alone, as before.
+	check(RGFX_FEATURE_EXT_DISPLAY_RATE == (1u << 3), "the display's rate is bit 3");
+	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_DISPLAY_RATE) == RGFX_FEATURE_EXT_DISPLAY_RATE,
+	      "the display's rate taken where offered");
+	check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_SURFACE_HOLD |
+	                             RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES) &
+	       RGFX_FEATURE_EXT_DISPLAY_RATE) == 0,
+	      "an older host's offer: no display rate taken");
+	check(rgfxDriverFeaturesExt(~0u) ==
+	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE),
+	      "no unknown bit taken");
 
 	// Where the hold word lies: past every byte of the block a holder's window maps (the span the
 	// kext maps in, and zeroes, for each holder: rgfxWindowSpanLength, rgfxSurfaceZeroSpan) and

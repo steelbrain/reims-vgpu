@@ -673,6 +673,9 @@ private:
 	// The host took DISPLAY_SCALE: its DISPLAYS answers carry each display's scale
 	// (parseDisplays), set before `ready`.
 	bool displayScaleTaken;
+	// The host took DISPLAY_RATE (DRIVER_FEATURES_EXT): each mode set tells it the mode's rate
+	// (setScanout), set before `ready`.
+	bool displayRateTaken;
 	// The host took HOST_TIME: each VBLANK reads the host's clock for the refreshes' times
 	// (vblankClock), set before `ready`.
 	bool hostTime;
