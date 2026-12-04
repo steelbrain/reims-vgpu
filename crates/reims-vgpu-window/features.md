@@ -718,9 +718,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   host's pointer let go there, over the guest's cursor. The drag's last button
   up while away lets the host's pointer go, and the window of the display the
   guest's cursor is on puts it over the cursor, so the two agree (SDL's warp:
-  X11's, through XWayland too, and Windows'). On Wayland, which lets a client
-  place the pointer only over the surface it is over, the host's pointer stays
-  where the window let it go, and the guest's cursor where the drag left it.
+  an X server's, and Windows'). In a Wayland session the host's pointer stays
+  where the window let it go, and the guest's cursor where the drag left it:
+  Wayland lets a client place the pointer only over the surface it is over,
+  and XWayland's warp moves XWayland's own pointer and not the compositor's
+  (measured on KWin 6.8.3 with Xwayland 24.1.15).
   The release chord
   (Ctrl+Alt+Super), losing the keyboard or closing lets the host's pointer
   go where it was held. Where the compositor
@@ -738,6 +740,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: beyond::a_drag_s_end_while_away_tells_the_desktop_once_that_it_dropped`,
   `test: beyond::the_drop_s_point_is_over_the_guest_s_cursor_pixel`,
   `test: native::sdl_thread::input::a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_drops_there`,
+  `test: native::sdl_thread::sdl::a_drop_places_the_pointer_only_outside_a_wayland_session`,
   `test: native::sdl_thread::input::letting_go_while_away_gives_the_pointer_back_where_it_was_held`,
   `test: handle::a_pointer_from_beyond_reaches_the_host_and_the_window_draws_the_cursor`,
   `test: handle::a_drop_from_beyond_is_posted_to_the_open_window_alone`,
