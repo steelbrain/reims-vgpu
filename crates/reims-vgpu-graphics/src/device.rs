@@ -27,7 +27,9 @@
 //! Every other ring is a command queue's own (below), so each ring keeps a single producer and
 //! one consumer at a time, one thread sleeps on each, and their `consumer_idle` handshakes never
 //! race.
-//! `reims-vgpu.graphics-refresh` runs at the display's refresh rate ([`Screen::mode`]): at each
+//! `reims-vgpu.graphics-refresh` runs at the display's refresh rate (`Shared::refresh_period_ns`:
+//! its screen's, [`Screen::mode`], or the lower one the guest set where it took
+//! `RGFX_FEATURE_EXT_DISPLAY_RATE` and the display offers it): at each
 //! refresh it has the screen show the scanout again while the guest has one
 //! ([`Screen::present`]), sends `VBLANK` while the guest has it on, stamped with the refresh's
 //! time on its grid (`RefreshGrid`) as a panel's hardware stamps its vblank (dropping one the
@@ -360,7 +362,8 @@ const MIN_QUEUE_RING_DATA: u64 = 4096;
 
 /// The feature bits 64 to 95 a `DRIVER_FEATURES_EXT` write may take, of those `FEATURES_EXT`
 /// offers: the `RGFX_FEATURE_EXT_*` that are taken, where the others are used with no take.
-pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD;
+pub(crate) const TAKEN_EXT_FEATURES: u32 =
+    RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE;
 
 /// The feature bits whose meaning the host knows, which a `DRIVER_FEATURES` write may take:
 /// `RGFX_FEATURE_*`, bits 0 to 9 and 11 to 63.
@@ -1913,6 +1916,10 @@ pub(crate) struct DisplayState {
     refreshes: u64,
     /// The modes the guest was last told, in a `DISPLAYS` or a `DISPLAY_CHANGED`'s wake.
     pub(crate) told: Option<Vec<Mode>>,
+    /// The rate of the mode the guest set, in thousandths of a hertz, as its last
+    /// `SET_DISPLAY_RATE` named it: the display's refreshes run at it while it offers a mode at
+    /// it (`Shared::refresh_period_ns`).
+    pub(crate) rate_mhz: Option<u32>,
     /// A `DISPLAY_CHANGED` is owed.
     changed: bool,
     /// The cursor's image as the guest's last `SET_CURSOR` set it, straight RGBA, before its
@@ -2959,6 +2966,12 @@ impl Shared {
         self.driver_features.load(Ordering::Acquire) & feature != 0
     }
 
+    /// Whether the guest's driver took `feature`, a taken bit of `FEATURES_EXT`
+    /// ([`TAKEN_EXT_FEATURES`]), since the last reset.
+    pub(crate) fn driver_took_ext(&self, feature: u32) -> bool {
+        self.driver_features_ext.load(Ordering::Acquire) & feature != 0
+    }
+
     /// How many displays the device has: 1 to [`RGFX_DISPLAYS_MAX`], fixed at its make.
     pub(crate) fn display_count(&self) -> u32 {
         u32::try_from(self.displays.len()).unwrap_or(RGFX_DISPLAYS_MAX)
@@ -3504,10 +3517,37 @@ impl Shared {
 
     /// The modes `display` offers its guest now ([`offered_modes`]): first its screen's
     /// ([`Screen::mode`]), sized to its scanout room on a device of more than one display, then
-    /// its smaller sizes, then each size again at the screen's other rates ([`Screen::rates`]).
+    /// its smaller sizes, then, where the guest took `RGFX_FEATURE_EXT_DISPLAY_RATE`, each size
+    /// again at the screen's other rates ([`Screen::rates`]).
     pub(crate) fn offered_modes(&self, display: &Display) -> Vec<Mode> {
         let screen = &display.screen;
-        offered_modes(screen.mode(), &screen.rates(), self.display_count())
+        let rates = if self.driver_took_ext(RGFX_FEATURE_EXT_DISPLAY_RATE) {
+            screen.rates()
+        } else {
+            Vec::new()
+        };
+        offered_modes(screen.mode(), &rates, self.display_count())
+    }
+
+    /// The time between `display`'s refreshes, in nanoseconds: the period of the rate the guest
+    /// set (`SET_DISPLAY_RATE`) while the display offers a mode at it, the modes the guest was
+    /// last told among them, and otherwise of its screen's mode ([`Screen::mode`]). A rate the
+    /// display no longer offers (the window moved to a screen that lists it not) gives way to
+    /// the screen's at the refresh that finds the change.
+    pub(crate) fn refresh_period_ns(&self, display: &Display) -> u64 {
+        let screen = display.screen.mode();
+        let state = display.state.lock();
+        let offered = |rate: u32| {
+            (state.told.as_ref()).is_some_and(|told| told.iter().any(|m| m.refresh_mhz == rate))
+        };
+        match state.rate_mhz {
+            Some(rate) if offered(rate) => Mode {
+                refresh_mhz: rate,
+                ..screen
+            }
+            .period_ns(),
+            _ => screen.period_ns(),
+        }
     }
 
     /// Whether `len` bytes at `offset` lie in display `id`'s scanout room
@@ -5433,14 +5473,14 @@ impl Shared {
     /// Display `display`'s refresh thread (the module doc): a refresh at each tick of its grid
     /// ([`RefreshGrid`]), stamped with the tick's time however late the thread woke for it.
     fn refresh_thread(&self, display: u32) {
-        let Some(screen) = self.displays.get(display as usize).map(|d| &d.screen) else {
+        let Some(shown) = self.displays.get(display as usize) else {
             return;
         };
         let mut grid = RefreshGrid::new(now_ns());
         let part = u64::try_from(REFRESH_SLEEP_PART.as_nanos()).unwrap_or(u64::MAX);
         while !self.ending() {
             let now = now_ns();
-            let tick = grid.next(screen.mode().period_ns(), now);
+            let tick = grid.next(self.refresh_period_ns(shown), now);
             let mut left = tick.saturating_sub(now);
             while left > part {
                 std::thread::sleep(REFRESH_SLEEP_PART);

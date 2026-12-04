@@ -328,6 +328,7 @@ include = [
     "RgfxScrollDevices",
     "RgfxSetCursor",
     "RgfxSetDisplayPower",
+    "RgfxSetDisplayRate",
     "RgfxSetScanout",
     "RgfxSetVblank",
     "RgfxSharedEventCreate",

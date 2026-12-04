@@ -73,6 +73,10 @@ pub(crate) fn answer(shared: &Shared, message: &Message) -> Option<Vec<u8>> {
             .map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
                 set_display_power(shared, &command)
             }),
+        RGFX_CMD_SET_DISPLAY_RATE => read(message)
+            .map_or(RGFX_STATUS_INVALID_ARGUMENT, |command| {
+                set_display_rate(shared, &command)
+            }),
         // A command buffer rides a command queue's own ring, never the control ring.
         _ => RGFX_STATUS_UNKNOWN_COMMAND,
     };
@@ -723,6 +727,16 @@ fn set_vblank(shared: &Shared, command: &RgfxSetVblank) -> u32 {
         return RGFX_STATUS_NO_DISPLAY;
     };
     display.state.lock().vblank = command.enabled != 0;
+    RGFX_STATUS_OK
+}
+
+/// `SET_DISPLAY_RATE`: the display's refreshes run at the rate of the mode the guest set while
+/// the display offers a mode at it (`Shared::refresh_period_ns`), from its next refresh.
+fn set_display_rate(shared: &Shared, command: &RgfxSetDisplayRate) -> u32 {
+    let Some(display) = shared.seen_display(command.display) else {
+        return RGFX_STATUS_NO_DISPLAY;
+    };
+    display.state.lock().rate_mhz = Some(command.refresh_mhz);
     RGFX_STATUS_OK
 }
 

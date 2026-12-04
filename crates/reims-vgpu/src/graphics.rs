@@ -82,7 +82,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_EVT_SHARED_TEXTURE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
-    RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES,
+    RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_DISPLAY_RATE,
     RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_SURFACE_HOLD,
     RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HEAP_OVER_PAGES,
     RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES,
@@ -1282,8 +1282,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // A host whose GPU's memory is its own may make an image in place over guest pages it
             // imports by their pointer by copying the bytes out and back, so it offers the hold
             // that orders a guest's CPU writes around such a make (`SURFACE_HOLD`,
-            // `decode::surface_cache`'s `shapes`, "The hold"), where it maps the pages at all.
+            // `decode::surface_cache`'s `shapes`, "The hold"), where it maps the pages at all. Every
+            // host offers a display's other rates and paces it at the one the guest sets
+            // (`DISPLAY_RATE`).
             let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
+                | RGFX_FEATURE_EXT_DISPLAY_RATE
                 | if unified_memory && decoder.surface_pages_available() {
                     RGFX_FEATURE_EXT_SURFACE_HOLD
                 } else {

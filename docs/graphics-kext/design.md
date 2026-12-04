@@ -2252,8 +2252,8 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
-| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
-| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
+| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -2416,7 +2416,15 @@ only where no negotiation can carry it.
   the register at each `Features` call and each export and import, sets its
   own feature bit 1 << 21 `SharedTextures` only where the bit is offered, and
   refuses both calls where it is not; the bundle makes no shared texture
-  without the kext's bit.
+  without the kext's bit. Bit 67, `FEATURES_EXT`'s bit 3, is `DISPLAY_RATE`,
+  taken: a display offers its sizes again at its screen's other rates, and
+  ring 0 carries `SET_DISPLAY_RATE` (13, `RgfxSetDisplayRate`: display u32,
+  refresh_mhz u32), answered by `COMPLETE`, the rate of the mode the guest
+  set, at which the host then runs the display's refreshes ("Display",
+  below). Every host offers it, and the x86-64 and arm64e kexts take it. A
+  kext built before it takes nothing and is offered each size at the screen's
+  rate alone; a kext that takes it on a host before it takes nothing either,
+  and sends no `SET_DISPLAY_RATE`.
 - **The surface hold.** A host whose GPU shares the CPU's memory may make an
   image in place over guest pages it imports by their pointer (metal2vulkan's
   runtime does, over a host-memory import on a device of one memory) by
@@ -3169,7 +3177,7 @@ follows it; the process that makes an event of another's posts its own
 `SHARED_EVENT_IMPORT`, an object message of its context's, which its buffers
 that name the event wait for; and the kext's `SHARED_TEXTURE_UNNAME` and
 `SHARED_EVENT_UNNAME` are context 0's, which no buffer is. A
-display command (`GET_DISPLAYS` to `SET_DISPLAY_POWER`), a `SURFACE_DOWNLOAD`
+display command (`GET_DISPLAYS` to `SET_DISPLAY_POWER`, and `SET_DISPLAY_RATE`), a `SURFACE_DOWNLOAD`
 or a `PIPELINE_ANSWERS` holds up no buffer: none reads what they make. A
 present waits for the writers
 the guest's record of its surface names, whatever the host has taken, those of
@@ -3850,6 +3858,7 @@ named.
 | 10 | `CURSOR_COLOR` | display u32, on u32, then the source's curves (red, green, blue: form u32 and seven f32 parameters each), the source's matrix to XYZ and the matrix from XYZ to the blend space (nine f32 each, row by row), and the blend space's curves (`CURSOR_COLOR`) | none |
 | 11 | `SCROLL_DEVICES` | devices u32 (`RGFX_SCROLL_DEVICE_WHEEL` 1, `_PRECISE` 2), a reserved u32: the guest's own devices that scroll, after each start ("Scrolling") | none |
 | 12 | `HIDDEN_PLACES` | reports u32 (1 where the guest reports where its hidden cursor goes), a reserved u32; after each start ("A pointer for games", the hidden cursor's place) | none |
+| 13 | `SET_DISPLAY_RATE` | display u32, refresh_mhz u32: the rate of the mode the guest set, after each `SET_SCANOUT` of a mode (`DISPLAY_RATE`) | `COMPLETE` |
 
 Scanout pixels are 32-bit BGRA8 (`kIO32BGRAPixelFormat`), the one format in
 stage 2.
@@ -3877,15 +3886,24 @@ Mac's steps, at the same rate: 7/8, 47/60, 3/4, 2/3, 1/2 and 3/8 of its width,
 rounded down to a multiple of 16, each with the first mode's ratio of that
 width rounded down to even, none below 800 × 600, and only those whose scanout
 fits the display's room (`crates/reims-vgpu-graphics/src/display.rs`,
-`offered_modes`). Where the display's screen lists other rates at its size (a
-borderless window's screen), every size comes again at each of them, in the
+`offered_modes`). For a guest that took `DISPLAY_RATE` (bit 67), where the
+display's screen lists other rates at its size (a borderless window's screen),
+every size comes again at each of them, in the
 same order, highest rate first, as a Mac lists a screen's rates for each of
 its sizes: only rates below the screen's own, which the host's screen keeps
 running at, each more than 0.5 Hz from the screen's and from the others, since
 the kexts take a listed rate within 500 mHz of another for the same mode; of
 two closer than that, the one nearer the screen's rate is kept (60 Hz rather
 than 59.94 below 120). Every size takes the same rates, as many as 24 modes in
-all leave room for: two besides the screen's where seven sizes fit. Four of the
+all leave room for: two besides the screen's where seven sizes fit. After each
+`SET_SCANOUT` of a mode such a guest sends `SET_DISPLAY_RATE` with the mode's
+rate, and the host runs the display's refreshes at it, its `VBLANK`s and the
+presents it answers at them among them, while the display offers a mode at
+that rate, and at the screen's rate otherwise: from the refresh that finds the
+rate gone from the modes offered, and after a reset. The host's screen keeps its
+own rate, so a rate that does not divide it judders: the window shows its frames
+for uneven counts of the screen's refreshes (two or three each at 50 Hz on a
+120 Hz screen). Four of the
 steps, 7/8, 3/4, 1/2 and 3/8, are those of the modes of its own ratio a Mac's
 built-in panel lists below its native one: CoreGraphics lists a MacBook Pro
 16-inch's (2019, macOS 26.7.1) 3072 × 1920 panel at 2688 × 1680,
@@ -4251,8 +4269,8 @@ disconnects a display rather than ending the VM.
 
 **Messages name their display.** Each display message carries the display's
 id already: `SET_SCANOUT`, `SET_CURSOR`, `MOVE_CURSOR`, `SET_VBLANK`,
-`SET_DISPLAY_POWER`, `PRESENT_SURFACE`, `DISPLAY_COLOR`, `DISPLAY_CHANGED` and
-`VBLANK`. Display 0 keeps today's encoding exactly, and display i's id is i, so
+`SET_DISPLAY_POWER`, `SET_DISPLAY_RATE`, `PRESENT_SURFACE`, `DISPLAY_COLOR`,
+`DISPLAY_CHANGED` and `VBLANK`. Display 0 keeps today's encoding exactly, and display i's id is i, so
 no layout changes and `VERSION` stays 2. An id at or past the count is
 refused `NO_DISPLAY` (a `DISPLAY_COLOR` dropped and logged, as now). Each
 display has its own:
@@ -4265,7 +4283,7 @@ display has its own:
   `DISPLAY_CHANGED` of display i. Without windows every display offers
   1920 × 1080 at 60 Hz first;
 - **`VBLANK`s**, while the guest has them on for it, at each refresh of its
-  window's screen, stamped on a grid of its own and counted from 0 at a reset;
+  window's screen, or at the rate the guest set for it (`SET_DISPLAY_RATE`), stamped on a grid of its own and counted from 0 at a reset;
   one dropped for want of room counts as `vblank-dropped`, as now;
 - **presents and colour**: `PRESENT_SURFACE` and `DISPLAY_COLOR` of display i
   show and colour display i alone, and a present is answered at the refresh of
