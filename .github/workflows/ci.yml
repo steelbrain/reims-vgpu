@@ -17,8 +17,7 @@ name: CI
 
 on:
   push:
-    # steelbrain/ci-merge: the workflow's own branch, until the batch's last commit removes it.
-    branches: [development, master, steelbrain/ci-merge]
+    branches: [development, master]
   pull_request:
   workflow_dispatch:
 
