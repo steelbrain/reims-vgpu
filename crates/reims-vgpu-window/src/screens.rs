@@ -7,7 +7,10 @@
 //!
 //! A screen's refresh rate is the one it runs at ([`screen_refresh`]): its current mode's, so a
 //! screen the person set below its highest rate gives the guest the rate it was set to, as the
-//! guest's modes run at the host screen's rate, never raised or lowered for frames.
+//! guest's modes run at the host screen's rate, never raised or lowered for frames. A screen also
+//! lists the rates its modes of its current size run at ([`screen_rates`]), which the display of a
+//! borderless window filling it offers its guest below the screen's own
+//! (`crate::handle::Window::filled_screen`).
 
 use crate::env;
 use crate::native;
@@ -16,7 +19,7 @@ use crate::native;
 const DEFAULT_REFRESH_HZ: f64 = 60.0;
 
 /// A host screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HostScreen {
     /// Its display ID: CoreGraphics' on macOS, SDL's on Linux and Windows.
     pub id: u32,
@@ -26,6 +29,9 @@ pub struct HostScreen {
     pub scale: f64,
     /// The refresh rate it runs at, in Hz ([`screen_refresh`]).
     pub refresh_hz: f64,
+    /// The refresh rates of its modes of its current size, in Hz, its own among them
+    /// ([`screen_rates`]); empty where the OS lists none.
+    pub rates_hz: Vec<f64>,
 }
 
 /// The host's screens, the main one first. Empty where the OS lists none.
@@ -74,12 +80,30 @@ pub(crate) fn screen_refresh(
     }
 }
 
+/// The refresh rates, in Hz, of the modes of `pixels` among `modes`, each mode's pixels and rate
+/// as the OS lists them: the rates a screen whose current mode is `pixels` runs at that size,
+/// each once, highest first. A rate of 0, or one that is not a number, is unknown and left out;
+/// so is a mode of other pixels, whose rate the screen does not run at its current size (a 4K
+/// screen listing 1920×1080 at 120 Hz runs 4K at 60).
+pub(crate) fn screen_rates(
+    pixels: (u32, u32),
+    modes: impl IntoIterator<Item = ((u32, u32), f64)>,
+) -> Vec<f64> {
+    let mut rates: Vec<f64> = modes
+        .into_iter()
+        .filter_map(|(size, hz)| (size == pixels && hz.is_finite() && hz > 0.0).then_some(hz))
+        .collect();
+    rates.sort_by(|a, b| b.total_cmp(a));
+    rates.dedup();
+    rates
+}
+
 /// The screen the window of the display on `port` opens on: the one `REIMS_VGPU_WINDOW_SCREENS`
 /// names for it, else screen `port`, else the main screen. `None` where there is no screen.
 pub fn screen_for_port(port: u64) -> Option<HostScreen> {
     let screens = host_screens();
     let index = pick_screen(port, &env::settings().screens, screens.len());
-    screens.get(index).copied()
+    screens.get(index).cloned()
 }
 
 #[cfg(test)]
@@ -142,5 +166,37 @@ mod tests {
         let unknown = [(UHD, 0.0), (UHD, f64::NAN), (FHD, 75.0)];
         assert_eq!(screen_refresh(UHD, f64::INFINITY, unknown), 60.0);
         assert_eq!(screen_refresh(UHD, 0.0, []), 60.0);
+    }
+
+    /// A screen's rates are those of its modes of its current size, each once, highest first,
+    /// whatever order the OS lists them in; the rates of other sizes and unknown ones are not
+    /// among them
+    #[test]
+    fn a_screen_s_rates_are_those_of_its_size() {
+        const UHD: (u32, u32) = (3840, 2160);
+        const FHD: (u32, u32) = (1920, 1080);
+        // The M3 Max's ProMotion screen, as CoreGraphics lists its modes (macOS 27.0.1).
+        let promotion = (3456, 2234);
+        let modes = [60.0, 120.0, 59.94, 50.0, 48.0, 47.95].map(|hz| (promotion, hz));
+        assert_eq!(
+            screen_rates(promotion, modes),
+            [120.0, 60.0, 59.94, 50.0, 48.0, 47.95]
+        );
+        // msi's panel lists 3840×2400 at 60 and 120 Hz; a mode listed twice counts once.
+        let msi = (3840, 2400);
+        assert_eq!(
+            screen_rates(msi, [(msi, 60.0), (msi, 120.0), (msi, 120.0)]),
+            [120.0, 60.0]
+        );
+        // Other sizes' rates and unknown rates are left out.
+        let modes = [
+            (UHD, 60.0),
+            (UHD, 0.0),
+            (UHD, f64::NAN),
+            (FHD, 144.0),
+            (UHD, 30.0),
+        ];
+        assert_eq!(screen_rates(UHD, modes), [60.0, 30.0]);
+        assert!(screen_rates(UHD, []).is_empty());
     }
 }

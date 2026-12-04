@@ -200,8 +200,9 @@ Unset or unparsable values give the defaults below.
   set to 60 Hz gives the guest 60, not the 120 it offers; where the current
   mode gives no rate, the highest of the screen's modes of its size, else
   60 Hz. With no host screen (as for a VM started from an ssh shell, with no
-  window system to reach), 60 Hz.
+  window system to reach), 60 Hz. A titled window offers that rate alone.
   `test: screens::a_screen_runs_at_its_current_mode_s_rate`,
+  `test: reims-vgpu::graphics::tests::displays::a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills`,
   `manual` (a VM boot from an ssh shell)
 
 ## Borderless
@@ -214,6 +215,27 @@ Unset or unparsable values give the defaults below.
 - The window takes keys and clicks as a titled one does. `manual`
 - When screens change (rearranged, resized, unplugged), each window re-fills
   its screen, or the main screen when its own is gone. `manual`
+- The guest is offered the refresh rates of the screen the window fills, as a
+  Mac lists a screen's: each of its sizes at the screen's rate, then again at
+  each lower rate the screen lists at its size, more than 0.5 Hz apart, the
+  rate nearer the screen's kept of two closer than that, three rates each at
+  most with seven sizes. A rate above the screen's own is not offered, as the
+  host's screen keeps its mode. When the window fills another screen (it
+  moved, or its own is gone), or the screen's modes change, the guest is
+  offered that screen's rates. A guest whose kext was built before this is
+  offered the screen's rate alone.
+  `test: screens::a_screen_s_rates_are_those_of_its_size`,
+  `test: reims-vgpu::graphics::tests::displays::a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills`,
+  `test: reims-vgpu-graphics::display::rates_closer_than_the_kexts_tolerance_keep_the_one_nearer_the_screen_s`,
+  `manual` (a borderless boot on a screen of two rates or more)
+- Where the guest sets a lower rate, its display runs at it: its frames, its
+  vertical blanks and the presents answered at them come at that rate, and the
+  window draws them on the screen at the screen's own, so a rate that does not
+  divide the screen's judders (the screen shows frames for uneven counts of
+  its refreshes). Where the screen stops listing the rate, the display runs at
+  the screen's again at once, and the guest moves to its default mode.
+  `test: reims-vgpu-graphics::device::tests::a_display_s_refreshes_run_at_the_rate_the_guest_set`,
+  `manual` (a borderless boot: the guest set to 60 Hz on a 120 Hz screen)
 
 ## Pointer
 

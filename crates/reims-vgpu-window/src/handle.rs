@@ -53,6 +53,7 @@ pub use crate::present::FrameSink;
 
 use crate::config::{WindowCallbacks, WindowConfig};
 use crate::native::{self, Surface};
+use crate::screens::HostScreen;
 
 /// The next window's id.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -245,6 +246,9 @@ pub struct Window {
     guest: Mutex<GuestState>,
     /// The first mode the display offers the guest, once it offers one.
     offered: Mutex<Option<(u16, u16)>>,
+    /// The host screen a borderless window fills, as the OS's side last found it
+    /// ([`Window::filled_screen`]); `None` for a titled window.
+    filled: Mutex<Option<HostScreen>>,
     /// What draws the display's frames, once the display exists.
     sink: Mutex<Option<Arc<dyn FrameSink>>>,
     /// Set at the window's end.
@@ -298,6 +302,7 @@ impl Window {
             callbacks: Mutex::new(Some(config.callbacks)),
             guest: Mutex::new(GuestState::default()),
             offered: Mutex::new(None),
+            filled: Mutex::new(None),
             sink: Mutex::new(None),
             closed: AtomicBool::new(false),
             attached: AtomicBool::new(false),
@@ -528,6 +533,22 @@ impl Window {
     /// Whether the window never resizes for the guest's mode (`WindowConfig::keeps_its_size`).
     pub fn keeps_its_size(&self) -> bool {
         self.keeps_its_size
+    }
+
+    /// The host screen the window fills where it is borderless, as the OS's side last found it:
+    /// at its opening, and each time the screens change or it moves to another screen. Its rate
+    /// and the other rates it lists are those the display offers its guest; `None` for a titled
+    /// window, whose display offers the rate of the screen it opened on alone, and before a
+    /// borderless one opens.
+    pub fn filled_screen(&self) -> Option<HostScreen> {
+        self.filled.lock().clone()
+    }
+
+    /// The OS's side found the borderless window filling `screen` (or no screen it knows), as it
+    /// tells at the window's opening and when the window fills another screen; a test of the
+    /// display stands in for it.
+    pub fn fills(&self, screen: Option<HostScreen>) {
+        *self.filled.lock() = screen;
     }
 }
 

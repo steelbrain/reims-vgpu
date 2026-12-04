@@ -450,8 +450,9 @@ Everything a host can set that shapes what the library does, beside the guest's 
   | `REIMS_VGPU_REFUSED_AIR_DIR` | the Vulkan platform, a diagnostic: for each pipeline state the translator refused, and each the runtime refused as reading what a draw or a dispatch does not supply yet, the metallib of each of its stages' functions, once per library, a line naming the creator, the functions and the refusal, and a record of the state's function-constant values and descriptor fields, written into `air-<pid>` in the directory it names (`rt_platform::diag`). It holds the guest's data: it stays on the host that made it, and is never written to the log |
 
   These change what the guest or host observes: `REIMS_VGPU_STRICT`; the GPU selection
-  variables, as the GPU they pick answers the device's every query; and
-  `REIMS_VGPU_WINDOW_SCREENS`, as its screen's rate is the offered mode's.
+  variables, as the GPU they pick answers the device's every query; `REIMS_VGPU_WINDOW_SCREENS`,
+  as its screen's rate is the offered mode's; and `REIMS_VGPU_WINDOW_BORDERLESS`, as a borderless
+  window's display offers the rates the screen it fills lists below its own.
 
 ### cbindgen
 

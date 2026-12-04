@@ -33,7 +33,7 @@ use objc2_core_graphics::{
     kCGNullDirectDisplay,
 };
 
-use crate::screens::{HostScreen, screen_refresh};
+use crate::screens::{HostScreen, screen_rates, screen_refresh};
 
 /// The most displays asked for.
 const MAX_DISPLAYS: usize = 32;
@@ -86,7 +86,7 @@ fn all_modes(display: CGDirectDisplayID) -> Vec<CFRetained<CGDisplayMode>> {
 }
 
 /// The screen `display` is, or `None` where it has no current mode.
-fn screen(display: CGDirectDisplayID) -> Option<HostScreen> {
+pub(crate) fn screen(display: CGDirectDisplayID) -> Option<HostScreen> {
     let mode = CGDisplayCopyDisplayMode(display)?;
     let mode = Some(&*mode);
     let pixels = mode_pixels(mode);
@@ -96,15 +96,22 @@ fn screen(display: CGDirectDisplayID) -> Option<HostScreen> {
     } else {
         1.0
     };
-    let modes = all_modes(display).into_iter().map(|other| {
-        let other = Some(&*other);
-        (mode_pixels(other), CGDisplayMode::refresh_rate(other))
-    });
+    let modes: Vec<((u32, u32), f64)> = (all_modes(display).into_iter())
+        .map(|other| {
+            let other = Some(&*other);
+            (mode_pixels(other), CGDisplayMode::refresh_rate(other))
+        })
+        .collect();
     Some(HostScreen {
         id: display,
         pixels,
         scale,
-        refresh_hz: screen_refresh(pixels, CGDisplayMode::refresh_rate(mode), modes),
+        refresh_hz: screen_refresh(
+            pixels,
+            CGDisplayMode::refresh_rate(mode),
+            modes.iter().copied(),
+        ),
+        rates_hz: screen_rates(pixels, modes),
     })
 }
 

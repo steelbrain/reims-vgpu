@@ -5698,7 +5698,9 @@ pub(crate) struct WindowScreen {
     shown: Arc<Shown>,
     /// Whether it shows a presented surface in place of the scanout ([`Presented`]).
     shows_surface: Box<dyn Fn() -> bool + Send + Sync>,
-    /// The refresh rate of the host screen it opened on, in thousandths of a hertz.
+    /// The refresh rate of the host screen it opened on, in thousandths of a hertz: a titled
+    /// window's rate. A borderless window's is that of the screen it fills
+    /// (`Window::filled_screen`), once its OS's side has found it.
     refresh_mhz: u32,
     /// The guest's cursor, as last told.
     cursor: Mutex<CursorState>,
@@ -5954,6 +5956,10 @@ impl Screen for SharedScreen {
         self.screen.mode()
     }
 
+    fn rates(&self) -> Vec<u32> {
+        self.screen.rates()
+    }
+
     fn scanout(&self, scanout: Option<Scanout>) {
         let (offset, span) = scanout.map(|s| (s.offset, s.span())).unzip();
         let (span, at) = (span.unwrap_or(0), trail::Held::at(None, offset));
@@ -6110,8 +6116,9 @@ fn hz_to_mhz(hz: f64) -> u32 {
 impl Screen for WindowScreen {
     /// The window's size in pixels as last drawn into, else the mode it opened for, its width
     /// rounded down to a multiple of 16 and its height to even ([`geometry::offered_mode`]), at
-    /// its host screen's rate, with the backing scale it was last drawn at (none before its first
-    /// draw): the display's first mode, which its smaller modes follow.
+    /// its host screen's rate (for a borderless window, the screen it fills now), with the
+    /// backing scale it was last drawn at (none before its first draw): the display's first
+    /// mode, which its smaller modes follow.
     fn mode(&self) -> Mode {
         let drawn = *self.shown.drawable.lock();
         let (width, height) = geometry::offered_mode(drawn.map_or_else(
@@ -6122,12 +6129,22 @@ impl Screen for WindowScreen {
             |d| d.pixels,
         ));
         let clamp = |v: u64| u32::try_from(v.max(1)).unwrap_or(u32::MAX);
+        let filled = self.window.filled_screen();
         Mode {
             width: clamp(width),
             height: clamp(height),
-            refresh_mhz: self.refresh_mhz,
+            refresh_mhz: filled.map_or(self.refresh_mhz, |s| hz_to_mhz(s.refresh_hz)),
             scale_120ths: drawn.map_or(0, |d| scale_in_120ths(d.scale)),
         }
+    }
+
+    /// For a borderless window, the rates the screen it fills lists at its size
+    /// (`HostScreen::rates_hz`), which the display offers below the screen's own; none for a
+    /// titled window, whose display offers its screen's rate alone.
+    fn rates(&self) -> Vec<u32> {
+        self.window.filled_screen().map_or_else(Vec::new, |s| {
+            s.rates_hz.iter().map(|&hz| hz_to_mhz(hz)).collect()
+        })
     }
 
     /// The window takes the scanout's size as the guest's mode, and draws it.

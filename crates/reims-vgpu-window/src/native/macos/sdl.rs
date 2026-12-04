@@ -273,6 +273,12 @@ pub(crate) fn insets(shell: &Shell) -> Insets {
         .unwrap_or_default()
 }
 
+/// The host screen `shell`'s window is on: its `NSWindow`'s screen, as CoreGraphics lists it.
+pub(crate) fn filled_screen(shell: &Shell) -> Option<crate::screens::HostScreen> {
+    let screen = msg::get("screen", || shell.os.ns_window.screen())?;
+    appkit::display_id(&screen).and_then(super::screens::screen)
+}
+
 /// The screens changed: a borderless window fills its screen again, or the main screen while its
 /// own is gone.
 pub(crate) fn screens_changed(shell: &mut Shell) {

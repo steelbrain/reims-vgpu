@@ -322,6 +322,18 @@ pub(crate) fn resized(shell: &mut Shell, size: (i32, i32)) -> bool {
     !shell.follows_guest && fit_offered(shell, size, was)
 }
 
+/// The host screen `shell`'s window is on, as SDL places it (`SDL_GetDisplayForWindow`): for a
+/// borderless window, the screen the compositor shows it full screen on. `None` where SDL names
+/// none or gives it no current mode.
+pub(crate) fn filled_screen(shell: &Shell) -> Option<screens::HostScreen> {
+    // SAFETY: the window is SDL's, on this thread.
+    let display = unsafe { SDL_GetDisplayForWindow(shell.sdl) };
+    if display.0 == 0 {
+        return None;
+    }
+    super::ui::host_screen(display)
+}
+
 /// After the person's resize to `size` from position `was` (SDL's sizes), makes the window the
 /// next smaller size whose pixels the guest is offered whole (`units::offered_size`): the image
 /// then fills the window, where a size between two leaves up to 15 columns and a row of black

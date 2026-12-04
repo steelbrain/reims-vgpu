@@ -645,3 +645,74 @@ fn a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse() {
     assert!(mouse.scrolled((256, 512), true));
     assert_eq!(scroll(&mut guest), (0, 0, 256, -512));
 }
+
+/// The rates of the modes display 0 lists in `device`'s answer to a `GET_DISPLAYS` (the guest
+/// took no `DISPLAY_SCALE`), each once, in the order listed; a `DISPLAY_CHANGED` before the
+/// answer is passed over.
+fn listed_rates(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest) -> Vec<u32> {
+    let ask = RgfxGetDisplays {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_GET_DISPLAYS,
+            size: 0,
+            seqno: 0,
+        },
+    };
+    guest.send(device, ask.as_bytes().to_vec());
+    let bytes = loop {
+        let bytes = guest.event().expect("DISPLAYS");
+        if RgfxMsgHeader::read_from_prefix(&bytes).unwrap().0.r#type == RGFX_EVT_DISPLAYS {
+            break bytes;
+        }
+    };
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let mut rates: Vec<u32> = (0..word(32) as usize)
+        .map(|i| word(36 + i * 12 + 8))
+        .collect();
+    rates.dedup();
+    rates
+}
+
+/// A titled window's display offers each of its sizes at the rate of the screen it opened on
+/// alone; a borderless one's, to a guest that took `DISPLAY_RATE`, at the rate of the screen it
+/// fills, then again at each lower rate that screen lists at its size, and the rates of the next
+/// screen it fills once it fills another
+#[test]
+fn a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills() {
+    let (device, _platform) = windowed();
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        RGFX_FEATURE_EXT_DISPLAY_RATE,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    assert_eq!(
+        device.mmio_read(RGFX_REG_DRIVER_FEATURES_EXT.into()),
+        RGFX_FEATURE_EXT_DISPLAY_RATE,
+        "every host offers it"
+    );
+    let mut guest = Guest::new(&device);
+    // Titled: the screen it opened on, 60 Hz in the tests, alone.
+    assert_eq!(listed_rates(&device, &mut guest), [60_000]);
+    // Borderless on msi's panel, which lists 120 and 60 Hz at 3840 × 2400.
+    let window = device.windows[0].window();
+    let msi = reims_vgpu_window::HostScreen {
+        id: 1,
+        pixels: (3840, 2400),
+        scale: 2.0,
+        refresh_hz: 120.0,
+        rates_hz: vec![120.0, 60.0],
+    };
+    window.fills(Some(msi));
+    assert_eq!(listed_rates(&device, &mut guest), [120_000, 60_000]);
+    // Moved to a 4K screen at 60 Hz, which lists 50 and 30 Hz too.
+    window.fills(Some(reims_vgpu_window::HostScreen {
+        id: 2,
+        pixels: (3840, 2160),
+        scale: 1.0,
+        refresh_hz: 60.0,
+        rates_hz: vec![60.0, 50.0, 30.0],
+    }));
+    assert_eq!(listed_rates(&device, &mut guest), [60_000, 50_000, 30_000]);
+    // No screen found: the rate of the screen it opened on, alone.
+    window.fills(None);
+    assert_eq!(listed_rates(&device, &mut guest), [60_000]);
+}

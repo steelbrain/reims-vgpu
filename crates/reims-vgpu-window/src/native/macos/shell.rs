@@ -386,6 +386,11 @@ pub(crate) fn screen_with_id(id: u32, mtm: MainThreadMarker) -> Option<Retained<
         .find(|screen| display_id(screen) == Some(id))
 }
 
+/// The host screen `screen` is, as CoreGraphics lists it (`crate::screens`).
+fn host_screen(screen: Option<&NSScreen>) -> Option<crate::screens::HostScreen> {
+    screen.and_then(display_id).and_then(super::screens::screen)
+}
+
 /// `NSScreen.mainScreen`.
 pub(crate) fn main_screen(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
     msg::get("mainScreen", || NSScreen::mainScreen(mtm))
@@ -864,6 +869,7 @@ pub(crate) fn open(window: &Arc<Window>, mtm: MainThreadMarker) {
     window.surface().set_layer(view.layer_ref());
     view.refresh_title();
     if borderless {
+        view.fills(host_screen(screen.as_deref()));
         hide_dock_and_menu_bar(mtm);
     }
     msg::get("makeKeyAndOrderFront:", || {
@@ -961,9 +967,10 @@ pub(crate) fn screens_changed(mtm: MainThreadMarker) {
             let screen = screen
                 .and_then(|id| screen_with_id(id, mtm))
                 .or_else(|| main_screen(mtm));
-            if let Some(screen) = screen {
-                fill(&window, &screen);
+            if let Some(screen) = &screen {
+                fill(&window, screen);
             }
+            view.fills(host_screen(screen.as_deref()));
         }
         view.relayout();
     }

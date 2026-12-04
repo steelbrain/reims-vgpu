@@ -563,6 +563,12 @@ impl DisplayView {
         self.apply_hold();
     }
 
+    /// Tells the window the host screen it fills now, where it is borderless
+    /// ([`Window::filled_screen`]).
+    pub(crate) fn fills(&self, screen: Option<crate::screens::HostScreen>) {
+        self.ivars().window.fills(screen);
+    }
+
     /// The window is closing, or about to: every key held goes up, and a game's lock lets the
     /// pointer go.
     pub(crate) fn window_closing(&self) {

@@ -480,9 +480,13 @@ fn list_screens() -> Vec<HostScreen> {
     screens.into_iter().map(|(_, _, s)| s).collect()
 }
 
-/// Screen `id`'s size in pixels, scale and refresh rate (its current mode's,
-/// `crate::screens::screen_refresh`), or `None` where SDL gives no current mode.
-fn host_screen(id: SDL_DisplayID) -> Option<HostScreen> {
+/// Screen `id`'s size in pixels, scale, refresh rate (its current mode's,
+/// `crate::screens::screen_refresh`) and the rates of its modes of that size
+/// (`crate::screens::screen_rates`), or `None` where SDL gives no current mode. On Wayland SDL
+/// lists its modes at the current rate alone (SDL 3.4.18's `handle_wl_output_mode` keeps only the
+/// current mode's rate, and its full-screen modes are sizes at the desktop's rate; read from its
+/// code), so a screen there lists no rate but its own.
+pub(crate) fn host_screen(id: SDL_DisplayID) -> Option<HostScreen> {
     // SAFETY: SDL's video runs on this thread; the mode is SDL's, valid until the display
     // changes, and read at once.
     let mode = unsafe { SDL_GetCurrentDisplayMode(id).as_ref() }?;
@@ -516,8 +520,9 @@ fn host_screen(id: SDL_DisplayID) -> Option<HostScreen> {
         refresh_hz: crate::screens::screen_refresh(
             pixels,
             f64::from(mode.refresh_rate),
-            fullscreen,
+            fullscreen.iter().copied(),
         ),
+        rates_hz: crate::screens::screen_rates(pixels, fullscreen),
     })
 }
 
