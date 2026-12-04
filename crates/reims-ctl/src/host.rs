@@ -107,13 +107,20 @@ pub fn avx512_xstate_offsets() -> Option<[u32; 3]> {
 }
 
 /// The first macOS whose x86-64 guests need AVX2 of the host's CPU, which a KVM or WHPX guest's
-/// CPU has only where the host's has. **Seen** in a user's report, the only evidence there is:
-/// macOS 26.7.3 on a Xeon E5 v2 (Ivy Bridge-EP, no AVX2) stopped with an invalid-instruction
-/// fault at OpenCore's handoff to its kernel, under reims-ctl's CPU model. Nothing on file says
-/// whether an earlier macOS needs it, so none is refused: the bound moves only on evidence. A
-/// create refuses such a VM, and doctor names the CPU; a start refuses nothing, since a user's
-/// own CPU arguments and kexts run macOS 26 on such a CPU, so a VM of it made elsewhere still
-/// stops at the handoff with no word of ours.
+/// CPU has only where the host's has: QEMU drops a feature the host lacks from any CPU model.
+/// **Measured** 2026-12-03 with macOS 26.7.2 under KVM on a Core i9-13900H, with AVX2 hidden
+/// from the guest (reims-ctl's Skylake-Client-noTSX-IBRS line with `-avx2`, and
+/// IvyBridge-IBRS, which also lacks FMA, BMI1, BMI2, MOVBE and the rest of Haswell's
+/// additions): the kernel starts and mounts the system, then launchd cannot load
+/// `/usr/lib/libSystem.B.dylib` ("no dyld cache": the system's shared cache is built for CPUs
+/// with AVX2 alone), the kernel panics ("initproc failed to start") and the VM restarts, over
+/// and over. A user's report of macOS 26.7.3 on a Xeon E5 v2 (Ivy Bridge-EP, no AVX2) stopping
+/// at OpenCore's handoff did not reproduce. Public reports say every macOS from 13 carries its
+/// Intel shared cache for AVX2 alone; no earlier macOS was booted without AVX2 here, so none is
+/// refused: the bound moves only on evidence. A create refuses such a VM, and doctor names the
+/// CPU; a start refuses nothing, since a user's own CPU arguments and kexts run macOS 26 on
+/// such a CPU, so a VM of it made elsewhere still restarts at its first process with no word of
+/// ours.
 pub const AVX2_FROM_MACOS: u32 = 26;
 
 /// Whether the host's CPU runs AVX2 code, as CPUID and the OS's saved state say
@@ -146,7 +153,8 @@ pub fn without_avx2(major: u32) -> Option<String> {
     let cpu = cpu_brand().map(|b| format!(", {b},")).unwrap_or_default();
     Some(format!(
         "x86-64 macOS {major} needs a CPU with AVX2, and this host's CPU{cpu} has none: its \
-         kernel stops with an invalid-instruction fault as it starts"
+         system libraries are built for CPUs with AVX2 alone, so its first process cannot \
+         start, and the VM restarts over and over"
     ))
 }
 
@@ -362,8 +370,9 @@ pub(crate) mod tests {
         out
     }
 
-    /// An x86-64 VM of macOS 26 is refused on a CPU without AVX2, naming AVX2 and the CPU; an
-    /// earlier macOS, a CPU with AVX2 and a host other than x86-64 are not.
+    /// An x86-64 VM of macOS 26 is refused on a CPU without AVX2, naming AVX2, the CPU and what
+    /// needs it, the system libraries; an earlier macOS, a CPU with AVX2 and a host other than
+    /// x86-64 are not.
     #[test]
     fn macos_26_is_refused_on_a_cpu_without_avx2() {
         let ivy = "Intel(R) Xeon(R) CPU E5-2697 v2 @ 2.70GHz";
@@ -371,6 +380,10 @@ pub(crate) mod tests {
         let why = why.expect("refused");
         assert!(
             why.starts_with("x86-64 macOS 26 needs a CPU with AVX2"),
+            "{why}"
+        );
+        assert!(
+            why.contains("system libraries are built for CPUs with AVX2 alone"),
             "{why}"
         );
         let cpu = format!("this host's CPU, {ivy}, has none");
