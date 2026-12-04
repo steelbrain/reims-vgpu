@@ -3419,12 +3419,14 @@ fn a_present_needs_the_surface_s_texture() {
 }
 
 /// A headless device, with no window to draw its presents, answers each at its show and logs its
-/// timing line there, at debug, as a window's device logs it at a refresh
+/// timing line there, at debug, as a window's device logs it at a refresh. Its display does not
+/// refresh during the test ([`headless_unrefreshed`]): a refresh between the present's take and
+/// its show would log it late as well
 #[test]
 fn a_headless_device_logs_each_present_s_timing_at_its_show() {
     let logs = reims_vgpu_vulkan::core::testkit::logs::capture();
     let raised = Arc::new(AtomicU32::new(0));
-    let device = headless(&raised);
+    let (device, _platform) = headless_unrefreshed(&raised);
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     assert_eq!(
