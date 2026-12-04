@@ -1,6 +1,7 @@
 //! The judge on pictures drawn here, each fault class made by hand: frames dropped, repeated and
-//! out of order, pictures of zeros, torn, stale and with their chroma swapped, and a recording's
-//! frames, the picture scaled into a screen and held.
+//! out of order, pictures of zeros, torn, stale and with their chroma swapped, a recording's
+//! frames, the picture scaled into a screen and held, and pictures shown in 8-bit RGB and taken
+//! back, as a player shows them and a screen recording takes them.
 
 use super::*;
 
@@ -92,6 +93,61 @@ fn on_screen(picture: Option<&Frame>, width: u32, height: u32, region: Region) -
         }
     }
     screen
+}
+
+/// A matrix's Kr and Kb: BT.709's and BT.601's.
+const BT709: (f64, f64) = (0.2126, 0.0722);
+const BT601: (f64, f64) = (0.299, 0.114);
+
+/// The 8-bit RGB, unrounded and unclipped, of limited-range luma, Cb and Cr by the matrix
+/// `(kr, kb)`.
+fn to_rgb((y, cb, cr): (u8, u8, u8), (kr, kb): (f64, f64)) -> [f64; 3] {
+    let y = (f64::from(y) - 16.0) * 255.0 / 219.0;
+    let u = (f64::from(cb) - 128.0) * 255.0 / 224.0;
+    let v = (f64::from(cr) - 128.0) * 255.0 / 224.0;
+    let r = y + 2.0 * (1.0 - kr) * v;
+    let b = y + 2.0 * (1.0 - kb) * u;
+    let g = (y - kr * r - kb * b) / (1.0 - kr - kb);
+    [r, g, b]
+}
+
+/// `rgb` as 8-bit samples: rounded, and clipped to 0 to 255 as a display's are.
+fn rgb8(rgb: [f64; 3]) -> [u8; 3] {
+    rgb.map(|c| c.round().clamp(0.0, 255.0) as u8)
+}
+
+/// 8-bit RGB back to limited-range luma, Cb and Cr by the matrix `(kr, kb)`, rounded.
+fn from_rgb([r, g, b]: [u8; 3], (kr, kb): (f64, f64)) -> (u8, u8, u8) {
+    let (r, g, b) = (f64::from(r), f64::from(g), f64::from(b));
+    let y = kr * r + (1.0 - kr - kb) * g + kb * b;
+    let u = (b - y) / (2.0 * (1.0 - kb));
+    let v = (r - y) / (2.0 * (1.0 - kr));
+    let q = |x: f64| x.round().clamp(0.0, 255.0) as u8;
+    (
+        q(16.0 + y * 219.0 / 255.0),
+        q(128.0 + u * 224.0 / 255.0),
+        q(128.0 + v * 224.0 / 255.0),
+    )
+}
+
+/// `frame` shown in 8-bit RGB by the matrix `shown` and taken back by `captured`, as a player
+/// shows a picture and a screen recording takes it: each pixel's luma with its 2x2 block's
+/// chroma, and each block's chroma its top left pixel's.
+fn through_rgb(frame: &Frame, shown: (f64, f64), captured: (f64, f64)) -> Frame {
+    let mut out = frame.clone();
+    for y in 0..frame.height {
+        for x in 0..frame.width {
+            let (cb, cr) = frame.chroma(x, y);
+            let (ly, lu, lv) = from_rgb(rgb8(to_rgb((frame.luma(x, y), cb, cr), shown)), captured);
+            out.y[(y * frame.width + x) as usize] = ly;
+            if x % 2 == 0 && y % 2 == 0 {
+                let at = ((y / 2) * (frame.width / 2) + x / 2) as usize;
+                out.u[at] = lu;
+                out.v[at] = lv;
+            }
+        }
+    }
+    out
 }
 
 #[test]
@@ -290,6 +346,90 @@ fn swapped_chroma_is_wrong() {
             if *chroma > 0),
         "{:?}",
         calls[7].faults
+    );
+    assert_eq!(verdict.count("WRONG"), 1, "{}", verdict.line);
+}
+
+/// [`CELL_COLOURS`] is every combination of the levels whose colour lies [`RGB_MARGIN`] or more
+/// inside 8-bit RGB under both BT.709 and BT.601, in the levels' order, and no other.
+#[test]
+fn cell_colours_are_the_combinations_inside_rgb() {
+    let mut inside = Vec::new();
+    for y in LUMA_LEVELS {
+        for cb in CHROMA_LEVELS {
+            for cr in CHROMA_LEVELS {
+                let fits = [BT709, BT601].iter().all(|&matrix| {
+                    (to_rgb((y, cb, cr), matrix).iter())
+                        .all(|&c| (RGB_MARGIN..=255.0 - RGB_MARGIN).contains(&c))
+                });
+                if fits {
+                    inside.push((y, cb, cr));
+                }
+            }
+        }
+    }
+    assert_eq!(inside, CELL_COLOURS.to_vec());
+    let lumas: std::collections::BTreeSet<u8> = CELL_COLOURS.iter().map(|c| c.0).collect();
+    assert_eq!(
+        lumas.len(),
+        LUMA_LEVELS.len(),
+        "every luma level has a colour"
+    );
+}
+
+/// Each cell colour comes back from 8-bit RGB within the judge's slack: shown and taken back by
+/// one matrix, or by BT.709 and BT.601 one each way.
+#[test]
+fn each_cell_colour_comes_back_from_8_bit_rgb_within_slack() {
+    for colour in CELL_COLOURS {
+        for shown in [BT709, BT601] {
+            for captured in [BT709, BT601] {
+                let (y, cb, cr) = from_rgb(rgb8(to_rgb(colour, shown)), captured);
+                assert!(
+                    f64::from(y.abs_diff(colour.0)) <= LUMA_SLACK
+                        && f64::from(cb.abs_diff(colour.1)) <= CHROMA_SLACK
+                        && f64::from(cr.abs_diff(colour.2)) <= CHROMA_SLACK,
+                    "{colour:?} shown by {shown:?}, taken back by {captured:?}: {:?}",
+                    (y, cb, cr)
+                );
+            }
+        }
+    }
+}
+
+/// A stream shown in 8-bit RGB and taken back, by one matrix or by the two one each way, passes:
+/// every picture reads as its number with nothing wrong.
+#[test]
+fn pictures_shown_in_rgb_and_taken_back_pass() {
+    for (shown, captured) in [(BT709, BT709), (BT601, BT601), (BT601, BT709), (BT709, BT601)] {
+        let frames: Vec<Frame> = (pictures(0..48).iter())
+            .map(|frame| through_rgb(frame, shown, captured))
+            .collect();
+        let (_, verdict) = judged(Mode::File, None, Some(48), &frames);
+        assert!(
+            verdict.pass,
+            "shown by {shown:?}, taken back by {captured:?}: {}",
+            verdict.line
+        );
+    }
+}
+
+/// A picture whose flat cells are an earlier frame's is still wrong once shown in RGB and taken
+/// back: the colours' round trip leaves a stale cell showing.
+#[test]
+fn stale_cells_are_wrong_after_rgb() {
+    let mut frames = pictures(0..40);
+    let (top, bottom) = (edge(2, ROWS, H), edge(3, ROWS, H));
+    frames[30] = rows_from(&frames[30], &picture(14, W, H), top, bottom);
+    let frames: Vec<Frame> = (frames.iter())
+        .map(|frame| through_rgb(frame, BT709, BT709))
+        .collect();
+    let (calls, verdict) = judged(Mode::File, None, Some(40), &frames);
+    assert_eq!(calls[30].number, Some(30));
+    assert!(
+        matches!(calls[30].faults.as_slice(), [Fault::Wrong { .. }]),
+        "{:?}",
+        calls[30].faults
     );
     assert_eq!(verdict.count("WRONG"), 1, "{}", verdict.line);
 }

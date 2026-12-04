@@ -131,9 +131,11 @@ surface's pages, against VideoToolbox's own read back of each picture
 recording that no reference decode can be laid beside. Each picture carries its own frame number,
 in three bands of 14 bits and their complement, and what the rest of it should look like: flat
 cells whose levels change every eight frames at phases of their own, and stripes that move
-(the conformance crate's `selfcheck` module). `selfcheck.sh make` encodes them with the host's
-ffmpeg: H.264 High, HEVC Main and Main 10, VP9 and AV1, each whose encoder the host has, at
-1920x1080, 30 fps and 40 s by default. `selfcheck.sh judge` decodes a file with ffmpeg in
+(the conformance crate's `selfcheck` module). A flat cell's colour is one whose RGB lies inside
+8-bit RGB under both the BT.709 and the BT.601 matrix, as a player shows the picture and a screen
+recording takes it back, so that neither clips it. `selfcheck.sh make` encodes them with the
+host's ffmpeg: H.264 High, HEVC Main and Main 10, VP9 and AV1, each whose encoder the host has, at
+1920x1080, 30 fps and 40 s by default, each tagged BT.709 at limited range. `selfcheck.sh judge` decodes a file with ffmpeg in
 software and judges each frame from its pixels: repeated, out of order, torn (its bands
 disagree), wrong (its cells are not its number's picture's: a stale reference, swapped chroma),
 green or partly green (a picture of zeros, as `rec-judge.py` measures it), unreadable, and the
@@ -141,8 +143,10 @@ runs of numbers no frame showed (dropped). A decode is judged as a file, every f
 order; a recording with `--recording`, the picture in its `--crop` region, where a picture held
 over several frames, and the frames before and after the stream, are no fault. `selfcheck.sh
 selftest`, in a job with no GPU, judges each codec's decode clean and each fault class called,
-each made from the H.264 stream by an ffmpeg filter, and a recording made from it (60 fps, scaled
-into a larger screen, re-encoded) clean.
+each made from the H.264 stream by an ffmpeg filter, a recording made from it (60 fps, scaled
+into a larger screen, re-encoded) clean, and its decode shown in 8-bit RGB by BT.709 and by
+BT.601, taken back to 4:2:0 by BT.709 and re-encoded, clean, with a stale row of cells still
+called WRONG through that round trip.
 
 The encoders have no such suite, as no software reference gives a hardware encoder's bytes:
 `videotoolbox::encoder`'s ignored round trip encodes 30 frames at 1280x720 of each profile the

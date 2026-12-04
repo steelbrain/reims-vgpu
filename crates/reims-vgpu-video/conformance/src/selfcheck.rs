@@ -12,7 +12,11 @@
 //! - two rows of flat cells (2 and 5), each cell's luma and chroma levels drawn from its index
 //!   and the frame's number over eight ([`content_cell`]), at a phase of its own, so a cell keeps
 //!   its levels eight frames and about four of the 32 change each frame: most of a picture is
-//!   its references', and a picture built from a wrong or stale reference shows it;
+//!   its references', and a picture built from a wrong or stale reference shows it. A cell's
+//!   levels are one of [`CELL_COLOURS`], the combinations of the levels whose colour lies inside
+//!   8-bit RGB under both the BT.709 and the BT.601 matrix: a player shows a picture in RGB and a
+//!   screen recording takes it back from RGB, and a colour outside would come back clipped, far
+//!   from its levels;
 //! - a row of stripes (6), [`STRIPES`] across the picture, each of a luma level of its own,
 //!   moving a fifteenth of a stripe a frame ([`stripe_at`]), for the encoders' motion vectors.
 //!
@@ -55,6 +59,34 @@ const WHITE: u8 = 235;
 const LUMA_LEVELS: [u8; 4] = [40, 90, 140, 190];
 /// A flat cell's chroma levels, 48 apart.
 const CHROMA_LEVELS: [u8; 3] = [80, 128, 176];
+/// A flat cell's luma, Cb and Cr: every combination of [`LUMA_LEVELS`] and [`CHROMA_LEVELS`]
+/// whose colour, at limited range, lies [`RGB_MARGIN`] or more inside 8-bit RGB's 0 to 255 under
+/// both the BT.709 and the BT.601 matrix (`tests::cell_colours_are_the_combinations_inside_rgb`
+/// keeps the list equal to that set), so that a player that shows the picture in RGB by either
+/// matrix, and a recording that takes it back, leave each cell's levels within the judge's slack.
+pub const CELL_COLOURS: [(u8, u8, u8); 18] = [
+    (40, 128, 128),
+    (40, 176, 128),
+    (90, 128, 128),
+    (90, 128, 176),
+    (90, 176, 128),
+    (90, 176, 176),
+    (140, 80, 80),
+    (140, 80, 128),
+    (140, 80, 176),
+    (140, 128, 80),
+    (140, 128, 128),
+    (140, 128, 176),
+    (140, 176, 80),
+    (140, 176, 128),
+    (140, 176, 176),
+    (190, 80, 128),
+    (190, 128, 80),
+    (190, 128, 128),
+];
+/// How far inside 8-bit RGB's 0 to 255 each of [`CELL_COLOURS`] lies: room for a lossy codec's
+/// noise before a channel clips.
+pub const RGB_MARGIN: f64 = 8.0;
 /// How far a cell's luma may lie from its level, on the scale the references set, and its
 /// chroma from its level: half the levels' spacing.
 const LUMA_SLACK: f64 = 25.0;
@@ -149,16 +181,13 @@ fn mix(a: u64, b: u64) -> u64 {
 }
 
 /// The luma, Cb and Cr of flat cell `cell` (0 to 31, row 2's then row 5's, left to right) in
-/// frame `n`: its levels change every [`CELL_EPOCH`] frames, at a phase of its own.
+/// frame `n`, one of [`CELL_COLOURS`]: its levels change every [`CELL_EPOCH`] frames, at a phase
+/// of its own.
 pub fn content_cell(n: u64, cell: u64) -> (u8, u8, u8) {
     let n = n % PERIOD;
     let epoch = (n + 3 * cell) / CELL_EPOCH;
     let h = mix(cell + 1, epoch);
-    (
-        LUMA_LEVELS[(h % 4) as usize],
-        CHROMA_LEVELS[(h / 4 % 3) as usize],
-        CHROMA_LEVELS[(h / 12 % 3) as usize],
-    )
+    CELL_COLOURS[(h % CELL_COLOURS.len() as u64) as usize]
 }
 
 /// The stripe at `x` of a picture `width` wide in frame `n`, and where in it `x` lies, as a

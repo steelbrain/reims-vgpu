@@ -16,7 +16,8 @@
 # encoder the host lacks is skipped, saying so. The streams are made from
 # scratch, by the crate's selfcheck-frames example, on our hosts; x264, x265,
 # libvpx, SVT-AV1, aom and ffmpeg are test oracles alone, and nothing they write
-# is committed.
+# is committed. Each stream is tagged BT.709 (primaries, transfer and matrix) at
+# limited range, so that a player converts it to RGB by the matrix it states.
 #
 # judge decodes each FILE with ffmpeg in software, each stored frame once
 # (-fps_mode passthrough), into 8-bit 4:2:0, and judges its frames: a line for
@@ -36,9 +37,13 @@
 # class made from the H.264 stream by an ffmpeg filter on its decode, each of
 # which must be called: frames dropped, repeated and reordered, a picture of
 # zeros, one partly of zeros, one torn of two frames, one whose flat cells are
-# a later frame's, one whose chroma planes are swapped; and a recording of its
+# a later frame's, one whose chroma planes are swapped; a recording of its
 # playback (60 fps, scaled into a larger screen, re-encoded) judged clean with
-# its crop. It needs no GPU.
+# its crop; and the H.264 stream's decode shown in 8-bit RGB and taken back to
+# 4:2:0 by BT.709, as a screen recording takes a player's picture, re-encoded
+# and judged clean, shown by BT.709 and, as a player that takes the other
+# matrix, by BT.601, and once with frame 60's flat cells of row 2 frame 68's,
+# which must still be called WRONG. It needs no GPU.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
@@ -60,6 +65,10 @@ encoders() {
   return 0
 }
 
+# The streams' colour: BT.709 primaries, transfer and matrix, limited range,
+# said of the raw pictures and of each stream.
+tags=(-color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv)
+
 # encode NAME OUT SIZE RATE FRAMES: the stream of codec NAME (encoders'), its
 # pictures from selfcheck-frames, into OUT.
 encode() {
@@ -79,7 +88,7 @@ encode() {
   esac
   "$examples/selfcheck-frames" "$width" "$height" "$frames" |
     ffmpeg -nostdin -hide_banner -loglevel error -y -f rawvideo -pix_fmt yuv420p \
-      -video_size "$size" -framerate "$rate" -i - "${args[@]}" "$out"
+      -video_size "$size" -framerate "$rate" "${tags[@]}" -i - "${args[@]}" "${tags[@]}" "$out"
 }
 
 # file_of NAME: the stream's file name.
@@ -214,6 +223,27 @@ selftest() {
     --recording --crop 130,76,480,270 --frames "$frames" || true)
   expect "the recording's frame of zeros" GREEN "$out"
   expect "the recording's stretch out of order" OUT-OF-ORDER "$out"
+  # The decode in 8-bit RGB by MATRIX and back to 4:2:0 by BT.709, re-encoded.
+  local rgb=$dir/rgb-h264.mp4 matrix
+  through_rgb() {
+    ffmpeg -nostdin -hide_banner -loglevel error -y -i "$h264" \
+      -vf "${2:+$2,}scale=in_color_matrix=$1:in_range=tv,format=rgb24,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p" \
+      -c:v libx264 -crf 16 -pix_fmt yuv420p "${tags[@]}" "$rgb"
+  }
+  for matrix in bt709 bt601; do
+    through_rgb "$matrix"
+    out=$(judge_file "$rgb" "" --frames "$frames" || true)
+    if [[ $(tail -1 <<< "$out") == *"; PASS" ]]; then
+      echo "PASS shown in RGB by $matrix, taken back by bt709: $(tail -1 <<< "$out")"
+    else
+      echo "FAIL shown in RGB by $matrix, taken back by bt709:"
+      echo "$out" | tail -20
+      failed=1
+    fi
+  done
+  through_rgb bt709 "split[a][b];[b]trim=start_frame=8,setpts=PTS-STARTPTS,crop=iw:ih/9:0:ih*2/9[row];[a][row]overlay=x=0:y=main_h*2/9:enable='eq(n,60)':eof_action=pass"
+  out=$(judge_file "$rgb" "" --frames "$frames" || true)
+  expect "frame 60's flat cells of row 2 frame 68's, shown in RGB and taken back" WRONG "$out"
 }
 
 command=${1:-}
