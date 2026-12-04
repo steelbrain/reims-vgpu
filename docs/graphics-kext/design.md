@@ -3971,12 +3971,32 @@ timing ID the framebuffer gives (potluck m3-max-78005) and with none
 (m3-max-78416, whose `IOFBConfig` holds `IOFB0Hz` beside modes of 59.9996 Hz);
 with a scratch framebuffer that gave every mode 120 Hz on the same host, no
 `IOFB0Hz`, 120 Hz on all seven and System Information's "@ 120.00Hz"
-(m3-max-78544). The framebuffer lists no mode at a rate the host screen does
-not run, so the 0 stays: CVDisplayLink's nominal period still comes from the
-framebuffer's pixel clock and count (`timingFor`), at the host's rate, and
-the display pipe's refresh times from the host's `VBLANK`s
-(`RgfxVblankClock.hpp`). The arm64e framebuffer's modes, IOMobileFramebuffer's
-timing elements, list at the host's rate.
+(m3-max-78544). A titled window's display lists its screen's rate alone, so
+on a 60 Hz screen the 0 stays: CVDisplayLink's nominal period still comes
+from the framebuffer's pixel clock and count (`timingFor`), at the host's
+rate, and the display pipe's refresh times from the host's `VBLANK`s
+(`RgfxVblankClock.hpp`). A borderless window's display lists its screen's
+lower rates as well (`DISPLAY_RATE`, "Display", above), and a mode's rate
+reads as listed wherever one of them lies outside the range: on a 120 Hz
+screen, no `IOFB0Hz`, and every size at 120 and at 60 Hz (potluck
+m3-max-86474). The arm64e framebuffer's modes, IOMobileFramebuffer's timing
+elements, list at the host's rate.
+
+**A borderless display's first start in an x86-64 guest.** Where each size
+is listed at more than one rate, x86-64 macOS starts a display its disk has
+not seen on the default size at 60 Hz, though the kext names the size at the
+screen's rate the default and native mode: CoreGraphics moves the default
+flag (`kDisplayModeDefaultFlag` in `CGDisplayModeGetIOFlags`) from the
+HiDPI mode at 120 Hz to the same size's at 60 Hz, while the framebuffer's
+`IOFBConfig` keeps it on the 120 Hz mode's `DM` record. Listing the other
+rates' modes first left it at 60 Hz, and with the 60 Hz mode of the default
+size not safe the guest started at the next size down, at 60 Hz (macOS
+26.7.2 on a 120 Hz screen, scratch kexts; potluck m3-max-86474). The guest's
+NVRAM plays no part, and the disk holds no windowserver preferences file
+for it: of three boots on copies, a fresh disk started at 60 Hz with fresh
+NVRAM and with the NVRAM of a boot before, and the disk of that boot started
+at 120 Hz (m3-max-86426, one such pair). A mode set through CoreGraphics
+(`CGConfigureDisplayWithDisplayMode`) moves it to 120 Hz and back at once.
 
 **The cursor's colour.** An arm64 WindowServer gives each layer a colour
 chain of its own (item 13): the layer's source curve and matrix to XYZ

@@ -250,6 +250,19 @@ To start such a kernel, turn this off for that VM. In its `vm.toml`
 cpu_flags = "+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check,x-avx512-xstate=off"
 ```
 
+## A borderless window can start an Intel Mac guest at 60 Hz
+
+When a VM's window is borderless, the Mac inside it can run at your screen's refresh rate or at
+lower rates your screen offers. The first time an Intel Mac guest's disk starts on a screen it
+hasn't seen, macOS starts it at 60 Hz whenever 60 Hz is one of those rates, even on a faster
+screen. In our tests on a 120 Hz screen, a fresh guest disk started at 60 Hz in all four boots,
+and the next start of one of those disks ran at 120 Hz; that second part rests on one pair of
+boots. Switching the guest's display to 120 Hz takes effect at once.
+
+A rate that doesn't divide your screen's rate evenly also judders a little: at 50 Hz on a 120 Hz
+screen, each frame stays up for two or three of the screen's refreshes in turn. Rates that divide
+it, such as 60 Hz on a 120 Hz screen, don't.
+
 ## Animations can run late on an Intel integrated GPU
 
 On a Linux host with an Intel Iris Xe Graphics (Core i9-13900H), a web page that animates once per
