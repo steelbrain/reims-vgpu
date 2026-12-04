@@ -74,6 +74,12 @@
 #include <os/lock.h>
 #include <vector>
 
+// The GPU time of the process's command buffers completed and not yet handed to the kext, in
+// nanoseconds: each completion adds its buffer's (rgfxNoteGPUTimes:), and the completion thread's
+// wait hands the sum over (rgfxKextWaitCompletions, RgfxMetalDevice.mm), where the kext takes it
+// (kRgfxKextFeatureGpuTime). Defined here, with the wrappers the unit tests link too.
+std::atomic<uint64_t> gRgfxGpuNsPending{0};
+
 #include "RgfxCommitOrder.hpp"
 #include "RgfxCompletionThread.hpp"
 #include "RgfxEncoder.hpp"
@@ -3173,6 +3179,9 @@ static NSError *rgfxInvalidInputError()
 	_kernelEnd.compare_exchange_strong(unset, end);
 	CFTimeInterval start = end;
 	if (msg->gpu_start_ns != 0 && msg->gpu_end_ns >= msg->gpu_start_ns) {
+		// The process's GPU time, which the completion thread's wait hands to the kext
+		// (gRgfxGpuNsPending, RgfxMetalDevice.mm).
+		gRgfxGpuNsPending.fetch_add(msg->gpu_end_ns - msg->gpu_start_ns, std::memory_order_relaxed);
 		start = end - static_cast<CFTimeInterval>(msg->gpu_end_ns - msg->gpu_start_ns) / 1e9;
 		start = std::max(start, _kernelEnd.load());
 	}

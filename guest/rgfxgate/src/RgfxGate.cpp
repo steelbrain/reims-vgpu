@@ -1,9 +1,73 @@
 // IOResources matching loads this kext; initialization runs from its start glue.
 #include <IOKit/IOService.h>
+#include <libkern/version.h>
 #include "RgfxGate.hpp"
+
+namespace {
+// The platform function ReimsGraphics calls on this service (callPlatformFunction) to charge
+// GPU time to the calling thread, as Intel's and AMD's GPU drivers charge it: param1 is the
+// nanoseconds. ReimsGraphics names it the same (kRgfxGpuStatFunction, RgfxGpuTime.hpp).
+constexpr const char *kGpuStatFunction = "rgfx-gpu-stat-update";
+
+using t_ml_gpu_stat_update = void (*)(uint64_t);
+
+// ml_gpu_stat_update, once looked up (lookUpGpuStat); null where it was not, or not found. Kept
+// here, never published: a kernel address in the registry would show the kernel's slide to every
+// process. Written once, at the client's initialization, before any process charges, with a
+// release store, and read with an acquire load.
+t_ml_gpu_stat_update gGpuStatUpdate = nullptr;
+
+// Looks ml_gpu_stat_update up from Darwin 25 (macOS 26) on. ml_gpu_stat_update is no KPI a
+// third-party kext links, so it is looked up by name through Graft (graft_kernel_symbol), once, at
+// the client's initialization, and only on x86-64 there (its kernel was checked to define it; an
+// arm64e call through a looked-up address would also need the address signed): a release whose
+// kernel lacks it would mark the client refused.
+void lookUpGpuStat()
+{
+#if defined(__x86_64__)
+    constexpr int kGpuStatFirstDarwin = 25;
+    if (version_major < kGpuStatFirstDarwin)
+        return;
+    uint64_t address = 0;
+    if (!graft_kernel_symbol(rgfxgate::kClientID, "_ml_gpu_stat_update", &address) || address == 0)
+        return;
+    __atomic_store_n(&gGpuStatUpdate, reinterpret_cast<t_ml_gpu_stat_update>(address),
+                     __ATOMIC_RELEASE);
+#endif
+}
+} // namespace
 
 class RgfxGate : public IOService {
     OSDeclareDefaultStructors(RgfxGate)
+
+public:
+    // Registered, so ReimsGraphics finds the service (IOService::copyMatchingService) to charge
+    // GPU time through it (callPlatformFunction). Nothing matches on RgfxGate, and it has no user
+    // client: registering opens nothing to a process.
+    bool start(IOService *provider) override
+    {
+        if (!IOService::start(provider))
+            return false;
+        registerService();
+        return true;
+    }
+
+    // kGpuStatFunction: charges param1 nanoseconds of GPU time to the calling thread, where the
+    // client found ml_gpu_stat_update; kIOReturnUnsupported where it did not. Every other name
+    // goes to IOService's.
+    IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction, void *param1,
+                                  void *param2, void *param3, void *param4) override
+    {
+        if (functionName && functionName->isEqualTo(kGpuStatFunction)) {
+            t_ml_gpu_stat_update update = __atomic_load_n(&gGpuStatUpdate, __ATOMIC_ACQUIRE);
+            if (!update)
+                return kIOReturnUnsupported;
+            update(reinterpret_cast<uint64_t>(param1));
+            return kIOReturnSuccess;
+        }
+        return IOService::callPlatformFunction(functionName, waitForFunction, param1, param2,
+                                               param3, param4);
+    }
 };
 OSDefineMetaClassAndStructors(RgfxGate, IOService)
 
@@ -15,5 +79,8 @@ void graft_client_initialize() {
 #if !defined(__arm64e__)
     rgfxgate::installXstate();
 #endif
+    // Before the installer, which publishes the client's state from here on: a look-up that
+    // misses marks the client refused at this one moment, not later over the installer's state.
+    lookUpGpuStat();
     rgfxgate::startInstaller();
 }

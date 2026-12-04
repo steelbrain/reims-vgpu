@@ -97,7 +97,8 @@ enum {
 // unlock seed (rgfxSurfaceUnlockSeedExported), SubmitBatch's publish of a queue's ring,
 // OpenContext's doorbell page, on x86-64 CpuPats (RgfxPat.hpp), ZeroedBlocks (RgfxBlockZero.hpp),
 // Pool and PoolAddresses, which Features leaves out where the device has no pool (poolMemory),
-// PrivateBlocks, ImportAddresses, UnchangingPages and SoleHolderPages. Each bit is set by the
+// PrivateBlocks, ImportAddresses, UnchangingPages, SoleHolderPages and GpuTime, which Features
+// leaves out before macOS 26 (rgfxGpuTimeRelease, RgfxGpuTime.hpp). Each bit is set by the
 // change that lands its call.
 constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeaturePagesChunked |
@@ -117,7 +118,8 @@ constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeaturePrivateBlocks |
                                           kRgfxKextFeatureImportAddresses |
                                           kRgfxKextFeatureUnchangingPages |
-                                          kRgfxKextFeatureSoleHolderPages;
+                                          kRgfxKextFeatureSoleHolderPages |
+                                          kRgfxKextFeatureGpuTime;
 
 class RgfxAccelerator;
 class RgfxAcceleratorUserClient;
@@ -377,6 +379,10 @@ public:
 	// Our own user client: the region-map + doorbell transport the bundle opens.
 	IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type,
 	                       OSDictionary *properties, IOUserClient **handler) override;
+
+	// GPU time a client charged (RgfxGpuTime.hpp): summed into the device's busy time, whose share
+	// of each second the accelerator publishes (PerformanceStatistics). Any thread, no lock held.
+	void addGpuBusy(uint64_t ns);
 
 	// Reached from the user client. The BAR-2 device region to map into the Metal
 	// client's task (retained for the caller), and the doorbell write that wakes the

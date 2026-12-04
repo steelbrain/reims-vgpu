@@ -22,6 +22,7 @@
 #include "RgfxAccelTypes.hpp"
 #include "RgfxBundlePaths.hpp"
 #include "RgfxFeatures.hpp"
+#include "RgfxGpuTime.hpp"
 #include "RgfxIOSurfaceKPI.hpp"
 #include "RgfxKeptService.hpp"
 #include "RgfxPciClass.hpp"
@@ -296,7 +297,136 @@ void checkBundle(thread_call_param_t accelerator, thread_call_param_t)
 	IOLockWakeup(bundle.lock, &bundle.running, false);
 	IOLockUnlock(bundle.lock);
 }
+
+// The device's GPU busy time and its statistics (RgfxGpuTime.hpp), on macOS 26 and later alone.
+// The busy time every client charged, added atomically (addGpuBusy); and the repeating tick that
+// publishes its share of each second as PerformanceStatistics, as Intel's and AMD's accelerators
+// publish theirs, so an idle device reads 0 again. Under lock: whether the tick runs and whether
+// the stop has begun (stop waits for a running tick, as for the bundle's check).
+volatile SInt64 gpuBusyNs = 0;
+struct GpuStats {
+	IOLock *lock;
+	thread_call_t call;
+	bool running;
+	bool stopping;
+	// The tick's own: the busy time and the uptime at the last tick.
+	uint64_t lastBusy;
+	uint64_t lastTickNs;
+};
+GpuStats gpuStats = {nullptr, nullptr, false, false, 0, 0};
+
+// The statistics' period: 1 s.
+constexpr uint32_t kGpuStatsMs = 1000;
+
+// The uptime in nanoseconds, through mach_absolute_time, which the kext imports already
+// (ReimsGraphicsPointer.cpp).
+uint64_t uptimeNs()
+{
+	uint64_t ns = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns;
+}
+
+// Under gpuStats.lock.
+void armGpuStats()
+{
+	uint64_t deadline = 0;
+	clock_interval_to_deadline(kGpuStatsMs, kMillisecondScale, &deadline);
+	thread_call_enter_delayed(gpuStats.call, deadline);
+}
+
+// The tick: the share of the last period the device was busy, published under the keys the
+// GPU History and other monitors read, with no lock of the kext's held.
+void tickGpuStats(thread_call_param_t accelerator, thread_call_param_t)
+{
+	IOLockLock(gpuStats.lock);
+	if (gpuStats.stopping) {
+		IOLockUnlock(gpuStats.lock);
+		return;
+	}
+	gpuStats.running = true;
+	IOLockUnlock(gpuStats.lock);
+	const uint64_t now = uptimeNs();
+	const uint64_t busy = static_cast<uint64_t>(OSAddAtomic64(0, &gpuBusyNs));
+	const uint32_t share = gpuStats.lastTickNs == 0
+	                           ? 0
+	                           : rgfxGpuUtilization(busy - gpuStats.lastBusy,
+	                                                now - gpuStats.lastTickNs);
+	gpuStats.lastBusy = busy;
+	gpuStats.lastTickNs = now;
+	OSDictionary *stats = OSDictionary::withCapacity(4);
+	OSNumber *percent = OSNumber::withNumber(static_cast<unsigned long long>(share), 32);
+	OSNumber *none = OSNumber::withNumber(0ULL, 32);
+	if (stats && percent && none) {
+		stats->setObject("Device Utilization %", percent);
+		stats->setObject("GPU Activity(%)", percent);
+		stats->setObject("Renderer Utilization %", percent);
+		stats->setObject("Tiler Utilization %", none);
+		static_cast<RgfxAccelerator *>(accelerator)->setProperty("PerformanceStatistics", stats);
+	}
+	OSSafeReleaseNULL(none);
+	OSSafeReleaseNULL(percent);
+	OSSafeReleaseNULL(stats);
+	IOLockLock(gpuStats.lock);
+	gpuStats.running = false;
+	if (!gpuStats.stopping)
+		armGpuStats();
+	IOLockWakeup(gpuStats.lock, &gpuStats.running, false);
+	IOLockUnlock(gpuStats.lock);
+}
+
+// Starts the tick on macOS 26 and later; nothing where the release charges no GPU time, or where
+// there is no memory for it (the statistics then stay unpublished).
+void startGpuStats(RgfxAccelerator *accelerator)
+{
+	if (!rgfxGpuTimeKernel())
+		return;
+	// The lock a stop left is taken again (it is never freed: stopGpuStats).
+	IOLock *lock = gpuStats.lock ? gpuStats.lock : IOLockAlloc();
+	thread_call_t call = thread_call_allocate(tickGpuStats, accelerator);
+	if (!lock || !call) {
+		if (lock && lock != gpuStats.lock)
+			IOLockFree(lock);
+		if (call)
+			thread_call_free(call);
+		return;
+	}
+	gpuStats.lock = lock;
+	IOLockLock(gpuStats.lock);
+	gpuStats.call = call;
+	gpuStats.running = false;
+	gpuStats.stopping = false;
+	gpuStats.lastBusy = 0;
+	gpuStats.lastTickNs = 0;
+	armGpuStats();
+	IOLockUnlock(gpuStats.lock);
+}
+
+// Ends the tick: once the stop has begun no tick arms another, a pending one is cancelled, and a
+// running one, however far it got, is waited for (thread_call_cancel_wait), so none runs after.
+// The lock stays, as the bundle's check's does: a tick that began before the stop may still take
+// it as it ends.
+void stopGpuStats()
+{
+	if (!gpuStats.lock || !gpuStats.call)
+		return;
+	IOLockLock(gpuStats.lock);
+	gpuStats.stopping = true;
+	IOLockUnlock(gpuStats.lock);
+	thread_call_cancel_wait(gpuStats.call);
+	IOLockLock(gpuStats.lock);
+	while (gpuStats.running)
+		IOLockSleep(gpuStats.lock, &gpuStats.running, THREAD_UNINT);
+	IOLockUnlock(gpuStats.lock);
+	thread_call_free(gpuStats.call);
+	gpuStats.call = nullptr;
+}
 } // namespace
+
+void RgfxAccelerator::addGpuBusy(uint64_t ns)
+{
+	OSAddAtomic64(static_cast<SInt64>(ns), &gpuBusyNs);
+}
 
 bool RgfxAccelerator::watchBundle()
 {
@@ -652,6 +782,8 @@ bool RgfxAccelerator::start(IOService *provider)
 		      "and %s are on disk\n",
 		      regionSize, fb ? "named" : "not yet started", bundle.paths.executable,
 		      bundle.paths.marker);
+	// The GPU statistics, on macOS 26 and later (RgfxGpuTime.hpp).
+	startGpuStats(this);
 	OSSafeReleaseNULL(fb);
 	return true;
 fail:
@@ -661,6 +793,8 @@ fail:
 
 void RgfxAccelerator::stop(IOService *provider)
 {
+	// The GPU statistics' tick ends first: it reaches the accelerator's properties.
+	stopGpuStats();
 	// The check ends: a pending one is cancelled, a running one (registerService included)
 	// finishes first, and one that starts after finds the watch settled and does nothing.
 	if (bundle.lock) {
