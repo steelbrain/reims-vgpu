@@ -127,6 +127,23 @@ Max all 24 streams matched (potluck jobs m3-max-80026 and m3-max-80028). reims-v
 surface's pages, against VideoToolbox's own read back of each picture
 (m3-max-80012).
 
+`crates/reims-vgpu-video/tools/selfcheck.sh`: the self-checking stream, for a decode or a screen
+recording that no reference decode can be laid beside. Each picture carries its own frame number,
+in three bands of 14 bits and their complement, and what the rest of it should look like: flat
+cells whose levels change every eight frames at phases of their own, and stripes that move
+(the conformance crate's `selfcheck` module). `selfcheck.sh make` encodes them with the host's
+ffmpeg: H.264 High, HEVC Main and Main 10, VP9 and AV1, each whose encoder the host has, at
+1920x1080, 30 fps and 40 s by default. `selfcheck.sh judge` decodes a file with ffmpeg in
+software and judges each frame from its pixels: repeated, out of order, torn (its bands
+disagree), wrong (its cells are not its number's picture's: a stale reference, swapped chroma),
+green or partly green (a picture of zeros, as `rec-judge.py` measures it), unreadable, and the
+runs of numbers no frame showed (dropped). A decode is judged as a file, every frame once in
+order; a recording with `--recording`, the picture in its `--crop` region, where a picture held
+over several frames, and the frames before and after the stream, are no fault. `selfcheck.sh
+selftest`, in a job with no GPU, judges each codec's decode clean and each fault class called,
+each made from the H.264 stream by an ffmpeg filter, and a recording made from it (60 fps, scaled
+into a larger screen, re-encoded) clean.
+
 The encoders have no such suite, as no software reference gives a hardware encoder's bytes:
 `videotoolbox::encoder`'s ignored round trip encodes 30 frames at 1280x720 of each profile the
 host's hardware encodes and decodes them back on the hardware decoder, judged on values (each

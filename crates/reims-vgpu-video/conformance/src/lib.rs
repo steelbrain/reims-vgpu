@@ -7,8 +7,12 @@
 //! - [`md5`] hashes frames, as ffmpeg's `framemd5` does.
 //! - [`marks`] reads what the conformance suite's scripts say of their streams beside them, the
 //!   streams the decoder refuses, and holds a test's decode of each to it.
+//! - [`selfcheck`] draws the self-checking stream's pictures, each carrying its own frame
+//!   number, and judges a decode or a recording of it frame by frame
+//!   (`tools/selfcheck.sh`).
 
 pub mod marks;
 pub mod md5;
 pub mod mp4;
 pub mod mp4_write;
+pub mod selfcheck;
