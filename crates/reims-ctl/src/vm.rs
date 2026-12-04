@@ -1710,7 +1710,10 @@ pub(crate) mod tests {
             ("1000.5", "not 1000.5"),
             ("NaN", "not NaN"),
             ("inf", "not inf"),
-            ("60Hz", "a number of hertz, such as 60 or 59.94, or auto, not \"60Hz\""),
+            (
+                "60Hz",
+                "a number of hertz, such as 60 or 59.94, or auto, not \"60Hz\"",
+            ),
             ("", "a number of hertz"),
             ("fast", "a number of hertz"),
         ] {

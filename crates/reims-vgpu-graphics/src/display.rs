@@ -205,7 +205,13 @@ pub fn offered_modes(mode: Mode, rates: &[u32], count: u32) -> Vec<Mode> {
 pub fn fixed_rate_mode(mode: Mode, fixed: u32) -> (Mode, bool) {
     let clamped = mode.refresh_mhz > 0 && fixed > mode.refresh_mhz;
     let refresh_mhz = if clamped { mode.refresh_mhz } else { fixed };
-    (Mode { refresh_mhz, ..mode }, clamped)
+    (
+        Mode {
+            refresh_mhz,
+            ..mode
+        },
+        clamped,
+    )
 }
 
 /// The rates a display whose first mode runs at `current` offers besides it, of the `listed`

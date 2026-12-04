@@ -172,7 +172,9 @@ mod tests {
         assert_eq!(parse_refresh_rate(Some("59.94")), Some(59_940));
         assert_eq!(parse_refresh_rate(Some("1000")), Some(1_000_000));
         assert_eq!(parse_refresh_rate(None), None);
-        for bad in ["", "0", "-60", "0.0001", "1000.5", "nan", "inf", "60Hz", "sixty", "6O"] {
+        for bad in [
+            "", "0", "-60", "0.0001", "1000.5", "nan", "inf", "60Hz", "sixty", "6O",
+        ] {
             assert_eq!(parse_refresh_rate(Some(bad)), None, "{bad:?}");
         }
     }
