@@ -30,6 +30,7 @@
 )]
 
 pub mod atom;
+mod counts;
 pub mod decoder;
 pub mod encoder;
 mod host;
@@ -49,7 +50,7 @@ mod session;
 pub mod status;
 
 pub use decoder::{
-    Backend, BackendDecoder, Decoded, DecoderConfig, OutputAlignment, Stream, TileLimits,
+    Backend, BackendDecoder, Decoded, DecoderConfig, LandedBy, OutputAlignment, Stream, TileLimits,
     TileRegion,
 };
 pub use encoder::{BackendEncoder, Encoder, EncoderBackend, EncoderConfig, SourceFrame};

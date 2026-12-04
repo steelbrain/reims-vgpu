@@ -52,6 +52,18 @@
 //! The backend's clock runs at [`TICKS_PER_SECOND`]: each frame's times are converted onto it,
 //! and each sample's are the guest's own again, as the frame came or, for a decode time, as the
 //! frame whose presentation time it is came.
+//!
+//! **Its counts.** A session counts what each of its frames came to ([`Counts`]), from its own
+//! state and the backend's answers, and logs them in one line at `info` as it ends, where it
+//! was sent a frame: totals, statuses and causes alone. Of the frames it took (`efrm`s carried
+//! out): emitted with a sample, dropped by the encoder (`kVTEncodeInfo_FrameDropped`), failed by
+//! the encoder, failed at the stream's format description (an `Efds` refused or unanswered),
+//! refused at their take (the `efrm` answered the backend's status), answered with no encoder,
+//! lost in the encoder at an `ecfr`, replaced while waiting by a frame of their number, and held
+//! by the encoder at the session's end; each failure with its statuses. It also counts its
+//! emits the guest did not answer within [`EMIT_REPLY_WAIT`], an `esta` it refused, the
+//! property sets its running encoder refused, its messages it could not read, and the time each
+//! backend encode took.
 
 mod properties;
 #[cfg(target_os = "macos")]
@@ -67,6 +79,7 @@ use crate::codec::encode::{
 };
 use crate::core::fourcc::FourCc;
 use crate::core::runtime::Runtime;
+use crate::paravirt::counts::{Statuses, Timing};
 use crate::paravirt::host::Codec;
 use crate::paravirt::message::{
     GuestUuid, MediaTime, Message, MessageFlags, MessageWriter, ValueType,
@@ -210,6 +223,7 @@ pub(crate) fn start(
             times: VecDeque::new(),
             last_pts: None,
             format: None,
+            counts: Counts::default(),
         }
         .run();
     })
@@ -258,6 +272,87 @@ struct Worker {
     /// The last frame's presentation time in ticks.
     last_pts: Option<i64>,
     format: Option<StreamFormat>,
+    /// What its frames came to, logged at its end.
+    counts: Counts,
+}
+
+/// What a session's frames came to (the module doc, "Its counts").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Counts {
+    /// `efrm`s carried out.
+    frames: u64,
+    /// Frames emitted with a sample.
+    sampled: u64,
+    /// Frames emitted dropped by the encoder, with no sample.
+    dropped: u64,
+    /// Frames emitted with the encoder's failure, by status.
+    failed: Statuses,
+    /// Frames emitted with the status of the stream's format description, by status.
+    format_failed: Statuses,
+    /// Frames whose `efrm` was answered the backend's status, not taken, by status.
+    refused: Statuses,
+    /// Frames answered `kVTInvalidSessionErr`, with no encoder.
+    no_encoder: u64,
+    /// Frames the encoder took and gave nothing back for at an `ecfr`.
+    lost: u64,
+    /// Frames waiting that a frame of their number replaced.
+    replaced: u64,
+    /// Frames the encoder took and still held as the session ended, never emitted.
+    held_at_end: u64,
+    /// `Eemt`s the guest did not answer within [`EMIT_REPLY_WAIT`].
+    unanswered: u64,
+    /// The status its `esta` was refused with, where it was.
+    start_refused: Option<OsStatus>,
+    /// Property sets the running encoder refused, by status.
+    properties_refused: Statuses,
+    /// Messages it could not read ([`MESSAGE_UNREAD`]).
+    unread: u64,
+    /// The backend's encodes.
+    encodes: Timing,
+}
+
+impl Counts {
+    /// The session's end line, of a session of `codec`, where it was sent a frame.
+    fn line(&self, codec: Codec) -> Option<String> {
+        if self.frames == 0 {
+            return None;
+        }
+        let start = match self.start_refused {
+            Some(status) => format!("; its start refused ({status})"),
+            None => String::new(),
+        };
+        let properties = match self.properties_refused.total() {
+            0 => String::new(),
+            _ => format!(
+                "; {}",
+                self.properties_refused.clause("property sets refused")
+            ),
+        };
+        let unread = match self.unread {
+            0 => String::new(),
+            n => format!("; {n} messages it could not read"),
+        };
+        Some(format!(
+            "hardware video: a VideoToolbox encoder session of {} ended after {} frames: {} \
+             emitted with a sample; {} dropped by the encoder; {}; {}; {}; {} answered with no \
+             encoder; {} lost in the encoder; {} replaced while waiting; {} held by the encoder \
+             at the end; {} emits the guest did not answer{start}{properties}{unread}{}",
+            codec.name(),
+            self.frames,
+            self.sampled,
+            self.dropped,
+            self.failed.clause("failed by the encoder"),
+            self.format_failed
+                .clause("failed at the stream's format description"),
+            self.refused.clause("refused at their take"),
+            self.no_encoder,
+            self.lost,
+            self.replaced,
+            self.held_at_end,
+            self.unanswered,
+            self.encodes.says("encoder"),
+        ))
+    }
 }
 
 impl Worker {
@@ -272,6 +367,7 @@ impl Worker {
                 self.handle(&job.bytes, &mut surfaces)
             };
             if let Err(error) = handled {
+                self.counts.unread += 1;
                 self.shared.count(MESSAGE_UNREAD);
                 log::warn!(
                     kind:% = error;
@@ -282,7 +378,16 @@ impl Worker {
             // What a message lent and the session did not keep goes back.
             self.shared.let_go(&surfaces);
         }
+        let held = (self.pending.values())
+            .filter(|pending| pending.submitted && !pending.emitted)
+            .count();
+        self.counts.held_at_end = u64::try_from(held).unwrap_or(u64::MAX);
         self.let_go_of_pending();
+        if let Some(line) = self.counts.line(self.encoder.codec) {
+            log::info!("{line}");
+            #[cfg(test)]
+            self.shared.said_at_end(line);
+        }
     }
 
     fn send(&self, message: &[u8]) {
@@ -425,6 +530,7 @@ impl Worker {
             None => Some(status::PROPERTY_NOT_SUPPORTED),
         };
         if let Some(status) = refused {
+            self.counts.properties_refused.note(status);
             self.shared.count(ENCODER_PROPERTY_REFUSED);
             log::warn!(
                 kind:% = key;
@@ -465,6 +571,9 @@ impl Worker {
                 },
             }
         };
+        if status != status::NO_ERROR {
+            self.counts.start_refused = Some(status);
+        }
         self.reply_status(message, status)
     }
 
@@ -570,7 +679,9 @@ impl Worker {
             .and_then(|properties| properties.get(FORCE_KEY_FRAME))
             .and_then(Value::as_boolean)
             .unwrap_or(false);
+        self.counts.frames += 1;
         if self.running.is_none() {
+            self.counts.no_encoder += 1;
             self.shared.let_go(&[surface]);
             let mut reply = self.reply(message);
             reply.s32(names::ERROR, status::INVALID_SESSION);
@@ -598,7 +709,12 @@ impl Worker {
         // From its first frame on, the stream keeps its format (the module doc).
         self.asked = None;
         let encoded = match self.running.as_mut() {
-            Some(encoder) => encoder.encode(&*surface, &source),
+            Some(encoder) => {
+                let began = self.runtime.now();
+                let encoded = encoder.encode(&*surface, &source);
+                self.counts.encodes.note(self.runtime.elapsed_since(began));
+                encoded
+            }
             None => Err(status::INVALID_SESSION),
         };
         let replaced = self.pending.insert(
@@ -615,6 +731,7 @@ impl Worker {
         // A frame of a waiting frame's number takes its place: the one waiting gives back its
         // surface, which nothing else would.
         if let Some(replaced) = replaced {
+            self.counts.replaced += 1;
             self.shared.let_go(&[replaced.surface]);
         }
         let status = match encoded {
@@ -624,7 +741,10 @@ impl Worker {
                 }
                 status::NO_ERROR
             }
-            Err(status) => status,
+            Err(status) => {
+                self.counts.refused.note(status);
+                status
+            }
         };
         let mut reply = self.reply(message);
         reply.s32(names::ERROR, status);
@@ -691,6 +811,7 @@ impl Worker {
             .collect();
         let mut surfaces = Vec::with_capacity(lost.len());
         for frame in lost {
+            self.counts.lost += 1;
             log::warn!("hardware video: frame {frame} was lost in the encoder");
             let (uuid, taken) = self.frame_emitted(frame);
             self.emit_encoded_frame(frame, status::VIDEO_ENCODER_MALFUNCTION, 0, uuid, None);
@@ -705,10 +826,12 @@ impl Worker {
         let sample = match coded {
             Ok(sample) if !sample.data.is_empty() => sample,
             Ok(sample) => {
+                self.counts.dropped += 1;
                 return self.emit_unsampled(sample.id, status::NO_ERROR, INFO_FRAME_DROPPED);
             }
             Err(FailedSample { id, error }) => {
                 let status = error.unwrap_or(status::VIDEO_ENCODER_MALFUNCTION);
+                self.counts.failed.note(status);
                 return self.emit_unsampled(id, status, 0);
             }
         };
@@ -716,8 +839,14 @@ impl Worker {
         let serialization = self.sample_buffer(&sample).map(|buffer| buffer.serialize());
         let (uuid, taken) = self.frame_emitted(frame);
         match serialization {
-            Ok(bytes) => self.emit_encoded_frame(frame, status::NO_ERROR, 0, uuid, Some(&bytes)),
-            Err(status) => self.emit_encoded_frame(frame, status, 0, uuid, None),
+            Ok(bytes) => {
+                self.counts.sampled += 1;
+                self.emit_encoded_frame(frame, status::NO_ERROR, 0, uuid, Some(&bytes));
+            }
+            Err(status) => {
+                self.counts.format_failed.note(status);
+                self.emit_encoded_frame(frame, status, 0, uuid, None);
+            }
         }
         self.shared.let_go(
             &taken
@@ -851,9 +980,10 @@ impl Worker {
     }
 
     /// `Eemt`: frame `frame`'s status, info flags, UUID and sample buffer, in fragments where
-    /// it is long (the module doc); the guest's answer is waited for and not read.
+    /// it is long (the module doc); the guest's answer is waited for and not read, and counted
+    /// where it does not come.
     fn emit_encoded_frame(
-        &self,
+        &mut self,
         frame: i64,
         status: OsStatus,
         info: u32,
@@ -898,8 +1028,9 @@ impl Worker {
             &message.finish(),
             EMIT_REPLY_WAIT,
         );
-        if let Ok(reply) = sent {
-            self.shared.let_go(&reply.surfaces);
+        match sent {
+            Ok(reply) => self.shared.let_go(&reply.surfaces),
+            Err(_) => self.counts.unanswered += 1,
         }
     }
 }

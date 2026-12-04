@@ -61,6 +61,24 @@ enum Mode {
     Hold,
 }
 
+/// What the fake encoder answers an encode, in place of its mode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// A sample of the frame.
+    Sample,
+    /// The frame dropped: a sample of no bytes.
+    Dropped,
+    /// The frame failed with the status.
+    Failed(OsStatus),
+    /// The frame not taken: the encode answers the status.
+    Refused(OsStatus),
+    /// The frame held, nothing given back.
+    Hold,
+}
+
+/// What the fake backend's encoders answer their next encodes, in order, before their mode.
+type Script = Arc<Mutex<std::collections::VecDeque<Step>>>;
+
 /// What the fake backend was given.
 #[derive(Default)]
 struct Calls {
@@ -80,6 +98,8 @@ struct FakeBackend {
     gate: Option<Gate>,
     /// How many of its encoders were dropped.
     dropped: Arc<AtomicUsize>,
+    /// What its encoders answer their next encodes.
+    script: Script,
 }
 
 /// Where a fake encoder holds each encode before it reads its source ([`FakeEncoder::hold`]): it
@@ -120,6 +140,7 @@ struct FakeEncoder {
     configured: bool,
     gate: Option<Gate>,
     dropped: Arc<AtomicUsize>,
+    script: Script,
 }
 
 impl Drop for FakeEncoder {
@@ -139,6 +160,7 @@ impl EncoderBackend for FakeBackend {
             configured: false,
             gate: self.gate.clone(),
             dropped: Arc::clone(&self.dropped),
+            script: Arc::clone(&self.script),
         }))
     }
 }
@@ -180,6 +202,29 @@ impl BackendEncoder for FakeEncoder {
     ) -> Result<Vec<Coded<OsStatus>>, OsStatus> {
         self.hold();
         self.calls.lock().frames.push((*frame, source.id()));
+        let step = self.script.lock().pop_front();
+        match step {
+            Some(Step::Sample) => return Ok(vec![self.sample(frame, 0)]),
+            Some(Step::Dropped) => {
+                let mut dropped = self.sample(frame, 0);
+                if let Ok(sample) = &mut dropped {
+                    sample.data.clear();
+                }
+                return Ok(vec![dropped]);
+            }
+            Some(Step::Failed(status)) => {
+                return Ok(vec![Err(FailedSample {
+                    id: frame.id,
+                    error: Some(status),
+                })]);
+            }
+            Some(Step::Refused(status)) => return Err(status),
+            Some(Step::Hold) => {
+                self.held.push(*frame);
+                return Ok(Vec::new());
+            }
+            None => {}
+        }
         match self.mode {
             Mode::AtOnce(bytes) => Ok(vec![self.sample(frame, bytes)]),
             Mode::Hold => {
@@ -232,6 +277,8 @@ struct Guest {
     codec: [u8; 4],
     /// The codes the session counted on its link.
     counted: Counted,
+    /// What the backend's encoders answer their next encodes.
+    script: Script,
 }
 
 impl Guest {
@@ -270,12 +317,14 @@ impl Guest {
     ) -> Self {
         let calls = Recorded::default();
         let dropped = Arc::<AtomicUsize>::default();
+        let script = Script::default();
         let backend = Arc::new(FakeBackend {
             calls: Arc::clone(&calls),
             mode,
             reconfigure,
             gate,
             dropped: Arc::clone(&dropped),
+            script: Arc::clone(&script),
         });
         let (sender, sent) = mpsc::channel();
         let counted = Counted::default();
@@ -288,6 +337,7 @@ impl Guest {
             dropped,
             codec,
             counted,
+            script,
         };
         assert_eq!(guest.create(Some(listed)), 0, "the create is taken");
         guest
@@ -481,6 +531,130 @@ fn plist_of(bytes: &[u8], key: FourCc) -> Value {
 
 fn yes_no(value: bool) -> SerializedValue {
     SerializedValue::PropertyList(Value::Boolean(value))
+}
+
+/// A session counts each frame by what it came to, which its end line says, each failure with
+/// its statuses; a session sent no frame says nothing.
+#[test]
+fn a_sessions_frames_are_counted_by_what_they_came_to() {
+    let mut counts = Counts::default();
+    assert_eq!(counts.line(Codec::H264), None);
+    counts.frames = 12;
+    counts.sampled = 3;
+    counts.dropped = 1;
+    counts.failed.note(status::VIDEO_ENCODER_MALFUNCTION);
+    counts.format_failed.note(status::PARAMETER);
+    counts.refused.note(status::PARAMETER);
+    counts.refused.note(status::PARAMETER);
+    counts.no_encoder = 1;
+    counts.lost = 1;
+    counts.replaced = 1;
+    counts.held_at_end = 1;
+    counts.unanswered = 1;
+    assert_eq!(
+        counts.line(Codec::Hevc).expect("its end line"),
+        "hardware video: a VideoToolbox encoder session of HEVC ended after 12 frames: 3 emitted \
+         with a sample; 1 dropped by the encoder; 1 failed by the encoder (-12912); 1 failed at \
+         the stream's format description (-12902); 2 refused at their take (-12902 x2); 1 \
+         answered with no encoder; 1 lost in the encoder; 1 replaced while waiting; 1 held by \
+         the encoder at the end; 1 emits the guest did not answer"
+    );
+    counts.start_refused = Some(status::ENCODER_SIZE_UNSUPPORTED);
+    counts
+        .properties_refused
+        .note(status::PROPERTY_NOT_SUPPORTED);
+    counts.unread = 2;
+    counts.encodes.note(Duration::from_millis(4));
+    let line = counts.line(Codec::Hevc).expect("its end line");
+    assert!(
+        line.ends_with(
+            "1 emits the guest did not answer; its start refused (-19354); 1 property sets \
+             refused (-12900); 2 messages it could not read; 4.000 ms each in the encoder, 4.000 \
+             ms at most"
+        ),
+        "{line}"
+    );
+}
+
+/// A session's end line counts what each of its frames came to as the guest was told it, in a
+/// session that meets each class its encoder answers: a frame emitted with a sample, one
+/// dropped, one failed, one refused at its take, one held that a frame of its number replaced,
+/// and that one held by the encoder at the end.
+#[test]
+fn a_session_s_end_line_counts_each_frame_as_the_guest_was_told() {
+    let guest = Guest::new(Mode::AtOnce(0), Ok(()));
+    guest.started(64, 48);
+    let shared = guest.host.session_shared(guest.uuid).expect("the session");
+    guest.script.lock().extend([
+        Step::Sample,
+        Step::Dropped,
+        Step::Failed(status::VIDEO_ENCODER_MALFUNCTION),
+        Step::Refused(status::PARAMETER),
+        Step::Hold,
+        Step::Hold,
+    ]);
+    let mut told = Vec::new();
+    for (n, frame) in [0, 1, 2, 3, 4, 4].into_iter().enumerate() {
+        guest.frame(frame, 10 + n as u64, None);
+        loop {
+            let bytes = guest.next();
+            let Ok(header) = read_header(&bytes, 0) else {
+                continue;
+            };
+            match &header.message_type.to_be_bytes() {
+                b"Efds" => {
+                    let description = hand_written(b"avc1", 64, 48, &RECORD);
+                    guest.answer(&header, 0, |m| {
+                        m.image_description(names::CREATED_FORMAT_DESCRIPTION, &description);
+                    });
+                }
+                b"Eemt" => {
+                    let message = Message::parse(&bytes).unwrap();
+                    let sampled = (message.sample_buffer(names::SAMPLE_BUFFER).unwrap()).is_some();
+                    let info = message.u32(names::ENCODE_INFO_FLAGS).unwrap();
+                    told.push(("Eemt", status_of(&bytes), info, sampled));
+                    guest.answer(&header, 0, |_| {});
+                }
+                b"efrm" => {
+                    told.push(("efrm", status_of(&bytes), None, false));
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    let dropped = Some(INFO_FRAME_DROPPED);
+    assert_eq!(
+        told,
+        [
+            ("Eemt", Some(0), Some(0), true),
+            ("efrm", Some(0), None, false),
+            ("Eemt", Some(0), dropped, false),
+            ("efrm", Some(0), None, false),
+            (
+                "Eemt",
+                Some(status::VIDEO_ENCODER_MALFUNCTION),
+                Some(0),
+                false
+            ),
+            ("efrm", Some(0), None, false),
+            ("efrm", Some(status::PARAMETER), None, false),
+            ("efrm", Some(0), None, false),
+            ("efrm", Some(0), None, false),
+        ],
+        "what the guest was told"
+    );
+
+    guest.host.end_sessions();
+    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    let line = shared.end_line().expect("its end line");
+    let says = "hardware video: a VideoToolbox encoder session of H.264 ended after 6 frames: 1 \
+                emitted with a sample; 1 dropped by the encoder; 1 failed by the encoder \
+                (-12912); 0 failed at the stream's format description; 1 refused at their take \
+                (-12902); 0 answered with no encoder; 0 lost in the encoder; 1 replaced while \
+                waiting; 1 held by the encoder at the end; 0 emits the guest did not answer; ";
+    assert!(line.starts_with(says), "{line}");
+    assert!(line.contains(" ms each in the encoder, "), "{line}");
 }
 
 #[test]

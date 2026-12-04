@@ -30,7 +30,7 @@ use reims_vgpu_video::codec::h264::nal::LengthPrefixed;
 use reims_vgpu_video::codec::hevc::hvcc;
 use reims_vgpu_video::core::runtime::StdRuntime;
 use reims_vgpu_video::paravirt::encoder::TICKS_PER_SECOND;
-use reims_vgpu_video::paravirt::{EncoderConfig, SourceFrame};
+use reims_vgpu_video::paravirt::{Decoded, EncoderConfig, LandedBy, SourceFrame};
 use reims_vgpu_video::videotoolbox as vt;
 
 use super::super::decode::GuestSource;
@@ -762,7 +762,8 @@ fn a_stream_lands_in_the_lent_surfaces_pages_as_videotoolbox_reads_it() {
                 memory.pages.fill(UNTOUCHED);
                 let sets: &[u8] = if n == 0 { &sets } else { &[] };
                 let landed = guest.decode(sets, &annex_b(units), &output);
-                assert_eq!(landed, Ok(true), "{what}: picture {n}");
+                let by = if by_gpu { LandedBy::Gpu } else { LandedBy::Cpu };
+                assert_eq!(landed, Ok(Decoded::Landed(by)), "{what}: picture {n}");
                 let mut expected = vec![UNTOUCHED; len];
                 for (&(offset, pitch, _), rows) in laid.iter().zip(want) {
                     for (y, row) in rows.iter().enumerate() {
@@ -892,7 +893,7 @@ fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
     };
     assert_eq!(
         land(&mut guest, b"420v", &sets),
-        Ok(true),
+        Ok(Decoded::Landed(LandedBy::Cpu)),
         "the first picture"
     );
     guest.fail_makes = 1;
@@ -902,7 +903,7 @@ fn a_session_not_made_is_made_at_the_next_picture_from_the_kept_sets() {
     );
     assert_eq!(
         land(&mut guest, b"420f", &[]),
-        Ok(true),
+        Ok(Decoded::Landed(LandedBy::Cpu)),
         "the next picture, its session made from the kept sets"
     );
 }
@@ -1021,7 +1022,11 @@ fn a_picture_whose_copy_fails_once_committed_fails_with_no_copy_of_the_cpus() {
     assert_eq!(count(GPU_COPIED), 0);
 
     let landed = guest.decode(&[], &annex_b(&aus[1]), &output);
-    assert_eq!(landed, Ok(true), "the next picture");
+    assert_eq!(
+        landed,
+        Ok(Decoded::Landed(LandedBy::Gpu)),
+        "the next picture"
+    );
     assert_eq!(platform.call_log().count("commit"), 2);
     assert_eq!(count(GPU_COPIED), 1, "copied by the GPU");
     assert_eq!(count(CPU_COPIED), 0);

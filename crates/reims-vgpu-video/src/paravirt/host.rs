@@ -42,6 +42,16 @@ impl Codec {
         })
     }
 
+    /// Its name, as the log lines say it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::H264 => "H.264",
+            Self::Hevc => "HEVC",
+            Self::Av1 => "AV1",
+            Self::Vp9 => "VP9",
+        }
+    }
+
     /// The codec the CoreMedia codec type `fourcc` names, where the host decodes it.
     pub fn from_fourcc(fourcc: FourCc) -> Option<Self> {
         [Self::H264, Self::Hevc, Self::Av1, Self::Vp9]
@@ -189,6 +199,15 @@ impl Host {
             .into_values()
             .collect();
         ending.extend(ended.into_iter().map(Session::close));
+    }
+
+    /// What the session of `uuid` and its thread share, where it has one: the tests' view of it.
+    #[cfg(test)]
+    pub(crate) fn session_shared(
+        &self,
+        uuid: GuestUuid,
+    ) -> Option<Arc<crate::paravirt::session::Shared>> {
+        self.sessions.lock().get(&uuid).map(Session::shared)
     }
 
     /// Waits up to `within` for the threads of the sessions [`Self::end_sessions`] ended, and

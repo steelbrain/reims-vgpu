@@ -30,6 +30,12 @@ use crate::graphics::video_choice::tested_gpu::Arm;
 /// What the GPU's copies must leave as it was: the bytes past each row.
 const UNTOUCHED: u8 = 0xee;
 
+/// A picture the GPU's gather wrote into the surface, as a decode answers it.
+const GPU: Decoded = Decoded::Landed(LandedBy::Gpu);
+
+/// A picture the CPU copied into the surface, as a decode answers it.
+const CPU: Decoded = Decoded::Landed(LandedBy::Cpu);
+
 /// A 1080p frame of NV12 that changes with `n`: the luma a ramp, the chroma a slower one.
 fn frame(width: usize, height: usize, n: u64) -> (Vec<u8>, Vec<u8>) {
     let shift = usize::try_from(n).expect("a frame number") * 7;
@@ -638,7 +644,10 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
                         }
                         memory.pages.fill(UNTOUCHED);
                         let landed = guest.decode(sets, &packet.data, &output);
-                        assert_eq!(landed, Ok(true), "{at}: picture {n}");
+                        assert!(
+                            matches!(landed, Ok(Decoded::Landed(_))),
+                            "{at}: picture {n}: {landed:?}"
+                        );
                         let picture = (reference.decode(&packet.data))
                             .expect("a decode")
                             .expect("a picture");
@@ -852,8 +861,8 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
                 let landed = guest.decode(&[], unit, &output);
                 busy += runtime.now().saturating_duration_since(start);
                 match landed {
-                    Ok(true) => {}
-                    Ok(false) => continue,
+                    Ok(Decoded::Landed(_)) => {}
+                    Ok(Decoded::Skipped) => continue,
                     Err(error) => panic!("{name}: access unit {n}: {error:?}"),
                 }
                 let bytes = memory.pages.bytes();
@@ -944,7 +953,7 @@ fn counted(code: &str) -> u64 {
 fn with_a_4_4_4_decoder(
     test: impl FnOnce(
         &mut NvGuestDecoder<RtPlatform>,
-        &mut dyn FnMut(&mut NvGuestDecoder<RtPlatform>) -> Result<bool, VideoError>,
+        &mut dyn FnMut(&mut NvGuestDecoder<RtPlatform>) -> Result<Decoded, VideoError>,
     ),
 ) {
     use reims_vgpu_video::codec::hevc;
@@ -1009,7 +1018,7 @@ fn with_a_4_4_4_decoder(
             memory.pages.fill(UNTOUCHED);
             let unit = units.next().expect("a picture more in the stream");
             match guest.decode(&[], unit, &output) {
-                Ok(false) => continue,
+                Ok(Decoded::Skipped) => continue,
                 landed => return landed,
             }
         };
@@ -1029,7 +1038,7 @@ fn with_a_4_4_4_decoder(
 #[ignore = "needs an NVIDIA GPU and the card test's streams in RVG_NV_STREAMS: run on the NVIDIA host"]
 fn a_4_4_4_picture_whose_wait_fails_fails_and_a_second_ends_the_gpu_s_writes() {
     with_a_4_4_4_decoder(|guest, next| {
-        assert_eq!(next(guest), Ok(true), "the first picture");
+        assert_eq!(next(guest), Ok(GPU), "the first picture");
         assert_eq!(guest.gathered, 1, "written by the GPU");
         let route = guest.gathers.as_mut().expect("the GPU's route");
         assert!(route.scratch.is_some(), "the scratch it made");
@@ -1049,7 +1058,7 @@ fn a_4_4_4_picture_whose_wait_fails_fails_and_a_second_ends_the_gpu_s_writes() {
         assert_eq!(route.out_of_use.ended(), None);
         assert!(guest.lands_4_4_4_by_gpu());
 
-        assert_eq!(next(guest), Ok(true), "the third picture");
+        assert_eq!(next(guest), Ok(GPU), "the third picture");
         assert_eq!(guest.gathered, 2, "written by the GPU");
         let route = guest.gathers.as_mut().expect("the route");
         assert!(route.scratch.is_some(), "a new scratch");
@@ -1078,7 +1087,7 @@ fn a_4_4_4_picture_whose_wait_fails_fails_and_a_second_ends_the_gpu_s_writes() {
         );
 
         for n in 5..=6 {
-            assert_eq!(next(guest), Ok(true), "picture {n}");
+            assert_eq!(next(guest), Ok(CPU), "picture {n}");
             assert_eq!(guest.gathered, 2, "picture {n}: not by the GPU");
         }
         assert_eq!(converted(), before + 2, "interleaved by the CPU");
@@ -1101,7 +1110,7 @@ fn a_4_4_4_picture_whose_wait_fails_fails_and_a_second_ends_the_gpu_s_writes() {
 #[ignore = "needs an NVIDIA GPU and the card test's streams in RVG_NV_STREAMS: run on the NVIDIA host"]
 fn a_4_4_4_picture_whose_pass_ends_in_an_error_fails_and_its_scratch_is_taken_again() {
     with_a_4_4_4_decoder(|guest, next| {
-        assert_eq!(next(guest), Ok(true), "the first picture");
+        assert_eq!(next(guest), Ok(GPU), "the first picture");
         assert_eq!(guest.gathered, 1, "written by the GPU");
         let route = guest.gathers.as_ref().expect("the GPU's route");
         let made = Arc::clone(&route.scratch.as_ref().expect("the scratch it made").import);
@@ -1125,7 +1134,7 @@ fn a_4_4_4_picture_whose_pass_ends_in_an_error_fails_and_its_scratch_is_taken_ag
         assert_eq!(guest.said, Vec::<String>::new(), "no copy of the CPU's");
         assert_eq!(converted(), before, "no interleave of the CPU's");
 
-        assert_eq!(next(guest), Ok(true), "the fifth picture");
+        assert_eq!(next(guest), Ok(GPU), "the fifth picture");
         assert_eq!(guest.gathered, 2, "written by the GPU");
         let route = guest.gathers.as_ref().expect("the route");
         let scratch = route.scratch.as_ref().expect("the scratch");

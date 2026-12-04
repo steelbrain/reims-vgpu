@@ -52,7 +52,7 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::core::runtime::Runtime;
-use reims_vgpu_video::paravirt::{self, EncoderConfig, Stream};
+use reims_vgpu_video::paravirt::{self, Decoded, EncoderConfig, LandedBy, Stream};
 use reims_vgpu_video::videotoolbox::{
     self as vt, Codec, Decoder, Destination, EncoderOffer, Offer,
 };
@@ -475,7 +475,7 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
         parameter_sets: &[u8],
         au: &[u8],
         output: &GuestOutput<'_, P>,
-    ) -> Result<bool, VideoError> {
+    ) -> Result<Decoded, VideoError> {
         let destination = Destination {
             pixel_format: output.layout.pixel_format,
             width: output.layout.width,
@@ -486,7 +486,7 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
         let session = self.session(parameter_sets, destination)?;
         let units = reims_vgpu_video::codec::encode::nal::split_annex_b(au);
         let Some(picture) = session.decoder.decode(&units).map_err(decode_error)? else {
-            return Ok(false);
+            return Ok(Decoded::Skipped);
         };
         if picture.pixel_format() != output.layout.pixel_format {
             return Err(VideoError::Unsupported(format!(
@@ -535,12 +535,12 @@ impl<P: Platform> GuestDecoder<P> for VtGuestDecoder<P> {
                 reims_vgpu_vulkan::answer::count_kind(GPU_COPIED);
                 let kib = bytes.div_ceil(1024) as u64;
                 reims_vgpu_vulkan::answer::count_kind_by(GPU_COPIED_KIB, kib);
-                Ok(true)
+                Ok(Decoded::Landed(LandedBy::Gpu))
             }
             Err(Uncopied::Declined(why)) => {
                 copied_by_cpu(&why);
                 cpu_copy(&surface, output, &copies)?;
-                Ok(true)
+                Ok(Decoded::Landed(LandedBy::Cpu))
             }
             Err(Uncopied::Failed(why)) => Err(VideoError::Malfunction(why)),
         }

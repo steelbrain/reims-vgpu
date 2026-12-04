@@ -189,7 +189,7 @@ use super::decode::{
     GraphicsVideo, GraphicsVideoSession, GuestDecoder, GuestEncoder, GuestOutput, PlanePages,
 };
 use super::decode_sizes::DecodeSizes;
-use reims_vgpu_video::paravirt::{Encoder, EncoderConfig, Stream};
+use reims_vgpu_video::paravirt::{Decoded, Encoder, EncoderConfig, LandedBy, Stream};
 
 #[cfg(unix)]
 use super::gather::GatherPipeline;
@@ -1730,7 +1730,7 @@ impl<P: Platform> GuestDecoder<P> for VaGuestDecoder<P> {
         parameter_sets: &[u8],
         au: &[u8],
         output: &GuestOutput<'_, P>,
-    ) -> Result<bool, VideoError> {
+    ) -> Result<Decoded, VideoError> {
         self.land(parameter_sets, au, output, None)
     }
 
@@ -1752,7 +1752,7 @@ impl<P: Platform> GuestDecoder<P> for VaGuestDecoder<P> {
         au: &[u8],
         output: &GuestOutput<'_, P>,
         region: [u32; 4],
-    ) -> Result<bool, VideoError> {
+    ) -> Result<Decoded, VideoError> {
         self.land(parameter_sets, au, output, Some(region))
     }
 }
@@ -1766,7 +1766,7 @@ impl<P: Platform> VaGuestDecoder<P> {
         au: &[u8],
         output: &GuestOutput<'_, P>,
         region: Option<[u32; 4]>,
-    ) -> Result<bool, VideoError> {
+    ) -> Result<Decoded, VideoError> {
         if !parameter_sets.is_empty() {
             let n = self.frames(parameter_sets)?.len();
             if n != 0 {
@@ -1777,7 +1777,7 @@ impl<P: Platform> VaGuestDecoder<P> {
         }
         let mut frames = self.frames(au)?;
         let mut frame = match (frames.pop(), frames.len()) {
-            (None, _) => return Ok(false),
+            (None, _) => return Ok(Decoded::Skipped),
             (Some(frame), 0) => frame,
             (Some(_), n) => {
                 return Err(VideoError::Malfunction(format!(
@@ -1807,7 +1807,7 @@ impl<P: Platform> VaGuestDecoder<P> {
         }
         let declined = if frame.is_xyuv() {
             match self.gather(&frame, output)? {
-                Ok(()) => return Ok(true),
+                Ok(()) => return Ok(Decoded::Landed(LandedBy::Gpu)),
                 Err(why) => format!("a 4:4:4 picture's XYUV samples into two planes: {why}"),
             }
         } else if frame.is_packed() {
@@ -1818,7 +1818,7 @@ impl<P: Platform> VaGuestDecoder<P> {
         } else {
             let in_place = match GuestTarget::new(&output.layout, output.memory) {
                 Ok(target) => match frame.write_to_guest(&target, &self.imports) {
-                    Ok(DeviceWrite::Written) => return Ok(true),
+                    Ok(DeviceWrite::Written) => return Ok(Decoded::Landed(LandedBy::Hardware)),
                     Ok(DeviceWrite::Declined(why)) => why,
                     Err(error) => return Err(video_error(error)),
                 },
@@ -1827,7 +1827,7 @@ impl<P: Platform> VaGuestDecoder<P> {
             match self.copy_by_gpu(&frame, output)? {
                 Ok(()) => {
                     self.copied_by_gpu(in_place);
-                    return Ok(true);
+                    return Ok(Decoded::Landed(LandedBy::Gpu));
                 }
                 Err(why) => format!("{in_place}; and the GPU's copy: {why}"),
             }
@@ -1897,7 +1897,7 @@ impl<P: Platform> VaGuestDecoder<P> {
             }
         }
         drop(view);
-        Ok(true)
+        Ok(Decoded::Landed(LandedBy::Cpu))
     }
 
     /// Copies `frame`, a 4:2:0 one the driver declined to write into `output`'s surface in

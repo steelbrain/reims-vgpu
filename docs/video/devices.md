@@ -619,6 +619,31 @@ in host bytes, and the session copies it into the cache on a runtime queue. Each
 how its pictures landed, and logs the counts at its end ([vaapi.md](vaapi.md), "The
 reims-graphics device").
 
+An arm64 guest's VideoToolbox sessions end with such a line too, at info, from what the session
+and the arm already know, with no query of the hardware: totals, statuses and causes alone.
+A decoder session's (`paravirt::decoder`'s module doc, "Its counts") says its frames landed, by
+what wrote each picture into the surface the guest lent (the hardware, the device's GPU's copy or
+gather, or the CPU's copy, as the arm's decoder answers it: `paravirt::LandedBy`), dropped with
+no picture decoded, failed by cause (no buffer lent in time, the guest's buffer refused, a sample
+that does not read, no decoder opened, the decoder's failure) with their statuses, and answered
+with no decoder; its emits the guest did not answer, a start it refused, its tiles, and the time
+the arm's decodes took. Its form, the numbers an example's:
+
+```
+hardware video: a VideoToolbox decoder session of HEVC ended after 1200 frames: landed 1198
+(1198 by the device's GPU); 0 dropped with no picture decoded; 2 failed (2 failed by the
+decoder (-12911 x2)); 0 answered with no decoder; 0 emits the guest did not answer; 3.120 ms
+each in the decoder, 9.400 ms at most; no buffer without its picture handed the guest
+```
+
+An encoder session's (`paravirt::encoder`'s module doc) says its frames emitted with a sample,
+dropped by the encoder, failed by the encoder or at the stream's format description, refused at
+their take, answered with no encoder, lost at a flush, replaced while waiting, and held by the
+encoder at its end; its emits the guest did not answer, a start and property sets it refused, and
+the time the arm's encodes took. How each source frame reached the encoder (the GPU's copy or the
+CPU's) is counted per boot, not per session (`video-vt-frames-gpu-copied` and
+`video-vt-frames-cpu-copied` on a Mac host).
+
 ## A stream outside the host decoder's sizes
 
 A host decoder takes pictures from its least size up to its largest, as the arm's own query of it

@@ -71,6 +71,9 @@ type Calls = Arc<Mutex<Vec<(Vec<u8>, Vec<u8>, u64)>>>;
 /// The regions the fake backend's decoders landed tiles in, a tile each.
 type Regions = Arc<Mutex<Vec<TileRegion>>>;
 
+/// What the fake backend's decoders answer their next decodes, in order, before their `result`.
+type Script = Arc<Mutex<std::collections::VecDeque<Result<Decoded, OsStatus>>>>;
+
 struct FakeBackend {
     calls: Calls,
     regions: Regions,
@@ -84,6 +87,8 @@ struct FakeBackend {
     gate: Option<Gate>,
     /// How many of its decoders were dropped.
     dropped: Arc<AtomicUsize>,
+    /// What its decoders answer their next decodes.
+    script: Script,
 }
 
 /// Where a fake decoder holds each decode before it writes its output ([`FakeDecoder::hold`]): it
@@ -127,6 +132,7 @@ struct FakeDecoder {
     first_fails: Option<OsStatus>,
     gate: Option<Gate>,
     dropped: Arc<AtomicUsize>,
+    script: Script,
 }
 
 impl FakeDecoder {
@@ -151,12 +157,13 @@ impl FakeBackend {
         Self {
             calls: Calls::default(),
             regions: Regions::default(),
-            result: Ok(Decoded::Landed),
+            result: Ok(Decoded::Landed(LandedBy::Hardware)),
             tiles: None,
             first_fails: None,
             fail_opens: Arc::default(),
             gate: None,
             dropped: Arc::default(),
+            script: Script::default(),
         }
     }
 }
@@ -176,6 +183,7 @@ impl Backend for FakeBackend {
             first_fails: self.first_fails,
             gate: self.gate.clone(),
             dropped: Arc::clone(&self.dropped),
+            script: Arc::clone(&self.script),
         }))
     }
 }
@@ -224,6 +232,9 @@ impl BackendDecoder for FakeDecoder {
         self.calls
             .lock()
             .push((parameter_sets.to_vec(), access_unit.to_vec(), output.id()));
+        if let Some(scripted) = self.script.lock().pop_front() {
+            return scripted;
+        }
         match self.first_fails.take() {
             Some(status) => Err(status),
             None => self.result,
@@ -265,6 +276,8 @@ struct Guest {
     codec: [u8; 4],
     /// The codes the session counted on its link.
     counted: Counted,
+    /// What the backend's decoders answer their next decodes.
+    script: Script,
 }
 
 impl Guest {
@@ -314,7 +327,14 @@ impl Guest {
     /// asks its output buffers in the pictures' own alignments ([`PicturesOwn`]).
     fn in_pictures_own_alignment(tiles: Option<TileLimits>) -> Self {
         let arm: fn(FakeBackend) -> Arc<dyn Backend> = |fake| Arc::new(PicturesOwn(fake));
-        Self::built(Codec::H264, Ok(Decoded::Landed), tiles, arm, None, None)
+        Self::built(
+            Codec::H264,
+            Ok(Decoded::Landed(LandedBy::Hardware)),
+            tiles,
+            arm,
+            None,
+            None,
+        )
     }
 
     /// An H.264 session whose decoders land every picture and decode `tiles`, each decode held
@@ -323,7 +343,7 @@ impl Guest {
         let (gate, held) = gate();
         let guest = Self::built(
             Codec::H264,
-            Ok(Decoded::Landed),
+            Ok(Decoded::Landed(LandedBy::Hardware)),
             tiles,
             |fake| Arc::new(fake),
             None,
@@ -346,6 +366,7 @@ impl Guest {
         let regions = Regions::default();
         let fail_opens = Arc::<Mutex<usize>>::default();
         let dropped = Arc::<AtomicUsize>::default();
+        let script = Script::default();
         let fake = FakeBackend {
             calls: Arc::clone(&calls),
             regions: Arc::clone(&regions),
@@ -355,6 +376,7 @@ impl Guest {
             fail_opens: Arc::clone(&fail_opens),
             gate,
             dropped: Arc::clone(&dropped),
+            script: Arc::clone(&script),
         };
         let backend = arm(fake);
         let (fourcc, profiles, max_level) = match codec {
@@ -381,6 +403,7 @@ impl Guest {
             dropped,
             codec: fourcc,
             counted,
+            script,
         };
         let answer = guest.send(
             b"+dec",
@@ -631,7 +654,7 @@ fn output_rows_are_the_least_alignment_that_makes_the_luma_whole_pages() {
 
 #[test]
 fn a_start_sends_the_buffer_attributes_then_its_reply() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     let (_, dpba) = guest.next_of(b"Dpba");
     let attributes = plist_of(&dpba, names::PIXEL_BUFFER_ATTRIBUTES);
@@ -672,7 +695,7 @@ fn a_start_sends_the_buffer_attributes_then_its_reply() {
 /// out no further: two starts with no format description, before one with it, which starts.
 #[test]
 fn each_message_the_session_cannot_read_is_counted_on_its_link() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     for _ in 0..2 {
         let flags = MessageFlags::GUEST_EXPECTS_REPLY;
         guest.send(b"dsta", flags, 2, Vec::new(), |_| {});
@@ -691,7 +714,7 @@ fn a_start_on_a_record_no_decoder_here_takes_is_refused_without_attributes() {
         (avcc(&INTERLACED_SPS, 4), status::VIDEO_DECODER_MALFUNCTION),
         (vec![1, 2], status::VIDEO_DECODER_UNSUPPORTED_DATA_FORMAT),
     ] {
-        let guest = Guest::new(Ok(Decoded::Landed));
+        let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
         guest.start(&record);
         let (_, reply) = guest.next_of(b"dsta");
         assert_eq!(status_of(&reply), Some(refused));
@@ -708,7 +731,7 @@ fn a_start_on_a_record_no_decoder_here_takes_is_refused_without_attributes() {
 
 #[test]
 fn a_frame_lands_in_the_buffer_the_guest_lends_then_is_emitted_and_let_go() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -754,7 +777,13 @@ fn a_frame_lands_in_the_buffer_the_guest_lends_then_is_emitted_and_let_go() {
 #[test]
 fn a_frame_that_does_not_decode_gives_its_parameter_sets_to_the_next() {
     let failed = status::VIDEO_DECODER_MALFUNCTION;
-    let guest = Guest::failing_first(Codec::H264, Ok(Decoded::Landed), None, false, Some(failed));
+    let guest = Guest::failing_first(
+        Codec::H264,
+        Ok(Decoded::Landed(LandedBy::Hardware)),
+        None,
+        false,
+        Some(failed),
+    );
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -786,7 +815,7 @@ fn a_frame_that_does_not_decode_gives_its_parameter_sets_to_the_next() {
 
 #[test]
 fn an_asynchronous_frame_is_answered_once_its_buffer_is_in_hand() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -847,7 +876,7 @@ fn a_frame_that_does_not_decode_is_emitted_without_its_buffer() {
 /// back.
 #[test]
 fn a_buffer_lent_past_its_wait_is_named_unused_and_its_surface_goes_back() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -896,31 +925,167 @@ fn a_skipped_picture_is_emitted_dropped_and_its_buffer_unused() {
     guest.next_of(b"dfrm");
 }
 
-/// A session counts each frame it emits by what it handed the guest, which its end line says:
-/// with the buffer its picture landed in, dropped with no picture decoded, or failed with a
-/// status; a session that emitted none says nothing.
+/// A session counts each frame by what it came to, which its end line says: landed by what wrote
+/// it, dropped, failed by cause with its statuses, answered with no decoder; and its emits the
+/// guest did not answer, its start refused, its tiles, and its messages unread. A session sent
+/// no frame and no tile says nothing.
 #[test]
-fn a_sessions_frames_are_counted_by_what_they_handed_the_guest() {
-    let mut emitted = Emitted::default();
-    assert_eq!(emitted.line(), None);
-    emitted.note(status::NO_ERROR, Some(GuestUuid([1; 16])));
-    emitted.note(status::NO_ERROR, None);
-    emitted.note(status::VIDEO_DECODER_BAD_DATA, None);
-    emitted.note(-6662, None);
-    let counted = Emitted {
-        landed: 1,
-        dropped: 1,
-        failed: 2,
-    };
-    assert_eq!(emitted, counted);
-    let line = emitted.line().expect("its end line");
-    let says = "1 frames emitted with their picture, 1 dropped with no picture decoded, 2 failed";
+fn a_sessions_frames_are_counted_by_what_they_came_to() {
+    let mut counts = Counts::default();
+    assert_eq!(counts.line(Codec::Hevc), None);
+    let buffer = GuestUuid([1; 16]);
+    counts.frames = 9;
+    counts.note(Outcome::Landed(LandedBy::Hardware, buffer));
+    counts.note(Outcome::Landed(LandedBy::Hardware, buffer));
+    counts.note(Outcome::Landed(LandedBy::Cpu, buffer));
+    counts.note(Outcome::Dropped);
+    counts.note(Outcome::Failed(
+        Failure::BufferUnanswered,
+        status::PARAMETER,
+    ));
+    counts.note(Outcome::Failed(
+        Failure::Decoder,
+        status::VIDEO_DECODER_MALFUNCTION,
+    ));
+    counts.note(Outcome::Failed(
+        Failure::Decoder,
+        status::VIDEO_DECODER_MALFUNCTION,
+    ));
+    counts.note(Outcome::Failed(
+        Failure::Decoder,
+        status::VIDEO_DECODER_BAD_DATA,
+    ));
+    counts.no_decoder = 1;
+    counts.unanswered = 2;
+    let line = counts.line(Codec::Hevc).expect("its end line");
+    assert_eq!(
+        line,
+        "hardware video: a VideoToolbox decoder session of HEVC ended after 9 frames: landed 3 \
+         (2 by the hardware, 1 copied by the CPU); 1 dropped with no picture decoded; 4 failed \
+         (1 with no buffer lent in time (-12902), 3 failed by the decoder (-12911 x2, -12909)); \
+         1 answered with no decoder; 2 emits the guest did not answer; no buffer without its \
+         picture handed the guest"
+    );
+
+    counts.start_refused = Some(status::VIDEO_DECODER_UNSUPPORTED_DATA_FORMAT);
+    counts.note_tile(Ok(LandedBy::Gpu));
+    counts.note_tile(Err(status::PARAMETER));
+    counts.unread = 1;
+    counts.decodes.note(Duration::from_millis(2));
+    let line = counts.line(Codec::Hevc).expect("its end line");
+    let says = "2 emits the guest did not answer; its start refused (-12910); tiles: landed 1 (1 \
+                by the device's GPU), 1 failed (-12902); 1 messages it could not read; \
+                2.000 ms each in the decoder, 2.000 ms at most; no buffer";
     assert!(line.contains(says), "{line}");
+}
+
+/// A session's end line counts what each of its frames came to as the guest was told it, in a
+/// session that meets each class: a picture landed by each way, one dropped, one the decoder
+/// failed, one whose buffer the guest refused, one whose buffer did not come in time, one whose
+/// sample does not read, and one answered with no decoder.
+#[test]
+fn a_session_s_end_line_counts_each_frame_as_the_guest_was_told() {
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
+    guest.start(&avcc(&SPS, 4));
+    guest.next_of(b"Dpba");
+    guest.next_of(b"dsta");
+    let shared = guest.host.session_shared(guest.uuid).expect("the session");
+    guest.script.lock().extend([
+        Ok(Decoded::Landed(LandedBy::Hardware)),
+        Ok(Decoded::Landed(LandedBy::Gpu)),
+        Ok(Decoded::Landed(LandedBy::Cpu)),
+        Ok(Decoded::Skipped),
+        Err(status::VIDEO_DECODER_BAD_DATA),
+    ]);
+    // How the guest answers each frame's `Dbuf`: with a buffer, a status, or not at all.
+    enum Lend {
+        Buffer,
+        Refused,
+        Not,
+    }
+    let unreadable = [0, 0, 0, 9, 0x65];
+    let frames: [(&[u8], Lend); 8] = [
+        (&SAMPLE, Lend::Buffer),
+        (&SAMPLE, Lend::Buffer),
+        (&SAMPLE, Lend::Buffer),
+        (&SAMPLE, Lend::Buffer),
+        (&SAMPLE, Lend::Buffer),
+        (&SAMPLE, Lend::Refused),
+        (&SAMPLE, Lend::Not),
+        (&unreadable, Lend::Buffer),
+    ];
+    let mut told = Vec::new();
+    for (frame, (sample, lend)) in frames.iter().enumerate() {
+        guest.frame(frame as i64, 0, &one_sample(sample, None, false));
+        loop {
+            let bytes = guest.next();
+            let Ok(header) = read_header(&bytes, 0) else {
+                continue;
+            };
+            match &header.message_type.to_be_bytes() {
+                b"Dbuf" => match lend {
+                    Lend::Buffer => guest.answer(&header, 0, Some((GuestUuid([0xb1; 16]), 7))),
+                    Lend::Refused => guest.answer(&header, -6662, None),
+                    Lend::Not => {}
+                },
+                b"Demt" => {
+                    let message = Message::parse(&bytes).unwrap();
+                    let buffer = message.uuid(names::PIXEL_BUFFER_UUID).unwrap();
+                    told.push((status_of(&bytes), info_of(&bytes), buffer.is_some()));
+                    guest.answer(&header, 0, None);
+                }
+                b"dfrm" => break,
+                _ => {}
+            }
+        }
+    }
+    let dropped = Some(INFO_FRAME_DROPPED);
+    assert_eq!(
+        told,
+        [
+            (Some(0), Some(0), true),
+            (Some(0), Some(0), true),
+            (Some(0), Some(0), true),
+            (Some(0), dropped, false),
+            (Some(status::VIDEO_DECODER_BAD_DATA), Some(0), false),
+            (Some(-6662), Some(0), false),
+            (Some(status::PARAMETER), Some(0), false),
+            (Some(status::VIDEO_DECODER_BAD_DATA), Some(0), false),
+        ],
+        "what the guest was told"
+    );
+    guest.send(
+        b"dinv",
+        MessageFlags::GUEST_EXPECTS_REPLY,
+        9,
+        Vec::new(),
+        |_| {},
+    );
+    guest.next_of(b"dinv");
+    guest.frame(8, 0, &one_sample(&SAMPLE, None, false));
+    let (_, reply) = guest.next_of(b"dfrm");
+    assert_eq!(status_of(&reply), Some(NO_DECODER));
+
+    guest.host.end_sessions();
+    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    let line = shared.end_line().expect("its end line");
+    let says = "hardware video: a VideoToolbox decoder session of H.264 ended after 9 frames: \
+                landed 3 (1 by the hardware, 1 by the device's GPU, 1 copied by the CPU); \
+                1 dropped with no picture decoded; 4 failed (1 with no buffer lent in time \
+                (-12902), 1 with the guest's buffer refused (-6662), 1 whose sample did not read \
+                (-12909), 1 failed by the decoder (-12909)); 1 answered with no decoder; 0 emits \
+                the guest did not answer; ";
+    assert!(line.starts_with(says), "{line}");
+    assert!(line.contains(" ms each in the decoder, "), "{line}");
+    assert!(
+        line.ends_with("; no buffer without its picture handed the guest"),
+        "{line}"
+    );
 }
 
 #[test]
 fn a_buffer_the_guest_refuses_emits_the_frame_with_its_status() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -937,7 +1102,7 @@ fn a_buffer_the_guest_refuses_emits_the_frame_with_its_status() {
 
 #[test]
 fn a_sample_of_another_record_reopens_the_decoder_with_its_sets() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -962,7 +1127,7 @@ fn a_sample_of_another_record_reopens_the_decoder_with_its_sets() {
 /// session's first one, opens the decoder again and lands.
 #[test]
 fn a_reopen_the_backend_refuses_is_tried_again_at_the_next_described_sample() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -1017,7 +1182,7 @@ fn a_reopen_the_backend_refuses_is_tried_again_at_the_next_described_sample() {
 
 #[test]
 fn the_properties_are_listed_read_and_set() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     let key = |m: &mut MessageWriter, key: &str| {
         m.property_list(names::PROPERTY_KEY, Some(&Value::string(key)));
     };
@@ -1105,7 +1270,7 @@ fn the_properties_are_listed_read_and_set() {
 
 #[test]
 fn can_accept_answers_whether_the_decoder_goes_on() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     let can = |record: &[u8], width: u16| {
         let description = hand_written(b"avc1", width, 48, record);
         guest.send(
@@ -1144,7 +1309,7 @@ fn can_accept_answers_whether_the_decoder_goes_on() {
 
 #[test]
 fn an_invalidated_decoder_answers_frames_with_no_decoder() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -1178,7 +1343,7 @@ fn an_invalidated_decoder_answers_frames_with_no_decoder() {
 /// is out: its `Demt`, the surface's release and its `dfrm` reply come first.
 #[test]
 fn a_finish_is_answered_once_every_frame_before_it_is_out() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -1210,7 +1375,7 @@ fn a_finish_is_answered_once_every_frame_before_it_is_out() {
 
 #[test]
 fn a_late_reply_gives_back_what_it_lent_and_a_close_ends_the_session() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     let late = MessageHeader {
         message_type: FourCc::new(*b"Dbuf"),
         flags: MessageFlags::NONE,
@@ -1252,7 +1417,7 @@ fn a_late_reply_gives_back_what_it_lent_and_a_close_ends_the_session() {
 
 #[test]
 fn a_create_of_a_codec_the_list_lacks_is_refused() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     let mut message = MessageWriter::new(
         FourCc::new(*b"+dec"),
         MessageFlags::GUEST_EXPECTS_REPLY,
@@ -1280,7 +1445,7 @@ const TILES: TileLimits = TileLimits {
 
 #[test]
 fn a_tile_session_sends_its_requirements_then_its_reply() {
-    let guest = Guest::with_tiles(Ok(Decoded::Landed), Some(TILES));
+    let guest = Guest::with_tiles(Ok(Decoded::Landed(LandedBy::Hardware)), Some(TILES));
     guest.start_tiles(&avcc(&SPS, 4));
     let (tdrs, requirements) = guest.next_of(b"TDrs");
     assert!(!tdrs.flags.contains(MessageFlags::HOST_EXPECTS_REPLY));
@@ -1358,7 +1523,7 @@ fn an_arm_asks_the_output_buffers_in_its_own_alignments() {
 
 #[test]
 fn a_tile_session_on_a_backend_that_decodes_no_tiles_is_refused_unimplemented() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start_tiles(&avcc(&SPS, 4));
     let (_, reply) = guest.next_of(b"dsts");
     assert_eq!(
@@ -1422,7 +1587,12 @@ fn starts_in(
 ) {
     let named =
         format.map(|f| Value::Array(vec![Value::Integer(i64::from(u32::from_be_bytes(*f)))]));
-    let guest = Guest::on(codec, Ok(Decoded::Landed), Some(TILES), range_extensions);
+    let guest = Guest::on(
+        codec,
+        Ok(Decoded::Landed(LandedBy::Hardware)),
+        Some(TILES),
+        range_extensions,
+    );
     guest.start(record);
     if let Some(named) = &named {
         let (_, dpba) = guest.next_of(b"Dpba");
@@ -1443,7 +1613,12 @@ fn starts_in(
     }
     assert!(guest.quiet(), "{what}");
 
-    let guest = Guest::on(codec, Ok(Decoded::Landed), Some(TILES), range_extensions);
+    let guest = Guest::on(
+        codec,
+        Ok(Decoded::Landed(LandedBy::Hardware)),
+        Some(TILES),
+        range_extensions,
+    );
     guest.start_tiles(record);
     if let Some(named) = &named {
         let (_, tdrs) = guest.next_of(b"TDrs");
@@ -1659,7 +1834,7 @@ fn each_h264_stream_lands_in_its_4_2_0_format_or_is_refused_at_its_start() {
 
 #[test]
 fn a_tile_lands_its_region_in_the_surface_it_lends_then_is_emitted_and_let_go() {
-    let guest = Guest::with_tiles(Ok(Decoded::Landed), Some(TILES));
+    let guest = Guest::with_tiles(Ok(Decoded::Landed(LandedBy::Hardware)), Some(TILES));
     guest.start_tiles(&avcc(&SPS, 4));
     guest.next_of(b"TDrs");
     guest.next_of(b"dsts");
@@ -1731,7 +1906,7 @@ fn a_tile_lands_its_region_in_the_surface_it_lends_then_is_emitted_and_let_go() 
 /// frame in flight saw a frame of 11.1 s and two buffer requests time out.
 #[test]
 fn a_guests_close_ends_the_sessions_wait_for_its_buffer_at_once() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -1775,7 +1950,7 @@ fn a_guests_close_ends_the_sessions_wait_for_its_buffer_at_once() {
 /// dropped, and nothing of it reaches the guest, where it would reach the new session's.
 #[test]
 fn a_session_a_create_replaces_is_closed_at_once() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -1820,7 +1995,7 @@ fn a_session_a_create_replaces_is_closed_at_once() {
 /// it reaches the guest.
 #[test]
 fn a_hosts_teardown_closes_each_session() {
-    let guest = Guest::new(Ok(Decoded::Landed));
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -1911,7 +2086,7 @@ fn a_reset_waits_for_the_write_in_hand_and_no_session_writes_past_it() {
 /// the tile's reply.
 #[test]
 fn a_tile_in_fragments_lands_in_the_surface_its_first_fragment_lends() {
-    let guest = Guest::with_tiles(Ok(Decoded::Landed), Some(TILES));
+    let guest = Guest::with_tiles(Ok(Decoded::Landed(LandedBy::Hardware)), Some(TILES));
     guest.start_tiles(&avcc(&SPS, 4));
     guest.next_of(b"TDrs");
     guest.next_of(b"dsts");
@@ -1957,7 +2132,7 @@ fn a_tile_in_fragments_lands_in_the_surface_its_first_fragment_lends() {
 
 #[test]
 fn a_tile_the_host_cannot_place_is_emitted_with_a_parameter_error_undecoded() {
-    let guest = Guest::with_tiles(Ok(Decoded::Landed), Some(TILES));
+    let guest = Guest::with_tiles(Ok(Decoded::Landed(LandedBy::Hardware)), Some(TILES));
     guest.start_tiles(&avcc(&SPS, 4));
     guest.next_of(b"TDrs");
     guest.next_of(b"dsts");
@@ -2050,7 +2225,7 @@ fn each_vp9_stream_lands_in_its_format_or_is_refused_at_its_start() {
 
 #[test]
 fn a_vp9_sample_goes_to_the_backend_whole_with_no_parameter_sets() {
-    let guest = Guest::of(Codec::Vp9, Ok(Decoded::Landed), None);
+    let guest = Guest::of(Codec::Vp9, Ok(Decoded::Landed(LandedBy::Hardware)), None);
     guest.start(&vpcc(0, 8, 1, false));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");

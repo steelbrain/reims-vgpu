@@ -371,8 +371,8 @@ impl<P: Platform> VtDecoder<P> {
         };
         let decoded = answered_once_written(&*self.clock, since, STALL_HOLD, decoded);
         match decoded {
-            Ok(true) => Ok(Decoded::Landed),
-            Ok(false) | Err(VideoError::SkippedLeadingPicture(_)) => Ok(Decoded::Skipped),
+            Ok(decoded) => Ok(decoded),
+            Err(VideoError::SkippedLeadingPicture(_)) => Ok(Decoded::Skipped),
             Err(VideoError::BadData(why)) => {
                 Err(decode_failed(status::VIDEO_DECODER_BAD_DATA, &why))
             }
@@ -708,7 +708,7 @@ mod tests {
     /// The arm's answer to a decode whose write into the guest's surface ran past its deadline,
     /// as NVDEC's copy into the surface's registered pages, or VA-API's video processing into its
     /// import, fails: the work kept on this thread until `done` is set.
-    fn stalled(done: &Arc<AtomicBool>) -> Result<bool, VideoError> {
+    fn stalled(done: &Arc<AtomicBool>) -> Result<Decoded, VideoError> {
         let kept = Box::new(Stuck(Arc::clone(done)));
         Lingering::process(&StdRuntime::shared()).keep("a test's stalled write", kept);
         Err(VideoError::Malfunction(STALLED.to_owned()))
@@ -1044,7 +1044,7 @@ mod tests {
             _parameter_sets: &[u8],
             _au: &[u8],
             _output: &GuestOutput<'_, FakePlatform>,
-        ) -> Result<bool, VideoError> {
+        ) -> Result<Decoded, VideoError> {
             self.decodes.fetch_add(1, Ordering::SeqCst);
             stalled(&self.done)
         }

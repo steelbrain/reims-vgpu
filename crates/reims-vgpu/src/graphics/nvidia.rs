@@ -125,7 +125,7 @@ use reims_vgpu_video::nvidia::{
     EncodeProfileSupport, Gpu, GpuSelector, ImportedBuffer, MemoryPlane, NvdecCodec, ReadPlane,
     SurfaceFormat, Unwritten, decode_capabilities, encode_profiles,
 };
-use reims_vgpu_video::paravirt::{Encoder, EncoderConfig, Stream};
+use reims_vgpu_video::paravirt::{Decoded, Encoder, EncoderConfig, LandedBy, Stream};
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
@@ -1308,7 +1308,7 @@ impl<P: Platform> GuestDecoder<P> for NvGuestDecoder<P> {
         parameter_sets: &[u8],
         au: &[u8],
         output: &GuestOutput<'_, P>,
-    ) -> Result<bool, VideoError> {
+    ) -> Result<Decoded, VideoError> {
         self.land(parameter_sets, au, output, None)
     }
 
@@ -1329,7 +1329,7 @@ impl<P: Platform> GuestDecoder<P> for NvGuestDecoder<P> {
         au: &[u8],
         output: &GuestOutput<'_, P>,
         region: [u32; 4],
-    ) -> Result<bool, VideoError> {
+    ) -> Result<Decoded, VideoError> {
         self.land(parameter_sets, au, output, Some(region))
     }
 }
@@ -1343,12 +1343,12 @@ impl<P: Platform> NvGuestDecoder<P> {
         au: &[u8],
         output: &GuestOutput<'_, P>,
         region: Option<[u32; 4]>,
-    ) -> Result<bool, VideoError> {
+    ) -> Result<Decoded, VideoError> {
         if !parameter_sets.is_empty() {
             (self.decoder.parameter_sets(parameter_sets)).map_err(video_error)?;
         }
         let Some(mut picture) = self.decoder.decode(au).map_err(video_error)? else {
-            return Ok(false);
+            return Ok(Decoded::Skipped);
         };
         if let Some([x, y, width, height]) = region {
             picture
@@ -1375,6 +1375,12 @@ impl<P: Platform> NvGuestDecoder<P> {
         }
         let size = (target.width(), target.height());
         let planes = target.planes();
+        // The 4:4:4 picture by the GPU's gather, any other by CUDA's copies into the pages.
+        let by = if four_four_four {
+            LandedBy::Gpu
+        } else {
+            LandedBy::Hardware
+        };
         let written = if four_four_four {
             self.gather(&picture, size, &planes, output.buffer)?
         } else {
@@ -1393,7 +1399,7 @@ impl<P: Platform> NvGuestDecoder<P> {
             written.map_err(video_error)?.map_err(unwritten_why)
         };
         match written {
-            Ok(()) => return Ok(true),
+            Ok(()) => return Ok(Decoded::Landed(by)),
             Err(why) => self.copied_because(why),
         }
         let read = picture.read_back(size).map_err(video_error)?;
@@ -1419,7 +1425,7 @@ impl<P: Platform> NvGuestDecoder<P> {
             copy_planes(&read, &planes, surface).map_err(VideoError::Malfunction)?;
         }
         drop(view);
-        Ok(true)
+        Ok(Decoded::Landed(LandedBy::Cpu))
     }
 
     /// Writes `picture`, a 4:4:4 one, into `planes` of the surface `buffer` lies over, by the GPU

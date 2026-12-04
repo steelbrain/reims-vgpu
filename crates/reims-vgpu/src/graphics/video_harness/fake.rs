@@ -27,7 +27,7 @@ use reims_vgpu_video::core::device_memory::HostView;
 use reims_vgpu_video::core::device_wait::{DEVICE_WAIT, Lingering, Unfinished, poll_until};
 use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::core::surfaces::SurfaceLayout;
-use reims_vgpu_video::paravirt::Codec;
+use reims_vgpu_video::paravirt::{Codec, Decoded, LandedBy};
 use reims_vgpu_video::video_delay::{self, Delay, Point, Schedule};
 use reims_vgpu_vulkan::core::memory::descriptor::{GuestPhysicalRange, MemoryMapDescriptor};
 use reims_vgpu_vulkan::core::memory::map::MemoryMap;
@@ -179,7 +179,7 @@ impl GuestDecoder<FakePlatform> for FakeArm {
         _parameter_sets: &[u8],
         _au: &[u8],
         output: &GuestOutput<'_, FakePlatform>,
-    ) -> Result<bool, VideoError> {
+    ) -> Result<Decoded, VideoError> {
         if self.stalled {
             return Err(VideoError::Malfunction(
                 "a decoder whose device's write ran past its wait".to_owned(),
@@ -193,7 +193,7 @@ impl GuestDecoder<FakePlatform> for FakeArm {
         if let Some(copied) = &mut self.copied
             && copied.land(n, output, delay)?.is_none()
         {
-            return Ok(true);
+            return Ok(Decoded::Landed(LandedBy::Gpu));
         }
         self.write_in_place(n, output, delay)
     }
@@ -207,7 +207,7 @@ impl FakeArm {
         n: u64,
         output: &GuestOutput<'_, FakePlatform>,
         delay: Delay,
-    ) -> Result<bool, VideoError> {
+    ) -> Result<Decoded, VideoError> {
         let layout = output.layout.clone();
         let view = (output.memory.host_view())
             .map_err(|e| VideoError::Malfunction(format!("no view of the surface: {e}")))?;
@@ -220,7 +220,7 @@ impl FakeArm {
         let deadline = self.runtime.deadline_in(DEVICE_WAIT);
         if poll_until(&*self.runtime, deadline, || (!delay.holds()).then_some(())).is_some() {
             write.land();
-            return Ok(true);
+            return Ok(Decoded::Landed(LandedBy::Hardware));
         }
         self.stalled = true;
         let late = LateWrite {
@@ -497,4 +497,60 @@ fn a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind() {
     assert_eq!((failed, counted), (3, 3), "{}", played.report());
     assert_eq!(classes, 2, "{}", played.report());
     played.assert_kept();
+}
+
+/// The session's end line counts each frame as the guest was told it (`paravirt::decoder`'s
+/// module doc, "Its counts"): a run whose first four pictures land and whose fifth write stalls
+/// past the device's wait, which fails it and the next, ends with a line whose classes are the
+/// guest's own tally of its `Demt`s: the pictures landed by the hardware, which the fake arm's
+/// device writes in place, and the failures with their statuses.
+#[test]
+fn the_session_s_end_line_counts_what_the_guest_was_told() {
+    use reims_vgpu_video::paravirt::status::OsStatus;
+    use reims_vgpu_vulkan::core::logging;
+    use reims_vgpu_vulkan::core::sync::Mutex;
+
+    const SAID: &str = "hardware video: a VideoToolbox decoder session of VP9 ended after ";
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Info,
+        Box::new(move |_, _, message| {
+            if message.starts_with(SAID) {
+                seen.lock().push(message.to_owned());
+            }
+        }),
+    ));
+    let schedule = Schedule::new().with(Point::WriteWait, 4, Duration::from_secs(6));
+    let played = played(Some(6), schedule);
+    played.assert_kept();
+    // The guest's own tally of what each `Demt` told it.
+    let landed = (played.frames.iter())
+        .filter(|frame| frame.emitted == Some(0) && frame.verdict == Verdict::Matches)
+        .count();
+    let failed: Vec<OsStatus> = (played.frames.iter())
+        .filter_map(|frame| frame.emitted.filter(|&status| status != 0))
+        .collect();
+    assert_eq!((landed, failed.len()), (4, 2), "{}", played.report());
+    let statuses = match failed.as_slice() {
+        [a, b] if a == b => format!("{a} x2"),
+        _ => panic!("two failures alike: {failed:?}"),
+    };
+    let tallied = format!(
+        "{SAID}6 frames: landed {landed} ({landed} by the hardware); 0 dropped with no picture \
+         decoded; 2 failed (2 failed by the decoder ({statuses})); 0 answered with no decoder; \
+         0 emits the guest did not answer; "
+    );
+    let real = reims_vgpu_video::core::runtime::StdRuntime;
+    let began = real.now();
+    while lines.lock().is_empty() && real.elapsed_since(began) < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    logging::clear_hook();
+    let lines = lines.lock().clone();
+    assert!(
+        lines.iter().any(|line| line.starts_with(&tallied)),
+        "{tallied}\n{lines:#?}\n{}",
+        played.report()
+    );
 }

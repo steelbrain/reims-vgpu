@@ -74,7 +74,9 @@ use reims_vgpu_video::core::device_memory::{DeviceMemory, HostView, MemoryIdenti
 #[cfg(target_os = "linux")]
 use reims_vgpu_video::core::device_memory::{DmaBufError, SurfaceDmaBuf};
 use reims_vgpu_video::core::surfaces::{SurfaceError, SurfaceLayout};
-use reims_vgpu_video::paravirt::{Encoder, EncoderConfig, OutputAlignment, SourceFrame, Stream};
+use reims_vgpu_video::paravirt::{
+    self, Encoder, EncoderConfig, OutputAlignment, SourceFrame, Stream,
+};
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
@@ -280,14 +282,16 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
 /// at a time.
 pub trait GuestDecoder<P: Platform>: Send {
     /// Decodes `au`, NAL units in Annex-B form, after `parameter_sets` (Annex-B, where they
-    /// changed; else empty), into `output`, and returns once the picture is there: `Ok(true)`, or
-    /// `Ok(false)` for an access unit the stream's random access skips, `output` left as it was.
+    /// changed; else empty), into `output`, and returns once the picture is there:
+    /// [`paravirt::Decoded::Landed`] with what wrote it there, which the session counts, or
+    /// [`paravirt::Decoded::Skipped`] for an access unit the stream's random access skips,
+    /// `output` left as it was.
     fn decode(
         &mut self,
         parameter_sets: &[u8],
         au: &[u8],
         output: &GuestOutput<'_, P>,
-    ) -> Result<bool, reims_vgpu_video::core::backend::BackendError>;
+    ) -> Result<paravirt::Decoded, reims_vgpu_video::core::backend::BackendError>;
 
     /// Whether the device's GPU writes its 4:4:4 pictures into the surface, through a buffer of
     /// the device's over the surface's pages ([`GuestOutput::buffer`]), which its caller then
@@ -319,7 +323,7 @@ pub trait GuestDecoder<P: Platform>: Send {
         au: &[u8],
         output: &GuestOutput<'_, P>,
         region: [u32; 4],
-    ) -> Result<bool, VideoError> {
+    ) -> Result<paravirt::Decoded, VideoError> {
         let _ = (parameter_sets, au, output, region);
         Err(VideoError::Unsupported(
             "the arm lands no part of a picture".to_owned(),

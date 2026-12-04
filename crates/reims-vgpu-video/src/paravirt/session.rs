@@ -106,6 +106,10 @@ pub(crate) struct Shared {
     /// tests' way into the instant a reply may come in.
     #[cfg(test)]
     at_timeout: Mutex<Option<AtTimeout>>,
+    /// The line its thread logged as it ended, where it logged one: the tests' view of its
+    /// counts.
+    #[cfg(test)]
+    end_line: Mutex<Option<String>>,
 }
 
 /// What a test runs as a request's wait ends with no answer ([`Shared`]'s `at_timeout`).
@@ -124,7 +128,21 @@ impl Shared {
             closed: AtomicBool::new(false),
             #[cfg(test)]
             at_timeout: Mutex::new(None),
+            #[cfg(test)]
+            end_line: Mutex::new(None),
         }
+    }
+
+    /// Keeps `line`, the one the session's thread logged as it ended, for the tests.
+    #[cfg(test)]
+    pub(crate) fn said_at_end(&self, line: String) {
+        *self.end_line.lock() = Some(line);
+    }
+
+    /// The line the session's thread logged as it ended, where it has ended and logged one.
+    #[cfg(test)]
+    pub(crate) fn end_line(&self) -> Option<String> {
+        self.end_line.lock().clone()
     }
 
     /// Sends `message` on the last link; false where there is none, the session is closed, or it
@@ -359,6 +377,12 @@ impl Session {
             shared,
             ended,
         })
+    }
+
+    /// What the session's handle and its thread share: the tests' view of it.
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> Arc<Shared> {
+        Arc::clone(&self.shared)
     }
 
     /// Ends the session as the device's reset does ([`Shared::close`]): its thread carries out
