@@ -364,6 +364,55 @@ fn a_snapshot_keeps_and_restores_a_vms_disk_files_and_settings() {
     assert_eq!(crate::record::left_beside(&record), Vec::<PathBuf>::new());
 }
 
+/// A qcow2 disk over a backing file, as a create copies one it is given, keeps its snapshots
+/// inside itself as any qcow2 disk does: their table is in its own header, and the backing file
+/// stays as it was. The list shows them, what one alone holds is known, a restore puts the disk
+/// back, and a delete takes its internal snapshot out.
+#[test]
+fn a_disk_over_a_backing_file_keeps_its_snapshots_inside_itself() {
+    let env = Env::new("snap-backing");
+    let Some(img) = qemu_img_for(&env, "a_disk_over_a_backing_file_keeps") else {
+        return;
+    };
+    let vm = x86_vm(&env, Some(&img));
+    let disk = vm.disk();
+    let base = env.root.join("base.qcow2");
+    std::fs::rename(&disk, &base).unwrap();
+    run(
+        &img,
+        &[
+            "create".as_ref(),
+            "-q".as_ref(),
+            "-f".as_ref(),
+            "qcow2".as_ref(),
+            "-F".as_ref(),
+            "qcow2".as_ref(),
+            "-b".as_ref(),
+            base.as_os_str(),
+            disk.as_os_str(),
+        ],
+    );
+    let cancel = AtomicBool::new(false);
+    let first = take(&vm, Some("first"), &mut |_| {}, &cancel).unwrap();
+    assert_eq!(tags(&disk), [tag(&first.id)]);
+    write_qcow2(&img, &disk, b'b');
+    let second = take(&vm, Some("second"), &mut |_| {}, &cancel).unwrap();
+    assert_eq!(names(&vm), ["first", "second"]);
+    restore(&vm, "first", &mut |_| {}, &cancel).unwrap();
+    assert_eq!(read_qcow2(&img, &disk), filled(b'a'));
+    // Back before them, "second" alone holds the 2 MiB of b's the disk wrote over its backing
+    // file's a's.
+    let h = held(&vm, &find(&vm, "second").unwrap());
+    assert!(!h.unknown && !h.copied, "{h:?}");
+    assert!((2 * MIB..3 * MIB).contains(&h.bytes), "{h:?}");
+    restore(&vm, "second", &mut |_| {}, &cancel).unwrap();
+    assert_eq!(read_qcow2(&img, &disk), filled(b'b'));
+    assert_eq!(read_qcow2(&img, &base), filled(b'a'));
+    delete(&vm, "first", &mut |_| {}).unwrap();
+    assert_eq!(tags(&disk), [tag(&second.id)]);
+    assert_eq!(leftovers(&vm), Vec::<String>::new());
+}
+
 /// A take whose second disk's internal snapshot fails leaves no snapshot: the first disk's is
 /// deleted, and nothing is left in `snapshots`. A restore whose second disk fails to go back puts
 /// the first back where it was, and the VM's files and settings, with no internal snapshot of

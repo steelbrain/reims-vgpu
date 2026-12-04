@@ -10,8 +10,10 @@
 //! and data clusters it reaches with a refcount of 1. A compressed cluster, which qemu-img
 //! writes only when asked to, is counted as held by none.
 //!
-//! The images read are those qemu-img makes: no backing file, no external data file, no
-//! extended L2 entries, and refcounts of 8 to 64 bits; another is refused.
+//! The images read are those qemu-img makes: no external data file, no extended L2 entries, and
+//! refcounts of 8 to 64 bits; another is refused. An image over a backing file reads as any
+//! other: its snapshots' table, their L1 tables and every cluster they count are in its own file,
+//! and a cluster it never wrote, read from the backing file, is in no L2 entry, so held by none.
 
 use crate::os::FileExt;
 use anyhow::{Context, Result, ensure};
@@ -69,7 +71,6 @@ impl Image {
         file.read_exact_at(&mut h[..72], 0)?;
         ensure!(h[..4] == *b"QFI\xfb", "not a qcow2 image");
         let version = be32(&h, 4);
-        ensure!(be64(&h, 8) == 0, "a qcow2 image with a backing file");
         let cluster_bits = be32(&h, 20);
         ensure!(
             (9..=21).contains(&cluster_bits),
