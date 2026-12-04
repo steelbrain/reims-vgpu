@@ -1203,7 +1203,8 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
     let a_draw = |s: Spent, reps: u64| {
-        s.figures().map(|v| v as f64 / (reps * (shape.cbs * shape.draws) as u64) as f64)
+        s.figures()
+            .map(|v| v as f64 / (reps * (shape.cbs * shape.draws) as u64) as f64)
     };
     let paths = ["decoder", "platform"];
     // Whether path `p` runs; the decoder's alone is fed messages, made before its span.
