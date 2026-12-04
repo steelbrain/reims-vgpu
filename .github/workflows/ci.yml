@@ -217,7 +217,6 @@ jobs:
     name: Linux, device tests on lavapipe
     runs-on: ubuntu-26.04
     timeout-minutes: 150
-    continue-on-error: true
     env:
       # What the job adds to metal2vulkan's image (the step after its build).
       LAVAPIPE_EXTRAS: gcc git
