@@ -821,7 +821,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // arm64 guest's processes use the blocks write-back, as an x86-64 guest's do: arm64
             // boots under TCG and HVF ran on them with no fault (docs/graphics-kext/design.md,
             // "The Shared pool"), and on Windows `vmapple` TCG maps each pool block through
-            // `memory_region_init_ram_ptr` and `memory_region_add_subregion` as Linux TCG does.
+            // `memory_region_init_ram_device_ptr` and `memory_region_add_subregion` as Linux TCG
+            // does (`reims_graphics_pool_add` in `hw/display/reims-graphics-pci.c`).
             let pool_ledger = shared_pool.as_ref().map(Pool::ledger);
             // The one line of a device with no pool, whatever kept it from one.
             if let Some(why) = no_pool(config.pool.is_some(), shared_pool.is_some()) {
