@@ -18,7 +18,11 @@
 //! the thread's CPU time, instructions and cycles a draw, from the first command buffer's begin
 //! to the last one's commit: the decoder's include the message's take, its walk and its commit
 //! with the decoder's handlers; the gap between the paths is the decoder's share. Instructions are the figure a busy host leaves alone (measured on the M3 Max at a
-//! load of 50: within 0.2% run to run, where CPU time moved 15%).
+//! load of 50: within 0.2% run to run, where CPU time moved 15%). Beside them, the allocations
+//! and frees the thread made a draw over the same span, counted by the unit tests' allocator
+//! (`crate::counted`; a reallocation is one of each): the system's here, where the library ships
+//! jemalloc, so the calls are the library's and their cost the system allocator's. The bytes a
+//! path is fed (the decoder's messages, the platform's commands) are made before its span.
 //!
 //! The environment picks what runs: `DRAW_COST_SHAPE` the shape (`10k`, the default; `many`, 64
 //! command buffers of 16 draws, whose figures show a command buffer's own cost; `ws`, 8 of 500
@@ -327,6 +331,45 @@ impl std::ops::AddAssign for Counts {
 
 /// The names of [`Counts`]' figures.
 pub(in crate::graphics) const FIGURES: [&str; 3] = ["CPU ns", "instructions", "cycles"];
+
+/// What a path's repetition spent on its thread: its [`Counts`], and the allocations and frees it
+/// made ([`crate::counted`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct Spent {
+    counts: Counts,
+    calls: [u64; 2],
+}
+
+impl Spent {
+    /// [`Counts`]' figures and the allocator's calls of `f`'s run on this thread, `f` answering
+    /// the counts it spent.
+    fn of(f: impl FnOnce() -> Counts) -> Spent {
+        let (counts, (allocations, frees)) = crate::counted::allocator_calls_in(f);
+        Spent {
+            counts,
+            calls: [allocations, frees],
+        }
+    }
+
+    /// Its figures, in [`SPENT_FIGURES`]' order.
+    fn figures(self) -> [u64; 5] {
+        let [ns, instructions, cycles] = self.counts.0;
+        let [allocations, frees] = self.calls;
+        [ns, instructions, cycles, allocations, frees]
+    }
+}
+
+impl std::ops::AddAssign for Spent {
+    fn add_assign(&mut self, more: Spent) {
+        self.counts += more.counts;
+        for (s, m) in self.calls.iter_mut().zip(more.calls) {
+            *s += m;
+        }
+    }
+}
+
+/// The names of [`Spent`]'s figures.
+const SPENT_FIGURES: [&str; 5] = ["CPU ns", "instructions", "cycles", "allocations", "frees"];
 
 /// This thread's instructions and cycles: on macOS from the kernel's own per-thread counters
 /// (`thread_selfcounts`, which a process reads of its threads unprivileged).
@@ -1018,14 +1061,16 @@ impl<P: ApiPlatform> Bench<P> {
         sent
     }
 
-    /// One repetition through the decoder: the thread's CPU nanoseconds from the first message's
-    /// take to the last one's commit.
-    fn through_decoder(&mut self, messages: &[Vec<u8>]) -> Counts {
-        let start = counts();
-        for m in messages {
-            assert_eq!(self.decoder.decode(&self.device, m).unwrap(), Ok(()));
-        }
-        let spent = counts() - start;
+    /// One repetition through the decoder: what the thread spent from the first message's take
+    /// to the last one's commit.
+    fn through_decoder(&mut self, messages: &[Vec<u8>]) -> Spent {
+        let spent = Spent::of(|| {
+            let start = counts();
+            for m in messages {
+                assert_eq!(self.decoder.decode(&self.device, m).unwrap(), Ok(()));
+            }
+            counts() - start
+        });
         for _ in messages {
             self.completed
                 .recv_timeout(Duration::from_secs(30))
@@ -1034,8 +1079,9 @@ impl<P: ApiPlatform> Bench<P> {
         spent
     }
 
-    /// One repetition through the platform's core traits, on the decoder's objects.
-    fn through_platform(&self) -> Counts {
+    /// One repetition through the platform's core traits, on the decoder's objects: what the
+    /// thread spent from the first command buffer's make to the last one's commit.
+    fn through_platform(&self) -> Spent {
         let o = OnFault::Die;
         let (queue, target) = self.queue_and_target();
         let samplers = [Some(self.sampler())];
@@ -1048,38 +1094,40 @@ impl<P: ApiPlatform> Bench<P> {
             .collect();
         let mut kept = Vec::with_capacity(sent.iter().flatten().map(Vec::len).sum());
         let (tx, rx) = mpsc::channel();
-        let start = counts();
-        for cb_sent in &mut sent {
-            let cb = queue.command_buffer(o).unwrap().unwrap();
-            for (p, pass_sent) in cb_sent.iter_mut().enumerate() {
-                let pass = self.platform.render_pass_descriptor();
-                let attachment = ColorAttachmentSet {
-                    texture: Some(Some(target)),
-                    load_action: Some(Shape::load(p)),
-                    store_action: Some(STORE),
-                    ..ColorAttachmentSet::default()
-                };
-                pass.set_color_attachment(o, 0, &attachment).unwrap();
-                let e = cb.render_encoder(o, &pass).unwrap().unwrap();
-                e.encoding(|| {
-                    for s in pass_sent.drain(..) {
-                        match s {
-                            Sent::Cmd(cmd) => e.encode(o, cmd).unwrap().go_on(),
-                            Sent::Draws(draws) => {
-                                e.encode_draws(o, &draws).unwrap().go_on();
-                                kept.push(draws);
+        let spent = Spent::of(|| {
+            let start = counts();
+            for cb_sent in &mut sent {
+                let cb = queue.command_buffer(o).unwrap().unwrap();
+                for (p, pass_sent) in cb_sent.iter_mut().enumerate() {
+                    let pass = self.platform.render_pass_descriptor();
+                    let attachment = ColorAttachmentSet {
+                        texture: Some(Some(target)),
+                        load_action: Some(Shape::load(p)),
+                        store_action: Some(STORE),
+                        ..ColorAttachmentSet::default()
+                    };
+                    pass.set_color_attachment(o, 0, &attachment).unwrap();
+                    let e = cb.render_encoder(o, &pass).unwrap().unwrap();
+                    e.encoding(|| {
+                        for s in pass_sent.drain(..) {
+                            match s {
+                                Sent::Cmd(cmd) => e.encode(o, cmd).unwrap().go_on(),
+                                Sent::Draws(draws) => {
+                                    e.encode_draws(o, &draws).unwrap().go_on();
+                                    kept.push(draws);
+                                }
                             }
                         }
-                    }
-                });
-                e.encode(o, RenderCmd::EndEncoding).unwrap().go_on();
+                    });
+                    e.encode(o, RenderCmd::EndEncoding).unwrap().go_on();
+                }
+                let tx = tx.clone();
+                cb.add_completed_handler(o, Box::new(move |_| tx.send(()).unwrap()))
+                    .unwrap();
+                cb.commit(o).unwrap();
             }
-            let tx = tx.clone();
-            cb.add_completed_handler(o, Box::new(move |_| tx.send(()).unwrap()))
-                .unwrap();
-            cb.commit(o).unwrap();
-        }
-        let spent = counts() - start;
+            counts() - start
+        });
         for _ in 0..self.shape.cbs {
             rx.recv_timeout(Duration::from_secs(30))
                 .expect("a command buffer never completed");
@@ -1154,42 +1202,43 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
-    let a_draw = |c: Counts, reps: u64| {
-        c.0.map(|v| v as f64 / (reps * (shape.cbs * shape.draws) as u64) as f64)
+    let a_draw = |s: Spent, reps: u64| {
+        s.figures().map(|v| v as f64 / (reps * (shape.cbs * shape.draws) as u64) as f64)
     };
+    let paths = ["decoder", "platform"];
+    // Whether path `p` runs; the decoder's alone is fed messages, made before its span.
+    let runs_path = |p: usize| only.is_none_or(|o| o == paths[p]);
     if let Some(seconds) = seconds {
         let until = Instant::now() + Duration::from_secs(seconds);
         let mut reps = 0u64;
-        let mut spent = Counts::default();
+        let mut spent = Spent::default();
         while Instant::now() < until {
-            let m = messages();
             spent += match only {
                 Some("platform") => bench.through_platform(),
-                _ => bench.through_decoder(&m),
+                _ => bench.through_decoder(&messages()),
             };
             reps += 1;
         }
-        let [ns, instructions, cycles] = a_draw(spent, reps);
+        let [ns, instructions, cycles, allocations, frees] = a_draw(spent, reps);
         println!(
             "{name}: {} for {seconds} s: {reps} repetitions, a draw {ns:.1} ns, {instructions:.0} \
-             instructions, {cycles:.0} cycles, the upload chunks {:?}",
+             instructions, {cycles:.0} cycles, {allocations:.2} allocations, {frees:.2} frees, the \
+             upload chunks {:?}",
             only.unwrap_or("decoder"),
             bench.chunks,
         );
         return;
     }
-    let paths = ["decoder", "platform"];
     // Each path's figures a draw, by run.
-    let mut seen: [Vec<[f64; 3]>; 2] = [Vec::new(), Vec::new()];
+    let mut seen: [Vec<[f64; 5]>; 2] = [Vec::new(), Vec::new()];
     for _ in 0..runs {
-        let mut totals = [Counts::default(); 2];
+        let mut totals = [Spent::default(); 2];
         for rep in 0..WARM + REPS {
-            let m = messages();
-            let mut spent = [Counts::default(); 2];
-            if only.is_none_or(|o| o == "decoder") {
-                spent[0] = bench.through_decoder(&m);
+            let mut spent = [Spent::default(); 2];
+            if runs_path(0) {
+                spent[0] = bench.through_decoder(&messages());
             }
-            if only.is_none_or(|o| o == "platform") {
+            if runs_path(1) {
                 spent[1] = bench.through_platform();
             }
             if rep >= WARM {
@@ -1209,21 +1258,24 @@ fn measure<P: ApiPlatform>(name: &str, mut bench: Bench<P>) {
          buffer's: {} times as much), the upload chunks {:?}",
         shape.cbs, shape.draws, shape.stream, shape.passes, shape.draws, bench.chunks,
     );
-    for (f, figure) in FIGURES.iter().enumerate() {
-        let mut medians = [0.0f64; 2];
+    for (f, figure) in SPENT_FIGURES.iter().enumerate() {
+        // The counters are 0 where the host gives none; the allocator's calls are counted
+        // everywhere, and may be none.
+        let calls = f >= FIGURES.len();
+        let mut medians = [None; 2];
         for (p, path) in paths.iter().enumerate() {
             let mut values: Vec<f64> = seen[p].iter().map(|v| v[f]).collect();
-            if values.iter().all(|&v| v == 0.0) {
+            if !runs_path(p) || (!calls && values.iter().all(|&v| v == 0.0)) {
                 continue;
             }
             let [median, lowest, highest] = spread(&mut values);
-            medians[p] = median;
+            medians[p] = Some(median);
             println!("  {figure:>12} {path:>9}: {median:9.1} [{lowest:.1}, {highest:.1}]");
         }
-        if medians[0] > 0.0 && medians[1] > 0.0 {
+        if let [Some(decoder), Some(platform)] = medians {
             println!(
                 "  {figure:>12} decoder above platform: {:.1}",
-                medians[0] - medians[1]
+                decoder - platform
             );
         }
     }
