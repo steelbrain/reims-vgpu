@@ -403,6 +403,12 @@ pub struct Gpu {
     /// ([`crate::gpu`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub select: Option<String>,
+    /// The GPU's PCI address, `0000:02:00.0`, where another GPU of its vendor and device IDs is
+    /// on the host, which those IDs cannot tell from it: the GPU is then named by its address,
+    /// `DRI_PRIME=pci-0000_02_00_0`, which Mesa's device-select layer and the library read
+    /// ([`crate::gpu`], "Two GPUs of the same IDs").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pci: Option<String>,
     /// The GPU's name, for display.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -423,6 +429,31 @@ impl Gpu {
             .and_then(|(v, d)| Some((hex(v)?, hex(d)?)))
             .map(Some)
             .with_context(|| format!("the GPU's select is vendor:device in hex, not {s:?}"))
+    }
+
+    /// `DRI_PRIME`'s value that names the GPU at [`Gpu::pci`], `pci-0000_02_00_0`, where it has
+    /// an address: its domain, bus, device and function in hex, as `0000:02:00.0` gives them.
+    pub fn dri_prime(&self) -> Result<Option<String>> {
+        let Some(a) = self.pci.as_deref() else {
+            return Ok(None);
+        };
+        let hex = |x: &str, len: usize| {
+            let ok = x.len() == len && x.bytes().all(|b| b.is_ascii_hexdigit());
+            ok.then(|| x.to_ascii_lowercase())
+        };
+        let parts = (|| {
+            let (domain, rest) = a.split_once(':')?;
+            let (bus, rest) = rest.split_once(':')?;
+            let (device, function) = rest.split_once('.')?;
+            let p = [(domain, 4), (bus, 2), (device, 2), (function, 1)];
+            p.into_iter()
+                .map(|(x, len)| hex(x, len))
+                .collect::<Option<Vec<_>>>()
+        })();
+        let Some(parts) = parts else {
+            bail!("the GPU's pci is its PCI address, 0000:02:00.0, not {a:?}");
+        };
+        Ok(Some(format!("pci-{}", parts.join("_"))))
     }
 }
 
@@ -711,6 +742,7 @@ impl VmConfig {
         }
         self.display.check()?;
         self.gpu.selected()?;
+        self.gpu.dri_prime()?;
         for k in self.extra_env.keys() {
             check_env_name(k)?;
         }
@@ -1360,6 +1392,7 @@ pub(crate) mod tests {
                 driver_file: Some("/usr/share/vulkan/icd.d/nvidia_icd.json".into()),
                 device_id: Some(0x2204),
                 select: Some("10de:2204".into()),
+                pci: None,
                 name: None,
             },
             audio: Audio::default(),
@@ -2008,6 +2041,32 @@ pub(crate) mod tests {
         c.q35 = None;
         let e = format!("{:#}", c.check().unwrap_err());
         assert!(e.contains("no [q35] settings"), "{e}");
+    }
+
+    /// A GPU's PCI address is `domain:bus:device.function` in hex, which names it to
+    /// `DRI_PRIME` as `pci-domain_bus_device_function`; the check refuses anything else.
+    #[test]
+    fn a_gpu_s_pci_address_names_it_to_dri_prime() {
+        let mut c = x86_64_config();
+        assert_eq!(c.gpu.dri_prime().unwrap(), None);
+        c.gpu.pci = Some("0000:02:00.0".into());
+        let prime = c.gpu.dri_prime().unwrap();
+        assert_eq!(prime.as_deref(), Some("pci-0000_02_00_0"));
+        c.gpu.pci = Some("0000:C7:1F.7".into());
+        let prime = c.gpu.dri_prime().unwrap();
+        assert_eq!(prime.as_deref(), Some("pci-0000_c7_1f_7"));
+        assert!(c.check().is_ok());
+        for bad in [
+            "",
+            "02:00.0",
+            "0000:02:00",
+            "0000:2:00.0",
+            "0000:02:00.10",
+            "0000_02_00_0",
+        ] {
+            c.gpu.pci = Some(bad.into());
+            assert!(c.check().is_err(), "{bad:?}");
+        }
     }
 
     /// A GPU's select names its vendor and device IDs in hex, as `MESA_VK_DEVICE_SELECT` takes

@@ -3180,10 +3180,15 @@ fn disks_available(host: Host, vm: &Vm) -> Result<(), String> {
 }
 
 fn gpu_id(g: &crate::vm::Gpu) -> String {
-    match (&g.driver_file, g.device_id) {
-        (None, _) => "auto".into(),
+    let id = match (&g.driver_file, g.device_id) {
+        (None, _) => return "auto".into(),
         (Some(f), Some(id)) => format!("{}#{id}", f.display()),
         (Some(f), None) => f.display().to_string(),
+    };
+    // Two GPUs of one manifest and the same IDs differ by their addresses alone.
+    match &g.pci {
+        Some(pci) => format!("{id}@{pci}"),
+        None => id,
     }
 }
 
@@ -3202,6 +3207,10 @@ fn gpu_from_choice(id: &str, list: &[GpuInfo]) -> crate::vm::Gpu {
     if let Some(g) = list.iter().find(|g| gpu_id(&g.to_config()) == id) {
         return g.to_config();
     }
+    let (id, pci) = match id.rsplit_once('@') {
+        Some((i, p)) => (i, Some(p.to_string())),
+        None => (id, None),
+    };
     let (file, dev) = match id.split_once('#') {
         Some((f, d)) => (f, d.parse().ok()),
         None => (id, None),
@@ -3210,6 +3219,7 @@ fn gpu_from_choice(id: &str, list: &[GpuInfo]) -> crate::vm::Gpu {
         driver_file: Some(file.into()),
         device_id: dev,
         select: None,
+        pci,
         name: None,
     }
 }

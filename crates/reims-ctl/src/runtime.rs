@@ -2475,6 +2475,8 @@ mod tests {
             driver_version: 0,
             driver_name: String::new(),
             driver_info: String::new(),
+            pci: None,
+            twin: false,
         }
     }
 

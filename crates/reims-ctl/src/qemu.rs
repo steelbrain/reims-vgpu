@@ -249,13 +249,19 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
         env.push(("REIMS_VGPU_WINDOW_BORDERLESS".into(), "1".into()));
     }
     if library && c.profile.gpu_choice(ctx.host) {
+        let dri_prime = c.gpu.dri_prime()?;
         if let Some((vendor, device)) = c.gpu.selected()? {
             // The GPU first, every other GPU and driver kept: Mesa's device-select layer reads
-            // MESA_VK_DEVICE_SELECT, the loader VK_LOADER_DEVICE_SELECT (crate::gpu).
-            env.push((
-                "MESA_VK_DEVICE_SELECT".into(),
-                format!("{vendor:04x}:{device:04x}"),
-            ));
+            // MESA_VK_DEVICE_SELECT, the loader VK_LOADER_DEVICE_SELECT (crate::gpu). A GPU
+            // whose IDs another GPU of the host has is named by its address instead, below:
+            // the library reads MESA_VK_DEVICE_SELECT before DRI_PRIME, and its IDs would name
+            // the first of the two.
+            if dri_prime.is_none() {
+                env.push((
+                    "MESA_VK_DEVICE_SELECT".into(),
+                    format!("{vendor:04x}:{device:04x}"),
+                ));
+            }
             env.push((
                 "VK_LOADER_DEVICE_SELECT".into(),
                 format!("{vendor:#06x}:{device:#06x}"),
@@ -268,6 +274,9 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
             if let Some(id) = c.gpu.device_id {
                 env.push(("VK_LOADER_DEVICE_ID_FILTER".into(), format!("{id:#06x}")));
             }
+        }
+        if let Some(pci) = dri_prime {
+            env.push(("DRI_PRIME".into(), pci));
         }
     }
     for (k, v) in &c.extra_env {
@@ -2186,6 +2195,7 @@ pub(crate) mod tests {
             driver_file: Some("/icd/nvidia.json".into()),
             device_id: Some(0x2204),
             select: Some("10de:2204".into()),
+            pci: None,
             name: Some("NVIDIA GeForce RTX 3090".into()),
         };
         vm.config
@@ -2210,6 +2220,38 @@ pub(crate) mod tests {
         assert!(!inv.unset.contains(&"REIMS_VGPU_LOG".to_string()));
     }
 
+    /// A GPU whose IDs another GPU of the host has is named by its PCI address, `DRI_PRIME`'s
+    /// `pci-` form, with its IDs to the loader and no `MESA_VK_DEVICE_SELECT`, which the library
+    /// reads first and whose IDs would name the first of the two (crate::gpu).
+    #[test]
+    fn a_gpu_another_of_its_ids_shares_the_host_with_is_named_by_its_address() {
+        let mut vm = q35_vm();
+        vm.config.gpu = Gpu {
+            driver_file: Some("/icd/radeon_icd.x86_64.json".into()),
+            device_id: Some(0x6798),
+            select: Some("1002:6798".into()),
+            pci: Some("0000:06:00.0".into()),
+            name: Some("AMD Radeon R9 200 / HD 7900 Series (RADV TAHITI)".into()),
+        };
+        let env: BTreeMap<_, _> = invocation(&vm, &ctx(linux()))
+            .unwrap()
+            .env
+            .into_iter()
+            .collect();
+        assert_eq!(env["DRI_PRIME"], "pci-0000_06_00_0");
+        assert_eq!(env["VK_LOADER_DEVICE_SELECT"], "0x1002:0x6798");
+        assert!(!env.contains_key("MESA_VK_DEVICE_SELECT"), "{env:?}");
+        assert!(!env.contains_key("VK_DRIVER_FILES"), "{env:?}");
+        vm.config.gpu.pci = None;
+        let env: BTreeMap<_, _> = invocation(&vm, &ctx(linux()))
+            .unwrap()
+            .env
+            .into_iter()
+            .collect();
+        assert_eq!(env["MESA_VK_DEVICE_SELECT"], "1002:6798");
+        assert!(!env.contains_key("DRI_PRIME"), "{env:?}");
+    }
+
     /// A GPU its settings name by its driver's manifest alone (a CPU implementation, a GPU
     /// another manifest reaches too, or a manifest given by its path; crate::gpu) limits the
     /// loader to that driver, keeping the GPU's device ID where the driver drives several. A
@@ -2221,6 +2263,7 @@ pub(crate) mod tests {
             driver_file: Some("/icd/radeon.json".into()),
             device_id: Some(0x744c),
             select: None,
+            pci: None,
             name: Some("AMD Radeon RX 7900 XTX (RADV NAVI31)".into()),
         };
         let env: BTreeMap<_, _> = invocation(&vm, &ctx(linux()))

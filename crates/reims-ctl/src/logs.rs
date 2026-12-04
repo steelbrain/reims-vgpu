@@ -1027,6 +1027,8 @@ mod tests {
             driver_version: version,
             driver_name: String::new(),
             driver_info: String::new(),
+            pci: None,
+            twin: false,
         };
         let uhd = GpuInfo {
             driver_id: 5,

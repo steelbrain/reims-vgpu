@@ -1220,6 +1220,8 @@ mod tests {
             driver_version: 0,
             driver_name: String::new(),
             driver_info: String::new(),
+            pci: None,
+            twin: false,
         }
     }
 
@@ -1276,6 +1278,7 @@ mod tests {
             driver_file: Some(NVIDIA.into()),
             device_id: None,
             select: Some("10de:2204".into()),
+            pci: None,
             name: Some("NVIDIA GeForce RTX 3090".into()),
         };
         assert_eq!(plan, Plan::Gpu(want.clone()));
@@ -1303,6 +1306,7 @@ mod tests {
                 driver_file: Some(RADEON.into()),
                 device_id: Some(0x744c),
                 select: Some("1002:744c".into()),
+                pci: None,
                 name: Some("AMD Radeon RX 7900 XTX (RADV NAVI31)".into()),
             })
         );
@@ -1417,6 +1421,7 @@ mod tests {
             driver_file: Some(NV.into()),
             device_id: None,
             select: Some("10de:1f95".into()),
+            pci: None,
             name: Some(GTX.into()),
         };
         assert_eq!(plan, Plan::Gpu(want.clone()));
@@ -1453,6 +1458,7 @@ mod tests {
                 driver_file: Some(INTEL.into()),
                 device_id: Some(0x1f95),
                 select: Some("10de:1f95".into()),
+                pci: None,
                 name: Some(GTX.into()),
             })
         );

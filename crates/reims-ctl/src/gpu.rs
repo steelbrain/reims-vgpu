@@ -31,6 +31,18 @@
 //! - a manifest given by its path (`--gpu FILE.json`), which may be a driver outside the
 //!   loader's search paths, or a second driver for a GPU the loader reaches by its own.
 //!
+//! **Two GPUs of the same IDs.** Two cards of one model have the same vendor and device IDs and
+//! one driver's manifest, so those name neither. The probe reads each GPU's PCI address where its
+//! driver lists `VK_EXT_pci_bus_info` ([`GpuInfo::pci`]), the list keeps each address apart
+//! ([`from_probes`]), and such a GPU ([`GpuInfo::twin`]) is picked by its address: `DRI_PRIME=
+//! pci-0000_02_00_0`, which Mesa's device-select layer reads (Mesa's documentation of
+//! `DRI_PRIME`), and so does the library itself, on every OS (reims-vgpu-vulkan's
+//! `device_choice`), with `VK_LOADER_DEVICE_SELECT` for its IDs and no `MESA_VK_DEVICE_SELECT`,
+//! which the library reads before `DRI_PRIME` and whose IDs name the first of the two in the
+//! loader's order ([`crate::vm::Gpu::pci`]).
+//! **Seen** in a user's report: a host with two cards of one model listed one GPU, and its VM
+//! could be given the second only through a variable of the user's own.
+//!
 //! **A probe past its manifest.** A manifest names one driver, so a probe that finds GPUs of
 //! several drivers (by `VkPhysicalDeviceDriverProperties::driverID`, else by vendor) shows a
 //! loader that did not keep to it, nor would keep a VM's process to it: its GPUs are named by
@@ -93,6 +105,14 @@ pub struct GpuInfo {
     pub driver_name: String,
     #[serde(default)]
     pub driver_info: String,
+    /// Its PCI address, `0000:02:00.0`, where the driver lists `VK_EXT_pci_bus_info`: none where
+    /// it does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pci: Option<String>,
+    /// Whether another GPU of the list has its vendor and device IDs at another PCI address, so
+    /// that only its address names it (the module doc, "Two GPUs of the same IDs").
+    #[serde(default)]
+    pub twin: bool,
 }
 
 impl GpuInfo {
@@ -105,18 +125,23 @@ impl GpuInfo {
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_default();
-        format!("{} ({}, {file})", self.name, self.kind)
+        match (self.twin, &self.pci) {
+            (true, Some(pci)) => format!("{} ({}, {file}, at {pci})", self.name, self.kind),
+            _ => format!("{} ({}, {file})", self.name, self.kind),
+        }
     }
 
     /// The VM's settings for this GPU: named by its IDs, unless it is a CPU implementation or
     /// another manifest reaches a GPU of the same IDs, which its driver's manifest names alone;
-    /// by its IDs wherever its probe went past its manifest (the module doc).
+    /// by its IDs wherever its probe went past its manifest (the module doc); and by its PCI
+    /// address too where another GPU of the list has its IDs.
     pub fn to_config(&self) -> crate::vm::Gpu {
         let by_ids = self.past_manifest || (self.kind != "cpu" && !self.shares_ids);
         crate::vm::Gpu {
             driver_file: Some(self.driver_file.clone()),
             device_id: self.shares_driver.then_some(self.device_id),
             select: by_ids.then(|| format!("{:04x}:{:04x}", self.vendor_id, self.device_id)),
+            pci: self.pci.clone().filter(|_| self.twin),
             name: Some(self.name.clone()),
         }
     }
@@ -226,13 +251,15 @@ pub fn from_probes(probes: Vec<Vec<GpuInfo>>) -> Vec<GpuInfo> {
     }
     // Those found through their own manifest first. One GPU can be reached through two manifests
     // (a 32-bit and a 64-bit one, say): keep the first. One found past its manifest is kept only
-    // where none kept has its IDs, which alone name it.
+    // where none kept has its IDs, which alone name it. A GPU at another PCI address than one
+    // kept is another GPU, whatever its IDs, name and manifest: two cards of one model.
     found.sort_by_key(|g| g.past_manifest);
     let mut gpus: Vec<GpuInfo> = Vec::new();
     for g in found {
         let ids = (g.vendor_id, g.device_id);
         let seen = gpus.iter().any(|k| {
             (k.vendor_id, k.device_id) == ids
+                && !apart(k, &g)
                 && (g.past_manifest
                     || (k.name == g.name && k.driver_file.file_name() == g.driver_file.file_name()))
         });
@@ -252,25 +279,34 @@ pub fn from_probes(probes: Vec<Vec<GpuInfo>>) -> Vec<GpuInfo> {
     gpus
 }
 
-/// Marks each of `gpus` that shares its driver with another ([`GpuInfo::shares_driver`]), and each
-/// whose IDs another manifest reaches too ([`GpuInfo::shares_ids`]).
+/// Whether `a` and `b` are at two PCI addresses, so two GPUs, where both drivers give one.
+fn apart(a: &GpuInfo, b: &GpuInfo) -> bool {
+    matches!((&a.pci, &b.pci), (Some(x), Some(y)) if x != y)
+}
+
+/// Marks each of `gpus` that shares its driver with another ([`GpuInfo::shares_driver`]), each
+/// whose IDs another manifest reaches too ([`GpuInfo::shares_ids`]), and each whose IDs another
+/// GPU at another PCI address has ([`GpuInfo::twin`]).
 fn mark_shared(gpus: &mut [GpuInfo]) {
-    let shared: Vec<(bool, bool)> = gpus
+    let shared: Vec<(bool, bool, bool)> = gpus
         .iter()
         .map(|g| {
             let others = || gpus.iter().filter(|o| !std::ptr::eq(*o, g));
+            let ids = (g.vendor_id, g.device_id);
+            let same_ids = |o: &GpuInfo| (o.vendor_id, o.device_id) == ids;
             (
                 others().any(|o| o.driver_file == g.driver_file),
                 others().any(|o| {
-                    o.driver_file != g.driver_file
-                        && (o.vendor_id, o.device_id) == (g.vendor_id, g.device_id)
+                    o.driver_file != g.driver_file && same_ids(o) && !apart(o, g)
                 }),
+                others().any(|o| same_ids(o) && apart(o, g)),
             )
         })
         .collect();
-    for (g, (driver, ids)) in gpus.iter_mut().zip(shared) {
+    for (g, (driver, ids, twin)) in gpus.iter_mut().zip(shared) {
         g.shares_driver = driver;
         g.shares_ids = ids;
+        g.twin = twin;
     }
 }
 
@@ -421,6 +457,8 @@ pub fn probe_main() -> i32 {
                     driver_version: p.driver_version,
                     driver_name,
                     driver_info,
+                    pci: pci_address(&instance, pd),
+                    twin: false,
                 };
                 println!("{}", serde_json::to_string(&info).unwrap());
             }
@@ -428,6 +466,31 @@ pub fn probe_main() -> i32 {
         instance.destroy_instance(None);
     }
     0
+}
+
+/// `pd`'s PCI address, `0000:02:00.0`, where its driver lists `VK_EXT_pci_bus_info`.
+#[cfg(any(target_os = "linux", windows))]
+fn pci_address(instance: &ash::Instance, pd: ash::vk::PhysicalDevice) -> Option<String> {
+    use ash::vk;
+    // SAFETY: `pd` is the instance's; the structures live across each call.
+    unsafe {
+        let name = ash::ext::pci_bus_info::NAME;
+        let lists = instance
+            .enumerate_device_extension_properties(pd)
+            .ok()?
+            .iter()
+            .any(|e| e.extension_name_as_c_str() == Ok(name));
+        if !lists {
+            return None;
+        }
+        let mut bus = vk::PhysicalDevicePCIBusInfoPropertiesEXT::default();
+        let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut bus);
+        instance.get_physical_device_properties2(pd, &mut p2);
+        Some(format!(
+            "{:04x}:{:02x}:{:02x}.{:x}",
+            bus.pci_domain, bus.pci_bus, bus.pci_device, bus.pci_function
+        ))
+    }
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -453,6 +516,8 @@ mod tests {
             driver_version: 0,
             driver_name: String::new(),
             driver_info: String::new(),
+            pci: None,
+            twin: false,
         }
     }
 
@@ -471,6 +536,7 @@ mod tests {
             driver_file: Some(old.into()),
             device_id: None,
             select: None,
+            pci: None,
             name: Some(uhd.into()),
         };
         let nv = gpu(
@@ -563,6 +629,7 @@ mod tests {
                 driver_file: Some("/icd/nvidia.json".into()),
                 device_id: None,
                 select: Some("10de:2204".into()),
+                pci: None,
                 name: Some("NVIDIA GeForce RTX 3090".into()),
             }
         );
@@ -580,6 +647,51 @@ mod tests {
         let small = gpu("virtio", (0x1af4, 0x50), "virtual", "/icd/virtio.json");
         assert_eq!(small.to_config().select.as_deref(), Some("1af4:0050"));
         assert_eq!(small.to_config().selected().unwrap(), Some((0x1af4, 0x50)));
+    }
+
+    /// Two cards of one model, the same IDs, name and manifest at two PCI addresses, are two
+    /// GPUs of the list, each picked by its address and labelled with it; one GPU reached
+    /// through two manifests at one address is listed once; and where the driver gives no
+    /// address, the two are one entry, as before addresses were read. Seen on a host with two
+    /// FirePro D700s (1002:6798), which the list gave as one.
+    #[test]
+    fn two_cards_of_one_model_are_listed_and_picked_by_their_addresses() {
+        let d700 = |file: &str, pci: Option<&str>| GpuInfo {
+            pci: pci.map(String::from),
+            ..gpu(
+                "AMD Radeon R9 200 / HD 7900 Series (RADV TAHITI)",
+                (0x1002, 0x6798),
+                "discrete",
+                file,
+            )
+        };
+        let radv = "/icd/radeon_icd.x86_64.json";
+        let (a, b) = ("0000:02:00.0", "0000:06:00.0");
+        let list = from_probes(vec![
+            vec![d700(radv, Some(a)), d700(radv, Some(b))],
+            vec![d700("/icd/radeon_icd.i686.json", Some(a))],
+        ]);
+        assert_eq!(list.len(), 2, "{list:?}");
+        for g in &list {
+            assert!(g.twin, "{g:?}");
+            assert_eq!(g.driver_file.to_str(), Some(radv));
+        }
+        let (label, want) = (list[1].label(), format!("x86_64.json, at {b})"));
+        assert!(label.ends_with(&want), "{label}");
+        let pick = list[1].to_config();
+        assert_eq!(pick.pci.as_deref(), Some(b));
+        assert_eq!(pick.select.as_deref(), Some("1002:6798"));
+        let prime = pick.dri_prime().unwrap();
+        assert_eq!(prime.as_deref(), Some("pci-0000_06_00_0"));
+        assert_eq!(list[0].to_config().pci.as_deref(), Some(a));
+        // One card alone keeps no address in its settings: its IDs name it.
+        let one = from_probes(vec![vec![d700(radv, Some(a))]]);
+        assert!(!one[0].twin);
+        assert_eq!(one[0].to_config().pci, None);
+        // No address from the driver: the two are one entry, named by their IDs.
+        let blind = from_probes(vec![vec![d700(radv, None), d700(radv, None)]]);
+        assert_eq!(blind.len(), 1);
+        assert_eq!(blind[0].to_config().pci, None);
     }
 
     /// A probe that found several drivers' GPUs went past its manifest: its GPUs are named by

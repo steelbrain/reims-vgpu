@@ -1156,6 +1156,7 @@ pub fn resolve_gpu(arg: &str) -> Result<vm::Gpu> {
             driver_file: Some(paths::absolute(a)),
             device_id: None,
             select: None,
+            pci: None,
             name: None,
         });
     }
@@ -1833,8 +1834,13 @@ fn gpus(host: Host) {
         } else {
             format!("  {}", g.driver_file.display())
         };
+        // Two GPUs of the same IDs are told apart by their PCI addresses (crate::gpu).
+        let at = match (g.twin, &g.pci) {
+            (true, Some(pci)) => format!(" at {pci}"),
+            _ => String::new(),
+        };
         println!(
-            "{:>2}. {}  [{:04x}:{:04x}]{file}",
+            "{:>2}. {}  [{:04x}:{:04x}]{at}{file}",
             i + 1,
             g.name,
             g.vendor_id,
