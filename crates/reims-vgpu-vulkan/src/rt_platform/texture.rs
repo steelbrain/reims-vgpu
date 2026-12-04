@@ -3030,10 +3030,11 @@ mod tests {
     /// flight goes once the work committed before its release completes, while later work still
     /// runs. The test keeps `DEPTH` command buffers of buffer fills in flight, each completing,
     /// committing the next once the oldest completes, and releases `PER` textures no work reads
-    /// after each commit, so the GPU never idles. At the load's end, rt keeps at most the
-    /// textures released for the command buffers in flight and those of 12 command buffers more,
-    /// for its threads' lag, far fewer than the load released; and once the work is done, its
-    /// textures and releases waiting come back to where they started.
+    /// after each commit, so the GPU never idles. On a device with a processor of its own, rt
+    /// keeps at most, at the load's end, the textures released for the command buffers in flight
+    /// and those of 12 command buffers more, for its threads' lag, far fewer than the load
+    /// released. On any device, once the work is done, its textures and releases waiting come
+    /// back to where they started ([`ReleaseLoad::check`]).
     #[test]
     fn released_textures_go_while_the_gpu_stays_busy_on_vulkan() {
         use std::time::Duration;
@@ -3055,6 +3056,12 @@ mod tests {
         let on = OnFault::Return;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        // Whether the driver reports rt's physical device as a CPU device.
+        let raw = device.rt().raw();
+        // SAFETY: the instance and physical device are rt's, read only, while the device lives.
+        let properties =
+            unsafe { (raw.instance).get_physical_device_properties(raw.physical_device) };
+        let cpu = properties.device_type == ash::vk::PhysicalDeviceType::CPU;
         let queue = device.new_command_queue().expect("a command queue");
         // rt's textures and releases waiting now.
         let gauges = || {
@@ -3120,23 +3127,129 @@ mod tests {
         for commands in &flight {
             waited(commands);
         }
-        // Every 10 ms, up to 1000 times (about 10 s).
+        let load = ReleaseLoad {
+            cpu,
+            released: each * (ROUNDS * PER).to_u64(),
+            kept,
+            most,
+            bound: each * ((DEPTH + 12) * PER).to_u64(),
+            start,
+            end,
+            after: gauges_back_to(start, Duration::from_millis(10), gauges),
+        };
+        load.check();
+    }
+
+    /// rt's gauges (textures, releases waiting) read through `gauges` every `every`, up to 1000
+    /// times (about 10 s at 10 ms), until they read `start`: the last read.
+    fn gauges_back_to(
+        start: (u64, u64),
+        every: std::time::Duration,
+        mut gauges: impl FnMut() -> (u64, u64),
+    ) -> (u64, u64) {
         for _ in 0..1000 {
             if gauges() == start {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(every);
         }
-        let after = gauges();
-        let bound = each * ((DEPTH + 12) * PER).to_u64();
-        assert!(
-            kept <= bound,
-            "rt kept {kept} of the {} textures released under the load, at most {bound} for the \
-             work in flight: {} releases waiting, at most {most} kept at a commit; from {start:?} \
-             (textures, releases waiting), {after:?} once the work was done",
-            each * (ROUNDS * PER).to_u64(),
-            end.1,
-        );
-        assert_eq!(after, start, "rt's gauges once the work was done");
+        gauges()
+    }
+
+    /// What `released_textures_go_while_the_gpu_stays_busy_on_vulkan` read of rt's gauges
+    /// (textures, releases waiting) under its load.
+    #[derive(Clone, Copy)]
+    struct ReleaseLoad {
+        /// Whether the driver reports rt's physical device as a CPU device
+        /// (`VK_PHYSICAL_DEVICE_TYPE_CPU`).
+        cpu: bool,
+        /// rt's textures the load released.
+        released: u64,
+        /// Those rt kept at the load's end, and the most it kept at a commit.
+        kept: u64,
+        most: u64,
+        /// The most it may keep at the load's end on a device with a processor of its own.
+        bound: u64,
+        /// The gauges before the load, at its end, and once its work was done.
+        start: (u64, u64),
+        end: (u64, u64),
+        after: (u64, u64),
+    }
+
+    impl ReleaseLoad {
+        /// Panics where rt kept more than `bound` at the load's end on a device with a processor
+        /// of its own, or where its gauges did not come back to `start` once the work was done,
+        /// on any device. A CPU device runs the work on the processors rt's threads run on, so
+        /// what rt kept at the load's end there is its threads' lag behind the work: lavapipe
+        /// (Mesa 26.2.4, on GitHub's ubuntu-26.04 runner, 2026-12-03) kept 1998 of the 3000,
+        /// with 2098 releases waiting, and its gauges came back to where they started.
+        fn check(&self) {
+            let Self {
+                cpu,
+                released,
+                kept,
+                most,
+                bound,
+                start,
+                end,
+                after,
+            } = *self;
+            assert!(
+                cpu || kept <= bound,
+                "rt kept {kept} of the {released} textures released under the load, at most \
+                 {bound} for the work in flight: {} releases waiting, at most {most} kept at a \
+                 commit; from {start:?} (textures, releases waiting), {after:?} once the work was \
+                 done",
+                end.1,
+            );
+            assert_eq!(after, start, "rt's gauges once the work was done");
+        }
+    }
+
+    /// lavapipe's load (`ReleaseLoad::check`), its gauges `after` once the work was done.
+    fn lavapipe_s_load(cpu: bool, after: (u64, u64)) -> ReleaseLoad {
+        ReleaseLoad {
+            cpu,
+            released: 3000,
+            kept: 1998,
+            most: 1998,
+            bound: 750,
+            start: (0, 0),
+            end: (1998, 2098),
+            after,
+        }
+    }
+
+    /// On a device with a processor of its own, rt keeping more than the bound at the load's end
+    /// fails, though its gauges came back.
+    #[test]
+    #[should_panic(expected = "rt kept 1998 of the 3000 textures released under the load")]
+    fn released_textures_kept_past_the_bound_fail_on_a_gpu() {
+        lavapipe_s_load(false, (0, 0)).check();
+    }
+
+    /// On a CPU device, rt keeping more than the bound at the load's end passes once its gauges
+    /// come back to where they started.
+    #[test]
+    fn released_textures_kept_past_the_bound_pass_on_a_cpu_device_once_they_go() {
+        // Five more reads before the gauges come back.
+        let mut reads = 0u64;
+        let gauges = || {
+            reads += 1;
+            let left = 5u64.saturating_sub(reads);
+            (left * 400, left * 420)
+        };
+        let after = gauges_back_to((0, 0), std::time::Duration::ZERO, gauges);
+        assert_eq!(after, (0, 0));
+        lavapipe_s_load(true, after).check();
+    }
+
+    /// On a CPU device, a texture rt never lets go of fails: a planted leak, the gauges staying
+    /// above where they started for every read.
+    #[test]
+    #[should_panic(expected = "rt's gauges once the work was done")]
+    fn released_textures_rt_keeps_fail_on_a_cpu_device() {
+        let after = gauges_back_to((0, 0), std::time::Duration::ZERO, || (1, 1));
+        lavapipe_s_load(true, after).check();
     }
 }
