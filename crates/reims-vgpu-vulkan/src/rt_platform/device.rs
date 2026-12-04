@@ -272,9 +272,7 @@
 //! moment, the pass's first copy into a shadow, a copy after a barrier left it holding nothing, or
 //! one of what it did not hold yet ([`ATTACHMENT_READ_COPY_FIRST_IN_PASS_CODE`],
 //! [`ATTACHMENT_READ_COPY_AFTER_BARRIER_CODE`], [`ATTACHMENT_READ_COPY_BEYOND_HELD_CODE`]); each
-//! split sums to the bytes. [`ATTACHMENT_READ_COPY_AFTER_BARRIER_NARROWED_CODE`] is what a
-//! barrier forgetting only what its pass's draws rendered would have copied in place of the
-//! after-barrier bytes, at most them: a sizing count, rt copies the whole.
+//! split sums to the bytes.
 //!
 //! **Its draws of stencil output by bits.** On a device without `VK_EXT_shader_stencil_export`, a
 //! draw through a pipeline state whose fragment function writes `[[stencil]]` is drawn once, then
@@ -717,14 +715,7 @@ pub const ATTACHMENT_READ_COPY_AFTER_BARRIER_CODE: &str =
 /// The code of those bytes copied of what a shadow did not hold yet
 /// (`Metrics::attachment_read_copy_bytes_beyond_held`), an amount on the counts line
 /// ([`fold_metrics`]).
-pub const ATTACHMENT_READ_COPY_BEYOND_HELD_CODE: &str =
-    "rt-attachment-read-copy-bytes-beyond-held";
-
-/// The code of what a narrower barrier would have copied in place of the after-barrier bytes
-/// (`Metrics::attachment_read_copy_bytes_after_barrier_narrowed`), a sizing amount on the counts
-/// line ([`fold_metrics`]).
-pub const ATTACHMENT_READ_COPY_AFTER_BARRIER_NARROWED_CODE: &str =
-    "rt-attachment-read-copy-bytes-after-barrier-narrowed";
+pub const ATTACHMENT_READ_COPY_BEYOND_HELD_CODE: &str = "rt-attachment-read-copy-bytes-beyond-held";
 
 /// The code of the draws beyond a draw's own that a pipeline state whose fragment function writes
 /// `[[stencil]]` takes on a device without `VK_EXT_shader_stencil_export`, one for each stencil
@@ -826,7 +817,7 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// that failed, and the restoring makes, their two waits' nanoseconds, the submissions their
 /// waits began behind, and those of them whose restore rode uploads of shared memory and their
 /// waits' nanoseconds.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + 60;
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + 59;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -1161,10 +1152,6 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (
             ATTACHMENT_READ_COPY_BEYOND_HELD_CODE,
             m.attachment_read_copy_bytes_beyond_held,
-        ),
-        (
-            ATTACHMENT_READ_COPY_AFTER_BARRIER_NARROWED_CODE,
-            m.attachment_read_copy_bytes_after_barrier_narrowed,
         ),
         (STENCIL_BIT_DRAWS_CODE, m.stencil_bit_draws),
         (FINISHED_PIPELINES_CODE, m.finished_pipelines),
@@ -3150,7 +3137,6 @@ mod tests {
         m.attachment_read_copy_bytes_first_in_pass = 524_288;
         m.attachment_read_copy_bytes_after_barrier = 262_144;
         m.attachment_read_copy_bytes_beyond_held = 262_144;
-        m.attachment_read_copy_bytes_after_barrier_narrowed = 131_072;
         m.stencil_bit_draws = 8;
         m.finished_pipelines = 2;
         m.finished_pipeline_nanos = 12_000_000;
@@ -3217,7 +3203,6 @@ mod tests {
         m.attachment_read_copy_bytes_first_in_pass = 3 * 524_288;
         m.attachment_read_copy_bytes_after_barrier = 3 * 262_144;
         m.attachment_read_copy_bytes_beyond_held = 3 * 262_144;
-        m.attachment_read_copy_bytes_after_barrier_narrowed = 3 * 131_072;
         m.stencil_bit_draws = 8 + 16;
         m.finished_pipelines = 5;
         m.finished_pipeline_nanos = 12_000_000 + 6_750_000;
@@ -3245,8 +3230,8 @@ mod tests {
                 3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 5, 3, 98_304, 9, 4,
                 4_250_000, 6, 28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2, 10, 4,
                 14_745_600, 5, 41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 3, 3_145_728,
-                2_359_296, 786_432, 1_572_864, 786_432, 786_432, 393_216, 24, 5, 18_750_000, 3, 1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000,
-                10_000_000, 7, 2, 7_000_000
+                2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 5, 18_750_000, 3, 1_300_000,
+                4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000, 7, 2, 7_000_000
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);
