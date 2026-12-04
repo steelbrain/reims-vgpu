@@ -1938,8 +1938,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// Waits, with no lock held, until each buffer of another queue that `order`, the
-    /// `SURFACE_ORDER` of the buffer `m`, names and the host has not walked yet is prepared (`Until::Prepared`), or
-    /// its queue or `m`'s ends, or the device resets
+    /// `SURFACE_ORDER` of the buffer `m`, names and the host has not walked yet is prepared
+    /// ([`Until::Prepared`]), or its queue or `m`'s ends, or the device resets
     /// ([`super::surface_order::SurfaceOrder::unwalked`]; the module doc of `surface_order`, "A
     /// buffer named before the host walks it"): counted, with the longest. A wait past
     /// [`BEGIN_WAIT_LOGGED`] is named in the log with what it waits for, and again as it ends.

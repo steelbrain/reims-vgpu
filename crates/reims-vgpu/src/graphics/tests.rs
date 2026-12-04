@@ -5351,7 +5351,7 @@ fn a_reader_in_another_process_waits_on_the_gpu_for_an_answered_writer() {
     // The writer's commit signals its timeline to its seqno, and the reader, whichever was
     // committed first, waits on the GPU for that value.
     gate.open();
-    committed(&platform, 2);
+    let committed_ids = committed(&platform, 2);
     let calls = platform.call_log().since(mark);
     let waits = events(&calls, WAIT);
     assert_eq!(
@@ -5364,6 +5364,18 @@ fn a_reader_in_another_process_waits_on_the_gpu_for_an_answered_writer() {
     assert!(
         signals.contains(&waits[0]),
         "the writer does not signal what the reader waits for: {signals:?} against {waits:?}"
+    );
+    // The wait is the reader's own command buffer's, encoded ahead of its work there, and that
+    // command buffer is the one committed: wherever its commit falls against the writer's, the
+    // GPU runs the write first.
+    let wait = (calls.iter()).find(|c| c.sel == WAIT).unwrap();
+    let work = (calls.iter())
+        .find(|c| c.obj == wait.obj && c.sel == "blitCommandEncoder")
+        .expect("the reader's blit encoder, on the command buffer that waits");
+    assert!(wait.seq < work.seq, "the reader's work comes before its wait");
+    assert!(
+        committed_ids.contains(&wait.obj),
+        "the command buffer that waits was not committed: {committed_ids:?}"
     );
     assert_eq!(
         ring_events(&platform, &mut writer, 1),
@@ -6496,7 +6508,7 @@ fn a_buffer_named_while_its_queue_s_later_buffer_is_walked_first_is_waited_for()
     second.send(&device, at(waiting, 1));
     std::thread::sleep(Duration::from_millis(50));
     gate.open();
-    committed(&platform, 3);
+    let committed_ids = committed(&platform, 3);
     let sels = platform.call_log().sels_since(mark);
     assert!(
         sels.contains(&SIGNAL),
@@ -6506,6 +6518,27 @@ fn a_buffer_named_while_its_queue_s_later_buffer_is_walked_first_is_waited_for()
         sels.iter().filter(|&&s| s == WAIT).count(),
         1,
         "queue 2's buffer does not wait for queue 1's buffer"
+    );
+    // Its one wait is for queue 1's buffer at seqno 1, on the timeline and at the value that
+    // buffer signals, and is encoded on queue 2's command buffer before its commit, so the GPU
+    // runs it after the named buffer wherever the two commits fall.
+    let calls = platform.call_log().since(mark);
+    let wait = (calls.iter()).find(|c| c.sel == WAIT).unwrap();
+    let waited = (wait.args[0].as_obj(), wait.args[1].as_u64());
+    assert_eq!(waited.1, Some(1), "queue 2's buffer waits for another seqno");
+    assert!(
+        (calls.iter())
+            .filter(|c| c.sel == SIGNAL)
+            .any(|c| (c.args[0].as_obj(), c.args[1].as_u64()) == waited),
+        "queue 1's buffer does not signal what queue 2's waits for"
+    );
+    let commit = (calls.iter())
+        .find(|c| c.obj == wait.obj && c.sel == "commit")
+        .expect("the commit of the command buffer that waits");
+    assert!(wait.seq < commit.seq, "committed before its wait");
+    assert!(
+        committed_ids.contains(&wait.obj),
+        "the command buffer that waits was not committed: {committed_ids:?}"
     );
     for cb in [100, 101] {
         assert!(complete_until_event(&platform, &mut first), "no completion");

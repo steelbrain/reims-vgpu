@@ -59,8 +59,9 @@
 //! - **Names written wrong.** A process that writes the surfaces' slots itself can name a buffer
 //!   not yet posted (the bundle never does), and two buffers of two queues, of any processes, can
 //!   then name each other, both published before either begins. Each begin then waits for the
-//!   other to be prepared, which comes only after its begin: the two queues' service threads hold, and so do their doorbells' answers,
-//!   until either queue ends (its destroy, or its context's close) or the device resets
+//!   other to be prepared, which comes only after its begin: the two queues' service threads
+//!   hold, and so do their doorbells' answers, until either queue ends (its destroy, or its
+//!   context's close) or the device resets
 //!   ([`commit_order::Cancel`]), which ends both waits; each buffer then goes on as one whose
 //!   named queue ended does. Nothing else of the host is held: other queues' buffers, and ring 0,
 //!   go on.
@@ -133,7 +134,9 @@
 //!   gives once the planes are said written, or once the picture ended without landing (skipped,
 //!   failed, or not drawn and copied by the CPU). The buffer's begin, after the wait above, is
 //!   held on its queue's thread with no lock held: until each such buffer its ring published is
-//!   committed, then until each decode that buffer handed has its value
+//!   prepared, which a buffer holding a video op, or begun behind one of its queue not yet
+//!   committed, is only by its commit ([`commit_order::CommitMark::prepare`]), so its walk has
+//!   kept its decodes; then until each decode that buffer handed has its value
 //!   ([`SurfaceOrder::after_decodes`]). Its `CB_SUBMITTED`, its uses among the device caches'
 //!   users, its ticket and its commit all come after. Counted, those that waited for a decode's
 //!   landing among them, with the longest; a hold past [`BEGIN_WAIT_LOGGED`] is named in the log
@@ -2348,9 +2351,9 @@ mod tests {
     /// ticket of the commit order meanwhile: a doorbell's thread does not answer it, as the
     /// buffer it names has not finished, so the named buffer, carried out meanwhile, is prepared
     /// and committed waiting for nothing of it, and the waiting buffer begins only once it is
-    /// prepared, then gets its `CB_SUBMITTED` and commits. Answered on the doorbell's thread, it would take its ticket
-    /// before the named buffer's begin; the named buffer's commit would wait for that ticket, and
-    /// the ticket's buffer for the named buffer's commit
+    /// prepared, then gets its `CB_SUBMITTED` and commits. Answered on the doorbell's thread, it
+    /// would take its ticket before the named buffer's begin, and the named buffer's commit would
+    /// wait for that ticket
     #[test]
     fn a_buffer_waiting_for_one_it_names_is_answered_on_no_doorbell() {
         let mut r = rig();
