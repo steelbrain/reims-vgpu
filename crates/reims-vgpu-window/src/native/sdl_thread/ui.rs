@@ -40,6 +40,19 @@
 //! none the GPU presents to), the reason is logged once, no window opens, the work posted is
 //! dropped, and the host's screens are none.
 //!
+//! **The process's exit.** SDL's video's start and each job posted are steps of the exit gate
+//! ([`reims_vgpu_vulkan::exit_gate`]), each job's begun where it was posted, since each may call a
+//! GPU's driver: the start asks the sink's GPU which window systems it presents to, a window's
+//! opening has SDL load the Vulkan library (`SDL_WINDOW_VULKAN`), whose loader starts every
+//! driver installed, and its close lets them go. A host's quiesce ahead of its exit (QEMU's
+//! `rvg_quiesce_for_exit`) waits for the one in progress, and answers false where it outlasts
+//! the quiesce's bound; once the gate closed, the UI thread parks for good at its next job, which
+//! never runs. Measured before they were steps: a QEMU realized paused (`-S`) and quit 3 s later
+//! ended in `SIGSEGV` on a host with an AMD GPU and NVIDIA's driver installed, the UI thread
+//! inside NVIDIA's Vulkan driver's start that the opening's `SDL_CreateWindow` had begun while
+//! QEMU's `exit` ran the exit handlers (potluck job m3-max-86030, its core read in m3-max-86094).
+//! Its events are no steps: their handling calls no GPU's driver.
+//!
 //! **The host's screens** ([`screens`]): a snapshot the UI thread takes once SDL's video starts
 //! and again when SDL reports a screen added, removed, moved or changed. The main screen (SDL's
 //! primary display) comes first, then the others top to bottom, left to right. A look before the
@@ -49,6 +62,7 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::CStr;
+use std::panic::Location;
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::sync::atomic::AtomicBool;
@@ -57,6 +71,7 @@ use std::time::Duration;
 
 use reims_vgpu_vulkan::core::rt::spawn_named;
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
+use reims_vgpu_vulkan::exit_gate;
 use reims_vgpu_vulkan::os::OsThreads;
 use sdl3_sys::everything::*;
 
@@ -75,8 +90,13 @@ const FIRST_SNAPSHOT: Duration = Duration::from_secs(1);
 /// How long the UI thread waits in SDL at most before it looks at its work again, in ms.
 const WAIT_MS: i32 = 1000;
 
-/// Work for the UI thread.
-type Job = Box<dyn FnOnce() + Send>;
+/// Work for the UI thread, with where it was posted.
+struct Job {
+    /// Where [`post`] was called: the job's step of the exit gate begins there (the module doc).
+    site: &'static Location<'static>,
+    /// The work.
+    run: Box<dyn FnOnce() + Send>,
+}
 
 /// Where SDL's video is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,15 +168,21 @@ pub(crate) fn start_presenting(sink: Option<Arc<dyn FrameSink>>) {
 }
 
 /// Posts `job` to the UI thread, starting it where it has not started: it runs after the work
-/// posted before it. Dropped where SDL's video did not start.
+/// posted before it, as a step of the exit gate begun at the caller's site (the module doc).
+/// Dropped where SDL's video did not start.
+#[track_caller]
 pub(crate) fn post(job: impl FnOnce() + Send + 'static) {
+    let job = Job {
+        site: Location::caller(),
+        run: Box::new(job),
+    };
     start();
     let mut queue = QUEUE.lock();
     match queue.phase {
         Phase::Failed => {}
-        Phase::Idle | Phase::Starting => queue.jobs.push_back(Box::new(job)),
+        Phase::Idle | Phase::Starting => queue.jobs.push_back(job),
         Phase::Running => {
-            queue.jobs.push_back(Box::new(job));
+            queue.jobs.push_back(job);
             drop(queue);
             wake();
         }
@@ -293,7 +319,12 @@ fn driver_note(driver: &str, wayland_session: bool, choice: Choice) -> &'static 
 /// (the module doc), the sink let go of once it is chosen.
 fn run(sink: Option<Arc<dyn FrameSink>>) {
     ON_UI.with(|on| on.set(true));
-    let started = start_video(sink.as_deref());
+    let started = {
+        let Some(_step) = exit_gate::step() else {
+            exit_gate::stay()
+        };
+        start_video(sink.as_deref())
+    };
     drop(sink);
     if !started {
         QUEUE.lock().phase = Phase::Failed;
@@ -376,13 +407,18 @@ unsafe extern "C" fn x11_event(_userdata: *mut std::ffi::c_void, event: *mut XEv
     true
 }
 
-/// Runs the work posted, in order, until there is none.
+/// Runs the work posted, in order, until there is none, each job a step of the exit gate begun
+/// where it was posted; once the process's exit closed the gate, parks for good at the next job,
+/// which never runs (the module doc).
 fn run_jobs() {
     loop {
         let Some(job) = QUEUE.lock().jobs.pop_front() else {
             return;
         };
-        job();
+        let Some(_step) = exit_gate::step_at(job.site) else {
+            exit_gate::stay()
+        };
+        (job.run)();
     }
 }
 
@@ -556,5 +592,90 @@ mod tests {
                 .iter()
                 .any(|&(name, _)| name == c"SDL_MOUSE_DPI_SCALE_CURSORS")
         );
+    }
+
+    unsafe extern "C" {
+        /// The C library's `exit`, which runs the exit handlers, as QEMU's exit does.
+        fn exit(status: i32) -> !;
+    }
+
+    /// Writes `line` to standard error at once.
+    fn say(line: &str) {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
+
+    /// Queues `job` as [`post`] does, with no UI thread started.
+    #[track_caller]
+    fn queue(job: impl FnOnce() + Send + 'static) {
+        QUEUE.lock().jobs.push_back(Job {
+            site: Location::caller(),
+            run: Box::new(job),
+        });
+    }
+
+    /// A job of the UI thread's is a step of the exit gate: the gate's close ahead of the exit,
+    /// which a host's quiesce makes (QEMU's at a quit), waits for a window's opening in
+    /// progress, and the job queued behind it never runs, the UI thread parked. In a child, as
+    /// the close is the process's
+    #[test]
+    fn a_quit_waits_for_an_opening_in_progress_and_runs_no_job_after_it() {
+        use std::sync::atomic::AtomicBool;
+
+        use reims_vgpu_vulkan::core::platform::os::Clock as _;
+        use reims_vgpu_vulkan::os::OsClock;
+
+        const TEST: &str = "native::sdl_thread::ui::tests::\
+                            a_quit_waits_for_an_opening_in_progress_and_runs_no_job_after_it";
+        if std::env::var("RVG_UI_EXIT_CHILD").as_deref() == Ok(TEST) {
+            let (began, at_begin) = std::sync::mpsc::channel();
+            queue(move || {
+                began.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                say("the opening ended");
+            });
+            let ran = Arc::new(AtomicBool::new(false));
+            let after = Arc::clone(&ran);
+            queue(move || {
+                after.store(true, Ordering::SeqCst);
+                say("a job ran after the close");
+            });
+            std::thread::Builder::new()
+                .name("ui".into())
+                .spawn(run_jobs)
+                .unwrap();
+            at_begin.recv().unwrap();
+            let clock = OsClock::new();
+            let short =
+                exit_gate::close_ahead(clock.now_mono().saturating_add(Duration::from_millis(50)));
+            say(&format!("a 50 ms deadline answered {short}"));
+            let long =
+                exit_gate::close_ahead(clock.now_mono().saturating_add(Duration::from_secs(5)));
+            say(&format!("a 5 s deadline answered {long}"));
+            // Time for the job behind the opening to run, where it would.
+            for _ in 0..500 {
+                if ran.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .env("RVG_UI_EXIT_CHILD", TEST)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let at = |line: &str| {
+            stderr
+                .find(line)
+                .unwrap_or_else(|| panic!("no {line:?}: {stderr}"))
+        };
+        assert!(at("a 50 ms deadline answered false") < at("the opening ended"));
+        assert!(at("the opening ended") < at("a 5 s deadline answered true"));
+        assert!(!stderr.contains("a job ran after the close"), "{stderr}");
     }
 }

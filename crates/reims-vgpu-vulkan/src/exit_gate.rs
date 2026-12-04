@@ -16,8 +16,10 @@
 //! - **Steps.** Each job of a thread of the library's that may call a GPU's driver runs as a step
 //!   ([`step`]; [`making`] for a pipeline's or a library's compile): every entry of
 //!   `reims-vgpu`'s (its C API's calls, the device's callbacks, the jobs of its lanes, compile
-//!   threads and surface workers), a window's frame, a video picture landed or a frame encoded,
-//!   and each call the video crate's threads make. Steps are counted.
+//!   threads and surface workers), a window's frame, the start of SDL's video and each job of
+//!   the windows' UI thread on Linux and Windows (`reims-vgpu-window`'s `reims-vgpu.ui`, whose
+//!   window opening has SDL load the Vulkan library and its drivers), a video picture landed or a
+//!   frame encoded, and each call the video crate's threads make. Steps are counted.
 //!   A step taken once the gate closed is refused, and its thread parks for good ([`stay`]): what
 //!   it holds stays held, and the process's end frees it. A step inside a step is part of the
 //!   outer one and is never refused. Neither is a step on the thread that ran the hook, the
