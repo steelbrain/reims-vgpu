@@ -134,6 +134,10 @@
 //!   total, in one line written on the rt platform. An index given back is taken again only once
 //!   every command buffer its device committed before the give-back has completed, by the
 //!   device's commit order, so none is taken while work committed before its release reads it.
+//! - **Plane imports' answers**, on Windows: the driver's answers to the import queries a
+//!   video plane's image over a Direct3D 11 texture rests on, and to the same of a Direct3D 12
+//!   resource, asked at the device's make, a line a plane format (`super::d3d11_surface`, "The
+//!   import's answers").
 //!
 //! Totals, numbers, formats, sizes and usages only: no name, label or byte of the guest's leaves
 //! the process, but through the switch below. A diagnostic, which the contract leaves free:
@@ -2707,6 +2711,8 @@ pub fn write() {
             "reims-vgpu: rt-diag presenters: contexts {presenters:?}"
         );
     }
+    #[cfg(windows)]
+    super::d3d11_surface::write_import_answers(&mut out);
     if !out.is_empty() {
         say(&out);
     }

@@ -1507,6 +1507,10 @@ pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
         "{}",
         RtForms::of(floor, &device, facts.unified_memory)
     );
+    // The driver's answers to a video plane's import queries, for the diagnostic lines
+    // (`super::d3d11_surface`, "The import's answers").
+    #[cfg(windows)]
+    super::d3d11_surface::note_import_answers(raw, physical.raw(), floor);
     let shared = device.memory_types().shared;
     // SAFETY: the instance listed the device and is alive.
     let types = unsafe { raw.get_physical_device_memory_properties(physical.raw()) };
