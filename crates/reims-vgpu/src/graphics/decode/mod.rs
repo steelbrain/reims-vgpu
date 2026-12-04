@@ -12806,7 +12806,8 @@ lacks {part}"
     /// through the decoder
     #[cfg(target_os = "macos")]
     #[test]
-    fn on_vulkan_made_here_a_stitched_function_of_fewer_parameters_than_its_call_links_and_computes() {
+    fn on_vulkan_made_here_a_stitched_function_of_fewer_parameters_than_its_call_links_and_computes()
+     {
         let s = stitched_on_metal();
         let metal = metal_s_own_stitched_links(&s, "stitch_caller_extra", "pair");
         assert_eq!(metal, [Some(5.0), Some(5.0), None]);
