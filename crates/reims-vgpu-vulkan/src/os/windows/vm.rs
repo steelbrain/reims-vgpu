@@ -111,15 +111,18 @@ struct View {
 /// under this lock, one at a time. The backing table, a leaf lock, is changed inside it.
 static VIEWS: Mutex<BTreeMap<u64, View>> = Mutex::new(BTreeMap::new());
 
-/// The host's page size.
+/// The host's page size, asked of the system once: it does not change while the process runs.
 pub(crate) fn page_size() -> u64 {
-    let mut info: SYSTEM_INFO = SYSTEM_INFO::default();
-    // SAFETY: a live out-parameter; the call cannot fail.
-    unsafe { GetSystemInfo(&mut info) };
-    match info.dwPageSize {
-        0 => 4096,
-        size => u64::from(size),
-    }
+    static PAGE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *PAGE.get_or_init(|| {
+        let mut info: SYSTEM_INFO = SYSTEM_INFO::default();
+        // SAFETY: a live out-parameter; the call cannot fail.
+        unsafe { GetSystemInfo(&mut info) };
+        match info.dwPageSize {
+            0 => 4096,
+            size => u64::from(size),
+        }
+    })
 }
 
 /// The whole pages `len` bytes at `addr` lie in: the first byte of the first, and their length;

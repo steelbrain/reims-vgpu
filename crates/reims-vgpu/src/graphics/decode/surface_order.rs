@@ -16,7 +16,7 @@
 //!   `done`) is a compare. Only the rest are GPU waits, which hold back none of the buffer's
 //!   records, nor its queue: it gets its `CB_SUBMITTED` at its take and its `CB_SCHEDULED` at its
 //!   commit, as a Mac's order of IOSurface accesses holds back none (`cmdbuf`'s `Line`); but one
-//!   that names a buffer the host has not walked yet begins after that buffer's commit, and one
+//!   that names a buffer the host has not walked yet begins after that buffer is prepared, and one
 //!   that comes after a decode whose planes are not yet said written begins after they are
 //!   (below).
 //!   Two buffers that share no surface never wait for each other, since neither names the other.
@@ -26,14 +26,20 @@
 //! - **A buffer named before the host walks it.** Each queue's ring is taken on a thread of its
 //!   own, so a buffer may be taken before a buffer it names, committed earlier on another queue,
 //!   is walked. Its begin then waits, on its queue's thread with no lock held, until that buffer
-//!   is committed ([`SurfaceOrder::unwalked`], [`commit_order::wait_telling`]), before any of its
-//!   uses counts among a device cache's users and before it takes its place among the commit
-//!   order's tickets; then it waits on the GPU as any other. Waiting on the GPU alone, it could
-//!   wait for itself: the named buffer's begin may fill a cache the buffer uses (a decode's
-//!   output, for the CPU's newer generation), the fill waits on the GPU for the ends of the
-//!   cache's users, the buffer among them where it was begun and finished first, the buffer
-//!   waits on the GPU for the named buffer's signal, which comes with its commit after its walk,
-//!   and the walk's video op waits on the CPU for the fill (`video`'s `wait_for_cache`). Counted,
+//!   is prepared ([`commit_order::Until::Prepared`]; [`SurfaceOrder::unwalked`],
+//!   [`commit_order::wait_telling`]), before any of its uses counts among a device cache's users
+//!   and before it takes its place among the commit order's tickets; then it waits on the GPU as
+//!   any other. Waiting on the GPU alone, it could wait for itself: the named buffer's begin may
+//!   fill a cache the buffer uses (a decode's output, for the CPU's newer generation), the fill
+//!   waits on the GPU for the ends of the cache's users, the buffer among them where it was begun
+//!   and finished first, and the buffer waits on the GPU for the named buffer's signal, which
+//!   comes with its commit after its walk. Prepared, the named buffer's begin has returned: every
+//!   use it counts is counted and every fill and GPU wait it adds is fixed, each for users
+//!   counted before it, so the buffer's uses, counted after, are none of them. Its walk adds no
+//!   fill but through a video op, whose waits on the CPU for a fill (`video`'s `wait_for_cache`)
+//!   and landings its waiters are held for (below) need its commit: a buffer holding a video op,
+//!   or begun behind one of its queue not yet committed, is prepared only by its commit
+//!   ([`commit_order::CommitMark::prepare`]). Counted,
 //!   with the longest; a wait past [`BEGIN_WAIT_LOGGED`] is named in the log with what it waits
 //!   for, and again as it ends. A queue the host does not hold, or a seqno its ring has not
 //!   published, is not waited for so.
@@ -53,7 +59,7 @@
 //! - **Names written wrong.** A process that writes the surfaces' slots itself can name a buffer
 //!   not yet posted (the bundle never does), and two buffers of two queues, of any processes, can
 //!   then name each other, both published before either begins. Each begin then waits for the
-//!   other's commit: the two queues' service threads hold, and so do their doorbells' answers,
+//!   other to be prepared, which comes only after its begin: the two queues' service threads hold, and so do their doorbells' answers,
 //!   until either queue ends (its destroy, or its context's close) or the device resets
 //!   ([`commit_order::Cancel`]), which ends both waits; each buffer then goes on as one whose
 //!   named queue ended does. Nothing else of the host is held: other queues' buffers, and ring 0,
@@ -778,7 +784,7 @@ impl<P: Platform> SurfaceOrder<P> {
 
     /// The buffers of other queues that `waits`, the `SURFACE_ORDER` of a buffer of queue
     /// `queue`, names and the host has not walked yet, which the buffer's begin waits for until
-    /// they are committed (the module doc, "A buffer named before the host walks it"): each
+    /// they are prepared (the module doc, "A buffer named before the host walks it"): each
     /// queue once, at its highest seqno named, with its id and its marks. Only a queue the host
     /// holds and has not ended, whose ring has published the seqno, and whose buffers the host
     /// has neither taken nor committed through it, names one; a queue whose ring's seqnos the
@@ -800,7 +806,7 @@ impl<P: Platform> SurfaceOrder<P> {
             let published = named.published.as_ref().and_then(|p| p());
             if published.is_none_or(|p| s > p)
                 || named.marks.taken.load(Ordering::SeqCst) >= s
-                || (named.marks.commit).reached(s, commit_order::Until::Committed)
+                || (named.marks.commit).reached(s, commit_order::Until::Prepared)
             {
                 continue;
             }
@@ -1050,7 +1056,7 @@ impl<P: Platform> SurfaceOrder<P> {
                 target: "reims_vgpu::graphics",
                 "surface order: {} command buffers named {} buffers of other queues: {} GPU \
                  waits ({} for buffers not yet taken), {} naming no buffer; {} begins waited for \
-                 a buffer named that the host had not walked to be committed (the longest {} \
+                 a buffer named that the host had not walked to be prepared (the longest {} \
                  us); {} begins held for a decode they come after until its picture's planes \
                  were said written, {} of them for a landing (the longest {} us), {} buffers \
                  they came after not yet published, which held none; {} signals for buffers \
@@ -2260,7 +2266,8 @@ mod tests {
 
     /// Carries out queue `queue`'s buffer at `seqno` of `ops` on a thread of its own, as a queue's
     /// service thread does: begun, then walked and committed, and let go of. Its outcome, and
-    /// whether queue `named`'s buffers were committed through `through` as its begin ended.
+    /// whether queue `named`'s buffer at `through` was prepared as its begin ended
+    /// ([`commit_order::Until::Prepared`]).
     fn carry_out(
         r: &Rig,
         queue: u64,
@@ -2275,7 +2282,7 @@ mod tests {
             .spawn(move || {
                 let device = p.device();
                 let begun = dec.begin_taken(&device, &message, Some(queue), false);
-                let after = marks.commit.committed_through(through);
+                let after = (marks.commit).reached(through, commit_order::Until::Prepared);
                 let done = match begun.unwrap() {
                     Ok(begun) => dec.finish_command_buffer(&device, &message, begun).unwrap(),
                     Err(e) => Err(e),
@@ -2339,9 +2346,9 @@ mod tests {
 
     /// A buffer whose begin waits for a buffer it names that the host has not walked holds no
     /// ticket of the commit order meanwhile: a doorbell's thread does not answer it, as the
-    /// buffer it names has not finished, so the named buffer, carried out meanwhile, is committed
-    /// waiting for nothing of it, and only then does the waiting buffer begin, get its
-    /// `CB_SUBMITTED` and commit. Answered on the doorbell's thread, it would take its ticket
+    /// buffer it names has not finished, so the named buffer, carried out meanwhile, is prepared
+    /// and committed waiting for nothing of it, and the waiting buffer begins only once it is
+    /// prepared, then gets its `CB_SUBMITTED` and commits. Answered on the doorbell's thread, it would take its ticket
     /// before the named buffer's begin; the named buffer's commit would wait for that ticket, and
     /// the ticket's buffer for the named buffer's commit
     #[test]
@@ -2373,7 +2380,7 @@ mod tests {
             "the waiting buffer never began"
         );
         let (after, done) = x.join().unwrap();
-        assert!(after, "begun before the buffer it names was committed");
+        assert!(after, "begun before the buffer it names was prepared");
         assert_eq!(done, Ok(()));
         assert!(
             of(&posted, &[cb(B, 1)]).contains(&(RGFX_EVT_CB_SUBMITTED, cb(B, 1))),

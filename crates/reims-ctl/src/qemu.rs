@@ -29,7 +29,10 @@
 //!
 //! On Windows the machine runs on WHPX, the Windows Hypervisor Platform, and its RAM is shared
 //! memory of QEMU's RAM backend (`memory-backend-ram,share=on`), which reims-vgpu's QEMU makes a
-//! pagefile-backed section there, as the library needs; the rest of its command line is Linux's.
+//! pagefile-backed section there, as the library needs, each page touched as QEMU starts
+//! (`prealloc`, unless `REIMS_CTL_WIN_PREALLOC=off`); the rest of its command line is Linux's.
+//! `REIMS_CTL_WHPX_SSD=off` runs WHPX without its separate security domain
+//! ([`crate::host::Profile::accel_arg`]).
 //!
 //! The machine, `q35-x86_64`, follows the command line the x86-64 guests were measured on
 //! (docs/qemu.md): RAM as a shared memfd, which the library on Linux requires, allocated whole as
@@ -221,6 +224,12 @@ pub fn opt(s: &str) -> String {
     s.replace(',', ",,")
 }
 
+/// Whether the guest's RAM on Windows is touched as QEMU starts (`prealloc`): unless
+/// `REIMS_CTL_WIN_PREALLOC` is `off`, in any case.
+fn windows_prealloc() -> bool {
+    !std::env::var("REIMS_CTL_WIN_PREALLOC").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
+}
+
 fn optp(p: &Path) -> String {
     opt(&p.to_string_lossy())
 }
@@ -334,13 +343,25 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         );
         push(&["-object", &backend]);
     } else if c.profile.section_ram(ctx.host) {
-        // A pagefile-backed section in reims-vgpu's QEMU on Windows (the profile's section_ram).
-        push(&[
-            "-object",
-            &format!("memory-backend-ram,id=ram,size={mem},share=on"),
-        ]);
+        // A pagefile-backed section in reims-vgpu's QEMU on Windows (the profile's section_ram),
+        // each page touched at start, by as many threads as the guest has vCPUs where QEMU's
+        // Windows prealloc runs threads: a guest's first touch of a page the host has not backed
+        // costs about 21 us under WHPX, against 1.5 us for one it has (docs/qemu.md, "Windows
+        // hosts: first touch and the working set"); the gain over a guest's whole run is not
+        // measured. The commit is the section's either way; prealloc makes every page resident
+        // and dirty at start, so a host short of RAM pages them out where it would have left them
+        // untouched. `REIMS_CTL_WIN_PREALLOC=off` leaves the pages to the guest's first touches.
+        let backend = if windows_prealloc() {
+            format!(
+                "memory-backend-ram,id=ram,size={mem},share=on,prealloc=on,prealloc-threads={}",
+                c.cpus
+            )
+        } else {
+            format!("memory-backend-ram,id=ram,size={mem},share=on")
+        };
+        push(&["-object", &backend]);
     }
-    push(&["-accel", c.profile.accel(ctx.host), "-m", &mem]);
+    push(&["-accel", c.profile.accel_arg(ctx.host), "-m", &mem]);
     // On a host whose CPU lacks AVX2, a VM on reims-ctl's own model runs on a model the host's CPU
     // is, and the features of reims-ctl's model that the host has and that one lacks follow
     // reims-ctl's flags, before the VM's own, less those the host lacks
@@ -1418,7 +1439,10 @@ pub(crate) mod tests {
         let mut want = unix_paths(&invocation(&q35_vm(), &ctx(linux())).unwrap().args);
         for (option, value) in [
             ("-machine", "q35,memory-backend=ram,max-ram-below-4g=1G"),
-            ("-object", "memory-backend-ram,id=ram,size=12288M,share=on"),
+            (
+                "-object",
+                "memory-backend-ram,id=ram,size=12288M,share=on,prealloc=on,prealloc-threads=6",
+            ),
             ("-accel", "whpx"),
         ] {
             let i = want.iter().position(|a| a == option).unwrap();

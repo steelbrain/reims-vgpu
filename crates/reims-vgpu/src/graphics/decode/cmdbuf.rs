@@ -1732,7 +1732,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         message: &[u8],
         drain: Option<Arc<Drain>>,
     ) -> RaiseResult<Result<(), DecodeError>> {
-        let begun = match self.begin_command_buffer(device, message, drain)? {
+        let begun = self.begin_command_buffer(device, message, drain);
+        // However far its begin got, a buffer that names it waits for it no more than its
+        // prepared mark ([`super::commit_order::Until::Prepared`]).
+        self.note_prepared();
+        let begun = match begun? {
             Ok(begun) => begun,
             Err(e) => return Ok(Err(e)),
         };
@@ -1847,8 +1851,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let begun = self.begin_command_buffer(device, message, drain);
         // However far its begin got, a buffer that names it waits for it no more before its own
-        // begin, only before its commit ([`super::commit_order`]).
+        // begin, only before its commit ([`super::commit_order`]); and one whose `SURFACE_ORDER`
+        // names it waits no more than its prepared mark ([`Until::Prepared`]).
         self.note_begun();
+        self.note_prepared();
         let begun = match begun? {
             Ok(begun) => begun,
             Err(e) => return Ok(Err(e)),
@@ -1932,7 +1938,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     }
 
     /// Waits, with no lock held, until each buffer of another queue that `order`, the
-    /// `SURFACE_ORDER` of the buffer `m`, names and the host has not walked yet is committed, or
+    /// `SURFACE_ORDER` of the buffer `m`, names and the host has not walked yet is prepared (`Until::Prepared`), or
     /// its queue or `m`'s ends, or the device resets
     /// ([`super::surface_order::SurfaceOrder::unwalked`]; the module doc of `surface_order`, "A
     /// buffer named before the host walks it"): counted, with the longest. A wait past
@@ -1956,7 +1962,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             named = true;
             let waits: Vec<String> = (unwalked.iter())
-                .filter(|(_, marks, s)| !marks.commit.reached(*s, Until::Committed))
+                .filter(|(_, marks, s)| !marks.commit.reached(*s, Until::Prepared))
                 .map(|(q, marks, s)| {
                     let (taken, committed, _) = marks.progress();
                     format!(
@@ -1969,12 +1975,12 @@ impl<P: Platform> GraphicsDecoder<P> {
                 target: "reims_vgpu::graphics",
                 "surface order: queue {queue:#x}'s buffer {seqno} has waited \
                  {BEGIN_WAIT_LOGGED:?} at its begin for {}, which its SURFACE_ORDER names and \
-                 the host has not committed; it waits on",
+                 the host has not prepared (or, behind video, committed); it waits on",
                 waits.join(", ")
             );
         };
         let cancel = &self.shared.commit_cancel;
-        let until = (Until::Committed, "surface-order-begin");
+        let until = (Until::Prepared, "surface-order-begin");
         let waited =
             super::commit_order::wait_telling(&after, own.as_deref(), cancel, until, &mut slept);
         let took = clock.now_mono().saturating_duration_since(start);
@@ -2000,7 +2006,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// ahead of their ends whose outputs it uses ([`super::surface_order::SurfaceOrder::after_decodes`];
     /// the module doc of `surface_order`, "A buffer named after a decode whose planes are not yet
     /// said written"). With no lock held, on its queue's thread: first until each such buffer
-    /// its ring published is committed, so its walk has kept its decodes
+    /// its ring published is prepared (`Until::Prepared`), a buffer holding video work, or
+    /// behind it, only once committed, so its walk has kept its decodes
     /// ([`super::surface_order::Marks::landing`]); then until each decode kept of it has its value
     /// signalled by its session; or until the queue waited for or `m`'s ends, or the device
     /// resets. Nothing times it out. Counted where it waited, with the longest; a hold past
@@ -2056,13 +2063,17 @@ impl<P: Platform> GraphicsDecoder<P> {
                 waits.join("; ")
             );
         };
-        // First, each buffer its ring published that is not yet committed: its walk keeps its
-        // decodes before its commit raises its queue's mark.
+        // First, each buffer its ring published that is not yet prepared: its walk keeps its
+        // decodes before its commit raises its queue's mark, and a buffer up to which its queue
+        // holds a video op uncommitted is prepared only by its commit
+        // ([`super::commit_order::CommitMark::prepare`]); one prepared holds no decode to keep.
         let uncommitted: Vec<(Arc<Marks>, u64)> = (after.iter())
-            .filter(|(_, marks, s, published)| *published && !marks.commit.committed_through(*s))
+            .filter(|(_, marks, s, published)| {
+                *published && !marks.commit.reached(*s, Until::Prepared)
+            })
             .map(|(_, marks, s, _)| (Arc::clone(marks), *s))
             .collect();
-        let until = (Until::Committed, "surface-order-decode");
+        let until = (Until::Prepared, "surface-order-decode");
         let waited = super::commit_order::wait_telling(
             &uncommitted,
             own.as_deref(),
@@ -2122,7 +2133,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// command buffer on the named queue, readies the device caches its `SURFACE_USE` ops use
     /// (filling each that holds an older generation), has it wait on the GPU for the buffers of
     /// other queues its `SURFACE_ORDER` names that have not finished, once those the host had
-    /// not walked are committed ([`Self::wait_for_unwalked`]), and makes its
+    /// not walked are prepared ([`Self::wait_for_unwalked`]), and makes its
     /// `CB_SUBMITTED` and, where it waits for an event or a deferred copy of a cache, its hold of
     /// its queue ([`Begun`]); where it gets its records at its take, they are posted before its
     /// fills, its ticket in the commit order issued first
@@ -2136,6 +2147,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         // The op stream follows the message's fixed part; `op_bytes` must count all of it.
         let parsed = read::<RgfxCommandBuffer>(message)
             .and_then(|m| ops_of(message, &m).map(|ops| (m, ops, take(ops))));
+        // Whether its queue's prepared mark waits for its commit ([`Self::note_prepared`]).
+        self.walks_video
+            .set(parsed.as_ref().is_some_and(|(_, _, take)| take.video));
         // Past a recovery of the device, its process's two-copy `Managed` textures have their GPU
         // copies filled again first, before anything of the buffer reaches the platform
         // ([`GraphicsDecoder::refill_managed`]).
@@ -2143,7 +2157,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             self.refill_managed(device, context_of(m.queue_obj_id));
         }
         // The buffers of other queues its `SURFACE_ORDER` names that the host has not walked yet
-        // are committed before it begins, before its uses count among a device cache's users and
+        // are prepared before it begins, before its uses count among a device cache's users and
         // before it takes its ticket ([`Self::wait_for_unwalked`]).
         if let Some((m, _, take)) = &parsed
             && let Some(order) = take.order.as_deref()

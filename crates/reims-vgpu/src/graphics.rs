@@ -16,7 +16,7 @@
 //! unscaled, beside up to 15 columns and a row of black), then the smaller modes of its ratio
 //! (`reims-vgpu-graphics`' `display::offered_modes`), which the window shows scaled to fill it,
 //! keeping its size (`sink`, "Sizes"), every one at the refresh rate of the host screen it opened
-//! on; when that size changes (the person resized the window) the device tells the guest
+//! on, up to 164 Hz or `REIMS_VGPU_MAX_REFRESH_HZ` (`max_refresh_mhz`); when that size changes (the person resized the window) the device tells the guest
 //! (`DISPLAY_CHANGED`). The guest's scanout shows in the window at once and then again at each of
 //! the display's refreshes, at the screen's rate, while no presented surface shows in its place;
 //! the window draws it at the screen's pace. While a surface shows, a refresh draws nothing: the
@@ -5695,7 +5695,8 @@ pub(crate) struct WindowScreen {
     shown: Arc<Shown>,
     /// Whether it shows a presented surface in place of the scanout ([`Presented`]).
     shows_surface: Box<dyn Fn() -> bool + Send + Sync>,
-    /// The refresh rate of the host screen it opened on, in thousandths of a hertz.
+    /// The refresh rate of the host screen it opened on, up to [`max_refresh_mhz`]'s cap
+    /// ([`capped_refresh_mhz`]), in thousandths of a hertz.
     refresh_mhz: u32,
     /// The guest's cursor, as last told.
     cursor: Mutex<CursorState>,
@@ -6012,7 +6013,9 @@ impl WindowScreen {
             FALLBACK_MODE.refresh_mhz
         } else {
             reims_vgpu_window::screens::screen_for_port(port)
-                .map_or(FALLBACK_MODE.refresh_mhz, |s| hz_to_mhz(s.refresh_hz))
+                .map_or(FALLBACK_MODE.refresh_mhz, |s| {
+                    capped_refresh_mhz(hz_to_mhz(s.refresh_hz), max_refresh_mhz())
+                })
         };
         let presented = Arc::clone(presented);
         let screen = WindowScreen {
@@ -6088,6 +6091,33 @@ fn reserve_guest_texture_ids<P: Platform>(platform: &P, device: &P::Device) {
             guest_texture_ids().start(),
             guest_texture_ids().end()
         );
+    }
+}
+
+/// The highest refresh rate a display offers the guest, in thousandths of a hertz: 164 Hz, or
+/// `REIMS_VGPU_MAX_REFRESH_HZ` where it is a rate from 24 to 1000 Hz. A display runs at its host
+/// screen's rate up to it ([`capped_refresh_mhz`]), so a screen slower than it keeps its own rate
+/// and the guest never draws more frames than the screen shows; on a screen faster than it the
+/// guest's frames come at the cap's pace while the window draws at the screen's.
+fn max_refresh_mhz() -> u32 {
+    const DEFAULT_MAX_HZ: f64 = 164.0;
+    let hz = std::env::var("REIMS_VGPU_MAX_REFRESH_HZ")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|hz| (24.0..=1000.0).contains(hz))
+        .unwrap_or(DEFAULT_MAX_HZ);
+    hz_to_mhz(hz)
+}
+
+/// A host screen's rate `screen` under the cap `max` (both in thousandths of a hertz): the
+/// screen's own where it is at most 1 Hz past the cap, so a screen sold as the cap's rate and
+/// running a fraction faster (164.8 Hz for 164) keeps its exact rate and the guest's frames stay
+/// in step with it; else the cap.
+fn capped_refresh_mhz(screen: u32, max: u32) -> u32 {
+    if screen <= max.saturating_add(1000) {
+        screen
+    } else {
+        max
     }
 }
 
