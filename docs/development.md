@@ -115,7 +115,7 @@ in progress; on `development` and `master` a new run waits for the one in progre
 | Linux, make check-ctl | `make check-ctl`, with Ubuntu's MinGW for the Windows clippy |
 | Linux, rustdoc | `cargo doc --document-private-items` with `-D warnings`, for Linux and for `x86_64-pc-windows-gnullvm` |
 | Linux, QEMU and its unit tests | `make qemu`, then the fork's unit tests and qtests the lab runs for it (`test-cutils`, `test-dsound-ring`, `test-audio-rate`, `test-whpx-mmio`, `test-reims-pointer`, `virtio-pci-caps-test`, `usb-hcd-xhci-test`) in that build |
-| Linux, device tests on lavapipe | the tests the `ci` profile leaves out, on Mesa's lavapipe in metal2vulkan's lavapipe image at the commit `Cargo.toml` pins, to which the job adds gcc and git from the image's own Arch Linux Archive date; the job's failures do not fail the run (`continue-on-error`) |
+| Linux, device tests on lavapipe | the tests the `ci` profile leaves out, on Mesa's lavapipe in metal2vulkan's lavapipe image at the commit `Cargo.toml` pins, to which the job adds gcc and git from the image's own Arch Linux Archive date: every one but the tests `.github/lavapipe-expected-failures` names, each under its reason, must pass, and each of those must fail; the job's failures do not fail the run (`continue-on-error`) |
 | macOS, cargo xtask check --lints | every step of `cargo xtask check` but the tests, clippy for Linux among them |
 | macOS, cargo xtask check --tests | the check's tests, core's tests as `x86_64-apple-darwin` under Rosetta among them |
 | macOS, make check-ctl | `make check-ctl`, with Homebrew's `mingw-w64` |

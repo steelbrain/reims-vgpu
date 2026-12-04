@@ -1,0 +1,16 @@
+# The device tests that fail on lavapipe in CI's lavapipe job (.github/workflows/ci.yml), each
+# under its reason: nextest's binary id and the test's full name, as nextest's FAIL lines print them,
+# one test a line. The job runs every other device test, which must pass, then each test here alone,
+# which must fail (.github/lavapipe-tests.sh): a test here that passes, or any other that fails,
+# fails the job. A test that comes to pass on lavapipe leaves the list in the commit that makes it
+# pass.
+
+# A known limit of CPU devices: their device addresses are the host process's own, and lavapipe put
+# a buffer of the host's in the process's mmap area, inside the contexts' range [2^46, 2^47), in each
+# of three runs (docs/graphics-kext/design.md, "Contexts").
+reims-vgpu graphics::decode::cmdbuf::tests::on_vulkan_the_host_s_own_ranges_lie_outside_every_unit
+
+# The pass and the table one LSB apart in one byte of BGR10A2Unorm (format 94), [255, 255, 1, 255]
+# against [255, 255, 0, 255], the same in each of three runs: likely lavapipe's rounding, not
+# confirmed.
+reims-vgpu graphics::sink::tests::on_vulkan_the_table_draws_what_the_pass_draws

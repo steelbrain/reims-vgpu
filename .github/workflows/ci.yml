@@ -210,8 +210,9 @@ jobs:
   # The device tests, the ones the `ci` profile leaves out, on Mesa's lavapipe in metal2vulkan's
   # lavapipe image at the commit Cargo.toml pins (its scripts/lavapipe-image: Arch Linux's packages
   # of one archive date, the bootstrap tarball checked against its sha256). The tests are built on
-  # the runner and run in the image, with no network. Its failures do not fail CI until a green
-  # baseline exists.
+  # the runner and run in the image, with no network. The tests .github/lavapipe-expected-failures
+  # names, each under its reason, must fail there, and every other must pass
+  # (.github/lavapipe-tests.sh).
   linux-lavapipe:
     name: Linux, device tests on lavapipe
     runs-on: ubuntu-26.04
@@ -298,11 +299,10 @@ jobs:
         env:
           IMAGE: ${{ steps.image.outputs.dir }}
         run: |
-          # shellcheck disable=SC2016 # the container's bash expands them
           bash "$IMAGE/lavapipe-image" run --read "$GITHUB_WORKSPACE" \
             --read "$RUNNER_TEMP/tests.tar.zst" --env LP_NUM_THREADS=1 -- \
-            bash -c 'ulimit -c 0 && exec cargo-nextest nextest run --archive-file "$1" --workspace-remap "$2" --profile ci --ignore-default-filter -E "not default()" --no-fail-fast' \
-            bash "$RUNNER_TEMP/tests.tar.zst" "$GITHUB_WORKSPACE"
+            bash "$GITHUB_WORKSPACE/.github/lavapipe-tests.sh" "$RUNNER_TEMP/tests.tar.zst" \
+            "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/.github/lavapipe-expected-failures"
       - name: Bound the cache
         if: ${{ !cancelled() }}
         run: *bound
