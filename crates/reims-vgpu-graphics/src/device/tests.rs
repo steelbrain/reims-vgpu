@@ -34,8 +34,16 @@ pub(super) fn eventually(mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// A refresh rate at which the refresh thread never runs during a test: a period of 1000 s. The
-/// tests run each refresh themselves ([`Shared::refresh`]).
+/// tests run each refresh themselves ([`Shared::refresh`]). A refresh thread reads its screen's
+/// mode for its next refresh's time and sleeps to it, so a rig hands its device over only once
+/// each display's thread has read this rate ([`TestScreen::paced`]): a rate a test sets after,
+/// as [`rig_of_rates`] does, never paces it, and no refresh of the thread's runs beside the
+/// test's own.
 const NEVER_MHZ: u32 = 1;
+
+/// The prefix of the names of the device's refresh threads (`reims-vgpu.graphics-refresh` and
+/// `reims-vgpu.graphics-refresh-<i>`).
+const REFRESH_THREAD: &str = "reims-vgpu.graphics-refresh";
 
 /// What the screen was told, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,11 +61,17 @@ struct TestScreen {
     rates: Arc<Mutex<Vec<u32>>>,
     fixed: Arc<Mutex<Option<u32>>>,
     told: Arc<Mutex<Vec<Told>>>,
+    /// Its display's refresh thread has read its mode, and so paced its next refresh by it.
+    paced: Arc<AtomicBool>,
 }
 
 impl Screen for TestScreen {
     fn mode(&self) -> Mode {
-        *self.mode.lock()
+        let mode = *self.mode.lock();
+        if (std::thread::current().name()).is_some_and(|name| name.starts_with(REFRESH_THREAD)) {
+            self.paced.store(true, Ordering::SeqCst);
+        }
+        mode
     }
     fn rates(&self) -> Vec<u32> {
         self.rates.lock().clone()
@@ -243,11 +257,14 @@ impl Rig {
         Rig::with_displays(host, lanes, 1)
     }
 
-    /// [`Self::with_lanes`], for a device of `count` displays, each screen's mode [`MODE`].
+    /// [`Self::with_lanes`], for a device of `count` displays, each screen's mode [`MODE`],
+    /// handed over once each display's refresh thread has paced its next refresh by it
+    /// ([`NEVER_MHZ`]).
     fn with_displays(host: Box<dyn Host>, lanes: Lanes, count: usize) -> Rig {
         let mut screens: Vec<ScreenRecord> = (0..count)
             .map(|_| (Arc::new(Mutex::new(MODE)), Arc::new(Mutex::new(Vec::new()))))
             .collect();
+        let paced: Vec<Arc<AtomicBool>> = (0..count).map(|_| Arc::default()).collect();
         let interrupts = Arc::new(AtomicU32::new(0));
         let presented = Arc::new(Mutex::new(Vec::new()));
         let region = Arc::new(Region::new(REGION_SIZE as usize).unwrap());
@@ -268,11 +285,18 @@ impl Rig {
                         Arc::default()
                     },
                     told: Arc::clone(told),
+                    paced: Arc::clone(&paced[i]),
                 });
                 screen
             })
             .collect();
         let device = Device::with_lanes(region, host, boxed, lanes).unwrap();
+        for (i, paced) in paced.iter().enumerate() {
+            assert!(
+                eventually(|| paced.load(Ordering::SeqCst)),
+                "display {i}'s refresh thread never read its screen's mode"
+            );
+        }
         let (mode, told) = screens.remove(0);
         Rig {
             device,
@@ -1466,6 +1490,29 @@ fn a_kext_that_takes_display_rate_on_an_older_host_takes_nothing() {
     rig.send(get_displays());
     let modes = modes_of_display_0(&rig.event().unwrap());
     assert!(modes.iter().all(|m| m[2] == 120_000), "{modes:?}");
+}
+
+/// A rig's refresh threads run no refresh by themselves, though a test sets its screen a rate they
+/// would run at (as [`rig_of_rates`] does, 120 Hz): each paced its next refresh 1000 s out
+/// ([`NEVER_MHZ`]) before the rig was handed over, so the refreshes a test runs
+/// ([`Rig::refresh`]) are its display's only ones, and none runs beside them: two refreshes of
+/// one display at once may tell the guest one change twice with `DISPLAY_CHANGED`
+#[test]
+fn a_rig_s_refresh_threads_run_no_refresh_at_a_rate_a_test_sets() {
+    let rig = Rig::of_displays(2);
+    let at_120 = Mode {
+        refresh_mhz: 120_000,
+        ..MODE
+    };
+    *rig.mode.lock() = at_120;
+    *rig.more[0].0.lock() = at_120;
+    rig.start();
+    // Twelve periods at 120 Hz.
+    std::thread::sleep(Duration::from_millis(100));
+    for display in &rig.device.shared.displays {
+        assert_eq!(display.state.lock().refreshes, 0);
+    }
+    assert_eq!(rig.refreshes.load(Ordering::SeqCst), 0);
 }
 
 /// A dropped device lets its region go once its threads see the end, though its refresh comes
