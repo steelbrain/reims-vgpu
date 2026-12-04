@@ -144,6 +144,162 @@ fn cpu_has_avx2() -> Option<bool> {
     None
 }
 
+/// The CPU model an x86-64 guest's `-cpu` names in place of reims-ctl's own
+/// (`vm::default_cpu_model`, Skylake-Client-noTSX-IBRS) on a host whose CPU lacks AVX2
+/// ([`model_without_avx2`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostModel {
+    /// QEMU's model: the newest of [`model_without_avx2`]'s whose features the host's CPU has.
+    pub name: &'static str,
+    /// `+feature`, by QEMU's name, for each feature of reims-ctl's own model that `name` lacks
+    /// and the host's CPU has, in [`model_without_avx2`]'s order.
+    pub flags: Vec<String>,
+    /// The `+feature`s of reims-ctl's own flags (`vm::default_cpu_flags`) whose feature the
+    /// host's CPU lacks: the line leaves them out of the VM's flags.
+    pub drop: Vec<String>,
+}
+
+/// What an x86-64 guest's CPU line names on a host whose CPU has the features `has` answers yes for
+/// (QEMU's names), where reims-ctl's own model, Skylake-Client-noTSX-IBRS, would name a CPU the
+/// host is not: None where the host has AVX2, and the VM's model stays. Otherwise a line that names
+/// no model the host's CPU is not and no feature it lacks: the newest of IvyBridge, SandyBridge,
+/// Westmere and Nehalem whose features the host has (`-IBRS`, its IBRS variant, where the host has
+/// IBRS), then `+` each feature of Skylake-Client-noTSX-IBRS that the model lacks and the host has,
+/// and reims-ctl's own flags without those whose feature the host lacks ([`HostModel::drop`]). The
+/// guest's feature bits are then what Skylake-Client-noTSX-IBRS gave it on that host, where QEMU
+/// dropped what the host lacks with `check`'s warning, but for KVM's own x2APIC, TSC deadline timer
+/// and ARAT on a CPU whose CPUID lacks them. Nehalem is the floor: an older CPU gets its name. An
+/// AMD CPU gets the Intel model whose features it has, since no Mac has an AMD CPU. The guest's
+/// family and model are OpenCore's leaf 1 spoof in an image reims-util makes (docs/qemu.md, "x86-64
+/// macOS guests: the CPU model"); macOS 13 and later on such a host still stop at their first
+/// process ([`AVX2_FROM_MACOS`]).
+pub fn model_without_avx2(has: &dyn Fn(&str) -> bool) -> Option<HostModel> {
+    if has("avx2") {
+        return None;
+    }
+    // Newest first: each model, its IBRS variant, and the features it has beyond the next; a
+    // host has a model where it has those of the model and of every one after it.
+    const MODELS: [(&str, &str, &[&str]); 4] = [
+        (
+            "IvyBridge",
+            "IvyBridge-IBRS",
+            &["f16c", "rdrand", "fsgsbase", "smep", "erms"],
+        ),
+        (
+            "SandyBridge",
+            "SandyBridge-IBRS",
+            &[
+                "avx",
+                "xsave",
+                "xsaveopt",
+                "rdtscp",
+                "x2apic",
+                "tsc-deadline",
+            ],
+        ),
+        ("Westmere", "Westmere-IBRS", &["aes", "pclmulqdq", "arat"]),
+        ("Nehalem", "Nehalem-IBRS", &[]),
+    ];
+    // Skylake-Client-noTSX-IBRS's features beyond IvyBridge's, but for AVX2, which the host
+    // lacks, and TSX, which the model leaves out.
+    const SKYLAKES: [&str; 13] = [
+        "pcid",
+        "fma",
+        "movbe",
+        "bmi1",
+        "bmi2",
+        "abm",
+        "3dnowprefetch",
+        "invpcid",
+        "rdseed",
+        "adx",
+        "smap",
+        "xsavec",
+        "xgetbv1",
+    ];
+    let i = (0..MODELS.len()).find(|&i| {
+        MODELS[i..]
+            .iter()
+            .all(|(_, _, needs)| needs.iter().all(|f| has(f)))
+    })?;
+    let (plain, ibrs, _) = MODELS[i];
+    let lacks = SKYLAKES
+        .iter()
+        .chain(MODELS[..i].iter().flat_map(|(_, _, needs)| needs.iter()));
+    let flags = lacks.filter(|f| has(f)).map(|f| format!("+{f}")).collect();
+    let drop = crate::vm::default_cpu_flags()
+        .split(',')
+        .filter(|f| f.strip_prefix('+').is_some_and(|f| !has(f)))
+        .map(String::from)
+        .collect();
+    Some(HostModel {
+        name: if has("spec-ctrl") { ibrs } else { plain },
+        flags,
+        drop,
+    })
+}
+
+/// [`model_without_avx2`] of this host's CPU, by [`has_avx2`] and CPUID: None on a CPU with
+/// AVX2, and on a host other than x86-64.
+pub fn host_model_without_avx2() -> Option<HostModel> {
+    if has_avx2() != Some(false) {
+        return None;
+    }
+    model_without_avx2(&|f| f != "avx2" && cpuid_has(f))
+}
+
+/// Whether CPUID gives this host's CPU `feature`, by QEMU's name: one of those
+/// [`model_without_avx2`] asks of a host; false for another.
+#[cfg(target_arch = "x86_64")]
+fn cpuid_has(feature: &str) -> bool {
+    use std::arch::x86_64::{__cpuid, __cpuid_count};
+    // The leaf, its subleaf, the register (EAX 0, EBX 1, ECX 2, EDX 3) and the bit.
+    let (leaf, sub, reg, bit): (u32, u32, usize, u32) = match feature {
+        "pclmulqdq" => (1, 0, 2, 1),
+        "ssse3" => (1, 0, 2, 9),
+        "fma" => (1, 0, 2, 12),
+        "pcid" => (1, 0, 2, 17),
+        "sse4.2" => (1, 0, 2, 20),
+        "x2apic" => (1, 0, 2, 21),
+        "movbe" => (1, 0, 2, 22),
+        "popcnt" => (1, 0, 2, 23),
+        "tsc-deadline" => (1, 0, 2, 24),
+        "aes" => (1, 0, 2, 25),
+        "xsave" => (1, 0, 2, 26),
+        "avx" => (1, 0, 2, 28),
+        "f16c" => (1, 0, 2, 29),
+        "rdrand" => (1, 0, 2, 30),
+        "fsgsbase" => (7, 0, 1, 0),
+        "bmi1" => (7, 0, 1, 3),
+        "smep" => (7, 0, 1, 7),
+        "bmi2" => (7, 0, 1, 8),
+        "erms" => (7, 0, 1, 9),
+        "invpcid" => (7, 0, 1, 10),
+        "rdseed" => (7, 0, 1, 18),
+        "adx" => (7, 0, 1, 19),
+        "smap" => (7, 0, 1, 20),
+        "spec-ctrl" => (7, 0, 3, 26),
+        "arat" => (6, 0, 0, 2),
+        "xsaveopt" => (0xd, 1, 0, 0),
+        "xsavec" => (0xd, 1, 0, 1),
+        "xgetbv1" => (0xd, 1, 0, 2),
+        "abm" => (0x8000_0001, 0, 2, 5),
+        "3dnowprefetch" => (0x8000_0001, 0, 2, 8),
+        "rdtscp" => (0x8000_0001, 0, 3, 27),
+        _ => return false,
+    };
+    if __cpuid(leaf & 0x8000_0000).eax < leaf {
+        return false;
+    }
+    let r = __cpuid_count(leaf, sub);
+    ([r.eax, r.ebx, r.ecx, r.edx][reg] >> bit) & 1 == 1
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn cpuid_has(_feature: &str) -> bool {
+    false
+}
+
 /// Why an x86-64 VM of macOS `major` does not run on this host, where that macOS needs AVX2
 /// ([`AVX2_FROM_MACOS`]) and the host's CPU has none; None where it runs.
 pub fn without_avx2(major: u32) -> Option<String> {
@@ -416,6 +572,94 @@ pub(crate) mod tests {
             "{from}"
         );
         assert_eq!(with_avx2(Some(true), without_avx2_from), None);
+    }
+
+    /// On a host whose CPU lacks AVX2 the guest's CPU names the newest model the host's CPU has
+    /// every feature of, its IBRS variant where the host has IBRS, adds each feature of
+    /// reims-ctl's own model that the host has and that model lacks, and leaves out reims-ctl's
+    /// own flags whose feature the host lacks: nothing on the line is a feature the host lacks.
+    /// A host with AVX2 keeps reims-ctl's model. The hosts are CPUs without AVX2, their features
+    /// from Intel's and AMD's lists: an Ivy Bridge-EP Xeon, a Sandy Bridge-EP Xeon, an AMD FX
+    /// (Piledriver, with no x2APIC, TSC deadline timer or IBRS), a Pentium Gold of the Coffee
+    /// Lake generation, which has no AVX, and a Core i7 of the Nehalem generation.
+    #[test]
+    fn a_host_without_avx2_gets_the_newest_model_it_is() {
+        let model = |has: &[&str]| model_without_avx2(&|f| has.contains(&f)).unwrap();
+        let flags = |m: &HostModel| m.flags.join(",");
+        let drop = |m: &HostModel| m.drop.join(",");
+        let nehalem = ["ssse3", "sse4.2", "popcnt", "rdtscp"];
+        let westmere = [&nehalem[..], &["aes", "pclmulqdq", "arat", "spec-ctrl"]].concat();
+        let sandy = [
+            &westmere[..],
+            &["avx", "xsave", "xsaveopt", "x2apic", "tsc-deadline", "pcid"],
+        ]
+        .concat();
+        let ivy_ep = [&sandy[..], &["f16c", "rdrand", "fsgsbase", "smep", "erms"]].concat();
+        let ivy = model(&ivy_ep);
+        assert_eq!(ivy.name, "IvyBridge-IBRS");
+        assert_eq!(flags(&ivy), "+pcid");
+        assert_eq!(drop(&ivy), "");
+        let sandy = model(&sandy);
+        assert_eq!(sandy.name, "SandyBridge-IBRS");
+        assert_eq!(flags(&sandy), "+pcid");
+        assert_eq!(drop(&sandy), "");
+        let fx = [
+            &nehalem[..],
+            &[
+                "aes",
+                "pclmulqdq",
+                "arat",
+                "avx",
+                "xsave",
+                "xsaveopt",
+                "f16c",
+            ],
+            &["fma", "bmi1", "abm", "3dnowprefetch"],
+        ]
+        .concat();
+        let fx = model(&fx);
+        assert_eq!(fx.name, "Westmere");
+        assert_eq!(
+            flags(&fx),
+            "+fma,+bmi1,+abm,+3dnowprefetch,+f16c,+avx,+xsave,+xsaveopt,+rdtscp"
+        );
+        assert_eq!(drop(&fx), "");
+        let pentium = [
+            &westmere[..],
+            &[
+                "x2apic",
+                "tsc-deadline",
+                "pcid",
+                "movbe",
+                "rdrand",
+                "rdseed",
+            ],
+            &[
+                "fsgsbase",
+                "smep",
+                "smap",
+                "erms",
+                "invpcid",
+                "adx",
+                "3dnowprefetch",
+            ],
+            &["xsave", "xsaveopt", "xsavec", "xgetbv1"],
+        ]
+        .concat();
+        let pentium = model(&pentium);
+        assert_eq!(pentium.name, "Westmere-IBRS");
+        assert_eq!(
+            flags(&pentium),
+            "+pcid,+movbe,+3dnowprefetch,+invpcid,+rdseed,+adx,+smap,+xsavec,+xgetbv1,\
+             +rdrand,+fsgsbase,+smep,+erms,+xsave,+xsaveopt,+rdtscp,+x2apic,+tsc-deadline"
+        );
+        assert_eq!(drop(&pentium), "+avx");
+        let nehalem = model(&nehalem);
+        assert_eq!(nehalem.name, "Nehalem");
+        assert_eq!(flags(&nehalem), "+rdtscp");
+        assert_eq!(drop(&nehalem), "+avx,+aes,+xsave,+xsaveopt");
+        let haswell = [&ivy_ep[..], &["avx2", "fma", "bmi1", "bmi2", "movbe"]].concat();
+        assert_eq!(model_without_avx2(&|f| haswell.contains(&f)), None);
     }
 
     /// Runs `f` with [`cpu_brand`] answering `brand` on this thread.

@@ -147,6 +147,9 @@ pub struct Ctx {
     pub sound: crate::os::SoundDevices,
     /// Whether the host's KVM offers VMX to guests ([`crate::host::kvm_nested_vmx`]).
     pub nested_vmx: bool,
+    /// What an x86-64 guest's CPU line names in place of reims-ctl's own model on a host whose
+    /// CPU lacks AVX2 ([`crate::host::host_model_without_avx2`]); None on any other host.
+    pub model_without_avx2: Option<crate::host::HostModel>,
     /// Whether the guest's CPU lists the AVX-512 state components in CPUID leaf 0xD, QEMU's
     /// `x-avx512-xstate` ([`avx512_xstate`]).
     pub avx512_xstate: bool,
@@ -338,9 +341,17 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         ]);
     }
     push(&["-accel", c.profile.accel(ctx.host), "-m", &mem]);
+    // On a host whose CPU lacks AVX2, a VM on reims-ctl's own model runs on a model the host's CPU
+    // is, and the features of reims-ctl's model that the host has and that one lacks follow
+    // reims-ctl's flags, before the VM's own, less those the host lacks
+    // (crate::host::model_without_avx2). A VM's own model stays.
+    let own = ctx
+        .model_without_avx2
+        .as_ref()
+        .filter(|_| q.cpu_model == crate::vm::default_cpu_model());
     let mut cpu = format!(
         "{},kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on",
-        q.cpu_model
+        own.map_or(q.cpu_model.as_str(), |m| m.name)
     );
     // VMX lets the guest run VMs of its own (Hypervisor.framework, Docker). It is given only where
     // KVM offers it, so `check` never drops it with a warning. It is `vmx=on`, not `+vmx`, so a
@@ -362,9 +373,20 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         cpu.push_str(",model-id=");
         cpu.push_str(&brand.replace(',', ",,"));
     }
-    if !q.cpu_flags.trim().is_empty() {
+    for flag in own.iter().flat_map(|m| &m.flags) {
         cpu.push(',');
-        cpu.push_str(q.cpu_flags.trim());
+        cpu.push_str(flag);
+    }
+    // The VM's flags, without reims-ctl's own whose feature such a host lacks.
+    let dropped = |f: &str| own.is_some_and(|m| m.drop.iter().any(|d| d == f));
+    for flag in q
+        .cpu_flags
+        .trim()
+        .split(',')
+        .filter(|f| !f.is_empty() && !dropped(f))
+    {
+        cpu.push(',');
+        cpu.push_str(flag);
     }
     push(&["-cpu", &cpu]);
     push(&[
@@ -952,6 +974,7 @@ pub(crate) mod tests {
                 input: true,
             },
             nested_vmx: false,
+            model_without_avx2: None,
             avx512_xstate: false,
             smbios_memory_type: true,
             smbios_error_correction: Some(3),
@@ -1734,6 +1757,73 @@ pub(crate) mod tests {
             !arm.args.iter().any(|a| a.contains("model-id")),
             "{:?}",
             arm.args
+        );
+    }
+
+    /// On a host whose CPU lacks AVX2 (a fake of its CPU's features, which
+    /// crate::host::model_without_avx2 reads), a VM on reims-ctl's own model names the host's
+    /// model, the features it adds come after reims-ctl's flags and the host's brand, and the
+    /// VM's flags follow without those the host lacks: on an Ivy Bridge-EP Xeon, the whole line
+    /// is the one the lane's boot ran (docs/qemu.md, "x86-64 macOS guests: the CPU model"). A VM
+    /// with a model of its own keeps it with nothing added, and a host with AVX2 changes nothing.
+    #[test]
+    fn a_host_without_avx2_names_its_own_model() {
+        let ivy_ep = [
+            "ssse3",
+            "sse4.2",
+            "popcnt",
+            "aes",
+            "pclmulqdq",
+            "arat",
+            "avx",
+            "xsave",
+            "xsaveopt",
+            "rdtscp",
+            "x2apic",
+            "tsc-deadline",
+            "f16c",
+            "rdrand",
+            "fsgsbase",
+            "smep",
+            "erms",
+            "pcid",
+            "spec-ctrl",
+        ];
+        let model = |has: &[&str]| crate::host::model_without_avx2(&|f| has.contains(&f));
+        let cpu = |vm: &Vm, model: Option<crate::host::HostModel>| {
+            let c = Ctx {
+                model_without_avx2: model,
+                cpu_brand: Some("Intel(R) Xeon(R) CPU E5-2697 v2 @ 2.70GHz".into()),
+                ..ctx(linux())
+            };
+            let inv = invocation(vm, &c).unwrap();
+            let i = inv.args.iter().position(|x| x == "-cpu").unwrap();
+            inv.args[i + 1].clone()
+        };
+        let vm = q35_vm();
+        assert_eq!(
+            cpu(&vm, model(&ivy_ep)),
+            "IvyBridge-IBRS,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,\
+             model-id=Intel(R) Xeon(R) CPU E5-2697 v2 @ 2.70GHz,+pcid,+ssse3,+sse4.2,+popcnt,\
+             +avx,+aes,+xsave,+xsaveopt,check"
+        );
+        // No AVX: reims-ctl's +avx is left out.
+        let no_avx: Vec<&str> = ivy_ep.into_iter().filter(|&f| f != "avx").collect();
+        let line = cpu(&vm, model(&no_avx));
+        assert!(line.starts_with("Westmere-IBRS,"), "{line}");
+        assert!(!line.contains("avx"), "{line}");
+        let tail = "kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,\
+                    model-id=Intel(R) Xeon(R) CPU E5-2697 v2 @ 2.70GHz";
+        let flags = default_cpu_flags();
+        assert_eq!(
+            cpu(&vm, None),
+            format!("{},{tail},{flags}", default_cpu_model())
+        );
+        let mut own = q35_vm();
+        own.config.q35.as_mut().unwrap().cpu_model = "Haswell-noTSX".into();
+        assert_eq!(
+            cpu(&own, model(&ivy_ep)),
+            format!("Haswell-noTSX,{tail},{flags}")
         );
     }
 

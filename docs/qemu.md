@@ -2257,6 +2257,21 @@ of macOS 13 or later on such a host (`AVX2_FROM_MACOS` in
 `crates/reims-ctl/src/host.rs`); no macOS before 13 was booted without
 AVX2.
 
+On a host whose CPU lacks AVX2, a VM on reims-ctl's model gets a line that
+names no model the host's CPU is not and no feature it lacks
+(`model_without_avx2` in `crates/reims-ctl/src/host.rs`): the newest of
+`IvyBridge`, `SandyBridge`, `Westmere` and `Nehalem` whose features the
+host has, `-IBRS` where it has IBRS; `+` each feature of
+`Skylake-Client-noTSX-IBRS` that the host has and that model lacks; and the
+VM's flags without reims-ctl's own whose feature the host lacks. On an Ivy
+Bridge-EP Xeon whose brand string is BRAND that is
+`IvyBridge-IBRS,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,model-id=BRAND,+pcid,+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check`.
+The guest's feature bits are those `Skylake-Client-noTSX-IBRS` gave it
+there, where QEMU dropped what the host lacks with `check`'s warnings, but
+for KVM's own x2APIC, TSC deadline timer and ARAT on a CPU whose CPUID
+lacks them. An AMD CPU gets the Intel model whose features it has, since no
+Mac has an AMD CPU.
+
 **AVX-512 state on hosts with AVX-512.** A Zen 4 core runs
 a thread's code from its decoders, its op cache unused, while the thread's
 XCR0 leaves the AVX-512 state components (opmask, ZMM_Hi256 and Hi16_ZMM,
