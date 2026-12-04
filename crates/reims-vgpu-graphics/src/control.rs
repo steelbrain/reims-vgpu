@@ -11,7 +11,7 @@ use zerocopy::{FromBytes, IntoBytes};
 
 use crate::device::{CursorShape, Shared};
 use crate::display::cursor_color::CursorColor;
-use crate::display::{CursorImage, Scanout, offered_modes, straight_rgba};
+use crate::display::{CursorImage, Scanout, straight_rgba};
 use crate::ring::{Message, set_size, sized};
 use crate::wire::*;
 
@@ -392,11 +392,11 @@ pub(crate) fn complete(seqno: u64, status: u32) -> Vec<u8> {
 
 /// `GET_DISPLAYS`' answer: each display the guest sees (`Shared::displays_seen`: display 0
 /// alone where it did not take [`RGFX_FEATURE_MULTI_DISPLAY`]), in order of id, connected, with
-/// the modes it offers ([`offered_modes`]): first the mode `Shared::offered_mode` gives, which it
-/// prefers, then its smaller modes; and, where the guest took [`RGFX_FEATURE_DISPLAY_SCALE`], its
-/// screen's scale between the display's record and its modes. The record's count is the modes
-/// that follow it. The guest is told each display's first mode from now on (`device`'s
-/// refresh), which the smaller modes follow.
+/// the modes it offers (`Shared::offered_modes`): first its screen's mode, which it prefers, then
+/// its smaller modes, then each again at the screen's other rates; and, where the guest took
+/// [`RGFX_FEATURE_DISPLAY_SCALE`], its screen's scale between the display's record and its modes.
+/// The record's count is the modes that follow it. The guest is told each change of those modes
+/// from now on (`device`'s refresh).
 fn displays(shared: &Shared, seqno: u64) -> Vec<u8> {
     let seen = shared.displays_seen();
     let mut bytes = RgfxMsgHeader {
@@ -408,9 +408,9 @@ fn displays(shared: &Shared, seqno: u64) -> Vec<u8> {
     .to_vec();
     bytes.extend_from_slice(&seen.to_le_bytes());
     for (id, display) in (0..seen).zip(shared.displays.iter()) {
-        let modes = offered_modes(display.screen.mode(), shared.display_count());
+        let modes = shared.offered_modes(display);
         let first = modes[0];
-        display.state.lock().told = Some(first);
+        display.state.lock().told = Some(modes.clone());
         let mut records = Vec::new();
         let mut mode_count = 0;
         for mode in &modes {

@@ -47,15 +47,19 @@ enum Told {
     Power(bool),
 }
 
-/// A screen with a mode the test sets, recording what it is told.
+/// A screen with a mode and other rates the test sets, recording what it is told.
 struct TestScreen {
     mode: Arc<Mutex<Mode>>,
+    rates: Arc<Mutex<Vec<u32>>>,
     told: Arc<Mutex<Vec<Told>>>,
 }
 
 impl Screen for TestScreen {
     fn mode(&self) -> Mode {
         *self.mode.lock()
+    }
+    fn rates(&self) -> Vec<u32> {
+        self.rates.lock().clone()
     }
     fn scanout(&self, scanout: Option<Scanout>) {
         self.told.lock().push(Told::Scanout(scanout));
@@ -162,6 +166,8 @@ struct Rig {
     device: Device,
     /// Display 0's screen's mode.
     mode: Arc<Mutex<Mode>>,
+    /// Display 0's screen's other rates (`Screen::rates`), none at first.
+    rates: Arc<Mutex<Vec<u32>>>,
     /// What display 0's screen was told.
     told: Arc<Mutex<Vec<Told>>>,
     /// The screens of displays 1 and up, on a device of more than one display.
@@ -239,10 +245,16 @@ impl Rig {
         let interrupts = Arc::new(AtomicU32::new(0));
         let presented = Arc::new(Mutex::new(Vec::new()));
         let region = Arc::new(Region::new(REGION_SIZE as usize).unwrap());
-        let boxed = (screens.iter())
-            .map(|(mode, told)| {
+        let rates = Arc::new(Mutex::new(Vec::new()));
+        let boxed = (screens.iter().enumerate())
+            .map(|(i, (mode, told))| {
                 let screen: Box<dyn Screen> = Box::new(TestScreen {
                     mode: Arc::clone(mode),
+                    rates: if i == 0 {
+                        Arc::clone(&rates)
+                    } else {
+                        Arc::default()
+                    },
                     told: Arc::clone(told),
                 });
                 screen
@@ -253,6 +265,7 @@ impl Rig {
         Rig {
             device,
             mode,
+            rates,
             told,
             more: screens,
             interrupts,
@@ -1184,6 +1197,54 @@ fn a_new_scale_is_told_with_display_changed() {
     assert_eq!((c.header.r#type, c.display), (RGFX_EVT_DISPLAY_CHANGED, 0));
     rig.refresh();
     assert!(rig.quiet_for(2000), "told once");
+}
+
+/// The modes of display 0 in a `DISPLAYS` answer with no scale, each `[width, height,
+/// refresh_mhz]`.
+fn modes_of_display_0(bytes: &[u8]) -> Vec<[u32; 3]> {
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    (0..word(32) as usize)
+        .map(|i| {
+            let at = 36 + i * 12;
+            [word(at), word(at + 4), word(at + 8)]
+        })
+        .collect()
+}
+
+/// A change of the screen's other rates alone, a borderless window moved to a screen of its size
+/// that lists other rates, changes the modes the display offers: told once with
+/// `DISPLAY_CHANGED`, and `GET_DISPLAYS` then answers every size again at each rate below the
+/// screen's
+#[test]
+fn a_screen_s_new_rates_are_told_with_display_changed() {
+    let mut rig = Rig::new();
+    *rig.mode.lock() = Mode {
+        refresh_mhz: 120_000,
+        ..MODE
+    };
+    rig.start();
+    rig.send(get_displays());
+    let alone = modes_of_display_0(&rig.event().unwrap());
+    assert!(alone.iter().all(|m| m[2] == 120_000), "{alone:?}");
+    *rig.rates.lock() = vec![120_000, 60_000];
+    rig.refresh();
+    let bytes = rig.event().unwrap();
+    let c = RgfxDisplayChanged::read_from_bytes(&bytes).unwrap();
+    assert_eq!((c.header.r#type, c.display), (RGFX_EVT_DISPLAY_CHANGED, 0));
+    rig.refresh();
+    assert!(rig.quiet_for(2000), "told once");
+    rig.send(get_displays());
+    let modes = modes_of_display_0(&rig.event().unwrap());
+    let again: Vec<[u32; 3]> = (alone.iter()).map(|m| [m[0], m[1], 60_000]).collect();
+    assert_eq!(modes, [alone.clone(), again].concat());
+    // The rates gone again: told again, and the display offers its sizes at 120 alone.
+    rig.rates.lock().clear();
+    rig.refresh();
+    let bytes = rig.event().unwrap();
+    let c = RgfxDisplayChanged::read_from_bytes(&bytes).unwrap();
+    assert_eq!((c.header.r#type, c.display), (RGFX_EVT_DISPLAY_CHANGED, 0));
+    rig.send(get_displays());
+    assert_eq!(modes_of_display_0(&rig.event().unwrap()), alone);
 }
 
 /// A dropped device lets its region go once its threads see the end, though its refresh comes

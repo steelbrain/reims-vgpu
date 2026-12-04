@@ -32,7 +32,8 @@
 //! ([`Screen::present`]), sends `VBLANK` while the guest has it on, stamped with the refresh's
 //! time on its grid (`RefreshGrid`) as a panel's hardware stamps its vblank (dropping one the
 //! completion ring has no room for), sends
-//! `DISPLAY_CHANGED` once the display's mode is not the one the guest was last told, and then
+//! `DISPLAY_CHANGED` once the display's modes are not those the guest was last told (its size,
+//! scale or rate, or the screen's other rates, `Shared::offered_modes`), and then
 //! tells the host of the refresh ([`Host::refreshed`]), which answers there the presents the
 //! display first shows at it. A device of several displays has a refresh thread for each, on a
 //! grid of its own at its own screen's rate (`reims-vgpu.graphics-refresh-<i>` for display `i`
@@ -247,7 +248,7 @@ use crate::device::gate::{Gate, Look, Offer, Waited};
 use crate::device::lanes::{Hand, Key, Lanes};
 use crate::display::cursor_color::CursorColor;
 use crate::display::{
-    CursorImage, Mode, Scanout, Screen, offered_in_room, scanout_room, scanout_room_at,
+    CursorImage, Mode, Scanout, Screen, offered_modes, scanout_room, scanout_room_at,
 };
 use crate::ops::RgfxCommandBuffer;
 use crate::region::Region;
@@ -1910,8 +1911,8 @@ pub(crate) struct DisplayState {
     pub(crate) asleep: bool,
     /// Refreshes since the last reset.
     refreshes: u64,
-    /// The mode the guest was last told, in a `DISPLAYS` or a `DISPLAY_CHANGED`'s wake.
-    pub(crate) told: Option<Mode>,
+    /// The modes the guest was last told, in a `DISPLAYS` or a `DISPLAY_CHANGED`'s wake.
+    pub(crate) told: Option<Vec<Mode>>,
     /// A `DISPLAY_CHANGED` is owed.
     changed: bool,
     /// The cursor's image as the guest's last `SET_CURSOR` set it, straight RGBA, before its
@@ -3501,10 +3502,12 @@ impl Shared {
         }
     }
 
-    /// The mode `display` offers its guest now: its screen's ([`Screen::mode`]), sized to its
-    /// scanout room on a device of more than one display ([`offered_in_room`]).
-    pub(crate) fn offered_mode(&self, display: &Display) -> Mode {
-        offered_in_room(display.screen.mode(), self.display_count())
+    /// The modes `display` offers its guest now ([`offered_modes`]): first its screen's
+    /// ([`Screen::mode`]), sized to its scanout room on a device of more than one display, then
+    /// its smaller sizes, then each size again at the screen's other rates ([`Screen::rates`]).
+    pub(crate) fn offered_modes(&self, display: &Display) -> Vec<Mode> {
+        let screen = &display.screen;
+        offered_modes(screen.mode(), &screen.rates(), self.display_count())
     }
 
     /// Whether `len` bytes at `offset` lie in display `id`'s scanout room
@@ -5467,13 +5470,13 @@ impl Shared {
             self.watch_version_leave(now);
         }
         let epoch = self.epoch.load(Ordering::Acquire);
-        let mode = self.offered_mode(display);
+        let modes = self.offered_modes(display);
         let seen = id < self.displays_seen();
         let (scanout, vblank, changed) = {
             let mut display = display.state.lock();
             display.refreshes = display.refreshes.wrapping_add(1);
-            if display.told.is_some_and(|told| told != mode) {
-                display.told = Some(mode);
+            if display.told.as_ref().is_some_and(|told| *told != modes) {
+                display.told = Some(modes);
                 display.changed = true;
             }
             (

@@ -3869,16 +3869,23 @@ stage 2.
 
 **Display.** The first mode offered, which the guest prefers, is the host
 window's size, its width rounded down to a multiple of 16 pixels and its height
-to even, at its screen's refresh rate (the guest runs at the host screen's
-rate). 16 BGRA8 pixels are a 64-byte line of the GPU's memory: a guest surface
+to even, at its screen's refresh rate. 16 BGRA8 pixels are a 64-byte line of the GPU's memory: a guest surface
 of the mode's width over the guest's RAM, as the desktop's are, starts and ends
 each row on a line, which Intel's Vulkan driver needs to draw it in place (the
 window crate's `geometry`). After it come the smaller modes of its ratio at a
 Mac's steps, at the same rate: 7/8, 47/60, 3/4, 2/3, 1/2 and 3/8 of its width,
 rounded down to a multiple of 16, each with the first mode's ratio of that
 width rounded down to even, none below 800 × 600, and only those whose scanout
-fits the display's room, at most eight modes in all
-(`crates/reims-vgpu-graphics/src/display.rs`, `offered_modes`). Four of the
+fits the display's room (`crates/reims-vgpu-graphics/src/display.rs`,
+`offered_modes`). Where the display's screen lists other rates at its size (a
+borderless window's screen), every size comes again at each of them, in the
+same order, highest rate first, as a Mac lists a screen's rates for each of
+its sizes: only rates below the screen's own, which the host's screen keeps
+running at, each more than 0.5 Hz from the screen's and from the others, since
+the kexts take a listed rate within 500 mHz of another for the same mode; of
+two closer than that, the one nearer the screen's rate is kept (60 Hz rather
+than 59.94 below 120). Every size takes the same rates, as many as 24 modes in
+all leave room for: two besides the screen's where seven sizes fit. Four of the
 steps, 7/8, 3/4, 1/2 and 3/8, are those of the modes of its own ratio a Mac's
 built-in panel lists below its native one: CoreGraphics lists a MacBook Pro
 16-inch's (2019, macOS 26.7.1) 3072 × 1920 panel at 2688 × 1680,
@@ -3891,8 +3898,9 @@ the steps of the 3008 × 1692 and 2560 × 1440 a Mac lists for an external
 list, not read on a Mac of ours. A 3840 × 2160 window is offered 3360 × 1890,
 3008 × 1692, 2880 × 1620, 2560 × 1440, 1920 × 1080 and 1440 × 810 after its
 own. The display
-record's mode count is the mode records that follow it. The guest is told the
-first mode's changes (`DISPLAY_CHANGED`), which the smaller modes follow; the
+record's mode count is the mode records that follow it. The guest is told each
+change of the modes offered (`DISPLAY_CHANGED`): of the first mode, which the
+smaller modes follow, or of the screen's other rates; the
 kexts name the first mode the display's native and default one, and its EDID
 and attributes keep the first mode's size at every mode, so the display is as
 dense at a smaller mode. At a smaller mode the window keeps its size, and its

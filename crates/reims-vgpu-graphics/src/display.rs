@@ -5,11 +5,13 @@
 //! ([`Screen::mode`]), which for a window is its size in pixels at its host screen's rate, with
 //! the host screen's scale, which a guest that took `DISPLAY_SCALE` is told after the display's
 //! record (`RgfxDisplayScale`). After it come the smaller modes of its ratio at a Mac's steps
-//! ([`offered_modes`]), each at the same rate: the guest runs at the host screen's rate whichever
-//! it picks, and a window keeps its size at a smaller mode and shows it scaled to fill it
-//! (`reims-vgpu`'s `graphics::sink`). When the screen's mode changes (the window resized, or
-//! moved to a screen of another scale), the device tells the guest with `DISPLAY_CHANGED`, and
-//! the guest asks `GET_DISPLAYS` again (`refresh`); the smaller modes follow the first.
+//! ([`offered_modes`]), each at the same rate; a window keeps its size at a smaller mode and shows
+//! it scaled to fill it (`reims-vgpu`'s `graphics::sink`). Where the screen lists other rates
+//! below its own ([`Screen::rates`]: a borderless window's screen), every size is offered again
+//! at each of them, as a Mac lists a screen's rates for each of its sizes. When what the display
+//! offers changes (the window resized, or moved to a screen of another scale or other rates), the
+//! device tells the guest with `DISPLAY_CHANGED`, and the guest asks `GET_DISPLAYS` again
+//! (`refresh`); the smaller modes and the other rates follow the first.
 //!
 //! **Scanout.** `SET_SCANOUT` names the pixels the display shows, in the scanout's room of the
 //! region (`RGFX_SCANOUT_SPAN` bytes at `RGFX_ALLOCATIONS_OFFSET`, before the processes' blocks,
@@ -125,24 +127,38 @@ const SMALLER_MODE_STEPS: [(u64, u64); 6] = [(7, 8), (47, 60), (3, 4), (2, 3), (
 const SMALLER_MODE_FLOOR: (u32, u32) = (800, 600);
 
 // A host-side bound: the guest reads each display's count from the answer, so cbindgen leaves it out of
-// the wire header.
-/// The most modes a display offers, its first among them.
+// the wire header. The guest's kexts take 64 a display (`ReimsGraphics::kMaxModes`).
+/// The most modes a display offers, its first among them: its sizes at up to three rates each.
 /// cbindgen:ignore
-pub const MODES_MAX: usize = 8;
+pub const MODES_MAX: usize = 24;
 
-// The first mode and one for each step fit.
-const _: () = assert!(SMALLER_MODE_STEPS.len() < MODES_MAX);
+// The first mode and one for each step fit, at three rates.
+const _: () = assert!((SMALLER_MODE_STEPS.len() + 1) * 3 <= MODES_MAX);
 
-/// The modes a display whose screen offers `mode` offers its guest on a device of `count`
-/// displays, at most [`MODES_MAX`]: first the mode [`offered_in_room`] gives, which the guest
-/// prefers, then each smaller mode of its ratio at [`SMALLER_MODE_STEPS`] that is at least
-/// [`SMALLER_MODE_FLOOR`] and whose scanout fits the display's room ([`scanout_room`], rows laid
-/// out as [`laid_out`] says), largest first. A smaller mode is a multiple of 16 pixels wide and an
-/// even number high (the steps of a window's offered modes, `reims-vgpu-window`'s
-/// `geometry::offered_mode`): its width is the step's fraction of the first mode's, rounded down
-/// to a multiple of 16, and its height the first mode's ratio of that width, rounded down to
-/// even. Every mode has the first's refresh rate and scale.
-pub fn offered_modes(mode: Mode, count: u32) -> Vec<Mode> {
+/// How far apart two rates of one size a display offers are, in thousandths of a hertz: more
+/// than this. The guest's kexts take a mode the device lists for the one they listed where its
+/// rate is within 500 mHz of it (`RgfxDisplayModes`' `near`), so two rates of one size closer
+/// than that would be one mode to them (60 Hz and 59.94).
+const RATES_APART_MHZ: u32 = 500;
+
+/// The modes a display whose screen offers `mode`, and lists `rates` too ([`Screen::rates`]),
+/// offers its guest on a device of `count` displays, at most [`MODES_MAX`]: first the mode
+/// [`offered_in_room`] gives, which the guest prefers, then each smaller mode of its ratio at
+/// [`SMALLER_MODE_STEPS`] that is at least [`SMALLER_MODE_FLOOR`] and whose scanout fits the
+/// display's room ([`scanout_room`], rows laid out as [`laid_out`] says), largest first, all at
+/// the first mode's rate. A smaller mode is a multiple of 16 pixels wide and an even number high
+/// (the steps of a window's offered modes, `reims-vgpu-window`'s `geometry::offered_mode`): its
+/// width is the step's fraction of the first mode's, rounded down to a multiple of 16, and its
+/// height the first mode's ratio of that width, rounded down to even. Every mode has the first's
+/// scale.
+///
+/// Then come those sizes again, in the same order, at each other rate the display offers,
+/// highest first ([`other_rates`]): the rates of `rates` below the first mode's, never one above
+/// it, as the host's screen keeps running at its own, and each more than [`RATES_APART_MHZ`] from
+/// the first mode's and from each other. Of rates closer than that the one nearer the first
+/// mode's is kept: of 60 Hz and 59.94 below 120, 60. Every size gets the same rates, as many as
+/// the bound leaves room for: two besides the first mode's where seven sizes fit.
+pub fn offered_modes(mode: Mode, rates: &[u32], count: u32) -> Vec<Mode> {
     let first = offered_in_room(mode, count);
     let mut modes = vec![first];
     let (w, h) = (u64::from(first.width), u64::from(first.height));
@@ -170,7 +186,41 @@ pub fn offered_modes(mode: Mode, count: u32) -> Vec<Mode> {
             ..first
         });
     }
+    let sizes = modes.clone();
+    for rate in other_rates(first.refresh_mhz, rates, MODES_MAX / sizes.len() - 1) {
+        modes.extend(sizes.iter().map(|size| Mode {
+            refresh_mhz: rate,
+            ..*size
+        }));
+    }
     modes
+}
+
+/// The rates a display whose first mode runs at `current` offers besides it, of the `listed`
+/// rates its screen lists at its size, in thousandths of a hertz: at most `most` of them, highest
+/// first, each below `current` and more than [`RATES_APART_MHZ`] below `current` and below the
+/// rate kept before it. As they are taken highest first, of rates closer than that the one
+/// nearer `current` is kept.
+fn other_rates(current: u32, listed: &[u32], most: usize) -> Vec<u32> {
+    let mut below: Vec<u32> = listed
+        .iter()
+        .copied()
+        .filter(|&rate| rate > 0 && current.saturating_sub(rate) > RATES_APART_MHZ)
+        .collect();
+    below.sort_unstable_by(|a, b| b.cmp(a));
+    let mut kept: Vec<u32> = Vec::new();
+    for rate in below {
+        if kept.len() == most {
+            break;
+        }
+        if kept
+            .last()
+            .is_none_or(|&last| last - rate > RATES_APART_MHZ)
+        {
+            kept.push(rate);
+        }
+    }
+    kept
 }
 
 /// A display mode: pixels each way and a refresh rate, and the scale of the host screen that
@@ -245,6 +295,14 @@ pub trait Screen: Send + Sync + 'static {
     /// `GET_DISPLAYS`, where the smaller modes follow from it ([`offered_modes`]), and at each
     /// refresh, where a change is told to the guest.
     fn mode(&self) -> Mode;
+
+    /// The other refresh rates, in thousandths of a hertz, that the screen showing the display
+    /// lists at its size, which the display offers each of its sizes at too ([`offered_modes`]):
+    /// for a borderless window, those of the screen it fills. Asked with [`Screen::mode`]. None
+    /// by default: the display offers its modes at [`Screen::mode`]'s rate alone.
+    fn rates(&self) -> Vec<u32> {
+        Vec::new()
+    }
 
     /// The guest set the pixels the display shows, or blanked it (`None`). The screen shows
     /// them at once, and then at each refresh ([`Screen::present`]), across the device's resets,
@@ -412,7 +470,7 @@ mod tests {
             refresh_mhz: 59_940,
             scale_120ths: 240,
         };
-        offered_modes(mode, count)
+        offered_modes(mode, &[], count)
             .iter()
             .map(|m| (m.width, m.height))
             .collect()
@@ -460,8 +518,9 @@ mod tests {
         );
     }
 
-    /// Every mode a display offers carries its first mode's refresh rate and scale, the guest
-    /// running at the host screen's rate whichever it picks; a smaller mode is a multiple of 16
+    /// Where its screen lists no other rate, every mode a display offers carries its first mode's
+    /// refresh rate and scale, the guest running at the host screen's rate whichever it picks; a
+    /// smaller mode is a multiple of 16
     /// pixels wide and even high, smaller each way than the first, and of its ratio to within
     /// those steps; there are at most `MODES_MAX`
     #[test]
@@ -483,7 +542,7 @@ mod tests {
                     refresh_mhz: 143_912,
                     scale_120ths: 180,
                 };
-                let modes = offered_modes(mode, count);
+                let modes = offered_modes(mode, &[], count);
                 assert!(modes.len() <= MODES_MAX, "{w}x{h} on {count}");
                 assert_eq!(modes[0], offered_in_room(mode, count));
                 let (fw, fh) = (u64::from(modes[0].width), u64::from(modes[0].height));
@@ -495,6 +554,114 @@ mod tests {
                     // The first mode's height for the width, less under two rows.
                     let exact = u64::from(m.width) * fh / fw;
                     assert!(exact - u64::from(m.height) < 2, "{m:?} of {w}x{h}");
+                }
+            }
+        }
+    }
+
+    /// The rates of the modes `modes`, each once, in the order they come.
+    fn rates_of(modes: &[Mode]) -> Vec<u32> {
+        let mut rates: Vec<u32> = modes.iter().map(|m| m.refresh_mhz).collect();
+        rates.dedup();
+        rates
+    }
+
+    /// A screen that lists other rates below its own offers every size again at each of them,
+    /// highest first, after its sizes at its own rate, which come first as they do with no other
+    /// rate: msi's 3840 x 2400 panel at 120 Hz, which lists 60 too, offers its seven sizes at 120,
+    /// then the seven at 60
+    #[test]
+    fn a_screen_s_other_rates_offer_every_size_again() {
+        let first = Mode {
+            width: 3840,
+            height: 2400,
+            refresh_mhz: 120_000,
+            scale_120ths: 240,
+        };
+        let alone = offered_modes(first, &[], 1);
+        assert_eq!(alone.len(), 7);
+        let modes = offered_modes(first, &[120_000, 60_000], 1);
+        assert_eq!(modes.len(), 14);
+        assert_eq!(modes[0], first, "the default first, at the screen's rate");
+        assert_eq!(modes[..7], alone[..]);
+        for (at_60, at_120) in modes[7..].iter().zip(&alone) {
+            let again = Mode {
+                refresh_mhz: 60_000,
+                ..*at_120
+            };
+            assert_eq!(*at_60, again);
+        }
+        // With no other rate, or only the screen's own, the display offers what it did.
+        assert_eq!(offered_modes(first, &[120_000], 1), alone);
+    }
+
+    /// Of rates within 0.5 Hz of each other, the guest's kexts' tolerance, the one nearer the
+    /// screen's rate is kept, whatever order the screen lists them in; one within 0.5 Hz of the
+    /// screen's own, or above it, is not offered; seven sizes take three rates each, the highest:
+    /// the M3 Max's ProMotion panel at 120 Hz offers 120, 60 and 50, and ms01's 4K screen at
+    /// 60 Hz 60, 50 and 30
+    #[test]
+    fn rates_closer_than_the_kexts_tolerance_keep_the_one_nearer_the_screen_s() {
+        let mode = |width, height, refresh_mhz| Mode {
+            width,
+            height,
+            refresh_mhz,
+            scale_120ths: 240,
+        };
+        // Below 120 Hz: 60 rather than 59.94, listed either way round; 48 rather than 47.95.
+        for listed in [
+            [60_000, 59_940, 48_000, 47_952],
+            [59_940, 60_000, 47_952, 48_000],
+        ] {
+            assert_eq!(other_rates(120_000, &listed, 9), [60_000, 48_000]);
+        }
+        // Rates more than 0.5 Hz apart are both kept; 0.5 Hz apart, the nearer alone.
+        assert_eq!(other_rates(120_000, &[60_000, 59_400], 9), [60_000, 59_400]);
+        assert_eq!(other_rates(120_000, &[60_000, 59_500], 9), [60_000]);
+        // At 60 Hz: 59.94 is the screen's own to the kexts, and 120 is above it.
+        assert_eq!(other_rates(60_000, &[120_000, 59_940, 50_000], 9), [50_000]);
+        // Unknown rates (0) count for nothing.
+        assert_eq!(other_rates(60_000, &[0, 30_000], 9), [30_000]);
+        // The M3 Max's panel, as CoreGraphics lists it (macOS 27.0.1).
+        let promotion = mode(3456, 2234, 120_000);
+        let listed = [120_000, 60_000, 59_940, 50_000, 48_000, 47_952];
+        let modes = offered_modes(promotion, &listed, 1);
+        let sizes = offered_modes(promotion, &[], 1).len();
+        assert_eq!(rates_of(&modes), [120_000, 60_000, 50_000]);
+        assert_eq!(modes.len(), sizes * 3);
+        // ms01's 4K screen at 60 Hz, as KWin lists its modes of that size (read 2026-12-03).
+        let uhd = mode(3840, 2160, 60_000);
+        let listed = [
+            59_997, 60_000, 60_000, 59_940, 50_000, 30_000, 30_000, 29_970, 25_000, 24_000, 23_976,
+        ];
+        let modes = offered_modes(uhd, &listed, 1);
+        assert_eq!(rates_of(&modes), [60_000, 50_000, 30_000]);
+        assert_eq!(modes.len(), 21);
+    }
+
+    /// However many rates a screen lists, a display offers at most `MODES_MAX` modes, and every
+    /// size it offers at each rate it offers, its first mode first
+    #[test]
+    fn other_rates_hold_the_bound_and_every_size_takes_each() {
+        let listed: Vec<u32> = (1..=40).map(|hz| hz * 6_000).collect();
+        for (w, h) in [(3840, 2160), (1366, 768), (2160, 3840), (7680, 4320)] {
+            for count in 1..=crate::wire::RGFX_DISPLAYS_MAX {
+                let first = Mode {
+                    width: w,
+                    height: h,
+                    refresh_mhz: 240_000,
+                    scale_120ths: 240,
+                };
+                let sizes = offered_modes(first, &[], count);
+                let modes = offered_modes(first, &listed, count);
+                assert!(modes.len() <= MODES_MAX, "{w}x{h} on {count}");
+                assert_eq!(modes[..sizes.len()], sizes[..], "{w}x{h} on {count}");
+                assert_eq!(modes.len() % sizes.len(), 0, "{w}x{h} on {count}");
+                assert!(modes.len() / sizes.len() >= 3, "{w}x{h} on {count}");
+                for (i, m) in modes.iter().enumerate() {
+                    let size = sizes[i % sizes.len()];
+                    assert_eq!((m.width, m.height), (size.width, size.height));
+                    assert_eq!(m.scale_120ths, 240);
                 }
             }
         }
