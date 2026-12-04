@@ -137,7 +137,9 @@ use crate::core::platform::{Encoded, Handle, ObjId};
 use crate::core::raise::{OnFault, RaiseResult};
 use crate::core::sync::ReentrantMutex;
 
-use super::blit::{Stop, report};
+use super::blit::Stop;
+#[cfg(not(test))]
+use super::blit::report;
 use super::command::{Kept, OpenMark};
 use super::compute::{declared, resource_usage, slots, small};
 use super::copied::Used;
@@ -147,6 +149,8 @@ use super::render_pipeline::{Formats, Raster, RtRenderPipeline};
 use super::texture::RtTexture;
 use super::unbuilt::{Named, Unbuilt, naming_functions, refuse};
 use super::{RtBuffer, RtObj, RtPlatform};
+#[cfg(test)]
+use tests::report;
 
 /// A count, a base or an index past rt's 32 bits.
 const WIDE: Stop = Stop::Metal("a count, a base or an index past 32 bits");
@@ -158,6 +162,7 @@ pub struct RtRenderEncoder {
     /// it again on the thread that holds it, with no atomic operation. A command another thread
     /// sends meanwhile waits for the run to end.
     open: ReentrantMutex<RefCell<Open>>,
+    device: rt::Device,
     /// Its command buffer's mark of it open, until it ends.
     mark: OpenMark,
     /// What its command buffer keeps until it completes.
@@ -200,6 +205,7 @@ impl RtRenderEncoder {
     /// naming its operands where `operands` (`super::fault`'s `Operands`).
     pub fn new(
         encoder: rt::RenderCommandEncoder,
+        device: rt::Device,
         mark: OpenMark,
         kept: Kept,
         targets: Vec<Target>,
@@ -217,6 +223,7 @@ impl RtRenderEncoder {
                 seen: Seen::default(),
                 naming: Naming::new(kept.encoded(), names),
             })),
+            device,
             mark,
             kept,
             targets,
@@ -801,6 +808,40 @@ fn draw_primitives(
     Ok(())
 }
 
+/// Probes a run without changing the encoder or reporting refusals.
+fn indirect_run<'a>(
+    draws: &[VertexDraw<'a, RtPlatform>],
+    items: &mut [rt::VertexOffsetDraw; 32],
+) -> Option<(&'a RtObj<RtBuffer>, u32, PrimitiveType, usize)> {
+    let first = draws.first()?;
+    let buffer = first.buffer?;
+    let slot = small(first.index).ok()?;
+    let topology = primitive(first.primitive_type).ok()?;
+    let mut count = 0;
+    for (draw, item) in draws.iter().zip(items) {
+        if draw.buffer.map(Handle::id) != Some(buffer.id())
+            || draw.index != first.index
+            || draw.primitive_type != first.primitive_type
+        {
+            break;
+        }
+        let (Ok(vertex_start), Ok(vertex_count)) =
+            (small(draw.vertex_start), small(draw.vertex_count))
+        else {
+            break;
+        };
+        *item = rt::VertexOffsetDraw {
+            offset: draw.offset,
+            vertex_start,
+            vertex_count,
+            instance_count: 1,
+            base_instance: 0,
+        };
+        count += 1;
+    }
+    Some((buffer, slot, topology, count))
+}
+
 /// `Ok` where a setting rt has none of is at Metal's default (`at_default`); unbuilt otherwise.
 fn unbuilt_unless(at_default: bool) -> Result<(), Stop> {
     match at_default {
@@ -1220,64 +1261,195 @@ impl RtObj<RtRenderEncoder> {
         if crate::recorder::on() {
             return None;
         }
-        let held = self.open.lock();
-        let mut open = held.borrow_mut();
-        let Open {
-            rt,
-            pipeline,
-            seen,
-            naming,
-        } = &mut *open;
-        let (Some(encoder), Some(_), Some(names)) = (rt, pipeline, naming.names()) else {
-            return None;
-        };
         let used = self.kept.copies();
-        let mut last = None;
-        let mut buffer = None;
-        for (i, draw) in draws.iter().enumerate() {
-            if let Some(bound) = draw.buffer {
-                names.bound_buffers.add_named(bound.named());
-            }
-            let key = draw.buffer.map(std::ptr::from_ref);
-            if key != last {
-                last = key;
-                buffer = draw.buffer.map(|b| b.rt());
-                draw.buffer.iter().for_each(|b| used.buffer(b));
-            }
-            let bound = small(draw.index).and_then(|index| {
-                encoder
-                    .set_vertex_buffer(buffer, draw.offset, index)
-                    .map_err(Stop::from)
-            });
-            // A refusal is reported once. After a refused bind, the draw still sees the
-            // encoder's existing binding, and only commands that have yet to run go to encode.
-            if let Err(stop) = bound {
+        let mut items = [rt::VertexOffsetDraw {
+            offset: 0,
+            vertex_start: 0,
+            vertex_count: 0,
+            instance_count: 1,
+            base_instance: 0,
+        }; 32];
+        let mut i = 0;
+        let mut p0_until = 0;
+        let mut p0_init = false;
+        let mut pending_draw = false;
+        let mut encoded = Encoded::RECORDED;
+        while i < draws.len() {
+            let held = self.open.lock();
+            let mut open = held.borrow_mut();
+            let Open {
+                rt,
+                pipeline,
+                seen,
+                naming,
+            } = &mut *open;
+            let (Some(encoder), Some(_), Some(names)) = (rt, pipeline, naming.names()) else {
                 drop(open);
                 drop(held);
-                report(draw.vertex_buffer().selector(), Some(stop));
-                if let Err(raise) = self.encode(on, draw.primitives()) {
-                    return Some(Err(raise));
+                if i == 0 && !pending_draw {
+                    return None;
                 }
-                // The bind was refused: so is the run, whatever the rest answer.
-                return Some(encode_each(self, on, &draws[i + 1..]).map(|_| Encoded::REFUSED));
+                if pending_draw {
+                    match self.encode(on, draws[i].primitives()) {
+                        Ok(ans) => {
+                            if ans == Encoded::REFUSED {
+                                encoded = Encoded::REFUSED;
+                            }
+                        }
+                        Err(raise) => return Some(Err(raise)),
+                    }
+                    i += 1;
+                }
+                return Some(encode_each(self, on, &draws[i..]).map(|rest| {
+                    if encoded == Encoded::REFUSED {
+                        Encoded::REFUSED
+                    } else {
+                        rest
+                    }
+                }));
+            };
+            if !p0_init {
+                let mdi = !super::copied::any()
+                    && self.device.draw_indirect_limit() > 0
+                    && names.operands.is_none();
+                p0_until = if mdi { 0 } else { draws.len() };
+                p0_init = true;
             }
-            if let Err(stop) = draw_primitives(
-                encoder,
-                draw.primitive_type,
-                draw.vertex_start,
-                draw.vertex_count,
-            ) {
-                let sel = draw.primitives().selector();
-                let functions =
-                    self.refusal_functions(seen, sel, &stop, true, Some(draw.primitive_type), None);
+            let (bind, stop) = if pending_draw {
+                pending_draw = false;
+                let draw = &draws[i];
+                if let Err(stop) = draw_primitives(
+                    encoder,
+                    draw.primitive_type,
+                    draw.vertex_start,
+                    draw.vertex_count,
+                ) {
+                    (false, stop)
+                } else {
+                    i += 1;
+                    continue;
+                }
+            } else {
+                let mut last = None;
+                let mut buffer = None;
+                loop {
+                    if i == draws.len() {
+                        return Some(Ok(encoded));
+                    }
+                    if i >= p0_until
+                        && draws.len() - i >= 9
+                        && let Some((bound, slot, topology, count)) =
+                            indirect_run(&draws[i..], &mut items)
+                        && count != 0
+                    {
+                        p0_until = i + count;
+                        let result = encoder.draw_primitives_batch(
+                            topology,
+                            slot,
+                            bound.rt(),
+                            &items[..count],
+                        );
+                        let named = match &result {
+                            Ok(done) => *done,
+                            Err(
+                                rt::BatchStop::Bind { index, .. }
+                                | rt::BatchStop::Draw { index, .. },
+                            ) => index + 1,
+                            Err(rt::BatchStop::Device { completed, .. }) => *completed,
+                        };
+                        for _ in 0..named {
+                            names.bound_buffers.add_named(bound.named());
+                        }
+                        match result {
+                            Ok(0) => {}
+                            Ok(1) => {
+                                i += 1;
+                                continue;
+                            }
+                            Ok(done) => {
+                                i += done;
+                                p0_until = i;
+                                continue;
+                            }
+                            Err(rt::BatchStop::Bind { index, error }) => {
+                                i += index;
+                                break (true, Stop::Rt(error));
+                            }
+                            Err(rt::BatchStop::Draw { index, error }) => {
+                                i += index;
+                                break (false, Stop::Rt(error));
+                            }
+                            Err(rt::BatchStop::Device { error, .. }) => {
+                                break (false, Stop::Rt(error));
+                            }
+                        }
+                    }
+                    let draw = &draws[i];
+                    if let Some(bound) = draw.buffer {
+                        names.bound_buffers.add_named(bound.named());
+                    }
+                    let key = draw.buffer.map(Handle::id);
+                    if key != last {
+                        last = key;
+                        buffer = draw.buffer.map(|b| b.rt());
+                        draw.buffer.iter().for_each(|b| used.buffer(b));
+                    }
+                    let bound = small(draw.index).and_then(|index| {
+                        encoder
+                            .set_vertex_buffer(buffer, draw.offset, index)
+                            .map_err(Stop::from)
+                    });
+                    if let Err(stop) = bound {
+                        break (true, stop);
+                    }
+                    if let Err(stop) = draw_primitives(
+                        encoder,
+                        draw.primitive_type,
+                        draw.vertex_start,
+                        draw.vertex_count,
+                    ) {
+                        break (false, stop);
+                    }
+                    i += 1;
+                }
+            };
+            let draw = &draws[i];
+            if let Stop::Rt(rt::Error::Vulkan { call, result }) = &stop
+                && *result == ash::vk::Result::ERROR_DEVICE_LOST
+            {
+                let loss = rt::DeviceLoss {
+                    call,
+                    result: *result,
+                    fault: None,
+                };
                 drop(open);
                 drop(held);
-                naming_functions(functions, || report(sel, Some(stop)));
-                // The draw was refused: so is the run, whatever the rest answer.
-                return Some(encode_each(self, on, &draws[i + 1..]).map(|_| Encoded::REFUSED));
+                self.device.report_loss(loss);
+                return Some(Ok(Encoded::REFUSED));
+            }
+            encoded = Encoded::REFUSED;
+            // A refused bind leaves the prior binding in place for this item's draw.
+            let sel = if bind {
+                draw.vertex_buffer()
+            } else {
+                draw.primitives()
+            }
+            .selector();
+            let functions = if bind {
+                Vec::new()
+            } else {
+                self.refusal_functions(seen, sel, &stop, true, Some(draw.primitive_type), None)
+            };
+            drop(open);
+            drop(held);
+            naming_functions(functions, || report(sel, Some(stop)));
+            if bind {
+                pending_draw = true;
+            } else {
+                i += 1;
             }
         }
-        Some(Ok(Encoded::RECORDED))
+        Some(Ok(encoded))
     }
 }
 
@@ -1432,6 +1604,25 @@ mod tests {
 
     /// `MTLPrimitiveTypeTriangle`.
     const TRIANGLE: u64 = 3;
+
+    thread_local! {
+        static DRAW_REFUSALS: RefCell<Option<Vec<(&'static str, String)>>> =
+            const { RefCell::new(None) };
+    }
+
+    pub(super) fn report(sel: &'static str, stop: Option<Stop>) {
+        DRAW_REFUSALS.with_borrow_mut(|seen| {
+            if let (Some(seen), Some(stop)) = (seen, &stop) {
+                let why = match stop {
+                    Stop::Metal(why) => (*why).to_owned(),
+                    Stop::Rt(error) => error.to_string(),
+                    Stop::Unbuilt(_) | Stop::Counted => unreachable!("only draw and bind refusals"),
+                };
+                seen.push((sel, why));
+            }
+        });
+        super::super::blit::report(sel, stop);
+    }
 
     fn counted(code: &str) -> u64 {
         (crate::answer::degradation_counts().into_iter())
@@ -1897,6 +2088,7 @@ mod tests {
                 );
             }
             let before = codes.map(counted);
+            let before_mdi = device.rt().counters().metrics();
             let answer = if batch {
                 encoder.encode_draws(on, draws)
             } else {
@@ -1917,6 +2109,8 @@ mod tests {
             assert_eq!(cb.commit(on), Ok(()));
             assert_eq!(cb.wait_until_completed(on), Ok(()));
             assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
+            let after_mdi = device.rt().counters().metrics();
+            assert_eq!(after_mdi.multi_draw_calls, before_mdi.multi_draw_calls);
             let mut pixels = [0; 64];
             target.read_pixels(&mut pixels, 16);
             // SAFETY: the Shared result buffer is mapped for eight bytes and the GPU has finished.
@@ -2061,15 +2255,276 @@ mod tests {
     /// (`super::super::copied`) is taken as a batch, not one at a time, and its draw reads the
     /// bytes the CPU wrote into the pages before the commit, which the commit copied in.
     #[test]
-    fn draw_batches_sync_a_copied_vertex_buffer_on_vulkan() -> Result<(), &'static str> {
+    fn indirect_draw_batches_match_pixels_refusals_and_binding_on_vulkan()
+    -> Result<(), &'static str> {
+        use crate::core::platform::command::WorkNames;
+        use std::sync::Arc;
+
+        let platform = RtPlatform::new();
+        let device = crate::rt_platform::device::with_multi_draw_indirect(true, || {
+            platform.system_default_device()
+        })
+        .ok_or("no Vulkan device")?;
+        let queue = device.new_command_queue().ok_or("no command queue")?;
+        let counters = device.rt().counters();
+        let vbuf = include_bytes!("../../../../tests/shaders/render_vbuf.metallib");
+        let flat = include_bytes!("../../../../tests/shaders/render_flat.metallib");
+        let vertex = function(&device, vbuf, "render_vbuf");
+        let fragment = function(&device, flat, "render_flat");
+        let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
+        desc.colors = vec![(
+            0,
+            ColorAttachmentDesc {
+                pixel_format: 70,
+                blending_enabled: true,
+                destination_rgb_blend_factor: 1,
+                ..ColorAttachmentDesc::default()
+            },
+        )];
+        let state = device
+            .new_render_pipeline_state_full(&desc)
+            .unwrap()
+            .unwrap();
+        let floats = |values: &[f32]| {
+            values
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>()
+        };
+        let positions = |x, right| [x, -1., 0., 1., right, -1., 0., 1., x, 3., 0., 1.];
+        let vertices = floats(&[positions(-1., 1.), positions(-0.5, 2.5)].concat());
+        let a = shared(&device, &vertices);
+        let b_vertices = floats(&positions(0., 2.));
+        let b = shared(&device, &b_vertices);
+        let increment = shared(&device, &floats(&[0., 1. / 255., 0., 1.]));
+        let marker = shared(&device, &floats(&[0., 0., 1., 1.]));
+        let results = shared(&device, &[0; 8]);
+        let other_platform = RtPlatform::new();
+        let other_device = other_platform
+            .system_default_device()
+            .ok_or("no second Vulkan device")?;
+        let foreign = shared(&other_device, &b_vertices);
+        let draw = VertexDraw {
+            buffer: Some(&a),
+            offset: 0,
+            index: 0,
+            primitive_type: TRIANGLE,
+            vertex_start: 0,
+            vertex_count: 3,
+        };
+        let on = OnFault::Return;
+        let target = device
+            .new_texture(
+                on,
+                &platform.texture_descriptor(&TextureDesc {
+                    width: 4,
+                    height: 4,
+                    usage: 5,
+                    ..TextureDesc::default()
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        let render = |draws: &[VertexDraw<'_, RtPlatform>], batch, visibility, operands: bool| {
+            let pass = pass(&target, 2);
+            if visibility {
+                pass.set_pass(&PassSet {
+                    visibility_result_buffer: Some(Some(&results)),
+                    ..PassSet::default()
+                });
+            }
+            let cb = queue.command_buffer(on).unwrap().unwrap();
+            if !operands {
+                cb.names_work(&Arc::new(WorkNames::new(1)));
+            }
+            let encoder = cb.render_encoder(on, &pass).unwrap().unwrap();
+            encoder
+                .encode(
+                    on,
+                    RenderCmd::SetRenderPipelineState {
+                        pipeline_state: Some(&state),
+                    },
+                )
+                .unwrap()
+                .go_on();
+            let fragment = |buffer| RenderCmd::SetFragmentBuffer {
+                buffer: Some(buffer),
+                offset: 0,
+                index: 0,
+            };
+            encoder.encode(on, fragment(&increment)).unwrap().go_on();
+            encoder
+                .encode(
+                    on,
+                    RenderCmd::SetVertexBuffer {
+                        buffer: Some(&increment),
+                        offset: 0,
+                        index: 1,
+                    },
+                )
+                .unwrap()
+                .go_on();
+            encoder.encode(on, draw.vertex_buffer()).unwrap().go_on();
+            let before = counters.metrics();
+            DRAW_REFUSALS.set(Some(Vec::new()));
+            let encoded = if batch {
+                encoder.encode_draws(on, draws).unwrap()
+            } else {
+                encode_each(&encoder, on, draws).unwrap()
+            };
+            let bound = encoder
+                .open
+                .lock()
+                .borrow_mut()
+                .naming
+                .names()
+                .unwrap()
+                .bound_buffers
+                .clone();
+            encoder.encode(on, fragment(&marker)).unwrap().go_on();
+            encoder.encode(on, draw.primitives()).unwrap().go_on();
+            let refusals = DRAW_REFUSALS.take().unwrap();
+            encoder.encode(on, RenderCmd::EndEncoding).unwrap().go_on();
+            cb.commit(on).unwrap();
+            cb.wait_until_completed(on).unwrap();
+            assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
+            let mut pixels = [0; 64];
+            target.read_pixels(&mut pixels, 16);
+            let after = counters.metrics();
+            (
+                (pixels, refusals, bound, encoded),
+                (
+                    after.multi_draw_calls - before.multi_draw_calls,
+                    after.multi_draw_items - before.multi_draw_items,
+                ),
+            )
+        };
+        let long: [_; 68] = std::array::from_fn(|i| VertexDraw {
+            offset: if i % 2 == 0 { 0 } else { 48 },
+            ..draw
+        });
+        let (direct, _) = render(&long, false, false, false);
+        let (batched, mdi) = render(&long, true, false, false);
+        assert_eq!(batched, direct);
+        assert!(
+            direct
+                .0
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| (2..255).contains(&pixel[1]))
+        );
+        match device.rt().draw_indirect_limit() {
+            0..8 => assert_eq!(mdi, (0, 0)),
+            8..31 => assert!(mdi.0 > 0 && mdi.1 > 0),
+            _ => assert_eq!(mdi, (2, 63)),
+        }
+        println!(
+            "68 draws: 16/16 identical pixels, {} MDI calls, {} indirect draws",
+            mdi.0, mdi.1
+        );
+        for (draws, visibility, operands) in [
+            (&long[..8], false, false),
+            (&long[..], true, false),
+            (&long[..], false, true),
+        ] {
+            let (batched, mdi) = render(draws, true, visibility, operands);
+            assert_eq!(batched, render(draws, false, visibility, operands).0);
+            assert_eq!(mdi, (0, 0));
+        }
+        let wide = u64::from(u32::MAX) + 1;
+        let switched = VertexDraw {
+            buffer: Some(&b),
+            ..draw
+        };
+        let foreign = VertexDraw {
+            buffer: Some(&foreign),
+            ..draw
+        };
+        for at in [0, 15, 31, 32, long.len() - 1] {
+            for exceptional in [
+                VertexDraw {
+                    index: wide,
+                    vertex_start: wide,
+                    ..draw
+                },
+                VertexDraw { index: 31, ..draw },
+                VertexDraw {
+                    vertex_start: wide,
+                    ..switched
+                },
+                VertexDraw {
+                    vertex_count: wide,
+                    ..switched
+                },
+                VertexDraw {
+                    primitive_type: u64::MAX,
+                    ..switched
+                },
+                VertexDraw { offset: 1, ..draw },
+                VertexDraw {
+                    offset: a.length() + 16,
+                    ..draw
+                },
+                VertexDraw {
+                    vertex_count: 0,
+                    ..draw
+                },
+                switched,
+                VertexDraw {
+                    buffer: None,
+                    ..draw
+                },
+            ] {
+                let mut draws = long;
+                draws[at] = exceptional;
+                assert_eq!(
+                    render(&draws, true, false, false).0,
+                    render(&draws, false, false, false).0,
+                    "position {at}"
+                );
+            }
+        }
+        for draw in [VertexDraw { offset: 1, ..draw }, foreign] {
+            let draws = [draw; 10];
+            let (direct, _) = render(&draws, false, false, false);
+            assert!(!direct.1.is_empty());
+            assert_eq!(render(&draws, true, false, false).0, direct);
+        }
+        let mut draws = long;
+        draws[31] = VertexDraw {
+            index: wide,
+            vertex_start: wide,
+            ..switched
+        };
+        draws[32] = VertexDraw {
+            primitive_type: u64::MAX,
+            ..switched
+        };
+        assert_eq!(
+            render(&draws[..33], true, false, false).0,
+            render(&draws[..33], false, false, false).0
+        );
+        let copied = copied_vertex_buffer(&device, &vertices)?;
+        let draws = long.map(|draw| VertexDraw {
+            buffer: Some(&copied),
+            ..draw
+        });
+        let (batched, mdi) = render(&draws, true, false, false);
+        assert_eq!(batched, render(&draws, false, false, false).0);
+        assert_eq!(mdi, (0, 0));
+        Ok(())
+    }
+
+    fn copied_vertex_buffer(
+        device: &RtObj<RtDevice>,
+        data: &[u8],
+    ) -> Result<RtObj<RtBuffer>, &'static str> {
         use crate::core::host::HostPtr;
         use crate::core::num::ToUsize as _;
         use crate::core::platform::HostRange;
         use std::alloc::{Layout, alloc_zeroed, dealloc};
 
-        let platform = RtPlatform::new();
-        let device = platform.system_default_device().ok_or("no Vulkan device")?;
-        let queue = device.new_command_queue().ok_or("no command queue")?;
         let on = OnFault::Return;
         let page = device.facts().page_size;
         let layout =
@@ -2095,14 +2550,23 @@ mod tests {
             .ok_or("no copied buffer")?;
         assert!(buffer.copied().is_some());
         assert!(super::super::copied::any());
-        let green = [0, 255, 0, 255];
-        let data = vertices(&[green]);
         // SAFETY: the vertices fit in the mapped page, and the copy was already initialized.
         unsafe {
             memory
                 .as_ptr::<u8>()
                 .copy_from_nonoverlapping(data.as_ptr(), data.len())
         };
+        Ok(buffer)
+    }
+
+    #[test]
+    fn draw_batches_sync_a_copied_vertex_buffer_on_vulkan() -> Result<(), &'static str> {
+        let platform = RtPlatform::new();
+        let device = platform.system_default_device().ok_or("no Vulkan device")?;
+        let queue = device.new_command_queue().ok_or("no command queue")?;
+        let on = OnFault::Return;
+        let green = [0, 255, 0, 255];
+        let buffer = copied_vertex_buffer(&device, &vertices(&[green]))?;
         let state = vdesc_state(&device, &function(&device, COLOR, "render_color"));
         let target = device
             .new_texture(

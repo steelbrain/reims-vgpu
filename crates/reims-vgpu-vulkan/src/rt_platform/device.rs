@@ -1704,6 +1704,35 @@ fn memory_flags(flags: vk::MemoryPropertyFlags) -> String {
     parts.join(" | ")
 }
 
+#[cfg(test)]
+thread_local! {
+    static FORCE_MULTI_DRAW_INDIRECT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_multi_draw_indirect<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FORCE_MULTI_DRAW_INDIRECT.with(|flag| flag.set(self.0));
+        }
+    }
+    let previous = FORCE_MULTI_DRAW_INDIRECT.with(|flag| flag.replace(enabled));
+    let _reset = Reset(previous);
+    run()
+}
+
+fn multi_draw_indirect_enabled() -> bool {
+    #[cfg(test)]
+    if FORCE_MULTI_DRAW_INDIRECT.with(std::cell::Cell::get) {
+        return true;
+    }
+    matches!(
+        std::env::var("REIMS_VGPU_MULTI_DRAW_INDIRECT").as_deref(),
+        Ok("1" | "true" | "on")
+    )
+}
+
 /// The options a device on `physical`, one of `instance`'s, is opened with both in the VM's
 /// process ([`open`]) and in a stage's helper (`super::stage::helper_main`), where rt takes the
 /// helper's compile only from a device that enabled what the VM's did (its `StageFill::Enables`
@@ -1717,6 +1746,7 @@ pub(crate) fn shared_options(
     physical: &rt::PhysicalDevice,
 ) -> (rt::DeviceOptions, Option<&'static std::ffi::CStr>) {
     let mut options = rt::DeviceOptions::default();
+    options.multi_draw_indirect = multi_draw_indirect_enabled();
     options.stage_memory_ceiling = crate::os::compile_helper::Limits::of_host().memory;
     let (_, raw) = instance.raw();
     // SAFETY: the instance listed the device and is alive.
