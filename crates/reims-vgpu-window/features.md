@@ -243,13 +243,39 @@ Unset or unparsable values give the defaults below.
   button going down or up is sent at once. The cursor is on the display that
   shows its hot spot: the part of its image another display shows over a
   shared edge (an arm64 guest's WindowServer gives each display its part)
-  does not count. On macOS a drag stays on the display it began on, held at
-  its image's edge (on Linux it goes on past the edge: "On Linux").
+  does not count. A drag goes on past an edge where the guest placed another
+  display (the next entry).
   `test: reims-vgpu::graphics::tests::displays::a_window_s_pointer_tells_the_guest_its_display_and_waits_for_its_cursor`,
   `test: reims-vgpu-graphics::device::tests::displays::the_pointer_over_another_display_tells_the_guest_once`,
   `test: reims-vgpu-graphics::device::tests::displays::a_crossing_holds_the_pointer_until_the_guest_s_cursor_is_there`,
   `test: reims-vgpu-graphics::device::tests::displays::the_image_over_the_edge_leaves_the_cursor_on_the_display_of_its_hot_spot`,
   `manual` (a VM with two displays)
+- With several reims-graphics displays, a drag (a button held) moving toward
+  an edge of the image where the guest placed another display (System
+  Settings, Displays, Arrange), within 32 points of it, goes on onto that
+  display, as on Linux, so it carries a guest window across. A move with no
+  button held stays the window's. The window holds the host's pointer still
+  (`CGAssociateMouseAndMouseCursorPosition`) and hides its cursor, and the
+  drag's motion, as the host accelerates it, moves the guest's cursor across
+  the guest's desktop, onto whichever display it reaches, through that
+  display's window, which draws the guest's cursor. The pointer is the
+  window's again where it comes back over the window's own display, out of
+  reach of that edge, the host's pointer let go there, over the guest's
+  cursor. The drag's last button up while away lets the host's pointer go,
+  and the window of the display the guest's cursor is on puts it over the
+  cursor (`CGWarpMouseCursorPosition`), so the two agree. ⌃⌥⌘, the window
+  losing the keyboard or closing lets the host's pointer go where it was
+  held. Neither call asks the person for a permission. Where the pointer
+  cannot be held still, and with a guest that does not place its displays,
+  the drag stays held at the image's edge.
+  `test: native::macos::input::a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_drops_there`,
+  `test: native::macos::input::a_drag_past_the_edge_comes_back_or_is_let_go_where_it_was_held`,
+  `test: beyond::a_drag_s_end_while_away_tells_the_desktop_once_that_it_dropped`,
+  `test: beyond::the_drop_s_point_is_over_the_guest_s_cursor_pixel`,
+  `test: handle::a_drop_from_beyond_is_posted_to_the_open_window_alone`,
+  `test: reims-vgpu::graphics::tests::displays::a_drag_s_end_past_the_shared_edge_puts_the_host_s_pointer_on_the_guest_s_cursor`,
+  `manual` (a VM with two displays: a Finder window dragged across and back,
+  display 1 right of display 0 and left of it)
 - In a game: while the window is key and the pointer is over the image, once
   the guest has hidden its cursor on every display
   and kept it hidden for 50 ms past the hide's first move, which the absolute
@@ -365,19 +391,23 @@ Unset or unparsable values give the defaults below.
 - The system's own shortcuts stay the host's: ⌘Tab, ⌘Space, Mission
   Control and the screenshot keys. Only an undocumented call turns them off,
   and the window makes none. `manual`
-- Nothing holds the host's pointer but a game's lock (Pointer): it leaves
-  for the bars, the title bar, the menu bar, the Dock and the host's other
-  windows as the person moves it, one click elsewhere leaves the window, and
-  the window always resizes. The pointer reaches the guest over the image
-  alone, and outside it only in a drag, held at the image's edge.
+- Nothing holds the host's pointer but a game's lock and a drag gone past
+  an edge where the guest placed another display (Pointer): it leaves for the
+  bars, the title bar, the menu bar, the Dock and the host's other windows as
+  the person moves it, one click elsewhere leaves the window, and the window
+  always resizes. The pointer reaches the guest over the image alone, and
+  outside it only in a drag, held at the image's edge or gone on past it.
   `test: native::macos::input::the_pointer_is_sent_over_the_image_alone_and_the_chord_alone_lets_go_of_nothing`,
   `test: native::macos::input::moves_are_sent_where_the_guest_pixel_changes`,
   `test: grab::the_pointer_outside_the_image_is_sent_only_in_a_drag`
-- Pressing ⌃⌥⌘ together while a game's lock holds ends it, the pointer let go
-  where it was held; with no lock its keys are the guest's. The title names
-  ⌃⌥⌘ while the lock holds, and nothing else.
+- Pressing ⌃⌥⌘ together while a game's lock holds ends it, and while a drag
+  has gone past the image's edge lets the drag go, its button still held:
+  either way the pointer is let go where it was held. Otherwise its keys are
+  the guest's. The title names ⌃⌥⌘ while a game's lock holds, and nothing
+  else.
   `test: grab::on_macos_the_chord_ends_a_lock_alone`,
   `test: native::macos::input::the_release_chord_lifts_every_key_and_ends_a_game_s_lock`,
+  `test: native::macos::input::a_drag_past_the_edge_comes_back_or_is_let_go_where_it_was_held`,
   `test: grab::the_title_names_the_release_chord_while_something_holds`,
   `test: grab::every_title_is_ascii_but_macos_s_chord`, `manual`
 
@@ -686,14 +716,18 @@ runtime's own device. The switches above apply, and `resolution=` too.
   which draws the guest's cursor. The pointer is the window's again where it
   comes back over the window's own display, out of reach of that edge, the
   host's pointer let go there, over the guest's cursor. The drag's last button
-  up while away lets the host's pointer go where it is, moved nowhere, and the
-  guest's cursor stays where the drag left it. The release chord
+  up while away lets the host's pointer go, and the window of the display the
+  guest's cursor is on puts it over the cursor, so the two agree (SDL's warp:
+  X11's, through XWayland too, and Windows'). On Wayland, which lets a client
+  place the pointer only over the surface it is over, the host's pointer stays
+  where the window let it go, and the guest's cursor where the drag left it.
+  The release chord
   (Ctrl+Alt+Super), losing the keyboard or closing lets the host's pointer
   go where it was held. Where the compositor
   refuses the lock, and with a guest that does not place its displays
   (`DISPLAY_BOUNDS`: a kext built before it, or an arm64 guest before its
   cursor first went to the display past the edge), the pointer stays held
-  at the edge, as on macOS.
+  at the edge.
   `test: reims-vgpu::graphics::tests::displays::a_captured_pointer_past_the_shared_edge_goes_on_through_the_other_display_s_window`,
   `test: reims-vgpu-graphics::device::tests::displays::a_pointer_past_a_shared_edge_goes_onto_the_display_there`,
   `test: reims-vgpu-graphics::device::tests::displays::the_guest_s_arrangement_decides_which_edge_meets_which_display`,
@@ -701,10 +735,13 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: beyond::the_pointer_near_a_shared_edge_goes_on_onto_the_other_display`,
   `test: beyond::letting_go_while_away_gives_the_pointer_back_where_it_was_held`,
   `test: beyond::the_edge_is_within_reach_of_its_last_pixel`,
-  `test: beyond::a_drag_s_end_while_away_moves_the_pointer_nowhere`,
-  `test: native::sdl_thread::input::a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_moves_the_pointer_nowhere`,
+  `test: beyond::a_drag_s_end_while_away_tells_the_desktop_once_that_it_dropped`,
+  `test: beyond::the_drop_s_point_is_over_the_guest_s_cursor_pixel`,
+  `test: native::sdl_thread::input::a_drag_at_a_shared_edge_goes_on_past_it_and_its_end_drops_there`,
   `test: native::sdl_thread::input::letting_go_while_away_gives_the_pointer_back_where_it_was_held`,
   `test: handle::a_pointer_from_beyond_reaches_the_host_and_the_window_draws_the_cursor`,
+  `test: handle::a_drop_from_beyond_is_posted_to_the_open_window_alone`,
+  `test: reims-vgpu::graphics::tests::displays::a_drag_s_end_past_the_shared_edge_puts_the_host_s_pointer_on_the_guest_s_cursor`,
   `manual` (a VM with two displays: a Finder window dragged across and back,
   display 1 right of display 0 and left of it)
 - In a game, as on macOS (Pointer), while the window has the keyboard and the
