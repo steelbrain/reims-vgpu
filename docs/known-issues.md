@@ -56,6 +56,30 @@ of the same rank: a Ryzen 7 shows as a Core i7, and a Threadripper or an EPYC as
 Intel Core Ultra 7 shows as a Core i7 too. In the guest, `sysctl machdep.cpu.brand_string` still
 reads your processor's own name.
 
+## On a laptop with two GPUs, a VM's window can stay empty
+
+In one report, a laptop running KDE Plasma on Wayland gave its VM the NVIDIA GPU, which couldn't
+draw into the desktop's Wayland windows (the laptop's Intel GPU draws the desktop), so the VM's
+window stayed empty. Before a VM's first window opens, reims-vgpu now asks the VM's GPU whether it
+can draw into a window of your desktop, through Wayland first and then through X11 (XWayland), and
+opens the window through the one that works. If neither works, no window opens, and
+`reims-ctl start` says which of your GPUs draws the desktop, with the command that gives the VM
+that GPU:
+
+```sh
+reims-ctl set mac --gpu 2
+```
+
+On one of our test hosts, an NVIDIA RTX 2080 drew the VM's window through XWayland onto a desktop
+that a Radeon 780M draws, at about the same frame rate as through Wayland. We couldn't make the
+laptop's problem happen on our own hosts, so we'll only know whether this brings that laptop's
+picture back once its owner tries it.
+
+Under KDE Plasma, a window that goes through X11 only appears while a screen is on. If you start a
+VM while your screen is off or blanked, its window opens when you wake the screen. If the window
+hasn't opened after 10 seconds, `reims-ctl start` says so, and says what to try if your screen is on
+and the window still doesn't open.
+
 ## Video on Windows
 
 We've found three bugs when a guest plays 4K H.264 video on a Windows host. We test that on an
