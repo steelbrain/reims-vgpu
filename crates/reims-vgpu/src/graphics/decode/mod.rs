@@ -12783,7 +12783,7 @@ lacks {part}"
     /// writes what Metal's writes; with nothing linked, it is refused, as Metal refuses it
     #[cfg(target_os = "macos")]
     #[test]
-    fn made_here_a_stitched_function_links_and_computes_as_metal_s() {
+    fn on_vulkan_made_here_a_stitched_function_links_and_computes_as_metal_s() {
         let s = stitched_on_metal();
         let metal = metal_s_own_stitched_links(&s, "stitch_caller", "fused");
         assert_eq!(metal, [Some(20.0), Some(20.0), None]);
@@ -12806,7 +12806,7 @@ lacks {part}"
     /// through the decoder
     #[cfg(target_os = "macos")]
     #[test]
-    fn made_here_a_stitched_function_of_fewer_parameters_than_its_call_links_and_computes() {
+    fn on_vulkan_made_here_a_stitched_function_of_fewer_parameters_than_its_call_links_and_computes() {
         let s = stitched_on_metal();
         let metal = metal_s_own_stitched_links(&s, "stitch_caller_extra", "pair");
         assert_eq!(metal, [Some(5.0), Some(5.0), None]);
@@ -12822,11 +12822,11 @@ lacks {part}"
     }
 
     /// On the Vulkan platform, a guest's stitched library gets Metal's answers
-    /// (`made_here_a_stitched_function_links_and_computes_as_metal_s`): the runtime links the
-    /// function Metal's stitcher made like any other, from either list, and the pipeline writes
-    /// 20; with nothing linked, it is refused. The one linked signature the runtime still refuses
-    /// (Unsupported, Feature::Linking), a linked-constants signature on a module that still
-    /// declares function constants, is not this library's: it declares none
+    /// (`on_vulkan_made_here_a_stitched_function_links_and_computes_as_metal_s`): the runtime
+    /// links the function Metal's stitcher made like any other, from either list, and the
+    /// pipeline writes 20; with nothing linked, it is refused. The one linked signature the
+    /// runtime still refuses (Unsupported, Feature::Linking), a linked-constants signature on a
+    /// module that still declares function constants, is not this library's: it declares none
     #[test]
     fn on_vulkan_a_stitched_function_links_and_computes_as_metal_s() {
         let [caller, stitched] = COMMITTED_STITCHED;
@@ -12841,7 +12841,8 @@ lacks {part}"
     }
 
     /// On the Vulkan platform, a stitched function of fewer parameters than its call gets Metal's
-    /// answers (`made_here_a_stitched_function_of_fewer_parameters_than_its_call_links_and_computes`):
+    /// answers
+    /// (`on_vulkan_made_here_a_stitched_function_of_fewer_parameters_than_its_call_links_and_computes`):
     /// the runtime links `pair`, made of the two parameters its graph takes, to
     /// `stitch_caller_extra`'s call of three by position, drops the third, and the pipeline writes
     /// 2 + 3 from either list; with nothing linked, it is refused
