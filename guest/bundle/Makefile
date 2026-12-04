@@ -103,6 +103,9 @@ CXXFLAGS = -isysroot $(SDK) -mmacosx-version-min=11.0 -std=c++17 -Os \
 # categories whose primary class declares the conformance).
 OBJCXXFLAGS = -fobjc-arc -Wno-unguarded-availability-new -Wno-deprecated-declarations \
 	-Wno-objc-protocol-method-implementation
+# The macOS 27 SDK's names the ObjC++ files use, declared ahead of each file on an older SDK
+# (src/RgfxSdkCompat.h); compile lines only, as a link would take it as an unused argument.
+SDK_COMPAT = -include src/RgfxSdkCompat.h
 # The protocol-completeness diagnostics: a Metal protocol member a wrapper class leaves out is
 # a warning, never an error, so what is left shows on every build of the file. A member the
 # device does not support is not left out: it is marked RGFX_UNSUPPORTED (src/RgfxUnsupported.h),
@@ -180,7 +183,7 @@ $(BUILD)/obj/$(ARCH)/core/%.o: src/%.cpp $(HEADERS) $(WIRE)/reims_graphics_wire.
 
 $(BUILD)/obj/$(ARCH)/shell/%.o: src/%.mm $(HEADERS) $(WIRE)/reims_graphics_wire.h Makefile
 	@mkdir -p $(@D)
-	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) $(PROTOCOL_FLAGS) -c $< -o $@
+	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) $(SDK_COMPAT) $(PROTOCOL_FLAGS) -c $< -o $@
 
 $(BUILD)/obj/$(NATIVE)/core/%.o: src/%.cpp $(HEADERS) $(WIRE)/reims_graphics_wire.h Makefile
 	@mkdir -p $(@D)
@@ -188,7 +191,7 @@ $(BUILD)/obj/$(NATIVE)/core/%.o: src/%.cpp $(HEADERS) $(WIRE)/reims_graphics_wir
 
 $(BUILD)/obj/$(NATIVE)/shell/%.o: src/%.mm $(HEADERS) $(WIRE)/reims_graphics_wire.h Makefile
 	@mkdir -p $(@D)
-	$(CXX) -arch $(NATIVE) $(CXXFLAGS) $(OBJCXXFLAGS) $(PROTOCOL_FLAGS) -c $< -o $@
+	$(CXX) -arch $(NATIVE) $(CXXFLAGS) $(OBJCXXFLAGS) $(SDK_COMPAT) $(PROTOCOL_FLAGS) -c $< -o $@
 
 # The device's files keep the protocol diagnostics quiet (above).
 $(patsubst src/%.mm,$(BUILD)/obj/$(ARCH)/shell/%.o,$(wildcard src/RgfxMetalDevice*.mm)): \
