@@ -58,6 +58,10 @@ const WHITE: u8 = 235;
 /// A flat cell's or a stripe's luma levels, 50 apart.
 const LUMA_LEVELS: [u8; 4] = [40, 90, 140, 190];
 /// A flat cell's chroma levels, 48 apart.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the test of `CELL_COLOURS` reads it")
+)]
 const CHROMA_LEVELS: [u8; 3] = [80, 128, 176];
 /// A flat cell's luma, Cb and Cr: every combination of [`LUMA_LEVELS`] and [`CHROMA_LEVELS`]
 /// whose colour, at limited range, lies [`RGB_MARGIN`] or more inside 8-bit RGB's 0 to 255 under

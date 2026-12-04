@@ -401,7 +401,12 @@ fn each_cell_colour_comes_back_from_8_bit_rgb_within_slack() {
 /// every picture reads as its number with nothing wrong.
 #[test]
 fn pictures_shown_in_rgb_and_taken_back_pass() {
-    for (shown, captured) in [(BT709, BT709), (BT601, BT601), (BT601, BT709), (BT709, BT601)] {
+    for (shown, captured) in [
+        (BT709, BT709),
+        (BT601, BT601),
+        (BT601, BT709),
+        (BT709, BT601),
+    ] {
         let frames: Vec<Frame> = (pictures(0..48).iter())
             .map(|frame| through_rgb(frame, shown, captured))
             .collect();
