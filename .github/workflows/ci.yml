@@ -25,9 +25,12 @@ on:
 permissions:
   contents: read
 
+# One run per ref at a time. A new run of a pull request (refs/pull/N/merge) or of any branch but
+# development and master cancels that ref's run in progress; on those two it waits for the run in
+# progress to end instead (GitHub keeps one waiting run a ref, the newest).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/development' && github.ref != 'refs/heads/master' }}
 
 env:
   # The tests a runner without a GPU runs, for `cargo xtask check` and every nextest run below.
