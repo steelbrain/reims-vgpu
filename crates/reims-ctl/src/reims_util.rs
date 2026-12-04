@@ -470,7 +470,7 @@ pub fn mac_named(model: &str) -> String {
     }
 }
 
-fn major(version: &str) -> u32 {
+pub(crate) fn major(version: &str) -> u32 {
     version
         .trim()
         .split('.')

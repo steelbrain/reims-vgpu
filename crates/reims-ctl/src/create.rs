@@ -274,7 +274,16 @@ pub fn create_with(
                 DOWNLOAD_ELSEWHERE,
             )?;
         }
+        // A macOS whose x86-64 guests the host's CPU cannot run is refused before its download
+        // where the asked version names it, and after it where only the download does (a build).
+        let asked = asked_major(&d.version, &reims_util::versions);
+        if let Some(why) = asked.and_then(crate::host::without_avx2) {
+            bail!("{why}");
+        }
         let i = reims_util::installer(&d, progress)?;
+        if let Some(why) = crate::host::without_avx2(reims_util::major(&i.version)) {
+            bail!("{why}");
+        }
         spec.installer = Some(i.image);
         macos = Some(i.version);
     }
@@ -1073,6 +1082,28 @@ fn claim(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Claim> {
     })
 }
 
+/// The number of the macOS `asked` names, as `--macos` takes it, without a download: a number
+/// ("26") or a release ("26.6.2") by itself, a name ("tahoe") or `latest` by reims-util's list of
+/// `versions`, newest first. None for a build ("25G83"), which only its download names, or where
+/// the list cannot be read.
+fn asked_major(
+    asked: &str,
+    versions: &dyn Fn() -> Result<Vec<reims_util::Version>>,
+) -> Option<u32> {
+    let a = asked.trim();
+    let first = a.split('.').next().unwrap_or_default();
+    if !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit()) {
+        return first.parse().ok();
+    }
+    let list = versions().ok()?;
+    let v = if a.eq_ignore_ascii_case("latest") {
+        list.first()
+    } else {
+        list.iter().find(|v| v.slug.eq_ignore_ascii_case(a))
+    }?;
+    v.number().split('.').next()?.parse().ok()
+}
+
 fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageFormat) -> VmConfig {
     // Saved by name: an image made for the one it is on may not suit another.
     VmConfig {
@@ -1676,6 +1707,32 @@ fn own_firmware(opencore: &Path) -> Result<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The macOS `--macos` asks for is known before its download by its number, its release, its
+    /// name or `latest`, the newest of reims-util's list; a build is not, nor a name where the
+    /// list can't be read. A create refuses macOS 26 before its download on a CPU without AVX2
+    /// by it (crate::host::without_avx2).
+    #[test]
+    fn the_asked_macos_is_known_before_its_download_but_a_build_s() {
+        let v = |name: &str, slug: &str| reims_util::Version {
+            name: name.into(),
+            slug: slug.into(),
+        };
+        let list = || -> Result<Vec<reims_util::Version>> {
+            Ok(vec![
+                v("macOS Tahoe 26", "tahoe"),
+                v("macOS Sequoia 15", "sequoia"),
+            ])
+        };
+        assert_eq!(asked_major("26", &list), Some(26));
+        assert_eq!(asked_major("26.6.2", &list), Some(26));
+        assert_eq!(asked_major("15.7.4", &list), Some(15));
+        assert_eq!(asked_major("tahoe", &list), Some(26));
+        assert_eq!(asked_major("Sequoia", &list), Some(15));
+        assert_eq!(asked_major("latest", &list), Some(26));
+        assert_eq!(asked_major("25G83", &list), None);
+        assert_eq!(asked_major("tahoe", &|| bail!("no reims-util")), None);
+    }
 
     thread_local! {
         /// The file systems a test gives directories ([`on_file_system`]).

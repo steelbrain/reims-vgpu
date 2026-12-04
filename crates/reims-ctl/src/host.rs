@@ -106,6 +106,50 @@ pub fn avx512_xstate_offsets() -> Option<[u32; 3]> {
     None
 }
 
+/// The first macOS whose x86-64 guests need AVX2 of the host's CPU, which a KVM or WHPX guest's
+/// CPU has only where the host's has. **Seen** in a user's report, the only evidence there is:
+/// macOS 26.7.3 on a Xeon E5 v2 (Ivy Bridge-EP, no AVX2) stopped with an invalid-instruction
+/// fault at OpenCore's handoff to its kernel, under reims-ctl's CPU model. Nothing on file says
+/// whether an earlier macOS needs it, so none is refused: the bound moves only on evidence. A
+/// create refuses such a VM, and doctor names the CPU; a start refuses nothing, since a user's
+/// own CPU arguments and kexts run macOS 26 on such a CPU, so a VM of it made elsewhere still
+/// stops at the handoff with no word of ours.
+pub const AVX2_FROM_MACOS: u32 = 26;
+
+/// Whether the host's CPU runs AVX2 code, as CPUID and the OS's saved state say
+/// (`is_x86_feature_detected!`); None on a host other than x86-64, whose x86-64 VMs reims-ctl
+/// does not make.
+pub fn has_avx2() -> Option<bool> {
+    #[cfg(test)]
+    if let Some(avx2) = tests::AVX2.with(|a| *a.borrow()) {
+        return avx2;
+    }
+    cpu_has_avx2()
+}
+
+#[cfg(target_arch = "x86_64")]
+fn cpu_has_avx2() -> Option<bool> {
+    Some(std::arch::is_x86_feature_detected!("avx2"))
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn cpu_has_avx2() -> Option<bool> {
+    None
+}
+
+/// Why an x86-64 VM of macOS `major` does not run on this host, where that macOS needs AVX2
+/// ([`AVX2_FROM_MACOS`]) and the host's CPU has none; None where it runs.
+pub fn without_avx2(major: u32) -> Option<String> {
+    if major < AVX2_FROM_MACOS || has_avx2() != Some(false) {
+        return None;
+    }
+    let cpu = cpu_brand().map(|b| format!(", {b},")).unwrap_or_default();
+    Some(format!(
+        "x86-64 macOS {major} needs a CPU with AVX2, and this host's CPU{cpu} has none: its \
+         kernel stops with an invalid-instruction fault as it starts"
+    ))
+}
+
 /// The host CPU's brand string, as CPUID's leaves 0x80000002 to 0x80000004 give it, without the
 /// spaces and NULs around it: "13th Gen Intel(R) Core(TM) i9-13900H", "AMD Ryzen 7 7840HS w/
 /// Radeon 780M Graphics". None on a host other than x86-64, or a CPU without the leaves.
@@ -302,6 +346,40 @@ pub(crate) mod tests {
         /// What [`cpu_brand`] answers on this test's thread, where set: [`with_cpu_brand`].
         pub(crate) static BRAND: std::cell::RefCell<Option<Option<String>>> =
             const { std::cell::RefCell::new(None) };
+    }
+
+    thread_local! {
+        /// What [`has_avx2`] answers on this test's thread, where set: [`with_avx2`].
+        pub(crate) static AVX2: std::cell::RefCell<Option<Option<bool>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Runs `f` with [`has_avx2`] answering `avx2` on this thread: a fake of the CPU's features.
+    pub(crate) fn with_avx2<T>(avx2: Option<bool>, f: impl FnOnce() -> T) -> T {
+        let old = AVX2.with(|a| a.replace(Some(avx2)));
+        let out = f();
+        AVX2.with(|a| *a.borrow_mut() = old);
+        out
+    }
+
+    /// An x86-64 VM of macOS 26 is refused on a CPU without AVX2, naming AVX2 and the CPU; an
+    /// earlier macOS, a CPU with AVX2 and a host other than x86-64 are not.
+    #[test]
+    fn macos_26_is_refused_on_a_cpu_without_avx2() {
+        let ivy = "Intel(R) Xeon(R) CPU E5-2697 v2 @ 2.70GHz";
+        let why = with_cpu_brand(Some(ivy), || with_avx2(Some(false), || without_avx2(26)));
+        let why = why.expect("refused");
+        assert!(
+            why.starts_with("x86-64 macOS 26 needs a CPU with AVX2"),
+            "{why}"
+        );
+        let cpu = format!("this host's CPU, {ivy}, has none");
+        assert!(why.contains(&cpu), "{why}");
+        assert_eq!(with_avx2(Some(false), || without_avx2(15)), None);
+        assert_eq!(with_avx2(Some(true), || without_avx2(26)), None);
+        assert_eq!(with_avx2(None, || without_avx2(26)), None);
+        let unnamed = with_cpu_brand(None, || with_avx2(Some(false), || without_avx2(26)));
+        assert!(unnamed.unwrap().contains("this host's CPU has none"));
     }
 
     /// Runs `f` with [`cpu_brand`] answering `brand` on this thread.
