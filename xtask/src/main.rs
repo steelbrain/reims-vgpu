@@ -66,7 +66,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "check",
-        about: "paths, testkit, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy, hooks, cargo nextest and the doc-tests; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list), and, where Rosetta runs x86-64 code, core's tests as x86-64; off Windows, clippy for x86-64 Windows",
+        about: "paths, testkit, header --check, the records of the prebuilt option ROM and guest kexts (make -C firmware prebuilt-check, make -C guest prebuilt-check), rustfmt, clippy, hooks, cargo nextest and the doc-tests; on a Mac, also clippy for x86-64 Linux, links to Homebrew's Vulkan loader and KosmicKrisp in ../lib of each test binary's directory (cargo nextest list), and, where Rosetta runs x86-64 code, core's tests as x86-64; off Windows, clippy for x86-64 Windows; --lints runs all but the tests, --tests the tests alone",
         run: cmd_check,
     },
 ];
@@ -346,17 +346,24 @@ fn runs_x86_64() -> bool {
 
 fn cmd_check(args: &[String]) -> Res<bool> {
     let mut ok = true;
-    // First, as the cheapest: a path Windows refuses stops every checkout there.
-    ok &= cmd_paths(&[])?;
-    ok &= cmd_testkit(&[])?;
-    ok &= header::cmd_header(&["--check".to_owned()])?;
-    // The option ROM and the guest's kexts reims-ctl carries are built from the tree's sources:
-    // a change to what they are built from (the wire header among them) without them built
-    // again fails here, though the library's checks reach neither (firmware/prebuilt.sh,
-    // guest/tools/prebuilt.py).
-    ok &= make(&["-C", "firmware", "prebuilt-check"])?;
-    ok &= make(&["-C", "guest", "prebuilt-check"])?;
-    if !flag(args, "--no-cargo") {
+    // `--lints` runs every step but the tests, and `--tests` the tests alone (the test libraries'
+    // links on a Mac among them): CI runs the two halves in jobs of their own on a Mac, where the
+    // whole check outgrew an hour on GitHub's runner.
+    let lints = !flag(args, "--tests");
+    let tests = !flag(args, "--lints");
+    if lints {
+        // First, as the cheapest: a path Windows refuses stops every checkout there.
+        ok &= cmd_paths(&[])?;
+        ok &= cmd_testkit(&[])?;
+        ok &= header::cmd_header(&["--check".to_owned()])?;
+        // The option ROM and the guest's kexts reims-ctl carries are built from the tree's
+        // sources: a change to what they are built from (the wire header among them) without
+        // them built again fails here, though the library's checks reach neither
+        // (firmware/prebuilt.sh, guest/tools/prebuilt.py).
+        ok &= make(&["-C", "firmware", "prebuilt-check"])?;
+        ok &= make(&["-C", "guest", "prebuilt-check"])?;
+    }
+    if !flag(args, "--no-cargo") && lints {
         let features = TESTED_FEATURES;
         ok &= cargo(&["fmt", "--all", "--check"])?;
         let clippy = |more: &[&str], env: &[(&str, &std::path::Path)]| {
@@ -394,6 +401,9 @@ fn cmd_check(args: &[String]) -> Res<bool> {
         }
         // No build but the tests' has the video crate's test-only delays.
         ok &= hooks::cmd_hooks(&[])?;
+    }
+    if !flag(args, "--no-cargo") && tests {
+        let features = TESTED_FEATURES;
         if cfg!(target_os = "macos") {
             ok &= link_mac_test_libs(features)?;
         }

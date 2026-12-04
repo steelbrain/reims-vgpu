@@ -304,8 +304,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: *bound
 
+  # `cargo xtask check` in two jobs, its lints and its tests (`--lints`, `--tests`): the whole
+  # check ran past an hour on the macos-26 runner.
   macos-check:
-    name: macOS, cargo xtask check
+    name: macOS, cargo xtask check --lints
     runs-on: macos-26
     timeout-minutes: 120
     steps:
@@ -316,18 +318,38 @@ jobs:
         run: xcrun -sdk macosx metal --version
       - name: Install Rust
         run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/development' }}
+      - name: Install cbindgen
+        run: cargo install --locked cbindgen --version "$CBINDGEN_VERSION"
+      # The lab's check on a Mac but its tests: also clippy for Linux.
+      - name: cargo xtask check --lints
+        run: cargo xtask check --lints
+      - name: Bound the cache
+        if: ${{ !cancelled() }}
+        run: *bound
+
+  macos-test:
+    name: macOS, cargo xtask check --tests
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Xcode's Metal compiler
+        run: xcrun -sdk macosx metal --version
+      - name: Install Rust
+        run: rustup toolchain install
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/development' }}
-      - name: Install cbindgen
-        run: cargo install --locked cbindgen --version "$CBINDGEN_VERSION"
-      # The lab's check on a Mac: also clippy for Linux, and core's tests as x86_64-apple-darwin
-      # under Rosetta, which the image installs.
-      - name: cargo xtask check
-        run: cargo xtask check
+      # The lab's tests on a Mac: also core's tests as x86_64-apple-darwin under Rosetta, which
+      # the image installs.
+      - name: cargo xtask check --tests
+        run: cargo xtask check --tests
       - name: Bound the cache
         if: ${{ !cancelled() }}
         run: *bound
