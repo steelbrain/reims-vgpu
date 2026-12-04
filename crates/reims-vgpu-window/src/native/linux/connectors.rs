@@ -295,12 +295,20 @@ mod tests {
     #[test]
     fn a_screen_takes_the_rates_of_the_one_connector_listing_its_mode() {
         let msi = [msi_edp()];
-        assert_eq!(mhz(rates_of(&msi, (3840, 2400), 120.0)), Some(vec![120_000, 60_000]));
-        assert_eq!(mhz(rates_of(&msi, (3840, 2400), 60.0)), Some(vec![120_000, 60_000]));
+        assert_eq!(
+            mhz(rates_of(&msi, (3840, 2400), 120.0)),
+            Some(vec![120_000, 60_000])
+        );
+        assert_eq!(
+            mhz(rates_of(&msi, (3840, 2400), 60.0)),
+            Some(vec![120_000, 60_000])
+        );
         let [card0, _] = ms01_hdmi();
         assert_eq!(
             mhz(rates_of(&[card0], (3840, 2160), 60.0)),
-            Some(vec![60_000, 59_993, 59_940, 50_000, 30_000, 29_970, 25_000, 23_976])
+            Some(vec![
+                60_000, 59_993, 59_940, 50_000, 30_000, 29_970, 25_000, 23_976
+            ])
         );
     }
 
@@ -313,7 +321,10 @@ mod tests {
         assert_eq!(rates_of(&ms01, (3840, 2160), 60.0), None);
         assert_eq!(rates_of(&ms01, (2880, 1800), 60.0), None);
         // A size only card0's read here lists.
-        assert_eq!(mhz(rates_of(&ms01, (2560, 1440), 144.0)), Some(vec![143_999]));
+        assert_eq!(
+            mhz(rates_of(&ms01, (2560, 1440), 144.0)),
+            Some(vec![143_999])
+        );
         assert_eq!(rates_of(&ms01, (1920, 1080), 60.0), None);
         // A size the panel does not list, at a rate it lists at another.
         assert_eq!(rates_of(&[msi_edp()], (1920, 1200), 60.0), None);
