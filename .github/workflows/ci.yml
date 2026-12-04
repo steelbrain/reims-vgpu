@@ -341,6 +341,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Xcode's Metal compiler
         run: xcrun -sdk macosx metal --version
+      # The threads a process and a user may have here: the tests start a few thousand at once.
+      - name: Thread limits
+        run: |
+          sysctl kern.num_taskthreads kern.maxprocperuid hw.ncpu hw.memsize
+          ulimit -u
       - name: Install Rust
         run: rustup toolchain install
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
