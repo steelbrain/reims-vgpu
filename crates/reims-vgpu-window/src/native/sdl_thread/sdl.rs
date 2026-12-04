@@ -324,8 +324,8 @@ pub(crate) fn resized(shell: &mut Shell, size: (i32, i32)) -> bool {
 
 /// The host screen `shell`'s window is on, as SDL places it (`SDL_GetDisplayForWindow`): for a
 /// borderless window, the screen the compositor shows it full screen on, with its DRM connector's
-/// rates on Linux ([`with_connector_rates`]). `None` where SDL names none or gives it no current
-/// mode.
+/// rates on Linux (`with_connector_rates`, Linux only). `None` where SDL names none or gives it no
+/// current mode.
 pub(crate) fn filled_screen(shell: &Shell) -> Option<screens::HostScreen> {
     // SAFETY: the window is SDL's, on this thread.
     let display = unsafe { SDL_GetDisplayForWindow(shell.sdl) };
