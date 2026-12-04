@@ -574,17 +574,22 @@ pub(crate) fn apply_hold(shell: &mut Shell) {
 
 /// Puts the host's pointer at `point`, in the window's points, where a drag gone past another
 /// window's image's edge ended over this window's display, so that the host's pointer and the
-/// guest's cursor agree (`crate::sdl::shell::pointer_dropped`): SDL's warp, which on X11 moves the
-/// pointer there (`XWarpPointer`, under XWayland too) and on Windows (`SetCursorPos`). The window
-/// the drag left let the pointer go first, on this thread ([`Hold::Free`]). Not on Wayland: a
-/// client places the pointer only inside the surface it is over (the pointer lock's cursor
-/// position hint as the lock ends, or pointer-warp with the pointer's enter on that surface), and
-/// it is over the window the drag left, so the compositor leaves it where that window let it go.
+/// guest's cursor agree (`crate::sdl::shell::pointer_dropped`): SDL's warp, which on an X server
+/// moves the pointer there (`XWarpPointer`) and on Windows (`SetCursorPos`). The window the drag
+/// left let the pointer go first, on this thread ([`Hold::Free`]). Not in a Wayland session
+/// ([`warp_moves_the_pointer`]): on Wayland a client places the pointer only inside the surface it
+/// is over (the pointer lock's cursor position hint as the lock ends, or pointer-warp with the
+/// pointer's enter on that surface), and it is over the window the drag left, so the compositor
+/// leaves it where that window let it go; through XWayland the warp moves XWayland's own pointer
+/// and not the compositor's.
 pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
-    if on_wayland() {
+    if !warp_moves_the_pointer(
+        &video_driver(),
+        std::env::var_os("WAYLAND_DISPLAY").is_some(),
+    ) {
         log::debug!(
             target: "reims_vgpu_window",
-            "window {:?}: the drag past another image's edge ended here; on Wayland the pointer stays where the other window let it go",
+            "window {:?}: the drag past another image's edge ended here; in a Wayland session the pointer stays where the other window let it go",
             shell.window.title()
         );
         return;
@@ -599,18 +604,31 @@ pub(crate) fn put_pointer(shell: &mut Shell, point: (f64, f64)) {
     shell.refresh_cursor();
 }
 
-/// Whether SDL's windows open through its Wayland driver: never on Windows.
-fn on_wayland() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: SDL's video runs on this thread; the driver's name is a string SDL keeps.
-        let name = unsafe { SDL_GetCurrentVideoDriver() };
-        // SAFETY: a NUL-terminated string SDL keeps, where not null.
-        !name.is_null() && unsafe { CStr::from_ptr(name) }.to_bytes() == b"wayland"
+/// SDL's video driver's name: `wayland` or `x11` on Linux, `windows` on Windows.
+fn video_driver() -> String {
+    // SAFETY: SDL's video runs on this thread; the driver's name is a string SDL keeps.
+    let name = unsafe { SDL_GetCurrentVideoDriver() };
+    if name.is_null() {
+        return String::new();
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
+    // SAFETY: a NUL-terminated string SDL keeps.
+    unsafe { CStr::from_ptr(name) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Whether SDL's warp moves the host's pointer, with SDL's `driver` and a Wayland compositor
+/// running or not (`wayland_session`): on an X server and on Windows. Not on Wayland, and not
+/// through XWayland, whose warp moves only XWayland's own pointer: the compositor's stays where it
+/// was, and the next motion puts XWayland's back there (measured on KWin 6.8.3 with Xwayland
+/// 24.1.15: a drop's warp put XWayland's pointer over the guest's cursor and left KWin's 50 points
+/// short of it, and the next move of the mouse took XWayland's back to KWin's; potluck job
+/// m3-max-86210).
+fn warp_moves_the_pointer(driver: &str, wayland_session: bool) -> bool {
+    match driver {
+        "wayland" => false,
+        "x11" => !wayland_session,
+        _ => true,
     }
 }
 
@@ -1027,6 +1045,16 @@ mod tests {
         assert_eq!(answer_of(true, -1), Answer::Cancel);
         assert_eq!(answer_of(false, TURN_OFF_ID), Answer::Unshown);
         assert_eq!(answer_of(false, CANCEL_ID), Answer::Unshown);
+    }
+
+    /// A drop's warp places the host's pointer on an X server and on Windows, and in a Wayland
+    /// session not at all, XWayland's windows included
+    #[test]
+    fn a_drop_places_the_pointer_only_outside_a_wayland_session() {
+        assert!(warp_moves_the_pointer("x11", false));
+        assert!(warp_moves_the_pointer("windows", false));
+        assert!(!warp_moves_the_pointer("x11", true));
+        assert!(!warp_moves_the_pointer("wayland", true));
     }
 
     /// Alt+F4 is the guest's while the window holds the keyboard grab, and closes the window once
