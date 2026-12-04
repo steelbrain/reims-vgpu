@@ -281,6 +281,31 @@ fn headless_over(
     raised: &Arc<AtomicU32>,
     platform: Arc<FakePlatform>,
 ) -> (GraphicsDevice<FakePlatform>, Arc<FakePlatform>) {
+    headless_paced(raised, platform, None)
+}
+
+/// A refresh rate at which a headless device's refresh thread runs no refresh during a test: a
+/// period of 1000 s.
+const NEVER_MHZ: u32 = 1;
+
+/// A headless graphics device and its platform, as [`headless_on`] makes them, whose display
+/// refreshes once in 1000 s ([`NEVER_MHZ`]): its refresh thread, which paces its refreshes by
+/// that rate from its start, runs none during a test. For a test whose present must meet no
+/// refresh of its display between its take and its show, which the device's own refreshes, at
+/// 60 Hz, can bring however short the test keeps that time.
+fn headless_unrefreshed(
+    raised: &Arc<AtomicU32>,
+) -> (GraphicsDevice<FakePlatform>, Arc<FakePlatform>) {
+    headless_paced(raised, Arc::new(FakePlatform::new()), Some(NEVER_MHZ))
+}
+
+/// A headless device on `platform`, as [`headless_over`] makes one, its display refreshing at
+/// `refresh_mhz` where given, else at 60 Hz ([`GraphicsConfig::headless_refresh_mhz`]).
+fn headless_paced(
+    raised: &Arc<AtomicU32>,
+    platform: Arc<FakePlatform>,
+    refresh_mhz: Option<u32>,
+) -> (GraphicsDevice<FakePlatform>, Arc<FakePlatform>) {
     let raised = Arc::clone(raised);
     let config = GraphicsConfig {
         callbacks: GraphicsCallbacks {
@@ -294,10 +319,21 @@ fn headless_over(
         memory_map: None,
         guest_arch: GuestArch::X86_64,
         doorbell_pages: false,
+        headless_refresh_mhz: refresh_mhz,
         ..GraphicsConfig::default()
     };
     let device = GraphicsDevice::with_platform(Arc::clone(&platform), config).unwrap();
     (device, platform)
+}
+
+/// A device of [`headless_unrefreshed`] runs no refresh of its own: none in six periods at the
+/// 60 Hz its display would otherwise refresh at
+#[test]
+fn an_unrefreshed_headless_device_runs_no_refresh_of_its_own() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_unrefreshed(&raised);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(device.control.presented[0].answers.refreshes(), 0);
 }
 
 /// The device's first call reserves the guest's texture resource ids, every id of the kext's
@@ -9678,11 +9714,13 @@ fn a_present_waits_for_the_command_buffer_that_wrote_its_surface() {
 /// last after its take: the buffer's queue, context and seqno, when the host first saw it, when
 /// its walk began and its commit returned, when the GPU ran it, as the platform says, whole, when
 /// the platform's completed handler of it entered after its GPU end, and when its completion was
-/// posted. A writer that finished before that one, of the same queue, is not named
+/// posted. A writer that finished before that one, of the same queue, is not named. The device's
+/// display does not refresh during the test ([`headless_unrefreshed`]), so the line names no
+/// refresh between the present's take and its show
 #[test]
 fn a_present_shown_late_logs_its_last_writer_to_finish() {
     let raised = Arc::new(AtomicU32::new(0));
-    let (device, platform) = headless_on(&raised);
+    let (device, platform) = headless_unrefreshed(&raised);
     // The platform's clock 10 ms on, so the times counted back from it lie after its start.
     platform.world().clock.advance(Duration::from_millis(10));
     let (mut guest, mut ring) = surface_and_queue(&device);

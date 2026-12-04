@@ -393,6 +393,11 @@ pub struct GraphicsConfig {
     /// without one, [`Error::InvalidArgument`] where it holds another count of modes than the
     /// device has displays.
     pub headless_modes: Option<Vec<(u16, u16)>>,
+    /// For the tests: the refresh rate of each display where the device has no window, in
+    /// thousandths of a hertz, in place of the headless modes' 60 Hz; `None` is 60 Hz. Each
+    /// display's refresh thread paces its refreshes by it from its start.
+    #[cfg(test)]
+    pub(crate) headless_refresh_mhz: Option<u32>,
 }
 
 /// The architecture of the macOS guest a graphics device serves ([`GraphicsConfig::guest_arch`]).
@@ -1313,6 +1318,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     })
                 })
                 .collect();
+            #[cfg(test)]
+            let headless: Vec<Mode> = match config.headless_refresh_mhz {
+                Some(refresh_mhz) => (headless.into_iter())
+                    .map(|mode| Mode {
+                        refresh_mhz,
+                        ..mode
+                    })
+                    .collect(),
+                None => headless,
+            };
             let window_configs: Vec<Option<WindowConfig>> = match config.window {
                 Some(first) => std::iter::once(first)
                     .chain(config.display_windows)
