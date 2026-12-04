@@ -5960,6 +5960,10 @@ impl Screen for SharedScreen {
         self.screen.rates()
     }
 
+    fn fixed_rate(&self) -> Option<u32> {
+        self.screen.fixed_rate()
+    }
+
     fn scanout(&self, scanout: Option<Scanout>) {
         let (offset, span) = scanout.map(|s| (s.offset, s.span())).unzip();
         let (span, at) = (span.unwrap_or(0), trail::Held::at(None, offset));
@@ -6145,6 +6149,12 @@ impl Screen for WindowScreen {
         self.window.filled_screen().map_or_else(Vec::new, |s| {
             s.rates_hz.iter().map(|&hz| hz_to_mhz(hz)).collect()
         })
+    }
+
+    /// The VM's refresh rate where one is set (`REIMS_VGPU_WINDOW_REFRESH_RATE`), titled or
+    /// borderless: the display offers every size at it alone, at most the screen's rate.
+    fn fixed_rate(&self) -> Option<u32> {
+        reims_vgpu_window::env::settings().refresh_mhz
     }
 
     /// The window takes the scanout's size as the guest's mode, and draws it.

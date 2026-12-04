@@ -3895,7 +3895,12 @@ running at, each more than 0.5 Hz from the screen's and from the others, since
 the kexts take a listed rate within 500 mHz of another for the same mode; of
 two closer than that, the one nearer the screen's rate is kept (60 Hz rather
 than 59.94 below 120). Every size takes the same rates, as many as 24 modes in
-all leave room for: two besides the screen's where seven sizes fit. After each
+all leave room for: two besides the screen's where seven sizes fit. Where the
+host sets the display one rate (`Screen::fixed_rate`: a VM's refresh rate, which
+reaches a window's display as `REIMS_VGPU_WINDOW_REFRESH_RATE`), such a guest's
+display offers every size at that rate alone, in place of the screen's rate and
+its other rates, and at the screen's rate where the set one is above it; the
+host only lists other modes, and nothing the kexts send or take changes. After each
 `SET_SCANOUT` of a mode such a guest sends `SET_DISPLAY_RATE` with the mode's
 rate, and the host runs the display's refreshes at it, its `VBLANK`s and the
 presents it answers at them among them, while the display offers a mode at

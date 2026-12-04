@@ -716,3 +716,41 @@ fn a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills() {
     window.fills(None);
     assert_eq!(listed_rates(&device, &mut guest), [60_000]);
 }
+
+/// The screen the device is given for a display, its window's or the headless one behind the
+/// host's cursor ([`SharedScreen`]), passes on its mode, its rates and the refresh rate set for
+/// it ([`Screen::fixed_rate`]), which the device's list of modes is made from
+#[test]
+fn a_display_s_screen_passes_on_the_rate_set_for_it() {
+    struct Set;
+    impl Screen for Set {
+        fn mode(&self) -> Mode {
+            Mode {
+                width: 1920,
+                height: 1200,
+                refresh_mhz: 120_000,
+                scale_120ths: 240,
+            }
+        }
+        fn rates(&self) -> Vec<u32> {
+            vec![120_000, 60_000]
+        }
+        fn fixed_rate(&self) -> Option<u32> {
+            Some(60_000)
+        }
+        fn scanout(&self, _scanout: Option<Scanout>) {}
+        fn present(&self) {}
+        fn cursor_image(&self, _image: Option<CursorImage>) {}
+        fn cursor_moved(&self, _x: i32, _y: i32, _visible: bool) {}
+        fn power(&self, _on: bool) {}
+    }
+    let platform = Arc::new(FakePlatform::new());
+    let shared = SharedScreen {
+        screen: Arc::new(Set),
+        cursor: Arc::new(HostCursor::new(&platform, None, None, None)),
+    };
+    assert_eq!(
+        (shared.mode(), shared.rates(), shared.fixed_rate()),
+        (Set.mode(), Set.rates(), Some(60_000))
+    );
+}

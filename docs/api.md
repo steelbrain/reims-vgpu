@@ -442,6 +442,7 @@ Everything a host can set that shapes what the library does, beside the guest's 
   |---|---|
   | `REIMS_VGPU_LOG` | the library's log lines to stderr, filtered by a level and `target=level` pairs (core's `logging`); unset, nowhere |
   | `REIMS_VGPU_WINDOW_SCREENS`, `_BORDERLESS` | a window's screen, whose refresh rate is the rate of the mode its display offers, and its style (`reims-vgpu-window`) |
+  | `REIMS_VGPU_WINDOW_REFRESH_RATE` | a refresh rate in hertz, above 0 and at most 1000, such as `60` or `59.94`: every window's display offers the guest each of its sizes at that one rate alone, titled or borderless, lowered to its screen's rate where that is lower, with a warning in the log; unset, the screen's rates as above (`reims-vgpu-window`). A headless display stays at 60 Hz |
   | `REIMS_VGPU_WINDOW_IMPL` | macOS: `sdl` opens SDL3's window in place of AppKit's, in a build with `macos-sdl` |
   | `MESA_VK_DEVICE_SELECT`, `DRI_PRIME`, `VK_LOADER_DEVICE_SELECT` | the Vulkan platform: which of the host's GPUs the library opens: the one the first variable to name a usable GPU names, by its IDs or its PCI address (the Vulkan crate's `device_choice`, which says what it opens where none names one). Mesa's device-select layer and the Vulkan loader read them too |
   | `REIMS_VGPU_STRICT` | the Vulkan platform: `1` ends the process where the host runs out of memory, mappings, files or commit charge, where by default the platform answers as Metal's call answers when memory runs out (the Vulkan crate's `answer`) |
@@ -451,8 +452,9 @@ Everything a host can set that shapes what the library does, beside the guest's 
 
   These change what the guest or host observes: `REIMS_VGPU_STRICT`; the GPU selection
   variables, as the GPU they pick answers the device's every query; `REIMS_VGPU_WINDOW_SCREENS`,
-  as its screen's rate is the offered mode's; and `REIMS_VGPU_WINDOW_BORDERLESS`, as a borderless
-  window's display offers the rates the screen it fills lists below its own.
+  as its screen's rate is the offered mode's; `REIMS_VGPU_WINDOW_BORDERLESS`, as a borderless
+  window's display offers the rates the screen it fills lists below its own; and
+  `REIMS_VGPU_WINDOW_REFRESH_RATE`, as a display then offers that one rate alone.
 
 ### cbindgen
 

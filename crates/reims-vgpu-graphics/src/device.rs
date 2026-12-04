@@ -250,7 +250,8 @@ use crate::device::gate::{Gate, Look, Offer, Waited};
 use crate::device::lanes::{Hand, Key, Lanes};
 use crate::display::cursor_color::CursorColor;
 use crate::display::{
-    CursorImage, Mode, Scanout, Screen, offered_modes, scanout_room, scanout_room_at,
+    CursorImage, Mode, Scanout, Screen, fixed_rate_mode, offered_modes, scanout_room,
+    scanout_room_at,
 };
 use crate::ops::RgfxCommandBuffer;
 use crate::region::Region;
@@ -1901,6 +1902,9 @@ pub(crate) struct Display {
     pub(crate) screen: Box<dyn Screen>,
     /// What the guest set of it, and what the device told it.
     pub(crate) state: Mutex<DisplayState>,
+    /// The screen's rate, in thousandths of a hertz, that the display's set rate
+    /// ([`Screen::fixed_rate`]) was last logged lowered to; 0 while it is not lowered.
+    pub(crate) lowered_mhz: AtomicU32,
 }
 
 /// A display, as the guest has set it, and what the device has told it.
@@ -1927,6 +1931,16 @@ pub(crate) struct DisplayState {
     pub(crate) cursor_image: Option<CursorImage>,
     /// The cursor's colour chain (`CURSOR_COLOR`), `None` while it is off.
     pub(crate) cursor_color: Option<CursorColor>,
+}
+
+/// A rate in thousandths of a hertz, in hertz: whole, or with as many decimals as it needs.
+fn hz(mhz: u32) -> String {
+    if mhz.is_multiple_of(1000) {
+        (mhz / 1000).to_string()
+    } else {
+        let decimals = format!("{:03}", mhz % 1000);
+        format!("{}.{}", mhz / 1000, decimals.trim_end_matches('0'))
+    }
 }
 
 impl Device {
@@ -1974,6 +1988,7 @@ impl Device {
             .map(|screen| Display {
                 screen,
                 state: Mutex::new(DisplayState::default()),
+                lowered_mhz: AtomicU32::new(0),
             })
             .collect();
         let mut consumer = Consumer::new(SUBMIT);
@@ -3518,15 +3533,37 @@ impl Shared {
     /// The modes `display` offers its guest now ([`offered_modes`]): first its screen's
     /// ([`Screen::mode`]), sized to its scanout room on a device of more than one display, then
     /// its smaller sizes, then, where the guest took `RGFX_FEATURE_EXT_DISPLAY_RATE`, each size
-    /// again at the screen's other rates ([`Screen::rates`]).
+    /// again at the screen's other rates ([`Screen::rates`]). Where such a guest's display has a
+    /// rate set ([`Screen::fixed_rate`]), every size is at that one rate alone, at most the
+    /// screen's ([`fixed_rate_mode`]), which the guest's `SET_DISPLAY_RATE` then has its
+    /// refreshes run at; a rate lowered to the screen's is logged as a warning, which a host
+    /// that keeps warnings alone shows, once for each screen rate it is lowered to. A guest that
+    /// did not take the bit sends no rate, and its display offers the screen's alone, set rate
+    /// or none, as its refreshes run at the screen's.
     pub(crate) fn offered_modes(&self, display: &Display) -> Vec<Mode> {
         let screen = &display.screen;
-        let rates = if self.driver_took_ext(RGFX_FEATURE_EXT_DISPLAY_RATE) {
-            screen.rates()
-        } else {
-            Vec::new()
+        let count = self.display_count();
+        if !self.driver_took_ext(RGFX_FEATURE_EXT_DISPLAY_RATE) {
+            return offered_modes(screen.mode(), &[], count);
+        }
+        let Some(fixed) = screen.fixed_rate() else {
+            return offered_modes(screen.mode(), &screen.rates(), count);
         };
-        offered_modes(screen.mode(), &rates, self.display_count())
+        let (mode, lowered) = fixed_rate_mode(screen.mode(), fixed);
+        let to = if lowered { mode.refresh_mhz } else { 0 };
+        if display.lowered_mhz.swap(to, Ordering::Relaxed) != to && lowered {
+            let id = (self.displays.iter())
+                .position(|d| std::ptr::eq(d, display))
+                .unwrap_or(0);
+            log::warn!(
+                "display {id}: the refresh rate set for it, {} Hz, is above its screen's, {} Hz: \
+                 it offers {} Hz",
+                hz(fixed),
+                hz(mode.refresh_mhz),
+                hz(mode.refresh_mhz)
+            );
+        }
+        offered_modes(mode, &[], count)
     }
 
     /// The time between `display`'s refreshes, in nanoseconds: the period of the rate the guest

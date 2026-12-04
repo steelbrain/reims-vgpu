@@ -23,6 +23,7 @@ them; its `manual` checks are on a Linux host's guest boot.
 |---|---|
 | `REIMS_VGPU_WINDOW=0` | QEMU stays headless under `-display none` (QEMU reads it) |
 | `REIMS_VGPU_WINDOW_BORDERLESS=1` | borderless windows that fill their screens |
+| `REIMS_VGPU_WINDOW_REFRESH_RATE=60` | every display offers the guest each size at that one rate, in Hz, at most its screen's ("Matching the host's screen") |
 | `REIMS_VGPU_WINDOW_SCREENS=1,0` | display i opens on the host screen the list's i-th entry names |
 | `resolution=2560x1600` | the mode the window opens for, and the guest is offered until the window's pixels are known (QEMU's reims-graphics-pci property; 1920x1080 by default); with several displays, every window's |
 | `displays=2` | the reims-graphics device's displays, 1 to 4, a window each (QEMU's reims-graphics-pci property; 1 by default) |
@@ -204,6 +205,22 @@ Unset or unparsable values give the defaults below.
   `test: screens::a_screen_runs_at_its_current_mode_s_rate`,
   `test: reims-vgpu::graphics::tests::displays::a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills`,
   `manual` (a VM boot from an ssh shell)
+- Where a refresh rate is set (`REIMS_VGPU_WINDOW_REFRESH_RATE`, a VM's
+  `reims-ctl set --refresh-rate`), every display offers the guest each of its
+  sizes at that one rate and no other, titled or borderless, and its
+  refreshes run at it once the guest sets it. A rate above the screen's is
+  lowered to the screen's, which the log says as a warning; one the screen's
+  rate does not divide judders, as a lower rate the guest picks does
+  ("Borderless"). Unset, the display offers what the entries above and below
+  say. A guest whose kext was built before the display's rates is offered
+  the screen's rate alone.
+  `test: env::the_refresh_rate_is_a_positive_number_of_hertz`,
+  `test: reims-vgpu-graphics::device::tests::a_display_of_a_set_rate_offers_every_size_at_it_alone`,
+  `test: reims-vgpu-graphics::device::tests::a_set_rate_above_the_screen_s_is_lowered_to_it`,
+  `test: reims-vgpu-graphics::device::tests::an_older_kext_is_offered_the_screen_s_rate_whatever_rate_is_set`,
+  `test: reims-vgpu::graphics::tests::displays::a_display_s_screen_passes_on_the_rate_set_for_it`,
+  `manual` (a borderless boot on a 120 Hz screen with the rate set to 60, and
+  one with it set to 120 on a disk new to the display)
 
 ## Borderless
 

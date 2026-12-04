@@ -47,10 +47,11 @@ enum Told {
     Power(bool),
 }
 
-/// A screen with a mode and other rates the test sets, recording what it is told.
+/// A screen with a mode, other rates and a set rate the test sets, recording what it is told.
 struct TestScreen {
     mode: Arc<Mutex<Mode>>,
     rates: Arc<Mutex<Vec<u32>>>,
+    fixed: Arc<Mutex<Option<u32>>>,
     told: Arc<Mutex<Vec<Told>>>,
 }
 
@@ -60,6 +61,9 @@ impl Screen for TestScreen {
     }
     fn rates(&self) -> Vec<u32> {
         self.rates.lock().clone()
+    }
+    fn fixed_rate(&self) -> Option<u32> {
+        *self.fixed.lock()
     }
     fn scanout(&self, scanout: Option<Scanout>) {
         self.told.lock().push(Told::Scanout(scanout));
@@ -168,6 +172,8 @@ struct Rig {
     mode: Arc<Mutex<Mode>>,
     /// Display 0's screen's other rates (`Screen::rates`), none at first.
     rates: Arc<Mutex<Vec<u32>>>,
+    /// Display 0's set rate (`Screen::fixed_rate`), none at first.
+    fixed: Arc<Mutex<Option<u32>>>,
     /// What display 0's screen was told.
     told: Arc<Mutex<Vec<Told>>>,
     /// The screens of displays 1 and up, on a device of more than one display.
@@ -246,12 +252,18 @@ impl Rig {
         let presented = Arc::new(Mutex::new(Vec::new()));
         let region = Arc::new(Region::new(REGION_SIZE as usize).unwrap());
         let rates = Arc::new(Mutex::new(Vec::new()));
+        let fixed = Arc::new(Mutex::new(None));
         let boxed = (screens.iter().enumerate())
             .map(|(i, (mode, told))| {
                 let screen: Box<dyn Screen> = Box::new(TestScreen {
                     mode: Arc::clone(mode),
                     rates: if i == 0 {
                         Arc::clone(&rates)
+                    } else {
+                        Arc::default()
+                    },
+                    fixed: if i == 0 {
+                        Arc::clone(&fixed)
                     } else {
                         Arc::default()
                     },
@@ -266,6 +278,7 @@ impl Rig {
             device,
             mode,
             rates,
+            fixed,
             told,
             more: screens,
             interrupts,
@@ -1360,6 +1373,73 @@ fn an_older_kext_on_this_host_is_offered_the_screen_s_rate_alone() {
     rig.refresh();
     assert!(rig.quiet_for(200), "no change told");
     assert_eq!(refresh_period(&rig), 8_333_333);
+}
+
+/// A display whose rate is set (`Screen::fixed_rate`, a VM's refresh rate) offers a guest that
+/// took `DISPLAY_RATE` every size at that one rate alone, whatever other rates its screen lists,
+/// and its refreshes run at it once the guest sets it; unset again, the display offers the
+/// screen's rates as before, told with `DISPLAY_CHANGED`
+#[test]
+fn a_display_of_a_set_rate_offers_every_size_at_it_alone() {
+    const AT_60: u64 = 16_666_666;
+    let mut rig = rig_of_rates(true);
+    *rig.rates.lock() = vec![60_000, 50_000];
+    rig.send(get_displays());
+    let all = modes_of_display_0(&rig.event().unwrap());
+    let sizes: Vec<[u32; 2]> = (all.iter().filter(|m| m[2] == 120_000))
+        .map(|m| [m[0], m[1]])
+        .collect();
+    assert!(all.iter().any(|m| m[2] == 60_000) && all.iter().any(|m| m[2] == 50_000));
+    *rig.fixed.lock() = Some(60_000);
+    rig.refresh();
+    changed(&mut rig);
+    rig.send(get_displays());
+    let set = modes_of_display_0(&rig.event().unwrap());
+    let want: Vec<[u32; 3]> = sizes.iter().map(|s| [s[0], s[1], 60_000]).collect();
+    assert_eq!(set, want, "every size at 60 alone");
+    let s = rig.send(display_rate(0, 60_000));
+    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    assert_eq!(refresh_period(&rig), AT_60);
+    // Unset: the screen's rates again.
+    *rig.fixed.lock() = None;
+    rig.refresh();
+    changed(&mut rig);
+    rig.send(get_displays());
+    assert_eq!(modes_of_display_0(&rig.event().unwrap()), all);
+}
+
+/// A set rate above the screen's is lowered to the screen's: every size at the screen's rate
+/// alone, none above it, as the host's screen shows no frame faster than it runs
+#[test]
+fn a_set_rate_above_the_screen_s_is_lowered_to_it() {
+    let mut rig = rig_of_rates(true);
+    *rig.rates.lock() = vec![60_000];
+    *rig.fixed.lock() = Some(144_000);
+    rig.send(get_displays());
+    let modes = modes_of_display_0(&rig.event().unwrap());
+    assert!(!modes.is_empty());
+    assert!(modes.iter().all(|m| m[2] == 120_000), "{modes:?}");
+    let (mode, lowered) = fixed_rate_mode(*rig.mode.lock(), 144_000);
+    assert_eq!((mode.refresh_mhz, lowered), (120_000, true));
+    let (mode, lowered) = fixed_rate_mode(*rig.mode.lock(), 50_000);
+    assert_eq!((mode.refresh_mhz, lowered), (50_000, false));
+    let unknown = Mode {
+        refresh_mhz: 0,
+        ..MODE
+    };
+    assert_eq!(fixed_rate_mode(unknown, 50_000).0.refresh_mhz, 50_000);
+}
+
+/// A kext built before `DISPLAY_RATE` sends no rate, so its display's refreshes run at the
+/// screen's: a set rate leaves its modes at the screen's rate alone, as before
+#[test]
+fn an_older_kext_is_offered_the_screen_s_rate_whatever_rate_is_set() {
+    let mut rig = rig_of_rates(false);
+    *rig.fixed.lock() = Some(60_000);
+    rig.send(get_displays());
+    let modes = modes_of_display_0(&rig.event().unwrap());
+    assert!(!modes.is_empty());
+    assert!(modes.iter().all(|m| m[2] == 120_000), "{modes:?}");
 }
 
 /// A kext that takes `DISPLAY_RATE` meets a host older than it, which offers no such bit, as

@@ -196,6 +196,18 @@ pub fn offered_modes(mode: Mode, rates: &[u32], count: u32) -> Vec<Mode> {
     modes
 }
 
+/// The first mode of a display whose rate is set to `fixed` ([`Screen::fixed_rate`]), in
+/// thousandths of a hertz, where its screen offers `mode`: `mode` at `fixed`, or at `mode`'s
+/// own rate where `fixed` is above it, as the host's screen keeps running at its own and shows
+/// no frame faster; `fixed` where the screen gives no rate. With no other rate, every size the
+/// display offers is at that one ([`offered_modes`]). Whether `fixed` was above the screen's
+/// rate, and so lowered to it, comes back beside the mode.
+pub fn fixed_rate_mode(mode: Mode, fixed: u32) -> (Mode, bool) {
+    let clamped = mode.refresh_mhz > 0 && fixed > mode.refresh_mhz;
+    let refresh_mhz = if clamped { mode.refresh_mhz } else { fixed };
+    (Mode { refresh_mhz, ..mode }, clamped)
+}
+
 /// The rates a display whose first mode runs at `current` offers besides it, of the `listed`
 /// rates its screen lists at its size, in thousandths of a hertz: at most `most` of them, highest
 /// first, each below `current` and more than [`RATES_APART_MHZ`] below `current` and below the
@@ -302,6 +314,15 @@ pub trait Screen: Send + Sync + 'static {
     /// by default: the display offers its modes at [`Screen::mode`]'s rate alone.
     fn rates(&self) -> Vec<u32> {
         Vec::new()
+    }
+
+    /// The one refresh rate, in thousandths of a hertz, set for the display (a VM's refresh rate,
+    /// `reims-vgpu-window`'s `REIMS_VGPU_WINDOW_REFRESH_RATE`), which it then offers every size
+    /// at alone, in place of [`Screen::mode`]'s rate and [`Screen::rates`], and at most the
+    /// screen's rate ([`fixed_rate_mode`]). Asked with [`Screen::mode`]. None by default: the
+    /// display offers the screen's rates.
+    fn fixed_rate(&self) -> Option<u32> {
+        None
     }
 
     /// The guest set the pixels the display shows, or blanked it (`None`). The screen shows
