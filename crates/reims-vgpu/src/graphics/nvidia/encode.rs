@@ -6,8 +6,12 @@
 //!   encodes a profile (the NVIDIA crate's `encode_profiles`), with those profiles, NV12 sources
 //!   (and P010 for HEVC Main 10), the least of their sizes, the codec's top level, and the
 //!   references NVENC takes. Its rate controls ([`encode_caps`]) are CQP, and CBR and VBR where
-//!   NVENC lists them, and no B-frames: the encoder keeps frames in display order, a frame in and
-//!   its access unit out. It codes a frame in place of the last one
+//!   NVENC lists them, and no B-frames of its own: the encoder keeps frames in the order they
+//!   come, a frame in and its access unit out. They come in display order, or in the order the
+//!   guest codes them where its settings say so (`RGFX_VIDEO_ENCODE_CAP_REORDERED`), each at its
+//!   place, its `frame_index`, which the NVIDIA crate's session codes in coding order, its
+//!   picture type decision off (`EncodeParams::coding_order`). It codes a frame in place of the
+//!   last one
 //!   (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`) where NVENC says it codes a frame without advancing its
 //!   state for every profile of the codec, and a session of the codec with a state buffer did
 //!   so at the device's start ([`checked_in_place`]); a driver that refuses either leaves the
@@ -50,15 +54,15 @@
 use std::sync::Arc;
 
 use reims_vgpu_graphics::ops::video::{
-    RGFX_VIDEO_ENTROPY_CABAC, RGFX_VIDEO_ENTROPY_CAVLC, RGFX_VIDEO_PICTURE_B, RGFX_VIDEO_PICTURE_I,
-    RGFX_VIDEO_PICTURE_P, RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR,
-    RgfxVideoEncodeSettings,
+    RGFX_VIDEO_ENCODE_REORDERED, RGFX_VIDEO_ENTROPY_CABAC, RGFX_VIDEO_ENTROPY_CAVLC,
+    RGFX_VIDEO_PICTURE_B, RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P, RGFX_VIDEO_RATE_CBR,
+    RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR, RgfxVideoEncodeSettings,
 };
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE,
-    RGFX_VIDEO_ENCODE_CAP_IN_PLACE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
-    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
-    RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_ENCODE_CAP_IN_PLACE, RGFX_VIDEO_ENCODE_CAP_REORDERED, RGFX_VIDEO_FORMAT_NV12,
+    RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
+    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::nvidia::{
     Bitstream, DeviceFrame, EncodeParams, EncodeProfile, EncodeProfileSupport, EncodeRateControl,
@@ -195,9 +199,9 @@ pub(super) fn checked_in_place(
 }
 
 /// What an encode of `codec`, an entry [`encode_caps_of`] made, takes beyond it: CQP, and CBR
-/// and VBR where NVENC lists them for each of its profiles, no B-frames, and frames coded in
-/// place where every profile codes them ([`checked_in_place`]; module doc); all zero for a
-/// decode entry.
+/// and VBR where NVENC lists them for each of its profiles, no B-frames, frames in the guest's
+/// coding order, and frames coded in place where every profile codes them
+/// ([`checked_in_place`]; module doc); all zero for a decode entry.
 pub(super) fn encode_caps(
     codec: &RgfxVideoCodecCaps,
     supports: &[EncodeProfileSupport],
@@ -217,11 +221,12 @@ pub(super) fn encode_caps(
     RgfxVideoEncodeCaps {
         rate_controls,
         max_b_frames: 0,
-        flags: if in_place {
-            RGFX_VIDEO_ENCODE_CAP_IN_PLACE
-        } else {
-            0
-        },
+        flags: RGFX_VIDEO_ENCODE_CAP_REORDERED
+            | if in_place {
+                RGFX_VIDEO_ENCODE_CAP_IN_PLACE
+            } else {
+                0
+            },
         reserved_0c: 0,
     }
 }
@@ -348,6 +353,7 @@ pub(super) fn params_of(
         },
         gop_length: (settings.key_frame_interval > 0).then_some(settings.key_frame_interval),
         b_frames: 0,
+        coding_order: settings.flags & RGFX_VIDEO_ENCODE_REORDERED != 0,
         level: (settings.level > 0).then_some(settings.level),
         cabac: match settings.entropy {
             RGFX_VIDEO_ENTROPY_CAVLC => Some(false),
@@ -364,13 +370,15 @@ pub(super) fn params_of(
 }
 
 /// Whether `new` starts a new sequence after `old` (the wire's settings doc): another size,
-/// format, profile, level, entropy coder, B-frames, keyframe interval or colour.
+/// format, profile, level, entropy coder, B-frames, keyframe interval, colour or frame order
+/// (`RGFX_VIDEO_ENCODE_REORDERED`).
 fn new_sequence(old: &RgfxVideoEncodeSettings, new: &RgfxVideoEncodeSettings) -> bool {
     let sequence = |s: &RgfxVideoEncodeSettings| {
         (
             (s.width, s.height, s.format, s.profile, s.level),
             (s.entropy, s.b_frames, s.key_frame_interval),
             (s.color_primaries, s.transfer, s.matrix, s.full_range),
+            s.flags & RGFX_VIDEO_ENCODE_REORDERED,
         )
     };
     sequence(old) != sequence(new)

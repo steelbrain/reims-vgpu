@@ -386,9 +386,11 @@ the device info (`GraphicsDevice::with_platform`, in `graphics.rs`):
   `guest/bundle/src/RgfxVideoDriver.cpp`, `PixelRequirement`).
 - **What an encode entry takes**: an `RgfxVideoEncodeCaps` per entry (`encode`): the rate
   controls (a bit each of CQP, CBR and VBR, as the arm's API lists them for the codec's
-  profiles), the most consecutive B pictures, 0 on both arms, whose encoders keep frames in
-  display order, and in `flags`, `RGFX_VIDEO_ENCODE_CAP_IN_PLACE` where the arm codes a frame in
-  place of the last one ("An encode", below): always on VA-API; on NVENC where NVENC says it
+  profiles), the most consecutive B pictures, 0 on both arms, whose encoders make no B pictures
+  of their own, and in `flags`: `RGFX_VIDEO_ENCODE_CAP_REORDERED` on both arms, which take
+  frames in the order a guest's encoder codes them ("An encode", below); and
+  `RGFX_VIDEO_ENCODE_CAP_IN_PLACE` where the arm codes a frame in
+  place of the last one: always on VA-API; on NVENC where NVENC says it
   codes a frame without advancing its state (`NV_ENC_CAPS_DISABLE_ENC_STATE_ADVANCE`) for every
   profile of the codec, and a session of the codec with a state buffer coded a frame, the frame
   again in its place and a frame after it at the device's start (`checked_in_place`,
@@ -569,7 +571,8 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
   entry's sizes, and the buffers the access unit and its result go in. A refusal faults the
   command buffer.
 - **A change of settings** that makes a new sequence (the size, format, profile, level,
-  entropy coder, B pictures, keyframe interval or colour) makes the arm a new encoder, whose
+  entropy coder, B pictures, keyframe interval, colour or `RGFX_VIDEO_ENCODE_REORDERED`) makes
+  the arm a new encoder, whose
   first access unit is a keyframe;
   a change of the bitrates, QPs or frame rate goes to the encoder from the next frame.
   `min_qp`, `max_qp` and a change of `quality` alone are not taken.
@@ -584,6 +587,25 @@ buffer of an encode session's process (reims-vgpu's `graphics/video_host/encode.
   declines that copy (said once a session), the planes are read as host bytes, in the surface's
   pages, or, for a plane in a device cache, in a staging buffer the GPU copies it into first, and
   the encoder's upload copies them. The encoder codes the same bytes either way.
+- **Frames in coding order** (`RGFX_VIDEO_ENCODE_REORDERED` in the settings, from a guest that
+  read the caps flag) come in the order the guest's encoder codes them, each at its place in
+  display order, its `frame_index`, at most one frame ahead of its place. The x86-64 guest's
+  driver sends a stream so where macOS's encoder codes B pictures (frame reordering allowed),
+  its places from the order counts the encoder gives each picture
+  ([design.md](../graphics-kext/design.md), "Frames in coding order"). The arm codes each frame
+  as it comes, at its place: an IDR picture at the stream's first frame, a forced keyframe, the
+  keyframe interval, or a place not past its IDR picture's; a reference P picture where its place
+  is past every place since its IDR picture; else a picture nothing predicts from, a B picture
+  between the references before and after it where the profile codes B slices, or a P picture
+  from the last reference (H.264 Baseline). Its order count is its place's (H.264's
+  `pic_order_cnt_lsb` twice its distance from its IDR picture, HEVC's `PicOrderCntVal` that
+  distance), and its SPS says one frame may come out of display order
+  (`max_num_reorder_frames`, `sps_max_num_reorder_pics`), so a decoder puts the frames back in
+  display order. The VA crate's encoder plans the pictures (`EncoderSettings::coding_order`,
+  `CodingOrder` in `crates/reims-vgpu-video/src/codec/encode/gop.rs`); on NVENC the NVIDIA crate
+  plans them the same way, and sets each picture's type, order count and reference flag with
+  NVENC's picture type decision off (`EncodeParams::coding_order`). Without the flag the frames
+  come in display order and the arms code them as before.
 - **A frame coded in place** (`RGFX_VIDEO_ENCODE_IN_PLACE`, from a guest that read the caps
   flag) replaces the last frame, whose access unit the guest drops: it is coded from the
   references the last one was coded from, with its order count, at the QP the settings give

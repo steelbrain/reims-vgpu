@@ -681,12 +681,44 @@ pub(crate) struct NV_ENC_PRESET_CONFIG {
     pub(crate) reserved2: [*mut c_void; 64],
 }
 
-/// `NV_ENC_CODEC_PIC_PARAMS`: the codecs' per-picture parameters, which a
-/// session with picture type decision leaves zero.
+/// `NV_ENC_CODEC_PIC_PARAMS`: the codecs' per-picture parameters, a union of
+/// `NV_ENC_PIC_PARAMS_H264` and `NV_ENC_PIC_PARAMS_HEVC` among others, which
+/// a session with picture type decision leaves zero, and one without sets
+/// the display order count and reference flag of ([`Self::set_order`]).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NV_ENC_CODEC_PIC_PARAMS {
     pub(crate) reserved: [u64; 193],
+}
+
+/// Byte offsets in `NV_ENC_PIC_PARAMS_H264`, as `crate::nvidia::layout`'s
+/// test checks against the header: `displayPOCSyntax` and `refPicFlag`.
+pub(crate) const H264_DISPLAY_POC_SYNTAX: usize = 0;
+pub(crate) const H264_REF_PIC_FLAG: usize = 8;
+/// The same of `NV_ENC_PIC_PARAMS_HEVC`.
+pub(crate) const HEVC_DISPLAY_POC_SYNTAX: usize = 0;
+pub(crate) const HEVC_REF_PIC_FLAG: usize = 4;
+
+impl NV_ENC_CODEC_PIC_PARAMS {
+    /// Sets the codec's member's `displayPOCSyntax` to `display_poc` and its
+    /// `refPicFlag` to `reference`: HEVC's where `hevc`, else H.264's.
+    pub(crate) fn set_order(&mut self, hevc: bool, display_poc: u32, reference: bool) {
+        let (poc, flag) = if hevc {
+            (HEVC_DISPLAY_POC_SYNTAX, HEVC_REF_PIC_FLAG)
+        } else {
+            (H264_DISPLAY_POC_SYNTAX, H264_REF_PIC_FLAG)
+        };
+        self.put(poc, display_poc);
+        self.put(flag, u32::from(reference));
+    }
+
+    /// Writes `value` as the 32-bit word at byte `offset`, a multiple of 4.
+    fn put(&mut self, offset: usize, value: u32) {
+        let shift = (offset % 8) * 8;
+        if let Some(word) = self.reserved.get_mut(offset / 8) {
+            *word = (*word & !(0xffff_ffff_u64 << shift)) | (u64::from(value) << shift);
+        }
+    }
 }
 
 /// `NV_ENC_PIC_PARAMS`.

@@ -11,6 +11,13 @@
 //! length. B pictures are never references here, so a reference is encoded
 //! at most one frame ahead of its display order.
 //!
+//! A session in coding order ([`EncodeParams::coding_order`]) takes frames
+//! in the order an encoder above it codes them, each at its place in
+//! display order, and plans each picture itself, as the codec crate's
+//! encoder does (`gop`'s `CodingOrder`): NVENC's picture type decision is
+//! off, and each picture goes with its type, whether it is a reference and
+//! its order count in display order.
+//!
 //! A session made to code frames in place ([`NvencEncoder::new_in_place`])
 //! codes each frame without advancing NVENC's state, which a state buffer
 //! keeps as it is after the frame, and advances it to that state
@@ -23,7 +30,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::ffi::{self, GUID, Zeroed};
-use super::{Buffer, Session, Submission};
+use super::{Buffer, PicturePlan, Session, Submission};
+use crate::codec::encode::FrameType;
+use crate::codec::encode::gop::CodingOrder;
 use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
 use crate::nvidia::external::ImportedBuffer;
@@ -143,6 +152,12 @@ pub struct EncodeParams {
     pub gop_length: Option<u32>,
     /// The B pictures between references; 0 for none.
     pub b_frames: u32,
+    /// Whether frames come in the order they are coded, each at its place
+    /// in display order, its index (module doc): with no B pictures of
+    /// NVENC's own (`b_frames` 0), a frame sent after a later one is a B
+    /// picture where the profile and NVENC have them, else a P picture
+    /// nothing predicts from.
+    pub coding_order: bool,
     /// The level as the bitstream numbers it, or none for NVENC's choice.
     pub level: Option<u32>,
     /// H.264's entropy coder: true for CABAC, false for CAVLC, none for the
@@ -225,7 +240,7 @@ pub struct RawFrame<'a> {
     /// The chroma plane and its bytes per row.
     pub chroma: (&'a [u8], usize),
     /// The caller's index for the frame, given back with its packet; each
-    /// later than the last.
+    /// later than the last, or in coding order its place in display order.
     pub index: u64,
     /// Whether it must be an IDR picture.
     pub force_idr: bool,
@@ -242,7 +257,7 @@ pub struct DeviceFrame<'a> {
     /// Bytes from one row to the next: a multiple of 4, as NVENC takes it.
     pub pitch: u32,
     /// The caller's index for the frame, given back with its packet; each
-    /// later than the last.
+    /// later than the last, or in coding order its place in display order.
     pub index: u64,
     /// Whether it must be an IDR picture.
     pub force_idr: bool,
@@ -292,6 +307,8 @@ pub struct NvencEncoder {
     /// The next frame is coded as an IDR picture: NVENC's state is not the
     /// one after the last frame the caller has.
     restart: bool,
+    /// The planner of a session in coding order (module doc).
+    coding: Option<CodingOrder>,
     session: Session,
     /// The device memory registered as input. After the session, which
     /// unregisters it as it drops, so that the imports outlive their
@@ -311,6 +328,31 @@ struct Unkept {
     idr: bool,
     /// What NVENC coded it as.
     picture_type: PictureType,
+    /// Its plan, in coding order.
+    planned: Option<PicturePlan>,
+}
+
+/// NVENC's plan of a picture `planned` in coding order (module doc), of an
+/// HEVC session where `hevc`: its type, a P picture nothing predicts from
+/// being NVENC's non-reference P, and its order count in display order,
+/// H.264's twice its order, as the codec crate's encoder counts it.
+fn plan_of(planned: crate::codec::encode::gop::Planned<()>, hevc: bool) -> PicturePlan {
+    let reference = planned.reference.is_some();
+    PicturePlan {
+        picture_type: match (planned.frame_type, reference) {
+            (FrameType::Idr, _) => ffi::NV_ENC_PIC_TYPE_IDR,
+            (FrameType::P, true) => ffi::NV_ENC_PIC_TYPE_P,
+            (FrameType::P, false) => ffi::NV_ENC_PIC_TYPE_NONREF_P,
+            (FrameType::B, _) => ffi::NV_ENC_PIC_TYPE_B,
+        },
+        reference,
+        display_poc: if hevc {
+            planned.order
+        } else {
+            planned.order.saturating_mul(2)
+        },
+        hevc,
+    }
 }
 
 /// Ours: input and bitstream buffers beyond what NVENC holds, so that a
@@ -345,7 +387,18 @@ impl NvencEncoder {
             Tuning::LowLatency => ffi::NV_ENC_TUNING_INFO_LOW_LATENCY,
         };
         let mut config = session.preset_config(codec, preset, tuning)?.presetCfg;
-        configure(&mut config, params);
+        // In coding order, B pictures one at a time where the profile and
+        // NVENC have them (module doc), configured as NVENC's own would be.
+        let bidirectional = params.coding_order
+            && params.profile.has_b_slices()
+            && session.capability(codec, ffi::caps::NUM_MAX_BFRAMES)? >= 1;
+        configure(
+            &mut config,
+            &EncodeParams {
+                b_frames: params.b_frames.max(u32::from(bidirectional)),
+                ..params.clone()
+            },
+        );
         let mut init = ffi::NV_ENC_INITIALIZE_PARAMS::zeroed();
         init.version = ffi::NV_ENC_INITIALIZE_PARAMS_VER;
         init.encodeGUID = codec;
@@ -360,7 +413,7 @@ impl NvencEncoder {
         init.frameRateNum = params.frame_rate.0.max(1);
         init.frameRateDen = params.frame_rate.1.max(1);
         init.enableEncodeAsync = 0;
-        init.enablePTD = 1;
+        init.enablePTD = u32::from(!params.coding_order);
         init.maxEncodeWidth = params.width;
         init.maxEncodeHeight = params.height;
         init.tuningInfo = tuning;
@@ -378,6 +431,9 @@ impl NvencEncoder {
             holds,
             unkept: None,
             restart: false,
+            coding: params
+                .coding_order
+                .then(|| CodingOrder::new(params.gop_length, None, bidirectional)),
             session,
             device_inputs: Vec::new(),
         };
@@ -461,7 +517,7 @@ impl NvencEncoder {
             pitch,
             frame.index,
             unkept.idr || frame.force_idr,
-            unkept.frame_idx,
+            (unkept.frame_idx, unkept.planned),
         )
     }
 
@@ -479,7 +535,7 @@ impl NvencEncoder {
             frame.pitch,
             frame.index,
             unkept.idr || frame.force_idr,
-            unkept.frame_idx,
+            (unkept.frame_idx, unkept.planned),
         )
     }
 
@@ -662,19 +718,21 @@ impl NvencEncoder {
     ) -> Result<Vec<Bitstream>, Error> {
         self.keep_going();
         let frame_idx = self.submitted;
-        self.code(
-            slot_index,
-            input,
-            pitch,
-            index,
-            force_idr || self.restart,
-            frame_idx,
-        )
+        let idr = force_idr || self.restart;
+        let hevc = self.params.profile.is_hevc();
+        let planned =
+            (self.coding.as_mut()).map(|coding| plan_of(coding.push((), index, 0, idr), hevc));
+        let idr = planned.map_or(idr, |plan| plan.picture_type == ffi::NV_ENC_PIC_TYPE_IDR);
+        self.code(slot_index, input, pitch, index, idr, (frame_idx, planned))
+            // In coding order the planner took the frame NVENC did not: the
+            // next one starts again.
+            .inspect_err(|_| self.restart |= self.coding.is_some())
     }
 
     /// Codes the frame in `input` at `pitch` into `slot_index`'s bitstream
-    /// buffer as `frame_idx`, and reads what comes out; in a session that
-    /// codes frames in place, without advancing NVENC's state (module doc).
+    /// buffer as `frame_idx`, with its plan in coding order, and reads what
+    /// comes out; in a session that codes frames in place, without advancing
+    /// NVENC's state (module doc).
     fn code(
         &mut self,
         slot_index: usize,
@@ -682,7 +740,7 @@ impl NvencEncoder {
         pitch: u32,
         index: u64,
         idr: bool,
-        frame_idx: u32,
+        (frame_idx, planned): (u32, Option<PicturePlan>),
     ) -> Result<Vec<Bitstream>, Error> {
         let status = self.session.encode_picture(Submission::Frame {
             input,
@@ -692,6 +750,7 @@ impl NvencEncoder {
             timestamp: index,
             idr,
             unadvanced: self.holds,
+            planned,
         });
         let status = match status {
             Ok(status) => status,
@@ -718,6 +777,7 @@ impl NvencEncoder {
                 frame_idx,
                 idr,
                 picture_type: packet.picture_type,
+                planned,
             });
         }
         Ok(bitstreams)
@@ -917,6 +977,7 @@ pub fn codes_in_place(
         buffer_milliseconds: 1000,
         gop_length: None,
         b_frames: 0,
+        coding_order: false,
         level: None,
         cabac: None,
         full_range: false,
@@ -1191,6 +1252,7 @@ pub(crate) mod tests {
             buffer_milliseconds: 1000,
             gop_length: Some(30),
             b_frames: 2,
+            coding_order: false,
             level: None,
             cabac: None,
             full_range: true,
@@ -1259,6 +1321,233 @@ pub(crate) mod tests {
         (luma, chroma, row)
     }
 
+    /// Each picture of an Annex-B access unit of `hevc` or H.264: whether
+    /// it is a reference (H.264's `nal_ref_idc` above 0, HEVC's `TRAIL_R`
+    /// or IRAP), its order count (its `pic_order_cnt_lsb`, or H.264's POC
+    /// type 2's from its `frame_num`) and the count it wraps at; the
+    /// stream's `max_num_reorder_frames` (HEVC's
+    /// `sps_max_num_reorder_pics`); and H.264's `pic_order_cnt_type` (0 for
+    /// HEVC), from the parameter sets the units before it carried, kept in
+    /// `sets`.
+    fn pictures_of(
+        hevc: bool,
+        au: &[u8],
+        sets: &mut (Vec<Vec<u8>>, Vec<Vec<u8>>),
+    ) -> Result<Vec<(bool, u32, u32, usize, u8)>, Box<dyn std::error::Error>> {
+        use crate::codec::{h264, hevc as h265};
+        let mut out = Vec::new();
+        for unit in crate::codec::encode::nal::split_annex_b(au) {
+            let kind = if hevc {
+                (unit[0] >> 1) & 0x3f
+            } else {
+                unit[0] & 0x1f
+            };
+            match (hevc, kind) {
+                (false, 7) | (true, 33) => sets.0 = vec![unit.to_vec()],
+                (false, 8) | (true, 34) => sets.1 = vec![unit.to_vec()],
+                (false, 1 | 5) => {
+                    let sps = Arc::new(h264::sps::Sps::parse(&sets.0[0])?);
+                    let pps = Arc::new(h264::pps::Pps::parse(&sets.1[0], |_| {
+                        Some(Arc::clone(&sps))
+                    })?);
+                    let nal = h264::nal::NalUnit::new(unit)?;
+                    let slice = h264::slice::SliceHeader::parse(
+                        nal,
+                        |_| Some(Arc::clone(&pps)),
+                        |_| Some(Arc::clone(&sps)),
+                    )?;
+                    let reorder = sps.max_num_reorder_frames();
+                    let reference = slice.nal_ref_idc > 0;
+                    // POC type 2's count, from frame_num (8.2.1.3), the
+                    // pictures here being within frame_num's first wrap.
+                    let (count, wrap) = if sps.pic_order_cnt_type == 2 {
+                        let frames = 1u32 << (sps.log2_max_frame_num_minus4 + 4);
+                        let count = 2 * slice.frame_num - u32::from(!reference);
+                        (count, 2 * frames)
+                    } else {
+                        let wrap = 1 << (sps.log2_max_pic_order_cnt_lsb_minus4 + 4);
+                        (slice.pic_order_cnt_lsb, wrap)
+                    };
+                    out.push((reference, count, wrap, reorder, sps.pic_order_cnt_type));
+                }
+                (true, 0..=21) => {
+                    let sps = Arc::new(h265::sps::Sps::parse(&sets.0[0])?);
+                    let pps = Arc::new(h265::pps::Pps::parse(&sets.1[0])?);
+                    let nal = h265::nal::NalUnit::new(unit)?;
+                    let slice = h265::slice::SliceHeader::parse(
+                        nal,
+                        |_| Some(Arc::clone(&pps)),
+                        |_| Some(Arc::clone(&sps)),
+                        None,
+                    )?;
+                    let reorder = usize::from(sps.highest_ordering().max_num_reorder_pics);
+                    let wrap = 1 << (sps.log2_max_pic_order_cnt_lsb_minus4 + 4);
+                    let reference = kind % 2 == 1 || kind >= 16;
+                    out.push((reference, slice.slice_pic_order_cnt_lsb, wrap, reorder, 0));
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// A session in coding order ([`EncodeParams::coding_order`]) codes
+    /// frames sent as AppleGVA's encoders send them with reordering allowed,
+    /// each reference before the frame shown ahead of it (`0 2 1 4 3 ... 14
+    /// 13 15`): each packet is its frame's, out as the frame goes in; a frame
+    /// sent after a later one is a B picture, no reference; each picture's
+    /// order count follows its place (H.264's twice it), and the SPS lets a
+    /// frame come out of display order. H.264 High and HEVC Main. The same
+    /// frames sent in display order with `coding_order` set code as
+    /// references in order, at their places' order counts; Baseline's too,
+    /// which NVENC codes at POC type 2, whose order counts follow the order
+    /// frames are coded in, so a Baseline frame sent behind a later one would
+    /// not be shown before it (docs/video/bugs.md, B103).
+    #[test]
+    #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+    fn frames_in_coding_order_keep_their_places() -> Result<(), Box<dyn std::error::Error>> {
+        let gpu = Arc::new(crate::nvidia::cuda::Gpu::open(
+            &crate::nvidia::cuda::GpuSelector::First,
+        )?);
+        let mut reordered = vec![0u64];
+        for pair in 0..7 {
+            reordered.extend([pair * 2 + 2, pair * 2 + 1]);
+        }
+        reordered.push(15);
+        let in_order: Vec<u64> = (0..16).collect();
+        for (profile, places) in [
+            (EncodeProfile::H264High, &reordered),
+            (EncodeProfile::HevcMain, &reordered),
+            (EncodeProfile::H264Baseline, &in_order),
+            (EncodeProfile::H264High, &in_order),
+            (EncodeProfile::HevcMain, &in_order),
+        ] {
+            let what = format!("{profile:?} places {places:?}");
+            let params = EncodeParams {
+                b_frames: 0,
+                coding_order: true,
+                gop_length: None,
+                cabac: None,
+                ..params(profile)
+            };
+            let hevc = profile.is_hevc();
+            let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
+            let mut sets = (Vec::new(), Vec::new());
+            for (n, &place) in places.iter().enumerate() {
+                let (luma, chroma, row) = noise(&params, place);
+                let packets = encoder.encode(&RawFrame {
+                    luma: (&luma, row),
+                    chroma: (&chroma, row),
+                    index: place,
+                    force_idr: false,
+                })?;
+                assert_eq!(packets.len(), 1, "{what} frame {n}");
+                let packet = packets.into_iter().next().unwrap()?;
+                assert_eq!(packet.index, place, "{what} frame {n}");
+                let pictures = pictures_of(hevc, &packet.data, &mut sets)?;
+                assert_eq!(pictures.len(), 1, "{what} frame {n}");
+                let (reference, lsb, wrap, reorder, poc_type) = pictures[0];
+                // NVENC chooses H.264's POC type itself: 2 for Baseline, whose
+                // order counts follow the order frames are coded in.
+                assert_eq!(
+                    poc_type == 2,
+                    profile == EncodeProfile::H264Baseline,
+                    "{what} frame {n}: POC type {poc_type}"
+                );
+                let behind = n > 0 && place < places[n - 1];
+                assert_eq!(reference, !behind, "{what} frame {n}");
+                let scale = if hevc { 1 } else { 2 };
+                assert_eq!(
+                    u64::from(lsb),
+                    place * scale % u64::from(wrap),
+                    "{what} frame {n}"
+                );
+                assert!(
+                    reorder >= 1 || !profile.has_b_slices(),
+                    "{what} frame {n}: the SPS's reorder {reorder}"
+                );
+                let want = match (n, behind, profile.has_b_slices()) {
+                    (0, _, _) => PictureType::Idr,
+                    (_, false, _) => PictureType::Predicted,
+                    (_, true, true) => PictureType::Bidirectional,
+                    (_, true, false) => PictureType::NonReferencePredicted,
+                };
+                assert_eq!(packet.picture_type, want, "{what} frame {n}");
+            }
+            assert!(encoder.flush()?.is_empty(), "{what}");
+        }
+        Ok(())
+    }
+
+    /// A session in coding order that codes frames in place
+    /// ([`NvencEncoder::new_in_place`]), as the guest's HEVC driver sends the
+    /// plug-in's frames with reordering allowed (`0 2 1 4 3 6 5`), P picture
+    /// 2 and B picture 1 each coded again in its place: each try is its
+    /// frame's, of the first try's picture type, order count and reference
+    /// flag, and the frames after it keep theirs. HEVC Main.
+    #[test]
+    #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+    fn frames_in_coding_order_are_coded_again_in_place() -> Result<(), Box<dyn std::error::Error>> {
+        let gpu = Arc::new(crate::nvidia::cuda::Gpu::open(
+            &crate::nvidia::cuda::GpuSelector::First,
+        )?);
+        let params = EncodeParams {
+            b_frames: 0,
+            coding_order: true,
+            gop_length: None,
+            cabac: None,
+            ..params(EncodeProfile::HevcMain)
+        };
+        let mut encoder = NvencEncoder::new_in_place(Arc::clone(&gpu), &params)?;
+        let mut sets = (Vec::new(), Vec::new());
+        let sends: [(u64, bool); 9] = [
+            (0, false),
+            (2, false),
+            (2, true),
+            (1, false),
+            (1, true),
+            (4, false),
+            (3, false),
+            (6, false),
+            (5, false),
+        ];
+        let mut tries: Vec<(PictureType, bool)> = Vec::new();
+        for (n, &(place, again)) in sends.iter().enumerate() {
+            let (luma, chroma, row) = noise(&params, place);
+            let frame = RawFrame {
+                luma: (&luma, row),
+                chroma: (&chroma, row),
+                index: place,
+                force_idr: false,
+            };
+            let packets = if again {
+                encoder.encode_in_place(&frame)?
+            } else {
+                encoder.encode(&frame)?
+            };
+            assert_eq!(packets.len(), 1, "try {n}");
+            let packet = packets.into_iter().next().unwrap()?;
+            assert_eq!(packet.index, place, "try {n}");
+            let pictures = pictures_of(true, &packet.data, &mut sets)?;
+            assert_eq!(pictures.len(), 1, "try {n}");
+            let (reference, lsb, _, reorder, _) = pictures[0];
+            assert_eq!(u64::from(lsb), place, "try {n}");
+            assert_eq!(reference, place % 2 == 0, "try {n}");
+            assert!(reorder >= 1, "try {n}: the SPS's reorder {reorder}");
+            if again {
+                assert_eq!(
+                    (packet.picture_type, reference),
+                    tries[n - 1],
+                    "try {n} against the first"
+                );
+            }
+            tries.push((packet.picture_type, reference));
+        }
+        assert_eq!(tries[0].0, PictureType::Idr);
+        assert!(encoder.flush()?.is_empty());
+        Ok(())
+    }
+
     /// What a raw `nvEncLockBitstream` answers for a 4K picture, in turn:
     /// with `doNotWait` as soon as the picture is submitted, with
     /// `doNotWait` 40 ms later, and waiting 40 ms later; each with how long
@@ -1277,6 +1566,7 @@ pub(crate) mod tests {
             width: 3840,
             height: 2160,
             b_frames: 0,
+            coding_order: false,
             ..params(EncodeProfile::HevcMain)
         };
         let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
@@ -1301,6 +1591,7 @@ pub(crate) mod tests {
                 timestamp: u64::from(n),
                 idr: (n / 3) % 2 == 0,
                 unadvanced: false,
+                planned: None,
             })?;
             let submit = StdRuntime.elapsed_since(submitting).as_micros();
             let handle = session.output(output, &[BufferKind::Bitstream])?;
@@ -1378,6 +1669,7 @@ pub(crate) mod tests {
             width: 3840,
             height: 2160,
             b_frames: 2,
+            coding_order: false,
             ..params(EncodeProfile::HevcMain)
         };
         let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;

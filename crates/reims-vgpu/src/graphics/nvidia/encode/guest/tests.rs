@@ -104,6 +104,7 @@ fn the_nvenc_settings_of_a_guests() {
             buffer_milliseconds: 500,
             gop_length: None,
             b_frames: 0,
+            coding_order: false,
             level: Some(42),
             cabac: Some(true),
             full_range: true,

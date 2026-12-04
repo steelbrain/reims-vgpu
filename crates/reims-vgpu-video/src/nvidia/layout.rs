@@ -595,6 +595,26 @@ fn nvenc_checks(checks: &mut Checks) {
         "NV_ENC_CODEC_PIC_PARAMS",
         size_of::<enc::NV_ENC_CODEC_PIC_PARAMS>(),
     );
+    checks.offset(
+        "NV_ENC_PIC_PARAMS_H264",
+        "displayPOCSyntax",
+        enc::H264_DISPLAY_POC_SYNTAX,
+    );
+    checks.offset(
+        "NV_ENC_PIC_PARAMS_H264",
+        "refPicFlag",
+        enc::H264_REF_PIC_FLAG,
+    );
+    checks.offset(
+        "NV_ENC_PIC_PARAMS_HEVC",
+        "displayPOCSyntax",
+        enc::HEVC_DISPLAY_POC_SYNTAX,
+    );
+    checks.offset(
+        "NV_ENC_PIC_PARAMS_HEVC",
+        "refPicFlag",
+        enc::HEVC_REF_PIC_FLAG,
+    );
     layout!(checks, enc::NV_ENC_PIC_PARAMS, "NV_ENC_PIC_PARAMS" {
         version, inputWidth, inputHeight, inputPitch, encodePicFlags, frameIdx, inputTimeStamp,
         inputDuration, inputBuffer, outputBitstream, completionEvent, bufferFmt, pictureStruct,

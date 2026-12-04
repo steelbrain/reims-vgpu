@@ -203,6 +203,10 @@ fn what_starts_a_new_sequence() {
             entropy: RGFX_VIDEO_ENTROPY_CAVLC,
             ..old
         },
+        RgfxVideoEncodeSettings {
+            flags: RGFX_VIDEO_ENCODE_REORDERED,
+            ..old
+        },
     ] {
         assert!(new_sequence(&old, &new));
     }
@@ -218,6 +222,10 @@ fn what_starts_a_new_sequence() {
             average_bitrate: 1_000_000,
             ..old
         },
+        RgfxVideoEncodeSettings {
+            flags: RGFX_VIDEO_ENCODE_HARD_LIMIT,
+            ..old
+        },
     ] {
         assert!(!new_sequence(&old, &new));
     }
@@ -225,7 +233,8 @@ fn what_starts_a_new_sequence() {
 
 /// The VA crate's settings of the wire's: the profile of each bit, the frame rate's numerator
 /// the clock (30 a second where it says none), the level, entropy, keyframe interval, colour
-/// and hard limit as given, and frames in display order.
+/// and hard limit as given, and no B-frames of its own: frames in display order, or in the
+/// guest's coding order where the settings say so.
 #[test]
 fn the_va_settings_of_the_wire_s() {
     let made = settings_of(
@@ -266,6 +275,18 @@ fn the_va_settings_of_the_wire_s() {
     assert_eq!(made.quality_level, Some(1));
     assert!(!made.allow_frame_reordering);
     assert_eq!((made.b_frames, made.max_frame_delay), (Some(0), Some(0)));
+    assert!(!made.coding_order);
+    let reordered = settings_of(
+        RGFX_VIDEO_CODEC_H264,
+        &RgfxVideoEncodeSettings {
+            flags: RGFX_VIDEO_ENCODE_REORDERED | RGFX_VIDEO_ENCODE_HARD_LIMIT,
+            ..settings(RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_MAIN)
+        },
+        None,
+    )
+    .unwrap();
+    assert!(reordered.coding_order && !reordered.allow_frame_reordering);
+    assert_eq!(reordered.b_frames, Some(0));
 
     let plain = settings_of(
         RGFX_VIDEO_CODEC_HEVC,
@@ -296,8 +317,8 @@ fn the_va_settings_of_the_wire_s() {
 }
 
 /// The rate controls an encode entry lists: the wire's bit of each `VA_RC_*` its profiles'
-/// configs list; and it codes frames in place, H.264's and HEVC's alike. A decode entry lists
-/// none of it.
+/// configs list; and it codes frames in place and takes them in the guest's coding order,
+/// H.264's and HEVC's alike. A decode entry lists none of it.
 #[test]
 fn an_encode_entry_lists_its_configs_rate_controls() {
     let entry = RgfxVideoCodecCaps {
@@ -306,7 +327,7 @@ fn an_encode_entry_lists_its_configs_rate_controls() {
         ..RgfxVideoCodecCaps::default()
     };
     let in_place = RgfxVideoEncodeCaps {
-        flags: RGFX_VIDEO_ENCODE_CAP_IN_PLACE,
+        flags: RGFX_VIDEO_ENCODE_CAP_IN_PLACE | RGFX_VIDEO_ENCODE_CAP_REORDERED,
         ..RgfxVideoEncodeCaps::default()
     };
     assert_eq!(encode_caps(&entry, &[]), in_place);
@@ -696,6 +717,154 @@ fn frames_coded_in_place_decode_back_in_their_places() {
             assert!(refused[2].is_err(), "{what}");
             let (encoded, _) = refused[3].as_ref().unwrap();
             assert!(encoded.keyframe, "{what}");
+        }
+    }
+}
+
+/// The places in display order of 30 frames as AppleGVA's encoders send them with reordering
+/// allowed: each reference before the frame shown ahead of it, `0 2 1 4 3 ... 28 27 29`.
+pub(super) fn coding_order_places() -> Vec<u64> {
+    let mut places = vec![0];
+    for pair in 0..14 {
+        places.extend([pair * 2 + 2, pair * 2 + 1]);
+    }
+    places.push(29);
+    places
+}
+
+/// Which of the pictures `candidates` (by [`picture`] index) of `s` the decoded `frame` is: the
+/// one its luma is nearest, by the sum of absolute differences.
+fn nearest_picture(
+    frame: &reims_vgpu_video::vaapi::Frame,
+    s: &RgfxVideoEncodeSettings,
+    candidates: &[u64],
+) -> u64 {
+    let (w, h) = (s.width as usize, s.height as usize);
+    let deep = s.format == RGFX_VIDEO_FORMAT_P010;
+    let sample = if deep { 2 } else { 1 };
+    let (mut y, mut uv) = (vec![0u8; w * h * sample], vec![0u8; w * h / 2 * sample]);
+    if deep {
+        frame.copy_p010_to(&mut y, w * 2, &mut uv, w * 2)
+    } else {
+        frame.copy_nv12_to(&mut y, w, &mut uv, w)
+    }
+    .expect("the frame's read back");
+    let lumas = |plane: &[u8]| -> Vec<i64> {
+        if deep {
+            (plane.chunks_exact(2))
+                .map(|b| i64::from(u16::from_le_bytes([b[0], b[1]]) >> 8))
+                .collect()
+        } else {
+            plane.iter().map(|&b| i64::from(b)).collect()
+        }
+    };
+    let decoded = lumas(&y);
+    *(candidates.iter())
+        .min_by_key(|&&k| {
+            let (want, _) = picture(s, k);
+            let want = lumas(&want);
+            (decoded.iter().zip(&want))
+                .map(|(a, b)| (a - b).abs())
+                .sum::<i64>()
+        })
+        .unwrap()
+}
+
+/// On the driver, each codec and profile it encodes, frames sent in the guest's coding order
+/// (`RGFX_VIDEO_ENCODE_REORDERED`) as AppleGVA's encoders send them with reordering allowed
+/// ([`coding_order_places`]): the pairs a guest's screen recording showed swapped, and the case
+/// whose stream decoded back with 28 frames out of order on an Iris Xe guest (2026-11-16). Each
+/// access unit is its frame's, a keyframe only first; the driver's own decoder gives each frame
+/// the order count of its place (H.264's twice it), and in order-count order each frame is its
+/// own picture, none before one it follows.
+/// Passes with a note where the driver lists no encoder (`listed_encoders`).
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn frames_sent_in_coding_order_decode_back_in_display_order() {
+    let display = display();
+    let Some(supports) = listed_encoders(&display, &node()) else {
+        return;
+    };
+    let caps = display.capabilities().unwrap();
+    let entries = encode_caps_of(&supports, &caps);
+    assert!(
+        !entries.is_empty(),
+        "the driver encodes neither H.264 nor HEVC"
+    );
+    let places = coding_order_places();
+    let frames: Vec<(u64, bool, u32)> = places.iter().map(|&p| (p, false, 26)).collect();
+    for entry in &entries {
+        assert_ne!(
+            encode_caps(entry, &supports).flags & RGFX_VIDEO_ENCODE_CAP_REORDERED,
+            0
+        );
+        for bit in (0..32)
+            .map(|b| 1u32 << b)
+            .filter(|b| entry.profiles & b != 0)
+        {
+            let s = RgfxVideoEncodeSettings {
+                flags: RGFX_VIDEO_ENCODE_REORDERED,
+                ..settings(entry.codec, bit)
+            };
+            let what = format!("codec {} profile {bit:#x}", entry.codec);
+            let coded = encode_frames(&display, &supports, entry, &s, &frames);
+            let mut units = Vec::new();
+            for (n, (try_, &place)) in coded.iter().zip(&places).enumerate() {
+                let (encoded, au) = try_
+                    .as_ref()
+                    .unwrap_or_else(|e| panic!("{what} frame {n}: {e}"));
+                assert_eq!(encoded.frame_index, place, "{what} frame {n}");
+                assert!(!encoded.overflow, "{what} frame {n}");
+                assert_eq!(encoded.keyframe, n == 0, "{what} frame {n}");
+                units.push(au.clone());
+            }
+            let mut decoded = Vec::new();
+            if entry.codec == RGFX_VIDEO_CODEC_H264 {
+                let mut decoder = H264Decoder::new_annex_b(&display);
+                for (id, au) in units.iter().enumerate() {
+                    decoded.extend(decoder.decode(au, id as u64).unwrap());
+                }
+                decoded.extend(decoder.flush().unwrap());
+            } else {
+                let mut decoder = HevcDecoder::new_annex_b(&display);
+                for (id, au) in units.iter().enumerate() {
+                    decoded.extend(decoder.decode(au, id as u64).unwrap());
+                }
+                decoded.extend(decoder.flush().unwrap());
+            }
+            assert_eq!(decoded.len(), places.len(), "{what}");
+            let scale = if entry.codec == RGFX_VIDEO_CODEC_H264 {
+                2
+            } else {
+                1
+            };
+            for frame in &decoded {
+                let place = places[frame.id() as usize];
+                assert_eq!(
+                    frame.poc(),
+                    place as i32 * scale,
+                    "{what} sample {}",
+                    frame.id()
+                );
+            }
+            decoded.sort_by_key(|frame| frame.poc());
+            let shown: Vec<u64> = (decoded.iter())
+                .map(|frame| {
+                    let place = places[frame.id() as usize];
+                    let near = [place.saturating_sub(1), place, place + 1];
+                    nearest_picture(frame, &s, &near)
+                })
+                .collect();
+            let backwards = shown.windows(2).filter(|w| w[1] < w[0]).count();
+            println!(
+                "{what}: {} frames, {backwards} backwards in POC order",
+                shown.len()
+            );
+            assert_eq!(
+                shown,
+                (0..places.len() as u64).collect::<Vec<_>>(),
+                "{what}"
+            );
         }
     }
 }

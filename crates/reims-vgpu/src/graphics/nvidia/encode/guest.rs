@@ -141,6 +141,7 @@ fn params_of(config: &EncoderConfig) -> Result<EncodeParams, VideoError> {
         buffer_milliseconds: s.buffer_milliseconds,
         gop_length: None,
         b_frames: 0,
+        coding_order: false,
         level: s.level.map(u32::from),
         cabac: (s.profile.codec() == EncodeCodec::H264).then(|| s.h264_entropy() == Entropy::Cabac),
         full_range: s.full_range,

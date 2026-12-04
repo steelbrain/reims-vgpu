@@ -329,6 +329,13 @@ pub struct EncoderSettings {
     /// Consecutive B pictures between references when reordering is
     /// allowed: none for the encoder's choice.
     pub b_frames: Option<u32>,
+    /// Whether frames come in the order they are coded, each at its own
+    /// place in display order, their PTS that many durations from 0, as an
+    /// encoder above this one plans its own B pictures and sends each
+    /// reference before them (`gop`'s `CodingOrder`). Frames are not
+    /// reordered then, whatever the settings above, and the SPS says one
+    /// frame may come out of display order.
+    pub coding_order: bool,
     /// The level as the bitstream numbers it (`level_idc`, or HEVC's
     /// `general_level_idc`); none to choose the lowest that fits.
     pub level: Option<u8>,
@@ -364,6 +371,7 @@ impl EncoderSettings {
             allow_frame_reordering: true,
             max_frame_delay: None,
             b_frames: None,
+            coding_order: false,
             level: None,
             entropy: None,
             quality_level: None,

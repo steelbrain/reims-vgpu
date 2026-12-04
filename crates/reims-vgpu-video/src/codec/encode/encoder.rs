@@ -6,6 +6,11 @@
 //! accelerator ([`Accelerator`]) uploads frames and runs the hardware;
 //! VA-API's is the VA-API backend's.
 //!
+//! Frames come in display order, or, where the settings say so
+//! ([`EncoderSettings::coding_order`]), in the order an encoder above this
+//! one codes them, each at its own place in display order, which
+//! [`super::gop`]'s `CodingOrder` plans as they come.
+//!
 //! A stream without B pictures or a hard limit holds its last picture back
 //! from the accelerator's stream ([`Accelerator::keep`]) until the next
 //! frame or a flush, so that the caller can have it coded again in its
@@ -16,7 +21,9 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use super::gop::{DecodeTimes, GopConfig, GopPlanner, Planned};
+use super::gop::{
+    CODING_ORDER_REFERENCES, CodingOrder, DecodeTimes, GopConfig, GopPlanner, Planned,
+};
 use super::limit_rate::LimitRate;
 use super::record::Record;
 use super::{
@@ -260,6 +267,8 @@ struct Pending<I> {
 #[derive(Clone, Copy)]
 struct SliceAt {
     frame_type: FrameType,
+    /// Whether it is a reference.
+    reference: bool,
     order: i32,
     frame_num: u32,
     idr_pic_id: u32,
@@ -280,7 +289,13 @@ pub struct Encoder<A: Accelerator> {
     /// The configuration record, as the hardware's parameter sets make it.
     record: Record,
     planner: GopPlanner<Pending<A::Input>>,
+    /// The planner of frames that come in coding order
+    /// ([`EncoderSettings::coding_order`]), which then plans every frame.
+    coding: Option<CodingOrder>,
     times: DecodeTimes,
+    /// In coding order, the next sample's DTS: one duration after the
+    /// last's, the first one duration before its PTS ([`Self::coded_dts`]).
+    next_coded_dts: Option<i64>,
     dpb: VecDeque<ReferencePicture>,
     /// H.264's `frame_num` for the next picture, and the next IDR
     /// picture's `idr_pic_id`.
@@ -311,6 +326,8 @@ struct Held {
     forward: Option<u64>,
     backward: Option<u64>,
     pts: i64,
+    /// Its sample's DTS, which coding it again takes.
+    dts: i64,
     before: Before,
     picture: Unkept,
 }
@@ -508,10 +525,9 @@ impl<A: Accelerator> Encoder<A> {
                 )
             },
         )?;
-        let reorder = s.allow_frame_reordering
-            && s.profile.has_b_slices()
-            && limits.max_l1 >= 1
-            && limits.max_l0 >= 1;
+        // Whether a picture may predict from references on both sides.
+        let bidirectional = s.profile.has_b_slices() && limits.max_l1 >= 1 && limits.max_l0 >= 1;
+        let reorder = s.allow_frame_reordering && bidirectional && !s.coding_order;
         let b_frames = if reorder {
             s.b_frames
                 .unwrap_or(DEFAULT_B_FRAMES)
@@ -520,9 +536,17 @@ impl<A: Accelerator> Encoder<A> {
         } else {
             0
         };
+        // Whether a frame may come out of display order: a B picture of
+        // ours, or a frame in coding order sent after a later one.
+        let reordered = b_frames > 0 || s.coding_order;
         // The references, and with the picture being coded, the pictures
-        // the DPB holds.
-        let (max_references, dpb_pictures): (u32, u32) = if b_frames > 0 { (2, 3) } else { (1, 2) };
+        // the DPB holds: in coding order, CodingOrder's.
+        let (max_references, dpb_pictures): (u32, u32) = if reordered {
+            const _: () = assert!(CODING_ORDER_REFERENCES == 2);
+            (2, 3)
+        } else {
+            (1, 2)
+        };
         let peak = s.rate_control.peak_bits_per_second();
         let fps = s.frame_rate.as_f64();
         let intra_period = s.key_frame_interval.unwrap_or(0);
@@ -571,7 +595,7 @@ impl<A: Accelerator> Encoder<A> {
                         full_range: s.full_range,
                         colour: s.colour,
                         timing: timing(s.frame_rate, 2),
-                        max_num_reorder_frames: u32::from(b_frames > 0),
+                        max_num_reorder_frames: u32::from(reordered),
                         max_dec_frame_buffering: max_references,
                     },
                 };
@@ -623,7 +647,7 @@ impl<A: Accelerator> Encoder<A> {
                     crop_right,
                     crop_bottom,
                     max_dec_pic_buffering_minus1: max_references,
-                    max_num_reorder_pics: u32::from(b_frames > 0),
+                    max_num_reorder_pics: u32::from(reordered),
                     tools,
                     vui: hevc::Vui {
                         sample_aspect_ratio: s.sample_aspect_ratio,
@@ -647,7 +671,9 @@ impl<A: Accelerator> Encoder<A> {
             settings: &settings,
             coded_width: coded_size.0,
             coded_height: coded_size.1,
-            b_frames,
+            // In coding order, the stream's B pictures run one at a time, and
+            // nothing waits here.
+            b_frames: if s.coding_order { 1 } else { b_frames },
             max_references,
             intra_period,
             picture_qp: limit_rate.is_some(),
@@ -656,6 +682,13 @@ impl<A: Accelerator> Encoder<A> {
             key_frame_interval: settings.key_frame_interval,
             key_frame_interval_duration: settings.key_frame_interval_duration,
             b_frames,
+        });
+        let coding = settings.coding_order.then(|| {
+            CodingOrder::new(
+                settings.key_frame_interval,
+                settings.key_frame_interval_duration,
+                bidirectional,
+            )
         });
         Ok(Self {
             accelerator,
@@ -667,7 +700,9 @@ impl<A: Accelerator> Encoder<A> {
             max_references: max_references.to_usize(),
             record,
             planner,
+            coding,
             times: DecodeTimes::new(),
+            next_coded_dts: None,
             dpb: VecDeque::new(),
             frame_num: 0,
             idr_pic_id: 0,
@@ -696,7 +731,8 @@ impl<A: Accelerator> Encoder<A> {
         self.coded_size
     }
 
-    /// B pictures in a run; 0 when frames keep their order.
+    /// B pictures in a run of ours, which hold frames back; 0 when each
+    /// frame's sample comes out as it goes in.
     pub fn b_frames(&self) -> u32 {
         self.b_frames
     }
@@ -722,11 +758,12 @@ impl<A: Accelerator> Encoder<A> {
     /// Encodes one frame and returns each frame that comes out, in decode
     /// order, with its own result: none while it waits as a B picture, or
     /// several when it ends a run. `Err` is a frame not taken: one whose
-    /// time stamp does not follow the last, or that does not upload.
+    /// time stamp does not follow the last, or in coding order gives no
+    /// place ([`Self::takes`]), or that does not upload.
     pub fn encode(&mut self, frame: &InputFrame<'_>) -> Result<Vec<Coded<A::Error>>, A::Error> {
-        self.follows(frame.pts)?;
+        let place = self.takes(frame)?;
         let input = self.accelerator.upload(frame)?;
-        Ok(self.push(input, frame))
+        Ok(self.push(input, frame, place))
     }
 
     /// [`Self::encode`] of a frame another device already wrote into `input`, an input of the
@@ -737,8 +774,8 @@ impl<A: Accelerator> Encoder<A> {
         input: A::Input,
         frame: &InputFrame<'_>,
     ) -> Result<Vec<Coded<A::Error>>, A::Error> {
-        self.follows(frame.pts)?;
-        Ok(self.push(input, frame))
+        let place = self.takes(frame)?;
+        Ok(self.push(input, frame, place))
     }
 
     /// [`Self::encode`] of `frame` in place of the last picture coded, whose
@@ -823,6 +860,7 @@ impl<A: Accelerator> Encoder<A> {
             forward,
             backward,
             pts,
+            dts,
             before,
             picture: _,
         } = held;
@@ -834,9 +872,8 @@ impl<A: Accelerator> Encoder<A> {
         // Rate control goes with it again where it went with the last try,
         // and where it changed since.
         self.rate_control_changed |= before.rate_control_changed;
-        // Without B pictures a sample's DTS is its PTS, which the last try's
-        // took.
-        self.times.push(pts);
+        // The last try's DTS.
+        self.times.push(dts);
         let planned = Planned {
             frame: Pending {
                 input,
@@ -883,29 +920,66 @@ impl<A: Accelerator> Encoder<A> {
         });
     }
 
-    /// `Err` where `pts` does not follow the last frame's.
-    fn follows(&self, pts: i64) -> Result<(), A::Error> {
-        if let Some(last) = self.last_pts {
-            check(pts > last, || format!("PTS {pts} does not follow {last}"))?;
+    /// Whether `frame` is taken: in display order, where its time stamp
+    /// follows the last frame's; in coding order, where its PTS is a whole
+    /// number of its durations from 0, its place in display order, which
+    /// this answers. `Err` where it is not.
+    fn takes(&self, frame: &InputFrame<'_>) -> Result<Option<u64>, A::Error> {
+        let pts = frame.pts;
+        if self.coding.is_none() {
+            if let Some(last) = self.last_pts {
+                check(pts > last, || format!("PTS {pts} does not follow {last}"))?;
+            }
+            return Ok(None);
         }
-        Ok(())
+        let duration = frame.duration;
+        let place = (duration > 0 && pts.checked_rem(duration) == Some(0))
+            .then(|| u64::try_from(pts / duration).ok())
+            .flatten();
+        check(place.is_some(), || {
+            format!("a frame in coding order at PTS {pts}, of duration {duration}, has no place")
+        })?;
+        Ok(place)
     }
 
-    /// Takes `frame`, in `input`, and encodes what its plan gives.
-    fn push(&mut self, input: A::Input, frame: &InputFrame<'_>) -> Vec<Coded<A::Error>> {
+    /// In coding order, the DTS of the sample of `frame`, the next frame in:
+    /// one duration after the last sample's, the first one duration before
+    /// its PTS, so that a reference sent one frame ahead of its place, as
+    /// the SPS allows, decodes before it shows and a B picture after it its
+    /// DTS comes no later than its PTS, as Apple's encoders stamp a stream
+    /// that reorders one frame.
+    fn coded_dts(&mut self, frame: &InputFrame<'_>) -> i64 {
+        let dts = (self.next_coded_dts).unwrap_or_else(|| frame.pts.saturating_sub(frame.duration));
+        self.next_coded_dts = Some(dts.saturating_add(frame.duration));
+        dts
+    }
+
+    /// Takes `frame`, in `input`, at `place` in display order where it
+    /// comes in coding order, and encodes what its plan gives.
+    fn push(
+        &mut self,
+        input: A::Input,
+        frame: &InputFrame<'_>,
+        place: Option<u64>,
+    ) -> Vec<Coded<A::Error>> {
         self.keep_held();
         self.last_pts = Some(frame.pts);
-        self.times.push(frame.pts);
+        let dts = match place {
+            Some(_) => self.coded_dts(frame),
+            None => frame.pts,
+        };
+        self.times.push(dts);
         let pending = Pending {
             input,
             pts: frame.pts,
             duration: frame.duration,
             id: frame.id,
         };
-        let restart = core::mem::take(&mut self.restart);
-        let planned = self
-            .planner
-            .push(pending, frame.pts, frame.force_key_frame || restart);
+        let force = frame.force_key_frame || core::mem::take(&mut self.restart);
+        let planned = match (&mut self.coding, place) {
+            (Some(coding), Some(place)) => vec![coding.push(pending, place, frame.pts, force)],
+            _ => self.planner.push(pending, frame.pts, force),
+        };
         self.encode_all(planned)
     }
 
@@ -994,6 +1068,9 @@ impl<A: Accelerator> Encoder<A> {
         self.settings.key_frame_interval = frames;
         self.settings.key_frame_interval_duration = duration;
         self.planner.set_key_frame_interval(frames, duration);
+        if let Some(coding) = &mut self.coding {
+            coding.set_interval(frames, duration);
+        }
     }
 
     fn reference(&self, number: Option<u64>) -> Result<Option<ReferencePicture>, Unsupported> {
@@ -1063,6 +1140,7 @@ impl<A: Accelerator> Encoder<A> {
     > {
         let SliceAt {
             frame_type,
+            reference,
             order,
             frame_num,
             idr_pic_id,
@@ -1090,10 +1168,12 @@ impl<A: Accelerator> Encoder<A> {
                         FrameType::B => h264::SliceType::B,
                     },
                     idr: frame_type == FrameType::Idr,
-                    nal_ref_idc: match frame_type {
-                        FrameType::Idr => 3,
-                        FrameType::P => 2,
-                        FrameType::B => 0,
+                    // A B picture is never a reference; a P picture in
+                    // coding order may not be one.
+                    nal_ref_idc: match (frame_type, reference) {
+                        (_, false) => 0,
+                        (FrameType::Idr, true) => 3,
+                        (FrameType::P | FrameType::B, true) => 2,
                     },
                     frame_num,
                     idr_pic_id,
@@ -1181,6 +1261,7 @@ impl<A: Accelerator> Encoder<A> {
         let idr_pic_id = self.idr_pic_id;
         let slice = |qp| SliceAt {
             frame_type,
+            reference: reference.is_some(),
             order,
             frame_num,
             idr_pic_id,
@@ -1257,6 +1338,7 @@ impl<A: Accelerator> Encoder<A> {
                 forward,
                 backward,
                 pts: frame.pts,
+                dts,
                 before,
                 picture: Unkept {
                     frame_type,
@@ -1365,6 +1447,9 @@ pub mod tests {
         /// Each kept picture's `pic_order_cnt_lsb`, as its slice header
         /// says.
         lsbs: Vec<u32>,
+        /// Each kept H.264 picture's `nal_ref_idc`, as its slice header
+        /// says.
+        ref_idcs: Vec<u8>,
         /// Whether the stream was configured for QPs the encoder picks.
         picture_qp: bool,
     }
@@ -1422,6 +1507,9 @@ pub mod tests {
                 _ => 0,
             };
             self.lsbs.push(lsb);
+            if let Some(slice) = p.h264_slice {
+                self.ref_idcs.push(slice.nal_ref_idc);
+            }
         }
     }
 
@@ -1771,6 +1859,157 @@ pub mod tests {
             assert_eq!(got, coded, "{at}: the coded size");
             assert_eq!(rect, (0, 0, size.0, size.1), "{at}: what the SPS shows");
         }
+        Ok(())
+    }
+
+    /// Frames at `places` in display order, sent in the order given, with
+    /// a key frame forced at the frames of `keys` (by their place in the
+    /// list), through an encoder of `settings` in coding order: each result,
+    /// and the fake once flushed.
+    fn in_coding_order(
+        mut settings: EncoderSettings,
+        places: &[u32],
+        keys: &[usize],
+    ) -> Result<(Vec<EncodedSample>, Fake), Unsupported> {
+        settings.coding_order = true;
+        let mut encoder = Encoder::new(Fake::default(), settings, &limits())?;
+        let mut coded = Vec::new();
+        for (n, &place) in places.iter().enumerate() {
+            coded.extend(encoder.encode(&frame(place, keys.contains(&n)))?);
+        }
+        coded.extend(encoder.flush());
+        let Encoder { accelerator, .. } = encoder;
+        Ok((samples(coded)?, accelerator))
+    }
+
+    /// AppleGVA's frames with reordering allowed, as its encoders send them:
+    /// each reference before the B picture shown ahead of it (I0 P2 B1 P4
+    /// B3 P6 B5 P7, measured on the Mac's own encoders, oracle job
+    /// m3-max-86942). Each picture's order count follows its place in
+    /// display order, each B picture between the references either side of
+    /// it, which nothing predicts from; the SPS says one frame may come out
+    /// of display order; and each sample comes out as its frame goes in,
+    /// its DTS one frame after the last, the first one frame before its PTS.
+    #[test]
+    fn h264_frames_in_coding_order_keep_their_places() -> Result<(), Unsupported> {
+        use FrameType::{B, Idr, P};
+        let places = [0, 2, 1, 4, 3, 6, 5, 7];
+        let mut settings = EncoderSettings::new(Profile::H264High, 640, 360);
+        settings.key_frame_interval = None;
+        let (samples, fake) = in_coding_order(settings, &places, &[])?;
+        let ids: Vec<u64> = samples.iter().map(|s| s.id).collect();
+        assert_eq!(ids, places.map(u64::from));
+        let types: Vec<FrameType> = samples.iter().map(|s| s.frame_type).collect();
+        assert_eq!(types, [Idr, P, B, P, B, P, B, P]);
+        assert_eq!(fake.lsbs, places.map(|p| p * 2));
+        assert_eq!(fake.ref_idcs, [3, 2, 0, 2, 0, 2, 0, 2]);
+        // B picture 1 predicts from POCs 0 and 4; P picture 4 from 4.
+        assert_eq!((fake.pictures[2].2, fake.pictures[2].3), (Some(0), Some(4)));
+        assert_eq!((fake.pictures[3].2, fake.pictures[3].3), (Some(4), None));
+        for s in &samples {
+            assert_eq!(s.is_depended_on, s.frame_type != B);
+        }
+        let dts: Vec<i64> = samples.iter().map(|s| s.dts).collect();
+        assert_eq!(dts, (-1..7).map(|n| n * 3000).collect::<Vec<_>>());
+        assert!(samples.iter().all(|s| s.dts <= s.pts));
+        let record = samples[0].configuration.clone().unwrap_or_default();
+        let sps = crate::codec::h264::avcc::DecoderConfiguration::parse(&record)
+            .ok()
+            .and_then(|avcc| avcc.sequence_parameter_sets.first().copied())
+            .and_then(|unit| crate::codec::h264::sps::Sps::parse(unit).ok())
+            .ok_or_else(|| Unsupported("the record's SPS".into()))?;
+        assert_eq!(sps.max_num_reorder_frames(), 1);
+        assert_eq!(sps.max_num_ref_frames, 2);
+        Ok(())
+    }
+
+    /// [`h264_frames_in_coding_order_keep_their_places`] for HEVC, whose
+    /// order counts are the places themselves, and which codes no B slices
+    /// ([`Profile::has_b_slices`]): a frame sent after a later one is a P
+    /// picture nothing predicts from, predicting from the last reference.
+    #[test]
+    fn hevc_frames_in_coding_order_keep_their_places() -> Result<(), Unsupported> {
+        use FrameType::{Idr, P};
+        let places = [0, 2, 1, 4, 3, 5];
+        let (samples, fake) = in_coding_order(
+            EncoderSettings::new(Profile::HevcMain, 640, 360),
+            &places,
+            &[],
+        )?;
+        let types: Vec<FrameType> = samples.iter().map(|s| s.frame_type).collect();
+        assert_eq!(types, [Idr, P, P, P, P, P]);
+        let depended: Vec<bool> = samples.iter().map(|s| s.is_depended_on).collect();
+        assert_eq!(depended, [true, true, false, true, false, true]);
+        assert_eq!(fake.lsbs, places);
+        assert_eq!((fake.pictures[2].2, fake.pictures[2].3), (Some(2), None));
+        assert_eq!((fake.pictures[4].2, fake.pictures[4].3), (Some(4), None));
+        let record = samples[0].configuration.clone().unwrap_or_default();
+        let sps = crate::codec::hevc::hvcc::DecoderConfiguration::parse(&record)
+            .ok()
+            .and_then(|hvcc| {
+                (hvcc.nal_units.into_iter())
+                    .find(|unit| unit.first().map(|b| (b >> 1) & 0x3f) == Some(33))
+            })
+            .and_then(|unit| crate::codec::hevc::sps::Sps::parse(unit).ok())
+            .ok_or_else(|| Unsupported("the record's SPS".into()))?;
+        assert_eq!(sps.highest_ordering().max_num_reorder_pics, 1);
+        Ok(())
+    }
+
+    /// In coding order, a profile or driver without B slices codes a frame
+    /// sent after a later one as a P picture nothing predicts from, from the
+    /// last reference; frames that keep display order are all references; a
+    /// key frame where one is forced, or at a place not past its key
+    /// frame's or the last reference's, starts again from the frame's place.
+    #[test]
+    fn frames_in_coding_order_without_b_slices_and_key_frames() -> Result<(), Unsupported> {
+        use FrameType::{Idr, P};
+        let settings = EncoderSettings::new(Profile::H264ConstrainedBaseline, 640, 360);
+        let (samples, fake) = in_coding_order(settings, &[0, 2, 1, 3, 4, 4, 3, 6, 5], &[4])?;
+        let types: Vec<FrameType> = samples.iter().map(|s| s.frame_type).collect();
+        // Frame 4 is forced; the next, at its place, and the one after, at
+        // one before it, are key frames too.
+        assert_eq!(types, [Idr, P, P, P, Idr, Idr, Idr, P, P]);
+        assert_eq!(fake.ref_idcs, [3, 2, 0, 2, 3, 3, 3, 2, 0]);
+        assert_eq!(fake.lsbs, [0, 4, 2, 6, 0, 0, 0, 6, 4]);
+        // The P picture at place 1 predicts from place 2's.
+        assert_eq!(fake.pictures[2].2, Some(4));
+        Ok(())
+    }
+
+    /// A frame in coding order is coded again in place of the last one as
+    /// in display order, at its place, its DTS the last try's; a frame whose
+    /// PTS is not a whole number of its durations has no place and is not
+    /// taken.
+    #[test]
+    fn frames_in_coding_order_are_coded_again_in_place() -> Result<(), Unsupported> {
+        let mut settings = in_place_settings(Profile::HevcMain);
+        settings.coding_order = true;
+        let mut encoder = Encoder::new(Fake::default(), settings, &limits())?;
+        let mut coded = Vec::new();
+        for place in [0, 2] {
+            coded.extend(encoder.encode(&frame(place, false))?);
+        }
+        coded.extend(encoder.encode_in_place(&frame(2, false))?);
+        coded.extend(encoder.encode(&frame(1, false))?);
+        let mut odd = frame(3, false);
+        odd.pts += 1;
+        assert!(encoder.encode(&odd).is_err());
+        coded.extend(encoder.flush());
+        let Encoder { accelerator, .. } = encoder;
+        let samples = samples(coded)?;
+        let dts: Vec<i64> = samples.iter().map(|s| s.dts).collect();
+        assert_eq!(dts, [-3000, 0, 0, 3000]);
+        let types: Vec<FrameType> = samples.iter().map(|s| s.frame_type).collect();
+        assert_eq!(
+            types,
+            [FrameType::Idr, FrameType::P, FrameType::P, FrameType::P]
+        );
+        // The kept pictures: the IDR picture, the second try at place 2,
+        // and the picture at place 1, which predicts from it.
+        assert_eq!(accelerator.lsbs, [0, 2, 1]);
+        assert_eq!(accelerator.pictures[2].2, Some(2));
+        assert!(!samples[3].is_depended_on);
         Ok(())
     }
 

@@ -8,8 +8,11 @@
 //!   configs and surfaces give, NV12 sources (and P010 for HEVC Main 10), and the references
 //!   their configs take. Its rate controls ([`encode_caps`]) are those `VAConfigAttribRateControl`
 //!   lists of CQP, CBR and VBR for any of its profiles, and an encode's settings are held to their
-//!   profile's own as they are checked ([`profile_takes_rate`]); no B-frames: the encoder keeps
-//!   frames in display order. It codes a frame in place of the last one
+//!   profile's own as they are checked ([`profile_takes_rate`]); no B-frames of its own: the
+//!   encoder keeps frames in the order they come. They come in display order, or in the order the
+//!   guest codes them where its settings say so (`RGFX_VIDEO_ENCODE_CAP_REORDERED`), each at its
+//!   place, its `frame_index`, which the VA crate's encoder codes in coding order
+//!   (`EncoderSettings::coding_order`). It codes a frame in place of the last one
 //!   (`RGFX_VIDEO_ENCODE_CAP_IN_PLACE`): the VA crate's encoder holds its last picture back from
 //!   its stream until the next frame, and codes the frame again in its place
 //!   (`VideoEncoder::encode_in_place`). A frame coded in place that fails, or is refused, starts
@@ -56,15 +59,15 @@
 use std::sync::Arc;
 
 use reims_vgpu_graphics::ops::video::{
-    RGFX_VIDEO_ENCODE_HARD_LIMIT, RGFX_VIDEO_ENTROPY_CABAC, RGFX_VIDEO_ENTROPY_CAVLC,
-    RGFX_VIDEO_PICTURE_B, RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P, RGFX_VIDEO_RATE_CBR,
-    RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR, RgfxVideoEncodeSettings,
+    RGFX_VIDEO_ENCODE_HARD_LIMIT, RGFX_VIDEO_ENCODE_REORDERED, RGFX_VIDEO_ENTROPY_CABAC,
+    RGFX_VIDEO_ENTROPY_CAVLC, RGFX_VIDEO_PICTURE_B, RGFX_VIDEO_PICTURE_I, RGFX_VIDEO_PICTURE_P,
+    RGFX_VIDEO_RATE_CBR, RGFX_VIDEO_RATE_CQP, RGFX_VIDEO_RATE_VBR, RgfxVideoEncodeSettings,
 };
 use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_ENCODE,
-    RGFX_VIDEO_ENCODE_CAP_IN_PLACE, RGFX_VIDEO_FORMAT_NV12, RGFX_VIDEO_FORMAT_P010,
-    RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
-    RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
+    RGFX_VIDEO_ENCODE_CAP_IN_PLACE, RGFX_VIDEO_ENCODE_CAP_REORDERED, RGFX_VIDEO_FORMAT_NV12,
+    RGFX_VIDEO_FORMAT_P010, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
+    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::codec::encode::{
     Coded, ColourDescription, EncoderSettings, Entropy, FailedSample, FrameRate, FrameType,
@@ -217,7 +220,7 @@ pub(super) fn encode_caps(
     RgfxVideoEncodeCaps {
         rate_controls,
         max_b_frames: 0,
-        flags: RGFX_VIDEO_ENCODE_CAP_IN_PLACE,
+        flags: RGFX_VIDEO_ENCODE_CAP_IN_PLACE | RGFX_VIDEO_ENCODE_CAP_REORDERED,
         reserved_0c: 0,
     }
 }
@@ -338,6 +341,7 @@ pub(super) fn settings_of(
     out.allow_frame_reordering = false;
     out.max_frame_delay = Some(0);
     out.b_frames = Some(0);
+    out.coding_order = settings.flags & RGFX_VIDEO_ENCODE_REORDERED != 0;
     out.level = (settings.level > 0)
         .then(|| u8::try_from(settings.level).ok())
         .flatten();
@@ -351,13 +355,15 @@ pub(super) fn settings_of(
 }
 
 /// Whether `new` starts a new sequence after `old` (the wire's settings doc): another size,
-/// format, profile, level, entropy coder, B-frames, keyframe interval or colour.
+/// format, profile, level, entropy coder, B-frames, keyframe interval, colour or frame order
+/// (`RGFX_VIDEO_ENCODE_REORDERED`).
 fn new_sequence(old: &RgfxVideoEncodeSettings, new: &RgfxVideoEncodeSettings) -> bool {
     let sequence = |s: &RgfxVideoEncodeSettings| {
         (
             (s.width, s.height, s.format, s.profile, s.level),
             (s.entropy, s.b_frames, s.key_frame_interval),
             (s.color_primaries, s.transfer, s.matrix, s.full_range),
+            s.flags & RGFX_VIDEO_ENCODE_REORDERED,
         )
     };
     sequence(old) != sequence(new)

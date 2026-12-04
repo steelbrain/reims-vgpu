@@ -378,6 +378,14 @@ H.264 or HEVC access units out, in decode order.
   lookahead off (below); `frameIntervalP` the B-frames plus 1, B-frames
   never references; NVENC decides each picture's type (`enablePTD`) by its
   GOP length, and an IDR picture is forced where the caller asks for one.
+  Frames in coding order (`EncodeParams::coding_order`, each at its place,
+  its `frameIdx`) turn NVENC's decision off: the session plans each picture
+  as the VA crate's encoder does (`CodingOrder`, [vaapi.md](vaapi.md),
+  "Shape"), and sets its type, its order count (`displayPOCSyntax`, twice
+  the place for H.264) and whether it is a reference (`refPicFlag`), with
+  `frameIntervalP` 2 where the profile has B slices. H.264 Baseline is
+  coded at POC type 2, whose order counts follow the coding order
+  ([bugs.md](bugs.md), B103).
   NVENC writes its own parameter sets, before each IDR picture, and slice
   headers, and keeps its own references. The VBV holds the time asked at
   the peak rate; the VUI's colour and range are the caller's.
