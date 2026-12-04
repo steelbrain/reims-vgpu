@@ -610,22 +610,20 @@ fn pool_source<P: ApiPlatform>(
 }
 
 /// Why the device offers the guest no Shared pool, of a device whose host gave it addresses for
-/// one (`given`, [`GraphicsConfig::pool`]), whose GPU's memory heaps took a range of them
-/// (`ranged`, [`pool_range`]) and which offers it (`offered`, `POOL`); `None` where it offers one.
-/// The device writes it once, at its start, at warn: without the pool it offers no `POOL`, and
-/// so no `SURFACE_CACHE_EVERY` ([`cache_every`]) and no `MANAGED_AT_COPY` ([`managed_at_copy`]).
-/// QEMU gives no addresses on a machine that is neither a PC machine (an x86 target whose PCI
-/// host answers `pci-hole64-end`) nor vmapple, on a vmapple machine whose room is 0, and on a PC
-/// machine where no whole GiB of addresses lies from the end of the PCI host's 64-bit window to
-/// the top quarter of the guest's physical addresses (under KVM and WHPX, to the host's at most)
-/// (`reims_graphics_pool_room` and `reims_graphics_pool_room_machine` in
-/// `hw/display/reims-graphics-pci.c`); a Windows host offers the pool to an x86-64 guest alone.
-fn no_pool(given: bool, ranged: bool, offered: bool) -> Option<&'static str> {
-    match (given, ranged, offered) {
-        (_, _, true) => None,
-        (false, _, false) => Some("the host gave the device no guest addresses for one"),
-        (true, false, false) => Some("the GPU answers no memory heap"),
-        (true, true, false) => Some("a Windows host offers one to an x86-64 guest alone"),
+/// one (`given`, [`GraphicsConfig::pool`]) and whose GPU's memory heaps took a range of them
+/// (`ranged`, [`pool_range`]); `None` where it offers one. The device writes it once, at its
+/// start, at warn: without the pool it offers no `POOL`, and so no `SURFACE_CACHE_EVERY`
+/// ([`cache_every`]) and no `MANAGED_AT_COPY` ([`managed_at_copy`]). QEMU gives no addresses on a
+/// machine that is neither a PC machine (an x86 target whose PCI host answers `pci-hole64-end`)
+/// nor vmapple, on a vmapple machine whose room is 0, and on a PC machine where no whole GiB of
+/// addresses lies from the end of the PCI host's 64-bit window to the top quarter of the guest's
+/// physical addresses (under KVM and WHPX, to the host's at most) (`reims_graphics_pool_room` and
+/// `reims_graphics_pool_room_machine` in `hw/display/reims-graphics-pci.c`).
+fn no_pool(given: bool, ranged: bool) -> Option<&'static str> {
+    match (given, ranged) {
+        (_, true) => None,
+        (false, false) => Some("the host gave the device no guest addresses for one"),
+        (true, false) => Some("the GPU answers no memory heap"),
     }
 }
 
@@ -817,18 +815,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // The guest's processes take blocks of it for their buffers' slabs (`POOL`). An
             // arm64 guest's processes use the blocks write-back, as an x86-64 guest's do: arm64
             // boots under TCG and HVF ran on them with no fault (docs/graphics-kext/design.md,
-            // "The Shared pool"). A Windows host offers it to an x86-64 guest alone, whose cost
-            // under WHP was measured beside the region's (docs/qemu.md, "Windows hosts: the
-            // Shared pool"): an arm64 guest runs under TCG there, where it was not measured.
-            let pool_ledger = (shared_pool.as_ref())
-                .filter(|_| !cfg!(windows) || config.guest_arch == GuestArch::X86_64)
-                .map(Pool::ledger);
+            // "The Shared pool"), and on Windows `vmapple` TCG maps each pool block through
+            // `memory_region_init_ram_ptr` and `memory_region_add_subregion` as Linux TCG does.
+            let pool_ledger = shared_pool.as_ref().map(Pool::ledger);
             // The one line of a device with no pool, whatever kept it from one.
-            if let Some(why) = no_pool(
-                config.pool.is_some(),
-                shared_pool.is_some(),
-                pool_ledger.is_some(),
-            ) {
+            if let Some(why) = no_pool(config.pool.is_some(), shared_pool.is_some()) {
                 log::warn!(
                     "pool: the guest has no Shared pool: {why}; the device offers no POOL, \
                      SURFACE_CACHE_EVERY or MANAGED_AT_COPY"

@@ -5827,13 +5827,10 @@ addresses past the guest's RAM with no RAM under it, which the host fills with
 its own memory a piece at a time as the guest's buffers need it
 (`crates/reims-vgpu/src/pool.rs`; QEMU reserves the range at realize,
 docs/qemu.md "The reims-graphics device"). The device offers it (`POOL`,
-feature bit 57) to an x86-64 or arm64 guest on a Linux or macOS host where it
-has a pool, and to an x86-64 guest on a Windows host too, and both kexts take
-it; what a pool block costs under WHP beside a region block is in docs/qemu.md,
-"Windows hosts: the Shared pool". A Windows host offers none to an arm64 guest,
-which runs under TCG there and was not measured: such a guest keeps the
-region's slabs and the process's own pages (`kIOReturnUnsupported` for selector
-16). An arm64 guest's processes use their blocks write-back, as an x86-64
+feature bit 57) to an x86-64 or arm64 guest on a Linux, macOS or Windows host
+where it has a pool, and both kexts take it; what a pool block costs under WHP
+beside a region block is in docs/qemu.md, "Windows hosts: the Shared pool".
+An arm64 guest's processes use their blocks write-back, as an x86-64
 guest's do: the kext maps each into its process with
 `kIOMapCopybackCache`, and an unaligned access to memory left Device faults
 under TCG and on the hardware alike. arm64 boots ran on pool blocks with no
