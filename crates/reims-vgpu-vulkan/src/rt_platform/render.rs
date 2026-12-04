@@ -119,7 +119,10 @@
 //! gaps names the draw's primitive type and the state's rasterization fields; a state of other
 //! formats than its pass's (`Draw-AttachmentFormats`), the state's colour, depth and stencil
 //! formats and raster sample count beside the pass's attachments' formats and sample counts; and a
-//! viewport rt refused (`Draw-Viewport`), its six values ([`DrawDetail`]).
+//! viewport rt refused where it is set (`Draw-Viewport`), its six values ([`DrawDetail`]). A draw
+//! rt refuses under a viewport depth range past `[0, 1]` (`Draw-Viewport` too, refused at the
+//! draw where its pass has a depth attachment or its fragment function may read `[[position]]`'s
+//! z or w) is named as a draw.
 
 use std::cell::RefCell;
 

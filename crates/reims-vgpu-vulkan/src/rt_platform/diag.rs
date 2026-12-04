@@ -4,7 +4,7 @@
 //!
 //! - **Gaps by kind.** Each refusal of rt's `Gap`, by the gap's kind, a draw's by its draw kind,
 //!   a linear plane pass's by its shape, an indirect command buffer's by its kind and a kernel's
-//!   stage input by its form (`StageIn-IndirectRegion`, `StageIn-DynamicStride`) ([`refusal`]),
+//!   stage input by its form (`StageIn-IndirectRegion`) ([`refusal`]),
 //!   which the counts line holds as one `rt-refused-gap`.
 //! - **Refusals by variant.** Each refusal rt answers (`Error::Refused`) and each of its limits
 //!   (`Error::Limit`), by its variant, `Refused-<variant>` and `Limit-<variant>` ([`refusal`]),
@@ -3071,19 +3071,14 @@ mod tests {
         refusal(&rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
             kind: rt::IndirectCommandsKind::Tokens,
         }));
-        let forms = [
-            rt::StageInKind::IndirectRegion,
-            rt::StageInKind::DynamicStride,
-        ];
         let stage_in = |kind| rt::Error::Unsupported(rt::Gap::StageIn { kind });
-        let named = forms.map(|kind| refusal_name(&stage_in(kind)).expect("a gap's name"));
-        assert_eq!(named, ["StageIn-IndirectRegion", "StageIn-DynamicStride"]);
-        let before = named.clone().map(|name| gaps_named(&name));
+        let named = refusal_name(&stage_in(rt::StageInKind::IndirectRegion));
+        let named = named.expect("a gap's name");
+        assert_eq!(named, "StageIn-IndirectRegion");
+        let before = gaps_named(&named);
         refusal(&stage_in(rt::StageInKind::IndirectRegion));
         refusal(&stage_in(rt::StageInKind::IndirectRegion));
-        refusal(&stage_in(rt::StageInKind::DynamicStride));
-        let after = named.map(|name| gaps_named(&name));
-        assert_eq!(after, [before[0] + 2, before[1] + 1]);
+        assert_eq!(gaps_named(&named), before + 2);
         refusal(&rt::Error::Refused(rt::Refusal::BufferTooLong {
             length: 8,
             max: 4,

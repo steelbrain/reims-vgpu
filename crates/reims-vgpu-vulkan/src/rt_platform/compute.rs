@@ -12,10 +12,11 @@
 //!   completes ([`Kept`]), as rt keeps its own: the sampler indices a state numbers
 //!   (`super::pipeline`) go back only once no work recorded with it can read them.
 //! - **Attribute strides** (`setBufferOffset:attributeStride:atIndex:`,
-//!   `setBuffers:offsets:attributeStrides:withRange:`) bind as the calls without them: only a
-//!   `[[stage_in]]` attribute a kernel reads by thread position through a layout of
-//!   `MTLBufferLayoutStrideDynamic` takes a stride from the encoder, and rt refuses such a kernel
-//!   as its state is made (`Gap::StageIn`, kind `DynamicStride`).
+//!   `setBuffers:offsets:attributeStrides:withRange:`, which the guest's
+//!   `setBuffer:offset:attributeStride:atIndex:` and `setBytes:length:attributeStride:atIndex:`
+//!   arrive as) are rt's calls with the stride: a `[[stage_in]]` attribute a kernel reads by thread
+//!   position through a layout of `MTLBufferLayoutStrideDynamic` is fetched at the stride its
+//!   buffer's last bind gave. A bind without one binds rt's stride of 0.
 //! - **The stage-in region**: `setStageInRegion:` is rt's, the region the encoder's later
 //!   dispatches fetch a kernel's `[[stage_in]]` attributes by.
 //!   `setStageInRegionWithIndirectBuffer:indirectBufferOffset:` is rt's call too, which refuses it
@@ -261,9 +262,15 @@ impl RtComputeEncoder {
             }
             ComputeCmd::MemoryBarrierWithResources { .. }
             | ComputeCmd::MemoryBarrierWithScope { .. } => e.memory_barrier(),
-            ComputeCmd::SetBufferOffset { offset, index }
-            | ComputeCmd::SetBufferOffsetAttributeStride { offset, index, .. } => {
+            ComputeCmd::SetBufferOffset { offset, index } => {
                 e.set_buffer_offset(offset, small(index)?)?;
+            }
+            ComputeCmd::SetBufferOffsetAttributeStride {
+                offset,
+                stride,
+                index,
+            } => {
+                e.set_buffer_offset_with_attribute_stride(offset, stride, small(index)?)?;
             }
             ComputeCmd::SetBuffersAttributeStrides {
                 buffers,
@@ -272,8 +279,10 @@ impl RtComputeEncoder {
                 range,
             } => {
                 let at = slots(range, &[buffers.len(), offsets.len(), strides.len()])?;
-                for ((buffer, &offset), index) in buffers.iter().zip(offsets).zip(at) {
-                    e.set_buffer(buffer.map(|b| b.rt()), offset, index)?;
+                let binds = buffers.iter().zip(offsets).zip(strides).zip(at);
+                for (((buffer, &offset), &stride), index) in binds {
+                    let buffer = buffer.map(|b| b.rt());
+                    e.set_buffer_with_attribute_stride(buffer, offset, stride, index)?;
                 }
             }
             ComputeCmd::SetBuffers {
@@ -1241,9 +1250,9 @@ mod tests {
     /// reads element `origin + x / rate` (`stage_in_k` writes it plus `0x100`), at a step rate of
     /// 1 and of 2, and through an indexed step element `origin + index[x / rate]`, at a step rate
     /// of 3, every thread inside the region. A stage-in region read from a buffer is rt's gap,
-    /// counted by its kind, and the dispatch after it fetches by the region set before it. The
-    /// form rt does not build, a layout of `MTLBufferLayoutStrideDynamic`, is refused as the state
-    /// is made, nil and an `NSError`, counted by its kind (`StageIn-DynamicStride`).
+    /// counted by its kind, and the dispatch after it fetches by the region set before it. A
+    /// layout of `MTLBufferLayoutStrideDynamic` is fetched at the stride its buffer's bind gives
+    /// (`setBuffers:offsets:attributeStrides:withRange:`, `setBufferOffset:attributeStride:atIndex:`).
     #[test]
     fn a_kernel_s_stage_in_is_fetched_by_the_stage_in_region_on_vulkan() {
         use crate::core::platform::values::{
@@ -1389,15 +1398,41 @@ mod tests {
         assert_eq!(gaps_named("StageIn-IndirectRegion"), refused + 1);
         assert_eq!(words(&out, 4), [0x112, 0x113, 0x114, 0x115]);
 
-        // The form rt does not build, refused as the state is made, counted by its kind: a layout
-        // of `MTLBufferLayoutStrideDynamic` stepped by X.
-        let (gap, kind) = (RtRefusal::Gap.code(), "StageIn-DynamicStride");
-        let (gaps, named) = (counted(gap), gaps_named(kind));
-        let refusal = make(layout(u64::MAX, by_x, 1)).err();
-        let refusal = refusal.expect("a dynamic stride refused");
-        assert!(refusal.description.contains(gap), "{refusal:?}");
-        assert_eq!(counted(gap), gaps + 1);
-        assert_eq!(gaps_named(kind), named + 1);
+        // A layout of `MTLBufferLayoutStrideDynamic` stepped by X, its stride the bind's: thread
+        // `x` reads the word at byte `offset + stride * (origin + x)` of buffer 1, as Metal's docs
+        // for the dynamic stride give. Bound at stride 8 from offset 0, then moved to offset 4 at
+        // stride 12, each after a plain bind and over a region of origin 1.
+        let state = made(layout(u64::MAX, by_x, 1));
+        let out = holding(&[0; 4]);
+        let bound = [Some(&out), Some(&input)];
+        let fetched = |stride_bind: ComputeCmd<'_, RtPlatform>| {
+            let cmds = vec![
+                ComputeCmd::SetComputePipelineState {
+                    state: Some(&state),
+                },
+                bind(&bound),
+                stride_bind,
+                ComputeCmd::SetStageInRegion {
+                    region: region(1, 4),
+                },
+                threads(4),
+            ];
+            assert_eq!(run(&queue, None, cmds), done);
+            words(&out, 4)
+        };
+        let with_strides = ComputeCmd::SetBuffersAttributeStrides {
+            buffers: &bound,
+            offsets: &[0, 0],
+            strides: &[0, 8],
+            range: NsRange::new(0, 2),
+        };
+        assert_eq!(fetched(with_strides), [0x112, 0x114, 0x116, 0x118]);
+        let moved = ComputeCmd::SetBufferOffsetAttributeStride {
+            offset: 4,
+            stride: 12,
+            index: 1,
+        };
+        assert_eq!(fetched(moved), [0x114, 0x117, 0x11a, 0x11d]);
     }
 
     /// A declaration of no usage (`useResources:count:usage:` of 0) declares nothing and is no
