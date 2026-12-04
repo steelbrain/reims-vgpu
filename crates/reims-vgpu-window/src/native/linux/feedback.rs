@@ -440,8 +440,40 @@ pub(crate) unsafe fn main_device_of(window: *mut SDL_Window) -> Option<(u32, u32
     if display.is_null() || surface.is_null() {
         return None;
     }
-    // SAFETY: SDL's live display and surface, with an event queue and proxies of this call's own,
-    // each destroyed before it returns; the listeners' data outlives every dispatch of the queue.
+    // SAFETY: SDL's live display and its window's surface.
+    unsafe { read_main_device(client, display, surface) }
+}
+
+/// The main device of the dma-buf feedback of `surface`, a `wl_surface` of `display`, as its DRM
+/// node's major and minor numbers (the module doc); `None` where there is none to read. Read
+/// through an event queue and proxies of this call's own, so a connection SDL or another user
+/// reads from sees none of its events.
+///
+/// # Safety
+///
+/// `display` is a live connection, and `surface` a live `wl_surface` of it.
+pub(super) unsafe fn main_device_of_surface(
+    display: *mut c_void,
+    surface: *mut c_void,
+) -> Option<(u32, u32)> {
+    let client = client()?;
+    // SAFETY: the caller's.
+    unsafe { read_main_device(client, display, surface) }
+}
+
+/// [`main_device_of_surface`] with libwayland-client's calls looked up.
+///
+/// # Safety
+///
+/// As [`main_device_of_surface`]'s.
+unsafe fn read_main_device(
+    client: &Client,
+    display: *mut c_void,
+    surface: *mut c_void,
+) -> Option<(u32, u32)> {
+    // SAFETY: the caller's live display and surface, with an event queue and proxies of this
+    // call's own, each destroyed before it returns; the listeners' data outlives every dispatch
+    // of the queue.
     unsafe {
         let queue = (client.create_queue)(display);
         if queue.is_null() {

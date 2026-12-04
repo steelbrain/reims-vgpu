@@ -25,8 +25,19 @@
 //! swapchain and the Vulkan surface, and only then posts to the UI thread that SDL's window may go
 //! ([`crate::sdl::shell::released`]), so the surface always goes before the window under it.
 //! Nothing joins it, and the window's end waits for nothing.
+//!
+//! **An opening that does not return.** SDL's opening of the window on the UI thread waits for
+//! the window system to show it, with no bound of its own: on X11, `X11_ShowWindow` waits for the
+//! window manager's `MapNotify` (SDL 3.4.18's `SDL_x11window.c`). Under KWin on Wayland with its
+//! session locked, XWayland's window was never mapped and the opening never returned (**measured**
+//! 2026-12-04 on `homelab-um870-1`, on an RTX 2080 and on the Radeon 780M KWin composites on,
+//! potluck m3-max-87109 and m3-max-87121), so the UI thread waited to the process's end and the
+//! start said nothing. The render thread, which starts before the opening is posted, waits for SDL's
+//! window up to `told::OPEN_WAIT` first; where it has not come, it logs so and tells the host
+//! (`crate::told`), then waits on as before.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use ash::vk;
 use reims_vgpu_vulkan::core::rt::spawn_named;
@@ -38,6 +49,7 @@ use sdl3_sys::everything::{SDL_Vulkan_CreateSurface, SDL_Window};
 use crate::geometry::Layout;
 use crate::handle::{DrawnCursor, DrawnOverlay, Window};
 use crate::present::{Presenting, RETRY, VulkanTarget};
+use crate::told;
 
 /// The render thread's stack: 8 MiB, as the process's main thread has. The render thread's
 /// presenter can be the first to ask for the process's device, which the runtime then makes on
@@ -228,6 +240,23 @@ impl Surface {
         self.update(|s| s.closed = true);
     }
 
+    /// Waits up to `wait` for SDL's window, which the UI thread hands over once the window has
+    /// opened ([`Surface::set_target`]), or for the window's end: whether either came.
+    fn opened_within(&self, wait: Duration) -> bool {
+        let until = super::now().saturating_add(wait);
+        let mut state = self.state.lock();
+        loop {
+            if state.target.is_some() || state.closed {
+                return true;
+            }
+            let left = until.saturating_duration_since(super::now());
+            if left.is_zero() {
+                return false;
+            }
+            self.wake.wait_for(&mut state, left);
+        }
+    }
+
     /// Waits for the next draw; `None` at the window's end. `retry` asks for the last draw
     /// again after [`RETRY`], where nothing newer comes first.
     fn next(&self, retry: Option<Work>) -> Option<Work> {
@@ -270,6 +299,19 @@ pub(crate) fn start(window: Arc<Window>) {
 /// the window's release to the UI thread.
 fn run(window: &Window) {
     let surface = window.surface();
+    if !surface.opened_within(told::OPEN_WAIT) {
+        // SDL's opening waits, with no bound of its own, for the window system to show the window
+        // (on X11, `X11_ShowWindow` for the window manager to map it): the host is told, rather
+        // than a start that says nothing (the module doc, "An opening that does not return").
+        log::warn!(
+            target: "reims_vgpu_window",
+            "window {:?} has not opened in {} s: the window system has not shown it, and SDL's \
+             opening still waits for it",
+            window.title(),
+            told::OPEN_WAIT.as_secs()
+        );
+        told::not_opened(window.port());
+    }
     let mut presenting = Presenting::new(window.port());
     let mut retry = None;
     while let Some(work) = surface.next(retry.take()) {
@@ -283,7 +325,10 @@ fn run(window: &Window) {
             let Some(sink) = window.sink() else {
                 continue;
             };
-            presenting.make(|| sink.presenter(&work.target));
+            presenting.make(
+                || sink.presenter(&work.target),
+                || work.target.compositor_device(),
+            );
         }
         let cursor = window.drawn_cursor();
         let overlay = surface.overlay();
@@ -466,7 +511,7 @@ mod tests {
             let work = surface.next(None).unwrap();
             let scales = Arc::new(Mutex::new(Vec::new()));
             let mut presenting = Presenting::default();
-            presenting.make(|| Some(Box::new(Told(Arc::clone(&scales)))));
+            presenting.make(|| Some(Box::new(Told(Arc::clone(&scales)))), || None);
             draw(&mut presenting, &work.layout, None, None);
             assert_eq!(*scales.lock(), [told], "{density} pixels a unit");
         }

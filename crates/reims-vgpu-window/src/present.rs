@@ -165,10 +165,18 @@ impl Presenting {
     }
 
     /// Makes the presenter with `make`, the sink's: where it makes none, the window stays as it
-    /// is.
-    pub(crate) fn make(&mut self, make: impl FnOnce() -> Option<Box<dyn Presenter>>) {
+    /// is, and the host is told so with the GPU the desktop is drawn on where `desktop`, the
+    /// window's target's, names it ([`VulkanTarget::compositor_device`], `crate::told`).
+    pub(crate) fn make(
+        &mut self,
+        make: impl FnOnce() -> Option<Box<dyn Presenter>>,
+        desktop: impl FnOnce() -> Option<(u32, u32)>,
+    ) {
         self.presenter = make();
         if self.presenter.is_none() {
+            if let Some(node) = desktop() {
+                told::desktop_is_on(node);
+            }
             self.end("the GPU makes no swapchain for it");
         }
     }
@@ -346,13 +354,16 @@ mod tests {
     fn presenting_makes_keeps_and_renews_the_presenter() {
         let mut p = Presenting::default();
         assert!(p.needs_presenter());
-        p.make(|| scripted(&[Drawn::Retry, Drawn::Presented, Drawn::Ended]));
+        p.make(
+            || scripted(&[Drawn::Retry, Drawn::Presented, Drawn::Ended]),
+            || None,
+        );
         assert!(!p.needs_presenter());
         assert!(p.draw((4, 4), 1.0, REGION, None, None), "no image: a retry");
         assert!(!p.draw((4, 4), 1.0, REGION, None, None));
         assert!(!p.draw((4, 4), 1.0, REGION, None, None));
         assert!(p.needs_presenter(), "an ended presenter is made again");
-        p.make(|| None);
+        p.make(|| None, || None);
         assert!(
             !p.needs_presenter(),
             "no presenter: the window stays as it is"
@@ -373,7 +384,7 @@ mod tests {
             draws: Arc::clone(&draws),
             dropped: Arc::clone(&dropped),
         };
-        p.make(|| Some(Box::new(losing)));
+        p.make(|| Some(Box::new(losing)), || None);
         assert!(!p.draw((4, 4), 1.0, REGION, None, None), "no retry");
         for _ in 0..100 {
             assert!(!p.needs_presenter(), "none made again");
@@ -395,7 +406,10 @@ mod tests {
     #[test]
     fn the_host_is_told_once_whether_the_window_shows() {
         let mut p = Presenting::new(1);
-        p.make(|| scripted(&[Drawn::Retry, Drawn::Nothing, Drawn::Presented]));
+        p.make(
+            || scripted(&[Drawn::Retry, Drawn::Nothing, Drawn::Presented]),
+            || None,
+        );
         p.draw((4, 4), 1.0, REGION, None, None);
         p.draw((4, 4), 1.0, REGION, None, None);
         assert_eq!(p.told, None, "nothing presented yet");
@@ -403,7 +417,7 @@ mod tests {
         assert_eq!(p.told, Some(Told::Shown));
         assert!(p.shown());
         for _ in 0..=RENEWALS {
-            p.make(|| scripted(&[Drawn::Ended]));
+            p.make(|| scripted(&[Drawn::Ended]), || None);
             p.draw((4, 4), 1.0, REGION, None, None);
         }
         assert!(p.ended);
@@ -414,18 +428,18 @@ mod tests {
         );
 
         let mut p = Presenting::new(0);
-        p.make(|| None);
+        p.make(|| None, || None);
         assert_eq!(p.told, Some(Told::Empty), "no swapchain");
 
         let mut p = Presenting::new(0);
         for _ in 0..=RENEWALS {
-            p.make(|| scripted(&[Drawn::Ended]));
+            p.make(|| scripted(&[Drawn::Ended]), || None);
             p.draw((4, 4), 1.0, REGION, None, None);
         }
         assert_eq!(p.told, Some(Told::Empty), "presenters that end in a row");
 
         let mut p = Presenting::new(0);
-        p.make(|| scripted(&[Drawn::Lost]));
+        p.make(|| scripted(&[Drawn::Lost]), || None);
         p.draw((4, 4), 1.0, REGION, None, None);
         assert_eq!(p.told, Some(Told::Empty), "a lost device");
     }
@@ -436,7 +450,7 @@ mod tests {
         let mut p = Presenting::default();
         for _ in 0..=RENEWALS {
             assert!(p.needs_presenter());
-            p.make(|| scripted(&[Drawn::Ended]));
+            p.make(|| scripted(&[Drawn::Ended]), || None);
             p.draw((4, 4), 1.0, REGION, None, None);
         }
         assert!(!p.needs_presenter());

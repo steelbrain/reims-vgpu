@@ -5,18 +5,51 @@
 //!   shows. On Wayland it is mapped only from then on, so a window not told so never appeared;
 //! - [`NONE`], once a window, where it draws no more and presented no frame: its swapchain was
 //!   not made, or ended again and again, or its GPU's device was lost: the window stays empty;
+//!   or where its opening has not returned within [`OPEN_WAIT`] (`crate::native`'s opening
+//!   watch): the window system has not shown it;
 //! - [`NONE`], once a process, where no window opens at all because the GPU presents to no
 //!   window system of the host's session (`crate::winsys`).
 //!
-//! A line ends with the reason, in words for the person at the host.
+//! A line ends with the reason, in words for the person at the host, and, where the window system
+//! named the GPU the host's desktop is drawn on ([`desktop_is_on`]: on Linux under Wayland, the
+//! compositor's), with [`DESKTOP`] and that GPU's DRM node, `<major>:<minor>`, which what starts
+//! the VM can name the GPU by: one that can show a window there.
 
 use std::io::Write as _;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// How a window's line that it shows starts: `reims-vgpu: window shown: display <n>`.
 pub(crate) const SHOWN: &str = "reims-vgpu: window shown: ";
 
 /// How a line that a window shows nothing starts: `reims-vgpu: no window: <why>`.
 pub(crate) const NONE: &str = "reims-vgpu: no window: ";
+
+/// How a no-window line names the GPU the desktop is drawn on, before its DRM node's
+/// `<major>:<minor>`: `...; the desktop is drawn on DRM node 226:128`.
+pub(crate) const DESKTOP: &str = "; the desktop is drawn on DRM node ";
+
+/// How long a window's opening may take before the host is told the window has not opened: SDL's
+/// opening waits, with no bound of its own, for the window system to show the window (on X11, for
+/// the window manager to map it).
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows")),
+    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
+)]
+pub(crate) const OPEN_WAIT: Duration = Duration::from_secs(10);
+
+/// The GPU the desktop is drawn on, as the window system named it ([`desktop_is_on`]).
+static DESKTOP_NODE: OnceLock<(u32, u32)> = OnceLock::new();
+
+/// The host was told that no window opens at all ([`none`]).
+static NONE_TOLD: AtomicBool = AtomicBool::new(false);
+
+/// The window system named the GPU the host's desktop is drawn on: DRM node `node`, its major and
+/// minor numbers. The first naming is kept: the session's compositor stays on its GPU.
+pub(crate) fn desktop_is_on(node: (u32, u32)) {
+    let _ = DESKTOP_NODE.set(node);
+}
 
 /// Display `display`'s window presented its first frame.
 pub(crate) fn shown(display: u64) {
@@ -25,7 +58,19 @@ pub(crate) fn shown(display: u64) {
 
 /// Display `display`'s window stays empty, for `why`.
 pub(crate) fn empty(display: u64, why: &str) {
-    write(&empty_line(display, why));
+    write(&empty_line(display, why, DESKTOP_NODE.get().copied()));
+}
+
+/// Display `display`'s window has not opened within [`OPEN_WAIT`]; nothing where the host was
+/// told already that no window opens at all ([`none`]).
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows")),
+    expect(dead_code, reason = "only SDL's windows are opened on the UI thread")
+)]
+pub(crate) fn not_opened(display: u64) {
+    if !NONE_TOLD.load(Ordering::Acquire) {
+        write(&not_opened_line(display, DESKTOP_NODE.get().copied()));
+    }
 }
 
 /// No window opens, for `why`.
@@ -34,7 +79,8 @@ pub(crate) fn empty(display: u64, why: &str) {
     expect(dead_code, reason = "only SDL's UI thread chooses a window system")
 )]
 pub(crate) fn none(why: &str) {
-    write(&none_line(why));
+    NONE_TOLD.store(true, Ordering::Release);
+    write(&none_line(why, DESKTOP_NODE.get().copied()));
 }
 
 /// [`shown`]'s line.
@@ -42,14 +88,31 @@ fn shown_line(display: u64) -> String {
     format!("{SHOWN}display {display}\n")
 }
 
-/// [`empty`]'s line.
-fn empty_line(display: u64, why: &str) -> String {
-    none_line(&format!("display {display}'s window stays empty: {why}"))
+/// [`empty`]'s line, naming `desktop` where it is known.
+fn empty_line(display: u64, why: &str, desktop: Option<(u32, u32)>) -> String {
+    none_line(
+        &format!("display {display}'s window stays empty: {why}"),
+        desktop,
+    )
 }
 
-/// [`none`]'s line.
-fn none_line(why: &str) -> String {
-    format!("{NONE}{why}\n")
+/// [`not_opened`]'s line, naming `desktop` where it is known.
+fn not_opened_line(display: u64, desktop: Option<(u32, u32)>) -> String {
+    none_line(
+        &format!(
+            "display {display}'s window has not opened: the window system has not shown it in {} s",
+            OPEN_WAIT.as_secs()
+        ),
+        desktop,
+    )
+}
+
+/// [`none`]'s line, naming `desktop` where it is known.
+fn none_line(why: &str, desktop: Option<(u32, u32)>) -> String {
+    match desktop {
+        Some((major, minor)) => format!("{NONE}{why}{DESKTOP}{major}:{minor}\n"),
+        None => format!("{NONE}{why}\n"),
+    }
 }
 
 /// Writes `line` on stderr in one write, so it never interleaves with another thread's.
@@ -67,10 +130,38 @@ mod tests {
     fn the_window_s_lines_start_as_the_host_reads_them() {
         assert_eq!(shown_line(0), "reims-vgpu: window shown: display 0\n");
         assert_eq!(
-            empty_line(1, "the GPU makes no swapchain for it"),
+            empty_line(1, "the GPU makes no swapchain for it", None),
             "reims-vgpu: no window: display 1's window stays empty: the GPU makes no swapchain \
              for it\n"
         );
-        assert_eq!(none_line("why"), "reims-vgpu: no window: why\n");
+        assert_eq!(none_line("why", None), "reims-vgpu: no window: why\n");
+    }
+
+    /// Where the window system named the GPU the desktop is drawn on, every no-window line ends
+    /// with its DRM node, as reims-ctl reads it to name that GPU; a window whose opening has not
+    /// returned in time says so
+    #[test]
+    fn a_no_window_line_names_the_desktop_s_gpu_where_it_is_known() {
+        let intel = Some((226, 128));
+        assert_eq!(
+            none_line("this GPU cannot show a window on this desktop", intel),
+            "reims-vgpu: no window: this GPU cannot show a window on this desktop; the desktop \
+             is drawn on DRM node 226:128\n"
+        );
+        assert_eq!(
+            empty_line(0, "the GPU makes no swapchain for it", intel),
+            "reims-vgpu: no window: display 0's window stays empty: the GPU makes no swapchain \
+             for it; the desktop is drawn on DRM node 226:128\n"
+        );
+        assert_eq!(
+            not_opened_line(0, intel),
+            "reims-vgpu: no window: display 0's window has not opened: the window system has not \
+             shown it in 10 s; the desktop is drawn on DRM node 226:128\n"
+        );
+        assert_eq!(
+            not_opened_line(2, None),
+            "reims-vgpu: no window: display 2's window has not opened: the window system has not \
+             shown it in 10 s\n"
+        );
     }
 }

@@ -13,7 +13,10 @@
 //! manager showed no X client's window, neither SDL's (potluck jobs m3-max-87109, m3-max-87121,
 //! m3-max-87122 and m3-max-87130, the session locked and unlocked), whose opening never returned,
 //! nor a 1 x 1 one made as this module makes it, while an override-redirect one, which no window
-//! manager handles, was shown in 10 ms (m3-max-87158). libwayland-client and libX11 are the
+//! manager handles, was shown in 10 ms (m3-max-87158). Where it does not present to the Wayland
+//! window, the GPU the compositor composites on is read from that window's dma-buf feedback
+//! (`feedback.rs`) for the host's no-window lines (`crate::told`), which name it as the GPU the
+//! desktop is drawn on. libwayland-client and libX11 are the
 //! libraries SDL opens, opened here by their names and their calls and interface tables looked up
 //! by name, so nothing is linked; a library or a call missing, a connection refused, or a
 //! compositor that lists no `wl_compositor` is a window system the session does not have.
@@ -29,8 +32,9 @@ use std::time::Duration;
 use reims_vgpu_vulkan::core::platform::os::MonoTime;
 use reims_vgpu_vulkan::swapchain::WindowSystem;
 
-use super::feedback::{Argument, RegistryListener, global_remove};
+use super::feedback::{Argument, RegistryListener, global_remove, main_device_of_surface};
 use crate::present::FrameSink;
+use crate::told;
 use crate::winsys::{Answers, Choice, asks_x11, choose};
 
 /// The window system SDL's windows open through, from what the GPU of `sink`, the first window's,
@@ -104,7 +108,18 @@ fn answers(sink: &dyn FrameSink) -> Option<Asked> {
         answer.unwrap_or(Ok(()))
     };
     // Each connection and window is live, and this thread's own, during its question.
-    let wayland = with_wayland(|display, surface| ask(WindowSystem::Wayland { display, surface }));
+    let wayland = with_wayland(|display, surface| {
+        let answer = ask(WindowSystem::Wayland { display, surface });
+        if answer.is_err() {
+            // The GPU the compositor composites on, which can show a window there, for the
+            // host's no-window lines (`crate::told`).
+            // SAFETY: the live connection and surface made for the question.
+            if let Some(node) = unsafe { main_device_of_surface(display, surface) } {
+                told::desktop_is_on(node);
+            }
+        }
+        answer
+    });
     let x11 = if asks_x11(wayland.as_ref().map(Result::is_ok)) {
         with_xlib(|display, window| ask(WindowSystem::Xlib { display, window }))
             .map(|(answer, shown)| answer.and_then(|()| shown.ask()))

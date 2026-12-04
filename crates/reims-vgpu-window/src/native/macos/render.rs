@@ -292,7 +292,7 @@ fn run(window: &Window) {
         };
         let cursor = window.drawn_cursor();
         if presenting.needs_presenter() {
-            presenting.make(|| sink.presenter(&LayerTarget(layer)));
+            presenting.make(|| sink.presenter(&LayerTarget(layer)), || None);
         }
         if presenting.draw(
             work.layout.drawable,
