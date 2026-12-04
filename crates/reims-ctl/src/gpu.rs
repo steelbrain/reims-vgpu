@@ -296,9 +296,7 @@ fn mark_shared(gpus: &mut [GpuInfo]) {
             let same_ids = |o: &GpuInfo| (o.vendor_id, o.device_id) == ids;
             (
                 others().any(|o| o.driver_file == g.driver_file),
-                others().any(|o| {
-                    o.driver_file != g.driver_file && same_ids(o) && !apart(o, g)
-                }),
+                others().any(|o| o.driver_file != g.driver_file && same_ids(o) && !apart(o, g)),
                 others().any(|o| same_ids(o) && apart(o, g)),
             )
         })
@@ -650,10 +648,10 @@ mod tests {
     }
 
     /// Two cards of one model, the same IDs, name and manifest at two PCI addresses, are two
-    /// GPUs of the list, each picked by its address and labelled with it; one GPU reached
-    /// through two manifests at one address is listed once; and where the driver gives no
-    /// address, the two are one entry, as before addresses were read. Seen on a host with two
-    /// FirePro D700s (1002:6798), which the list gave as one.
+    /// GPUs of the list, each picked by its address and labelled with it; a probe that found
+    /// them again past its manifest, at their addresses, adds neither again; and where the
+    /// driver gives no address, the two are one entry, as before addresses were read. Seen on a
+    /// host with two FirePro D700s (1002:6798), which the list gave as one.
     #[test]
     fn two_cards_of_one_model_are_listed_and_picked_by_their_addresses() {
         let d700 = |file: &str, pci: Option<&str>| GpuInfo {
@@ -665,14 +663,19 @@ mod tests {
                 file,
             )
         };
-        let radv = "/icd/radeon_icd.x86_64.json";
+        let (radv, lvp) = ("/icd/radeon_icd.x86_64.json", "/icd/lvp_icd.x86_64.json");
         let (a, b) = ("0000:02:00.0", "0000:06:00.0");
         let list = from_probes(vec![
             vec![d700(radv, Some(a)), d700(radv, Some(b))],
-            vec![d700("/icd/radeon_icd.i686.json", Some(a))],
+            vec![
+                gpu("llvmpipe", (0x10005, 0), "cpu", lvp),
+                d700(lvp, Some(a)),
+                d700(lvp, Some(b)),
+            ],
         ]);
-        assert_eq!(list.len(), 2, "{list:?}");
-        for g in &list {
+        assert_eq!(list.len(), 3, "{list:?}");
+        assert_eq!(list[2].name, "llvmpipe");
+        for g in &list[..2] {
             assert!(g.twin, "{g:?}");
             assert_eq!(g.driver_file.to_str(), Some(radv));
         }

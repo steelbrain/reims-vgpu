@@ -2619,11 +2619,20 @@ mod tests {
                     doctor_on(host, &|| Some((7, 3)), &mut |l| lines.push(l)).unwrap()
                 })
             });
-            lines.into_iter().find(|l| l.contains(" cpu: ")).unwrap_or_default()
+            lines
+                .into_iter()
+                .find(|l| l.contains(" cpu: "))
+                .unwrap_or_default()
         };
         let without = cpu_line(false);
-        assert!(without.starts_with("FAIL cpu: x86-64 macOS 26 needs"), "{without}");
-        assert!(without.contains(ivy) && without.contains("AVX2"), "{without}");
+        assert!(
+            without.starts_with("FAIL cpu: x86-64 macOS 26 needs"),
+            "{without}"
+        );
+        assert!(
+            without.contains(ivy) && without.contains("AVX2"),
+            "{without}"
+        );
         assert_eq!(cpu_line(true), format!("ok   cpu: {ivy}, with AVX2"));
     }
 
