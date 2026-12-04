@@ -6,9 +6,11 @@
  * (RgfxCbComplete's gpu_start_ns and gpu_end_ns), and hands it to the kext with its completion
  * thread's wait (kRgfxAccelMethodWaitCompletions, a second scalar, where the kext offers
  * kRgfxKextFeatureGpuTime). The kext publishes the process's total on its user client
- * (AppUsage) and the accelerator's busy share each second (PerformanceStatistics); it charges no
- * thread's kernel GPU counter (ml_gpu_stat_update is no KPI, and a weak kernel import is none
- * OpenCore can bind absent: docs/lessons.md).
+ * (AppUsage) and the accelerator's busy share each second (PerformanceStatistics). It imports no
+ * ml_gpu_stat_update, the kernel's charge of a thread's GPU counter (no KPI, and a weak kernel
+ * import is none OpenCore can bind absent: docs/lessons.md); it asks RgfxGate to charge the
+ * calling thread (kRgfxGpuStatFunction), which RgfxGate does on x86-64 where its look-up through
+ * Graft found the function, and answers kIOReturnUnsupported elsewhere.
  *
  * Our own C++, with no kernel header, so a host test compiles it (tests/gpu_time_test.cpp).
  */

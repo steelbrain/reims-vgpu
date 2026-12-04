@@ -8,7 +8,8 @@
 #   make test                                            native tests of the matching and preference logic,
 #                                                        the tree removal, the install's order of steps,
 #                                                        the HEVC driver link, the pass's decisions, the AVX-512
-#                                                        state copy, and when the payload is made again
+#                                                        state copy, the GPU-time look-up's kept state, and when
+#                                                        the payload is made again
 #   make sigproof                                        build/xstate_sigproof-x86_64, the guest's own proof
 #                                                        of what a thread keeps across signals and thread
 #                                                        state (tests/xstate_sigproof.c); run in a guest
@@ -140,6 +141,8 @@ test: sigproof
 	$(BUILD)/obj/pass_test
 	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/xstate_test.cpp -o $(BUILD)/obj/xstate_test
 	$(BUILD)/obj/xstate_test
+	xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Isrc tests/gpu_stat_test.cpp -o $(BUILD)/obj/gpu_stat_test
+	$(BUILD)/obj/gpu_stat_test
 	bash tests/payload_test.sh $(BUILD)/payload-test
 
 clean:

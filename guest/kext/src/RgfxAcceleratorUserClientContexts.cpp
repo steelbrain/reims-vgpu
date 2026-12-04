@@ -30,10 +30,12 @@
 
 #include "RgfxGpuTime.hpp"
 
-// The kext charges no thread's GPU counter (ml_gpu_stat_update): it is no KPI a third-party kext
-// links, and a weak kernel import is none OpenCore can bind absent (docs/lessons.md; it keeps the
-// kext out of a kernel that lacks it, and one bound to 0 is rebased by the collection's slide).
-// The time goes to the registry alone: the client's AppUsage and the accelerator's statistics.
+// The kext imports no ml_gpu_stat_update, the kernel's charge of a thread's GPU counter: it is no
+// KPI a third-party kext links, and a weak kernel import is none OpenCore can bind absent
+// (docs/lessons.md; it keeps the kext out of a kernel that lacks it, and one bound to 0 is rebased
+// by the collection's slide). The time goes to the registry (the client's AppUsage and the
+// accelerator's statistics), and to the calling thread through RgfxGate where RgfxGate found the
+// function (rgfxChargeThreadGpu).
 
 bool rgfxGpuTimeKernel()
 {
