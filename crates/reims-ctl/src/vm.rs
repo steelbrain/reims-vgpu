@@ -247,13 +247,14 @@ impl DiskController {
 /// reims-vgpu's displays, one by default and up to [`DISPLAYS_MAX`], each in a window of its own:
 /// each window opens at its display's size of the resolution ([`Display::window_sizes`]) and keeps
 /// the size the person gives it, which its display follows, at the refresh rate of the host
-/// screen it is on, or at the VM's own refresh rate ([`Display::refresh_rate`]). The guest starts a HiDPI desktop by itself on a display whose window is at
-/// least 3840 pixels wide, and offers one in its Displays settings from 2880 (the kext's HiDPI
-/// modes, whose pixels halve exactly: the guest is offered the window's pixels, the width rounded
-/// down to a multiple of 16 and the height to even). The count an older reims-ctl saved for
-/// apple-gfx's displays comes back as reims-vgpu's ([`saved_display_count`]); its HiDPI and
-/// refresh rate are read past, and left out of the next save, as is the `capture` an older
-/// reims-ctl saved, a setting the windows no longer have.
+/// screen it is on, or at the VM's own refresh rate ([`Display::refresh_rate`]). The guest starts
+/// a HiDPI desktop by itself on a display whose window is at least 3840 pixels wide, and offers one
+/// in its Displays settings from 2880 (the kext's HiDPI modes, whose pixels halve exactly: the
+/// guest is offered the window's pixels, the width rounded down to a multiple of 16 and the height
+/// to even). The count an older reims-ctl saved for apple-gfx's displays comes back as
+/// reims-vgpu's ([`saved_display_count`]); its HiDPI and refresh rate are read past, and left out
+/// of the next save, as is the `capture` an older reims-ctl saved, a setting the windows no longer
+/// have.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Display {
