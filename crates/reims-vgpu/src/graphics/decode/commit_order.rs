@@ -57,6 +57,12 @@ pub(crate) struct CommitMark {
     begun: AtomicU64,
     /// The highest seqno of the queue's ring whose buffer was committed, stood in for or failed.
     through: AtomicU64,
+    /// The highest seqno of the queue's ring whose buffer is prepared ([`Until::Prepared`]): its
+    /// begin on the queue's service thread returned, with no buffer of the queue up to it holding
+    /// a video op uncommitted then.
+    prepared: AtomicU64,
+    /// The highest seqno of the queue's ring whose buffer, begun, holds a video op.
+    video: AtomicU64,
     /// The queue ended (its destroy, or its context's close): no wait for it waits more.
     ended: AtomicBool,
     /// How many threads wait on the mark; one that raises it wakes them only where any do.
@@ -74,6 +80,13 @@ pub(crate) enum Until {
     Begun,
     /// The buffer named was committed, stood in for or failed.
     Committed,
+    /// The buffer named is prepared ([`CommitMark::prepare`]): its begin returned, so every use it
+    /// counts among a device cache's users is counted and every fill and GPU wait its begin adds
+    /// is fixed, and no buffer of its queue up to it holds a video op uncommitted; or it was
+    /// committed. A buffer whose `SURFACE_ORDER` names it may begin then, its own uses counted
+    /// after the named buffer's, so no fill of the named buffer's waits for it (the module doc of
+    /// `surface_order`, "A buffer named before the host walks it").
+    Prepared,
 }
 
 impl CommitMark {
@@ -89,6 +102,25 @@ impl CommitMark {
     /// it on its ring.
     pub(crate) fn raise(&self, seqno: u64) {
         if self.through.fetch_max(seqno, Ordering::SeqCst) < seqno {
+            self.wake();
+        }
+    }
+
+    /// The queue's buffer at `seqno`'s begin on the queue's service thread returned, `video` where
+    /// it holds a video op. A buffer holding one is never prepared before its commit: its walk's
+    /// video ops wait on the CPU for fills and keep landings its waiters are held for. Nor is a
+    /// buffer while one before it on the queue holding one is uncommitted. Begins run one at a
+    /// time in ring order on the queue's service thread, so the mark only rises; a stale read of
+    /// `through` only leaves it lower, and its waiters wait for the commit, as before.
+    pub(crate) fn prepare(&self, seqno: u64, video: bool) {
+        if video {
+            self.video.fetch_max(seqno, Ordering::SeqCst);
+            return;
+        }
+        if self.video.load(Ordering::SeqCst) > self.through.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.prepared.fetch_max(seqno, Ordering::SeqCst) < seqno {
             self.wake();
         }
     }
@@ -125,6 +157,7 @@ impl CommitMark {
     /// queue ended. A buffer committed was begun.
     pub(crate) fn reached(&self, seqno: u64, until: Until) -> bool {
         (until == Until::Begun && self.begun.load(Ordering::SeqCst) >= seqno)
+            || (until == Until::Prepared && self.prepared.load(Ordering::SeqCst) >= seqno)
             || self.through.load(Ordering::SeqCst) >= seqno
             || self.ended.load(Ordering::SeqCst)
     }
@@ -219,6 +252,7 @@ pub(crate) fn wait(
     let what = match until {
         Until::Begun => "commit-order-begun",
         Until::Committed => "commit-order",
+        Until::Prepared => "commit-order-prepared",
     };
     wait_telling(after, own, cancel, (until, what), &mut |_| {})
 }
@@ -822,5 +856,35 @@ mod tests {
         cancel.end();
         assert!(!cancel.cut_since(cancel.now()), "waits stayed cut short");
         assert!(cancel.cut_since(before));
+    }
+    /// A buffer's prepared mark rises at its begin's return where its queue holds no video op
+    /// uncommitted up to it, and waits for the commits otherwise: a video buffer, and a buffer
+    /// begun behind one not yet committed, are reached at their commits; once the video buffer is
+    /// committed, later begins rise again. A commit reaches every wait, as before.
+    #[test]
+    fn a_buffer_is_prepared_at_its_begin_unless_video_up_to_it_is_uncommitted() {
+        use super::{CommitMark, Until};
+
+        let m = CommitMark::default();
+        m.prepare(1, false);
+        assert!(m.reached(1, Until::Prepared));
+        assert!(!m.reached(1, Until::Committed));
+        m.prepare(2, true);
+        assert!(
+            !m.reached(2, Until::Prepared),
+            "a video buffer waits for its commit"
+        );
+        m.prepare(3, false);
+        assert!(!m.reached(3, Until::Prepared), "behind uncommitted video");
+        m.raise(2);
+        assert!(m.reached(2, Until::Prepared));
+        assert!(
+            !m.reached(3, Until::Prepared),
+            "its begin came while the video was uncommitted"
+        );
+        m.prepare(4, false);
+        assert!(m.reached(3, Until::Prepared) && m.reached(4, Until::Prepared));
+        m.raise(5);
+        assert!(m.reached(5, Until::Prepared));
     }
 }

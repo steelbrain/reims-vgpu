@@ -475,10 +475,18 @@ impl Profile {
     /// QEMU's `-accel` for it on `host`: [`Profile::accel`] with its options. An arm64 guest runs
     /// with the GIC in the kernel on HVF, and on TCG a thread for each vCPU; these are the options
     /// Ambrosia's boot check runs it with (firmware/ambrosia/check-boot.sh).
+    ///
+    /// On WHPX, `REIMS_CTL_WHPX_SSD=off` in reims-ctl's environment runs the partition without
+    /// Hyper-V's separate security domain (QEMU's `ssd=off`): QEMU then clears IBRS, STIBP, IBPB,
+    /// SSBD, IBRS_ALL and PSFD from the partition's processor features, which the guest's CPUID
+    /// no longer offers, and VM exits skip those speculative-execution mitigations,
+    /// which makes them faster at the cost of the guest's isolation from the host's other work.
+    /// Unset, or any other value, keeps QEMU's default.
     pub fn accel_arg(self, host: Host) -> &'static str {
         match (self, self.accel(host)) {
             (Profile::VmappleArm64, "hvf") => "hvf,kernel-irqchip=on",
             (Profile::VmappleArm64, "tcg") => "tcg,thread=multi",
+            (Profile::Q35X86_64, "whpx") if whpx_ssd_off() => "whpx,ssd=off",
             (_, accel) => accel,
         }
     }
@@ -509,6 +517,12 @@ impl Profile {
     pub fn gpu_choice(self, host: Host) -> bool {
         matches!(host.os, Os::Linux | Os::Windows)
     }
+}
+
+/// Whether reims-ctl's environment asks WHPX to run without its separate security domain
+/// ([`Profile::accel_arg`]): `REIMS_CTL_WHPX_SSD` is `off`, in any case.
+fn whpx_ssd_off() -> bool {
+    std::env::var("REIMS_CTL_WHPX_SSD").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
 }
 
 impl fmt::Display for Profile {

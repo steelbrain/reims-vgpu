@@ -41,6 +41,34 @@ pub(crate) fn first_bytes(sel: &'static str, range: HostRange<'_>, most: usize) 
     copy
 }
 
+/// `range` as rt's [`HostBytes`](metal2vulkan_runtime::HostBytes), read in place by the rt call
+/// it is passed to, with no copy of this platform's own: rt reads each byte at most once, by raw
+/// copies, forms no slice over them and keeps no pointer past the call, as guest memory that may
+/// change while it is read needs. A range that [`first_bytes`] dies at dies here too, at `sel`.
+/// The caller passes it only to a call whose writes cannot land in it: rt's copies out of it are
+/// nonoverlapping, so a destination over the same memory (a texture over a buffer of these
+/// pages) takes [`first_bytes`] instead.
+pub(crate) fn guest_bytes<'a>(
+    sel: &'static str,
+    range: HostRange<'a>,
+) -> metal2vulkan_runtime::HostBytes<'a> {
+    let length =
+        usize::try_from(range.len()).unwrap_or_else(|_| unrepresentable(sel, "that length"));
+    if length == 0 {
+        return metal2vulkan_runtime::HostBytes::from(&[][..]);
+    }
+    let first = range.ptr().addr();
+    if first < crate::core::host::ZERO_REGION_END || first.checked_add(length).is_none() {
+        crate::answer::metal_reads_near_null(sel, &format!("{length} bytes at {first:#x}"));
+    }
+    // SAFETY: `HostRange::new`'s contract keeps `first..first + length` mapped and readable for
+    // as long as the call `range` is passed to runs (`'a`), and the check above puts it past the
+    // zero region and below the top of the address space; rt reads it in place, through raw
+    // copies, during that call alone (`HostBytes`' docs), into memory the caller keeps apart from
+    // it (above).
+    unsafe { metal2vulkan_runtime::HostBytes::from_raw(range.ptr().as_ptr::<u8>(), length) }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

@@ -5282,9 +5282,10 @@ fn a_held_walk_answered_its_submitted_holds_only_its_process_s_later_commits() {
 /// `sequencer`, `surface_order`): process 1's buffer that writes a surface, answered its
 /// `CB_SUBMITTED` and held in its walk, and process 2's buffer that reads the surface after it,
 /// naming it in its `SURFACE_ORDER` as the bundle does. The reader, taken with the writer still
-/// walking, begins only once the writer is committed (`surface_order`, "A buffer named before
-/// the host walks it"), and waits on the GPU for the writer's queue's surface timeline to reach
-/// the writer's seqno, the signal the writer's commit carries: the GPU runs the write first, as a
+/// walking, begins once the writer is prepared, and may be committed before it (`surface_order`,
+/// "A buffer named before the host walks it"), and waits on the GPU for the writer's queue's
+/// surface timeline to reach the writer's seqno, the signal the writer's commit carries, exactly
+/// once, wherever its commit falls against the writer's: the GPU runs the write first, as a
 /// Mac orders such accesses (docs/graphics-kext/dgpu-oracle.md, Q16). A write after another
 /// process's answered read is the same to the host: the bundle names the reader's queue and seqno
 /// from the surface's reader slots, and the host waits for a named buffer whichever slot named it
@@ -5329,7 +5330,7 @@ fn a_reader_in_another_process_waits_on_the_gpu_for_an_answered_writer() {
     );
 
     // Process 2's reader names the writer's queue at its seqno: taken with the writer's walk
-    // held, it is not committed.
+    // held, the writer is prepared, so the reader may be committed before it.
     let wait = RgfxSurfaceOrderWait {
         queue_obj_id: obj(1, 1),
         seqno: 1,
@@ -5343,16 +5344,12 @@ fn a_reader_in_another_process_waits_on_the_gpu_for_an_answered_writer() {
             (RGFX_OP_ENCODER_END, &[]),
         ],
     );
+    let mark = platform.call_log().mark();
     reader.send(&device, at(read, 1));
     std::thread::sleep(Duration::from_millis(50));
-    assert!(
-        platform.world().committed().is_empty(),
-        "the reader was committed before the writer it names"
-    );
 
-    // The writer's commit signals its timeline to its seqno, and the reader's, after it, waits on
-    // the GPU for that value.
-    let mark = platform.call_log().mark();
+    // The writer's commit signals its timeline to its seqno, and the reader, whichever was
+    // committed first, waits on the GPU for that value.
     gate.open();
     committed(&platform, 2);
     let calls = platform.call_log().since(mark);
@@ -6440,9 +6437,10 @@ fn a_buffer_that_does_not_ask_rings_no_doorbell_behind_a_walk() {
 /// A queue's buffers decide their signals of its surface timeline, and note themselves taken, in
 /// their turns: a buffer of another queue that names the first of two buffers, sent while the
 /// first is still walked and the second, which holds no `SURFACE_ORDER`, has been walked whole
-/// beside it, begins only once the first is committed, and waits on the GPU for the first's
-/// signal. Had the second noted itself taken at its walk's end, the order would read the first
-/// as taken with no signal: the buffer would begin at once and wait for nothing
+/// beside it, begins once the first is prepared, and waits on the GPU for the first's signal,
+/// exactly once, though it may be committed before the first. Had the second noted itself taken
+/// at its walk's end, the order would read the first as taken with no signal: the buffer would
+/// begin at once and wait for nothing
 #[test]
 fn a_buffer_named_while_its_queue_s_later_buffer_is_walked_first_is_waited_for() {
     use reims_vgpu_graphics::ops::{
@@ -6497,10 +6495,6 @@ fn a_buffer_named_while_its_queue_s_later_buffer_is_walked_first_is_waited_for()
     let waiting = command_buffer_of(obj(1, 2), 200, &[(RGFX_OP_SURFACE_ORDER, wait.as_bytes())]);
     second.send(&device, at(waiting, 1));
     std::thread::sleep(Duration::from_millis(50));
-    assert!(
-        platform.world().committed().is_empty(),
-        "queue 2's buffer was committed before the buffer it names"
-    );
     gate.open();
     committed(&platform, 3);
     let sels = platform.call_log().sels_since(mark);
@@ -16273,4 +16267,17 @@ fn failed_dynamic_libraries_and_refused_vt_messages_are_each_counted_and_logged_
     let said = |what: &str| (lines.iter()).filter(|line| line.contains(what)).count();
     assert_eq!(said("a dynamic library create"), 2, "{lines:?}");
     assert_eq!(said("a VT_MESSAGE of"), 2, "{lines:?}");
+}
+
+/// A display runs at its host screen's rate up to the cap: a slower screen keeps its own rate, a
+/// screen within 1 Hz past the cap keeps its exact rate, and a faster one runs at the cap.
+#[test]
+fn a_display_runs_at_its_screens_rate_up_to_the_cap() {
+    let cap = 164_000;
+    assert_eq!(capped_refresh_mhz(60_000, cap), 60_000);
+    assert_eq!(capped_refresh_mhz(144_000, cap), 144_000);
+    assert_eq!(capped_refresh_mhz(164_000, cap), 164_000);
+    assert_eq!(capped_refresh_mhz(164_840, cap), 164_840);
+    assert_eq!(capped_refresh_mhz(240_000, cap), cap);
+    assert_eq!(hz_to_mhz(164.0), cap);
 }

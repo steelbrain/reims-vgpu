@@ -98,11 +98,13 @@
 //! (`rt-refused-metal`), where Metal aborts. A `replaceRegion:` rt refuses changes nothing, counted
 //! likewise.
 //!
-//! **A copy.** `replaceRegion:`'s bytes are guest memory, which the guest writes while they are
-//! read, so no shared slice may cover them, and rt takes a slice: the platform copies them into
-//! memory of its own first (`crate::gpu::resource::first_bytes`), a copy Metal does not make,
-//! counted per call ([`COPY_CODE`]) and by bytes ([`COPY_BYTES_CODE`]), until rt reads them through
-//! their pointer.
+//! **The bytes.** `replaceRegion:`'s bytes are guest memory, which the guest writes while they are
+//! read, so no shared slice may cover them. rt reads them in place through their pointer
+//! (`crate::gpu::resource::guest_bytes`, rt's `HostBytes::from_raw`), as Metal does. Two kinds
+//! copy them into memory of their own first (`crate::gpu::resource::first_bytes`), a copy Metal
+//! does not make, counted per call ([`COPY_CODE`]) and by bytes ([`COPY_BYTES_CODE`]): a tiled
+//! texture's level 0, whose writer takes a slice, and a texture over a buffer, which may lie over
+//! the very bytes it is given, where rt's write into it is a nonoverlapping copy.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -1811,8 +1813,9 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         self.protection_options
     }
 
-    /// rt's, of a copy of the bytes (the module's docs, "A copy"): a range at or near NULL dies, as
-    /// Metal's read of it faults (`crate::gpu::resource::first_bytes`). What rt refuses (a Private
+    /// rt's, of the bytes in place or of a copy of them (the module's docs, "The bytes"): a range
+    /// at or near NULL dies, as Metal's read of it faults (`crate::gpu::resource::guest_bytes` and
+    /// `first_bytes`). What rt refuses (a Private
     /// texture, a region outside the level or off its format's block grid, rows that do not cover
     /// it) changes nothing, counted, where Metal's validation aborts. Of a tiled texture's level 0
     /// the bytes go into its buffer's bytes, which its next use takes (`super::tiled`).
@@ -1845,11 +1848,12 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 refused_as(REPLACE, RtRefusal::Refused, &why);
                 return Ok(());
             };
-            let bytes = crate::gpu::resource::first_bytes(REPLACE, pixel_bytes, usize::MAX);
-            counted_copy(bytes.len());
             if level == 0
                 && let Some(tiled) = self.tiled()
             {
+                // The tiled path takes a slice: its bytes are copied first (the module's docs).
+                let bytes = crate::gpu::resource::first_bytes(REPLACE, pixel_bytes, usize::MAX);
+                counted_copy(bytes.len());
                 if let Err((kind, why)) =
                     tiled.replace(region, u64::from(slice), &bytes, bytes_per_row)
                 {
@@ -1857,14 +1861,21 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 }
                 return Ok(());
             }
-            if let Err(error) = self.rt().replace_region(
-                r,
-                level,
-                slice,
-                rt::HostBytes::from(bytes.as_slice()),
-                bytes_per_row,
-                bytes_per_image,
-            ) {
+            // A texture over a buffer may lie over the very bytes it is given, and rt writes it
+            // with a nonoverlapping copy: those bytes are copied first, as before (the module's
+            // docs, "The bytes"); any other texture's rt reads in place.
+            let copied;
+            let bytes = if self.over().is_some() {
+                copied = crate::gpu::resource::first_bytes(REPLACE, pixel_bytes, usize::MAX);
+                counted_copy(copied.len());
+                rt::HostBytes::from(copied.as_slice())
+            } else {
+                crate::gpu::resource::guest_bytes(REPLACE, pixel_bytes)
+            };
+            if let Err(error) =
+                self.rt()
+                    .replace_region(r, level, slice, bytes, bytes_per_row, bytes_per_image)
+            {
                 rt_refused(REPLACE, &error);
             }
             Ok(())
@@ -2567,7 +2578,8 @@ mod tests {
         let shared = make(&small).expect("a Shared texture");
         let pixels = HostRange::of_slice(&bytes);
         assert_eq!(shared.replace_region(region, 0, 0, pixels, 16, 0), Ok(()));
-        assert_eq!(counted(COPY_CODE), copies + 1);
+        // A texture over no buffer: rt reads the bytes in place, with no copy counted.
+        assert_eq!(counted(COPY_CODE), copies);
         assert_eq!(counted(RtRefusal::Refused.code()), metal);
 
         // An image for views takes no index; a view of it at the guest's index reads its texels.

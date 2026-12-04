@@ -3492,6 +3492,11 @@ enum Asked<P: Platform> {
         shapes: bool,
         /// The command buffer whose begin asked it ([`SurfaceCaches::asker`]).
         by: Option<Asker>,
+        /// Asked only by a use's [`RGFX_SURFACE_USE_REFILL`] ([`Refill::Fill`]), at the
+        /// generation the cache holds, while it held no command buffer's write: where a command
+        /// buffer it follows wrote the cache by the time it is made, which its walk may tell only
+        /// at its finish, it is not made and the cache is kept, as [`Refill::Kept`] keeps it.
+        refill: bool,
     },
     /// A copy out of the cache.
     Out(CopyOut<P>),
@@ -5077,7 +5082,10 @@ impl<P: Platform> SurfaceCaches<P> {
                 self.counts.refills += 1;
             }
             if waits {
-                self.defer_fill(device, block, u.cpu_gen);
+                // A refill alone is decided again as it is made ([`Asked::Fill`]'s `refill`): a
+                // command buffer it follows may write the cache in its walk.
+                let refill_only = !older && !host_wrote;
+                self.defer_fill_as(device, block, u.cpu_gen, refill_only);
             } else {
                 filled = self.fill(device, block, u.cpu_gen).map(|_| ());
             }
@@ -6705,6 +6713,18 @@ impl<P: Platform> SurfaceCaches<P> {
     /// whole use as under one lock, and waited for on the GPU by the uses counted after it. What
     /// it made, once it is.
     fn defer_fill(&mut self, device: &P::Device, block: u64, generation: u64) -> Arc<DeferredFill> {
+        self.defer_fill_as(device, block, generation, false)
+    }
+
+    /// [`Self::defer_fill`], `refill` where only a use's [`RGFX_SURFACE_USE_REFILL`] asks it
+    /// ([`Asked::Fill`]'s `refill`).
+    fn defer_fill_as(
+        &mut self,
+        device: &P::Device,
+        block: u64,
+        generation: u64,
+        refill: bool,
+    ) -> Arc<DeferredFill> {
         let held = self.will_hold(block).and_then(|(held, _)| held);
         let generation = held.map_or(generation, |held| held.max(generation));
         let filled = DeferredFill::new();
@@ -6714,6 +6734,7 @@ impl<P: Platform> SurfaceCaches<P> {
             filled: Arc::clone(&filled),
             shapes: false,
             by: self.asker.take(),
+            refill,
         };
         self.defer(device, block, false, fill);
         self.owes_none(block);
@@ -6735,6 +6756,7 @@ impl<P: Platform> SurfaceCaches<P> {
             filled: Arc::clone(&filled),
             shapes: true,
             by: self.asker.take(),
+            refill: false,
         };
         self.defer(device, block, false, fill);
         self.counts.shapes.fills_deferred += 1;
@@ -6808,10 +6830,23 @@ impl<P: Platform> SurfaceCaches<P> {
                 filled,
                 shapes,
                 by,
+                refill,
                 ..
             } => {
+                // A refill alone, where a command buffer it follows wrote the cache by now: the
+                // cache is kept, as a refill asked then would have kept it ([`Refill::Kept`]), and
+                // only the shapes that owe a fill are filled, as a use the refill kept would have
+                // asked; the buffer's dirty shapes, marked in that buffer's finish, keep its write.
+                let kept = refill && self.by_block.get(&block).is_some_and(|c| c.written);
+                if kept {
+                    self.counts.refills = self.counts.refills.saturating_sub(1);
+                    self.counts.refills_kept += 1;
+                    if let Some(cache) = self.by_block.get_mut(&block) {
+                        cache.changed = Changed::All;
+                    }
+                }
                 self.asker = by;
-                let made = match refusing(|| match shapes {
+                let made = match refusing(|| match shapes || kept {
                     true => self.fill_shapes(&device, block),
                     false => self.fill(&device, block, generation),
                 }) {

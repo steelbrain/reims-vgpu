@@ -1588,6 +1588,9 @@ pub struct GraphicsDecoder<P: Platform> {
     /// the host's video's waits on the CPU tell apart from the other queues
     /// ([`Self::wait_for_cache`]).
     walk_queue: Cell<u64>,
+    /// Whether the command buffer being begun or walked holds a video op, from its begin's parse;
+    /// false between messages: what its queue's prepared mark takes ([`Self::note_prepared`]).
+    walks_video: Cell<bool>,
     /// The uses of device caches counted when the command buffer being walked was begun
     /// ([`surface_cache::Begin::counted`]), from its walk's start; `u64::MAX` between messages:
     /// the host's video's waits on the CPU wait for no copy of a cache asked after it
@@ -1896,6 +1899,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             turn: RefCell::new(None),
             posted_at_doorbell: Cell::new(false),
             walk_queue: Cell::new(0),
+            walks_video: Cell::new(false),
             walk_counted: Cell::new(u64::MAX),
             scheduled_at_doorbell: Cell::new(false),
             drain: RefCell::new(None),
@@ -1961,6 +1965,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.turn.get_mut().take();
         self.posted_at_doorbell.set(false);
         self.walk_queue.set(0);
+        self.walks_video.set(false);
         self.walk_counted.set(u64::MAX);
         self.scheduled_at_doorbell.set(false);
         self.drain.get_mut().take();
@@ -1992,6 +1997,14 @@ impl<P: Platform> GraphicsDecoder<P> {
     fn note_begun(&self) {
         if let Some((marks, seqno)) = self.committed.borrow().as_ref() {
             marks.commit.begin(*seqno);
+        }
+    }
+
+    /// The message's command buffer's begin returned, however far it got: its queue's prepared
+    /// mark rises to its seqno where it holds no video op ([`commit_order::CommitMark::prepare`]).
+    fn note_prepared(&self) {
+        if let Some((marks, seqno)) = self.committed.borrow().as_ref() {
+            marks.commit.prepare(*seqno, self.walks_video.get());
         }
     }
 
