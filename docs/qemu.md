@@ -1463,15 +1463,13 @@ guest's other vCPUs faulted the rest of the process back too.
   (200 KiB and 1.38 MiB), and potluck's job object sets no working-set
   limit. A Windows job that boots a guest or times anything sets its shell
   to memory priority 5 first ([lessons.md](lessons.md)).
-- **Touched at start.** reims-ctl starts QEMU on Windows with the RAM
-  backend's `prealloc=on,prealloc-threads=<vCPUs>`, so the first touches
-  above run in QEMU's start, not on the guest's vCPUs; vendor/qemu's
-  Windows prealloc (`util/oslib-win32.c`) touches the pages in that many
-  threads. The section's commit is the same either way, but every page is
-  resident and dirty from the start, so a host short of RAM may page them
-  out. The gain over a guest's run, and how far the threads scale, are not
-  measured. `REIMS_CTL_WIN_PREALLOC=off` leaves the pages to the guest's
-  first touches, as before.
+- **Not touched at start.** reims-ctl asks no `prealloc` of the RAM
+  backend on Windows, so the first touches above run on the guest's vCPUs.
+  vendor/qemu's Windows prealloc (`util/oslib-win32.c`) would touch the
+  pages as QEMU starts, in `prealloc-threads` threads, and leave every page
+  resident and dirty from then on, so a host short of RAM would page out
+  pages the guest never touched; what that saves a guest and costs such a
+  host is not measured yet.
 
 ### Windows hosts: the Shared pool
 
