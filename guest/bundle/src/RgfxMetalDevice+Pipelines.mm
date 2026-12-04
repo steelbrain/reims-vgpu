@@ -72,16 +72,7 @@ bool fileIdentity(const char *path, RgfxFileIdentity &out)
 	return true;
 }
 
-// Whether the process runs on macOS 26 (Tahoe) or later: the shadows kept by file
-// (keptShadowOfFile) are made there alone, and every other release keeps one shadow per library,
-// as before.
-bool rgfxShadowsKeptByFile()
-{
-	static const bool kept = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26;
-	return kept;
-}
-
-// The most shadows a process keeps by file (keptShadowOfFile); past it the one first in the
+// The most shadows a process keeps by file (keptShadows); past it the one first in the
 // map's order goes.
 constexpr size_t kRgfxShadowsKept = 64;
 
@@ -237,9 +228,11 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 	[self rgfxKeepSource:source ofLibrary:lib file:nullptr];
 }
 
-// As rgfxKeepSource:ofLibrary:, the bytes read from the file `file` (null for none): on macOS 26
-// and later the shadow is the one the device made before over the same file in this process,
-// where it made one (keptShadows), else made and kept.
+// As rgfxKeepSource:ofLibrary:, the bytes read from the file `file` (null for none): the shadow is
+// the one the device made before over the same file in this process, where it made one
+// (keptShadows), else made and kept, on every release: a shadow is only read (its functions, its
+// extern functions, its reflection and what it serializes), and the file's identity is the one
+// the library itself is kept by.
 - (void)rgfxKeepSource:(dispatch_data_t)source
              ofLibrary:(id<MTLLibrary>)lib
                   file:(const RgfxFileIdentity *)file
@@ -247,7 +240,7 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 	if (![(id)lib isKindOfClass:[RgfxLibrary class]])
 		return;
 	__weak RgfxMetalDevice *weakSelf = self;
-	if (file == nullptr || !rgfxShadowsKeptByFile()) {
+	if (file == nullptr) {
 		[(RgfxLibrary *)lib rgfxSetSource:source
 		                      shadowMaker:^id<MTLLibrary>(dispatch_data_t bytes) {
 			                      return [weakSelf rgfxMetalLibraryWithData:bytes];
