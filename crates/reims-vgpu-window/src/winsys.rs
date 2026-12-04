@@ -5,16 +5,19 @@
 //! A host's session can have two window systems: a Wayland compositor and an X server, which
 //! under a Wayland compositor is its XWayland. A GPU's Vulkan driver need not present to both: a
 //! laptop's discrete GPU beside the integrated GPU its compositor runs on can present to X11 and
-//! not to Wayland (an RTX 4060 Laptop GPU under KWin, NVIDIA 620.70.06, a user's report: its
-//! Wayland surface was not presented to, while its XCB and Xlib surfaces were). A window opened
-//! through a window system its GPU does not present to gets no swapchain, and on Wayland, which
-//! maps a window only once a frame is presented to it, never appears, its entry in the task bar
-//! alone showing it. So before SDL's video starts, the GPU of the first window's sink is asked,
-//! with no window, whether it presents to the session's window systems
-//! ([`FrameSink::presents_to`](crate::FrameSink::presents_to): Vulkan's per-platform
-//! presentation-support questions), over a connection of the asker's own to each
-//! (`native/linux/winsys.rs`): the Wayland compositor first, and the X server only where it does
-//! not present to the compositor, as an X server under a Wayland compositor can be started by the
+//! not to Wayland (an RTX 4060 Laptop GPU under KWin, NVIDIA 620.70.06 and 620.73.04, a user's
+//! reports: its Wayland surface was not presented to, while its XCB and Xlib surfaces were). A
+//! window opened through a window system its GPU does not present to gets no swapchain, and on
+//! Wayland, which maps a window only once a frame is presented to it, never appears, its entry in
+//! the task bar alone showing it. So once, before SDL's video starts, the GPU of the first
+//! window's sink is asked whether it presents to a window of each of the session's window
+//! systems ([`FrameSink::presents_to`](crate::FrameSink::presents_to)): a window made for the
+//! question and never shown, over a connection of the asker's own to each, both destroyed after
+//! it (`native/linux/winsys.rs`), of which the sink makes a Vulkan surface and asks what its
+//! swapchain asks of a window's surface. Vulkan's per-platform question, which names no window,
+//! is not asked: that GPU answered it yes for Wayland, and its window stayed empty. The Wayland
+//! compositor is asked first, and the X server only where the GPU does not present to the
+//! compositor's window, as an X server under a Wayland compositor can be started by the
 //! connection (XWayland on demand). SDL then picks, or is named the window system to open through:
 //!
 //! | Wayland | X11 | the windows open through |
@@ -36,8 +39,8 @@
 use std::ffi::CStr;
 
 /// What the GPU a window presents from answered for each window system of the host's session:
-/// whether its queue family presents to its windows, `None` where the session has none to connect
-/// to (no Wayland compositor, no X server).
+/// whether its queue family presents to a window of it, `None` where the session has none to
+/// connect to (no Wayland compositor, no X server).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Answers {
     /// The Wayland compositor's answer.

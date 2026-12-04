@@ -12,9 +12,10 @@
 //!
 //! **The window system.** Before the first window opens, the window crate asks the sink whether
 //! rt's device presents to each window system of the host's session (on Linux the Wayland
-//! compositor and the X server, `reims_vgpu_window::winsys`), with no window: rt's swapchain's
-//! `presents_to`, Vulkan's per-platform question of the device's queue family. The windows open
-//! through one it presents to, so that a window gets a swapchain.
+//! compositor and the X server, `reims_vgpu_window::winsys`), of a window it makes for the
+//! question and never shows: rt's swapchain's `presents_to`, which makes a surface of the window
+//! and asks what the swapchain asks of a window's surface. The windows open through one it
+//! presents to, so that a window gets a swapchain.
 //!
 //! **A lost device.** Once rt's device is known lost, which nothing makes again
 //! (`reims_vgpu_vulkan::rt_platform::swapchain`'s module doc, "A lost device"), a presenter's draw
@@ -136,16 +137,16 @@ impl FrameSink for RtScanoutSink {
         }
     }
 
-    /// Whether rt's device presents to windows of `system`, asked with no window (the module
-    /// doc, "The window system"); `false` once the device is known lost, which presents nothing.
-    fn presents_to(&self, system: WindowSystem) -> Option<bool> {
+    /// Whether rt's device presents to `system`'s window, a window the window crate made for the
+    /// question (the module doc, "The window system"), and why not where it does not; not once
+    /// the device is known lost, which presents nothing.
+    fn presents_to(&self, system: WindowSystem) -> Option<Result<(), String>> {
         if self.draw.device.is_lost() {
-            return Some(false);
+            return Some(Err("the GPU's device is lost".to_owned()));
         }
-        // SAFETY: the window crate's connection, live and its own during the call.
-        Some(entry::run(|_| unsafe {
-            RtSwapchain::presents_to(&self.draw.device, system)
-        }))
+        // SAFETY: the window crate's connection and window, live and its own during the call.
+        let answer = entry::run(|_| unsafe { RtSwapchain::presents_to(&self.draw.device, system) });
+        Some(answer.map_err(|refused| refused.to_string()))
     }
 }
 

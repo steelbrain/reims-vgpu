@@ -91,10 +91,12 @@ pub trait FrameSink: Send + Sync {
     /// or this host has no swapchain): the window then stays empty.
     fn presenter(&self, target: &dyn VulkanTarget) -> Option<Box<dyn Presenter>>;
 
-    /// Whether the GPU the sink presents from presents to windows of `system`, a window system of
-    /// the host's session, asked before any window opens (on Linux, which window system a window
-    /// opens through: `crate::winsys`). `None` where the sink has no GPU to ask.
-    fn presents_to(&self, system: WindowSystem) -> Option<bool> {
+    /// Whether the GPU the sink presents from presents to `system`'s window, a window of a window
+    /// system of the host's session made for the question, asked before any display's window
+    /// opens (on Linux, which window system a window opens through: `crate::winsys`): what the
+    /// sink's swapchain asks of a window's surface, asked of a surface of that window. Why not
+    /// where it does not; `None` where the sink has no GPU to ask.
+    fn presents_to(&self, system: WindowSystem) -> Option<Result<(), String>> {
         let _ = system;
         None
     }

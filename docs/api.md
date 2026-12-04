@@ -284,7 +284,9 @@ Each display's window writes one line on stderr, in one write, once it is known 
   a frame: its swapchain was not made, or ended again and again, or the GPU's device was lost.
 
 And on Linux, where the GPU presents to none of the session's window systems (the Wayland
-compositor, and the X server where it does not present to the compositor), no window opens, and
+compositor, and the X server where it does not present to the compositor; each asked once, before
+the first window opens, of a window made for the question and never shown, as the swapchain asks
+of a window's surface), no window opens, and
 the process writes `reims-vgpu: no window: this GPU cannot show a window on this desktop: ...`
 once (`reims-vgpu-window`'s `winsys`). Where the GPU presents to the compositor, SDL picks the
 window system as it does on its own (Wayland, or XWayland where the compositor has no fifo-v1);

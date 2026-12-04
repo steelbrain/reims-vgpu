@@ -14,10 +14,12 @@
 //! complete, from present fences or Vulkan's rules ([`Presents`], [`Fences`]), and the one lock
 //! every call into the window system runs under ([`WSI`]), which the two platforms' windows share.
 //!
-//! **Which window systems the device presents to** is asked before a window opens, with no
-//! surface ([`RtSwapchain::presents_to`]): on Linux the window opens through a window system whose
-//! windows the device's queue family presents to (reims-vgpu-window's choice), since a window
-//! whose surface it does not present to gets no swapchain and stays empty.
+//! **Which window systems the device presents to** is asked before a display's window opens, of a
+//! window the asker makes for the question and never shows ([`RtSwapchain::presents_to`]): a
+//! surface of it is made and asked what a swapchain asks of a window's surface ([`presents`]),
+//! then destroyed. On Linux the windows open through a window system whose windows the device's
+//! queue family presents to (reims-vgpu-window's choice), since a window whose surface it does not
+//! present to gets no swapchain and stays empty.
 //!
 //! **The present mode is logged** at info at the first swapchain made, with the images asked
 //! for and the images made; a later make logs it again only where its counts differ from the
@@ -86,8 +88,6 @@
 //! are destroyed before their device, which rt destroys at the host's let-go of it. None waits
 //! first: nothing runs on a lost device any more.
 
-use std::ffi::{c_ulong, c_void};
-
 use ash::{khr, vk};
 use metal2vulkan_runtime as rt;
 
@@ -136,6 +136,87 @@ fn retire_clear(texture: &RtObj<RtTexture>) -> Flight {
         committed: super::fault::wall_now(),
         encoders: vec![clear],
     }
+}
+
+/// Whether queue family `family` of `physical` presents to `surface` as a swapchain over it asks
+/// ([`RtSwapchain::new`], and [`RtSwapchain::presents_to`] before any window opens): the surface
+/// supports presenting from the family (`vkGetPhysicalDeviceSurfaceSupportKHR`), and offers
+/// `B8G8R8A8_UNORM` in `SRGB_NONLINEAR`; why not where it does not.
+///
+/// # Safety
+///
+/// `surface` and `physical` are live, of the instance `api` is of.
+unsafe fn presents(
+    api: &khr::surface::Instance,
+    physical: vk::PhysicalDevice,
+    family: u32,
+    surface: vk::SurfaceKHR,
+) -> Result<(), Refused> {
+    // SAFETY: the caller's.
+    let presents = unsafe { api.get_physical_device_surface_support(physical, family, surface) }
+        .map_err(|e| refused("vkGetPhysicalDeviceSurfaceSupportKHR", e))?;
+    if !presents {
+        return Err(Refused(format!(
+            "queue family {family} does not present to the window's surface"
+        )));
+    }
+    // SAFETY: as above.
+    let formats = unsafe { api.get_physical_device_surface_formats(physical, surface) }
+        .map_err(|e| refused("vkGetPhysicalDeviceSurfaceFormatsKHR", e))?;
+    if !formats
+        .iter()
+        .any(|f| f.format == FORMAT && f.color_space == COLOR_SPACE)
+    {
+        return Err(Refused(
+            "the window's surface offers no B8G8R8A8_UNORM in SRGB_NONLINEAR".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// [`RtSwapchain::presents_to`]'s question, on the instance whose commands `entry` and `instance`
+/// load: a surface of `system`'s window (`vkCreateWaylandSurfaceKHR` or `vkCreateXlibSurfaceKHR`),
+/// [`presents`] of it for queue family `family` of `physical`, and the surface destroyed, whatever
+/// the answer. Why not where it does not present, or no surface is made.
+///
+/// # Safety
+///
+/// The instance is live, with the window system's surface extension enabled, `physical` is a
+/// physical device of it, and `system`'s connection and window are live and used by no other
+/// thread during the call.
+unsafe fn presents_to_window(
+    entry: &ash::Entry,
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    family: u32,
+    system: WindowSystem,
+) -> Result<(), Refused> {
+    let surface = match system {
+        WindowSystem::Wayland { display, surface } => {
+            let info = vk::WaylandSurfaceCreateInfoKHR::default()
+                .display(display)
+                .surface(surface);
+            let made = khr::wayland_surface::Instance::new(entry, instance);
+            // SAFETY: the caller's live connection and surface, on the caller's instance.
+            unsafe { made.create_wayland_surface(&info, None) }
+                .map_err(|e| refused("vkCreateWaylandSurfaceKHR", e))?
+        }
+        WindowSystem::Xlib { display, window } => {
+            let info = vk::XlibSurfaceCreateInfoKHR::default()
+                .dpy(display)
+                .window(window);
+            let made = khr::xlib_surface::Instance::new(entry, instance);
+            // SAFETY: the caller's live connection and window, on the caller's instance.
+            unsafe { made.create_xlib_surface(&info, None) }
+                .map_err(|e| refused("vkCreateXlibSurfaceKHR", e))?
+        }
+    };
+    let api = khr::surface::Instance::new(entry, instance);
+    // SAFETY: the surface just made, and the caller's physical device of its instance.
+    let answer = unsafe { presents(&api, physical, family, surface) };
+    // SAFETY: the surface is this call's, and nothing was made of it.
+    unsafe { api.destroy_surface(surface, None) };
+    answer
 }
 
 /// One image of the swapchain.
@@ -300,25 +381,7 @@ impl RtSwapchain {
             reason
         };
         // SAFETY: `surface` and `physical` are live, of one instance.
-        let presents =
-            unsafe { surface_api.get_physical_device_surface_support(physical, family, surface) }
-                .map_err(|e| destroy(refused("vkGetPhysicalDeviceSurfaceSupportKHR", e)))?;
-        if !presents {
-            return Err(destroy(Refused(format!(
-                "queue family {family} does not present to the window's surface"
-            ))));
-        }
-        // SAFETY: as above.
-        let formats = unsafe { surface_api.get_physical_device_surface_formats(physical, surface) }
-            .map_err(|e| destroy(refused("vkGetPhysicalDeviceSurfaceFormatsKHR", e)))?;
-        if !formats
-            .iter()
-            .any(|f| f.format == FORMAT && f.color_space == COLOR_SPACE)
-        {
-            return Err(destroy(Refused(
-                "the window's surface offers no B8G8R8A8_UNORM in SRGB_NONLINEAR".to_owned(),
-            )));
-        }
+        unsafe { presents(&surface_api, physical, family, surface) }.map_err(destroy)?;
         // SAFETY: as above.
         let modes =
             unsafe { surface_api.get_physical_device_surface_present_modes(physical, surface) }
@@ -376,73 +439,47 @@ impl RtSwapchain {
     }
 
     /// Whether `device`'s queue family, the one a swapchain presents on ([`RtSwapchain::new`]),
-    /// presents to windows of `system`, asked before any window is made and with no surface:
-    /// Vulkan's per-platform question, `vkGetPhysicalDeviceWaylandPresentationSupportKHR` or
-    /// `vkGetPhysicalDeviceXlibPresentationSupportKHR`. `false` where rt's instance did not enable
-    /// the window system's surface extension (the loader lists none), as no window of it can then
-    /// have a surface on the instance. Asked under [`WSI`], as every call into the window system.
+    /// presents to `system`'s window, a window made for the question before any display's window
+    /// opens: a surface of the window made on rt's instance, asked what a swapchain over a
+    /// window's surface asks ([`presents`]), and destroyed, whatever the answer; why not where it
+    /// does not. Vulkan's per-platform question (`vkGetPhysicalDeviceWaylandPresentationSupportKHR`
+    /// and its Xlib twin), which names no window, can answer otherwise: in a user's report a
+    /// laptop's NVIDIA GPU answered yes to it for the Wayland compositor, and no for a Wayland
+    /// window's surface. Refused where rt's instance did not enable the window system's surface
+    /// extension (the loader lists none), as no window of it can then have a surface on the
+    /// instance. Asked under [`WSI`], as every call into the window system.
     ///
     /// # Safety
     ///
-    /// `system`'s connection is live, and no other thread uses it during the call.
-    pub unsafe fn presents_to(device: &RtObj<RtDevice>, system: WindowSystem) -> bool {
-        let (extension, command) = match system {
-            WindowSystem::Wayland { .. } => (
-                khr::wayland_surface::NAME,
-                c"vkGetPhysicalDeviceWaylandPresentationSupportKHR",
-            ),
-            WindowSystem::Xlib { .. } => (
-                khr::xlib_surface::NAME,
-                c"vkGetPhysicalDeviceXlibPresentationSupportKHR",
-            ),
+    /// `system`'s connection and window are live, and no other thread uses them during the call.
+    pub unsafe fn presents_to(
+        device: &RtObj<RtDevice>,
+        system: WindowSystem,
+    ) -> Result<(), Refused> {
+        let extension = match system {
+            WindowSystem::Wayland { .. } => khr::wayland_surface::NAME,
+            WindowSystem::Xlib { .. } => khr::xlib_surface::NAME,
         };
         if !(device.instance().extensions().iter()).any(|e| e.as_c_str() == extension) {
-            return false;
+            return Err(Refused(format!(
+                "the runtime's instance has no {}",
+                extension.to_string_lossy()
+            )));
         }
         let (entry, instance) = device.instance().raw();
         let raw = device.rt().raw();
-        let (physical, family) = (raw.physical_device, raw.queue_family_index);
         let _wsi = WSI.lock();
-        // SAFETY: a live instance, which enabled the extension the command is of.
-        let found = unsafe { entry.get_instance_proc_addr(instance.handle(), command.as_ptr()) };
-        let Some(found) = found else {
-            return false;
-        };
-        let answer = match system {
-            WindowSystem::Wayland { display } => {
-                // SAFETY: the command of that name, of this type (vulkan_wayland.h), called with a
-                // physical device and a queue family of the instance's, and the caller's live
-                // `wl_display`.
-                unsafe {
-                    let ask = std::mem::transmute::<
-                        unsafe extern "system" fn(),
-                        unsafe extern "system" fn(
-                            vk::PhysicalDevice,
-                            u32,
-                            *mut c_void,
-                        ) -> vk::Bool32,
-                    >(found);
-                    ask(physical, family, display)
-                }
-            }
-            WindowSystem::Xlib { display, visual } => {
-                // SAFETY: as above (vulkan_xlib.h, whose `VisualID` is Xlib's, an unsigned long),
-                // with the caller's live `Display`.
-                unsafe {
-                    let ask = std::mem::transmute::<
-                        unsafe extern "system" fn(),
-                        unsafe extern "system" fn(
-                            vk::PhysicalDevice,
-                            u32,
-                            *mut c_void,
-                            c_ulong,
-                        ) -> vk::Bool32,
-                    >(found);
-                    ask(physical, family, display, visual)
-                }
-            }
-        };
-        answer == vk::TRUE
+        // SAFETY: the instance is live, and so are the physical device of it and the caller's
+        // window.
+        unsafe {
+            presents_to_window(
+                entry,
+                instance,
+                raw.physical_device,
+                raw.queue_family_index,
+                system,
+            )
+        }
     }
 
     /// Whether the swapchain presents with MAILBOX (else FIFO).
@@ -1884,5 +1921,164 @@ mod tests {
             device.rt().report_loss(loss.clone());
             loss
         });
+    }
+
+    /// The surfaces the fake driver of [`refusing_driver`] made, and those it destroyed.
+    static FAKE_SURFACES: [std::sync::atomic::AtomicU32; 2] =
+        [const { std::sync::atomic::AtomicU32::new(0) }; 2];
+
+    /// The fake driver's Wayland surface, which its queue family 0 does not present to.
+    const FAKE_WAYLAND: u64 = 0x5701;
+
+    /// The fake driver's Xlib surface, which its queue family 0 presents to.
+    const FAKE_XLIB: u64 = 0x5801;
+
+    /// A driver answering as the user's report's did (an RTX 4060 Laptop GPU beside the Intel GPU
+    /// KWin composites on, NVIDIA 620.73.04): yes to Vulkan's per-platform questions, of Wayland
+    /// and of Xlib, which name no window; no for a Wayland window's surface and yes for an X11
+    /// window's (`vkGetPhysicalDeviceSurfaceSupportKHR`, as vulkaninfo's per-surface lists showed),
+    /// each surface offering `B8G8R8A8_UNORM` in `SRGB_NONLINEAR`. Its `vkGetInstanceProcAddr`,
+    /// answering those commands and no others; it counts the surfaces made and destroyed
+    /// ([`FAKE_SURFACES`]).
+    unsafe extern "system" fn refusing_driver(
+        _instance: vk::Instance,
+        name: *const std::ffi::c_char,
+    ) -> vk::PFN_vkVoidFunction {
+        use std::ffi::{c_ulong, c_void};
+        use std::sync::atomic::Ordering;
+
+        use ash::vk::Handle as _;
+        unsafe extern "system" fn per_platform_wayland(
+            _: vk::PhysicalDevice,
+            _: u32,
+            _: *mut c_void,
+        ) -> vk::Bool32 {
+            vk::TRUE
+        }
+        unsafe extern "system" fn per_platform_xlib(
+            _: vk::PhysicalDevice,
+            _: u32,
+            _: *mut c_void,
+            _: c_ulong,
+        ) -> vk::Bool32 {
+            vk::TRUE
+        }
+        /// A surface made: `made` written to `surface`.
+        unsafe fn create(made: u64, surface: *mut vk::SurfaceKHR) -> vk::Result {
+            FAKE_SURFACES[0].fetch_add(1, Ordering::Relaxed);
+            // SAFETY: the command's out pointer.
+            unsafe { surface.write(vk::SurfaceKHR::from_raw(made)) };
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn create_wayland(
+            _: vk::Instance,
+            _: *const vk::WaylandSurfaceCreateInfoKHR<'_>,
+            _: *const vk::AllocationCallbacks<'_>,
+            surface: *mut vk::SurfaceKHR,
+        ) -> vk::Result {
+            // SAFETY: the command's out pointer.
+            unsafe { create(FAKE_WAYLAND, surface) }
+        }
+        unsafe extern "system" fn create_xlib(
+            _: vk::Instance,
+            _: *const vk::XlibSurfaceCreateInfoKHR<'_>,
+            _: *const vk::AllocationCallbacks<'_>,
+            surface: *mut vk::SurfaceKHR,
+        ) -> vk::Result {
+            // SAFETY: the command's out pointer.
+            unsafe { create(FAKE_XLIB, surface) }
+        }
+        unsafe extern "system" fn support(
+            _: vk::PhysicalDevice,
+            _: u32,
+            surface: vk::SurfaceKHR,
+            supported: *mut vk::Bool32,
+        ) -> vk::Result {
+            // SAFETY: the command's out pointer.
+            unsafe { supported.write(vk::Bool32::from(surface.as_raw() == FAKE_XLIB)) };
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn formats(
+            _: vk::PhysicalDevice,
+            _: vk::SurfaceKHR,
+            count: *mut u32,
+            formats: *mut vk::SurfaceFormatKHR,
+        ) -> vk::Result {
+            let format = vk::SurfaceFormatKHR {
+                format: FORMAT,
+                color_space: COLOR_SPACE,
+            };
+            // SAFETY: the command's out pointers, `formats` of `*count` entries where given.
+            unsafe {
+                if !formats.is_null() && *count >= 1 {
+                    formats.write(format);
+                }
+                count.write(1);
+            }
+            vk::Result::SUCCESS
+        }
+        unsafe extern "system" fn destroy(
+            _: vk::Instance,
+            _: vk::SurfaceKHR,
+            _: *const vk::AllocationCallbacks<'_>,
+        ) {
+            FAKE_SURFACES[1].fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: the command's name, a C string.
+        let name = unsafe { std::ffi::CStr::from_ptr(name) };
+        let found: *const () = match name.to_bytes() {
+            b"vkGetPhysicalDeviceWaylandPresentationSupportKHR" => per_platform_wayland as _,
+            b"vkGetPhysicalDeviceXlibPresentationSupportKHR" => per_platform_xlib as _,
+            b"vkCreateWaylandSurfaceKHR" => create_wayland as _,
+            b"vkCreateXlibSurfaceKHR" => create_xlib as _,
+            b"vkGetPhysicalDeviceSurfaceSupportKHR" => support as _,
+            b"vkGetPhysicalDeviceSurfaceFormatsKHR" => formats as _,
+            b"vkDestroySurfaceKHR" => destroy as _,
+            _ => return None,
+        };
+        // SAFETY: a function of the named command's type, which its caller calls as that type.
+        Some(unsafe { std::mem::transmute::<*const (), unsafe extern "system" fn()>(found) })
+    }
+
+    /// A device whose queue family a window's surface refuses, while Vulkan's per-platform
+    /// question of its window system, which names no window, answers yes: a user's report, a
+    /// laptop's NVIDIA GPU under KWin, whose window opened through Wayland on that yes and stayed
+    /// empty, its swapchain refused ([`refusing_driver`]). Asked of a window before any display's
+    /// window opens, it presents to no Wayland window, saying why as the swapchain does, and to
+    /// X11 windows, so the windows open through X11; each surface the question made is destroyed,
+    /// the refused one too. Fake commands: no GPU
+    #[test]
+    fn a_device_whose_queue_family_a_wayland_surface_refuses_presents_to_x11_windows_alone() {
+        use ash::vk::Handle as _;
+        let commands = ash::StaticFn {
+            get_instance_proc_addr: refusing_driver,
+        };
+        // SAFETY: the fake driver's commands, which live for the process.
+        let entry = unsafe { ash::Entry::from_static_fn(commands.clone()) };
+        // SAFETY: as above.
+        let instance = unsafe { ash::Instance::load(&commands, vk::Instance::from_raw(0x1)) };
+        let physical = vk::PhysicalDevice::from_raw(0x2);
+        let (display, window) = (std::ptr::NonNull::dangling().as_ptr(), 0x40_0001);
+        let wayland = WindowSystem::Wayland {
+            display,
+            surface: std::ptr::NonNull::dangling().as_ptr(),
+        };
+        let x11 = WindowSystem::Xlib { display, window };
+        let asked = |system| {
+            // SAFETY: the fake driver's instance and physical device; it reads none of the
+            // windows' pointers.
+            unsafe { presents_to_window(&entry, &instance, physical, 0, system) }
+        };
+        assert_eq!(
+            asked(wayland),
+            Err(Refused(
+                "queue family 0 does not present to the window's surface".to_owned()
+            ))
+        );
+        assert_eq!(asked(x11), Ok(()));
+        let counted = FAKE_SURFACES
+            .each_ref()
+            .map(|n| n.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(counted, [2, 2], "surfaces made, destroyed");
     }
 }

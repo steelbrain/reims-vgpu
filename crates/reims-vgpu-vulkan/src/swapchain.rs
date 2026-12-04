@@ -279,22 +279,26 @@ impl Presents {
     }
 }
 
-/// A connection to a window system of the host's session, which a question about presenting to its
-/// windows names before any window is made (the rt platform's swapchain's `presents_to`): on Linux
-/// the Wayland compositor's or the X server's, which a window may open through.
+/// A window of a window system of the host's session, made for a question about presenting to its
+/// windows before any display's window opens (the rt platform's swapchain's `presents_to`): on
+/// Linux a window of the Wayland compositor's or the X server's, which a display's windows may
+/// open through, never shown. The question makes a surface of it, as a display's window's
+/// swapchain makes one of the window it presents to.
 #[derive(Clone, Copy, Debug)]
 pub enum WindowSystem {
-    /// A Wayland compositor: its `wl_display`.
+    /// A Wayland compositor: its `wl_display`, and a `wl_surface` of it.
     Wayland {
         /// The compositor's `wl_display`.
         display: *mut std::ffi::c_void,
+        /// A `wl_surface` of the connection's, given no role, so never shown.
+        surface: *mut std::ffi::c_void,
     },
-    /// An X server, through Xlib: its `Display`, and the visual a window takes there.
+    /// An X server, through Xlib: its `Display`, and a window of it.
     Xlib {
         /// The server's Xlib `Display`.
         display: *mut std::ffi::c_void,
-        /// The visual's ID, Xlib's `VisualID`.
-        visual: std::ffi::c_ulong,
+        /// An unmapped window of the connection's, Xlib's `Window`.
+        window: std::ffi::c_ulong,
     },
 }
 
