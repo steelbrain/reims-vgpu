@@ -25,6 +25,8 @@ use super::super::surface::SurfaceFormat;
 use super::super::teardown::Stream;
 use super::{Call, PlaneDraw, PlaneTargets, covers};
 
+mod crash_dump;
+
 /// The streams of the directories `RVG_VA_STREAMS` lists (as `PATH` lists them): each H.264
 /// (`.264`) and HEVC (`.265`) file, in name order.
 fn streams() -> Vec<PathBuf> {
@@ -108,10 +110,12 @@ fn times(draws: &[Duration]) -> String {
 /// refusal fails, as does a named stream that decodes whole ([`Marks::judge`]), and a run with
 /// no picture drawn. The range extensions' streams are left out, named and counted: the
 /// decoders land Main and Main 10 pictures alone. A leading picture the HEVC decoder skips is no
-/// refusal. Run holding the GPU, on vaon12 on the default adapter.
+/// refusal. Run holding the GPU, on vaon12 on the default adapter. Where `RVG_CRASH_DUMP_DIR`
+/// names a directory, a crash of its process leaves a minidump there ([`crash_dump`]).
 #[test]
 #[ignore = "needs vaon12 and test streams: run on the Windows host"]
 fn each_picture_drawn_into_its_targets_is_what_get_image_reads_back() {
+    crash_dump::arm("each_picture_drawn_into_its_targets_is_what_get_image_reads_back");
     // The tests' clock: std's, which the library does not read.
     let clock = StdRuntime;
     read_back_by(Some(ReadbackWay::GetImage));
