@@ -5546,23 +5546,24 @@ release has run its completion handler, and, for a shared block, every one it
 began for each other holder before its `BLOCK_UNSHARE`, before its close, or
 before the release itself where neither came first: the kext unwired that
 holder's pages at its unshare, or at a close it took for refused, and gives
-the surface's memory back at the answer. A command buffer posted on a ring
-and not yet begun is not waited for, except by a pages block's release (a
-block whose `SURFACE_PAGES` made a view of the process's own pages, which the
-kext unwires at the answer). That answer also waits for every command buffer
-the context's queues' rings published before the release, taken or not, to be
-committed, stood in for or failed, or for its queue to end (its destroy, or its
-context's close), and then for those buffers to finish as above. Such a buffer
-may still reach the pages through an object its process destroyed before the
-release, through the object's GPU address: the host keeps the object for the
-buffer (`tables.rs`, "After the buffers posted before it"), and the refusal
-does not see it. The wait holds no thread, ring 0 goes on, and it ends at the
-last such buffer's commit, at its queue's end, or at the device's reset, which
-drops it. So a pages block's answer can come later than it would for a block
-of the region alone, by as long as the buffers its process had published and
-not yet begun take to be committed and to finish. No guest thread waits on the
-answer: the process's free returns at once, and the release worker posts and
-retires releases as their answers come. A pages block's answer also waits for
+the surface's memory back at the answer. The answer also waits for every
+command buffer the context's queues' rings published before the release, taken
+or not, to be committed, stood in for or failed, or for its queue to end (its
+destroy, or its context's close), and then for those buffers to finish as
+above. Such a buffer may still reach the block's pages, which the kext unwires
+at the answer, through an object its process destroyed before the release: a
+buffer over a pages block (a block whose `SURFACE_PAGES` made a view of the
+process's own pages) through its GPU address, or a texture over a surface whose
+device cache's shape lies in place over its pages (on a GPU whose memory is the
+host's) through its resource index in an argument buffer. The host keeps the
+object for the buffer (`tables.rs`, "After the buffers posted before it"), and
+the refusal does not see it. The wait holds no thread, ring 0 goes on, and it
+ends at the last such buffer's commit, at its queue's end, or at the device's
+reset, which drops it. So a block's answer can come later than it would if it
+waited only for the buffers begun, by as long as the buffers its process had
+published and not yet begun take to be committed and to finish. No guest
+thread waits on the answer: the process's free returns at once, and the
+release worker posts and retires releases as their answers come. A pages block's answer also waits for
 the host to let go of the block's view and the view's import: the host keeps
 neither for a later block over the same pages, and the platform that knows the
 import as a block (metal2vulkan-runtime's) forgets it then. So after the answer

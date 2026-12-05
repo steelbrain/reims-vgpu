@@ -28,9 +28,9 @@
 //! after the answer, still reaches a texture over the shape that the process destroyed meanwhile:
 //! through an argument buffer, at the texture's resource index, with no entry named, since the
 //! table keeps the texture's entry until such buffers are committed (`tables`, "After the buffers
-//! posted before it"). The release waits only for the command buffers begun before it, so that
-//! buffer's writes may land in the pages after the guest has taken them back. One policy bounds
-//! what the cache keeps, three ways:
+//! posted before it"). So the release's answer waits for such buffers too
+//! (`GraphicsDecoder::drain_context_after_published`), and their writes land in the pages before
+//! the kext gives them back. One policy bounds what the cache keeps, three ways:
 //! - **Count and bytes.** At most [`CACHED_VIEWS`] views, mapping at most [`CACHED_BYTES`]: as a
 //!   view is cached past either, the oldest go, whether a block holds them or not.
 //! - **Room.** A view costs a kernel mapping a run where the platform counts them, so the cached
@@ -2383,12 +2383,6 @@ impl<P: Platform> SurfaceViews<P> {
             _private: private,
             _by_runs: by_runs,
         })
-    }
-
-    /// Whether the block at `offset` is a pages block (`RGFX_SURFACE_PAGES_PRIVATE`) whose
-    /// `SURFACE_PAGES` was carried out.
-    pub(crate) fn holds_pages_block(&self, offset: u64) -> bool {
-        self.private.contains_key(&offset)
     }
 
     /// Context `context` closed: the views of its pages blocks, which the kext frees with no

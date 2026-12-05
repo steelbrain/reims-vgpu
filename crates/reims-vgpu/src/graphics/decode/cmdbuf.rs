@@ -12770,7 +12770,7 @@ mod tests {
         assert!(!holds(&p, buffer), "kept past its queue's end");
     }
 
-    /// A flag a pages block's release's answer sets, and the answer.
+    /// A flag a block's release's answer sets, and the answer.
     fn answer_flag() -> (Arc<AtomicBool>, super::super::DrainAnswer) {
         let answered = Arc::new(AtomicBool::new(false));
         let set = Arc::clone(&answered);
@@ -12780,12 +12780,12 @@ mod tests {
         )
     }
 
-    /// A pages block's release while a command buffer its context's queue published before it is
+    /// A block's release while a command buffer its context's queue published before it is
     /// not yet begun waits for that buffer: not answered at the release, nor at the buffer's
     /// commit, but once the buffer has completed, as a release waits for a buffer begun before it.
     /// A release with every buffer published committed waits only for the buffers in flight.
     #[test]
-    fn a_pages_block_s_release_waits_for_a_buffer_published_before_it() {
+    fn a_block_s_release_waits_for_a_buffer_published_before_it() {
         let (p, dec) = setup();
         let device = p.device();
         let published = buffers_published(&dec);
@@ -12812,11 +12812,11 @@ mod tests {
         assert!(answered.load(Ordering::SeqCst));
     }
 
-    /// A pages block's release that waits for a buffer published before it waits no more where
+    /// A block's release that waits for a buffer published before it waits no more where
     /// the buffer's queue ends (its destroy, or its context's close) or the device is reset, as
     /// none of the buffer runs after that: answered with the buffer never begun.
     #[test]
-    fn a_pages_block_s_release_waits_no_more_for_a_queue_that_ended_or_a_reset() {
+    fn a_block_s_release_waits_no_more_for_a_queue_that_ended_or_a_reset() {
         for reset in [false, true] {
             let (p, dec) = setup();
             let device = p.device();

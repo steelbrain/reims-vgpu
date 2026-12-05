@@ -437,7 +437,7 @@ impl Drop for Drain {
     }
 }
 
-/// A pages block's release waiting for the command buffers its context's queues published
+/// A block's release waiting for the command buffers its context's queues published
 /// before it ([`GraphicsDecoder::drain_context_after_published`]): each such queue's highest
 /// published seqno then, until its commit mark reaches it or the queue ends, and what begins the
 /// release's drain once none is left.
@@ -1079,7 +1079,7 @@ pub(crate) struct Shared<P: Platform> {
     /// each one's drain ends once every command buffer such a holder began before its unshare has
     /// finished, and gives the release's answer ([`GraphicsDecoder::block_unshared`]).
     unshared: Mutex<HashMap<u64, Arc<Drain>>>,
-    /// The pages blocks' releases waiting for the command buffers their contexts' queues
+    /// The blocks' releases waiting for the command buffers their contexts' queues
     /// published before them to be committed, stood in for or failed, before their drains begin
     /// ([`GraphicsDecoder::drain_context_after_published`]).
     held_releases: Mutex<Vec<HeldRelease>>,
@@ -1320,7 +1320,7 @@ impl<P: Platform> Shared<P> {
         drain
     }
 
-    /// Begins the drain of each pages block's release whose wait for its context's published
+    /// Begins the drain of each block's release whose wait for its context's published
     /// command buffers is over ([`GraphicsDecoder::drain_context_after_published`]): each buffer
     /// committed, stood in for or failed, or its queue ended. Called where a queue's commit mark
     /// rises while a wait counts on it, where a queue ends, and as a wait is listed; the drains
@@ -1344,7 +1344,7 @@ impl<P: Platform> Shared<P> {
         }
     }
 
-    /// The device's reset: the pages blocks' releases still waiting go, as the closed contexts'
+    /// The device's reset: the blocks' releases still waiting go, as the closed contexts'
     /// and the unshared blocks' drains do, their answers owed to no one; each is given, to a
     /// poster the reset made stale, once the release's other holders let go of it.
     fn reset_held_releases(&self) {
@@ -2017,7 +2017,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         marks.commit.begin(seqno);
         marks.commit.raise(seqno);
         // An entry its process removed before the buffer was committed may wait for nothing more
-        // ([`tables`], "After the buffers posted before it"), nor a pages block's release posted
+        // ([`tables`], "After the buffers posted before it"), nor a block's release posted
         // after it ([`Self::drain_context_after_published`]).
         if marks.has_parked() {
             if let Some(state) = self.context.and_then(|c| self.context_state(c)) {
@@ -3756,7 +3756,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.queue_ended(queue_obj_id);
         let release = self.shared.surface_order.lock().ended(queue_obj_id);
         // What its context's table waits for of it is the views open now ([`tables`], "After the
-        // buffers posted before it"), and a pages block's release waits for none of its buffers
+        // buffers posted before it"), and a block's release waits for none of its buffers
         // ([`Self::drain_context_after_published`]).
         if let Some(state) = self.context_state(context_of(queue_obj_id)) {
             state.settle();
@@ -4633,7 +4633,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let dropped = contexts.iter().map(|&c| self.drop_context(device, c)).sum();
         *shared.surfaces.lock() = SurfaceNames::default();
         // Their drains go with them, those of the contexts closed and of the unshared blocks too,
-        // and the pages blocks' releases waiting for buffers posted before them: the answers
+        // and the blocks' releases waiting for buffers posted before them: the answers
         // waiting on those are owed to no one.
         shared.closing.lock().clear();
         shared.unshared.lock().clear();
@@ -6178,14 +6178,16 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.shared.drain_context(context, closed, answer)
     }
 
-    /// A pages block's release's drain of `context`'s command buffers (`BLOCK_RELEASE`): as
+    /// A block's release's drain of `context`'s command buffers (`BLOCK_RELEASE`): as
     /// [`Self::drain_context`]'s, begun only once every command buffer the context's queues'
     /// rings published before now, taken or not, has been committed, stood in for or failed, or
     /// its queue ended (its destroy, or its context's close), as an entry removed from the
     /// context's table waits for them ([`tables`], "After the buffers posted before it"). A
     /// buffer posted before the release and not yet begun may still write the block's pages
     /// through an object its process destroyed before the release, which the table keeps for it
-    /// and the release's refusal does not see; the kext unwires the pages at the answer. The wait
+    /// and the release's refusal does not see: a buffer over a pages block, by its GPU address, or
+    /// a texture over a surface's shape in place over its pages, by its resource index
+    /// (`surface_pages`, "The cache"); the kext unwires the pages at the answer. The wait
     /// blocks no thread: the drain is begun by whichever thread ends the wait, the commit of the
     /// last such buffer or its queue's end ([`Shared::settle_held_releases`]), or here where none
     /// is left; the device's reset drops the wait ([`Shared::reset_held_releases`]). The returned
@@ -6220,13 +6222,6 @@ impl<P: Platform> GraphicsDecoder<P> {
         // again now that it is.
         self.shared.settle_held_releases();
         gate
-    }
-
-    /// Whether the block at `offset` is a pages block (`RGFX_SURFACE_PAGES_PRIVATE`), once its
-    /// `SURFACE_PAGES` was carried out.
-    pub(crate) fn is_pages_block(&self, offset: u64) -> bool {
-        self.settle_surface(offset);
-        self.shared.surface_views.lock().holds_pages_block(offset)
     }
 
     /// `BLOCK_UNSHARE` by `context` of the shared block at `block`, which other contexts still

@@ -13453,14 +13453,18 @@ fn a_buffer_of_a_context_making_a_pages_buffer_is_not_answered_at_its_doorbell()
     assert_eq!((done.cb_obj_id, done.status), (100, RGFX_CB_OK));
 }
 
-/// The submission ring of [`pages_buffer_on_a_queue`]'s queue.
+/// The submission ring of [`block_buffer_on_a_queue`]'s queue.
 const PAGES_QUEUE_SUBMIT: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
 
 /// [`surface_device`] with context 1's queue 1, its completion ring armed and its service thread
-/// asleep, its plain buffer `obj(1, 12)`, and its pages block at [`SURFACE_BLOCK`] over guest
-/// pages 5, 6 and 1 with buffer `obj(1, 11)` over the block's first three pages: the device, its
-/// platform, the guest's RAM, the page size, ring 0's guest and the queue's ring.
-fn pages_buffer_on_a_queue() -> (
+/// asleep, its plain buffer `obj(1, 12)`, and its block at [`SURFACE_BLOCK`] over guest pages 5, 6
+/// and 1 with buffer `obj(1, 11)` over the block's first three pages: a pages block
+/// (`RGFX_SURFACE_PAGES_PRIVATE`) and a `BUFFER_OVER_PAGES` where `pages`, else an IOSurface's
+/// block and a `BUFFER_OVER_SURFACE_PAGES`. The device, its platform, the guest's RAM, the page
+/// size, ring 0's guest and the queue's ring.
+fn block_buffer_on_a_queue(
+    pages: bool,
+) -> (
     GraphicsDevice<FakePlatform>,
     Arc<FakePlatform>,
     reims_vgpu_vulkan::core::testkit::GuestRam,
@@ -13481,26 +13485,32 @@ fn pages_buffer_on_a_queue() -> (
     wait_idle(&device, PAGES_QUEUE_SUBMIT);
     ring.arm();
     guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
-    let mut pages = surface_pages(&device, page, &[(5, 2), (1, 1)]);
-    pages.extend_from_slice(
-        RgfxSurfacePagesCache {
-            flags: RGFX_SURFACE_PAGES_PRIVATE,
-            reserved_04: 0,
-        }
-        .as_bytes(),
-    );
-    guest.send(&device, pages);
+    let mut message = surface_pages(&device, page, &[(5, 2), (1, 1)]);
+    if pages {
+        message.extend_from_slice(
+            RgfxSurfacePagesCache {
+                flags: RGFX_SURFACE_PAGES_PRIVATE,
+                reserved_04: 0,
+            }
+            .as_bytes(),
+        );
+    }
+    guest.send(&device, message);
     let pages_seqno = guest.seqno;
     let answer = complete_of(&guest.event().expect("the SURFACE_PAGES' answer"));
     assert_eq!(answer, (pages_seqno, RGFX_STATUS_OK));
-    guest.send(&device, buffer_over_pages(obj(1, 11), 3 * page));
+    let over = match pages {
+        true => buffer_over_pages(obj(1, 11), 3 * page),
+        false => buffer_over_surface_pages(obj(1, 11), 3 * page),
+    };
+    guest.send(&device, over);
     guest.send(&device, buffer_create(obj(1, 12)));
     carried_out_of(&device, &mut guest, 1);
     (device, platform, ram, page, guest, ring)
 }
 
 /// Command buffer 100 on context 1's queue 1, at seqno 1 of its ring: a blit pass that fills the
-/// plain buffer of [`pages_buffer_on_a_queue`].
+/// plain buffer of [`block_buffer_on_a_queue`].
 fn filling_buffer() -> Vec<u8> {
     use reims_vgpu_graphics::ops::blit::{RGFX_OP_BLIT_FILL_BUFFER, RgfxBlitOpFillBuffer};
     use reims_vgpu_graphics::ops::{RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_END};
@@ -13520,18 +13530,28 @@ fn filling_buffer() -> Vec<u8> {
     at_seqno(command_buffer_of(obj(1, 1), 100, &ops), 1)
 }
 
-/// A pages block's `BLOCK_RELEASE` is answered only after the command buffers its context's
-/// queues published before it. A buffer is published on the queue's ring, its doorbell not yet
-/// rung, as ring 0 carries out the destroy of the buffer over the block and then the block's
-/// release: the table keeps the destroyed buffer for the buffer published before it (its work may
-/// reach the block through the destroyed buffer's GPU address, which the fill here stands for),
-/// and the release's refusal does not see it, so the release is answered OK; the kext unwires the
-/// block's pages at that answer. So the answer comes after the buffer's work: its fill encoded
-/// and committed, then its completion, then the answer
+/// A block's `BLOCK_RELEASE` is answered only after the command buffers its context's queues
+/// published before it, a pages block's and an IOSurface's alike. A buffer is published on the
+/// queue's ring, its doorbell not yet rung, as ring 0 carries out the destroy of the buffer over
+/// the block and then the block's release: the table keeps the destroyed buffer for the buffer
+/// published before it (its work may reach the block's pages through the destroyed object, a
+/// pages block's buffer by its GPU address, a texture over a surface's shape in place over its
+/// pages by its resource index, which the fill here stands for), and the release's refusal does
+/// not see it, so the release is answered OK; the kext unwires the block's pages at that answer.
+/// So the answer comes after the buffer's work: its fill encoded and committed, then its
+/// completion, then the answer
 #[test]
-fn a_pages_block_s_release_is_answered_after_a_buffer_published_before_it() {
+fn a_block_s_release_is_answered_after_a_buffer_published_before_it() {
+    for pages in [true, false] {
+        a_release_is_answered_after_a_buffer_published_before_it(pages);
+    }
+}
+
+/// [`a_block_s_release_is_answered_after_a_buffer_published_before_it`] for a pages block where
+/// `pages`, else for an IOSurface's block.
+fn a_release_is_answered_after_a_buffer_published_before_it(pages: bool) {
     const FILL: &str = "fillBuffer:range:value:";
-    let (device, platform, _ram, _page, mut guest, mut ring) = pages_buffer_on_a_queue();
+    let (device, platform, _ram, _page, mut guest, mut ring) = block_buffer_on_a_queue(pages);
     let committed_before = platform.world().committed().len();
     ring.publish(filling_buffer());
     guest.send(&device, object_destroy(obj(1, 11)));
@@ -13562,11 +13582,11 @@ fn a_pages_block_s_release_is_answered_after_a_buffer_published_before_it() {
         answers.push(complete_of(&event));
         order.push("answer");
     }
-    assert_eq!(answers, [(release_seqno, RGFX_STATUS_OK)]);
+    assert_eq!(answers, [(release_seqno, RGFX_STATUS_OK)], "pages: {pages}");
     assert_eq!(
         order,
         ["fill", "complete", "answer"],
-        "the release's answer and the work of the buffer published before it"
+        "the release's answer and the work of the buffer published before it, pages: {pages}"
     );
     assert!(guest.event_now().is_none(), "nothing else answered");
 }
@@ -13580,14 +13600,14 @@ fn note_answer(guest: &mut Guest, answers: &mut Vec<(u64, u32)>, order: &mut Vec
     }
 }
 
-/// A pages block's `BLOCK_RELEASE` that waits for a command buffer its context's queue published
-/// before it, never begun, is answered once the queue is gone, by its destroy or by its context's
-/// close, as a process's death ends its queues: none of the buffer runs after that. The buffer is
-/// never committed
+/// A block's `BLOCK_RELEASE` that waits for a command buffer its context's queue published before
+/// it, never begun, is answered once the queue is gone, by its destroy or by its context's close,
+/// as a process's death ends its queues: none of the buffer runs after that. The buffer is never
+/// committed. So for a pages block and for an IOSurface's
 #[test]
-fn a_pages_block_s_release_is_answered_once_the_queue_of_a_buffer_it_waits_for_is_gone() {
-    for close in [false, true] {
-        let (device, platform, _ram, _page, mut guest, mut ring) = pages_buffer_on_a_queue();
+fn a_block_s_release_is_answered_once_the_queue_of_a_buffer_it_waits_for_is_gone() {
+    for (close, pages) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (device, platform, _ram, _page, mut guest, mut ring) = block_buffer_on_a_queue(pages);
         let committed_before = platform.world().committed().len();
         ring.publish(filling_buffer());
         guest.send(&device, object_destroy(obj(1, 11)));
@@ -13612,7 +13632,7 @@ fn a_pages_block_s_release_is_answered_once_the_queue_of_a_buffer_it_waits_for_i
         if close {
             expected.push((gone_seqno, RGFX_STATUS_OK));
         }
-        assert_eq!(answers, expected, "close: {close}");
+        assert_eq!(answers, expected, "close: {close}, pages: {pages}");
         assert_eq!(
             platform.world().committed().len(),
             committed_before,
