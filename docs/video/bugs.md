@@ -251,6 +251,33 @@ Bugs in drivers, libraries and tools that our code or our checks work around.
 
 - **U38. VideoToolbox's hardware HEVC encoder on the M3 Max waits minutes to complete the frames of a session that may reorder, then fails.** A 1080p HEVC Main session with `AllowFrameReordering` true, given eight frames, waited about four minutes in `VTCompressionSessionCompleteFrames` and then failed it with −17691; an H.264 High session so made completed its eight frames at once, in decode order (**measured**, macOS 27.0.1, 2026-12-03, potluck job m3-max-85234). The arm never lets a session reorder (`reims-vgpu-video/src/videotoolbox/encoder.rs`, module doc), so no guest meets it; the measurement test leaves HEVC's reordering out.
 
+- **U39. Mesa 26.2's D3D12 VA-API driver drops a VP9 inter frame that shrinks, and answers success.**
+  `vaapi::va::vp9::tests::a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames`
+  fails at "resizing: frame 8", the stream's first shrink (352x288 to 176x144), on an Intel UHD
+  630 with Mesa 26.2.7 and libva 2.24.1 on Windows (**measured**, 2026-12-05, potluck jobs
+  m3-max-88999 and m3-max-89001). Frame 8 is never decoded: the MD5 the test reads is that of
+  frame 6's top-left 176x144, which its surface held before (**measured** against ffmpeg's
+  frames of the same stream, which match `vp9resize.md5`). **Read** in Mesa 26.2.6's source: the
+  driver remakes its decoder heap whenever a frame's size differs from the heap's
+  (`d3d12_video_dec.cpp`, `DecodeWidth != width`), so the references stay on the old heap and
+  D3D12 rejects the decode; the failed close of the decode command list is only logged and
+  asserted (`d3d12_video_decoder_flush`), so `vaEndPicture` answers success. Mesa fixed the heap
+  in 4c18636110f, which 26.3.0 carries. The same source, 26.2.6 and 26.3.1, describes each VP9
+  reference by its surface's allocated size, not its frame's coded size
+  (`d3d12_video_dec_vp9.cpp`), so a later frame predicting from a smaller frame in a larger
+  surface may still decode wrong on 26.3 (**not measured**).
+  - Ours follows VA-API: the context is made at the largest picture and only grows (`next_size`
+    in `crates/reims-vgpu-video/src/vaapi/va/vp9.rs`, kept since radeonsi decoded wrongly with a
+    context per size, [vaapi.md](vaapi.md)), each picture gives its own `frame_width` and
+    `frame_height`, and the reference slots keep their surfaces. radeonsi and iHD decode the
+    stream to libvpx's MD5s.
+  - What a guest sees: stale pictures from a VP9 stream's shrinking inter frame on, with no
+    decode error, most likely until the next key frame. Streams that keep one size decode right.
+  - No workaround: a software path chosen by driver version would key on the driver's identity,
+    and one chosen for every shrinking VP9 stream would take hardware decode where it is right.
+    The trigger is a Windows host whose Mesa is 26.3 or later: the test is run there again, which
+    also measures the reference-size reading above.
+
 ## Untested, or tested by unit tests only
 
 - **T1. HEVC.** kvazaar 2.3.2's streams cover what x265 does not write, each checked with `hevc-info` for what it holds ([vaapi.md](vaapi.md), "Testing HEVC"): tiles uniform (3x3) and explicit (4x3), tiles in slices of their own at 1080p, at 1366x766 and at 4K (4x4), WPP rows in dependent slice segments, with an open GOP's CRA and RASL pictures, cut and spliced there too, slice headers that code their own short-term sets, 8 current references, low-delay B, and field pictures (`field_seq_flag`), which ours decodes as pictures of half the frame's height. Every frame equalled kvazaar's reconstruction and ffmpeg's decode, whose MD5 of every picture kvazaar's own SEI confirmed (**measured**, 2026-10-24): on an RX 7900 XTX and a Radeon 780M, 108 of 108 `hevc-check.sh` checks each, and on an RTX 5080 Laptop GPU's NVDEC, 62 of 62.
