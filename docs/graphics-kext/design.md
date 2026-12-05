@@ -3947,14 +3947,30 @@ the steps of the 3008 × 1692 and 2560 × 1440 a Mac lists for an external
 3840 × 2160 screen, taken from a user's report and from what is known of that
 list, not read on a Mac of ours. A 3840 × 2160 window is offered 3360 × 1890,
 3008 × 1692, 2880 × 1620, 2560 × 1440, 1920 × 1080 and 1440 × 810 after its
-own. The display
+own. On a screen above 1x (a scale above 120 120ths, the kexts' own rule for a
+mode they offer HiDPI, `RgfxMode::hiDpi`), a guest that took `DISPLAY_SCALE` is
+offered one larger mode after all of those, at each of their rates in the same
+order: 4/3 of the first mode's width, rounded down to a multiple of 16, with
+the first mode's ratio of that width rounded down to even, where its scanout
+fits the display's room and it fits the 24 modes beside every other
+(`LARGER_MODE_STEP`, `offered_modes`). The kexts offer it HiDPI, at half its
+pixels each way, so a 3840 × 2160 window offers 5120 × 2880, "looks like
+2560 × 1440": the backing a Mac draws that mode at for an external
+3840 × 2160 screen, scaled down to the panel (from the owner's issue list,
+item 196; not read on a Mac of ours). The x86-64 framebuffer lists it at 1x
+too, as it lists every mode (docs/known-issues.md). Every mode before it keeps
+its place, and with it the ID the kexts give it, and the first stays the
+default. Its scanout, 56.25 MiB at 5120 × 2880, fits the room of one display
+(128 MiB) or of two (64 MiB), not of three or four. The display
 record's mode count is the mode records that follow it. The guest is told each
 change of the modes offered (`DISPLAY_CHANGED`): of the first mode, which the
-smaller modes follow, or of the screen's other rates; the
+smaller modes and the larger one follow, of the screen's scale, or of the
+screen's other rates; the
 kexts name the first mode the display's native and default one, and its EDID
 and attributes keep the first mode's size at every mode, so the display is as
-dense at a smaller mode. At a smaller mode the window keeps its size, and its
-draw scales the frame to fill it: the host draws what the display shows by
+dense at a smaller mode. At a smaller mode or the larger one the window keeps
+its size, and its draw scales the frame to fill it: the host draws what the
+display shows by
 one rule, a copy where the frame (the scanout, or a presented surface) is the
 size of its place in the window, and otherwise a draw of the display's present
 shaders that samples it over the place, filtering linearly; the scanout is

@@ -13,8 +13,9 @@
 //! its render thread last drew into it, its width rounded down to a multiple of 16 and its height
 //! to even, so each row of a guest surface of the mode's width starts and ends on a 64-byte line of
 //! the GPU's memory (`geometry::offered_mode`; a window of other pixels shows the guest's mode
-//! unscaled, beside up to 15 columns and a row of black), then the smaller modes of its ratio
-//! (`reims-vgpu-graphics`' `display::offered_modes`), which the window shows scaled to fill it,
+//! unscaled, beside up to 15 columns and a row of black), then the smaller modes of its ratio and,
+//! on a screen above 1x, one larger one (`reims-vgpu-graphics`' `display::offered_modes`), which
+//! the window shows scaled to fill it,
 //! keeping its size (`sink`, "Sizes"), every one at the refresh rate of the host screen it opened
 //! on; when that size changes (the person resized the window) the device tells the guest
 //! (`DISPLAY_CHANGED`). The guest's scanout shows in the window at once and then again at each of

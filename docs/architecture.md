@@ -626,9 +626,10 @@ The Rust API is owned Rust types over the device, which the C API wraps one to o
 - **The window** (`window.rs`, D51). A `WindowConfig` makes the device's `Window` (the window
   crate's), which keeps its size: the device offers the guest the window's size in pixels, its
   width rounded down to a multiple of 16 and its height to even, as its first mode, then the
-  smaller modes of its ratio (`reims-vgpu-graphics`' `display::offered_modes`), and tells the
-  guest when the person resizes it. At a smaller mode the window's draw scales the frame to fill
-  it (`graphics/sink.rs`, "Sizes"). Once the device exists the window gets
+  smaller modes of its ratio, and on a screen above 1x one larger mode, 4/3 of its width
+  (`reims-vgpu-graphics`' `display::offered_modes`), and tells the guest when the person resizes
+  it. At a smaller or the larger mode the window's draw scales the frame to fill it
+  (`graphics/sink.rs`, "Sizes"). Once the device exists the window gets
   its sink. `graphics/rt_window.rs`'s sink (`RtScanoutSink`) makes a presenter over a swapchain
   of the window's surface (on macOS one of its `CAMetalLayer`) on rt's device
   (`rt_platform/swapchain.rs`), which draws into the swapchain's next image, commits, and presents

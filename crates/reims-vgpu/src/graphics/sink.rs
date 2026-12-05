@@ -8,13 +8,15 @@
 //! pixels, its width rounded down to a multiple of 16 and its height to even, so the image is the
 //! whole drawable, or, for a drawable of other pixels, all of it but up to 15 columns and a row,
 //! which stay black: the layout draws that mode a guest pixel to a pixel, at the drawable's top
-//! left (`geometry::offered_mode`); or a smaller mode of its ratio (`reims-vgpu-graphics`'
-//! `display::offered_modes`), which the layout scales to fill the drawable, the window keeping
-//! its size. One rule draws what the display shows, the scanout or a presented surface: a copy
+//! left (`geometry::offered_mode`); or a smaller mode of its ratio, or on a screen above 1x a
+//! larger one, a HiDPI mode's backing (`reims-vgpu-graphics`' `display::offered_modes`), which
+//! the layout scales to fill the drawable, the window keeping its size. One rule draws what the
+//! display shows, the scanout or a presented surface: a copy
 //! where it is the size of the image's place (the layout's region), and otherwise a draw of the
 //! display's present shaders (core's [`DisplayPipelineCache`]), which sample it over the whole
-//! region, filtering linearly, so it fills the region whatever its size: a smaller mode, and the
-//! guest's last mode while the window is resized and the guest not yet following. The scanout's
+//! region, filtering linearly, so it fills the region whatever its size: a smaller mode, the
+//! larger one, and the guest's last mode while the window is resized and the guest not yet
+//! following. The scanout's
 //! draw samples a texture over the scanout's pixels in its import (below), made at its first such
 //! draw and kept with the import; where the platform refuses it the draw is `None`, counted as
 //! the display's refused view is ("The display's view"). At the display's first mode the draw is

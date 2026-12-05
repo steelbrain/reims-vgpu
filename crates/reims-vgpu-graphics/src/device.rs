@@ -3533,21 +3533,23 @@ impl Shared {
     /// The modes `display` offers its guest now ([`offered_modes`]): first its screen's
     /// ([`Screen::mode`]), sized to its scanout room on a device of more than one display, then
     /// its smaller sizes, then, where the guest took `RGFX_FEATURE_EXT_DISPLAY_RATE`, each size
-    /// again at the screen's other rates ([`Screen::rates`]). Where such a guest's display has a
-    /// rate set ([`Screen::fixed_rate`]), every size is at that one rate alone, at most the
-    /// screen's ([`fixed_rate_mode`]), which the guest's `SET_DISPLAY_RATE` then has its
-    /// refreshes run at; a rate lowered to the screen's is logged as a warning, which a host
-    /// that keeps warnings alone shows, once for each screen rate it is lowered to. A guest that
-    /// did not take the bit sends no rate, and its display offers the screen's alone, set rate
-    /// or none, as its refreshes run at the screen's.
+    /// again at the screen's other rates ([`Screen::rates`]), and last, where the guest took
+    /// `DISPLAY_SCALE` and the screen is above 1x, the larger mode at those rates. Where such a
+    /// guest's display has a rate set ([`Screen::fixed_rate`]), every size is at that one rate
+    /// alone, at most the screen's ([`fixed_rate_mode`]), which the guest's `SET_DISPLAY_RATE`
+    /// then has its refreshes run at; a rate lowered to the screen's is logged as a warning,
+    /// which a host that keeps warnings alone shows, once for each screen rate it is lowered to.
+    /// A guest that did not take the bit sends no rate, and its display offers the screen's
+    /// alone, set rate or none, as its refreshes run at the screen's.
     pub(crate) fn offered_modes(&self, display: &Display) -> Vec<Mode> {
         let screen = &display.screen;
         let count = self.display_count();
+        let told = self.driver_took(RGFX_FEATURE_DISPLAY_SCALE);
         if !self.driver_took_ext(RGFX_FEATURE_EXT_DISPLAY_RATE) {
-            return offered_modes(screen.mode(), &[], count);
+            return offered_modes(screen.mode(), &[], count, told);
         }
         let Some(fixed) = screen.fixed_rate() else {
-            return offered_modes(screen.mode(), &screen.rates(), count);
+            return offered_modes(screen.mode(), &screen.rates(), count, told);
         };
         let (mode, lowered) = fixed_rate_mode(screen.mode(), fixed);
         let to = if lowered { mode.refresh_mhz } else { 0 };
@@ -3563,7 +3565,7 @@ impl Shared {
                 hz(mode.refresh_mhz)
             );
         }
-        offered_modes(mode, &[], count)
+        offered_modes(mode, &[], count, told)
     }
 
     /// The time between `display`'s refreshes, in nanoseconds: the period of the rate the guest

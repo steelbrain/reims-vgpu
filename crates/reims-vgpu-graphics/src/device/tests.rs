@@ -928,7 +928,8 @@ fn get_displays_answers_the_screen_s_mode() {
 }
 
 /// A guest that took `DISPLAY_SCALE` is told the screen's scale between the display's record and
-/// its modes; one that did not gets the answer without it (`get_displays_answers_the_screen_s_mode`)
+/// its modes, and on a screen above 1x is offered the larger mode after the others; one that did
+/// not gets the answer without either (`get_displays_answers_the_screen_s_mode`)
 #[test]
 fn a_guest_that_took_display_scale_is_told_the_screen_s_scale() {
     struct Scales;
@@ -949,9 +950,9 @@ fn a_guest_that_took_display_scale_is_told_the_screen_s_scale() {
     let header = RgfxMsgHeader::read_from_prefix(&bytes).unwrap().0;
     assert_eq!(
         (header.r#type, header.size, header.seqno),
-        (RGFX_EVT_DISPLAYS, 96, seqno)
+        (RGFX_EVT_DISPLAYS, 104, seqno)
     );
-    let words: Vec<u32> = bytes[16..92]
+    let words: Vec<u32> = bytes[16..104]
         .chunks(4)
         .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
         .collect();
@@ -959,7 +960,8 @@ fn a_guest_that_took_display_scale_is_told_the_screen_s_scale() {
     assert_eq!(
         words,
         [
-            1, 0, 1, 0, 4, 240, 0, 1280, 800, n, 1120, 700, n, 992, 620, n, 960, 600, n
+            1, 0, 1, 0, 5, 240, 0, 1280, 800, n, 1120, 700, n, 992, 620, n, 960, 600, n, 1696,
+            1060, n
         ]
     );
 }

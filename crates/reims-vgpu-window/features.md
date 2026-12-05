@@ -187,6 +187,26 @@ Unset or unparsable values give the defaults below.
   `manual` (choose a smaller mode in the guest's Displays settings: the
   window keeps its size, the image fills it, and a click lands under the
   pointer)
+- On a screen above 1x that guest is offered one larger mode after every
+  other, at each of their rates: 4/3 of the window's width, rounded down to
+  a multiple of 16 pixels, its height the window's ratio of that rounded
+  down to even, where its scanout fits the display's share of the 128 MiB
+  of scanout and it fits the 24 modes beside every other. The guest's kexts
+  offer it HiDPI, at half its pixels each way, so a 3840 × 2160 window
+  offers "looks like 2560 × 1440" at 5120 × 2880, as a Mac offers for an
+  external 4K screen (from the owner's issue list, item 196, not read on a
+  Mac of ours); an x86-64 guest lists it at 1x as well. Every other mode
+  keeps its place, so the guest keeps the mode it had. At the larger mode
+  the window keeps its size, and the guest's frame is drawn scaled down to
+  fill it, filtered linearly; the pointer lands on the guest pixel drawn
+  under it, and the guest's cursor is drawn at the image's scale.
+  `test: reims-vgpu-graphics::display::a_dense_screen_s_display_offers_a_larger_mode_after_every_other`,
+  `test: geometry::a_larger_mode_of_the_window_s_ratio_fills_it`,
+  `test: reims-vgpu::graphics::sink::a_frame_larger_than_its_place_is_sampled_over_it`,
+  `test: reims-vgpu::graphics::sink::on_vulkan_a_larger_frame_fills_its_place`,
+  `manual` (on a 3840 × 2160 window above 1x, choose 2560 × 1440 in the
+  guest's Displays settings: the window keeps its size, the image fills it,
+  and a click lands under the pointer)
 - That guest is told the scale of the screen the window was last drawn on,
   and its display is as dense as that screen, 110 pixels per inch a point
   of it. An arm64 guest runs at 1x on a screen at 1x and HiDPI on one above
