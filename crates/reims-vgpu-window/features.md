@@ -195,7 +195,8 @@ Unset or unparsable values give the defaults below.
   offer it HiDPI, at half its pixels each way, so a 3840 × 2160 window
   offers "looks like 2560 × 1440" at 5120 × 2880, as a Mac offers for an
   external 4K screen (from the owner's issue list, item 196, not read on a
-  Mac of ours); an x86-64 guest lists it at 1x as well. Every other mode
+  Mac of ours). macOS lists no 1x copy of it: "Show all resolutions" in
+  Displays adds no 5120 × 2880. Every other mode
   keeps its place, so the guest keeps the mode it had. At the larger mode
   the window keeps its size, and the guest's frame is drawn scaled down to
   fill it, filtered linearly; the pointer lands on the guest pixel drawn

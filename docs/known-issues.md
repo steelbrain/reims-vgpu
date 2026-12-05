@@ -292,15 +292,6 @@ A rate that doesn't divide your screen's rate evenly also judders a little: at 5
 screen, each frame stays up for two or three of the screen's refreshes in turn. Rates that divide
 it, such as 60 Hz on a 120 Hz screen, don't.
 
-## An Intel Mac guest also lists its largest size at full size
-
-When your screen is scaled above 100%, the Mac inside a VM's window gets one size larger than the
-window, which it shows sharp at half its pixels each way: on a 3840x2160 window, "2560x1440",
-which macOS draws at 5120x2880 and the window shows scaled down, as a Mac does on a 4K screen. An
-Intel Mac guest lists every size twice, sharp and at full size, so its list of all sizes in
-Displays settings also has 5120x2880 at full size, which a Mac doesn't offer on that screen. It
-works if you pick it, but everything on the screen comes out very small.
-
 ## Animations can run late on an Intel integrated GPU
 
 On a Linux host with an Intel Iris Xe Graphics (Core i9-13900H), a web page that animates once per

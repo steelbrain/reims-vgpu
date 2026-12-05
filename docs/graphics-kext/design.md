@@ -3957,8 +3957,11 @@ fits the display's room and it fits the 24 modes beside every other
 pixels each way, so a 3840 × 2160 window offers 5120 × 2880, "looks like
 2560 × 1440": the backing a Mac draws that mode at for an external
 3840 × 2160 screen, scaled down to the panel (from the owner's issue list,
-item 196; not read on a Mac of ours). The x86-64 framebuffer lists it at 1x
-too, as it lists every mode (docs/known-issues.md). Every mode before it keeps
+item 196; not read on a Mac of ours). macOS lists no 1x copy of it: on
+3840 × 2160 windows, CoreGraphics' list with its low-resolution modes has no
+5120 × 2880 on macOS 26.7.2 (x86-64) or 26.6.2 (arm64), and Displays' "Show
+all resolutions" on the x86-64 guest adds only 2560 × 1440, 1920 × 1080 and
+1440 × 810 at low resolution (measured 12-04). Every mode before it keeps
 its place, and with it the ID the kexts give it, and the first stays the
 default. Its scanout, 56.25 MiB at 5120 × 2880, fits the room of one display
 (128 MiB) or of two (64 MiB), not of three or four. The display

@@ -145,8 +145,11 @@ const _: () = assert!((SMALLER_MODE_STEPS.len() + 2) * 3 <= MODES_MAX);
 /// 2560 × 1440" mode at for an external 3840 × 2160 screen and scales down to the panel (from the
 /// owner's issue list, item 196; not read on a Mac of ours). The guest's kexts offer each mode of
 /// even pixels HiDPI, at half its pixels each way, on such a screen (guest/kext's
-/// `RgfxMode::hiDpi`), and list it at 1x as well; the window shows a mode of its ratio at any
-/// size scaled to fill it (`reims-vgpu`'s `graphics::sink`, "Sizes").
+/// `RgfxMode::hiDpi`), and at 1x as well, but macOS lists no 1x copy of the larger mode
+/// (measured 12-04 on 3840 × 2160 windows: CoreGraphics' list with its low-resolution modes has
+/// no 5120 × 2880 on macOS 26.7.2 x86-64 or 26.6.2 arm64, nor has Displays' "Show all
+/// resolutions" on the x86-64 guest). The window shows a mode of its ratio at any size scaled to
+/// fill it (`reims-vgpu`'s `graphics::sink`, "Sizes").
 pub const LARGER_MODE_STEP: (u64, u64) = (4, 3);
 
 /// The scale of a screen whose display is dense, in 120ths, is above this: above 1x. It is the
