@@ -2972,6 +2972,34 @@ static MTLRasterizationRateMapDescriptor *rateMapDescriptor()
 
 static void rateMapDiesCase(Fixture &fx, const char *name);
 
+static MTLPixelFormat threeChannelFormat(id, SEL)
+{
+	return static_cast<MTLPixelFormat>(45);
+}
+
+// A 64 x 64 Private 2D descriptor whose pixelFormat answers the three-channel format 45, which no
+// setter wrote: the x86 Macs' Metal ends the process in the descriptor's setter at a three-channel
+// format, "pixelFormat (45) is not a valid MTLPixelFormat." (docs/graphics-kext/dgpu-oracle.md,
+// Q12), and texture2DDescriptorWithPixelFormat: sets it, so such a descriptor reaches a creator
+// only where Metal's setter takes it (on Apple silicon, Q12). The descriptor is a subclass of its
+// own class that answers 45 at the getter, which the creators' validation reads, so the case
+// reaches the validation on every Mac.
+static MTLTextureDescriptor *threeChannelDescriptor()
+{
+	MTLTextureDescriptor *td = [MTLTextureDescriptor new];
+	td.width = 64;
+	td.height = 64;
+	td.storageMode = MTLStorageModePrivate;
+	Class sub = objc_allocateClassPair(object_getClass(td), "ThreeChannelTestDescriptor", 0);
+	CHECK(sub != Nil);
+	const std::string formatType = std::string(@encode(MTLPixelFormat)) + "@:";
+	CHECK(class_addMethod(sub, @selector(pixelFormat), (IMP)threeChannelFormat, formatType.c_str()));
+	objc_registerClassPair(sub);
+	object_setClass(td, sub);
+	CHECK(td.pixelFormat == 45);
+	return td;
+}
+
 // The cases checkDies runs, each in a process of its own: each ends the process where it should,
 // else it answers 0, which its check fails.
 static void unspecialisedPipelineDies(Fixture &fx, const char *name); // below
@@ -3259,13 +3287,17 @@ static int dies_case(const char *name)
 			(void)[buf newTextureWithDescriptor:desc offset:0 bytesPerRow:64];
 		}
 	}
-	// A texture of a placement heap, in the format and type the case names.
-	auto heapTexture = [&](MTLPixelFormat format, NSUInteger samples) {
+	// A texture of a placement heap, of `td`.
+	auto heapTextureOf = [&](MTLTextureDescriptor *td) {
 		MTLHeapDescriptor *hd = [[MTLHeapDescriptor alloc] init];
 		hd.size = 0x100000;
 		hd.storageMode = MTLStorageModePrivate;
 		hd.type = MTLHeapTypePlacement;
 		RgfxHeap *heap = [RgfxHeap heapWithDescriptor:hd device:nil serializer:&fx.ser];
+		(void)[heap newTextureWithDescriptor:td offset:0];
+	};
+	// A texture of a placement heap, in the format and type the case names.
+	auto heapTexture = [&](MTLPixelFormat format, NSUInteger samples) {
 		MTLTextureDescriptor *td =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
 		                                                       width:64
@@ -3277,10 +3309,10 @@ static int dies_case(const char *name)
 			td.sampleCount = samples;
 			td.usage = MTLTextureUsageRenderTarget;
 		}
-		(void)[heap newTextureWithDescriptor:td offset:0];
+		heapTextureOf(td);
 	};
 	if (std::strcmp(name, "texture-three-channel") == 0)
-		heapTexture(static_cast<MTLPixelFormat>(45), 0);
+		heapTextureOf(threeChannelDescriptor());
 	if (std::strcmp(name, "texture-multisample-compressed") == 0)
 		heapTexture(MTLPixelFormatBC1_RGBA, 4);
 	if (std::strcmp(name, "texture-multisample-422") == 0)
