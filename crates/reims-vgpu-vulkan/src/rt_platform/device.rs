@@ -1532,7 +1532,15 @@ pub fn open(page_size: u64) -> Result<RtObj<RtDevice>, Unopened> {
         facts.name, facts.vendor_id, facts.device_id
     );
     let known = KnownBlocks::default();
-    let watch = super::fault::FaultWatch::new(allocations, known.clone());
+    // rt's record of the last command buffers, which a loss's lines read from the device where
+    // rt read no report of the fault (`super::fault`).
+    let recorded = device.clone();
+    let recent = move || {
+        (recorded.recent_command_buffers().iter())
+            .map(super::fault::Recent::from)
+            .collect()
+    };
+    let watch = super::fault::FaultWatch::new(allocations, known.clone(), recent);
     let loss = Arc::new(DeviceLoss::watching(gpu, watch));
     let order = || Arc::clone(loss.flights());
     let stage_fills = Arc::new(super::stage::fills(device.clone(), uuid));
