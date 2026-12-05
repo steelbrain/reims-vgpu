@@ -2771,6 +2771,42 @@ mod tests {
         assert_eq!(protected.status(), completed);
     }
 
+    /// On the GPU the test holds, with no fault: each commit gives rt's command buffer the
+    /// guest's command buffer's object id as its tag (the module's docs, "Its tag"), each part
+    /// cut from it too, and rt's record of its queue's last command buffers names both parts by
+    /// it; one its caller named no work for keeps rt's 0.
+    #[test]
+    fn a_commit_tags_rt_s_command_buffer_with_the_guest_s_id_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let on = OnFault::Return;
+        let queue = device.new_command_queue().expect("a command queue");
+        let made = || {
+            let made = queue.command_buffer(on).expect("never a raise");
+            made.expect("a command buffer")
+        };
+        let id = 0x500_0000_0021;
+        // The guest's, in two parts: the first committed by `split`, the second by `commit`.
+        let first = made();
+        first.names_work(&Arc::new(WorkNames::new(id)));
+        assert_eq!(first.rt().tag(), 0, "tagged before its commit");
+        let second = first.split(on).expect("never a raise");
+        let second = second.expect("the next part");
+        assert_eq!(second.rt().tag(), 0, "the next part tagged before its commit");
+        assert_eq!(second.commit(on), Ok(()));
+        assert_eq!(second.wait_until_completed(on), Ok(()));
+        assert_eq!([&first, &second].map(|part| part.rt().tag()), [id; 2]);
+        // The host's own.
+        let host = made();
+        assert_eq!(host.commit(on), Ok(()));
+        assert_eq!(host.wait_until_completed(on), Ok(()));
+        assert_eq!(host.rt().tag(), 0);
+        // rt's record, read from the device as a loss with no fault report reads it.
+        let recent = device.rt().recent_command_buffers();
+        let tagged = recent.iter().filter(|recent| recent.tag == id).count();
+        assert_eq!(tagged, 2, "{recent:?}");
+    }
+
     /// On the GPU the test holds, work committed on any command queue once a command buffer was
     /// scheduled runs after that command buffer, which is what reims-vgpu's present path rests on
     /// when a window's draw gives the guest its surfaces back at its scheduling

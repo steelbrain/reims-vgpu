@@ -2007,4 +2007,61 @@ mod tests {
         );
         drop(newer);
     }
+
+    /// On the GPU the test holds, with no fault: a table that stores a compute or a render
+    /// pipeline state of the rt platform gives rt's state the guest's id as its tag
+    /// ([`name_for_loss`]), by which rt's record of the command buffers that set it names it,
+    /// whether stored as a create stores it, under the check that it is still to be stored
+    /// ([`Context::insert_if`]), or plainly ([`Context::insert_after`]); a state no table stores
+    /// keeps rt's 0.
+    #[test]
+    fn a_stored_pipeline_state_is_tagged_with_the_guest_s_id_on_vulkan() {
+        use reims_vgpu_vulkan::RtPlatform;
+        use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+        use reims_vgpu_vulkan::core::platform::values::RenderPipelineDesc;
+
+        use super::super::draw_cost::fixture;
+        use crate::platform::ApiPlatform as _;
+
+        let _pool = reims_vgpu_vulkan::core::rt::Pool::here();
+        let platform = RtPlatform::process();
+        let device = (platform.metal_device(None)).expect("an rt device on the GPU it holds");
+        let kernel = fixture::<RtPlatform>(&device, "rel");
+        let vertex = fixture::<RtPlatform>(&device, "render_vbuf");
+        let fragment = fixture::<RtPlatform>(&device, "render_color");
+        let compute = || {
+            let made = device.new_compute_pipeline_state_for_function(Some(&kernel));
+            ObjHandle::ComputePipeline(made.expect("made").expect("a compute pipeline state"))
+        };
+        let render = || {
+            let made = device.new_render_pipeline_state(&RenderPipelineDesc {
+                label: None,
+                vertex: &vertex,
+                fragment: &fragment,
+                color0_pixel_format: 80, // BGRA8Unorm
+                resource_index: None,
+            });
+            ObjHandle::RenderPipeline(made.expect("made").expect("a render pipeline state"))
+        };
+        let tag = |handle: Option<&ObjHandle<RtPlatform>>| match handle {
+            Some(ObjHandle::ComputePipeline(state)) => state.rt().tag(),
+            Some(ObjHandle::RenderPipeline(state)) => state.rt().tag(),
+            _ => panic!("no pipeline state"),
+        };
+        let id = |n: u64| (5_u64 << 40) | n;
+        let ctx = Arc::new(Context::<RtPlatform>::new(5));
+        let (unstored, stored) = (compute(), compute());
+        assert_eq!([tag(Some(&unstored)), tag(Some(&stored))], [0; 2]);
+        ctx.insert(id(1), Entry::of(stored), None);
+        ctx.insert(id(2), Entry::of(render()), None);
+        let created = |n: u64, handle: ObjHandle<RtPlatform>| {
+            ctx.insert_if(id(n), Entry::of(handle), None, Vec::new(), || true)
+        };
+        assert!(created(3, compute()).is_some());
+        assert!(created(4, render()).is_some());
+        let view = View::take(Arc::clone(&ctx));
+        let tags = [1, 2, 3, 4].map(|n| tag(view.get(id(n)).map(|entry| &entry.handle)));
+        assert_eq!(tags, [1, 2, 3, 4].map(id));
+        assert_eq!(tag(Some(&unstored)), 0, "a state no table stores is tagged");
+    }
 }
