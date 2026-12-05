@@ -810,7 +810,7 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// fields, the heap textures moved out of the undefined
 /// layout, the draws that read an attachment of their own pass through the feedback loop, the
 /// copies into attachments' shadows on a device without it, their bytes and those bytes by read
-/// and by moment, with the narrower barrier's sizing count, the draws of stencil
+/// and by moment, the draws of stencil
 /// output by bits, the main pipelines the states' finishes made and their nanoseconds, the
 /// first-use waits for an unfinished main pipeline and their nanoseconds, the over-copies of a
 /// kind rt kept none of, the flushes and invalidates of Shared memory, their bytes and the calls
