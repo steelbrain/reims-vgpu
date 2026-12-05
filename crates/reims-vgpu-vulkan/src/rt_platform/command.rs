@@ -2792,7 +2792,11 @@ mod tests {
         assert_eq!(first.rt().tag(), 0, "tagged before its commit");
         let second = first.split(on).expect("never a raise");
         let second = second.expect("the next part");
-        assert_eq!(second.rt().tag(), 0, "the next part tagged before its commit");
+        assert_eq!(
+            second.rt().tag(),
+            0,
+            "the next part tagged before its commit"
+        );
         assert_eq!(second.commit(on), Ok(()));
         assert_eq!(second.wait_until_completed(on), Ok(()));
         assert_eq!([&first, &second].map(|part| part.rt().tag()), [id; 2]);

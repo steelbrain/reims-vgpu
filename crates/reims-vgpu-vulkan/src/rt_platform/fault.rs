@@ -2670,7 +2670,11 @@ mod tests {
              their pointer, length 0x10000, at 0x6000000000), its first byte 0xde5100000 bytes \
              past the address); {NONE_RELEASED}\n"
         )));
-        assert_eq!(reads.load(Ordering::Relaxed), 0, "rt's record read beside a report");
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            0,
+            "rt's record read beside a report"
+        );
     }
 
     /// A millisecond, in nanoseconds.
@@ -3827,7 +3831,11 @@ mod tests {
             kept.clone()
         };
         let watch = FaultWatch::new(Arc::default(), KnownBlocks::default(), recent);
-        assert_eq!(reads.load(Ordering::Relaxed), 0, "read before the loss's lines");
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            0,
+            "read before the loss's lines"
+        );
         let lines = watch.lines("GPU (1002:744c)", None, LOSS);
         assert_eq!(reads.load(Ordering::Relaxed), 1);
         let head = "reims-vgpu: the rt platform's device on GPU (1002:744c) faulted: ";
