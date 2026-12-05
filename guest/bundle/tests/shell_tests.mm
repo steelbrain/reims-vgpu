@@ -18452,6 +18452,70 @@ void test_texture_framebuffer_only()
 	}
 }
 
+// A texture answers isDrawable from the private isDrawable of the descriptor it was made from, which
+// a CAMetalLayer sets on its drawables' descriptors: YES for a drawable's texture, NO for every
+// texture an app makes, over an IOSurface and over none. Metal's own answers, measured on the AMD
+// 5300M and the Intel UHD 630 under macOS 26.7.1: YES for a CAMetalLayer drawable's texture, NO
+// for private and IOSurface textures an app makes. CoreImage reads it of the texture it renders to,
+// and takes a texture that answers NO as one whose rows run from the picture's bottom, so a camera
+// picture it draws into a drawable that answers NO shows upside down.
+void test_texture_is_drawable()
+{
+	Fixture fx;
+	int calls = 0;
+	fx.ids.setResourceIdSource(&oneChunk, &calls);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	BlockLog blocks;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+	NSDictionary *props = @{
+		(id)kIOSurfaceWidth : @16,
+		(id)kIOSurfaceHeight : @16,
+		(id)kIOSurfaceBytesPerElement : @4,
+		(id)kIOSurfacePixelFormat : @(static_cast<uint32_t>('BGRA')),
+	};
+	IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+	CHECK(surface != nullptr);
+	@autoreleasepool {
+		MTLTextureDescriptor *desc =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+		                                                       width:16
+		                                                      height:16
+		                                                   mipmapped:NO];
+		desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+		auto drawable = [](id<MTLTexture> t) { return [(id<RgfxMetalTextureInternals>)t isDrawable]; };
+		auto own = [&]() {
+			return [RgfxTexture textureWithDescriptor:desc
+			                                     heap:RGFX_OBJ_NONE
+			                               heapOffset:0
+			                                   device:nil
+			                               serializer:&fx.ser];
+		};
+		auto overSurface = [&]() {
+			return [RgfxIOSurfaceTexture textureWithDescriptor:desc
+			                                         iosurface:surface
+			                                             plane:0
+			                                            region:&region
+			                                            device:nil
+			                                        serializer:&fx.ser];
+		};
+		RgfxTexture *plain = own();
+		RgfxIOSurfaceTexture *plainSurface = overSurface();
+		CHECK(plain != nil && !drawable(plain));
+		CHECK(plainSurface != nil && !drawable(plainSurface));
+		SEL set = NSSelectorFromString(@"setIsDrawable:");
+		CHECK([desc respondsToSelector:set]);
+		((void (*)(id, SEL, BOOL))objc_msgSend)(desc, set, YES);
+		RgfxIOSurfaceTexture *drawableSurface = overSurface();
+		RgfxTexture *drawableOwn = own();
+		CHECK(drawableSurface != nil && drawable(drawableSurface));
+		CHECK(drawableOwn != nil && drawable(drawableOwn));
+		drainRing(fx.ring);
+	}
+	drainRing(fx.ring);
+	CFRelease(surface);
+}
+
 // A texture made with MTLTextureUsageUnknown answers usage 0x17, as Metal's do (measured on the
 // M3 Max, the AMD 5300M and the Intel UHD 630), its views too, and its create carries the 0 the
 // descriptor gave; a swizzled view keeps 0x11 of it, as of a texture made with 0x17.
@@ -23866,6 +23930,7 @@ int main(int argc, char **argv)
 		test_views_as_an_apple_gpu();
 		test_function_encoder_of_no_buffer_ends_the_process();
 		test_texture_framebuffer_only();
+		test_texture_is_drawable();
 		test_texture_unknown_usage();
 		test_texture_usage_leaves_out_atomic();
 		test_view_keeps_its_texture();
