@@ -380,10 +380,120 @@ impl Runtime for StdRuntime {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
+pub use counted::Counted;
+
+/// Waits in real time, up to `real_timeout`, until `ready` holds, asked every millisecond:
+/// whether it came in time. A test's wait for the counts of [`Counted`] and of the tests'
+/// virtual runtime.
+#[cfg(any(test, feature = "testkit"))]
+fn within_real(real_timeout: Duration, ready: impl Fn() -> bool) -> bool {
+    const SLICE: Duration = Duration::from_millis(1);
+    let mut left = real_timeout;
+    loop {
+        if ready() {
+            return true;
+        }
+        if left.is_zero() {
+            return false;
+        }
+        std::thread::sleep(SLICE);
+        left = left.saturating_sub(SLICE);
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+mod counted {
+    //! A runtime that counts each thread's waits on another's, for the tests of the crate and of
+    //! its host (the `testkit` feature's).
+
+    use std::collections::HashMap;
+    use std::thread::ThreadId;
+
+    use super::*;
+
+    /// `R`'s threads, clock and waits, each thread's waits counted ([`Counted::looks`]): a test
+    /// that acts once another thread waits on the runtime reads the count, where a real sleep in
+    /// its place only hopes the thread got there, and a check made behind it passes untested
+    /// when that thread is late.
+    #[derive(Debug, Default)]
+    pub struct Counted<R> {
+        runtime: R,
+        looks: Mutex<HashMap<ThreadId, u64>>,
+    }
+
+    impl<R: Runtime> Counted<R> {
+        /// `runtime`, its waits counted from none.
+        pub fn new(runtime: R) -> Self {
+            Self {
+                runtime,
+                looks: Mutex::new(HashMap::new()),
+            }
+        }
+
+        /// How many waits `thread` has made on the runtime so far ([`Runtime::wait_until`]):
+        /// each [`Bell`] wait's and each poll's pause. Each is counted while the thread holds
+        /// the bell's lock, which its wait releases as it parks, so a ring made once the count
+        /// is seen to grow reaches the waiting thread: a test waits for it to grow
+        /// ([`Self::wait_for_looks`]) to know that thread waits, its question asked and
+        /// unanswered.
+        pub fn looks(&self, thread: ThreadId) -> u64 {
+            self.looks.lock().get(&thread).copied().unwrap_or(0)
+        }
+
+        /// Blocks (in real time, up to `real_timeout`) until `thread` has made at least `n`
+        /// waits on the runtime in all ([`Self::looks`]), or `or` holds (the thread went on
+        /// without its wait): whether either came in time.
+        pub fn wait_for_looks(
+            &self,
+            thread: ThreadId,
+            n: u64,
+            real_timeout: Duration,
+            or: impl Fn() -> bool,
+        ) -> bool {
+            within_real(real_timeout, || self.looks(thread) >= n || or())
+        }
+    }
+
+    impl<R: Runtime> Runtime for Counted<R> {
+        fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+            self.runtime.spawn(name, body)
+        }
+
+        fn now(&self) -> MonoTime {
+            self.runtime.now()
+        }
+
+        fn wait_until(
+            &self,
+            cv: &Condvar,
+            rings: &mut MutexGuard<'_, Rings>,
+            deadline: MonoTime,
+        ) -> TimedOut {
+            {
+                let mut looks = self.looks.lock();
+                let n = looks.entry(std::thread::current().id()).or_default();
+                *n = n.wrapping_add(1);
+            }
+            self.runtime.wait_until(cv, rings, deadline)
+        }
+
+        fn exit_step_at(&self, site: &'static Location<'static>) -> Option<ExitStep> {
+            self.runtime.exit_step_at(site)
+        }
+
+        fn arm_exit(&self) {
+            self.runtime.arm_exit();
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod virtual_time {
     //! A runtime on virtual time, for the tests: std's threads, and a clock that moves only
     //! when a test advances it.
+
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
 
@@ -395,6 +505,8 @@ pub(crate) mod virtual_time {
     #[derive(Debug, Default)]
     pub(crate) struct VirtualRuntime {
         now: Mutex<u64>,
+        /// The looks at the clock its waits have made ([`VirtualRuntime::looks`]).
+        looks: AtomicU64,
     }
 
     impl VirtualRuntime {
@@ -402,6 +514,27 @@ pub(crate) mod virtual_time {
         pub(crate) fn advance(&self, d: Duration) {
             let mut now = self.now.lock();
             *now = now.saturating_add(u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+        }
+
+        /// How many times its waits have looked at the clock so far: one each
+        /// [`Runtime::wait_until`], which blocks a slice and then answers. A wait that looks
+        /// twice has found its deadline not passed and waits on: a test waits for the count
+        /// ([`Self::wait_for_looks`]) to know a thread waits on the runtime, where a real sleep
+        /// only hopes it does.
+        pub(crate) fn looks(&self) -> u64 {
+            self.looks.load(Ordering::SeqCst)
+        }
+
+        /// Blocks (in real time, up to `real_timeout`) until its waits have looked at the clock
+        /// at least `n` times in all ([`Self::looks`]), or `or` holds (the waiting thread
+        /// ended): whether either came in time.
+        pub(crate) fn wait_for_looks(
+            &self,
+            n: u64,
+            real_timeout: Duration,
+            or: impl Fn() -> bool,
+        ) -> bool {
+            within_real(real_timeout, || self.looks() >= n || or())
         }
     }
 
@@ -422,6 +555,7 @@ pub(crate) mod virtual_time {
             rings: &mut MutexGuard<'_, Rings>,
             deadline: MonoTime,
         ) -> TimedOut {
+            self.looks.fetch_add(1, Ordering::SeqCst);
             if self.now() >= deadline {
                 return TimedOut(true);
             }
@@ -470,20 +604,26 @@ mod tests {
     /// A ring from another thread ends the wait with the waiter's answer.
     #[test]
     fn a_ring_wakes_a_wait() {
-        let rt = StdRuntime::shared();
+        let rt = Arc::new(Counted::new(StdRuntime));
         let bell = Arc::new(Bell::new());
         let flag = Arc::new(Mutex::new(false));
+        let waiter = std::thread::current().id();
         let ringer = {
-            let (bell, flag) = (Arc::clone(&bell), Arc::clone(&flag));
+            let (rt, bell, flag) = (Arc::clone(&rt), Arc::clone(&bell), Arc::clone(&flag));
             StdRuntime::thread("ringer", move || {
-                std::thread::sleep(Duration::from_millis(5));
+                // Once the waiter waits, its question asked and unanswered.
+                let waits = rt.wait_for_looks(waiter, 1, LONG, || false);
                 *flag.lock() = true;
                 bell.ring();
+                waits
             })
         };
         let got = bell.wait_until(&*rt, rt.deadline_in(LONG), || flag.lock().then_some(7));
         assert_eq!(got, Some(7));
-        assert!(ringer.is_ok_and(|t| t.join().is_ok()));
+        assert!(
+            ringer.is_ok_and(|t| t.join().is_ok_and(|waits| waits)),
+            "rung before the wait"
+        );
     }
 
     /// A wait with no answer ends at its deadline, on the runtime's clock: on virtual time only
@@ -499,8 +639,10 @@ mod tests {
                 let got = bell.wait_until(&*rt, rt.deadline_in(LONG), || None::<()>);
                 done.give(got);
             })
-        };
-        std::thread::sleep(Duration::from_millis(20));
+        }
+        .unwrap();
+        // It looked at the clock twice: it found its deadline not passed, and waits on.
+        assert!(rt.wait_for_looks(2, LONG, || waiter.is_finished()));
         let real = StdRuntime;
         assert_eq!(
             finished.wait_until(&real, real.deadline_in(Duration::from_millis(1))),
@@ -509,7 +651,31 @@ mod tests {
         );
         rt.advance(LONG);
         assert_eq!(finished.wait_until(&real, real.deadline_in(LONG)), Ok(None));
-        assert!(waiter.is_ok_and(|t| t.join().is_ok()));
+        assert!(waiter.join().is_ok());
+    }
+
+    /// A counted runtime counts each thread's waits apart, each a wait of its runtime's.
+    #[test]
+    fn a_counted_runtime_counts_each_thread_s_waits() {
+        let rt = Arc::new(Counted::new(StdRuntime));
+        let me = std::thread::current().id();
+        assert_eq!(rt.looks(me), 0);
+        // A deadline already passed: one wait, which answers at once.
+        assert_eq!(Bell::new().wait_until(&*rt, rt.now(), || None::<()>), None);
+        assert_eq!(rt.looks(me), 1);
+        let other = {
+            let rt = Arc::clone(&rt);
+            StdRuntime::thread("other", move || {
+                let soon = rt.deadline_in(Duration::from_millis(1));
+                Bell::new().wait_until(&*rt, soon, || None::<()>);
+                std::thread::current().id()
+            })
+        };
+        let other = other.unwrap().join().unwrap();
+        assert!(rt.looks(other) >= 1);
+        assert_eq!(rt.looks(me), 1);
+        assert!(!rt.wait_for_looks(me, 2, Duration::ZERO, || false));
+        assert!(rt.wait_for_looks(me, 2, Duration::ZERO, || true));
     }
 
     /// An answer given before the deadline is taken, however late; one is taken once; and an

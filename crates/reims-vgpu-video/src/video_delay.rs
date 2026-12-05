@@ -391,7 +391,8 @@ mod tests {
         let _installed = install(schedule, Arc::clone(&clock) as Arc<dyn Runtime>);
         let delay = at(Point::Answer);
         let waited = StdRuntime::thread("delay-waiter", move || delay.wait()).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        // It looked at the clock twice: it found its delay not passed, and waits on.
+        assert!(clock.wait_for_looks(2, Duration::from_secs(10), || waited.is_finished()));
         assert!(!waited.is_finished(), "ended before its delay");
         clock.advance(Duration::from_secs(6));
         waited.join().unwrap();

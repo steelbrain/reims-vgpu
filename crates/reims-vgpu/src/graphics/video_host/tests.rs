@@ -9,7 +9,7 @@ use reims_vgpu_video::core::backend::DeviceWrite;
 use reims_vgpu_video::core::device_memory::GuestTarget;
 use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::device_wait::Unfinished;
-use reims_vgpu_video::core::runtime::StdRuntime;
+use reims_vgpu_video::core::runtime::{Counted, StdRuntime};
 use reims_vgpu_vulkan::core::testkit::FakePlatform;
 use reims_vgpu_vulkan::core::testkit::calllog::Arg;
 use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
@@ -2490,6 +2490,9 @@ fn each_staging_end_and_held_stall_is_counted_and_logged_once_a_kind() {
 
     use crate::platform::counted;
     let runtime = StdRuntime::shared();
+    // The hold's clock, its waits counted.
+    let hold = Counted::new(StdRuntime);
+    let holder = std::thread::current().id();
     let lines = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&lines);
     assert!(logging::set_hook(
@@ -2506,18 +2509,25 @@ fn each_staging_end_and_held_stall_is_counted_and_logged_once_a_kind() {
         staging_ended("out of", "its wait returned unfinished");
     }
     for error in errors.iter().chain(&errors) {
-        // A stalled write, kept until the device is done with it a moment into the hold.
+        // A stalled write, kept until the device is done with it once the hold waits for it.
         let since = KeptMark::here();
         let done = Arc::new(AtomicBool::new(false));
         let kept = Box::new(Stuck(Arc::clone(&done)));
         Lingering::process(&runtime).keep("a test's stalled write", kept);
+        let (looks, returned) = (hold.looks(holder), AtomicBool::new(false));
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(50));
+                let real = Duration::from_secs(10);
+                hold.wait_for_looks(holder, looks + 1, real, || returned.load(Ordering::SeqCst));
                 done.store(true, Ordering::SeqCst);
             });
-            hold_stalled_landing(&*runtime, since, error, "a test's session");
+            hold_stalled_landing(&hold, since, error, "a test's session");
+            returned.store(true, Ordering::SeqCst);
         });
+        assert!(
+            hold.looks(holder) > looks,
+            "the hold never waited for the device"
+        );
     }
     logging::clear_hook();
     let after = [STAGING_ENDED_CODE, STALL_HELD_CODE].map(counted);
