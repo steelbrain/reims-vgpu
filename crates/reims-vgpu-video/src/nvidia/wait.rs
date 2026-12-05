@@ -301,14 +301,29 @@ pub(crate) mod tests {
         ready()
     }
 
-    /// A call that returns `value` once the test sends on the channel this
-    /// gives, as a driver's call returns once the GPU is done.
-    fn held<T: Send + 'static>(value: T) -> (mpsc::Sender<()>, impl FnOnce() -> T + Send) {
+    /// A call that returns `value` once the test sends on the first channel
+    /// this gives, as a driver's call returns once the GPU is done, and says
+    /// on the second as it begins, so that a test knows the call thread is in
+    /// it ([`in_the_call`]), where a real sleep only hopes it is.
+    fn held<T: Send + 'static>(
+        value: T,
+    ) -> (
+        mpsc::Sender<()>,
+        mpsc::Receiver<()>,
+        impl FnOnce() -> T + Send,
+    ) {
         let (release, released) = mpsc::channel::<()>();
-        (release, move || {
+        let (begun, inside) = mpsc::channel::<()>();
+        (release, inside, move || {
+            let _ = begun.send(());
             let _ = released.recv();
             value
         })
+    }
+
+    /// Whether the call [`held`] made began within 5 s.
+    fn in_the_call(inside: &mpsc::Receiver<()>) -> bool {
+        inside.recv_timeout(Duration::from_secs(5)).is_ok()
     }
 
     fn soon() -> MonoTime {
@@ -318,12 +333,12 @@ pub(crate) mod tests {
     #[test]
     fn a_call_past_its_deadline_is_kept_with_what_it_holds_until_it_returns() {
         let calls = Calls::start("test-calls").expect("a thread");
-        let (release, call) = held(7);
+        let (release, inside, call) = held(7);
         let answer = calls.call(call);
+        assert!(in_the_call(&inside), "the call never began");
         assert_eq!(answer_by(&answer, soon()).err(), Some(Unanswered::TimedOut));
         let holds = Arc::new(());
         let mut kept = Unreturned::new(answer, vec![Box::new(Arc::clone(&holds))]);
-        std::thread::sleep(Duration::from_millis(20));
         assert!(!kept.finished());
         assert_eq!(Arc::strong_count(&holds), 2);
         release.send(()).expect("the call waits");
@@ -335,12 +350,14 @@ pub(crate) mod tests {
     #[test]
     fn the_thread_takes_the_next_call_only_once_the_last_has_returned() {
         let calls = Calls::start("test-calls").expect("a thread");
-        let (release, call) = held(1);
+        let (release, inside, call) = held(1);
         let first = calls.call(call);
+        assert!(in_the_call(&inside), "the call never began");
         assert_eq!(answer_by(&first, soon()).err(), Some(Unanswered::TimedOut));
         let made = Arc::new(AtomicBool::new(false));
         let making = Arc::clone(&made);
         let second = calls.call(move || making.store(true, Ordering::SeqCst));
+        // Room for a second call made beside the first to show.
         std::thread::sleep(Duration::from_millis(20));
         assert!(
             !made.load(Ordering::SeqCst),
@@ -355,8 +372,9 @@ pub(crate) mod tests {
     #[test]
     fn an_order_not_yet_taken_is_replaced_and_answers_that_none_is_to_come() {
         let calls = Calls::start("test-calls").expect("a thread");
-        let (release, call) = held(());
+        let (release, inside, call) = held(());
         let first = calls.call(call);
+        assert!(in_the_call(&inside), "the call never began");
         assert_eq!(answer_by(&first, soon()).err(), Some(Unanswered::TimedOut));
         let replaced = calls.call(|| 1);
         let next = calls.call(|| 2);
@@ -369,10 +387,12 @@ pub(crate) mod tests {
     fn the_thread_ends_once_its_calls_drop_and_its_call_returns() {
         let calls = Calls::start("test-calls").expect("a thread");
         let shared = Arc::downgrade(&calls.shared);
-        let (release, call) = held(());
+        let (release, inside, call) = held(());
         let answer = calls.call(call);
+        assert!(in_the_call(&inside), "the call never began");
         assert_eq!(answer_by(&answer, soon()).err(), Some(Unanswered::TimedOut));
         drop(calls);
+        // Room for the thread to end in its call to show.
         std::thread::sleep(Duration::from_millis(20));
         assert_eq!(shared.strong_count(), 1, "the thread ended in its call");
         release.send(()).expect("the call waits");
