@@ -328,6 +328,17 @@ a step smaller. The guest also gets the distance only, not the gesture: macOS do
 begin or end. arm64 guests scroll through their own virtual tablet instead, which gets the
 gesture too.
 
+## Bluetooth's service restarts every 32 seconds on Intel Mac guests
+
+An Intel Mac guest has no Bluetooth, because the VM has no Bluetooth controller. macOS's Bluetooth
+service, bluetoothd, starts anyway. It looks for a controller for about 30 seconds, gives up and
+quits, and macOS starts it again right away. That repeats every 32 seconds for as long as the guest
+runs, and each round starts a process and writes about 1,600 lines to the guest's log, about 50 a
+second (seen on macOS 26.7.2). We don't know of a way to turn it off. The guest accepts
+`sudo launchctl disable system/com.apple.bluetoothd`, but once the guest restarts, macOS no longer
+lists the service as disabled and starts it again. Apple silicon guests don't have this problem:
+their bluetoothd starts once and stays running.
+
 ## A stuck GPU closes the VM when it restarts
 
 When a VM restarts, reims-vgpu first waits for the host's GPU to finish the work the guest gave it
