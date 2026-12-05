@@ -376,6 +376,15 @@ during the copy may see other bytes. We know of no app that does any of these.
 | Linux, with an AMD integrated GPU | none we have seen: it takes the memory as a dma-buf |
 | A discrete GPU | none |
 
+## A shader can still reach memory an app freed, for a few seconds
+
+If an app frees a buffer but keeps its GPU address, a shader that uses that address afterwards can
+still reach the buffer's old memory for up to about 12 seconds, even after macOS has given that
+memory to something else in the guest. On a real Mac, that use faults instead. This happens because
+reims-vgpu keeps the host's mapping of that memory for a while after the guest lets it go: setting it
+up again each time the guest reused it made scrolling stutter on an Intel integrated GPU. The memory
+it can reach is the same VM's own, never the host's or another VM's.
+
 ## On a Mac
 
 ### You need macOS 26 or later to run VMs
