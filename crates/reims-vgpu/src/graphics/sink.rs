@@ -4647,7 +4647,7 @@ mod tests {
                 COLOURS,
                 "{source}: the corners"
             );
-            let pixels = (0..place * place).map(|p| (p % place, p / place));
+            let mut pixels = (0..place * place).map(|p| (p % place, p / place));
             if side > place {
                 let unlike = pixels
                     .map(|(x, y)| (x, y, at(x, y)))
