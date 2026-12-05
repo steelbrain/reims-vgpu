@@ -1329,6 +1329,7 @@ pub(crate) mod tests {
     /// `sps_max_num_reorder_pics`); and H.264's `pic_order_cnt_type` (0 for
     /// HEVC), from the parameter sets the units before it carried, kept in
     /// `sets`.
+    #[allow(clippy::type_complexity)] // each picture's five answers, in the order above
     fn pictures_of(
         hevc: bool,
         au: &[u8],

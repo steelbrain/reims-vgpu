@@ -934,8 +934,9 @@ impl<A: Accelerator> Encoder<A> {
         }
         let duration = frame.duration;
         let place = (duration > 0 && pts.checked_rem(duration) == Some(0))
-            .then(|| u64::try_from(pts / duration).ok())
-            .flatten();
+            .then(|| pts.checked_div(duration))
+            .flatten()
+            .and_then(|n| u64::try_from(n).ok());
         check(place.is_some(), || {
             format!("a frame in coding order at PTS {pts}, of duration {duration}, has no place")
         })?;
