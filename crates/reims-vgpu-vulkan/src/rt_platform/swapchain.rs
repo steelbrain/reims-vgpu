@@ -132,6 +132,7 @@ fn retire_clear(texture: &RtObj<RtTexture>) -> Flight {
     };
     Flight {
         cb: None,
+        part: None,
         by: CommittedBy::SwapchainRetire,
         committed: super::fault::wall_now(),
         encoders: vec![clear],

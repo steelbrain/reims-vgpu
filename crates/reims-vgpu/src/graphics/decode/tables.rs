@@ -722,13 +722,22 @@ pub(crate) struct Context<P: Platform> {
 /// where it has one, that id, which the rt platform's device names them by in its history of
 /// released ranges and its lines of the command buffers in flight at its loss
 /// (`super::super::fault_walk::name`): for a buffer, texture or heap, a downcast and an atomic
-/// store on the rt platform, two for a CPU copy; nothing on another platform or for another
-/// object.
+/// store on the rt platform, two for a CPU copy; for a compute or render pipeline state, which
+/// rt's record of the command buffers that set it names it by, a downcast and an atomic store
+/// on the rt platform (`super::super::fault_walk::name_pipeline`); nothing on another platform or
+/// for another object.
 fn name_for_loss<P: Platform>(id: u64, entry: &Entry<P>) {
+    use super::super::fault_walk::{PipelineObject, name_pipeline};
     let object = match &entry.handle {
         ObjHandle::Buffer(buffer) => TableObject::<P>::Buffer(buffer),
         ObjHandle::Texture(texture) => TableObject::Texture(texture),
         ObjHandle::Heap(heap) => TableObject::Heap(heap),
+        ObjHandle::ComputePipeline(state) => {
+            return name_pipeline(id, PipelineObject::<P>::Compute(state));
+        }
+        ObjHandle::RenderPipeline(state) => {
+            return name_pipeline(id, PipelineObject::<P>::Render(state));
+        }
         _ => return,
     };
     super::super::fault_walk::name(id, object);

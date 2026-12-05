@@ -2325,6 +2325,7 @@ mod tests {
         let commit = || {
             order.add(Flight {
                 cb: None,
+                part: None,
                 by: CommittedBy::Platform,
                 committed: 0,
                 encoders: Vec::new(),

@@ -9,7 +9,9 @@
 //!
 //! As a table stores a buffer, texture or heap, the object is told the guest's id for it
 //! ([`name`]), which the device's history of released ranges and its lines of the command buffers
-//! in flight name it by (`fault::Named`). As the host makes a buffer or texture of its own that a
+//! in flight name it by (`fault::Named`); as it stores a compute or render pipeline state, the
+//! state is told it too ([`name_pipeline`]), rt's tag, which rt's record of the command buffers
+//! that set it names it by. As the host makes a buffer or texture of its own that a
 //! display's draws use, or presents a guest's texture, the object is told what the host made it
 //! for ([`name_role`]: the scanout's import, a presented surface's texture and the display's view
 //! of it, the display colour's table and ramps, the guest cursor's glyph, the window overlay's
@@ -84,6 +86,36 @@ pub(super) fn name<P: Platform>(id: u64, object: TableObject<'_, P>) {
         TableObject::ManagedCopy(buffer) => {
             if let Some(buffer) = (buffer as &dyn Any).downcast_ref::<<Rt as Platform>::Buffer>() {
                 fault::name_managed_copy(buffer, id);
+            }
+        }
+    }
+}
+
+/// A pipeline state a decoder's table stores, to tell the guest's id for it ([`name_pipeline`]).
+pub(super) enum PipelineObject<'a, P: Platform> {
+    /// A compute pipeline state.
+    Compute(&'a P::ComputePipeline),
+    /// A render pipeline state.
+    Render(&'a P::RenderPipeline),
+}
+
+/// Tells `state`, which a decoder's table stores under `id`, that id: rt's tag of the state, by
+/// which rt's record of the command buffers that set it names it in a lost device's report
+/// (`fault::name_compute_pipeline`), where the platform is the rt platform: a downcast, which each
+/// platform's build settles, and an atomic store; nothing for any other platform.
+pub(super) fn name_pipeline<P: Platform>(id: u64, state: PipelineObject<'_, P>) {
+    type Rt = RtPlatform;
+    match state {
+        PipelineObject::Compute(state) => {
+            let state = (state as &dyn Any).downcast_ref::<<Rt as Platform>::ComputePipeline>();
+            if let Some(state) = state {
+                fault::name_compute_pipeline(state, id);
+            }
+        }
+        PipelineObject::Render(state) => {
+            let state = (state as &dyn Any).downcast_ref::<<Rt as Platform>::RenderPipeline>();
+            if let Some(state) = state {
+                fault::name_render_pipeline(state, id);
             }
         }
     }
