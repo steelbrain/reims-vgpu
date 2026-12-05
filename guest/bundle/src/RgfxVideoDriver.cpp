@@ -569,6 +569,73 @@ bool hevcCodesAgain(const HevcLast &last, uint32_t poc, uint32_t source, bool ke
 	return !keyframe && last.sent && last.poc == poc && last.source == source;
 }
 
+// An encode context's frames' places in display order (Context::order), which the encoders above
+// the driver give each picture as its order count: whether its stream sends frames in the order
+// they are coded (RGFX_VIDEO_ENCODE_REORDERED), which its first frame and each keyframe decide
+// (decideOrder), whether a frame was sent, its last keyframe's place and order count, the last
+// frame's order count, and the highest place sent.
+struct EncodeOrder {
+	bool decided;
+	bool reordered;
+	bool sent;
+	uint64_t key;
+	int64_t keyCount;
+	int64_t count;
+	uint64_t top;
+};
+
+// The place in display order of the next frame of `order`'s stream, a keyframe where `keyframe`,
+// whose order count is `count`: HEVC's whole PicOrderCntVal where `wrap` is 0, else H.264's
+// pic_order_cnt_lsb, which wraps at `wrap`, taken as the count nearest the last frame's (as H.264
+// derives PicOrderCntMsb). `scale` counts make a place (H.264's 2, AppleGVA writing each frame's
+// count twice its place from its IDR picture's). A keyframe comes after every frame sent, the
+// encoders above the driver coding each frame before a keyframe ahead of it, and another frame
+// its count's distance after its keyframe, or at it where its count falls before it.
+uint64_t placeOf(EncodeOrder &order, bool keyframe, uint32_t count, uint32_t wrap, uint32_t scale)
+{
+	int64_t c = wrap == 0 ? (int64_t)(int32_t)count : (int64_t)(count % wrap);
+	if (wrap != 0 && order.sent && !keyframe) {
+		const int64_t w = wrap;
+		c += order.count - (((order.count % w) + w) % w);
+		if (c - order.count > w / 2)
+			c -= w;
+		else if (order.count - c >= w / 2)
+			c += w;
+	}
+	if (keyframe || !order.sent) {
+		order.key = order.sent ? order.top + 1 : 0;
+		order.keyCount = c;
+	}
+	order.count = c;
+	const uint64_t place =
+	    order.key + (uint64_t)(std::max<int64_t>(c - order.keyCount, 0) / std::max(scale, 1u));
+	order.top = order.sent ? std::max(order.top, place) : place;
+	order.sent = true;
+	return place;
+}
+
+// The place of the next frame of `order`'s stream where its order count is not known: after
+// every frame sent.
+uint64_t placeAfter(EncodeOrder &order)
+{
+	order.top = order.sent ? order.top + 1 : 0;
+	order.sent = true;
+	return order.top;
+}
+
+// Decides at a keyframe of `order`'s stream, or at its first frame, whether its frames are sent in
+// the order they are coded: where the host takes them so (RGFX_VIDEO_ENCODE_CAP_REORDERED) for
+// `codec`, and the stream says it `reorders`. Places go on from `frames`, the frames the context
+// sent before.
+void decideOrder(EncodeOrder &order, uint32_t codec, bool reorders, uint64_t frames)
+{
+	order.decided = true;
+	order.reordered =
+	    reorders && (rgfx::video::encodeCaps(codec).flags & RGFX_VIDEO_ENCODE_CAP_REORDERED) != 0;
+	order.sent = frames > 0;
+	order.top = frames - 1;
+}
+
 struct Context {
 	// The driver AppleGVA made the context on, whose bitstream buffers its pictures name.
 	Driver *driver;
@@ -587,13 +654,16 @@ struct Context {
 	// Held across a schedule of its pictures (ScheduleCommands): one list of the context's at a
 	// time, so they reach its session in AppleGVA's order, while other contexts' lists go on.
 	std::mutex schedule{};
-	// An encode context's: the frames it sent, in display order, and whether the host failed one
-	// since its last schedule, which fails its next (RgfxVideoStatus.hpp).
+	// An encode context's: the frames it sent, in display order (one past the highest place sent,
+	// where they are sent in the order they are coded), and whether the host failed one since its
+	// last schedule, which fails its next (RgfxVideoStatus.hpp).
 	uint64_t frames = 0;
 	std::atomic<bool> encode_failed{false};
 	// An HEVC encode context's last frame sent, which the plug-in may code again in its place
 	// (hevcCodesAgain); none before its first, and after a frame the host failed.
 	HevcLast hevc_last{};
+	// An encode context's frames' places in display order (placeOf).
+	EncodeOrder order{};
 	// Whether its first output surface's layout was logged (outputSaid).
 	std::atomic<bool> output_said{false};
 };
@@ -1302,6 +1372,16 @@ constexpr size_t kEncodePool = 0x000, kEncodeIndex = 0x004, kEncodeCapacity = 0x
 // The picture's NAL header (the record at P+0x310): its nal_unit_type, 5 for an IDR picture.
 constexpr size_t kNalUnitType = 0x0c;
 constexpr uint32_t kNalIdr = 5;
+// The picture's slice headers as AppleGVA writes them: their count at P+0x308, and at P+0x318 a
+// table of where each lies, a pointer a slice header, the slice header's pic_order_cnt_lsb at
+// +0x20. AppleGVA writes the order count twice the frame's place in display order from its IDR
+// picture's (POC type 0).
+constexpr size_t kEncodeSliceCount = 0x308, kEncodeSlices = 0x318, kSlicePocLsb = 0x20;
+// AppleGVA's SPS record's VUI, which follows its vui_parameters_present_flag (RgfxVideoH264.hpp):
+// its bitstream_restriction_flag at +0x3a4 and max_num_reorder_frames at +0x3bc. A stream that
+// codes frames in display order says 1 and 0 there; one that may code a frame ahead of its place
+// leaves the flag 0 or says more frames.
+constexpr size_t kVuiBitstreamRestriction = 0x3a4, kVuiMaxNumReorderFrames = 0x3bc;
 // The rate control (the record at P+0x328): its mode, 0 for a QP of AppleGVA's own a frame, and
 // that QP. What the other modes and the other fields hold is not read yet. The driver forwards the
 // words at +0x24 and +0x28, whose meaning nothing states, as the host's frame rate (numerator and
@@ -1322,7 +1402,7 @@ constexpr size_t kLengthBits = 0x6c, kLengthField3c = 0x3c;
 // `source` and AppleGVA's records of its stream, into `out`; false, logged once a reason, where
 // they ask what the host does not encode.
 bool encodeSettings(Context *context, const uint8_t *P, IOSurfaceRef source,
-                    RgfxVideoEncodeSettings *out)
+                    RgfxVideoEncodeSettings *out, rgfx::video::h264::Sps *spsOut)
 {
 	const RgfxVideoCodecCaps *caps = hostEncoder(RGFX_VIDEO_CODEC_H264);
 	const uint8_t *spsRecord = (const uint8_t *)u64At(P, kEncodeSps);
@@ -1376,6 +1456,61 @@ bool encodeSettings(Context *context, const uint8_t *P, IOSurfaceRef source,
 	s.rate_control = RGFX_VIDEO_RATE_CQP;
 	s.qp_i = s.qp_p = s.qp_b = qp;
 	*out = s;
+	*spsOut = sps;
+	return true;
+}
+
+// Whether AppleGVA's H.264 stream of SPS record `record`, of `context`'s layout, codes frames out
+// of display order (kVuiBitstreamRestriction): POC type 0, which the driver reads places from, and
+// a VUI that does not say none.
+// Where the VUI follows the SPS in an SPS record of `context`'s layout.
+size_t h264VuiAt(const Context *context)
+{
+	using rgfx::video::h264::SpsLayout;
+	return context->h264_sps_layout.load() == (uint8_t)SpsLayout::kFourConstraintFlags
+	           ? sizeof(rgfx::video::h264::Sps) - 8
+	           : sizeof(rgfx::video::h264::Sps);
+}
+
+bool h264Reorders(const Context *context, const uint8_t *record,
+                  const rgfx::video::h264::Sps &sps)
+{
+	const size_t vui = h264VuiAt(context);
+	const bool none = sps.vui_parameters_present_flag == 1 &&
+	                  u32At(record, vui + kVuiBitstreamRestriction) == 1 &&
+	                  u32At(record, vui + kVuiMaxNumReorderFrames) == 0;
+	return sps.pic_order_cnt_type == 0 && !none;
+}
+
+// Logs, once a context, at its first frame, whether its H.264 frames go in the order they are
+// coded (decideOrder) and what decided it: the host's answer (RGFX_VIDEO_ENCODE_CAP_REORDERED),
+// and the stream's POC type, VUI, bitstream restriction and reorder frames (h264Reorders), from
+// SPS record `record` of the context's layout.
+void h264OrderSaid(const Context *context, const uint8_t *record,
+                   const rgfx::video::h264::Sps &sps)
+{
+	const size_t vui = h264VuiAt(context);
+	const bool cap = (rgfx::video::encodeCaps(RGFX_VIDEO_CODEC_H264).flags &
+	                  RGFX_VIDEO_ENCODE_CAP_REORDERED) != 0;
+	os_log(rgfxLog(),
+	       "RGFX: video: an H.264 encode context's frames in coding order: %{public}s (the host "
+	       "takes them so: %{public}s; POC type %u, VUI %u, bitstream restriction %u, reorder "
+	       "frames %u, SPS layout %u)",
+	       context->order.reordered ? "yes" : "no", cap ? "yes" : "no", sps.pic_order_cnt_type,
+	       sps.vui_parameters_present_flag, u32At(record, vui + kVuiBitstreamRestriction),
+	       u32At(record, vui + kVuiMaxNumReorderFrames),
+	       (unsigned)context->h264_sps_layout.load());
+}
+
+// The pic_order_cnt_lsb of the first slice header of command parameters `P` (kEncodeSlices), in
+// `lsb`; false where it names none.
+bool h264PocLsb(const uint8_t *P, uint32_t *lsb)
+{
+	const uint8_t *table = (const uint8_t *)u64At(P, kEncodeSlices);
+	const uint8_t *first = table ? (const uint8_t *)u64At(table, 0) : nullptr;
+	if (!first || u32At(P, kEncodeSliceCount) == 0)
+		return false;
+	*lsb = u32At(first, kSlicePocLsb);
 	return true;
 }
 
@@ -1398,6 +1533,40 @@ bool encodeSettings(Context *context, const uint8_t *P, IOSurfaceRef source,
 // then carries.
 constexpr size_t kHevcPoc = 0x004, kHevcSource = 0x010, kHevcNalType = 0x33c, kHevcBegin = 0x3a0,
                  kHevcEnd = 0x3a8, kHevcQp = 0x3d8;
+// An IRAP picture's command names the plug-in's own parsed SPS at +0x320 (other pictures' name
+// none): its sps_max_sub_layers_minus1 at +0x4, and its sps_max_num_reorder_pics of each sub-layer
+// from +0xf3c, a word each.
+constexpr size_t kHevcSps = 0x320, kHevcSpsSubLayers = 0x004, kHevcSpsReorder = 0xf3c;
+
+// Whether the plug-in's HEVC stream codes frames out of display order, as the SPS an IRAP
+// picture's parameters `P` name says (kHevcSps): its highest sub-layer's reorder count above 0,
+// or no SPS the driver reads, where it takes the plug-in's frames in the order they come, at
+// their places, as a stream that may reorder.
+bool hevcReorders(const uint8_t *P)
+{
+	const uint8_t *sps = (const uint8_t *)u64At(P, kHevcSps);
+	const uint32_t top = sps ? u32At(sps, kHevcSpsSubLayers) : 7;
+	return top > 6 || u32At(sps, kHevcSpsReorder + 4 * top) > 0;
+}
+
+// Logs, once a context, at its first frame, whether its HEVC frames go in the order they are coded
+// (decideOrder) and what decided it: the host's answer (RGFX_VIDEO_ENCODE_CAP_REORDERED), and the
+// SPS command parameters `P` name (hevcReorders): whether they name one, its highest sub-layer and
+// that sub-layer's reorder count; with the picture's NAL type and order count.
+void hevcOrderSaid(const Context *context, const uint8_t *P)
+{
+	const uint8_t *sps = (const uint8_t *)u64At(P, kHevcSps);
+	const uint32_t top = sps ? u32At(sps, kHevcSpsSubLayers) : 0;
+	const bool cap = (rgfx::video::encodeCaps(RGFX_VIDEO_CODEC_HEVC).flags &
+	                  RGFX_VIDEO_ENCODE_CAP_REORDERED) != 0;
+	os_log(rgfxLog(),
+	       "RGFX: video: an HEVC encode context's frames in coding order: %{public}s (the host "
+	       "takes them so: %{public}s; SPS named %{public}s, highest sub-layer %u, its reorder "
+	       "pictures %u; NAL type %u, order count %d)",
+	       context->order.reordered ? "yes" : "no", cap ? "yes" : "no", sps ? "yes" : "no", top,
+	       sps && top <= 6 ? u32At(sps, kHevcSpsReorder + 4 * top) : 0, u32At(P, kHevcNalType),
+	       (int32_t)u32At(P, kHevcPoc));
+}
 constexpr uint32_t kHevcBitstreamPool = 0;
 
 // The settings the host encodes the HEVC frame of command parameters `P` with, from its source
@@ -1460,7 +1629,19 @@ void *encodeHevcFrame(Context *context, const uint8_t *P)
 	// place in display order, unless it is a keyframe (hevcCodesAgain).
 	const uint32_t poc = u32At(P, kHevcPoc), id = IOSurfaceGetID(source);
 	e.inPlace = hevcCodesAgain(context->hevc_last, poc, id, e.forceKeyframe);
-	e.frameIndex = e.inPlace ? context->frames - 1 : context->frames;
+	// A stream that codes frames out of display order (hevcReorders) sends each at its place, the
+	// order count after its keyframe's; another counts its frames.
+	const bool first = !context->order.decided;
+	if (e.forceKeyframe || first)
+		decideOrder(context->order, RGFX_VIDEO_CODEC_HEVC, hevcReorders(P), context->frames);
+	if (first)
+		hevcOrderSaid(context, P);
+	if (context->order.reordered) {
+		e.settings.flags |= RGFX_VIDEO_ENCODE_REORDERED;
+		e.frameIndex = placeOf(context->order, e.forceKeyframe, poc, 0, 1);
+	} else {
+		e.frameIndex = e.inPlace ? context->frames - 1 : context->frames;
+	}
 	// The host's access unit is never longer than the wire's bound for its size; the start codes
 	// made 4 bytes long add one a NAL unit at most, which the pool's buffer has room for.
 	const uint64_t bound = (uint64_t)e.settings.width * e.settings.height *
@@ -1473,7 +1654,9 @@ void *encodeHevcFrame(Context *context, const uint8_t *P)
 		notSent(said, "a source of no format the host reads, or no command buffer");
 		return nullptr;
 	}
-	if (!e.inPlace)
+	if (context->order.reordered)
+		context->frames = context->order.top + 1;
+	else if (!e.inPlace)
 		context->frames++;
 	context->hevc_last = {true, poc, id};
 	return work;
@@ -1574,10 +1757,30 @@ void *encodeFrame(const Command *c)
 	}
 	rgfx::video::Encode e = {};
 	e.source = source;
-	if (!encodeSettings(context, P, source, &e.settings))
+	rgfx::video::h264::Sps sps;
+	if (!encodeSettings(context, P, source, &e.settings, &sps))
 		return nullptr;
-	e.frameIndex = context->frames;
 	e.forceKeyframe = u32At(nal, kNalUnitType) == kNalIdr;
+	// A stream that codes frames out of display order (h264Reorders) sends each at its place, from
+	// its slice header's order count (h264PocLsb); another counts its frames.
+	const uint8_t *record = (const uint8_t *)u64At(P, kEncodeSps);
+	const bool first = !context->order.decided;
+	if (e.forceKeyframe || first)
+		decideOrder(context->order, RGFX_VIDEO_CODEC_H264, h264Reorders(context, record, sps),
+		            context->frames);
+	if (first)
+		h264OrderSaid(context, record, sps);
+	uint32_t lsb = 0;
+	if (context->order.reordered) {
+		e.settings.flags |= RGFX_VIDEO_ENCODE_REORDERED;
+		const uint32_t wrap = 1u << (std::min(sps.log2_max_pic_order_cnt_lsb_minus4, 12u) + 4);
+		// A picture whose slice headers it does not name comes after every frame sent.
+		e.frameIndex = h264PocLsb(P, &lsb)
+		                   ? placeOf(context->order, e.forceKeyframe, lsb, wrap, 2)
+		                   : placeAfter(context->order);
+	} else {
+		e.frameIndex = context->frames;
+	}
 	// The ring holds the access unit; it never fills, as its cursors would then meet.
 	e.capacity = capacity - 1;
 	void *work = rgfx::video::encode(context->session, e);
@@ -1586,7 +1789,7 @@ void *encodeFrame(const Command *c)
 		notSent(said, "a source of no format the host reads, or no command buffer");
 		return nullptr;
 	}
-	context->frames++;
+	context->frames = context->order.reordered ? context->order.top + 1 : context->frames + 1;
 	return work;
 }
 

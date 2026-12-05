@@ -1687,6 +1687,33 @@ Stages:
       frame toward the session's average bitrate (**measured**, macOS 26.7.2
       guest, Iris Xe host, 2026-11-16). AppleGVA schedules a frame
       only once it has the last one's status, so one frame is in flight.
+    - **Frames in coding order.** Where a session allows frame reordering,
+      AppleGVA's H.264 encoder and the HEVC plug-in code one B picture
+      between two references: each sends the later reference first, then the
+      frame shown before it (places `0 2 1 4 3 ...`). Each command carries the
+      picture's order count: H.264's in the first slice header it names
+      (`kEncodeSlices`, a table of pointers to them, and the header's
+      `pic_order_cnt_lsb`, twice the frame's place from its IDR picture's),
+      HEVC's whole PicOrderCntVal (`kHevcPoc`). The first frames of a session
+      read `0 4 2 8 6 ...` and `0 2 1 4 3 ...` (**measured**, macOS 26.7.2
+      guest, screen recording and `VTCompressionSession`, 2026-12-04). Whether a
+      stream reorders shows in its SPS at each keyframe: H.264's record's VUI
+      (`h264Reorders`: POC type 0, and no `bitstream_restriction_flag` or a
+      `max_num_reorder_frames` above 0), and the plug-in's own SPS, which an
+      IRAP picture's command names (`hevcReorders`: its highest sub-layer's
+      `sps_max_num_reorder_pics` above 0, or no SPS named). Where the stream
+      reorders and the host takes frames so
+      (`RGFX_VIDEO_ENCODE_CAP_REORDERED`), the driver sends each frame with
+      `RGFX_VIDEO_ENCODE_REORDERED` and its place in display order as its
+      `frame_index` (`placeOf`): a keyframe after every frame sent, another
+      frame its order count's distance after its keyframe's. The host codes
+      each frame at its place ([video/devices.md](../video/devices.md), "An
+      encode"), so the stream's order counts put the frames back in display
+      order. Sent as they came, counted up, the host coded each pair's later
+      frame first in display order, and a screen recording made with
+      reordering allowed played each pair of frames swapped. A stream that
+      codes in display order, and every stream to a host without the flag,
+      counts its frames up as before.
     - **HEVC encode takes the plug-in's Intel route.** AppleGVA's HEVC
       encoder plug-in (`hevc.gva`) drives no AMD driver. On an x86-64 Mac it
       finds its GPU encoder by name: the last service named
