@@ -141,10 +141,12 @@ case "$OS/$ARCH" in
     # QEMU's usb-redir device, which connects a guest USB port to a usbredir
     # chardev, and which reims-ctl attaches no VM's device through yet; the
     # binaries in the prefix's bin, as reims-ctl runs them (qemu/current/bin);
+    # SPICE, whose protocol headers build the qemu-vdagent chardev that carries
+    # the guest's clipboard to the win32-clipboard object (the host's clipboard);
     # and no guest agent, which reims-ctl does not use and whose Windows build
     # needs windmc, which none of the packages below provides.
     QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
-    QEMU_CONFIGURE=(--enable-whpx --disable-sdl --enable-gtk --enable-slirp
+    QEMU_CONFIGURE=(--enable-whpx --enable-spice --disable-sdl --enable-gtk --enable-slirp
       --enable-libusb --enable-usb-redir --enable-gnutls --disable-guest-agent --bindir=bin)
     ;;
   Darwin/arm64)
@@ -406,10 +408,11 @@ dnf_pkgs=(gcc gcc-c++ make git curl ca-certificates pkgconf-pkg-config python3 n
 # and lld, which build the library (x86_64-pc-windows-gnullvm) and QEMU, QEMU's
 # build tools and the libraries it links (usbredir for its usb-redir device, which
 # reims-ctl attaches nothing through yet; gnutls and dtc for the arm64 VMs'
-# target); and libva and Mesa, whose VA-API driver on Direct3D 12 (vaon12)
+# target; spice and spice-protocol for the qemu-vdagent chardev, the guest's
+# clipboard); and libva and Mesa, whose VA-API driver on Direct3D 12 (vaon12)
 # decodes the reims-graphics device's video.
 msys2_pkgs=(git curl diffutils make
-  mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,usbredir,gnutls,dtc,zstd,libva,mesa})
+  mingw-w64-clang-x86_64-{clang,lld,pkgconf,meson,ninja,cmake,python,glib2,pixman,libslirp,gtk3,libusb,usbredir,gnutls,dtc,spice,spice-protocol,zstd,libva,mesa})
 case "$OS $distro_id $distro_like " in
   Darwin*) ;;
   MINGW* | MSYS*)
