@@ -1064,8 +1064,9 @@ directory (qcow2 for a new disk), on QEMU's defaults (`cache=writeback`,
 (`l2-cache-size=32M`: QEMU's own limit on Linux, and 8 MiB on Windows,
 which maps 64 GiB of a disk of 64 KiB clusters, half a new disk; QEMU
 keeps it to what the image's size needs). It is on AHCI unless the VM's
-settings choose NVMe or virtio, each of which adds `discard=unmap`, virtio
-with an iothread of its own. On AHCI
+settings choose NVMe or virtio. AHCI and NVMe drop the TRIMs the guest sends (QEMU's
+default `discard=ignore`); virtio passes them to the image
+(`discard=unmap`) and has an iothread of its own. On AHCI
 the guest's flush (FLUSH CACHE EXT) is not queued: an x86-64 macOS 26.7.2
 guest started no other disk command while one ran, over 1,069 to 1,368
 flushes a boot. On NVMe it went on reading and writing during its flushes
@@ -1107,7 +1108,8 @@ same jobs:
   no longer hit the host's page cache, so more of them met the SSD's slow
   reads: 29 and 16 of the guest's reads took over 500 ms in a boot, against
   0 or 1 on the defaults.
-- NVMe: 4 waits (2.51 s) and 7 (7.72 s). The guest's TRIMs reach btrfs as
+- NVMe, with `discard=unmap` on its drive as reims-ctl gave it then:
+  4 waits (2.51 s) and 7 (7.72 s). The guest's TRIMs reach btrfs as
   punched holes, one of which waited 831 ms for the image's inode lock.
 
 What NVMe does gain is the boot: the guest answered SSH 9 to 10 s after
@@ -2573,11 +2575,11 @@ status port about 33,000 times a second until its timeout.
 ### x86-64 macOS guests: the disk on NVMe
 
 A VM whose settings choose NVMe has its system disk on QEMU's `nvme`
-device of its own at slot 10, with `discard=unmap` on its drive; a VM on
-SATA has it on ICH9's AHCI controller (`crates/reims-ctl/src/qemu.rs`):
+device of its own at slot 10, on SATA's drive options; a VM on SATA has it
+on ICH9's AHCI controller (`crates/reims-ctl/src/qemu.rs`):
 
 ```sh
--drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M,discard=unmap \
+-drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M \
 -device nvme,drive=disk,serial=reims-ctl,addr=0xa
 ```
 
@@ -2603,6 +2605,7 @@ AHCI.
   after QEMU started and presented their desktops, with `disk0` on
   `QEMU NVMe Ctrl` (job m3-max-20061, an RTX 3090;
   not timing runs).
+- Each of those NVMe boots had `discard=unmap` on the drive.
 
 On 2026-10-27 a new macOS 26 VM on NVMe booted Recovery slowly and listed
 no disk, and NVMe was not the cause. Two video drivers of that day's guest
@@ -2619,7 +2622,7 @@ Recovery came up at last, and without the disk, as reported, was not seen.
 **Measured** on 2026-11-12, six cold boots of macOS 26.7.2 (25G332) on
 the Lexar NM620's host (above), three with the disk on NVMe and three on AHCI, in
 turn, each from a reflink clone of the same disk, with reims-ctl's two disk
-lines above, on the Radeon 780M and 8 GiB of guest RAM (jobs m3-max-21073,
+lines of then (NVMe's with `discard=unmap`), on the Radeon 780M and 8 GiB of guest RAM (jobs m3-max-21073,
 21194, 21195 and 21196; the host's disk as in "Linux hosts: the guest's
 disk"):
 - The guest booted sooner on NVMe. It answered SSH 9.9 s after QEMU
@@ -2639,16 +2642,51 @@ disk"):
   and 0.83 to 0.87 s on AHCI. The first GiB of a `tar` of
   `/System/Library/Frameworks` took 7.4 to 8.5 s on either.
 
-**Unknown**: whether NVMe without `discard=unmap` waits as it does with it
-there, and how NVMe and AHCI compare on a host whose SSD shows no waits
+**Measured** on 2026-12-05, on the same host, SSD and guest, with
+reims-ctl and QEMU of `8bd7dbf2d`, six cold boots in two rounds of three
+arms in turn, each from a reflink clone of one disk, kept until the last
+boot ended (job m3-max-89317): AHCI; NVMe with `discard=unmap`; and NVMe
+without it, as reims-ctl gives it now. Waits as above, of 300 ms or more;
+each figure is per boot, the two rounds in order:
+- In the first 150 s, NVMe with `discard=unmap` had 3 waits (7.21 s in
+  all, the longest 3.79 s) and 5 (6.09 s, the longest 1.77 s). AHCI had
+  none. NVMe without discard had none and one of 0.63 s, while the host's
+  SSD carried out 2.5 GiB of discards: that drive sends none, and the
+  previous boot's guest had just deleted 4 GiB with `discard=unmap`.
+- A 4 GiB file written and synced, deleted and synced, and 60 s idle,
+  while a 4 KiB write with an `fsync` every 100 ms timed the guest's disk:
+  the longest of those writes took 481 and 359 ms on AHCI, 965 and 927 ms
+  on NVMe with `discard=unmap`, and 207 and 64 ms on NVMe without it. QEMU's
+  main loop, timed by a QMP query every 100 ms, answered within 28 ms
+  throughout on AHCI and within 202 ms on NVMe without discard; with
+  `discard=unmap` it once took 857 ms.
+- In the guest, on a 10 GiB file with caching off (seq: 1 MiB at queue
+  depth 8; random: 4 KiB for 10 s at depth 1 and 32), the two rounds'
+  means were, on AHCI and on NVMe without discard: sequential writes
+  2,211 and 2,385 MB/s, reads 2,656 and 2,902 MB/s; random reads 3,890 and
+  6,460 IOPS at depth 1, 16,834 and 49,376 at 32; random writes 7,456 and
+  27,504 IOPS at depth 1, 9,424 and 27,465 at 32. Font Book's first
+  launch took 3.13 and 2.59 s, and its next two 2.85 and 2.40 s. With
+  `discard=unmap`, sequential writes took 1,355 MB/s.
+
+Without `discard=unmap` the image keeps the space the guest frees, as on
+AHCI. **Measured** on 2026-11-12 on a host whose home is btrfs as this
+one's, from reflink clones of a macOS 26.7.2 disk on NVMe (jobs
+m3-max-21375 and 21412): a 4 GiB file written, synced and deleted came
+back to the host within 60 s with `discard=unmap`, and not at all without
+it. Without it the guest's next writes reuse that space: a second 4 GiB
+file took 0.1 GiB more on the host, written over blocks the guest had
+freed and the image still held.
+
+**Unknown**: how NVMe and AHCI compare on a host whose SSD shows no waits
 (the Samsung 970 EVO Plus, above).
 
 ### x86-64 macOS guests: the disk on virtio
 
 A VM whose settings choose virtio has its system disk on QEMU's
 `virtio-blk-pci` device of its own at slot 6, the first slot no other device
-of the machine takes, with NVMe's `discard=unmap`, which the NVMe waits
-above follow, and an iothread of its own (`io0`), which runs the disk's
+of the machine takes, with `discard=unmap`, which the NVMe waits above
+followed when NVMe's drive had it, and an iothread of its own (`io0`), which runs the disk's
 requests and their completions outside QEMU's main loop. OpenCore's image
 and the installer stay on AHCI (`crates/reims-ctl/src/qemu.rs`):
 
@@ -2681,8 +2719,8 @@ installer attached OpenCore started macOS from the virtio disk.
 **Unknown**: whether macOS 11 to 15 start from a disk on virtio, whether
 macOS's Recovery and installers find a new disk there, and how virtio's disk
 waits on btrfs compare with AHCI's and NVMe's, now that the guest's TRIMs
-reach the image there too (`discard=unmap`, which the NVMe waits above
-follow) and its requests run on an iothread.
+reach the image there (`discard=unmap`, which the NVMe waits above
+followed) and its requests run on an iothread.
 
 ### x86-64 macOS guests: VMware SVGA
 

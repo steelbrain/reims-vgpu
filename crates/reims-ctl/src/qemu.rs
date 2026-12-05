@@ -476,11 +476,13 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         disk.push_str(",cache.no-flush=on");
     }
     match q.disk_controller {
-        // `discard=unmap` passes the guest's TRIMs to the image, which frees their space. QEMU's
-        // NVMe controller needs a serial, and without an address takes slot 3, virtio-net's.
+        // On SATA's drive options: the guest's TRIMs are dropped, as SATA's are, since passed to
+        // the image they held the guest's disk for seconds on btrfs (docs/qemu.md, "x86-64 macOS
+        // guests: the disk on NVMe"). QEMU's NVMe controller needs a serial, and without an
+        // address takes slot 3, virtio-net's.
         DiskController::Nvme => push(&[
             "-drive",
-            &format!("{disk},discard=unmap"),
+            &disk,
             "-device",
             "nvme,drive=disk,serial=reims-ctl,addr=0xa",
         ]),
@@ -490,9 +492,9 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             "-device",
             &format!("ide-hd,bus=sata.{},drive=disk,rotation_rate=1", q.disk_port),
         ]),
-        // At the first slot no other device takes, with NVMe's `discard=unmap`, and an iothread
-        // of its own (`io0`), which runs the disk's requests and their completions outside QEMU's
-        // main loop.
+        // At the first slot no other device takes, with `discard=unmap`, which passes the guest's
+        // TRIMs to the image and frees their space, and an iothread of its own (`io0`), which runs
+        // the disk's requests and their completions outside QEMU's main loop.
         DiskController::Virtio => push(&[
             "-object",
             "iothread,id=io0",
@@ -2088,7 +2090,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// A disk moved to NVMe is on a controller of its own, off the AHCI controller.
+    /// A disk on NVMe is on a controller of its own, off the AHCI controller, with SATA's drive
+    /// options: the guest's TRIMs do not reach the image.
     #[test]
     fn a_disk_on_nvme_has_a_controller_of_its_own() {
         let mut vm = q35_vm();
@@ -2098,7 +2101,7 @@ pub(crate) mod tests {
             &a,
             &[
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,discard=unmap",
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M",
                 "-device",
                 "nvme,drive=disk,serial=reims-ctl,addr=0xa",
             ]
@@ -2230,8 +2233,7 @@ pub(crate) mod tests {
             &a,
             &[
                 "-drive",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,cache.no-flush=on,\
-                 discard=unmap"
+                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,cache.no-flush=on"
             ]
         ));
     }
