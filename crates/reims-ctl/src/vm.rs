@@ -195,12 +195,13 @@ impl Graphics {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DiskController {
-    /// A SATA disk on ICH9's AHCI controller, at [`Q35::disk_port`]: the disk of every VM
-    /// reims-ctl makes, whose settings name no controller.
+    /// A SATA disk on ICH9's AHCI controller, at [`Q35::disk_port`]: the disk of a VM whose
+    /// settings name no controller, as those of every VM made before NVMe was the default do.
     #[default]
     Ahci,
-    /// An NVMe controller of its own, at slot 10. macOS's Recovery and installer find a new disk
-    /// on it as on SATA, and an installed macOS finds its APFS container on either controller.
+    /// An NVMe controller of its own, at slot 10: the disk of every VM reims-ctl makes, whose
+    /// settings name it. macOS's Recovery and installer find a new disk on it as on SATA, and an
+    /// installed macOS finds its APFS container on either controller.
     Nvme,
     /// A virtio-blk device of its own, at slot 6, which macOS's AppleVirtIO drives. An installed
     /// macOS 26 starts from its APFS container there (docs/qemu.md, "x86-64 macOS guests: the
@@ -594,9 +595,10 @@ pub struct Q35 {
     pub cpu_model: String,
     #[serde(default = "default_cpu_flags")]
     pub cpu_flags: String,
-    /// The system disk's controller: SATA for every VM reims-ctl makes, which its settings may
-    /// move to NVMe, before macOS is installed or after, or to virtio. OpenCore's saved boot
-    /// entry names the controller and the port, so after an installed VM's move an attached
+    /// The system disk's controller: NVMe for every VM reims-ctl makes, and SATA where the
+    /// settings name none, so a VM made before NVMe was the default keeps its disk on SATA. The
+    /// settings may move it to another, before macOS is installed or after. OpenCore's saved
+    /// boot entry names the controller and the port, so after an installed VM's move an attached
     /// installer may boot instead.
     #[serde(default, skip_serializing_if = "DiskController::is_ahci")]
     pub disk_controller: DiskController,

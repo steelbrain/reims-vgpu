@@ -1063,12 +1063,14 @@ directory (qcow2 for a new disk), on QEMU's defaults (`cache=writeback`,
 `aio=threads`) but for a qcow2 image's L2 cache, which may grow to 32 MiB
 (`l2-cache-size=32M`: QEMU's own limit on Linux, and 8 MiB on Windows,
 which maps 64 GiB of a disk of 64 KiB clusters, half a new disk; QEMU
-keeps it to what the image's size needs). It is on AHCI unless the VM's
-settings choose NVMe or virtio. AHCI and NVMe drop the TRIMs the guest sends (QEMU's
-default `discard=ignore`); virtio passes them to the image
-(`discard=unmap`) and has an iothread of its own. On AHCI
-the guest's flush (FLUSH CACHE EXT) is not queued: an x86-64 macOS 26.7.2
-guest started no other disk command while one ran, over 1,069 to 1,368
+keeps it to what the image's size needs). It is on NVMe for a VM
+reims-ctl makes, and on AHCI for a VM whose settings name no controller, as
+those of a VM made before NVMe was the default do, unless the VM's settings
+choose another. AHCI and NVMe drop the TRIMs the guest sends (QEMU's
+default `discard=ignore`); virtio passes them to the image (`discard=unmap`)
+and has an iothread of its own. On AHCI the guest's flush (FLUSH CACHE
+EXT) is not queued: an x86-64 macOS 26.7.2 guest started no other disk
+command while one ran, over 1,069 to 1,368
 flushes a boot. On NVMe it went on reading and writing during its flushes
 (4,870 to 17,485 commands a boot).
 
@@ -2574,9 +2576,11 @@ status port about 33,000 times a second until its timeout.
 
 ### x86-64 macOS guests: the disk on NVMe
 
-A VM whose settings choose NVMe has its system disk on QEMU's `nvme`
-device of its own at slot 10, on SATA's drive options; a VM on SATA has it
-on ICH9's AHCI controller (`crates/reims-ctl/src/qemu.rs`):
+A VM reims-ctl makes has its system disk on QEMU's `nvme` device of its
+own at slot 10, on SATA's drive options (`crates/reims-ctl/src/create.rs`,
+`crates/reims-ctl/src/qemu.rs`). A VM whose settings choose SATA, or name
+no controller, as those of a VM made before NVMe was the default do, has it
+on ICH9's AHCI controller:
 
 ```sh
 -drive id=disk,if=none,format=qcow2,file=disk.qcow2,l2-cache-size=32M \
@@ -2618,6 +2622,8 @@ set of its next commit, `8a8a852`, which bounds only those two waits,
 reached the menu in 40 s and listed the NVMe disk in Disk Utility (job
 20143). No boot with that set was watched past 13 minutes, so whether its
 Recovery came up at last, and without the disk, as reported, was not seen.
+reims-ctl made new VMs on SATA from that report until NVMe became the
+default again, with its drive without `discard=unmap` (below).
 
 **Measured** on 2026-11-12, six cold boots of macOS 26.7.2 (25G332) on
 the Lexar NM620's host (above), three with the disk on NVMe and three on AHCI, in

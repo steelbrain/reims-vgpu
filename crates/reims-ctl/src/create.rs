@@ -10,7 +10,8 @@
 //! Apple (reims_util.rs), before the VM's directory is made, so a download stopped part way leaves
 //! no VM half made, or one given. An installer is used in place, except a DMG, which qemu-img
 //! converts to a raw image in the VM's directory, saying how far it is ([`installer_media`]). A
-//! VM's settings name its graphics: reims-vgpu's own device unless the create chose another.
+//! VM's settings name its graphics: reims-vgpu's own device unless the create chose another, and
+//! its system disk's controller: NVMe ([`DiskController`]).
 //!
 //! An arm64 VM (`vmapple-arm64`) is macOS restored from an IPSW onto a new raw disk
 //! (restore.rs), with the auxiliary storage and ECID the restore leaves beside it, on reims-vgpu's
@@ -1408,7 +1409,7 @@ fn make_q35(
         installer,
         cpu_model: default_cpu_model(),
         cpu_flags: default_cpu_flags(),
-        disk_controller: DiskController::Ahci,
+        disk_controller: DiskController::Nvme,
         disk_port: 3,
     });
     Ok(Vm {
@@ -2622,6 +2623,43 @@ esac
         let (_, given, said) = create_in("same", kepts, ImportMode::InPlace, None);
         assert_eq!(value(&given, "--serial").as_deref(), Some("C02D40VEPN5T"));
         assert!(!said.contains("Setup Assistant"), "{said}");
+    }
+
+    /// A create puts an x86-64 VM's system disk on NVMe, and its settings name it, since settings
+    /// that name no controller are SATA's: the settings of every VM made before NVMe was the
+    /// default.
+    #[test]
+    fn a_created_x86_64_vm_has_its_disk_on_nvme() {
+        use crate::host::{Arch, Os};
+        use crate::opencore::tests::{image, plist, qcow2};
+        let env = crate::testenv::Env::new("create-nvme");
+        let made = env.root.join("made.qcow2");
+        std::fs::write(&made, qcow2(&image(plist("").as_bytes()))).unwrap();
+        let script = format!(
+            "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\ncp '{made}' \"$2\"\n\
+             echo '{{\"event\":\"done\",\"result\":{{}}}}'\n",
+            made = made.display(),
+        );
+        let util = crate::testenv::program(&env.root.join("reims-util"), &script);
+        env.set("REIMS_CTL_UTIL", &util);
+        std::fs::write(env.root.join("disk.img"), b"a disk").unwrap();
+        let mut spec = Spec::new("mac");
+        spec.dir = Some(env.root.join("vms/mac"));
+        spec.disk = Some(DiskSource::Existing {
+            path: env.root.join("disk.img"),
+            mode: ImportMode::Copy,
+        });
+        let host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let vm = create(spec, host, &mut |_| {}).unwrap();
+        assert_eq!(
+            vm.config.q35.as_ref().unwrap().disk_controller,
+            DiskController::Nvme
+        );
+        let saved = std::fs::read_to_string(vm.dir.join(crate::vm::CONFIG_FILE)).unwrap();
+        assert!(saved.contains("disk_controller = \"nvme\"\n"), "{saved}");
     }
 
     /// A create given an OpenCore image copies it, and names the Mac it presents with the macOS
