@@ -29,10 +29,8 @@ use crate::memory::MemoryMap;
 /// ([`ApiPlatform::view_imports`]): given the device, the view's first byte, on a host page, its
 /// length, how the block's process maps its pages (read-only: the import then drops the GPU's
 /// writes to them, as Metal's GPU does; and unchanging: it may then read them once), and what
-/// runs once the platform freed the import (which holds the view's mapping until then), the
-/// import's GPU address, at the view's first byte, what forgets the block, which runs as the
-/// last buffer over the view at that address goes, and its [`KnownSwitch`]. `None` where the
-/// platform refuses it, counted.
+/// runs once the platform freed the import (which holds the view's mapping until then), its
+/// [`ViewImport`]. `None` where the platform refuses it, counted.
 pub type ViewImports<P> = Arc<
     dyn Fn(
             &<P as Platform>::Device,
@@ -40,10 +38,15 @@ pub type ViewImports<P> = Arc<
             u64,
             PagesAccess,
             Box<dyn FnOnce() + Send>,
-        ) -> Option<(u64, Box<dyn FnOnce() + Send>, KnownSwitch)>
+        ) -> Option<ViewImport>
         + Send
         + Sync,
 >;
+
+/// A pages block's view imported as a block the platform knows ([`ViewImports`]): the import's
+/// GPU address, at the view's first byte, what forgets the block, which runs as the last buffer
+/// over the view at that address goes, and its [`KnownSwitch`].
+pub type ViewImport = (u64, Box<dyn FnOnce() + Send>, KnownSwitch);
 
 /// What switches a platform's known import of a pages block's view ([`ViewImports`]) between
 /// known and not, the import kept either way: `false` forgets the block for now, so no buffer

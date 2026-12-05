@@ -232,7 +232,7 @@ fn import_view(
     length: u64,
     access: PagesAccess,
     then: Box<dyn FnOnce() + Send>,
-) -> Option<(u64, Box<dyn FnOnce() + Send>, KnownSwitch)> {
+) -> Option<ViewImport> {
     let sel = "newBufferWithBytesNoCopy:length:options:deallocator:";
     let imported = rt_platform::import_known(device, sel, first, length, access, then);
     let (block, _, at) = imported?;
