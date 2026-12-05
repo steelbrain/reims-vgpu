@@ -17,10 +17,18 @@
 //! The one liberty: the timeout notify wakes every thread parked on that condvar, so another
 //! waiter on the same condvar whose deadline has not passed (or an untimed one) returns as a
 //! spurious wakeup, which `std::condition_variable` allows. It never loses a notify.
+//!
+//! A test that acts once another thread waits reads the clock's counts: the timed waits made on
+//! it ([`VirtualClock::timed_waits`]), where that thread's are the only ones, and each thread's
+//! parks ([`VirtualClock::parked`]), where the clock is shared with other waiters (a world's
+//! clock, beside its device's timed waits and polls). A real sleep in their place only hopes the
+//! thread got there, and a check made behind it passes untested when that thread is late.
 
 #![allow(unsafe_code)] // architecture 17.3: fake/clock.rs (a timed wait's registered condvar and mutex)
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use parking_lot::RawMutex;
@@ -84,6 +92,9 @@ pub struct VirtualClock {
     /// Parked timed waits. Lock order: `timed`, then `now`; a caller's mutex is only ever
     /// try-locked under it.
     timed: Mutex<TimedWaits>,
+    /// How many times each thread has parked in a wait on this clock ([`VirtualClock::parked`]).
+    /// Taken last, under any of the others, and nothing is taken under it.
+    parked: Mutex<HashMap<ThreadId, u64>>,
 }
 
 struct Waiting<'a>(&'a AtomicUsize);
@@ -177,6 +188,14 @@ impl VirtualClock {
         }
     }
 
+    /// Counts a park of this thread's, made while it still holds the lock its wait releases as
+    /// it parks.
+    fn parks(&self) {
+        let mut parked = self.parked.lock();
+        let n = parked.entry(std::thread::current().id()).or_default();
+        *n = n.wrapping_add(1);
+    }
+
     /// How many threads are blocked in a clock wait now.
     pub fn waiters(&self) -> usize {
         self.waiters.load(Ordering::SeqCst)
@@ -234,6 +253,40 @@ impl VirtualClock {
         }
     }
 
+    /// How many times `thread` has parked in a wait on this clock so far: a `wait_until` that
+    /// did not find its deadline passed, a `wait`, and each park of a `sleep_until`. Each is
+    /// counted while the thread still holds the lock its wait releases as it parks, so what a
+    /// test changes under that lock once it has read the count grow reaches the parked thread:
+    /// a test waits for it to grow ([`Self::wait_for_parked`]) to know that thread is parked in
+    /// its wait, where other threads' waits on the clock leave [`Self::timed_waits`] unable to
+    /// single it out.
+    pub fn parked(&self, thread: ThreadId) -> u64 {
+        self.parked.lock().get(&thread).copied().unwrap_or(0)
+    }
+
+    /// Blocks (in real time, up to `real_timeout`) until `thread` has parked at least `n` times
+    /// on this clock in all ([`Self::parked`]), or `or` holds (the thread went on without its
+    /// wait): whether either came in time.
+    pub fn wait_for_parked(
+        &self,
+        thread: ThreadId,
+        n: u64,
+        real_timeout: Duration,
+        or: impl Fn() -> bool,
+    ) -> bool {
+        let mut left = real_timeout;
+        loop {
+            if self.parked(thread) >= n || or() {
+                return true;
+            }
+            if left.is_zero() {
+                return false;
+            }
+            std::thread::sleep(POLL_SLICE);
+            left = left.saturating_sub(POLL_SLICE);
+        }
+    }
+
     fn reached_at(now: u64, d: Deadline) -> bool {
         match d {
             Deadline::Mono(t) => now >= t.as_nanos(),
@@ -279,6 +332,7 @@ impl Clock for VirtualClock {
                 deadline,
                 expired: false,
             });
+            self.parks();
             id
         };
         // Registered while holding the mutex, so `advance` cannot deliver before this parks.
@@ -295,6 +349,7 @@ impl Clock for VirtualClock {
 
     fn wait<T>(&self, cv: &Condvar, g: &mut MutexGuard<'_, T>) {
         let _w = Waiting::enter(&self.waiters);
+        self.parks();
         cv.wait(g);
     }
 
@@ -302,6 +357,7 @@ impl Clock for VirtualClock {
         let _w = Waiting::enter(&self.waiters);
         let mut n = self.now.lock();
         while !Self::reached_at(*n, deadline) {
+            self.parks();
             self.tick.wait(&mut n);
         }
     }
@@ -502,6 +558,67 @@ mod tests {
         assert_eq!((c.timed_waits(), c.timeouts()), (2, 1));
         assert!(!c.wait_for_timed_waits(3, Duration::ZERO, || false));
         assert!(c.wait_for_timed_waits(3, Duration::ZERO, || true));
+    }
+
+    /// Each thread's parks count apart, on one clock: a timed wait's, again after a notify, an
+    /// untimed wait's and each of a sleep's; a deadline already reached parks none, and a thread
+    /// that never waited reads 0
+    #[test]
+    fn parks_are_counted_by_thread() {
+        let c = Arc::new(VirtualClock::new());
+        let state = Arc::new((Mutex::new(0u32), Condvar::new()));
+        let spawn = |timed: bool| {
+            let (c2, s2) = (c.clone(), state.clone());
+            std::thread::Builder::new()
+                .spawn(move || {
+                    let mut g = s2.0.lock();
+                    let d = Deadline::Mono(MonoTime::from_nanos(100));
+                    let seen = *g;
+                    while *g == seen {
+                        if timed {
+                            let _ = c2.wait_until(&s2.1, &mut g, d);
+                        } else {
+                            c2.wait(&s2.1, &mut g);
+                        }
+                    }
+                })
+                .unwrap()
+        };
+        let (timed, untimed) = (spawn(true), spawn(false));
+        let (t, u) = (timed.thread().id(), untimed.thread().id());
+        assert!(c.wait_for_parked(t, 1, REAL, || timed.is_finished()));
+        assert!(c.wait_for_parked(u, 1, REAL, || untimed.is_finished()));
+        assert_eq!((c.parked(t), c.parked(u)), (1, 1));
+        // A notify with nothing changed: each parks again.
+        {
+            let _g = state.0.lock();
+            state.1.notify_all();
+        }
+        assert!(c.wait_for_parked(t, 2, REAL, || timed.is_finished()));
+        assert!(c.wait_for_parked(u, 2, REAL, || untimed.is_finished()));
+        *state.0.lock() += 1;
+        state.1.notify_all();
+        timed.join().unwrap();
+        untimed.join().unwrap();
+        assert_eq!((c.parked(t), c.parked(u)), (2, 2));
+        let me = std::thread::current().id();
+        assert_eq!(c.parked(me), 0);
+        let (m, cv) = (Mutex::new(()), Condvar::new());
+        let at = Deadline::Mono(MonoTime::from_nanos(0));
+        assert!(c.wait_until(&cv, &mut m.lock(), at).timed_out());
+        assert_eq!(c.parked(me), 0, "a deadline already reached parks none");
+        let c2 = c.clone();
+        let sleeper = std::thread::Builder::new()
+            .spawn(move || c2.sleep_until(Deadline::Mono(MonoTime::from_nanos(500))))
+            .unwrap();
+        let s = sleeper.thread().id();
+        assert!(c.wait_for_parked(s, 1, REAL, || sleeper.is_finished()));
+        c.advance(Duration::from_nanos(100));
+        assert!(c.wait_for_parked(s, 2, REAL, || sleeper.is_finished()));
+        c.advance(Duration::from_nanos(400));
+        sleeper.join().unwrap();
+        assert!(!c.wait_for_parked(s, 3, Duration::ZERO, || false));
+        assert!(c.wait_for_parked(s, 3, Duration::ZERO, || true));
     }
 
     /// A deadline already reached returns at once; the wall deadline uses wall time
