@@ -480,12 +480,12 @@ impl Pending {
     }
 
     /// The buffer was committed, stood in for or failed.
-    fn committed(&self) -> bool {
+    pub(crate) fn committed(&self) -> bool {
         self.marks.commit.committed_through(self.seqno)
     }
 
     /// Its queue ended: nothing of it is committed any more.
-    fn ended(&self) -> bool {
+    pub(crate) fn ended(&self) -> bool {
         self.marks.commit.has_ended()
     }
 }

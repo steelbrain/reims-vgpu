@@ -5520,7 +5520,22 @@ began for each other holder before its `BLOCK_UNSHARE`, before its close, or
 before the release itself where neither came first: the kext unwired that
 holder's pages at its unshare, or at a close it took for refused, and gives
 the surface's memory back at the answer. A command buffer posted on a ring
-and not yet begun is not waited for. The kext posts an unshare out of its
+and not yet begun is not waited for, except by a pages block's release (a
+block whose `SURFACE_PAGES` made a view of the process's own pages, which the
+kext unwires at the answer). That answer also waits for every command buffer
+the context's queues' rings published before the release, taken or not, to be
+committed, stood in for or failed, or for its queue to end (its destroy, or its
+context's close), and then for those buffers to finish as above. Such a buffer
+may still reach the pages through an object its process destroyed before the
+release, through the object's GPU address: the host keeps the object for the
+buffer (`tables.rs`, "After the buffers posted before it"), and the refusal
+does not see it. The wait holds no thread, ring 0 goes on, and it ends at the
+last such buffer's commit, at its queue's end, or at the device's reset, which
+drops it. So a pages block's answer can come later than it would for a block
+of the region alone, by as long as the buffers its process had published and
+not yet begun take to be committed and to finish. No guest thread waits on the
+answer: the process's free returns at once, and the release worker posts and
+retires releases as their answers come. The kext posts an unshare out of its
 lock, so another holder's
 release can come first, and the host then takes the release as that holder's
 unshare too; the unshare that follows is not counted again. It also waits

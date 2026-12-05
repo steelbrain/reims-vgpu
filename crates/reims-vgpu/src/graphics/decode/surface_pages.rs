@@ -2485,6 +2485,12 @@ impl<P: Platform> SurfaceViews<P> {
         })
     }
 
+    /// Whether the block at `offset` is a pages block (`RGFX_SURFACE_PAGES_PRIVATE`) whose
+    /// `SURFACE_PAGES` was carried out.
+    pub(crate) fn holds_pages_block(&self, offset: u64) -> bool {
+        self.private.contains_key(&offset)
+    }
+
     /// Context `context` closed: the views of its pages blocks, which the kext frees with no
     /// `BLOCK_RELEASE` once the close is answered, taken out for the caller to let go of with no
     /// lock held. Each goes once the buffers over it have let it go.

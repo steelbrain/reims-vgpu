@@ -2807,8 +2807,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// the decoder has begun has finished, every one it began for another holder's context
     /// before its `BLOCK_UNSHARE`, its close, or the release where neither came first, which the
     /// device hands on as an unshare ([`Self::unshare_block`]), and once the display no longer
-    /// shows or draws a surface's texture over the block ([`DisplayHold`]). A command buffer
-    /// posted on a ring and not yet begun is not waited for.
+    /// shows or draws a surface's texture over the block ([`DisplayHold`]). A pages block's
+    /// answer also waits for every command buffer the context's queues' rings published before
+    /// the release, begun or not, to be committed, stood in for or failed, or its queue to end,
+    /// and then for it to finish as above
+    /// ([`GraphicsDecoder::drain_context_after_published`]); another block's does not wait for a
+    /// command buffer posted on a ring and not yet begun.
     fn release_block(&self, release: &RgfxBlockRelease, answer: CompleteAnswer) {
         // Its waits' ends, for a slow answer's line (`slow_answers`).
         let marks = Arc::new(ReleaseMarks::asked());
@@ -2863,7 +2867,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             m.drained();
             answer();
         });
-        let drain = decoder.drain_context(release.context, false, answer);
+        // A pages block's after the command buffers its context's rings published before the
+        // release, begun or not: one of them may write the pages through an object its process
+        // destroyed before the release, and the kext unwires them at the answer.
+        let drain = if decoder.is_pages_block(release.offset) {
+            decoder.drain_context_after_published(release.context, answer)
+        } else {
+            decoder.drain_context(release.context, false, answer)
+        };
         // No buffer lies over the block's surface view any more: it goes with the block, and its
         // device cache once the surface's pages hold what was written of it, which the answer
         // waits for. The copy is made once the buffers still walked that may write the cache

@@ -437,6 +437,17 @@ impl Drop for Drain {
     }
 }
 
+/// A pages block's release waiting for the command buffers its context's queues published
+/// before it ([`GraphicsDecoder::drain_context_after_published`]): each such queue's highest
+/// published seqno then, until its commit mark reaches it or the queue ends, and what begins the
+/// release's drain once none is left.
+pub(crate) struct HeldRelease {
+    /// The buffers still waited for, one a queue.
+    pending: Vec<tables::Pending>,
+    /// Begins the drain: taken once `pending` is empty.
+    then: Option<DrainAnswer>,
+}
+
 /// The contexts closed since the device's reset, and the resets so far. What comes to the
 /// decoder for a closed context makes it no state (a command buffer taken off its ring before
 /// the close and handed over after it, a release the kext posted behind the close), but a create
@@ -1068,6 +1079,10 @@ pub(crate) struct Shared<P: Platform> {
     /// each one's drain ends once every command buffer such a holder began before its unshare has
     /// finished, and gives the release's answer ([`GraphicsDecoder::block_unshared`]).
     unshared: Mutex<HashMap<u64, Arc<Drain>>>,
+    /// The pages blocks' releases waiting for the command buffers their contexts' queues
+    /// published before them to be committed, stood in for or failed, before their drains begin
+    /// ([`GraphicsDecoder::drain_context_after_published`]).
+    held_releases: Mutex<Vec<HeldRelease>>,
     /// The IOSurfaces' names.
     surfaces: Mutex<SurfaceNames>,
     /// The host's hardware video, which makes the video sessions; unset where it has none.
@@ -1265,6 +1280,78 @@ impl<P: Platform> super::summary::kept::Source for Shared<P> {
 }
 
 impl<P: Platform> Shared<P> {
+    /// [`GraphicsDecoder::drain_context`].
+    fn drain_context(&self, context: u32, closed: bool, answer: DrainAnswer) -> Arc<Drain> {
+        let (drain, closing) = {
+            let mut contexts = self.contexts.lock();
+            if closed {
+                let state = contexts.remove(&context);
+                let drain: Arc<Drain> = state
+                    .map(|state| std::mem::take(&mut *state.drain.lock()))
+                    .unwrap_or_default();
+                // Under the states' lock, so no state is made for it after this.
+                self.closed.close(context);
+                let mut closing = self.closing.lock();
+                closing.retain(|_, d| d.strong_count() > 0);
+                closing.insert(context, Arc::downgrade(&drain));
+                (drain, None)
+            } else {
+                let drain = match contexts.get(&context) {
+                    Some(state) => {
+                        let mut current = state.drain.lock();
+                        let next = Arc::new(Drain::default());
+                        *current.later.lock() = Some(Arc::clone(&next));
+                        std::mem::replace(&mut *current, next)
+                    }
+                    None => Arc::default(),
+                };
+                (drain, self.closing.lock().get(&context).cloned())
+            }
+        };
+        let answer = match closing {
+            // At the drain's end: where the close's drain has not ended, its end gives it.
+            Some(closing) => Box::new(move || match closing.upgrade() {
+                Some(close) => close.answers.lock().push(answer),
+                None => answer(),
+            }),
+            None => answer,
+        };
+        drain.answers.lock().push(answer);
+        drain
+    }
+
+    /// Begins the drain of each pages block's release whose wait for its context's published
+    /// command buffers is over ([`GraphicsDecoder::drain_context_after_published`]): each buffer
+    /// committed, stood in for or failed, or its queue ended. Called where a queue's commit mark
+    /// rises while a wait counts on it, where a queue ends, and as a wait is listed; the drains
+    /// are begun with no lock of the waits held.
+    pub(crate) fn settle_held_releases(&self) {
+        let ready: Vec<DrainAnswer> = {
+            let mut waits = self.held_releases.lock();
+            let mut ready = Vec::new();
+            waits.retain_mut(|w| {
+                w.pending.retain(|p| !p.committed() && !p.ended());
+                if !w.pending.is_empty() {
+                    return true;
+                }
+                ready.extend(w.then.take());
+                false
+            });
+            ready
+        };
+        for then in ready {
+            then();
+        }
+    }
+
+    /// The device's reset: the pages blocks' releases still waiting go, as the closed contexts'
+    /// and the unshared blocks' drains do, their answers owed to no one; each is given, to a
+    /// poster the reset made stale, once the release's other holders let go of it.
+    fn reset_held_releases(&self) {
+        let held = std::mem::take(&mut *self.held_releases.lock());
+        drop(held);
+    }
+
     /// The device's one listener, which the notifications of the values command buffers signal
     /// their shared events to run on, one after another (`cmdbuf.rs`, `Signals`), made at the
     /// first: Metal's runs them on its dispatch queue, the Vulkan platform's on the thread of the
@@ -1710,6 +1797,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             contexts: Mutex::new(HashMap::new()),
             closing: Mutex::default(),
             unshared: Mutex::default(),
+            held_releases: Mutex::default(),
             surfaces: Mutex::default(),
             video: OnceLock::new(),
             pool: OnceLock::new(),
@@ -1916,11 +2004,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         marks.commit.begin(seqno);
         marks.commit.raise(seqno);
         // An entry its process removed before the buffer was committed may wait for nothing more
-        // ([`tables`], "After the buffers posted before it").
-        if marks.has_parked()
-            && let Some(state) = self.context.and_then(|c| self.context_state(c))
-        {
-            state.settle();
+        // ([`tables`], "After the buffers posted before it"), nor a pages block's release posted
+        // after it ([`Self::drain_context_after_published`]).
+        if marks.has_parked() {
+            if let Some(state) = self.context.and_then(|c| self.context_state(c)) {
+                state.settle();
+            }
+            self.shared.settle_held_releases();
         }
     }
 
@@ -3629,10 +3719,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.queue_ended(queue_obj_id);
         let release = self.shared.surface_order.lock().ended(queue_obj_id);
         // What its context's table waits for of it is the views open now ([`tables`], "After the
-        // buffers posted before it").
+        // buffers posted before it"), and a pages block's release waits for none of its buffers
+        // ([`Self::drain_context_after_published`]).
         if let Some(state) = self.context_state(context_of(queue_obj_id)) {
             state.settle();
         }
+        self.shared.settle_held_releases();
         if let Some(release) = release
             && let Err(raise) = refusing(|| release.signal(queue, &self.shared.commit_cancel))
         {
@@ -4503,10 +4595,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         contexts.dedup();
         let dropped = contexts.iter().map(|&c| self.drop_context(device, c)).sum();
         *shared.surfaces.lock() = SurfaceNames::default();
-        // Their drains go with them, those of the contexts closed and of the unshared blocks too:
-        // the answers waiting on those are owed to no one.
+        // Their drains go with them, those of the contexts closed and of the unshared blocks too,
+        // and the pages blocks' releases waiting for buffers posted before them: the answers
+        // waiting on those are owed to no one.
         shared.closing.lock().clear();
         shared.unshared.lock().clear();
+        shared.reset_held_releases();
         let states = std::mem::take(&mut *shared.contexts.lock());
         if let Err(refusal) = refusals::refusing(move || drop(states)) {
             log::warn!(
@@ -6044,42 +6138,58 @@ impl<P: Platform> GraphicsDecoder<P> {
         closed: bool,
         answer: DrainAnswer,
     ) -> Arc<Drain> {
-        let (drain, closing) = {
-            let mut contexts = self.shared.contexts.lock();
-            if closed {
-                let state = contexts.remove(&context);
-                let drain: Arc<Drain> = state
-                    .map(|state| std::mem::take(&mut *state.drain.lock()))
-                    .unwrap_or_default();
-                // Under the states' lock, so no state is made for it after this.
-                self.shared.closed.close(context);
-                let mut closing = self.shared.closing.lock();
-                closing.retain(|_, d| d.strong_count() > 0);
-                closing.insert(context, Arc::downgrade(&drain));
-                (drain, None)
-            } else {
-                let drain = match contexts.get(&context) {
-                    Some(state) => {
-                        let mut current = state.drain.lock();
-                        let next = Arc::new(Drain::default());
-                        *current.later.lock() = Some(Arc::clone(&next));
-                        std::mem::replace(&mut *current, next)
-                    }
-                    None => Arc::default(),
-                };
-                (drain, self.shared.closing.lock().get(&context).cloned())
+        self.shared.drain_context(context, closed, answer)
+    }
+
+    /// A pages block's release's drain of `context`'s command buffers (`BLOCK_RELEASE`): as
+    /// [`Self::drain_context`]'s, begun only once every command buffer the context's queues'
+    /// rings published before now, taken or not, has been committed, stood in for or failed, or
+    /// its queue ended (its destroy, or its context's close), as an entry removed from the
+    /// context's table waits for them ([`tables`], "After the buffers posted before it"). A
+    /// buffer posted before the release and not yet begun may still write the block's pages
+    /// through an object its process destroyed before the release, which the table keeps for it
+    /// and the release's refusal does not see; the kext unwires the pages at the answer. The wait
+    /// blocks no thread: the drain is begun by whichever thread ends the wait, the commit of the
+    /// last such buffer or its queue's end ([`Shared::settle_held_releases`]), or here where none
+    /// is left; the device's reset drops the wait ([`Shared::reset_held_releases`]). The returned
+    /// drain is the release's: its holders hold the answer, which goes once they let go of it and
+    /// the drain begun after the wait has ended.
+    pub(crate) fn drain_context_after_published(
+        &self,
+        context: u32,
+        answer: DrainAnswer,
+    ) -> Arc<Drain> {
+        let pending = self.uncommitted(context);
+        if pending.is_empty() {
+            return self.drain_context(context, false, answer);
+        }
+        let gate = Arc::new(Drain {
+            answers: Mutex::new(vec![answer]),
+            later: Mutex::new(None),
+        });
+        let hold = Arc::clone(&gate);
+        let shared = Arc::downgrade(&self.shared);
+        let then: DrainAnswer = Box::new(move || match shared.upgrade() {
+            Some(shared) => {
+                drop(shared.drain_context(context, false, Box::new(move || drop(hold))))
             }
-        };
-        let answer = match closing {
-            // At the drain's end: where the close's drain has not ended, its end gives it.
-            Some(closing) => Box::new(move || match closing.upgrade() {
-                Some(close) => close.answers.lock().push(answer),
-                None => answer(),
-            }),
-            None => answer,
-        };
-        drain.answers.lock().push(answer);
-        drain
+            None => drop(hold),
+        });
+        self.shared.held_releases.lock().push(HeldRelease {
+            pending,
+            then: Some(then),
+        });
+        // A commit that raised its mark before the wait was listed found none to end: looked at
+        // again now that it is.
+        self.shared.settle_held_releases();
+        gate
+    }
+
+    /// Whether the block at `offset` is a pages block (`RGFX_SURFACE_PAGES_PRIVATE`), once its
+    /// `SURFACE_PAGES` was carried out.
+    pub(crate) fn is_pages_block(&self, offset: u64) -> bool {
+        self.settle_surface(offset);
+        self.shared.surface_views.lock().holds_pages_block(offset)
     }
 
     /// `BLOCK_UNSHARE` by `context` of the shared block at `block`, which other contexts still
