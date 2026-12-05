@@ -59,6 +59,7 @@ pub mod handle;
 pub mod keymap;
 pub mod keys;
 mod native;
+mod pace;
 mod present;
 pub mod screens;
 pub mod scroll;

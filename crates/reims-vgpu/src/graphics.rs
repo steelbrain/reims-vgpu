@@ -6055,6 +6055,8 @@ impl WindowScreen {
             reims_vgpu_window::screens::screen_for_port(port)
                 .map_or(FALLBACK_MODE.refresh_mhz, |s| hz_to_mhz(s.refresh_hz))
         };
+        // The window draws the guest's cursor's changes at most once a refresh of that screen.
+        window.screen_refresh(refresh_mhz);
         let presented = Arc::clone(presented);
         let screen = WindowScreen {
             window: Arc::clone(&window),

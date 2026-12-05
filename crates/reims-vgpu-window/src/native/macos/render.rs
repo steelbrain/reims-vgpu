@@ -6,7 +6,8 @@
 //! there is something to draw: a new guest frame, a new layout (the view resized or moved to a
 //! screen of another scale, or the guest set a mode), the window showing again, or a change of
 //! the guest's cursor where the window draws it ([`Window::drawn_cursor`], which each draw hands
-//! the sink). It draws only while the window is at least partly visible, once its layer and
+//! the sink), whose changes alone are drawn at most once a refresh of the window's screen, where
+//! they last put it (`crate::pace`). It draws only while the window is at least partly visible, once its layer and
 //! layout exist.
 //!
 //! Each draw goes through the sink's presenter over a Vulkan surface of the layer
@@ -31,6 +32,7 @@
 //! as the view's is ([`LayerRef`]).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use objc2::Message;
 use objc2::rc::Retained;
@@ -47,6 +49,7 @@ use super::main_thread::post_main;
 use super::metal_surface::LayerTarget;
 use crate::geometry::Layout;
 use crate::handle::Window;
+use crate::pace::{CursorPace, DEFAULT_REFRESH};
 use crate::present::{Presenting, RETRY};
 
 /// The render thread's stack.
@@ -109,7 +112,6 @@ pub(crate) struct Surface {
 }
 
 /// The surface's state.
-#[derive(Default)]
 struct SurfaceState {
     /// The view's layer, once the window has opened on the main thread.
     layer: Option<LayerRef>,
@@ -119,8 +121,27 @@ struct SurfaceState {
     visible: bool,
     /// Something new to show: a frame, a layout, the window showing again.
     dirty: bool,
+    /// A change of the guest's cursor where the window draws it, drawn at most once a
+    /// [`SurfaceState::refresh`] (`crate::pace`).
+    cursor: CursorPace,
+    /// A refresh of the window's screen ([`Surface::set_refresh`]).
+    refresh: Duration,
     /// The window has ended: the render thread ends.
     closed: bool,
+}
+
+impl Default for SurfaceState {
+    fn default() -> SurfaceState {
+        SurfaceState {
+            layer: None,
+            layout: None,
+            visible: false,
+            dirty: false,
+            cursor: CursorPace::default(),
+            refresh: DEFAULT_REFRESH,
+            closed: false,
+        }
+    }
 }
 
 impl std::fmt::Debug for SurfaceState {
@@ -130,6 +151,8 @@ impl std::fmt::Debug for SurfaceState {
             .field("layout", &self.layout)
             .field("visible", &self.visible)
             .field("dirty", &self.dirty)
+            .field("cursor", &self.cursor)
+            .field("refresh", &self.refresh)
             .field("closed", &self.closed)
             .finish()
     }
@@ -142,20 +165,32 @@ struct Work {
 }
 
 impl SurfaceState {
-    /// The draw to make now, if any: something new, the window visible, its layer and layout
-    /// there. `want_layer` asks for a reference to the layer.
+    /// The draw to make now, if any: something new, or a change of the cursor's that is due
+    /// (`crate::pace`), the window visible, its layer and layout there. `want_layer` asks for a
+    /// reference to the layer.
     fn take(&mut self, want_layer: bool) -> Option<Work> {
-        if !(self.dirty && self.visible) {
+        let now = super::now();
+        if !((self.dirty || self.cursor.is_due(now, self.refresh)) && self.visible) {
             return None;
         }
         let (Some(layer), Some(layout)) = (&self.layer, self.layout) else {
             return None;
         };
         self.dirty = false;
+        self.cursor.drawn(now);
         Some(Work {
             layer: want_layer.then(|| layer.retain()),
             layout,
         })
+    }
+
+    /// How long to wait for a change of the cursor's to be due, where one waits and would be
+    /// drawn then; else none, and only a request wakes the render thread.
+    fn cursor_wait(&self) -> Option<Duration> {
+        if !(self.visible && self.layer.is_some() && self.layout.is_some()) {
+            return None;
+        }
+        self.cursor.wait(super::now(), self.refresh)
     }
 
     /// The draw to make again after a presenter's that had no image in time (`layout`): the
@@ -224,6 +259,18 @@ impl Surface {
         self.update(|s| s.dirty = true);
     }
 
+    /// The guest's cursor changed where the window draws it: drawn at most once a refresh of
+    /// the window's screen (`crate::pace`).
+    pub(crate) fn request_cursor_draw(&self) {
+        self.update(|s| s.cursor.ask());
+    }
+
+    /// The window's screen refreshes every `refresh`: the cursor's changes are drawn at most
+    /// that often.
+    pub(crate) fn set_refresh(&self, refresh: Duration) {
+        self.update(|s| s.refresh = refresh);
+    }
+
     /// The window's end: the render thread ends.
     pub(crate) fn close(&self) {
         self.update(|s| s.closed = true);
@@ -251,7 +298,12 @@ impl Surface {
             if let Some(work) = state.take(want_layer) {
                 return Some(work);
             }
-            self.wake.wait(&mut state);
+            match state.cursor_wait() {
+                Some(left) => {
+                    self.wake.wait_for(&mut state, left);
+                }
+                None => self.wake.wait(&mut state),
+            }
         }
     }
 }
@@ -400,19 +452,22 @@ mod tests {
             window.cursor_show(true);
             window.cursor_at((1, 1));
             window.cursor_at((2, 1));
-            assert!(window.drawn_cursor().is_some(), "the guest leads its cursor");
+            assert!(
+                window.drawn_cursor().is_some(),
+                "the guest leads its cursor"
+            );
             let surface = window.surface();
             surface.set_layer(a_layer());
             surface.set_layout(a_layout());
             surface.set_visible(true);
             assert!(surface.state.lock().take(false).is_some(), "the first draw");
-            let start = std::time::Instant::now();
+            let start = super::super::now();
             let mut draws = 0;
             for x in 0..MOVES {
                 window.cursor_at((10 + x, 1));
                 draws += usize::from(surface.state.lock().take(false).is_some());
             }
-            let took = start.elapsed();
+            let took = super::super::now().saturating_duration_since(start);
             std::thread::sleep(std::time::Duration::from_millis(40));
             draws += usize::from(surface.state.lock().take(false).is_some());
             if took > std::time::Duration::from_millis(8) {
