@@ -3052,8 +3052,11 @@ void test_pipeline_state_members()
 	MTLSize req = cs.requiredThreadsPerThreadgroup;
 	CHECK(req.width == 8 && req.height == 4 && req.depth == 1);
 	CHECK(cs.maxTotalThreadsPerThreadgroup == 32); // the required size's threads, as Metal answers
-	// Automatic answers Weak, as the M3 Max under macOS 27.0.1 answers it (oracle_threads).
-	CHECK(cs.forwardProgressUsage == MTLForwardProgressUsageWeak);
+	// Automatic answers Weak, as the M3 Max under macOS 27.0.1 answers it (oracle_threads), where
+	// the guest's descriptor has forwardProgressUsage; where it lacks it (macOS 26.7.1), no program
+	// of that release sets or reads it, so nothing is asked.
+	if ([cd respondsToSelector:@selector(forwardProgressUsage)])
+		CHECK(cs.forwardProgressUsage == MTLForwardProgressUsageWeak);
 	CHECK(cs.shaderValidation == MTLShaderValidationDisabled);
 	CHECK(cs.reflection == nil);
 	CHECK(cs.allocatedSize == 0);
