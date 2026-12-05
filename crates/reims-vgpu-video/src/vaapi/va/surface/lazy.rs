@@ -18,7 +18,9 @@
 //!   the context's render targets (`super::UP_FRONT`: the DPB, the picture and two spare, the
 //!   count decoders made before), and make no more of them. Each way's first picture's time,
 //!   which holds the decoder's config, context and first surfaces, and its later pictures', are
-//!   printed.
+//!   printed. Where the driver lists an encode entrypoint for none of the three
+//!   (`encoder_support`; vaon12 on the UHD Graphics 630 lists none), the test says so on stderr
+//!   and passes: it does not apply to the driver.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
@@ -26,7 +28,7 @@ use std::time::Duration;
 use crate::codec::encode::{EncoderSettings, InputFrame, Plane, Profile as Encoded};
 use crate::core::runtime::{Runtime as _, StdRuntime};
 use crate::vaapi::va::display::{Display, Error};
-use crate::vaapi::va::encoder::VideoEncoder;
+use crate::vaapi::va::encoder::{VideoEncoder, encoder_support};
 use crate::vaapi::va::frame::{Frame, PlaneRows};
 use crate::vaapi::va::teardown::display;
 use crate::vaapi::va::{H264Decoder, HevcDecoder};
@@ -460,12 +462,24 @@ fn median(mut times: Vec<Duration>) -> Duration {
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn pictures_decode_the_same_into_surfaces_made_as_they_are_needed() {
     let display = display();
-    let mut compared = 0;
-    for (profile, name) in [
+    let streams = [
         (Encoded::H264High, "H.264"),
         (Encoded::HevcMain, "HEVC Main"),
         (Encoded::HevcMain10, "HEVC Main 10"),
-    ] {
+    ];
+    let listed = encoder_support(&display);
+    if !streams
+        .iter()
+        .any(|(profile, _)| listed.iter().any(|s| s.profile == *profile))
+    {
+        eprintln!(
+            "not run: the driver lists no encode entrypoint for H.264 High, HEVC Main or HEVC \
+             Main 10"
+        );
+        return;
+    }
+    let mut compared = 0;
+    for (profile, name) in streams {
         for size in [(1920, 1080), (3840, 2160)] {
             let name = format!("{name} {}x{}", size.0, size.1);
             let Some((record, samples)) = encoded(&display, profile, size) else {
