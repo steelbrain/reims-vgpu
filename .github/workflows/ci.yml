@@ -262,7 +262,9 @@ jobs:
       # The C compiler the C API's harness tests run and the git the build stamp's test runs, which
       # the image's pin names neither of: installed into the image the build made, from the pin's
       # own archive date, through the build's pacman.conf, package cache and databases, and kept
-      # under the same tag, which the run below uses.
+      # under the same tag, which the run below uses. The archive's server can reset a download
+      # (run 47448102351: HTTP/2 PROTOCOL_ERROR), so pacman tries three times, keeping in the
+      # package cache what each try fetched.
       - name: Add cc and git to the image
         env:
           IMAGE: ${{ steps.image.outputs.dir }}
@@ -278,7 +280,13 @@ jobs:
             -v "$cache/pacman.conf:/etc/pacman.conf:ro" "$image" bash -euc '
               owner=$1
               shift
-              pacman -S --noconfirm --needed "$@"
+              try=1
+              until pacman -S --noconfirm --needed "$@"; do
+                [ "$try" -lt 3 ] || exit 1
+                echo "pacman -S failed on try $try of 3; trying again in 15 s"
+                try=$((try + 1))
+                sleep 15
+              done
               yes | pacman -Sc >/dev/null
               chown -R "$owner" /var/cache/pacman/pkg /var/lib/pacman/sync
             ' bash "$(id -u):$(id -g)" "${extras[@]}"
