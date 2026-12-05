@@ -22,7 +22,7 @@
 //!   cannot present on) is passed over for the next. The loader's order is not the pick: Mesa's
 //!   device-select layer sorts the devices after the loader and lists its own default first
 //!   unless its own variables name a device, so with `VK_LOADER_DEVICE_SELECT` alone naming
-//!   um870's RTX 3090, the loader's first device was the layer's default, its Radeon 780M
+//!   an RTX 3090, the loader's first device was the layer's default, the Radeon 780M beside it
 //!   (**measured**, 2026-11-14, m3-max-30538, Mesa 26.2.6 and the loader 1.4.363).
 //!   `DRI_PRIME`'s index (`DRI_PRIME=1`, with or without its `!`) selects the Nth GPU other than
 //!   the layer's default, which the library cannot tell, and the layer lists the GPU it selects
@@ -508,9 +508,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// um870's devices in the order Mesa's device-select layer lists them with no variable of its
-    /// own set (m3-max-30538): the Radeon 780M, the RTX 3090, lavapipe.
-    fn um870() -> [Seen; 3] {
+    /// A host's devices in the order Mesa's device-select layer lists them with no variable of
+    /// its own set (m3-max-30538): a Radeon 780M, an RTX 3090, lavapipe.
+    fn a_780m_a_3090_and_lavapipe() -> [Seen; 3] {
         [
             with_ids(integrated(11, 1), (0x1002, 0x1900), 0xc5),
             with_ids(discrete(24, 2), (0x10de, 0x2204), 0x67),
@@ -525,7 +525,7 @@ pub(crate) mod tests {
     /// `VK_LOADER_DEVICE_SELECT`'s too, which Mesa's layer leaves behind its own default
     #[test]
     fn the_users_pick_is_the_device_its_variable_names() {
-        let list = um870();
+        let list = a_780m_a_3090_and_lavapipe();
         let ids = |v, d| Some(Named::Ids(v, d));
         let loader = [("VK_LOADER_DEVICE_SELECT", ids(0x10de, 0x2204))];
         let picked = choose(&list, &loader);
@@ -564,7 +564,7 @@ pub(crate) mod tests {
     /// one
     #[test]
     fn a_variable_that_names_no_candidate_is_passed_over() {
-        let list = um870();
+        let list = a_780m_a_3090_and_lavapipe();
         let nothing = Some(Named::Ids(0xdead, 0xbeef));
         let pci = Named::Pci(0, 0x67, 0, 0);
         let user = [("MESA_VK_DEVICE_SELECT", nothing), ("DRI_PRIME", Some(pci))];

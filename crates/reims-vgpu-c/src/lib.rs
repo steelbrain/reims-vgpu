@@ -42,7 +42,7 @@ pub use status::RvgStatus;
 /// The library's allocator on the targets that ship, x86-64 Linux and arm64 macOS: jemalloc, for
 /// every Rust allocation in the library, metal2vulkan's runtime's among them. A command queue's
 /// threads allocate memory that the runtime's threads free, and glibc's allocator refills its
-/// arena for each such block on the allocating thread (measured on ms01's Iris Xe with jemalloc
+/// arena for each such block on the allocating thread (measured on an Iris Xe with jemalloc
 /// preloaded into all of QEMU: a drag at 36 frames/s under glibc, 42 under jemalloc). Its
 /// symbols are prefixed (`_rjem_`), so the host's C code and the drivers keep the system's
 /// `malloc`, and no block crosses between the two: the host is handed no block.

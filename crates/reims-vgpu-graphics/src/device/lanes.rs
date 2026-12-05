@@ -117,8 +117,8 @@
 //! contexts and blocks they were: with a thread of each lane's own, made as a job came to a lane
 //! with none and gone once the lane had had none for 1 s, every block's first `SURFACE_PAGES` made
 //! a thread, and so did every lane's job after a pause of a second, 345 threads in 30 s of a
-//! WindowServer probe (car 12's B1, msi RTX 5080 host; measured). A thread is never refused to a
-//! lane with a job, so the waits still end.
+//! WindowServer probe (car 12's B1, an RTX 5080 Laptop host; measured). A thread is never refused
+//! to a lane with a job, so the waits still end.
 //!
 //! **A command buffer's thread.** A queue's thread that waits at the gate for its context's lane
 //! carries out the lane's front job itself where the lane carries none out ([`Lanes::help`]): one

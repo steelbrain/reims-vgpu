@@ -154,7 +154,7 @@ pub(super) fn clone(src: &Path, dst: &Path) -> io::Result<()> {
 /// The parts of `f`, `len` bytes long, that a full copy reads: all of it. NTFS's allocated ranges
 /// (FSCTL_QUERY_ALLOCATED_RANGES) left out data just written: a test's sparse source, asked
 /// just after it was written, came back without the range written first, so its copy was zeros
-/// there (job m3-max-32291 on the mini, 2026-11-15; job 32290 of the same code got the range).
+/// there (job m3-max-32291 on Windows 11, 2026-11-15; job 32290 of the same code got the range).
 /// [`super::full`] leaves the blocks of zeros it reads holes, so a copy is as sparse either way.
 pub(super) fn data_ranges(_f: &File, len: u64) -> Vec<(u64, u64)> {
     if len == 0 { Vec::new() } else { vec![(0, len)] }

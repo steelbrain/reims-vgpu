@@ -311,7 +311,7 @@ fi
 # find native static library SDL3"). A Windows user's folder can hold a space
 # (C:\Users\First Last): the checkout and the target directory must be outside
 # one, and QEMU builds beside the library in the target directory where the
-# cache directory is in one (QEMU_BUILDS below). Measured on the mini with a
+# cache directory is in one (QEMU_BUILDS below). Measured on Windows 11 with a
 # profile named "Test User", 2026-11-16: QEMU's configure stopped on the cache,
 # and SDL3 on a checkout in the profile.
 if [[ $WINDOWS == 1 && $SKIP_QEMU == 0 ]]; then
@@ -844,7 +844,7 @@ if [[ $SKIP_QEMU == 0 ]]; then
     # Windows refuses to move a folder while a file in it is open, and just
     # after the stage was written something held one: the move failed with
     # "Permission denied", and the same move succeeded minutes later (measured
-    # on the mini, m3-max-36159 and m3-max-36188). Tried for a minute.
+    # on Windows 11, m3-max-36159 and m3-max-36188). Tried for a minute.
     for _ in $(seq 60); do mv "$STAGE$PREFIX" "$DATA/qemu/$ID" 2>/dev/null && break; sleep 1; done
     [[ -d $DATA/qemu/$ID ]] || mv "$STAGE$PREFIX" "$DATA/qemu/$ID"
   else

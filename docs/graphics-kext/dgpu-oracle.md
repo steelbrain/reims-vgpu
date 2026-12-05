@@ -2073,7 +2073,7 @@ libforms2 and libforms3), as Metal's does: neither has a function to refuse here
 
 Values that leave a present argument's index undecided are refused too (12-03, a probe of
 `guest/bundle/tests/undecided_locations.metal`'s functions, compiled from source on the 5300M of
-macbook-pro-2019 under macOS 26.7.1 and on the M3 Max under macOS 27.0.1, the same 110 answers): an
+a 2019 MacBook Pro under macOS 26.7.1 and on the M3 Max under macOS 27.0.1, the same 110 answers): an
 index a required constant without a value gives, of a buffer, threadgroup memory, a texture, an
 array of textures or a sampler, of a kernel, a vertex or a fragment function, used or not (an
 optional constant read as an index was not probed; the bundle takes it the same way). Metal answers
@@ -2376,7 +2376,7 @@ refusal; a blit into one from a buffer completes *(class 4: Metal stores them; t
 to metal2vulkan)*. Through an argument buffer the runtime refuses a write of every two-plane
 YCbCr texture, of 503, 507, 542 and 545, whose slot writes it stores, and of 500, whose slot
 writes it drops as Metal does, among them, ending the process at the dispatch *(class 4: the M3
-Max stores them as through a slot, below; metal2vulkan takes them on)*. Measured on ms01's Iris
+Max stores them as through a slot, below; metal2vulkan takes them on)*. Measured on an Iris
 Xe (ANV), m3-max-29517 and m3-max-29593, over
 textures made as the device makes them over a guest's surface plane
 (`gpu::ycbcr::plane_writes`). Only an arm64 guest reaches it: the x86 guests' bundle ends the

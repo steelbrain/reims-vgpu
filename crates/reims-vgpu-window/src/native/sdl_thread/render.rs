@@ -30,7 +30,7 @@
 //! **An opening that does not return.** SDL's opening of the window on the UI thread waits for
 //! the window system to show it, with no bound of its own: on X11, `X11_ShowWindow` waits for the
 //! window manager's `MapNotify` (SDL 3.4.18's `SDL_x11window.c`). KWin on Wayland maps no X window
-//! while every screen is off (docs/lessons.md): with `homelab-um870-1`'s one screen off, its
+//! while every screen is off (docs/lessons.md): with a host's one screen off, its
 //! session locked and unlocked, XWayland's window was never mapped and the opening never returned
 //! (**measured** 2026-12-04, on an RTX 2080 and on the Radeon 780M KWin composites on, potluck
 //! m3-max-87109, m3-max-87121 and m3-max-87130), so the UI thread waited to the process's end and

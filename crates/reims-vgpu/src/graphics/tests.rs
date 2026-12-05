@@ -7562,7 +7562,7 @@ fn answer_of(guest: &mut Guest, seqno: u64) -> u32 {
 
 /// How many times [`eventually`] polls, a millisecond's sleep apart, for a state the device's
 /// own threads reach: at least a minute, since a loaded host starves those threads for seconds
-/// (a present's wait was not seen within 2,000 polls, 2.2 s and 3.3 s, on msi beside other
+/// (a present's wait was not seen within 2,000 polls, 2.2 s and 3.3 s, on a host beside other
 /// lanes' builds, where the test passes in under 0.4 s alone). A test that passes polls only
 /// until the state holds.
 pub(crate) const PATIENCE: u32 = 60_000;

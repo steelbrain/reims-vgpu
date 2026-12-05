@@ -674,7 +674,7 @@ mod tests {
 
     /// A screen that lists other rates below its own offers every size again at each of them,
     /// highest first, after its sizes at its own rate, which come first as they do with no other
-    /// rate, and its larger size last at each rate: msi's 3840 x 2400 panel at 120 Hz, which lists
+    /// rate, and its larger size last at each rate: a 3840 x 2400 panel at 120 Hz, which lists
     /// 60 too, offers its seven sizes at 120, then the seven at 60, then 5120 x 3200 at 120 and 60
     #[test]
     fn a_screen_s_other_rates_offer_every_size_again() {
@@ -715,7 +715,7 @@ mod tests {
     /// Of rates within 0.5 Hz of each other, the guest's kexts' tolerance, the one nearer the
     /// screen's rate is kept, whatever order the screen lists them in; one within 0.5 Hz of the
     /// screen's own, or above it, is not offered; seven sizes and the larger one take three rates
-    /// each, the highest: the M3 Max's ProMotion panel at 120 Hz offers 120, 60 and 50, and ms01's
+    /// each, the highest: the M3 Max's ProMotion panel at 120 Hz offers 120, 60 and 50, and a
     /// 4K screen at 60 Hz 60, 50 and 30
     #[test]
     fn rates_closer_than_the_kexts_tolerance_keep_the_one_nearer_the_screen_s() {
@@ -746,7 +746,7 @@ mod tests {
         let sizes = offered_modes(promotion, &[], 1, true).len();
         assert_eq!(rates_of(&modes), [120_000, 60_000, 50_000]);
         assert_eq!(modes.len(), sizes * 3);
-        // ms01's 4K screen at 60 Hz, as KWin lists its modes of that size (read 2026-12-03).
+        // A 4K screen at 60 Hz, as KWin lists its modes of that size (read 2026-12-03).
         let uhd = mode(3840, 2160, 60_000);
         let listed = [
             59_997, 60_000, 60_000, 59_940, 50_000, 30_000, 30_000, 29_970, 25_000, 24_000, 23_976,
@@ -802,7 +802,7 @@ mod tests {
             refresh_mhz,
             scale_120ths,
         };
-        // ms01's 4K screen at 2.1 (252), alone and with the rates KWin lists at its size.
+        // A 4K screen at 2.1 (252), alone and with the rates KWin lists at its size.
         let uhd = mode(3840, 2160, 60_000, 252);
         let untold = offered_modes(uhd, &[], 1, false);
         assert_eq!(untold.len(), 7);

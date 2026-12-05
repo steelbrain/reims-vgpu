@@ -86,7 +86,7 @@ test-group = "@global"
 
 # The tests that make an rt device: the Vulkan crate's but core's, reims-vgpu's named on_vulkan or
 # on_rt_, and the C API's. Each of them failed, and no other test did, in a run on Linux with no
-# Vulkan driver (homelab-um870, 2026-12-03, potluck job m3-max-85816).
+# Vulkan driver (2026-12-03, potluck job m3-max-85816).
 [[profile.nvidia.overrides]]
 platform = 'cfg(target_os = "linux")'
 filter = '''
@@ -99,7 +99,7 @@ test-group = "vulkan-devices"
 # GitHub CI's profile (.github/workflows/ci.yml, docs/development.md "CI"), whose runners have no
 # GPU: every test but those that make an rt device. They are the tests the nvidia profile's
 # `vulkan-devices` group holds (above), and reims-vgpu's tests named `on_rt_`, which make one too.
-# Measured on Linux with no Vulkan driver (homelab-um870, 2026-12-03, at 5cb932953e): 218 of the
+# Measured on Linux with no Vulkan driver (2026-12-03, at 5cb932953e): 218 of the
 # 3,439 tests that are not ignored failed, each of them one of these. CI runs these with the
 # profile's filter turned over (`--profile ci --ignore-default-filter -E 'not default()'`) on
 # Mesa's lavapipe, in a job of its own.

@@ -19,7 +19,7 @@
 //! surface over the guest's RAM is drawn in place only where each of its rows starts and ends on
 //! a line of the GPU's memory: on Intel's Vulkan driver (ANV) a render pass writes back whole
 //! 64-byte lines, so the bytes past a row's last pixel on its last line would be written too.
-//! 16 pixels are 64 bytes. Measured by metal2vulkan's lane on homelab-ms01's Iris Xe
+//! 16 pixels are 64 bytes. Measured by metal2vulkan's lane on an Iris Xe
 //! (2026-11-07): the guest's 3662-pixel desktop surface, 14648 bytes a row (ending 56 bytes
 //! into a line), stayed a copy of the guest's pages, 2.54 ms of the GPU's time a plain frame and
 //! 3.94 ms a frame that reads its own pixels. Padding a row's bytes alone does not help: the

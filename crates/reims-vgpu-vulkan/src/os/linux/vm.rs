@@ -41,16 +41,16 @@
 //!
 //! A view of many runs is resolved in one pass of the backing table and recorded over its fresh
 //! reservation with no run to cut (`files::view_pieces`, `files::record_pieces`), so the kernel's
-//! maps are most of what it costs. **Measured** 2026-11-08 on homelab-um870-1 (Ryzen 7 8745H, Linux
-//! 7.3.1, release build): a view of 7,261 one-page runs of a registered memfd, three in four the
+//! maps are most of what it costs. **Measured** 2026-11-08 on a Ryzen 7 8745H (Linux 7.3.1,
+//! release build): a view of 7,261 one-page runs of a registered memfd, three in four the
 //! page below the one before (an IOSurface's, as an x86-64 macOS guest hands its pages out), took
 //! 1.86 µs a run beside 66,000 one-page views, and 2.06 µs beside 200,000, against 2.06 and 2.29 µs
-//! with each run resolved and recorded on its own. On homelab-ms01-1 (Core i9-13900H, Linux 7.3.1),
+//! with each run resolved and recorded on its own. On a Core i9-13900H (Linux 7.3.1),
 //! beside 66,000, it took 1.21 µs a run on a performance core and 2.11 µs on an efficiency core,
 //! against 1.50 and 2.58 µs a run at a time: that processor gives the kernel no capacity to place a
 //! thread by (`hints`), so a view is mapped on either. A C loop of the same maps took 2.0 to 2.2 µs
-//! a run on homelab-um790-xtx-1 (Ryzen 7 7840HS, Linux 7.3.1) beside 66,000 one-page mappings of
-//! the file, and 1.09 to 1.26 µs on homelab-ms01-1, each `MAP_FIXED` cutting the reservation it
+//! a run on a Ryzen 7 7840HS (Linux 7.3.1) beside 66,000 one-page mappings of
+//! the file, and 1.09 to 1.26 µs on the Core i9-13900H, each `MAP_FIXED` cutting the reservation it
 //! lands in (`vms_gather_munmap_vmas` and `__split_vma` in its profile); `MAP_FIXED_NOREPLACE` into
 //! a hole took 1.6 to 1.7 µs and 0.90 to 1.01 µs, but a hole is no reservation: another thread's
 //! `mmap` may land in it while the runs go in.
@@ -148,7 +148,7 @@ const FAILURE: KernReturn = KernReturn(5);
 /// maps or faults in a page waits on, and a view of the guest's scattered pages is a mapping a
 /// run of them. One `munmap` of a 1 GiB IOSurface's view, of 254,000 to 262,000 runs, took 0.66
 /// to 0.99 s, 2.5 to 3.8 us a mapping. A vCPU waited through it in an `mmap`, and QEMU's main
-/// loop waited for QEMU's lock, which that vCPU held, up to 0.89 s (homelab-gem10, Linux 7.2.9,
+/// loop waited for QEMU's lock, which that vCPU held, up to 0.89 s (a Ryzen 7 7840HS, Linux 7.2.9,
 /// 2026-10-24). A piece of 1 MiB is at most 256 mappings of 4 KiB pages, so the lock is let go
 /// about every millisecond, and the backing table's, which `forget` holds, as often.
 const DEALLOCATE_PIECE: u64 = 1 << 20;

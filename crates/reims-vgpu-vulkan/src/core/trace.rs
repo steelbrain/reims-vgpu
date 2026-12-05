@@ -15,7 +15,7 @@
 //! buffered as the process ends are lost, but for a death's ([`flush_before_death`]).
 //!
 //! A write made holding the events' lock holds every traced thread for as long as the file
-//! stalls. In a traced boot on homelab-um870-1 (2026-11-15), with the file on a workspace disk
+//! stalls. In a traced boot (2026-11-15), with the file on a workspace disk
 //! whose writes stalled for up to 219 ms, the trace went silent for 31 to 219 ms at a time right
 //! after an event of the control thread, every traced thread going on within 50 us of the others
 //! after it, while the guest's command buffers waited for ring 0 behind the control thread.

@@ -2,7 +2,7 @@
 // arguments under function constants (`[[buffer(n), function_constant(k)]]`), under expressions of
 // them, under a constant's default where it has no value, and at indices constants compute, in a
 // vertex, a fragment and a kernel function. They are the functions the oracle probe predref
-// measured (macbook-pro-2019, macOS 26.7.1, the AMD Radeon Pro 5300M), made by name and with
+// measured (a 2019 MacBook Pro, macOS 26.7.1, the AMD Radeon Pro 5300M), made by name and with
 // values that lack some constants. Our own source; the Makefile builds it, and nothing of it is
 // committed but this.
 #include <metal_stdlib>

@@ -55,7 +55,7 @@ Unset or unparsable values give the defaults below.
   shows no X window while every screen is off, so the UI thread waits until
   a screen comes on, the window's later work and every other display's with
   it, and at QEMU's exit the quiesce waits its 5 s for it, then the exit goes
-  on (four X11 opens on um870's KWin session, its one screen off,
+  on (four X11 opens on a KWin session, its one screen off,
   m3-max-87109 to m3-max-87130). Where the GPU the desktop is drawn on is
   known (the Wayland compositor's, from its dma-buf feedback, where the GPU
   does not present to its window), a no-window line ends naming its DRM
@@ -154,7 +154,7 @@ Unset or unparsable values give the defaults below.
   row of black. 16 BGRA8 pixels are a 64-byte line of the GPU's memory: on
   Intel's Vulkan driver a guest surface over the guest's RAM is drawn in
   place only where each row starts and ends on a line, and the guest's
-  desktop surfaces are the mode's width (on homelab-ms01's Iris Xe the
+  desktop surfaces are the mode's width (on an Iris Xe the
   3662-pixel desktop stayed a copy, 2.54 ms of GPU time a plain frame and
   3.94 ms a frame that reads its own pixels; the owner's ruling of
   2026-11-07 removes the cause). The guest's kext offers a mode HiDPI only
@@ -1039,7 +1039,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: present::a_lost_device_s_presenter_is_kept_and_asked_no_more`,
   `test: reims-vgpu-vulkan::rt_platform::swapchain::a_lost_device_s_swapchain_makes_no_vulkan_call_but_its_end_s_destroys_on_vulkan`,
   `test: reims-vgpu::graphics::rt_window::on_vulkan_a_lost_device_s_sink_asks_for_no_surface`,
-  `manual` (a boot whose rt device is lost: the Windows mini's UHD 630)
+  `manual` (a boot whose rt device is lost: a UHD 630 under Windows)
 
 Not on Linux: a menu bar, Dock icon or ⌘Tab entry (the compositor's task
 bar shows the window, as `reims-vgpu`), the camera-housing fit, and trackpad

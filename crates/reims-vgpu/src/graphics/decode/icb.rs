@@ -1466,7 +1466,7 @@ enum Set {
 /// bits are, of its `a` of the first kind and of the second. What it holds is worked out from
 /// the slot's bits once, where it is made ([`Fields::of`]): worked out at each count and each
 /// walk, from a copy of the `Sets`, its two masks were read back as one 2-lane vector for a
-/// software popcount, the inner walk's hottest line (measured on ms01).
+/// software popcount, the inner walk's hottest line (measured on a Core i9-13900H).
 #[derive(Clone, Copy)]
 struct Sets<'s> {
     /// The slot.

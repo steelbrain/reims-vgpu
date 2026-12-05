@@ -1300,8 +1300,8 @@ Stages:
         - A present drawn this way is answered, and its surface's block let
           go of, once the sync has copied the surface: the draw reads only
           the mirror, which the next sync writes only after the draw has
-          finished. On um870's Radeon 780M, with the compositor on its RTX
-          3090, the draws there ran 16.5 ms on the GPU on average and up to
+          finished. On a Radeon 780M, with the compositor on an RTX 3090
+          beside it, the draws there ran 16.5 ms on the GPU on average and up to
           228 ms, the syncs 3.35 ms (a traced boot, 2026-11-15).
         - It touches the window's path alone: no guest, kext or placement
           change. Its fallback, at each refusal on every driver, is the
@@ -1309,11 +1309,12 @@ Stages:
           the runtime's own GPU, no second device or swapchain, a surface
           the mirror does not carry (not 4 or 8 bytes a pixel), or a
           mirror, sync, import or texture refused.
-        - *um870's compositor.* Since 2026-11-15 um870's KWin composites on
-          its RTX 3090 (DRM 226:129, `renderD129`, 0000:67:00.0), not on its
-          Radeon 780M as in the measurements of 2026-11-13 and 11-14 below.
+        - *The compositor of the 780M and 3090 host.* Since 2026-11-15 its
+          KWin composites on its RTX 3090 (DRM 226:129, `renderD129`,
+          0000:67:00.0), not on its Radeon 780M as in the measurements of
+          2026-11-13 and 11-14 below.
         - *Measured 2026-11-13: route 1 against today.* The walk above on
-          um870's RTX 3090, whose compositor composites on its Radeon 780M,
+          an RTX 3090, whose compositor composites on its Radeon 780M,
           with every GPU's driver listed to QEMU and the 3090 picked: route
           1 (`steelbrain/x4route`) against development at fe56cae17, on the
           same runtime, both mostly in P2. For each guest present: the
@@ -1360,9 +1361,9 @@ Stages:
           GPU.* The same walk on metal2vulkan's pin 83, with each sync
           waited for by the render thread (development at 36b382f9e) and
           by the compositor's GPU (`steelbrain/x4route`), each after a walk
-          that filled the caches the pin left cold: um870's RTX 3090,
-          whose compositor composites on its Radeon 780M, and um790's
-          Radeon 780M, whose compositor composites on its RX 7900 XTX.
+          that filled the caches the pin left cold: an RTX 3090, whose
+          compositor composites on the Radeon 780M beside it, and another
+          host's Radeon 780M, whose compositor composites on its RX 7900 XTX.
           The render thread's wait for the syncs:
 
           | runtime's GPU | sync waited for by | syncs | on the compositor's GPU | render thread's wait a sync |
@@ -1395,8 +1396,8 @@ Stages:
             commit and export, and its wait for the last draw and the sync
             before it.
         - *Measured 2026-11-14: route 1 under a GPU-bound guest.* The walk's
-          applesample step (a GPU-bound guest app, 125 s) on um870's RTX
-          3090 on PCIe 3.0 x4, whose compositor composites on its Radeon
+          applesample step (a GPU-bound guest app, 125 s) on an RTX 3090
+          on PCIe 3.0 x4, whose compositor composites on its Radeon
           780M, the guest at 3648 x 2038, metal2vulkan's pin 92, at
           d2e5a7d46 (`steelbrain/gpupick`): with NVIDIA's driver alone
           listed to QEMU or every GPU's, and with no window or a Wayland
@@ -1622,7 +1623,7 @@ Stages:
       `registerService`, and without that name `VTDecompressionSessionCreate`
       refuses every HEVC stream with −12913 and the driver is never called.
       H.264 decodes either way, and the `IOGVACodec` string makes no
-      difference (measured on the msi 5080, 2026-11-03: three boots with the
+      difference (measured on an RTX 5080 Laptop, 2026-11-03: three boots with the
       provider's default name refused HEVC with −12913; a fourth that changed
       only the provider's name to `GFX0` decoded every frame, H.264 still
       working). Where a device already carries the name (a renamer such as
@@ -2658,7 +2659,7 @@ only where no negotiation can carry it.
 
   The guest's renderer sets the same properties on our device. This was
   measured over gl_cases' 48 cases in arm64 macOS 27.0.1 (the M3 Max under
-  HVF, job m3-max-17093) and in x86-64 macOS 26.7.2 (ms01's Iris Xe, job
+  HVF, job m3-max-17093) and in x86-64 macOS 26.7.2 (an Iris Xe, job
   m3-max-17106). Each case ran in a process of its own, with every setter the
   renderer sends a render pipeline descriptor, its colour attachments and our
   render encoder traced. At each create, the descriptor's properties that
@@ -3380,7 +3381,7 @@ workload for 34 ms of a core spinning. Tested by `a_buffer_s_thread_carries_out_
 **The surface and ICB workers.** A lane hands what it would wait long for, and
 the guest learns of only through an answer or a later message, to a worker of
 the host's: a `SURFACE_PAGES`, whose view of a 3840x2400 layer took 9000
-mappings, made in 16 to 478 ms (msi 5080 host), a pages block's
+mappings, made in 16 to 478 ms (an RTX 5080 Laptop host), a pages block's
 `BUFFER_OVER_PAGES` that makes or follows such a view, the let-go of a released
 block's views and device cache and of a buffer over a view at its destroy, and
 an `ICB_CREATE`. A worker runs the jobs of one
@@ -4110,7 +4111,7 @@ the display's grid, a period after the one before, on its monotonic clock. That
 clock runs at the counter's own rate, as the guest's does (an x86-64 guest's
 `mach_absolute_time` counts its TSC, an arm64 guest's counter is the host's):
 `CLOCK_MONOTONIC_RAW` on Linux and macOS, whose `CLOCK_MONOTONIC` NTP
-disciplines (+45.1 ppm on homelab-um790-xtx-1, -30.1 ppm on homelab-gem10-1,
+disciplines (+45.1 ppm on one Ryzen 7 7840HS host, -30.1 ppm on another,
 +3.9 ppm on the M3 Max, measured 2026-11-15), and the performance counter on
 Windows, whose frequency nothing changes (`reims-vgpu-graphics`'s `clock`). So
 the kext's offset of the two clocks holds between its readings, whatever the
@@ -4858,7 +4859,7 @@ it.
 - X1, the pointer. Where macOS 11 to 26 puts the USB tablet's position with
   two displays. Measured on x86-64 26.7.2 with two displays, display 1 at
   (1920, 0) of the guest's arrangement (lane mmx86's potluck jobs m3-max-33937
-  and m3-max-33972, on homelab-um790's RX 7900 XTX: QMP's `input-send-event`
+  and m3-max-33972, on an RX 7900 XTX: QMP's `input-send-event`
   of the tablet, then a tool of our own reading CoreGraphics' displays and
   cursor): the tablet's 0 to 32767 is scaled over the display the guest's
   cursor is on, neither the box around the displays nor the main display
@@ -5013,7 +5014,7 @@ it.
 - A3, the pointer on arm64: X1's question on an arm64 guest, found on mma64's
   first boot of arm64 14 with two displays, as X1 is. Measured on arm64 14.6.1
   under TCG with two displays, display 1 at (1920, 0) of the guest's
-  arrangement (potluck job m3-max-34656, on homelab-um870-1's Radeon 780M:
+  arrangement (potluck job m3-max-34656, on a Radeon 780M:
   QMP's `input-send-event` to `usb-vmapple-tablet`, the pointing device
   Virtualization.framework gives a macOS guest, on `qemu-xhci`, then the same
   tool of ours reading CoreGraphics' displays and cursor): it reads as X1 does.
@@ -7502,11 +7503,11 @@ stamps each buffer so the host can split it:
   spans it splits, as the host's clock runs at the guest's clock's rate
   ("Refresh times"), though the kext reads it only at a `VBLANK`, seconds
   apart while the display's `VBLANK`s are off. On `CLOCK_MONOTONIC`, which
-  NTP disciplines, the offset drifted between readings: homelab-um790-xtx-1's
+  NTP disciplines, the offset drifted between readings: one Ryzen 7 7840HS host's
   +45 ppm showed in Geekbench 7.1's compute as a transport that climbed from
   about 10 us to 230 us between readings 5 s apart (p50 128 us over 20,597
   buffers), where a host trace of the same run placed each doorbell's write
-  13 us p50 before the take, and homelab-gem10-1's -30 ppm as a transport of
+  13 us p50 before the take, and another's -30 ppm as a transport of
   0. The stamps cost three clock reads a buffer. Nothing else
   the guest or the host observes changes: a guest that did not take the bit
   stamps nothing, and the host ignores the op.
@@ -8037,7 +8038,7 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   exemption follows the installed bundle and a byte-identical copy of it placed
   elsewhere is not trusted — the same pinning the install writes carry. No
   boot-args and no SIP relaxation are involved — the guest boots
-  with SIP fully enabled (measured on msi, x86-64 macOS 26.6.1: desktop
+  with SIP fully enabled (measured on an RTX 5080 Laptop, x86-64 macOS 26.6.1: desktop
   composites on our Metal device and Safari WebGL renders, `csrutil` enabled).
   `/Library/GPUBundles` itself comes with every install: the data-volume
   template on the sealed system volume holds it, already restricted and of
@@ -8273,7 +8274,7 @@ its bundle is not on disk, every WindowServer aborts in CoreDisplay as it
 brings the display up, and launchd starts another until it gives up: the
 screen stays black. That is every boot before the bundle is installed: the
 install boot, Recovery, the installer. Where no accelerator is registered,
-WindowServer composites in software on the framebuffer. Measured on msi
+WindowServer composites in software on the framebuffer. Measured on an RTX 5080 Laptop
 (x86-64 macOS 26, no bundle): an accelerator that does not start leaves
 WindowServer up with a console session and the desktop drawn, the framebuffer
 still naming it in `IOAccelTypes`; a registered accelerator still aborts it,
@@ -8612,7 +8613,7 @@ builds a pipe), and refuses the rest.
   Metal trusts its path, and answers the library-validation, mmap and signature
   MAC checks for it by its code-directory hash, so WindowServer composites on
   our Metal device and Safari WebGL renders with SIP fully on and no boot-args
-  ("Trusted-bundle gate", above; measured on msi, x86-64 macOS 26.6.1). Open:
+  ("Trusted-bundle gate", above; measured on an RTX 5080 Laptop, x86-64 macOS 26.6.1). Open:
   the exact IOGPU accelerator user-client ABI our kext exposes, settled by a
   guest experiment.
 - **IOSurface details:** whether the device-cache sync runs on every CPU

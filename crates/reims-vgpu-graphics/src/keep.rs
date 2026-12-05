@@ -9,8 +9,8 @@
 //! map that a guest vCPU's page fault waits behind. With the device's and the decoder's threads
 //! kept 1 s, 345 graphics threads were made in 30 s of a WindowServer probe (car 12's B1), and 7
 //! to 10 every 10 s in games, and a vCPU sat 30 ms or more in a page fault while one of those
-//! threads was in `munmap` of 0x201000 bytes, inside an 81 ms guest frame (msi RTX 5080 host;
-//! measured).
+//! threads was in `munmap` of 0x201000 bytes, inside an 81 ms guest frame (an RTX 5080 Laptop
+//! host; measured).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

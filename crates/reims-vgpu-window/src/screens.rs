@@ -182,10 +182,10 @@ mod tests {
             screen_rates(promotion, modes),
             [120.0, 60.0, 59.94, 50.0, 48.0, 47.95]
         );
-        // msi's panel lists 3840×2400 at 60 and 120 Hz; a mode listed twice counts once.
-        let msi = (3840, 2400);
+        // A laptop panel lists 3840×2400 at 60 and 120 Hz; a mode listed twice counts once.
+        let panel = (3840, 2400);
         assert_eq!(
-            screen_rates(msi, [(msi, 60.0), (msi, 120.0), (msi, 120.0)]),
+            screen_rates(panel, [(panel, 60.0), (panel, 120.0), (panel, 120.0)]),
             [120.0, 60.0]
         );
         // Other sizes' rates and unknown rates are left out.

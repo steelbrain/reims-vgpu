@@ -692,16 +692,16 @@ fn a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills() {
     let mut guest = Guest::new(&device);
     // Titled: the screen it opened on, 60 Hz in the tests, alone.
     assert_eq!(listed_rates(&device, &mut guest), [60_000]);
-    // Borderless on msi's panel, which lists 120 and 60 Hz at 3840 × 2400.
+    // Borderless on a laptop panel, which lists 120 and 60 Hz at 3840 × 2400.
     let window = device.windows[0].window();
-    let msi = reims_vgpu_window::HostScreen {
+    let panel = reims_vgpu_window::HostScreen {
         id: 1,
         pixels: (3840, 2400),
         scale: 2.0,
         refresh_hz: 120.0,
         rates_hz: vec![120.0, 60.0],
     };
-    window.fills(Some(msi));
+    window.fills(Some(panel));
     assert_eq!(listed_rates(&device, &mut guest), [120_000, 60_000]);
     // Moved to a 4K screen at 60 Hz, which lists 50 and 30 Hz too.
     window.fills(Some(reims_vgpu_window::HostScreen {

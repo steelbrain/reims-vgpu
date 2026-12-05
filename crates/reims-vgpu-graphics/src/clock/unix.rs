@@ -2,15 +2,15 @@
 //! a guest's clock does (an x86-64 guest's `mach_absolute_time` counts its TSC; an arm64 guest's
 //! counter is the host's). `CLOCK_MONOTONIC` runs at the rate NTP disciplines it to, so it drifts
 //! from the guest's clock by the host's frequency correction (**measured** 2026-11-15 against
-//! `CLOCK_MONOTONIC_RAW`: +45.1 ppm on homelab-um790-xtx-1, -30.1 ppm on homelab-gem10-1 and
-//! +5.7 ppm on homelab-um870-1, systemd-timesyncd, over 5 s; +3.9 ppm on the M3 Max over 10 s).
+//! `CLOCK_MONOTONIC_RAW`: +45.1 ppm on one Ryzen 7 7840HS host, -30.1 ppm on another and +5.7
+//! ppm on a Ryzen 7 8745H host, systemd-timesyncd, over 5 s; +3.9 ppm on the M3 Max over 10 s).
 //!
 //! The kext maps the device's times by its reading of `HOST_TIME`, which it takes only at a
 //! `VBLANK`, and widens a held reading's bound by 50 ppm of its age
 //! (`guest/kext/src/RgfxVblankClock.hpp`): on the raw clock that holds whatever NTP does, where a
 //! slew correcting a large offset can pass 50 ppm. On `CLOCK_MONOTONIC` the host's map of the
 //! guest's times of its command buffers (`device::guest_times`), by the offset the kext last
-//! wrote, showed homelab-um790-xtx-1's 45 ppm as a transport that climbed to 230 us between
+//! wrote, showed the first host's 45 ppm as a transport that climbed to 230 us between
 //! readings 5 s apart, while `VBLANK`s were off.
 
 /// The host's monotonic clock at the counter's rate, in nanoseconds.

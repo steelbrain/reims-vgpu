@@ -127,7 +127,7 @@ impl Shape {
         groups: 1,
         passes: 1,
     };
-    /// WindowServer's Mission Control composites as the msi 5080's car 13 boot counted them
+    /// WindowServer's Mission Control composites as an RTX 5080 Laptop's car 13 boot counted them
     /// (c13-mission's P2, a median of 3,954: 92 encoders, 270 draws, 2,110 render ops, no use
     /// ops): 8 command buffers of 92 render passes of 3 draws of a compositor's stream, each pass
     /// after its pipeline and constant buffers, the first pass clearing the target and the rest

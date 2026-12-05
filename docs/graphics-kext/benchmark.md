@@ -22,7 +22,7 @@ header says what each case does and what each number means. In short:
 
 ## Machines
 
-- **msi**: RTX 5080 Laptop GPU (NVIDIA 615.71.09), Core Ultra 9 275HX, Linux 7.2.8 (CachyOS). The
+- **RTX 5080 Laptop**: RTX 5080 Laptop GPU (NVIDIA 615.71.09), Core Ultra 9 275HX, Linux 7.2.8 (CachyOS). The
   host library and QEMU are built from this branch at 0dbc3f40e on the Vulkan platform
   (metal2vulkan ef392b28b1, QEMU 67cc08a). Both lanes ran this one build.
 - **The guest**: macOS 26.6.1 (25G76) x86-64, 8 vCPUs, 16 GiB, SIP on, 3840 x 2400 at 120 Hz.
@@ -52,7 +52,7 @@ The host sampled once a second, and each case's numbers are the means over its w
 
 Neither lane logged a `reims-vgpu: fatal` line, and WindowServer kept its pid through every run.
 
-**Timing.** The msi numbers are wall time, from commit to completion: on the Vulkan platform a
+**Timing.** The RTX 5080 Laptop numbers are wall time, from commit to completion: on the Vulkan platform a
 command buffer's GPU start and end are host-clock windows (metal2vulkan's
 `gpu_times_from_host`), not the GPU's own times.
 
@@ -155,7 +155,7 @@ post-ramp repetitions were few: ours 1748 fps (13), paravirt 1991 fps (6).
     display-rate back pressure, and its displayed rate is unmeasured here. That is a lane bug,
     handed on to be fixed.
   - Fixed since: the bundle's `presentDrawable:` presented nothing. With the fix, `onscreen -t
-    10` on msi presents 120.0 frames a second, 1201 presented and 0 dropped, frame p50 8.33 ms,
+    10` on the RTX 5080 Laptop presents 120.0 frames a second, 1201 presented and 0 dropped, frame p50 8.33 ms,
     with QEMU at 40% and SM at 41% (measured 2026-11-03).
   - Paravirt and both real Macs report `presentedTime` and throttle to what is displayed:
     paravirt 848 presented / 0 dropped; Intel 630 6.7 of 6.8; M3 119.8 at 120 Hz.

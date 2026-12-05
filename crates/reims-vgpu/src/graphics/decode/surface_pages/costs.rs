@@ -85,7 +85,7 @@ struct Case {
     run: u64,
 }
 
-/// The surfaces measured: a 4K BGRA layer (the msi panel's 3840x2400), a tile of 1 and of 4 MiB,
+/// The surfaces measured: a 4K BGRA layer (a laptop panel's 3840x2400), a tile of 1 and of 4 MiB,
 /// and a 48 MP image's 8000x6000 BGRA pages, each in runs of one guest page, and the layer also in
 /// runs of 64 KiB and of 2 MiB.
 fn cases(page: u64) -> Vec<Case> {

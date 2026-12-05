@@ -9,7 +9,7 @@
 //! until the platform frees the buffer.
 //!
 //! **The cache.** WindowServer lets a surface's last texture go and makes one again every frame, so
-//! the kext gives the surface a fresh block each time (measured on the msi 5080 host, macOS 26
+//! the kext gives the surface a fresh block each time (measured on an RTX 5080 Laptop, macOS 26
 //! guest, a window dragged: 975 fresh blocks in 30 s, 729 of them one 8 MiB surface's). The views
 //! made or taken last are kept, by their runs, each with a platform buffer over the whole view that
 //! holds the runtime's import of its pages: a block over the same pages takes that view, and
@@ -49,7 +49,7 @@
 //!   such makes in its 595 presents put the present after it 1.96 to 2.07 times the step's
 //!   median interval late; 3 of the 7 were of runs whose views a fixed bound of 8,192 mappings
 //!   had let go of 2.1 to 2.3 s before, while the process held 24,772 mappings at most.
-//!   **Measured** 2026-11-07 on the msi 5080 host (`vm.max_map_count` 65,530), an 8 GiB x86-64
+//!   **Measured** 2026-11-07 on an RTX 5080 Laptop (`vm.max_map_count` 65,530), an 8 GiB x86-64
 //!   macOS 26 guest decoding 1080p H.264, 4K HEVC and 1080p H.264 into views: 31 views made and
 //!   none taken from the cache, which kept every one, ended sessions' among them, so the
 //!   process's mappings only grew, from 3,220 at the desktop to 43,949, past the headroom.
@@ -187,12 +187,12 @@
 //! such a block are refused. Each one made is counted, with its bytes, in the degradation counts'
 //! line, on every host (`read-only-pages-buffers` and `read-only-pages-kib`,
 //! [`READ_ONLY_PAGES_BUFFERS`]).
-//! **Measured** 2026-11-16 on homelab-um790-xtx-1, a macOS 26.7.2 guest's desktop walk: 101 to
-//! 137 of the live pages blocks were read-only blocks with a view (m3-max-38623, traced), and
-//! with none of their views imported each submission during the window drags listed 105 to 111
-//! shared dma-buf files on the Radeon 780M, against 133 to 135 (two walks each: m3-max-38741 and
-//! 38743 against 38553 and 38555), and 106 on the RX 7900 XTX, against 136 (38742 against
-//! 38554); during Launchpad's opens and closes as many as before.
+//! **Measured** 2026-11-16 on a host with a Radeon 780M and an RX 7900 XTX, a macOS 26.7.2 guest's
+//! desktop walk: 101 to 137 of the live pages blocks were read-only blocks with a view
+//! (m3-max-38623, traced), and with none of their views imported each submission during the
+//! window drags listed 105 to 111 shared dma-buf files on the Radeon 780M, against 133 to 135
+//! (two walks each: m3-max-38741 and 38743 against 38553 and 38555), and 106 on the RX 7900 XTX,
+//! against 136 (38742 against 38554); during Launchpad's opens and closes as many as before.
 //!
 //! **Addresses the host gives** (`RGFX_FEATURE_IMPORT_ADDRESSES`). Where the guest took it, a
 //! pages block's `SURFACE_PAGES` is answered with a GPU address for the first byte of its view
@@ -280,7 +280,7 @@
 //! `BUFFER_OVER_PAGES` or `HEAP_OVER_PAGES` that needs it. On RADV that import is one dma-buf a
 //! view, or several where its pages pass udmabuf's limits (the Vulkan crate's
 //! `rt_platform/buffer.rs`, "Dma-bufs of the pages"), and each live import is one more buffer
-//! object every `vkQueueSubmit` lists. **Measured** 2026-11-14 on homelab-um870-1's Radeon 780M, an
+//! object every `vkQueueSubmit` lists. **Measured** 2026-11-14 on a Radeon 780M, an
 //! x86-64 macOS 26.7.2 guest running Geekbench 7.1 Metal (three walks): about 0.5 us an import a
 //! submission, which metal2vulkan's own control measured again on 2026-11-22 at 0.49 to 0.50 us. At
 //! Super Resolution's midpoint about 580 such imports were live (debugfs `amdgpu_gem_info`), under
@@ -344,7 +344,7 @@
 //! and on a device that imports a view's pages only mapped from their files (one whose dma-buf of
 //! a view rt refused, `views_need_files`: NVIDIA's driver, and Intel's ANV before metal2vulkan
 //! d122da6ae3), every buffer over such a view is copied rather than imported, which costs each command
-//! buffer a compare of its bytes. **Measured** 2026-11-08 on homelab-ms01-1 (Iris Xe, ANV), an 8 GiB
+//! buffer a compare of its bytes. **Measured** 2026-11-08 on an Iris Xe (ANV), an 8 GiB
 //! x86-64 macOS 26.7.2 guest at 3648 x 2038 with Safari playing two 4K HEVC clips at once, then
 //! three: every view's pages were imported, so the views held all they mapped, about 66,000
 //! mappings by the desktop and 273,000 to 282,000 with the clips, at the host's
@@ -358,7 +358,7 @@
 //!
 //! **Off ring 0's threads.** A view costs a kernel mapping per run, and the runtime's import of
 //! them: real surfaces' runs are single 4 KiB pages, most laid right below the run before (measured
-//! on the msi 5080 host, macOS 26 guest, Safari scrolling: every run one page, 74% of them
+//! on an RTX 5080 Laptop host, macOS 26 guest, Safari scrolling: every run one page, 74% of them
 //! downwards), so a 3840x2400 layer takes 9000 mappings, made in 16 to 478 ms and imported in 18 to
 //! 21 ms. Ring 0 waits for none of it: the block's lane hands each `SURFACE_PAGES` to the surface
 //! worker, `reims-vgpu.graphics-surfaces-<i>` ([`Worker`]), whose threads make each block's views

@@ -249,18 +249,18 @@ mod tests {
         read.iter().map(info).filter_map(|i| Mode::of(&i)).collect()
     }
 
-    /// msi-laptop's eDP-1 (card1, NVIDIA 615.71.09), read 2026-12-03.
-    fn msi_edp() -> Vec<Mode> {
+    /// An RTX 5080 Laptop's eDP-1 panel (card1, NVIDIA 615.71.09), read 2026-12-03.
+    fn laptop_edp() -> Vec<Mode> {
         modes(&[
             (3840, 2400, 4000, 2560, 614400, 9),
             (3840, 2400, 4000, 2560, 1228800, 10),
         ])
     }
 
-    /// homelab-ms01-1's two HDMI connectors (card0 HDMI-A-2, card1 HDMI-A-1, i915), their modes
+    /// An Iris Xe host's two HDMI connectors (card0 HDMI-A-2, card1 HDMI-A-1, i915), their modes
     /// at 3840 × 2160 and 2880 × 1800, and card0's at 2560 × 1440, read 2026-12-03: two screens
     /// of one model, each listing those sizes.
-    fn ms01_hdmi() -> [Vec<Mode>; 2] {
+    fn two_hdmi_screens() -> [Vec<Mode>; 2] {
         let card0 = modes(&[
             (3840, 2160, 4120, 2205, 545010, 9),
             (3840, 2160, 4400, 2250, 594000, 5),
@@ -291,19 +291,19 @@ mod tests {
     }
 
     /// A screen whose mode one connector lists takes that connector's rates at its size, highest
-    /// first: msi's panel at 120 Hz lists 120 and 60, and so it does at 60
+    /// first: the laptop's panel at 120 Hz lists 120 and 60, and so it does at 60
     #[test]
     fn a_screen_takes_the_rates_of_the_one_connector_listing_its_mode() {
-        let msi = [msi_edp()];
+        let panel = [laptop_edp()];
         assert_eq!(
-            mhz(rates_of(&msi, (3840, 2400), 120.0)),
+            mhz(rates_of(&panel, (3840, 2400), 120.0)),
             Some(vec![120_000, 60_000])
         );
         assert_eq!(
-            mhz(rates_of(&msi, (3840, 2400), 60.0)),
+            mhz(rates_of(&panel, (3840, 2400), 60.0)),
             Some(vec![120_000, 60_000])
         );
-        let [card0, _] = ms01_hdmi();
+        let [card0, _] = two_hdmi_screens();
         assert_eq!(
             mhz(rates_of(&[card0], (3840, 2160), 60.0)),
             Some(vec![
@@ -312,23 +312,23 @@ mod tests {
         );
     }
 
-    /// Two connectors that list the screen's mode, as ms01's two screens of one model do, give no
+    /// Two connectors that list the screen's mode, as two screens of one model do, give no
     /// answer, nor does a mode no connector lists, at that size or that rate, or an interlaced
     /// one: the screen then lists its own rate alone
     #[test]
     fn two_connectors_listing_the_mode_or_none_give_no_rates() {
-        let ms01 = ms01_hdmi();
-        assert_eq!(rates_of(&ms01, (3840, 2160), 60.0), None);
-        assert_eq!(rates_of(&ms01, (2880, 1800), 60.0), None);
+        let screens = two_hdmi_screens();
+        assert_eq!(rates_of(&screens, (3840, 2160), 60.0), None);
+        assert_eq!(rates_of(&screens, (2880, 1800), 60.0), None);
         // A size only card0's read here lists.
         assert_eq!(
-            mhz(rates_of(&ms01, (2560, 1440), 144.0)),
+            mhz(rates_of(&screens, (2560, 1440), 144.0)),
             Some(vec![143_999])
         );
-        assert_eq!(rates_of(&ms01, (1920, 1080), 60.0), None);
+        assert_eq!(rates_of(&screens, (1920, 1080), 60.0), None);
         // A size the panel does not list, at a rate it lists at another.
-        assert_eq!(rates_of(&[msi_edp()], (1920, 1200), 60.0), None);
-        assert_eq!(rates_of(&[msi_edp()], (3840, 2400), 144.0), None);
+        assert_eq!(rates_of(&[laptop_edp()], (1920, 1200), 60.0), None);
+        assert_eq!(rates_of(&[laptop_edp()], (3840, 2400), 144.0), None);
         // A 1080i mode, as CEA-861 times it, asked at the rate its read gives it.
         let interlaced = modes(&[(1920, 1080, 2200, 1125, 74250, INTERLACE | 5)]);
         let hz = interlaced[0].hz;

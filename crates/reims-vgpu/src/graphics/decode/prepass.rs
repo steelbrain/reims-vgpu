@@ -58,7 +58,7 @@
 //!   boot's 52 makes ahead three at a time, after 4265.6 ms of queueing in all, and 384.6 ms in
 //!   15 at makes the walk ran itself, one at each dispatch, while the compile threads were idle,
 //!   those of the 15 shapes past the 32 a buffer then handed at the most, of one buffer of 452
-//!   dispatches with 47 new shapes (um790's RTX 2080, m3-max-65818; measured).
+//!   dispatches with 47 new shapes (an RTX 2080, m3-max-65818; measured).
 //! - **Closed at the walk's end.** Right after the buffer's walk and commit, before the message's
 //!   views of the table close, the pre-pass is closed ([`Prepass::close`]): the shapes no thread
 //!   took are dropped (`dispatch-prepass-dropped`), and the walk's thread waits for those being

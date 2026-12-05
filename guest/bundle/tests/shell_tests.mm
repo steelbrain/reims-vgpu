@@ -8516,7 +8516,7 @@ void test_pipeline_reflection_from_air()
 // functions on macOS 11) and its pipelines' where arguments are under function constants it has no
 // value of, made by name and with values that lack some constants (tests/predicated_arguments.metal,
 // RGFX_PREDICATED_ARGUMENTS): the arguments Metal lists, in order, of their types and at their
-// indices (measured: oracle predref, macbook-pro-2019 on macOS 26.7.1, the AMD Radeon Pro 5300M,
+// indices (measured: oracle predref, a 2019 MacBook Pro on macOS 26.7.1, the AMD Radeon Pro 5300M,
 // over these functions compiled at run time and built for macOS 11 and for 26 alike). Made by name,
 // a function lists no argument under a predicate, `is_function_constant_defined(kA) ? kA : true`'s
 // among them, and one at an index a constant computes at 0xFFFFFFFF, every one used. With values
@@ -10260,7 +10260,7 @@ void test_overlapping_arguments_refused_as_metal()
 // arguments at one location, or mix those; values set by name, by index and in a descriptor. Each
 // answer, the function or nil and the error's domain, code and words, is Metal's own for the same
 // bytes on this Mac, and the oracle's (measured: the probe of these functions on the AMD Radeon Pro
-// 5300M of macbook-pro-2019, macOS 26.7.1 (25G241), and on the M3 Max, macOS 27.0.1, the same
+// 5300M of a 2019 MacBook Pro, macOS 26.7.1 (25G241), and on the M3 Max, macOS 27.0.1, the same
 // answers): an argument whose index the values leave undecided is refused, its line naming the
 // global the module stores its index in and taking no location, beside the lines of arguments that
 // overlap, in their order; one whose predicate they leave undecided is left out. Before, the

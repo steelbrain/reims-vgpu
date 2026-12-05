@@ -18,7 +18,7 @@
 //! **A paired read, fresh at each conversion** (`pair.rs`): the platform's clock, the device's,
 //! and the platform's again, back to back, `TRIES` times, and the pair whose two platform reads
 //! lie closest (its bracket) places the times, within half the bracket of the clocks' offset.
-//! **Measured** 2026-11-18 on homelab-um870-1 (Ryzen 7 8745H, CachyOS, Linux 7.3.3, the vDSO's
+//! **Measured** 2026-11-18 on a Ryzen 7 8745H (CachyOS, Linux 7.3.3, the vDSO's
 //! clocks), three runs of 100 000 pairs (`pair.rs`'s `the_bracket_of_a_pair_on_this_host`): the
 //! least bracket of three tries was 40 ns at the median, 40 to 100 ns at the 99th percentile and
 //! 60 to 140 ns at most, where a single try's reached 5.9 to 12.3 us (a read the host preempted);

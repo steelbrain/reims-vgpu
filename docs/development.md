@@ -153,7 +153,7 @@ of 2026-12-03 where the lab runs the same step:
 | macOS, make check-ctl | 6 min 13 s | 107 s |
 | macOS, rustdoc | 4 min 43 s | |
 | macOS, guest tests | 8 min 56 s | |
-| Windows, clippy and tests | 7 min 24 s | the mini's cold base build 560 s on 6 cores |
+| Windows, clippy and tests | 7 min 24 s | a cold base build on an i7-8700B, 560 s on 6 cores |
 | Windows, make check-ctl | 8 min 4 s | |
 
 ## The Rust library
