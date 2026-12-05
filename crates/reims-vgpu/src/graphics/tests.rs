@@ -5372,7 +5372,10 @@ fn a_reader_in_another_process_waits_on_the_gpu_for_an_answered_writer() {
     let work = (calls.iter())
         .find(|c| c.obj == wait.obj && c.sel == "blitCommandEncoder")
         .expect("the reader's blit encoder, on the command buffer that waits");
-    assert!(wait.seq < work.seq, "the reader's work comes before its wait");
+    assert!(
+        wait.seq < work.seq,
+        "the reader's work comes before its wait"
+    );
     assert!(
         committed_ids.contains(&wait.obj),
         "the command buffer that waits was not committed: {committed_ids:?}"
@@ -6525,7 +6528,11 @@ fn a_buffer_named_while_its_queue_s_later_buffer_is_walked_first_is_waited_for()
     let calls = platform.call_log().since(mark);
     let wait = (calls.iter()).find(|c| c.sel == WAIT).unwrap();
     let waited = (wait.args[0].as_obj(), wait.args[1].as_u64());
-    assert_eq!(waited.1, Some(1), "queue 2's buffer waits for another seqno");
+    assert_eq!(
+        waited.1,
+        Some(1),
+        "queue 2's buffer waits for another seqno"
+    );
     assert!(
         (calls.iter())
             .filter(|c| c.sel == SIGNAL)
