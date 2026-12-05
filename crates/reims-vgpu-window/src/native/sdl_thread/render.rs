@@ -546,6 +546,56 @@ mod tests {
         assert!(surface.overlay().is_none() && !surface.tell_unshown());
     }
 
+    /// The guest's cursor moved on its own several times inside one refresh of the window's
+    /// screen (60 Hz, where the window is told no other rate), where the window draws it: one
+    /// draw, at the last place, not one a move. A run whose moves took more than half a
+    /// refresh (a loaded host) is tried again
+    #[test]
+    fn guest_cursor_moves_inside_one_refresh_are_drawn_once() {
+        const MOVES: u16 = 8;
+        for _ in 0..5 {
+            let window = Window::new(
+                crate::config::WindowConfig::default(),
+                0,
+                crate::handle::title(0),
+            );
+            window.cursor_glyph(1, 1, (0, 0), &[255; 4]);
+            window.guest_mode(64, 32);
+            window.cursor_show(true);
+            window.cursor_at((1, 1));
+            window.cursor_at((2, 1));
+            assert!(window.drawn_cursor().is_some(), "the guest leads its cursor");
+            let surface = window.surface();
+            surface.set_target(a_target());
+            surface.set_layout(a_layout());
+            surface.set_visible(true);
+            assert!(surface.state.lock().take().is_some(), "the first draw");
+            let start = std::time::Instant::now();
+            let mut draws = 0;
+            for x in 0..MOVES {
+                window.cursor_at((10 + x, 1));
+                draws += usize::from(surface.state.lock().take().is_some());
+            }
+            let took = start.elapsed();
+            std::thread::sleep(Duration::from_millis(40));
+            draws += usize::from(surface.state.lock().take().is_some());
+            if took > Duration::from_millis(8) {
+                window.close();
+                continue;
+            }
+            assert_eq!(draws, 1, "{MOVES} moves inside one refresh");
+            assert_eq!(
+                window.drawn_cursor().map(|c| c.at),
+                Some((10 + MOVES - 1, 1)),
+                "drawn at the last place"
+            );
+            assert!(surface.state.lock().take().is_none(), "nothing more");
+            window.close();
+            return;
+        }
+        panic!("every run's moves took more than half a refresh");
+    }
+
     /// A draw that had no image in time is not made again while the window is hidden: it is
     /// made once the window shows
     #[test]
