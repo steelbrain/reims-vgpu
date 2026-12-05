@@ -1342,6 +1342,32 @@ void runStageInCase(id<MTLDevice> metal, id<MTLCommandQueue> queue, id<MTLComput
 	out.assign(bytes, bytes + outLength);
 }
 
+// Whether `metal` is our device, a guest's: an object of the bundle's device shell,
+// RgfxMetalDevice, the class tools/cb_probe.m and tools/surface_probe.m find it by. This binary
+// links no device shell, so the class is there only where Metal loaded the bundle, and no Mac's own
+// Metal device is one.
+bool isOurDevice(id<MTLDevice> metal)
+{
+	Class ours = objc_getClass("RgfxMetalDevice");
+	return ours != Nil && [(id)metal isKindOfClass:ours];
+}
+
+// Whether a stage input fetch of `format` reads float lanes whose NaN encoding is the device's own:
+// a 16-bit float (Half to Half4) or FloatRG11B10, the fetches for which metal2vulkan's runtime
+// records PrecisionNote::DeviceNanEncoding.
+bool nanEncodingIsTheDevices(MTLAttributeFormat format)
+{
+	return format == MTLAttributeFormatHalf || format == MTLAttributeFormatHalf2 ||
+	       format == MTLAttributeFormatHalf3 || format == MTLAttributeFormatHalf4 ||
+	       format == MTLAttributeFormatFloatRG11B10;
+}
+
+// Whether the float of `bits` is a NaN.
+bool isNaNBits(uint32_t bits)
+{
+	return (bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0;
+}
+
 // A GL kernel's control point input, specialized under a stage input descriptor
 // (RgfxGLSpecializeStageIn), fetches what Metal's own [[stage_in]] kernel fetches under the same
 // descriptor on this Mac's GPU, bit for bit: every MTLAttributeFormat into a field of four
@@ -1349,7 +1375,10 @@ void runStageInCase(id<MTLDevice> metal, id<MTLCommandQueue> queue, id<MTLComput
 // integer ones), fields of fewer components and an integer scalar, an attribute offset, and the
 // layouts that step by thread position in X, by index in X (both index types), by position in Y
 // at a step rate, and constant. The oracle's kernels are tests/stage_in_oracle.metal's
-// (RGFX_STAGE_IN_ORACLE).
+// (RGFX_STAGE_IN_ORACLE). On our device, in a guest, a lane of a 16-bit float or FloatRG11B10
+// fetch where Metal's is a NaN matches any NaN of ours: NaN bits are the device's own (AGENTS.md,
+// "The contract"), and the runtime records its DeviceNanEncoding note for these fetches; on a
+// Mac's own device every lane stays bit for bit.
 void test_stage_in_matches_metal()
 {
 	const char *path = getenv("RGFX_STAGE_IN_ORACLE");
@@ -1360,6 +1389,7 @@ void test_stage_in_matches_metal()
 	CHECK(metal != nil);
 	if (metal == nil)
 		return;
+	const bool guest = isOurDevice(metal);
 	NSError *error = nil;
 	id<MTLLibrary> oracle = [metal newLibraryWithURL:[NSURL fileURLWithPath:@(path)] error:&error];
 	CHECK(oracle != nil);
@@ -1490,20 +1520,22 @@ void test_stage_in_matches_metal()
 		std::vector<uint8_t> expected, got;
 		runStageInCase(metal, queue, metalPipeline, c, data, indices, expected);
 		runStageInCase(metal, queue, ourPipeline, c, data, indices, got);
+		const bool anyNaN = guest && nanEncodingIsTheDevices(c.format);
 		unsigned wrong = 0;
-		for (unsigned t = 0; t < c.width * c.height; t++)
-			if (std::memcmp(&expected[16 * t], &got[16 * t], 4 * c.lanes) != 0) {
-				if (wrong++ < 3) {
-					uint32_t e[4] = {}, g[4] = {};
-					std::memcpy(e, &expected[16 * t], 4 * c.lanes);
-					std::memcpy(g, &got[16 * t], 4 * c.lanes);
-					fprintf(stderr,
-					        "stage input oracle: format %lu field %s step %lu: thread %u: Metal %08x %08x %08x %08x, "
-					        "ours %08x %08x %08x %08x\n",
-					        static_cast<unsigned long>(c.format), c.typeName, static_cast<unsigned long>(c.step), t,
-					        e[0], e[1], e[2], e[3], g[0], g[1], g[2], g[3]);
-				}
-			}
+		for (unsigned t = 0; t < c.width * c.height; t++) {
+			uint32_t e[4] = {}, g[4] = {};
+			std::memcpy(e, &expected[16 * t], 4 * c.lanes);
+			std::memcpy(g, &got[16 * t], 4 * c.lanes);
+			bool same = true;
+			for (unsigned k = 0; k < c.lanes; k++)
+				same = same && (e[k] == g[k] || (anyNaN && isNaNBits(e[k]) && isNaNBits(g[k])));
+			if (!same && wrong++ < 3)
+				fprintf(stderr,
+				        "stage input oracle: format %lu field %s step %lu: thread %u: Metal %08x %08x %08x %08x, "
+				        "ours %08x %08x %08x %08x\n",
+				        static_cast<unsigned long>(c.format), c.typeName, static_cast<unsigned long>(c.step), t,
+				        e[0], e[1], e[2], e[3], g[0], g[1], g[2], g[3]);
+		}
 		CHECK(wrong == 0);
 	}
 }
