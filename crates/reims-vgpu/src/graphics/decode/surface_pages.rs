@@ -8,16 +8,29 @@
 //! or synced. The view is the block's until its `BLOCK_RELEASE`; each buffer over it holds it
 //! until the platform frees the buffer.
 //!
-//! **The cache.** WindowServer lets a surface's last texture go and makes one again every frame,
-//! so the kext gives the surface a fresh block each time (measured on the msi 5080 host,
-//! macOS 26 guest, a window dragged: 975 fresh blocks in 30 s, 729 of them one 8 MiB surface's).
-//! The views made or taken last are kept, by their runs, each with a platform buffer over the
-//! whole view that holds the runtime's import of its pages: a block over the same pages takes
-//! that view, and buffers over it the live import, with no mapping or import made again. A view
-//! maps the guest's pages themselves, so it never goes stale: the memory map's pages stay the
-//! guest's RAM while the device lives (`GraphicsConfig::memory_map`). A pages block's view is
-//! never kept: it goes with its block (below, "Pages blocks"). One policy bounds what the cache
-//! keeps, three ways:
+//! **The cache.** WindowServer lets a surface's last texture go and makes one again every frame, so
+//! the kext gives the surface a fresh block each time (measured on the msi 5080 host, macOS 26
+//! guest, a window dragged: 975 fresh blocks in 30 s, 729 of them one 8 MiB surface's). The views
+//! made or taken last are kept, by their runs, each with a platform buffer over the whole view that
+//! holds the runtime's import of its pages: a block over the same pages takes that view, and
+//! buffers over it the live import, with no mapping or import made again. A view maps the guest's
+//! pages themselves, so it never goes stale: the memory map's pages stay the guest's RAM while the
+//! device lives (`GraphicsConfig::memory_map`). A pages block's view is never kept: it goes with
+//! its block (below, "Pages blocks"). On metal2vulkan-runtime's platform the cache holds nothing:
+//! the platform keeps no view of an IOSurface's pages (below, "Surfaces with no views"), so no
+//! surface block's `SURFACE_PAGES` makes one to keep. What can outlive a surface block's
+//! `BLOCK_RELEASE` answer there is the platform's import of the block's pages under its device
+//! cache (`surface_cache`): on a GPU whose memory is the host's (`ApiPlatform::shapes_in_place`), a
+//! shape of the cache in place over the pages holds that import, and each texture over the shape
+//! holds the shape's image, so the import lives while any such texture does, after the cache itself
+//! has gone (`surface_cache::shapes`, "In place"). That import is no block the platform knows, so
+//! no pin lies in it. But a command buffer its process published before the release, and begun
+//! after the answer, still reaches a texture over the shape that the process destroyed meanwhile:
+//! through an argument buffer, at the texture's resource index, with no entry named, since the
+//! table keeps the texture's entry until such buffers are committed (`tables`, "After the buffers
+//! posted before it"). The release waits only for the command buffers begun before it, so that
+//! buffer's writes may land in the pages after the guest has taken them back. One policy bounds
+//! what the cache keeps, three ways:
 //! - **Count and bytes.** At most [`CACHED_VIEWS`] views, mapping at most [`CACHED_BYTES`]: as a
 //!   view is cached past either, the oldest go, whether a block holds them or not.
 //! - **Room.** A view costs a kernel mapping a run where the platform counts them, so the cached
