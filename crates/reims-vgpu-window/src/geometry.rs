@@ -657,6 +657,61 @@ mod tests {
         );
     }
 
+    /// A mode larger than the window, of its ratio as the reims-graphics display offers it (the
+    /// backing of a HiDPI mode: 4/3 of the window's width, a multiple of 16, and the ratio's
+    /// height rounded down to even, 5120 × 2880 for 3840 × 2160), fills the window that keeps its
+    /// size, on a window whose pixels are a mode's and on a borderless one a pixel past it; the
+    /// pointer maps through it to the guest pixel drawn under it, and the guest's cursor is drawn
+    /// at its scale, less than a drawable pixel a guest pixel
+    #[test]
+    fn a_larger_mode_of_the_window_s_ratio_fills_it() {
+        let whole = |width, height| PixelRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        for (window, larger) in [
+            ((3840, 2160), (5120, 2880)),
+            ((3840, 2400), (5120, 3200)),
+            ((1920, 1080), (2560, 1440)),
+            ((1712, 1148), (2272, 1522)),
+            ((3456, 2234), (4608, 2978)),
+            ((1080, 1920), (1440, 2560)),
+        ] {
+            for scale in [1.0, 2.0] {
+                let bounds = (window.0 as f64 / scale, window.1 as f64 / scale);
+                let l = layout(bounds, scale, NO_INSETS, Some(larger));
+                assert_eq!(
+                    l.pixels,
+                    whole(window.0, window.1),
+                    "{larger:?} in {window:?}"
+                );
+                let far = (bounds.0 - 0.1, bounds.1 - 0.1);
+                let at = pointer_to_guest(far, l.image, larger);
+                assert_eq!(at, (larger.0 - 1, larger.1 - 1), "{larger:?} in {window:?}");
+                let mid = (bounds.0 / 2.0, bounds.1 / 2.0);
+                assert_eq!(
+                    pointer_to_guest(mid, l.image, larger),
+                    (larger.0 / 2, larger.1 / 2),
+                    "{larger:?} in {window:?}"
+                );
+                let per_pixel = cursor_points_per_pixel(l.image, larger);
+                let want = window.0 as f64 / scale / f64::from(larger.0);
+                assert!((per_pixel - want).abs() < 1e-9, "{larger:?} in {window:?}");
+                assert!(per_pixel * scale < 1.0, "{larger:?} in {window:?}");
+            }
+        }
+        // Borderless at 2.1 on a 3840 × 2160 screen, 3841 × 2161 pixels: filled.
+        let l = layout(
+            (1829.0, 1029.0),
+            3841.0 / 1829.0,
+            NO_INSETS,
+            Some((5120, 2880)),
+        );
+        assert_eq!(l.pixels, whole(3841, 2161));
+    }
+
     /// With no guest mode yet, the image is the whole area inside the insets
     #[test]
     fn with_no_mode_the_image_is_the_inset_area() {
