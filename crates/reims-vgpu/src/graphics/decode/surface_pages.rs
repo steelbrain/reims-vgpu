@@ -147,7 +147,7 @@
 //! block over the same runs takes it at its first `BUFFER_OVER_PAGES`, with no mapping or import
 //! made, as a surface's block takes a cached view: the guest makes pages blocks again over the same
 //! runs, and a view made again costs its mapping and its import's make and free. **Measured**
-//! 2026-12-04 on homelab-gem10-1's RTX 3090 (NVIDIA 620.70.06), an x86-64 macOS 26.7.2 guest
+//! 2026-12-04 on an RTX 3090 (NVIDIA 620.70.06), an x86-64 macOS 26.7.2 guest
 //! scrolling Safari, with a Vulkan layer timing the driver's host-pointer imports (job
 //! m3-max-87721, a boot of each form): the imports of 4 MiB or more took 3.2 ms to make and 2.9 ms
 //! to free (medians), 20 such imports a boot with the views kept with their imports, and 42 with
@@ -160,7 +160,7 @@
 //! (below, "The cache"'s bounds): their imports keep that much of the guest's RAM pinned for the
 //! GPU, and on a device that lists every live import in every submission (RADV) each costs every
 //! submission while it lives. Where the platform knows a view's import as a block, the cache keeps
-//! it forgotten for now ("Addresses the host gives" below). **Measured** 2026-12-04 on ms01's Iris
+//! it forgotten for now ("Addresses the host gives" below). **Measured** 2026-12-04 on an Iris
 //! Xe (job m3-max-87539, a guest scrolling Safari, four boots of each form and one more each with
 //! the views' debug lines on): with no pages block's view kept, the 41 views of 4 MiB or more a
 //! boot made took 293 ms in all, 280 ms of it mapping their runs (one view of 7,261 one-page runs
