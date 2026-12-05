@@ -42,6 +42,7 @@
 #include "RgfxFiles.hpp"
 #include "RgfxGLStore.hpp"
 #include "rgfx_test_ring.hpp" // CHECK, g_checks
+#import "rgfx_test_sdk_compat.hpp" // the macOS 27 SDK's names on an older SDK
 
 void rgfxFilesTests(const char *self);
 int rgfxFilesSandboxedCase(const char *directory, const char *name);

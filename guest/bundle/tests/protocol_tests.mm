@@ -58,6 +58,7 @@
 #include "rgfx_argument_reply.hpp"
 #include "reims_graphics_wire.h"
 #include "rgfx_test_ring.hpp" // CHECK, g_checks, TestRing, expectMessage
+#import "rgfx_test_sdk_compat.hpp" // the macOS 27 SDK's names on an older SDK
 #include "../../kext/src/RgfxQueuePublish.hpp"
 #include "../../kext/src/RgfxSharedTextureNames.hpp" // rgfxShtexKextWord
 

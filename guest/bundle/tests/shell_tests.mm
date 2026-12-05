@@ -106,6 +106,7 @@
 #include "reims_graphics_wire.h"
 #include "rgfx_argument_reply.hpp"
 #include "rgfx_test_ring.hpp" // CHECK, g_checks, TestRing, expectMessage
+#import "rgfx_test_sdk_compat.hpp" // the macOS 27 SDK's names on an older SDK
 
 
 @interface TestHandle : RgfxResource <MTLBuffer, MTLTexture, MTLRenderPipelineState,
@@ -18695,7 +18696,12 @@ void test_texture_views()
 	m = expectMessage<RgfxTextureView>(fx.ring, RGFX_CMD_TEXTURE_VIEW);
 	CHECK(m.flags == (RGFX_TEXTURE_VIEW_SUBRANGE | RGFX_TEXTURE_VIEW_SWIZZLE));
 	CHECK(m.level_start == 3 && m.slice_start == 3 && m.swizzle == 0x05040302);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
 	CHECK(byDesc.minLOD == 0.0f);
+#else
+	// An older SDK's MTLTexture has no minLOD; the view's class answers it (rgfx_test_sdk_compat.hpp).
+	CHECK(((RgfxTexture *)byDesc).minLOD == 0.0f);
+#endif
 	if ([vd respondsToSelector:@selector(minLOD)]) {
 		vd.minLOD = 1.5f; // a lowest level of detail the device carries not
 		CHECK([tex newTextureViewWithDescriptor:vd] == nil && ringEmpty(fx.ring));
