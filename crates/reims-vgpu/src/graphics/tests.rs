@@ -141,11 +141,7 @@ fn a_headless_device_offers_its_configs_headless_mode() {
             .collect();
         assert_eq!(words, [offered.0, offered.1, 60_000], "{asked:?}");
         let mut dst = vec![0u8; offered.0 as usize * offered.1 as usize * 4];
-        assert_eq!(
-            device.read_display(&mut dst),
-            (offered, Ok(())),
-            "{asked:?}"
-        );
+        assert_eq!(device.read_display(&mut dst), (offered, Ok(())), "{asked:?}");
     }
 }
 
@@ -14009,85 +14005,12 @@ fn set_scanout(width: u32, height: u32, stride: u32) -> Vec<u8> {
     .to_vec()
 }
 
-/// rt's read-back of a texture (`getBytes:`, the testkit's `ApiPlatform::read_pixels`).
-const GET_BYTES: &str = "getBytes:bytesPerRow:fromRegion:mipmapLevel:";
-
-/// A read of the display waits for the GPU once: its target is a texture over a Shared buffer of
-/// its own (`newBufferWithLength:options:` with options 0, then
-/// `newTextureWithDescriptor:offset:bytesPerRow:` over it at offset 0), its rows at the device's
-/// linear alignment for BGRA8, both made at the first read and kept; the read commits its draw,
-/// waits for it, and copies the pixels out of the buffer, with no read-back of the texture after
-/// the wait (`getBytes:`, which on the Vulkan platform waits behind the queue a second time) and
-/// nothing else asked of the platform
-#[test]
-fn a_read_of_the_display_waits_once_and_copies_its_buffer_out() {
-    let raised = Arc::new(AtomicU32::new(0));
-    let (device, platform) = headless_on(&raised);
-    platform.world().set_auto_complete(Some(CompleteOn::Thread));
-    let log = platform.call_log();
-    let (mut guest, _ring) = surface_and_queue(&device);
-    assert_eq!(
-        answered(&device, &mut guest, set_scanout(1920, 1080, 1920 * 4)),
-        RGFX_STATUS_OK
-    );
-    let mut dst = vec![7u8; 1920 * 1080 * 4];
-    for read in 0..2 {
-        dst.fill(7);
-        let mark = log.mark();
-        assert_eq!(device.read_display(&mut dst), ((1920, 1080), Ok(())));
-        assert!(
-            dst.iter().all(|b| *b == 0),
-            "read {read}: the buffer was not copied out"
-        );
-        let calls = log.since(mark);
-        let count = |sel: &str| calls.iter().filter(|c| c.sel == sel).count();
-        let made: Vec<_> = (calls.iter())
-            .filter(|c| c.sel == "newBufferWithLength:options:")
-            .map(|c| c.args.clone())
-            .collect();
-        let over: Vec<_> = (calls.iter())
-            .filter(|c| c.sel == TEXTURE_OVER_BUFFER)
-            .map(|c| c.args[1..].to_vec())
-            .collect();
-        if read == 0 {
-            // The fake device's linear alignment for BGRA8 is 16, which 1920 * 4 meets.
-            assert_eq!(made, [vec![Arg::U64(1920 * 4 * 1080), Arg::U64(0)]]);
-            assert_eq!(over, [vec![Arg::U64(0), Arg::U64(1920 * 4)]]);
-        } else {
-            assert!(
-                made.is_empty() && over.is_empty(),
-                "the target was not kept"
-            );
-        }
-        assert_eq!(count("newTextureWithDescriptor:"), 0, "read {read}");
-        assert_eq!(count("commit"), 1, "read {read}");
-        assert_eq!(count("waitUntilCompleted"), 1, "read {read}");
-        assert_eq!(
-            count(GET_BYTES),
-            0,
-            "read {read}: a read-back after the wait"
-        );
-        let waited = calls
-            .iter()
-            .position(|c| c.sel == "waitUntilCompleted")
-            .unwrap();
-        let after: Vec<_> = calls[waited + 1..].iter().map(|c| c.sel).collect();
-        assert!(
-            after
-                .iter()
-                .all(|s| !s.starts_with("get") && *s != "commit"),
-            "read {read}: asked the platform after the wait: {after:?}"
-        );
-    }
-    assert!(quiet(&guest), "a read told the guest something");
-}
-
 /// The host's read of the display (`read_display`) has the display's mode, 1920 × 1080 without
 /// a window: a buffer short of it is refused with nothing written, and the size is given all the
 /// same. With no scanout the display shows black, and the read draws nothing. With one of the
-/// mode's size, the read blits it into its texture of the mode's size, over a buffer of its own,
-/// both kept from the read before, as the window draws it, waits for that draw and copies the
-/// buffer's bytes out (the testkit's are zero). A smaller scanout, a smaller mode's, is sampled over the whole texture through
+/// mode's size, the read blits it into its texture of the mode's size, kept from the read before,
+/// as the window draws it, waits for that draw and reads the texture back (the testkit's pixels
+/// read as zero). A smaller scanout, a smaller mode's, is sampled over the whole texture through
 /// a texture over its pixels, as the window draws it, and never blitted. A presented surface is
 /// drawn into the read's texture in place of the scanout: this one, smaller than the mode, sampled
 /// over it through the display's view of it, never copied. The guest is told nothing of any read
@@ -14125,14 +14048,13 @@ fn a_read_of_the_display_draws_what_it_shows() {
     );
     let sels = log.sels_since(mark);
     assert!(!sels.contains(&"commit"), "a read of nothing drew");
-    let made = |sel: &str| sels.iter().filter(|s| **s == sel).count();
-    assert_eq!(made("newBufferWithLength:options:"), 1, "the read's buffer");
     assert_eq!(
-        made(TEXTURE_OVER_BUFFER),
+        sels.iter()
+            .filter(|s| **s == "newTextureWithDescriptor:")
+            .count(),
         1,
-        "the read's texture, over its buffer"
+        "the read's texture"
     );
-    assert_eq!(made("newTextureWithDescriptor:"), 0, "a texture of its own");
 
     let (mut guest, _ring) = surface_and_queue(&device);
     assert_eq!(

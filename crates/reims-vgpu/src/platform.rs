@@ -132,9 +132,7 @@ pub trait ApiPlatform: Platform {
     fn metal_device(&self, registry_id: Option<u64>) -> Option<Self::Device>;
 
     /// Copies the whole of `texture` into `dst`: `height` rows of `width * 4` bytes, each
-    /// `bytes_per_row` after the last. The caller has checked that `dst` holds them. The tests'
-    /// read-back of what a draw wrote: the display's reads take their pixels from their target's
-    /// buffer (`graphics::read`), with no call here.
+    /// `bytes_per_row` after the last. The caller has checked that `dst` holds them.
     fn read_pixels(&self, texture: &Self::Texture, dst: &mut [u8], bytes_per_row: usize);
 
     /// A texture of `desc` on `device` of the platform's own, for a helper the guest never
@@ -392,9 +390,8 @@ pub(crate) use dma_buf::host_dma_buf;
 
 #[cfg(any(test, feature = "testkit"))]
 mod fake {
-    use reims_vgpu_vulkan::core::platform::Handle as _;
+    use reims_vgpu_vulkan::core::testkit::FakePlatform;
     use reims_vgpu_vulkan::core::testkit::platform::FAKE_REGISTRY_ID;
-    use reims_vgpu_vulkan::core::testkit::{Arg, FakePlatform};
 
     use super::*;
 
@@ -444,20 +441,12 @@ mod fake {
             }
         }
 
-        /// Zeros, logged as rt's read-back is sent (`getBytes:bytesPerRow:fromRegion:
-        /// mipmapLevel:` on the texture), so a test sees each read-back.
         fn read_pixels(
             &self,
-            texture: &<Self as Platform>::Texture,
+            _texture: &<Self as Platform>::Texture,
             dst: &mut [u8],
-            bytes_per_row: usize,
+            _bytes_per_row: usize,
         ) {
-            self.call_log().push(
-                texture.id(),
-                "MTLTexture",
-                "getBytes:bytesPerRow:fromRegion:mipmapLevel:",
-                vec![Arg::U64(u64::try_from(bytes_per_row).unwrap_or(u64::MAX))],
-            );
             dst.fill(0);
         }
     }
