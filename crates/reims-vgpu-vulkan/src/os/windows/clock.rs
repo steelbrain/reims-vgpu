@@ -10,14 +10,59 @@
 //! wait, `now < deadline ? no_timeout : timeout`, read on the deadline's own clock, where a host
 //! sleep counts.
 
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::Foundation::{FILETIME, WAIT_OBJECT_0};
 use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows_sys::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer,
+    TIMER_ALL_ACCESS, WaitForSingleObject,
+};
 use windows_sys::Win32::System::WindowsProgramming::QueryInterruptTimePrecise;
 
 use crate::core::platform::os::{Clock, Deadline, MonoTime, TimedOut, WallTime};
 use crate::core::sync::{Condvar, MutexGuard};
+
+/// Sleeps for `duration` using a per-thread high-resolution waitable timer, returning `false` if
+/// unavailable or invalid so callers can fall back to `std::thread::sleep`.
+fn sleep_high_res(duration: Duration) -> bool {
+    thread_local! {
+        static TIMER: Option<OwnedHandle> = {
+            // SAFETY: unnamed high-resolution waitable timer; null on pre-1803 Windows.
+            let h = unsafe {
+                CreateWaitableTimerExW(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS,
+                )
+            };
+            (!h.is_null()).then(|| {
+                // SAFETY: newly created handle owned solely by this thread-local.
+                unsafe { OwnedHandle::from_raw_handle(h) }
+            })
+        };
+    }
+    // Relative negative interval in 100 ns units (rounded up so we do not wake early).
+    let units = duration.as_nanos().div_ceil(100).max(1);
+    let Some(due_time) = i64::try_from(units).ok().and_then(i64::checked_neg) else {
+        return false;
+    };
+    TIMER.with(|slot| {
+        let Some(handle) = slot.as_ref() else {
+            return false;
+        };
+        let raw = handle.as_raw_handle();
+        // SAFETY: valid waitable timer handle and live due_time pointer; non-periodic, no APC.
+        let armed = unsafe { SetWaitableTimer(raw, &due_time, 0, None, std::ptr::null(), 0) };
+        if armed == 0 {
+            return false;
+        }
+        // SAFETY: valid handle; waits until due_time expires.
+        unsafe { WaitForSingleObject(raw, INFINITE) == WAIT_OBJECT_0 }
+    })
+}
 
 /// 100 ns units from 1601-01-01 to the Unix epoch, 1970-01-01.
 const UNIX_EPOCH_IN_FILETIME: u64 = 116_444_736_000_000_000;
@@ -103,7 +148,9 @@ impl Clock for WindowsClock {
             if d.is_zero() {
                 return;
             }
-            std::thread::sleep(d);
+            if !sleep_high_res(d) {
+                std::thread::sleep(d);
+            }
         }
     }
 }
@@ -176,5 +223,15 @@ mod tests {
         assert_eq!(c.wait_until(&cv, &mut g, past), TimedOut(true));
         let past = Deadline::Wall(WallTime::from_nanos(0));
         assert_eq!(c.wait_until(&cv, &mut g, past), TimedOut(true));
+    }
+
+    /// `sleep_until` reaches future deadlines and returns promptly for past deadlines.
+    #[test]
+    fn sleep_until_reaches_deadline() {
+        let c = WindowsClock::new();
+        c.sleep_until(Deadline::Mono(MonoTime::from_nanos(0)));
+        let target = c.now_mono().saturating_add(5 * MS);
+        c.sleep_until(Deadline::Mono(target));
+        assert!(Deadline::Mono(target).reached(&c));
     }
 }

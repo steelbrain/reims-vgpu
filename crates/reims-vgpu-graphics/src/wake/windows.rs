@@ -15,9 +15,43 @@ use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, GetCurrentProcess,
+    INFINITE, ResetEvent, SetEvent, SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects,
     WaitForSingleObject,
 };
+
+/// Arms a per-thread high-resolution waitable timer for `timeout` and passes its handle to `f`,
+/// yielding `None` if high-resolution timers are unavailable or arming fails.
+fn with_high_res_timer<R>(timeout: std::time::Duration, f: impl FnOnce(Option<HANDLE>) -> R) -> R {
+    thread_local! {
+        static TIMER: Option<OwnedHandle> = {
+            // SAFETY: unnamed high-resolution waitable timer; null on pre-1803 Windows.
+            let h = unsafe {
+                CreateWaitableTimerExW(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS,
+                )
+            };
+            (!h.is_null()).then(|| {
+                // SAFETY: newly created handle owned solely by this thread-local.
+                unsafe { OwnedHandle::from_raw_handle(h) }
+            })
+        };
+    }
+    let units = timeout.as_nanos().div_ceil(100).max(1);
+    let due_time = i64::try_from(units).ok().and_then(i64::checked_neg);
+    TIMER.with(|slot| {
+        let handle = slot.as_ref().zip(due_time).and_then(|(h, due)| {
+            let raw = h.as_raw_handle();
+            // SAFETY: valid waitable timer handle and live due_time pointer.
+            let ok = unsafe { SetWaitableTimer(raw, &due, 0, None, std::ptr::null(), 0) };
+            (ok != 0).then_some(raw)
+        });
+        f(handle)
+    })
+}
 
 /// The host's doorbell as the device keeps it: a handle it owns a copy of.
 pub(crate) type Doorbell = OwnedHandle;
@@ -88,35 +122,62 @@ impl Wake {
         self.sleep_for(doorbell, None);
     }
 
-    /// [`Self::sleep`], for `timeout` at most where one is given (rounded up to a millisecond):
-    /// what ended it.
+    /// [`Self::sleep`], for `timeout` at most where one is given (using a high-resolution waitable
+    /// timer when available, falling back to millisecond quantization): what ended it.
     pub(crate) fn sleep_for(
         &self,
         doorbell: Option<RawDoorbell>,
         timeout: Option<std::time::Duration>,
     ) -> super::Woke {
-        let timeout_ms = timeout.map_or(INFINITE, |t| {
-            u32::try_from(t.as_nanos().div_ceil(1_000_000))
-                .map_or(INFINITE - 1, |ms| ms.min(INFINITE - 1))
-        });
-        let (handles, count) = self.handles(doorbell);
-        #[cfg(test)]
-        self.sleeps.fetch_add(1, Ordering::SeqCst);
-        // SAFETY: `count` live handles, waited for until any is set or the time passes.
-        let waited = unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, timeout_ms) };
-        // Before the resets: until them, a wake that ended the wait is still pending.
-        #[cfg(test)]
-        self.sleeps.fetch_add(1, Ordering::SeqCst);
-        let mut woke = super::Woke::default();
-        if waited >= WAIT_OBJECT_0 + count {
-            // Timed out, or failed.
-            return woke;
+        let own = self.event.as_raw_handle();
+        let wait_with = |timer: Option<HANDLE>| {
+            let (all, count, timeout_ms) = match (timer, timeout) {
+                (Some(t), Some(_)) => match doorbell {
+                    Some(d) => ([own, d, t], 3u32, INFINITE),
+                    None => ([own, t, std::ptr::null_mut()], 2u32, INFINITE),
+                },
+                (None, Some(t)) => {
+                    let (handles, count) = self.handles(doorbell);
+                    let ms = u32::try_from(t.as_nanos().div_ceil(1_000_000))
+                        .map_or(INFINITE - 1, |ms| ms.min(INFINITE - 1));
+                    ([handles[0], handles[1], std::ptr::null_mut()], count, ms)
+                }
+                (_, None) => {
+                    let (handles, count) = self.handles(doorbell);
+                    (
+                        [handles[0], handles[1], std::ptr::null_mut()],
+                        count,
+                        INFINITE,
+                    )
+                }
+            };
+            #[cfg(test)]
+            self.sleeps.fetch_add(1, Ordering::SeqCst);
+            // SAFETY: `count` live handles, waited for until any is set or the time passes.
+            let waited = unsafe { WaitForMultipleObjects(count, all.as_ptr(), 0, timeout_ms) };
+            // Before the resets: until them, a wake that ended the wait is still pending.
+            #[cfg(test)]
+            self.sleeps.fetch_add(1, Ordering::SeqCst);
+            let mut woke = super::Woke::default();
+            if waited == WAIT_OBJECT_0 {
+                // SAFETY: `all[0]` (`own`) was signaled; take its pending signal.
+                let _ = unsafe { ResetEvent(all[0]) };
+                woke.wake = true;
+                if let Some(d) = doorbell {
+                    woke.bells = u64::from(take(d));
+                }
+            } else if doorbell.is_some() && waited == WAIT_OBJECT_0 + 1 {
+                // SAFETY: `all[1]` (`doorbell`) was signaled; take its pending signal.
+                let _ = unsafe { ResetEvent(all[1]) };
+                woke.bells = 1;
+                woke.wake = take(all[0]);
+            }
+            woke
+        };
+        match timeout {
+            Some(t) if !t.is_zero() => with_high_res_timer(t, wait_with),
+            _ => wait_with(None),
         }
-        woke.wake = take(handles[0]);
-        if count > 1 {
-            woke.bells = u64::from(take(handles[1]));
-        }
-        woke
     }
 
     /// The handles a sleep waits for, its own event first, and how many there are.
@@ -179,4 +240,52 @@ pub(crate) fn duplicate(handle: RawDoorbell) -> Option<Doorbell> {
     }
     // SAFETY: the duplicate is new, and nothing else owns it.
     Some(unsafe { OwnedHandle::from_raw_handle(copy) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sub-millisecond timed sleeps complete with no wake or doorbell signal.
+    #[test]
+    fn sub_ms_sleep_for_times_out_cleanly() {
+        let wake = Wake::new().unwrap();
+        let woke = wake.sleep_for(None, Some(std::time::Duration::from_micros(500)));
+        assert_eq!(woke, super::super::Woke::default());
+    }
+
+    /// Own wakes and doorbell signals interrupt a timed sleep with exact attribution.
+    #[test]
+    fn timed_sleep_distinguishes_wake_and_doorbell() {
+        let wake = Wake::new().unwrap();
+        let bell = Wake::new().unwrap();
+
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                wake.sleep_for(Some(bell.raw()), Some(std::time::Duration::from_secs(5)))
+            });
+            let parked = (0..2000).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                wake.parked(Some(bell.raw()))
+            });
+            assert!(parked, "sleeper parked with doorbell and timer");
+            wake.wake();
+            let woke = handle.join().unwrap();
+            assert_eq!((woke.wake, woke.bells), (true, 0));
+        });
+
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| {
+                wake.sleep_for(Some(bell.raw()), Some(std::time::Duration::from_secs(5)))
+            });
+            let parked = (0..2000).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                wake.parked(Some(bell.raw()))
+            });
+            assert!(parked, "sleeper parked with doorbell and timer");
+            bell.wake();
+            let woke = handle.join().unwrap();
+            assert_eq!((woke.wake, woke.bells), (false, 1));
+        });
+    }
 }
