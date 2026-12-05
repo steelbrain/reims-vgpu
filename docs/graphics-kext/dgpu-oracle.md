@@ -342,7 +342,8 @@ rules are an Apple GPU's, sends one, and metal2vulkan's runtime makes it, an ima
 of its own as a Private texture's (from pin 19faf24364; before it, the runtime refused it,
 `Gap::MemorylessTexture`, and the device answered nil). Where it answers otherwise than Metal is
 in [accuracy-ledger.md](../accuracy-ledger.md), "What the platform has not built, and what rt
-refuses": one placed in a heap among them, which the device still answers nil. The lane answers `isFramebufferReadSupported`
+refuses". One placed in a heap is made too, at any offset, taking none of the heap, as the M3's
+is. The lane answers `isFramebufferReadSupported`
 no to an x86-64 guest, as AMD does *(class 2: the Vulkan platform's fetch costs most)*, and the
 host GPU's answer to an arm64 guest, as the M3 does (`device_info.rs`, `lane_flags`). It answers
 `supportsTileShaders` and `supportsImageBlocks` no, as both x86 GPUs do (4ee4bcaf0). **Relaxation: none.** With no

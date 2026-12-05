@@ -387,6 +387,10 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
 // 64 KiB at its last 64 KiB made, of 128 KiB there and of 1 MiB + 64 KiB at 0 nil; a texture at
 // the last offset of its alignment that holds it made, one alignment on nil). The host refuses
 // such a placement, so the app would otherwise hold a resource its command buffers cannot use.
+// A Memoryless texture, which only an Apple GPU's rules let past the descriptor's validation,
+// takes none of the heap: it is made at any offset, past the heap's end too, and answers a
+// heapOffset of 0, as the M3 Max under macOS 27.0.1 answers (metal2vulkan's probe
+// memoryless_load_heap.m, heap-place); the host makes it at any offset.
 
 // Whether `size` bytes at `offset` run past a heap of `heapSize` bytes, noted as a nil of
 // `creator`'s where they do.
@@ -474,10 +478,12 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 		return nil;
 	// Its bytes, as heapTextureSizeAndAlignWithDescriptor: answers them: the host's answer, which
 	// the serialiser keeps per descriptor, so a texture placed at an offset the app worked out from
-	// that answer asks nothing more. With no answer the host's own refusal stands, as before.
+	// that answer asks nothing more. With no answer the host's own refusal stands, as before. A
+	// Memoryless one takes none of the heap, so none is asked.
+	const bool memoryless = descriptor.storageMode == MTLStorageModeMemoryless;
 	RgfxSerializer *ser = [self serializer];
 	uint64_t bytes = 0, align = 0;
-	if (ser != nullptr &&
+	if (!memoryless && ser != nullptr &&
 	    ser->heapTextureSizeAndAlign(rgfxTextureDescriptorFromMTL(descriptor), &bytes, &align) &&
 	    rgfxPlacedPastHeap("MTLHeap newTextureWithDescriptor:offset:", offset, bytes, _size))
 		return nil;
@@ -487,14 +493,17 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 	                                                   device:self.device
 	                                               serializer:[self serializer]];
 	[texture rgfxSetHeap:self]; // the texture keeps the heap alive
-	[texture rgfxSetHeapOffset:offset];
+	[texture rgfxSetHeapOffset:memoryless ? 0 : offset];
 	return texture;
 }
 
 // --- sub-allocation (Automatic: the heap picks the offset) --------------------
 // The heap places each at the lowest free offset at its alignment (RgfxHeapRanges.hpp), as
 // Metal's does, and nil where no free run holds it, or for a heap of another type. Its heapOffset
-// answers 0, as Metal's does for a resource of an Automatic heap (measured: M3 Max, macOS 27).
+// answers 0, as Metal's does for a resource of an Automatic heap (measured: M3 Max, macOS 27). A
+// Memoryless texture takes no range: it is made whatever the heap holds, and leaves usedSize as it
+// was (metal2vulkan's probe memoryless_load_heap.m, heap-auto and heap-auto-shared: M3 Max, macOS
+// 27.0.1); the host makes it at offset 0, of which it takes nothing either.
 
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options
 {
@@ -571,6 +580,15 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 	rgfxEndAtHeapStorageMismatch(descriptor, self.storageMode, self.device);
 	if (rgfxDeviceMakesNoTextureOf(descriptor, self.device))
 		return nil;
+	if (descriptor.storageMode == MTLStorageModeMemoryless) {
+		RgfxTexture *texture = [RgfxTexture textureWithDescriptor:descriptor
+		                                                     heap:[self rgfxObjId]
+		                                               heapOffset:0
+		                                                   device:self.device
+		                                               serializer:ser];
+		[texture rgfxSetHeap:self]; // the texture keeps the heap alive
+		return texture;
+	}
 	const MTLSizeAndAlign sa = rgfxHeapTextureSizeAndAlign(ser, descriptor, [self class], _cmd);
 	uint64_t offset = 0;
 	if (![self rgfxTakeRange:sa.size align:sa.align offset:&offset]) {

@@ -1444,10 +1444,11 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 
 // The bytes the texture takes: its buffer's, for one made over a buffer (measured on the M3 Max
 // under macOS 27.0.1: a texture of four rows over buffers of 5000, 65536 and 200000 bytes
-// answers 5000, 65536 and 212992, each buffer's allocatedSize); the size its Automatic heap
-// placed it by, for one made there (measured on the M3 Max under macOS 27: a texture's
-// heapTextureSizeAndAlignWithDescriptor: size); else every level of every slice and sample, in
-// its format's blocks (0 for a format not sized here).
+// answers 5000, 65536 and 212992, each buffer's allocatedSize); none for a Memoryless one made in
+// a heap, of either type (measured on the M3 Max under macOS 27.0.1, metal2vulkan's probe
+// memoryless_load_heap.m); the size its Automatic heap placed it by, for one made there (measured
+// on the M3 Max under macOS 27: a texture's heapTextureSizeAndAlignWithDescriptor: size); else
+// every level of every slice and sample, in its format's blocks (0 for a format not sized here).
 - (NSUInteger)allocatedSize
 {
 	if (_parent != nil) {
@@ -1455,6 +1456,9 @@ std::atomic<uint64_t> g_lastTextureNumber{0};
 	}
 	if (_buffer != nil) {
 		return _buffer.allocatedSize;
+	}
+	if (self.storageMode == MTLStorageModeMemoryless && [super heap] != nil) {
+		return 0; // it takes none of its heap
 	}
 	if (self.rgfxHeapRangeSize != 0) {
 		return static_cast<NSUInteger>(self.rgfxHeapRangeSize); // its Automatic heap's size of it

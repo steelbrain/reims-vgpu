@@ -18216,6 +18216,117 @@ void test_automatic_shared_heap_buffers_are_its_bytes()
 	drainRing(fx.ring);
 }
 
+// askTextureSize's answer, each ask counted in g_textureSizeAsks.
+static uint32_t g_textureSizeAsks = 0;
+bool askTextureSizeCounted(void *context, const void *message, uint32_t size, void *reply,
+                           uint32_t capacity, uint32_t *reply_size)
+{
+	g_textureSizeAsks++;
+	return askTextureSize(context, message, size, reply, capacity, reply_size);
+}
+
+// A Memoryless texture, which an Apple GPU's rules let a heap make, takes none of the heap, as the
+// M3 Max under macOS 27.0.1 answers (metal2vulkan's probe memoryless_load_heap.m): an Automatic
+// heap, Private or Shared, makes it with no range taken, routed at offset 0, its usedSize and
+// maxAvailableSizeWithAlignment: as they were, so the texture of the heap's mode made next lies at
+// 0; a Placement heap makes it at any offset, past its end too, routed at the offset asked, where
+// a Private texture past its end is nil and posts nothing. Each answers its storage mode, a
+// heapOffset of 0, an allocatedSize of 0 and its heap's aliasing (NO in an Automatic heap until
+// made aliasable, which gives nothing back; YES in a Placement one); no size is asked of the host
+// for it.
+void test_memoryless_heap_textures_take_none_of_the_heap()
+{
+	id apple = [RgfxAppleFamilyDevice new]; // held: a heap keeps its device weakly
+	auto descriptor = [](MTLStorageMode storage) {
+		MTLTextureDescriptor *d =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                       width:64
+		                                                      height:64
+		                                                   mipmapped:NO];
+		d.storageMode = storage;
+		d.usage = MTLTextureUsageRenderTarget;
+		return d;
+	};
+	MTLTextureDescriptor *memoryless = descriptor(MTLStorageModeMemoryless);
+	MTLTextureDescriptor *priv = descriptor(MTLStorageModePrivate);
+	auto made = [&](id<MTLTexture> t, id<MTLHeap> heap, BOOL aliasable) {
+		CHECK(t != nil && t.heap == heap && t.storageMode == MTLStorageModeMemoryless);
+		CHECK(t.heapOffset == 0 && t.allocatedSize == 0 && t.isAliasable == aliasable);
+	};
+	// An Automatic heap: Private, and Shared over host memory.
+	static uint8_t bytes[0x100000];
+	for (const MTLStorageMode storage : {MTLStorageModePrivate, MTLStorageModeShared}) {
+		Fixture fx;
+		fx.ser.setAsker(&askTextureSizeCounted, nullptr);
+		g_textureSizeAsks = 0;
+		MTLHeapDescriptor *d = [MTLHeapDescriptor new];
+		d.size = sizeof(bytes);
+		d.storageMode = storage;
+		d.type = MTLHeapTypeAutomatic;
+		@autoreleasepool {
+			RgfxHeap *heap =
+			    storage == MTLStorageModePrivate
+			        ? [RgfxHeap heapWithDescriptor:d device:apple serializer:&fx.ser]
+			        : [RgfxHeap heapOverHostMemoryWithDescriptor:d
+			                                        regionOffset:RGFX_CONTEXT_ALLOCATIONS_OFFSET
+			                                            contents:bytes
+			                                         deallocator:nil
+			                                              device:apple
+			                                          serializer:&fx.ser];
+			CHECK(heap != nil);
+			if (storage == MTLStorageModePrivate)
+				(void)expectMessage<RgfxHeapCreate>(fx.ring, RGFX_CMD_HEAP_CREATE);
+			else
+				(void)expectMessage<RgfxHeapOverHostMemory>(fx.ring,
+				                                            RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+			const NSUInteger most = [heap maxAvailableSizeWithAlignment:256];
+			id<MTLTexture> t = [heap newTextureWithDescriptor:memoryless];
+			auto m = expectMessage<RgfxTextureCreate>(fx.ring, RGFX_CMD_TEXTURE_CREATE);
+			CHECK(m.heap_obj_id == heap.rgfxObjId && m.heap_offset == 0);
+			CHECK(m.desc.options == memoryless.resourceOptions);
+			made(t, heap, NO);
+			CHECK(heap.usedSize == 0 && [heap maxAvailableSizeWithAlignment:256] == most);
+			[t makeAliasable];
+			CHECK(t.isAliasable && heap.usedSize == 0);
+			id<MTLTexture> p = [heap newTextureWithDescriptor:descriptor(storage)];
+			auto pm = expectMessage<RgfxTextureCreate>(fx.ring, RGFX_CMD_TEXTURE_CREATE);
+			CHECK(p != nil && pm.heap_offset == 0 && p.allocatedSize == 264192);
+			CHECK(heap.usedSize == 264192 && g_textureSizeAsks == 1);
+			drainRing(fx.ring);
+		}
+		drainRing(fx.ring);
+	}
+	// A Placement heap of 1 MiB.
+	Fixture fx;
+	fx.ser.setAsker(&askTextureSizeCounted, nullptr);
+	g_textureSizeAsks = 0;
+	MTLHeapDescriptor *d = [MTLHeapDescriptor new];
+	d.size = 0x100000;
+	d.storageMode = MTLStorageModePrivate;
+	d.type = MTLHeapTypePlacement;
+	@autoreleasepool {
+		RgfxHeap *heap = [RgfxHeap heapWithDescriptor:d device:apple serializer:&fx.ser];
+		CHECK(heap != nil && heap.size == 0x100000);
+		(void)expectMessage<RgfxHeapCreate>(fx.ring, RGFX_CMD_HEAP_CREATE);
+		NSMutableArray *kept = [NSMutableArray array]; // none goes before the last is made
+		for (const NSUInteger offset : {NSUInteger{0}, NSUInteger{0x40}, NSUInteger{0x100000},
+		                                NSUInteger{0x200001}}) {
+			id<MTLTexture> t = [heap newTextureWithDescriptor:memoryless offset:offset];
+			auto m = expectMessage<RgfxTextureCreate>(fx.ring, RGFX_CMD_TEXTURE_CREATE);
+			CHECK(m.heap_obj_id == heap.rgfxObjId && m.heap_offset == offset);
+			made(t, heap, YES);
+			if (t != nil)
+				[kept addObject:t];
+		}
+		CHECK(g_textureSizeAsks == 0 && heap.usedSize == 0);
+		CHECK([heap newTextureWithDescriptor:priv offset:0x100000] == nil);
+		CHECK(g_textureSizeAsks == 1 && ringEmpty(fx.ring));
+		kept = nil;
+		drainRing(fx.ring);
+	}
+	drainRing(fx.ring);
+}
+
 // A heap's GPU address goes back once its destroy is retired: churned 1 GiB heaps, each made
 // while the one before it lives, take spans that never meet a live one and are picked again
 // once the picks have gone round the context's range, so the churn never runs out. One a
@@ -24130,6 +24241,7 @@ int main(int argc, char **argv)
 		test_function_pointers();
 		test_rasterization_rate_map_deaths();
 		test_automatic_shared_heap_buffers_are_its_bytes();
+		test_memoryless_heap_textures_take_none_of_the_heap();
 		test_managed_texture_copy_block_after_destroys();
 		test_no_copy_buffers();
 		test_no_copy_buffers_past_max_buffer_length_are_nil();

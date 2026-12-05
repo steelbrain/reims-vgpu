@@ -202,14 +202,11 @@ encodes nothing, rt's refusal of Metal's rule (`Refusal::MemorylessBlit`, counte
 or a `useResource:` of one, runs and reads the image. A view of one is nil on the device, as
 Metal's is (`Refusal::MemorylessView`, counted `rt-refused-metal`), but the guest's bundle answers a
 view's create before the host makes it, so the guest holds a view that names nothing on the host,
-each use counted `refused-object-named`. One placed in a heap is nil, by the platform's own rule
-that a heap's texture takes its heap's storage mode (`rt_platform/heap.rs`, `misplaced`), where an
-Apple GPU makes one in a heap of either mode, at any offset, past the heap's end too, taking none
-of the heap. The guest's bundle places it as it places a Private texture: nil past a placement
-heap's end, and otherwise a texture that names nothing on the host, whose `heapOffset` is the
-offset asked in a placement heap and whose `allocatedSize` and automatic heap's `usedSize` count
-its bytes, where an M3 Max answers a `heapOffset` and an `allocatedSize` of 0 and leaves `usedSize`
-as it was (the same probe).
+each use counted `refused-object-named`. One placed in a heap is made as an Apple GPU makes one,
+in a heap of either mode, at any offset, past the heap's end too, and the guest's bundle answers
+for it what an M3 Max answers: a `heapOffset` and an `allocatedSize` of 0, and an automatic heap's
+`usedSize` as it was (the same probe); it is rt's image of its own there too, in none of the heap's
+memory, so it holds its image's bytes beside the heap's (`rt_platform/heap.rs`).
 
 Among the translator's refusals (`rt-refused-translation`), a fragment function that reads an
 interpolant at a sample or an offset (`interpolate_at_sample`, `interpolate_at_offset`) outside
