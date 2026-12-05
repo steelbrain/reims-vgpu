@@ -183,6 +183,34 @@ buffer completes failed, since the caches never held the picture; an encode's co
 out of the caches fails the frame (`crates/reims-vgpu/src/graphics/video_host.rs`,
 `Stage::copy_with_caches`).
 
+A memoryless texture (`MTLStorageModeMemoryless`), which only an arm64 guest sends (an x86-64
+guest's bundle ends the process at one, as both x86 GPUs do: `docs/graphics-kext/dgpu-oracle.md`
+Q5), is rt's image in device memory of its own, as a Private texture's is, where Metal's on an
+Apple GPU holds no memory and keeps its contents on the chip for its pass. Each one alive holds
+its image's bytes: 7.9 to 8.5 MiB at 1920 x 1080 for one sample of `BGRA8Unorm` (metal2vulkan's
+measurement, its runtime's README). As an attachment it is stored at every end of a rendering, so
+its contents last the whole render encoder, as Metal's do, and a later encoder's `Load` of it reads
+what it last held, where Metal leaves its contents undefined (`MTLResource.h`; an M3 Max reads
+zeros, metal2vulkan's probe `memoryless_load_heap.m`). `heapTextureSizeAndAlignWithDescriptor:` of
+a memoryless descriptor answers rt's device image's size and alignment, never 0, where an M3 Max
+answers its own (16384 and 128 at 64 x 64 `RGBA8Unorm`, against 16512 and 128 for a Private one,
+the same probe). Metal fails a command buffer that misuses one with
+`MTLCommandBufferErrorInvalidResource` (metal2vulkan's probe `memoryless_bind.m`), where the
+platform's completes: a blit that reads or writes one, or generates its mipmaps past one level,
+encodes nothing, rt's refusal of Metal's rule (`Refusal::MemorylessBlit`, counted
+`rt-refused-metal`); a draw or a dispatch that reads one through a texture slot its function uses,
+or a `useResource:` of one, runs and reads the image. A view of one is nil on the device, as
+Metal's is (`Refusal::MemorylessView`, counted `rt-refused-metal`), but the guest's bundle answers a
+view's create before the host makes it, so the guest holds a view that names nothing on the host,
+each use counted `refused-object-named`. One placed in a heap is nil, by the platform's own rule
+that a heap's texture takes its heap's storage mode (`rt_platform/heap.rs`, `misplaced`), where an
+Apple GPU makes one in a heap of either mode, at any offset, past the heap's end too, taking none
+of the heap. The guest's bundle places it as it places a Private texture: nil past a placement
+heap's end, and otherwise a texture that names nothing on the host, whose `heapOffset` is the
+offset asked in a placement heap and whose `allocatedSize` and automatic heap's `usedSize` count
+its bytes, where an M3 Max answers a `heapOffset` and an `allocatedSize` of 0 and leaves `usedSize`
+as it was (the same probe).
+
 Among the translator's refusals (`rt-refused-translation`), a fragment function that reads an
 interpolant at a sample or an offset (`interpolate_at_sample`, `interpolate_at_offset`) outside
 its first block, or after a `discard_fragment` in it, is refused on every device, where Metal

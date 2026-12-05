@@ -2374,6 +2374,7 @@ mod tests {
             instructions: vec![at(Kind::INSTRUCTION_POINTER_FAULT, 0xde_fe1f_bef0, 0x10)],
             vendor: vec![("mmu".to_owned(), 0x1f, 0x2)],
             places: Vec::new(),
+            recent: Vec::new(),
         };
         let lines = watch.lines("GPU (10de:2204)", Some(&fault), LOSS);
         let head = "reims-vgpu: the rt platform's device on GPU (10de:2204) faulted: ";
@@ -2584,6 +2585,7 @@ mod tests {
             instructions: Vec::new(),
             vendor: Vec::new(),
             places: Vec::new(),
+            recent: Vec::new(),
         };
         let lines = watch.lines("GPU (10de:2204)", Some(&fault), LOSS);
         assert_eq!(lines.len(), 3, "{lines:#?}");
@@ -3400,6 +3402,7 @@ mod tests {
             instructions: Vec::new(),
             vendor: Vec::new(),
             places: Vec::new(),
+            recent: Vec::new(),
         };
         let lines = watch.lines("GPU (10de:2204)", Some(&fault), LOSS);
         let named = MappedBlock {
