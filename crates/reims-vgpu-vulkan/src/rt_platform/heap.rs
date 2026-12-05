@@ -33,7 +33,11 @@
 //! `heapTextureSizeAndAlignWithDescriptor:` answers for it (the device's `texel_row`), in a heap
 //! of either mode: its texels are the heap's bytes there, as a texture buffer's are its buffer's.
 //! Each takes the heap's storage, CPU cache and hazard tracking modes and answers them; a heap's
-//! buffer answers `NonVolatile` to every purgeable state.
+//! buffer answers `NonVolatile` to every purgeable state. A texture of `Memoryless` storage takes
+//! none of its heap: rt makes it an image of its own, in no heap's memory and in the heap's use
+//! (rt's `new_heap_texture`), at any offset, past the heap's end too, in a heap of either mode, as
+//! Metal on an M3 Max makes one (metal2vulkan's probe `memoryless_load_heap.m`); it answers its
+//! own storage mode and the heap's CPU cache and hazard tracking modes.
 //!
 //! **Hazards.** A heap's buffers and textures are one resource to rt's compute encoders' hazard
 //! sets, the heap, whatever bytes each reaches: Metal tracks a heap's resources as one ("tracking
@@ -48,13 +52,13 @@
 //! **Refusals.** What Metal refuses is nil, counted as Metal's refusal (`rt-refused-metal`): a
 //! size of 0, an option value Metal has none of, a Managed or Memoryless heap, a heap over the
 //! host's memory that is not Shared or that its bytes do not cover, a heap type Metal has none of;
-//! a buffer or texture of a mode other than its heap's, in an automatic heap, at an offset off
-//! 256 bytes (a buffer) or past the heap's end. What rt refuses is nil, counted under rt's kind; a
-//! buffer of no bytes, which Metal places, is rt's refusal. A texture Metal places that rt refuses
-//! on its place in the heap's block (a heap pinned at an offset of its block off the image's
-//! alignment, which rt binds the image at) is counted apart from Metal's refusals
-//! (`rt-refused-heap-texture-place`, [`super::unbuilt::HEAP_TEXTURE_PLACE`]). A sparse heap is
-//! unbuilt ([`Unbuilt::Heap`]).
+//! a buffer or texture in an automatic heap, of a mode other than its heap's or past the heap's
+//! end (a `Memoryless` texture neither: above), and a buffer at an offset off 256 bytes. What rt
+//! refuses is nil, counted under rt's kind; a buffer of no bytes, which Metal places, is rt's
+//! refusal. A texture Metal places that rt refuses on its place in the heap's block (a heap pinned
+//! at an offset of its block off the image's alignment, which rt binds the image at) is counted
+//! apart from Metal's refusals (`rt-refused-heap-texture-place`,
+//! [`super::unbuilt::HEAP_TEXTURE_PLACE`]). A sparse heap is unbuilt ([`Unbuilt::Heap`]).
 //!
 //! **Where a heap texture lies.** The guest pins its Private heaps at a multiple of 256 KiB from
 //! their block's first byte (`kHeapAddressAlign`, `guest/bundle/src/RgfxSerializer.hpp`), and rt
@@ -114,6 +118,10 @@ const UNTRACKED: u64 = 0x100;
 
 /// The CPU cache and storage modes, which a heap's resources share with it: bits 0 to 7.
 const MODES: u64 = 0xff;
+
+/// `MTLStorageModeMemoryless`, in the resource options' storage mode bits
+/// ([`texture::STORAGE_BITS`]).
+const MEMORYLESS: u64 = 0x30;
 
 /// `id<MTLHeap>` on metal2vulkan-runtime: its range of a block and what the platform answers of it.
 pub struct RtHeap {
@@ -408,10 +416,15 @@ impl RtObj<RtHeap> {
     }
 
     /// Why Metal answers nil for a resource of `length` bytes (`None`: unknown, a texture's) at
-    /// `offset` in the heap, whose own options are `asked`; `None` where it places one there.
+    /// `offset` in the heap, whose own options are `asked`; `None` where it places one there. A
+    /// texture of `Memoryless` storage, which takes none of the heap, is placed at any offset of a
+    /// placement heap of either mode (the module's docs).
     fn misplaced(&self, asked: Option<u64>, offset: u64, length: Option<u64>) -> Option<String> {
         if !self.placement {
             return Some("a resource placed in an automatic heap".to_owned());
+        }
+        if length.is_none() && asked.is_some_and(memoryless) {
+            return None;
         }
         if asked.is_some_and(|asked| (asked ^ self.options) & MODES != 0) {
             return Some("a resource of a mode other than its heap's".to_owned());
@@ -462,6 +475,11 @@ impl RtObj<RtHeap> {
         let call = (Call::InHeap, FIELDS);
         texture::make_texture_buffer_in(&self.device, SEL, descriptor, call, place)
     }
+}
+
+/// Whether the resource options `options` are of `Memoryless` storage.
+fn memoryless(options: u64) -> bool {
+    options & texture::STORAGE_BITS == MEMORYLESS
 }
 
 impl Heap<RtPlatform> for RtObj<RtHeap> {
@@ -520,9 +538,11 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
 
     /// rt's texture of `descriptor` bound at `offset` in the heap (rt's `new_heap_texture`), at an
     /// index as `newTextureWithDescriptor:`'s, answering the heap's modes (the module's docs); a
-    /// texture buffer rt's over the heap's bytes at `offset` ([`RtObj::new_texture_buffer`]). Nil
-    /// where Metal or rt refuses it (a Shared heap's where the device's image takes no Shared
-    /// type, an offset off the image's alignment or past the heap), counted.
+    /// `Memoryless` one rt's image of its own, at any offset, answering its own storage mode and
+    /// the heap's other modes; a texture buffer rt's over the heap's bytes at `offset`
+    /// ([`RtObj::new_texture_buffer`]). Nil where Metal or rt refuses it (a Shared heap's where
+    /// the device's image takes no Shared type, an offset off the image's alignment or past the
+    /// heap), counted.
     fn new_texture(
         &self,
         descriptor: &RtObj<TextureFields>,
@@ -547,7 +567,12 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
             let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
                 (self.device.rt()).new_heap_texture(d, index, range, offset)
             };
-            let held = (self.options, FIELDS);
+            // A memoryless texture keeps its own storage mode, and reaches none of the heap's
+            // bytes, so no copy of host pages the heap lies over is synced for it.
+            let (held, copied) = match desc.resource_options.is_some_and(memoryless) {
+                true => ((self.options, FIELDS & !texture::STORAGE_BITS), None),
+                false => ((self.options, FIELDS), self.copied.as_ref()),
+            };
             let made = |shape: &diag::Shape| Made::new(Call::InHeap, shape);
             Ok(texture::make_over(
                 &self.device,
@@ -556,7 +581,7 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
                 held,
                 over,
                 made,
-                self.copied.as_ref(),
+                copied,
             ))
         });
         crate::recorder::rec_done!(recorded_call, recorded_answer);
@@ -1075,6 +1100,84 @@ mod tests {
         }
         assert_eq!(counted(HEAP_TEXTURE_PLACE), places + refused);
         assert_eq!(counted(metal), metals);
+    }
+
+    /// On the GPU the test holds, a texture of `Memoryless` storage takes none of its heap, as an
+    /// M3 Max's does (metal2vulkan's probe `memoryless_load_heap.m`). In each heap the guest's heaps
+    /// of either type reach the device as (a placement heap: Private, Shared, and Shared over the
+    /// host's memory), it is made at 0, at an offset off every alignment, at the heap's end and
+    /// past it, answering `Memoryless` and the heap's CPU cache and hazard tracking modes, with
+    /// no refusal counted. A Private texture at the Private heap's end stays Metal's refusal,
+    /// counted, as does a memoryless one placed in an automatic heap.
+    #[test]
+    fn a_memoryless_texture_takes_none_of_its_heap_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let heap = |desc: &HeapDesc| device.new_heap(desc).expect("never a raise").heap;
+        let size = 0x40000;
+        let of = |resource_options| {
+            platform.texture_descriptor(&TextureDesc {
+                pixel_format: 70,
+                width: 64,
+                height: 64,
+                usage: 0x4,
+                resource_options: Some(resource_options),
+                ..TextureDesc::default()
+            })
+        };
+        let memoryless = of(0x30);
+        let private = heap(&placement(size, 0x20, None)).expect("a Private heap");
+        let shared = heap(&placement(size, 0, None)).expect("a Shared heap");
+        let layout = Layout::from_size_align(0x40000, 0x10000).expect("a layout");
+        // SAFETY: the layout's size is not 0.
+        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!memory.is_null());
+        // SAFETY: the memory is never freed, so it stays allocated for the rest of the process,
+        // as a heap over it with no deallocator asks.
+        let bytes = unsafe { HostRange::new(HostPtr::from_ptr(memory), 0x40000) };
+        let made = device.new_heap_over_host_memory(bytes, &placement(size, 0, None), None);
+        let over = made
+            .expect("never a raise")
+            .heap
+            .expect("a heap over the host's memory");
+        let codes = [
+            RtRefusal::Refused.code(),
+            RtRefusal::Ours.code(),
+            RtRefusal::Gap.code(),
+            HEAP_TEXTURE_PLACE,
+        ];
+        let before = codes.map(counted);
+        for (what, placed_in, options) in [
+            ("Private", &private, 0x120),
+            ("Shared", &shared, 0x100),
+            ("Shared over the host's memory", &over, 0x100),
+        ] {
+            for offset in [0, 0x104, size, 2 * size + 1] {
+                let placed = placed_in.new_texture(&memoryless, offset);
+                let placed = placed.expect("never a raise");
+                let placed = placed.unwrap_or_else(|| panic!("{what}: at {offset:#x}"));
+                assert_eq!(
+                    (placed.storage_mode(), placed.resource_options()),
+                    (3, options & !texture::STORAGE_BITS | MEMORYLESS),
+                    "{what}: at {offset:#x}"
+                );
+            }
+        }
+        assert_eq!(codes.map(counted), before);
+        let metal = codes[0];
+        let past = private.new_texture(&of(0x20), size).expect("never a raise");
+        assert!(past.is_none(), "a Private texture at the heap's end");
+        let automatic = heap(&desc(size, AUTOMATIC)).expect("an automatic heap");
+        let placed = automatic
+            .new_texture(&memoryless, 0)
+            .expect("never a raise");
+        assert!(
+            placed.is_none(),
+            "a memoryless texture placed in an automatic heap"
+        );
+        assert_eq!(counted(metal), before[0] + 2);
+        // The memory is left allocated: rt's import of it goes with the device, at the process's
+        // end.
     }
 
     /// A heap's descriptor: its size rounded up to 16 KiB, Shared or Private, a default hazard
