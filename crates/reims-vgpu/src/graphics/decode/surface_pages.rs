@@ -140,32 +140,35 @@
 //! `SURFACE_PAGES`; its view is made at its first `BUFFER_OVER_PAGES`, so a pages block no buffer
 //! is laid over costs no mapping or import. The view is mapped as a surface's, with a buffer over
 //! the whole of it that holds the runtime's import of its pages (none for a block of pages its
-//! process maps read-only, "Read-only pages blocks" below). A `BUFFER_OVER_PAGES` of the
-//! context the block was made for lies over a part of the view, at the guest's GPU address, which
-//! keeps the app pointer's place in its page. At the block's `BLOCK_RELEASE` its view, where it
-//! maps at most [`CACHED_PAGES_BYTES`], goes into the cache by its runs, with its import, and a
-//! later pages block over the same runs takes it at its first `BUFFER_OVER_PAGES`, with no mapping
-//! or import made, as a surface's block takes a cached view: the guest makes pages blocks again
-//! over the same runs, and an import's free costs the driver more than its making. **Measured**
-//! 2026-11-12 on homelab-um870-1's RTX 3090 (Thunderbolt, NVIDIA 620.70.06), an x86-64 macOS
-//! 26.7.2 guest scrolling Safari (job m3-max-23749): six pages blocks of 2,500 pages came again
-//! over the same runs every 2 s or so, 30 views made of 12 lists of runs, and a view's import
-//! took 1.8 ms to make and 11.4 ms to free (medians, 10.2 ms of it the driver's DMA unmap of the
-//! scattered pages), a `vkQueueSubmit` beside it on another thread waiting as long. A larger view
-//! goes at the release, as one of a GiB would push every other out of the cache; so does a view at its
-//! context's close, its process gone. Either goes once the buffers over it have let it go. So the
-//! cache keeps at most [`CACHED_VIEWS`] pages blocks' views, of [`CACHED_PAGES_BYTES`] each at
-//! most, [`CACHED_BYTES`] in all, each for [`CACHED_IDLE_FOR`] and two looks of the age at most
-//! after no block holds it (below, "The cache"'s bounds): their imports keep that much of the
-//! guest's RAM pinned for the GPU, and on a device that lists every live import in every
-//! submission (RADV) each costs every submission while it lives. Where the platform knows a view's
-//! import as a block, the cache keeps it forgotten for now ("Addresses the host gives" below).
-//! **Measured** 2026-12-04 on ms01's Iris Xe (job m3-max-87443), a guest scrolling Safari: with
-//! no pages block's view kept, 22 more views of 4 to 16 MiB a boot were imported again, and the
-//! pages' p99 frame time rose from 21 to 26.75 ms (scroll) and 23 to 29 ms (autoscroll), at the
-//! same frame rate. Keeping the views saves those imports' makes and frees, each free a
-//! `vkFreeMemory` the driver may hold a `vkQueueSubmit` beside for its length
-//! (metal2vulkan-runtime's `submit_calls` module's docs).
+//! process maps read-only, "Read-only pages blocks" below). A `BUFFER_OVER_PAGES` of the context
+//! the block was made for lies over a part of the view, at the guest's GPU address, which keeps the
+//! app pointer's place in its page. At the block's `BLOCK_RELEASE` its view, where it maps at most
+//! [`CACHED_PAGES_BYTES`], goes into the cache by its runs, with its import, and a later pages
+//! block over the same runs takes it at its first `BUFFER_OVER_PAGES`, with no mapping or import
+//! made, as a surface's block takes a cached view: the guest makes pages blocks again over the same
+//! runs, and a view made again costs its mapping and its import's make and free. **Measured**
+//! 2026-12-04 on homelab-gem10-1's RTX 3090 (NVIDIA 620.70.06), an x86-64 macOS 26.7.2 guest
+//! scrolling Safari, with a Vulkan layer timing the driver's host-pointer imports (job
+//! m3-max-87721, a boot of each form): the imports of 4 MiB or more took 3.2 ms to make and 2.9 ms
+//! to free (medians), 20 such imports a boot with the views kept with their imports, and 42 with
+//! their mappings alone kept, whose frees' median was 1.9 ms; every host-pointer import's free took
+//! 0.65 to 0.77 ms (medians), at most 22.7 ms. A larger view goes at the release, as one of a GiB
+//! would push every other out of the cache; so does a view at its context's close, its process
+//! gone. Either goes once the buffers over it have let it go. So the cache keeps at most
+//! [`CACHED_VIEWS`] pages blocks' views, of [`CACHED_PAGES_BYTES`] each at most, [`CACHED_BYTES`]
+//! in all, each for [`CACHED_IDLE_FOR`] and two looks of the age at most after no block holds it
+//! (below, "The cache"'s bounds): their imports keep that much of the guest's RAM pinned for the
+//! GPU, and on a device that lists every live import in every submission (RADV) each costs every
+//! submission while it lives. Where the platform knows a view's import as a block, the cache keeps
+//! it forgotten for now ("Addresses the host gives" below). **Measured** 2026-12-04 on ms01's Iris
+//! Xe (job m3-max-87539, a guest scrolling Safari, four boots of each form and one more each with
+//! the views' debug lines on): with no pages block's view kept, the 41 views of 4 MiB or more a
+//! boot made took 293 ms in all, 280 ms of it mapping their runs (one view of 7,261 one-page runs
+//! mapped in 10.1 ms) and 12.8 ms importing; with the views kept with their imports, 19 such makes
+//! took 105.6 ms and 22 views a boot were taken from the cache, and the pages' p99 frame time came
+//! back from 27.25 to 21.75 ms (scroll) and from 30.0 to 22.5 ms (autoscroll), at the same frame
+//! rate. Frees overlapped 11 and 10 of about 14,800 submissions in the two forms, so on the Iris
+//! what keeping the views saves is their mapping, not the imports' frees.
 //!
 //! **Read-only pages blocks** (`RGFX_SURFACE_PAGES_READ_ONLY`). A block of pages its process maps
 //! read-only takes only buffers whose GPU writes are dropped ([`READ_ONLY_OPTION`]), which the
