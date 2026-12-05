@@ -4,13 +4,18 @@
  * then the value of each constant.
  * ffi.rs's layouts_match_libva_headers test compiles this and compares its
  * output with Rust's, line for line.
+ * The DRM formats come from libdrm's drm_fourcc.h, which Windows has no
+ * libdrm to give: they are checked off Windows alone, as the Rust side's
+ * cfg(not(windows)) leaves them out there too.
  */
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <va/va.h>
 #include <va/va_drmcommon.h>
+#ifndef _WIN32
 #include <drm/drm_fourcc.h>
+#endif
 
 #define S(T) printf(#T " size %zu\n", sizeof(T))
 #define F(T, f) printf(#T "." #f " %zu\n", offsetof(T, f))
@@ -440,11 +445,13 @@ int main(void)
     C(VA_EXPORT_SURFACE_WRITE_ONLY);
     C(VA_EXPORT_SURFACE_SEPARATE_LAYERS);
     C(VA_EXPORT_SURFACE_COMPOSED_LAYERS);
+#ifndef _WIN32
     C(DRM_FORMAT_MOD_LINEAR);
     C(DRM_FORMAT_NV12);
     C(DRM_FORMAT_P010);
     C(DRM_FORMAT_XYUV8888);
     C(DRM_FORMAT_Y210);
+#endif
     C(VAGenericValueTypeInteger);
     C(VAGenericValueTypePointer);
     C(VAPictureParameterBufferType);
