@@ -141,7 +141,11 @@ fn a_headless_device_offers_its_configs_headless_mode() {
             .collect();
         assert_eq!(words, [offered.0, offered.1, 60_000], "{asked:?}");
         let mut dst = vec![0u8; offered.0 as usize * offered.1 as usize * 4];
-        assert_eq!(device.read_display(&mut dst), (offered, Ok(())), "{asked:?}");
+        assert_eq!(
+            device.read_display(&mut dst),
+            (offered, Ok(())),
+            "{asked:?}"
+        );
     }
 }
 

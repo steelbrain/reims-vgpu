@@ -425,7 +425,11 @@ fn a_headless_device_offers_the_configs_headless_mode() {
         ((0, 0), (1920, 1080)),
     ] {
         (c.headless_mode_width, c.headless_mode_height) = (w, h);
-        assert_eq!(read(&c), (RVG_ERR_INVALID_ARGUMENT, size.0, size.1), "{w}x{h}");
+        assert_eq!(
+            read(&c),
+            (RVG_ERR_INVALID_ARGUMENT, size.0, size.1),
+            "{w}x{h}"
+        );
     }
     // Two displays share the room, each offered the same mode where it fits.
     (c.headless_mode_width, c.headless_mode_height) = (2560, 1440);
