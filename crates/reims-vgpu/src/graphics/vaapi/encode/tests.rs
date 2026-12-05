@@ -751,8 +751,8 @@ fn nearest_picture(
     .expect("the frame's read back");
     let lumas = |plane: &[u8]| -> Vec<i64> {
         if deep {
-            (plane.chunks_exact(2))
-                .map(|b| i64::from(u16::from_le_bytes([b[0], b[1]]) >> 8))
+            (plane.as_chunks::<2>().0.iter())
+                .map(|&b| i64::from(u16::from_le_bytes(b) >> 8))
                 .collect()
         } else {
             plane.iter().map(|&b| i64::from(b)).collect()

@@ -1321,6 +1321,10 @@ pub(crate) mod tests {
         (luma, chroma, row)
     }
 
+    /// What `pictures_of` answers for each picture, in the order its doc
+    /// lists.
+    type PictureOrder = (bool, u32, u32, usize, u8);
+
     /// Each picture of an Annex-B access unit of `hevc` or H.264: whether
     /// it is a reference (H.264's `nal_ref_idc` above 0, HEVC's `TRAIL_R`
     /// or IRAP), its order count (its `pic_order_cnt_lsb`, or H.264's POC
@@ -1329,12 +1333,11 @@ pub(crate) mod tests {
     /// `sps_max_num_reorder_pics`); and H.264's `pic_order_cnt_type` (0 for
     /// HEVC), from the parameter sets the units before it carried, kept in
     /// `sets`.
-    #[allow(clippy::type_complexity)] // each picture's five answers, in the order above
     fn pictures_of(
         hevc: bool,
         au: &[u8],
         sets: &mut (Vec<Vec<u8>>, Vec<Vec<u8>>),
-    ) -> Result<Vec<(bool, u32, u32, usize, u8)>, Box<dyn std::error::Error>> {
+    ) -> Result<Vec<PictureOrder>, Box<dyn std::error::Error>> {
         use crate::codec::{h264, hevc as h265};
         let mut out = Vec::new();
         for unit in crate::codec::encode::nal::split_annex_b(au) {
