@@ -5,7 +5,10 @@
 //! as the pipe's and the eventfd's reads take theirs on Linux and macOS. A signal that comes after
 //! the reset sets the event again for the next sleep; one that comes between the look at an event
 //! and its reset is taken with it, as two writes an eventfd's one read takes, since the thread
-//! looks at what it was woken for only after the sleep has returned.
+//! looks at what it was woken for only after the sleep has returned. A timed sleep waits on a
+//! high-resolution waitable timer of the thread's own as well, armed for the timeout, so a short
+//! timeout is not held to the system timer's tick, and cancelled as the sleep ends; where no such
+//! timer can be made or armed, the wait's own timeout, in milliseconds, bounds it.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 #[cfg(test)]
@@ -15,13 +18,15 @@ use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, GetCurrentProcess,
-    INFINITE, ResetEvent, SetEvent, SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects,
-    WaitForSingleObject,
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CancelWaitableTimer, CreateEventW,
+    CreateWaitableTimerExW, GetCurrentProcess, INFINITE, ResetEvent, SetEvent, SetWaitableTimer,
+    TIMER_ALL_ACCESS, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 /// Arms a per-thread high-resolution waitable timer for `timeout` and passes its handle to `f`,
-/// yielding `None` if high-resolution timers are unavailable or arming fails.
+/// yielding `None` if high-resolution timers are unavailable, arming fails, or the thread's
+/// locals are already being torn down; the timer is cancelled once `f` returns, so one the wait
+/// did not end on does not fire later with no waiter.
 fn with_high_res_timer<R>(timeout: std::time::Duration, f: impl FnOnce(Option<HANDLE>) -> R) -> R {
     thread_local! {
         static TIMER: Option<OwnedHandle> = {
@@ -42,15 +47,25 @@ fn with_high_res_timer<R>(timeout: std::time::Duration, f: impl FnOnce(Option<HA
     }
     let units = timeout.as_nanos().div_ceil(100).max(1);
     let due_time = i64::try_from(units).ok().and_then(i64::checked_neg);
-    TIMER.with(|slot| {
-        let handle = slot.as_ref().zip(due_time).and_then(|(h, due)| {
-            let raw = h.as_raw_handle();
-            // SAFETY: valid waitable timer handle and live due_time pointer.
-            let ok = unsafe { SetWaitableTimer(raw, &due, 0, None, std::ptr::null(), 0) };
-            (ok != 0).then_some(raw)
-        });
-        f(handle)
-    })
+    let handle = TIMER
+        .try_with(|slot| {
+            slot.as_ref().zip(due_time).and_then(|(h, due)| {
+                let raw = h.as_raw_handle();
+                // SAFETY: valid waitable timer handle and live due_time pointer.
+                let ok = unsafe { SetWaitableTimer(raw, &due, 0, None, std::ptr::null(), 0) };
+                (ok != 0).then_some(raw)
+            })
+        })
+        .ok()
+        .flatten();
+    let result = f(handle);
+    if let Some(raw) = handle {
+        // SAFETY: the thread's own timer, which its thread-local keeps open until the thread
+        // ends, and this thread is still running; cancelling a timer that already fired is a
+        // no-op.
+        let _ = unsafe { CancelWaitableTimer(raw) };
+    }
+    result
 }
 
 /// The host's doorbell as the device keeps it: a handle it owns a copy of.
