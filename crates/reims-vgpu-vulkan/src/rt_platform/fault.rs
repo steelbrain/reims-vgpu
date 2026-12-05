@@ -3216,6 +3216,8 @@ mod tests {
     fn a_settle_waits_for_the_platform_s_command_buffers_through_its_number() {
         use std::time::Duration;
 
+        use crate::core::testkit::clock::VirtualClock;
+
         let flights = Arc::new(Flights::default());
         let add = |by| {
             flights.add(Flight {
@@ -3259,27 +3261,30 @@ mod tests {
             "1 command buffers committed before it had not completed and run their completed \
              handlers: the oldest has run its first completed handler, and not its last"
         );
-        let settler = {
-            let flights = Arc::clone(&flights);
+        // The one off the list settles once a settle on a thread of its own waits for it: the
+        // settle made a timed wait on a clock of its own, the only one on it.
+        let waits = Arc::new(VirtualClock::new());
+        let settle = {
+            let (flights, waits) = (Arc::clone(&flights), Arc::clone(&waits));
             std::thread::Builder::new()
                 .spawn(move || {
-                    std::thread::sleep(Duration::from_millis(20));
-                    flights.settled(third);
+                    let bound = within(Duration::from_secs(10));
+                    (flights.settle(through, bound, &mut |_| {}, &*waits)).map(|s| s.waited)
                 })
                 .expect("a thread")
         };
-        assert_eq!(
-            flights
-                .settle(
-                    through,
-                    within(Duration::from_secs(10)),
-                    &mut |_| {},
-                    &clock
-                )
-                .map(|s| s.waited),
-            Ok(1)
+        const REAL: Duration = Duration::from_secs(10);
+        assert!(
+            waits.wait_for_timed_waits(1, REAL, || settle.is_finished()),
+            "the settle neither waited nor ended"
         );
-        settler.join().expect("the settler ends");
+        assert!(!settle.is_finished(), "it waits for the one off the list");
+        flights.settled(third);
+        assert!(
+            waits.wait_for_timed_waits(2, REAL, || settle.is_finished()),
+            "the settle neither took up the settle nor ended"
+        );
+        assert_eq!(settle.join().expect("the settle ends"), Ok(1));
         // The clear, and the one committed after, are not waited for.
         let at_once = |through| {
             (flights.settle(through, within(Duration::ZERO), &mut |_| {}, &clock))
