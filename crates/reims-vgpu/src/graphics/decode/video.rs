@@ -864,7 +864,7 @@ pub struct VideoEncode<'a, P: Platform> {
 
 /// A block of the region as the host's video devices take memory ([`PlanePages`]): its bytes in
 /// the region's mapping, which stays mapped while the region lives, held by the host view, and
-/// the block's life, which its `BLOCK_RELEASE` ends ([`GraphicsDecoder::block_released`]).
+/// the block's life, which its `BLOCK_RELEASE` ends ([`GraphicsDecoder::block_released_keeping`]).
 struct RegionMemory {
     identity: MemoryIdentity,
     /// The block's first byte's host address.
