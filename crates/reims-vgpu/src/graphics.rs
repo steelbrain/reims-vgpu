@@ -2812,7 +2812,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// the release, begun or not, to be committed, stood in for or failed, or its queue to end,
     /// and then for it to finish as above
     /// ([`GraphicsDecoder::drain_context_after_published`]); another block's does not wait for a
-    /// command buffer posted on a ring and not yet begun.
+    /// command buffer posted on a ring and not yet begun. Each waits too for the host to let go of
+    /// the block's view: a pages block's goes with its import, which the platform that knows it
+    /// as a block forgets, so no pin resolves in it once the kext gives the pages back
+    /// ([`GraphicsDecoder::block_released_keeping`]).
     fn release_block(&self, release: &RgfxBlockRelease, answer: CompleteAnswer) {
         // Its waits' ends, for a slow answer's line (`slow_answers`).
         let marks = Arc::new(ReleaseMarks::asked());
@@ -2880,10 +2883,14 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         // waits for. The copy is made once the buffers still walked that may write the cache
         // have finished, on the last one's thread: the context's lane goes on.
         let held = Arc::clone(&drain);
+        // And once its view is let go of: a pages block's goes with its import, which the
+        // platform that knows it as a block forgets, so nothing of the host's names the pages
+        // the kext unwires at the answer.
+        let viewed = Box::new(Arc::clone(&drain));
         let (flags, offset) = (release.flags, release.offset);
         let m = Arc::clone(&marks);
         entry::run(|_| {
-            decoder.block_released(
+            decoder.block_released_keeping(
                 &self.device,
                 offset,
                 flags,
@@ -2899,6 +2906,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                          write back ({raise:?})"
                     );
                 }),
+                viewed,
             );
         });
         marks.released();

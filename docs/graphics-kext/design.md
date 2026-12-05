@@ -5535,7 +5535,15 @@ drops it. So a pages block's answer can come later than it would for a block
 of the region alone, by as long as the buffers its process had published and
 not yet begun take to be committed and to finish. No guest thread waits on the
 answer: the process's free returns at once, and the release worker posts and
-retires releases as their answers come. The kext posts an unshare out of its
+retires releases as their answers come. A pages block's answer also waits for
+the host to let go of the block's view and the view's import: the host keeps
+neither for a later block over the same pages, and the platform that knows the
+import as a block (metal2vulkan-runtime's) forgets it then. So after the answer
+the device holds no view of the block's pages that anything can reach: no pin
+resolves in its import, no buffer the host makes lies over the pages, and the
+command buffers that used them have finished; the platform frees the import,
+and the view's mapping with it, once its own last use of them is done. The
+kext posts an unshare out of its
 lock, so another holder's
 release can come first, and the host then takes the release as that holder's
 unshare too; the unshare that follows is not counted again. It also waits
