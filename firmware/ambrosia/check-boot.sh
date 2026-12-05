@@ -612,7 +612,7 @@ if [[ -n $ssh_s ]]; then
   ws_now=$(G 20 'pgrep -x WindowServer | head -1') || ws_now=
   ws_now=${ws_now//[^0-9]/}
   if [[ -n $ws_now ]]; then
-    mapped=$(G 60 "echo '$GUEST_PASS' | sudo -S -p '' lsof -p $ws_now 2>/dev/null | grep -c -E 'GPUBundles/reims-graphics\\.bundle/|/System/Library/Caches/ai\\.aneesiqbal\\.reims-graphics/'")
+    mapped=$(G 60 "echo '$GUEST_PASS' | sudo -S -p '' lsof -p $ws_now 2>/dev/null | grep -c -E 'GPUBundles/reims-graphics\\.bundle/|/System/Library/CoreServices/CoreTypes\\.bundle/Contents/Library/ai\\.aneesiqbal\\.reims-graphics/'")
     mapped=${mapped//[^0-9]/}
   else
     mapped=

@@ -1,10 +1,11 @@
 // The order of the boot-time install's steps on a full system
-// (RgfxGateInstall.cpp's installBundle and placeBundle): the bundle is built in
-// a staging sibling and swapped over the live tree at the bundle's path, then
-// moved to its place under /System, with a symbolic link at the bundle's path
-// naming it. Every step keeps a whole bundle where Metal looks for it: an
-// install that fails leaves the old tree, and the pass then puts it back in its
-// place.
+// (RgfxGateInstall.cpp's leaveOldPlace, installBundle and placeBundle): a tree
+// an earlier build placed elsewhere comes back to the bundle's path, the bundle
+// is built in a staging sibling and swapped over the live tree at the bundle's
+// path, then moved to its place under /System, with a symbolic link at the
+// bundle's path naming it. Every step keeps a whole bundle where Metal looks for
+// it: an install that fails leaves the old tree, and the pass then puts it back
+// in its place.
 //
 // No kernel or Graft dependency: the steps take the file system as a
 // parameter, which the kext gives its VNOP calls and the native tests
@@ -46,6 +47,9 @@ enum RgfxPlaceNote {
 	kRgfxNoteStagedOverLink,   // a link at the bundle's path when the staged tree was to go in: no rename
 	kRgfxNotePlaceReadOnly,    // the place is on a read-only volume: the tree stays at the bundle's path
 	kRgfxNotePlacedReadOnly,   // the placed tree is on a read-only volume: it does not move back, no install
+	kRgfxNoteOldPlaceLeft,     // the old place is removed (a tree Metal found there moved back first)
+	kRgfxNoteOldPlaceStays,    // the old place's tree did not move back: the old place and the link stay
+	kRgfxNoteOldPlaceNotGone,  // the old place could not be removed whole
 };
 
 // Undo the placement before an install writes at the bundle's path: remove the
@@ -154,4 +158,27 @@ static inline void rgfx_place(Fs &fs, const char *placeDir, const char *bundle, 
 	fs.tagLink(bundle);
 	fs.tagDir(placeDir);
 	fs.note(kRgfxNotePlaced, 0);
+}
+
+// Leave the place an earlier build put the tree in, `oldDir`, before the pass
+// installs and places: where Metal finds that tree, `oldPlaced`, through the
+// link at `bundle` (no tree at `bundle` and none at `placed`, the place of this
+// build), it moves back to `bundle` as rgfx_unplace moves a placed tree, so the
+// pass goes on as on a system never placed and places it in `placed`; then
+// `oldDir` is removed whole, a tree that stayed there with it. Nothing changes
+// where `oldDir` is absent or on a read-only volume. Where the tree cannot move
+// back, the link and `oldDir` stay as they were, and Metal still finds the tree
+// there.
+template <typename Fs>
+static inline void rgfx_leave_old_place(Fs &fs, const char *bundle, const char *placed,
+                                        const char *oldDir, const char *oldPlaced) {
+	if (fs.node(oldDir) == kRgfxPlaceAbsent || !fs.writable(oldDir))
+		return;
+	if (fs.node(oldPlaced) == kRgfxPlaceDir && fs.node(bundle) != kRgfxPlaceDir &&
+	    fs.node(placed) != kRgfxPlaceDir && !rgfx_unplace(fs, bundle, oldPlaced)) {
+		fs.note(kRgfxNoteOldPlaceStays, 0);
+		return;
+	}
+	fs.removeTree(oldDir);
+	fs.note(fs.node(oldDir) == kRgfxPlaceAbsent ? kRgfxNoteOldPlaceLeft : kRgfxNoteOldPlaceNotGone, 0);
 }

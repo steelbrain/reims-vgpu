@@ -8079,36 +8079,75 @@ How a Metal bundle plugs into macOS, in Apple's own terms (notes:
   nothing. The accelerator, in turn, registers only once RgfxGate has signalled
   that its install pass has ended, so it never registers against a tree
   mid-swap.
-- **The bundle's place.** A sandbox profile built on the system's base profile
-  lets its process read under `/System`, and `/Library/GPUBundles` only where
-  it also takes the system's graphics rules. Sandboxed processes without them
-  (the 3D-preview service and the attributed-string agent on arm64, the
-  attributed-string and app-lifecycle agents on x86) were refused the bundle's
-  files and found no Metal device on our GPU. So on a full system RgfxGate
-  places the installed tree in
-  `/System/Library/Caches/ai.aneesiqbal.reims-graphics`, a Data-volume
-  directory whose path is under `/System` (the system's firmlink of
-  `/System/Library/Caches`), tagged with the same storage class and restricted
-  flag, and makes `/Library/GPUBundles/reims-graphics.bundle`, where Metal
-  looks, a symbolic link to it, also tagged. Metal follows the link, maps the
-  executable by the placed path, and IOGPU trusts it there; the signature
-  pin and the install writes take the placed directory as well as
-  `/Library/GPUBundles`. An install or update first removes the link and moves
-  the placed tree back to the link's path, then swaps the new tree in there as
-  before (above), and places whichever tree is there afterwards: the new one,
-  or after a failed write the old one, which stays whole throughout. A link
-  that cannot be removed, or a tree that cannot move back, leaves the placement
-  as it was and stages nothing. The writes go below the VFS, which skips its
+- **The bundle's place.** Where the bundle's files sit decides which
+  sandboxed processes may read them:
+  - a sandbox profile reads `/Library/GPUBundles` only where it takes the
+    system's graphics rules. A profile built on the system's base profile
+    without them reads under `/System` instead (**read** from the guests'
+    profiles, arm64 13.6 to 27.0.1 and x86-64 11.7.11 to 26.7.3), and its
+    processes (the 3D-preview service and the attributed-string agent on
+    arm64, the attributed-string and app-lifecycle agents on x86-64) were
+    refused a tree in `/Library/GPUBundles` and found no Metal device on our
+    GPU, where on a real Mac they have one (**measured** on x86-64 26.7.2
+    and on arm64);
+  - a browser engine's GPU-process profile reads `/Library/GPUBundles`,
+    `/System/Library/Extensions` and some directories of `/System`; of the
+    directories under `/System/Library` that the system firmlinks to the
+    Data volume (`Assets`, `AssetsV2`, `Caches`, `PreinstalledAssets`,
+    `PreinstalledAssetsV2`, `Speech` and
+    `CoreServices/CoreTypes.bundle/Contents/Library`), it reads only the
+    last (**read** from the engine's profile, the Data volumes of x86-64
+    11.7.11, 12.7.6, 13.7.8 and 14.8.9 guests, and 14.8.9's
+    `/usr/share/firmlinks`);
+  - the sandbox judges a file of the Data volume by its path under the
+    system's firmlink to it, and a symbolic link by the link's target
+    (**measured**, x86-64 26.7.2: the engine's GPU process was refused the
+    bundle's files under `/System/Library/Caches` through the link at
+    `/Library/GPUBundles`);
+  - the booted system volume is a sealed snapshot that takes no write, below
+    the MAC layer included (`VNOP_MKDIR` and `VNOP_CREATE` fail with EROFS;
+    **measured**, x86-64 26.7.2 with SIP and authenticated root on), so no
+    kernel route puts the bundle in `/System/Library/Extensions`.
+
+  So on a full system RgfxGate places the installed tree in
+  `/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics`,
+  a Data-volume directory whose path is under `/System` (the system's
+  firmlink of `CoreTypes.bundle/Contents/Library`), which both profiles read,
+  tagged with the same storage class and restricted flag, and makes
+  `/Library/GPUBundles/reims-graphics.bundle`, where Metal looks, a symbolic
+  link to it, also tagged. Metal follows the link, maps the executable by the
+  placed path, and IOGPU trusts it there; the signature pin and the install
+  writes take the placed directory as well as `/Library/GPUBundles`. With the
+  tree there, the browser engine's GPU process draws on our device, and the
+  base-profile agents are refused none of its files (**measured**, x86-64
+  26.7.2). An install or update first removes the link and moves the placed
+  tree back to the link's path, then swaps the new tree in there as before
+  (above), and places whichever tree is there afterwards: the new one, or
+  after a failed write the old one, which stays whole throughout. A link that
+  cannot be removed, or a tree that cannot move back, leaves the placement as
+  it was and stages nothing. The writes go below the VFS, which skips its
   read-only check, so the steps make it themselves: where the place's path
   resolves to a read-only volume (no firmlink to the Data volume), nothing is
   written there and the tree stays at `/Library/GPUBundles`, and a placed tree
   on such a volume does not move back, so the install stages nothing. A pass
-  that finds the link in place only tags it again. The steps' order is
-  `guest/rgfxgate/src/rgfx_place.h`'s, which
+  that finds the link in place only tags it again; one that finds the link
+  dangling, the place cleared, reads the bundle missing and installs it
+  afresh.
+
+  The upgrade from the old place,
+  `/System/Library/Caches/ai.aneesiqbal.reims-graphics`, which the browser
+  engine's GPU-process profile does not read: each pass on a full system
+  first leaves it. Where the place above holds no tree, the tree in the old
+  place moves back to the link's path (the link removed); the old directory
+  is then removed whole, a tree left there with it, so the pass goes on as
+  on a system never placed and places the tree above. A tree that cannot move
+  back stays in the old place, linked, with its directory; the signature pin
+  and the install writes take that directory too, so the tree still loads
+  and the next pass moves it. The steps' order is `guest/rgfxgate/src/rgfx_place.h`'s, which
   `tests/place_test.cpp` runs over real directories. A base system keeps the
-  tree in `/Library/GPUBundles`. Placement admits reads
-  only: on arm64 the 3D-preview service then reads and maps the bundle, and its
-  profile still refuses it the open of our user client.
+  tree in `/Library/GPUBundles`. Placement admits reads only: on arm64 the
+  3D-preview service then reads and maps the bundle, and its profile still
+  refuses it the open of our user client.
 - **Device class.** The bundle's device subclasses Apple's private IOAccel
   Metal base class and conforms to `<MTLDevice, MTLDeviceSPI>`; entry
   `-initWithAcceleratorPort:` (may return `nil` to decline). The base fills the

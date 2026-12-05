@@ -562,15 +562,21 @@ static bool stageTree(const char *root, vfs_context_t ctx) {
 // base profile lets its process read under /System, and /Library/GPUBundles
 // only where it also takes the system's graphics rules; a sandboxed process
 // without them was refused the bundle's files, so it found no Metal device on
-// our GPU, where on a real Mac it has one. The tree therefore sits in
-// /System/Library/Caches/ai.aneesiqbal.reims-graphics, a directory of the Data
-// volume whose path is under /System (the system's firmlink of
-// /System/Library/Caches), with the same storage class and restricted flag, and
-// /Library/GPUBundles/NAME.bundle, where Metal looks for it, is a symbolic link
-// to it. The pass installs at the link's path as before: installBundle first
-// removes the link and moves the placed tree back to the link's path, so the
-// install's swap exchanges it whole and a failed install leaves it there. The
-// pass then moves the tree, new or old, to its place and makes the link
+// our GPU, where on a real Mac it has one. A browser engine's GPU-process
+// profile reads /Library/GPUBundles and /System/Library/CoreServices/
+// CoreTypes.bundle but not the rest of /System. The sandbox judges a file of
+// the Data volume by its path under the system's firmlink and a symbolic link
+// at its target, and the sealed system volume takes no write, not even below
+// the MAC layer. The tree therefore sits in
+// /System/Library/CoreServices/CoreTypes.bundle/Contents/Library/
+// ai.aneesiqbal.reims-graphics, a directory of the Data volume whose path is
+// under /System (the system's firmlink of CoreTypes.bundle/Contents/Library),
+// which both profiles read, with the same storage class and restricted flag,
+// and /Library/GPUBundles/NAME.bundle, where Metal looks for it, is a symbolic
+// link to it. The pass installs at the link's path as before: installBundle
+// first removes the link and moves the placed tree back to the link's path, so
+// the install's swap exchanges it whole and a failed install leaves it there.
+// The pass then moves the tree, new or old, to its place and makes the link
 // (placeBundle); a pass that finds the link in place only tags the link again.
 // The steps' order is rgfx_place.h's. Its writes go below the VFS, so the steps
 // first ask whether the place's volume takes writes (KernelPlace::writable): on
@@ -578,14 +584,21 @@ static bool stageTree(const char *root, vfs_context_t ctx) {
 // tree in /Library/GPUBundles: x86-64's installer and Recovery write nothing,
 // and arm64's BaseSystem's WindowServer reads /Library/GPUBundles under its own
 // rules.
-static const char kPlaceDir[] = "/System/Library/Caches/ai.aneesiqbal.reims-graphics";
+static const char kPlaceDir[] =
+    "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/ai.aneesiqbal.reims-graphics";
+// The place earlier builds put the tree in, /System/Library/Caches' firmlinked
+// directory, which the browser engine's GPU-process profile does not read. A
+// full system's pass first moves a tree placed there back to the link's path
+// and removes the directory (leaveOldPlace), so the pass places it in kPlaceDir.
+static const char kOldPlaceDir[] = "/System/Library/Caches/ai.aneesiqbal.reims-graphics";
 
-static void placePath(char *out, size_t cap) {
+// The tree's path in the place `dir`: the bundle's own name there.
+static void placePath(char *out, size_t cap, const char *dir) {
 	const char *slash = nullptr;
 	for (const char *q = kBundlePath; *q; q++)
 		if (*q == '/')
 			slash = q;
-	joinPath(out, cap, kPlaceDir, slash != nullptr ? slash + 1 : kBundlePath);
+	joinPath(out, cap, dir, slash != nullptr ? slash + 1 : kBundlePath);
 }
 
 // The file system rgfx_place.h's steps run on: lookups that do not follow a
@@ -701,15 +714,41 @@ struct KernelPlace {
 		case kRgfxNotePlacedReadOnly:
 			graft_client_log(kClientID, "unplace: the placed tree is on a read-only volume; no install");
 			break;
+		case kRgfxNoteOldPlaceLeft:
+			graft_client_log(kClientID, "old place: %s removed", kOldPlaceDir);
+			break;
+		case kRgfxNoteOldPlaceStays:
+			graft_client_log(kClientID, "old place: the tree in %s did not move back; it stays, linked",
+			                 kOldPlaceDir);
+			break;
+		case kRgfxNoteOldPlaceNotGone:
+			graft_client_log(kClientID, "old place: %s could not be removed whole", kOldPlaceDir);
+			break;
 		}
 	}
 };
 
 static void placeBundle(vfs_context_t ctx) {
 	char placed[1024];
-	placePath(placed, sizeof(placed));
+	placePath(placed, sizeof(placed), kPlaceDir);
 	KernelPlace fs = {ctx};
 	rgfx_place(fs, kPlaceDir, kBundlePath, placed);
+}
+
+// Leave the place an earlier build put the tree in (kOldPlaceDir), before the
+// pass reads the bundle: its tree back at the link's path and the directory
+// removed (rgfx_leave_old_place), on our install thread, whose writes there the
+// hooks admit (RgfxGateHooks.cpp).
+static void leaveOldPlace(vfs_context_t ctx) {
+	char placed[1024], oldPlaced[1024];
+	placePath(placed, sizeof(placed), kPlaceDir);
+	placePath(oldPlaced, sizeof(oldPlaced), kOldPlaceDir);
+	KernelPlace fs = {ctx};
+	gInstallThread = current_thread();
+	gInstalling = true;
+	rgfx_leave_old_place(fs, kBundlePath, placed, kOldPlaceDir, oldPlaced);
+	gInstalling = false;
+	gInstallThread = nullptr;
 }
 
 // The sibling staging directory's suffix: NAME.bundle.new beside NAME.bundle,
@@ -733,7 +772,7 @@ static bool installBundle(vfs_context_t ctx) {
 		return false;
 	}
 	char placed[1024];
-	placePath(placed, sizeof(placed));
+	placePath(placed, sizeof(placed), kPlaceDir);
 	KernelPlace fs = {ctx};
 	return rgfx_install(fs, kContainerPath, kBundlePath, stageRoot, placed);
 }
@@ -914,6 +953,11 @@ static void doInstall() {
 		}
 	}
 #endif
+
+	// A tree an earlier build placed elsewhere comes back to the bundle's path
+	// first, so what follows reads it there and places it anew.
+	if (!baseSystem)
+		leaveOldPlace(ctx);
 
 	bool needWrite = installNeeded(ctx);
 	bool tagged = bundleTagged(ctx);
