@@ -6580,15 +6580,15 @@ void test_dynamic_library_routing()
 
 	// A write the system refuses answers the error Foundation's atomic write answers for it (this
 	// Mac's Foundation the reference): in a directory the process may not write in, which refuses
-	// the file made beside it, and, past that file, a name too long and a directory at the path.
-	// Their debug descriptions, diagnostics, are each one's own.
+	// the file made beside it, and, past that file, a name too long. Their debug descriptions,
+	// diagnostics, are each one's own.
 	NSString *ro = [dir stringByAppendingPathComponent:@"ro"];
 	CHECK(mkdir(ro.fileSystemRepresentation, 0755) == 0 && chmod(ro.fileSystemRepresentation, 0555) == 0);
 	NSString *adir = [dir stringByAppendingPathComponent:@"adir"];
 	CHECK(mkdir(adir.fileSystemRepresentation, 0755) == 0);
 	NSString *longName = [@"" stringByPaddingToLength:300 withString:@"n" startingAtIndex:0];
 	for (NSString *at in @[
-		     [ro stringByAppendingPathComponent:@"lib.metallib"], [dir stringByAppendingPathComponent:longName], adir
+		     [ro stringByAppendingPathComponent:@"lib.metallib"], [dir stringByAppendingPathComponent:longName]
 	     ]) {
 		NSURL *refused = [NSURL fileURLWithPath:at];
 		NSError *ours = nil, *foundation = nil;
@@ -6609,6 +6609,26 @@ void test_dynamic_library_routing()
 			std::fprintf(stderr, "the dynamic library's refused write answered %s\nFoundation's answered %s\n",
 			             ours.description.UTF8String, foundation.description.UTF8String);
 		CHECK(same);
+	}
+	// A directory at the path answers what macOS 27's Foundation answers there (measured:
+	// 27.0.1), on every Mac, as the guest takes the latest release's answers: no such file,
+	// NSCocoaErrorDomain 4 over ENOENT, with the path and its file URL and no folder (macOS
+	// 26.7.1's Foundation answers 512, NSFileWriteUnknownError, "couldn't be saved in the folder",
+	// on an x86-64 Mac).
+	{
+		NSError *ours = nil;
+		CHECK(![dylib serializeToURL:[NSURL fileURLWithPath:adir] error:&ours]);
+		NSError *cause = ours.userInfo[NSUnderlyingErrorKey];
+		NSURL *url = ours.userInfo[NSURLErrorKey];
+		NSSet *keys =
+		    [NSSet setWithArray:@[ NSFilePathErrorKey, NSURLErrorKey, NSUnderlyingErrorKey ]];
+		CHECK([ours.domain isEqualToString:NSCocoaErrorDomain] &&
+		      ours.code == NSFileNoSuchFileError);
+		CHECK([[NSSet setWithArray:ours.userInfo.allKeys] isEqualToSet:keys]);
+		CHECK([ours.userInfo[NSFilePathErrorKey] isEqual:adir]);
+		CHECK([url.absoluteString
+		    isEqualToString:[NSURL fileURLWithPath:adir isDirectory:NO].absoluteString]);
+		CHECK([cause.domain isEqualToString:NSPOSIXErrorDomain] && cause.code == ENOENT);
 	}
 	// None leaves a file of its own behind.
 	NSFileManager *files = [NSFileManager defaultManager];
