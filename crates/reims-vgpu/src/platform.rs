@@ -30,8 +30,9 @@ use crate::memory::MemoryMap;
 /// length, how the block's process maps its pages (read-only: the import then drops the GPU's
 /// writes to them, as Metal's GPU does; and unchanging: it may then read them once), and what
 /// runs once the platform freed the import (which holds the view's mapping until then), the
-/// import's GPU address, at the view's first byte, and what forgets the block, which runs as the
-/// last buffer over the view at that address goes. `None` where the platform refuses it, counted.
+/// import's GPU address, at the view's first byte, what forgets the block, which runs as the
+/// last buffer over the view at that address goes, and its [`KnownSwitch`]. `None` where the
+/// platform refuses it, counted.
 pub type ViewImports<P> = Arc<
     dyn Fn(
             &<P as Platform>::Device,
@@ -39,10 +40,24 @@ pub type ViewImports<P> = Arc<
             u64,
             PagesAccess,
             Box<dyn FnOnce() + Send>,
-        ) -> Option<(u64, Box<dyn FnOnce() + Send>)>
+        ) -> Option<(u64, Box<dyn FnOnce() + Send>, KnownSwitch)>
         + Send
         + Sync,
 >;
+
+/// What switches a platform's known import of a pages block's view ([`ViewImports`]) between
+/// known and not, the import kept either way: `false` forgets the block for now, so no buffer
+/// pinned at an address in it is made in it, and `true` knows it again at its address. It answers
+/// whether the block is known after. Once the forget that [`ViewImports`] answers ran, it knows
+/// nothing again.
+pub type KnownSwitch = Arc<dyn Fn(bool) -> bool + Send + Sync>;
+
+/// A [`KnownSwitch`] that keeps no state and answers what it is asked: the tests' fakes, whose
+/// imports no pin resolves in.
+#[cfg(test)]
+pub(crate) fn fake_known_switch() -> KnownSwitch {
+    Arc::new(|known| known)
+}
 
 /// Why the platform made no shape's image in place over its surface's pages
 /// ([`ApiPlatform::shape_image_in_place`]), and where the refusal holds for every buffer of a kind

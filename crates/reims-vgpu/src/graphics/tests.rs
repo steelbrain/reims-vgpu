@@ -12898,7 +12898,7 @@ fn a_pages_block_is_answered_before_its_view_s_import_where_the_guest_took_impor
         while *shut {
             opened.wait(&mut shut);
         }
-        Some((IMPORTS, then))
+        Some((IMPORTS, then, crate::platform::fake_known_switch()))
     });
     let features = RGFX_FEATURE_IMPORT_ADDRESSES | later | pages_16k_here();
     let (device, _platform, _ram, page) = surface_device_importing(8, features, Some(imports));
@@ -13013,7 +13013,11 @@ impl HeldImports {
                 while *shut {
                     opened.wait(&mut shut);
                 }
-                Some((IMPORTS + (n << 24), then))
+                Some((
+                    IMPORTS + (n << 24),
+                    then,
+                    crate::platform::fake_known_switch(),
+                ))
             });
         (HeldImports { gate, begun }, imports)
     }

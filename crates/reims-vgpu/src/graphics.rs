@@ -2803,9 +2803,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// waits for every command buffer the context's queues' rings published before the release,
     /// begun or not, to be committed, stood in for or failed, or its queue to end, and then for it
     /// to finish as above ([`GraphicsDecoder::drain_context_after_published`]). Each waits too for
-    /// the host to let go of the block's view: a pages block's goes with its import, which the
-    /// platform that knows it as a block forgets, so no pin resolves in it once the kext gives the
-    /// pages back ([`GraphicsDecoder::block_released_keeping`]).
+    /// the host to let go of what it does not keep of the block's view: a pages block's import,
+    /// which the platform that knows it as a block forgets before the answer whether the cache
+    /// keeps the view or not, so no pin resolves in it once the kext gives the pages back
+    /// ([`GraphicsDecoder::block_released_keeping`]).
     fn release_block(&self, release: &RgfxBlockRelease, answer: CompleteAnswer) {
         // Its waits' ends, for a slow answer's line (`slow_answers`).
         let marks = Arc::new(ReleaseMarks::asked());

@@ -5563,15 +5563,18 @@ reset, which drops it. So a block's answer can come later than it would if it
 waited only for the buffers begun, by as long as the buffers its process had
 published and not yet begun take to be committed and to finish. No guest
 thread waits on the answer: the process's free returns at once, and the
-release worker posts and retires releases as their answers come. A pages block's answer also waits for
-the host to let go of the block's view and the view's import: the host keeps
-neither for a later block over the same pages, and the platform that knows the
-import as a block (metal2vulkan-runtime's) forgets it then. So after the answer
-the device holds no view of the block's pages that anything can reach: no pin
-resolves in its import, no buffer the host makes lies over the pages, and the
-command buffers that used them have finished; the platform frees the import,
-and the view's mapping with it, once its own last use of them is done. The
-kext posts an unshare out of its
+release worker posts and retires releases as their answers come. A pages
+block's answer also waits for the host to forget its view's import as a block
+the platform knows (metal2vulkan-runtime's), and to let go of the view where it
+keeps none: the host keeps a view of at most 32 MiB with its import for a later
+block over the same pages, as it keeps an IOSurface's, and knows the import
+again only as such a block takes it. So after the answer no pin resolves in the
+import, no buffer the host makes lies over the pages, and the command buffers
+that used them have finished. A kept import still maps the pages until the
+host lets the view go (at most 10 s after its last block's release, plus two of
+the cache's 1 s looks, or sooner past the cache's bounds): a GPU address the
+guest kept of a buffer it destroyed reaches them while it does, where a Mac's
+GPU faults. The kext posts an unshare out of its
 lock, so another holder's
 release can come first, and the host then takes the release as that holder's
 unshare too; the unshare that follows is not counted again. It also waits

@@ -2508,11 +2508,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                 target: "reims_vgpu::graphics",
                 "IOSurface pages in place: {} views made, {} taken from the cache, {} let go of \
                  from it unheld for their mappings, {} unheld past their age; {} pages blocks' \
-                 views made; {} named by their runs; refused: {} for \
+                 views made, {} taken from the cache; {} named by their runs; refused: {} for \
                  bad runs, {} not mapped, {} kept unviewed by the platform; asked whether they \
                  need a device cache: {} in place, {} in place while the device's verdict was \
                  pending, {} answered a cache, {} of them for want of room for their views",
-                c.made, c.reused, c.idle_returned, c.aged, c.private, c.by_runs,
+                c.made, c.reused, c.idle_returned, c.aged, c.private, c.private_reused, c.by_runs,
                 c.bad_runs, c.not_mapped, c.unviewed, c.asked_in_place, c.asked_pending,
                 c.asked_cache, c.asked_room
             );
@@ -3354,7 +3354,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             }
             PagesInPlace::No(why) => {
                 v.asked(surface_pages::Asked::Cache);
-                let released = v.released(block);
+                let released = v.released(block, self.platform.vm());
                 // The cache the block's cached `SURFACE_PAGES` makes copies out the texels alone.
                 v.laid_out(block, planes.to_vec());
                 drop(v);
@@ -3555,9 +3555,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// releases' caches, whose drops may take a while each, keeps no `SURFACE_PAGES` waiting for
     /// a thread. `settled` is told on this thread once the block's `SURFACE_PAGES` settled, for a
     /// slow answer's split (`slow_answers`). `kept` is let go of once the block's hold of its view
-    /// is: a pages block's view, never cached, goes then with its import, which the platform that
-    /// knows it as a block forgets as it goes ([`surface_pages`], "Pages blocks"), so the release's
-    /// answer, which the caller has `kept` hold, comes after it.
+    /// is: a pages block's view, kept in the cache or let go of, has its import forgotten by the
+    /// platform that knows it as a block before then, here or as the view goes
+    /// ([`surface_pages`], "Pages blocks"), so the release's answer, which the caller has `kept`
+    /// hold, comes after it.
     #[expect(
         clippy::too_many_arguments,
         reason = "a release's parts, and what waits for its view"
@@ -3576,7 +3577,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.settle_surface(offset);
         settled();
         let (ran, trace, done) = self.timed("BLOCK_RELEASE", offset, asked, done);
-        let gone = (self.shared.surface_views.lock()).released(offset);
+        let gone = (self.shared.surface_views.lock()).released(offset, self.platform.vm());
         match gone {
             // The view first, then what waits for it.
             Some(gone) => (self.shared.surface_worker).drop_later(offset, offset, (gone, kept)),

@@ -216,22 +216,51 @@ impl ApiPlatform for RtPlatform {
 /// rt's import of the `length` bytes of a pages block's view at `first`, as a no-copy buffer's is
 /// made and counted, known to `device` from now (`rt_platform::import_known`), a copy of the pages
 /// whose GPU writes are dropped where the block's process maps them read-only (`access`), which
-/// reads them once where they never change (`PagesAccess::Unchanging`): its GPU address, and what
-/// forgets it. A buffer over the view pinned at the address plus its offset is that range of it,
-/// at the guest's address. rt runs `then` once it freed the import.
+/// reads them once where they never change (`PagesAccess::Unchanging`): its GPU address, what
+/// forgets it, and what switches it between known and not ([`KnownSwitch`]). A buffer over the
+/// view pinned at the address plus its offset is that range of it, at the guest's address. rt
+/// runs `then` once it freed the import.
+///
+/// The switch forgets the block for now by taking its handle out of the device's known blocks
+/// (`KnownBlocks::forget`) and keeping it, so a pin at an address in the import finds no block
+/// and is made apart, and knows it again by putting that handle back (`KnownBlocks::know`), at the
+/// same address: the import holds its range while it lives, which the view's import buffer, held
+/// by whoever switches it, keeps it. The forget lets go of the kept handle too.
 fn import_view(
     device: &<RtPlatform as Platform>::Device,
     first: HostPtr,
     length: u64,
     access: PagesAccess,
     then: Box<dyn FnOnce() + Send>,
-) -> Option<(u64, Box<dyn FnOnce() + Send>)> {
+) -> Option<(u64, Box<dyn FnOnce() + Send>, KnownSwitch)> {
     let sel = "newBufferWithBytesNoCopy:length:options:deallocator:";
     let imported = rt_platform::import_known(device, sel, first, length, access, then);
     let (block, _, at) = imported?;
     let (known, id) = (device.known_blocks().clone(), block.id);
-    let forget: Box<dyn FnOnce() + Send> = Box::new(move || drop(known.forget(id)));
-    Some((at, forget))
+    drop(block);
+    // The block's handle while it is forgotten for now, to know it again by.
+    let parked = Arc::new(Mutex::new(None));
+    let (blocks, held) = (known.clone(), Arc::clone(&parked));
+    let forget: Box<dyn FnOnce() + Send> = Box::new(move || {
+        drop(blocks.forget(id));
+        drop(held.lock().take());
+    });
+    let switch: KnownSwitch = Arc::new(move |know| {
+        let mut parked = parked.lock();
+        match know {
+            false => {
+                if let Some(block) = known.forget(id) {
+                    *parked = Some(block);
+                }
+                false
+            }
+            true => match parked.take() {
+                Some(block) => known.know(block).is_some(),
+                None => known.at(at, 1).is_some_and(|(block, _)| block.id == id),
+            },
+        }
+    });
+    Some((at, forget, switch))
 }
 
 /// The files behind `map`'s ranges, registered while what this returns lives
