@@ -70,7 +70,7 @@ fn copy_with(
     };
     let from = File::open(src).with_context(fail)?;
     let len = from.metadata().with_context(fail)?.len();
-    let to = create(&from, dst).with_context(fail)?;
+    let (to, sparse) = create(&from, dst).with_context(fail)?;
     let ranges = data_ranges(&from, len);
     let total: u64 = ranges.iter().map(|(a, b)| b - a).sum();
     if total <= long {
@@ -83,7 +83,44 @@ fn copy_with(
         size(total),
         why.note(src, dst)
     ));
+    if !sparse {
+        progress(&no_holes(dst, len));
+    }
     full_told(&from, &to, &ranges, len, &why.short(), src, progress, None).with_context(fail)
+}
+
+/// What a long full copy to `dst`, `len` bytes long, says where its file system keeps no sparse
+/// files ([`sparse_or_plain`]): the copy takes its whole length there.
+fn no_holes(dst: &Path, len: u64) -> String {
+    let dir = dst.parent().unwrap_or(dst);
+    let fs = file_system(dir).unwrap_or_else(|| "its file system".into());
+    format!(
+        "{fs}, which {} is on, keeps no sparse files: the copy takes its whole length there, {}",
+        paths::tilde(dir),
+        size(len)
+    )
+}
+
+/// Whether a new file asked to be sparse is, from the ask's answer, `asked`: yes where it took.
+/// Where it was refused, no where `keeps` says the file's volume keeps no sparse files, whose
+/// files are plain, as Windows' exFAT and FAT32 are: the copy goes on with a plain file, which
+/// takes its whole length. The refusal otherwise, and where `keeps` can't tell. Decided by the
+/// answers alone, never by the file system's name.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "only Windows asks for a sparse file")
+)]
+fn sparse_or_plain(
+    asked: io::Result<()>,
+    keeps: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
+    match asked {
+        Ok(()) => Ok(true),
+        Err(e) => match keeps() {
+            Ok(false) => Ok(false),
+            _ => Err(e),
+        },
+    }
 }
 
 /// The file name of `p`, for what a copy says.
@@ -179,7 +216,10 @@ pub fn full_copy(
     let fail = || format!("could not copy {} to {}", src.display(), dst.display());
     let from = File::open(src).with_context(fail)?;
     let len = from.metadata().with_context(fail)?.len();
-    let to = create(&from, dst).with_context(fail)?;
+    let (to, sparse) = create(&from, dst).with_context(fail)?;
+    if !sparse {
+        progress(&no_holes(dst, len));
+    }
     let ranges = data_ranges(&from, len);
     let r = full_told(&from, &to, &ranges, len, why, src, progress, Some(cancel))
         .and_then(|()| to.sync_all());
@@ -365,6 +405,47 @@ mod tests {
         std::fs::read(p).unwrap()
     }
 
+    /// A sparse file asked for is one where the ask took, whatever the volume says, which is
+    /// not asked. A refused ask goes on with a plain file where the volume keeps no sparse files,
+    /// as exFAT and FAT32 refuse FSCTL_SET_SPARSE, whatever the refusal's error; on a volume that
+    /// keeps them, or one that can't tell, the refusal is the copy's failure, with its own error.
+    #[test]
+    fn a_volume_keeping_no_sparse_files_takes_a_plain_file() {
+        // ERROR_INVALID_FUNCTION and ERROR_INVALID_PARAMETER on Windows; any two errors here.
+        let refusals = [1, 87];
+        let unasked = || -> io::Result<bool> {
+            panic!("the volume is asked only after a refusal")
+        };
+        assert!(sparse_or_plain(Ok(()), unasked).unwrap());
+        for code in refusals {
+            let refused = || Err(io::Error::from_raw_os_error(code));
+            assert!(!sparse_or_plain(refused(), || Ok(false)).unwrap(), "{code}");
+            let kept = sparse_or_plain(refused(), || Ok(true)).unwrap_err();
+            assert_eq!(kept.raw_os_error(), Some(code));
+            let untold = sparse_or_plain(refused(), || Err(io::Error::other("no flags")));
+            assert_eq!(untold.unwrap_err().raw_os_error(), Some(code));
+        }
+    }
+
+    /// A long full copy to a file system that keeps no sparse files says so once, after it says
+    /// it copies in full, with the length the copy takes.
+    #[test]
+    fn a_copy_without_holes_says_it_takes_its_whole_length() {
+        let d = dir(&std::env::temp_dir(), "noholes");
+        let said = no_holes(&d.join("disk.img"), 64 << 30);
+        let fs = file_system(&d).unwrap_or_else(|| "its file system".into());
+        assert_eq!(
+            said,
+            format!(
+                "{fs}, which {} is on, keeps no sparse files: the copy takes its whole length \
+                 there, {}",
+                paths::tilde(&d),
+                size(64 << 30)
+            )
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// A refusal names why: the file systems differ, theirs makes no reflinks, or theirs refused
     /// one for a reason of its own, which it gives.
     #[test]
@@ -474,7 +555,8 @@ mod tests {
         let len = 64 << 20;
         let bytes = sparse_file(&d.join("src"), len);
         let from = File::open(d.join("src")).unwrap();
-        let to = create(&from, &d.join("dst")).unwrap();
+        let (to, sparse) = create(&from, &d.join("dst")).unwrap();
+        assert!(sparse);
         let ranges = data_ranges(&from, len);
         let mut seen = Vec::new();
         full(&from, &to, &ranges, len, &mut |n| seen.push(n), None).unwrap();

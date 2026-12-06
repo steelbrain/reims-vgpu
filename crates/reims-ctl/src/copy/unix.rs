@@ -13,21 +13,24 @@ pub(super) const APART: &[i32] = &[libc::EXDEV];
 pub(super) const UNSUPPORTED: &[i32] =
     &[libc::EOPNOTSUPP, libc::ENOTSUP, libc::ENOTTY, libc::ENOSYS];
 
-/// `dst`, made empty, with the permissions of `from`, as `cp` makes its copy.
-pub(super) fn create(from: &File, dst: &Path) -> io::Result<File> {
-    OpenOptions::new()
+/// `dst`, made empty, with the permissions of `from`, as `cp` makes its copy, and true: nothing
+/// is asked of the file system for holes, and one that keeps them leaves the blocks a full copy
+/// does not write as holes.
+pub(super) fn create(from: &File, dst: &Path) -> io::Result<(File, bool)> {
+    let f = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(from.metadata()?.mode() & 0o7777)
-        .open(dst)
+        .open(dst)?;
+    Ok((f, true))
 }
 
 /// Makes `dst` a reflink of `src`, or returns the file system's refusal.
 #[cfg(target_os = "linux")]
 pub(super) fn clone(src: &Path, dst: &Path) -> io::Result<()> {
     let from = File::open(src)?;
-    let to = create(&from, dst)?;
+    let (to, _) = create(&from, dst)?;
     // SAFETY: FICLONE takes the source's descriptor; both are open for the call.
     if unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE, from.as_raw_fd()) } == 0 {
         Ok(())
