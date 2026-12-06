@@ -1107,11 +1107,14 @@ RvgDisplayCoord rvg_graphics_device_cursor_position_at(const RvgGraphicsDevice *
 // Stops the device for a save of the VM. Its threads take no more of the guest's work and its
 // displays raise no VBLANK; what the guest has published by then is taken and carried out,
 // on the calling thread and the device's, so the call may call `raise_interrupt` on the
-// calling thread for an answer it posts there. It then waits for the guest's Shared pool's
-// takes (5 s at most), the device's work under way, its compiles and workers, and the GPU's
-// work, and writes the surface caches the GPU holds back into the guest's memory. The device
-// stays stopped until [`rvg_graphics_device_unquiesce`]. Refusals: RVG_ERR_HOST_RESOURCES
-// where the pool's takes are still busy after 5 s, the device left running if it was.
+// calling thread for an answer it posts there. It then waits for the device's work under way
+// (5 s at most), the guest's Shared pool's takes (5 s at most), its compiles and workers, and
+// the GPU's work, and writes the surface caches the GPU holds back into the guest's memory. The
+// device stays stopped until [`rvg_graphics_device_unquiesce`]. Refusals:
+// RVG_ERR_HOST_RESOURCES, the device left running if it was, where the device's work under way
+// has not ended after 5 s (a callback of the device's may wait for a lock the host holds around
+// this call, as QEMU's `route_doorbell` waits for the BQL), or the pool's takes are still busy
+// after 5 s.
 //
 // # Safety
 // `device` is a live graphics device handle.
@@ -1136,8 +1139,9 @@ RvgStatus rvg_graphics_device_unquiesce(RvgGraphicsDevice *device);
 // carries; where a display after display 0 is plugged in, or was plugged in while the guest
 // held BAR 5, since a snapshot carries neither the displays' connected state nor BAR 5's
 // scanouts; where a pool piece or Private block has no capture of its block, which a load
-// could not take again at its GPU address; where the pool's or the Private blocks' takes are
-// still busy after 5 s; and where a read of the GPU's values fails.
+// could not take again at its GPU address; where the device's work under way has not ended, or
+// the pool's or the Private blocks' takes are still busy, after 5 s; and where a read of the
+// GPU's values fails.
 //
 // # Safety
 // `device` is a live graphics device handle; `out_data` and `out_len` are valid non-null pointers.

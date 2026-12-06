@@ -1885,7 +1885,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     fn quiesce_device(&self, control: Option<&GraphicsControl<P>>) -> Result<(), Error> {
-        self.device.quiesce();
+        self.quiesce_rings()?;
         if let Some(pool) = &self.pool {
             pool.quiesce()?;
         }
@@ -1901,10 +1901,20 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         Ok(())
     }
 
+    /// The device's stop of its rings and displays ([`reims_vgpu_graphics::Device::quiesce`]),
+    /// refused, with an error line, where its work under way does not end within 5 s.
+    fn quiesce_rings(&self) -> Result<(), Error> {
+        self.device.quiesce().map_err(|why| {
+            log::error!(target: "reims_vgpu::graphics", "snapshot refused: {why}");
+            Error::HostResources
+        })
+    }
+
     /// Quiesces the graphics device prior to VM RAM & state snapshotting: pauses VBLANK/rings,
     /// drains pending compiles and workers, flushes dirty device-cached IOSurfaces back to Guest
-    /// RAM, and waits for GPU idle. Fails (HostResources) where the pool's takes are still busy
-    /// after 5 s, leaving the device's quiesce as it found it.
+    /// RAM, and waits for GPU idle. Fails (HostResources), with an error line, where the
+    /// device's work under way, ring 0's take and its lanes' jobs, has not ended after 5 s, or
+    /// the pool's takes are still busy after 5 s, leaving the device's quiesce as it found it.
     pub fn quiesce(&self) -> Result<(), Error> {
         entry::run(|_| {
             let was_quiesced = self.device.is_quiesced();
@@ -1939,6 +1949,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Refused too, with one error line naming the piece or block, where a live pool piece or a
     /// Private block of the runtime's has no capture of its block: a load would take another
     /// block for it, at GPU addresses other than those the guest holds.
+    ///
+    /// Refused, with an error line, where its quiesce is ([`Self::quiesce`]).
     ///
     /// The device's quiesce is left as the save found it, so a host that did not quiesce the
     /// device first finds it running again whatever the answer, and one that did (QEMU's
@@ -1977,7 +1989,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 );
                 Err(Error::HostResources)
             };
-            self.device.quiesce();
+            self.quiesce_rings()?;
             refuse_held()?;
             if let Some(why) = self.device.snapshot_refusal() {
                 log::error!(target: "reims_vgpu::graphics", "snapshot refused: {why}");
@@ -2054,8 +2066,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Loads a snapshot [`Self::snapshot_save`] wrote into a device made for it in a new host
     /// process: the device's state, the pool's pieces and the Private blocks, each block taken
     /// again at its GPU address and given its bytes, and the records an older snapshot carries
-    /// (the `snapshot` module's doc). Bytes that are not a snapshot are refused with the device as
-    /// it was; any later refusal leaves it quiesced, and a load that succeeds leaves it running.
+    /// (the `snapshot` module's doc). Bytes that are not a snapshot, and a quiesce refused
+    /// ([`Self::quiesce`]), are refused with the device as it was; any later refusal leaves it
+    /// quiesced, and a load that succeeds leaves it running.
     pub fn snapshot_load(&self, data: &[u8]) -> Result<(), Error> {
         entry::run(|_| {
             let snap = snapshot::VgpuSnapshot::decode(data).ok_or(Error::InvalidArgument)?;
@@ -2069,7 +2082,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
             // Keep device rings and VBLANK paused until full object table replay finishes.
             // Any error below returns without unquiescing so partial restores never report success.
-            self.device.quiesce();
+            self.quiesce_rings()?;
 
             match (&self.pool, &snap.shared_pool) {
                 (Some(pool), Some(ps)) => pool.import_snapshot(ps)?,

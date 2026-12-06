@@ -4827,6 +4827,123 @@ fn the_host_s_lock_held_around_its_calls_while_a_route_waits_for_it_holds_up_not
     assert_eq!(rig.device.shared.routes.load(Ordering::SeqCst), 0);
 }
 
+/// A guest that took `DOORBELL_ASKS` with its queue `QUEUE`'s create sent while the test holds
+/// the host's lock (QEMU's BQL), so the create's route waits for it inside `route_doorbell` on a
+/// ring-0 thread; the test thread is the lock's owner, as the BQL's holder is. A watchdog ends the
+/// test process where the calls under the lock have not returned within 20 s: a deadlock. The
+/// lock, the create's seqno, and the watchdog's word to stop.
+#[cfg(target_os = "linux")]
+fn routing_under_the_host_s_lock<'a>(
+    taking: &'a Arc<Taking>,
+    rig: &mut Rig,
+    queue: u64,
+) -> (
+    parking_lot::MutexGuard<'a, ()>,
+    u64,
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<()>,
+) {
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::Builder::new()
+        .name("watchdog".to_owned())
+        .spawn(move || {
+            if finished.recv_timeout(Duration::from_secs(20)).is_err() {
+                eprintln!("the calls under the host's lock never returned: a deadlock");
+                std::process::exit(1);
+            }
+        })
+        .expect("the watchdog starts");
+    let held = taking.host_lock.lock();
+    *taking.host_lock_owner.lock() = Some(std::thread::current().id());
+    let seqno = send_queue_create(rig, queue);
+    assert!(
+        eventually(|| taking.waiting_for_host_lock.load(Ordering::SeqCst) == 1),
+        "the create's route waits for the host's lock"
+    );
+    (held, seqno, done, watchdog)
+}
+
+/// A quiesce the host calls under its lock (QEMU's migration notifier, under the BQL) while a
+/// lane's create waits for that lock inside `route_doorbell` would wait for ever for the lane:
+/// it waits within its bound and is refused, the device left running. Once the host lets its
+/// lock go the create is routed and answered, and a quiesce then stops the device.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_quiesce_while_a_lane_waits_for_the_host_s_lock_is_refused_within_its_bound() {
+    const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    const WITHIN: Duration = Duration::from_millis(200);
+    let taking = Arc::new(Taking::default());
+    taking.asks.store(true, Ordering::SeqCst);
+    let mut rig = Rig::with_host(Box::new(TakingHost(Arc::clone(&taking))));
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_DOORBELL_ASKS >> 32) as u32,
+    );
+    rig.start();
+    rig.device.set_quiesce_within(WITHIN);
+    let (held, seqno, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
+
+    let asked = now_ns();
+    assert_eq!(rig.device.quiesce(), Err(QuiesceRefused { within: WITHIN }));
+    let waited = Duration::from_nanos(now_ns() - asked);
+    assert!(waited >= WITHIN, "{waited:?}");
+    assert!(!rig.device.is_quiesced(), "left running");
+    assert_eq!(taking.waiting_for_host_lock.load(Ordering::SeqCst), 1);
+    *taking.host_lock_owner.lock() = None;
+    drop(held);
+    done.send(()).expect("the watchdog waits");
+    watchdog.join().expect("the watchdog ends");
+
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    assert_eq!(taking.routes.lock().len(), 1);
+    assert_eq!(rig.device.quiesce(), Ok(()));
+    assert!(rig.device.is_quiesced());
+    rig.device.unquiesce();
+    assert!(!rig.device.is_quiesced());
+}
+
+/// A reset that comes while a lane's create waits for the host's lock inside `route_doorbell` is
+/// told to the host only once the lane's job ends, with ring 0's take held meanwhile: a quiesce
+/// the host calls under that lock waits for the take, or for the lane where it tells the reset
+/// itself, within its bound, and is refused, the device left running. Once the host lets its
+/// lock go the ended queue's route goes, and a quiesce, which tells the reset where the control
+/// thread has not, then stops the device.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_quiesce_while_a_reset_waits_for_a_lane_that_waits_for_the_host_s_lock_is_refused() {
+    const QUEUE: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    const WITHIN: Duration = Duration::from_millis(200);
+    let taking = Arc::new(Taking::default());
+    taking.asks.store(true, Ordering::SeqCst);
+    let mut rig = Rig::with_host(Box::new(TakingHost(Arc::clone(&taking))));
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_DOORBELL_ASKS >> 32) as u32,
+    );
+    rig.start();
+    rig.device.set_quiesce_within(WITHIN);
+    let (held, _, done, watchdog) = routing_under_the_host_s_lock(&taking, &mut rig, QUEUE);
+    rig.device.reset();
+
+    let asked = now_ns();
+    assert_eq!(rig.device.quiesce(), Err(QuiesceRefused { within: WITHIN }));
+    let waited = Duration::from_nanos(now_ns() - asked);
+    assert!(waited >= WITHIN, "{waited:?}");
+    assert!(!rig.device.is_quiesced(), "left running");
+    *taking.host_lock_owner.lock() = None;
+    drop(held);
+    done.send(()).expect("the watchdog waits");
+    watchdog.join().expect("the watchdog ends");
+
+    assert!(
+        eventually(|| taking.unrouted.lock().len() == 1),
+        "the route the ended queue took is dropped"
+    );
+    assert_eq!(rig.device.quiesce(), Ok(()));
+    assert!(rig.device.is_quiesced());
+    rig.device.unquiesce();
+}
+
 /// `mmio_write_taking` writes every register but `DOORBELL` as `mmio_write` does.
 #[test]
 fn a_taking_write_starts_and_resets_as_a_plain_one() {

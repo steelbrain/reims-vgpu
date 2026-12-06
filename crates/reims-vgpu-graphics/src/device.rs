@@ -84,7 +84,8 @@
 //! queue's service.
 //!
 //! **The host's calls.** No call of the host's into the device waits for its threads but
-//! [`Device::quiesce`], for a save of the VM, and no callback of the host's runs inside one but
+//! [`Device::quiesce`], for a save of the VM, which waits for them within 5 s and refuses past
+//! that ([`QuiesceRefused`]), and no callback of the host's runs inside one but
 //! [`Device::mmio_write_taking`]'s and `quiesce`'s, which takes the guest's messages on the
 //! calling thread and may raise there: each runs on a
 //! thread of the device's, or, for [`Host::raise_interrupt`], on the thread that posts its event,
@@ -1115,6 +1116,30 @@ impl std::fmt::Display for SnapshotRefusal {
     }
 }
 
+/// How long [`Device::quiesce`] waits for the device's work under way before it refuses
+/// ([`QuiesceRefused`]).
+const QUIESCE_WITHIN: Duration = Duration::from_secs(5);
+
+/// Why [`Device::quiesce`] refused: the device's work under way, ring 0's take or a job of one
+/// of ring 0's lanes, did not end within its bound, 5 s. A lane's job may wait for a lock the
+/// host holds while it calls the quiesce (QEMU's BQL, which its [`Host::route_doorbell`] takes),
+/// and would then end only once the quiesce returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuiesceRefused {
+    /// The bound it waited.
+    pub within: Duration,
+}
+
+impl std::fmt::Display for QuiesceRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the device's work under way did not end within {} s",
+            self.within.as_secs_f64()
+        )
+    }
+}
+
 /// Where the guest writes a command queue's doorbell, which the host routes there
 /// ([`Host::route_doorbell`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1249,7 +1274,8 @@ pub(crate) struct Shared {
     /// each after the host is told of every reset before it, whichever thread takes them: the
     /// control thread, a queue's thread waiting at the gate while no thread takes ring 0
     /// ([`Shared::take_for`]), or a doorbell's ([`Shared::download_on_doorbell`]). Taken before
-    /// the control submission ring's lock, and only tried off the control thread.
+    /// the control submission ring's lock, and only tried off the control thread, but by a
+    /// quiesce, which waits for it within its bound ([`Shared::quiesce`]).
     taking: Mutex<()>,
     /// The control completion ring.
     completion: Mutex<Producer>,
@@ -1330,6 +1356,10 @@ pub(crate) struct Shared {
     /// it: called with the count it moves to.
     #[cfg(test)]
     before_count: Mutex<Option<Stop>>,
+    /// How long a quiesce waits for the device's work under way: [`QUIESCE_WITHIN`], but where a
+    /// test sets another ([`Device::set_quiesce_within`]).
+    #[cfg(test)]
+    quiesce_within: Mutex<Duration>,
 }
 
 /// What [`Shared::before_count`] holds.
@@ -2196,6 +2226,8 @@ impl Device {
             guest_times: Mutex::new(guest_times::Window::default()),
             #[cfg(test)]
             before_count: Mutex::new(None),
+            #[cfg(test)]
+            quiesce_within: Mutex::new(QUIESCE_WITHIN),
         });
         // A queue's service thread and completion poster reach the shared state weakly.
         let _ = shared.weak_self.set(Arc::downgrade(&shared));
@@ -2559,9 +2591,24 @@ impl Device {
         self.shared.reset();
     }
 
-    /// Quiesces the device for stopped-VM checkpointing.
-    pub fn quiesce(&self) {
-        self.shared.quiesce();
+    /// Stops the device for a save of the VM: its threads take no more of the guest's messages and
+    /// its displays raise no VBLANK, until [`Self::unquiesce`]. What the guest has published by
+    /// then is taken on the calling thread, which may raise there, and the device's work under
+    /// way, ring 0's take and the lanes' jobs, is waited for, within 5 s: refused past that
+    /// ([`QuiesceRefused`]), the device's quiesce left as the call found it.
+    pub fn quiesce(&self) -> Result<(), QuiesceRefused> {
+        let was_quiesced = self.is_quiesced();
+        let quiesced = self.shared.quiesce();
+        if quiesced.is_err() && !was_quiesced {
+            self.shared.unquiesce();
+        }
+        quiesced
+    }
+
+    /// Sets how long [`Self::quiesce`] waits for the device's work under way, in place of 5 s.
+    #[cfg(test)]
+    pub(crate) fn set_quiesce_within(&self, within: Duration) {
+        *self.shared.quiesce_within.lock() = within;
     }
 
     /// Resumes VBLANK ticks and ring consumption after quiesce.
@@ -3153,8 +3200,17 @@ impl Shared {
         }
     }
 
-    /// Wait for active graphics operations before taking a snapshot.
-    fn quiesce(&self) {
+    /// [`Device::quiesce`]: stops the device's threads, takes what the guest has published, and
+    /// waits for ring 0's take, a reset's tell ([`Self::tell_reset`]) and the lanes' jobs until
+    /// the bound ([`QUIESCE_WITHIN`]) from its start, refused past it with the device still
+    /// quiesced. A lane's job may wait for the host's lock the caller holds
+    /// ([`Host::route_doorbell`]), and so may a thread holding ring 0's take, where it carries out
+    /// a lane's job itself or waits for one before it tells the host of a reset.
+    fn quiesce(&self) -> Result<(), QuiesceRefused> {
+        let within = self.quiesce_within();
+        let by =
+            Some(now_ns().saturating_add(u64::try_from(within.as_nanos()).unwrap_or(u64::MAX)));
+        let refused = QuiesceRefused { within };
         self.quiesced.store(true, Ordering::Release);
         self.wake.wake();
         let active_queues: Vec<Arc<QueueShared>> =
@@ -3162,11 +3218,10 @@ impl Shared {
         for q in &active_queues {
             q.wake.wake();
         }
-        {
-            let _taking = self.taking.lock();
+        drop(self.take_ring0(by).ok_or(refused)?);
+        if !self.take_messages(by) || !self.lanes.wait_idle(by) {
+            return Err(refused);
         }
-        self.take_messages();
-        self.lanes.wait_idle();
         if self.control_handing.load(Ordering::Acquire) {
             self.post_behind_control_handed(None);
         }
@@ -3177,7 +3232,33 @@ impl Shared {
                 self.post_handed(q);
             }
         }
-        self.lanes.wait_idle();
+        if !self.lanes.wait_idle(by) {
+            return Err(refused);
+        }
+        Ok(())
+    }
+
+    /// How long a quiesce waits for the device's work under way ([`QUIESCE_WITHIN`]).
+    fn quiesce_within(&self) -> Duration {
+        #[cfg(test)]
+        {
+            *self.quiesce_within.lock()
+        }
+        #[cfg(not(test))]
+        {
+            QUIESCE_WITHIN
+        }
+    }
+
+    /// Ring 0's take ([`Self::taking`]), waited for until `by` on [`now_ns`]'s clock where given:
+    /// `None` where `by` came first.
+    fn take_ring0(&self, by: Option<u64>) -> Option<MutexGuard<'_, ()>> {
+        match by {
+            None => Some(self.taking.lock()),
+            Some(by) => {
+                (self.taking).try_lock_for(Duration::from_nanos(by.saturating_sub(now_ns())))
+            }
+        }
     }
 
     fn unquiesce(&self) {
@@ -4251,21 +4332,32 @@ impl Shared {
     }
 
     /// Tells the host of a reset it has not been told of ([`Host::device_reset`]), on the control
-    /// thread, before the thread takes anything the guest published after it, and with ring 0's
-    /// take held ([`Self::taking`]), so no other thread takes such a message meanwhile.
-    fn tell_reset(&self) {
+    /// thread, or a quiesce's, before the thread takes anything the guest published after it,
+    /// and with ring 0's take held ([`Self::taking`]), so no other thread takes such a message
+    /// meanwhile. A quiesce's waits until `by`: false where `by` came first, the reset still
+    /// owed.
+    fn tell_reset(&self, by: Option<u64>) -> bool {
         if !self.reset_owed.load(Ordering::Acquire) {
-            return;
+            return true;
         }
-        let _taking = self.taking.lock();
+        let Some(_taking) = self.take_ring0(by) else {
+            return false;
+        };
         if self.reset_owed.swap(false, Ordering::AcqRel) {
             // After every message a lane began before the reset, as the message of ring 0's in
             // flight, whichever thread took it, comes before it.
-            self.lanes.wait_begun(self.epoch.load(Ordering::Acquire));
+            if !self
+                .lanes
+                .wait_begun(self.epoch.load(Ordering::Acquire), by)
+            {
+                self.reset_owed.store(true, Ordering::Release);
+                return false;
+            }
             self.host.device_reset();
             // At debug: reims-vgpu's own line of the reset, at info, carries its counts.
             log::debug!(target: "reims_vgpu_graphics", "the device was reset");
         }
+        true
     }
 
     /// The control thread (the module doc).
@@ -4279,8 +4371,8 @@ impl Shared {
             if self.control_handing.load(Ordering::Acquire) {
                 self.post_behind_control_handed(None);
             }
-            self.tell_reset();
-            self.take_messages();
+            self.tell_reset(None);
+            self.take_messages(None);
             // Asleep with `consumer_idle` set only while the device takes the ring.
             let (idle, epoch) = {
                 let mut submit = self.submit.lock();
@@ -4322,14 +4414,20 @@ impl Shared {
     /// answer is posted with nothing of the device's held, so the interrupt is raised with no lock
     /// of the device's held, and dropped where a reset came after its message was taken. A reset
     /// is told to the host before any message published after it is taken ([`Self::tell_reset`]).
-    fn take_messages(&self) {
+    /// A quiesce's waits for ring 0's take and a reset's tell until `by`: false where `by` came
+    /// first.
+    fn take_messages(&self, by: Option<u64>) -> bool {
         loop {
-            self.tell_reset();
-            let taking = self.taking.lock();
+            if !self.tell_reset(by) {
+                return false;
+            }
+            let Some(taking) = self.take_ring0(by) else {
+                return false;
+            };
             let took = self.take_one(Taker::Control);
             drop(taking);
             if took == Took::Stop {
-                return;
+                return true;
             }
         }
     }

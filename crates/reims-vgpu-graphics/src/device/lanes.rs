@@ -135,12 +135,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
 use zerocopy::FromBytes;
 
 use super::backlog::{Whose, whose};
 #[cfg(doc)]
+use crate::clock::now_ns;
 use crate::keep::KEEP;
 use crate::keep::Keep;
 use crate::region::Region;
@@ -1024,28 +1026,39 @@ impl Lanes {
         self.moved.notify_all();
     }
 
-    /// Waits until no lane carries out a job taken before reset count `epoch`, or the device ends.
-    pub(super) fn wait_begun(&self, epoch: u64) {
-        let mut state = self.state.lock();
-        while !state.ended
-            && (state.lanes.values())
-                .any(|lane| lane.running.is_some_and(|note| note.epoch != epoch))
-        {
-            self.moved.wait(&mut state);
-        }
+    /// Waits until no lane carries out a job taken before reset count `epoch`, or the device ends,
+    /// or, where given, until `by` on [`now_ns`]'s clock: false where `by` came first.
+    pub(super) fn wait_begun(&self, epoch: u64, by: Option<u64>) -> bool {
+        self.wait_until(by, |state| {
+            !(state.lanes.values()).any(|lane| lane.running.is_some_and(|note| note.epoch != epoch))
+        })
     }
 
-    /// Waits until no lane is running or has queued jobs (or the device ends).
-    pub(super) fn wait_idle(&self) {
+    /// Waits until no lane is running or has queued jobs, or the device ends, or, where given,
+    /// until `by` on [`now_ns`]'s clock: false where `by` came first.
+    pub(super) fn wait_idle(&self, by: Option<u64>) -> bool {
+        self.wait_until(by, |state| {
+            !(state.lanes.values()).any(|lane| lane.running.is_some() || !lane.jobs.is_empty())
+        })
+    }
+
+    /// Waits on [`Self::moved`] until `done` or the device's end, or, where given, until `by` on
+    /// [`now_ns`]'s clock: false where `by` came first with neither.
+    fn wait_until(&self, by: Option<u64>, done: impl Fn(&State) -> bool) -> bool {
         let mut state = self.state.lock();
-        while !state.ended
-            && state
-                .lanes
-                .values()
-                .any(|lane| lane.running.is_some() || !lane.jobs.is_empty())
-        {
-            self.moved.wait(&mut state);
+        while !state.ended && !done(&state) {
+            match by {
+                None => self.moved.wait(&mut state),
+                Some(by) => {
+                    let left = by.saturating_sub(now_ns());
+                    if left == 0 {
+                        return false;
+                    }
+                    self.moved.wait_for(&mut state, Duration::from_nanos(left));
+                }
+            }
         }
+        true
     }
 
     /// The device ended: the lanes' threads go at their next look, and so do those that wait for
