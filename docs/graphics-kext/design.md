@@ -4376,6 +4376,14 @@ plugged in.
   With one controller, display 0's `IODisplayConnect` was made anew at each
   plug and unplug of display 1, and display 0's flips stopped for 1.1 to 1.2 s
   each time (measured on macOS 26.7.2 on a Linux host with an RTX 3090).
+- **The other displays at a plug.** Plugging a display in or out pauses the
+  other displays for about 1.2 s: display 0's frames stopped for 1.13 to
+  1.21 s on macOS 26.7.2 and 1.11 to 1.17 s on macOS 11.7.11, with no black
+  frame and no mode change (measured on a Linux host with an RTX 3090).
+  WindowServer sends display 0 no frame in that time: its log shows it
+  waiting 1 s after the connection change, then reconfiguring its displays,
+  and display 0's frames come again as the reconfiguration ends. Each frame the
+  device was sent around the pause was shown within a few milliseconds.
 - **The windows.** A window opens only for a display plugged in; a plug opens
   the display's window as the VM's start would, and an unplug closes it
   without asking anything (`crates/reims-vgpu-window/features.md`).
