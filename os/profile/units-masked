@@ -1,0 +1,6 @@
+# The systemd units the live system never starts, which os/build-iso.sh masks, as
+# `systemctl mask` would.
+# systemd-firstboot: on the live system every boot is a first boot (no machine ID), and its
+# prompt for a time zone on the console held the boot there before the session (measured in
+# the P1 lab runs). The installer sets up the installed system.
+systemd-firstboot.service

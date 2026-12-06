@@ -25,7 +25,9 @@
 #      the session starts no installer and reports its memory 120 s after it starts.
 # Each run takes a screendump of the VM's screen every 3 minutes and at its end
 # (NAME-SECONDS.ppm), and prints a line a minute while it waits, with the time the kernel
-# started (its `Linux version` line on the serial console) once it has.
+# started once it has: its first line on the serial console. The kernel prints only its
+# warnings there at its default console level, so that line is the first warning, such as
+# `virt/tdx: TDX not supported`, a fraction of a second after it starts.
 # The ISO must be under 2 GiB, the most a GitHub release takes in one file. It exits 1 where a
 # run misses its marker or the ISO is too large, and prints summary.txt either way.
 set -euo pipefail
@@ -126,7 +128,7 @@ run() {
     local qemu_pid=$! start=$SECONDS elapsed
     while :; do
         elapsed=$((SECONDS - start))
-        if [[ -z $kernel_at ]] && grep -qa 'Linux version' "$serial"; then
+        if [[ -z $kernel_at ]] && grep -qaE '\[ *[0-9]+\.[0-9]{6}\] ' "$serial"; then
             kernel_at=$elapsed
             note "$name: the kernel started (serial console) by $kernel_at s"
         fi

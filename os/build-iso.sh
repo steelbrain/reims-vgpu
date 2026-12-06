@@ -17,7 +17,8 @@
 #      takes CachyOS's packages as it takes Arch Linux's;
 #   2. installs archiso from Arch Linux's repositories, after a full upgrade of the container;
 #   3. copies os/profile into the work directory and links the systemd units that
-#      os/profile/units-enabled names into its root file system (the tree holds no links);
+#      os/profile/units-enabled names into its root file system, and masks those
+#      os/profile/units-masked names (the tree holds no links);
 #   4. runs mkarchiso, which installs os/profile/packages.x86_64 from the repositories
 #      os/profile/pacman.conf names, as they are on the build's day: the ISO is not
 #      reproducible, and its package list, written beside it, records what it holds;
@@ -82,6 +83,11 @@ while read -r unit target; do
     mkdir -p "$work/profile/airootfs/etc/systemd/system/$target.wants"
     ln -sfn "$from" "$work/profile/airootfs/etc/systemd/system/$target.wants/$unit"
 done < "$profile/units-enabled"
+# Each unit os/profile/units-masked names, masked as `systemctl mask` masks it.
+while read -r unit; do
+    [[ -z $unit || $unit == \#* ]] && continue
+    ln -sfn /dev/null "$work/profile/airootfs/etc/systemd/system/$unit"
+done < "$profile/units-masked"
 
 echo "build-iso: running mkarchiso"
 mkdir -p "$out"
