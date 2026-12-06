@@ -2218,6 +2218,47 @@ pub(crate) mod tests {
         );
     }
 
+    /// A taken kept decoder's reconfiguration (`Made::fit`) asks the picture's own size as both
+    /// its coded and its target size, its display area the whole picture from the origin, and
+    /// the surfaces given, with no target rectangle and nothing else set, so that NVDEC maps each
+    /// picture unscaled at the size the session asked.
+    #[test]
+    fn a_reconfiguration_asks_the_pictures_size_unscaled_and_the_surfaces_given() {
+        for (size, surfaces) in [((400, 258), 8), ((1920, 1088), 5), ((3840, 2160), 20)] {
+            let info = reconfiguration(size, surfaces);
+            let what = format!("{size:?} with {surfaces} surfaces");
+            assert_eq!((info.ulWidth, info.ulHeight), size, "the coded size, {what}");
+            assert_eq!(
+                (info.ulTargetWidth, info.ulTargetHeight),
+                size,
+                "the target size, {what}"
+            );
+            assert_eq!(info.ulNumDecodeSurfaces, surfaces, "the surfaces, {what}");
+            let area = info.display_area;
+            let whole = (
+                0,
+                0,
+                i16::try_from(size.0).unwrap(),
+                i16::try_from(size.1).unwrap(),
+            );
+            assert_eq!(
+                (area.left, area.top, area.right, area.bottom),
+                whole,
+                "the display area, {what}"
+            );
+            let rect = info.target_rect;
+            assert_eq!(
+                (rect.left, rect.top, rect.right, rect.bottom),
+                (0, 0, 0, 0),
+                "no target rectangle, {what}"
+            );
+            assert!(
+                (info.reserved1.iter().chain(&info.reserved2)).all(|&word| word == 0),
+                "the reserved words, {what}"
+            );
+        }
+    }
+
     /// A 4K HEVC decoder's spec at `bit_depth` with `surfaces`.
     fn hevc_4k(bit_depth: u32, surfaces: u32) -> DecoderSpec {
         DecoderSpec {
