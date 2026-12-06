@@ -139,7 +139,7 @@ static void check_graphics(void) {
                                NULL,
                                NULL};
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, 0, NULL, 0, 0, 0, 0, 0, NULL};
+        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, 0, NULL, 0, 0, 0, 0, 0, NULL, 0};
     RvgGraphicsDevice *d = NULL;
     graphics_destroyed = 0;
     graphics_raised = 0;
@@ -256,9 +256,11 @@ static void check_graphics(void) {
 
 /* A graphics device of two displays with no windows: it offers MULTI_DISPLAY, FEATURES_HI's bit
  * 16; each display reads back, black with no scanout, at 1920 x 1080, and has its cursor at
- * (0, 0); a display past the count is refused with a size of 0 x 0; and the configs the library
- * refuses (more than RVG_GRAPHICS_DISPLAYS_MAX displays, display windows with no window), each
- * with its table's one destroy. */
+ * (0, 0); a display past the count is refused with a size of 0 x 0; it has no scanouts and no
+ * plug. The same device with a connected state offers DISPLAY_CONNECT, FEATURES_EXT's bit 4, has
+ * its scanouts open from the guest's take to a reset, and plugs display 1 in and out. And the
+ * configs the library refuses (more than RVG_GRAPHICS_DISPLAYS_MAX displays, display windows with
+ * no window), each with its table's one destroy. */
 static _Atomic int displays_destroyed;
 
 static void check_displays(void) {
@@ -268,7 +270,7 @@ static void check_displays(void) {
     cb.ctx = &displays_destroyed;
     cb.destroy = on_graphics_destroy;
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, 2, NULL, 0, 0, 0, 0, 0, NULL};
+        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, 2, NULL, 0, 0, 0, 0, 0, NULL, 0};
     RvgGraphicsDevice *d = NULL;
     displays_destroyed = 0;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
@@ -300,8 +302,39 @@ static void check_displays(void) {
     CHECK_STATUS(rvg_graphics_device_read_display_at(d, 2, pixel, sizeof pixel, &width, &height),
                  RVG_ERR_INVALID_ARGUMENT);
     CHECK(width == 0 && height == 0);
+    /* Without a connected state: no scanouts, never open, no plug. */
+    uint64_t scanouts_size = 7;
+    CHECK(rvg_graphics_device_scanouts(d, &scanouts_size) == NULL && scanouts_size == 0);
+    CHECK(rvg_graphics_device_scanouts_open(d) == 0);
+    CHECK(!((rvg_graphics_device_mmio_read(d, 0x058) >> 4) & 1)); /* FEATURES_EXT: no DISPLAY_CONNECT */
+    CHECK_STATUS(rvg_graphics_device_set_display_connected(d, 1, 1), RVG_ERR_INVALID_ARGUMENT);
     rvg_graphics_device_release(d);
     CHECK(wait_for(&displays_destroyed, 1));
+
+    /* With one, display 0 plugged in: DISPLAY_CONNECT offered, BAR 5's scanouts open from the
+     * guest's take, and displays 1 and up plugged in and out; display 0 never out. */
+    c.connected_displays = 1;
+    d = NULL;
+    CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
+    CHECK(d != NULL);
+    if (d) {
+        CHECK((rvg_graphics_device_mmio_read(d, 0x058) >> 4) & 1);
+        CHECK(rvg_graphics_device_scanouts(d, &scanouts_size) != NULL);
+        CHECK(scanouts_size == 256u << 20);
+        CHECK(rvg_graphics_device_scanouts_open(d) == 0);
+        rvg_graphics_device_mmio_write_taking(d, 0x05c, 1u << 4); /* DRIVER_FEATURES_EXT */
+        CHECK(rvg_graphics_device_scanouts_open(d) == 1);
+        CHECK_STATUS(rvg_graphics_device_set_display_connected(d, 1, 1), RVG_OK);
+        CHECK_STATUS(rvg_graphics_device_set_display_connected(d, 1, 0), RVG_OK);
+        CHECK_STATUS(rvg_graphics_device_set_display_connected(d, 0, 0), RVG_ERR_INVALID_ARGUMENT);
+        CHECK_STATUS(rvg_graphics_device_set_display_connected(d, 2, 1), RVG_ERR_INVALID_ARGUMENT);
+        CHECK_STATUS(rvg_graphics_device_set_display_connected(d, 1, 2), RVG_ERR_INVALID_ARGUMENT);
+        rvg_graphics_device_reset(d);
+        CHECK(rvg_graphics_device_scanouts_open(d) == 0);
+        rvg_graphics_device_release(d);
+        CHECK(wait_for(&displays_destroyed, 2));
+    }
+    c.connected_displays = 0;
 
     d = (RvgGraphicsDevice *)0x1;
     c.display_count = RVG_GRAPHICS_DISPLAYS_MAX + 1;
@@ -310,7 +343,7 @@ static void check_displays(void) {
     c.display_count = 2;
     c.display_windows = none;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
-    CHECK(displays_destroyed == 3);
+    CHECK(displays_destroyed == 4);
     CHECK(d == (RvgGraphicsDevice *)0x1);
 }
 
@@ -470,7 +503,7 @@ static void check_memory_files(void) {
     cb.ctx = &files_destroyed;
     cb.destroy = on_graphics_destroy;
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, &map, &file, RVG_GUEST_ARCH_X86_64, 0, 0, NULL, 0, 0, 0, 0, 0, NULL};
+        sizeof c, &cb, NULL, &map, &file, RVG_GUEST_ARCH_X86_64, 0, 0, NULL, 0, 0, 0, 0, 0, NULL, 0};
     files_destroyed = 0;
     RvgGraphicsDevice *d = NULL;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
