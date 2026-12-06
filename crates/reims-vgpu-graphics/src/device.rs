@@ -4075,7 +4075,8 @@ impl Shared {
         }
     }
 
-    /// The modes `display` offers its guest now ([`offered_modes`]): first its screen's
+    /// The modes `display` offers its guest now
+    /// ([`offered_modes`](crate::display::offered_modes)): first its screen's
     /// ([`Screen::mode`]), sized to its scanout room on a device of more than one display, then
     /// its smaller sizes, then, where the guest took `RGFX_FEATURE_EXT_DISPLAY_RATE`, each size
     /// again at the screen's other rates ([`Screen::rates`]), and last, where the guest took
