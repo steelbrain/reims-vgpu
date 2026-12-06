@@ -29,8 +29,10 @@
 set -euo pipefail
 
 ours=(reimsos reimsos-settings reims-vgpu)
-# Our directories, where a file no package owns shows in the manifest.
+# Our directories, where a file no package owns shows in the manifest, but the runner's record
+# and queue, which state.txt compares.
 dirs=(/usr/lib/reimsos /var/lib/reimsos /opt/reims-vgpu /usr/share/licenses/reims-vgpu)
+runner_files=(/var/lib/reimsos/migration /var/lib/reimsos/migrate-queued)
 
 die() {
     echo "check-pkgs: $*" >&2
@@ -51,13 +53,15 @@ use_repo() {
     sed -i '/^# check-pkgs: begin/,/^# check-pkgs: end/d' /etc/pacman.conf
     printf '%s\n' '# check-pkgs: begin' '[reimsos]' 'SigLevel = Never' "Server = file://$repo" \
         '# check-pkgs: end' >> /etc/pacman.conf
+    # Its database read again, whatever its time: a set built before the one in use is no
+    # older for it.
+    rm -f /var/lib/pacman/sync/reimsos.db
 }
 
+# The container's keyring, with the local key archlinux-keyring's update signs with.
 init_pacman() {
-    if [[ ! -f /etc/pacman.d/gnupg/trustdb.gpg ]]; then
-        pacman-key --init > /dev/null
-        pacman-key --populate archlinux > /dev/null
-    fi
+    pacman-key --init > /dev/null 2>&1
+    pacman-key --populate archlinux > /dev/null 2>&1
 }
 
 # The packages of ours the configured repository has, and the --assume-installed it needs.
@@ -107,6 +111,7 @@ manifest() {
             echo "missing - - - $path"
         fi
     done < "$owned"
+    printf '%s\n' "${runner_files[@]}" >> "$owned"
     find "${dirs[@]}" -xdev \( -type f -o -type l \) 2> /dev/null | sort | while read -r path; do
         grep -qxF "$path" "$owned" || echo "u $path"
     done
@@ -127,7 +132,9 @@ finish() {
         echo "pacman -Qkk:"
         local p
         for p in "${ours[@]}"; do
-            pacman -Qq "$p" > /dev/null 2>&1 && pacman -Qkk "$p" 2>&1
+            if pacman -Qq "$p" > /dev/null 2>&1; then
+                pacman -Qkk "$p" 2>&1 || true
+            fi
         done
     } > "$out/checks.txt"
     echo "check-pkgs: $(grep -c . "$out/manifest.txt") manifest lines, $(grep -c '^u ' "$out/manifest.txt" || true) unowned"
@@ -190,7 +197,8 @@ case $mode in
         (($# == 2)) || die "usage: os/check-pkgs.sh corrupt OUT REPO"
         out=$(new_out "$1")
         init_pacman
-        cp -a "$2/." "$out/repo/" 2> /dev/null || { mkdir -p "$out/repo" && cp -a "$2/." "$out/repo/"; }
+        mkdir -p "$out/repo" "$out/cache"
+        cp -a "$2/." "$out/repo/"
         pkg=$(ls "$out"/repo/reimsos-settings-*.pkg.tar.zst)
         size=$(stat -c %s "$pkg")
         # One byte in the middle, its length unchanged.
@@ -201,8 +209,12 @@ case $mode in
         rc=0
         pacman -S --noconfirm --cachedir "$out/cache" reimsos-settings > "$out/corrupt.log" 2>&1 || rc=$?
         cat "$out/corrupt.log"
-        if ((rc != 0)) && ! pacman -Qq reimsos-settings > /dev/null 2>&1; then
-            echo "check-pkgs: pacman refused the changed package (exit $rc)"
+        if ((rc != 0)) && grep -q 'invalid or corrupted package' "$out/corrupt.log" &&
+            ! pacman -Qq reimsos-settings > /dev/null 2>&1; then
+            echo "check-pkgs: pacman refused the changed package by its checksum (exit $rc)"
+        elif ((rc != 0)); then
+            echo "check-pkgs: pacman stopped for another reason (exit $rc): no answer"
+            exit 1
         else
             echo "check-pkgs: pacman INSTALLED the changed package (exit $rc)"
             exit 1
