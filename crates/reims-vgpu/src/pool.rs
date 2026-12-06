@@ -1205,7 +1205,17 @@ impl Pool {
             if !matches!(p.mapped, Mapped::Live | Mapped::Adding) {
                 continue;
             }
-            let cap = source.as_ref().and_then(|s| s.capture_block(p.block.id));
+            // The guest holds this piece's GPU addresses: a load that took another block for it
+            // would hand the guest different ones. Without the block's capture, which a load
+            // takes it again at its address by, the save is refused.
+            let Some(cap) = source.as_ref().and_then(|s| s.capture_block(p.block.id)) else {
+                log::error!(
+                    "pool: snapshot refused: the piece at {gpa:#x} has no capture of its block, \
+                     so no load could take it again at its GPU address {:#x}",
+                    p.block.gpu_address
+                );
+                return Err(Error::HostResources);
+            };
             let ptr = p.block.contents.ok_or(Error::HostResources)?;
             let bytes =
                 unsafe { std::slice::from_raw_parts(ptr.as_ptr(), p.block.len as usize).to_vec() };
@@ -1213,7 +1223,7 @@ impl Pool {
                 gpa,
                 len: p.block.len,
                 gpu_address: p.block.gpu_address,
-                capture: cap,
+                capture: Some(cap),
                 bytes,
             });
         }
@@ -1239,18 +1249,26 @@ impl Pool {
                 Err(Error::HostResources)
             };
         };
+        // A piece with no capture would come back in another block, at GPU addresses other than
+        // those the guest holds: refused before any block is taken.
+        if let Some(ps) = snap.pieces.iter().find(|ps| ps.capture.is_none()) {
+            log::error!(
+                "pool: snapshot load refused: the piece at {:#x} has no capture of its block, so \
+                 it cannot be taken again at its GPU address {:#x}",
+                ps.gpa,
+                ps.gpu_address
+            );
+            return Err(Error::InvalidArgument);
+        }
         // First release any pre-existing empty pieces if any (fresh device has none).
         let mut restored_pieces: Vec<(u64, BlockInfo)> = Vec::with_capacity(snap.pieces.len());
         for ps in &snap.pieces {
-            let blk = if let Some(cap) = ps.capture {
-                source
-                    .take_block_replayed(cap)
-                    .map_err(|_| Error::HostResources)?
-            } else {
-                source
-                    .take_block(MemoryClass::Shared, ps.len)
-                    .map_err(|_| Error::HostResources)?
+            let Some(cap) = ps.capture else {
+                return Err(Error::InvalidArgument);
             };
+            let blk = source
+                .take_block_replayed(cap)
+                .map_err(|_| Error::HostResources)?;
             let ptr = blk.contents.ok_or(Error::HostResources)?;
             if ps.bytes.len() as u64 != blk.len {
                 return Err(Error::InvalidArgument);

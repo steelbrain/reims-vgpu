@@ -1682,7 +1682,26 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// Serializes the full graphics device state (device rings/displays/queues, Shared Pool,
     /// Private Blocks + VRAM, live Metal/Vulkan objects, timeline events, and standalone GPU
     /// buffers/textures) into a portable byte blob for suspend-to-disk.
+    ///
+    /// Refused, with one error line naming the piece or block, where a live pool piece or a
+    /// Private block of the runtime's has no capture of its block: a load would take another
+    /// block for it, at GPU addresses other than those the guest holds. The device's quiesce is
+    /// left as the save found it, so a host that did not quiesce the device first finds it
+    /// running again whatever the answer, and one that did (QEMU's migration notifier) ends it
+    /// itself.
     pub fn snapshot_save(&self) -> Result<Vec<u8>, Error> {
+        entry::run(|_| {
+            let was_quiesced = self.device.is_quiesced();
+            let saved = self.snapshot_save_quiesced();
+            if !was_quiesced {
+                self.device.unquiesce();
+            }
+            saved
+        })
+    }
+
+    /// [`Self::snapshot_save`], which leaves the device quiesced.
+    fn snapshot_save_quiesced(&self) -> Result<Vec<u8>, Error> {
         entry::run(|_| {
             let control = self.ending.upgrade().ok_or(Error::HostResources)?;
             let started = control.pool.now();

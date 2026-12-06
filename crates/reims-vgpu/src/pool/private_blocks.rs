@@ -480,19 +480,39 @@ impl PrivateBlocks {
                 .collect()
         };
         let serial = self.inner.state.lock().serial;
-        let mut blocks = Vec::with_capacity(entries.len());
-        for (gpu_address, context, len, bserial, block_id) in entries {
-            let (capture, bytes) = match (&self.inner.source, block_id) {
+        // A source's block is device memory at its own GPU address, which the guest's objects in
+        // it hold: a load that took another block would hand them different addresses. Every
+        // block's capture is read first, and where one has none the save is refused before any
+        // block is read back. A block of a source with none is addresses alone, which a load
+        // keeps.
+        let mut captures = Vec::with_capacity(entries.len());
+        for &(gpu_address, _, _, _, block_id) in &entries {
+            captures.push(match (&self.inner.source, block_id) {
                 (Some(src), Some(bid)) => {
-                    let cap = src.capture_block(bid);
-                    let raw = src
-                        .read_private_block(bid)
-                        .map_err(|_| super::Error::HostResources)?
-                        .unwrap_or_default();
-                    (cap, raw)
+                    let Some(cap) = src.capture_block(bid) else {
+                        log::error!(
+                            "private blocks: snapshot refused: the block at GPU address \
+                             {gpu_address:#x} has no capture, so no load could take it again \
+                             at that address"
+                        );
+                        return Err(super::Error::HostResources);
+                    };
+                    Some(cap)
                 }
                 (Some(_), None) => return Err(super::Error::HostResources),
-                (None, _) => (None, Vec::new()),
+                (None, _) => None,
+            });
+        }
+        let mut blocks = Vec::with_capacity(entries.len());
+        for ((gpu_address, context, len, bserial, block_id), capture) in
+            entries.into_iter().zip(captures)
+        {
+            let bytes = match (&self.inner.source, block_id) {
+                (Some(src), Some(bid)) => src
+                    .read_private_block(bid)
+                    .map_err(|_| super::Error::HostResources)?
+                    .unwrap_or_default(),
+                _ => Vec::new(),
             };
             blocks.push(PrivateBlockSnapshot {
                 gpu_address,
@@ -508,16 +528,27 @@ impl PrivateBlocks {
 
     /// Restores Private blocks at their exact Vulkan BDAs and uploads saved VRAM contents.
     pub(crate) fn import_snapshot(&self, snap: &PrivateBlocksSnapshot) -> Result<(), super::Error> {
+        // On a source that gives blocks, a block with no capture would come back at another GPU
+        // address than the one the guest's objects hold: refused before any block is taken.
+        if self.inner.source.is_some()
+            && let Some(b) = snap.blocks.iter().find(|b| b.capture.is_none())
+        {
+            log::error!(
+                "private blocks: snapshot load refused: the block at GPU address {:#x} has no \
+                 capture, so it cannot be taken again at that address",
+                b.gpu_address
+            );
+            return Err(super::Error::InvalidArgument);
+        }
         let mut restored = Vec::with_capacity(snap.blocks.len());
         for b in &snap.blocks {
             let block_id = if let Some(src) = &self.inner.source {
-                let info = if let Some(cap) = b.capture {
-                    src.take_block_replayed(cap)
-                        .map_err(|_| super::Error::HostResources)?
-                } else {
-                    src.take_block(MemoryClass::Private, b.len)
-                        .map_err(|_| super::Error::HostResources)?
+                let Some(cap) = b.capture else {
+                    return Err(super::Error::InvalidArgument);
                 };
+                let info = src
+                    .take_block_replayed(cap)
+                    .map_err(|_| super::Error::HostResources)?;
                 Some(info.id)
             } else {
                 None
@@ -1013,6 +1044,45 @@ mod tests {
         (reims_vgpu_vulkan::answer::counted_kinds().into_iter())
             .find(|&(c, _)| c == code)
             .map_or(0, |(_, n)| n)
+    }
+
+    /// The test source's blocks have no capture, as the runtime's have none: a snapshot of the
+    /// ledger while one is held is refused, and one with none held is not.
+    #[test]
+    fn a_snapshot_of_a_source_block_with_no_capture_is_refused() {
+        let source = Arc::new(Source::default());
+        let blocks = ledger(Some(Arc::clone(&source)));
+        assert!(blocks.export_snapshot().unwrap().blocks.is_empty());
+        answered(&take(&blocks, 3, 0x1000)).unwrap();
+        assert_eq!(
+            blocks.export_snapshot().err(),
+            Some(super::super::Error::HostResources)
+        );
+    }
+
+    /// A load of a block with no capture is refused before any block is taken from the source;
+    /// with no source, a block is addresses alone, which the load keeps.
+    #[test]
+    fn a_snapshot_load_of_a_block_with_no_capture_is_refused_before_any_block_is_taken() {
+        let source = Arc::new(Source::default());
+        let blocks = ledger(Some(Arc::clone(&source)));
+        let snap = PrivateBlocksSnapshot {
+            serial: 1,
+            blocks: vec![PrivateBlockSnapshot {
+                gpu_address: 1 << 40,
+                context: 3,
+                len: 0x10_0000,
+                serial: 1,
+                capture: None,
+                bytes: Vec::new(),
+            }],
+        };
+        assert_eq!(
+            blocks.import_snapshot(&snap),
+            Err(super::super::Error::InvalidArgument)
+        );
+        assert!(source.out.lock().is_empty());
+        assert_eq!(ledger(None).import_snapshot(&snap), Ok(()));
     }
 
     /// With no source, a take is the host's pick in the Private range, its length rounded up to

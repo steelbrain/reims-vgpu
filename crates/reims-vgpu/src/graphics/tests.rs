@@ -16258,3 +16258,19 @@ fn failed_dynamic_libraries_and_refused_vt_messages_are_each_counted_and_logged_
     assert_eq!(said("a dynamic library create"), 2, "{lines:?}");
     assert_eq!(said("a VT_MESSAGE of"), 2, "{lines:?}");
 }
+
+/// A snapshot's save leaves the device's quiesce as it found it, whatever it answers: a host that
+/// did not quiesce the device finds it running again, and one that did (QEMU's migration notifier,
+/// which ends it at the migration's end) finds it still quiesced.
+#[test]
+fn a_snapshot_save_leaves_the_device_s_quiesce_as_it_found_it() {
+    let raised = Arc::new(AtomicU32::new(0));
+    let device = headless(&raised);
+    let _ = device.snapshot_save();
+    assert!(!device.device.is_quiesced());
+    device.quiesce().unwrap();
+    let _ = device.snapshot_save();
+    assert!(device.device.is_quiesced());
+    device.unquiesce();
+    assert!(!device.device.is_quiesced());
+}

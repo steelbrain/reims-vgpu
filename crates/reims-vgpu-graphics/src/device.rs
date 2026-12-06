@@ -2336,6 +2336,12 @@ impl Device {
         self.shared.unquiesce();
     }
 
+    /// Whether the device is quiesced: from [`Self::quiesce`] (or a snapshot's import) until
+    /// [`Self::unquiesce`].
+    pub fn is_quiesced(&self) -> bool {
+        self.shared.quiesced.load(Ordering::Acquire)
+    }
+
     /// Exports the quiescent device's BAR0/ring/display/queue/region state.
     pub fn export_snapshot(&self) -> crate::snapshot::DeviceSnapshot {
         self.shared.export_snapshot()
