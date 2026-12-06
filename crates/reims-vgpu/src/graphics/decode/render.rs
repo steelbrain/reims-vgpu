@@ -20,11 +20,12 @@
 //! the command-buffer walk ([`super::cmdbuf`]) sends when it drops the encoder.
 //!
 //! The array-tailed binds (`setVertexBuffers:`, `useResources:`, `setViewports:`, …)
-//! read a fixed head then the trailing element array ([`elems`]), resolve each
-//! element's reference, and pass the encode a local `Vec` of the decoder's handles,
-//! borrowed for the op.
+//! read a fixed head then the trailing element array ([`tail`]), resolve each
+//! element's reference, and pass the encode a local slice ([`Listed`]) of the decoder's
+//! handles, borrowed for the op.
 
 use std::cell::Cell;
+use std::marker::PhantomData;
 
 // The render-op tags and body structs (`Rgfx*`): the whole render group, so a glob.
 use reims_vgpu_graphics::ops::render::*;
@@ -36,7 +37,7 @@ use reims_vgpu_vulkan::core::platform::types::{
     VertexAmplificationViewMapping,
 };
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
-use zerocopy::FromBytes;
+use zerocopy::{FromBytes, Immutable};
 
 use super::refused::{self, Bound, Marks, Slot, Stage};
 use super::{GraphicsDecoder, op_fault};
@@ -58,30 +59,112 @@ fn short_body(tag: u16) -> Raise {
     op_fault(format_args!("render op {tag:#06x}: body too short"))
 }
 
-/// Reads `count` trailing elements of `T` from `payload`, the first at `head` (the
-/// head struct's `size_of`). An exec fault when the body is too short for them. The
-/// claimed `count` is checked against the body before any allocation.
-fn elems<T: FromBytes>(tag: u16, payload: &[u8], head: usize, count: usize) -> RaiseResult<Vec<T>> {
-    let stride = size_of::<T>();
-    let avail = payload.len().saturating_sub(head) / stride;
-    if count > avail {
-        return Err(op_fault(format_args!(
-            "render op {tag:#06x}: body too short for its {count}-element array"
-        )));
+/// The `count` trailing elements of `E` in `payload` starting at `head`, read in place without
+/// heap allocation, or an exec fault when the body is too short for them.
+#[inline]
+fn tail<E: FromBytes + Immutable>(
+    tag: u16,
+    payload: &[u8],
+    head: usize,
+    count: usize,
+) -> RaiseResult<Tail<'_, E>> {
+    let stride = size_of::<E>();
+    let Some(span) = count.checked_mul(stride) else {
+        return Err(short_array(tag, count));
+    };
+    let Some(end) = head.checked_add(span) else {
+        return Err(short_array(tag, count));
+    };
+    let Some(bytes) = payload.get(head..end) else {
+        return Err(short_array(tag, count));
+    };
+    Ok(Tail {
+        bytes,
+        count,
+        record: PhantomData,
+    })
+}
+
+/// The exec fault of render op `tag`, whose body is too short for its trailing array.
+#[cold]
+#[inline(never)]
+fn short_array(tag: u16, count: usize) -> Raise {
+    op_fault(format_args!(
+        "render op {tag:#06x}: body too short for its {count}-element array"
+    ))
+}
+
+/// Trailing array elements of `E` inside an op payload, iterated zero-copy.
+struct Tail<'p, E> {
+    bytes: &'p [u8],
+    count: usize,
+    record: PhantomData<E>,
+}
+
+impl<'p, E: FromBytes + Immutable> Tail<'p, E> {
+    /// How many elements it holds.
+    #[inline]
+    fn len(&self) -> usize {
+        self.count
     }
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let off = head + i * stride;
-        // The bound above guarantees the slice is one element wide; a defensive
-        // fault stands in for the unreachable short read.
-        let Ok(e) = T::read_from_bytes(&payload[off..off + stride]) else {
-            return Err(op_fault(format_args!(
-                "render op {tag:#06x}: malformed array element"
-            )));
-        };
-        out.push(e);
+
+    /// Each element, in order.
+    #[inline]
+    fn iter(&self) -> impl Iterator<Item = E> + 'p {
+        (self.bytes.chunks_exact(size_of::<E>())).filter_map(|r| E::read_from_bytes(r).ok())
     }
-    Ok(out)
+}
+
+/// Stack capacity for resolved render array bindings before spilling to the heap.
+const ON_STACK: usize = 16;
+
+/// Stack-backed slice buffer for array-tailed render ops so typical binds (<= 16 slots) avoid
+/// heap allocation entirely.
+enum Listed<T> {
+    Stack { items: [T; ON_STACK], len: usize },
+    Heap(Vec<T>),
+}
+
+impl<T: Copy + Default> Listed<T> {
+    /// An empty buffer sized for `count` entries.
+    #[inline]
+    fn new(count: usize) -> Listed<T> {
+        if count <= ON_STACK {
+            Listed::Stack {
+                items: [T::default(); ON_STACK],
+                len: 0,
+            }
+        } else {
+            Listed::Heap(Vec::with_capacity(count))
+        }
+    }
+
+    /// Appends `entry`.
+    #[inline]
+    fn push(&mut self, entry: T) {
+        match self {
+            Listed::Stack { items, len } if *len < ON_STACK => {
+                items[*len] = entry;
+                *len += 1;
+            }
+            Listed::Stack { items, len } => {
+                let mut all = Vec::with_capacity(*len + 1);
+                all.extend_from_slice(&items[..*len]);
+                all.push(entry);
+                *self = Listed::Heap(all);
+            }
+            Listed::Heap(all) => all.push(entry),
+        }
+    }
+
+    /// Its entries, in order.
+    #[inline]
+    fn as_slice(&self) -> &[T] {
+        match self {
+            Listed::Stack { items, len } => &items[..*len],
+            Listed::Heap(all) => all,
+        }
+    }
 }
 
 /// Resolves one resource-array element: `None` for 0, else the object its
@@ -120,12 +203,12 @@ fn resolve_resource<'a, P: Platform>(
 #[allow(clippy::type_complexity)] // the pair mirrors the `buffers`/`offsets` arguments
 fn resolve_buffers<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
-    es: &[RgfxBufferBinding],
+    es: &Tail<'_, RgfxBufferBinding>,
     (marks, stage, first): (&Marks, Stage, u64),
-) -> RaiseResult<(Vec<Option<&'a P::Buffer>>, Vec<u64>)> {
-    let mut named = Vec::with_capacity(es.len());
-    let mut offsets = Vec::with_capacity(es.len());
-    for (i, e) in (0u64..).zip(es) {
+) -> RaiseResult<(Listed<Option<&'a P::Buffer>>, Listed<u64>)> {
+    let mut named = Listed::new(es.len());
+    let mut offsets = Listed::new(es.len());
+    for (i, e) in (0u64..).zip(es.iter()) {
         named.push(refused::bind!(
             marks,
             Slot::new(stage, Bound::Buffer, first.wrapping_add(i)),
@@ -141,11 +224,11 @@ fn resolve_buffers<'a, P: Platform>(
 /// ([`GraphicsDecoder::slot_texture`]).
 fn resolve_textures<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
-    es: &[RgfxTextureBinding],
+    es: &Tail<'_, RgfxTextureBinding>,
     (marks, stage, first): (&Marks, Stage, u64),
-) -> RaiseResult<Vec<Option<&'a P::Texture>>> {
-    let mut named = Vec::with_capacity(es.len());
-    for (i, e) in (0u64..).zip(es) {
+) -> RaiseResult<Listed<Option<&'a P::Texture>>> {
+    let mut named = Listed::new(es.len());
+    for (i, e) in (0u64..).zip(es.iter()) {
         let index = first.wrapping_add(i);
         named.push(refused::bind!(
             marks,
@@ -160,11 +243,11 @@ fn resolve_textures<'a, P: Platform>(
 /// 0), in order, as [`resolve_buffers`] does.
 fn resolve_samplers<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
-    es: &[RgfxSamplerBinding],
+    es: &Tail<'_, RgfxSamplerBinding>,
     (marks, stage, first): (&Marks, Stage, u64),
-) -> RaiseResult<Vec<Option<&'a P::SamplerState>>> {
-    let mut named = Vec::with_capacity(es.len());
-    for (i, e) in (0u64..).zip(es) {
+) -> RaiseResult<Listed<Option<&'a P::SamplerState>>> {
+    let mut named = Listed::new(es.len());
+    for (i, e) in (0u64..).zip(es.iter()) {
         named.push(refused::bind!(
             marks,
             Slot::new(stage, Bound::Sampler, first.wrapping_add(i)),
@@ -179,13 +262,17 @@ fn resolve_samplers<'a, P: Platform>(
 #[allow(clippy::type_complexity)] // the triple mirrors the three array arguments
 fn resolve_samplers_lod<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
-    es: &[RgfxSamplerLodBinding],
+    es: &Tail<'_, RgfxSamplerLodBinding>,
     (marks, stage, first): (&Marks, Stage, u64),
-) -> RaiseResult<(Vec<Option<&'a P::SamplerState>>, Vec<f32>, Vec<f32>)> {
-    let mut named = Vec::with_capacity(es.len());
-    let mut mins = Vec::with_capacity(es.len());
-    let mut maxs = Vec::with_capacity(es.len());
-    for (i, e) in (0u64..).zip(es) {
+) -> RaiseResult<(
+    Listed<Option<&'a P::SamplerState>>,
+    Listed<f32>,
+    Listed<f32>,
+)> {
+    let mut named = Listed::new(es.len());
+    let mut mins = Listed::new(es.len());
+    let mut maxs = Listed::new(es.len());
+    for (i, e) in (0u64..).zip(es.iter()) {
         named.push(refused::bind!(
             marks,
             Slot::new(stage, Bound::Sampler, first.wrapping_add(i)),
@@ -201,11 +288,25 @@ fn resolve_samplers_lod<'a, P: Platform>(
 /// refused), in order.
 fn resolve_heaps<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
-    es: &[RgfxHeapBinding],
-) -> RaiseResult<Vec<Option<&'a P::Heap>>> {
-    es.iter()
-        .map(|e| refused::or_nil(objs.get_heap(e.heap_obj_id)))
-        .collect()
+    es: &Tail<'_, RgfxHeapBinding>,
+) -> RaiseResult<Listed<Option<&'a P::Heap>>> {
+    let mut named = Listed::new(es.len());
+    for e in es.iter() {
+        named.push(refused::or_nil(objs.get_heap(e.heap_obj_id))?);
+    }
+    Ok(named)
+}
+
+/// Resolves a resource array into the objects it names, in order.
+fn resolve_resources<'a, P: Platform>(
+    objs: &'a GraphicsDecoder<P>,
+    es: &Tail<'_, RgfxResourceBinding>,
+) -> RaiseResult<Listed<Option<ResourceRef<'a, P>>>> {
+    let mut resources = Listed::new(es.len());
+    for e in es.iter() {
+        resources.push(resolve_resource(objs, &e)?);
+    }
+    Ok(resources)
 }
 
 /// Whether render op `tag` draws (or dispatches its tiles, or executes an indirect command
@@ -250,7 +351,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
     fn head<T: FromBytes>(payload: &[u8]) -> Option<T> {
         T::read_from_prefix(payload).ok().map(|(t, _)| t)
     }
-    /// The `count` elements of `E` after head `H`, as [`elems`] reads them: `None` where the body
+    /// The `count` elements of `E` after head `H`, as [`tail`] reads them: `None` where the body
     /// is too short for them.
     fn run<H, E: FromBytes>(payload: &[u8], count: u64) -> Option<impl Iterator<Item = E>> {
         let count = usize::try_from(count).ok()?;
@@ -1522,20 +1623,19 @@ pub(crate) fn decode_op<P: Platform>(
         // ---- Array-tailed: buffers ----
         RGFX_OP_RENDER_SET_VERTEX_BUFFERS => {
             let m: RgfxOpSetVertexBuffers = body(tag, payload)?;
-            let es: Vec<RgfxBufferBinding> = elems(
+            let es: Tail<'_, RgfxBufferBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetVertexBuffers>(),
                 m.range_length as usize,
             )?;
-            let (named, offsets) =
+            let (buffers, offsets) =
                 resolve_buffers(objs, &es, (&pass.refused, Stage::Vertex, m.range_location))?;
-            let buffers: Vec<Option<&P::Buffer>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetVertexBuffers {
-                    buffers: &buffers,
-                    offsets: &offsets,
+                    buffers: buffers.as_slice(),
+                    offsets: offsets.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1546,23 +1646,22 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_FRAGMENT_BUFFERS => {
             let m: RgfxOpSetFragmentBuffers = body(tag, payload)?;
-            let es: Vec<RgfxBufferBinding> = elems(
+            let es: Tail<'_, RgfxBufferBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetFragmentBuffers>(),
                 m.range_length as usize,
             )?;
-            let (named, offsets) = resolve_buffers(
+            let (buffers, offsets) = resolve_buffers(
                 objs,
                 &es,
                 (&pass.refused, Stage::Fragment, m.range_location),
             )?;
-            let buffers: Vec<Option<&P::Buffer>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetFragmentBuffers {
-                    buffers: &buffers,
-                    offsets: &offsets,
+                    buffers: buffers.as_slice(),
+                    offsets: offsets.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1573,20 +1672,19 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_TILE_BUFFERS => {
             let m: RgfxOpSetTileBuffers = body(tag, payload)?;
-            let es: Vec<RgfxBufferBinding> = elems(
+            let es: Tail<'_, RgfxBufferBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetTileBuffers>(),
                 m.range_length as usize,
             )?;
-            let (named, offsets) =
+            let (buffers, offsets) =
                 resolve_buffers(objs, &es, (&pass.refused, Stage::Tile, m.range_location))?;
-            let buffers: Vec<Option<&P::Buffer>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetTileBuffers {
-                    buffers: &buffers,
-                    offsets: &offsets,
+                    buffers: buffers.as_slice(),
+                    offsets: offsets.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1597,17 +1695,17 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_VERTEX_BUFFERS_ATTRIBUTE_STRIDES => {
             let m: RgfxOpSetVertexBuffersAttributeStrides = body(tag, payload)?;
-            let es: Vec<RgfxBufferStrideBinding> = elems(
+            let es: Tail<'_, RgfxBufferStrideBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetVertexBuffersAttributeStrides>(),
                 m.range_length as usize,
             )?;
-            let mut named = Vec::with_capacity(es.len());
-            let mut offsets = Vec::with_capacity(es.len());
-            let mut strides = Vec::with_capacity(es.len());
-            for (i, e) in (0u64..).zip(&es) {
-                named.push(refused::bind!(
+            let mut buffers = Listed::new(es.len());
+            let mut offsets = Listed::new(es.len());
+            let mut strides = Listed::new(es.len());
+            for (i, e) in (0u64..).zip(es.iter()) {
+                buffers.push(refused::bind!(
                     pass.refused,
                     Slot::new(
                         Stage::Vertex,
@@ -1619,13 +1717,12 @@ pub(crate) fn decode_op<P: Platform>(
                 offsets.push(e.offset);
                 strides.push(e.stride);
             }
-            let buffers: Vec<Option<&P::Buffer>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetVertexBuffersAttributeStrides {
-                    buffers: &buffers,
-                    offsets: &offsets,
-                    strides: &strides,
+                    buffers: buffers.as_slice(),
+                    offsets: offsets.as_slice(),
+                    strides: strides.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1638,19 +1735,18 @@ pub(crate) fn decode_op<P: Platform>(
         // ---- Array-tailed: textures ----
         RGFX_OP_RENDER_SET_VERTEX_TEXTURES => {
             let m: RgfxOpSetVertexTextures = body(tag, payload)?;
-            let es: Vec<RgfxTextureBinding> = elems(
+            let es: Tail<'_, RgfxTextureBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetVertexTextures>(),
                 m.range_length as usize,
             )?;
-            let named =
+            let textures =
                 resolve_textures(objs, &es, (&pass.refused, Stage::Vertex, m.range_location))?;
-            let textures: Vec<Option<&P::Texture>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetVertexTextures {
-                    textures: &textures,
+                    textures: textures.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1661,22 +1757,21 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_FRAGMENT_TEXTURES => {
             let m: RgfxOpSetFragmentTextures = body(tag, payload)?;
-            let es: Vec<RgfxTextureBinding> = elems(
+            let es: Tail<'_, RgfxTextureBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetFragmentTextures>(),
                 m.range_length as usize,
             )?;
-            let named = resolve_textures(
+            let textures = resolve_textures(
                 objs,
                 &es,
                 (&pass.refused, Stage::Fragment, m.range_location),
             )?;
-            let textures: Vec<Option<&P::Texture>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetFragmentTextures {
-                    textures: &textures,
+                    textures: textures.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1687,19 +1782,18 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_TILE_TEXTURES => {
             let m: RgfxOpSetTileTextures = body(tag, payload)?;
-            let es: Vec<RgfxTextureBinding> = elems(
+            let es: Tail<'_, RgfxTextureBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetTileTextures>(),
                 m.range_length as usize,
             )?;
-            let named =
+            let textures =
                 resolve_textures(objs, &es, (&pass.refused, Stage::Tile, m.range_location))?;
-            let textures: Vec<Option<&P::Texture>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetTileTextures {
-                    textures: &textures,
+                    textures: textures.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1712,19 +1806,18 @@ pub(crate) fn decode_op<P: Platform>(
         // ---- Array-tailed: samplers ----
         RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES => {
             let m: RgfxOpSetVertexSamplerStates = body(tag, payload)?;
-            let es: Vec<RgfxSamplerBinding> = elems(
+            let es: Tail<'_, RgfxSamplerBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetVertexSamplerStates>(),
                 m.range_length as usize,
             )?;
-            let named =
+            let samplers =
                 resolve_samplers(objs, &es, (&pass.refused, Stage::Vertex, m.range_location))?;
-            let samplers: Vec<Option<&P::SamplerState>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetVertexSamplerStates {
-                    samplers: &samplers,
+                    samplers: samplers.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1735,22 +1828,21 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES => {
             let m: RgfxOpSetFragmentSamplerStates = body(tag, payload)?;
-            let es: Vec<RgfxSamplerBinding> = elems(
+            let es: Tail<'_, RgfxSamplerBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetFragmentSamplerStates>(),
                 m.range_length as usize,
             )?;
-            let named = resolve_samplers(
+            let samplers = resolve_samplers(
                 objs,
                 &es,
                 (&pass.refused, Stage::Fragment, m.range_location),
             )?;
-            let samplers: Vec<Option<&P::SamplerState>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetFragmentSamplerStates {
-                    samplers: &samplers,
+                    samplers: samplers.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1761,19 +1853,18 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES => {
             let m: RgfxOpSetTileSamplerStates = body(tag, payload)?;
-            let es: Vec<RgfxSamplerBinding> = elems(
+            let es: Tail<'_, RgfxSamplerBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetTileSamplerStates>(),
                 m.range_length as usize,
             )?;
-            let named =
+            let samplers =
                 resolve_samplers(objs, &es, (&pass.refused, Stage::Tile, m.range_location))?;
-            let samplers: Vec<Option<&P::SamplerState>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetTileSamplerStates {
-                    samplers: &samplers,
+                    samplers: samplers.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1784,21 +1875,20 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_VERTEX_SAMPLER_STATES_LOD_CLAMPS => {
             let m: RgfxOpSetVertexSamplerStatesLodClamps = body(tag, payload)?;
-            let es: Vec<RgfxSamplerLodBinding> = elems(
+            let es: Tail<'_, RgfxSamplerLodBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetVertexSamplerStatesLodClamps>(),
                 m.range_length as usize,
             )?;
-            let (named, mins, maxs) =
+            let (samplers, mins, maxs) =
                 resolve_samplers_lod(objs, &es, (&pass.refused, Stage::Vertex, m.range_location))?;
-            let samplers: Vec<Option<&P::SamplerState>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetVertexSamplerStatesLodClamps {
-                    samplers: &samplers,
-                    lod_min_clamps: &mins,
-                    lod_max_clamps: &maxs,
+                    samplers: samplers.as_slice(),
+                    lod_min_clamps: mins.as_slice(),
+                    lod_max_clamps: maxs.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1809,24 +1899,23 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_FRAGMENT_SAMPLER_STATES_LOD_CLAMPS => {
             let m: RgfxOpSetFragmentSamplerStatesLodClamps = body(tag, payload)?;
-            let es: Vec<RgfxSamplerLodBinding> = elems(
+            let es: Tail<'_, RgfxSamplerLodBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetFragmentSamplerStatesLodClamps>(),
                 m.range_length as usize,
             )?;
-            let (named, mins, maxs) = resolve_samplers_lod(
+            let (samplers, mins, maxs) = resolve_samplers_lod(
                 objs,
                 &es,
                 (&pass.refused, Stage::Fragment, m.range_location),
             )?;
-            let samplers: Vec<Option<&P::SamplerState>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetFragmentSamplerStatesLodClamps {
-                    samplers: &samplers,
-                    lod_min_clamps: &mins,
-                    lod_max_clamps: &maxs,
+                    samplers: samplers.as_slice(),
+                    lod_min_clamps: mins.as_slice(),
+                    lod_max_clamps: maxs.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1837,21 +1926,20 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_TILE_SAMPLER_STATES_LOD_CLAMPS => {
             let m: RgfxOpSetTileSamplerStatesLodClamps = body(tag, payload)?;
-            let es: Vec<RgfxSamplerLodBinding> = elems(
+            let es: Tail<'_, RgfxSamplerLodBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetTileSamplerStatesLodClamps>(),
                 m.range_length as usize,
             )?;
-            let (named, mins, maxs) =
+            let (samplers, mins, maxs) =
                 resolve_samplers_lod(objs, &es, (&pass.refused, Stage::Tile, m.range_location))?;
-            let samplers: Vec<Option<&P::SamplerState>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetTileSamplerStatesLodClamps {
-                    samplers: &samplers,
-                    lod_min_clamps: &mins,
-                    lod_max_clamps: &maxs,
+                    samplers: samplers.as_slice(),
+                    lod_min_clamps: mins.as_slice(),
+                    lod_max_clamps: maxs.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1882,20 +1970,19 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_OBJECT_BUFFERS => {
             let m: RgfxOpSetObjectBuffers = body(tag, payload)?;
-            let es: Vec<RgfxBufferBinding> = elems(
+            let es: Tail<'_, RgfxBufferBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetObjectBuffers>(),
                 m.range_length as usize,
             )?;
-            let (named, offsets) =
+            let (buffers, offsets) =
                 resolve_buffers(objs, &es, (&pass.refused, Stage::Object, m.range_location))?;
-            let buffers: Vec<Option<&P::Buffer>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetObjectBuffers {
-                    buffers: &buffers,
-                    offsets: &offsets,
+                    buffers: buffers.as_slice(),
+                    offsets: offsets.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1906,19 +1993,18 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_OBJECT_TEXTURES => {
             let m: RgfxOpSetObjectTextures = body(tag, payload)?;
-            let es: Vec<RgfxTextureBinding> = elems(
+            let es: Tail<'_, RgfxTextureBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetObjectTextures>(),
                 m.range_length as usize,
             )?;
-            let named =
+            let textures =
                 resolve_textures(objs, &es, (&pass.refused, Stage::Object, m.range_location))?;
-            let textures: Vec<Option<&P::Texture>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetObjectTextures {
-                    textures: &textures,
+                    textures: textures.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1929,19 +2015,18 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES => {
             let m: RgfxOpSetObjectSamplerStates = body(tag, payload)?;
-            let es: Vec<RgfxSamplerBinding> = elems(
+            let es: Tail<'_, RgfxSamplerBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetObjectSamplerStates>(),
                 m.range_length as usize,
             )?;
-            let named =
+            let samplers =
                 resolve_samplers(objs, &es, (&pass.refused, Stage::Object, m.range_location))?;
-            let samplers: Vec<Option<&P::SamplerState>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetObjectSamplerStates {
-                    samplers: &samplers,
+                    samplers: samplers.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1952,21 +2037,20 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_OBJECT_SAMPLER_STATES_LOD_CLAMPS => {
             let m: RgfxOpSetObjectSamplerStatesLodClamps = body(tag, payload)?;
-            let es: Vec<RgfxSamplerLodBinding> = elems(
+            let es: Tail<'_, RgfxSamplerLodBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetObjectSamplerStatesLodClamps>(),
                 m.range_length as usize,
             )?;
-            let (named, mins, maxs) =
+            let (samplers, mins, maxs) =
                 resolve_samplers_lod(objs, &es, (&pass.refused, Stage::Object, m.range_location))?;
-            let samplers: Vec<Option<&P::SamplerState>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetObjectSamplerStatesLodClamps {
-                    samplers: &samplers,
-                    lod_min_clamps: &mins,
-                    lod_max_clamps: &maxs,
+                    samplers: samplers.as_slice(),
+                    lod_min_clamps: mins.as_slice(),
+                    lod_max_clamps: maxs.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -1995,20 +2079,19 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_MESH_BUFFERS => {
             let m: RgfxOpSetMeshBuffers = body(tag, payload)?;
-            let es: Vec<RgfxBufferBinding> = elems(
+            let es: Tail<'_, RgfxBufferBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetMeshBuffers>(),
                 m.range_length as usize,
             )?;
-            let (named, offsets) =
+            let (buffers, offsets) =
                 resolve_buffers(objs, &es, (&pass.refused, Stage::Mesh, m.range_location))?;
-            let buffers: Vec<Option<&P::Buffer>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetMeshBuffers {
-                    buffers: &buffers,
-                    offsets: &offsets,
+                    buffers: buffers.as_slice(),
+                    offsets: offsets.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -2019,19 +2102,18 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_MESH_TEXTURES => {
             let m: RgfxOpSetMeshTextures = body(tag, payload)?;
-            let es: Vec<RgfxTextureBinding> = elems(
+            let es: Tail<'_, RgfxTextureBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetMeshTextures>(),
                 m.range_length as usize,
             )?;
-            let named =
+            let textures =
                 resolve_textures(objs, &es, (&pass.refused, Stage::Mesh, m.range_location))?;
-            let textures: Vec<Option<&P::Texture>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetMeshTextures {
-                    textures: &textures,
+                    textures: textures.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -2042,19 +2124,18 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES => {
             let m: RgfxOpSetMeshSamplerStates = body(tag, payload)?;
-            let es: Vec<RgfxSamplerBinding> = elems(
+            let es: Tail<'_, RgfxSamplerBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetMeshSamplerStates>(),
                 m.range_length as usize,
             )?;
-            let named =
+            let samplers =
                 resolve_samplers(objs, &es, (&pass.refused, Stage::Mesh, m.range_location))?;
-            let samplers: Vec<Option<&P::SamplerState>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetMeshSamplerStates {
-                    samplers: &samplers,
+                    samplers: samplers.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -2065,21 +2146,20 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_SET_MESH_SAMPLER_STATES_LOD_CLAMPS => {
             let m: RgfxOpSetMeshSamplerStatesLodClamps = body(tag, payload)?;
-            let es: Vec<RgfxSamplerLodBinding> = elems(
+            let es: Tail<'_, RgfxSamplerLodBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetMeshSamplerStatesLodClamps>(),
                 m.range_length as usize,
             )?;
-            let (named, mins, maxs) =
+            let (samplers, mins, maxs) =
                 resolve_samplers_lod(objs, &es, (&pass.refused, Stage::Mesh, m.range_location))?;
-            let samplers: Vec<Option<&P::SamplerState>> = named;
             enc.encode(
                 on,
                 RenderCmd::SetMeshSamplerStatesLodClamps {
-                    samplers: &samplers,
-                    lod_min_clamps: &mins,
-                    lod_max_clamps: &maxs,
+                    samplers: samplers.as_slice(),
+                    lod_min_clamps: mins.as_slice(),
+                    lod_max_clamps: maxs.as_slice(),
                     range: NsRange {
                         location: m.range_location,
                         length: m.range_length,
@@ -2142,75 +2222,75 @@ pub(crate) fn decode_op<P: Platform>(
         // ---- Array-tailed: viewports, scissor rects, amplification ----
         RGFX_OP_RENDER_SET_SCISSOR_RECTS => {
             let m: RgfxOpSetScissorRects = body(tag, payload)?;
-            let es: Vec<RgfxScissorRectElem> = elems(
+            let es: Tail<'_, RgfxScissorRectElem> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetScissorRects>(),
                 m.count as usize,
             )?;
-            let rects: Vec<MtlScissorRect> = es
-                .iter()
-                .map(|e| MtlScissorRect {
+            let mut rects = Listed::new(es.len());
+            for e in es.iter() {
+                rects.push(MtlScissorRect {
                     x: e.x,
                     y: e.y,
                     width: e.width,
                     height: e.height,
-                })
-                .collect();
+                });
+            }
             enc.encode(
                 on,
                 RenderCmd::SetScissorRects {
-                    scissor_rects: &rects,
+                    scissor_rects: rects.as_slice(),
                 },
             )?
             .go_on();
         }
         RGFX_OP_RENDER_SET_VIEWPORTS => {
             let m: RgfxOpSetViewports = body(tag, payload)?;
-            let es: Vec<RgfxViewportElem> = elems(
+            let es: Tail<'_, RgfxViewportElem> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetViewports>(),
                 m.count as usize,
             )?;
-            let viewports: Vec<MtlViewport> = es
-                .iter()
-                .map(|e| MtlViewport {
+            let mut viewports = Listed::new(es.len());
+            for e in es.iter() {
+                viewports.push(MtlViewport {
                     origin_x: f64::from_bits(e.origin_x_bits),
                     origin_y: f64::from_bits(e.origin_y_bits),
                     width: f64::from_bits(e.width_bits),
                     height: f64::from_bits(e.height_bits),
                     znear: f64::from_bits(e.znear_bits),
                     zfar: f64::from_bits(e.zfar_bits),
-                })
-                .collect();
+                });
+            }
             enc.encode(
                 on,
                 RenderCmd::SetViewports {
-                    viewports: &viewports,
+                    viewports: viewports.as_slice(),
                 },
             )?
             .go_on();
         }
         RGFX_OP_RENDER_SET_VERTEX_AMPLIFICATION_COUNT => {
             let m: RgfxOpSetVertexAmplificationCount = body(tag, payload)?;
-            let es: Vec<RgfxViewMapping> = elems(
+            let es: Tail<'_, RgfxViewMapping> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpSetVertexAmplificationCount>(),
                 m.count as usize,
             )?;
-            let view_mappings: Vec<VertexAmplificationViewMapping> = es
-                .iter()
-                .map(|e| VertexAmplificationViewMapping {
+            let mut view_mappings = Listed::new(es.len());
+            for e in es.iter() {
+                view_mappings.push(VertexAmplificationViewMapping {
                     viewport_array_index_offset: e.viewport_array_index_offset,
                     render_target_array_index_offset: e.render_target_array_index_offset,
-                })
-                .collect();
+                });
+            }
             enc.encode(
                 on,
                 RenderCmd::SetVertexAmplificationCount {
-                    view_mappings: &view_mappings,
+                    view_mappings: view_mappings.as_slice(),
                 },
             )?
             .go_on();
@@ -2219,27 +2299,30 @@ pub(crate) fn decode_op<P: Platform>(
         // ---- Array-tailed: heaps and resources ----
         RGFX_OP_RENDER_USE_HEAPS => {
             let m: RgfxOpUseHeaps = body(tag, payload)?;
-            let es: Vec<RgfxHeapBinding> =
-                elems(tag, payload, size_of::<RgfxOpUseHeaps>(), m.count as usize)?;
-            let named = resolve_heaps(objs, &es)?;
-            let heaps: Vec<Option<&P::Heap>> = named;
-            enc.encode(on, RenderCmd::UseHeaps { heaps: &heaps })?
-                .go_on();
+            let es: Tail<'_, RgfxHeapBinding> =
+                tail(tag, payload, size_of::<RgfxOpUseHeaps>(), m.count as usize)?;
+            let heaps = resolve_heaps(objs, &es)?;
+            enc.encode(
+                on,
+                RenderCmd::UseHeaps {
+                    heaps: heaps.as_slice(),
+                },
+            )?
+            .go_on();
         }
         RGFX_OP_RENDER_USE_HEAPS_STAGES => {
             let m: RgfxOpUseHeapsStages = body(tag, payload)?;
-            let es: Vec<RgfxHeapBinding> = elems(
+            let es: Tail<'_, RgfxHeapBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpUseHeapsStages>(),
                 m.count as usize,
             )?;
-            let named = resolve_heaps(objs, &es)?;
-            let heaps: Vec<Option<&P::Heap>> = named;
+            let heaps = resolve_heaps(objs, &es)?;
             enc.encode(
                 on,
                 RenderCmd::UseHeapsStages {
-                    heaps: &heaps,
+                    heaps: heaps.as_slice(),
                     stages: m.stages,
                 },
             )?
@@ -2247,20 +2330,17 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_USE_RESOURCES => {
             let m: RgfxOpUseResources = body(tag, payload)?;
-            let es: Vec<RgfxResourceBinding> = elems(
+            let es: Tail<'_, RgfxResourceBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpUseResources>(),
                 m.count as usize,
             )?;
-            let resources: Vec<Option<ResourceRef<'_, P>>> = es
-                .iter()
-                .map(|e| resolve_resource(objs, e))
-                .collect::<RaiseResult<_>>()?;
+            let resources = resolve_resources(objs, &es)?;
             enc.encode(
                 on,
                 RenderCmd::UseResources {
-                    resources: &resources,
+                    resources: resources.as_slice(),
                     usage: m.usage,
                 },
             )?
@@ -2268,20 +2348,17 @@ pub(crate) fn decode_op<P: Platform>(
         }
         RGFX_OP_RENDER_USE_RESOURCES_STAGES => {
             let m: RgfxOpUseResourcesStages = body(tag, payload)?;
-            let es: Vec<RgfxResourceBinding> = elems(
+            let es: Tail<'_, RgfxResourceBinding> = tail(
                 tag,
                 payload,
                 size_of::<RgfxOpUseResourcesStages>(),
                 m.count as usize,
             )?;
-            let resources: Vec<Option<ResourceRef<'_, P>>> = es
-                .iter()
-                .map(|e| resolve_resource(objs, e))
-                .collect::<RaiseResult<_>>()?;
+            let resources = resolve_resources(objs, &es)?;
             enc.encode(
                 on,
                 RenderCmd::UseResourcesStages {
-                    resources: &resources,
+                    resources: resources.as_slice(),
                     usage: m.usage,
                     stages: m.stages,
                 },

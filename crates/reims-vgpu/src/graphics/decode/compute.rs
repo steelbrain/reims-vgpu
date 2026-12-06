@@ -156,7 +156,7 @@ impl<T: Copy + Default> Listed<T> {
                 len: 0,
             }
         } else {
-            Listed::Heap(Vec::new())
+            Listed::Heap(Vec::with_capacity(count))
         }
     }
 
@@ -224,8 +224,12 @@ fn resolve_resource<'a, P: Platform>(
 fn resolve_resources<'a, P: Platform>(
     objs: &'a GraphicsDecoder<P>,
     recs: &Tail<'_, RgfxComputeResourceRef>,
-) -> RaiseResult<Vec<Option<ResourceRef<'a, P>>>> {
-    recs.iter().map(|r| resolve_resource(objs, &r)).collect()
+) -> RaiseResult<Listed<Option<ResourceRef<'a, P>>>> {
+    let mut out = Listed::new(recs.len());
+    for r in recs.iter() {
+        out.push(resolve_resource(objs, &r)?);
+    }
+    Ok(out)
 }
 
 /// Whether compute op `tag` dispatches (or executes an indirect command buffer): one dropped
@@ -799,7 +803,7 @@ pub(crate) fn decode_op<P: Platform>(
             enc.encode(
                 on,
                 ComputeCmd::UseResources {
-                    resources: &resources,
+                    resources: resources.as_slice(),
                     usage: m.usage,
                 },
             )?
@@ -813,12 +817,17 @@ pub(crate) fn decode_op<P: Platform>(
                 size_of::<RgfxComputeOpUseHeaps>(),
                 m.count as usize,
             )?;
-            let heaps: Vec<Option<&P::Heap>> = recs
-                .iter()
-                .map(|r| refused::or_nil(objs.get_heap(r.heap_obj_id)))
-                .collect::<RaiseResult<_>>()?;
-            enc.encode(on, ComputeCmd::UseHeaps { heaps: &heaps })?
-                .go_on();
+            let mut heaps = Listed::new(recs.len());
+            for r in recs.iter() {
+                heaps.push(refused::or_nil(objs.get_heap(r.heap_obj_id))?);
+            }
+            enc.encode(
+                on,
+                ComputeCmd::UseHeaps {
+                    heaps: heaps.as_slice(),
+                },
+            )?
+            .go_on();
         }
         RGFX_OP_COMPUTE_MEMORY_BARRIER_RESOURCES => {
             let m: RgfxComputeOpMemoryBarrierResources = body(tag, payload)?;
@@ -832,7 +841,7 @@ pub(crate) fn decode_op<P: Platform>(
             enc.encode(
                 on,
                 ComputeCmd::MemoryBarrierWithResources {
-                    resources: &resources,
+                    resources: resources.as_slice(),
                 },
             )?
             .go_on();
