@@ -260,6 +260,7 @@ use lane::{Lane, Turn};
 #[cfg(test)]
 pub(crate) use library::KEY_BESIDE_MIN as TEST_KEY_BESIDE_MIN;
 pub(crate) use library::LibraryKey;
+pub(crate) use library::whole_key as whole_library_key;
 #[cfg(test)]
 pub(crate) use library::tests::{metallib as test_metallib, sha as test_sha};
 #[cfg(test)]
@@ -4044,6 +4045,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         &self,
         device: &P::Device,
         known_ranges: &[(u64, u64)],
+        standalone_tex_ids: &std::collections::HashSet<u64>,
     ) -> Result<LiveValues, &'static str> {
         let mut values = LiveValues::default();
         let mut first_err: Option<&'static str> = None;
@@ -4100,7 +4102,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                             && entry
                                 .span
                                 .is_some_and(|(at, _)| self.surface_caches.lock().has(at));
-                        if is_deferred_cache {
+                        let is_standalone = standalone_tex_ids.contains(&id)
+                            && !entry.over_cache
+                            && !entry.over_view;
+                        if is_standalone || is_deferred_cache {
                             match device.read_standalone_texture(tex) {
                                 Ok(Some(bytes)) => values.textures.push((id, bytes)),
                                 Ok(None) => {}
