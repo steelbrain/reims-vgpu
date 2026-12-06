@@ -1619,7 +1619,7 @@ fn unit_active(unit: &str) -> bool {
 
 /// How long a start waits for a VM's systemd scope to end where its pid file names no running
 /// QEMU ([`scope_ended`]): as long as a stop waits for QEMU to end after QMP's `quit`
-/// ([`crate::os::QUIT_WAIT`], 10 s on Linux, the one OS a start takes a scope on). QEMU removes
+/// ([`crate::os::QUIT_WAIT`], 19 s on Linux, the one OS a start takes a scope on). QEMU removes
 /// its pid file as it begins to exit, and the scope ends only once QEMU's last process has ended
 /// and the user's manager has seen the scope empty: a start 0 s after a guest shut down found the
 /// scope still active, and refused.
@@ -2140,21 +2140,34 @@ pub const UNASKED: &str = "neither the keys nor the power button reached the gue
      asked it to shut down: powering off";
 
 /// Powers the VM off: QMP's `quit`, then, where QEMU has not ended [`crate::os::QUIT_WAIT`] on,
-/// each of [`crate::os::ENDS`] in turn, 5 s apart.
+/// each of [`crate::os::ENDS`] in turn, each followed by its wait ([`end_wait`]).
 fn power_off(vm: &Vm, p: i32, progress: &mut impl FnMut(&str)) -> Result<()> {
-    let _ = qmp::run(&vm.qmp_socket(), "quit", None);
+    let quit = qmp::run(&vm.qmp_socket(), "quit", None).is_ok();
     if wait_gone(p, crate::os::QUIT_WAIT) {
         progress("powered off");
         return Ok(());
     }
-    for (end, ended) in crate::os::ENDS {
-        end(p);
-        if wait_gone(p, Duration::from_secs(5)) {
-            progress(ended);
+    for end in crate::os::ENDS {
+        (end.send)(p);
+        if wait_gone(p, end_wait(end, quit)) {
+            progress(end.said);
             return Ok(());
         }
     }
     bail!("QEMU (pid {p}) did not exit")
+}
+
+/// How long a stop waits for QEMU to end after `end`, one of [`crate::os::ENDS`], `quit` whether
+/// QEMU answered QMP's `quit` before it: [`crate::os::QUIT_WAIT`] after an end QEMU takes as a
+/// `quit` (SIGTERM) where QEMU answered none, as while another program's client holds the QMP
+/// socket (qmp.rs), since that end begins QEMU's exit; 5 s otherwise, for the OS to end the
+/// process.
+fn end_wait(end: &crate::os::End, quit: bool) -> Duration {
+    if end.quits && !quit {
+        crate::os::QUIT_WAIT
+    } else {
+        Duration::from_secs(5)
+    }
 }
 
 fn wait_gone(p: i32, t: Duration) -> bool {
@@ -3053,23 +3066,56 @@ mod tests {
         );
     }
 
-    /// A stop waits for QEMU to end after `quit` about twice the longest it was measured to take
-    /// on the host's OS, and 10 s at least, before it ends QEMU: 15 s on Windows, where QEMU took
-    /// 28.1 s, fails the rule, and 60 s follows it.
+    /// A stop waits for QEMU to end after `quit` for as long as QEMU's own exit may take before
+    /// it ends QEMU: 5 s for the reads of the displays and 5 s for the library's release as the
+    /// reims-graphics device is torn down, 3.51 s for the flush of the guest's disk, 5 s for the
+    /// library's quiesce, and the longest whole exit measured on the OS, 0.44 s on Linux and
+    /// 28.1 s on Windows. So 19 s on Linux and macOS, and on Windows 60 s, past its 46.61 s. The
+    /// 10 s it waited before falls short of the first four alone.
     #[test]
-    fn the_wait_after_quit_follows_the_measured_exit_with_a_10_s_floor() {
-        use crate::os::{QEMU_EXIT_MEASURED, QUIT_WAIT, follows_the_measured_exit};
-        assert!(follows_the_measured_exit(QUIT_WAIT, QEMU_EXIT_MEASURED));
-        let windows = Duration::from_millis(28_100);
-        assert!(!follows_the_measured_exit(Duration::from_secs(15), windows));
-        assert!(follows_the_measured_exit(Duration::from_secs(60), windows));
-        assert!(!follows_the_measured_exit(
-            Duration::from_secs(120),
-            windows
-        ));
+    fn the_wait_after_quit_covers_qemu_s_bounded_exit() {
+        use crate::os::{QEMU_EXIT_MEASURED, QUIT_WAIT, covers_qemu_exit, qemu_exit_bound};
+        assert!(covers_qemu_exit(QUIT_WAIT, QEMU_EXIT_MEASURED));
         let linux = Duration::from_millis(440);
-        assert!(follows_the_measured_exit(Duration::from_secs(10), linux));
-        assert!(!follows_the_measured_exit(Duration::from_secs(5), linux));
+        let windows = Duration::from_millis(28_100);
+        assert_eq!(qemu_exit_bound(linux), Duration::from_millis(18_950));
+        assert_eq!(qemu_exit_bound(windows), Duration::from_millis(46_610));
+        #[cfg(unix)]
+        assert_eq!(
+            (QUIT_WAIT, QEMU_EXIT_MEASURED),
+            (Duration::from_secs(19), linux)
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            (QUIT_WAIT, QEMU_EXIT_MEASURED),
+            (Duration::from_secs(60), windows)
+        );
+        assert!(!covers_qemu_exit(Duration::from_secs(10), linux));
+        assert!(!covers_qemu_exit(Duration::from_millis(18_949), linux));
+        assert!(covers_qemu_exit(Duration::from_millis(18_950), linux));
+        assert!(!covers_qemu_exit(Duration::from_secs(46), windows));
+    }
+
+    /// After a SIGTERM where QMP's `quit` had no answer from QEMU, a stop waits for QEMU's whole
+    /// exit before it sends SIGKILL, since QEMU takes SIGTERM as a `quit` and begins that exit
+    /// then; after a `quit` that QEMU answered, SIGTERM asks nothing more, and the stop waits 5 s,
+    /// as after SIGKILL or TerminateProcess, for the OS to end the process.
+    #[test]
+    fn a_sigterm_that_begins_qemu_s_exit_waits_for_the_whole_exit() {
+        let five = Duration::from_secs(5);
+        let waits: Vec<_> = (crate::os::ENDS.iter())
+            .map(|end| (end.said, end_wait(end, false), end_wait(end, true)))
+            .collect();
+        #[cfg(unix)]
+        assert_eq!(
+            waits,
+            [
+                ("powered off (SIGTERM)", crate::os::QUIT_WAIT, five),
+                ("killed (SIGKILL)", five, five),
+            ]
+        );
+        #[cfg(windows)]
+        assert_eq!(waits, [("killed (TerminateProcess)", five, five)]);
     }
 
     /// The limit at which an NVIDIA GPU takes a guest uncopied is a mapping per 4 KiB page of it
@@ -3393,11 +3439,8 @@ mod tests {
     /// then, or where a QEMU of the VM runs again meanwhile.
     #[test]
     fn a_start_waits_for_the_scope_of_a_qemu_that_just_ended() {
-        use crate::os::{QEMU_EXIT_MEASURED, follows_the_measured_exit};
-        assert!(follows_the_measured_exit(
-            SCOPE_END_WAIT,
-            QEMU_EXIT_MEASURED
-        ));
+        use crate::os::{QEMU_EXIT_MEASURED, covers_qemu_exit};
+        assert!(covers_qemu_exit(SCOPE_END_WAIT, QEMU_EXIT_MEASURED));
         let unit = scope_unit("kv-26");
         // A scope active for its first `n` looks.
         let looks = &std::cell::Cell::new(0);

@@ -20,19 +20,62 @@ pub struct SoundDevices {
     pub input: bool,
 }
 
-/// A way to end a process, by its pid, with what a stop says once it has ended (`ENDS`).
-pub type End = (fn(i32), &'static str);
+/// A way to end a process, by its pid (`ENDS`).
+pub struct End {
+    /// Sends it to the process.
+    pub send: fn(i32),
+    /// What a stop says once the process has ended.
+    pub said: &'static str,
+    /// Whether QEMU takes it as QMP's `quit`, and so ends as after one, in up to `QUIT_WAIT`:
+    /// SIGTERM, whose handler sets the request `quit` sets (`qemu_system_killed` in QEMU's
+    /// system/runstate.c, `qmp_quit` in its monitor/qmp-cmds.c), and which after a `quit` asks
+    /// nothing more. **Read** from QEMU's code.
+    pub quits: bool,
+}
+
+/// How long QEMU's teardown of the reims-graphics device at its quit waits for the reads of the
+/// device's displays under way: 5 s, `REIMS_GRAPHICS_PCI_READ_END_MS`
+/// (vendor/qemu/hw/display/reims-graphics-pci.c, `reims_graphics_pci_read_ended`). **Read** from
+/// QEMU's code, which waits so on every host.
+pub const DISPLAY_READS_END: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long the library's release of its last graphics device, which that teardown runs after
+/// the reads, waits for the device's threads, objects and GPU work: 5 s (reims_vgpu.h,
+/// `rvg_graphics_device_release`; the library's `LET_GO_BOUND`). **Read** from the library's
+/// code, which waits so on every host.
+pub const DEVICE_RELEASE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The longest flush of the guest's disk measured, which QEMU runs once the device's teardown has
+/// returned (`vm_shutdown` flushes after the VM's state change handlers): a flush writing back
+/// about 1 GB the guest had just written took 1.01 s, and a guest flush waits behind btrfs's
+/// transaction commit, which took up to 2.5 s, so 3.51 s. **Measured** on Linux 7.3.3 hosts with
+/// `/home` on btrfs, 2026-11-11 and 12 (docs/qemu.md, "Linux hosts: the guest's disk"). Not
+/// measured on macOS or Windows hosts, whose waits take Linux's figure.
+pub const DISK_FLUSH_MEASURED: std::time::Duration = std::time::Duration::from_millis(3_510);
+
+/// How long the library's quiesce at the end of QEMU's cleanup may take: 5 s,
+/// `REIMS_GRAPHICS_PCI_QUIESCE_MS` (vendor/qemu/hw/display/reims-graphics-pci.c,
+/// `reims_graphics_pci_quiesce`, which calls reims_vgpu.h's `rvg_quiesce_for_exit`). **Read**
+/// from QEMU's code, which waits so on every host.
+pub const LIBRARY_QUIESCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The longest QEMU's exit after QMP's `quit` may take, `rest` the longest whole exit measured on
+/// the host's OS (`QEMU_EXIT_MEASURED`). Its waits, in order: the reims-graphics device's
+/// teardown as the VM stops ([`DISPLAY_READS_END`], then [`DEVICE_RELEASE`]), the flush of the
+/// guest's disk ([`DISK_FLUSH_MEASURED`]), the library's quiesce at the end of QEMU's cleanup
+/// ([`LIBRARY_QUIESCE`]), and the rest of the exit.
+pub const fn qemu_exit_bound(rest: std::time::Duration) -> std::time::Duration {
+    DISPLAY_READS_END
+        .saturating_add(DEVICE_RELEASE)
+        .saturating_add(DISK_FLUSH_MEASURED)
+        .saturating_add(LIBRARY_QUIESCE)
+        .saturating_add(rest)
+}
 
 /// Whether `wait`, how long a stop waits for QEMU to end after QMP's `quit` before it ends it
-/// (`QUIT_WAIT`, then `ENDS`), follows `measured`, the longest QEMU was measured to take to end
-/// on the OS (`QEMU_EXIT_MEASURED`): about twice it, and 10 s at least.
-pub const fn follows_the_measured_exit(
-    wait: std::time::Duration,
-    measured: std::time::Duration,
-) -> bool {
-    let twice = 2 * measured.as_millis();
-    let want = if twice > 10_000 { twice } else { 10_000 };
-    wait.as_millis() >= want && wait.as_millis() <= want + 5_000
+/// (`QUIT_WAIT`, then `ENDS`), covers QEMU's exit ([`qemu_exit_bound`]) with `rest`.
+pub const fn covers_qemu_exit(wait: std::time::Duration, rest: std::time::Duration) -> bool {
+    wait.as_nanos() >= qemu_exit_bound(rest).as_nanos()
 }
 
 /// A local date and time, by the host's clock and time zone.

@@ -302,25 +302,43 @@ pub fn spawn_detached(mut cmd: Command, log: std::fs::File) -> io::Result<()> {
     Ok(())
 }
 
-/// How long a stop waits for QEMU to end after QMP's `quit` before it ends it (`ENDS`): the 10 s
-/// floor, which covers twice [`QEMU_EXIT_MEASURED`] ([`super::follows_the_measured_exit`]).
-pub const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a stop waits for QEMU to end after QMP's `quit` before it ends it (`ENDS`): QEMU's
+/// bounded exit ([`super::qemu_exit_bound`]) with [`QEMU_EXIT_MEASURED`], 18.95 s, rounded up to
+/// the second: 19 s. The same on macOS, whose QEMU waits as Linux's at its exit, and where
+/// neither the flush nor the exit is measured.
+pub const QUIT_WAIT: std::time::Duration =
+    whole_seconds_up(super::qemu_exit_bound(QEMU_EXIT_MEASURED));
 
-/// The longest QEMU took to end on Linux, from the guest's shutdown to the process's end.
-/// **Measured** on a Radeon 780M, 2026-11-20: 0.44 s, a macOS 26.7.2 guest stopped after Safari
-/// ran a WebGL page. Not measured on macOS hosts.
+/// `d` rounded up to the whole second.
+const fn whole_seconds_up(d: std::time::Duration) -> std::time::Duration {
+    if d.subsec_nanos() == 0 {
+        d
+    } else {
+        std::time::Duration::from_secs(d.as_secs().saturating_add(1))
+    }
+}
+
+/// The longest QEMU took to end on Linux, from the guest's shutdown to the process's end: the
+/// rest of QEMU's exit past its bounded waits ([`super::qemu_exit_bound`]). **Measured** on a
+/// Radeon 780M, 2026-11-20: 0.44 s, a macOS 26.7.2 guest stopped after Safari ran a WebGL page.
+/// Not measured on macOS hosts.
 pub const QEMU_EXIT_MEASURED: std::time::Duration = std::time::Duration::from_millis(440);
 
-const _: () = assert!(super::follows_the_measured_exit(
-    QUIT_WAIT,
-    QEMU_EXIT_MEASURED
-));
+const _: () = assert!(super::covers_qemu_exit(QUIT_WAIT, QEMU_EXIT_MEASURED));
 
-/// The ways a stop ends a QEMU that QMP's `quit` did not, in order, each with what the stop says
-/// once QEMU is gone: SIGTERM, then SIGKILL.
+/// The ways a stop ends a QEMU that QMP's `quit` did not, in order: SIGTERM, which QEMU takes as a
+/// `quit`, then SIGKILL.
 pub const ENDS: &[super::End] = &[
-    (sigterm, "powered off (SIGTERM)"),
-    (sigkill, "killed (SIGKILL)"),
+    super::End {
+        send: sigterm,
+        said: "powered off (SIGTERM)",
+        quits: true,
+    },
+    super::End {
+        send: sigkill,
+        said: "killed (SIGKILL)",
+        quits: false,
+    },
 ];
 
 fn sigterm(pid: i32) {
