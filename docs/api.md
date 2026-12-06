@@ -416,7 +416,10 @@ display. A guest whose driver takes the wire's `DISPLAY_CONNECT` sees every disp
 start, each connected or not, and is told each change; one that does not sees display 0 alone
 (docs/graphics-kext/design.md, "Multiple displays"). A plug while the guest has not taken the
 bit, before its driver starts or with a driver that does not take display changes, is refused
-and opens no window.
+and opens no window; QEMU's read-only `display-changes` property answers whether the guest has
+taken it, and `reims-ctl displays` reads it before a plug. Display 0's window opens at the
+device's creation, and those of the other displays plugged in at the guest's take of the bit,
+inside the write that takes it, so a guest that never takes it shows display 0's window alone.
 
 Displays 1 and up scan out in BAR 5 (`RVG_GRAPHICS_PCI_BAR_SCANOUTS`), 256 MiB of memory right
 past the region's (`rvg_graphics_device_scanouts`), which the host gives the device at its

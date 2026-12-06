@@ -4365,8 +4365,17 @@ plugged in.
   3090). The host maps the BAR's memory only from the guest's take of the bit
   to its write without it or a reset, so a guest that never takes the bit
   never has memory there; the x86-64 kext takes the bit only where BAR 5 maps
-  the whole span, and touches the BAR only after the take. The memory is
-  committed at the first take and stays the device's to its end.
+  the whole span, and touches the BAR only after the take. The memory stays
+  the device's from the first take to its end: on Windows it is committed at
+  the take, and on Linux each page is backed as the guest first writes it.
+  The kext writes a display's room only once the display was plugged in (its
+  zeros for a new WindowServer included, `RgfxRoomWrites`), so a display
+  never plugged in costs no host memory, and one that was plugged in keeps
+  about 85 MiB of host memory until the VM stops. Measured on macOS 26.7.2 on
+  a Linux host with an RTX 3090: none of the 256 MiB backed with one display
+  plugged in, across a logout too; one room, 85.3 MiB, after a logout with
+  display 1 plugged in, and no more after it was unplugged and another
+  logout.
 - **The controllers.** IOGraphics makes one controller of the framebuffers that
   publish one `IOFBDependentID`. Without the bit, every display's framebuffer is
   the device's controller's, at its display's index. A kext that took the bit
@@ -4384,9 +4393,17 @@ plugged in.
   waiting 1 s after the connection change, then reconfiguring its displays,
   and display 0's frames come again as the reconfiguration ends. Each frame the
   device was sent around the pause was shown within a few milliseconds.
-- **The windows.** A window opens only for a display plugged in; a plug opens
-  the display's window as the VM's start would, and an unplug closes it
-  without asking anything (`crates/reims-vgpu-window/features.md`).
+- **The windows.** A window opens only for a display plugged in: display 0's
+  at the VM's start, and each other's at the guest's take of the bit, not at
+  the start, so a guest whose kext never takes it (one built before it) shows
+  display 0's window alone. A plug opens the display's window as the take
+  would. A plug while the guest has not taken the bit, before its kext starts
+  or with a kext from before it, is refused and opens no window, as the guest
+  would not see the display: QEMU's `connected` set fails, its read-only
+  `display-changes` property answers whether the guest has taken the bit, and
+  `reims-ctl displays` reads it first and says why in one line. An unplug
+  closes the window without asking anything, and the windows stay open across
+  a restart of the guest (`crates/reims-vgpu-window/features.md`).
 - **A known cosmetic difference.** macOS takes every display of the device for
   a built-in one: System Settings' Displays names each "Built-in Display", and
   System Information lists each with Connection Type Internal (seen on macOS
@@ -5633,7 +5650,9 @@ when a new WindowServer process opens the server connection: never at boot,
 and never when the same WindowServer opens it again. The new owner maps the
 whole room through the VRAM range, so the pass zeroes the display's whole share
 of the region (128 MiB in the boots measured here), and the host then backs all
-of it: up to 128 MiB of the host's RAM committed per VM from its first
+of it (on a device whose displays are plugged in and out, a room past display
+0's is zeroed only where its display was plugged in since its last zeros, as
+"The scanouts' BAR" says): up to 128 MiB of the host's RAM committed per VM from its first
 WindowServer replacement on, where the last owner's frames had touched only a
 frame or two of it. The stores took 103 ms on a Linux host under KVM (Radeon
 780M, job m3-max-49882) and 802 ms on a Windows host under WHP (UHD 630, job
