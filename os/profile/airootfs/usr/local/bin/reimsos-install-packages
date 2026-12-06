@@ -1,0 +1,46 @@
+#!/bin/bash
+# Installs Reims OS's own packages into the system the installer installs: reimsos, which brings
+# reimsos-settings and reims-vgpu (reims-ctl), from the repository inside this image,
+# /usr/share/reimsos/repo (os/build-iso.sh --repo), and their dependencies from the repositories
+# of the installed system's pacman.conf, as the installer's pacstrap installed it.
+#
+# The installer runs it right after its pacstrap (shellprocess@reimsos-packages,
+# /etc/calamares/settings.conf), outside the installed system, with that system's root; so
+# reimsos-settings' pacman hook makes os-release Reims OS's before the kernel's boot entries are
+# written, which take their name from it. pacman runs in that root (--sysroot), on its database,
+# keyring and hooks, with a copy of its pacman.conf that adds the repository, both under the
+# root's /run, the tmpfs the installer mounts for the install: the installed pacman.conf names
+# no repository of this image, and the repository's database is removed after the install.
+#
+#   reimsos-install-packages ROOT
+set -euo pipefail
+root=${1:?usage: reimsos-install-packages ROOT}
+repo=/usr/share/reimsos/repo
+work=/run/reimsos-install
+
+[[ -f $repo/reimsos.db ]] || {
+    echo "reimsos-install-packages: this image has no repository of Reims OS's packages ($repo)" >&2
+    exit 1
+}
+[[ -f $root/etc/pacman.conf ]] || {
+    echo "reimsos-install-packages: $root has no /etc/pacman.conf: pacstrap has not run" >&2
+    exit 1
+}
+
+mkdir -p "$root$work/repo"
+cp "$repo"/reimsos.db "$repo"/reimsos.files "$repo"/*.pkg.tar.zst "$root$work/repo/"
+{
+    cat "$root/etc/pacman.conf"
+    printf '%s\n' '' "# Reims OS's own packages, from the installer's image, for this install only." \
+        '[reimsos]' 'SigLevel = Never' "Server = file://$work/repo"
+} > "$root$work/pacman.conf"
+
+status=0
+pacman --sysroot "$root" --config "$work/pacman.conf" -Sy --noconfirm --needed reimsos || status=$?
+rm -f "$root"/var/lib/pacman/sync/reimsos.db "$root"/var/lib/pacman/sync/reimsos.files
+rm -rf "$root$work"
+if ((status != 0)); then
+    echo "reimsos-install-packages: pacman could not install reimsos (exit $status)" >&2
+    exit "$status"
+fi
+pacman --sysroot "$root" -Q reimsos reimsos-settings reims-vgpu

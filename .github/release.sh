@@ -467,9 +467,9 @@ Reims OS: reimsos-$version-x86_64.iso is the installer ISO of Reims OS, a Linux 
 x86-64 PCs whose job is to run reims-vgpu's VMs, and reimsos-$version-x86_64.pkgs.txt lists the
 packages it holds. It is built on CachyOS's and Arch Linux's repositories as they were on the
 day, with Reims OS's own packages built from this commit against them: its reims-vgpu is a build
-of its own, not the Linux archive above. It boots to a live session that starts CachyOS's
-installer, Calamares; installing Reims OS from it is not done yet. SHA256SUMS lists its SHA-256
-hash too.
+of its own, not the Linux archive above. It boots to a live session that starts the installer,
+CachyOS's Calamares, which installs CachyOS's base system and Reims OS's own packages from the
+ISO: reims-ctl with its QEMU, and Reims OS's settings. SHA256SUMS lists its SHA-256 hash too.
 
 Source: the source of the archives' binaries and of Reims OS's own packages is this tag of
 https://github.com/steelbrain/reims-vgpu, with its submodule vendor/qemu at the commit the tag

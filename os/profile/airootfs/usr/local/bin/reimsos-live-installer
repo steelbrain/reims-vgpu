@@ -1,6 +1,7 @@
 #!/bin/bash
 # Runs in the live session (Hyprland's hyprland.start hook, sway's exec): starts the installer,
-# CachyOS's Calamares with its online settings, and reports on the serial console, for
+# CachyOS's Calamares with Reims OS's settings (/etc/calamares/settings.conf: CachyOS's online
+# install, and Reims OS's own packages from this image), and reports on the serial console, for
 # os/check-iso.sh, each line starting REIMSOS:
 #   installer-window-shown session=S after_s=N   once the compositor lists the installer's window
 #   installer-window-missing session=S           where it lists none 10 minutes after the start
@@ -66,7 +67,6 @@ if ((measure)); then
     exit 0
 fi
 
-sudo -n install -Dm644 /usr/share/calamares/settings_online.conf /etc/calamares/settings.conf
 # The installer runs as root; its log is liveuser's.
 # shellcheck disable=SC2024
 sudo -n env QT_QPA_PLATFORM=wayland WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \

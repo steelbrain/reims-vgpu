@@ -23,11 +23,12 @@
 # OUT, new or empty, gets: steps.txt, each step's runner exit and state; manifest.txt, one line
 # a path of each of our packages' files, `d|f|l MODE OWNER SHA256|TARGET PATH`, with every file
 # in our directories that no package owns as `u PATH`, a gap a compare shows; state.txt, the
-# record and the queue; checks.txt, the units' states, pacman -Qkk and
-# reimsos-version; and where reims-vgpu is installed, vgpu.txt: reims-ctl's version, the QEMU
-# doctor names, update's refusal, and the libraries its programs link, each a check that fails
-# the run. A repository is a directory with reimsos.db; where it has reimsos but no
-# reims-vgpu, the install assumes reims-vgpu at reimsos's version (a check of the other two).
+# record and the queue; checks.txt, the units' states, pacman -Qkk, reimsos-version and
+# os-release, which must name Reims OS at that version; and where reims-vgpu is installed,
+# vgpu.txt: reims-ctl's version, the QEMU doctor names, update's refusal, and the libraries its
+# programs link, each a check that fails the run. A repository is a directory with reimsos.db;
+# where it has reimsos but no reims-vgpu, the install assumes reims-vgpu at reimsos's version (a
+# check of the other two).
 set -euo pipefail
 
 ours=(reimsos reimsos-settings reims-vgpu)
@@ -135,6 +136,7 @@ finish() {
         echo "systemd-analyze verify reimsos-migrate.service:"
         systemd-analyze verify /usr/lib/systemd/system/reimsos-migrate.service 2>&1 || echo "(exit $?)"
         echo "reimsos-version: $(reimsos-version 2>&1 || true)"
+        echo "os-release: $(grep -E '^(NAME|ID|VERSION_ID)=' /etc/os-release | paste -sd ' ' -)"
         echo "pacman -Qkk:"
         local p
         for p in "${ours[@]}"; do
@@ -144,6 +146,13 @@ finish() {
         done
     } > "$out/checks.txt"
     echo "check-pkgs: $(grep -c . "$out/manifest.txt") manifest lines, $(grep -c '^u ' "$out/manifest.txt" || true) unowned"
+    # reimsos-settings' hook names the system Reims OS, at its version.
+    if pacman -Qq reimsos-settings > /dev/null 2>&1; then
+        if ! grep -qx 'ID=reimsos' /etc/os-release ||
+            ! grep -qx "VERSION_ID=$(cat /usr/lib/reimsos/version)" /etc/os-release; then
+            die "/etc/os-release does not name Reims OS at its version: $(paste -sd ' ' /etc/os-release)"
+        fi
+    fi
     if pacman -Qq reims-vgpu > /dev/null 2>&1; then
         vgpu_checks
     fi

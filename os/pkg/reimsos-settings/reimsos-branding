@@ -1,0 +1,28 @@
+#!/bin/bash
+# Names the system Reims OS where it names itself: /etc/os-release, a copy of
+# /usr/lib/reimsos/os-release (which carries reimsos-settings' version), the DISTRIB_ID and
+# DISTRIB_DESCRIPTION of /etc/lsb-release, and the console's /etc/issue.
+#
+# reimsos-branding.hook runs it after pacman installs or updates a package that writes them:
+# filesystem (/etc/os-release, its link to Arch Linux's /usr/lib/os-release, and /etc/issue),
+# lsb-release, cachyos-hooks, and reimsos-settings itself. cachyos-hooks' own hooks write
+# CachyOS's names into the same files after the same packages; pacman runs a transaction's
+# hooks in the order of their file names, and reimsos-branding.hook's comes after theirs.
+set -euo pipefail
+
+# A file of its own in place of filesystem's link: /etc/os-release takes precedence over
+# /usr/lib/os-release (os-release(5)), which stays filesystem's.
+tmp=$(mktemp /etc/.os-release.XXXXXX)
+cat /usr/lib/reimsos/os-release > "$tmp"
+chmod 644 "$tmp"
+mv -f "$tmp" /etc/os-release
+
+if [[ -f /etc/lsb-release ]]; then
+    sed -i -e 's|^DISTRIB_ID=.*$|DISTRIB_ID=reimsos|' \
+        -e 's|^DISTRIB_DESCRIPTION=.*$|DISTRIB_DESCRIPTION="Reims OS"|' /etc/lsb-release
+fi
+for f in /etc/issue /usr/share/factory/etc/issue; do
+    if [[ -f $f ]]; then
+        sed -i -e 's/CachyOS Linux/Reims OS/g' -e 's/Arch Linux/Reims OS/g' "$f"
+    fi
+done

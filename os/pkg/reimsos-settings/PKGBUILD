@@ -9,7 +9,11 @@
 # - reimsos-migrate.service, which runs them at the start after an update, before any login,
 #   enabled by its link in /usr/lib/systemd/system/multi-user.target.wants, and the pacman hook
 #   that queues them;
-# - /usr/lib/reimsos/version, Reims OS's version, which reimsos-version prints.
+# - /usr/lib/reimsos/version, Reims OS's version, which reimsos-version prints;
+# - the system's name: /usr/lib/reimsos/os-release, Reims OS's os-release with that version, and
+#   the pacman hook that copies it to /etc/os-release and names Reims OS in /etc/lsb-release and
+#   /etc/issue, after the packages that write them and after CachyOS's hooks that name CachyOS
+#   there (reimsos-branding).
 # The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
 # the package's: its install script writes it at a fresh install (reimsos-settings.install).
 #
@@ -19,10 +23,10 @@
 pkgname=reimsos-settings
 pkgver=${REIMSOS_PKGVER:?os/build-pkgs.sh sets REIMSOS_PKGVER}
 pkgrel=1
-pkgdesc="Reims OS's settings, its migrations with their runner, and its version"
+pkgdesc="Reims OS's settings, its migrations with their runner, its version and its name"
 arch=(any)
 license=('GPL-2.0-or-later OR GPL-3.0-or-later OR LGPL-3.0-or-later')
-depends=(bash coreutils util-linux systemd)
+depends=(bash coreutils sed util-linux systemd)
 install=reimsos-settings.install
 
 package() {
@@ -44,4 +48,11 @@ package() {
     printf '%s\n' "$REIMSOS_VERSION" > "$lib/reimsos/version"
     chmod 644 "$lib/reimsos/version"
     install -Dm755 "$here/reimsos-version" "$pkgdir/usr/bin/reimsos-version"
+
+    printf '%s\n' 'NAME="Reims OS"' 'PRETTY_NAME="Reims OS"' 'ID=reimsos' 'ID_LIKE=arch' \
+        'BUILD_ID=rolling' "VERSION_ID=$REIMSOS_VERSION" \
+        'HOME_URL="https://github.com/steelbrain/reims-vgpu"' > "$lib/reimsos/os-release"
+    chmod 644 "$lib/reimsos/os-release"
+    install -Dm755 "$here/reimsos-branding" "$lib/reimsos/reimsos-branding"
+    install -Dm644 "$here/reimsos-branding.hook" "$pkgdir/usr/share/libalpm/hooks/reimsos-branding.hook"
 }

@@ -1,0 +1,17 @@
+# Reims OS's names in /etc/os-release, /etc/lsb-release and /etc/issue (reimsos-branding), after
+# a package that writes those files, and after cachyos-hooks' hooks that write CachyOS's names
+# there after the same packages (cachyos-branding.hook, lsb-release.hook, os-release.hook):
+# pacman runs a transaction's hooks in the order of their file names.
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = filesystem
+Target = lsb-release
+Target = cachyos-hooks
+Target = reimsos-settings
+
+[Action]
+Description = Naming the system Reims OS...
+When = PostTransaction
+Exec = /usr/lib/reimsos/reimsos-branding

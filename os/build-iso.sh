@@ -21,7 +21,9 @@
 #      os/profile/units-masked names (the tree holds no links);
 #   3b. with --repo, os/build-pkgs.sh's repository of Reims OS's own packages, carries it in the
 #      live system at /usr/share/reimsos/repo, which the live system's pacman.conf names as
-#      [reimsos], for the installer; without it the ISO carries none;
+#      [reimsos], for the installer, which installs reimsos from it into the installed system
+#      (airootfs/usr/local/bin/reimsos-install-packages); without it the ISO carries none, and
+#      its installer stops at that step, saying so;
 #   4. runs mkarchiso, which installs os/profile/packages.x86_64 from the repositories
 #      os/profile/pacman.conf names, as they are on the build's day: the ISO is not
 #      reproducible, and its package list, written beside it, records what it holds;
@@ -112,7 +114,8 @@ if grep -Eiq '^[[:space:]]*SigLevel[[:space:]]*=.*Never|reimsos|file://' \
 fi
 
 # Reims OS's own packages, for the installer, where --repo gives them: the repository inside the
-# live system's image, which its pacman.conf alone names. SigLevel = Never: the packages are in
+# live system's image, which its pacman.conf names, and the installer's install of them a copy of
+# the installed system's pacman.conf for that install alone. SigLevel = Never: the packages are in
 # the same image as that pacman and its keyring, which the ISO's SHA256SUMS covers, so a key
 # would add nothing; pacman still checks each package against its database's checksum.
 if [[ -n $repo ]]; then
