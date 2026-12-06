@@ -1,0 +1,5 @@
+#!/bin/bash
+# Prints Reims OS's version, the commit its packages were built from, in the releases' form:
+# its committer date in UTC and the first 7 characters of its hash (2026-12-05.c5bc54c).
+set -euo pipefail
+printf 'Reims OS %s\n' "$(< /usr/lib/reimsos/version)"
