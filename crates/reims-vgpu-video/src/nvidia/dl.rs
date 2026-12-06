@@ -12,10 +12,14 @@
 //! NVIDIA's parser nor NVENC's events, so nothing of the driver's calls
 //! back into Rust, and no panic can unwind into its frames.
 
+#[cfg(unix)]
 use std::ffi::{CStr, c_char, c_int, c_void};
+#[cfg(windows)]
+use std::ffi::{CStr, c_char, c_void};
 use std::fmt;
 use std::ptr::NonNull;
 
+#[cfg(unix)]
 #[cfg_attr(target_os = "linux", link(name = "dl"))]
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
@@ -23,13 +27,21 @@ unsafe extern "C" {
     fn dlerror() -> *mut c_char;
 }
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryW(name: *const u16) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+}
+
 /// `RTLD_NOW`: resolve every symbol at load, so that a broken library
 /// fails here rather than at its first call. glibc's and Darwin's value.
+#[cfg(unix)]
 const RTLD_NOW: c_int = 2;
 /// `RTLD_LOCAL`: keep the library's symbols out of the global scope.
 #[cfg(target_os = "macos")]
 const RTLD_LOCAL: c_int = 4;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const RTLD_LOCAL: c_int = 0;
 
 /// Why a library or one of its functions could not be loaded.
@@ -55,6 +67,7 @@ impl fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 /// The text of the last `dlopen` or `dlsym` failure on this thread.
+#[cfg(unix)]
 fn last_error() -> String {
     // SAFETY: dlerror takes no arguments; it returns NULL or a
     // NUL-terminated string that stays valid until the next dl call on
@@ -70,19 +83,25 @@ fn last_error() -> String {
     }
 }
 
+/// The text of the last `LoadLibraryW` or `GetProcAddress` failure on this thread.
+#[cfg(windows)]
+fn last_error() -> String {
+    std::io::Error::last_os_error().to_string()
+}
+
 /// A loaded library.
 pub(crate) struct Library {
     handle: NonNull<c_void>,
     name: &'static str,
 }
 
-// SAFETY: a dlopen handle is a process-wide token; dlsym on it is
-// thread-safe (POSIX: "dlsym() shall be thread-safe" since 2008), and the
-// handle is never closed.
+// SAFETY: a module handle (`dlopen` or `LoadLibraryW`) is a process-wide token; symbol lookup on it
+// is thread-safe and the handle is never closed.
 unsafe impl Send for Library {}
-// SAFETY: as above: nothing about the handle is mutated after dlopen.
+// SAFETY: as above: nothing about the handle is mutated after load.
 unsafe impl Sync for Library {}
 
+#[cfg(unix)]
 impl Library {
     /// Loads the library `name` from the loader's search path.
     pub(crate) fn open(name: &'static CStr) -> Result<Self, LoadError> {
@@ -112,6 +131,43 @@ impl Library {
         // SAFETY: the handle is a live dlopen handle (never closed) and the
         // name is NUL-terminated.
         let address = unsafe { dlsym(self.handle.as_ptr(), symbol.as_ptr()) };
+        NonNull::new(address).ok_or_else(|| LoadError {
+            library: self.name,
+            symbol: Some(symbol.to_str().unwrap_or("?")),
+            reason: last_error(),
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Library {
+    /// Loads the library `name` from Windows's DLL search path.
+    pub(crate) fn open(name: &'static CStr) -> Result<Self, LoadError> {
+        let library = name.to_str().unwrap_or("?");
+        let wide: Vec<u16> = library.encode_utf16().chain([0]).collect();
+        // SAFETY: `wide` is NUL-terminated UTF-16; the driver's libraries stay loaded for the
+        // process and register nothing in this process's Rust globals.
+        let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+        // The library may have registered exit-time destructors: the host's exit gate runs its
+        // handler before them (`Runtime::arm_exit`).
+        super::wait::arm_exit();
+        match NonNull::new(handle) {
+            Some(handle) => Ok(Self {
+                handle,
+                name: library,
+            }),
+            None => Err(LoadError {
+                library,
+                symbol: None,
+                reason: last_error(),
+            }),
+        }
+    }
+
+    /// The address of the function `symbol`.
+    pub(crate) fn symbol(&self, symbol: &'static CStr) -> Result<NonNull<c_void>, LoadError> {
+        // SAFETY: the handle is a live module handle (never freed) and the name is NUL-terminated.
+        let address = unsafe { GetProcAddress(self.handle.as_ptr(), symbol.as_ptr()) };
         NonNull::new(address).ok_or_else(|| LoadError {
             library: self.name,
             symbol: Some(symbol.to_str().unwrap_or("?")),
@@ -163,7 +219,7 @@ macro_rules! functions {
             }
         }
 
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         impl $name {
             /// Each function's C signature as declared here, for the
             /// check against the driver's headers.
@@ -207,7 +263,7 @@ pub(crate) unsafe trait Zeroed: Copy {
 
 /// A function's signature as Rust declares it, in Rust's spelling: what
 /// `crate::nvidia::layout`'s test turns into C and compares with the header's.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Signature {
     /// The function's name in the library, or its field's in a table.

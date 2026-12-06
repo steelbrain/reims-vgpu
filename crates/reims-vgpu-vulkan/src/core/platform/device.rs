@@ -180,7 +180,6 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// ([`ExportedMemory::offset`](super::resource::ExportedMemory::offset)) the buffer's first
     /// byte as for any. Reached both under a handler and with none: `on` says
     /// which this call is.
-    #[cfg(unix)]
     fn new_exportable_buffer_of_length(
         &self,
         on: OnFault,
@@ -223,7 +222,6 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// memory. `Ok(None)` where the platform makes none (the default, and a device that exports no
     /// dma-buf of a buffer's memory), and the caller makes the buffer as before. Reached both under
     /// a handler and with none: `on` says which this call is.
-    #[cfg(unix)]
     fn new_dma_buf_buffer_of_length_padding_unobserved(
         &self,
         on: OnFault,
@@ -253,7 +251,6 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// makes none, and the caller makes the buffer as any other. The default makes the buffer as
     /// the make for `handle` does, its memory at once. Reached both under a handler and with
     /// none: `on` says which this call is.
-    #[cfg(unix)]
     fn new_deferred_exportable_buffer_of_length(
         &self,
         on: OnFault,
@@ -277,7 +274,6 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// undefined. `Ok(None)` where the platform makes none (the default, and a device that
     /// exports no such memory or makes no such plane), and the caller keeps the planes in images
     /// of its own. Reached both under a handler and with none: `on` says which this call is.
-    #[cfg(unix)]
     fn new_exported_surface(
         &self,
         on: OnFault,

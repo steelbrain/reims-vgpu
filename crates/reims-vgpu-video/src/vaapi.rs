@@ -47,7 +47,7 @@ pub use va::{
 pub(crate) use va::target_probe;
 
 /// The tests' runtime with an exit gate, which the NVIDIA arm's tests run on too.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) use va::gated;
 
 pub use va::{

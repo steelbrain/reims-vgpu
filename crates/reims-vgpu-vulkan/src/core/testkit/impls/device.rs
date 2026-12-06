@@ -64,7 +64,6 @@ pub const DEFERRED_DMA_BUF_BUFFER: &str =
 /// plane's pixel format, width, height and usage: no selector of Metal's names it.
 ///
 /// [`World::give_exported_surfaces`]: crate::core::testkit::objects::World::give_exported_surfaces
-#[cfg(unix)]
 pub const EXPORTED_SURFACE_PLANE: &str = "newExportedSurface (a plane)";
 
 /// What the fake's exported surface lies in ([`EXPORTED_SURFACE_PLANE`]): memory that exports
@@ -72,14 +71,12 @@ pub const EXPORTED_SURFACE_PLANE: &str = "newExportedSurface (a plane)";
 /// ([`World::copy_exported_surfaces`]), laid at the description's pitch and starts.
 ///
 /// [`World::copy_exported_surfaces`]: crate::core::testkit::objects::World::copy_exported_surfaces
-#[cfg(unix)]
 struct FakeSurfaceMemory {
     handle: crate::core::platform::resource::SurfaceHandle,
     in_place: bool,
     layout: Vec<crate::core::platform::resource::SurfacePlaneLayout>,
 }
 
-#[cfg(unix)]
 impl FakeSurfaceMemory {
     /// The memory of `desc`'s planes: one pitch, the widest plane's row rounded up to its
     /// multiple, the first plane at 0 and each after it on its start multiple past the one
@@ -116,7 +113,6 @@ impl FakeSurfaceMemory {
     }
 }
 
-#[cfg(unix)]
 impl crate::core::platform::resource::SurfaceMemory for FakeSurfaceMemory {
     fn export(&self) -> Result<crate::core::platform::resource::ExportedMemory, String> {
         Err("the fake's surface exports no memory".to_owned())
@@ -345,7 +341,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// Logged and scripted under [`EXPORTABLE_BUFFER`], as no selector of Metal's names it, with
     /// the aligned byte after the length and options (0 for none); its buffer is
     /// `newBufferWithLength:options:`'s, which exports nothing.
-    #[cfg(unix)]
     fn new_exportable_buffer_of_length(
         &self,
         on: OnFault,
@@ -373,7 +368,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// exports nothing.
     ///
     /// [`Buffer::export_dma_buf`]: crate::core::platform::resource::Buffer::export_dma_buf
-    #[cfg(unix)]
     fn new_dma_buf_buffer_of_length_padding_unobserved(
         &self,
         on: OnFault,
@@ -399,7 +393,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// [`DEFERRED_BUFFER`]'s, its memory not made until
     /// [`Buffer::make_memory`](crate::core::platform::resource::Buffer::make_memory) makes it,
     /// which exports nothing.
-    #[cfg(unix)]
     fn new_deferred_exportable_buffer_of_length(
         &self,
         on: OnFault,
@@ -437,7 +430,6 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// ([`FakeSurfaceMemory`]); `None` where a plane's make answers none.
     ///
     /// [`World::give_exported_surfaces`]: crate::core::testkit::objects::World::give_exported_surfaces
-    #[cfg(unix)]
     fn new_exported_surface(
         &self,
         on: OnFault,
@@ -1130,7 +1122,7 @@ fn dma_buf_backing(w: &super::super::objects::World, length: u64) -> Backing {
 }
 
 /// Where a dma-buf buffer's bytes come from off Linux: as any buffer's.
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 fn dma_buf_backing(_: &super::super::objects::World, _: u64) -> Backing {
     Backing::Fresh
 }

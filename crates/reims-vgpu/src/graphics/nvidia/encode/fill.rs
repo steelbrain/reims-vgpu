@@ -221,8 +221,8 @@ impl<P: Platform> Filler<P> {
             return Ok(Filled::Declined(format!("a pitch of {pitch}")));
         };
         let destination = input.buffer.clone_ref();
-        let copies = [(luma, 0, height), (chroma, pitch * height, chroma_rows)];
         let start = self.runtime.now();
+        let copies = [(luma, 0, height), (chroma, pitch * height, chroma_rows)];
         #[cfg(test)]
         let copied = if self.refuse_copies > 0 {
             self.refuse_copies -= 1;
@@ -320,15 +320,7 @@ impl<P: Platform> Filler<P> {
             Err(raise) => return Err(format!("an exportable buffer's make: {raise}")),
         };
         let exported = buffer.export_memory()?;
-        let import = ImportedBuffer::import(
-            &self.gpu,
-            exported.fd,
-            exported.allocation_size,
-            exported.offset,
-            exported.length,
-            exported.dedicated,
-        )
-        .map_err(|error| format!("CUDA's import of an exportable buffer: {error}"))?;
+        let import = super::super::import_exported(exported, &self.gpu)?;
         let import = Arc::new(import.holding(Box::new(buffer.clone_ref())));
         Ok(Input {
             buffer,
@@ -527,8 +519,9 @@ mod tests {
             pages: None,
             cache: None,
             image: None,
-            #[cfg(unix)]
             surface: None,
+            #[cfg(windows)]
+            drawn: None,
         }
     }
 

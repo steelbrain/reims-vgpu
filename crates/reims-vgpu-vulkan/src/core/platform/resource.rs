@@ -90,11 +90,10 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
         descriptor: &P::TextureDescriptor,
         plane: SurfacePlane,
     ) -> RaiseResult<Option<P::Texture>>;
-    /// No Metal counterpart: the buffer's memory as a new file descriptor another API imports,
+    /// No Metal counterpart: the buffer's memory as a new OS handle another API imports,
     /// with what the import names ([`ExportedMemory`]), where the buffer was made exportable
     /// ([`GpuDevice::new_exportable_buffer_of_length`](super::device::GpuDevice::new_exportable_buffer_of_length)).
     /// `Err` says why not: the default, and a buffer made as any other.
-    #[cfg(unix)]
     fn export_memory(&self) -> Result<ExportedMemory, String> {
         Err("the platform exports no buffer's memory".to_owned())
     }
@@ -102,7 +101,6 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// import names ([`ExportedMemory`], its `fd` a dma-buf), where the buffer was made so
     /// ([`GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved`](super::device::GpuDevice::new_dma_buf_buffer_of_length_padding_unobserved)).
     /// `Err` says why not: the default, and a buffer made as any other.
-    #[cfg(unix)]
     fn export_dma_buf(&self) -> Result<ExportedMemory, String> {
         Err("the platform exports no buffer's memory as a dma-buf".to_owned())
     }
@@ -113,7 +111,6 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// buffer that uses the buffer is in flight. `Ok` by default, for a platform whose devices
     /// need no acquire of memory another API wrote; `Err` says why the platform's device will not
     /// read the writes.
-    #[cfg(unix)]
     fn external_write_done(&self) -> Result<(), String> {
         Ok(())
     }
@@ -168,18 +165,22 @@ pub enum MemoryFor {
 }
 
 /// A buffer's memory, exported for another API to import: from [`Buffer::export_memory`], an
-/// opaque file descriptor of its allocation (`VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT`),
+/// opaque file descriptor (Unix: `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT`) or opaque Win32
+/// NT handle (Windows: `VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT`) of its allocation,
 /// which CUDA's `cuImportExternalMemory` takes with the allocation's size and whether it is
 /// dedicated, and the buffer's place in it, which `cuExternalMemoryGetMappedBuffer` takes; from
 /// [`Buffer::export_dma_buf`], a dma-buf of the allocation, which VA-API imports with the planes'
 /// offsets in it (the buffer's own offset added). The buffer must outlive what the importer reads
 /// or writes through it.
-#[cfg(unix)]
 #[derive(Debug)]
 pub struct ExportedMemory {
-    /// A new descriptor, the caller's: an import that succeeds takes it, else dropping it closes
-    /// it.
+    /// A new file descriptor on Unix: an import that succeeds takes it, else dropping it closes it.
+    #[cfg(unix)]
     pub fd: std::os::fd::OwnedFd,
+    /// A new NT handle on Windows: the importer duplicates/retains its own reference and dropping
+    /// this closes it.
+    #[cfg(windows)]
+    pub handle: std::os::windows::io::OwnedHandle,
     /// The allocation's bytes.
     pub allocation_size: u64,
     /// The buffer's first byte in the allocation.
@@ -192,10 +193,10 @@ pub struct ExportedMemory {
 
 /// No Metal counterpart: the kind of handle an exported surface's memory is shared through
 /// ([`GpuDevice::new_exported_surface`](super::device::GpuDevice::new_exported_surface)).
-#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceHandle {
-    /// An opaque fd, which CUDA imports (NVDEC's landing).
+    /// An opaque handle (opaque fd on Unix, opaque Win32 NT handle on Windows), which CUDA
+    /// imports (NVDEC's landing).
     OpaqueFd,
     /// A dma-buf, which VA-API imports.
     DmaBuf,
@@ -204,7 +205,6 @@ pub enum SurfaceHandle {
 /// No Metal counterpart: one plane of an exported surface: a 2D texture of one level, slice and
 /// sample, of `pixel_format` (a colour format of one texel an element), `width` by `height`, of
 /// Metal's `usage`, with `rows_below` rows of room below its own before the next plane's start.
-#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfacePlaneDesc {
     /// The plane's `MTLPixelFormat`.
@@ -224,7 +224,6 @@ pub struct SurfacePlaneDesc {
 /// planes, in their order in memory, shared through `handle`, their one pitch a multiple of
 /// `pitch_multiple` and each plane after the first starting on a multiple of `start_multiple`
 /// (the other API's rules).
-#[cfg(unix)]
 #[derive(Clone, Copy, Debug)]
 pub struct SurfaceDesc<'a> {
     /// The handle the memory is shared through.
@@ -240,7 +239,6 @@ pub struct SurfaceDesc<'a> {
 /// No Metal counterpart: where a plane of an exported surface lies in its memory, as the other
 /// API imports it: its first byte, and the bytes from one of its rows to the next, the surface's
 /// one pitch. Plane 0 lies at 0.
-#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfacePlaneLayout {
     /// The plane's first byte in the memory.
@@ -251,7 +249,6 @@ pub struct SurfacePlaneLayout {
 
 /// No Metal counterpart: an exported surface's memory, which its planes' textures lie in
 /// ([`ExportedSurface`]), and what another API does with it.
-#[cfg(unix)]
 pub trait SurfaceMemory: Send + Sync {
     /// The memory as a new descriptor of the surface's handle, with what an import names: the
     /// whole allocation from its first byte ([`ExportedMemory::offset`] 0), and whether it is a
@@ -275,7 +272,6 @@ pub trait SurfaceMemory: Send + Sync {
 /// plane's texture, in the description's order, made with no resource index of the guest's, and
 /// the memory they lie in. The textures and the memory go together: a texture made as a view of
 /// a plane's holds the memory.
-#[cfg(unix)]
 pub struct ExportedSurface<P: Platform> {
     /// Each plane's texture, in the description's order.
     pub planes: Vec<P::Texture>,

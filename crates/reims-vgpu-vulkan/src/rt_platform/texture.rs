@@ -1122,12 +1122,11 @@ pub(super) fn surface_plane(
     })
 }
 
-/// `surface_plane`'s texture (Windows hosts), as a recording holds an exported surface's plane
+/// `surface_plane`'s texture, as a recording holds an exported surface's plane
 /// (`super::surface`, "Its records"): the surface's
 /// [`SURFACE_PLANE`](crate::recorder::SURFACE_PLANE) of plane `at`, whose result the views,
 /// copies and commands that name the plane name. What the other API writes into the plane is
 /// not in the stream.
-#[cfg(unix)]
 pub(super) fn exported_plane<S: Send + Sync + 'static>(
     device: &RtObj<RtDevice>,
     surface: &RtObj<S>,

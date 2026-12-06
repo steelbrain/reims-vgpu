@@ -58,7 +58,10 @@
 //! Options of a storage mode other than Private are declined uncounted (rt exports Private memory
 //! alone), the caller's make counting what Metal refuses of them.
 
-use std::os::fd::OwnedFd;
+#[cfg(unix)]
+use std::os::fd::OwnedFd as NativeHandle;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as NativeHandle;
 
 use metal2vulkan_runtime as rt;
 
@@ -79,13 +82,26 @@ pub const EXPORT_REFUSED_CODE: &str = "rt-refused-export";
 /// The bytes a byte the caller names lies on a multiple of in the exported memory.
 const ALIGNED_TO: u64 = 256;
 
+/// The platform's opaque external-memory handle kind: an opaque fd on Unix, an opaque Win32 NT
+/// handle on Windows.
+pub(super) const fn opaque_handle() -> rt::ExportHandle {
+    #[cfg(unix)]
+    {
+        rt::ExportHandle::OpaqueFd
+    }
+    #[cfg(windows)]
+    {
+        rt::ExportHandle::OpaqueWin32
+    }
+}
+
 /// What an exportable buffer keeps of its export (the module's docs).
 pub(super) struct Exported {
     /// The exported block, whose acquire the buffer records.
     block: rt::Block,
-    /// rt's fd of the block's memory, which each export duplicates.
-    fd: OwnedFd,
-    /// The kind of `fd`.
+    /// rt's handle of the block's memory, which each export duplicates.
+    native: NativeHandle,
+    /// The kind of `native`.
     handle: rt::ExportHandle,
     /// The allocation's bytes, which an import names.
     size: u64,
@@ -230,7 +246,7 @@ fn memory(
     };
     let exported = Exported {
         block,
-        fd: export.handle,
+        native: export.handle,
         handle,
         size: export.size,
         offset,
@@ -239,10 +255,10 @@ fn memory(
 }
 
 impl Exported {
-    /// The memory as a new fd of `handle`'s kind, with what an import names, for a buffer of
+    /// The memory as a new handle of `handle`'s kind, with what an import names, for a buffer of
     /// `length` bytes, once the block's making has completed (the module's docs, "The ready
     /// point"); `Err` says why not: an export of another kind, a failed ready wait, or a failed
-    /// `dup`.
+    /// duplicate.
     pub(super) fn export(
         &self,
         handle: rt::ExportHandle,
@@ -256,10 +272,13 @@ impl Exported {
         }
         (self.block.wait_until_ready())
             .map_err(|error| format!("the exported block's ready wait: {}", classed(&error)))?;
-        let fd =
-            (self.fd.try_clone()).map_err(|error| format!("a new fd of the export: {error}"))?;
+        let native = (self.native.try_clone())
+            .map_err(|error| format!("a new handle of the export: {error}"))?;
         Ok(ExportedMemory {
-            fd,
+            #[cfg(unix)]
+            fd: native,
+            #[cfg(windows)]
+            handle: native,
             allocation_size: self.size,
             offset: self.offset,
             length,
@@ -378,6 +397,18 @@ mod tests {
         assert_eq!((held.context, held.id, held.storage), (3, 7, 2));
     }
 
+    #[cfg(unix)]
+    fn raw_handle(exported: &ExportedMemory) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd as _;
+        exported.fd.as_raw_fd()
+    }
+
+    #[cfg(windows)]
+    fn raw_handle(exported: &ExportedMemory) -> std::os::windows::io::RawHandle {
+        use std::os::windows::io::AsRawHandle as _;
+        exported.handle.as_raw_handle()
+    }
+
     /// Exportable buffers on the GPU the test holds, where its device exports an opaque fd: a
     /// Private buffer of the asked length at a GPU address, its byte 32 on a multiple of 256
     /// bytes of its memory where asked; each export a new fd of the dedicated allocation, which
@@ -390,7 +421,6 @@ mod tests {
     /// make answers `None`.
     #[test]
     fn exportable_buffers_on_vulkan() {
-        use std::os::fd::AsRawFd as _;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -401,7 +431,7 @@ mod tests {
         let made = device.new_exportable_buffer_of_length(on, length, 0x20, Some(32));
         let Some(buffer) = made.expect("never a raise") else {
             assert_eq!(counted(EXPORT_REFUSED_CODE), refusals + 1);
-            println!("the device exports no opaque fd: refused, counted");
+            println!("the device exports no opaque handle: refused, counted");
             return;
         };
         assert_eq!(counted(EXPORT_REFUSED_CODE), refusals);
@@ -422,7 +452,7 @@ mod tests {
             2,
             "each export waits for the block's making"
         );
-        assert_ne!(first.fd.as_raw_fd(), second.fd.as_raw_fd());
+        assert_ne!(raw_handle(&first), raw_handle(&second));
         assert_eq!((first.offset + 32) % 256, 0);
         assert_eq!(first.offset, 224);
         assert!(first.dedicated && first.length == length);
@@ -469,7 +499,6 @@ mod tests {
     /// make answers `None`.
     #[test]
     fn dma_buf_buffers_on_vulkan() {
-        use std::os::fd::AsRawFd as _;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let on = OnFault::Return;
@@ -494,7 +523,7 @@ mod tests {
         assert_eq!(buffer.fault_address(), None);
         let first = buffer.export_dma_buf().expect("an export");
         let second = buffer.export_dma_buf().expect("another");
-        assert_ne!(first.fd.as_raw_fd(), second.fd.as_raw_fd());
+        assert_ne!(raw_handle(&first), raw_handle(&second));
         assert_eq!(first.offset, 224);
         assert_eq!((first.offset + 32) % 256, 0);
         assert!(first.dedicated && first.length == length);
@@ -527,8 +556,6 @@ mod tests {
     /// other storage make the eager make's buffer, or none, as it does.
     #[test]
     fn deferred_exportable_buffers_on_vulkan() {
-        use std::os::fd::AsRawFd as _;
-
         use crate::core::platform::resource::{MemoryFor, SurfaceHandle};
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
@@ -580,7 +607,7 @@ mod tests {
             assert_ne!(buffer.gpu_address(), 0);
             assert_eq!(counted(EXPORT_REFUSED_CODE), refusals);
             let second = export(&buffer, handle).expect("another");
-            assert_ne!(first.fd.as_raw_fd(), second.fd.as_raw_fd());
+            assert_ne!(raw_handle(&first), raw_handle(&second));
             assert_eq!(first.offset, 224);
             assert!(first.dedicated && first.length == length);
             assert!(first.allocation_size >= first.offset + length);

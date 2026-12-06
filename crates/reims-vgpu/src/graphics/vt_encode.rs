@@ -177,7 +177,6 @@ pub(super) fn buffer_planes<P: Platform>(
         pages: None,
         cache: None,
         image: None,
-        #[cfg(unix)]
         surface: None,
         #[cfg(windows)]
         drawn: None,

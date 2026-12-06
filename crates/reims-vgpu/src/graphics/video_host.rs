@@ -123,9 +123,7 @@ use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
-#[cfg(unix)]
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
-#[cfg(unix)]
 use reims_vgpu_vulkan::core::platform::resource::ExportedMemory;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
@@ -133,7 +131,6 @@ use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
 
-#[cfg(unix)]
 use super::decode::SurfaceTarget;
 use super::decode::{
     Decoded, GraphicsVideoSession, Landed, PlanePages, VideoDecode, VideoPlane, op_fault,
@@ -340,7 +337,6 @@ pub(crate) struct OutputPlane<P: Platform> {
     /// Where the plane lands in its cache's surface ([`VideoPlane::surface`]): the plane there,
     /// which `offset`, `bytes_per_row`, `rows_held` and `cache` then say of, in the surface's
     /// memory rather than the buffer.
-    #[cfg(unix)]
     pub(crate) surface: Option<SurfaceTarget<P>>,
     /// Where the plane lands in its cache's surface over Direct3D 11 textures
     /// ([`VideoPlane::drawn`]): the plane there, whose picture is drawn into the texture under it,
@@ -353,7 +349,6 @@ impl<P: Platform> OutputPlane<P> {
     /// Says that the host's video wrote the plane's memory, its cache's buffer or its surface,
     /// and that the caller waited for those writes (`Buffer::external_write_done`); `Err` says
     /// why the device will not read them.
-    #[cfg(unix)]
     pub(crate) fn external_write_done(&self) -> Result<(), String> {
         match &self.surface {
             Some(target) => target.memory.external_writes_done(),
@@ -364,7 +359,6 @@ impl<P: Platform> OutputPlane<P> {
     /// The plane's memory, its cache's buffer's (`Buffer::export_memory`, `dma_buf` for
     /// `Buffer::export_dma_buf`) or its surface's (`SurfaceMemory::export`, whose handle its
     /// cache's make chose), with what an import names; `Err` says why not.
-    #[cfg(unix)]
     pub(crate) fn export(&self, dma_buf: bool) -> Result<ExportedMemory, String> {
         match (&self.surface, dma_buf) {
             (Some(target), _) => target.memory.export(),
@@ -373,12 +367,14 @@ impl<P: Platform> OutputPlane<P> {
         }
     }
 
-    /// Whether the plane lands in its cache's surface (`surface`, on Windows `drawn`).
+    /// Whether the plane lands in its cache's surface (`surface`, or on Windows `drawn`).
     pub(crate) fn in_surface(&self) -> bool {
         #[cfg(unix)]
         return self.surface.is_some();
         #[cfg(windows)]
-        self.drawn.is_some()
+        {
+            self.surface.is_some() || self.drawn.is_some()
+        }
     }
 }
 
@@ -915,7 +911,6 @@ impl<P: Platform> Stage<P> {
             .ok_or("a plane's clear: no command buffer")?;
         let mut fills = Vec::new();
         for plane in planes {
-            #[cfg(unix)]
             if let Some(target) = &plane.surface {
                 let clear = target
                     .clear
@@ -1089,11 +1084,10 @@ impl<P: Platform> Stage<P> {
         ] {
             let Some(at) = at else { continue };
             // A plane that lands in its cache's surface is copied into its image, staged at the
-            // surface's pitch (on Windows, at the plane's own).
-            #[cfg(unix)]
+            // surface's pitch (or for a drawn surface on Windows, at the plane's own).
             let image = plane.surface.as_ref().map(|target| &target.texture);
             #[cfg(windows)]
-            let image = plane.drawn.as_ref().map(|target| &target.texture);
+            let image = image.or_else(|| plane.drawn.as_ref().map(|target| &target.texture));
             if let Some(texture) = image.filter(|_| into) {
                 let copy = BlitCmd::CopyBufferToTexture {
                     source_buffer: buffer,
@@ -1280,7 +1274,6 @@ fn output_plane<P: Platform>(plane: &VideoPlane<'_, P>, rows: u64) -> RaiseResul
     };
     // In its cache's surface, the plane lies where the surface's memory holds it, with the rows
     // of a coded picture below its own.
-    #[cfg(unix)]
     if let Some(target) = &plane.surface {
         return Ok(OutputPlane {
             buffer: plane.buffer.clone_ref(),
@@ -1296,6 +1289,8 @@ fn output_plane<P: Platform>(plane: &VideoPlane<'_, P>, rows: u64) -> RaiseResul
             cache: Some(target.identity.clone()),
             image: None,
             surface: Some(target.clone_ref()),
+            #[cfg(windows)]
+            drawn: None,
         });
     }
     // In its cache's surface over Direct3D 11 textures, the plane lies in its image at the
@@ -1315,6 +1310,7 @@ fn output_plane<P: Platform>(plane: &VideoPlane<'_, P>, rows: u64) -> RaiseResul
             pages: None,
             cache: Some(target.identity.clone()),
             image: None,
+            surface: None,
             drawn: Some(target.clone_ref()),
         });
     }
@@ -1331,7 +1327,6 @@ fn output_plane<P: Platform>(plane: &VideoPlane<'_, P>, rows: u64) -> RaiseResul
         pages: plane.pages.clone(),
         cache: plane.cache.clone(),
         image: None,
-        #[cfg(unix)]
         surface: None,
         #[cfg(windows)]
         drawn: None,
@@ -1378,7 +1373,6 @@ fn output_plane_of<P: Platform>(
         pages: plane.pages.clone(),
         cache: plane.cache.clone(),
         image: plane.image.as_ref().map(|image| image.clone_ref()),
-        #[cfg(unix)]
         surface: None,
         #[cfg(windows)]
         drawn: None,
@@ -1922,7 +1916,6 @@ fn land_pictures<P: Platform>(
                 // the output.
                 hold_stalled_landing(clock, since, &error, name);
                 let unmade = stage.take_unmade();
-                #[cfg(unix)]
                 clear_unlanded(&output, &mut stage, name);
                 // Before the signal: the command buffer waiting for it completes failed, or,
                 // where it completed at the decode already, the next decode's does.
@@ -1977,7 +1970,6 @@ fn land_pictures<P: Platform>(
 /// The planes of `output` whose fill the decode took as met (`SurfaceTarget::zeros`), as its
 /// picture failed to land: cleared to zeros whole on the session's queue, as the fill would
 /// have left them (the module docs, "A short picture"); a clear that fails is logged.
-#[cfg(unix)]
 fn clear_unlanded<P: Platform>(output: &DecodeOutput<P>, stage: &mut Stage<P>, name: &str) {
     let planes: Vec<&OutputPlane<P>> = [&output.luma, &output.chroma]
         .into_iter()
@@ -2051,7 +2043,6 @@ fn land<P: Platform>(
 
 /// How the hardware's work ended where a picture failed to land in device caches
 /// ([`Landing::failed_in_caches`]).
-#[cfg(unix)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Failed {
     /// It has stopped: nothing it wrote is still being written.
@@ -2071,7 +2062,6 @@ impl<P: Platform> Landing<'_, P> {
     /// [`STALL_HOLD`] on the session's clock ([`hold_while_kept`]); past it, the process dies. A
     /// refused acquire is logged, and the landing fails with `error` either way, logged and
     /// counted as any failure.
-    #[cfg(unix)]
     pub(crate) fn failed_in_caches(
         &self,
         planes: &[&OutputPlane<P>],
@@ -2093,13 +2083,11 @@ impl<P: Platform> Landing<'_, P> {
 /// The planes of pictures that failed to land whose device cache's acquire the platform refused
 /// ([`Landing::failed_in_caches`]): counted per plane, its line logged once a boot for each kind
 /// of reason (docs/conventions.md, "Each degradation is logged once per boot, then counted").
-#[cfg(unix)]
 pub(crate) const CACHE_ACQUIRE_REFUSED: &str = "video-cache-acquire-refused";
 
 /// Counts a plane of a picture that failed to land, `error`, whose cache's acquire the platform
 /// refused for `why` ([`CACHE_ACQUIRE_REFUSED`]), and logs it once a boot for each kind of
 /// reason.
-#[cfg(unix)]
 fn cache_acquire_refused(error: &BackendError, why: &str) {
     reims_vgpu_vulkan::answer::count_kind(CACHE_ACQUIRE_REFUSED);
     log::warn!(
@@ -2110,7 +2098,6 @@ fn cache_acquire_refused(error: &BackendError, why: &str) {
 }
 
 /// The landing [`Landing::failed_in_caches`] holds, as its death names it.
-#[cfg(unix)]
 const IN_CACHES: &str = "a picture's landing in its device caches";
 
 /// Counts a session's staging ended for `why`, a second copy `way` a device cache whose wait

@@ -1620,7 +1620,6 @@ struct ExportMakes {
 
 impl ExportMakes {
     /// Adds a make of `bytes` that took `nanos`.
-    #[cfg(any(unix, test))]
     fn add(&mut self, nanos: u64, bytes: u64) {
         self.count += 1;
         if nanos > 5_000_000 {
@@ -1643,7 +1642,6 @@ static EXPORT_MAKES: Mutex<ExportMakes> = Mutex::new(ExportMakes {
 
 /// Counts one of rt's `Device::new_exported_block` calls, of `bytes`, which took `nanos` (the
 /// module's docs).
-#[cfg(unix)]
 pub(super) fn exported_block_made(nanos: u64, bytes: u64) {
     EXPORT_MAKES.lock().add(nanos, bytes);
 }

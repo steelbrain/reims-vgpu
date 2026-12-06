@@ -22,7 +22,9 @@ use std::sync::{Arc, OnceLock};
 
 use crate::nvidia::dl::Library;
 use crate::nvidia::error::Error;
-use ffi::{CUcontext, CUdevice, CUresult, CudaExternalMemory, CudaFunctions, CudaRegistration};
+use ffi::{
+    CUcontext, CUdevice, CUresult, CudaExternalMemory, CudaFunctions, CudaLuid, CudaRegistration,
+};
 
 /// libcuda, loaded and initialised once per process.
 pub(crate) struct Cuda {
@@ -31,6 +33,8 @@ pub(crate) struct Cuda {
     pub(crate) registration: Option<CudaRegistration>,
     /// Its import of other APIs' memory, where it has it.
     pub(crate) external: Option<CudaExternalMemory>,
+    /// Its Windows LUID query (`cuDeviceGetLuid`), where it has it.
+    luid: Option<CudaLuid>,
     driver_version: i32,
     _library: Library,
 }
@@ -45,7 +49,10 @@ impl Cuda {
     }
 
     fn load() -> Result<Self, Error> {
+        #[cfg(target_os = "linux")]
         let library = Library::open(c"libcuda.so.1")?;
+        #[cfg(windows)]
+        let library = Library::open(c"nvcuda.dll")?;
         let f = CudaFunctions::load(&library)?;
         let registration = CudaRegistration::load(&library)
             .inspect_err(|e| log::info!("{e}: zero copy into guest memory is off"))
@@ -53,10 +60,12 @@ impl Cuda {
         let external = CudaExternalMemory::load(&library)
             .inspect_err(|e| log::info!("{e}: no landing in a device's memory"))
             .ok();
+        let luid = CudaLuid::load(&library).ok();
         let cuda = Self {
             f,
             registration,
             external,
+            luid,
             driver_version: 0,
             _library: library,
         };
@@ -81,7 +90,7 @@ impl Cuda {
     /// text for the code.
     pub(crate) fn check(&self, call: &'static str, result: CUresult) -> Result<(), Error> {
         // The session-start probe's timeline of the calls (`crate::probes::timeline`).
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         crate::probes::timeline::stamp(call);
         if result == ffi::CUDA_SUCCESS {
             return Ok(());
@@ -172,6 +181,13 @@ impl Cuda {
             })?;
             Ok(value)
         };
+        let luid = self.luid.as_ref().and_then(|get| {
+            let mut raw = [0 as c_char; 8];
+            let mut mask = 0u32;
+            // SAFETY: `raw` is an 8-byte out buffer, `mask` is live, and `device` is a valid CUDA device.
+            let res = unsafe { (get.cuDeviceGetLuid)(raw.as_mut_ptr(), &raw mut mask, device) };
+            (res == ffi::CUDA_SUCCESS && mask != 0).then(|| raw.map(|b| b as u8))
+        });
         Ok(DeviceInfo {
             ordinal,
             name: string("cuDeviceGetName", self.f.cuDeviceGetName)?,
@@ -185,6 +201,7 @@ impl Cuda {
                 attribute(ffi::CU_DEVICE_ATTRIBUTE_PCI_BUS_ID)?,
                 attribute(ffi::CU_DEVICE_ATTRIBUTE_PCI_DEVICE_ID)?,
             ),
+            luid,
         })
     }
 }
@@ -203,6 +220,8 @@ pub struct DeviceInfo {
     pub compute_capability: (i32, i32),
     /// The PCI domain, bus and device numbers.
     pub pci: (i32, i32, i32),
+    /// The Windows WDDM LUID (`cuDeviceGetLuid`), where the driver reports one.
+    pub luid: Option<[u8; 8]>,
 }
 
 /// Which GPU to open.
@@ -214,6 +233,8 @@ pub enum GpuSelector {
     Ordinal(i32),
     /// A PCI address, `0000:01:00.0` or `01:00.0`.
     PciBusId(String),
+    /// A Windows WDDM LUID (`VkPhysicalDeviceIDProperties::deviceLUID`).
+    Luid([u8; 8]),
     /// A DRM node of the GPU, such as `/dev/dri/renderD128`, found through
     /// its PCI address in sysfs.
     DrmNode(String),
@@ -287,6 +308,7 @@ impl Gpu {
                     .into_iter()
                     .find(|d| d.pci_bus_id.to_ascii_lowercase() == address)
             }
+            GpuSelector::Luid(target) => devices.into_iter().find(|d| d.luid == Some(*target)),
             GpuSelector::DrmNode(node) => {
                 let address = normalise(&drm_node_pci_address(node)?);
                 devices

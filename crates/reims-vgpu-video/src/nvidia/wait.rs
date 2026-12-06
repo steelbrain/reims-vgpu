@@ -402,11 +402,13 @@ pub(crate) mod tests {
 
     /// The child's role in
     /// [`a_tests_waits_run_on_a_runtime_whose_gate_closes_before_the_drivers_exit`].
+    #[cfg(unix)]
     const GATE_CHILD: &str = "RVG_TEST_NVIDIA_GATE_CHILD";
 
     /// An exit handler registered before the crate's, as a driver's library registers its
     /// exit-time destructors as it loads, so that it runs after the gate's: ends the process
     /// with 0 where a step of the crate's is refused by then, 3 where one is still given.
+    #[cfg(unix)]
     extern "C" fn as_a_drivers_destructor() {
         let code = if runtime().exit_step().is_none() {
             0
@@ -424,6 +426,7 @@ pub(crate) mod tests {
     /// driver beside its exit-time destructors (the VA-API tests' iHD abort, b52eea52f). On
     /// std's runtime, which tests ran on before, no gate closed. Run in a child process of its
     /// own, which exits.
+    #[cfg(unix)]
     #[test]
     fn a_tests_waits_run_on_a_runtime_whose_gate_closes_before_the_drivers_exit() {
         if std::env::var_os(GATE_CHILD).is_some() {

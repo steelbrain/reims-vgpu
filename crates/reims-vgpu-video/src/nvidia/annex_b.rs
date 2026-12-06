@@ -804,6 +804,7 @@ impl AnnexBPicture {
 }
 
 #[cfg(test)]
+#[cfg(target_os = "linux")]
 mod av1_tests;
 #[cfg(test)]
 mod tests;

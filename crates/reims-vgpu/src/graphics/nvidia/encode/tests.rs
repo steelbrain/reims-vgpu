@@ -526,8 +526,9 @@ fn each_profile_encodes_through_a_session_and_decodes_back_on_nvdec() {
                 cache: None,
                 rows_room: None,
                 image: None,
-                #[cfg(unix)]
                 surface: None,
+                #[cfg(windows)]
+                drawn: None,
             };
             let mut decoder = AnnexBDecoder::new(
                 &gpu,
@@ -786,8 +787,9 @@ fn frames_coded_in_place_decode_back_on_nvdec() {
                 cache: None,
                 rows_room: None,
                 image: None,
-                #[cfg(unix)]
                 surface: None,
+                #[cfg(windows)]
+                drawn: None,
             };
             let mut qp = None;
             // The last try of each frame: its access unit.
@@ -998,8 +1000,9 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
                 cache: None,
                 rows_room: None,
                 image: None,
-                #[cfg(unix)]
                 surface: None,
+                #[cfg(windows)]
+                drawn: None,
             };
             let mut streams = Vec::new();
             for filled in [false, true] {
@@ -1178,8 +1181,9 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
         cache: None,
         rows_room: None,
         image: None,
-        #[cfg(unix)]
         surface: None,
+        #[cfg(windows)]
+        drawn: None,
     };
     let encoder = NvencHostEncoder::<P>::new(
         &video.gpu,
@@ -1302,8 +1306,9 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
         cache: None,
         rows_room: None,
         image: None,
-        #[cfg(unix)]
         surface: None,
+        #[cfg(windows)]
+        drawn: None,
     };
     for n in 0..4u64 {
         write_planes::<FakePlatform>(&source, &s, planes, n as usize);
@@ -1402,8 +1407,9 @@ fn a_frame_whose_copy_the_platform_refuses_is_uploaded<P: Platform>(
         cache: None,
         rows_room: None,
         image: None,
-        #[cfg(unix)]
         surface: None,
+        #[cfg(windows)]
+        drawn: None,
     };
     let mut filler = Filler::new(device, &video.gpu, &video.runtime);
     filler.refuse_copies = 1;
@@ -1515,8 +1521,9 @@ fn a_frame_whose_copy_fails_fails_and_its_filler_is_kept<P: Platform>(
         cache: None,
         rows_room: None,
         image: None,
-        #[cfg(unix)]
         surface: None,
+        #[cfg(windows)]
+        drawn: None,
     };
     let filler = Filler::new(device, &video.gpu, &video.runtime);
     let encoder =

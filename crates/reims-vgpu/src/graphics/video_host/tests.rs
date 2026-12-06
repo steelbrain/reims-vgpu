@@ -62,7 +62,6 @@ fn bytes(b: &FakeBuffer) -> Vec<u8> {
 
 /// A plane's clear to zeros as the surface cache makes it (`shapes::zeros_pass`): a render pass
 /// whose one colour attachment is `image`, loaded by a clear and stored.
-#[cfg(unix)]
 fn zeros_pass(
     p: &FakePlatform,
     image: &<P as Platform>::Texture,
@@ -129,12 +128,10 @@ enum Picture {
     GpuCopied,
     /// A failure to land in the output's device caches, which the hardware wrote, its work
     /// stopped ([`Landing::failed_in_caches`]).
-    #[cfg(unix)]
     FailInCaches,
     /// A failure to land in the output's device caches whose work ran past its deadline: the
     /// work it keeps on the landing's thread, where it keeps one, which its device is done with
     /// once the flag is set ([`Stuck`]).
-    #[cfg(unix)]
     StallInCaches(Option<Arc<AtomicBool>>),
     /// A failure to land in the output's pages, where they lie, whose work ran past its
     /// deadline, as NVDEC's copies into the pages or VA-API's video processing into their import
@@ -319,12 +316,10 @@ impl HostPicture<P> for Picture {
                 to.copied_by_gpu();
                 Ok(())
             }
-            #[cfg(unix)]
             Picture::FailInCaches => {
                 let failed = "the hardware failed the decode".into();
                 Err(to.failed_in_caches(&[to.luma], Failed::Stopped, failed))
             }
-            #[cfg(unix)]
             Picture::StallInCaches(kept) => {
                 let since = KeptMark::here();
                 if let Some(done) = kept {
@@ -440,7 +435,6 @@ fn planes<'a>(
         cache: None,
         rows_room: None,
         image: None,
-        #[cfg(unix)]
         surface: None,
         #[cfg(windows)]
         drawn: None,
@@ -719,13 +713,11 @@ fn a_picture_the_gpu_copied_from_a_scratch_counts_as_staged_by_the_hardware() {
 }
 
 /// A cache's surface memory that keeps the session's signalled value at each acquire said of it.
-#[cfg(unix)]
 struct Acquires {
     event: <P as Platform>::SharedEvent,
     seen: Mutex<Vec<u64>>,
 }
 
-#[cfg(unix)]
 impl reims_vgpu_vulkan::core::platform::resource::SurfaceMemory for Acquires {
     fn export(&self) -> Result<ExportedMemory, String> {
         Err("the test's memory exports nothing".to_owned())
@@ -752,7 +744,6 @@ impl reims_vgpu_vulkan::core::platform::resource::SurfaceMemory for Acquires {
 /// A session whose decodes land in one output whose luma plane lies in a device cache over
 /// [`Acquires`], which keeps the session's signalled value at each acquire: the session, the
 /// memory, and a decode into the output.
-#[cfg(unix)]
 struct InCache {
     s: HostVideoSession<P>,
     memory: Arc<Acquires>,
@@ -762,7 +753,6 @@ struct InCache {
     texture: <P as Platform>::Texture,
 }
 
-#[cfg(unix)]
 impl InCache {
     fn new(p: &FakePlatform, answers: Vec<Result<Option<Picture>, BackendError>>) -> Self {
         use reims_vgpu_vulkan::core::platform::values::TextureDesc;
@@ -816,7 +806,6 @@ impl InCache {
 /// what the hardware left there. It is counted failed and its command buffer completes failed,
 /// as any failure to land. One whose work ran past its deadline (a stall) and kept nothing is
 /// said written at once too.
-#[cfg(unix)]
 #[test]
 fn a_failed_landing_in_a_cache_says_it_written_before_its_signal() {
     let p = FakePlatform::new();
@@ -867,7 +856,6 @@ fn signalled_within(s: &HostVideoSession<P>, value: u64, within: Duration) -> bo
 /// ([`Landing::failed_in_caches`]): no read of the cache comes before its acquire. Until then the
 /// session signals nothing, the later pictures' landings behind it; the next picture lands after
 /// it as any.
-#[cfg(unix)]
 #[test]
 fn a_stalled_landing_in_a_cache_says_it_written_once_its_kept_work_is_let_go() {
     let p = FakePlatform::new();
@@ -2007,7 +1995,6 @@ fn a_staged_plane_copies_whole_or_by_rows() {
         pages: None,
         cache: None,
         image: None,
-        #[cfg(unix)]
         surface: None,
         #[cfg(windows)]
         drawn: None,
@@ -2320,7 +2307,6 @@ fn a_short_picture_the_hardware_writes_in_a_cache_has_the_plane_cleared_first() 
 /// A picture short of its planes in their cache's surface that the hardware writes there has
 /// each plane's image cleared first by its clear pass, a render pass of the image alone, on the
 /// session's queue, waited for; the cache's buffer takes no fill.
-#[cfg(unix)]
 #[test]
 fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
     use reims_vgpu_vulkan::core::platform::resource::{
@@ -2392,7 +2378,6 @@ fn a_short_picture_in_a_cache_s_surface_has_its_images_cleared_first() {
 /// their fills as met (`SurfaceTarget::zeros`), has each plane's image cleared by its clear pass
 /// on the session's queue before its value is signalled, as the fill would have left them; where
 /// the decode took none, its planes are left as they were.
-#[cfg(unix)]
 #[test]
 fn a_picture_that_fails_to_land_in_planes_owed_zeros_has_them_cleared() {
     use reims_vgpu_vulkan::core::platform::resource::{

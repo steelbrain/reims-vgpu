@@ -39,7 +39,10 @@
 //! ([`SURFACE_REFUSED_CODE`]), the first of each kind of rt's error with a line naming it and the
 //! spec (docs/conventions.md), and the caller keeps the planes in images of its own.
 
-use std::os::fd::OwnedFd;
+#[cfg(unix)]
+use std::os::fd::OwnedFd as NativeHandle;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as NativeHandle;
 use std::sync::Arc;
 
 use metal2vulkan_runtime as rt;
@@ -77,9 +80,9 @@ const STORAGE_PRIVATE: u64 = 2 << 4;
 struct RtSurfaceMemory {
     /// rt's surface, which holds the planes' memory.
     surface: rt::Surface,
-    /// rt's fd of the memory, which each export duplicates.
-    fd: OwnedFd,
-    /// The kind of `fd`.
+    /// rt's handle of the memory, which each export duplicates.
+    native: NativeHandle,
+    /// The kind of `native`.
     handle: SurfaceHandle,
     /// The allocation's bytes, which an import names.
     size: u64,
@@ -92,7 +95,7 @@ struct RtSurfaceMemory {
 /// rt's handle of `handle`'s kind.
 fn rt_handle(handle: SurfaceHandle) -> rt::ExportHandle {
     match handle {
-        SurfaceHandle::OpaqueFd => rt::ExportHandle::OpaqueFd,
+        SurfaceHandle::OpaqueFd => super::export::opaque_handle(),
         SurfaceHandle::DmaBuf => rt::ExportHandle::DmaBuf,
     }
 }
@@ -229,7 +232,7 @@ fn surface_memory(
         .collect();
     Some(RtObj::new(RtSurfaceMemory {
         surface,
-        fd: export.export.handle,
+        native: export.export.handle,
         handle: desc.handle,
         size: export.export.size,
         in_place,
@@ -248,10 +251,13 @@ impl SurfaceMemory for RtObj<RtSurfaceMemory> {
         let recorded_answer = crate::recorder::run(|| -> Result<ExportedMemory, String> {
             (self.surface.wait_until_ready())
                 .map_err(|error| format!("the surface's ready wait: {}", classed(&error)))?;
-            let fd = (self.fd.try_clone())
-                .map_err(|error| format!("a new fd of the surface: {error}"))?;
+            let native = (self.native.try_clone())
+                .map_err(|error| format!("a new handle of the surface: {error}"))?;
             Ok(ExportedMemory {
-                fd,
+                #[cfg(unix)]
+                fd: native,
+                #[cfg(windows)]
+                handle: native,
                 allocation_size: self.size,
                 offset: 0,
                 length: self.size,
@@ -428,9 +434,20 @@ mod tests {
     /// handle's in an exported block of its own (the buffer form, as a video cache's buffer is)
     /// count its block at its make: the count rises by 1 once the buffer's address is taken. A
     /// handle the device exports no buffer as is refused, counted, and answers `None`.
+    #[cfg(unix)]
+    fn raw_handle(exported: &ExportedMemory) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd as _;
+        exported.fd.as_raw_fd()
+    }
+
+    #[cfg(windows)]
+    fn raw_handle(exported: &ExportedMemory) -> std::os::windows::io::RawHandle {
+        use std::os::windows::io::AsRawHandle as _;
+        exported.handle.as_raw_handle()
+    }
+
     #[test]
     fn exported_surfaces_on_vulkan() {
-        use std::os::fd::AsRawFd as _;
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         // NV12 (R8Unorm, RG8Unorm; views R8Uint, RG8Uint) and P010 (R16Unorm, RG16Unorm; views
@@ -522,7 +539,7 @@ mod tests {
                 assert!(layout[1].offset >= rows[0] * pitch && layout[1].offset % 256 == 0);
                 let first = memory.export().expect("an export");
                 let second = memory.export().expect("another");
-                assert_ne!(first.fd.as_raw_fd(), second.fd.as_raw_fd());
+                assert_ne!(raw_handle(&first), raw_handle(&second));
                 assert_eq!((first.offset, first.length), (0, first.allocation_size));
                 assert!(first.allocation_size >= layout[1].offset + rows[1] * pitch);
                 let opaque_in_place = memory.in_place() && handle == SurfaceHandle::OpaqueFd;

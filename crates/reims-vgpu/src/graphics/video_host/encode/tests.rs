@@ -174,7 +174,6 @@ fn planes(source: &FakeBuffer, width: u64, height: u64) -> (VideoPlane<'_, P>, V
         cache: None,
         rows_room: None,
         image: None,
-        #[cfg(unix)]
         surface: None,
         #[cfg(windows)]
         drawn: None,

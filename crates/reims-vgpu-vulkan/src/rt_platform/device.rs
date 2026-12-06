@@ -2156,10 +2156,9 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         recorded_answer
     }
 
-    /// A buffer of zeros of its own exported block, whose memory CUDA imports as an opaque fd
+    /// A buffer of zeros of its own exported block, whose memory CUDA imports as an opaque handle
     /// (`super::export`); `None` where rt makes none, counted, and the caller makes the buffer as
     /// any other.
-    #[cfg(unix)]
     fn new_exportable_buffer_of_length(
         &self,
         on: OnFault,
@@ -2178,7 +2177,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
             || -> RaiseResult<Option<<RtPlatform as Platform>::Buffer>> {
                 let _ = on;
                 let sel = "newBufferWithLength:options: (exportable)";
-                let handle = rt::ExportHandle::OpaqueFd;
+                let handle = super::export::opaque_handle();
                 let made =
                     super::export::exportable(self, sel, handle, length, options, aligned_byte);
                 Ok(made)
@@ -2192,7 +2191,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// (`super::export`), its byte `aligned_byte`, where given, on a multiple of 256 bytes of the
     /// memory; `None` where rt makes none, counted, and the caller makes the buffer as any other.
     /// The bytes between a texture's rows are no matter: rt makes no texture over a buffer.
-    #[cfg(unix)]
     fn new_dma_buf_buffer_of_length_padding_unobserved(
         &self,
         on: OnFault,
@@ -2225,7 +2223,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// `new_dma_buf_buffer_of_length_padding_unobserved`'s), its exported block made at the
     /// buffer's first use (`super::export`, "Deferred exports"). A recording holds it as the
     /// make for `handle` it stands for, a buffer of zeros.
-    #[cfg(unix)]
     fn new_deferred_exportable_buffer_of_length(
         &self,
         on: OnFault,
@@ -2239,7 +2236,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
             SurfaceHandle::OpaqueFd => (
                 "m2v.newExportableBufferOfLength",
                 "newBufferWithLength:options: (exportable)",
-                rt::ExportHandle::OpaqueFd,
+                super::export::opaque_handle(),
             ),
             SurfaceHandle::DmaBuf => (
                 "m2v.newDmaBufBufferOfLengthPaddingUnobserved",
@@ -2263,7 +2260,6 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
 
     /// rt's exported surface of `desc`'s planes (`super::surface`); `None` where rt makes none,
     /// counted, and the caller keeps the planes in images of its own.
-    #[cfg(unix)]
     fn new_exported_surface(
         &self,
         on: OnFault,
