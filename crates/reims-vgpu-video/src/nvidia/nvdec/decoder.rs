@@ -1210,8 +1210,9 @@ impl Picture {
             Err(Missed::Stalled(mut unfinished)) => {
                 // The copies may still write the staging memory: it goes
                 // with the work, and the decoder makes no other, as it
-                // fails every later call.
+                // fails every later call. Nothing it writes is lent.
                 unfinished.keep_also(Box::new(std::mem::replace(&mut *staging, Staging::None)));
+                unfinished.lent = false;
                 return Err(unfinished.keep());
             }
         };
@@ -1274,6 +1275,9 @@ impl Picture {
                 for kept in written {
                     unfinished.keep_also(kept);
                 }
+                // A decode not done by its deadline had no copy made: the
+                // destinations are written by nothing it kept.
+                unfinished.lent = !matches!(unfinished.waiting, Waiting::Decode);
                 Err(unfinished.keep())
             }
         }
@@ -1312,10 +1316,15 @@ impl Picture {
     ) -> Result<Result<T, Error>, Missed> {
         let inner = &self.inner;
         let deadline = deadline.at();
+        // A test's slow decode ([`Point::DecodeWait`]): none in any other build.
+        let decoding = video_delay::at(Point::DecodeWait);
         // The decode is asked after first, so that the map finds it done, with the handle held
         // for each ask alone: the decoder's next picture goes to NVDEC meanwhile, and decodes
         // while this one is copied.
         let status = wait::poll(deadline, || {
+            if decoding.holds() {
+                return None;
+            }
             let asked = (|| {
                 let _calls = inner.calls.lock();
                 inner.check_not_stalled()?;
@@ -1328,7 +1337,7 @@ impl Picture {
             }
         });
         let Some(status) = status else {
-            return Err(self.stalled(Waiting::Decode, None, Delay::none()));
+            return Err(self.stalled(Waiting::Decode, None, decoding));
         };
         if let Some(failed) = after_status(status?, on_failed)? {
             self.copied_failed.store(failed, Ordering::Release);
@@ -1402,6 +1411,7 @@ impl Picture {
         self.inner.stall();
         Missed::Stalled(Box::new(UnfinishedPicture {
             kept: Vec::new(),
+            lent: true,
             mapped,
             waiting,
             delay,
@@ -1488,10 +1498,14 @@ enum Waiting {
 pub(crate) struct UnfinishedPicture {
     /// What the copies write.
     kept: Vec<Box<dyn Any + Send>>,
+    /// Whether the work may write what its caller lent
+    /// ([`Unfinished::writes_lent`]): `true` until the caller says otherwise.
+    lent: bool,
     /// Where the frame is mapped, for copies still queued.
     mapped: Option<c_ulonglong>,
     waiting: Waiting,
-    /// Before which the work is not done: a test's slow device ([`Point::WriteWait`]).
+    /// Before which the work is not done: a test's slow device ([`Point::WriteWait`], and
+    /// [`Point::DecodeWait`] for its decode).
     delay: Delay,
     index: c_int,
     /// The picture's surface, which no new picture takes meanwhile.
@@ -1549,6 +1563,28 @@ impl Unfinished for UnfinishedPicture {
                 .is_some_and(|status| status != ffi::cuvidDecodeStatus_InProgress),
             Waiting::Stream | Waiting::Copies(_) => inner.stream().is_done().unwrap_or(false),
         }
+    }
+
+    /// `false` where nothing the work can still write is the caller's:
+    ///
+    /// - **Its decode** not done by its deadline ([`Waiting::Decode`]), of a write into the
+    ///   caller's destinations ([`Picture::write_into`]): [`Picture::with_mapped`] gave up at
+    ///   `cuvidGetDecodeStatus`'s wait, before the frame's map and before the plan that makes the
+    ///   copies, so no copy into the destinations (the caller's registered pages, or a device
+    ///   cache's import) was queued. NVDEC writes the picture's decode surface alone, the
+    ///   decoder's own memory, which the work keeps (`_surface`, and the decoder's handle in
+    ///   `inner`): no other picture takes it, and the decoder is never kept for another session
+    ///   ([`Inner`]'s drop destroys a stalled one). The destinations' registrations and imports
+    ///   are kept with it all the same, leaked as it is.
+    /// - **A read back's** work, at any wait ([`Picture::read_back`]): its map's post-processing
+    ///   writes NVDEC's own mapped frame, and its copies the decoder's staging memory, which the
+    ///   work keeps (`kept`); the CPU's copy into the caller's planes, after them, was not made.
+    ///
+    /// `true` for a write into the caller's destinations past its decode ([`Waiting::Stream`]):
+    /// its copies, queued on the decoder's stream, may still write the registered pages or the
+    /// cache's import, and no documented call stops them (`docs/video/bugs.md`, D38).
+    fn writes_lent(&self) -> bool {
+        self.lent
     }
 }
 

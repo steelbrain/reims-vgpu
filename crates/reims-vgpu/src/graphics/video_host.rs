@@ -34,13 +34,18 @@
 //!   there. Where its work ran past its deadline and may still write (a stall), the landing
 //!   first waits up to `STALL_HOLD` for the work the backend kept to be let go, its device done
 //!   with it, and the process dies past it: no read of the caches comes before their acquire,
-//!   and none waits for them unbounded. A picture the hardware answered failed that the backend
-//!   lands all the same, as the hardware left it ([`Landing::hardware_failed`]), is logged and
-//!   counted apart, and lands as any other: a Mac's hardware H.264 decoder hands such a picture
-//!   on with no error (`super::nvidia`). A copy into the caches that the platform makes no blit
-//!   encoder for, or whose staging copy it refuses, fails the picture's landing, counted as a
-//!   failure to land of its own class: the caches never held the picture, so a reader would get
-//!   their earlier bytes as one (`Stage::copy_with_caches`).
+//!   and none waits for them unbounded. Work the backend kept that writes nothing the landing
+//!   lent it (`Unfinished::writes_lent`: NVDEC's decode that ran past its deadline before its
+//!   copies were made, and a read back's NVDEC copies into the decoder's staging) is not waited
+//!   for, up to `UNHELD_MOST` kept at once: the picture fails at once, as one whose work
+//!   stopped, and the process lives. A picture the hardware answered
+//!   failed that the backend lands all the same, as the hardware left it
+//!   ([`Landing::hardware_failed`]), is logged and counted apart, and lands as any other: a
+//!   Mac's hardware H.264 decoder hands such a picture on with no error (`super::nvidia`). A
+//!   copy into the caches that the platform makes no blit encoder for, or whose staging copy it
+//!   refuses, fails the picture's landing, counted as a failure to land of its own class: the
+//!   caches never held the picture, so a reader would get their earlier bytes as one
+//!   (`Stage::copy_with_caches`).
 //!
 //!   **A short picture**, one whose write covers less of a plane than its crop (each plane's
 //!   `width` by `height` from its first byte: a stream smaller than the guest's surfaces), lands
@@ -147,7 +152,8 @@ pub(crate) const TEARDOWN_WAIT: Duration = Duration::from_secs(15);
 /// How long a picture's landing that failed in device caches when the hardware's work ran past
 /// its deadline waits for that work to be let go, before it acquires the caches
 /// (`Landing::failed_in_caches`); one's that failed so in its output's pages, before its failure
-/// is signalled ([`hold_stalled_landing`]); a VideoToolbox picture's that failed so in the
+/// is signalled ([`hold_stalled_landing`]), each only for kept work that may write what the
+/// landing lent (`Unfinished::writes_lent`); a VideoToolbox picture's that failed so in the
 /// surface the guest lent, before its decoder answers (`super::vt`); and a Windows host's draw of
 /// a picture into a cache's planes over Direct3D 11 textures, or a clear of them, past the
 /// deadline, for the GPU still at it (`super::drawn`): 10 s on the session's clock, twice the
@@ -2119,8 +2125,11 @@ const IN_PAGES: &str = "a picture's landing in its output";
 /// which may still write the output's pages, is held, its device not done with it
 /// ([`kept_since`]): NVDEC's copies into the output's registered pages, VA-API's video
 /// processing into their import, and the VA-API arm's GPU copy into the output's planes
-/// (`super::vaapi`'s `gpu_copy`). Counted ([`STALL_HELD_CODE`]) and logged once a boot for each
-/// kind of `error`, it waits on `clock` up to [`STALL_HOLD`], and the process dies past it
+/// (`super::vaapi`'s `gpu_copy`). Work kept that writes nothing the landing lent
+/// (`Unfinished::writes_lent`) holds nothing: NVDEC's decode past its deadline before its
+/// copies, and a read back's NVDEC copies into the decoder's own staging; the picture fails at
+/// once. Counted ([`STALL_HELD_CODE`]) and logged once a boot
+/// for each kind of `error`, it waits on `clock` up to [`STALL_HOLD`], and the process dies past it
 /// ([`hold_while_kept`]), so the output's clear and the session's signal of its value, which
 /// completes the decode's command buffer and lets a reset's wait for that buffer end, come only
 /// once nothing of the host's writes the output. A landing that failed in device caches waited
@@ -2142,7 +2151,8 @@ fn hold_stalled_landing(clock: &dyn Runtime, since: KeptMark, error: &BackendErr
 }
 
 /// Whether work the thread of `since` kept after the mark is held, its device not done with it
-/// ([`Lingering::holds_since`]).
+/// and the work one that may write what its keeper was lent, or kept past
+/// `reims_vgpu_video::core::device_wait::UNHELD_MOST` ([`Lingering::holds_since`]).
 pub(super) fn kept_since(since: KeptMark) -> bool {
     Lingering::made().is_some_and(|kept| kept.holds_since(since))
 }

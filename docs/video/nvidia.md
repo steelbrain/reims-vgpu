@@ -164,6 +164,14 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
   `video_host::STALL_HOLD` (10 s), and the process dies past it. A stall of
   the copies into the output's registered pages is held the same way before
   the session signals the failure (`video_host`'s `hold_stalled_landing`).
+  No documented call stops the copies, so the death stays
+  ([bugs.md](bugs.md), D38). A decode that ran past its deadline before its
+  map and copies were made writes NVDEC's own decode surface alone, and a
+  read back's copies write the decoder's own staging memory: that work is
+  kept as any, writes nothing the landing lent
+  (`UnfinishedPicture::writes_lent`), and holds nothing, so the picture fails
+  at once and the process lives, up to `device_wait::UNHELD_MOST` (2) such
+  works kept at once, past which one is held as before.
   For HEVC
   the guest's video driver's schedule of the picture waits for that verdict
   and fails

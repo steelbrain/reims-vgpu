@@ -48,7 +48,12 @@ once. What the device may still write is kept until it is done: the backend's me
 handle, an import of a guest buffer the device writes itself among them, go to `Lingering`,
 whose thread asks each kept work's question every `LINGER_POLL` (100 ms) and drops it once the
 device is done. Work a device never finishes is kept until the process ends, since freeing it
-would hand memory the device may still write back to the allocator or to the guest.
+would hand memory the device may still write back to the allocator or to the guest. A caller
+whose landing waits for the work it kept (`KeptMark`, `Lingering::holds_since`) waits only for
+work that may write memory it was lent (`Unfinished::writes_lent`, `true` unless the work's doc
+says why not): work that writes the backend's own memory alone is kept and not waited for, at
+most `UNHELD_MOST` (2) at once, each a leak until its device is done; one past them is waited
+for as any ([bugs.md](bugs.md), D38).
 
 ## What a backend answers
 

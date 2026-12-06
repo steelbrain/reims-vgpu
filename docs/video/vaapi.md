@@ -592,7 +592,13 @@ answers for its device, `rt_platform::HostGpu`). The arm
   whose video processing into its output's pages, where they lie, stalled
   is held the same way before the session signals its failure
   (`video_host`'s `hold_stalled_landing`), so the guest's command buffer
-  completes only once nothing of the host's writes the pages.
+  completes only once nothing of the host's writes the pages. The stalled
+  pool is held too, though its own work writes only the surfaces it made
+  (`Kept::writes_lent` in `surface.rs`): the runs into an import go to the
+  driver right behind the decode, ahead of its sync, and are kept apart only
+  where a run's own wait answers stalled, so the pool's hold is what covers
+  a run the driver answered while the decode behind it was pending
+  ([bugs.md](bugs.md), D38).
 - **Surfaces.** A picture holds its decode surface until it lands, and
   the session holds no more pictures unlanded than the decoder's spare
   frames (`SPARE_FRAMES`, 2). The decoder's pool makes a surface only for

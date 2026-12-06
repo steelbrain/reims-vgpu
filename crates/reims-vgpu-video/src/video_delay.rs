@@ -1,7 +1,7 @@
-//! Test-only delays at named points of the host's video: the hardware arms' writes into memory
-//! the guest reads, and a paravirtual decoder session's answers and releases ([`Point`]). The
-//! host-only harness (reims-vgpu's `graphics::video_harness`) schedules them to reach a bug's
-//! timing with our own streams and no guest.
+//! Test-only delays at named points of the host's video: the hardware arms' decodes into their
+//! own memory and writes into memory the guest reads, and a paravirtual decoder session's answers
+//! and releases ([`Point`]). The host-only harness (reims-vgpu's `graphics::video_harness`)
+//! schedules them to reach a bug's timing with our own streams and no guest.
 //!
 //! A `Schedule` names a delay for some calls of a point, by their order from 0 since it was put
 //! in force: written by hand (`Schedule::with`) or drawn from a seed (`Schedule::seeded`), a
@@ -24,6 +24,14 @@ pub use on::{Delay, Hit, Installed, Schedule, at, install};
 /// kind, in each hardware arm (VA-API's, NVDEC's and VideoToolbox's) and each session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Point {
+    /// The wait for the hardware's decode of a picture into the arm's own memory, before any
+    /// write of it into memory the guest reads: NVDEC's wait on `cuvidGetDecodeStatus`, before
+    /// the frame's map and copies, and VA-API's sync of a decode surface (`vaSyncSurface2`), the
+    /// video-processing runs issued behind it waiting at [`Point::WriteWait`] as before. A Mac
+    /// host's VideoToolbox decode has no wait of ours to delay. The decode is answered done only
+    /// once the delay has passed since the wait began, by the arm's own wait and by the question
+    /// `Lingering` asks of the work kept past its deadline alike.
+    DecodeWait,
     /// The wait for the hardware's write into memory the guest reads: VA-API's video processing
     /// into an import of a guest buffer or a device cache, NVDEC's copies into registered guest
     /// pages or a device cache, the device's GPU copy of a Mac host's VideoToolbox picture into a
@@ -43,11 +51,17 @@ pub enum Point {
 
 impl Point {
     /// Every point, in their order.
-    pub const ALL: [Point; 3] = [Point::WriteWait, Point::Answer, Point::Rels];
+    pub const ALL: [Point; 4] = [
+        Point::DecodeWait,
+        Point::WriteWait,
+        Point::Answer,
+        Point::Rels,
+    ];
 
     /// Its name in a schedule's text.
     pub fn name(self) -> &'static str {
         match self {
+            Point::DecodeWait => "decode-wait",
             Point::WriteWait => "write-wait",
             Point::Answer => "answer",
             Point::Rels => "rels",

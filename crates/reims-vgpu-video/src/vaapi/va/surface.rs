@@ -44,6 +44,7 @@ use super::readback::{self, Mappings, ReadbackTimes, ReadbackWay, Staging, copy_
 use super::target::{Target, TargetFormat, TargetShape};
 use super::vpp_ffi as vpp;
 use super::wait::{self, Unfinished, Work};
+use crate::video_delay::{self, Delay, Point};
 
 #[cfg(test)]
 mod lazy;
@@ -449,6 +450,7 @@ pub(crate) fn end_context<'a>(
     let kept = Kept {
         _context: Some(context),
         pools,
+        delay: Delay::none(),
     };
     wait::keep_work(&display, "a stalled decoder's context", Box::new(kept));
 }
@@ -951,13 +953,19 @@ impl Surface {
     /// the pool is stalled, and a stalled pool's surfaces fail at once.
     pub(crate) fn sync_by(&self, deadline: MonoTime) -> Result<(), Error> {
         self.pool.stalled()?;
-        let synced = wait::wait_for(
+        // A test's slow decode ([`Point::DecodeWait`]): none in any other build.
+        let decoding = video_delay::at(Point::DecodeWait);
+        let synced = wait::wait_for_delayed(
             self.display(),
             Work::Surface(self.id),
             deadline,
             "a decode in time",
+            decoding,
         );
-        self.stalled_if(synced)
+        if let Err(Error::Stalled(what)) = &synced {
+            PoolInner::stall_delayed(&self.pool, what, decoding);
+        }
+        synced
     }
 
     /// `result`, the surface's pool stalled first where it is
@@ -1109,11 +1117,29 @@ impl Surface {
 struct Kept {
     _context: Option<Context>,
     pools: Vec<Arc<PoolInner>>,
+    /// Before which the work is not done: a test's slow decode ([`Point::DecodeWait`]).
+    delay: Delay,
 }
 
 impl Unfinished for Kept {
     fn finished(&mut self) -> bool {
+        if self.delay.holds() {
+            return false;
+        }
         (self.pools.iter()).all(|pool| wait::all_done(&pool.display, &pool.works()))
+    }
+
+    /// `true`, though the pools' own work writes only their surfaces ([`PoolInner::works`]): a
+    /// stalled pool is the one work kept for its frame where the video-processing runs into a
+    /// guest buffer's or a device cache's import, issued ahead of the decode's sync
+    /// (`super::zero_copy`'s `write_planes`), are not kept themselves: those are kept apart only
+    /// where a run's own wait answers [`Error::Stalled`], and a run the driver answers done or
+    /// failed while the decode behind it is pending may still write the import once the decode
+    /// finishes. So the pool stays held, and its landing's hold covers those runs, until each
+    /// route that issues a run or a decode into a target ahead of a pool surface's sync keeps
+    /// that work itself (`docs/video/bugs.md`, D38).
+    fn writes_lent(&self) -> bool {
+        true
     }
 }
 
@@ -1132,6 +1158,12 @@ impl PoolInner {
     /// and keeps it until the GPU is done with each of its surfaces; a pool
     /// already stalled is kept already.
     fn stall(pool: &Arc<PoolInner>, what: &str) {
+        Self::stall_delayed(pool, what, Delay::none());
+    }
+
+    /// [`Self::stall`], its work not done before `delay` has passed: a test's slow decode
+    /// ([`Point::DecodeWait`]); none in any other build.
+    fn stall_delayed(pool: &Arc<PoolInner>, what: &str, delay: Delay) {
         if pool.stalled.set(what.to_owned()).is_err() {
             return;
         }
@@ -1144,6 +1176,7 @@ impl PoolInner {
         let work = Kept {
             _context: None,
             pools: vec![Arc::clone(pool)],
+            delay,
         };
         wait::keep_work(&pool.display, kept, Box::new(work));
     }

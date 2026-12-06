@@ -4,15 +4,21 @@ use super::*;
 use crate::core::runtime::StdRuntime;
 use crate::core::runtime::virtual_time::VirtualRuntime;
 
-/// Work whose device is done once `done` is set, which counts its drops.
+/// Work whose device is done once `done` is set, which counts its drops, and which may write
+/// what its keeper lent where `lent`.
 struct Work {
     done: Arc<AtomicBool>,
     dropped: Arc<AtomicUsize>,
+    lent: bool,
 }
 
 impl Unfinished for Work {
     fn finished(&mut self) -> bool {
         self.done.load(Ordering::SeqCst)
+    }
+
+    fn writes_lent(&self) -> bool {
+        self.lent
     }
 }
 
@@ -23,12 +29,18 @@ impl Drop for Work {
 }
 
 fn work() -> (Box<Work>, Arc<AtomicBool>, Arc<AtomicUsize>) {
+    work_writing(true)
+}
+
+/// [`work`], which may write what its keeper lent where `lent`.
+fn work_writing(lent: bool) -> (Box<Work>, Arc<AtomicBool>, Arc<AtomicUsize>) {
     let done = Arc::new(AtomicBool::new(false));
     let dropped = Arc::new(AtomicUsize::new(0));
     (
         Box::new(Work {
             done: Arc::clone(&done),
             dropped: Arc::clone(&dropped),
+            lent,
         }),
         done,
         dropped,
@@ -193,4 +205,51 @@ fn a_mark_asks_after_what_its_thread_kept_after_it() {
     before_done.store(true, Ordering::SeqCst);
     elsewhere_done.store(true, Ordering::SeqCst);
     assert!(eventually(|| lingering.count() == 0));
+}
+
+/// Work that writes nothing its keeper lent ([`Unfinished::writes_lent`]) is kept as any, and a
+/// mark does not hold it, up to [`UNHELD_MOST`] kept at once: one kept past them is held as any
+/// other, so that the caller's hold, and its bound, apply to it as before. Once one of them is
+/// let go, the next is kept unheld again. Work that may write what was lent is held whatever
+/// else is kept.
+#[test]
+fn work_that_writes_nothing_lent_is_kept_unheld_up_to_its_cap() {
+    let runtime = StdRuntime::shared();
+    let lingering = Lingering::new(&runtime);
+    let mark = KeptMark::here();
+    let mut unheld = Vec::new();
+    for _ in 0..UNHELD_MOST {
+        let (kept, done, dropped) = work_writing(false);
+        lingering.keep("a decode into the backend's own surface", kept);
+        assert!(!lingering.holds_since(mark), "it writes nothing lent");
+        unheld.push((done, dropped));
+    }
+    assert_eq!(lingering.count(), UNHELD_MOST, "kept all the same");
+    let (past, past_done, past_dropped) = work_writing(false);
+    lingering.keep("a decode past the cap", past);
+    assert!(lingering.holds_since(mark), "held past the cap");
+    past_done.store(true, Ordering::SeqCst);
+    assert!(eventually(|| past_dropped.load(Ordering::SeqCst) == 1));
+    assert!(!lingering.holds_since(mark));
+    let (first_done, first_dropped) = &unheld[0];
+    first_done.store(true, Ordering::SeqCst);
+    assert!(eventually(|| first_dropped.load(Ordering::SeqCst) == 1));
+    let mark = KeptMark::here();
+    let (again, again_done, _) = work_writing(false);
+    lingering.keep("a decode within the cap again", again);
+    assert!(
+        !lingering.holds_since(mark),
+        "a place let go is taken again"
+    );
+    let (lent, lent_done, _) = work();
+    lingering.keep("a write into lent memory", lent);
+    assert!(
+        lingering.holds_since(mark),
+        "work that may write what was lent"
+    );
+    for done in [&unheld[1].0, &again_done, &lent_done] {
+        done.store(true, Ordering::SeqCst);
+    }
+    assert!(eventually(|| lingering.count() == 0));
+    assert_eq!(lingering.shared.lock().unheld, 0, "every place let go");
 }

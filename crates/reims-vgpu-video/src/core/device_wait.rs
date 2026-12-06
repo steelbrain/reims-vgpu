@@ -39,7 +39,15 @@
 //! work it kept is let go yet: it takes a [`KeptMark`] on its thread before
 //! the call that may keep work, and [`Lingering::holds_since`] answers
 //! whether a work that thread kept after it is still kept, its device not
-//! done with it.
+//! done with it, and may still write memory its keeper was lent
+//! ([`Unfinished::writes_lent`]).
+//!
+//! **Work that writes nothing lent** (a decode into the backend's own
+//! surface whose copy out was never made) is kept as any, and is not held:
+//! no caller waits for it. What it keeps is a leak until its device is done
+//! with it, or until the process ends, so at most [`UNHELD_MOST`] such works
+//! are kept at once unheld: one kept past them is held as any other, and a
+//! caller that waits for its work waits for it as before.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -71,6 +79,19 @@ pub const SLOW_POLL: Duration = Duration::from_millis(1);
 
 /// How often [`Lingering`]'s thread asks whether kept work is done.
 pub const LINGER_POLL: Duration = Duration::from_millis(100);
+
+/// The most works kept at once that write nothing lent
+/// ([`Unfinished::writes_lent`]) and are not held for it: 2. Each is a leak
+/// of what it keeps until its device is done with it, or until the process
+/// ends. NVDEC's decode past its deadline keeps its decoder whole
+/// (`crate::nvidia::nvdec::decoder`'s `UnfinishedPicture`): its decode
+/// surfaces, a 4K HEVC Main 10 stream's 9 of 214 MiB or a 1080p H.264
+/// stream's 7 of 21 MiB, and the output's import, 24 MiB more at 4K Main
+/// 10; so two keep about what the kept decoders may (`KEPT_BYTES`, 512
+/// MiB). One kept past them is held as any other
+/// (module docs), logged as such: a device that stalls again and again ends
+/// the run at the caller's bound, rather than leaking without one. Ours.
+pub const UNHELD_MOST: usize = 2;
 
 /// `check`'s answer, asked now and then after each pause until it has one
 /// or `deadline` has passed on `runtime`'s clock: `None` past it. `check`
@@ -126,6 +147,18 @@ pub trait Unfinished: Send {
     /// says nothing of the device's writes, an error's included, so that
     /// nothing the device may still write is let go.
     fn finished(&mut self) -> bool;
+
+    /// Whether the work may still write memory its keeper was lent, which
+    /// the guest or the device uses again once the keeper is done with it:
+    /// the guest's pages, an import of a device cache, a surface the guest
+    /// lent. `true` unless the work's doc says what it can still write, and
+    /// why none of that is lent: memory of the backend's own, which the work
+    /// keeps and no one else uses while it is kept. Asked once, as the work
+    /// is kept: one that answers `false` is not held
+    /// ([`Lingering::holds_since`]), up to [`UNHELD_MOST`] kept at once.
+    fn writes_lent(&self) -> bool {
+        true
+    }
 }
 
 /// The name of [`Lingering`]'s thread (ours).
@@ -172,8 +205,12 @@ struct LingeringState {
     /// How many works a sweep has taken out of `work` to ask after.
     asking: usize,
     /// The number and the keeping thread of each work kept whose device is
-    /// not done with it, those a sweep is asking after among them.
+    /// not done with it and which may write what its keeper was lent, those
+    /// a sweep is asking after among them.
     held: Vec<(u64, ThreadId)>,
+    /// How many works kept now write nothing lent and are not held
+    /// ([`UNHELD_MOST`] at most).
+    unheld: usize,
     /// Whether the thread runs.
     running: bool,
     /// Work kept since the list was made, for the log.
@@ -185,6 +222,9 @@ struct Kept {
     since: MonoTime,
     /// Its number ([`LAST_KEPT`]).
     number: u64,
+    /// Whether it is held ([`Lingering::holds_since`]): one of
+    /// [`LingeringState::unheld`] where not.
+    held: bool,
     work: Box<dyn Unfinished>,
 }
 
@@ -211,20 +251,42 @@ impl Lingering {
     }
 
     /// Keeps `work`, which `what` names for the log, until its device is
-    /// done with it. Where no thread starts, the caller's thread asks after
-    /// each kept work now, and what is not done stays kept, to be asked
-    /// after again with the next work kept.
+    /// done with it. It is held where it may write what its keeper was lent
+    /// ([`Unfinished::writes_lent`]), or where [`UNHELD_MOST`] works that
+    /// write nothing lent are kept unheld already, which the log says. Where
+    /// no thread starts, the caller's thread asks after each kept work now,
+    /// and what is not done stays kept, to be asked after again with the
+    /// next work kept.
     pub fn keep(&self, what: impl Into<String>, work: Box<dyn Unfinished>) {
         let what = what.into();
+        let lent = work.writes_lent();
         let start = {
             let mut state = self.shared.lock();
             let number = LAST_KEPT.fetch_add(1, Ordering::SeqCst) + 1;
-            state.held.push((number, std::thread::current().id()));
+            let held = lent || state.unheld >= UNHELD_MOST;
+            if held {
+                state.held.push((number, std::thread::current().id()));
+            } else {
+                state.unheld += 1;
+            }
             state.ever_kept += 1;
+            let holds = match (lent, held) {
+                (true, _) => String::new(),
+                (false, false) => format!(
+                    "; it writes nothing it was lent, so nothing waits for it ({} such kept now, \
+                     {UNHELD_MOST} at most)",
+                    state.unheld
+                ),
+                (false, true) => format!(
+                    "; it writes nothing it was lent, but {UNHELD_MOST} such works are kept \
+                     already, the most kept so: it is held as work that may, and what waits for \
+                     it waits as for any"
+                ),
+            };
             log::error!(
                 kind:% = what;
                 "{what}: the device did not finish it in {:.1} s; it is kept, with what the \
-                 device may still write, until the device is done ({} kept now, {} ever)",
+                 device may still write, until the device is done ({} kept now, {} ever){holds}",
                 DEVICE_WAIT.as_secs_f64(),
                 state.work.len() + state.asking + 1,
                 state.ever_kept
@@ -233,6 +295,7 @@ impl Lingering {
                 what,
                 since: self.runtime.now(),
                 number,
+                held,
                 work,
             });
             !std::mem::replace(&mut state.running, true)
@@ -261,8 +324,10 @@ impl Lingering {
     }
 
     /// Whether a work that `mark`'s thread kept after the mark is still
-    /// kept: its device not yet found done with it. A work is let go here as
-    /// its device is found done, before what it kept is dropped.
+    /// kept and held: its device not yet found done with it, and the work
+    /// one that may write what its keeper was lent, or kept past
+    /// [`UNHELD_MOST`] ([`Lingering::keep`]). A work is let go here as its
+    /// device is found done, before what it kept is dropped.
     pub fn holds_since(&self, mark: KeptMark) -> bool {
         let state = self.shared.lock();
         (state.held.iter()).any(|&(number, thread)| number > mark.last && thread == mark.thread)
@@ -310,7 +375,11 @@ fn sweep(shared: &Mutex<LingeringState>, runtime: &dyn Runtime) -> bool {
             {
                 let mut state = shared.lock();
                 state.asking = state.asking.saturating_sub(1);
-                state.held.retain(|&(number, _)| number != kept.number);
+                if kept.held {
+                    state.held.retain(|&(number, _)| number != kept.number);
+                } else {
+                    state.unheld = state.unheld.saturating_sub(1);
+                }
             }
             drop(kept);
         } else {

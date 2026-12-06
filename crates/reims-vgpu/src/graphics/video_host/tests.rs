@@ -138,6 +138,11 @@ enum Picture {
     /// fail: the work it keeps on the landing's thread, which its device is done with once the
     /// flag is set ([`Stuck`]).
     StallInPages(Arc<AtomicBool>),
+    /// A failure to land whose work ran past its deadline and writes nothing the landing lent
+    /// ([`Unlent`]), as NVDEC's decode past its deadline before its copies were made: in the
+    /// output's device caches ([`Landing::failed_in_caches`]) where the flag says so, else in its
+    /// pages. The work is kept on the landing's thread until the given flag is set.
+    StallUnlent(Arc<AtomicBool>, bool),
     /// Copied into the output's device caches by the VA-API arm's GPU copier, as it lands a
     /// picture the driver declined to write there (`super::vaapi`'s `gpu_copy`), from a scratch
     /// the picture leaves as the copier made it ([`Blank`]).
@@ -217,6 +222,20 @@ struct Stuck(Arc<AtomicBool>);
 impl Unfinished for Stuck {
     fn finished(&mut self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A stalled picture's work that writes nothing the landing lent ([`Unfinished::writes_lent`]),
+/// as NVDEC's decode past its deadline before its copies were made: kept until the flag is set.
+struct Unlent(Arc<AtomicBool>);
+
+impl Unfinished for Unlent {
+    fn finished(&mut self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn writes_lent(&self) -> bool {
+        false
     }
 }
 
@@ -334,6 +353,18 @@ impl HostPicture<P> for Picture {
                 let runtime = StdRuntime::shared();
                 Lingering::process(&runtime).keep("a test's stalled write", Box::new(Stuck(done)));
                 Err("the hardware's write ran past its deadline".into())
+            }
+            Picture::StallUnlent(done, in_caches) => {
+                let since = KeptMark::here();
+                let runtime = StdRuntime::shared();
+                Lingering::process(&runtime)
+                    .keep("a test's stalled decode", Box::new(Unlent(done)));
+                let failed = "the hardware's decode ran past its deadline".into();
+                if in_caches {
+                    Err(to.failed_in_caches(&[to.luma], Failed::Stalled(since), failed))
+                } else {
+                    Err(failed)
+                }
             }
             #[cfg(target_os = "linux")]
             Picture::CopiedByGpu(copier) => {
@@ -924,6 +955,94 @@ fn a_stalled_landing_whose_kept_work_is_not_let_go_ends_the_process() {
         "held to its bound"
     );
     for done in [&before, &elsewhere, &stuck] {
+        done.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Named mistake (a boot's NVDEC decode on an RTX 2080, 12-05): a picture's decode ran past its
+/// deadline before its copies into the output's caches were made, so the work it kept could
+/// write the decoder's own surface alone, and the landing held for it as for a write into the
+/// caches until the process died, 10 s on. A stalled landing whose kept work writes nothing the
+/// landing lent (`Unfinished::writes_lent`) fails at once, in its caches as in its pages: its
+/// value signalled while the work is still kept, the caches said written before it, no held
+/// stall counted; the next picture lands as any, and the process lives.
+#[test]
+fn a_stalled_landing_whose_kept_work_writes_nothing_lent_fails_at_once() {
+    use crate::platform::counted;
+    let held = counted(STALL_HELD_CODE);
+    let p = FakePlatform::new();
+    let in_caches = Arc::new(AtomicBool::new(false));
+    let answers = vec![
+        Ok(Some(Picture::StallUnlent(Arc::clone(&in_caches), true))),
+        Ok(Some(Picture::FailInCaches)),
+    ];
+    let c = InCache::new(&p, answers);
+    let stalled = c.decode();
+    let next = c.decode();
+    assert!(
+        signalled_within(&c.s, 2, Duration::from_secs(2)),
+        "signalled with the work still kept"
+    );
+    assert_eq!(
+        *c.memory.seen.lock(),
+        [0, 1],
+        "said written before each signal"
+    );
+    assert!(stalled.landed.as_deref().is_some_and(Landed::failed));
+    assert!(next.landed.is_some());
+    let log = Log::default();
+    let in_pages = Arc::new(AtomicBool::new(false));
+    let answers = vec![
+        Ok(Some(Picture::StallUnlent(Arc::clone(&in_pages), false))),
+        Ok(Some(Picture::CpuOnly(7, SHORT))),
+    ];
+    let s = session(&p, answers, &log);
+    let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+    let pages = buffer(&p, 16384, STORAGE_SHARED);
+    let d = || decode(&bitstream, &[], planes(&pages, &pages, 96));
+    let stalled = s.decode(&d()).unwrap();
+    let next = s.decode(&d()).unwrap();
+    assert!(
+        signalled_within(&s, 2, Duration::from_secs(2)),
+        "signalled with the work still kept"
+    );
+    assert!(stalled.landed.as_deref().is_some_and(Landed::failed));
+    assert!(next.landed.as_deref().is_some_and(|l| !l.failed()));
+    assert_eq!(counted(STALL_HELD_CODE), held, "no held stall");
+    in_caches.store(true, Ordering::SeqCst);
+    in_pages.store(true, Ordering::SeqCst);
+}
+
+/// Past `UNHELD_MOST` kept at once, kept work that writes nothing lent is held as any other
+/// (`reims_vgpu_video::core::device_wait`), so that a stalled landing's hold, and the death past
+/// its bound, apply to it as before ([`hold_while_kept`]); within the cap the hold returns at
+/// once.
+#[cfg(unix)]
+#[test]
+fn past_the_unheld_cap_a_stalled_landing_holds_and_ends_the_process() {
+    use reims_vgpu_video::core::device_wait::UNHELD_MOST;
+    use reims_vgpu_vulkan::core::testkit::capture::catch_death;
+    let runtime = StdRuntime::shared();
+    let lingering = Lingering::process(&runtime);
+    let error: BackendError = "the hardware's decode ran past its deadline".into();
+    let within = Duration::from_millis(300);
+    let mut flags = Vec::new();
+    for n in 0..=UNHELD_MOST {
+        let since = KeptMark::here();
+        let done = Arc::new(AtomicBool::new(false));
+        lingering.keep(
+            "a test's stalled decode",
+            Box::new(Unlent(Arc::clone(&done))),
+        );
+        flags.push(done);
+        let hold = || hold_while_kept(&*runtime, since, within, IN_CACHES, &error);
+        if n < UNHELD_MOST {
+            assert_eq!(catch_death(hold), Ok(()), "within the cap: nothing held");
+        } else {
+            assert_eq!(catch_death(hold), Err(decode_fault("").site()), "past it");
+        }
+    }
+    for done in &flags {
         done.store(true, Ordering::SeqCst);
     }
 }
