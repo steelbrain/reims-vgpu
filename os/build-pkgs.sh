@@ -3,20 +3,22 @@
 # Builds Reims OS's packages, os/pkg's, with makepkg into a pacman repository, reimsos.db, which
 # os/build-iso.sh carries inside the ISO for the installer.
 #
-#   os/build-pkgs.sh [--out DIR] [--only NAME[,NAME...]]
+#   os/build-pkgs.sh [--out DIR] [--only NAME[,NAME...]] [--work DIR]
 #
 # It runs as root in an Arch Linux container, as build-iso.sh does (its header says how); makepkg
 # itself runs as a user it adds, reimsos-build. --out is the repository's directory (default
 # out/repo), which it empties first; --only builds the packages named, of reimsos-settings,
-# reimsos and reims-vgpu (default all three).
+# reimsos and reims-vgpu (default all three); --work is where they build (default
+# /tmp/reimsos-pkgs), emptied first.
 #
 # Every package gets one version from the commit the tree is at: REIMSOS_VERSION in the releases'
 # form, its committer date in UTC and the first 7 characters of its hash (2026-12-05.c5bc54c), as
 # .github/release.sh's `version`, which reimsos-version prints; and REIMSOS_PKGVER, pacman's
 # version, its committer date and time in UTC then those 7 characters (20261205.191939.c5bc54c),
 # which orders two builds of one day as their commits; both may come from the environment
-# instead (REIMSOS_VERSION, REIMSOS_PKGVER). reims-vgpu's build also needs the whole
-# checkout with vendor/qemu (REIMS_SRC); the other two take only os/pkg's files.
+# instead (REIMSOS_VERSION, REIMSOS_PKGVER). reims-vgpu's build takes a clone of the checkout's
+# commit (REIMS_SRC), whose vendor/qemu scripts/install-ctl.sh fetches, so the checkout must be
+# a git repository the container can read; the other two take only os/pkg's files.
 #
 # What it reaches: Arch Linux's mirrors (the container's mirrorlist), for makepkg's tools and
 # reims-vgpu's dependencies, and what scripts/install-ctl.sh fetches for reims-vgpu's build.
@@ -37,8 +39,9 @@ while (($#)); do
     case $1 in
         --out) out=${2:?--out takes a directory}; shift 2 ;;
         --only) only=${2:?--only takes package names}; shift 2 ;;
+        --work) work=${2:?--work takes a directory}; shift 2 ;;
         -h | --help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 0 ;;
-        *) die "unknown argument $1 (--out DIR, --only NAMES)" ;;
+        *) die "unknown argument $1 (--out DIR, --only NAMES, --work DIR)" ;;
     esac
 done
 
@@ -57,8 +60,8 @@ pacman -Syu --noconfirm --needed base-devel git
 
 # The commit's version, as .github/release.sh's `version` reads it, unless the environment
 # gives both (a checkout whose .git is a worktree's link, which the container can't follow).
+git config --global --add safe.directory "$src"
 if [[ -z ${REIMSOS_VERSION:-} || -z ${REIMSOS_PKGVER:-} ]]; then
-    git config --global --add safe.directory "$src"
     read -r hash time < <(git -C "$src" show -s --no-show-signature --format='%H %ct' HEAD)
     REIMSOS_VERSION=$(date -u -d "@$time" +%Y-%m-%d).${hash:0:7}
     REIMSOS_PKGVER=$(date -u -d "@$time" +%Y%m%d.%H%M%S).${hash:0:7}
@@ -77,6 +80,10 @@ for n in "${names[@]}"; do
         mapfile -t deps < <(cd "$work/$n" && source ./PKGBUILD &&
             printf '%s\n' "${makedepends[@]}" "${depends[@]}")
         pacman -S --noconfirm --needed "${deps[@]}"
+        # The commit, cloned where the build's user may write: the build fetches vendor/qemu
+        # into it and cargo may rewrite its Cargo.lock.
+        git clone -q --depth 1 "file://$src" "$work/src"
+        export REIMS_SRC=$work/src
     fi
 done
 chown -R reimsos-build: "$work"

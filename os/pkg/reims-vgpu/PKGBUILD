@@ -44,6 +44,8 @@ build() {
         { echo "REIMSOS_VERSION is '${REIMSOS_VERSION:-}', not yyyy-mm-dd.sha7" >&2; return 1; }
     # Built as a user's install builds it, with the compilers' own flags, not makepkg's.
     unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS LTOFLAGS RUSTFLAGS DEBUG_CFLAGS DEBUG_CXXFLAGS DEBUG_RUSTFLAGS
+    # The toolchain rust-toolchain.toml pins, through Arch Linux's rustup.
+    (cd "$src" && rustup toolchain install)
     # install-ctl.sh into a staging directory, as the release workflow runs it, and the binaries'
     # version line the release's (crates/reims-ctl/build.rs).
     REIMS_INSTALL_SKIP_HOST_CHECKS=1 \
