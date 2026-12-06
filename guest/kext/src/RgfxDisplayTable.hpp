@@ -73,7 +73,8 @@ inline RgfxRoom rgfxDisplayRoom(uint64_t regionSize, uint64_t cursorBytes, uint3
 	if (connect && display > 0) {
 		const uint64_t at =
 		    RGFX_SCANOUTS_OFFSET + static_cast<uint64_t>(display - 1) * RGFX_SCANOUTS_ROOM;
-		return {at, display < count && display < RGFX_DISPLAYS_MAX ? RGFX_SCANOUTS_ROOM : 0};
+		const uint64_t room = RGFX_SCANOUTS_ROOM;
+		return {at, display < count && display < RGFX_DISPLAYS_MAX ? room : 0};
 	}
 	if (connect)
 		return {RGFX_ALLOCATIONS_OFFSET, whole};
