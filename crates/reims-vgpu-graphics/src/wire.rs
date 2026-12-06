@@ -61,6 +61,11 @@ pub const RGFX_MSIX_VECTORS: u32 = 1;
 /// every read answers 0: the page holds no register a process could reset or reconfigure the
 /// device with.
 pub const RGFX_PCI_BAR_DOORBELLS: u32 = 4;
+/// The BAR of the scanouts of displays 1 and up: 32-bit and prefetchable, over host memory the
+/// guest maps write-back, [`RGFX_SCANOUTS_SPAN`] bytes, on a device that offers
+/// [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`] and on no other. Its byte `x` is region offset
+/// [`RGFX_SCANOUTS_OFFSET`]` + x` in every message (the feature's doc).
+pub const RGFX_PCI_BAR_SCANOUTS: u32 = 5;
 /// The bytes of one doorbell page: 16 KiB, the largest page a guest maps (an arm64 guest's), so
 /// a process's mapping of its page reaches no other page.
 pub const RGFX_DOORBELL_PAGE_SIZE: u32 = 0x4000;
@@ -810,6 +815,32 @@ pub const RGFX_SURFACE_HOLD_WAITED: u32 = 1 << 1;
 /// display runs at that rate, as before. Every host offers it; the x86-64 and arm64e kexts take
 /// it.
 pub const RGFX_FEATURE_EXT_DISPLAY_RATE: u32 = 1 << 3;
+/// `FEATURES_EXT` bit 4, feature bit 68, `DISPLAY_CONNECT`, taken in
+/// [`RGFX_REG_DRIVER_FEATURES_EXT`]. The host offers it on a device whose displays are plugged in
+/// and out while it runs (`RvgGraphicsDeviceConfig`'s `connected_displays`), for an x86-64 guest
+/// alone. Where the guest took it beside [`RGFX_FEATURE_MULTI_DISPLAY`]:
+/// - **Connected or not.** The guest sees every display of the device, ids 0 to count - 1, from
+///   its start to its end, each connected or not: `DISPLAYS` lists each, its
+///   [`RgfxDisplayEntry`]'s `connected` 1 or 0, and a display not connected keeps the modes it
+///   was last told (those it would offer, where it never was). When the host plugs a display in
+///   or out, it tells the guest with `DISPLAY_CHANGED` of it, and the guest asks `GET_DISPLAYS`
+///   again. Display 0 is always connected. A command naming a display not connected is carried
+///   out as for a connected one, since the guest may send it before it learns of the change.
+/// - **The scanouts' BAR.** Display 0's scanout room is the whole of [`RGFX_SCANOUT_SPAN`] at
+///   [`RGFX_ALLOCATIONS_OFFSET`], as on a device of one display, and display `i` of 1 and up
+///   scans out in BAR 5 ([`RGFX_PCI_BAR_SCANOUTS`]): its room is [`RGFX_SCANOUTS_ROOM`] bytes at
+///   region offset `RGFX_SCANOUTS_OFFSET + (i - 1) * RGFX_SCANOUTS_ROOM`. Every message names a
+///   byte of BAR 5 by region offset, its byte `x` as [`RGFX_SCANOUTS_OFFSET`]` + x`: a
+///   `SET_SCANOUT` of such a display, and the grant of its scanout's span to a context
+///   ([`RGFX_CMD_BLOCK_GRANT`]). So no room changes as displays are plugged in and out, and the
+///   accelerator kext's blocks keep the room they have on a device of one display.
+///
+/// A guest that does not take it, on a device that offers it, sees display 0 alone, connected,
+/// with the whole scanout span as its room, as on a device of one display, whatever it took of
+/// `MULTI_DISPLAY`; the host refuses every offset from [`RGFX_SCANOUTS_OFFSET`] it names, as past
+/// BAR 2's end. A reset clears the take. The x86-64 kext takes it where BAR 5 maps
+/// [`RGFX_SCANOUTS_SPAN`] bytes; the arm64e kext never does.
+pub const RGFX_FEATURE_EXT_DISPLAY_CONNECT: u32 = 1 << 4;
 /// `FEATURES_EXT` bit 5, feature bit 69, `STOP_REQUEST`, taken in
 /// [`RGFX_REG_DRIVER_FEATURES_EXT`]. Where the guest took it, the host may ask the guest to shut
 /// down with [`RGFX_EVT_STOP_REQUEST`] on the control completion ring. The guest's driver then
@@ -1167,6 +1198,19 @@ pub const RGFX_SCANOUT_ROOM_ALIGN: u64 = 0x1_0000;
 /// ([`RGFX_SCANOUT_ROOM_ALIGN`]) `height` times, as the guest's kexts and the option ROM lay
 /// their scanouts out.
 pub const RGFX_SCANOUT_STRIDE_ALIGN: u32 = 256;
+/// Where BAR 5, the scanouts of displays 1 and up ([`RGFX_FEATURE_EXT_DISPLAY_CONNECT`]), lies in
+/// the region's offsets: right past BAR 2's 1 GiB (`device::REGION_SIZE`), so that a message
+/// names any byte the device shows by one offset.
+pub const RGFX_SCANOUTS_OFFSET: u64 = 0x4000_0000;
+/// The size of BAR 5 ([`RGFX_PCI_BAR_SCANOUTS`]): 256 MiB, which x86-64 macOS guests place below
+/// 4 GiB beside BAR 2 (measured on 11.7.11 and 26.7.2 under OVMF: at 0x8000_0000, BAR 2 at
+/// 0x4000_0000).
+pub const RGFX_SCANOUTS_SPAN: u64 = 0x1000_0000;
+/// Each scanout room of displays 1 and up in BAR 5 ([`RGFX_FEATURE_EXT_DISPLAY_CONNECT`]):
+/// [`RGFX_SCANOUTS_SPAN`] split among the three, rounded down to a multiple of
+/// [`RGFX_SCANOUT_ROOM_ALIGN`], 85.3 MiB each, whatever the device's count: 6016 x 3384 fits,
+/// and 7680 x 4320 does not.
+pub const RGFX_SCANOUTS_ROOM: u64 = 0x555_0000;
 
 // ---------------------------------------------------------------------------
 // Stage 3: the Metal-call stream (docs/graphics-kext/design.md, "Stage 3 wire
@@ -6315,6 +6359,13 @@ const _: () = {
             <= RGFX_CONTROL_COMPLETE_OFFSET + RGFX_CONTROL_RING_SPAN
     );
     assert!(size_of::<RgfxVideoSessionCreate>() == 32);
+    // The scanouts' BAR: three rooms, each the BAR split among them in 64 KiB steps.
+    assert!(
+        RGFX_SCANOUTS_ROOM
+            == RGFX_SCANOUTS_SPAN / (RGFX_DISPLAYS_MAX as u64 - 1) / RGFX_SCANOUT_ROOM_ALIGN
+                * RGFX_SCANOUT_ROOM_ALIGN
+    );
+    assert!(RGFX_PCI_BAR_SCANOUTS > RGFX_PCI_BAR_DOORBELLS);
     // Pipeline creates and reflection.
     assert!(size_of::<RgfxFunctionConstant>() == 40);
     assert!(size_of::<RgfxColorAttachmentDesc>() == 40);
