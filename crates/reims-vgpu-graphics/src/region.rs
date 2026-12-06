@@ -60,6 +60,19 @@ pub struct Region {
 }
 
 /// A block's size and who holds it.
+/// Serializable snapshot of a granted or shared BAR2 region block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegionBlockSnapshot {
+    /// Byte offset inside BAR2.
+    pub offset: u64,
+    /// Block size in bytes.
+    pub size: u64,
+    /// Context IDs holding this block.
+    pub holders: Vec<u32>,
+    /// Whether this block was shared (`BLOCK_SHARE`).
+    pub shared: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Held {
     size: u64,
@@ -213,6 +226,37 @@ impl Region {
     }
 
     /// No block is anyone's any more (the device's reset): the kext grants them again.
+    /// Exports all currently granted/shared BAR2 blocks for checkpointing.
+    pub fn export_blocks(&self) -> Vec<RegionBlockSnapshot> {
+        let blocks = self.blocks.lock();
+        blocks
+            .iter()
+            .map(|(&offset, held)| RegionBlockSnapshot {
+                offset,
+                size: held.size,
+                holders: held.holders.clone(),
+                shared: held.shared,
+            })
+            .collect()
+    }
+
+    /// Replaces the BAR2 block ledger from a checkpoint.
+    pub fn import_blocks(&self, snap: &[RegionBlockSnapshot]) {
+        let mut blocks = self.blocks.lock();
+        blocks.clear();
+        for b in snap {
+            blocks.insert(
+                b.offset,
+                Held {
+                    size: b.size,
+                    holders: b.holders.clone(),
+                    shared: b.shared,
+                },
+            );
+        }
+    }
+
+    /// Revokes all active BAR2 region grants prior to snapshot restore.
     pub fn revoke_all(&self) {
         self.blocks.lock().clear();
     }

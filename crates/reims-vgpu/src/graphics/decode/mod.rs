@@ -221,6 +221,7 @@ mod helpers;
 mod icb;
 mod lane;
 mod library;
+pub(crate) use library::whole_key as whole_library_key;
 mod managed;
 mod pipeline_key;
 pub(crate) mod prepass;
@@ -259,6 +260,7 @@ pub(crate) use lane::{LANE_MOST, LANE_THREADS};
 use lane::{Lane, Turn};
 #[cfg(test)]
 pub(crate) use library::KEY_BESIDE_MIN as TEST_KEY_BESIDE_MIN;
+pub(crate) use library::LibraryKey;
 #[cfg(test)]
 pub(crate) use library::tests::{metallib as test_metallib, sha as test_sha};
 #[cfg(test)]
@@ -619,6 +621,16 @@ fn new_sampler<P: Platform>(
         Some(sampler) => Ok((m.obj_id, sampler)),
         None => Err(DecodeError::Refused),
     })
+}
+
+/// Live dynamic values captured from active GPU objects during a snapshot.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LiveValues {
+    pub(crate) events: Vec<(u64, u64)>,
+    pub(crate) shared_events: Vec<(u64, u64)>,
+    pub(crate) buffers: Vec<(u64, Vec<u8>)>,
+    pub(crate) textures: Vec<(u64, Vec<u8>)>,
+    pub(crate) surface_caches: Vec<(u64, Vec<u8>)>,
 }
 
 /// A host handle for one guest object, by kind. Later increments read these to
@@ -3922,6 +3934,285 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
+    /// Flushes all background decoder workers (surface, let-go, close, video) for quiesce.
+    pub(crate) fn flush_workers(&self) {
+        self.shared.surface_worker.flush();
+        self.shared.close_worker.flush();
+        self.shared.let_go_worker.flush();
+        self.shared.video_worker.flush();
+    }
+
+    /// Synchronously downloads every live device-cached IOSurface back to Guest RAM.
+    pub(crate) fn flush_all_surface_caches(&self, device: &P::Device) {
+        use reims_vgpu_vulkan::core::sync::Condvar;
+        let blocks = self.surface_caches.attached_live_blocks();
+        for block in blocks {
+            let pair = Arc::new((Mutex::new(false), Condvar::new()));
+            let p_done = Arc::clone(&pair);
+            let p_fail = Arc::clone(&pair);
+            self.surface_download(
+                device,
+                block,
+                Box::new(move || {
+                    *p_done.0.lock() = true;
+                    p_done.1.notify_all();
+                }),
+                Box::new(move |_| {
+                    *p_fail.0.lock() = true;
+                    p_fail.1.notify_all();
+                }),
+            );
+            let mut done = pair.0.lock();
+            while !*done {
+                pair.1.wait(&mut done);
+            }
+        }
+    }
+
+    /// Exports the resource-ID small-chunk grant table (0 = ungranted, ctx + 1 = granted to ctx).
+    pub(crate) fn export_id_chunks(&self) -> Vec<u32> {
+        self.shared
+            .id_chunks
+            .lock()
+            .iter()
+            .map(|c| c.map_or(0, |ctx| ctx.wrapping_add(1)))
+            .collect()
+    }
+
+    /// Restores the resource-ID small-chunk grant table.
+    pub(crate) fn import_id_chunks(&self, chunks: &[u32]) {
+        let mut guard = self.shared.id_chunks.lock();
+        let n = guard.len().min(chunks.len());
+        for i in 0..n {
+            guard[i] = if chunks[i] == 0 {
+                None
+            } else {
+                Some(chunks[i].wrapping_sub(1))
+            };
+        }
+    }
+
+    /// Restores pre-suspend seqno watermarks for a restored command queue.
+    pub(crate) fn restore_queue_watermark(&self, queue: u64, seqno: u64) {
+        self.shared
+            .surface_order
+            .lock()
+            .restore_queue_watermark(queue, seqno);
+    }
+
+    /// Replays a `SURFACE_PAGES` registration synchronously without sending a wire reply.
+    pub(crate) fn replay_surface_pages(
+        &self,
+        device: &P::Device,
+        pages: &reims_vgpu_graphics::wire::RgfxSurfacePages,
+        runs: &[reims_vgpu_graphics::wire::RgfxPageRun],
+        flags: u32,
+        layout: Option<reims_vgpu_graphics::wire::RgfxSurfacePagesLayout>,
+    ) -> Result<(), &'static str> {
+        let settle = self.begin_surface_pages(pages.block_offset);
+        let status = self.carry_out_surface_pages(device, pages, runs, flags, layout, &settle);
+        drop(settle);
+        match status {
+            Some(RGFX_STATUS_OK | RGFX_STATUS_CACHE) => Ok(()),
+            other => {
+                log::error!(
+                    target: "reims_vgpu::graphics",
+                    "snapshot replay: SURFACE_PAGES block {:#x} failed with status={other:?}",
+                    pages.block_offset
+                );
+                Err("surface_pages replay failed")
+            }
+        }
+    }
+
+    /// Exports live GPU values (Events, SharedEvents, standalone Buffers & Textures) while quiesced.
+    pub(crate) fn export_live_values(
+        &self,
+        device: &P::Device,
+        known_ranges: &[(u64, u64)],
+        standalone_tex_ids: &std::collections::HashSet<u64>,
+    ) -> Result<LiveValues, &'static str> {
+        let mut values = LiveValues::default();
+        let mut first_err: Option<&'static str> = None;
+        let mut contexts: Vec<Arc<Context<P>>> =
+            self.shared.contexts.lock().values().cloned().collect();
+        contexts.sort_by_key(|c| c.id);
+        let in_known = |addr: u64| -> bool {
+            addr != 0
+                && known_ranges
+                    .iter()
+                    .any(|&(base, len)| addr >= base && addr < base.saturating_add(len))
+        };
+        for ctx in contexts {
+            ctx.for_each_live(|id, entry| {
+                if first_err.is_some() {
+                    return;
+                }
+                match &entry.handle {
+                    ObjHandle::Event(ev) => {
+                        let val = device.event_signaled_value(ev);
+                        if val > 0 {
+                            values.events.push((id, val));
+                        }
+                    }
+                    ObjHandle::SharedEvent(se) => {
+                        let val = se.signaled_value();
+                        if val > 0 {
+                            values.shared_events.push((id, val));
+                        }
+                    }
+                    ObjHandle::Buffer(buf) => {
+                        if entry.span.is_none()
+                            && entry.ram.is_none()
+                            && !entry.over_cache
+                            && !entry.over_view
+                            && !in_known(buf.gpu_address())
+                        {
+                            match device.read_standalone_buffer(buf) {
+                                Ok(Some(bytes)) => values.buffers.push((id, bytes)),
+                                Ok(None) => {}
+                                Err(e) => {
+                                    log::error!(
+                                        target: "reims_vgpu::graphics",
+                                        "snapshot_save: buffer {id:#x} readback failed: {e}"
+                                    );
+                                    first_err = Some(e);
+                                }
+                            }
+                        }
+                    }
+                    ObjHandle::Texture(tex) => {
+                        let is_deferred_cache = (entry.over_cache || entry.shape.is_some())
+                            && !entry.over_view
+                            && entry
+                                .span
+                                .is_some_and(|(at, _)| self.surface_caches.lock().has(at));
+                        let is_standalone = standalone_tex_ids.contains(&id)
+                            && !entry.over_cache
+                            && !entry.over_view;
+                        if is_standalone || is_deferred_cache {
+                            match device.read_standalone_texture(tex) {
+                                Ok(Some(bytes)) => values.textures.push((id, bytes)),
+                                Ok(None) => {}
+                                Err(e) => {
+                                    log::error!(
+                                        target: "reims_vgpu::graphics",
+                                        "snapshot_save: texture {id:#x} readback failed: {e}"
+                                    );
+                                    first_err = Some(e);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            });
+            if let Some(e) = first_err {
+                return Err(e);
+            }
+        }
+        values.surface_caches = self.surface_caches.export_unattached(device)?;
+        Ok(values)
+    }
+
+    /// Restores live GPU values onto objects previously replayed into the decoder tables.
+    pub(crate) fn import_live_values(
+        &self,
+        device: &P::Device,
+        values: &LiveValues,
+    ) -> Result<(), &'static str> {
+        for &(id, val) in &values.events {
+            let ctx = self
+                .context_state(context_of(id))
+                .ok_or("snapshot_load: missing context for event")?;
+            let ok = ctx
+                .with_live(id, |entry| match &entry.handle {
+                    ObjHandle::Event(ev) => device.event_restore_signaled_value(ev, val),
+                    _ => false,
+                })
+                .unwrap_or(false);
+            if !ok {
+                log::error!(
+                    target: "reims_vgpu::graphics",
+                    "snapshot_load: failed to restore event {id:#x} value={val}"
+                );
+                return Err("snapshot_load: event value restore failed");
+            }
+        }
+        for &(id, val) in &values.shared_events {
+            let ctx = self
+                .context_state(context_of(id))
+                .ok_or("snapshot_load: missing context for shared event")?;
+            let ok = ctx
+                .with_live(id, |entry| match &entry.handle {
+                    ObjHandle::SharedEvent(se) => se.set_signaled_value(val).is_ok(),
+                    _ => false,
+                })
+                .unwrap_or(false);
+            if !ok {
+                log::error!(
+                    target: "reims_vgpu::graphics",
+                    "snapshot_load: failed to restore shared event {id:#x} value={val}"
+                );
+                return Err("snapshot_load: shared event value restore failed");
+            }
+        }
+        for (id, bytes) in &values.buffers {
+            let ctx = self
+                .context_state(context_of(*id))
+                .ok_or("snapshot_load: missing context for buffer")?;
+            let ok = ctx
+                .with_live(*id, |entry| match &entry.handle {
+                    ObjHandle::Buffer(buf) => device.write_standalone_buffer(buf, bytes),
+                    _ => false,
+                })
+                .unwrap_or(false);
+            if !ok {
+                log::error!(
+                    target: "reims_vgpu::graphics",
+                    "snapshot_load: failed to restore buffer {id:#x} ({} bytes)",
+                    bytes.len()
+                );
+                return Err("snapshot_load: buffer upload failed");
+            }
+        }
+        self.surface_caches
+            .import_unattached(device, &values.surface_caches)?;
+        for (id, bytes) in &values.textures {
+            let ctx = self
+                .context_state(context_of(*id))
+                .ok_or("snapshot_load: missing context for texture")?;
+            let ok = ctx
+                .with_live(*id, |entry| match &entry.handle {
+                    ObjHandle::Texture(tex) => {
+                        if !device.write_standalone_texture(tex, bytes) {
+                            return false;
+                        }
+                        if let Some((block, _)) = entry.span
+                            && (entry.over_cache || entry.shape.is_some())
+                        {
+                            let shape_id = entry.shape.as_ref().map(|s| s.reference.id());
+                            self.surface_caches
+                                .lock()
+                                .mark_restored_texture(block, shape_id);
+                        }
+                        true
+                    }
+                    _ => false,
+                })
+                .unwrap_or(false);
+            if !ok {
+                log::error!(
+                    target: "reims_vgpu::graphics",
+                    "snapshot_load: failed to restore texture {id:#x} ({} bytes)",
+                    bytes.len()
+                );
+                return Err("snapshot_load: texture upload failed");
+            }
+        }
+        Ok(())
+    }
+
     /// The objects the tables hold (for the tests).
     #[cfg(any(test, feature = "testkit"))]
     pub fn object_count(&self) -> usize {
@@ -7105,6 +7396,11 @@ impl<P: Platform> CompiledPipeline<P> {
             key: None,
             refusal: Some(reason.into()),
         }
+    }
+
+    /// Whether compilation produced a live pipeline handle (not refused).
+    pub(crate) fn is_made(&self) -> bool {
+        self.handle.is_some()
     }
 
     /// A made pipeline and its reflection.

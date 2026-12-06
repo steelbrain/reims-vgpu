@@ -2853,6 +2853,326 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         crate::recorder::rec_done!(recorded_call, recorded_answer);
         recorded_answer
     }
+    fn event_signaled_value(&self, event: &<RtPlatform as Platform>::Event) -> u64 {
+        event.signaled_value()
+    }
+
+    fn event_restore_signaled_value(
+        &self,
+        event: &<RtPlatform as Platform>::Event,
+        value: u64,
+    ) -> bool {
+        if value > 0 {
+            event.restore_signaled_value(value).is_ok()
+        } else {
+            true
+        }
+    }
+
+    fn read_standalone_buffer(
+        &self,
+        buffer: &<RtPlatform as Platform>::Buffer,
+    ) -> Result<Option<Vec<u8>>, &'static str> {
+        let Some(rt_buf) = buffer.made_rt() else {
+            return Ok(None);
+        };
+        let len = rt_buf.length();
+        if len == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        if let Some(ptr) = rt_buf.contents() {
+            return Ok(Some(unsafe {
+                std::slice::from_raw_parts(ptr.as_ptr(), len as usize).to_vec()
+            }));
+        }
+        let rt = self.rt();
+        let alloc_len = (len.max(4096) + 4095) & !4095;
+        let stage = rt
+            .take_block(rt::MemoryClass::Shared, alloc_len)
+            .map_err(|_| "standalone buffer readback: staging take_block failed")?;
+        let res = (|| -> Result<Vec<u8>, &'static str> {
+            let dst_buf = rt
+                .new_buffer(stage.id, 0, len, None)
+                .map_err(|_| "standalone buffer readback: staging new_buffer failed")?;
+            let q = rt
+                .new_command_queue(4)
+                .map_err(|_| "standalone buffer readback: new_command_queue failed")?;
+            let cb = q
+                .command_buffer()
+                .map_err(|_| "standalone buffer readback: command_buffer failed")?;
+            let mut blit = cb
+                .blit_command_encoder()
+                .map_err(|_| "standalone buffer readback: blit_command_encoder failed")?;
+            blit.copy_from_buffer_to_buffer(rt_buf, 0, &dst_buf, 0, len)
+                .map_err(|_| "standalone buffer readback: copy_from_buffer_to_buffer failed")?;
+            blit.end_encoding();
+            cb.commit()
+                .map_err(|_| "standalone buffer readback: commit failed")?;
+            cb.wait_until_completed()
+                .map_err(|_| "standalone buffer readback: wait_until_completed failed")?;
+            let ptr = stage
+                .contents
+                .ok_or("standalone buffer readback: staging block not host-mapped")?;
+            let out = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), len as usize).to_vec() };
+            drop(dst_buf);
+            Ok(out)
+        })();
+        let _ = rt.release_block(stage);
+        res.map(Some)
+    }
+
+    fn write_standalone_buffer(
+        &self,
+        buffer: &<RtPlatform as Platform>::Buffer,
+        data: &[u8],
+    ) -> bool {
+        let Some(rt_buf) = buffer.made_rt() else {
+            return false;
+        };
+        let len = rt_buf.length();
+        if data.len() as u64 != len {
+            return false;
+        }
+        if len == 0 {
+            return true;
+        }
+        if let Some(ptr) = rt_buf.contents() {
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.as_ptr(), len as usize);
+            }
+            let _ = rt_buf.did_modify_range(0, len);
+            return true;
+        }
+        let rt = self.rt();
+        let alloc_len = (len.max(4096) + 4095) & !4095;
+        let Ok(stage) = rt.take_block(rt::MemoryClass::Shared, alloc_len) else {
+            return false;
+        };
+        if let Some(ptr) = stage.contents {
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.as_ptr(), len as usize);
+            }
+        } else {
+            let _ = rt.release_block(stage);
+            return false;
+        }
+        let ok = (|| -> Result<(), rt::Error> {
+            let src_buf = rt.new_buffer(stage.id, 0, len, None)?;
+            let q = rt.new_command_queue(4)?;
+            let cb = q.command_buffer()?;
+            let mut blit = cb.blit_command_encoder()?;
+            blit.copy_from_buffer_to_buffer(&src_buf, 0, rt_buf, 0, len)?;
+            blit.end_encoding();
+            cb.commit()?;
+            cb.wait_until_completed()?;
+            drop(src_buf);
+            Ok(())
+        })()
+        .is_ok();
+        let _ = rt.release_block(stage);
+        ok
+    }
+
+    fn read_standalone_texture(
+        &self,
+        texture: &<RtPlatform as Platform>::Texture,
+    ) -> Result<Option<Vec<u8>>, &'static str> {
+        let rt_tex = texture.rt();
+        let desc = rt_tex.descriptor();
+        let Some((plan, total)) = texture_copy_plan(self.rt(), desc) else {
+            return Ok(None);
+        };
+        if total == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let rt = self.rt();
+        let alloc_len = (total.max(4096) + 4095) & !4095;
+        let stage = rt
+            .take_block(rt::MemoryClass::Shared, alloc_len)
+            .map_err(|_| "standalone texture readback: staging take_block failed")?;
+        let res = (|| -> Result<Vec<u8>, &'static str> {
+            let dst_buf = rt
+                .new_buffer(stage.id, 0, total, None)
+                .map_err(|_| "standalone texture readback: staging new_buffer failed")?;
+            let q = rt
+                .new_command_queue(4)
+                .map_err(|_| "standalone texture readback: new_command_queue failed")?;
+            let cb = q
+                .command_buffer()
+                .map_err(|_| "standalone texture readback: command_buffer failed")?;
+            let mut blit = cb
+                .blit_command_encoder()
+                .map_err(|_| "standalone texture readback: blit_command_encoder failed")?;
+            for step in &plan {
+                blit.copy_from_texture_to_buffer(
+                    rt_tex,
+                    rt::TexturePlace {
+                        slice: step.slice,
+                        level: step.level,
+                        origin: [0, 0, 0],
+                    },
+                    step.size,
+                    &dst_buf,
+                    rt::BufferLayout {
+                        offset: step.offset,
+                        bytes_per_row: step.bytes_per_row,
+                        bytes_per_image: step.bytes_per_image,
+                    },
+                )
+                .map_err(|_| "standalone texture readback: copy_from_texture_to_buffer failed")?;
+            }
+            blit.end_encoding();
+            cb.commit()
+                .map_err(|_| "standalone texture readback: commit failed")?;
+            cb.wait_until_completed()
+                .map_err(|_| "standalone texture readback: wait_until_completed failed")?;
+            let ptr = stage
+                .contents
+                .ok_or("standalone texture readback: staging block not host-mapped")?;
+            let out = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), total as usize).to_vec() };
+            drop(dst_buf);
+            Ok(out)
+        })();
+        let _ = rt.release_block(stage);
+        res.map(Some)
+    }
+
+    fn write_standalone_texture(
+        &self,
+        texture: &<RtPlatform as Platform>::Texture,
+        data: &[u8],
+    ) -> bool {
+        let rt_tex = texture.rt();
+        let desc = rt_tex.descriptor();
+        let Some((plan, total)) = texture_copy_plan(self.rt(), desc) else {
+            return false;
+        };
+        if data.len() as u64 != total {
+            return false;
+        }
+        if total == 0 {
+            return true;
+        }
+        let rt = self.rt();
+        let alloc_len = (total.max(4096) + 4095) & !4095;
+        let Ok(stage) = rt.take_block(rt::MemoryClass::Shared, alloc_len) else {
+            return false;
+        };
+        if let Some(ptr) = stage.contents {
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.as_ptr(), total as usize);
+            }
+        } else {
+            let _ = rt.release_block(stage);
+            return false;
+        }
+        let ok = (|| -> Result<(), rt::Error> {
+            let src_buf = rt.new_buffer(stage.id, 0, total, None)?;
+            let q = rt.new_command_queue(4)?;
+            let cb = q.command_buffer()?;
+            let mut blit = cb.blit_command_encoder()?;
+            for step in &plan {
+                blit.copy_from_buffer(
+                    &src_buf,
+                    rt::BufferLayout {
+                        offset: step.offset,
+                        bytes_per_row: step.bytes_per_row,
+                        bytes_per_image: step.bytes_per_image,
+                    },
+                    step.size,
+                    rt_tex,
+                    rt::TexturePlace {
+                        slice: step.slice,
+                        level: step.level,
+                        origin: [0, 0, 0],
+                    },
+                )?;
+            }
+            blit.end_encoding();
+            cb.commit()?;
+            cb.wait_until_completed()?;
+            drop(src_buf);
+            Ok(())
+        })()
+        .is_ok();
+        let _ = rt.release_block(stage);
+        ok
+    }
+}
+
+struct TextureCopyStep {
+    slice: u32,
+    level: u32,
+    size: [u32; 3],
+    offset: u64,
+    bytes_per_row: u64,
+    bytes_per_image: u64,
+}
+
+fn texture_copy_plan(
+    rt: &rt::Device,
+    desc: &rt::TextureDescriptor,
+) -> Option<(Vec<TextureCopyStep>, u64)> {
+    if desc.sample_count > 1 || desc.storage_mode == rt::StorageMode::Memoryless {
+        return None;
+    }
+    let raw_fmt = u64::from(desc.pixel_format.as_raw());
+    if (250..=262).contains(&raw_fmt) {
+        return None;
+    }
+    let info = rt.pixel_format_info(u64::from(desc.pixel_format.as_raw()));
+    let block_bytes = info.words[0];
+    if block_bytes == 0 {
+        return None;
+    }
+    let (block_w, block_h, block_d) = if info.flags & 0x400 != 0 {
+        (
+            info.words[1].max(1),
+            info.words[2].max(1),
+            info.words[3].max(1),
+        )
+    } else {
+        (1, 1, 1)
+    };
+    let slices = match desc.texture_type {
+        rt::TextureType::Cube | rt::TextureType::CubeArray => desc.array_length.checked_mul(6)?,
+        rt::TextureType::Type3D => 1,
+        _ => desc.array_length.max(1),
+    };
+    let levels = desc.mipmap_level_count.max(1);
+    let mut plan = Vec::with_capacity((slices as usize).saturating_mul(levels as usize));
+    let mut offset: u64 = 0;
+    for slice in 0..slices {
+        for level in 0..levels {
+            let w = (desc.width >> level).max(1);
+            let h = match desc.texture_type {
+                rt::TextureType::Type1D | rt::TextureType::Type1DArray => 1,
+                _ => (desc.height >> level).max(1),
+            };
+            let d = match desc.texture_type {
+                rt::TextureType::Type3D => (desc.depth >> level).max(1),
+                _ => 1,
+            };
+            let bx = u64::from(w).div_ceil(block_w);
+            let by = u64::from(h).div_ceil(block_h);
+            let bz = u64::from(d).div_ceil(block_d);
+            let raw_bpr = bx.checked_mul(block_bytes)?;
+            let bpr = (raw_bpr + 15) & !15;
+            let bpi = bpr.checked_mul(by)?;
+            let step_bytes = bpi.checked_mul(bz)?;
+            offset = (offset + 15) & !15;
+            plan.push(TextureCopyStep {
+                slice,
+                level,
+                size: [w, h, d],
+                offset,
+                bytes_per_row: bpr,
+                bytes_per_image: bpi,
+            });
+            offset = offset.checked_add(step_bytes)?;
+        }
+    }
+    Some((plan, offset))
 }
 
 /// The identity of `device` ([`answers::identity`]): rt's linear and texture-buffer alignments

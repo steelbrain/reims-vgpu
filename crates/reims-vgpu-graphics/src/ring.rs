@@ -202,6 +202,11 @@ impl Consumer {
         self.count
     }
 
+    /// Restores the host's consumed byte count from a checkpoint (BAR2 already holds header).
+    pub(crate) fn set_count(&mut self, count: u64) {
+        self.count = count;
+    }
+
     /// The guest's published count (the ring's producer), read with an acquire load.
     pub(crate) fn published_count(&self, region: &Region) -> u64 {
         region
@@ -555,6 +560,16 @@ impl Producer {
     }
 
     /// Back to a ring nothing has passed through ([`RingAt::initialize`]), `consumer_idle` 0.
+    /// Returns the host's published byte count.
+    pub(crate) fn produced(&self) -> u64 {
+        self.count
+    }
+
+    /// Restores the host's published byte count from a checkpoint (BAR2 already holds header).
+    pub(crate) fn set_count(&mut self, count: u64) {
+        self.count = count;
+    }
+
     pub(crate) fn reset(&mut self, region: &Region) {
         self.count = 0;
         self.at.initialize(region, false);

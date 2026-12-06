@@ -1033,6 +1033,45 @@ RvgStatus rvg_graphics_device_read_display_at(RvgGraphicsDevice *device,
 RvgDisplayCoord rvg_graphics_device_cursor_position_at(const RvgGraphicsDevice *device,
                                                        uint32_t display);
 
+// Quiesces the graphics device prior to VM RAM & state snapshotting: pauses VBLANK/rings,
+// drains pending compiles/workers, flushes dirty device-cached IOSurfaces back to Guest RAM,
+// and waits for GPU idle.
+//
+// # Safety
+// `device` is a live graphics device handle.
+RvgStatus rvg_graphics_device_quiesce(RvgGraphicsDevice *device);
+
+// Resumes VBLANK and ring threads after a snapshot finishes or fails.
+//
+// # Safety
+// `device` is a live graphics device handle.
+RvgStatus rvg_graphics_device_unquiesce(RvgGraphicsDevice *device);
+
+// Serializes the full graphics device state into a heap-allocated buffer owned by the caller
+// and released with [`rvg_graphics_snapshot_free`].
+//
+// # Safety
+// `device` is a live graphics device handle; `out_data` and `out_len` are valid non-null pointers.
+RvgStatus rvg_graphics_device_snapshot_save(RvgGraphicsDevice *device,
+                                            uint8_t **out_data,
+                                            size_t *out_len);
+
+// Frees a snapshot buffer returned by [`rvg_graphics_device_snapshot_save`].
+//
+// # Safety
+// `data` and `len` must come from a single [`rvg_graphics_device_snapshot_save`] call and not
+// be freed more than once.
+void rvg_graphics_snapshot_free(uint8_t *data, size_t len);
+
+// Restores the full graphics device state from a snapshot buffer produced by
+// [`rvg_graphics_device_snapshot_save`].
+//
+// # Safety
+// `device` is a live graphics device handle; `data` points to `len` readable bytes.
+RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
+                                            const uint8_t *data,
+                                            size_t len);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

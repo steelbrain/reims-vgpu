@@ -139,6 +139,24 @@ pub(crate) struct HeldRef {
 }
 
 /// A context's block.
+/// Serializable snapshot of a single Private GPU-address block and its VRAM contents.
+#[derive(Clone, Debug)]
+pub(crate) struct PrivateBlockSnapshot {
+    pub(crate) gpu_address: u64,
+    pub(crate) context: u32,
+    pub(crate) len: u64,
+    pub(crate) serial: u64,
+    pub(crate) capture: Option<super::BlockCapture>,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// Complete snapshot of all contexts' Private blocks.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PrivateBlocksSnapshot {
+    pub(crate) serial: u64,
+    pub(crate) blocks: Vec<PrivateBlockSnapshot>,
+}
+
 #[derive(Debug)]
 struct Held {
     context: u32,
@@ -437,6 +455,128 @@ impl PrivateBlocks {
 
     /// The device's reset: every take not yet answered ends unanswered, and every block is freed
     /// at once, its objects already dropped.
+    /// Waits until in-flight private take workers are idle, then exports all held Private blocks + VRAM.
+    pub(crate) fn export_snapshot(&self) -> Result<PrivateBlocksSnapshot, super::Error> {
+        let deadline = (self.inner.now)().saturating_add(Duration::from_secs(5));
+        loop {
+            let busy = {
+                let st = self.inner.state.lock();
+                st.takers.values().any(|t| t.busy || !t.jobs.is_empty())
+            };
+            if !busy {
+                break;
+            }
+            if (self.inner.now)() >= deadline {
+                return Err(super::Error::HostResources);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let entries: Vec<(u64, u32, u64, u64, Option<BlockId>)> = {
+            let st = self.inner.state.lock();
+            st.held
+                .iter()
+                .filter(|(_, h)| !h.going)
+                .map(|(&addr, h)| (addr, h.context, h.len, h.serial, h.block))
+                .collect()
+        };
+        let serial = self.inner.state.lock().serial;
+        let mut blocks = Vec::with_capacity(entries.len());
+        for (gpu_address, context, len, bserial, block_id) in entries {
+            let (capture, bytes) = match (&self.inner.source, block_id) {
+                (Some(src), Some(bid)) => {
+                    let cap = src.capture_block(bid);
+                    let raw = src
+                        .read_private_block(bid)
+                        .map_err(|_| super::Error::HostResources)?
+                        .unwrap_or_default();
+                    (cap, raw)
+                }
+                (Some(_), None) => return Err(super::Error::HostResources),
+                (None, _) => (None, Vec::new()),
+            };
+            blocks.push(PrivateBlockSnapshot {
+                gpu_address,
+                context,
+                len,
+                serial: bserial,
+                capture,
+                bytes,
+            });
+        }
+        Ok(PrivateBlocksSnapshot { serial, blocks })
+    }
+
+    /// Restores Private blocks at their exact Vulkan BDAs and uploads saved VRAM contents.
+    pub(crate) fn import_snapshot(&self, snap: &PrivateBlocksSnapshot) -> Result<(), super::Error> {
+        let mut restored = Vec::with_capacity(snap.blocks.len());
+        for b in &snap.blocks {
+            let block_id = if let Some(src) = &self.inner.source {
+                let info = if let Some(cap) = b.capture {
+                    src.take_block_replayed(cap)
+                        .map_err(|_| super::Error::HostResources)?
+                } else {
+                    src.take_block(MemoryClass::Private, b.len)
+                        .map_err(|_| super::Error::HostResources)?
+                };
+                Some(info.id)
+            } else {
+                None
+            };
+            restored.push((b, block_id));
+        }
+        let mut st = self.inner.state.lock();
+        st.serial = st.serial.max(snap.serial);
+        st.held.clear();
+        for (b, block_id) in restored {
+            st.held.insert(
+                b.gpu_address,
+                Held {
+                    context: b.context,
+                    len: b.len,
+                    serial: b.serial,
+                    going: false,
+                    block: block_id,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Uploads snapshotted Private Block VRAM bytes after LiveLog object replay (so `new_buffer`
+    /// zeroing during replay never clobbers restored Private VRAM).
+    pub(crate) fn restore_bytes(&self, snap: &PrivateBlocksSnapshot) -> Result<(), super::Error> {
+        let Some(src) = &self.inner.source else {
+            if snap.blocks.iter().any(|b| !b.bytes.is_empty()) {
+                return Err(super::Error::HostResources);
+            }
+            return Ok(());
+        };
+        let ids: Vec<(BlockId, &[u8])> = {
+            let st = self.inner.state.lock();
+            let mut out = Vec::with_capacity(snap.blocks.len());
+            for b in &snap.blocks {
+                if b.bytes.is_empty() {
+                    continue;
+                }
+                let held = st
+                    .held
+                    .get(&b.gpu_address)
+                    .ok_or(super::Error::HostResources)?;
+                if b.bytes.len() as u64 != held.len {
+                    return Err(super::Error::InvalidArgument);
+                }
+                let id = held.block.ok_or(super::Error::HostResources)?;
+                out.push((id, b.bytes.as_slice()));
+            }
+            out
+        };
+        for (id, bytes) in ids {
+            src.write_private_block(id, bytes)
+                .map_err(|_| super::Error::HostResources)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn reset(&self) {
         let (released, ended) = {
             let mut state = self.inner.state.lock();

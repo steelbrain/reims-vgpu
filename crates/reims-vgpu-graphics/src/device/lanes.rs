@@ -1035,6 +1035,19 @@ impl Lanes {
         }
     }
 
+    /// Waits until no lane is running or has queued jobs (or the device ends).
+    pub(super) fn wait_idle(&self) {
+        let mut state = self.state.lock();
+        while !state.ended
+            && state
+                .lanes
+                .values()
+                .any(|lane| lane.running.is_some() || !lane.jobs.is_empty())
+        {
+            self.moved.wait(&mut state);
+        }
+    }
+
     /// The device ended: the lanes' threads go at their next look, and so do those that wait for
     /// a lane.
     pub(super) fn end(&self) {

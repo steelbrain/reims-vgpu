@@ -33,6 +33,7 @@ pub mod managed;
 pub mod ops;
 pub mod region;
 mod ring;
+pub mod snapshot;
 pub mod threads;
 // The trip line's histograms are a host diagnostic: cbindgen leaves the module out of the wire header.
 /// cbindgen:ignore

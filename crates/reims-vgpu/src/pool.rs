@@ -87,6 +87,7 @@ mod host_blocks;
 #[cfg(target_os = "linux")]
 mod host_memory_blocks;
 mod private_blocks;
+pub(crate) use private_blocks::{PrivateBlockSnapshot, PrivateBlocksSnapshot};
 mod rt_blocks;
 mod takes;
 
@@ -313,6 +314,47 @@ pub enum BlockError {
 
 /// Where the pool's blocks come from (metal2vulkan-runtime's `Device::take_block` and
 /// `release_block`).
+/// Capture/replay address metadata for a pool or private block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockCapture {
+    pub class: MemoryClass,
+    pub alloc_len: u64,
+    pub offset: u64,
+    pub len: u64,
+    pub gpu_address: u64,
+    pub opaque_buffer_address: u64,
+    pub opaque_memory_address: u64,
+}
+
+/// Snapshot of a single live Shared Pool piece mapped into Guest GPA.
+#[derive(Clone, Debug)]
+pub struct PoolPieceSnapshot {
+    pub gpa: u64,
+    pub len: u64,
+    pub gpu_address: u64,
+    pub capture: Option<BlockCapture>,
+    pub bytes: Vec<u8>,
+}
+
+/// Snapshot of a context's carved sub-block inside a Shared Pool piece.
+#[derive(Clone, Debug)]
+pub struct PoolCarveSnapshot {
+    pub gpa: u64,
+    pub context: u32,
+    pub len: u64,
+    pub serial: u64,
+    pub gpu_address: u64,
+    pub picked_address: bool,
+}
+
+/// Complete snapshot of the Shared Pool.
+#[derive(Clone, Debug, Default)]
+pub struct PoolSnapshot {
+    pub serial: u64,
+    pub pieces: Vec<PoolPieceSnapshot>,
+    pub carves: Vec<PoolCarveSnapshot>,
+}
+
 pub trait BlockSource: Send + Sync {
     /// A block of `class` at least `len` long ([`BlockInfo::len`]). Waits only when no block is
     /// ready.
@@ -321,6 +363,27 @@ pub trait BlockSource: Send + Sync {
     /// any more: it goes back to the ready set, with its id, address and host mapping, or is
     /// freed.
     fn release_block(&self, block: BlockId) -> Result<(), BlockError>;
+
+    /// Returns capture/replay metadata for a live block, if supported.
+    fn capture_block(&self, _block: BlockId) -> Option<BlockCapture> {
+        None
+    }
+
+    /// Replays a previously captured block at its exact Vulkan device address.
+    fn take_block_replayed(&self, _cap: BlockCapture) -> Result<BlockInfo, BlockError> {
+        Err(BlockError::OutOfMemory)
+    }
+
+    /// Reads back raw VRAM bytes of a Private block (via GPU staging blit).
+    /// Returns `Ok(None)` when the source has no GPU-backed VRAM (unit-test fakes).
+    fn read_private_block(&self, _block: BlockId) -> Result<Option<Vec<u8>>, BlockError> {
+        Ok(None)
+    }
+
+    /// Uploads raw VRAM bytes into a Private block (via GPU staging blit).
+    fn write_private_block(&self, _block: BlockId, _data: &[u8]) -> Result<(), BlockError> {
+        Ok(())
+    }
 }
 
 /// The guest physical range the host reserved for the pool, with no RAM under it.
@@ -1107,16 +1170,156 @@ impl Pool {
 
     /// The pieces the guest may use and the host mapped, by address: `(physical_address,
     /// length)`.
-    #[allow(
-        dead_code,
-        reason = "the guest's side of the pool (its ring messages) calls it once it lands"
-    )]
+    #[cfg(test)]
     pub fn live(&self) -> Vec<(u64, u64)> {
         let st = self.shared.state.lock();
-        (st.pieces.iter())
+        st.pieces
+            .iter()
             .filter(|(_, p)| p.mapped == Mapped::Live)
             .map(|(&a, p)| (a, p.block.len))
             .collect()
+    }
+
+    /// Waits until in-flight pool take workers and zeroer are idle.
+    pub(crate) fn quiesce(&self) {
+        let deadline = (self.shared.now)().saturating_add(Duration::from_secs(5));
+        loop {
+            let busy = {
+                let st = self.shared.state.lock();
+                st.workers > 0 || st.zeroer || st.serving > 0 || !st.asks.is_empty()
+            };
+            if !busy || (self.shared.now)() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Exports all live Shared Pool pieces (with raw bytes & BDA capture metadata) and carves.
+    pub(crate) fn export_snapshot(&self) -> Result<PoolSnapshot, Error> {
+        self.quiesce();
+        let st = self.shared.state.lock();
+        let source = st.source.clone();
+        let mut pieces = Vec::new();
+        for (&gpa, p) in &st.pieces {
+            if !matches!(p.mapped, Mapped::Live | Mapped::Adding) {
+                continue;
+            }
+            let cap = source.as_ref().and_then(|s| s.capture_block(p.block.id));
+            let ptr = p.block.contents.ok_or(Error::HostResources)?;
+            let bytes =
+                unsafe { std::slice::from_raw_parts(ptr.as_ptr(), p.block.len as usize).to_vec() };
+            pieces.push(PoolPieceSnapshot {
+                gpa,
+                len: p.block.len,
+                gpu_address: p.block.gpu_address,
+                capture: cap,
+                bytes,
+            });
+        }
+        let carves = takes::export_carves(&st.carves);
+        Ok(PoolSnapshot {
+            serial: st.serial,
+            pieces,
+            carves,
+        })
+    }
+
+    /// Restores Shared Pool pieces at their exact GPAs and Vulkan BDAs, and asks host to map them.
+    pub(crate) fn import_snapshot(&self, snap: &PoolSnapshot) -> Result<(), Error> {
+        self.quiesce();
+        let source = {
+            let st = self.shared.state.lock();
+            st.source.clone()
+        };
+        let Some(source) = source else {
+            return if snap.pieces.is_empty() {
+                Ok(())
+            } else {
+                Err(Error::HostResources)
+            };
+        };
+        // First release any pre-existing empty pieces if any (fresh device has none).
+        let mut restored_pieces: Vec<(u64, BlockInfo)> = Vec::with_capacity(snap.pieces.len());
+        for ps in &snap.pieces {
+            let blk = if let Some(cap) = ps.capture {
+                source
+                    .take_block_replayed(cap)
+                    .map_err(|_| Error::HostResources)?
+            } else {
+                source
+                    .take_block(MemoryClass::Shared, ps.len)
+                    .map_err(|_| Error::HostResources)?
+            };
+            let ptr = blk.contents.ok_or(Error::HostResources)?;
+            if ps.bytes.len() as u64 != blk.len {
+                return Err(Error::InvalidArgument);
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(ps.bytes.as_ptr(), ptr.as_ptr(), ps.bytes.len());
+            }
+            restored_pieces.push((ps.gpa, blk));
+        }
+        {
+            let mut st = self.shared.state.lock();
+            st.serial = st.serial.max(snap.serial);
+            for (gpa, blk) in &restored_pieces {
+                let piece_carves = snap
+                    .carves
+                    .iter()
+                    .filter(|c| {
+                        c.gpa
+                            .checked_sub(*gpa)
+                            .is_some_and(|offset| offset < blk.len)
+                    })
+                    .count() as u64;
+                st.by_block.insert(blk.id, *gpa);
+                st.pieces.insert(
+                    *gpa,
+                    Piece {
+                        block: *blk,
+                        mapped: Mapped::Adding,
+                        empty_since: if piece_carves == 0 {
+                            Some((self.shared.now)())
+                        } else {
+                            None
+                        },
+                        holds: 0,
+                        kept: Arc::new(()),
+                        carves: piece_carves,
+                        zeros: takes::Ranges::new(),
+                        zero_pending: false,
+                        going: None,
+                    },
+                );
+            }
+            let state = &mut *st;
+            takes::import_carves(&mut state.carves, &mut state.addresses, &snap.carves);
+        }
+        for (gpa, blk) in &restored_pieces {
+            if let Some(ptr) = blk.contents {
+                (self.shared.host.add)(*gpa, ptr.as_ptr(), blk.len);
+            }
+        }
+        self.shared.wake();
+        Ok(())
+    }
+
+    /// Re-copies snapshotted Shared Pool piece bytes after LiveLog replay (so any `new_buffer`
+    /// zero-initialization during replay cannot clobber saved guest/GPU contents).
+    pub(crate) fn restore_bytes(&self, snap: &PoolSnapshot) -> Result<(), Error> {
+        let st = self.shared.state.lock();
+        for ps in &snap.pieces {
+            let piece = st.pieces.get(&ps.gpa).ok_or(Error::HostResources)?;
+            let ptr = piece.block.contents.ok_or(Error::HostResources)?;
+            if ps.bytes.len() as u64 != piece.block.len {
+                return Err(Error::InvalidArgument);
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(ps.bytes.as_ptr(), ptr.as_ptr(), ps.bytes.len());
+            }
+        }
+        Ok(())
     }
 
     /// The device's release: the host removed every piece it added. Ends the pool's thread (which
