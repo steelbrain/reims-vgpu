@@ -38,7 +38,8 @@
 //!   buffer, which writes all of it; a copy between a buffer and a texture of a combined depth
 //!   and stencil format with no option, which names neither aspect's bytes; a range apart from
 //!   [`MAX_RANGES`] others; and an escaped copy (below). A copy of pages whose GPU writes are
-//!   dropped is written whole at each commit that uses it whatever its uses reach ("Writes
+//!   dropped is written whole, whatever its uses reach, at a commit whose uses can write it, at
+//!   each sync while such a command buffer is in flight and at the first after ("Writes
 //!   dropped"), and one of unchanging pages whole again at each completion ("Unchanging pages").
 //! - **Named to a device copy** ([`modified`]): a Managed buffer over a copy, on a GPU with memory
 //!   of its own, has a device copy of rt's, which rt fills from the copy with the ranges
@@ -88,7 +89,8 @@
 //!   submits it, and flushes then invalidates what it may write before its completed handlers run
 //!   (rt's README, "Shared memory's coherence"), which covers a copy the command buffer binds or
 //!   declares, an escaped copy among them ("Declared to rt"). A copy of pages whose GPU writes
-//!   are dropped is written whole instead ("Writes dropped").
+//!   are dropped has no base: its chunks are compared with the pages' instead, or it is written
+//!   whole ("Writes dropped").
 //! - **Merged back at the completions of the command buffers that can write it** ([`merging`],
 //!   the first of the command buffer's completed handlers, so before core's and before a waiter
 //!   returns): every byte of the copy in a chunk the work can write that differs from the base
@@ -112,13 +114,17 @@
 //!   where not all of a word's bytes change.
 //! - **Writes dropped** where the copy is of pages whose GPU writes Metal drops ([`Kind::Drops`]:
 //!   pages their process maps read-only, `super::buffer`'s docs, "Read-only memory"): nothing is
-//!   ever written into the pages, and each commit that uses the copy writes the whole of the pages
-//!   into it, with no base and no compare, so the CPU and the command buffers committed after a
-//!   write read the pages' bytes, as the M3 Max, the 5300M and the UHD 630 answer
-//!   (docs/graphics-kext/dgpu-oracle.md, Q38). A completion does nothing with such a copy.
-//!   Within a command buffer, and between command buffers in flight at once, a read after the
-//!   GPU's write sees the write until the next commit that uses the copy, which writes over it,
-//!   that of work still in flight among it.
+//!   ever written into the pages, and the copy has no base. A commit whose uses can write the
+//!   copy writes the whole of the pages into it, and so does each sync of it while a command
+//!   buffer with such a use is in flight, from that command buffer's commit to its completion,
+//!   and the first sync after the last of them completed. Any other sync compares each chunk its
+//!   uses reach with the pages' and writes the chunks that differ; a chunk it does not reach
+//!   keeps what an earlier sync wrote, and the first commit that reaches it compares it. So the
+//!   CPU and the command buffers committed after a write read the pages' bytes, as the M3 Max,
+//!   the 5300M and the UHD 630 answer (docs/graphics-kext/dgpu-oracle.md, Q38). A completion
+//!   writes nothing of such a copy. Within a command buffer, and between command buffers in
+//!   flight at once, a read after the GPU's write sees the write until the next commit that uses
+//!   the copy, which writes over it, that of work still in flight among it.
 //! - **Unchanging pages** ([`Kind::Unchanging`]): a copy of pages whose GPU writes are dropped
 //!   that no one writes while the block lives, a file's own on a volume mounted read-only,
 //!   anonymous memory with a copy pending, or anonymous memory its process's mapping alone holds
@@ -142,8 +148,8 @@
 //! into a copy whose writes are dropped ([`STORE_OUTS_CODE`]), and the nanoseconds the syncs took
 //! ([`SYNC_NS_CODE`]); by kind ([`COMMITS_CODES`], [`BYTES_CODES`], [`NS_CODES`]), the commits that
 //! use a copy, the bytes the syncs went through (the writable copies' compared, the read-only
-//! ones' written whole, the unchanging ones' written again), and their nanoseconds; the commits
-//! and bytes of the read-only copies by the guest's why ([`WHY_COMMITS_CODES`],
+//! ones' compared or written whole, the unchanging ones' written again), and their nanoseconds;
+//! the commits and bytes of the read-only copies by the guest's why ([`WHY_COMMITS_CODES`],
 //! [`WHY_BYTES_CODES`], `crate::core::platform::values::pages_why`); and as each copy of pages
 //! whose writes are dropped is made, its KiB, by whether the pages are unchanging and how their
 //! process maps them ([`UNCHANGING_KIB_CODE`], [`UNCHANGING_COW_KIB_CODE`],
@@ -189,7 +195,8 @@ pub const RESTORED_BYTES_CODE: &str = "rt-copied-restored-bytes";
 
 /// The codes whose counts are the commits that use a copy, by kind ([`kind_at`]): of pages whose
 /// GPU writes reach them, which the commit compares; of read-only pages that may change, which it
-/// writes whole; of unchanging pages, which it leaves as they are ([`copy_in`]).
+/// compares or writes whole ("Writes dropped"); of unchanging pages, which it leaves as they are
+/// ([`copy_in`]).
 pub const COMMITS_CODES: [&str; KINDS] = [
     "rt-copied-writable-commits",
     "rt-copied-read-only-commits",
@@ -198,8 +205,8 @@ pub const COMMITS_CODES: [&str; KINDS] = [
 
 /// The codes whose counts are the bytes the syncs went through, by kind ([`kind_at`]): those of
 /// the copies of pages whose GPU writes reach them that the commits and completions compared,
-/// those of the read-only copies the commits wrote whole, and those of unchanging pages the
-/// completions wrote again ([`RESTORED_BYTES_CODE`]).
+/// those of the read-only copies the commits compared or wrote whole, and those of unchanging
+/// pages the completions wrote again ([`RESTORED_BYTES_CODE`]).
 pub const BYTES_CODES: [&str; KINDS] = [
     "rt-copied-writable-compared-bytes",
     "rt-copied-read-only-copied-bytes",
@@ -214,8 +221,8 @@ pub const NS_CODES: [&str; KINDS] = [
     "rt-copied-unchanging-sync-ns",
 ];
 
-/// The codes whose counts are the commits that write a copy of read-only pages whole, by the
-/// guest's why the pages are not unchanging (the index,
+/// The codes whose counts are the commits that sync a copy of read-only pages ("Writes dropped"),
+/// by the guest's why the pages are not unchanging (the index,
 /// `crate::core::platform::values::pages_why`).
 pub const WHY_COMMITS_CODES: [&str; WHYS] = [
     "rt-copied-read-only-why-0-commits",
@@ -236,8 +243,8 @@ pub const WHY_COMMITS_CODES: [&str; WHYS] = [
     "rt-copied-read-only-why-15-commits",
 ];
 
-/// The codes whose counts are the bytes of copies of read-only pages the commits wrote whole, by
-/// the guest's why ([`WHY_COMMITS_CODES`]).
+/// The codes whose counts are the bytes of copies of read-only pages the commits compared or
+/// wrote whole, by the guest's why ([`WHY_COMMITS_CODES`]).
 pub const WHY_BYTES_CODES: [&str; WHYS] = [
     "rt-copied-read-only-why-0-bytes",
     "rt-copied-read-only-why-1-bytes",
@@ -328,8 +335,8 @@ pub(super) enum Kind {
     /// The CPU's writes are copied in at the commits, and the GPU's merged back at the
     /// completions ("Copied in", "Merged back").
     Merges,
-    /// The whole of the pages is written into the copy at each commit that uses it, which drops
-    /// the GPU's writes ("Writes dropped").
+    /// The pages are written into the copy at the commits that use it, whole after a use that can
+    /// write it, which drops the GPU's writes ("Writes dropped").
     Drops,
     /// The pages never change, and the GPU's writes are dropped at the completions ("Unchanging
     /// pages"); `copy_on_write` where their process maps them private and copy-on-write.
@@ -373,8 +380,8 @@ struct Tally {
     /// By kind ([`kind_at`]): whether a copy of it was synced, the bytes the syncs went through,
     /// and their nanoseconds.
     kinds: [(bool, u64, u64); KINDS],
-    /// The copies of read-only pages written whole, by the guest's why: whether one was, and
-    /// their bytes.
+    /// The copies of read-only pages synced, by the guest's why: whether one was, and the bytes
+    /// the syncs went through.
     whys: [(bool, u64); WHYS],
 }
 
@@ -800,7 +807,7 @@ pub(super) fn declare(
 /// Whether the completion of the command buffer that uses `copies` has one to sync
 /// ([`merging`]): a use that can write a copy whose GPU writes reach its pages, which it merges
 /// back, or one of unchanging pages, which it writes again. A copy of other read-only pages is
-/// written whole at each commit instead ("Writes dropped").
+/// synced at the commits instead ("Writes dropped").
 pub(super) fn writes(copies: &[CopyUse]) -> bool {
     copies
         .iter()
@@ -1563,11 +1570,11 @@ mod tests {
         Ok(())
     }
 
-    /// A copy whose writes are dropped keeps no base and never writes its pages: each commit that
-    /// uses it writes the whole of the pages into it, which puts back every byte the GPU changed,
-    /// a byte both sides changed among them, and takes the CPU's; a completion leaves it as it is,
-    /// a use that can write it among its uses. Each commit is counted, with the bytes it wrote, by
-    /// kind and by the guest's why.
+    /// A copy whose writes are dropped keeps no base and never writes its pages: a commit whose
+    /// use can write it writes the whole of the pages into it, which puts back every byte the GPU
+    /// changed, a byte both sides changed among them, and takes the CPU's, and so does the next
+    /// sync after it; a completion leaves it as it is, a use that can write it among its uses.
+    /// Each commit is counted, with the bytes it went through, by kind and by the guest's why.
     #[test]
     fn a_dropping_copy_takes_its_pages_whole_at_each_commit_and_never_writes_them() {
         let mut pages = chunks(2);

@@ -66,7 +66,7 @@
 //! command buffers read the pages' bytes (measured on the M3 Max, the 5300M and the UHD 630,
 //! docs/graphics-kext/dgpu-oracle.md, Q38); Vulkan has no memory that drops writes, and rt no
 //! read-only import. So such pages are imported as a copy whose GPU writes are dropped, the pages
-//! written whole into it at each commit that uses it (`super::copied`, "Writes dropped"), never by
+//! written into it at each commit that uses it (`super::copied`, "Writes dropped"), never by
 //! their pointer or a dma-buf, which the GPU would write: a pages block's view its process maps
 //! read-only (`import_known`'s `access`), whose address the guest's buffers over the block are
 //! pinned in, and a buffer or heap of option bit 24 with no pin, over a copy of its own. Each such
@@ -5416,7 +5416,8 @@ mod tests {
     /// and not as one whose writes reach its bytes. A blit's fill and copy into it complete, and
     /// once their command buffer completed the pages hold the CPU's bytes alone, as after
     /// Metal's; a later command buffer reads those, a CPU write made before its commit among them,
-    /// as each commit that uses the copy writes the whole of the pages into it, counted.
+    /// as the first commit that uses the copy after a command buffer that can write it writes
+    /// the whole of the pages into it, counted.
     /// A render pass that stores into a texture over it completes with its store dropped too,
     /// counted at the pass, as the 5300M and the UHD 630 answer.
     #[test]

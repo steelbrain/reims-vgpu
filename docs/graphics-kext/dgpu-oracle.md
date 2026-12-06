@@ -2285,7 +2285,7 @@ unchanged. The M3 Max keeps the GPU's writes out under bit 24 and over read-only
 
 What our stack does, on every host: the rt platform makes read-only memory (a no-copy buffer or
 heap of bit 24, and pages the process maps read-only) over a copy of its pages whose GPU writes
-it drops, the pages written whole into the copy at each commit that uses it, so the CPU and the
+it drops, the pages written into the copy at each commit that uses it, so the CPU and the
 command buffers committed after a GPU write read the pages' bytes (accuracy-ledger.md,
 `read-only-pages-written`; `crates/reims-vgpu-vulkan/src/rt_platform/copied.rs`, "Writes
 dropped"). Every GPU write into it completes, dropped: a kernel's and a blit's, as the M3 Max's
