@@ -12,7 +12,10 @@
 //! named a QEMU build of the same data directory ([`Install::save`]).
 //!
 //! `REIMS_CTL_QEMU` names a QEMU binary to use instead (a build tree's, such as `make qemu`'s
-//! `build/qemu/qemu-system-x86_64`); `qemu-img` is taken from beside it.
+//! `build/qemu/qemu-system-x86_64`); `qemu-img` is taken from beside it. A reims-ctl unpacked from
+//! a release archive (`.github/workflows/release.yml`), whose `bin/` is beside the archive's
+//! `qemu/`, runs that QEMU ([`packed_qemu`]); an install's reims-ctl, in cargo's bin, has none
+//! beside it.
 
 use crate::host::Profile;
 use crate::paths;
@@ -97,10 +100,14 @@ impl Install {
     }
 }
 
-/// The QEMU binary for `profile`.
+/// The QEMU binary for `profile`: `REIMS_CTL_QEMU`'s, else the release archive's this reims-ctl
+/// was unpacked from ([`packed_qemu`]), else the install's.
 pub fn qemu_binary(profile: Profile) -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("REIMS_CTL_QEMU") {
         return Ok(paths::native(PathBuf::from(p)));
+    }
+    if let Some(p) = packed_qemu_here(profile) {
+        return Ok(p);
     }
     let bin = paths::qemu_root()
         .join("current")
@@ -114,6 +121,18 @@ pub fn qemu_binary(profile: Profile) -> Result<PathBuf> {
         );
     }
     Ok(bin)
+}
+
+/// `binary` in the release archive the reims-ctl at `exe` was unpacked from, `qemu/bin/<binary>`
+/// beside the archive's `bin/reims-ctl`, where it is there.
+pub fn packed_qemu(exe: &Path, binary: &str) -> Option<PathBuf> {
+    let root = exe.parent()?.parent()?;
+    Some(root.join("qemu").join("bin").join(binary)).filter(|p| p.is_file())
+}
+
+/// [`packed_qemu`] of the running reims-ctl, for `profile`.
+fn packed_qemu_here(profile: Profile) -> Option<PathBuf> {
+    packed_qemu(&std::env::current_exe().ok()?, profile.qemu_binary())
 }
 
 /// The QEMU binary for `profile`, or where it would be, for printing a command.
@@ -315,6 +334,56 @@ pub fn qemu_version(qemu: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reims-ctl unpacked from a release archive finds the archive's QEMU, `qemu/bin` beside its
+    /// `bin`.
+    #[test]
+    fn an_unpacked_archive_s_qemu_is_found() {
+        let env = crate::testenv::Env::new("packed-qemu");
+        let root = env.root.join("reims-vgpu-2026-12-05.c5bc54c-linux-x86_64");
+        let exe = root.join("bin").join("reims-ctl");
+        let qemu = root.join("qemu").join("bin");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&qemu).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        for binary in ["qemu-system-x86_64", "qemu-system-aarch64.exe"] {
+            assert_eq!(packed_qemu(&exe, binary), None, "{binary} is not there yet");
+            std::fs::write(qemu.join(binary), "").unwrap();
+            assert_eq!(packed_qemu(&exe, binary), Some(qemu.join(binary)));
+        }
+    }
+
+    /// An install's reims-ctl, in cargo's bin, finds no archive's QEMU: its QEMU is the data
+    /// directory's `qemu/current`, which is no `qemu/bin` beside cargo's bin.
+    #[test]
+    fn an_install_s_reims_ctl_finds_no_packed_qemu() {
+        let env = crate::testenv::Env::new("installed-qemu");
+        let exe = env.root.join(".cargo").join("bin").join("reims-ctl");
+        let current = env
+            .root
+            .join("data")
+            .join("qemu")
+            .join("current")
+            .join("bin");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        std::fs::write(current.join("qemu-system-x86_64"), "").unwrap();
+        assert_eq!(packed_qemu(&exe, "qemu-system-x86_64"), None);
+        // Nor does a binary at the file system's root, which has no directory above its own.
+        assert_eq!(
+            packed_qemu(Path::new("/reims-ctl"), "qemu-system-x86_64"),
+            None
+        );
+        // The tests' own binary, in cargo's target directory, has none beside it either.
+        let me = std::env::current_exe().unwrap();
+        assert_eq!(
+            packed_qemu(&me, "qemu-system-x86_64"),
+            None,
+            "{}",
+            me.display()
+        );
+    }
 
     /// The shell function `name` of scripts/install-ctl.sh, as the script defines it.
     fn script_function(script: &str, name: &str) -> String {
