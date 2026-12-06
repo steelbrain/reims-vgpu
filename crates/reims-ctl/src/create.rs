@@ -1176,12 +1176,27 @@ fn qemu_img(profile: Profile, args: &[&std::ffi::OsStr]) -> Result<()> {
 /// keys and the button for 180 s, and System Events' `shut down` for 120 s, while `sudo shutdown
 /// -h now` over SSH, which no stop can send without the guest's password, powered it off in 6 s;
 /// on the image it booted from before (`--opencore`), Setup Assistant did not run, and the keys
-/// shut it down within 20 s. None where the disk is new, or an image is given.
+/// shut it down within 20 s. On reims-vgpu's own device a stop also asks the guest's drivers,
+/// which shut Setup Assistant down from the second boot on them: the first writes the launchd
+/// job that does it (docs/graphics-kext/design.md, "The stop request"), so only a stop in that
+/// boot powers off. On VMware SVGA no driver of ours runs. None where the disk is new, or an
+/// image is given.
 fn new_mac_note(spec: &Spec) -> Option<&'static str> {
-    (matches!(spec.disk, Some(DiskSource::Existing { .. })) && spec.opencore.is_none()).then_some(
-        "macOS on this disk will boot on a new Mac (a new serial number and UUID), so it opens \
+    if !matches!(spec.disk, Some(DiskSource::Existing { .. })) || spec.opencore.is_some() {
+        return None;
+    }
+    Some(
+        if spec.graphics.unwrap_or_default() == Graphics::ReimsVgpu {
+            "macOS on this disk will boot on a new Mac (a new serial number and UUID), so it opens \
+         Setup Assistant once. From the second boot on reims-vgpu's drivers, a stop with a \
+         timeout shuts Setup Assistant down; the first boot on them sets that up, and a stop in \
+         that boot powers the VM off at its timeout, so finish Setup Assistant in the VM's window \
+         then. --opencore with the image the disk booted from keeps its Mac"
+        } else {
+            "macOS on this disk will boot on a new Mac (a new serial number and UUID), so it opens \
          Setup Assistant once: finish it in the VM's window, since until then it does not shut \
-         down when asked. --opencore with the image the disk booted from keeps its Mac",
+         down when asked. --opencore with the image the disk booted from keeps its Mac"
+        },
     )
 }
 
@@ -2524,6 +2539,18 @@ esac
             note.contains("Setup Assistant") && note.contains("--opencore"),
             "{note}"
         );
+        // On reims-vgpu's device the drivers' stop request ends Setup Assistant from the second
+        // boot on them; on VMware SVGA nothing of ours runs, so it never does.
+        assert!(note.contains("From the second boot"), "{note}");
+        let svga = Spec {
+            graphics: Some(Graphics::VmwareSvga),
+            ..spec(existing(), None)
+        };
+        let note = new_mac_note(&svga).expect("a note");
+        assert!(
+            note.contains("does not shut down when asked") && !note.contains("second boot"),
+            "{note}"
+        );
         assert_eq!(
             new_mac_note(&spec(existing(), Some("/vms/mac/opencore.qcow2"))),
             None
@@ -2533,11 +2560,11 @@ esac
     }
 
     /// A create given an existing disk and no image makes the VM an image presenting the Mac the
-    /// image beside the disk presents, the one its macOS ran on, with OVMF beside it, and gives
-    /// the VM's network card that Mac's ROM: macOS on the disk sees no new Mac, so it opens no
-    /// Setup Assistant, which held up every stop (`new_mac_note`). Where no image is beside the
-    /// disk, the image presents a Mac of its own, with the VM's card as its ROM, and the create
-    /// says what that does. A MAC given is the VM's either way. A copy of the disk of a VM
+    /// image beside the disk presents, the one its macOS ran on, with OVMF beside it, and gives the
+    /// VM's network card that Mac's ROM: macOS on the disk sees no new Mac, so it opens no Setup
+    /// Assistant, which ignores a stop's keys and power button (`new_mac_note`). Where no image is
+    /// beside the disk, the image presents a Mac of its own, with the VM's card as its ROM, and the
+    /// create says what that does. A MAC given is the VM's either way. A copy of the disk of a VM
     /// reims-ctl has runs beside that VM, so it is a Mac of its own; given in place, that disk
     /// keeps its Mac.
     #[test]

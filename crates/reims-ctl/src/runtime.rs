@@ -1825,19 +1825,24 @@ pub fn retry_after(how: Option<RamRefused>, tries: u32) -> Option<Duration> {
 /// ([`retry_after`]).
 pub const COMMIT_RETRY: Duration = Duration::from_secs(10);
 
-/// Stops the VM: macOS's Control-Option-Command-Power on the USB keyboard ("quit all apps,
-/// then shut down", which asks about unsaved documents), then, a third of `timeout` in, the
-/// machine's power button (ACPI's on q35), and at `timeout` a power-off; with
-/// `force`, the power-off at once. With no `timeout` it waits until the guest shuts down, the
-/// button a third of [`DEFAULT_STOP_TIMEOUT`] in, and never powers the VM off: where neither the
-/// keys nor the button reach the guest, it ends with an error instead. `progress` hears each
-/// step, a request that did not reach the guest with QMP's answer.
+/// Stops the VM: macOS's Control-Option-Command-Power on the USB keyboard ("quit all apps, then
+/// shut down", which asks about unsaved documents), then, a third of `timeout` in, the machine's
+/// power button (ACPI's on q35) and the guest's stop request ([`request_stop`]), and at `timeout` a
+/// power-off; with `force`, the power-off at once. With no `timeout` it waits until the guest shuts
+/// down, the button a third of [`DEFAULT_STOP_TIMEOUT`] in, and never powers the VM off: where
+/// neither the keys nor the button reach the guest, it ends with an error instead. `progress` hears
+/// each step, a request that did not reach the guest with QMP's answer.
 ///
 /// The keys come first: they shut a macOS 26.7.2 guest down within 20 s (2026-11-07, Radeon 780M
-/// host). Neither they nor the button shut down a guest whose Setup Assistant is open, which macOS
-/// opens once on a Mac it has not run on (`create`'s note, `new_mac_note`), so that stop ends in
-/// the power-off, saying why it may have come; where neither reached the guest, it says that
-/// instead ([`UNASKED`]), since no question in the guest held anything up.
+/// host), asking about unsaved documents, which the stop request skips. Neither they nor the
+/// button shut down a guest whose Setup Assistant is open, which macOS opens once on a Mac it has
+/// not run on (`create`'s note, `new_mac_note`) and on a fresh install's first boots; the stop
+/// request does, from the boot after the guest's drivers wrote its job. A guest whose drivers do
+/// not take the request (older drivers, an arm64 VM's) gets the keys and the button alone, as
+/// before it, and its stop ends in the power-off, saying why it may have come; where nothing
+/// reached the guest, it says that instead ([`UNASKED`]), since no question in the guest held
+/// anything up. A stop with no `timeout` sends no request: it waits for the guest, its save
+/// prompts among it, as long as that takes.
 ///
 /// An arm64 VM in its first boot ([`first_boot_left`]) gets neither: that boot ends with no guest
 /// running to shut down, so the stop powers the VM off at once, saying why, and with no
@@ -1898,6 +1903,10 @@ pub fn stop(
         let start = Instant::now();
         let button_at = timeout.unwrap_or(DEFAULT_STOP_TIMEOUT) / 3;
         let mut button = false;
+        // The stop request goes beside the button a third of a timeout in, never sooner: it
+        // skips the save prompts the keys ask, so a desktop gets those first.
+        let request_at = request_at(timeout);
+        let mut requested = false;
         let mut looked = start;
         while timeout.is_none_or(|t| start.elapsed() < t) {
             if !alive(p) {
@@ -1923,6 +1932,18 @@ pub fn stop(
                     }
                 }
             }
+            if let Some(at) = request_at
+                && !requested
+                && start.elapsed() >= at
+            {
+                requested = true;
+                // A refusal (older drivers, another display device, an older QEMU) says nothing:
+                // the stop goes on as it did before the request.
+                if request_stop(&sock).is_ok() {
+                    progress(REQUESTED);
+                    unasked = false;
+                }
+            }
             std::thread::sleep(Duration::from_millis(300));
         }
     }
@@ -1938,6 +1959,35 @@ pub fn stop(
         _ => {}
     }
     power_off(vm, p, &mut progress)
+}
+
+/// The display device's property whose set to true asks the guest to shut down (QEMU's
+/// reims-graphics-pci `x-stop-request`, the library's `rvg_graphics_device_request_stop`).
+const STOP_REQUEST_PROPERTY: &str = "x-stop-request";
+
+/// What a stop says once the guest's drivers took its request to shut down.
+pub const REQUESTED: &str = "asked it to shut down through reims-vgpu's drivers too";
+
+/// When a stop with `timeout` asks the guest's drivers to shut it down ([`request_stop`]): a third
+/// of the timeout in, beside the power button; never with no timeout, which waits for the guest,
+/// its save prompts among it, as long as that takes.
+fn request_at(timeout: Option<Duration>) -> Option<Duration> {
+    timeout.map(|t| t / 3)
+}
+
+/// The `qom-set` that asks the guest to shut down ([`STOP_REQUEST_PROPERTY`]).
+fn stop_request() -> serde_json::Value {
+    json!({ "path": crate::logs::DISPLAY_PATH, "property": STOP_REQUEST_PROPERTY, "value": true })
+}
+
+/// Asks the guest on QMP's `sock` to shut down through its display device: the reims-graphics
+/// device posts the request to the guest's x86-64 kext, and a launchd job RgfxGate writes runs
+/// macOS's own `/sbin/shutdown -h now`, which Setup Assistant does not hold up
+/// (docs/graphics-kext/design.md, "The stop request"). QMP's error where the guest's drivers do
+/// not take the request (older drivers, an arm64 VM's), the device is VMware SVGA, or QEMU
+/// predates the property.
+fn request_stop(sock: &Path) -> Result<()> {
+    qmp::run(sock, "qom-set", Some(stop_request())).map(drop)
 }
 
 /// Whether `vm` is an arm64 VM whose first boot is left to finish: the restore keeps its copies
@@ -3922,7 +3972,7 @@ mod tests {
             "unasked",
             "running",
             false,
-            &["send-key", "system_powerdown"],
+            &["send-key", "system_powerdown", "qom-set"],
         );
         let mut steps = Vec::new();
         stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
@@ -3945,10 +3995,21 @@ mod tests {
         );
         assert_eq!(
             f.commands(),
-            ["send-key", "system_powerdown", "query-status", "quit"]
+            [
+                "send-key",
+                "system_powerdown",
+                "qom-set",
+                "query-status",
+                "quit"
+            ]
         );
 
-        let f = FakeQemu::refusing("unpressed", "running", false, &["system_powerdown"]);
+        let f = FakeQemu::refusing(
+            "unpressed",
+            "running",
+            false,
+            &["system_powerdown", "qom-set"],
+        );
         let mut steps = Vec::new();
         stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
         assert_eq!(
@@ -3965,8 +4026,70 @@ mod tests {
         );
         assert_eq!(
             f.commands(),
-            ["send-key", "system_powerdown", "query-status", "quit"]
+            [
+                "send-key",
+                "system_powerdown",
+                "qom-set",
+                "query-status",
+                "quit"
+            ]
         );
+    }
+
+    /// A stop with a timeout asks the guest's drivers to shut it down a third of the timeout in,
+    /// beside the power button, by a `qom-set` of the display device's `x-stop-request`, and says
+    /// so where they took it. Where they did not (older drivers, an arm64 VM's, VMware SVGA, an
+    /// older QEMU), QMP's refusal changes nothing the stop says or does: the stop goes on as it
+    /// did before the request. A stop with no timeout sends none.
+    #[test]
+    fn a_stop_asks_the_guests_drivers_a_third_of_its_timeout_in() {
+        let timeout = Some(Duration::from_secs(1));
+        let keys = "asked the guest to shut down (Control-Option-Command-Power)";
+        let button = "still running: pressed its power button";
+
+        let f = FakeQemu::new("requested", "running", false);
+        let mut steps = Vec::new();
+        stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+        assert_eq!(steps, [keys, button, REQUESTED, NO_SHUTDOWN, "powered off"]);
+        assert_eq!(
+            f.commands(),
+            [
+                "send-key",
+                "system_powerdown",
+                "qom-set",
+                "query-status",
+                "quit"
+            ]
+        );
+
+        let f = FakeQemu::refusing("unrequested", "running", false, &["qom-set"]);
+        let mut steps = Vec::new();
+        stop(&f.vm, false, timeout, |s| steps.push(s.to_string())).unwrap();
+        assert_eq!(steps, [keys, button, NO_SHUTDOWN, "powered off"]);
+        assert_eq!(
+            f.commands(),
+            [
+                "send-key",
+                "system_powerdown",
+                "qom-set",
+                "query-status",
+                "quit"
+            ]
+        );
+
+        assert_eq!(
+            stop_request(),
+            json!({
+                "path": "/machine/peripheral/gfx",
+                "property": "x-stop-request",
+                "value": true,
+            })
+        );
+        assert_eq!(
+            request_at(Some(Duration::from_secs(90))),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(request_at(None), None);
     }
 
     /// A stop of an arm64 VM in its first boot, which reims-restore's finish has not readied yet
