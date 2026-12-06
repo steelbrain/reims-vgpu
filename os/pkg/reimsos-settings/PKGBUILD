@@ -20,8 +20,9 @@
 #   built into the kernel, which never end and start emergency mode.
 # - /usr/lib/systemd/user/reims-ctl-.scope.d, drop-ins for the systemd user scope reims-ctl runs
 #   each VM's QEMU in, reims-ctl-NAME.scope (systemd reads a drop-in directory of each prefix of
-#   a unit's name up to a dash): systemd-oomd chooses the VM last (10-reimsos-oomd.conf), and
-#   the guest's RAM stays out of swap (10-reimsos-swap.conf).
+#   a unit's name up to a dash): systemd-oomd chooses the VM last (10-reimsos-oomd.conf), the
+#   guest's RAM stays out of swap (10-reimsos-swap.conf), and a stopped scope gives QEMU's exit
+#   the time it may take (10-reimsos-stop.conf).
 #   A file of the same name in /etc/systemd/user/reims-ctl-.scope.d takes the place of one.
 # The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
 # the package's: its install script writes it at a fresh install (reimsos-settings.install).
