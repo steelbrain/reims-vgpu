@@ -102,6 +102,20 @@ impl Install {
         }
         Ok(())
     }
+
+    /// Saves the record of an install whose last steps `then` runs (the arm64 VMs' firmware's
+    /// download, reims-util's install), naming its commit only once they are done: first without
+    /// it, so that where a step fails `update` finds no installed commit to call current
+    /// (`update::current`) and runs the install script again, which retries the step, where a
+    /// record naming the commit would have it answer "up to date" over the reims-util the failed
+    /// step left. Then with it.
+    pub fn save_around(mut self, then: impl FnOnce() -> Result<()>) -> Result<()> {
+        let commit = std::mem::take(&mut self.commit);
+        self.save()?;
+        then()?;
+        self.commit = commit;
+        self.save()
+    }
 }
 
 /// The QEMU binary for `profile`: `REIMS_CTL_QEMU`'s, else the release archive's this reims-ctl
@@ -1243,6 +1257,30 @@ mod tests {
             note(true, &[], "/c/Users/u/.cargo/bin/reims-ctl.exe", start),
             (format!("{window}  reims-ctl doctor\n"), String::new())
         );
+    }
+
+    /// An install's record names its commit only once its last steps are done: a step that
+    /// fails, as reims-util's cargo install can, leaves the record without it, which `update`
+    /// takes for no current install and so runs the install script again, where a record naming
+    /// it had `update` answer "up to date" over the reims-util the failed step left.
+    #[test]
+    fn an_install_names_its_commit_only_once_its_last_steps_are_done() {
+        let env = crate::testenv::Env::new("install-record-steps");
+        let record = |commit: &str| Install {
+            repo: env.root.join("repo"),
+            commit: commit.into(),
+            qemu: paths::qemu_root().join(format!("20261205-000000-{commit}")),
+            installed_at: String::new(),
+            shell: PathBuf::new(),
+        };
+        record("aaaaaaa").save().unwrap();
+        let failed = record("bbbbbbb").save_around(|| bail!("cargo install failed"));
+        assert!(failed.is_err());
+        let left = Install::load().unwrap().unwrap();
+        assert_eq!(left.commit, "");
+        assert_eq!(left.qemu, record("bbbbbbb").qemu);
+        record("bbbbbbb").save_around(|| Ok(())).unwrap();
+        assert_eq!(Install::load().unwrap().unwrap().commit, "bbbbbbb");
     }
 
     /// The install's record is in the data directory, beside the QEMU builds it names: an

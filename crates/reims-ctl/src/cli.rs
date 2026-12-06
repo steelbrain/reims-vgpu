@@ -1044,6 +1044,8 @@ pub fn main(cli: Cli) -> Result<i32> {
             commit,
             shell,
         } => {
+            // The record names the install's commit once the steps below are done
+            // (install::Install::save_around), so a failed one leaves `update` to run again.
             install::Install {
                 repo: repo.clone(),
                 commit,
@@ -1051,27 +1053,30 @@ pub fn main(cli: Cli) -> Result<i32> {
                 installed_at: runtime::now_stamp("%Y-%m-%d %H:%M:%S %z"),
                 shell: shell.unwrap_or_default(),
             }
-            .save()?;
-            // What an arm64 VM boots on, so its first start needs no network (ambrosia.rs).
-            if Profile::supported_on(host).contains(&Profile::VmappleArm64)
-                && !crate::ambrosia::is_kept()
-            {
-                println!(
-                    "==> Downloading Ambrosia {}, the arm64 VMs' firmware",
-                    crate::ambrosia::VERSION
-                );
-                crate::ambrosia::image()?;
-            }
-            // What makes a new x86-64 VM's OpenCore image and installer, and on any host one
-            // already beside reims-ctl, moved to the commit reims-ctl pins (reims_util.rs).
-            if host.default_profile() == Some(Profile::Q35X86_64) || reims_util::beside().is_some()
-            {
-                println!(
-                    "==> Installing reims-util at {} (cargo install)",
-                    &reims_util::REV[..7]
-                );
-                reims_util::install(&repo)?;
-            }
+            .save_around(|| {
+                // What an arm64 VM boots on, so its first start needs no network (ambrosia.rs).
+                if Profile::supported_on(host).contains(&Profile::VmappleArm64)
+                    && !crate::ambrosia::is_kept()
+                {
+                    println!(
+                        "==> Downloading Ambrosia {}, the arm64 VMs' firmware",
+                        crate::ambrosia::VERSION
+                    );
+                    crate::ambrosia::image()?;
+                }
+                // What makes a new x86-64 VM's OpenCore image and installer, and on any host one
+                // already beside reims-ctl, moved to the commit reims-ctl pins (reims_util.rs).
+                if host.default_profile() == Some(Profile::Q35X86_64)
+                    || reims_util::beside().is_some()
+                {
+                    println!(
+                        "==> Installing reims-util at {} (cargo install)",
+                        &reims_util::REV[..7]
+                    );
+                    reims_util::install(&repo)?;
+                }
+                Ok(())
+            })?;
         }
     }
     let _ = bool_arg;
