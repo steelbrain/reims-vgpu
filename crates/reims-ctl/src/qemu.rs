@@ -801,7 +801,7 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
 fn netdev(vm: &Vm) -> String {
     let mut n = "user,id=net0,ipv6=off".to_string();
     if let Some(p) = vm.config.network.ssh_port {
-        n.push_str(&format!(",hostfwd=tcp:127.0.0.1:{p}-:22"));
+        n.push_str(&format!(",hostfwd={}", crate::vm::Forward::ssh(p).hostfwd()));
     }
     for f in &vm.config.network.forwards {
         n.push_str(&format!(",hostfwd={}", f.hostfwd()));

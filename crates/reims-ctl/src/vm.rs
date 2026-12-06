@@ -741,6 +741,18 @@ impl Forward {
         Ok(forward)
     }
 
+    /// The SSH port's forward from host port `p` ([`Network::ssh_port`]): tcp on 127.0.0.1 to the
+    /// guest's port 22.
+    pub fn ssh(p: u16) -> Self {
+        Forward {
+            protocol: ForwardProtocol::Tcp,
+            bind: ForwardBind::Loopback,
+            host_port: p,
+            guest_addr: None,
+            guest_port: 22,
+        }
+    }
+
     /// Refuses a forward QEMU could not make: a port of 0, which forwards a port nobody
     /// is told.
     pub fn check(&self) -> Result<()> {
