@@ -1,0 +1,26 @@
+#!/bin/bash
+# Names Reims OS's entry in the installed system's Limine menu for limine-snapper-sync, which adds
+# a snapshot's entries under the entry its TARGET_OS_NAME names. CachyOS's bootloader setup
+# (/etc/calamares/scripts/bootloader-post-setup, in the installer's shellprocess step) sets it to
+# CachyOS, while the entry is Reims OS's (reimsos-boot-entries). The snapshot entries are what a
+# kernel update that does not start falls back on (reimsos-kernels).
+#
+# The installer runs it right after that step (shellprocess@reimsos-snapshot-entries,
+# /etc/calamares/settings.conf) and before the installation's snapshot is taken, outside the
+# installed system, with that system's root. Where limine-snapper-sync is not set up (a root that
+# is not Btrfs, a boot loader that is not Limine), it changes nothing.
+#
+#   reimsos-snapshot-entries ROOT
+set -euo pipefail
+root=${1:?usage: reimsos-snapshot-entries ROOT}
+conf=$root/etc/limine-snapper-sync.conf
+if [[ ! -f $conf ]]; then
+    echo "reimsos-snapshot-entries: no /etc/limine-snapper-sync.conf: no snapshot entries to name"
+    exit 0
+fi
+if grep -q '^TARGET_OS_NAME=' "$conf"; then
+    sed -i 's|^TARGET_OS_NAME=.*|TARGET_OS_NAME="Reims OS"|' "$conf"
+else
+    printf '%s\n' 'TARGET_OS_NAME="Reims OS"' >> "$conf"
+fi
+grep -n '^TARGET_OS_NAME=' "$conf"
