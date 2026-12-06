@@ -2862,11 +2862,10 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         event: &<RtPlatform as Platform>::Event,
         value: u64,
     ) -> bool {
-        if value > 0 {
-            event.restore_signaled_value(value).is_ok()
-        } else {
-            true
-        }
+        // rt's restore raises the event's floor to `value` and cannot fail: a value not above
+        // the floor, 0 among them, changes nothing.
+        event.restore_signaled_value(value);
+        true
     }
 
     fn read_standalone_buffer(
