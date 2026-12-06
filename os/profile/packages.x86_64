@@ -43,9 +43,8 @@ os-prober
 # The network, for the installer's online install.
 networkmanager
 
-# The session: Hyprland, the one Reims OS ships, and sway, against which P1 measures it; a
-# terminal; Qt's Wayland platform, which the installer's window needs; Mesa; fonts.
-hyprland
+# The session: sway, the one Reims OS ships; a terminal; Qt's Wayland platform, which the
+# installer's window needs; Mesa; fonts.
 sway
 foot
 qt6-wayland

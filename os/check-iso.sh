@@ -16,13 +16,13 @@
 # (default 4) size each VM.
 #
 # Runs, one at a time, each ended through QMP once its marker is in:
-#   1. installer: the ISO booted as a disc through UEFI (OVMF), its default entry (the Hyprland
+#   1. installer: the ISO booted as a disc through UEFI (OVMF), its default entry (the sway
 #      session), until the session reports the installer's window (REIMSOS
 #      installer-window-shown) and the memory 60 s after. The firmware's variables start empty,
 #      which OVMF formats (measured: it then boots the disc). QEMU refuses this firmware file as
 #      a ROM (-bios), so there is no other route.
-#   2. idle-hyprland, idle-sway: the ISO's kernel booted directly, with reimsos.measure=1, so
-#      the session starts no installer and reports its memory 120 s after it starts.
+#   2. idle-sway: the ISO's kernel booted directly, with reimsos.measure=1, so the session
+#      starts no installer and reports its memory 120 s after it starts.
 # Each run takes a screendump of the VM's screen every 3 minutes and at its end
 # (NAME-SECONDS.ppm), and prints a line a minute while it waits, with the time the kernel
 # started once it has: its first line on the serial console. The kernel prints only its
@@ -193,20 +193,18 @@ grep -qa '^REIMSOS installer-window-shown' "$out/installer.serial" || {
     failed=1
 }
 
-# 2. Each session's idle memory, with no installer.
-for session in hyprland sway; do
-    name=idle-$session
-    run "$name" 420 "^REIMSOS (MEM session=$session phase=idle|session .* ended)" \
-        -kernel "$kernel" -initrd "$initrd" -cdrom "$iso" \
-        -append "archisobasedir=arch archisolabel=$label console=ttyS0,115200 console=tty0 reimsos.session=$session reimsos.measure=1" ||
-        true
-    stop "$name"
-    report "$name"
-    grep -qa "^REIMSOS MEM session=$session phase=idle" "$out/$name.serial" || {
-        note "FAIL $name: no idle memory line"
-        failed=1
-    }
-done
+# 2. The session's idle memory, with no installer.
+name=idle-sway
+run "$name" 420 "^REIMSOS (MEM session=sway phase=idle|session .* ended)" \
+    -kernel "$kernel" -initrd "$initrd" -cdrom "$iso" \
+    -append "archisobasedir=arch archisolabel=$label console=ttyS0,115200 console=tty0 reimsos.measure=1" ||
+    true
+stop "$name"
+report "$name"
+grep -qa "^REIMSOS MEM session=sway phase=idle" "$out/$name.serial" || {
+    note "FAIL $name: no idle memory line"
+    failed=1
+}
 
 note "VMs: $mib MiB, $cpus CPUs, KVM, virtio-vga with no GPU"
 if ((failed == 0)); then

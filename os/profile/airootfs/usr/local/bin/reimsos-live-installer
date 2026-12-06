@@ -1,18 +1,16 @@
 #!/bin/bash
-# Runs in the live session (Hyprland's hyprland.start hook, sway's exec): starts the installer,
-# CachyOS's Calamares with Reims OS's settings (/etc/calamares/settings.conf: CachyOS's online
-# install, and Reims OS's own packages from this image), and reports on the serial console, for
-# os/check-iso.sh, each line starting REIMSOS:
+# Runs in the live session (sway's exec): starts the installer, CachyOS's Calamares with Reims
+# OS's settings (/etc/calamares/settings.conf: CachyOS's online install, and Reims OS's own
+# packages from this image), and reports on the serial console, for os/check-iso.sh, each line
+# starting REIMSOS:
 #   installer-window-shown session=S after_s=N   once the compositor lists the installer's window
 #   installer-window-missing session=S           where it lists none 10 minutes after the start
 #   MEM session=S phase=P ...                    the system's memory 60 s after the window shows
 #   MEM-TOP session=S phase=P pss_kib=N comm=C   the 12 processes with the most memory (PSS)
 # With reimsos.measure=1 on the kernel's command line it starts no installer, and reports the
-# session's memory 120 s after the session starts (phase=idle).
-#
-#   reimsos-live-installer hyprland|sway
+# session's memory 120 s after the session starts (phase=idle). S, the session, is sway.
 set -u
-session=${1:?usage: reimsos-live-installer hyprland|sway}
+session=sway
 measure=0
 read -ra args < /proc/cmdline
 for a in "${args[@]}"; do
@@ -26,17 +24,11 @@ say() {
 }
 
 compositor_pid() {
-    case $session in
-        sway) pgrep -xo sway ;;
-        *) pgrep -xo Hyprland ;;
-    esac
+    pgrep -xo sway
 }
 
 window_shown() {
-    case $session in
-        sway) swaymsg -t get_tree 2>/dev/null | grep -qi calamares ;;
-        *) hyprctl clients 2>/dev/null | grep -qi calamares ;;
-    esac
+    swaymsg -t get_tree 2>/dev/null | grep -qi calamares
 }
 
 # MemTotal less MemAvailable is the memory the system uses: what it could not give a new
