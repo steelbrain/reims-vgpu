@@ -40,10 +40,12 @@
 //! tablet on a qemu-xhci controller, since on ICH9's EHCI the guest stops re-arming a device's
 //! interrupt transfers under GPU load and its input freezes, with the host's USB devices the VM's
 //! settings give it beside them ([`crate::usb`]); the host's whole disks its settings give it, on
-//! the free AHCI ports ([`crate::disks`]); fixed PCI addresses (the AHCI controller, which
-//! holds OpenCore's image, the installer and, on SATA, the system disk, at slot 2, where
-//! OpenCore's boot entries name it; on NVMe, the system disk's controller at slot 10, and on
-//! virtio, its virtio-blk device at slot 6, [`DiskController`]); `isa-applesmc` with Apple's SMC
+//! the free AHCI ports ([`crate::disks`]); Q35's built-in unused SATA controller disabled
+//! (`sata=off`) and fixed PCI addresses (an `ich9-ahci` controller at slot 2 when SATA is needed
+//! by OpenCore, the installer, an AHCI/virtio system disk, or host disks — omitted on pure-NVMe
+//! VMs without installer or host disks, where OpenCore attaches over NVMe at slot 11; on NVMe, the
+//! system disk's controller at slot 10, and on virtio, its virtio-blk device at slot 6,
+//! [`DiskController`]); `isa-applesmc` with Apple's SMC
 //! key, [`OSK`]; VMX in the guest's CPU where the host's KVM offers it, for the guest's own VMs;
 //! `dump-guest-core=off`, which leaves guest RAM out of a core dump of QEMU: with it in, a
 //! crash's core takes the process tens of seconds to end. QEMU refuses the
@@ -318,7 +320,7 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let graphics = c.graphics();
     let mem = format!("{}M", c.memory_mib);
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
-    let mut machine = String::from("q35");
+    let mut machine = String::from("q35,sata=off");
     if c.profile.memfd_ram(ctx.host) {
         machine.push_str(",memory-backend=ram,dump-guest-core=off");
     } else if c.profile.section_ram(ctx.host) {
@@ -446,7 +448,11 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         memory.push_str(&format!(",slots={},form_factor={}", s.count, s.form_factor));
     }
     push(&["-smbios", &memory]);
-    push(&["-device", "ich9-ahci,id=sata,addr=0x2"]);
+    let needs_ahci =
+        q.controller() != DiskController::Nvme || q.installer.is_some() || !c.host_disks.is_empty();
+    if needs_ahci {
+        push(&["-device", "ich9-ahci,id=sata,addr=0x2"]);
+    }
     push(&[
         "-drive",
         &format!(
@@ -455,7 +461,14 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
             optp(&vm.path(&q.opencore))
         ),
     ]);
-    push(&["-device", "ide-hd,bus=sata.2,drive=opencore,bootindex=1"]);
+    if needs_ahci {
+        push(&["-device", "ide-hd,bus=sata.2,drive=opencore,bootindex=1"]);
+    } else {
+        push(&[
+            "-device",
+            "nvme,drive=opencore,serial=reims-oc,addr=0xb,bootindex=1",
+        ]);
+    }
     let mut disk = format!(
         "id=disk,if=none,format={},file={}",
         c.disk_format.as_str(),
@@ -1331,7 +1344,7 @@ pub(crate) mod tests {
             "-name",
             "t",
             "-machine",
-            "q35,memory-backend=ram,dump-guest-core=off,max-ram-below-4g=1G",
+            "q35,sata=off,memory-backend=ram,dump-guest-core=off,max-ram-below-4g=1G",
             "-object",
             "memory-backend-memfd,id=ram,size=12288M,share=on,prealloc=on,prealloc-threads=6",
             "-accel",
@@ -1424,7 +1437,10 @@ pub(crate) mod tests {
         let w = unix_paths(&invocation(&q35_vm(), &ctx(windows)).unwrap().args);
         let mut want = unix_paths(&invocation(&q35_vm(), &ctx(linux())).unwrap().args);
         for (option, value) in [
-            ("-machine", "q35,memory-backend=ram,max-ram-below-4g=1G"),
+            (
+                "-machine",
+                "q35,sata=off,memory-backend=ram,max-ram-below-4g=1G",
+            ),
             ("-object", "memory-backend-ram,id=ram,size=12288M,share=on"),
             ("-accel", "whpx"),
         ] {
@@ -1486,7 +1502,7 @@ pub(crate) mod tests {
         for pair in [
             &[
                 "-machine",
-                "q35,memory-backend=ram,dump-guest-core=off,max-ram-below-4g=1G",
+                "q35,sata=off,memory-backend=ram,dump-guest-core=off,max-ram-below-4g=1G",
             ][..],
             &[
                 "-object",
@@ -2134,13 +2150,24 @@ pub(crate) mod tests {
         }
     }
 
-    /// A disk on NVMe is on a controller of its own, off the AHCI controller, with SATA's drive
-    /// options: the guest's TRIMs do not reach the image.
+    /// A disk on NVMe is on a controller of its own at slot 10, with SATA's drive options; with
+    /// no installer or host disks, AHCI is omitted and OpenCore attaches over NVMe at slot 11.
     #[test]
     fn a_disk_on_nvme_has_a_controller_of_its_own() {
         let mut vm = q35_vm();
         vm.config.q35.as_mut().unwrap().disk_controller = Some(DiskController::Nvme);
         let a = invocation(&vm, &ctx(linux())).unwrap().args;
+        assert!(
+            !a.iter().any(|x| x.starts_with("ich9-ahci")),
+            "pure NVMe omits unused ich9-ahci: {a:?}"
+        );
+        assert!(has(
+            &a,
+            &[
+                "-device",
+                "nvme,drive=opencore,serial=reims-oc,addr=0xb,bootindex=1",
+            ]
+        ));
         assert!(has(
             &a,
             &[
@@ -2154,10 +2181,38 @@ pub(crate) mod tests {
             !a.iter().any(|x| x.ends_with("drive=disk,rotation_rate=1")),
             "{a:?}"
         );
-        // The installer stays on AHCI, on port 4.
+        let mut slots: Vec<&str> = a
+            .iter()
+            .flat_map(|x| x.split(','))
+            .filter_map(|o| o.strip_prefix("addr="))
+            .collect();
+        assert!(slots.contains(&"0xa") && slots.contains(&"0xb"), "{a:?}");
+        let n = slots.len();
+        slots.sort_unstable();
+        slots.dedup();
+        assert_eq!(slots.len(), n, "{a:?}");
+        // The installer stays on AHCI, on port 4, bringing AHCI back for OpenCore and itself.
         vm.config.q35.as_mut().unwrap().installer = Some("/isos/BaseSystem.img".into());
         let a = invocation(&vm, &ctx(linux())).unwrap().args;
+        assert!(has(&a, &["-device", "ich9-ahci,id=sata,addr=0x2"]));
+        assert!(has(
+            &a,
+            &["-device", "ide-hd,bus=sata.2,drive=opencore,bootindex=1"]
+        ));
         assert!(has(&a, &["-device", "ide-hd,bus=sata.4,drive=installer"]));
+        assert!(!a.iter().any(|x| x.contains("serial=reims-oc")), "{a:?}");
+        // Host disks likewise bring AHCI back without an installer.
+        vm.config.q35.as_mut().unwrap().installer = None;
+        vm.config.host_disks.push(HostDiskChoice {
+            path: "/dev/disk/by-id/ata-WDC_WD40EFRX".into(),
+            name: String::new(),
+        });
+        let a = invocation(&vm, &ctx(linux())).unwrap().args;
+        assert!(has(&a, &["-device", "ich9-ahci,id=sata,addr=0x2"]));
+        assert!(has(
+            &a,
+            &["-device", "ide-hd,bus=sata.2,drive=opencore,bootindex=1"]
+        ));
     }
 
     /// A disk moved to virtio is a virtio-blk device of its own, off the AHCI controller, with
@@ -2551,7 +2606,7 @@ pub(crate) mod tests {
         for pair in [
             &[
                 "-machine",
-                "q35,memory-backend=ram,dump-guest-core=off,max-ram-below-4g=1G",
+                "q35,sata=off,memory-backend=ram,dump-guest-core=off,max-ram-below-4g=1G",
             ][..],
             &["-vga", "none"],
             &[
@@ -2576,7 +2631,10 @@ pub(crate) mod tests {
             ..ctx(mac())
         };
         let a = invocation(&vm, &c).unwrap().args;
-        assert!(has(&a, &["-machine", "q35,max-ram-below-4g=1G"]), "{a:?}");
+        assert!(
+            has(&a, &["-machine", "q35,sata=off,max-ram-below-4g=1G"]),
+            "{a:?}"
+        );
         assert!(
             a.iter()
                 .any(|x| x.ends_with(",romfile=/a,,b/ReimsGraphics.rom,resolution=2560x1600")),
