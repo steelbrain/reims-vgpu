@@ -1,0 +1,5 @@
+#!/bin/bash
+# Migration 1 changes nothing: it starts the record. A fresh install is recorded at the newest
+# migration and runs none (reimsos-migrate --record-newest); the first update that carries a
+# migration of its own, 0002, runs it alone.
+exit 0

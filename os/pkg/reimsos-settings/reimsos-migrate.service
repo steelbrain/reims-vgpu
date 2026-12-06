@@ -1,0 +1,17 @@
+# Reims OS's migrations after an update (/usr/lib/reimsos/reimsos-migrate), at the start after
+# the pacman hook queued them, before any login, so before the session starts the VM. It is
+# ordered before logins and required by nothing: a migration that fails or runs out of time
+# leaves the notice /run/reimsos/migration-failed, and logins and the VM start as before. The
+# queue stays, so the next start runs them again.
+[Unit]
+Description=Run Reims OS's migrations after an update
+ConditionPathExists=/var/lib/reimsos/migrate-queued
+After=local-fs.target
+Before=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/reimsos/reimsos-migrate
+TimeoutStartSec=10min
+# No migration writes a user's VM disks or snapshots, which live in the home directories.
+ProtectHome=read-only

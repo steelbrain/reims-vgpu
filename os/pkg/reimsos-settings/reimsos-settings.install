@@ -1,0 +1,5 @@
+# A fresh install of reimsos-settings is recorded at the newest migration and runs none. An
+# update records nothing here: its pacman hook queues the migrations (reimsos-migrate.hook).
+post_install() {
+    /usr/lib/reimsos/reimsos-migrate --record-newest
+}

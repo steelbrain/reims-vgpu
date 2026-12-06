@@ -1,0 +1,158 @@
+#!/bin/bash
+#
+# Reims OS's migrations: what an update changes on an installed system that a package can't
+# express (an installer-written file, a moved path, a service enabled on existing installs). Each
+# is an executable in /usr/lib/reimsos/migrations named NNNN-name, its number four digits from
+# 0001, run as root, in order, once each.
+#
+#   reimsos-migrate                  runs each migration past the record, in order
+#   reimsos-migrate --record-newest  records the newest migration and runs none: a fresh install
+#                                    (reimsos-settings.install); a record already there stays
+#   reimsos-migrate --queue          marks the migrations due (the pacman hook); the unit
+#                                    reimsos-migrate.service runs them at the next start
+#   reimsos-migrate --status         prints the record, the newest migration and those due
+#
+# The record, /var/lib/reimsos/migration, holds the number of the last migration that finished,
+# one decimal line. It moves one number at a time, after each migration that finishes, written
+# beside itself and renamed over itself, so a migration either finishes and moves it or leaves it
+# as it was; one cut short runs again whole next time, so each must be safe to run again.
+#
+# A migration that fails, or a record or migration list it can't read, stops the run with exit 1
+# and writes /run/reimsos/migration-failed: `number=N name=NAME status=S`, or `number=0` and the
+# reason where no migration ran. That file is the notice the session shows (phase 4's overlay
+# reads it). The queue stays, so the unit runs them again at the next start. Nothing here keeps
+# the VM from starting: the unit is ordered before logins, never required by them.
+#
+# A migration never writes a user's VM disks or snapshots: the unit runs it with the home
+# directories read-only (ProtectHome=read-only).
+set -uo pipefail
+
+migrations=/usr/lib/reimsos/migrations
+state=/var/lib/reimsos
+record=$state/migration
+queue=$state/migrate-queued
+run=/run/reimsos
+failed=$run/migration-failed
+
+# A line for the journal, on standard error: a step that fails inside a command substitution
+# still shows its line.
+say() {
+    echo "reimsos-migrate: $*" >&2
+}
+
+# Writes the failure notice and stops: number, name, status.
+fail() {
+    local number=$1 name=$2 status=$3
+    mkdir -p "$run"
+    printf 'number=%s name=%s status=%s\n' "$number" "$name" "$status" > "$failed.new" &&
+        mv -f "$failed.new" "$failed"
+    say "stopped: migration $number ($name): $status; the record stays at $(cat "$record" 2>/dev/null || echo none)"
+    exit 1
+}
+
+# The record's number, or nothing where it is missing; fails where it is not a number.
+read_record() {
+    local n
+    [[ -e $record ]] || return 0
+    n=$(< "$record") || fail 0 record "unreadable $record"
+    [[ $n =~ ^[0-9]+$ ]] || fail 0 record "$record holds '$n', not a number"
+    echo "$((10#$n))"
+}
+
+# Writes the record: beside it, flushed, renamed over it, and the directory flushed.
+write_record() {
+    mkdir -p "$state"
+    printf '%s\n' "$1" > "$record.new" || return 1
+    sync "$record.new" || return 1
+    mv -f "$record.new" "$record" || return 1
+    sync "$state"
+}
+
+# The migrations, one `NUMBER FILE` a line in order of number; fails where a name is not
+# NNNN-name, a number is missing or repeated, or one is not executable.
+list() {
+    local f base n expect=1 lines=()
+    for f in "$migrations"/*; do
+        [[ -e $f ]] || continue
+        base=${f##*/}
+        [[ $base =~ ^([0-9]{4})-[a-z0-9][a-z0-9-]*$ ]] || fail 0 list "$f: not NNNN-name"
+        [[ -f $f && -x $f ]] || fail 0 list "$f: not an executable file"
+        n=$((10#${BASH_REMATCH[1]}))
+        lines+=("$n $f")
+    done
+    ((${#lines[@]})) || fail 0 list "no migrations in $migrations"
+    while read -r n f; do
+        ((n == expect)) || fail 0 list "migration $expect is missing or repeated (found $n: $f)"
+        echo "$n $f"
+        expect=$((expect + 1))
+    done < <(printf '%s\n' "${lines[@]}" | sort -n -k1,1)
+}
+
+newest() {
+    list | tail -n 1 | cut -d' ' -f1
+}
+
+case ${1:-} in
+    --record-newest)
+        n=$(newest) || exit 1
+        if [[ -e $record ]]; then
+            say "the record is there ($(read_record)); kept"
+        else
+            write_record "$n" || fail 0 record "could not write $record"
+            say "recorded $n, the newest migration, for a fresh install"
+        fi
+        exit 0
+        ;;
+    --queue)
+        mkdir -p "$state"
+        touch "$queue"
+        say "migrations queued for the next start"
+        exit 0
+        ;;
+    --status)
+        n=$(newest) || exit 1
+        r=$(read_record) || exit 1
+        echo "record ${r:-none}"
+        echo "newest $n"
+        echo "due $(( ${r:-$n} < n ? n - ${r:-$n} : 0 ))"
+        [[ -e $queue ]] && echo "queued"
+        [[ -e $failed ]] && echo "failed $(< "$failed")"
+        exit 0
+        ;;
+    '') ;;
+    *)
+        sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'
+        exit 2
+        ;;
+esac
+
+mkdir -p "$run"
+exec 9> "$run/migrate.lock"
+flock 9
+
+listed=$(list) || exit 1
+r=$(read_record) || exit 1
+[[ -n $r ]] || fail 0 record "no record at $record: an installed system has one from its first install"
+n=$(tail -n 1 <<< "$listed" | cut -d' ' -f1)
+if ((r > n)); then
+    say "the record ($r) is past the newest migration ($n), as after a downgrade: nothing to run"
+fi
+
+current=''
+trap 'fail "${current%% *}" "${current#* }" "stopped by a signal"' TERM INT
+while read -r number file; do
+    ((number > r)) || continue
+    name=${file##*/}
+    current="$number $name"
+    say "migration $number ($name)"
+    REIMSOS_MIGRATION=$number "$file" < /dev/null
+    status=$?
+    ((status == 0)) || fail "$number" "$name" "exit $status"
+    write_record "$number" || fail "$number" "$name" "finished, but the record could not be written"
+    say "migration $number done"
+done <<< "$listed"
+current=''
+trap - TERM INT
+
+rm -f "$failed" "$queue"
+say "up to date at $(read_record)"

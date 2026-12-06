@@ -1,0 +1,76 @@
+# reims-vgpu on Reims OS: reims-ctl, the QEMU it runs with reims-vgpu's GPU device, and
+# reims-util, built by scripts/install-ctl.sh as a user's install builds them, and laid out as
+# the release archive (.github/release.sh `package`): /opt/reims-vgpu/bin/reims-ctl beside
+# /opt/reims-vgpu/qemu, whose QEMU reims-ctl runs (crates/reims-ctl/src/install.rs,
+# packed_qemu). /usr/bin/reims-ctl links to it.
+#
+# /opt/reims-vgpu/packaged.toml names the command that updates the system: reims-ctl's own
+# `update` builds nothing there and names it (install.rs, packaged).
+#
+# It also owns the host's settings that scripts/install-ctl.sh offers to write by hand: the udev
+# rule that gives USB devices other than hubs to the kvm group and to the user at the screen, at
+# the path and with the line reims-ctl checks (crates/reims-ctl/src/usb.rs, UDEV_RULE_FILE and
+# UDEV_RULE); and udmabuf, loaded at the start, through which the guest's memory reaches the GPU.
+#
+# os/build-pkgs.sh builds it, setting REIMSOS_PKGVER and REIMSOS_VERSION from the commit and
+# REIMS_SRC to the checkout, whose vendor/qemu the build fetches where it is empty.
+
+pkgname=reims-vgpu
+pkgver=${REIMSOS_PKGVER:?os/build-pkgs.sh sets REIMSOS_PKGVER}
+pkgrel=1
+pkgdesc="reims-ctl, the QEMU it runs with reims-vgpu's GPU device, and reims-util"
+arch=(x86_64)
+license=('GPL-2.0-or-later OR GPL-3.0-or-later OR LGPL-3.0-or-later')
+# What reims-ctl, QEMU and the library link and run: scripts/install-ctl.sh's list for Arch Linux
+# less its build tools; vulkan-tools for reims-ctl report's vulkaninfo.
+depends=(
+    glib2 pixman libslirp zlib dtc pipewire libpulse alsa-lib libusb spice gnutls bzip2
+    vulkan-icd-loader vulkan-tools
+    libx11 libxext libxrandr libxcursor libxi libxfixes libxss libxtst libxkbcommon
+    wayland libdecor mesa libdrm dbus systemd-libs gtk3
+)
+# The rest of install-ctl.sh's list for Arch Linux, and rustup, whose toolchain the build runs
+# (rust-toolchain.toml).
+makedepends=(base-devel git curl python ninja pkgconf flex bison cmake clang rustup)
+backup=(etc/udev/rules.d/70-reims-ctl-usb.rules)
+options=(!debug !lto)
+
+build() {
+    local src=${REIMS_SRC:?os/build-pkgs.sh sets REIMS_SRC to the checkout}
+    [[ ${REIMSOS_VERSION:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}$ ]] ||
+        { echo "REIMSOS_VERSION is '${REIMSOS_VERSION:-}', not yyyy-mm-dd.sha7" >&2; return 1; }
+    # Built as a user's install builds it, with the compilers' own flags, not makepkg's.
+    unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS LTOFLAGS RUSTFLAGS DEBUG_CFLAGS DEBUG_CXXFLAGS DEBUG_RUSTFLAGS
+    # install-ctl.sh into a staging directory, as the release workflow runs it, and the binaries'
+    # version line the release's (crates/reims-ctl/build.rs).
+    REIMS_INSTALL_SKIP_HOST_CHECKS=1 \
+        XDG_DATA_HOME="$srcdir/stage/data" XDG_CACHE_HOME="$srcdir/stage/cache" \
+        CARGO_INSTALL_ROOT="$srcdir/stage/cargo" CARGO_TARGET_DIR="$srcdir/target" \
+        REIMS_VGPU_VERSION="$REIMSOS_VERSION" \
+        "$src/scripts/install-ctl.sh" --yes
+    "$src/.github/release.sh" package linux-x86_64 "$REIMSOS_VERSION" "$srcdir/stage" "$srcdir/out"
+}
+
+package() {
+    local tree=$srcdir/out/reims-vgpu-$REIMSOS_VERSION-linux-x86_64
+    [[ -x $tree/bin/reims-ctl && -d $tree/qemu ]] || { echo "no archive tree at $tree" >&2; return 1; }
+    install -dm755 "$pkgdir/opt" "$pkgdir/usr/bin"
+    cp -a "$tree" "$pkgdir/opt/reims-vgpu"
+    printf '%s\n' "# Reims OS's reims-vgpu package: the system's updates replace reims-ctl and its QEMU." \
+        'update = "sudo pacman -Syu"' > "$pkgdir/opt/reims-vgpu/packaged.toml"
+    chmod 644 "$pkgdir/opt/reims-vgpu/packaged.toml"
+    ln -s /opt/reims-vgpu/bin/reims-ctl "$pkgdir/usr/bin/reims-ctl"
+    install -dm755 "$pkgdir/usr/share/licenses/$pkgname"
+    ln -s /opt/reims-vgpu/LICENSE /opt/reims-vgpu/LICENSES /opt/reims-vgpu/THIRD-PARTY.txt \
+        "$pkgdir/usr/share/licenses/$pkgname/"
+
+    install -dm755 "$pkgdir/etc/udev/rules.d"
+    printf '%s\n' '# reims-ctl: USB devices for VMs (reims-ctl usb --help)' \
+        'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}!="09", GROUP="kvm", MODE="0664", TAG+="uaccess"' \
+        > "$pkgdir/etc/udev/rules.d/70-reims-ctl-usb.rules"
+    chmod 644 "$pkgdir/etc/udev/rules.d/70-reims-ctl-usb.rules"
+    install -dm755 "$pkgdir/usr/lib/modules-load.d"
+    printf '%s\n' '# The guest memory reaches the GPU through /dev/udmabuf (reims-ctl doctor).' udmabuf \
+        > "$pkgdir/usr/lib/modules-load.d/reims-vgpu.conf"
+    chmod 644 "$pkgdir/usr/lib/modules-load.d/reims-vgpu.conf"
+}

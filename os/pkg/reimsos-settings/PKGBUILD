@@ -1,0 +1,47 @@
+# Reims OS's settings: what it adds to an installed system's base that is a file, a unit or a
+# hook, owned by this package and replaced by its updates. Phase 4 adds the session's
+# configuration here.
+#
+# It owns:
+# - /usr/lib/reimsos/reimsos-migrate, the runner of the migrations, what an update changes that
+#   a package can't express, and /usr/lib/reimsos/migrations, the migrations, NNNN-name, from
+#   0001, which changes nothing and starts the record;
+# - reimsos-migrate.service, which runs them at the start after an update, before any login,
+#   enabled by its link in /usr/lib/systemd/system/multi-user.target.wants, and the pacman hook
+#   that queues them;
+# - /usr/lib/reimsos/version, Reims OS's version, which reimsos-version prints.
+# The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
+# the package's: its install script writes it at a fresh install (reimsos-settings.install).
+#
+# os/build-pkgs.sh builds it, setting REIMSOS_PKGVER and REIMSOS_VERSION from the commit; the
+# files it installs are those beside this file.
+
+pkgname=reimsos-settings
+pkgver=${REIMSOS_PKGVER:?os/build-pkgs.sh sets REIMSOS_PKGVER}
+pkgrel=1
+pkgdesc="Reims OS's settings, its migrations with their runner, and its version"
+arch=(any)
+license=('GPL-2.0-or-later OR GPL-3.0-or-later OR LGPL-3.0-or-later')
+depends=(bash coreutils util-linux systemd)
+install=reimsos-settings.install
+
+package() {
+    local here=$startdir lib=$pkgdir/usr/lib m
+    [[ ${REIMSOS_VERSION:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\.[0-9a-f]{7}$ ]] ||
+        { echo "REIMSOS_VERSION is '${REIMSOS_VERSION:-}', not yyyy-mm-dd.sha7" >&2; return 1; }
+
+    install -Dm755 "$here/reimsos-migrate" "$lib/reimsos/reimsos-migrate"
+    install -dm755 "$lib/reimsos/migrations"
+    for m in "$here"/migrations/[0-9][0-9][0-9][0-9]-*; do
+        install -m755 "$m" "$lib/reimsos/migrations/"
+    done
+    install -Dm644 "$here/reimsos-migrate.service" "$lib/systemd/system/reimsos-migrate.service"
+    install -dm755 "$lib/systemd/system/multi-user.target.wants"
+    ln -s ../reimsos-migrate.service "$lib/systemd/system/multi-user.target.wants/"
+    install -Dm644 "$here/reimsos-migrate.hook" "$pkgdir/usr/share/libalpm/hooks/reimsos-migrate.hook"
+    install -dm755 "$pkgdir/var/lib/reimsos"
+
+    printf '%s\n' "$REIMSOS_VERSION" > "$lib/reimsos/version"
+    chmod 644 "$lib/reimsos/version"
+    install -Dm755 "$here/reimsos-version" "$pkgdir/usr/bin/reimsos-version"
+}

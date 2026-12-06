@@ -1,0 +1,12 @@
+# After reimsos-settings is installed or updated, Reims OS's migrations are queued for the next
+# start (reimsos-migrate.service); none runs inside pacman's transaction.
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = reimsos-settings
+
+[Action]
+Description = Queueing Reims OS's migrations for the next start...
+When = PostTransaction
+Exec = /usr/lib/reimsos/reimsos-migrate --queue
