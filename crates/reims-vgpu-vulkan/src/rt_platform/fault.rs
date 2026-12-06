@@ -41,7 +41,10 @@
 //!   objects and the blocks the host sees: both are written. Of each exported block the line
 //!   names, the line then names the tables' live objects that lie in it ([`ExportedObject`]),
 //!   which the host's placement cannot place, each by its offset in the block, or says that none
-//!   does: an object no table stores, the host's own, is not among them.
+//!   does: an object no table stores, the host's own, is not among them. The line of an address
+//!   that is one of the report's instruction pointers ends with the instruction pointer's note
+//!   above ([`rt_place_line`]): rt's ranges hold no shader code either, so its nearest ranges are
+//!   only what lies around the address.
 //! - **rt's record of the last command buffers** (`DeviceFault::recent`), one line each
 //!   ([`Recent`]): each live queue's last 8 command buffers committed, in rt's order, each with
 //!   its queue's number, its commit's age as rt read the record, whether it had retired, how many
@@ -2029,6 +2032,25 @@ const NO_CODE_SEEN: &str = "none of the ranges the host sees holds shader code (
                             code lies in the driver's own memory, of which the host sees \
                             nothing), so this says only what lies around the address";
 
+/// rt's placement's line of `address` (the module's docs), `place` as rt's `FaultPlace` displays
+/// it and `exports` the exported blocks it names: where `address` is one of the report's
+/// `instructions`, the line ends with [`NO_CODE_SEEN`], as the host's own line of it does, since
+/// rt's ranges hold no shader code either.
+fn rt_place_line(
+    head: &str,
+    place: &dyn std::fmt::Display,
+    address: u64,
+    instructions: &[rt::FaultAddress],
+    exports: &str,
+) -> String {
+    let note = if instructions.iter().any(|at| at.address == address) {
+        format!("; {NO_CODE_SEEN}")
+    } else {
+        String::new()
+    };
+    format!("{head}rt places {place}{exports}{note}\n")
+}
+
 impl FaultWatch {
     /// A watch over `allocations`, the device's `BlockMappings`, and its known blocks `known`,
     /// whose lines, where rt read no report, name rt's record of the device's last command
@@ -2117,7 +2139,8 @@ impl FaultWatch {
                 .chain(&place.below)
                 .chain(&place.above);
             let exports = exports_text(&export_blocks(ranges), &exported);
-            lines.push(format!("{head}rt places {place}{exports}\n"));
+            let line = rt_place_line(&head, place, place.address, &fault.instructions, &exports);
+            lines.push(line);
         }
         // rt's record of each queue's last command buffers, by the guest's ids that tag them.
         lines.extend(recent_lines(&head, fault.recent.iter().map(Recent::from)));
@@ -2697,6 +2720,42 @@ mod tests {
             at: LOSS - before,
             ..release
         }
+    }
+
+    /// rt's placement of one of the report's instruction pointers ends with the note that no
+    /// range the host sees holds shader code, as the host's own line of it does: rt's nearest
+    /// range below a code address, its newest pool allocation there, is only what lies around it,
+    /// however far below. An access's line carries no note.
+    #[test]
+    fn an_instruction_pointers_rt_placement_says_no_range_holds_code() {
+        let at = |kind, address| rt::FaultAddress {
+            kind,
+            address,
+            precision: 0x10,
+        };
+        let instructions = [
+            at(Kind::INSTRUCTION_POINTER_UNKNOWN, 0xde_fe1f_bef0),
+            at(Kind::INSTRUCTION_POINTER_UNKNOWN, 0xde_fe1f_c3a0),
+        ];
+        let access = at(Kind::READ_INVALID, 0x52_0000_0810);
+        let head = "reims-vgpu: the rt platform's device on GPU (10de:2204) faulted: ";
+        let place = "0xdefe1fbef0: in none of the runtime's ranges; nearest below: Private pool \
+                     allocation 7 [0x5200000000, +0x1000000) made 0.250 s before, live, its end \
+                     0x8cfd1fbef0 bytes below";
+        let line = rt_place_line(head, &place, 0xde_fe1f_bef0, &instructions, "");
+        assert_eq!(line, format!("{head}rt places {place}; {NO_CODE_SEEN}\n"));
+        let place = "0xdefe1fc3a0: in none of the runtime's ranges; nearest below: export block 4 \
+                     [0x5300000000, +0x10000) made 0.250 s before, live, its end 0x8bfe1ec3a0 \
+                     bytes below";
+        let exports = "; export block 4 holds no live object of the tables";
+        let line = rt_place_line(head, &place, 0xde_fe1f_c3a0, &instructions, exports);
+        let ending = format!("{exports}; {NO_CODE_SEEN}\n");
+        assert!(line.ends_with(&ending), "{line}");
+        let place = "0x5200000810: in Private pool allocation 7 [0x5200000000, +0x1000000) made \
+                     0.250 s before, live";
+        let line = rt_place_line(head, &place, access.address, &instructions, "");
+        assert_eq!(line, format!("{head}rt places {place}\n"));
+        assert!(!line.contains(NO_CODE_SEEN), "{line}");
     }
 
     /// An address a released range held names the latest the history keeps that held it, with
