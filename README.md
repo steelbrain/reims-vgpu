@@ -91,6 +91,9 @@ newer than Linux's. The guest's H.264 and HEVC video decodes on your GPU there t
 driver for Direct3D 12, which the install adds from MSYS2. Encoding doesn't use your GPU on Windows
 yet, whichever GPU you have, so the guest encodes video in software there.
 
+Prebuilt archives are on the [releases page](https://github.com/steelbrain/reims-vgpu/releases),
+but building from source with `scripts/install-ctl.sh` is still the supported way to install.
+
 ### Set up a VM
 
 1. **Host prep.** You need KVM (`/dev/kvm`) and a Vulkan driver; `reims-ctl gpus` lists the GPUs a
