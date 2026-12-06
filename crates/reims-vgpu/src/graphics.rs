@@ -1209,6 +1209,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         );
                     }
                 }
+                // How caches of two planes are made for the video is chosen here, once, from its
+                // arm's answers: exportable where it imports them (NVIDIA's, where CUDA imported
+                // the exportable buffer its open made, on Linux and Windows hosts alike), dma-bufs
+                // where it writes into them (VA-API's on Linux), and on Windows, drawn over
+                // Direct3D 11 textures where it draws its pictures (VA-API's there, which answers
+                // neither of the others, so a Windows cache off an NVIDIA GPU never asks for an
+                // exported surface).
                 if cached && video.imports_device_caches() {
                     decoder.set_exportable_caches();
                 } else if cached && video.writes_into_device_caches() {

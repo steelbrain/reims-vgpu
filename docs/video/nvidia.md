@@ -142,7 +142,12 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
     per-shape form, at the memory's first use), the others as any buffer, and
     the picture is copied within the GPU into the cache's
     memory, imported once a cache (`src/nvidia/external.rs`) and let go of as the
-    cache goes.
+    cache goes. On a Windows host too, that import is what makes the caches
+    exportable (`set_exportable_caches`, at the device's make in reims-vgpu's
+    `graphics.rs`); a Windows device whose video is VA-API's, which answers
+    neither that nor dma-buf writes there, makes its caches of two planes
+    drawn, over Direct3D 11 textures, so no Windows cache off an NVIDIA GPU
+    asks for an exported surface.
   - **Into the output's pages**, where its planes lie in pages a device
     reaches in place (the surface's view of the guest's RAM, or a copy block
     of the device's region): their view is registered with CUDA once a
