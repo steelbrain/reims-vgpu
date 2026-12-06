@@ -1602,7 +1602,27 @@ UInt32 ReimsGraphics::strideFor(UInt32 width)
 // displays, this framebuffer's display's share of it (RgfxDisplayTable.hpp, rgfxDisplayRoom).
 RgfxRoom ReimsGraphics::scanoutRoom() const
 {
-	return rgfxDisplayRoom(regionSize, kCursorSlot, isHead() ? displayId : 0, drivenDisplays());
+	return rgfxDisplayRoom(regionSize, kCursorSlot, isHead() ? displayId : 0, drivenDisplays(),
+	                       displayConnectTaken);
+}
+
+IODeviceMemory *ReimsGraphics::roomMemory(UInt64 offset, UInt64 length) const
+{
+	if (offset >= RGFX_SCANOUTS_OFFSET)
+		return scanouts ? IODeviceMemory::withSubRange(scanouts, offset - RGFX_SCANOUTS_OFFSET,
+		                                               length)
+		                : nullptr;
+	return region ? IODeviceMemory::withSubRange(region, offset, length) : nullptr;
+}
+
+IOMemoryMap *ReimsGraphics::mapRoom(UInt64 offset, UInt64 length) const
+{
+	const bool tail = offset >= RGFX_SCANOUTS_OFFSET;
+	IODeviceMemory *of = tail ? scanouts : region;
+	if (!of)
+		return nullptr;
+	return of->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache,
+	                               tail ? offset - RGFX_SCANOUTS_OFFSET : offset, length);
 }
 
 UInt64 ReimsGraphics::scanoutLimit() const
@@ -1650,8 +1670,7 @@ bool ReimsGraphics::zeroScanoutRoom()
 	if (!region || !own.length)
 		return true;
 	const UInt64 made = mach_absolute_time();
-	IOMemoryMap *map = region->createMappingInTask(
-	    kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache, own.offset, own.length);
+	IOMemoryMap *map = mapRoom(own.offset, own.length);
 	if (!map) {
 		IOLog("ReimsGraphics: display %u: the scanout's room was not zeroed: no mapping of it\n",
 		      displayId);
@@ -2105,13 +2124,25 @@ bool ReimsGraphics::start(IOService *provider)
 		constexpr uint64_t kCarriesPast = RGFX_FEATURE_MULTI_DISPLAY | RGFX_FEATURE_POINTER_OVER |
 		                                  RGFX_FEATURE_DISPLAY_BOUNDS;
 		displayBoundsTaken = (took & kCarriesPast) == kCarriesPast;
-		// Of feature bits 64 to 95, those taken (RgfxSurfaceHold.hpp): SURFACE_HOLD and
-		// DISPLAY_RATE. A host older than DRIVER_FEATURES_EXT reads 0 at both offsets and ignores
-		// the write.
+		// Of feature bits 64 to 95, those taken (RgfxSurfaceHold.hpp): SURFACE_HOLD,
+		// DISPLAY_RATE, and DISPLAY_CONNECT where BAR 5 maps the scanouts' whole span. Nothing
+		// touches BAR 5 before the take: the host maps its memory only from then. A host older
+		// than DRIVER_FEATURES_EXT reads 0 at both offsets and ignores the write.
+		UInt64 scanoutsBar = 0;
+#if defined(__x86_64__)
+		scanouts = pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress5);
+		if (scanouts) {
+			scanouts->retain();
+			scanoutsBar = scanouts->getLength();
+		}
+#endif
 		const UInt32 offeredExt = readRegister(RGFX_REG_FEATURES_EXT);
-		writeRegister(RGFX_REG_DRIVER_FEATURES_EXT, rgfxDriverFeaturesExt(offeredExt));
+		writeRegister(RGFX_REG_DRIVER_FEATURES_EXT, rgfxDriverFeaturesExt(offeredExt, scanoutsBar));
 		const UInt32 tookExt = readRegister(RGFX_REG_DRIVER_FEATURES_EXT);
 		displayRateTaken = (tookExt & RGFX_FEATURE_EXT_DISPLAY_RATE) != 0;
+		displayConnectTaken = (tookExt & RGFX_FEATURE_EXT_DISPLAY_CONNECT) != 0;
+		if (!displayConnectTaken)
+			OSSafeReleaseNULL(scanouts);
 		stopRequestTaken = (tookExt & RGFX_FEATURE_EXT_STOP_REQUEST) != 0;
 		IOLog("ReimsGraphics: features 64 to 95 offered 0x%x, taken 0x%x\n", offeredExt, tookExt);
 		setProperty("RgfxFeaturesExtOffered", offeredExt, 32);
@@ -2354,6 +2385,7 @@ void ReimsGraphics::releaseMappings()
 	OSSafeReleaseNULL(controlDataMap);
 	OSSafeReleaseNULL(ringMap);
 	OSSafeReleaseNULL(region);
+	OSSafeReleaseNULL(scanouts);
 	OSSafeReleaseNULL(registerMap);
 	rings = nullptr;
 	controlData = nullptr;
@@ -2575,6 +2607,10 @@ bool ReimsGraphics::startHead(IOService *provider)
 	region = device->region;
 	region->retain();
 	regionSize = device->regionSize;
+	scanouts = device->scanouts;
+	if (scanouts)
+		scanouts->retain();
+	displayConnectTaken = device->displayConnectTaken;
 	cursorPixels = device->cursorPixels;
 	displayColorTaken = device->displayColorTaken;
 #if defined(__arm64e__)
@@ -2604,6 +2640,7 @@ bool ReimsGraphics::startHead(IOService *provider)
 		IOLog("ReimsGraphics: display %u: the device lists no usable modes for it (0x%x)\n",
 		      displayId, r);
 		OSSafeReleaseNULL(region);
+		OSSafeReleaseNULL(scanouts);
 		return false;
 	}
 	IOLog("ReimsGraphics: display %u, %u modes, scanout room 0x%llx bytes at 0x%llx\n", displayId,
@@ -2616,6 +2653,7 @@ bool ReimsGraphics::startHead(IOService *provider)
 		stopMobile();
 		freeMobileChanges();
 		OSSafeReleaseNULL(region);
+		OSSafeReleaseNULL(scanouts);
 		return false;
 	}
 #endif
@@ -2628,6 +2666,7 @@ bool ReimsGraphics::startHead(IOService *provider)
 	freeMobileChanges();
 #endif
 	OSSafeReleaseNULL(region);
+	OSSafeReleaseNULL(scanouts);
 	return false;
 }
 
@@ -2766,7 +2805,7 @@ IODeviceMemory *ReimsGraphics::getApertureRange(IOPixelAperture aperture)
 		return nullptr;
 	UInt64 length = round_page_64(static_cast<UInt64>(strideFor(m.width)) * m.height);
 	FBTRACE(8, "getApertureRange: %ux%u, 0x%llx bytes", m.width, m.height, length);
-	return IODeviceMemory::withSubRange(region, scanoutRoom().offset, length);
+	return roomMemory(scanoutRoom().offset, length);
 }
 
 // The scanout's room. IOFramebuffer maps it into the task that asks for it on a user client (its
@@ -2801,7 +2840,7 @@ IODeviceMemory *ReimsGraphics::getVRAMRange()
 	if (!given)
 		return nullptr;
 	const RgfxRoom own = scanoutRoom();
-	return IODeviceMemory::withSubRange(region, own.offset, own.length);
+	return roomMemory(own.offset, own.length);
 }
 
 // IOFramebuffer's setup for the current mode: the thread that runs it is marked while it runs, so

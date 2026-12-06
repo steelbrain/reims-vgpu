@@ -400,6 +400,14 @@ public:
 	// draws.10k's encode took 7.7 ms with the spans write-back, 1.05-1.3 ms write-combined.
 	// Defined with the contexts' state (RgfxAcceleratorContexts.cpp).
 	IODeviceMemory *copyWriteCombinedRegion() const;
+	// BAR 5, the scanouts of displays 1 and up, whose byte x is region offset
+	// RGFX_SCANOUTS_OFFSET + x (RgfxDisplayTable.hpp, rgfxDisplayRoom), retained for the caller:
+	// null where the framebuffer did not take DISPLAY_CONNECT, or the BAR is short of the span.
+	// Defined with the contexts' state (RgfxAcceleratorContexts.cpp).
+	IODeviceMemory *copyScanouts();
+	// The region offsets a client's window covers (RgfxAcceleratorUserClient::openWindow): BAR
+	// 2's, and BAR 5's past them where the framebuffer took DISPLAY_CONNECT.
+	UInt64 windowSpan();
 	// The device's Shared pool (RgfxPoolBlocks.hpp), defined with the contexts' state: its range
 	// as a descriptor of its own, made at the first call where the kext took RGFX_FEATURE_POOL
 	// and the device reads a range of it, and kept for the kernel's life (not retained for the

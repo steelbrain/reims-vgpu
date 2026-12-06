@@ -617,6 +617,11 @@ private:
 	// This framebuffer's display's scanout room (rgfxDisplayRoom), and its length.
 	RgfxRoom scanoutRoom() const;
 	UInt64 scanoutLimit() const;
+	// The memory of the `length` bytes of a scanout room at region offset `offset`: BAR 2's, or
+	// BAR 5's from RGFX_SCANOUTS_OFFSET (rgfxDisplayRoom); and a kernel mapping of them,
+	// write-back. Null where the framebuffer has no such memory.
+	IODeviceMemory *roomMemory(UInt64 offset, UInt64 length) const;
+	IOMemoryMap *mapRoom(UInt64 offset, UInt64 length) const;
 	IOReturn setScanout(const Mode &mode);
 	// The boot screen in the scanout, black, once the display first shows a surface (handleEvent).
 	void clearBootScreen();
@@ -629,6 +634,9 @@ private:
 	volatile UInt8 *registers;
 	IODeviceMemory *region;
 	UInt64 regionSize;
+	// BAR 5, the scanouts of displays 1 and up, where the framebuffer took DISPLAY_CONNECT
+	// (displayConnectTaken); null otherwise. A head holds display 0's.
+	IODeviceMemory *scanouts;
 	IOMemoryMap *ringMap;
 	volatile UInt8 *rings;
 	// Ring 0's submit data from kRgfxControlWcFrom, write-combined (RgfxControlRing.hpp): null
@@ -683,6 +691,10 @@ private:
 	// The host took DISPLAY_RATE (DRIVER_FEATURES_EXT): each mode set tells it the mode's rate
 	// (setScanout), set before `ready`.
 	bool displayRateTaken;
+	// The host took DISPLAY_CONNECT (DRIVER_FEATURES_EXT): it lists every display, connected or
+	// not, and displays 1 and up scan out in BAR 5 (scanouts, rgfxDisplayRoom); set before
+	// `ready`.
+	bool displayConnectTaken;
 	// The host took STOP_REQUEST (DRIVER_FEATURES_EXT): a STOP_REQUEST event publishes the
 	// RgfxStopRequestService (stopRequested), set before `ready`; and whether it has this boot.
 	bool stopRequestTaken;

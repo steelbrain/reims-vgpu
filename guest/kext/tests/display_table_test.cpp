@@ -117,6 +117,29 @@ int main()
 		check(rgfxDisplayRoom(small, cursor, 3, 4).length == 0, "room 3 of 4 is past the region");
 	}
 
+	// DISPLAY_CONNECT taken: display 0 keeps the whole span whatever the count, and each later
+	// display has RGFX_SCANOUTS_ROOM bytes of BAR 5 named from RGFX_SCANOUTS_OFFSET; none past
+	// the count.
+	for (uint32_t count = 2; count <= RGFX_DISPLAYS_MAX; count++) {
+		const RgfxRoom zero = rgfxDisplayRoom(region, cursor, 0, count, true);
+		check(zero.offset == RGFX_ALLOCATIONS_OFFSET &&
+		          zero.length == rgfxScanoutRoom(region, cursor),
+		      "display 0's room is the whole span with DISPLAY_CONNECT");
+		for (uint32_t i = 1; i < count; i++) {
+			const RgfxRoom r = rgfxDisplayRoom(region, cursor, i, count, true);
+			check(r.offset == RGFX_SCANOUTS_OFFSET + (i - 1) * RGFX_SCANOUTS_ROOM,
+			      "display i's room is BAR 5's (i - 1)th");
+			check(r.length == RGFX_SCANOUTS_ROOM, "each room in BAR 5 is RGFX_SCANOUTS_ROOM");
+			check(r.offset + r.length <= RGFX_SCANOUTS_OFFSET + RGFX_SCANOUTS_SPAN,
+			      "every room lies in BAR 5");
+		}
+		check(rgfxDisplayRoom(region, cursor, count, count, true).length == 0,
+		      "no room past the displays with DISPLAY_CONNECT");
+	}
+	check(rgfxDisplayRoom(region, cursor, 3, 4, true).offset ==
+	          RGFX_SCANOUTS_OFFSET + 2 * RGFX_SCANOUTS_ROOM,
+	      "display 3 of 4 starts two rooms into BAR 5");
+
 	// A one-display answer, as a device of one display or a guest without the bit gets it.
 	RgfxListedDisplay table[RGFX_DISPLAYS_MAX];
 	uint32_t listed = 0, stored = 0;

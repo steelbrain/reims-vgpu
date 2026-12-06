@@ -254,6 +254,10 @@ struct ContextState {
 	// into its process from, and its length: set once, at the first call that finds the pool,
 	// and kept for the kernel's life; null and 0 until then, or where there is none.
 	IODeviceMemory *pool;
+	// BAR 5, the scanouts of displays 1 and up (RgfxDisplayTable.hpp, rgfxDisplayRoom), where the
+	// framebuffer took DISPLAY_CONNECT: the BAR's descriptor, set at the first call that finds
+	// the take (copyScanouts) and kept for the kernel's life; null until then.
+	IODeviceMemory *scanouts;
 	UInt64 poolLength;
 };
 ContextState state = {nullptr,
@@ -1213,6 +1217,43 @@ IODeviceMemory *RgfxAccelerator::copyWriteCombinedRegion() const
 	if (combined)
 		combined->retain();
 	return combined;
+}
+
+// MARK: - BAR 5
+
+IODeviceMemory *RgfxAccelerator::copyScanouts()
+{
+	// The take, as the framebuffer left it (DRIVER_FEATURES_EXT): nothing of BAR 5 is mapped
+	// without it, since the host maps the BAR's memory only from then.
+	if (!(readRegister(RGFX_REG_DRIVER_FEATURES_EXT) & RGFX_FEATURE_EXT_DISPLAY_CONNECT))
+		return nullptr;
+	IODeviceMemory *scanouts = __atomic_load_n(&state.scanouts, __ATOMIC_ACQUIRE);
+	if (!scanouts) {
+		IODeviceMemory *bar =
+		    pci ? pci->getDeviceMemoryWithRegister(kIOPCIConfigBaseAddress5) : nullptr;
+		if (!bar || bar->getLength() < RGFX_SCANOUTS_SPAN)
+			return nullptr;
+		bar->retain();
+		// One descriptor for the kernel's life: another caller's, where it set one first.
+		IODeviceMemory *expected = nullptr;
+		if (__atomic_compare_exchange_n(&state.scanouts, &expected, bar, false, __ATOMIC_ACQ_REL,
+		                                __ATOMIC_ACQUIRE)) {
+			scanouts = bar;
+		} else {
+			bar->release();
+			scanouts = expected;
+		}
+	}
+	scanouts->retain();
+	return scanouts;
+}
+
+UInt64 RgfxAccelerator::windowSpan()
+{
+	IODeviceMemory *scanouts = copyScanouts();
+	const UInt64 span = scanouts ? RGFX_SCANOUTS_OFFSET + RGFX_SCANOUTS_SPAN : regionSize;
+	OSSafeReleaseNULL(scanouts);
+	return span;
 }
 
 // MARK: - The Shared pool

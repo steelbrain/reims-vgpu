@@ -92,6 +92,24 @@ int main()
 	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
 	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_STOP_REQUEST)),
 	      "no unknown bit taken");
+	// Displays connected or not (bit 4): the x86-64 kext takes it only where BAR 5 maps the
+	// scanouts' whole span, where the displays after display 0 then scan out; the arm64e kext
+	// never does. Without BAR 5 the kext drives the displays as before the bit.
+	check(RGFX_FEATURE_EXT_DISPLAY_CONNECT == (1u << 4), "displays connected or not is bit 4");
+	{
+		const uint32_t connect = RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_DISPLAY_CONNECT;
+		check((rgfxDriverFeaturesExt(~0u, RGFX_SCANOUTS_SPAN) &
+		       RGFX_FEATURE_EXT_DISPLAY_CONNECT) == connect,
+		      "taken where BAR 5 maps the span, by the x86-64 kext alone");
+		check((rgfxDriverFeaturesExt(~0u, RGFX_SCANOUTS_SPAN - 1) &
+		       RGFX_FEATURE_EXT_DISPLAY_CONNECT) == 0,
+		      "not taken where BAR 5 is short of the span");
+		check((rgfxDriverFeaturesExt(~0u) & RGFX_FEATURE_EXT_DISPLAY_CONNECT) == 0,
+		      "not taken without BAR 5");
+		check((rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_DISPLAY_RATE, RGFX_SCANOUTS_SPAN) &
+		       RGFX_FEATURE_EXT_DISPLAY_CONNECT) == 0,
+		      "not taken where the host does not offer it");
+	}
 
 	// Where the hold word lies: past every byte of the block a holder's window maps (the span the
 	// kext maps in, and zeroes, for each holder: rgfxWindowSpanLength, rgfxSurfaceZeroSpan) and

@@ -349,10 +349,14 @@ IOReturn RgfxSurfaceUserClient::lock(IOExternalMethodArguments *a)
 	if (!current) {
 		// The scanout as it is now, mapped into the client's task as the bundle and the
 		// framebuffer map the region: write-back. Kept across shapes, and made again when a
-		// mode moves the scanout.
-		IODeviceMemory *region = owner->copyRegion();
+		// mode moves the scanout. A scanout of display 1 and up past RGFX_SCANOUTS_OFFSET is
+		// BAR 5's (RgfxDisplayTable.hpp, rgfxDisplayRoom).
+		const bool tail = scanout.offset >= RGFX_SCANOUTS_OFFSET;
+		IODeviceMemory *region = tail ? owner->copyScanouts() : owner->copyRegion();
 		IODeviceMemory *span =
-		    region ? IODeviceMemory::withSubRange(region, scanout.offset, scanout.length)
+		    region ? IODeviceMemory::withSubRange(
+		                 region, tail ? scanout.offset - RGFX_SCANOUTS_OFFSET : scanout.offset,
+		                 scanout.length)
 		           : nullptr;
 		OSSafeReleaseNULL(region);
 		if (!span)

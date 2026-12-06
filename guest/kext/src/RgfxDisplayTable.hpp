@@ -61,10 +61,22 @@ struct RgfxRoom {
 // starts at RGFX_ALLOCATIONS_OFFSET + i * rgfxScanoutRoomOf(count), as the host lays them out, and
 // lies inside the scanout span the region holds (rgfxScanoutRoom). With one display it is that
 // span itself, as it was before displays had rooms. A display past the count has no room.
+//
+// Where the framebuffer took DISPLAY_CONNECT (`connect`), display 0's room is that whole span, as
+// on a device of one display, and display i of 1 and up has RGFX_SCANOUTS_ROOM bytes of BAR 5, at
+// region offset RGFX_SCANOUTS_OFFSET + (i - 1) * RGFX_SCANOUTS_ROOM (the host's
+// display::ScanoutRoom::connected), whichever displays are connected.
 inline RgfxRoom rgfxDisplayRoom(uint64_t regionSize, uint64_t cursorBytes, uint32_t display,
-                                uint32_t count)
+                                uint32_t count, bool connect = false)
 {
 	const uint64_t whole = rgfxScanoutRoom(regionSize, cursorBytes);
+	if (connect && display > 0) {
+		const uint64_t at =
+		    RGFX_SCANOUTS_OFFSET + static_cast<uint64_t>(display - 1) * RGFX_SCANOUTS_ROOM;
+		return {at, display < count && display < RGFX_DISPLAYS_MAX ? RGFX_SCANOUTS_ROOM : 0};
+	}
+	if (connect)
+		return {RGFX_ALLOCATIONS_OFFSET, whole};
 	if (count <= 1)
 		return {RGFX_ALLOCATIONS_OFFSET, display == 0 ? whole : 0};
 	const uint64_t each = rgfxScanoutRoomOf(count);
