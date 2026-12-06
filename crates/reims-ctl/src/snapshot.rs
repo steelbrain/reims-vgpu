@@ -1047,7 +1047,8 @@ pub fn refuse_cut_off(vm: &Vm) -> Result<()> {
     }
 }
 
-/// Where a test cuts a restore off, as a host that dies there would ([`tests::CUT`]).
+/// Where a test cuts a restore off, as a host that dies there would (`tests::CUT`, a test-only
+/// switch).
 fn cut(_at: &str) -> Result<()> {
     #[cfg(test)]
     if tests::CUT.with(|c| c.borrow().as_deref() == Some(_at)) {
