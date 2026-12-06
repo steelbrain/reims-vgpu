@@ -706,14 +706,33 @@ pub(crate) mod tests {
         assert!(pick(&["vpclmulqdq", "pclmulqdq"]).is_empty());
         assert!(pick(&["vpclmulqdq", "avx"]).is_empty());
 
+        // The live answer is the host CPU's: on x86-64 the features std's own CPUID detection
+        // finds (which names SHA-NI `sha`), with the same prerequisites, so a bit missed or added
+        // fails here; on another host, none.
         let live = host_crypto_features();
-        assert!(
-            live.iter()
-                .all(|f| ["sha-ni", "vaes", "vpclmulqdq"].contains(f))
-        );
-        if !cfg!(target_arch = "x86_64") {
-            assert!(live.is_empty());
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::is_x86_feature_detected;
+            let mut cpuid = Vec::new();
+            if is_x86_feature_detected!("sha") {
+                cpuid.push("sha-ni");
+            }
+            if is_x86_feature_detected!("vaes")
+                && is_x86_feature_detected!("aes")
+                && is_x86_feature_detected!("avx")
+            {
+                cpuid.push("vaes");
+            }
+            if is_x86_feature_detected!("vpclmulqdq")
+                && is_x86_feature_detected!("pclmulqdq")
+                && is_x86_feature_detected!("avx")
+            {
+                cpuid.push("vpclmulqdq");
+            }
+            assert_eq!(live, cpuid);
         }
+        #[cfg(not(target_arch = "x86_64"))]
+        assert!(live.is_empty());
     }
 
     /// Runs `f` with [`cpu_brand`] answering `brand` on this thread.
