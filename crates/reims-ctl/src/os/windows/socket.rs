@@ -48,11 +48,27 @@ fn address(path: &Path) -> io::Result<ws::SOCKADDR_UN> {
     Ok(a)
 }
 
-/// A new Unix stream socket.
+/// A new Unix stream socket, which no process this one starts inherits. Winsock's `socket`
+/// makes one that every new process inherits, and std's `Command` lets a new process inherit
+/// each inheritable handle of its parent: a QMP connection open while any thread of reims-ctl
+/// started a program would stay open in that program after reims-ctl closed it, until the
+/// program ended, and QEMU, which answers one QMP client at a time (qmp.rs), would answer no
+/// other meanwhile. The flags are `socket`'s own, WSA_FLAG_OVERLAPPED, which the socket's
+/// timeouts need, and WSA_FLAG_NO_HANDLE_INHERIT.
 fn socket() -> io::Result<OwnedSocket> {
     start();
-    // SAFETY: socket has no preconditions; INVALID_SOCKET is its failure.
-    let s = unsafe { ws::socket(i32::from(ws::AF_UNIX), ws::SOCK_STREAM, 0) };
+    // SAFETY: WSASocketW has no preconditions with no protocol info; INVALID_SOCKET is its
+    // failure.
+    let s = unsafe {
+        ws::WSASocketW(
+            i32::from(ws::AF_UNIX),
+            ws::SOCK_STREAM,
+            0,
+            std::ptr::null(),
+            0,
+            ws::WSA_FLAG_OVERLAPPED | ws::WSA_FLAG_NO_HANDLE_INHERIT,
+        )
+    };
     if s == ws::INVALID_SOCKET {
         return Err(last_error());
     }

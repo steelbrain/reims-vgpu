@@ -141,6 +141,26 @@ mod tests {
         after.unwrap();
     }
 
+    /// A program started while a client is connected does not keep that client's connection
+    /// open once the client leaves, so the next client is answered while the program still runs:
+    /// a program another thread of reims-ctl started (here a test QEMU, as each of the tests
+    /// running beside a stop's starts one) never holds up a stop's next QMP client.
+    #[test]
+    fn a_program_started_while_a_client_is_connected_does_not_hold_its_connection() {
+        let dir = crate::testenv::SocketDir::new("qmp-inherit");
+        let sock = dir.0.join("qmp.sock");
+        one_client_qmp(&sock);
+        let first = Qmp::connect(&sock, Duration::from_secs(5)).unwrap();
+        let mut program = crate::runtime::test_qemu(&dir.0.join("qemu.pid"), 30);
+        drop(first);
+        let after = Qmp::connect(&sock, Duration::from_secs(5))
+            .map(|_| ())
+            .map_err(|e| format!("{e:#}"));
+        let _ = program.kill();
+        let _ = program.wait();
+        assert_eq!(after, Ok(()));
+    }
+
     /// The QEMU that `REIMS_CTL_TEST_QEMU` names answers this client on its `-qmp unix:` socket,
     /// as a start asks it for one (qemu.rs): a check of a host's QEMU, which only that host has.
     /// On Windows its directory holds the DLLs it was linked with, or PATH does.
