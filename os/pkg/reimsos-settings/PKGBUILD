@@ -27,7 +27,9 @@
 #   run on the CPU (a GPU no driver here runs, a VM with no GPU);
 # - /usr/share/plymouth/themes/reimsos, the boot splash: reims-vgpu's mark from reims-vgpu.com's
 #   brand images (reims-vgpu-mark-512.png, as the site has it), on black, which the installer
-#   sets as plymouth's theme (plymouthcfg@reimsos).
+#   sets as plymouth's theme (plymouthcfg@reimsos);
+# - /etc/sway/config.d/60-reimsos.conf, the sway session's background: that mark, centred on
+#   black, which sway draws through swaybg (the installer installs it with the session).
 # The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
 # the package's: its install script writes it at a fresh install (reimsos-settings.install).
 #
@@ -80,4 +82,5 @@ package() {
     for m in reimsos.plymouth reimsos.script reims-vgpu-mark-512.png; do
         install -m644 "$here/plymouth/$m" "$pkgdir/usr/share/plymouth/themes/reimsos/"
     done
+    install -Dm644 "$here/sway/60-reimsos.conf" "$pkgdir/etc/sway/config.d/60-reimsos.conf"
 }

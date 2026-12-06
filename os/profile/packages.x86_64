@@ -46,9 +46,10 @@ os-prober
 # The network, for the installer's online install.
 networkmanager
 
-# The session: sway, the one Reims OS ships; a terminal; Qt's Wayland platform, which the
-# installer's window needs; Mesa; fonts.
+# The session: sway, the one Reims OS ships, and swaybg, which draws its background; a terminal;
+# Qt's Wayland platform, which the installer's window needs; Mesa; fonts.
 sway
+swaybg
 foot
 qt6-wayland
 mesa
