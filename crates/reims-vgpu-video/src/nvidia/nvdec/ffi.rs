@@ -495,6 +495,45 @@ const _: () = {
     assert!(size_of::<CUVIDRECONFIGUREDECODERINFO>() == 128);
 };
 
+// `CUVIDDECODECREATEINFO` on Windows x64, where the header's `tcu_ulong`
+// (`unsigned long`) is 4 bytes, not Linux's 8: its size and every field's
+// offset as MinGW-w64's gcc (`x86_64-w64-mingw32-gcc`) lays the struct out
+// from ffnvcodec 13.1.15.0's `dynlink_cuviddec.h` (2026-12-05), which
+// `crate::nvidia::layout`'s test, a Linux one, cannot check. It is the one
+// struct of these tables whose layout the two ABIs give differently: the
+// same compile of every size, offset and bit-field that test checks gave
+// equal answers for both ABIs on every other struct. The header's other
+// `tcu_ulong` struct, the parser's `CUVIDSOURCEDATAPACKET`, is not bound.
+#[cfg(all(windows, target_pointer_width = "64"))]
+const _: () = {
+    use std::mem::offset_of;
+    type I = CUVIDDECODECREATEINFO;
+    assert!(size_of::<c_ulong>() == 4);
+    assert!(size_of::<I>() == 112);
+    assert!(offset_of!(I, ulWidth) == 0);
+    assert!(offset_of!(I, ulHeight) == 4);
+    assert!(offset_of!(I, ulNumDecodeSurfaces) == 8);
+    assert!(offset_of!(I, CodecType) == 12);
+    assert!(offset_of!(I, ChromaFormat) == 16);
+    assert!(offset_of!(I, ulCreationFlags) == 20);
+    assert!(offset_of!(I, bitDepthMinus8) == 24);
+    assert!(offset_of!(I, ulIntraDecodeOnly) == 28);
+    assert!(offset_of!(I, ulMaxWidth) == 32);
+    assert!(offset_of!(I, ulMaxHeight) == 36);
+    assert!(offset_of!(I, Reserved1) == 40);
+    assert!(offset_of!(I, display_area) == 44);
+    assert!(offset_of!(I, OutputFormat) == 52);
+    assert!(offset_of!(I, DeinterlaceMode) == 56);
+    assert!(offset_of!(I, ulTargetWidth) == 60);
+    assert!(offset_of!(I, ulTargetHeight) == 64);
+    assert!(offset_of!(I, ulNumOutputSurfaces) == 68);
+    assert!(offset_of!(I, vidLock) == 72);
+    assert!(offset_of!(I, target_rect) == 80);
+    assert!(offset_of!(I, enableHistogram) == 88);
+    assert!(offset_of!(I, enableDecodeFeatures) == 92);
+    assert!(offset_of!(I, Reserved2) == 96);
+};
+
 #[cfg(test)]
 mod tests {
     use super::bits::{Bits, h264};
