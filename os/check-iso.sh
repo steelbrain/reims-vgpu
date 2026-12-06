@@ -18,11 +18,14 @@
 # Runs, one at a time, each ended through QMP once its marker is in:
 #   1. installer: the ISO booted as a disc through UEFI (OVMF), its default entry (the Hyprland
 #      session), until the session reports the installer's window (REIMSOS
-#      installer-window-shown) and the memory 60 s after; then a screendump. The firmware's
-#      variables start empty, which OVMF formats; where the kernel has not started 120 s after
-#      the start, the run starts again with the firmware as a ROM, with its variables in RAM.
+#      installer-window-shown) and the memory 60 s after. The firmware's variables start empty,
+#      which OVMF formats (measured: it then boots the disc). QEMU refuses this firmware file as
+#      a ROM (-bios), so there is no other route.
 #   2. idle-hyprland, idle-sway: the ISO's kernel booted directly, with reimsos.measure=1, so
 #      the session starts no installer and reports its memory 120 s after it starts.
+# Each run takes a screendump of the VM's screen every 3 minutes and at its end
+# (NAME-SECONDS.ppm), and prints a line a minute while it waits, with the time the kernel
+# started (its `Linux version` line on the serial console) once it has.
 # The ISO must be under 2 GiB, the most a GitHub release takes in one file. It exits 1 where a
 # run misses its marker or the ISO is too large, and prints summary.txt either way.
 set -euo pipefail
@@ -101,12 +104,13 @@ PY
 }
 
 # Runs one VM: run NAME TIMEOUT_S PATTERN QEMU_ARGUMENT... Waits until the serial console's log
-# holds a line matching PATTERN (grep -E), at most TIMEOUT_S seconds; returns 0 if it did. The
-# VM stays up for the caller, which ends it with `stop NAME`.
+# holds a line matching PATTERN (grep -E), at most TIMEOUT_S seconds, or until QEMU ends;
+# returns 0 if the line came. Meanwhile it prints a line a minute and takes a screendump every
+# 3 minutes. The VM stays up for the caller, which ends it with `stop NAME`.
 run() {
     local name=$1 timeout=$2 pattern=$3
     shift 3
-    local serial=$out/$name.serial
+    local serial=$out/$name.serial kernel_at=""
     : > "$serial"
     "$qemu" -name "reimsos-check-$name" \
         -machine q35,accel=kvm -cpu host -smp "$cpus" -m "$mib" \
@@ -117,20 +121,44 @@ run() {
         -pidfile "$out/$name.pid" \
         -no-reboot \
         "$@" > "$out/$name.qemu.log" 2>&1 &
-    local start=$SECONDS
-    while ((SECONDS - start < timeout)); do
-        if grep -qE "$pattern" "$serial"; then
-            note "$name: marker after $((SECONDS - start)) s"
+    # QEMU's own pid, which `stop` also reads from the pidfile: one that fails as it starts
+    # writes none.
+    local qemu_pid=$! start=$SECONDS elapsed
+    while :; do
+        elapsed=$((SECONDS - start))
+        if [[ -z $kernel_at ]] && grep -qa 'Linux version' "$serial"; then
+            kernel_at=$elapsed
+            note "$name: the kernel started (serial console) by $kernel_at s"
+        fi
+        if grep -qaE "$pattern" "$serial"; then
+            note "$name: marker after $elapsed s"
+            shot "$name" "$elapsed"
             return 0
         fi
-        if [[ -f $out/$name.pid ]] && ! kill -0 "$(< "$out/$name.pid")" 2>/dev/null; then
-            note "$name: QEMU ended after $((SECONDS - start)) s"
+        if ! kill -0 "$qemu_pid" 2>/dev/null; then
+            note "$name: QEMU ended after $elapsed s: $(tr '\n' ' ' < "$out/$name.qemu.log")"
             return 1
+        fi
+        if ((elapsed >= timeout)); then
+            note "$name: no marker in $timeout s"
+            shot "$name" "$elapsed"
+            return 1
+        fi
+        if ((elapsed > 0 && elapsed % 60 < 2)); then
+            echo "check-iso: $name: waiting, $elapsed s, serial $(wc -c < "$serial") bytes," \
+                "last: $(grep -a '^REIMSOS ' "$serial" | tail -n 1)"
+        fi
+        if ((elapsed > 0 && elapsed % 180 < 2)); then
+            shot "$name" "$elapsed"
         fi
         sleep 2
     done
-    note "$name: no marker in $timeout s"
-    return 1
+}
+
+# A screendump of VM NAME's screen at SECONDS into its run: NAME-SECONDS.ppm.
+shot() {
+    qmp "$out/$1.qmp" screendump "{\"filename\": \"$out/$1-$2.ppm\"}" 2>/dev/null ||
+        echo "check-iso: $1: no screendump at $2 s"
 }
 
 # Ends the VM NAME: QMP's quit, then its pid (this script's own QEMU) after 15 s.
@@ -153,19 +181,9 @@ report() {
 # 1. The installer, through UEFI.
 vars=$out/installer-vars.fd
 head -c 540672 /dev/zero > "$vars"
-uefi=(-drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$vars")
-if ! run installer-start 120 'Linux version' "${uefi[@]}" -cdrom "$iso" -boot d; then
-    stop installer-start
-    note "installer: the kernel did not start with empty firmware variables; firmware as a ROM"
-    uefi=(-bios "$code")
-else
-    stop installer-start
-fi
-if run installer 900 '^REIMSOS (MEM session=[a-z]+ phase=installer|installer-window-missing|session .* ended)' \
-    "${uefi[@]}" -cdrom "$iso" -boot d; then
-    qmp "$out/installer.qmp" screendump "{\"filename\": \"$out/installer.ppm\"}" ||
-        note "installer: no screendump"
-fi
+run installer 900 '^REIMSOS (MEM session=[a-z]+ phase=installer|installer-window-missing|session .* ended)' \
+    -drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$vars" \
+    -cdrom "$iso" -boot d || true
 stop installer
 report installer
 grep -qa '^REIMSOS installer-window-shown' "$out/installer.serial" || {
@@ -176,7 +194,7 @@ grep -qa '^REIMSOS installer-window-shown' "$out/installer.serial" || {
 # 2. Each session's idle memory, with no installer.
 for session in hyprland sway; do
     name=idle-$session
-    run "$name" 600 "^REIMSOS (MEM session=$session phase=idle|session .* ended)" \
+    run "$name" 420 "^REIMSOS (MEM session=$session phase=idle|session .* ended)" \
         -kernel "$kernel" -initrd "$initrd" -cdrom "$iso" \
         -append "archisobasedir=arch archisolabel=$label console=ttyS0,115200 console=tty0 reimsos.session=$session reimsos.measure=1" ||
         true
