@@ -11,6 +11,7 @@ use zerocopy::{FromBytes, FromZeros, IntoBytes};
 use super::*;
 use crate::display::CursorImage;
 
+mod connect;
 mod cursor_color;
 mod displays;
 mod motion;
@@ -224,6 +225,13 @@ impl Rig {
 
     /// [`Self::new`], for a device of `count` displays.
     fn of_displays(count: usize) -> Rig {
+        Rig::of_displays_connected(count, None)
+    }
+
+    /// [`Self::of_displays`], the device's displays with a connected state where `connected`
+    /// gives them one (`Device::with_connected_screens`), display `i` plugged in at the start
+    /// where its bit `i` is set.
+    fn of_displays_connected(count: usize, connected: Option<u32>) -> Rig {
         let interrupts = Arc::new(AtomicU32::new(0));
         let presented = Arc::new(Mutex::new(Vec::new()));
         let refreshes = Arc::new(AtomicU32::new(0));
@@ -238,7 +246,7 @@ impl Rig {
             degraded: Arc::clone(&degraded),
             by_display: Arc::clone(&by_display),
         };
-        let mut rig = Rig::with_displays(Box::new(host), Lanes::default(), count);
+        let mut rig = Rig::made(Box::new(host), Lanes::default(), count, connected);
         rig.interrupts = interrupts;
         rig.presented = presented;
         rig.refreshes = refreshes;
@@ -262,13 +270,24 @@ impl Rig {
     /// handed over once each display's refresh thread has paced its next refresh by it
     /// ([`NEVER_MHZ`]).
     fn with_displays(host: Box<dyn Host>, lanes: Lanes, count: usize) -> Rig {
+        Rig::made(host, lanes, count, None)
+    }
+
+    /// [`Self::with_displays`], with a connected state where `connected` gives one: the region
+    /// then has the scanouts' tail.
+    fn made(host: Box<dyn Host>, lanes: Lanes, count: usize, connected: Option<u32>) -> Rig {
         let mut screens: Vec<ScreenRecord> = (0..count)
             .map(|_| (Arc::new(Mutex::new(MODE)), Arc::new(Mutex::new(Vec::new()))))
             .collect();
         let paced: Vec<Arc<AtomicBool>> = (0..count).map(|_| Arc::default()).collect();
         let interrupts = Arc::new(AtomicU32::new(0));
         let presented = Arc::new(Mutex::new(Vec::new()));
-        let region = Arc::new(Region::new(REGION_SIZE as usize).unwrap());
+        let tail = if connected.is_some() {
+            RGFX_SCANOUTS_SPAN as usize
+        } else {
+            0
+        };
+        let region = Arc::new(Region::with_tail(REGION_SIZE as usize, tail).unwrap());
         let rates = Arc::new(Mutex::new(Vec::new()));
         let fixed = Arc::new(Mutex::new(None));
         let boxed = (screens.iter().enumerate())
@@ -291,7 +310,7 @@ impl Rig {
                 screen
             })
             .collect();
-        let device = Device::with_lanes(region, host, boxed, lanes).unwrap();
+        let device = Device::with_lanes(region, host, boxed, connected, lanes).unwrap();
         for (i, paced) in paced.iter().enumerate() {
             assert!(
                 eventually(|| paced.load(Ordering::SeqCst)),

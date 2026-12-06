@@ -42,10 +42,10 @@ mod wake;
 pub mod wire;
 
 pub use device::{
-    CompleteAnswer, CompletionPoster, Device, DoorbellAt, GuestBundle, HoldWaker, Host,
-    PointerLink, PoolAnswer, PresentAnswer, PrivateAnswer, QueueClaim, REGION_SIZE,
+    CompleteAnswer, CompletionPoster, ConnectRefusal, Device, DoorbellAt, GuestBundle, HoldWaker,
+    Host, PointerLink, PoolAnswer, PresentAnswer, PrivateAnswer, QueueClaim, REGION_SIZE,
     RingDegradation, SLOW_ANSWER_NS, Spot, Then, VtAnswer, VtLink, VtMessage, VtSurface,
     raise_elsewhere,
 };
-pub use display::{CursorImage, FixedScreen, Mode, Scanout, Screen};
+pub use display::{CursorImage, FixedScreen, Mode, Scanout, ScanoutRoom, Screen};
 pub use wake::RawDoorbell;

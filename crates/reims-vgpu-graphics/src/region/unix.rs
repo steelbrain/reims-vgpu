@@ -1,8 +1,13 @@
 //! The region's own memory on Linux and macOS: a private anonymous mapping.
 
+/// Whether [`map`]'s memory is all committed as it is made: here every page is the guest's as soon
+/// as it is mapped, taking host memory only as it is first touched.
+pub(super) const COMMITTED_AS_MADE: bool = true;
+
 /// `len` bytes of private anonymous memory, zeros, each page committed as it is first touched;
-/// `None` where the host refuses the mapping.
-pub(super) fn map(len: usize) -> Option<*mut u8> {
+/// `None` where the host refuses the mapping. All of it is usable at once, `committed` or not.
+pub(super) fn map(len: usize, committed: usize) -> Option<*mut u8> {
+    let _ = committed;
     // SAFETY: a fresh anonymous mapping, at an address the kernel picks.
     let base = unsafe {
         libc::mmap(
@@ -15,6 +20,16 @@ pub(super) fn map(len: usize) -> Option<*mut u8> {
         )
     };
     (base != libc::MAP_FAILED).then_some(base.cast())
+}
+
+/// Commits the `len` bytes at `base` of [`map`]'s memory: nothing to do here.
+///
+/// # Safety
+///
+/// `base` and `len` lie in a mapping [`map`] made.
+pub(super) unsafe fn commit(base: *mut u8, len: usize) -> bool {
+    let _ = (base, len);
+    true
 }
 
 /// Unmaps what [`map`] made.

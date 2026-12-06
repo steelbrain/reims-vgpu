@@ -21,6 +21,16 @@
 //! message or an image holds before it reads it ([`Region::read`]), so a value the guest changes
 //! later never changes what the host has checked.
 //!
+//! **The scanouts' tail.** A region made with a tail ([`Region::with_tail`],
+//! [`Region::over_with_tail`]) holds `RGFX_SCANOUTS_SPAN` bytes more right past BAR 2's: BAR 5,
+//! where the displays after display 0 of a device with a connected state scan out
+//! (`RGFX_FEATURE_EXT_DISPLAY_CONNECT`), its byte `x` region offset `size() + x`. The tail is the
+//! guest's to name only while it is open ([`Region::open_tail`], at the driver's take of the bit,
+//! closed at a reset): every span that reaches into it is refused otherwise, as one past BAR 2's
+//! end, and no span is both BAR 2's and the tail's. Its pages cost what BAR 2's do: none until
+//! touched, and on Windows, where the region's memory is committed as it is made, the tail is only
+//! reserved until its first open commits it.
+//!
 //! **Blocks.** The guest's accelerator kext hands the processes blocks of the region and tells
 //! the host of each (`BLOCK_GRANT`) before the process learns of it. The region keeps which
 //! context holds each block until the block's `BLOCK_RELEASE` or the context's `CONTEXT_CLOSE`,
@@ -30,7 +40,7 @@
 //! `BLOCK_UNSHARE` or its close, and by none after the block's `BLOCK_RELEASE`.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 
@@ -50,8 +60,14 @@ use windows as pages;
 pub struct Region {
     /// Its first byte, page-aligned.
     base: *mut u8,
-    /// Its length in bytes.
+    /// Its length in bytes: BAR 2's.
     len: usize,
+    /// The scanouts' tail's length in bytes, right past `len` (the module doc); 0 for none.
+    tail: usize,
+    /// The tail is open: the guest may name its bytes.
+    tail_open: AtomicBool,
+    /// The tail's pages are committed (Windows: at its first open; elsewhere as it is made).
+    tail_committed: Mutex<bool>,
     /// The blocks the processes hold, by offset.
     blocks: Mutex<BTreeMap<u64, Held>>,
     /// What holds the memory where the platform gave it ([`Region::over`]), which frees it as it
@@ -102,16 +118,43 @@ impl Region {
     /// `len` bytes of memory of its own, which read as zero and take a physical page as each is
     /// first touched. `None` where the host refuses the memory, or `len` is 0.
     pub fn new(len: usize) -> Option<Region> {
+        Region::with_tail(len, 0)
+    }
+
+    /// [`Self::new`], with a scanouts' tail of `tail` bytes past its `len` (the module doc), whose
+    /// pages are only reserved where the host commits memory as it is made (Windows) until the
+    /// tail's first open. `None` where the host refuses the memory, or `len` is 0.
+    pub fn with_tail(len: usize, tail: usize) -> Option<Region> {
         if len == 0 {
             return None;
         }
-        let base = pages::map(len)?;
-        Some(Region {
+        let base = pages::map(len.checked_add(tail)?, len)?;
+        Some(Region::made(
             base,
             len,
+            tail,
+            pages::COMMITTED_AS_MADE,
+            None,
+        ))
+    }
+
+    /// The region's fields over `base`.
+    fn made(
+        base: *mut u8,
+        len: usize,
+        tail: usize,
+        committed: bool,
+        memory: Option<Box<dyn Send + Sync>>,
+    ) -> Region {
+        Region {
+            base,
+            len,
+            tail,
+            tail_open: AtomicBool::new(false),
+            tail_committed: Mutex::new(committed),
             blocks: Mutex::new(BTreeMap::new()),
-            memory: None,
-        })
+            memory,
+        }
     }
 
     /// The `len` bytes at `base`, which `memory` holds and frees as it drops, after the region's
@@ -122,15 +165,75 @@ impl Region {
     /// `base` is page-aligned, and its `len` bytes are zeros, mapped readable and writable by this
     /// process and reached by nothing else of it, from now until `memory` drops.
     pub unsafe fn over(base: *mut u8, len: usize, memory: Box<dyn Send + Sync>) -> Option<Region> {
+        // SAFETY: the caller's, for a tail of none.
+        unsafe { Region::over_with_tail(base, len, 0, memory) }
+    }
+
+    /// [`Self::over`], the last `tail` of the `len + tail` bytes at `base` the scanouts' tail
+    /// (the module doc). `None` where `base` is null or `len` is 0.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::over`], for the `len + tail` bytes at `base`, every one committed.
+    pub unsafe fn over_with_tail(
+        base: *mut u8,
+        len: usize,
+        tail: usize,
+        memory: Box<dyn Send + Sync>,
+    ) -> Option<Region> {
         if base.is_null() || len == 0 {
             return None;
         }
-        Some(Region {
-            base,
-            len,
-            blocks: Mutex::new(BTreeMap::new()),
-            memory: Some(memory),
-        })
+        len.checked_add(tail)?;
+        Some(Region::made(base, len, tail, true, Some(memory)))
+    }
+
+    /// The scanouts' tail: its first byte, what the host maps into the guest as BAR 5, and its
+    /// length; `None` for a region without one.
+    pub fn tail(&self) -> Option<(*mut u8, u64)> {
+        // SAFETY: `len` bytes past the base lie inside the memory, the tail's first.
+        (self.tail > 0).then(|| (unsafe { self.base.add(self.len) }, self.tail as u64))
+    }
+
+    /// Opens the tail to the guest's spans (the module doc), committing its pages first where they
+    /// are only reserved: whether it is open now. False for a region without a tail, or where the
+    /// host refuses the commit, which the next open asks again.
+    pub fn open_tail(&self) -> bool {
+        let Some((tail, length)) = self.tail() else {
+            return false;
+        };
+        let mut committed = self.tail_committed.lock();
+        if !*committed {
+            // SAFETY: the tail's pages, which the region's memory reserved and holds.
+            *committed = unsafe { pages::commit(tail, length as usize) };
+            if !*committed {
+                log::warn!(
+                    target: "reims_vgpu_graphics",
+                    "the host refused to commit the region's {} MiB of scanouts for displays 1 \
+                     and up: the guest drives display 0 alone",
+                    length >> 20
+                );
+                return false;
+            }
+        }
+        self.tail_open.store(true, Ordering::Release);
+        true
+    }
+
+    /// Closes the tail to the guest's spans, as a reset does; its pages stay as they are.
+    pub fn close_tail(&self) {
+        self.tail_open.store(false, Ordering::Release);
+    }
+
+    /// Whether the tail is open ([`Self::open_tail`]).
+    pub fn tail_is_open(&self) -> bool {
+        self.tail_open.load(Ordering::Acquire)
+    }
+
+    /// The bytes the region's memory holds past its base, the tail's with BAR 2's: where a read of
+    /// spans that [`Self::contains`] passes may reach.
+    pub fn mapped(&self) -> u64 {
+        (self.len + self.tail) as u64
     }
 
     /// Context `context` holds the `size` bytes at `offset` (`BLOCK_GRANT`), in place of what
@@ -307,11 +410,16 @@ impl Region {
         self.len as u64
     }
 
-    /// Whether `len` bytes at `offset` lie inside the region.
+    /// Whether `len` bytes at `offset` lie inside the region: inside BAR 2, or, while the tail is
+    /// open, inside the tail (the module doc).
     pub fn contains(&self, offset: u64, len: u64) -> bool {
-        offset
-            .checked_add(len)
-            .is_some_and(|end| end <= self.size())
+        let Some(end) = offset.checked_add(len) else {
+            return false;
+        };
+        end <= self.size()
+            || (offset >= self.size()
+                && end <= self.mapped()
+                && self.tail_open.load(Ordering::Acquire))
     }
 
     /// A copy of the `len` bytes at `offset`, or `None` where they do not lie inside the region.
@@ -491,7 +599,7 @@ impl Drop for Region {
             // The platform's memory, which its holder frees.
             Some(memory) => drop(memory),
             // SAFETY: the memory `new` made, which nothing reaches after this.
-            None => unsafe { pages::unmap(self.base, self.len) },
+            None => unsafe { pages::unmap(self.base, self.len + self.tail) },
         }
     }
 }
@@ -512,6 +620,45 @@ mod tests {
         assert!(region.read(64 * 1024 - 2, 3).is_none());
         assert!(region.read(u64::MAX, 1).is_none());
         assert!(Region::new(0).is_none());
+    }
+
+    /// A region's scanouts' tail lies right past its size, and holds no span the guest names
+    /// until it is opened, nor one that runs from BAR 2 into it, nor after it is closed; the
+    /// host reads and writes it while it is open, and a region without one never opens
+    #[test]
+    fn the_scanouts_tail_takes_spans_only_while_open() {
+        let (len, tail) = (64 * 1024, 32 * 1024);
+        let region = Region::with_tail(len, tail).unwrap();
+        assert_eq!(region.size(), len as u64);
+        assert_eq!(region.mapped(), (len + tail) as u64);
+        let (at, length) = region.tail().unwrap();
+        assert_eq!(at as usize - region.base() as usize, len);
+        assert_eq!(length, tail as u64);
+        let size = len as u64;
+        assert!(!region.tail_is_open());
+        assert!(!region.contains(size, 4));
+        assert!(!region.write(size, &[1, 2, 3, 4]));
+        assert!(region.read(size + 4, 4).is_none());
+        assert!(region.contains(size - 4, 4));
+        assert!(region.open_tail());
+        assert!(region.tail_is_open());
+        assert!(region.contains(size, tail as u64));
+        assert!(
+            !region.contains(size - 4, 8),
+            "a span is BAR 2's or the tail's, not both"
+        );
+        assert!(!region.contains(size + tail as u64 - 4, 8));
+        assert!(region.read(size, tail).unwrap().iter().all(|&b| b == 0));
+        assert!(region.write(size + 8, &[5, 6, 7]));
+        assert_eq!(region.read(size + 8, 3).unwrap(), [5, 6, 7]);
+        region.close_tail();
+        assert!(!region.contains(size + 8, 3));
+        assert!(region.open_tail(), "a tail opens again after a close");
+        assert_eq!(region.read(size + 8, 3).unwrap(), [5, 6, 7]);
+        let plain = Region::new(len).unwrap();
+        assert!(plain.tail().is_none());
+        assert!(!plain.open_tail());
+        assert_eq!(plain.mapped(), len as u64);
     }
 
     /// A span's block is the granted or shared block it lies in, whoever holds it; a span past
@@ -548,7 +695,7 @@ mod tests {
             }
         }
         let len = 64 * 1024;
-        let at = pages::map(len).unwrap();
+        let at = pages::map(len, len).unwrap();
         let freed = Arc::new(AtomicBool::new(false));
         let holder = Holder {
             at: at.expose_provenance(),

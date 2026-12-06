@@ -3,6 +3,7 @@
 //! mode, events, cursor, panel, presents and colour, and the reset.
 
 use super::*;
+use crate::display::scanout_room;
 
 /// 64 MiB, each display's room on a device of two.
 const ROOM_OF_TWO: u64 = 64 << 20;

@@ -250,8 +250,7 @@ use crate::device::gate::{Gate, Look, Offer, Waited};
 use crate::device::lanes::{Hand, Key, Lanes};
 use crate::display::cursor_color::CursorColor;
 use crate::display::{
-    CursorImage, Mode, Scanout, Screen, fixed_rate_mode, offered_modes, scanout_room,
-    scanout_room_at,
+    CursorImage, Mode, Scanout, ScanoutRoom, Screen, fixed_rate_mode, offered_modes_in,
 };
 use crate::ops::RgfxCommandBuffer;
 use crate::region::Region;
@@ -297,6 +296,9 @@ pub const MAX_DOORBELL_ROUTES: u32 = 128;
 /// at or below 0x4000_0000: the host caps the guest's RAM below 4 GiB at 1 GiB (QEMU's
 /// `-machine max-ram-below-4g=1G`). With q35's default of 2 GiB there the BAR gets no address.
 pub const REGION_SIZE: u64 = 1 << 30;
+
+// BAR 5's bytes are named right past BAR 2's (`RGFX_FEATURE_EXT_DISPLAY_CONNECT`).
+const _: () = assert!(RGFX_SCANOUTS_OFFSET == REGION_SIZE);
 
 /// The longest the refresh thread sleeps at once: a longer wait for its next tick is slept in
 /// parts, so the thread, which holds the region and the host's callbacks, sees the device's end
@@ -363,8 +365,10 @@ const MIN_QUEUE_RING_DATA: u64 = 4096;
 
 /// The feature bits 64 to 95 a `DRIVER_FEATURES_EXT` write may take, of those `FEATURES_EXT`
 /// offers: the `RGFX_FEATURE_EXT_*` that are taken, where the others are used with no take.
-pub(crate) const TAKEN_EXT_FEATURES: u32 =
-    RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE | RGFX_FEATURE_EXT_STOP_REQUEST;
+pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD
+    | RGFX_FEATURE_EXT_DISPLAY_RATE
+    | RGFX_FEATURE_EXT_DISPLAY_CONNECT
+    | RGFX_FEATURE_EXT_STOP_REQUEST;
 
 /// The feature bits whose meaning the host knows, which a `DRIVER_FEATURES` write may take:
 /// `RGFX_FEATURE_*`, bits 0 to 9 and 11 to 63.
@@ -1061,6 +1065,17 @@ impl Asked {
     }
 }
 
+/// Why [`Device::set_connected`] refused a display's plug or unplug.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectRefusal {
+    /// The device was made without a connected state ([`Device::with_screens`]).
+    NoConnectedState,
+    /// The device has no display of the id.
+    NoSuchDisplay,
+    /// Display 0 is always plugged in.
+    DisplayZero,
+}
+
 /// Where the guest writes a command queue's doorbell, which the host routes there
 /// ([`Host::route_doorbell`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1146,6 +1161,10 @@ pub(crate) struct Shared {
     pub(crate) host: Box<dyn Host>,
     /// The displays, display `i` at index `i`: 1 to [`RGFX_DISPLAYS_MAX`], fixed at the make.
     pub(crate) displays: Box<[Display]>,
+    /// The displays have a connected state, which the host changes while the device runs
+    /// ([`Device::set_connected`]): the device offers [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`], and
+    /// its region has the scanouts' tail (BAR 5). Fixed at the make.
+    pub(crate) connect: bool,
     /// BAR 2, which what shows the displays may hold too.
     pub(crate) region: Arc<Region>,
     /// `STATUS`.
@@ -1911,6 +1930,9 @@ pub(crate) struct Display {
     /// The screen's rate, in thousandths of a hertz, that the display's set rate
     /// ([`Screen::fixed_rate`]) was last logged lowered to; 0 while it is not lowered.
     pub(crate) lowered_mhz: AtomicU32,
+    /// It is plugged in: always, but on a device with a connected state ([`Shared::connect`]),
+    /// where the host plugs it in and out ([`Device::set_connected`]).
+    pub(crate) connected: AtomicBool,
 }
 
 /// A display, as the guest has set it, and what the device has told it.
@@ -1972,7 +1994,23 @@ impl Device {
         host: Box<dyn Host>,
         screens: Vec<Box<dyn Screen>>,
     ) -> Option<Device> {
-        Device::with_lanes(region, host, screens, Lanes::default())
+        Device::with_lanes(region, host, screens, None, Lanes::default())
+    }
+
+    /// [`Self::with_screens`], for a device whose displays have a connected state, which the host
+    /// changes while it runs ([`Self::set_connected`]): display `i` plugged in at the start where
+    /// bit `i` of `connected` is set. It offers [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`], and the
+    /// displays after display 0 scan out in the region's scanouts' tail, BAR 5
+    /// ([`Region::with_tail`]). `None` also where `connected` lacks bit 0 (display 0 is always
+    /// plugged in) or sets one at or past the count, where there are fewer than two displays,
+    /// and where the region is not [`REGION_SIZE`] bytes with an `RGFX_SCANOUTS_SPAN` tail.
+    pub fn with_connected_screens(
+        region: Arc<Region>,
+        host: Box<dyn Host>,
+        screens: Vec<Box<dyn Screen>>,
+        connected: u32,
+    ) -> Option<Device> {
+        Device::with_lanes(region, host, screens, Some(connected), Lanes::default())
     }
 
     /// [`Self::with_screens`], over `lanes`, whose threads wait as long as they keep (the tests;
@@ -1981,6 +2019,7 @@ impl Device {
         region: Arc<Region>,
         host: Box<dyn Host>,
         screens: Vec<Box<dyn Screen>>,
+        connected: Option<u32>,
         lanes: Lanes,
     ) -> Option<Device> {
         if region.size() < RGFX_ALLOCATIONS_OFFSET + 4096
@@ -1989,12 +2028,26 @@ impl Device {
         {
             return None;
         }
+        if let Some(mask) = connected {
+            let count = screens.len() as u32;
+            if count < 2
+                || mask & 1 == 0
+                || mask >> count != 0
+                || region.size() != REGION_SIZE
+                || region.tail().map(|(_, length)| length) != Some(RGFX_SCANOUTS_SPAN)
+            {
+                return None;
+            }
+        }
+        let mask = connected.unwrap_or(u32::MAX);
         let displays = screens
             .into_iter()
-            .map(|screen| Display {
+            .enumerate()
+            .map(|(i, screen)| Display {
                 screen,
                 state: Mutex::new(DisplayState::default()),
                 lowered_mhz: AtomicU32::new(0),
+                connected: AtomicBool::new(mask & (1 << i) != 0),
             })
             .collect();
         let mut consumer = Consumer::new(SUBMIT);
@@ -2006,6 +2059,7 @@ impl Device {
         let shared = Arc::new(Shared {
             host,
             displays,
+            connect: connected.is_some(),
             region,
             status: AtomicU32::new(RGFX_STATUS_RESET),
             driver_features: AtomicU64::new(0),
@@ -2120,6 +2174,67 @@ impl Device {
         true
     }
 
+    /// The region's scanouts' tail, which the host maps into the guest as BAR 5
+    /// ([`RGFX_PCI_BAR_SCANOUTS`]): its first byte and its length, `RGFX_SCANOUTS_SPAN`; `None`
+    /// for a device without a connected state ([`Self::with_connected_screens`]).
+    pub fn scanouts(&self) -> Option<(*mut u8, u64)> {
+        self.shared
+            .connect
+            .then(|| self.shared.region.tail())
+            .flatten()
+    }
+
+    /// Whether the guest may reach the scanouts' tail now: from the moment `DRIVER_FEATURES_EXT`'s
+    /// write that takes [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`] returns, until a write without it or
+    /// a reset. The host maps BAR 5 into the guest while it is open, and checks after each write
+    /// to the registers, whose handler a change of it is a write of. The tail's pages are
+    /// committed at its first open and stay so until the device drops: a close only refuses the
+    /// guest's spans, so no vCPU reaches memory the host gave back while BAR 5 is still mapped.
+    pub fn scanouts_open(&self) -> bool {
+        self.shared.connect && self.shared.region.tail_is_open()
+    }
+
+    /// Plugs display `id` in or out (`connected`), on a device whose displays have a connected
+    /// state ([`Self::with_connected_screens`]): whether its state changed. A change is told to a
+    /// guest that took [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`] with a `DISPLAY_CHANGED` of the
+    /// display at its next refresh, once its new state is what `GET_DISPLAYS` answers. Waits for
+    /// nothing; any thread. Refused: a device without a connected state
+    /// ([`ConnectRefusal::NoConnectedState`]), an `id` at or past the count, and display 0 out
+    /// ([`ConnectRefusal::NoSuchDisplay`], [`ConnectRefusal::DisplayZero`]).
+    pub fn set_connected(&self, id: u32, connected: bool) -> Result<bool, ConnectRefusal> {
+        let shared = &self.shared;
+        if !shared.connect {
+            return Err(ConnectRefusal::NoConnectedState);
+        }
+        let display = shared
+            .displays
+            .get(id as usize)
+            .ok_or(ConnectRefusal::NoSuchDisplay)?;
+        if id == 0 && !connected {
+            return Err(ConnectRefusal::DisplayZero);
+        }
+        // Under the display's lock, so the refresh that posts the change sees the state it tells.
+        let mut state = display.state.lock();
+        let was = display.connected.swap(connected, Ordering::AcqRel);
+        if was == connected {
+            return Ok(false);
+        }
+        state.changed = true;
+        drop(state);
+        log::info!(
+            target: "reims_vgpu_graphics",
+            "display {id} {}",
+            if connected { "plugged in" } else { "unplugged" }
+        );
+        Ok(true)
+    }
+
+    /// Whether display `id` is plugged in ([`Self::set_connected`]); `None` for no such display.
+    pub fn connected(&self, id: u32) -> Option<bool> {
+        let display = self.shared.displays.get(id as usize)?;
+        Some(display.connected.load(Ordering::Acquire))
+    }
+
     /// How many command queues have a per-queue ring and service thread: the tests check a
     /// `QUEUE_CREATE` with valid ring parameters made one.
     pub fn queue_count(&self) -> usize {
@@ -2209,7 +2324,7 @@ impl Device {
             RGFX_REG_POOL_BASE_HI => (pool().0 >> 32) as u32,
             RGFX_REG_POOL_LENGTH_LO => (pool().1 & 0xffff_ffff) as u32,
             RGFX_REG_POOL_LENGTH_HI => (pool().1 >> 32) as u32,
-            RGFX_REG_FEATURES_EXT => self.shared.host.features_ext(),
+            RGFX_REG_FEATURES_EXT => self.shared.features_ext(),
             RGFX_REG_DRIVER_FEATURES_EXT => self.shared.driver_features_ext.load(Ordering::Acquire),
             _ => 0,
         }
@@ -3149,6 +3264,7 @@ impl Shared {
         self.driver_features.store(0, Ordering::Release);
         self.driver_features_ext.store(0, Ordering::Release);
         self.stop_asked.store(0, Ordering::Release);
+        self.region.close_tail();
         self.version_watch.reset();
         // No page is any context's: the kext binds them again as its contexts open.
         for page in &self.pages {
@@ -3277,13 +3393,33 @@ impl Shared {
     }
 
     /// How many displays the guest sees: every one where its driver took
-    /// [`RGFX_FEATURE_MULTI_DISPLAY`], else display 0 alone, as on a device of one display.
+    /// [`RGFX_FEATURE_MULTI_DISPLAY`], and on a device whose displays have a connected state
+    /// [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`] too, else display 0 alone, as on a device of one
+    /// display.
     pub(crate) fn displays_seen(&self) -> u32 {
-        if self.driver_took(RGFX_FEATURE_MULTI_DISPLAY) {
+        if self.driver_took(RGFX_FEATURE_MULTI_DISPLAY)
+            && (!self.connect || self.driver_took_ext(RGFX_FEATURE_EXT_DISPLAY_CONNECT))
+        {
             self.display_count()
         } else {
             1
         }
+    }
+
+    /// Display `id`'s scanout room ([`ScanoutRoom`]): on a device whose displays have a connected
+    /// state [`ScanoutRoom::connected`], display 0's the whole span whatever the guest took;
+    /// otherwise its even share of the span ([`ScanoutRoom::split`]).
+    pub(crate) fn room(&self, id: u32) -> ScanoutRoom {
+        if self.connect {
+            ScanoutRoom::connected(id)
+        } else {
+            ScanoutRoom::split(id, self.display_count())
+        }
+    }
+
+    /// Whether display `id` is plugged in, as `DISPLAYS` tells the guest.
+    pub(crate) fn is_connected(&self, id: u32) -> bool {
+        (self.displays.get(id as usize)).is_some_and(|d| d.connected.load(Ordering::Acquire))
     }
 
     /// Display `id`, where the guest sees it ([`Self::displays_seen`]): a command naming any other
@@ -3372,6 +3508,10 @@ impl Shared {
         (0..self.displays_seen())
             .map(|id| {
                 let display = self.displays.get(id as usize)?;
+                // A display unplugged has no place in the desktop the pointer crosses into.
+                if !display.connected.load(Ordering::Acquire) {
+                    return None;
+                }
                 let scanout = display.state.lock().scanout?;
                 (scanout.width > 0 && scanout.height > 0).then_some((scanout.width, scanout.height))
             })
@@ -3827,20 +3967,20 @@ impl Shared {
     /// alone, set rate or none, as its refreshes run at the screen's.
     pub(crate) fn offered_modes(&self, display: &Display) -> Vec<Mode> {
         let screen = &display.screen;
-        let count = self.display_count();
+        let id = (self.displays.iter())
+            .position(|d| std::ptr::eq(d, display))
+            .unwrap_or(0);
+        let room = self.room(id as u32);
         let told = self.driver_took(RGFX_FEATURE_DISPLAY_SCALE);
         if !self.driver_took_ext(RGFX_FEATURE_EXT_DISPLAY_RATE) {
-            return offered_modes(screen.mode(), &[], count, told);
+            return offered_modes_in(screen.mode(), &[], room, told);
         }
         let Some(fixed) = screen.fixed_rate() else {
-            return offered_modes(screen.mode(), &screen.rates(), count, told);
+            return offered_modes_in(screen.mode(), &screen.rates(), room, told);
         };
         let (mode, lowered) = fixed_rate_mode(screen.mode(), fixed);
         let to = if lowered { mode.refresh_mhz } else { 0 };
         if display.lowered_mhz.swap(to, Ordering::Relaxed) != to && lowered {
-            let id = (self.displays.iter())
-                .position(|d| std::ptr::eq(d, display))
-                .unwrap_or(0);
             log::warn!(
                 "display {id}: the refresh rate set for it, {} Hz, is above its screen's, {} Hz: \
                  it offers {} Hz",
@@ -3849,7 +3989,7 @@ impl Shared {
                 hz(mode.refresh_mhz)
             );
         }
-        offered_modes(mode, &[], count, told)
+        offered_modes_in(mode, &[], room, told)
     }
 
     /// The time between `display`'s refreshes, in nanoseconds: the period of the rate the guest
@@ -3873,18 +4013,16 @@ impl Shared {
         }
     }
 
-    /// Whether `len` bytes at `offset` lie in display `id`'s scanout room
-    /// ([`scanout_room_at`]: the whole of [`RGFX_SCANOUT_SPAN`] at [`RGFX_ALLOCATIONS_OFFSET`] on
-    /// a device of one display), before the next display's room or the accelerator kext's blocks
-    /// ([`RGFX_CONTEXT_ALLOCATIONS_OFFSET`]), and in the region, `offset` a multiple of 4. A
-    /// scanout past its room would show another display's, or the processes' blocks.
+    /// Whether `len` bytes at `offset` lie in display `id`'s scanout room ([`Self::room`]: the
+    /// whole of [`RGFX_SCANOUT_SPAN`] at [`RGFX_ALLOCATIONS_OFFSET`] on a device of one display,
+    /// and on a device with a connected state display 0's, the later displays' in the scanouts'
+    /// tail), before the next display's room or the accelerator kext's blocks
+    /// ([`RGFX_CONTEXT_ALLOCATIONS_OFFSET`]), and in the region, `offset` a multiple of 4: a room
+    /// in the tail only while the guest took [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`], which opens
+    /// it. A scanout past its room would show another display's, or the processes' blocks.
     pub(crate) fn in_scanout_room(&self, id: u32, offset: u64, len: u64) -> bool {
-        let count = self.display_count();
-        let (start, room) = (scanout_room_at(id, count), scanout_room(count));
         offset.is_multiple_of(4)
-            && offset >= start
-            && len <= room
-            && offset - start <= room - len
+            && self.room(id).holds(offset, len)
             && self.region.contains(offset, len)
     }
 
@@ -3935,8 +4073,28 @@ impl Shared {
         if self.status.load(Ordering::Acquire) == RGFX_STATUS_DRIVER_READY {
             return;
         }
-        let taken = value & self.host.features_ext() & TAKEN_EXT_FEATURES;
+        let mut taken = value & self.features_ext() & TAKEN_EXT_FEATURES;
+        // The scanouts' tail is the guest's from the take: where the host cannot commit its
+        // pages, the bit is not taken, and the guest drives display 0 alone.
+        if taken & RGFX_FEATURE_EXT_DISPLAY_CONNECT != 0 && !self.region.open_tail() {
+            taken &= !RGFX_FEATURE_EXT_DISPLAY_CONNECT;
+        }
+        if taken & RGFX_FEATURE_EXT_DISPLAY_CONNECT == 0 {
+            self.region.close_tail();
+        }
         self.driver_features_ext.store(taken, Ordering::Release);
+    }
+
+    /// The feature bits 64 to 95 `FEATURES_EXT` reads: the host's ([`Host::features_ext`]), and
+    /// [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`] on a device whose displays have a connected state,
+    /// the device's to offer.
+    pub(crate) fn features_ext(&self) -> u32 {
+        let host = self.host.features_ext() & !RGFX_FEATURE_EXT_DISPLAY_CONNECT;
+        if self.connect {
+            host | RGFX_FEATURE_EXT_DISPLAY_CONNECT
+        } else {
+            host
+        }
     }
 
     /// The `RGFX_QUEUE_*` flags a `QUEUE_CREATE` may ask for: those the host carries out

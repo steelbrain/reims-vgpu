@@ -43,13 +43,65 @@
 //! display had a room of its own. On a device of more than one display each display offers first
 //! a mode whose scanout fits its room ([`offered_in_room`]); with one, the screen's mode as it is.
 //! Each smaller mode, and the larger one, is offered only where its scanout fits the room.
+//!
+//! **Displays plugged in and out.** On a device whose displays have a connected state, to a guest
+//! that took `RGFX_FEATURE_EXT_DISPLAY_CONNECT`, display 0's room is the whole scanout span, as
+//! with one display, and each later display's is a room of its own in BAR 5, at region offsets
+//! from `RGFX_SCANOUTS_OFFSET` ([`ScanoutRoom::connected`]): no room depends on the count or on
+//! which displays are plugged in.
 
 pub(crate) mod cursor_color;
 
 use crate::wire::{
     RGFX_ALLOCATIONS_OFFSET, RGFX_SCANOUT_BYTES_PER_PIXEL, RGFX_SCANOUT_ROOM_ALIGN,
-    RGFX_SCANOUT_SPAN, RGFX_SCANOUT_STRIDE_ALIGN,
+    RGFX_SCANOUT_SPAN, RGFX_SCANOUT_STRIDE_ALIGN, RGFX_SCANOUTS_OFFSET, RGFX_SCANOUTS_ROOM,
 };
+
+/// A display's scanout room: where it starts in the region's offsets, how many bytes it holds,
+/// and whether the display's first mode is fitted to it ([`offered_in`]), as on a device of
+/// several displays, or offered as its screen gives it, as on a device of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanoutRoom {
+    /// Its first byte's region offset.
+    pub start: u64,
+    /// Its bytes.
+    pub bytes: u64,
+    /// The display's first mode is fitted to it.
+    pub fitted: bool,
+}
+
+impl ScanoutRoom {
+    /// Display `display`'s room on a device of `count` displays without a connected state:
+    /// [`scanout_room`] bytes at [`scanout_room_at`], fitted where there are two or more.
+    pub fn split(display: u32, count: u32) -> ScanoutRoom {
+        ScanoutRoom {
+            start: scanout_room_at(display, count),
+            bytes: scanout_room(count),
+            fitted: count > 1,
+        }
+    }
+
+    /// Display `display`'s room on a device whose displays have a connected state, to a guest
+    /// that took `RGFX_FEATURE_EXT_DISPLAY_CONNECT`: display 0's the whole scanout span at
+    /// `RGFX_ALLOCATIONS_OFFSET`, unfitted, as a device of one display's; display `i` of 1 and up
+    /// `RGFX_SCANOUTS_ROOM` bytes at `RGFX_SCANOUTS_OFFSET + (i - 1) * RGFX_SCANOUTS_ROOM`, in
+    /// BAR 5, fitted.
+    pub fn connected(display: u32) -> ScanoutRoom {
+        match display {
+            0 => ScanoutRoom::split(0, 1),
+            i => ScanoutRoom {
+                start: RGFX_SCANOUTS_OFFSET + u64::from(i - 1) * RGFX_SCANOUTS_ROOM,
+                bytes: RGFX_SCANOUTS_ROOM,
+                fitted: true,
+            },
+        }
+    }
+
+    /// Whether `len` bytes at `offset` lie in the room.
+    pub fn holds(&self, offset: u64, len: u64) -> bool {
+        offset >= self.start && len <= self.bytes && offset - self.start <= self.bytes - len
+    }
+}
 
 /// The bytes of each display's scanout room on a device of `count` displays:
 /// `RGFX_SCANOUT_SPAN / count`, rounded down to a multiple of `RGFX_SCANOUT_ROOM_ALIGN`. The whole
@@ -80,8 +132,15 @@ fn laid_out(width: u32, height: u32) -> u64 {
 /// steps of a window's offered modes, `reims-vgpu-window`'s `geometry::offered_mode`), at
 /// `mode`'s rate and scale. Four displays take up to 3840 x 2160 each, two up to 5120 x 2880.
 pub fn offered_in_room(mode: Mode, count: u32) -> Mode {
-    let room = scanout_room(count);
-    if count <= 1 || laid_out(mode.width, mode.height) <= room {
+    offered_in(mode, ScanoutRoom::split(0, count))
+}
+
+/// [`offered_in_room`] for a display of `room`: `mode` itself where the room is not fitted
+/// ([`ScanoutRoom::fitted`]) or the scanout fits it, else the largest mode of `mode`'s ratio
+/// that fits.
+pub fn offered_in(mode: Mode, room: ScanoutRoom) -> Mode {
+    let (fitted, room) = (room.fitted, room.bytes);
+    if !fitted || laid_out(mode.width, mode.height) <= room {
         return mode;
     }
     let (w, h) = (u64::from(mode.width.max(1)), u64::from(mode.height.max(1)));
@@ -189,13 +248,24 @@ const RATES_APART_MHZ: u32 = 500;
 /// So every mode before it keeps its place, and with it the ID the guest's kexts gave it, and
 /// the first stays the one the guest prefers.
 pub fn offered_modes(mode: Mode, rates: &[u32], count: u32, scale_told: bool) -> Vec<Mode> {
-    let first = offered_in_room(mode, count);
+    offered_modes_in(mode, rates, ScanoutRoom::split(0, count), scale_told)
+}
+
+/// [`offered_modes`] for a display of `room` ([`ScanoutRoom`]): its first mode as
+/// [`offered_in`] gives it, and every other one whose scanout fits the room's bytes.
+pub fn offered_modes_in(
+    mode: Mode,
+    rates: &[u32],
+    room: ScanoutRoom,
+    scale_told: bool,
+) -> Vec<Mode> {
+    let first = offered_in(mode, room);
     let mut modes = vec![first];
     let (w, h) = (u64::from(first.width), u64::from(first.height));
     if w == 0 || h == 0 {
         return modes;
     }
-    let room = scanout_room(count);
+    let room = room.bytes;
     for (numerator, denominator) in SMALLER_MODE_STEPS {
         let width = (w * numerator / denominator) & !15;
         let height = (width * h / w) & !1;
@@ -508,6 +578,66 @@ mod tests {
             assert!(last <= crate::wire::RGFX_CONTEXT_ALLOCATIONS_OFFSET);
         }
         assert_eq!(scanout_room_at(3, 4), RGFX_ALLOCATIONS_OFFSET + (96 << 20));
+    }
+
+    /// With a connected state, display 0's room is the whole scanout span, as one display's is,
+    /// and each later display's is a room of its own in BAR 5, 0x555_0000 bytes, none past the
+    /// BAR's end: the rooms are those of no count
+    #[test]
+    fn connected_displays_rooms_are_the_whole_span_then_bar_5() {
+        use crate::wire::{RGFX_DISPLAYS_MAX, RGFX_SCANOUTS_SPAN};
+        assert_eq!(ScanoutRoom::connected(0), ScanoutRoom::split(0, 1));
+        assert!(!ScanoutRoom::connected(0).fitted);
+        assert_eq!(RGFX_SCANOUTS_ROOM, 0x555_0000);
+        let mut end = RGFX_SCANOUTS_OFFSET;
+        for display in 1..RGFX_DISPLAYS_MAX {
+            let room = ScanoutRoom::connected(display);
+            assert!(room.fitted);
+            assert_eq!(
+                room.start, end,
+                "display {display}'s room follows the one before"
+            );
+            assert_eq!(room.start % RGFX_SCANOUT_ROOM_ALIGN, 0);
+            end = room.start + room.bytes;
+        }
+        assert!(end <= RGFX_SCANOUTS_OFFSET + RGFX_SCANOUTS_SPAN);
+        let room = ScanoutRoom::connected(1);
+        assert!(room.holds(room.start, room.bytes));
+        assert!(!room.holds(room.start - 4, 8));
+        assert!(!room.holds(room.start + room.bytes - 4, 8));
+        assert!(laid_out(6016, 3384) <= room.bytes);
+        assert!(laid_out(7680, 4320) > room.bytes);
+    }
+
+    /// Display 0 of a device with a connected state offers what one display offers, an 8K
+    /// screen's mode as it is among them; a later display offers the largest mode its BAR 5 room
+    /// holds, and no other mode past it
+    #[test]
+    fn connected_displays_offer_modes_their_rooms_hold() {
+        let mode = Mode {
+            width: 7680,
+            height: 4320,
+            refresh_mhz: 60_000,
+            scale_120ths: 240,
+        };
+        assert_eq!(
+            offered_modes_in(mode, &[], ScanoutRoom::connected(0), true),
+            offered_modes(mode, &[], 1, true)
+        );
+        let modes = offered_modes_in(mode, &[], ScanoutRoom::connected(2), true);
+        assert_eq!((modes[0].width, modes[0].height), (6272, 3528));
+        for m in &modes {
+            assert!(laid_out(m.width, m.height) <= RGFX_SCANOUTS_ROOM, "{m:?}");
+        }
+        let small = Mode {
+            width: 2560,
+            height: 1440,
+            ..mode
+        };
+        assert_eq!(
+            offered_modes_in(small, &[], ScanoutRoom::connected(3), true),
+            offered_modes(small, &[], 1, true)
+        );
     }
 
     /// One display offers its screen's mode, however large; several offer each the largest of
