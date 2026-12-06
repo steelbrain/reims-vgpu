@@ -1919,8 +1919,8 @@ More controllers, read from reims-ctl's code (usb.rs, `controllers`,
 `start_buses`, `devices_max` and `apply`; qemu.rs, the q35 command):
 - A VM given n devices, n at least 1, starts with 1 + ceil(n / 6)
   controllers, the fewest that hold its devices with four ports to spare.
-  The further ones are `xhci1` to `xhci17`, at slots 9 and 11 to 26
-  (0x9, 0xb to 0x1a), each with seven ports like the first. The first four
+  The further ones are `xhci1` to `xhci16`, at slots 9 and 12 to 26
+  (0x9, 0xc to 0x1a), each with seven ports like the first. The first four
   devices stay on the first controller, at the ports they had there, and
   each next six go on the next controller, in the VM's settings' order.
 - A device given while the VM runs (`reims-ctl usb VM --add DEVICE`) goes on
@@ -1929,16 +1929,22 @@ More controllers, read from reims-ctl's code (usb.rs, `controllers`,
   With none free, reims-ctl keeps it in the VM's settings and says it joins
   the guest at the next start, which starts with controllers enough for it
   and four ports free again.
-- An x86-64 VM takes 102 devices at most: 18 controllers hold 4 + 17 x 6 =
-  106, less the four a start leaves free. An arm64 VM takes four ("arm64
+- An x86-64 VM takes 96 devices at most: 17 controllers hold 4 + 16 x 6 =
+  100, less the four a start leaves free. An arm64 VM takes four ("arm64
   guests: USB passthrough"). `reims-ctl usb --help`, its refusal and the
   interface's USB view say each machine's most.
-- The slots come from q35's address list in qemu.rs, the same under every
-  setting: 0 the host bridge, 1 the root port, 2 AHCI, 3 the network card, 4
-  the GPU (`reims-graphics-pci` or `vmware-svga`), 5 the first controller, 6
-  virtio-blk, 7 and 8 the sound devices, 10 NVMe, 27 HDA. Slots 28 to 31
-  are ICH9's (its root ports, the USB controllers `-usb` would add at 29,
-  its bridge, and LPC at 31). A host disk takes an AHCI port, not a slot.
+- The slots come from q35's address list in qemu.rs, where a device the
+  command has is at the same slot under every setting: 0 the host bridge, 1
+  the root port, 2 AHCI, 3 the network card, 4 the GPU (`reims-graphics-pci`
+  or `vmware-svga`), 5 the first controller, 6 virtio-blk, 7 and 8 the
+  sound devices, 10 the disk's NVMe controller, 11 OpenCore's NVMe
+  controller (a VM with no installer or host disk, whose disk is on NVMe,
+  has no AHCI, and its OpenCore image is there), 27 HDA. Slots 28 to 31 are
+  ICH9's (its root ports, the USB controllers `-usb` would add at 29, its
+  bridge, and LPC at 31). A host disk takes an AHCI port, not a slot.
+  qemu.rs's test `more_usb_controllers_take_free_slots_and_six_devices_each`
+  reads the slot of every PCI device the command gives the machine, with
+  and without AHCI, and fails on a slot two devices take.
 
 **Measured** on a Linux host (kernel 7.3.3) with an RTX 2080, booting
 macOS 11.7.11 (20G1443) and 26.7.2 (25G332) guests on
@@ -1956,8 +1962,10 @@ slot 9, as above) and a high-speed Bluetooth adapter on it (0e8d:7902):
   QEMU's port 2 there. QEMU exited with status 0, and the host's driver had
   the adapter again.
 
-**Measured** on a Linux host, realizing paused (`-S`) the command this
-reims-ctl builds for x86-64 VMs on `vmware-svga` with audio and a network
+**Measured** on a Linux host, realizing paused (`-S`) the command
+reims-ctl built for x86-64 VMs before a VM with no AHCI had OpenCore's NVMe
+controller at slot 11, when the further controllers took slots 9 and 11 to
+26 and a VM took 102 devices, on `vmware-svga` with audio and a network
 card, given 0, 1, 4, 5, 10, 11 and 102 devices on NVMe, 102 on virtio-blk
 and 5 on SATA (IDs no host device has, so no device opened), and reading
 `query-pci` and `info usb` over QMP:
@@ -3363,7 +3371,7 @@ makes with its keyboard and tablet (hw/vmapple/vmapple.c,
 ```
 
 An arm64 VM takes four devices at most, all on that controller, where an
-x86-64 VM takes 102 on controllers reims-ctl adds: reims-ctl adds none to
+x86-64 VM takes 96 on controllers reims-ctl adds: reims-ctl adds none to
 `vmapple`, as no arm64 Linux host with KVM is at hand to boot a guest with
 a second controller on. The limit is known, and lifts once a guest boots
 with one there.

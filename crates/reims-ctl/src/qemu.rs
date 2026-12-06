@@ -1671,9 +1671,38 @@ pub(crate) mod tests {
         assert_eq!(a.iter().filter(|x| x.starts_with("qemu-xhci")).count(), 1);
     }
 
+    /// The q35 slot of each PCI device a command gives the machine, and the machine's own: 0 the
+    /// host bridge and 31 ICH9's LPC and SMBus functions. A device that names no slot is on a bus
+    /// of its own (AHCI's, a USB controller's, HDA's) or ISA's; one on the root bus without a
+    /// slot fails, since QEMU would give it the first free one, which a later device may name.
+    fn q35_slots(a: &[String]) -> Vec<u8> {
+        let mut slots = vec![0x00, 0x1f];
+        for (i, x) in a.iter().enumerate() {
+            if i == 0 || a[i - 1] != "-device" {
+                continue;
+            }
+            let opts: Vec<&str> = x.split(',').collect();
+            match opts.iter().find_map(|o| o.strip_prefix("addr=")) {
+                Some(addr) => {
+                    let slot = addr.trim_start_matches("0x").split('.').next().unwrap();
+                    slots.push(u8::from_str_radix(slot, 16).unwrap());
+                }
+                None => assert!(
+                    opts[0].starts_with("isa-")
+                        || opts
+                            .iter()
+                            .any(|o| o.starts_with("bus=") && *o != "bus=pcie.0"),
+                    "{x} has no slot"
+                ),
+            }
+        }
+        slots
+    }
+
     /// An x86-64 VM's start has the xHCI controllers its USB devices need with four ports to
     /// spare (usb::controllers), each after the first at its own slot from 9, below ICH9's, where
-    /// no other device of the machine is, whatever its settings; the first four devices stay on
+    /// no other device of the machine is, whatever its settings: OpenCore on NVMe at 11 where no
+    /// installer or host disk brings AHCI back, or on AHCI at 2. The first four devices stay on
     /// the first controller and the rest go six to a controller, in the settings' order.
     #[test]
     fn more_usb_controllers_take_free_slots_and_six_devices_each() {
@@ -1682,37 +1711,49 @@ pub(crate) mod tests {
             port: None,
             name: String::new(),
         };
-        for n in [5, 11, 102] {
+        let max = crate::usb::devices_max(Profile::Q35X86_64);
+        for n in [5, 7, 11, 13, max] {
             let mut vm = q35_vm();
             vm.config.usb = (1..=n).map(device).collect();
-            for (audio, disk) in [
-                (true, DiskController::Nvme),
-                (true, DiskController::Virtio),
-                (false, DiskController::Ahci),
+            // (audio, network, the disk's controller, an installer, a host disk)
+            for (audio, net, disk, installer, host_disk) in [
+                (true, true, DiskController::Nvme, false, false),
+                (false, false, DiskController::Nvme, false, false),
+                (true, true, DiskController::Nvme, true, false),
+                (true, true, DiskController::Nvme, false, true),
+                (true, true, DiskController::Virtio, false, false),
+                (false, true, DiskController::Ahci, true, true),
             ] {
                 vm.config.audio.enabled = audio;
-                vm.config.q35.as_mut().unwrap().disk_controller = Some(disk);
+                vm.config.network.enabled = net;
+                let q = vm.config.q35.as_mut().unwrap();
+                q.disk_controller = Some(disk);
+                q.installer = installer.then(|| "/isos/BaseSystem.img".into());
+                vm.config.host_disks = if host_disk {
+                    vec![HostDiskChoice {
+                        path: "/dev/disk/by-id/ata-WDC_WD40EFRX".into(),
+                        name: String::new(),
+                    }]
+                } else {
+                    vec![]
+                };
                 for g in [Graphics::ReimsVgpu, Graphics::VmwareSvga] {
                     vm.config.graphics = Some(g);
                     let a = invocation(&vm, &ctx(linux())).unwrap().args;
+                    let setup = format!("{n} {audio} {net} {disk:?} {installer} {host_disk} {g:?}");
+                    // Every slot is a slot of one device.
+                    let mut slots = q35_slots(&a);
+                    let all = slots.len();
+                    slots.sort_unstable();
+                    slots.dedup();
+                    assert_eq!(slots.len(), all, "{setup}: {a:?}");
                     let controllers: Vec<&String> =
                         a.iter().filter(|x| x.starts_with("qemu-xhci,")).collect();
                     let k = crate::usb::controllers(Profile::Q35X86_64, n);
-                    assert_eq!(controllers.len(), k, "{n}");
+                    assert_eq!(controllers.len(), k, "{setup}");
                     for (i, c) in controllers.iter().enumerate().skip(1) {
                         assert_eq!(**c, crate::usb::more_controller_arg(i).unwrap());
                     }
-                    // Every slot a device names is a slot of one device.
-                    let mut slots: Vec<&str> = a
-                        .iter()
-                        .flat_map(|x| x.split(','))
-                        .filter_map(|o| o.strip_prefix("addr="))
-                        .filter(|s| s.starts_with("0x") && s.len() <= 4)
-                        .collect();
-                    let all = slots.len();
-                    slots.sort();
-                    slots.dedup();
-                    assert_eq!(slots.len(), all, "{n} {audio} {disk:?}: {slots:?}");
                     for i in 0..n {
                         let want = match i {
                             0..4 => "xhci.0".to_string(),
@@ -1724,17 +1765,18 @@ pub(crate) mod tests {
                             i + 1,
                             i + 1
                         );
-                        assert!(a.contains(&arg), "{arg} in {a:?}");
+                        assert!(a.contains(&arg), "{setup}: {arg} in {a:?}");
                     }
                 }
             }
         }
         let mut vm = q35_vm();
-        vm.config.usb = (1..=102).map(device).collect();
+        vm.config.usb = (1..=max).map(device).collect();
         let a = invocation(&vm, &ctx(linux())).unwrap().args;
         assert!(
             a.iter()
-                .any(|x| x.starts_with("qemu-xhci,id=xhci17,addr=0x1a,"))
+                .any(|x| x.starts_with("qemu-xhci,id=xhci16,addr=0x1a,")),
+            "{a:?}"
         );
     }
 

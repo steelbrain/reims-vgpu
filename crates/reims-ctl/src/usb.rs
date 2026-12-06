@@ -396,11 +396,11 @@ pub fn available(host: Host) -> Result<(), &'static str> {
 /// The q35 PCI slots of an x86-64 VM's xHCI controllers after its first (`xhci`, at slot 5), in
 /// the order a start adds them, `xhci1` first: the slots no device reims-ctl gives the machine
 /// takes (qemu.rs: 0 the host bridge, 1 the root port, 2 AHCI, 3 the network card, 4 the GPU,
-/// 5 `xhci`, 6 virtio-blk, 7 and 8 the sound devices, 10 NVMe), below the ones ICH9's functions
-/// hold or would (27 HDA, 28 its root ports, 29 its USB controllers, 30 its bridge, 31 LPC).
-pub const MORE_XHCI_SLOTS: [u8; 17] = [
-    0x09, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
-    0x1a,
+/// 5 `xhci`, 6 virtio-blk, 7 and 8 the sound devices, 10 the disk's NVMe controller, 11
+/// OpenCore's where AHCI is left out), below the ones ICH9's functions hold or would (27 HDA,
+/// 28 its root ports, 29 its USB controllers, 30 its bridge, 31 LPC).
+pub const MORE_XHCI_SLOTS: [u8; 16] = [
+    0x09, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a,
 ];
 
 /// The host devices an xHCI controller of reims-ctl's takes, each at its own speed: its seven
@@ -1315,7 +1315,9 @@ mod tests {
             (7, 3),
             (12, 3),
             (13, 4),
-            (102, 18),
+            (90, 16),
+            (91, 17),
+            (96, 17),
         ] {
             assert_eq!(controllers(q, n), k, "{n} devices");
             assert!(room(k) >= n + 4, "{n}");
@@ -1329,7 +1331,7 @@ mod tests {
                 assert_eq!(*b, want, "device {i} of {n}");
             }
         }
-        assert_eq!(devices_max(q), 102);
+        assert_eq!(devices_max(q), 96);
         assert_eq!(devices_max(Profile::VmappleArm64), 4);
         assert_eq!(controllers(Profile::VmappleArm64, 4), 1);
         assert_eq!(start_buses(Profile::VmappleArm64, 4), vec!["usb-bus.0"; 4]);
@@ -1339,14 +1341,14 @@ mod tests {
         );
         assert_eq!(
             more_controller_arg(2).unwrap(),
-            "qemu-xhci,id=xhci2,addr=0xb,conditional-intr-mapping=on,p2=7,p3=7"
+            "qemu-xhci,id=xhci2,addr=0xc,conditional-intr-mapping=on,p2=7,p3=7"
         );
         assert_eq!(
-            more_controller_arg(17).unwrap(),
-            "qemu-xhci,id=xhci17,addr=0x1a,conditional-intr-mapping=on,p2=7,p3=7"
+            more_controller_arg(16).unwrap(),
+            "qemu-xhci,id=xhci16,addr=0x1a,conditional-intr-mapping=on,p2=7,p3=7"
         );
         assert!(more_controller_arg(0).is_err());
-        assert!(more_controller_arg(18).is_err());
+        assert!(more_controller_arg(17).is_err());
     }
 
     /// A device given while an x86-64 VM runs goes on its first controller with a free port at

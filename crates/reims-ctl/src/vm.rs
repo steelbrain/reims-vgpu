@@ -1590,16 +1590,16 @@ pub(crate) mod tests {
         assert!(text.ends_with("\n[[usb]]\nid = \"0403:6001\"\n"), "{text}");
         assert_eq!(toml::from_str::<VmConfig>(&text).unwrap(), c);
         let refused = |c: &VmConfig| format!("{:#}", c.check().unwrap_err());
-        // An x86-64 VM takes 102, what 18 controllers hold less the 4 ports a start leaves free;
+        // An x86-64 VM takes 96, what 17 controllers hold less the 4 ports a start leaves free;
         // an arm64 VM 4, on the machine's own controller. Each refusal says both.
         let many = |n: usize| -> Vec<UsbDevice> {
             (1..=n).map(|i| u(&format!("1050:{i:04x}"), None)).collect()
         };
-        c.usb = many(103);
+        c.usb = many(97);
         assert_eq!(
             refused(&c),
             format!(
-                "{}: an x86-64 VM takes 102 USB devices at most (an arm64 VM takes 4), not 103",
+                "{}: an x86-64 VM takes 96 USB devices at most (an arm64 VM takes 4), not 97",
                 c.name
             )
         );
@@ -1616,7 +1616,7 @@ pub(crate) mod tests {
         assert_eq!(
             refused(&a),
             format!(
-                "{}: an arm64 VM takes 4 USB devices at most (an x86-64 VM takes 102), not 5",
+                "{}: an arm64 VM takes 4 USB devices at most (an x86-64 VM takes 96), not 5",
                 a.name
             )
         );
