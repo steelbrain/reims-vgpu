@@ -22,7 +22,7 @@ Presentation {
             font.pixelSize: 18
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignLeft
-            text: "Installing Reims OS.\n\nThe installer downloads CachyOS's packages for the system and the desktop you chose, so the computer needs its network until the install ends. reims-ctl, the QEMU it runs and Reims OS's settings come from this ISO."
+            text: "Installing Reims OS.\n\nThe installer downloads CachyOS's packages for the system and its sway session, so the computer needs its network until the install ends. reims-ctl, the QEMU it runs and Reims OS's settings come from this ISO."
         }
     }
 }

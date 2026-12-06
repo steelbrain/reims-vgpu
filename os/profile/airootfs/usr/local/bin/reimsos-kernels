@@ -1,10 +1,9 @@
 #!/bin/bash
 # Leaves CachyOS's LTS kernel out of the system the installer installs. CachyOS's pacstrap step
 # installs linux-cachyos-lts and its headers beside linux-cachyos whatever its configuration says
-# (cachyos-calamares' pacstrap module adds the four kernel packages in its code), and its package
-# groups name them again (netinstall's "CachyOS kernels" group). The LTS kernel is older than
-# Linux 7.2, on which reims-ctl refuses to run a VM on reims-vgpu's device, and Limine's menu
-# listed it second: a host started from that entry ran no VM.
+# (cachyos-calamares' pacstrap module adds the four kernel packages in its code). The LTS kernel
+# is older than Linux 7.2, on which reims-ctl refuses to run a VM on reims-vgpu's device, and
+# Limine's menu listed it second: a host started from that entry ran no VM.
 #
 # A kernel update that does not start falls back on Limine's Snapshots menu instead: snap-pac
 # takes a snapshot of the root before each pacman transaction, and limine-snapper-sync adds an
@@ -13,7 +12,7 @@
 # reimsos-snapshot-entries names its entry for them).
 #
 # The installer runs it after its package steps (shellprocess@reimsos-kernels, after
-# packages@online, /etc/calamares/settings.conf) and before it makes the initramfs and the boot
+# packages@reimsos, /etc/calamares/settings.conf) and before it makes the initramfs and the boot
 # entries, outside the installed system, with that system's root. It removes every installed
 # package whose name starts with linux-cachyos-lts: the kernel, its headers and the modules built
 # for it (ZFS's, NVIDIA's). pacman refuses, and the install fails saying why, where another

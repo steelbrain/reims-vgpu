@@ -9,7 +9,8 @@
 #   GPU run on it;
 # - openssh, whose SSH server is installed and not enabled: nothing here enables sshd.service;
 # - networkmanager, the host's network.
-# Phase 4 adds the session's.
+# The session, sway with its login and terminal, the installer installs from the repositories
+# (packages@reimsos, os/profile/airootfs/etc/calamares/modules/reimsos-packages-online.conf).
 #
 # os/build-pkgs.sh builds it, setting REIMSOS_PKGVER from the commit.
 

@@ -19,6 +19,8 @@
 #   3. copies os/profile into the work directory and links the systemd units that
 #      os/profile/units-enabled names into its root file system, and masks those
 #      os/profile/units-masked names (the tree holds no links);
+#   3a. checks that the repositories below have every package the installer's packages step
+#      installs from them (airootfs/etc/calamares/modules/reimsos-packages-online.conf);
 #   3b. with --repo, os/build-pkgs.sh's repository of Reims OS's own packages, carries them in
 #      the live system at /usr/share/reimsos/repo, with the closure of their dependencies from
 #      the repositories below, in a repository the live system's pacman.conf names as
@@ -113,6 +115,20 @@ if grep -Eiq '^[[:space:]]*SigLevel[[:space:]]*=.*Never|reimsos|file://' \
     "$profile/airootfs/etc/pacman-more.conf"; then
     die "airootfs/etc/pacman-more.conf, the installed system's pacman.conf, names SigLevel = Never, reimsos or a file:// server"
 fi
+
+# Every package the installer's packages step installs from the repositories (packages@reimsos)
+# is in them on the build's day: one renamed or dropped there would end every install at that step.
+# Each is a line `      - NAME` of its configuration; firefox-i18n-$LOCALE, which the step names
+# by the installed system's language, is left out.
+online_conf=$profile/airootfs/etc/calamares/modules/reimsos-packages-online.conf
+mapfile -t online < <(sed -n 's/^      - \([a-z0-9][a-z0-9@._+-]*\)$/\1/p' "$online_conf")
+((${#online[@]} > 0)) || die "found no package in $online_conf"
+online_db=$work/online-db
+mkdir -p "$online_db"
+pacman --config "$profile/pacman.conf" --dbpath "$online_db" -Sy > /dev/null
+pacman --config "$profile/pacman.conf" --dbpath "$online_db" -Sp --print-format '%n' "${online[@]}" > /dev/null ||
+    die "the repositories lack a package of $online_conf (pacman's error above)"
+echo "build-iso: the repositories have the ${#online[@]} packages the installer's packages step names"
 
 # Reims OS's own packages, for the installer, where --repo gives them, with every package they
 # depend on: the repository inside the live system's image, which its pacman.conf names. The

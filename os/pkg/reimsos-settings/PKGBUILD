@@ -1,6 +1,5 @@
 # Reims OS's settings: what it adds to an installed system's base that is a file, a unit or a
-# hook, owned by this package and replaced by its updates. Phase 4 adds the session's
-# configuration here.
+# hook, owned by this package and replaced by its updates.
 #
 # It owns:
 # - /usr/lib/reimsos/reimsos-migrate, the runner of the migrations, what an update changes that
@@ -24,6 +23,8 @@
 #   guest's RAM stays out of swap (10-reimsos-swap.conf), and a stopped scope gives QEMU's exit
 #   the time it may take (10-reimsos-stop.conf).
 #   A file of the same name in /etc/systemd/user/reims-ctl-.scope.d takes the place of one.
+# - /etc/profile.d/reimsos-session.sh, which lets the sway session start where its renderer would
+#   run on the CPU (a GPU no driver here runs, a VM with no GPU).
 # The record of the last migration run, /var/lib/reimsos/migration, is the runner's file, not
 # the package's: its install script writes it at a fresh install (reimsos-settings.install).
 #
@@ -71,4 +72,5 @@ package() {
     for m in "$here"/reims-ctl-.scope.d/*.conf; do
         install -m644 "$m" "$lib/systemd/user/reims-ctl-.scope.d/"
     done
+    install -Dm644 "$here/reimsos-session.sh" "$pkgdir/etc/profile.d/reimsos-session.sh"
 }

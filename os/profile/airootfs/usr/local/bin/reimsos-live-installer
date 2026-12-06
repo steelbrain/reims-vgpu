@@ -5,8 +5,6 @@
 # os/check-iso.sh, each line starting REIMSOS:
 #   installer-window-shown session=S after_s=N   once the compositor lists the installer's window
 #   installer-window-missing session=S           where it lists none 10 minutes after the start
-#   installer-groups-bad session=S               where the installer's package groups it writes
-#                                                still name cachyos-hello, or no group
 #   MEM session=S phase=P ...                    the system's memory 60 s after the window shows
 #   MEM-TOP session=S phase=P pss_kib=N comm=C   the 12 processes with the most memory (PSS)
 # With reimsos.measure=1 on the kernel's command line it starts no installer, and reports the
@@ -67,15 +65,6 @@ if ((measure)); then
     sleep 120
     memory idle
     exit 0
-fi
-
-# The installer's package groups (netinstall@reimsos): CachyOS's, as this image's Calamares package
-# carries them, less CachyOS's welcome app.
-groups=/etc/calamares/modules/reimsos-netinstall.yaml
-sed -e '/^[[:space:]]*-[[:space:]]*cachyos-hello[[:space:]]*$/d' /etc/calamares/modules/netinstall.yaml |
-    sudo -n tee "$groups" > /dev/null
-if grep -q cachyos-hello "$groups" || ! grep -q '^- name:' "$groups"; then
-    say "installer-groups-bad session=$session"
 fi
 
 # The installer runs as root; its log is liveuser's.
