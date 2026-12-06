@@ -265,12 +265,6 @@ impl WindowLink {
         WindowLink { window }
     }
 
-    /// The window, for the tests' look at it.
-    #[cfg(test)]
-    pub(crate) fn window(&self) -> &Window {
-        &self.window
-    }
-
     /// The window, held weakly: the [`Desktop`]'s hold, which keeps it alive no longer.
     pub(crate) fn weak(&self) -> Weak<Window> {
         Arc::downgrade(&self.window)
