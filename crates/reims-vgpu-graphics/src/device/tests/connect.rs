@@ -379,9 +379,10 @@ fn a_plug_waits_for_the_guests_take_of_display_connect() {
 }
 
 /// A display unplugged carries out what the guest sends it, as it may send it before it learns
-/// of the unplug: its scanout is set and its `VBLANK`s come while the guest has them on
+/// of the unplug: its scanout is set and its `VBLANK` turned on. It raises no `VBLANK` while
+/// unplugged, as a panel that is not there has no vblank, and from its plug it does
 #[test]
-fn an_unplugged_display_carries_out_its_commands() {
+fn an_unplugged_display_carries_out_its_commands_and_raises_no_vblank() {
     let mut rig = connected_rig(0b0001);
     take_multi_display(&rig);
     take_ext(&rig);
@@ -396,8 +397,122 @@ fn an_unplugged_display_carries_out_its_commands() {
     let s = rig.send(vblank_on(2, 1));
     assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
     rig.device.shared.refresh(2, 99);
+    assert!(rig.quiet_for(300), "a VBLANK of display 2 unplugged");
+    assert_eq!(rig.device.set_connected(2, true), Ok(true));
+    rig.device.shared.refresh(2, 100);
     let v = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
     assert_eq!((v.header.r#type, v.display), (RGFX_EVT_VBLANK, 2));
+    let changed = RgfxDisplayChanged::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!(
+        (changed.header.r#type, changed.display),
+        (RGFX_EVT_DISPLAY_CHANGED, 2)
+    );
+}
+
+/// A display unplugged has no refresh: its refresh thread wakes for nothing, where display 0's
+/// wakes at each `REFRESH_SLEEP_PART` of its sleep, until the plug wakes it; its refreshes then
+/// tell the guest of the plug, and once one has told it of the unplug the thread waits again,
+/// with no timer
+#[test]
+fn an_unplugged_display_s_refresh_thread_waits_for_its_plug_with_no_timer() {
+    let mut rig = connected_rig(0b0001);
+    // Display 1 refreshes at 1 kHz from its thread's next look at its mode.
+    rig.more[0].0.lock().refresh_mhz = 1_000_000;
+    take_multi_display(&rig);
+    take_ext(&rig);
+    rig.start();
+    let shared = Arc::clone(&rig.device.shared);
+    let wakes = |i: usize| shared.displays[i].wakes.load(Ordering::SeqCst);
+    let waits = || shared.displays[1].waiting.load(Ordering::SeqCst);
+    let (zero, one) = (wakes(0), wakes(1));
+    assert!(
+        eventually(|| wakes(0) >= zero + 3),
+        "display 0's thread sleeps in parts"
+    );
+    assert_eq!(wakes(1), one, "display 1's thread woke unplugged");
+    assert!(waits());
+    assert_eq!(rig.device.set_connected(1, true), Ok(true));
+    let changed = RgfxDisplayChanged::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!(
+        changed.display, 1,
+        "the plug, told at a refresh after its wake"
+    );
+    assert!(
+        eventually(|| wakes(1) >= one + 3),
+        "plugged in, it refreshes on its timer"
+    );
+    assert_eq!(rig.device.set_connected(1, false), Ok(true));
+    let changed = RgfxDisplayChanged::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!(changed.display, 1, "the unplug, told");
+    assert!(eventually(waits), "then it waits");
+    let waited = wakes(1);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(wakes(1), waited, "a hundred of its periods, and no wake");
+}
+
+/// A host that holds each present's answer until a refresh of its display, as reims-vgpu's does
+/// ([`Host::refreshed`]), and counts each display's refreshes.
+struct AnswersAtRefresh {
+    held: Arc<Mutex<Vec<(u32, PresentAnswer)>>>,
+    refreshes: Arc<Mutex<[u32; 4]>>,
+}
+
+impl Host for AnswersAtRefresh {
+    fn raise_interrupt(&self, _vector: u32) {}
+    fn present_surface(
+        &self,
+        display: u32,
+        _iosurface_id: u32,
+        _generation: Option<u64>,
+        answer: PresentAnswer,
+    ) {
+        self.held.lock().push((display, answer));
+    }
+    fn refreshed(&self, display: u32) {
+        self.refreshes.lock()[display as usize] += 1;
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *self.held.lock())
+            .into_iter()
+            .partition(|(of, _)| *of == display);
+        self.held.lock().extend(rest);
+        for (_, answer) in mine {
+            answer.answer(RGFX_STATUS_OK);
+        }
+    }
+}
+
+/// A present of a display unplugged is answered at the display's refreshes, as a present of one
+/// plugged in: its refresh thread wakes for it and refreshes, raising no `VBLANK`, while the host
+/// holds the answer, then waits again with no timer
+#[test]
+fn a_present_of_an_unplugged_display_has_its_refreshes_until_its_answer() {
+    let refreshes = Arc::new(Mutex::new([0; 4]));
+    let host = AnswersAtRefresh {
+        held: Arc::default(),
+        refreshes: Arc::clone(&refreshes),
+    };
+    let mut rig = Rig::made(Box::new(host), Lanes::default(), 4, Some(0b0001));
+    rig.more[0].0.lock().refresh_mhz = 1_000_000;
+    take_multi_display(&rig);
+    take_ext(&rig);
+    rig.start();
+    let shared = Arc::clone(&rig.device.shared);
+    let waits = || shared.displays[1].waiting.load(Ordering::SeqCst);
+    let s = rig.send(vblank_on(1, 1));
+    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    assert!(waits());
+    assert_eq!(refreshes.lock()[1], 0);
+    let s = rig.send(present_surface(1, HELD_SURFACE));
+    assert_eq!(
+        rig.complete(),
+        (s, RGFX_STATUS_OK),
+        "answered at a refresh of display 1, with no VBLANK before it"
+    );
+    assert!(refreshes.lock()[1] >= 1);
+    assert!(eventually(waits), "then it waits");
+    let waited = shared.displays[1].wakes.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(shared.displays[1].wakes.load(Ordering::SeqCst), waited);
+    assert!(rig.quiet_for(50), "no VBLANK of display 1 unplugged");
 }
 
 /// A reset keeps each display's connected state, as a cable stays plugged in across a restart

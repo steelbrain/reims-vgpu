@@ -4351,7 +4351,11 @@ plugged in.
   x86-64 kext reports the change as a connection change of that display's
   framebuffer, and WindowServer adds or drops the display. A command naming a
   display unplugged is carried out as for one plugged in, since the guest may
-  send it before it learns of the change. A guest that does not take the bit
+  send it before it learns of the change, but a display unplugged raises no
+  `VBLANK`, whatever `SET_VBLANK` set, as a panel that is not there has no
+  vblank, and is refreshed only to tell its change and to answer its presents:
+  its refresh thread then waits with no timer until a plug or a present of the
+  display wakes it. A guest that does not take the bit
   (a kext built before it, the option ROM, the arm64e kext, which never takes
   it) sees display 0 alone, as on a device of one display.
 - **The scanouts' BAR.** Display 0's scanout room is the whole of

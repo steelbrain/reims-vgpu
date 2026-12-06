@@ -40,7 +40,11 @@
 //! display first shows at it. A device of several displays has a refresh thread for each, on a
 //! grid of its own at its own screen's rate (`reims-vgpu.graphics-refresh-<i>` for display `i`
 //! from 1), whose events name the display, and go only to a guest that took
-//! `RGFX_FEATURE_MULTI_DISPLAY` (`crate::display`'s module doc, "Several displays").
+//! `RGFX_FEATURE_MULTI_DISPLAY` (`crate::display`'s module doc, "Several displays"). On a
+//! device whose displays have a connected state, a display unplugged sends no `VBLANK`, and its
+//! thread refreshes it only while a refresh owes something (a `DISPLAY_CHANGED` the guest is to
+//! be told, a present's answer the host gives there): otherwise it waits with no timer until a
+//! plug, a present of the display, or the device's end wakes it (`Shared::wait_unplugged`).
 //!
 //! **Per-queue rings.** A `QUEUE_CREATE` on ring 0, where its ring parameters are valid (each
 //! ring whole in one block its process holds, among them), makes the
@@ -196,7 +200,8 @@
 //! **The end.** The last [`Device`] handle's drop ends its threads without waiting for them: each
 //! sees the end at its next wake (the control thread and the lanes' at once, or once the message
 //! a lane carries out returns, the refresh thread within a refresh, or within
-//! [`REFRESH_SLEEP_PART`] where a refresh is longer), and the last of them to let go drops its
+//! [`REFRESH_SLEEP_PART`] where a refresh is longer, or at once where it waits unplugged), and
+//! the last of them to let go drops its
 //! reference to the region and the host's callbacks.
 //!
 //! **Reset.** Writing `STATUS` 0, and the host's reset, put the device back as it was made, as a
@@ -1936,6 +1941,43 @@ pub(crate) struct Display {
     /// It is plugged in: always, but on a device with a connected state ([`Shared::connect`]),
     /// where the host plugs it in and out ([`Device::set_connected`]).
     pub(crate) connected: AtomicBool,
+    /// Its presents whose answers the host still holds ([`OwedPresent`]): the host gives them at
+    /// its refreshes, so its refresh thread refreshes it unplugged while any is owed.
+    owed: Arc<AtomicU32>,
+    /// Wakes its refresh thread from its wait while unplugged ([`Shared::wait_unplugged`]):
+    /// notified under `state`'s lock, or after taking and dropping it, once what ends the wait
+    /// is stored.
+    woken: Condvar,
+    /// Its refresh thread's wakes, from a sleep or its wait while unplugged.
+    #[cfg(test)]
+    pub(crate) wakes: AtomicU64,
+    /// Its refresh thread waits unplugged ([`Shared::wait_unplugged`]).
+    #[cfg(test)]
+    pub(crate) waiting: AtomicBool,
+}
+
+impl Display {
+    /// Its refresh thread woke, from a sleep or its wait: counted for the tests.
+    fn woke(&self) {
+        #[cfg(test)]
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Wakes its refresh thread where it waits unplugged, to look again at what it owes.
+    fn wake_refresh(&self) {
+        drop(self.state.lock());
+        self.woken.notify_all();
+    }
+}
+
+/// A present of a display, counted in the display's [`Display::owed`] from its answer's make
+/// until the answer is given or dropped.
+struct OwedPresent(Arc<AtomicU32>);
+
+impl Drop for OwedPresent {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// A display, as the guest has set it, and what the device has told it.
@@ -2051,6 +2093,12 @@ impl Device {
                 state: Mutex::new(DisplayState::default()),
                 lowered_mhz: AtomicU32::new(0),
                 connected: AtomicBool::new(mask & (1 << i) != 0),
+                owed: Arc::default(),
+                woken: Condvar::new(),
+                #[cfg(test)]
+                wakes: AtomicU64::new(0),
+                #[cfg(test)]
+                waiting: AtomicBool::new(false),
             })
             .collect();
         let mut consumer = Consumer::new(SUBMIT);
@@ -2229,6 +2277,8 @@ impl Device {
         }
         state.changed = true;
         drop(state);
+        // A plug wakes its refresh thread from its wait ([`Shared::wait_unplugged`]).
+        display.woken.notify_all();
         log::info!(
             target: "reims_vgpu_graphics",
             "display {id} {}",
@@ -2531,6 +2581,8 @@ pub struct CompleteAnswer {
     later: bool,
     /// Its command's type and its make's time, which a slow answer tells the host.
     asked: Asked,
+    /// A `PRESENT_SURFACE`'s: counted in its display's presents owed while it lives.
+    _owed: Option<OwedPresent>,
 }
 
 /// A `PRESENT_SURFACE`'s answer.
@@ -2994,6 +3046,9 @@ impl Shared {
     fn end(&self) {
         self.ending.store(true, Ordering::Release);
         self.wake.wake();
+        for display in &*self.displays {
+            display.wake_refresh();
+        }
         for queue in self.queues.lock().by_obj.values() {
             queue.end();
         }
@@ -4072,6 +4127,7 @@ impl Shared {
         {
             self.host.pool_taken();
         }
+        self.wake_owed_changes();
     }
 
     /// `DRIVER_FEATURES_EXT` written `value`: the bits of it the host offers in `FEATURES_EXT`
@@ -4091,6 +4147,22 @@ impl Shared {
             self.region.close_tail();
         }
         self.driver_features_ext.store(taken, Ordering::Release);
+        self.wake_owed_changes();
+    }
+
+    /// After a take that may show the guest more displays ([`Self::displays_seen`]): the refresh
+    /// thread of each display with a `DISPLAY_CHANGED` owed is woken where it waits unplugged
+    /// ([`Self::wait_unplugged`]), to tell it to the guest that now sees the display.
+    fn wake_owed_changes(&self) {
+        if !self.connect {
+            return;
+        }
+        for display in &*self.displays {
+            let changed = display.state.lock().changed;
+            if changed {
+                display.woken.notify_all();
+            }
+        }
     }
 
     /// The feature bits 64 to 95 `FEATURES_EXT` reads: the host's ([`Host::features_ext`]), and
@@ -5312,7 +5384,22 @@ impl Shared {
             pages: false,
             later: false,
             asked: Asked::now(kind),
+            _owed: None,
         }
+    }
+
+    /// The answer `PRESENT_SURFACE` `seqno` of display `display`, taken at reset count `epoch`,
+    /// owes ([`Self::complete_answer`]): counted in the display's presents owed until it is
+    /// given or dropped, and its refresh thread woken where it waits unplugged, as the host
+    /// gives it at a refresh of the display ([`Host::refreshed`]).
+    pub(crate) fn present_answer(&self, display: u32, seqno: u64, epoch: u64) -> CompleteAnswer {
+        let mut answer = self.complete_answer(seqno, epoch, RGFX_CMD_PRESENT_SURFACE);
+        if let Some(shown) = self.displays.get(display as usize) {
+            shown.owed.fetch_add(1, Ordering::AcqRel);
+            answer._owed = Some(OwedPresent(Arc::clone(&shown.owed)));
+            shown.wake_refresh();
+        }
+        answer
     }
 
     /// The answer `POOL_TAKE` `seqno`, taken at reset count `epoch`, owes ([`PoolAnswer`]).
@@ -5985,7 +6072,10 @@ impl Shared {
     }
 
     /// Display `display`'s refresh thread (the module doc): a refresh at each tick of its grid
-    /// ([`RefreshGrid`]), stamped with the tick's time however late the thread woke for it.
+    /// ([`RefreshGrid`]), stamped with the tick's time however late the thread woke for it. While
+    /// the display is unplugged and owes nothing, the thread waits with no timer
+    /// ([`Self::wait_unplugged`]); its refreshes start again a period after its wake, on a grid
+    /// of their own.
     fn refresh_thread(&self, display: u32) {
         let Some(shown) = self.displays.get(display as usize) else {
             return;
@@ -5993,11 +6083,16 @@ impl Shared {
         let mut grid = RefreshGrid::new(now_ns());
         let part = u64::try_from(REFRESH_SLEEP_PART.as_nanos()).unwrap_or(u64::MAX);
         while !self.ending() {
+            if self.wait_unplugged(display, shown) {
+                grid = RefreshGrid::new(now_ns());
+                continue;
+            }
             let now = now_ns();
             let tick = grid.next(self.refresh_period_ns(shown), now);
             let mut left = tick.saturating_sub(now);
             while left > part {
                 std::thread::sleep(REFRESH_SLEEP_PART);
+                shown.woke();
                 if self.ending() {
                     return;
                 }
@@ -6005,6 +6100,7 @@ impl Shared {
             }
             if left > 0 {
                 std::thread::sleep(Duration::from_nanos(left));
+                shown.woke();
             }
             if self.ending() {
                 break;
@@ -6013,9 +6109,39 @@ impl Shared {
         }
     }
 
+    /// Waits, with no timer, while display `id` (`display`) is unplugged and owes nothing a
+    /// refresh gives: no `DISPLAY_CHANGED` is owed to a guest that sees it, and the host holds no
+    /// answer of a present of it ([`Display::owed`]), which it gives at the display's refreshes.
+    /// A display that is not there has no refresh: its thread wakes for nothing until its plug
+    /// ([`Device::set_connected`]), a present of it ([`Self::present_answer`]), a take that shows
+    /// the guest a display with a change owed ([`Self::wake_owed_changes`]), or the device's end.
+    /// A change of the modes it offers while it waits is told with its plug's. Whether it waited.
+    fn wait_unplugged(&self, id: u32, display: &Display) -> bool {
+        if !self.connect {
+            return false;
+        }
+        let mut state = display.state.lock();
+        let mut waited = false;
+        while !self.ending()
+            && !display.connected.load(Ordering::Acquire)
+            && display.owed.load(Ordering::Acquire) == 0
+            && !(state.changed && id < self.displays_seen())
+        {
+            #[cfg(test)]
+            display.waiting.store(true, Ordering::SeqCst);
+            display.woken.wait(&mut state);
+            display.woke();
+            waited = true;
+        }
+        #[cfg(test)]
+        display.waiting.store(false, Ordering::SeqCst);
+        waited
+    }
+
     /// One refresh of display `id`, at `now` on the monotonic clock. Its events go to a guest
     /// that sees it ([`Self::displays_seen`]) alone: a guest that did not take
-    /// [`RGFX_FEATURE_MULTI_DISPLAY`] gets none of a display but 0's.
+    /// [`RGFX_FEATURE_MULTI_DISPLAY`] gets none of a display but 0's. A display unplugged raises
+    /// no `VBLANK`, as a panel that is not there has no vblank, whatever `SET_VBLANK` set.
     pub(crate) fn refresh(&self, id: u32, now: u64) {
         if self.quiesced.load(Ordering::Acquire) {
             return;
@@ -6029,6 +6155,8 @@ impl Shared {
         let epoch = self.epoch.load(Ordering::Acquire);
         let modes = self.offered_modes(display);
         let seen = id < self.displays_seen();
+        // Read under the display's lock, which a plug or an unplug changes it under.
+        let connected = &display.connected;
         let (scanout, vblank, changed) = {
             let mut display = display.state.lock();
             display.refreshes = display.refreshes.wrapping_add(1);
@@ -6036,9 +6164,10 @@ impl Shared {
                 display.told = Some(modes);
                 display.changed = true;
             }
+            let plugged = connected.load(Ordering::Acquire);
             (
                 display.scanout,
-                (display.vblank && seen).then_some(display.refreshes),
+                (display.vblank && seen && plugged).then_some(display.refreshes),
                 display.changed && seen,
             )
         };

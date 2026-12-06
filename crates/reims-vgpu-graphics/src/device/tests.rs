@@ -40,7 +40,9 @@ pub(super) fn eventually(mut done: impl FnMut() -> bool) -> bool {
 /// mode for its next refresh's time and sleeps to it, so a rig hands its device over only once
 /// each display's thread has read this rate ([`TestScreen::paced`]): a rate a test sets after,
 /// as [`rig_of_rates`] does, never paces it, and no refresh of the thread's runs beside the
-/// test's own.
+/// test's own. The thread of a display unplugged, which waits for its plug with no timer
+/// ([`Shared::wait_unplugged`]), reads no rate until its wake: the rig hands it over once it
+/// waits.
 const NEVER_MHZ: u32 = 1;
 
 /// The prefix of the names of the device's refresh threads (`reims-vgpu.graphics-refresh` and
@@ -268,7 +270,7 @@ impl Rig {
 
     /// [`Self::with_lanes`], for a device of `count` displays, each screen's mode [`MODE`],
     /// handed over once each display's refresh thread has paced its next refresh by it
-    /// ([`NEVER_MHZ`]).
+    /// ([`NEVER_MHZ`]), or waits unplugged.
     fn with_displays(host: Box<dyn Host>, lanes: Lanes, count: usize) -> Rig {
         Rig::made(host, lanes, count, None)
     }
@@ -312,9 +314,10 @@ impl Rig {
             .collect();
         let device = Device::with_lanes(region, host, boxed, connected, lanes).unwrap();
         for (i, paced) in paced.iter().enumerate() {
+            let waits = || device.shared.displays[i].waiting.load(Ordering::SeqCst);
             assert!(
-                eventually(|| paced.load(Ordering::SeqCst)),
-                "display {i}'s refresh thread never read its screen's mode"
+                eventually(|| paced.load(Ordering::SeqCst) || waits()),
+                "display {i}'s refresh thread neither read its screen's mode nor waits unplugged"
             );
         }
         let (mode, told) = screens.remove(0);

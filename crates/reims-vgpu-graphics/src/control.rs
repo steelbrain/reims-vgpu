@@ -638,7 +638,7 @@ fn present(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> {
                     command.transaction_id,
                     command.display
                 );
-                let answer = shared.complete_answer(seqno, epoch, RGFX_CMD_PRESENT_SURFACE);
+                let answer = shared.present_answer(command.display, seqno, epoch);
                 shared.host.present_keep(command.display, answer);
                 return None;
             }
@@ -719,7 +719,7 @@ fn present_surface(
         command.display,
         command.iosurface_id,
         generation,
-        shared.complete_answer(seqno, epoch, RGFX_CMD_PRESENT_SURFACE),
+        shared.present_answer(command.display, seqno, epoch),
     );
 }
 
