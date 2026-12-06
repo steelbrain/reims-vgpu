@@ -271,17 +271,24 @@ fn report_help() -> String {
     )
 }
 
-/// What `reims-ctl update --help` ends with: when it builds, [`UPDATE_STALE`], then
-/// [`UPDATE_MIGRATIONS`].
+/// What `reims-ctl update --help` ends with: when it builds, [`UPDATE_PACKAGED`],
+/// [`UPDATE_STALE`], then [`UPDATE_MIGRATIONS`].
 fn update_help() -> String {
     format!(
         "Where the checkout is already at the latest commit of the branch it follows, and \
          reims-ctl and its QEMU were installed from that commit, update builds nothing and says \
-         so; {} in the checkout builds them again anyway.\n\n{UPDATE_STALE}\n\n\
-         {UPDATE_MIGRATIONS}",
+         so; {} in the checkout builds them again anyway.\n\n{UPDATE_PACKAGED}\n\n\
+         {UPDATE_STALE}\n\n{UPDATE_MIGRATIONS}",
         install::INSTALL_SCRIPT
     )
 }
+
+/// Where a system's package installed reims-ctl ([`crate::update::refuse_packaged`]).
+const UPDATE_PACKAGED: &str = "\
+Where reims-ctl and its QEMU are packages of the operating system, as Reims OS installs them, \
+the system's updates replace them: update builds nothing, names the command that updates the \
+system, which packaged.toml beside the package's bin directory gives, and exits with 1, so a \
+script can tell it from an update.";
 
 /// What a reims-ctl open since before an update refuses until it restarts
 /// ([`crate::update::refuse_replaced`]).

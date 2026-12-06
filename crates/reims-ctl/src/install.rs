@@ -16,6 +16,10 @@
 //! a release archive (`.github/workflows/release.yml`), whose `bin/` is beside the archive's
 //! `qemu/`, runs that QEMU ([`packed_qemu`]); an install's reims-ctl, in cargo's bin, has none
 //! beside it.
+//!
+//! An operating system's package that installs that tree, as Reims OS's does, adds
+//! `packaged.toml` to its root, naming the command that updates the system's packages: such a
+//! reims-ctl builds no update of its own, and `update` names that command ([`packaged`]).
 
 use crate::host::Profile;
 use crate::paths;
@@ -133,6 +137,56 @@ pub fn packed_qemu(exe: &Path, binary: &str) -> Option<PathBuf> {
 /// [`packed_qemu`] of the running reims-ctl, for `profile`.
 fn packed_qemu_here(profile: Profile) -> Option<PathBuf> {
     packed_qemu(&std::env::current_exe().ok()?, profile.qemu_binary())
+}
+
+/// The file an operating system's package adds at the root of the tree it installs, the release
+/// archive's (`bin/reims-ctl` beside `qemu/`), where that system's updates replace reims-ctl and
+/// its QEMU.
+pub const PACKAGED_FILE: &str = "packaged.toml";
+
+/// What [`PACKAGED_FILE`] holds: the update command, and nothing else, which it refuses.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Packaged {
+    /// The command that updates the system's packages, reims-ctl's among them, as a person runs
+    /// it: `sudo pacman -Syu`.
+    pub update: String,
+}
+
+impl Packaged {
+    /// What `update` says in place of an update.
+    pub fn note(&self) -> String {
+        format!(
+            "reims-ctl and its QEMU are packages of this system, whose updates replace them: run \
+             {} to update them",
+            self.update
+        )
+    }
+}
+
+/// The [`PACKAGED_FILE`] of the tree the reims-ctl at `exe` runs from, beside its `bin/`; None
+/// where there is none. An error where it is there and can't be read as one: an update of the
+/// reims-ctl's own would then replace a system's package.
+pub fn packaged(exe: &Path) -> Result<Option<Packaged>> {
+    let Some(root) = exe.parent().and_then(Path::parent) else {
+        return Ok(None);
+    };
+    let file = root.join(PACKAGED_FILE);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => toml::from_str(&text)
+            .map(Some)
+            .with_context(|| format!("parse {}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("read {}", file.display())),
+    }
+}
+
+/// [`packaged`] of the running reims-ctl; None where its path can't be read.
+pub fn packaged_here() -> Result<Option<Packaged>> {
+    match std::env::current_exe() {
+        Ok(exe) => packaged(&exe),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The QEMU binary for `profile`, or where it would be, for printing a command.
@@ -383,6 +437,38 @@ mod tests {
             "{}",
             me.display()
         );
+    }
+
+    /// A system's package of the archive's tree says so in packaged.toml at its root, which a
+    /// reims-ctl in its `bin` reads; an install's reims-ctl, in cargo's bin, and one with no
+    /// such file have none; and a file there that is not one, or holds more than the update
+    /// command, is an error, not taken for none.
+    #[test]
+    fn a_system_s_package_is_found_beside_its_tree() {
+        let env = crate::testenv::Env::new("packaged");
+        let root = env.root.join("opt").join("reims-vgpu");
+        let exe = root.join("bin").join("reims-ctl");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        assert_eq!(packaged(&exe).unwrap(), None);
+        std::fs::write(
+            root.join(PACKAGED_FILE),
+            "# Reims OS's reims-vgpu package\nupdate = \"sudo pacman -Syu\"\n",
+        )
+        .unwrap();
+        let p = packaged(&exe).unwrap().expect("the package's file");
+        assert_eq!(p.update, "sudo pacman -Syu");
+        assert!(p.note().contains("run sudo pacman -Syu to update them"), "{}", p.note());
+        for not_one in ["update = 1\n", "update = \"x\"\nqemu = \"/usr/bin/qemu\"\n"] {
+            std::fs::write(root.join(PACKAGED_FILE), not_one).unwrap();
+            let e = packaged(&exe).unwrap_err();
+            assert!(format!("{e:#}").contains(PACKAGED_FILE), "{e:#}");
+        }
+        let cargo = env.root.join(".cargo").join("bin").join("reims-ctl");
+        assert_eq!(packaged(&cargo).unwrap(), None);
+        assert_eq!(packaged(Path::new("/reims-ctl")).unwrap(), None);
+        let me = std::env::current_exe().unwrap();
+        assert_eq!(packaged(&me).unwrap(), None, "{}", me.display());
     }
 
     /// The shell function `name` of scripts/install-ctl.sh, as the script defines it.

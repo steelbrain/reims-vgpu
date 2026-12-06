@@ -11,6 +11,10 @@
 //! The checkout's branch is the channel an update follows: master is stable, and development
 //! gets changes first. Choosing a channel checks its branch out before the script runs, so the
 //! script that builds is that branch's own, and later updates stay on it.
+//!
+//! A reims-ctl that an operating system's package installed (`packaged.toml` beside its tree,
+//! [`crate::install::packaged`]) builds no update: the system's updates replace it, and `update`
+//! names the command that runs them ([`refuse_packaged`]).
 
 use crate::install::Install;
 use crate::paths;
@@ -81,8 +85,10 @@ pub enum Outcome {
 
 /// Updates from the checkout, first switching it to `channel`'s branch where one is given. Where
 /// the install is already the latest commit of that branch ([`current`]), it says so and builds
-/// nothing; scripts/install-ctl.sh run by hand builds it again.
+/// nothing; scripts/install-ctl.sh run by hand builds it again. A system's package is refused
+/// ([`refuse_packaged`]).
 pub fn update(channel: Option<Channel>) -> Result<Outcome> {
+    refuse_packaged(crate::install::packaged_here())?;
     let i = Install::load()?.with_context(|| {
         format!(
             "no install record: run {} in your reims-vgpu checkout once, and reims-ctl update \
@@ -116,6 +122,18 @@ pub fn update(channel: Option<Channel>) -> Result<Outcome> {
         bail!("the update failed (exit {})", status.code().unwrap_or(-1));
     }
     Ok(Outcome::Updated)
+}
+
+/// An error naming the system's own update command where `packaged`, [`crate::install::packaged`]
+/// of this reims-ctl, says an operating system's package installed it: that system's updates
+/// replace it, and a build of its own would put another reims-ctl and QEMU beside the package's,
+/// which the package's reims-ctl would not run. `reims-ctl update` exits with 1 on it, as on any
+/// error, so a script tells "nothing was built" from an update. An error reading it is passed on.
+pub fn refuse_packaged(packaged: Result<Option<crate::install::Packaged>>) -> Result<()> {
+    match packaged? {
+        Some(p) => bail!("{}", p.note()),
+        None => Ok(()),
+    }
 }
 
 /// Runs `cmd`, which an update runs on the console (the install script's bash, git), to its end,
@@ -392,6 +410,20 @@ pub fn restart_path(exe: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reims-ctl that a system's package installed builds no update and names the system's
+    /// command, as an error, which reims-ctl exits with 1 for (main.rs), so a script tells it
+    /// from an update; one with no package's file goes on to its install's record.
+    #[test]
+    fn a_packaged_reims_ctl_names_the_system_s_update_instead() {
+        let p = crate::install::Packaged {
+            update: "sudo pacman -Syu".into(),
+        };
+        let e = refuse_packaged(Ok(Some(p))).unwrap_err();
+        assert!(format!("{e:#}").contains("run sudo pacman -Syu"), "{e:#}");
+        assert!(refuse_packaged(Ok(None)).is_ok());
+        assert!(refuse_packaged(Err(anyhow::anyhow!("parse packaged.toml"))).is_err());
+    }
 
     /// A binary replaced since this process started is run from its path again, which holds the
     /// new one; a path that is there, or names no replaced file, is run as it is.

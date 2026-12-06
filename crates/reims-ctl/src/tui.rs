@@ -1739,6 +1739,11 @@ impl App {
     }
 
     fn ask_update(&mut self) {
+        // A system's package: its updates replace reims-ctl (update::refuse_packaged).
+        if let Err(e) = update::refuse_packaged(install::packaged_here()) {
+            self.say(&format!("{e:#}"), Level::Info);
+            return;
+        }
         let i = match install::Install::load() {
             Ok(Some(i)) => i,
             Ok(None) => {
