@@ -351,13 +351,29 @@ impl Display {
     /// every display has it; else each display's, comma-separated, which QEMU's line writes with
     /// each comma doubled ([`crate::qemu::opt`]). None for a resolution reims-ctl does not take.
     pub fn qemu_resolution(&self) -> Option<String> {
-        let sizes = self.window_sizes().ok()?;
+        self.qemu_resolution_of(self.count.max(1))
+    }
+
+    /// [`Self::qemu_resolution`] for a device of `displays` displays, at least the VM's: those
+    /// past the VM's count, plugged in only while it runs ([`Self::qemu_connected`]), open at
+    /// display 0's size.
+    pub fn qemu_resolution_of(&self, displays: u32) -> Option<String> {
+        let mut sizes = self.window_sizes().ok()?;
         let named = |&(w, h): &(u32, u32)| format!("{w}x{h}");
         if sizes.iter().all(|s| *s == sizes[0]) {
             (sizes[0] != (1920, 1080)).then(|| named(&sizes[0]))
         } else {
+            sizes.resize(sizes.len().max(displays as usize), sizes[0]);
             Some(sizes.iter().map(named).collect::<Vec<_>>().join(","))
         }
+    }
+
+    /// The device's `connected` on an x86-64 VM, whose device has [`DISPLAYS_MAX`] displays with
+    /// a connected state: the VM's count plugged in at its start, display i where bit i is set.
+    /// `reims-ctl displays NAME --connect N` plugs another in while it runs, and `--disconnect N`
+    /// unplugs one, for that run alone.
+    pub fn qemu_connected(&self) -> u32 {
+        (1 << self.count.clamp(1, DISPLAYS_MAX)) - 1
     }
 
     /// [`Display::check`], and more than one display refused on VMware SVGA, which has one. A
@@ -2292,6 +2308,7 @@ pub(crate) mod tests {
             c.display.count = n;
             assert!(c.check().is_ok(), "{n}");
             assert_eq!(c.display.qemu_displays(), (n > 1).then_some(n));
+            assert_eq!(c.display.qemu_connected(), (1 << n) - 1);
             let text = toml::to_string_pretty(&c).unwrap();
             assert_eq!(toml::from_str::<VmConfig>(&text).unwrap(), c);
         }

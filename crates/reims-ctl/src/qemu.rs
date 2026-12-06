@@ -76,9 +76,12 @@
 //!   for. The guest drives it with the kexts reims-ctl puts in the VM's OpenCore image. Its
 //!   BAR 2, the library's region, is 1 GiB below 4 GiB, which macOS gives an address only where
 //!   q35 leaves room there, so the machine keeps 1 GiB of RAM below 4 GiB
-//!   (`max-ram-below-4g=1G`): with more, the guest's kext finds no region. It has as many
-//!   displays as the VM's settings give, its `displays`, named only above one, the device's own
-//!   count, since a QEMU built before the property refuses it. Each display opens in a window of
+//!   (`max-ram-below-4g=1G`): with more, the guest's kext finds no region. On an x86-64 VM it
+//!   has the four displays the device takes, `displays=4`, the VM's count of them plugged in at
+//!   the start, its `connected` ([`crate::vm::Display::qemu_connected`]), which `reims-ctl
+//!   displays` changes while the VM runs; the guest's kext sees the others unplugged, and they
+//!   scan out in the device's BAR 5. On an arm64 VM it has as many displays as the VM's
+//!   settings give, its `displays`, named only above one. Each display opens in a window of
 //!   the library's at its size of the resolution ([`crate::vm::Display::qemu_resolution`], the
 //!   device's `resolution`: one size for every window, or one for each, comma-separated, each
 //!   comma doubled on QEMU's line; 1920x1080 by default) and follows its window's size at the
@@ -132,7 +135,7 @@
 //! keyboard, the tablet and up to four host devices ([`crate::usb::devices_max`]).
 
 use crate::host::{Host, Os, Profile};
-use crate::vm::{DiskController, Graphics, Vm};
+use crate::vm::{DISPLAYS_MAX, DiskController, Graphics, Vm};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -588,16 +591,16 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     }
     push(&["-vga", "none"]);
     let gfx = match graphics {
-        // The displays only above one, and the windows' first sizes only where they are not the
-        // device's own, 1920x1080: a QEMU built before either property refuses it.
+        // Every display the device takes, with the VM's count plugged in at the start, which
+        // `reims-ctl displays` changes while it runs; and the windows' first sizes only where they
+        // are not the device's own, 1920x1080.
         Graphics::ReimsVgpu => format!(
-            "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={}{}{}",
+            "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={},displays={DISPLAYS_MAX},\
+             connected={}{}",
             optp(&ctx.graphics_rom),
+            c.display.qemu_connected(),
             c.display
-                .qemu_displays()
-                .map_or(String::new(), |n| format!(",displays={n}")),
-            c.display
-                .qemu_resolution()
+                .qemu_resolution_of(DISPLAYS_MAX)
                 .map_or(String::new(), |r| format!(",resolution={}", opt(&r)))
         ),
         Graphics::VmwareSvga => "vmware-svga,id=gfx,bus=pcie.0,addr=0x4".into(),
@@ -1455,7 +1458,7 @@ pub(crate) mod tests {
             "none",
             "-device",
             "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
-             romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom",
+             romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=4,connected=1",
             "-device",
             "qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7",
             "-device",
@@ -1594,7 +1597,7 @@ pub(crate) mod tests {
             &[
                 "-device",
                 "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
-                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom",
+                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=4,connected=1",
             ],
             &[
                 "-device",
@@ -2801,7 +2804,8 @@ pub(crate) mod tests {
             &[
                 "-device",
                 "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
-                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,resolution=2560x1600",
+                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=4,connected=1,\
+                 resolution=2560x1600",
             ],
             &["-display", "none"],
         ] {
@@ -2825,8 +2829,9 @@ pub(crate) mod tests {
             "{a:?}"
         );
         assert!(
-            a.iter()
-                .any(|x| x.ends_with(",romfile=/a,,b/ReimsGraphics.rom,resolution=2560x1600")),
+            a.iter().any(|x| x.ends_with(
+                ",romfile=/a,,b/ReimsGraphics.rom,displays=4,connected=1,resolution=2560x1600"
+            )),
             "{a:?}"
         );
         // At the device's own size, 1920x1080, the window's size is left to it.
@@ -2837,8 +2842,11 @@ pub(crate) mod tests {
                 .any(|x| x.starts_with("reims-graphics-pci,") && !x.contains("resolution")),
             "{a:?}"
         );
-        // One display, the device's own, names none.
-        assert!(!a.iter().any(|x| x.contains("displays")), "{a:?}");
+        // One display still names the four the device takes, with display 0 plugged in.
+        assert!(
+            a.iter().any(|x| x.ends_with(",displays=4,connected=1")),
+            "{a:?}"
+        );
         // VMware SVGA keeps the machine's RAM below 4 GiB as it was.
         vm.config.graphics = Some(Graphics::VmwareSvga);
         let a = invocation(&vm, &ctx(linux())).unwrap().args;
@@ -2862,16 +2870,17 @@ pub(crate) mod tests {
         let mut vm = q35_vm();
         vm.config.display.count = 2;
         let rom = "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
-                   romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=2";
+                   romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=4,connected=3";
         vm.config.display.resolution = "2560x1440".into();
         let one = format!("{rom},resolution=2560x1440");
         assert_eq!(gfx(&vm, &ctx(linux())), one);
         vm.config.display.resolution = "2560x1440,2560x1440".into();
         assert_eq!(gfx(&vm, &ctx(linux())), one);
+        // The x86-64 device's displays past the VM's open at display 0's size when plugged in.
         vm.config.display.resolution = "2560x1440,1920x1080".into();
         assert_eq!(
             gfx(&vm, &ctx(linux())),
-            format!("{rom},resolution=2560x1440,,1920x1080")
+            format!("{rom},resolution=2560x1440,,1920x1080,,2560x1440,,2560x1440")
         );
         let mut arm = arm64_vm();
         arm.config.display.count = 2;
@@ -2882,20 +2891,21 @@ pub(crate) mod tests {
         );
     }
 
-    /// A VM of several displays gives reims-vgpu's device their count, and nothing else of the
-    /// command changes: the resolution is every window's first size, and borderless every
+    /// An x86-64 VM's reims-vgpu device has every display it takes, the VM's count of them
+    /// plugged in at the start (`connected`, display i at bit i), and nothing else of the command
+    /// changes with the count: the resolution is every window's first size, and borderless every
     /// window's, as for one display. VMware SVGA has one display, whatever the count.
     #[test]
     fn reims_vgpu_has_the_vms_displays() {
         let one = invocation(&q35_vm(), &ctx(linux())).unwrap();
         let mut vm = q35_vm();
-        for n in 2..=DISPLAYS_MAX {
+        for (n, mask) in [(1, 1), (2, 3), (3, 7), (4, 15)] {
             vm.config.display.count = n;
             let inv = invocation(&vm, &ctx(linux())).unwrap();
             let mut want = one.clone();
             for a in &mut want.args {
                 if a.starts_with("reims-graphics-pci,") {
-                    a.push_str(&format!(",displays={n}"));
+                    *a = a.replace(",connected=1", &format!(",connected={mask}"));
                 }
             }
             assert_eq!(inv, want, "{n}");
@@ -2910,7 +2920,7 @@ pub(crate) mod tests {
                     "-device",
                     "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
                      romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=4,\
-                     resolution=2560x1600"
+                     connected=15,resolution=2560x1600"
                 ]
             ),
             "{:?}",
