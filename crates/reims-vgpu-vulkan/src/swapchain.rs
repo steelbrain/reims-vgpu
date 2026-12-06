@@ -493,19 +493,23 @@ mod tests {
     #[test]
     fn the_images_take_the_input_attachment_usage_where_the_surface_lists_it() {
         use vk::ImageUsageFlags as U;
-        let listing = |usage: U| vk::SurfaceCapabilitiesKHR {
-            supported_usage_flags: usage,
-            ..vk::SurfaceCapabilitiesKHR::default()
+        // The usage taken of a surface listing `listed`, as bits: ash builds its flags without
+        // `Debug`.
+        let taken = |listed: U| {
+            let caps = vk::SurfaceCapabilitiesKHR {
+                supported_usage_flags: listed,
+                ..vk::SurfaceCapabilitiesKHR::default()
+            };
+            image_usage(&caps).as_raw()
         };
         let plain = U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::TRANSFER_DST | U::SAMPLED;
         let input = U::INPUT_ATTACHMENT;
-        assert_eq!(image_usage(&listing(plain)), plain);
-        assert_eq!(image_usage(&listing(plain | input)), plain | input);
-        let more = plain | input | U::STORAGE;
-        assert_eq!(image_usage(&listing(more)), plain | input);
+        assert_eq!(taken(plain), plain.as_raw());
+        assert_eq!(taken(plain | input), (plain | input).as_raw());
+        assert_eq!(taken(plain | input | U::STORAGE), (plain | input).as_raw());
         let least = U::COLOR_ATTACHMENT;
-        assert_eq!(image_usage(&listing(least)), least);
-        assert_eq!(image_usage(&listing(least | input)), least | input);
+        assert_eq!(taken(least), least.as_raw());
+        assert_eq!(taken(least | input), (least | input).as_raw());
     }
 
     /// A present is known complete once an image presented at it or after it is taken again, and
