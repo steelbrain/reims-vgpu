@@ -17,7 +17,9 @@
 # entries, outside the installed system, with that system's root. It removes every installed
 # package whose name starts with linux-cachyos-lts: the kernel, its headers and the modules built
 # for it (ZFS's, NVIDIA's). pacman refuses, and the install fails saying why, where another
-# installed package needs one of them; it fails too where linux-cachyos is not installed.
+# installed package needs one of them; it fails too where no other kernel is left installed. A
+# kernel is a package that installs /usr/lib/modules/<version>/vmlinuz: pacstrap installs
+# linux-cachyos, or on a handheld linux-cachyos-deckify alone, with no LTS kernel to remove.
 #
 #   reimsos-kernels ROOT
 set -euo pipefail
@@ -30,7 +32,11 @@ if ((${#lts[@]})); then
 else
     echo "reimsos-kernels: no LTS kernel installed"
 fi
-pacman --sysroot "$root" -Q linux-cachyos || {
-    echo "reimsos-kernels: linux-cachyos is not installed: the system would have no kernel" >&2
+mapfile -t kernels < <(pacman --sysroot "$root" -Ql | awk '
+    $2 ~ /^\/usr\/lib\/modules\/[^\/]+\/vmlinuz$/ && $1 !~ /^linux-cachyos-lts(-|$)/ {print $1}' |
+    sort -u)
+if ((${#kernels[@]} == 0)); then
+    echo "reimsos-kernels: no kernel is left installed: the system would not start" >&2
     exit 1
-}
+fi
+echo "reimsos-kernels: kernels left: ${kernels[*]}"
