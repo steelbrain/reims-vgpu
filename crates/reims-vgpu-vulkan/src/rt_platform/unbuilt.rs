@@ -754,14 +754,20 @@ pub fn rt_refused_create(sel: &'static str, error: &rt::Error) -> RtRefusal {
 
 /// [`rt_refused`] of a call that makes or sizes a texture: a refusal of the texture for its pixel
 /// format (`Gap::TextureFormat`) is counted under its format's code ([`format_code`]), and the
-/// process's first of each format writes its line on stderr; a heap texture's place that Metal
+/// process's first of each format writes its line on stderr, naming the step that refused it (its
+/// `rt::TextureFormatCause`, which rt's text leaves out); a heap texture's place that Metal
 /// places under [`HEAP_TEXTURE_PLACE`]; any other under its kind's. Returns the kind
 /// ([`RtRefusal::Gap`] for a format).
 pub fn rt_refused_texture(sel: &'static str, error: &rt::Error) -> RtRefusal {
     if let Some(kind) = heap_texture_place(sel, error) {
         return kind;
     }
-    let rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format, .. }) = error else {
+    let rt::Error::Unsupported(rt::Gap::TextureFormat {
+        pixel_format,
+        cause,
+        ..
+    }) = error
+    else {
         return rt_refused(sel, error);
     };
     let (code, first) = format_code(pixel_format.as_raw());
@@ -769,8 +775,8 @@ pub fn rt_refused_texture(sel: &'static str, error: &rt::Error) -> RtRefusal {
     diagnosed(sel, error);
     if first {
         say(&format!(
-            "reims-vgpu: {sel}: metal2vulkan-runtime refused it ({error}); refused ({code}), the \
-             first of its format\n"
+            "reims-vgpu: {sel}: metal2vulkan-runtime refused it ({error}, cause {cause:?}); \
+             refused ({code}), the first of its format\n"
         ));
     }
     RtRefusal::Gap
