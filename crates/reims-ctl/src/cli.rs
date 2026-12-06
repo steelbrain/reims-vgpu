@@ -739,6 +739,12 @@ pub struct CreateArgs {
     /// installer downloads no update
     #[arg(long, requires = "macos")]
     pub offline: bool,
+    /// The macOS installer's language, as NVRAM's prev-lang:kbd holds it (`en-US:0`,
+    /// `zh-Hans:252`): its screens come in that language instead of asking which one to use.
+    /// Empty (the default) sets none, so it asks. It shapes the OpenCore image reims-util makes,
+    /// so it is refused with an image of your own (--opencore) and with --ipsw, which sets none
+    #[arg(long, default_value = "", conflicts_with_all = ["opencore", "ipsw"])]
+    pub prev_lang: String,
     /// An installer image of your own, attached as a disk: a raw image, such as a recovery
     /// image's BaseSystem.img, or a DMG, converted to a raw image in the VM's directory
     #[arg(long)]
@@ -1251,6 +1257,7 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
     });
     s.opencore = abs(&a.opencore);
     s.installer = abs(&a.installer);
+    s.prev_lang = a.prev_lang.trim().to_string();
     s.ipsw = a.ipsw.as_deref().map(|i| {
         if crate::ipsw::is_path(i) {
             paths::absolute(i).display().to_string()
@@ -2858,6 +2865,58 @@ mod tests {
             "Nothing is saved",
         ] {
             assert!(help.contains(said), "{said:?} not in {help}");
+        }
+    }
+
+    /// `create` takes the installer's language where given, and none when left out, so a VM
+    /// without it keeps asking; an image of your own and an IPSW restore keep or have no
+    /// language, so `--prev-lang` is refused with them.
+    #[test]
+    fn create_takes_the_installers_language_where_given() {
+        let create = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().command {
+            Some(Cmd::Create(a)) => *a,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            create(&["reims-ctl", "create", "t", "--macos", "26"]).prev_lang,
+            ""
+        );
+        assert_eq!(
+            create(&[
+                "reims-ctl",
+                "create",
+                "t",
+                "--macos",
+                "26",
+                "--prev-lang",
+                "zh-Hans:252",
+            ])
+            .prev_lang,
+            "zh-Hans:252"
+        );
+        for argv in [
+            &[
+                "reims-ctl",
+                "create",
+                "t",
+                "--macos",
+                "26",
+                "--opencore",
+                "oc.qcow2",
+                "--prev-lang",
+                "en-US:0",
+            ][..],
+            &[
+                "reims-ctl",
+                "create",
+                "t",
+                "--ipsw",
+                "latest",
+                "--prev-lang",
+                "en-US:0",
+            ][..],
+        ] {
+            assert!(Cli::try_parse_from(argv).is_err(), "{argv:?}");
         }
     }
 

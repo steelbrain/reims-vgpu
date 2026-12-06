@@ -97,6 +97,9 @@ pub struct Spec {
     pub macos: Option<Download>,
     pub opencore: Option<PathBuf>,
     pub installer: Option<PathBuf>,
+    /// The macOS installer's language, as NVRAM's prev-lang:kbd holds it (`en-US:0`); empty
+    /// leaves it unset, so the installer asks.
+    pub prev_lang: String,
     // vmapple
     /// The IPSW an arm64 VM's macOS is restored from: its path, or `latest`, the current macOS,
     /// downloaded from Apple (ipsw.rs).
@@ -123,6 +126,7 @@ impl Spec {
             macos: None,
             opencore: None,
             installer: None,
+            prev_lang: String::new(),
             ipsw: None,
         }
     }
@@ -1200,11 +1204,14 @@ fn image_beside(disk: &Path) -> Option<PathBuf> {
 /// serial number, MLB and ROM. A VM given that disk in place runs the VM's own macOS, never
 /// beside it (runtime.rs refuses a start on a disk another VM runs on), so it keeps the Mac.
 /// `progress` hears why an image beside the disk is not taken.
+/// The image beside the disk, the Mac it presents and the installer's language it sets, where it
+/// sets one: an image made for the disk keeps that Mac, and its language, as a renewal of the
+/// image does.
 fn disks_mac(
     spec: &Spec,
     copy_of: Option<&str>,
     progress: &mut dyn FnMut(&str),
-) -> Option<(PathBuf, Identity)> {
+) -> Option<(PathBuf, Identity, String)> {
     let Some(DiskSource::Existing { path, .. }) = &spec.disk else {
         return None;
     };
@@ -1218,11 +1225,17 @@ fn disks_mac(
         ));
         return None;
     }
-    match ImageFormat::detect(&image)
-        .and_then(|f| opencore::Config::read(&image, f))
-        .and_then(|c| c.identity())
-    {
-        Ok(id) => Some((image, id)),
+    match ImageFormat::detect(&image).and_then(|f| opencore::Config::read(&image, f)) {
+        Ok(c) => match c.identity() {
+            Ok(id) => Some((image, id, c.prev_lang().unwrap_or_default())),
+            Err(e) => {
+                progress(&format!(
+                    "could not read the Mac {} presents: {e:#}",
+                    paths::tilde(&image)
+                ));
+                None
+            }
+        },
         Err(e) => {
             progress(&format!(
                 "could not read the Mac {} presents: {e:#}",
@@ -1334,23 +1347,30 @@ fn make_q35(
     let mac = spec
         .mac
         .clone()
-        .or_else(|| kept.as_ref().and_then(|(_, id)| mac_of_rom(&id.rom)))
+        .or_else(|| kept.as_ref().and_then(|(_, id, _)| mac_of_rom(&id.rom)))
         .unwrap_or_else(random_mac);
     let (oc_name, oc_format) = match &spec.opencore {
         None => {
             let kexts = reims_util::kext_args(graphics)?;
             let image = dir.join("opencore.qcow2");
             match &kept {
-                Some((beside, id)) => {
+                Some((beside, id, beside_lang)) => {
                     progress(&format!(
                         "presenting the Mac {} presents, the one macOS on this disk ran on: {}",
                         paths::tilde(beside),
                         reims_util::mac_named(&id.model)
                     ));
-                    reims_util::opencore_presenting(&image, id, &kexts, progress)?;
+                    // A renewal of the disk's image keeps its installer language; an image made
+                    // from the disk does too, unless --prev-lang names another.
+                    let prev_lang = if spec.prev_lang.is_empty() {
+                        beside_lang.clone()
+                    } else {
+                        spec.prev_lang.clone()
+                    };
+                    reims_util::opencore_presenting(&image, id, &kexts, &prev_lang, progress)?;
                 }
                 None => {
-                    reims_util::opencore(&image, &mac, macos, &kexts, progress)?;
+                    reims_util::opencore(&image, &mac, macos, &kexts, &spec.prev_lang, progress)?;
                     if let Some(note) = new_mac_note(spec) {
                         progress(note);
                     }

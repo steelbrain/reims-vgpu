@@ -329,64 +329,98 @@ fn add_kexts(set: &[Kext], bundles: &[PathBuf]) -> Result<Vec<String>> {
 /// Makes an OpenCore image at `image`, with `OVMF_CODE.fd` and `OVMF_VARS.fd` beside it, for a VM
 /// whose network card is `mac`, which becomes its ROM, as a Mac's ROM is its first network
 /// card's address, and which installs macOS `version` where it is known; `kexts` adds kexts
-/// ([`kext_args`]).
+/// ([`kext_args`]), and `prev_lang` sets the installer's language where it is not empty
+/// ([`lang_args`]).
 pub fn opencore(
     image: &Path,
     mac: &str,
     version: Option<&str>,
     kexts: &[String],
+    prev_lang: &str,
     progress: &mut dyn FnMut(&str),
 ) -> Result<()> {
-    let mut args = vec!["--rom", mac];
-    if let Some(m) = version.and_then(model_for) {
-        args.extend(["--model", m]);
-    }
-    args.extend(kexts.iter().map(String::as_str));
+    let args = opencore_args(mac, version, kexts, prev_lang);
     make_opencore(image, &args, progress)
+}
+
+/// The arguments that make a new Mac's image: [`opencore`]'s.
+fn opencore_args(
+    mac: &str,
+    version: Option<&str>,
+    kexts: &[String],
+    prev_lang: &str,
+) -> Vec<String> {
+    let mut args = vec!["--rom".to_string(), mac.to_string()];
+    if let Some(m) = version.and_then(model_for) {
+        args.extend(["--model".to_string(), m.to_string()]);
+    }
+    lang_args(&mut args, prev_lang);
+    args.extend(kexts.iter().cloned());
+    args
 }
 
 /// Makes an OpenCore image at `image` presenting the Mac `id`, for a VM that has its OVMF: no
 /// OVMF is written. `show_picker` shows OpenCore's boot picker at each start, which reims-util
-/// hides by default; `kexts` adds kexts ([`kext_args`]).
+/// hides by default; `kexts` adds kexts ([`kext_args`]), and `prev_lang` sets the installer's
+/// language where it is not empty ([`lang_args`]).
 pub fn opencore_as(
     image: &Path,
     id: &Identity,
     show_picker: bool,
     kexts: &[String],
+    prev_lang: &str,
     progress: &mut dyn FnMut(&str),
 ) -> Result<()> {
-    let mut args = identity_args(id);
-    args.push("--no-ovmf");
+    let mut args = identity_args(id, prev_lang);
+    args.push("--no-ovmf".to_string());
     if show_picker {
-        args.push("--show-picker");
+        args.push("--show-picker".to_string());
     }
-    args.extend(kexts.iter().map(String::as_str));
+    args.extend(kexts.iter().cloned());
     make_opencore(image, &args, progress)
 }
 
 /// Makes an OpenCore image at `image` presenting the Mac `id`, with `OVMF_CODE.fd` and
 /// `OVMF_VARS.fd` beside it, for a new VM whose disk's macOS ran on that Mac; `kexts` adds kexts
-/// ([`kext_args`]).
+/// ([`kext_args`]), and `prev_lang` sets the installer's language where it is not empty
+/// ([`lang_args`]).
 pub fn opencore_presenting(
     image: &Path,
     id: &Identity,
     kexts: &[String],
+    prev_lang: &str,
     progress: &mut dyn FnMut(&str),
 ) -> Result<()> {
-    let mut args = identity_args(id);
-    args.extend(kexts.iter().map(String::as_str));
+    let mut args = identity_args(id, prev_lang);
+    args.extend(kexts.iter().cloned());
     make_opencore(image, &args, progress)
 }
 
-/// The arguments that make reims-util's image present the Mac `id`.
-fn identity_args(id: &Identity) -> Vec<&str> {
-    vec![
+/// The arguments that make reims-util's image present the Mac `id`, in the installer's language
+/// `prev_lang` where it is set ([`lang_args`]).
+fn identity_args(id: &Identity, prev_lang: &str) -> Vec<String> {
+    let mut args: Vec<String> = [
         "--model", &id.model, "--serial", &id.serial, "--mlb", &id.mlb, "--uuid", &id.uuid,
         "--rom", &id.rom,
     ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    lang_args(&mut args, prev_lang);
+    args
 }
 
-fn make_opencore(image: &Path, args: &[&str], progress: &mut dyn FnMut(&str)) -> Result<()> {
+/// Adds reims-util's `--prev-lang` and its value to `args` where `prev_lang` holds one, as
+/// NVRAM's prev-lang:kbd holds it (`en-US:0`, `zh-Hans:252`): the installer starts in that
+/// language. Empty leaves it unset, so the installer asks which language to use.
+fn lang_args(args: &mut Vec<String>, prev_lang: &str) {
+    let lang = prev_lang.trim();
+    if !lang.is_empty() {
+        args.extend(["--prev-lang".to_string(), lang.to_string()]);
+    }
+}
+
+fn make_opencore(image: &Path, args: &[String], progress: &mut dyn FnMut(&str)) -> Result<()> {
     let mut all: Vec<&OsStr> = vec!["opencore".as_ref(), "-o".as_ref(), image.as_os_str()];
     all.extend(args.iter().map(OsStr::new));
     let r = run(&all, progress)?;
@@ -836,6 +870,87 @@ mod tests {
         assert_eq!(lower_first("OVMF's code"), "OVMF's code");
         assert_eq!(size(6_200_000), "7 MB");
         assert_eq!(size(1_100_000_000), "1.1 GB");
+    }
+
+    /// The installer's language reaches reims-util as `--prev-lang` where one is set; where none
+    /// is, the argument is not passed, and the installer asks which language to use.
+    #[test]
+    fn the_installers_language_is_passed_where_set() {
+        let id = Identity {
+            model: "iMac20,1".into(),
+            serial: "C02D40VEPN5T".into(),
+            mlb: "C02029100GU0000JA".into(),
+            uuid: "4A2B8C1D-0E3F-4A5B-8C6D-7E8F9A0B1C2D".into(),
+            rom: "525400010203".into(),
+        };
+        assert_eq!(
+            identity_args(&id, "zh-Hans:252"),
+            [
+                "--model",
+                "iMac20,1",
+                "--serial",
+                "C02D40VEPN5T",
+                "--mlb",
+                "C02029100GU0000JA",
+                "--uuid",
+                "4A2B8C1D-0E3F-4A5B-8C6D-7E8F9A0B1C2D",
+                "--rom",
+                "525400010203",
+                "--prev-lang",
+                "zh-Hans:252",
+            ]
+        );
+        assert_eq!(identity_args(&id, "").len(), 10);
+        assert!(!identity_args(&id, " ").iter().any(|a| a == "--prev-lang"));
+        assert_eq!(
+            opencore_args("52:54:00:12:34:56", None, &[], "en-US:0"),
+            ["--rom", "52:54:00:12:34:56", "--prev-lang", "en-US:0"]
+        );
+        let none = opencore_args("52:54:00:12:34:56", Some("26"), &[], "");
+        assert!(!none.contains(&"--prev-lang".to_string()), "{none:?}");
+    }
+
+    /// A made image passes the language to reims-util where one is set, and passes none where
+    /// none is.
+    #[test]
+    fn a_made_image_passes_the_installers_language() {
+        let env = crate::testenv::Env::new("util-prev-lang");
+        let log = env.root.join("args");
+        let bin = crate::testenv::program(
+            &env.root.join("reims-util"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\necho '{{\"event\":\"done\",\"result\":{{}}}}'\n",
+                log.display()
+            ),
+        );
+        env.set("REIMS_CTL_UTIL", &bin);
+        let image = env.root.join("opencore.qcow2");
+        opencore(
+            &image,
+            "52:54:00:12:34:56",
+            None,
+            &[],
+            "en-US:0",
+            &mut |_| {},
+        )
+        .unwrap();
+        let said = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            [
+                "--json",
+                "opencore",
+                "-o",
+                image.to_str().unwrap(),
+                "--rom",
+                "52:54:00:12:34:56",
+                "--prev-lang",
+                "en-US:0",
+            ]
+        );
+        opencore(&image, "52:54:00:12:34:56", None, &[], "", &mut |_| {}).unwrap();
+        let said = std::fs::read_to_string(&log).unwrap();
+        assert!(!said.lines().any(|a| a == "--prev-lang"), "{said}");
     }
 
     /// A stand-in for reims-util that prints `lines` and exits with `code`.
