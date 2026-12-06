@@ -4380,6 +4380,12 @@ plugged in.
   plugged in, across a logout too; one room, 85.3 MiB, after a logout with
   display 1 plugged in, and no more after it was unplugged and another
   logout.
+- **Snapshots.** A device snapshot (a VM's suspend) carries neither which
+  displays are plugged in nor a byte of BAR 5, so the host refuses one, with
+  one error line naming why and the VM running on, while a display after
+  display 0 is plugged in, and from the first time one was plugged in while
+  the guest held BAR 5 to the device's end, as its room may hold the guest's
+  writes (`Device::snapshot_refusal`).
 - **The controllers.** IOGraphics makes one controller of the framebuffers that
   publish one `IOFBDependentID`. Without the bit, every display's framebuffer is
   the device's controller's, at its display's index. A kext that took the bit

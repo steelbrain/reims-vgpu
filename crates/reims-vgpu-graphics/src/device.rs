@@ -1084,6 +1084,35 @@ pub enum ConnectRefusal {
     NotTaken,
 }
 
+/// Why a snapshot of the device ([`Device::export_snapshot`]) cannot carry it whole
+/// ([`Device::snapshot_refusal`]): it carries neither which displays are plugged in nor a byte
+/// of the scanouts' tail (BAR 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotRefusal {
+    /// A display after display 0 is plugged in: a load would find it as the host's `connected`
+    /// at the device's make says, whatever the guest was told.
+    Plugged(u32),
+    /// A display after display 0 was plugged in while the guest held the scanouts' tail
+    /// ([`RGFX_FEATURE_EXT_DISPLAY_CONNECT`]): its room may hold the guest's writes, which stay
+    /// until the device drops.
+    TailWritten,
+}
+
+impl std::fmt::Display for SnapshotRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SnapshotRefusal::Plugged(id) => write!(
+                f,
+                "display {id} is plugged in, and a snapshot carries no display's connected state"
+            ),
+            SnapshotRefusal::TailWritten => f.write_str(
+                "a display after display 0 was plugged in while the guest held BAR 5, whose \
+                 scanout rooms a snapshot does not carry",
+            ),
+        }
+    }
+}
+
 /// Where the guest writes a command queue's doorbell, which the host routes there
 /// ([`Host::route_doorbell`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1173,6 +1202,12 @@ pub(crate) struct Shared {
     /// ([`Device::set_connected`]): the device offers [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`], and
     /// its region has the scanouts' tail (BAR 5). Fixed at the make.
     pub(crate) connect: bool,
+    /// A display after display 0 was plugged in while the guest held the scanouts' tail: a plug
+    /// after the take ([`Device::set_connected`]), or a take with one plugged in
+    /// ([`Self::take_driver_features_ext`]). The kext writes a room only of a display it was told
+    /// is plugged in, so a tail never so used holds no byte of the guest's. Never cleared: the
+    /// tail's pages stay until the device drops ([`Device::snapshot_refusal`]).
+    tail_used: AtomicBool,
     /// BAR 2, which what shows the displays may hold too.
     pub(crate) region: Arc<Region>,
     /// `STATUS`.
@@ -2111,6 +2146,7 @@ impl Device {
             host,
             displays,
             connect: connected.is_some(),
+            tail_used: AtomicBool::new(false),
             region,
             status: AtomicU32::new(RGFX_STATUS_RESET),
             driver_features: AtomicU64::new(0),
@@ -2275,6 +2311,9 @@ impl Device {
         if was == connected {
             return Ok(false);
         }
+        if connected && self.scanouts_open() {
+            shared.tail_used.store(true, Ordering::Release);
+        }
         state.changed = true;
         drop(state);
         // A plug wakes its refresh thread from its wait ([`Shared::wait_unplugged`]).
@@ -2291,6 +2330,25 @@ impl Device {
     pub fn connected(&self, id: u32) -> Option<bool> {
         let display = self.shared.displays.get(id as usize)?;
         Some(display.connected.load(Ordering::Acquire))
+    }
+
+    /// Why a snapshot ([`Self::export_snapshot`]) would not carry the device whole, on a device
+    /// whose displays have a connected state: a display after display 0 plugged in now
+    /// ([`SnapshotRefusal::Plugged`], the first), or one plugged in at any time the guest held the
+    /// scanouts' tail ([`SnapshotRefusal::TailWritten`]). A snapshot carries neither the displays'
+    /// connected state nor BAR 5's bytes. `None` on a device without a connected state, and on
+    /// one whose displays after display 0 were never plugged in while the guest held the tail.
+    pub fn snapshot_refusal(&self) -> Option<SnapshotRefusal> {
+        let shared = &self.shared;
+        if !shared.connect {
+            return None;
+        }
+        let plugged = (1..shared.display_count())
+            .find(|&id| shared.is_connected(id))
+            .map(SnapshotRefusal::Plugged);
+        plugged.or_else(|| {
+            (shared.tail_used.load(Ordering::Acquire)).then_some(SnapshotRefusal::TailWritten)
+        })
     }
 
     /// How many command queues have a per-queue ring and service thread: the tests check a
@@ -4145,6 +4203,8 @@ impl Shared {
         }
         if taken & RGFX_FEATURE_EXT_DISPLAY_CONNECT == 0 {
             self.region.close_tail();
+        } else if (1..self.display_count()).any(|id| self.is_connected(id)) {
+            self.tail_used.store(true, Ordering::Release);
         }
         self.driver_features_ext.store(taken, Ordering::Release);
         self.wake_owed_changes();

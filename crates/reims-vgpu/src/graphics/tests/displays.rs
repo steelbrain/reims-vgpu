@@ -1003,3 +1003,28 @@ fn a_plug_opens_the_display_s_window_and_an_unplug_closes_it() {
     );
     assert!(device.window_of(0).is_some());
 }
+
+/// A snapshot's save is refused, with one error line naming the reason and the device left
+/// running, where a display after display 0 is plugged in: a snapshot carries no display's
+/// connected state, nor BAR 5's scanout rooms
+#[test]
+fn a_snapshot_save_is_refused_while_a_later_display_is_plugged_in() {
+    use reims_vgpu_vulkan::core::logging;
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&lines);
+    assert!(logging::set_hook(
+        log::LevelFilter::Error,
+        Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+    ));
+    let device = plugged_of(2, 0b11);
+    let saved = device.snapshot_save();
+    logging::clear_hook();
+    assert_eq!(saved.err(), Some(Error::HostResources));
+    assert!(!device.device.is_quiesced(), "left running");
+    let lines = lines.lock().clone();
+    let refused = (lines.iter())
+        .filter(|line| line.contains("snapshot refused: display 1 is plugged in"))
+        .count();
+    assert_eq!(refused, 1, "{lines:?}");
+}

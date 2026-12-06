@@ -526,3 +526,55 @@ fn a_reset_keeps_the_connected_state() {
     let states: Vec<_> = (0..4).map(|i| rig.device.connected(i)).collect();
     assert_eq!(states, [Some(true), Some(true), Some(false), Some(true)]);
 }
+
+/// A snapshot carries neither the displays' connected state nor BAR 5's bytes, so one is refused
+/// while a display after display 0 is plugged in, and for the device's life once one was plugged
+/// in while the guest held the scanouts' tail, whose room may then hold the guest's writes, across
+/// an unplug and a reset; a device without a connected state, or whose later displays the guest's
+/// tail never held plugged in, is not refused
+#[test]
+fn a_snapshot_is_refused_while_a_later_display_is_plugged_in_or_its_room_was_used() {
+    assert_eq!(
+        Rig::of_displays(4).device.snapshot_refusal(),
+        None,
+        "no connected state"
+    );
+    let rig = connected_rig(0b0001);
+    assert_eq!(rig.device.snapshot_refusal(), None);
+    take_ext(&rig);
+    assert_eq!(rig.device.snapshot_refusal(), None, "the take alone");
+    assert_eq!(rig.device.set_connected(2, true), Ok(true));
+    assert_eq!(
+        rig.device.snapshot_refusal(),
+        Some(SnapshotRefusal::Plugged(2))
+    );
+    assert_eq!(rig.device.set_connected(2, false), Ok(true));
+    assert_eq!(
+        rig.device.snapshot_refusal(),
+        Some(SnapshotRefusal::TailWritten),
+        "unplugged, its room used"
+    );
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    assert_eq!(
+        rig.device.snapshot_refusal(),
+        Some(SnapshotRefusal::TailWritten),
+        "across a reset"
+    );
+    // Plugged in at the make: refused while plugged in; unplugged before any take, its room unused.
+    let rig = connected_rig(0b0011);
+    assert_eq!(
+        rig.device.snapshot_refusal(),
+        Some(SnapshotRefusal::Plugged(1))
+    );
+    assert_eq!(rig.device.set_connected(1, false), Ok(true));
+    assert_eq!(rig.device.snapshot_refusal(), None, "never held by the guest");
+    // A take with display 1 plugged in uses its room.
+    let rig = connected_rig(0b0011);
+    take_ext(&rig);
+    assert_eq!(rig.device.set_connected(1, false), Ok(true));
+    assert_eq!(
+        rig.device.snapshot_refusal(),
+        Some(SnapshotRefusal::TailWritten)
+    );
+}

@@ -1935,8 +1935,17 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// left as the save found it, so a host that did not quiesce the device first finds it
     /// running again whatever the answer, and one that did (QEMU's migration notifier) ends it
     /// itself.
+    ///
+    /// Refused too, with one error line naming the reason and nothing quiesced, on a device whose
+    /// displays have a connected state where a display after display 0 is plugged in, or was
+    /// plugged in while the guest held BAR 5 ([`reims_vgpu_graphics::Device::snapshot_refusal`]):
+    /// a snapshot carries neither the displays' connected state nor BAR 5's scanout rooms.
     pub fn snapshot_save(&self) -> Result<Vec<u8>, Error> {
         entry::run(|_| {
+            if let Some(why) = self.device.snapshot_refusal() {
+                log::error!(target: "reims_vgpu::graphics", "snapshot refused: {why}");
+                return Err(Error::HostResources);
+            }
             let was_quiesced = self.device.is_quiesced();
             let saved = self.snapshot_save_quiesced();
             if !was_quiesced {
