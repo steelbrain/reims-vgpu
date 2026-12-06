@@ -29,8 +29,7 @@
 //!
 //! On Windows the machine runs on WHPX, the Windows Hypervisor Platform, and its RAM is shared
 //! memory of QEMU's RAM backend (`memory-backend-ram,share=on`), which reims-vgpu's QEMU makes a
-//! pagefile-backed section there, as the library needs, and the guest's read-write disk opens
-//! with QEMU's native AIO (`aio=native`, `windows_aio`); the rest of its command line is Linux's.
+//! pagefile-backed section there, as the library needs; the rest of its command line is Linux's.
 //!
 //! The machine, `q35-x86_64`, follows the command line the x86-64 guests were measured on
 //! (docs/qemu.md): RAM as a shared memfd, which the library on Linux requires, allocated whole as
@@ -476,7 +475,6 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     if q.installer.is_some() {
         disk.push_str(",cache.no-flush=on");
     }
-    disk.push_str(windows_aio(ctx.host));
     match q.disk_controller {
         // On SATA's drive options: the guest's TRIMs are dropped, as SATA's are, since passed to
         // the image they held the guest's disk for seconds on btrfs (docs/qemu.md, "x86-64 macOS
@@ -579,23 +577,6 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
 /// free: each a raw node, named so and never probed, over QEMU's `host_device`, which opens only
 /// a block or character device, with the host's page cache bypassed and QEMU's lock on the
 /// disk's file; with no boot index, so none boots ahead of OpenCore's image.
-/// What the guest's read-write disk adds to its drive options: on a Windows host, QEMU's native
-/// AIO (`aio=native`), where each request is overlapped I/O on the image file's handle and
-/// completes through an I/O completion port on QEMU's event loop (vendor/qemu's
-/// `block/win32-aio.c`), in place of QEMU's default, a blocking `ReadFile` or `WriteFile` on a
-/// thread of its pool. The file keeps the host's cache (`cache.direct` at QEMU's default, off).
-/// The read-write disk is an x86-64 VM's system disk, on any controller and in either format, and
-/// an arm64 VM's root disk as its virtio device opens it. The firmware's images, OpenCore's
-/// image, the installer's overlay and an arm64 VM's auxiliary storage keep QEMU's default, as
-/// does every disk on Linux and macOS.
-fn windows_aio(host: Host) -> &'static str {
-    if host.os == Os::Windows {
-        ",aio=native"
-    } else {
-        ""
-    }
-}
-
 fn host_disks(vm: &Vm, ctx: &Ctx, push: &mut impl FnMut(&[&str])) -> Result<()> {
     let c = &vm.config;
     if c.host_disks.is_empty() {
@@ -685,10 +666,7 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         "-drive",
         &format!("file={aux},if=none,id=aux,format=raw"),
         "-drive",
-        &format!(
-            "file={disk},if=none,id=root,format={format}{}",
-            windows_aio(ctx.host)
-        ),
+        &format!("file={disk},if=none,id=root,format={format}"),
         "-device",
         "vmapple-virtio-blk-pci,variant=aux,drive=aux",
         "-device",
@@ -1436,8 +1414,7 @@ pub(crate) mod tests {
 
     /// On Windows the machine runs on WHPX, its RAM shared memory of QEMU's RAM backend, which
     /// reims-vgpu's QEMU makes a pagefile-backed section there, without `dump-guest-core=off`,
-    /// which QEMU on Windows refuses, and its system disk on QEMU's native AIO; the rest of the
-    /// command line is Linux's.
+    /// which QEMU on Windows refuses; the rest of the command line is Linux's.
     #[test]
     fn q35_on_windows_runs_on_whpx_in_shared_ram() {
         let windows = Host {
@@ -1454,21 +1431,15 @@ pub(crate) mod tests {
             let i = want.iter().position(|a| a == option).unwrap();
             want[i + 1] = value.to_string();
         }
-        let i = want.iter().position(|a| a.starts_with("id=disk,")).unwrap();
-        want[i] =
-            "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,aio=native"
-                .into();
         assert_eq!(w, want);
         assert!(!w.iter().any(|a| a.contains("dump-guest-core")));
     }
 
-    /// On a Windows host the guest's read-write disk opens with QEMU's native AIO, on every
-    /// controller, in either format and with the installer attached or not, and an arm64 VM's
-    /// root disk as its virtio device opens it; the firmware's images, OpenCore's image, the
-    /// installer's overlay, an arm64 VM's auxiliary storage and its pflash drives keep QEMU's
-    /// default. On Linux and macOS no drive names an AIO.
+    /// On a Windows host no drive names an AIO, so each takes QEMU's thread pool, as on Linux
+    /// and macOS: an x86-64 VM's on every controller, in either format and with the installer
+    /// attached or not, and an arm64 VM's (docs/qemu.md, "Windows hosts: the guest's disk").
     #[test]
-    fn on_windows_the_read_write_disk_opens_with_native_aio() {
+    fn on_windows_no_drive_names_an_aio() {
         let windows = Host {
             os: Os::Windows,
             arch: Arch::X86_64,
@@ -1497,61 +1468,15 @@ pub(crate) mod tests {
                         vm.config.disk_format = ImageFormat::Raw;
                     }
                     let a = invocation(&vm, &ctx(windows)).unwrap().args;
-                    let on = aio(&a);
-                    assert_eq!(on.len(), 1, "{controller:?} {installer} {raw}: {a:?}");
                     assert!(
-                        on[0].starts_with("id=disk,") && on[0].contains(",aio=native"),
+                        aio(&a).is_empty(),
                         "{controller:?} {installer} {raw}: {a:?}"
                     );
-                    for host in [linux(), mac()] {
-                        let a = invocation(&vm, &ctx(host)).unwrap().args;
-                        assert!(aio(&a).is_empty(), "{host:?}: {a:?}");
-                    }
                 }
             }
         }
-        // Each drive's options on Windows, the installer attached, the disk on NVMe.
-        let mut vm = q35_vm();
-        let q = vm.config.q35.as_mut().unwrap();
-        q.disk_controller = DiskController::Nvme;
-        q.installer = Some("/isos/BaseSystem.img".into());
-        let a = unix_paths(&invocation(&vm, &ctx(windows)).unwrap().args);
-        let drives: Vec<&str> = a
-            .windows(2)
-            .filter(|w| w[0] == "-drive")
-            .map(|w| w[1].as_str())
-            .collect();
-        assert_eq!(
-            drives,
-            [
-                "if=pflash,format=raw,readonly=on,file=/vms/t/OVMF_CODE.fd",
-                "if=pflash,format=raw,file=/vms/t/OVMF_VARS.fd",
-                "id=opencore,if=none,format=qcow2,file=/vms/t/opencore.qcow2",
-                "id=disk,if=none,format=qcow2,file=/vms/t/disk.qcow2,l2-cache-size=32M,\
-                 cache.no-flush=on,aio=native",
-                "id=installer,if=none,format=raw,snapshot=on,file=/isos/BaseSystem.img",
-            ]
-        );
-        // An arm64 VM's root disk alone.
-        let a = unix_paths(&invocation(&arm64_vm(), &arm64_ctx(windows)).unwrap().args);
-        let drives: Vec<&str> = a
-            .windows(2)
-            .filter(|w| w[0] == "-drive")
-            .map(|w| w[1].as_str())
-            .collect();
-        assert_eq!(
-            drives,
-            [
-                "file=/vms/t/aux.img.trimmed,if=pflash,format=raw",
-                "file=/vms/t/disk.img,if=pflash,format=raw",
-                "file=/vms/t/aux.img.trimmed,if=none,id=aux,format=raw",
-                "file=/vms/t/disk.img,if=none,id=root,format=raw,aio=native",
-            ]
-        );
-        for host in [linux(), mac()] {
-            let a = invocation(&arm64_vm(), &arm64_ctx(host)).unwrap().args;
-            assert!(aio(&a).is_empty(), "{host:?}: {a:?}");
-        }
+        let a = invocation(&arm64_vm(), &arm64_ctx(windows)).unwrap().args;
+        assert!(aio(&a).is_empty(), "{a:?}");
     }
 
     #[test]

@@ -184,7 +184,7 @@ virtio device (`d151bcd9`, upstream's `b501f21312`).
 | WHPX offers the guest no TSC deadline timer where Hyper-V refuses its register (`WHvX64RegisterTscDeadline`): the CPU model's `tsc-deadline` is filtered out as a feature the host lacks, and a macOS guest arms the local APIC's timer ("Windows hosts", below). It asks at init, of the one vCPU of a partition made for the question and deleted after it, which has the guest's partition's local APIC emulation, nested virtualization and processor feature banks: after a vCPU 0 made and deleted on the guest's own partition, Windows 10 19045 refused to make the guest's vCPU 0 (reported on that release). Where a step of that partition fails, QEMU warns, naming the step, and offers the timer | `c3704402`, "whpx: probe TSC deadline on throwaway partition and guard WHvResetPartition", `8b67676b` |
 | WHPX resets the partition (`WHvResetPartition`, at vCPU 0's reset-level put) only where Windows has the call: Windows 10 lacks it, and there a reset puts each vCPU's registers alone, where QEMU called the missing entry point and crashed at the machine's first reset (reported on Windows 10 22H2, 19045) | "whpx: probe TSC deadline on throwaway partition and guard WHvResetPartition" |
 | WHPX with kernel-irqchip, where the host's processor features offer nested virtualization but Hyper-V refuses the partition's `NestedVirtualization` property (`WHV_E_UNKNOWN_PROPERTY`, reported on Windows 11 24H2 hosts), warns and goes on with the banks' `NestedVirtSupport` cleared, where QEMU exited | "whpx: make nested virtualization property failure non-fatal", `30d11097` |
-| on Windows, the `file` driver's thread-pool requests (aio=threads, cache=writeback: what reims-ctl's drives use but for the guest's read-write disk, "Windows hosts: the guest's disk", below) answer a failed ReadFile or WriteFile with its error, where a failed read came back as zeros with success; a failed flush frees its request; a truncate sets the end of file without the handle's shared file pointer, which a request finishing between the two calls could move; requests run as coroutines; buffered files take requests at any alignment, where they were aligned to the volume's sector. aio=native's IOCP completion, AioContext moves and direct I/O are fixed in the same change; reims-ctl's read-write disks take aio=native, without direct I/O. A full host disk now pauses the VM, as on Linux (contributor's PR 22, taken whole; measured on a Windows host's USB NVMe system disk, the commit gives the rows) | `2655904c`, `da50fbf9` |
+| on Windows, the `file` driver's thread-pool requests (what reims-ctl's disks use: aio=threads, cache=writeback) answer a failed ReadFile or WriteFile with its error, where a failed read came back as zeros with success; a failed flush frees its request; a truncate sets the end of file without the handle's shared file pointer, which a request finishing between the two calls could move; requests run as coroutines; buffered files take requests at any alignment, where they were aligned to the volume's sector. aio=native's IOCP completion, AioContext moves and direct I/O are fixed in the same change and unused by reims-ctl. A full host disk now pauses the VM, as on Linux (contributor's PR 22, taken whole; measured on a Windows host's USB NVMe system disk, the commit gives the rows) | `2655904c`, `da50fbf9` |
 | on Windows a coroutine's fiber reserves its 1 MiB stack and commits 64 KiB of it at first (`CreateFiberEx`), the rest as the stack grows into it, where `CreateFiber` committed the whole stack, and a NULL fiber, which the host's spent commit charge gave, crashed in `SwitchToFiber`; a fiber that cannot be made, or a thread that cannot become one, is reported (`error_report`) before QEMU aborts, and a thread that already is a fiber is taken as it is (`GetCurrentFiber`) | "util/coroutine-windows: reserve 1 MiB stack with 64 KiB initial commit and check fiber creation", `2d8960b8` |
 | WHPX writes an MMIO exit's aligned 32-bit store itself where it is a `MOV r/m32, r32` or `MOV r/m32, imm32` in 64-bit mode, with no prefix but a REX without REX.W, through a base, a SIB or RIP, decoded from the exit's instruction bytes (`whpx_decode_mov_store32`, `target/i386/whpx/whpx-mmio.h`): it reads only the registers the store names, takes the store only where its address is the exit's guest virtual address, 4-aligned and at the guest physical address's place in its page, writes the 4 bytes and moves RIP past the store, with no page walk and no full register sync. Every other exit goes to the emulator as before, as does a store while the vCPU single-steps, is debugged, is in an interrupt shadow, has an interruption pending or has registers QEMU changed; a write the memory system refuses (`MEMTX_ACCESS_ERROR`) leaves RIP at the store, as the emulator does. `tests/unit/test-whpx-mmio.c` holds the decoder and the address check on any host | "whpx: fast-path aligned 32-bit MMIO MOV stores", `2517812e`, `30d11097` |
 | on WHPX with kernel-irqchip, a vCPU that runs on without the BQL reads nothing of QEMU's APIC: the IRR's read follows that return, and the TPR is read with kernel-irqchip=off alone; a port read's value goes into RAX over the exit's own RAX, written with RIP in one `WHvSetVirtualProcessorRegisters` call, where RAX was read first and the two written apart; and the main loop's `aio_prepare` on Windows calls `select()` only where a handler reads or writes a socket | "whpx, win32: reduce LAPIC IRR, PIO IN, and aio-win32 polling overhead" |
@@ -1377,26 +1377,32 @@ failed): no clean PC has run them.
 
 ### Windows hosts: the guest's disk
 
-On a Windows host the guest's read-write disk opens with QEMU's native AIO
-(`aio=native`): each request is overlapped I/O on the image file's handle,
-completed through an I/O completion port on QEMU's event loop
-(`block/win32-aio.c`), where QEMU's default runs each as a blocking
-`ReadFile` or `WriteFile` on a thread of its pool. The file keeps the host's
-cache (`cache.direct` at QEMU's default, off). Every other drive option is
-Linux's ("Linux hosts: the guest's disk", above).
+On a Windows host every drive takes QEMU's thread pool (`aio=threads`, the
+`file` driver's default) with the host's cache kept, as on Linux and macOS:
+no drive names an AIO. The fork's pool runs each request as one blocking
+`ReadFile` or `WriteFile` on a thread of the pool, a request of many
+segments (an NVMe transfer's 4 KiB pages) gathered into one call through a
+buffer of the thread's own (`block/file-win32.c`), and retries a call
+Windows refuses for want of a resource for up to 10 s.
 
-| drive | `aio=native` |
-|---|---|
-| an x86-64 VM's system disk (`id=disk`), on AHCI, NVMe or virtio, qcow2 or raw | yes |
-| the firmware's code (`if=pflash`, read-only) and variables (`if=pflash`) | no |
-| OpenCore's image (`id=opencore`) | no |
-| the installer (`id=installer`, read through a `snapshot=on` overlay) | no |
-| an arm64 VM's root disk as its virtio device opens it (`id=root`) | yes |
-| an arm64 VM's auxiliary storage (`id=aux`) and the pflash drives of both images | no |
+QEMU's native AIO (`aio=native`, `block/win32-aio.c`, overlapped requests
+completed through an I/O completion port on the event loop) was measured
+against that pool with the guest's disk on NVMe: an x86-64 macOS 26 guest on
+a Windows 11 26H2 host (Intel UHD 630), two rounds of each, arms alternated.
 
-The host's whole disks, which only a Linux host passes through, are not on
-Windows. On Linux and macOS no drive names an AIO, and each takes QEMU's
-thread pool.
+| measure | thread pool | native AIO |
+|---|---|---|
+| sequential write, MB/s | 535.5 | 547.8 (+2.3%) |
+| sequential read, MB/s | 2848.2 | 1443.6 (-49.3%) |
+| random 4 KiB read, queue depth 1, IOPS | 4032 | 3996 (-0.9%) |
+| random 4 KiB read, queue depth 32, IOPS | 6913.5 | 6028 (-12.8%) |
+| random 4 KiB write, queue depth 1, IOPS | 4994 | 4259 (-14.7%) |
+| random 4 KiB write, queue depth 32, IOPS | 4325.5 | 4465 (+3.2%) |
+
+App launches were within each other's spread (5.83 s against 6.05 s). An
+earlier measurement on SATA, against QEMU's synchronous pool before the
+fork's, had native AIO ahead; against the fork's pool on SATA it is not
+measured.
 
 ### Windows hosts: guest RAM in a section
 
