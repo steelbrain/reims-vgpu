@@ -364,7 +364,7 @@ const MIN_QUEUE_RING_DATA: u64 = 4096;
 /// The feature bits 64 to 95 a `DRIVER_FEATURES_EXT` write may take, of those `FEATURES_EXT`
 /// offers: the `RGFX_FEATURE_EXT_*` that are taken, where the others are used with no take.
 pub(crate) const TAKEN_EXT_FEATURES: u32 =
-    RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE;
+    RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE | RGFX_FEATURE_EXT_STOP_REQUEST;
 
 /// The feature bits whose meaning the host knows, which a `DRIVER_FEATURES` write may take:
 /// `RGFX_FEATURE_*`, bits 0 to 9 and 11 to 63.
@@ -1158,6 +1158,10 @@ pub(crate) struct Shared {
     driver_features_ext: AtomicU32,
     /// Moved on at each reset: work begun before one drops what it would send.
     epoch: AtomicU64,
+    /// The host's request that the guest shut down ([`Device::request_stop`]) not yet posted:
+    /// the [`Self::epoch`] it was made in, plus 1; 0 for none. Display 0's refresh posts it in
+    /// that epoch alone, so a request a reset came after never reaches the next boot's driver.
+    stop_asked: AtomicU64,
     /// A reset the host has not been told of yet ([`Host::device_reset`]): set with the control
     /// submission ring held, so the control thread sees it before any message published after
     /// the reset.
@@ -2005,6 +2009,7 @@ impl Device {
             driver_features: AtomicU64::new(0),
             driver_features_ext: AtomicU32::new(0),
             epoch: AtomicU64::new(0),
+            stop_asked: AtomicU64::new(0),
             reset_owed: AtomicBool::new(false),
             version_watch: guest_drivers::VersionWatch::default(),
             ending: AtomicBool::new(false),
@@ -2089,6 +2094,27 @@ impl Device {
     /// The region's size: BAR 2's.
     pub fn region_size(&self) -> u64 {
         self.shared.region.size()
+    }
+
+    /// Asks the guest to shut down ([`RGFX_FEATURE_EXT_STOP_REQUEST`]): where the guest's driver
+    /// took the bit, display 0's next refresh after the driver's start posts `STOP_REQUEST` onto
+    /// the control completion ring, once, and true; false, with nothing posted, where it did not
+    /// take it (the option ROM, a kext built before the bit, the arm64e kext, or no driver since a
+    /// reset). A reset before the post drops the request. Waits for nothing; any thread.
+    pub fn request_stop(&self) -> bool {
+        let shared = &self.shared;
+        // The epoch first: a reset after this load moves it on, and the refresh then posts
+        // nothing of this request, whatever the next driver takes.
+        let epoch = shared.epoch.load(Ordering::Acquire);
+        if !shared.driver_took_ext(RGFX_FEATURE_EXT_STOP_REQUEST) {
+            return false;
+        }
+        shared.stop_asked.store(epoch + 1, Ordering::Release);
+        log::info!(
+            target: "reims_vgpu_graphics",
+            "the host asked the guest to shut down (STOP_REQUEST)"
+        );
+        true
     }
 
     /// How many command queues have a per-queue ring and service thread: the tests check a
@@ -2865,6 +2891,7 @@ impl Shared {
         self.status.store(RGFX_STATUS_RESET, Ordering::Release);
         self.driver_features.store(0, Ordering::Release);
         self.driver_features_ext.store(0, Ordering::Release);
+        self.stop_asked.store(0, Ordering::Release);
         self.version_watch.reset();
         // No page is any context's: the kext binds them again as its contexts open.
         for page in &self.pages {
@@ -5604,10 +5631,39 @@ impl Shared {
                 display.state.lock().changed = false;
             }
         }
+        if id == 0 {
+            self.post_stop(epoch);
+        }
         // A POINTER_OVER the window's thread could not post, and the motion.
         self.post_pointer(epoch, true);
         self.post_motion(epoch, true);
         self.host.refreshed(id);
+    }
+}
+
+impl Shared {
+    /// Posts the host's request that the guest shut down ([`Device::request_stop`]) where one
+    /// made in `epoch` waits and the driver has started: told again at the next refresh where
+    /// answers handed over wait before it, or the ring has no room.
+    fn post_stop(&self, epoch: u64) {
+        if self.stop_asked.load(Ordering::Acquire) != epoch + 1
+            || !self.started()
+            || !self.driver_took_ext(RGFX_FEATURE_EXT_STOP_REQUEST)
+            || self.control_handing.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let event = RgfxStopRequest {
+            header: event_header(RGFX_EVT_STOP_REQUEST),
+        };
+        if self.post(&sized(&event), epoch) == Post::Done {
+            let _ = (self.stop_asked).compare_exchange(
+                epoch + 1,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
     }
 }
 

@@ -220,6 +220,8 @@ static void check_graphics(void) {
     rvg_graphics_device_mmio_write_taking(d, 0x020, 0x40000);
     rvg_graphics_device_doorbell_write(d, 0, 0x40000);
     CHECK(rvg_graphics_device_mmio_read(d, 0x010) == 1);
+    /* A guest that took no STOP_REQUEST (FEATURES_EXT bit 5) is not asked to shut down. */
+    CHECK(rvg_graphics_device_request_stop(d) == 0);
     /* The display read back: a NULL buffer asks its size, 1920 x 1080 with no window, and with
      * no scanout it shows black, B, G, R, A. */
     uint32_t width = 0, height = 0;

@@ -1119,6 +1119,27 @@ pub unsafe extern "C" fn rvg_graphics_device_reset(device: *mut RvgGraphicsDevic
     })
 }
 
+/// Asks the guest to shut down: 1 where the guest's driver took the wire's STOP_REQUEST since the
+/// device's last reset, which the x86-64 kext does, and the device then posts the request to the
+/// guest once, at display 0's next refresh after the driver's start; 0, with nothing posted, where
+/// it did not (the option ROM, a kext built before the bit, the arm64e kext). The guest's kext
+/// then has a launchd job of the guest's run macOS's own `/sbin/shutdown -h now`, where the
+/// guest's system has loaded that job (docs/graphics-kext/design.md, "The stop request"). A reset
+/// before the post drops the request, so none reaches the guest's next boot. QEMU calls it for its
+/// device's `x-stop-request` property. On any thread, the host's lock held or not: waits for
+/// nothing. Calls back: never.
+///
+/// # Safety
+/// `device` is a live graphics device handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rvg_graphics_device_request_stop(device: *mut RvgGraphicsDevice) -> u32 {
+    ffi::export(|| {
+        // SAFETY: the caller's contract.
+        let d = unsafe { live(device, "rvg_graphics_device_request_stop") };
+        u32::from(d.device.request_stop())
+    })
+}
+
 /// What the device's display shows now, read back into `dst`: the guest's scanout, or the
 /// IOSurface its display pipe presents, through the display's colour, drawn as the device's
 /// window draws it into a drawable of the display's mode, the size the guest is told (the

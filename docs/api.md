@@ -334,6 +334,18 @@ QEMU holds the BQL around the reset, so the guest is held meanwhile. reims-ctl's
 the lines from QEMU's log, and says while a VM's reset waits for the GPU. A reset that ends the
 process writes its fatal line in place of the second (section 1, "Deaths").
 
+### The stop request
+
+`rvg_graphics_device_request_stop` asks the guest to shut down, where its driver took the wire's
+`STOP_REQUEST` since the device's last reset: it answers 1, and the device posts the request to
+the guest once, at display 0's next refresh after the driver's start; otherwise it answers 0 and
+posts nothing (the option ROM, a kext built before the bit, the arm64e kext). The x86-64 kext
+then has a launchd job of the guest's run macOS's own `/sbin/shutdown -h now`
+(docs/graphics-kext/design.md, "The stop request"). A reset before the post drops the request,
+so none reaches the guest's next boot. QEMU calls it for its device's `x-stop-request` property,
+a write-only boolean whose set to true fails where the call answers 0; `reims-ctl stop` sets it
+beside the power button, a third of its timeout in.
+
 ### The guest's Shared pool
 
 A host names the guest physical addresses it can give the guest's Shared pool
@@ -510,6 +522,7 @@ returns. The library logs through the `log` crate; a Rust host installs its own 
 | `rvg_graphics_device_doorbell_write` | `raise_interrupt`, for a doorbell answered on the calling thread | the queues' table, held elsewhere |
 | `rvg_graphics_device_set_doorbell` | never | nothing |
 | `rvg_graphics_device_reset` | `route_doorbell` and `route_doorbell_page`, dropping routes | the command the control thread is taking, and a ring's take or post under way; then the queue walks begun before it (30 s at most), the GPU work committed before it, while it completes (each command buffer within 30 s of the one before, 10 min at most), and the decoder's locks those waits take (30 s at most), past which the process ends; inside `raise_interrupt`, the one reset without that wait, none of that, so that work may write the guest's memory after it returns, and QEMU's `raise_interrupt` never resets the device (section 1, "Waiting"). QEMU calls it in its reset of the device, under the BQL, so that is the BQL's hold: the time the queue walks begun before the reset take to end and the GPU takes to finish what the guest committed before it, and, on a GPU no driver recovered, 30 s with none of it completing at worst; 10 min at most while it completes. 30 s is past every driver's watchdog: amdgpu ends a job at 2 s (`lockup_timeout`'s default), and i915's last resort, its heartbeat's reset of the engine, comes at most 25 s after work hangs (a pulse at the next 2.5 s tick, raised one level a tick to the highest three ticks later, then twice the engine's 7.5 s preempt timeout, read from `intel_engine_heartbeat.c`) |
+| `rvg_graphics_device_request_stop` | never | nothing |
 | `rvg_graphics_device_read_display` | never | its draw on the GPU |
 | `rvg_graphics_device_cursor_position` | never | nothing |
 | `rvg_graphics_device_read_display_at` | never | its draw on the GPU |

@@ -1858,22 +1858,22 @@
 // it, and a host then says nothing of the bundle.
 #define RGFX_REG_GUEST_BUNDLE 84
 
-// `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers. The guest uses each with no take,
-// but those [`RGFX_REG_DRIVER_FEATURES_EXT`] takes ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
-// [`RGFX_FEATURE_EXT_DISPLAY_RATE`]): a guest that sees one of the others may send the messages
-// it names, and the host carries out nothing else for a guest that does, so a guest that never
-// reads it gets the wire it had before. It reads [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`],
-// [`RGFX_FEATURE_EXT_SURFACE_HOLD`] and [`RGFX_FEATURE_EXT_DISPLAY_RATE`] where the host offers
-// them; 0 from a host older than it, as at any offset a host does not know. A write
-// is ignored. Bit 1 is offered by no host: hosts built before the hold word left the block's
-// header offered `SURFACE_HOLD` there, with the word in the header, and kexts built before it
-// take it; a write of it takes nothing, so such a kext and this host, or this kext and such a
-// host, take no hold.
+// `FEATURES_EXT`, RO: feature bits 64 to 95 the host offers. The guest uses each with no take, but
+// those [`RGFX_REG_DRIVER_FEATURES_EXT`] takes ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
+// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`]): a guest that sees one of
+// the others may send the messages it names, and the host carries out nothing else for a guest
+// that does, so a guest that never reads it gets the wire it had before. It reads
+// [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`], [`RGFX_FEATURE_EXT_SURFACE_HOLD`],
+// [`RGFX_FEATURE_EXT_DISPLAY_RATE`] and [`RGFX_FEATURE_EXT_STOP_REQUEST`] where the host offers
+// them; 0 from a host older than it, as at any offset a host does not know. A write is ignored.
+// Bit 1 is offered by no host: hosts built before the hold word left the block's header offered
+// `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
+// it takes nothing, so such a kext and this host, or this kext and such a host, take no hold.
 #define RGFX_REG_FEATURES_EXT 88
 
 // `DRIVER_FEATURES_EXT`, RW: the feature bits 64 to 95 the guest's driver took of those
 // `FEATURES_EXT` offers that are taken ([`RGFX_FEATURE_EXT_SURFACE_HOLD`],
-// [`RGFX_FEATURE_EXT_DISPLAY_RATE`]). A write takes the
+// [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_STOP_REQUEST`]). A write takes the
 // bits written that `FEATURES_EXT` offers and that are taken, and a read answers the bits taken.
 // As at `DRIVER_FEATURES_LO`, a write while `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is
 // ignored, and a reset clears it. A guest that never writes it (the option ROM, a kext built
@@ -1953,6 +1953,17 @@
 // display runs at that rate, as before. Every host offers it; the x86-64 and arm64e kexts take
 // it.
 #define RGFX_FEATURE_EXT_DISPLAY_RATE (1 << 3)
+
+// `FEATURES_EXT` bit 5, feature bit 69, `STOP_REQUEST`, taken in
+// [`RGFX_REG_DRIVER_FEATURES_EXT`]. Where the guest took it, the host may ask the guest to shut
+// down with [`RGFX_EVT_STOP_REQUEST`] on the control completion ring. The guest's driver then
+// publishes, once a boot, a service of its own that a launchd job of the guest matches, which
+// runs macOS's own `/sbin/shutdown -h now`: the kernel shuts nothing down itself. The host posts
+// a request at the next refresh of display 0 after its user asked for one, once; a reset clears
+// the take and drops a request not yet posted, so no request reaches the guest's next boot. A
+// guest that does not take it is never asked. Every host offers it; the x86-64 kext takes it,
+// and the arm64e kext does not.
+#define RGFX_FEATURE_EXT_STOP_REQUEST (1 << 5)
 
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 // and the accelerator registered for it.
@@ -2250,6 +2261,10 @@
 // moved the guest's tablet while the guest hides its cursor, and the guest reports where its
 // hidden cursor goes.
 #define RGFX_EVT_POINTER_LOOK 263
+
+// Event `STOP_REQUEST` ([`RgfxStopRequest`]), sent only to a guest that took
+// [`RGFX_FEATURE_EXT_STOP_REQUEST`]: the host asks the guest to shut down.
+#define RGFX_EVT_STOP_REQUEST 264
 
 // `COMPLETE`'s status: the command was done.
 #define RGFX_STATUS_OK 0
@@ -8582,6 +8597,13 @@ typedef struct {
   // `MTLSizeAndAlign.align`.
   uint64_t align;
 } RgfxSizeAndAlign;
+
+// `STOP_REQUEST`: the host asks the guest to shut down ([`RGFX_FEATURE_EXT_STOP_REQUEST`]). The
+// header is the whole message.
+typedef struct {
+  // [`RGFX_EVT_STOP_REQUEST`], `seqno` 0.
+  RgfxMsgHeader header;
+} RgfxStopRequest;
 
 // `SURFACE_DOWNLOAD`: the device cache of the IOSurface whose cached block is at
 // `block_offset`, copied into the surface's pages.

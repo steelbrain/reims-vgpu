@@ -899,3 +899,47 @@ fn a_write_of_the_counts_writes_their_line_before_it_returns() {
         "{stderr}"
     );
 }
+
+/// Every host offers the wire's `STOP_REQUEST` (`FEATURES_EXT` bit 5), and a request reaches only
+/// a guest whose driver took it since the last reset: 0 before any driver, 1 once one took it, 0
+/// again after a reset
+#[test]
+fn a_stop_request_is_asked_only_of_a_guest_that_took_it() {
+    use reims_vgpu_graphics::wire::{
+        RGFX_FEATURE_EXT_STOP_REQUEST, RGFX_REG_DRIVER_FEATURES_EXT, RGFX_REG_FEATURES_EXT,
+        RGFX_REG_STATUS, RGFX_STATUS_DRIVER_READY,
+    };
+    let cb = callbacks();
+    let c = config(&cb);
+    let mut device = std::ptr::null_mut();
+    // SAFETY: a live config and out-pointer; then a live device, released.
+    unsafe {
+        assert_eq!(rvg_graphics_device_create(&c, &mut device), RVG_OK);
+        assert_ne!(
+            rvg_graphics_device_mmio_read(device, RGFX_REG_FEATURES_EXT.into())
+                & RGFX_FEATURE_EXT_STOP_REQUEST,
+            0,
+            "offered"
+        );
+        assert_eq!(rvg_graphics_device_request_stop(device), 0, "no driver");
+        rvg_graphics_device_mmio_write_taking(
+            device,
+            RGFX_REG_DRIVER_FEATURES_EXT.into(),
+            RGFX_FEATURE_EXT_STOP_REQUEST,
+        );
+        rvg_graphics_device_mmio_write_taking(
+            device,
+            RGFX_REG_STATUS.into(),
+            RGFX_STATUS_DRIVER_READY,
+        );
+        assert_eq!(
+            rvg_graphics_device_mmio_read(device, RGFX_REG_DRIVER_FEATURES_EXT.into()),
+            RGFX_FEATURE_EXT_STOP_REQUEST,
+            "taken"
+        );
+        assert_eq!(rvg_graphics_device_request_stop(device), 1, "taken");
+        rvg_graphics_device_reset(device);
+        assert_eq!(rvg_graphics_device_request_stop(device), 0, "reset");
+        rvg_graphics_device_release(device);
+    }
+}

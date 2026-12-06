@@ -15,6 +15,7 @@ mod cursor_color;
 mod displays;
 mod motion;
 mod posting;
+mod stop;
 mod vt;
 
 /// How many times [`eventually`] polls, a millisecond's sleep apart, for a state the device's own

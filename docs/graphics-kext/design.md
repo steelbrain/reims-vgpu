@@ -2280,8 +2280,8 @@ sit in BAR0 from 0x800.
 | 0x03c | `HOST_TIME_HI` | RO | its high 32 bits |
 | 0x040 | `DOORBELL_PAGE_BIND` | WO | under `DOORBELL_PAGES`, binds doorbell page `value & 0xff` of BAR4 to context `value >> 8`, or unbinds it for context 0 ("BAR4: the doorbell pages", below); a reset unbinds every page; reads 0 |
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
-| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
-| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
+| 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below): bit 0, `SHARED_TEXTURE_NAMES` ("Shared textures across processes"), used with no take; bit 2, `SURFACE_HOLD` ("The surface hold"), taken in `DRIVER_FEATURES_EXT`; bit 3, `DISPLAY_RATE` ("Display"), taken in `DRIVER_FEATURES_EXT`; bit 5, `STOP_REQUEST` ("The stop request"), taken in `DRIVER_FEATURES_EXT`; bit 1 is never offered nor reused (the hold with its word in the block's header, which hosts and kexts built before the word moved offer and take); a write is ignored |
+| 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken (bit 2, `SURFACE_HOLD`; bit 3, `DISPLAY_RATE`; bit 5, `STOP_REQUEST`); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -2452,7 +2452,10 @@ only where no negotiation can carry it.
   below). Every host offers it, and the x86-64 and arm64e kexts take it. A
   kext built before it takes nothing and is offered each size at the screen's
   rate alone; a kext that takes it on a host before it takes nothing either,
-  and sends no `SET_DISPLAY_RATE`.
+  and sends no `SET_DISPLAY_RATE`. Bit 69, `FEATURES_EXT`'s bit 5, is
+  `STOP_REQUEST`, taken: the host may ask the guest to shut down with a
+  `STOP_REQUEST` event ("The stop request", below). Every host offers it; the
+  x86-64 kext takes it, and the arm64e kext does not.
 - **The surface hold.** A host whose GPU shares the CPU's memory may make an
   image in place over guest pages it imports by their pointer (metal2vulkan's
   runtime does, over a host-memory import on a device of one memory) by
@@ -3903,6 +3906,7 @@ stage 2.
 | 0x105 | `POINTER_MOTION` | dx i32, dy i32 (right, down), wheel i32 (notches up), buttons u32 (`RGFX_POINTER_BUTTON_*`, held after it); only to a guest that took `POINTER_MOTION` |
 | 0x106 | `SCROLL` | notches_up i32, notches_right i32, fine_up i32, fine_right i32 (1/256 point); only to a guest whose `SCROLL_DEVICES` named its wheel ("Scrolling") |
 | 0x107 | `POINTER_LOOK` | display u32, a reserved u32: the host's pointer moved the tablet while the guest hides its cursor; only to a guest whose `HIDDEN_PLACES` said it reports, one every 50 ms at most ("A pointer for games", the hidden cursor's place) |
+| 0x108 | `STOP_REQUEST` | none, the header alone: the host asks the guest to shut down; only to a guest that took `STOP_REQUEST` ("The stop request") |
 
 **Display.** The first mode offered, which the guest prefers, is the host
 window's size, its width rounded down to a multiple of 16 pixels and its height
@@ -5272,6 +5276,62 @@ instead:
 - **Compatibility.** A guest that does not send `SCROLL_DEVICES` (the arm64e
   kext, a kext built before it, the option ROM, Ambrosia's module) is sent no
   `SCROLL`, and its scrolling reaches the tablet as before.
+
+## The stop request
+
+`reims-ctl stop` asks macOS to shut down with Control-Option-Command-Power
+and, a third of its timeout in, the machine's power button. Setup Assistant
+ignores both, so a guest that sits in it (a fresh install before its setup, a
+disk that boots as a new Mac) ran out the stop's timeout and was powered off
+with its volumes mounted (measured: macOS 11.7.11 in Setup Assistant, brought
+back by removing its setup-done marker, on a Linux host with an RTX 3090,
+where the keys reached loginwindow, which asked Setup Assistant to quit, and
+it did not; and macOS 26.7.2 booted as a new Mac on a host with a Radeon
+780M). No documented kernel interface lets a kext shut macOS down cleanly:
+`reboot(2)` is user space's, and a kext's halt runs after the kernel's
+shutdown, with no sync or unmount. So the host asks, the kext publishes, and
+macOS's own program shuts down:
+- **The wire.** `FEATURES_EXT` bit 5, `STOP_REQUEST`, taken in
+  `DRIVER_FEATURES_EXT`. Where the guest took it, the host's
+  `rvg_graphics_device_request_stop` has the device post `STOP_REQUEST`
+  (0x108, `RgfxStopRequest`, its header alone) onto the control completion
+  ring at display 0's next refresh after the driver's start, once. A guest
+  that did not take it (the option ROM, a kext built before the bit, the
+  arm64e kext) is never asked: the call answers 0 and posts nothing. A reset
+  clears the take and drops a request not yet posted, so no request reaches
+  the guest's next boot.
+- **The kext.** The x86-64 kext takes the bit. At the first `STOP_REQUEST` of
+  a boot it publishes a service of its own class, `RgfxStopRequestService`, a
+  child of display 0's framebuffer; later ones change nothing. It publishes
+  none at its start, so a boot never starts with one.
+- **The job.** RgfxGate's install pass writes
+  `/Library/LaunchDaemons/ai.aneesiqbal.ReimsGraphics.stop.plist` on the Data
+  volume at each boot of the full system, where it is missing or other than
+  the kext's, and never in the installer or Recovery. Its one program is
+  macOS's `/sbin/shutdown -h now`, which launchd runs when a service of class
+  `RgfxStopRequestService` appears (`LaunchEvents`,
+  `com.apple.iokit.matching`, with `IOMatchLaunchStream`). launchd reads the
+  directory at its start, so the job runs from the boot after the one that
+  wrote it. On macOS 26.7.2, System Settings lists it under General, Login
+  Items & Extensions, App Background Activity, by its program, as "shutdown,
+  Item from unidentified developer.", with a switch its user may turn off,
+  which asks for an administrator's password. Turned off, launchd no longer
+  loads the job, and a stop in Setup Assistant ends at the power-off at its
+  timeout, as before the job (measured).
+- **The host's order.** `reims-ctl stop` sends the keys at once, and the power
+  button and the request (QEMU's `x-stop-request` property) a third of its
+  timeout in, then powers off at the timeout. A desktop shuts down at the
+  keys, with its save prompts, well before that (9.2 s with an unsaved
+  document on macOS 26.7.2, measured), so the request reaches a guest that has
+  not shut down a third of the timeout in: one that ignored the keys and the
+  button, or one whose user has not answered a save prompt. A stop with no
+  timeout, which waits for the guest as long as it takes, sends no request.
+- **What stays uncovered.** The boot that writes the job: a fresh install's
+  first Setup Assistant, and the first boot on kexts that add it. A boot
+  that rewrites a changed job still has the one launchd read at its start.
+  arm64 guests: the arm64e kext does not take the bit, as an
+  arm64 VM meets Setup Assistant in the first full boot after its restore,
+  which is the boot that would write the job.
 
 ## Stage 3 wire protocol: the Metal-call stream
 

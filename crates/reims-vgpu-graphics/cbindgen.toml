@@ -344,6 +344,7 @@ include = [
     "RgfxSharedTextureUnname",
     "RgfxSizeAndAlign",
     "RgfxStencilDescriptor",
+    "RgfxStopRequest",
     "RgfxSurfaceDownload",
     "RgfxSurfaceFacts",
     "RgfxSurfaceHoldLowered",
