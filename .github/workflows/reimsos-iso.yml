@@ -3,8 +3,9 @@
 # and volume label, which os/check-iso.sh boots in the lab, and the repository of Reims OS's own
 # packages the ISO carries (os/build-pkgs.sh), in repo/. It makes no release and no tag.
 #
-# The packages built are reimsos-settings and reimsos; reims-vgpu's needs the release archive's
-# layout (.github/release.sh package) that this branch's base does not have yet.
+# The packages built are reimsos-settings, reimsos and reims-vgpu, whose build is a user's
+# install (scripts/install-ctl.sh) of a clone of the checkout's commit: it fetches vendor/qemu,
+# and QEMU's configure its subprojects, from QEMU's mirrors on GitHub as release.yml's builds do.
 #
 # It runs on pushes to steelbrain/reimsos that change os/ or this file, and only there; the job's
 # `if` checks the branch again.
@@ -14,8 +15,10 @@
 # a digest: the ISO is built from the repositories as they are on the day, and the image's tools
 # are upgraded to them first (build-iso.sh).
 #
-# What the job reaches: GitHub (this repository, the actions below, by commit), Docker Hub (the
-# image), Arch Linux's mirrors, CachyOS's mirror and keyserver.ubuntu.com (build-iso.sh).
+# What the job reaches: GitHub (this repository, the actions below, by commit; vendor/qemu's
+# repository, QEMU's mirrors and the git dependencies of reims-ctl's build), Docker Hub (the
+# image), Arch Linux's mirrors, crates.io and rustup's toolchain server (reims-vgpu's build),
+# CachyOS's mirror and keyserver.ubuntu.com (build-iso.sh).
 
 name: Reims OS ISO
 
@@ -44,19 +47,26 @@ jobs:
       image: archlinux:base-devel
       options: --privileged
     steps:
-      # git, for the checkout below to fetch only os/ (without it, the action downloads the
-      # whole tree as an archive).
+      # git, for the checkout below to be a repository (without it, the action downloads the
+      # tree as an archive): build-pkgs.sh reads the commit's version and clones it.
       - name: Install git
         run: |
           pacman-key --init
           pacman-key --populate archlinux
           pacman -Syu --noconfirm --needed git
+      # The whole tree, every blob: reims-vgpu's build clones it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: os
+      # QEMU's configure fetches keycodemapdb, berkeley-softfloat-3 and berkeley-testfloat-3 from
+      # QEMU's GitLab, at the commits their wraps name: from QEMU's mirrors on GitHub instead,
+      # which hold the same commits, as release.yml's builds.
       - name: Build Reims OS's packages
-        run: os/build-pkgs.sh --out "$GITHUB_WORKSPACE/out/repo" --only reimsos-settings,reimsos
+        env:
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: url.https://github.com/qemu/.insteadOf
+          GIT_CONFIG_VALUE_0: https://gitlab.com/qemu-project/
+        run: os/build-pkgs.sh --out "$GITHUB_WORKSPACE/out/repo"
       - name: Build the ISO
         run: os/build-iso.sh --out "$GITHUB_WORKSPACE/out" --work /tmp/reimsos-work --repo "$GITHUB_WORKSPACE/out/repo"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
