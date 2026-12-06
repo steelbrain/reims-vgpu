@@ -1873,15 +1873,38 @@ none` clears them):
 --forward udp:127.0.0.1:5353-:5353 # this host only
 ```
 
-A forward binds 127.0.0.1 or every interface (0.0.0.0) -- never one picked
-interface address, which goes stale when the host's network changes -- and
-speaks tcp or udp. They are saved with the VM (`[[network.forwards]]` rows
-in its `vm.toml`) and refused where QEMU could not take them: a port of 0,
-and one host port under one protocol forwarded twice, the SSH port's
-included. Held while networking is off, they are simply not made, and are
-made again when it is on. An arm64 VM's netdev is this one, forwards
-included ("arm64 guests", below), and `show` names them after the SSH
-port. The TUI does not edit them yet; its set form keeps them.
+A forward binds 127.0.0.1 or every interface (0.0.0.0), never one picked
+interface address, which goes stale when the host's network changes; it
+speaks tcp or udp. Forwards are saved with the VM (`[[network.forwards]]`
+rows in its `vm.toml`) and refused where QEMU could not take them: a port
+of 0, and one host port under one protocol forwarded twice, the SSH port's
+included. Held while networking is off, they are not made, and are made
+again when it is on. An arm64 VM's netdev is this one, forwards included
+("arm64 guests", below). `show` and the VM's pane in the TUI name them
+after the SSH port (both print `describe` in `cli.rs`); the TUI's edit
+form does not edit them yet, and keeps them. `set --forward` on a running
+VM saves them for its next start, as `set` does every setting (it says
+`saved (at its next start)`): the running QEMU keeps the forwards it
+started with.
+
+QEMU ends a start whose host port it cannot bind, naming the rule alone
+(`Could not set up host forwarding rule 'tcp:0.0.0.0:445-:445'`). The
+start's message then names the port, the forward or SSH port that takes
+it, and why, from one bind of that port made once QEMU has ended: another
+program or VM holds it, or, on Linux, the port is below
+`net.ipv4.ip_unprivileged_port_start` and takes a right the user lacks
+(`forward_note` in `runtime.rs`). On Windows a forward on every interface
+is not bound for this, as a listen of reims-ctl's own there can raise the
+firewall's prompt for it.
+
+On Windows the firewall holds a forward on every interface from QEMU's
+first start (measured on Windows 11 with the firewall on, on a Private
+network): as QEMU listens on 0.0.0.0, Windows Defender Firewall shows its
+"Windows Security" dialog for that QEMU and adds two inbound Block rules
+for its program path, `TCP Query User{...}` and `UDP Query User{...}` on
+the network's profile, before any answer. While they stand, the forward
+answers on the host itself, and a connection from another host times out.
+Forwards on 127.0.0.1 alone raise no dialog and add no rule.
 
 ### x86-64 macOS guests: USB input on xHCI
 

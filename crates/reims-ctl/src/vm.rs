@@ -581,10 +581,10 @@ impl Default for Network {
 impl Network {
     /// Refuses forwards QEMU could not take: a port of 0, which forwards a port nobody
     /// is told, as with [`ssh_port`]; and one host port (under one protocol) forwarded
-    /// twice, the SSH port's included, which
-    /// the second `hostfwd` could not bind. The same port under the other protocol is
-    /// another forward, and forwards held while networking is off are refused by
-    /// nothing: they are simply not made, and are made again when it is on.
+    /// twice, the SSH port's included, which the second `hostfwd` could not bind. The
+    /// same port under the other protocol is another forward, and forwards held while
+    /// networking is off are refused by nothing: they are not made, and are made again
+    /// when it is on.
     pub fn check(&self) -> Result<()> {
         for (i, f) in self.forwards.iter().enumerate() {
             f.check()?;
@@ -2757,8 +2757,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// One host port under one protocol forwarded twice — the SSH port's included — and
-    /// a port of 0 are refused, where the same port under the other protocol is another
+    /// One host port under one protocol forwarded twice (the SSH port's included) and a
+    /// port of 0 are refused, where the same port under the other protocol is another
     /// forward, and forwards under a networking that is off are held, not refused.
     #[test]
     fn a_forward_given_twice_or_over_the_ssh_port_is_refused() {
