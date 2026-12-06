@@ -617,23 +617,26 @@ is its transport:
 - **Migration, and its known limit:** the device blocks no migration. It
   saves and loads its state through `rvg_graphics_device_snapshot_save` and
   `rvg_graphics_device_snapshot_load`, and quiesces the device from a
-  migration's setup to its end or failure. Suspend to a file is refused at
-  this build. The library refuses the save while the guest holds any GPU
-  object or registered IOSurface pages, because it records none of them: a
-  load would have to give the guest's objects their old GPU addresses, and
-  metal2vulkan's runtime gives no block back at its old address. It
+  migration's setup to its end or failure; a quiesce whose device work under
+  way has not ended after 5 s fails the migration there. Suspend to a file is
+  refused at this build. The library refuses the save while the guest holds
+  any GPU object or registered IOSurface pages, because it records none of
+  them: a load would have to give the guest's objects their old GPU
+  addresses, and metal2vulkan's runtime gives no block back at its old
+  address. It
   refuses the save the same way on a device with a connected state while a
   display after display 0 is plugged in, or once one was plugged in while
   the guest held BAR 5, since a snapshot carries neither which displays are
   plugged in nor BAR 5's scanout rooms
   ([graphics-kext/design.md](graphics-kext/design.md), "Snapshots"). The
-  migration then fails with the library's `snapshot refused` error line, and
-  the VM goes on after `cont`. On Linux KVM, reims-ctl's VMs never reach
-  these refusals: their `-cpu` has an invariant TSC (`+invtsc`) and no fixed
-  `tsc-frequency`, so KVM refuses the migration first. QEMU writes the
-  guest's RAM to the file before the device's state, so the file grows to
-  about the RAM in use before the refusal (7.7 GB for an 8 GiB guest,
-  measured 2026-12-06).
+  device's migration notifier asks the library for these refusals at the
+  migration's setup (`rvg_graphics_device_snapshot_check`), before it
+  quiesces the device and before QEMU writes any of the guest's RAM, so the
+  migration fails there with the library's `snapshot refused` error line and
+  the guest runs on; the save asks every refusal again. On Linux KVM,
+  reims-ctl's VMs never reach these refusals: their `-cpu` has an invariant
+  TSC (`+invtsc`) and no fixed `tsc-frequency`, so KVM refuses the migration
+  first.
 - **The machine:** macOS places every 64-bit prefetchable BAR below 4 GiB,
   where a 1 GiB BAR needs the window to start at or below 0x4000_0000. So a
   q35 machine with the device keeps at most 1 GiB of the guest's RAM below
