@@ -129,8 +129,9 @@ impl PointerMotion for GuestMouse {
 pub(crate) struct Desktop {
     /// The device's link, once it is made.
     link: Arc<OnceLock<PointerLink>>,
-    /// Each display's window, by its id, once they are made: `None` for a display without one.
-    windows: OnceLock<Vec<Option<Weak<Window>>>>,
+    /// Each display's window, by its id, once they are made: `None` for a display without one,
+    /// and for one unplugged.
+    windows: Mutex<Vec<Option<Weak<Window>>>>,
     /// Where the drag's pointer last landed while away, until it comes back or drops: the
     /// display whose window puts the host's pointer over it at the drag's end
     /// ([`PointerBeyond::dropped`]).
@@ -145,7 +146,7 @@ impl Desktop {
     pub(crate) fn new(link: Arc<OnceLock<PointerLink>>) -> Arc<Desktop> {
         Arc::new(Desktop {
             link,
-            windows: OnceLock::new(),
+            windows: Mutex::new(Vec::new()),
             landed: Mutex::new(None),
             #[cfg(test)]
             handed: Mutex::new(Vec::new()),
@@ -154,7 +155,14 @@ impl Desktop {
 
     /// The displays' windows, display `i`'s at `i`.
     pub(crate) fn set_windows(&self, windows: Vec<Option<Weak<Window>>>) {
-        let _ = self.windows.set(windows);
+        *self.windows.lock() = windows;
+    }
+
+    /// Display `display`'s window, opened at its plug, or `None` at its unplug.
+    pub(crate) fn set_window(&self, display: usize, window: Option<Weak<Window>>) {
+        if let Some(at) = self.windows.lock().get_mut(display) {
+            *at = window;
+        }
     }
 
     /// Display `display`'s window's side of the desktop, which `config` takes as its
@@ -168,11 +176,8 @@ impl Desktop {
 
     /// Display `display`'s window, while it lives.
     fn window(&self, display: u32) -> Option<Arc<Window>> {
-        self.windows
-            .get()?
-            .get(display as usize)?
-            .as_ref()?
-            .upgrade()
+        let windows = self.windows.lock();
+        windows.get(display as usize)?.as_ref()?.upgrade()
     }
 }
 

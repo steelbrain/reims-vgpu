@@ -2943,7 +2943,7 @@ fn the_host_is_told_no_cursor_while_the_display_s_panel_is_off() {
 #[test]
 fn the_window_draws_the_cursor_the_guest_moves_on_its_own() {
     let (device, _platform) = windowed();
-    let window = device.windows.first().expect("a window").window();
+    let window = device.window_of(0).expect("a window");
     device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
     let mut guest = Guest::new(&device);
     // The guest's mode, 64 x 32, from its scanout.
@@ -3173,12 +3173,7 @@ fn draws_the_scanout(
 
 /// The frames `device`'s window was asked to draw so far.
 fn frames_asked(device: &GraphicsDevice<FakePlatform>) -> u64 {
-    device
-        .windows
-        .first()
-        .expect("a window")
-        .window()
-        .frames_asked()
+    device.window_of(0).expect("a window").frames_asked()
 }
 
 /// Waits ([`eventually`]) for `device`'s window to be asked for `count` frames past `from`.

@@ -689,6 +689,7 @@ unsafe fn create(
         pool_host_memory,
         headless_mode: Some((c.headless_mode_width, c.headless_mode_height)),
         headless_modes,
+        connected_displays: None,
     };
     match GraphicsDevice::with_platform(<Plat as reims_vgpu::ApiPlatform>::process(), config) {
         Ok(d) => {

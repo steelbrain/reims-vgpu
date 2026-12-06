@@ -265,12 +265,17 @@ pub trait ApiPlatform: Platform {
         Ok(())
     }
 
-    /// A graphics device's region of `len` bytes (BAR 2, `reims_vgpu_graphics::region::Region`)
-    /// in memory of the platform's own, where its GPUs import that better than the region's own
-    /// private anonymous memory; `None` by default, and where the host gives none, for the
-    /// region's own ([`crate::GraphicsDevice::with_platform`]).
-    fn graphics_region(&self, len: usize) -> Option<reims_vgpu_graphics::region::Region> {
-        let _ = len;
+    /// A graphics device's region of `len` bytes (BAR 2, `reims_vgpu_graphics::region::Region`),
+    /// with its scanouts' tail of `tail` bytes past them (BAR 5, `Region::over_with_tail`; 0 for
+    /// none), in memory of the platform's own, where its GPUs import that better than the
+    /// region's own private anonymous memory; `None` by default, and where the host gives none,
+    /// for the region's own ([`crate::GraphicsDevice::with_platform`]).
+    fn graphics_region(
+        &self,
+        len: usize,
+        tail: usize,
+    ) -> Option<reims_vgpu_graphics::region::Region> {
+        let _ = (len, tail);
         None
     }
 
@@ -295,7 +300,7 @@ pub(crate) fn test_region<P: ApiPlatform>(
     platform: &P,
     len: usize,
 ) -> reims_vgpu_graphics::region::Region {
-    (platform.graphics_region(len))
+    (platform.graphics_region(len, 0))
         .or_else(|| reims_vgpu_graphics::region::Region::new(len))
         .expect("a region")
 }

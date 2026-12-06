@@ -102,7 +102,8 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_SURFACE_DEFERRED_CARRY, RGFX_FEATURE_SURFACE_ORDER, RGFX_FEATURE_SURFACE_PAGES,
     RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA,
     RGFX_FEATURE_UNCHANGING_PAGES, RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN,
-    RGFX_FEATURE_VT_MESSAGES, RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_CHUNKS, RGFX_STATUS_CACHE,
+    RGFX_FEATURE_VT_MESSAGES, RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_CHUNKS,
+    RGFX_SCANOUTS_SPAN, RGFX_STATUS_CACHE,
     RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK, RGFX_STATUS_REFUSED,
     RGFX_VIDEO_CAPS_CODECS, RGFX_VIDEO_CAPS_OFFSET, RGFX_VIDEO_CAPS_OUTPUT_CACHED,
     RGFX_VIDEO_CAPS_VERSION, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9,
@@ -118,8 +119,8 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_graphics::{
     CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
-    PresentAnswer, PrivateAnswer, QueueClaim, RawDoorbell, RingDegradation, Scanout, Screen,
-    VtAnswer, VtLink, VtMessage, VtSurface,
+    PresentAnswer, PrivateAnswer, QueueClaim, RawDoorbell, RingDegradation, Scanout, ScanoutRoom,
+    Screen, VtAnswer, VtLink, VtMessage, VtSurface,
 };
 use reims_vgpu_video::paravirt;
 use reims_vgpu_vulkan::core::host::HostQueue;
@@ -395,6 +396,16 @@ pub struct GraphicsConfig {
     /// without one, [`Error::InvalidArgument`] where it holds another count of modes than the
     /// device has displays.
     pub headless_modes: Option<Vec<(u16, u16)>>,
+    /// Which displays are plugged in at the start where the displays have a connected state,
+    /// which the host changes while the device runs ([`GraphicsDevice::set_display_connected`]):
+    /// display `i` where bit `i` is set. `None` is no connected state, as a config made before
+    /// the field has: every display plugged in from the device's start to its end. With one, the
+    /// device offers the guest `RGFX_FEATURE_EXT_DISPLAY_CONNECT`, and the scanouts of displays 1
+    /// and up lie in BAR 5 ([`GraphicsDevice::scanouts`]); a window opens only for a display
+    /// plugged in. [`Error::InvalidArgument`] for a mask without bit 0 (display 0 is always
+    /// plugged in), with a bit at or past the count, on a device of fewer than two displays, or
+    /// for an arm64 guest, whose processes count their displays once.
+    pub connected_displays: Option<u32>,
     /// For the tests: the refresh rate of each display where the device has no window, in
     /// thousandths of a hertz, in place of the headless modes' 60 Hz; `None` is 60 Hz. Each
     /// display's refresh thread paces its refreshes by it from its start.
@@ -490,6 +501,14 @@ fn display_count(config: &GraphicsConfig) -> Result<usize, Error> {
     if config.window.is_none()
         && let Some(modes) = &config.headless_modes
         && modes.len() != count
+    {
+        return Err(Error::InvalidArgument);
+    }
+    if let Some(mask) = config.connected_displays
+        && (count < 2
+            || mask & 1 == 0
+            || mask >> count != 0
+            || config.guest_arch != GuestArch::X86_64)
     {
         return Err(Error::InvalidArgument);
     }
@@ -636,9 +655,12 @@ fn no_pool(given: bool, ranged: bool) -> Option<&'static str> {
 
 /// The reims-graphics device.
 pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
-    /// The displays' windows, display `i`'s at index `i`, none without them, which close when
-    /// their links drop: before the device.
-    windows: Vec<WindowLink>,
+    /// The displays' windows, display `i`'s at index `i`: `None` for a display without one, and
+    /// for one unplugged ([`GraphicsConfig::connected_displays`]). Each closes when its link
+    /// drops: at its display's unplug, else before the device.
+    windows: Mutex<Vec<Option<WindowLink>>>,
+    /// What a plug or an unplug of a display opens or closes its window with.
+    plugs: Plugs<P>,
     /// The device.
     device: reims_vgpu_graphics::Device,
     /// Each display's guest cursor as the host is told it, display `i`'s at index `i`.
@@ -722,7 +744,7 @@ impl<P: ApiPlatform> std::fmt::Debug for GraphicsDevice<P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GraphicsDevice")
             .field("device", &self.device)
-            .field("windows", &self.windows.len())
+            .field("windows", &self.windows.lock().iter().flatten().count())
             .finish()
     }
 }
@@ -774,8 +796,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let pool_host_memory = config.pool_host_memory;
             let size = usize::try_from(reims_vgpu_graphics::REGION_SIZE)
                 .map_err(|_| Error::HostResources)?;
-            let region = (platform.graphics_region(size))
-                .or_else(|| Region::new(size))
+            // A device with a connected state has the scanouts' tail past BAR 2: BAR 5.
+            let tail = match config.connected_displays {
+                Some(_) => usize::try_from(RGFX_SCANOUTS_SPAN).map_err(|_| Error::HostResources)?,
+                None => 0,
+            };
+            let region = (platform.graphics_region(size, tail))
+                .or_else(|| Region::with_tail(size, tail))
                 .ok_or(Error::HostResources)?;
             let region = Arc::new(region);
             // The device the decoder drives, and its caps blob, which the guest bundle reads
@@ -1340,6 +1367,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 None => (0..count).map(|_| None).collect(),
             };
             let displays = u32::try_from(count).unwrap_or(u32::MAX);
+            let plugged_in = |display: usize| {
+                config
+                    .connected_displays
+                    .is_none_or(|mask| mask & (1 << display) != 0)
+            };
             // Where each window's pointer tells the guest it moved the tablet, several displays'
             // windows tell the guest which one the pointer is over and carry a drag's pointer
             // past their edges, and each window's pointer drives the guest's mouse: the
@@ -1347,62 +1379,99 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let pointer = Arc::new(OnceLock::new());
             let desktop = crate::window::Desktop::new(Arc::clone(&pointer));
             let mut by_display = Vec::with_capacity(count);
-            let mut windows = Vec::new();
+            let mut windows = Vec::with_capacity(count);
+            let mut prepared = Vec::with_capacity(count);
+            let mut slots = Vec::with_capacity(count);
             let mut screens: Vec<Box<dyn Screen>> = Vec::with_capacity(count);
             let mut reads = Vec::with_capacity(count);
             let mut first_shown = None;
             for (display, window_config) in window_configs.into_iter().enumerate() {
-                let (screen, shown): (Arc<dyn Screen>, Arc<Shown>) = match window_config {
-                    Some(mut window_config) => {
-                        crate::window::give_motion(&mut window_config, &pointer);
-                        let id = u32::try_from(display).unwrap_or(u32::MAX);
-                        crate::window::tell_tablet(&mut window_config, id, &pointer);
-                        if displays > 1 {
-                            crate::window::tell_pointer(&mut window_config, id, &pointer);
-                            desktop.give(&mut window_config, id);
-                        }
+                let id = u32::try_from(display).unwrap_or(u32::MAX);
+                // What the display shows, which its window draws and the host's reads read,
+                // whichever window shows it over the device's life: black while the guest drives
+                // nothing on a display after display 0 with a window, as before; a device without
+                // windows draws nothing then.
+                let shown = Arc::new(Shown {
+                    black_undriven: display > 0 && window_config.is_some(),
+                    ..Shown::default()
+                });
+                let window_config = window_config.map(|mut window_config| {
+                    crate::window::give_motion(&mut window_config, &pointer);
+                    crate::window::tell_tablet(&mut window_config, id, &pointer);
+                    if displays > 1 {
+                        crate::window::tell_pointer(&mut window_config, id, &pointer);
+                        desktop.give(&mut window_config, id);
+                    }
+                    window_config
+                });
+                let screen: Arc<dyn Screen> = match &window_config {
+                    Some(window_config) if plugged_in(display) => {
                         let (link, screen) = WindowScreen::open(
                             &platform,
                             &region,
                             &control.presented[display],
-                            window_config,
+                            window_config.clone(),
                             display.to_u64(),
+                            &shown,
                         );
                         by_display.push(Some(link.weak()));
-                        windows.push(link);
-                        let shown = Arc::clone(&screen.shown);
-                        (Arc::new(screen), shown)
+                        windows.push(Some(link));
+                        Arc::new(screen)
+                    }
+                    // A display unplugged at the start offers the mode its window would open
+                    // for, until a plug opens the window.
+                    Some(window_config) => {
+                        by_display.push(None);
+                        windows.push(None);
+                        Arc::new(HeadlessScreen {
+                            shown: Arc::clone(&shown),
+                            mode: headless_mode(window_config.mode),
+                        })
                     }
                     None => {
                         by_display.push(None);
-                        let shown = Arc::new(Shown::default());
-                        let screen = HeadlessScreen {
+                        windows.push(None);
+                        Arc::new(HeadlessScreen {
                             shown: Arc::clone(&shown),
                             mode: headless[display],
-                        };
-                        (Arc::new(screen), shown)
+                        })
                     }
+                };
+                let slot = Arc::new(ScreenSlot::new(screen));
+                let room = match config.connected_displays {
+                    Some(_) => ScanoutRoom::connected(id),
+                    None => ScanoutRoom::split(id, displays),
                 };
                 reads.push(DisplayRead::new(
                     &platform,
                     &region,
                     &shown,
                     &control.presented[display],
-                    Arc::clone(&screen),
-                    displays,
+                    Arc::clone(&slot) as Arc<dyn Screen>,
+                    room,
                 ));
-                first_shown.get_or_insert(shown);
+                if window_config.is_some() {
+                    first_shown.get_or_insert(Arc::clone(&shown));
+                }
                 screens.push(Box::new(SharedScreen {
-                    screen,
+                    screen: Arc::clone(&slot) as Arc<dyn Screen>,
                     cursor: Arc::clone(&cursors[display]),
                 }));
+                prepared.push(window_config);
+                slots.push(DisplaySlot { slot, shown });
             }
             #[cfg(test)]
-            let shown = first_shown.filter(|_| !windows.is_empty());
+            let shown = first_shown;
             #[cfg(not(test))]
             drop(first_shown);
-            let device = reims_vgpu_graphics::Device::with_screens(region, host, screens)
-                .ok_or(Error::HostResources)?;
+            let plug_region = Arc::clone(&region);
+            let device = match config.connected_displays {
+                Some(mask) => {
+                    reims_vgpu_graphics::Device::with_connected_screens(region, host, screens, mask)
+                }
+                None => reims_vgpu_graphics::Device::with_screens(region, host, screens),
+            }
+            .ok_or(Error::HostResources)?;
             // A make in place that lowers a surface's hold word a lock waits on wakes the lock
             // through the control ring's vector (`decode::surface_cache`'s `shapes`, "The hold").
             let waker = device.hold_waker();
@@ -1411,7 +1480,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let _ = pointer.set(device.pointer_link());
             LIVE.fetch_add(1, Ordering::SeqCst);
             Ok(GraphicsDevice {
-                windows,
+                windows: Mutex::new(windows),
+                plugs: Plugs {
+                    platform: Arc::clone(&platform),
+                    region: plug_region,
+                    configs: prepared,
+                    slots,
+                    desktop,
+                    presented: control.presented.clone(),
+                    lock: Mutex::new(()),
+                },
                 device,
                 cursors,
                 ending: Arc::downgrade(&control),
@@ -1582,6 +1660,118 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// ([`GraphicsConfig::display_count`]).
     pub fn display_count(&self) -> u32 {
         u32::try_from(self.reads.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Plugs display `display` in (`connected`) or out, on a device made with a connected state
+    /// ([`GraphicsConfig::connected_displays`]). A guest that took
+    /// `RGFX_FEATURE_EXT_DISPLAY_CONNECT` is told at the display's next refresh, with a
+    /// `DISPLAY_CHANGED` of it (`reims-vgpu-graphics`' `Device::set_connected`). Where the device
+    /// has windows, a plug opens the display's window as the device's start opens one, and an
+    /// unplug closes it, asking nothing, as the device's release does: the display offers the
+    /// mode it last offered while it is unplugged, its owed presents are answered at its
+    /// refreshes, and the host's reads of it go on. A plug of a display plugged in, or an unplug
+    /// of one unplugged, does nothing. Any thread, the host's lock held or not; waits for nothing
+    /// (the window opens and closes on the windows' own thread) and calls back never.
+    /// [`Error::InvalidArgument`] for a device without a connected state, a display at or past
+    /// the count, and an unplug of display 0.
+    pub fn set_display_connected(&self, display: u32, connected: bool) -> Result<(), Error> {
+        entry::run(|_| {
+            let plugs = &self.plugs;
+            let _one_at_a_time = plugs.lock.lock();
+            let was = self
+                .device
+                .connected(display)
+                .ok_or(Error::InvalidArgument)?;
+            if self.device.scanouts().is_none() || (display == 0 && !connected) {
+                return Err(Error::InvalidArgument);
+            }
+            if was == connected {
+                return Ok(());
+            }
+            let at = display as usize;
+            // A plug opens the window before the guest is told, so the mode it then asks for is
+            // the window's; an unplug tells the guest before the window closes.
+            if connected {
+                self.open_window(at);
+            }
+            (self.device.set_connected(display, connected)).map_err(|_| Error::InvalidArgument)?;
+            if !connected {
+                self.close_window(at);
+            }
+            Ok(())
+        })
+    }
+
+    /// Opens display `at`'s window, where the device has windows, and gives the display's screen
+    /// to it, told what the guest last told the display ([`ScreenSlot::swap`]).
+    fn open_window(&self, at: usize) {
+        let plugs = &self.plugs;
+        let (Some(Some(config)), Some(display)) = (plugs.configs.get(at), plugs.slots.get(at))
+        else {
+            return;
+        };
+        // The window's first mode is its config's until it draws.
+        *display.shown.drawable.lock() = None;
+        let (link, screen) = WindowScreen::open(
+            &plugs.platform,
+            &plugs.region,
+            &plugs.presented[at],
+            config.clone(),
+            at.to_u64(),
+            &display.shown,
+        );
+        plugs.desktop.set_window(at, Some(link.weak()));
+        drop(display.slot.swap(Arc::new(screen), &display.shown));
+        if let Some(window) = self.windows.lock().get_mut(at) {
+            *window = Some(link);
+        }
+    }
+
+    /// Closes display `at`'s window, where it has one open, quietly, as the device's release
+    /// does: the display's screen is the headless one at the mode the window offered last, the
+    /// display's presents are answered at its refreshes, and the window's draws let go of
+    /// theirs as they end.
+    fn close_window(&self, at: usize) {
+        let plugs = &self.plugs;
+        let link = self.windows.lock().get_mut(at).and_then(Option::take);
+        let (Some(link), Some(display)) = (link, plugs.slots.get(at)) else {
+            return;
+        };
+        let headless = HeadlessScreen {
+            shown: Arc::clone(&display.shown),
+            mode: display.slot.screen().mode(),
+        };
+        drop(display.slot.swap(Arc::new(headless), &display.shown));
+        *plugs.presented[at].window.lock() = None;
+        plugs.desktop.set_window(at, None);
+        drop(link);
+    }
+
+    /// The scanouts' memory, which the host maps into the guest as BAR 5
+    /// (`RGFX_PCI_BAR_SCANOUTS`): its first byte, right past the region's `region_size` bytes
+    /// from [`Self::region_base`], and its length, `RGFX_SCANOUTS_SPAN`; `None` for a device
+    /// without a connected state ([`GraphicsConfig::connected_displays`]). It stays mapped until
+    /// the device and its window's GPU work have ended, as the region does. The host maps it
+    /// into the guest only while [`Self::scanouts_open`]. Any thread; waits for nothing.
+    pub fn scanouts(&self) -> Option<(*mut u8, u64)> {
+        self.device.scanouts()
+    }
+
+    /// Whether the guest may reach the scanouts now ([`Self::scanouts`]): from the moment the
+    /// guest's `DRIVER_FEATURES_EXT` write that takes `RGFX_FEATURE_EXT_DISPLAY_CONNECT` returns
+    /// from [`Self::mmio_write`], until its write without the bit or a reset returns. The host
+    /// checks it after each of those calls, and maps BAR 5 while it is true. The scanouts' pages
+    /// stay the host's to the device's release once open, whatever it reads: a host may unmap
+    /// BAR 5 after the call that closed them returns. Any thread; waits for nothing.
+    pub fn scanouts_open(&self) -> bool {
+        self.device.scanouts_open()
+    }
+
+    /// Display `display`'s window while it is open, for the tests' look at it.
+    #[cfg(test)]
+    pub(crate) fn window_of(&self, display: usize) -> Option<Arc<Window>> {
+        let windows = self.windows.lock();
+        windows.get(display)?.as_ref()?.weak().upgrade()
     }
 
     /// A 32-bit read of BAR 0 at `offset`.
@@ -1929,7 +2119,7 @@ impl<P: ApiPlatform> Drop for GraphicsDevice<P> {
         // still held stays out, and the source is kept to the exit.
         drop(self.pool.take());
         entry::run(|_| {
-            drop(std::mem::take(&mut self.windows));
+            drop(std::mem::take(&mut *self.windows.lock()));
         });
         // The contexts' Private takes in flight end unanswered, and their workers go, each
         // giving back the block it was taking: none calls the source past the release.
@@ -2367,8 +2557,9 @@ pub(crate) struct Presented<P: Platform> {
     holds: Mutex<Vec<Weak<DisplayHold>>>,
     /// The surface's IOSurface ID, 0 for none.
     surface_id: AtomicU32,
-    /// The window, once it has opened.
-    window: OnceLock<Arc<Window>>,
+    /// The window while it is open: from its opening, at the device's start or its display's
+    /// plug, to its display's unplug ([`GraphicsDevice::set_display_connected`]).
+    window: Mutex<Option<Arc<Window>>>,
     /// A surface of a format the sink cannot draw was logged.
     refused: AtomicBool,
     /// The presents' answers, owed until the device's display shows them.
@@ -2399,7 +2590,7 @@ impl<P: Platform> Presented<P> {
             retired: Mutex::default(),
             holds: Mutex::default(),
             surface_id: AtomicU32::new(0),
-            window: OnceLock::new(),
+            window: Mutex::new(None),
             refused: AtomicBool::new(false),
             formats: Mutex::new(None),
             answers: PresentAnswers::new(now),
@@ -2515,7 +2706,8 @@ impl<P: Platform> Presented<P> {
             Shows::Kept => None,
             Shows::Surface(id, texture) => self.swap(id, texture),
         };
-        match self.window.get() {
+        let window = self.window.lock().clone();
+        match window {
             Some(window) => {
                 self.answers.shown(answer, taken);
                 window.new_frame();
@@ -2605,7 +2797,8 @@ impl<P: Platform> Presented<P> {
             );
         }
         drop(hold);
-        if let Some(window) = self.window.get() {
+        let window = self.window.lock().clone();
+        if let Some(window) = window {
             window.new_frame();
         }
     }
@@ -6516,33 +6709,156 @@ impl Screen for SharedScreen {
     }
 }
 
+/// A display's screen, which a plug or an unplug of the display swaps
+/// ([`GraphicsDevice::set_display_connected`]): its window's while the window is open, else the
+/// headless one. Each call goes to the screen it holds now, under its lock, and a swap tells the
+/// new screen what the guest last told the display under the same lock, so nothing the guest
+/// tells the display between the two is lost.
+struct ScreenSlot {
+    state: Mutex<SlotState>,
+}
+
+/// [`ScreenSlot`]'s state.
+struct SlotState {
+    /// The screen.
+    screen: Arc<dyn Screen>,
+    /// The guest's cursor image, as last told; `None` for none.
+    image: Option<CursorImage>,
+    /// Where the guest last put its cursor, and whether it shows it, once told.
+    moved: Option<(i32, i32, bool)>,
+    /// Whether the display's panel is on, once told.
+    on: Option<bool>,
+}
+
+impl ScreenSlot {
+    /// The slot holding `screen`, told nothing yet.
+    fn new(screen: Arc<dyn Screen>) -> ScreenSlot {
+        ScreenSlot {
+            state: Mutex::new(SlotState {
+                screen,
+                image: None,
+                moved: None,
+                on: None,
+            }),
+        }
+    }
+
+    /// The screen it holds now.
+    fn screen(&self) -> Arc<dyn Screen> {
+        Arc::clone(&self.state.lock().screen)
+    }
+
+    /// Holds `screen` in place of the one it held, which it returns, having told it the scanout
+    /// `shown` keeps, the guest's cursor and the display's panel as the guest last told them.
+    fn swap(&self, screen: Arc<dyn Screen>, shown: &Shown) -> Arc<dyn Screen> {
+        let mut state = self.state.lock();
+        let scanout = *shown.scanout.lock();
+        screen.scanout(scanout);
+        if let Some(image) = &state.image {
+            screen.cursor_image(Some(image.clone()));
+        }
+        if let Some((x, y, visible)) = state.moved {
+            screen.cursor_moved(x, y, visible);
+        }
+        if let Some(on) = state.on {
+            screen.power(on);
+        }
+        std::mem::replace(&mut state.screen, screen)
+    }
+}
+
+impl Screen for ScreenSlot {
+    fn mode(&self) -> Mode {
+        self.state.lock().screen.mode()
+    }
+
+    fn rates(&self) -> Vec<u32> {
+        self.state.lock().screen.rates()
+    }
+
+    fn fixed_rate(&self) -> Option<u32> {
+        self.state.lock().screen.fixed_rate()
+    }
+
+    fn scanout(&self, scanout: Option<Scanout>) {
+        self.state.lock().screen.scanout(scanout);
+    }
+
+    fn present(&self) {
+        self.state.lock().screen.present();
+    }
+
+    fn cursor_image(&self, image: Option<CursorImage>) {
+        let mut state = self.state.lock();
+        state.image.clone_from(&image);
+        state.screen.cursor_image(image);
+    }
+
+    fn cursor_moved(&self, x: i32, y: i32, visible: bool) {
+        let mut state = self.state.lock();
+        state.moved = Some((x, y, visible));
+        state.screen.cursor_moved(x, y, visible);
+    }
+
+    fn power(&self, on: bool) {
+        let mut state = self.state.lock();
+        state.on = Some(on);
+        state.screen.power(on);
+    }
+}
+
+/// A display's screen ([`ScreenSlot`]) and what it shows, which every screen it holds shares.
+struct DisplaySlot {
+    slot: Arc<ScreenSlot>,
+    shown: Arc<Shown>,
+}
+
+/// What a plug or an unplug of a display opens or closes its window with
+/// ([`GraphicsDevice::set_display_connected`]).
+struct Plugs<P: ApiPlatform> {
+    /// The platform the windows' sinks draw on.
+    platform: Arc<P>,
+    /// The device's region, whose scanouts the sinks import.
+    region: Arc<Region>,
+    /// Each display's window's config as the device's start prepared it (its pointer, tablet and
+    /// desktop callbacks given), display `i`'s at index `i`; `None` for a device without windows.
+    configs: Vec<Option<WindowConfig>>,
+    /// Each display's screen and what it shows.
+    slots: Vec<DisplaySlot>,
+    /// The guest's desktop, which a drag crosses through the displays' windows.
+    desktop: Arc<crate::window::Desktop>,
+    /// Each display's presented surfaces.
+    presented: Vec<Arc<Presented<P>>>,
+    /// Held through a plug or an unplug, so they run one at a time.
+    lock: Mutex<()>,
+}
+
 impl WindowScreen {
     /// The window of the display on `port` (its id) over `region`, opened with its sink on
     /// `platform` where the platform draws one (no sink: the window never opens), and the screen
-    /// over it. The window is titled as the port's, and opens on the port's host screen
-    /// (`reims-vgpu-window`'s `handle::title` and `screens::screen_for_port`).
+    /// over it, which draws what `shown` keeps. The window is titled as the port's, and opens on
+    /// the port's host screen (`reims-vgpu-window`'s `handle::title` and
+    /// `screens::screen_for_port`).
     fn open<P: ApiPlatform>(
         platform: &Arc<P>,
         region: &Arc<Region>,
         presented: &Arc<Presented<P>>,
         mut config: WindowConfig,
         port: u64,
+        shown: &Arc<Shown>,
     ) -> (WindowLink, WindowScreen) {
         config.keeps_its_size = true;
         let first = config.mode.unwrap_or((1920, 1080));
         let window = Window::new(config, port, reims_vgpu_window::handle::title(port));
         window.offered_mode(first.0, first.1);
-        let shown = Arc::new(Shown {
-            black_undriven: port > 0,
-            ..Shown::default()
-        });
+        let shown = Arc::clone(shown);
         // The sink is attached before the host's screens are asked for: on Linux the first
         // window's attach starts the windows' UI thread, which chooses the window system the
         // windows open through by the sink's GPU (`reims_vgpu_window::winsys`).
         if let Some(sink) = scanout_sink(platform, region, &shown, presented) {
             window.attach(sink);
             // Presents wait for the window's draw only where it has a sink to draw them.
-            let _ = presented.window.set(Arc::clone(&window));
+            *presented.window.lock() = Some(Arc::clone(&window));
         }
         // In the crate's tests the display runs at 60 Hz, asking the host for no screen: on Linux
         // the ask starts the windows' UI thread where no attach did.

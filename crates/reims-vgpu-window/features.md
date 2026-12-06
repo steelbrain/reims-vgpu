@@ -27,6 +27,7 @@ them; its `manual` checks are on a Linux host's guest boot.
 | `REIMS_VGPU_WINDOW_SCREENS=1,0` | display i opens on the host screen the list's i-th entry names |
 | `resolution=2560x1600` | the mode the window opens for, and the guest is offered until the window's pixels are known (QEMU's reims-graphics-pci property; 1920x1080 by default); with several displays, every window's |
 | `displays=2` | the reims-graphics device's displays, 1 to 4, a window each (QEMU's reims-graphics-pci property; 1 by default) |
+| `connected=1` | the displays plugged in, display i at bit i, on a device whose displays have a connected state (x86-64 guests; QEMU's reims-graphics-pci property, also set while the VM runs; 0, no connected state, by default): a window each only while plugged in ("Opening") |
 | `REIMS_VGPU_WINDOW_IMPL=sdl` | macOS, built with the `macos-sdl` feature (on by default): SDL3's window in place of AppKit's ("On macOS through SDL3" below) |
 
 Unset or unparsable values give the defaults below.
@@ -105,6 +106,17 @@ Unset or unparsable values give the defaults below.
   `graphics::tests::displays::each_display_reads_back_and_one_past_the_count_is_refused`
   holds the black read-back. `manual` (a VM with two displays and a kext
   that drives one)
+- On a device whose displays have a connected state (an x86-64 guest's;
+  QEMU's reims-graphics-pci `connected` property), a window opens only for
+  a display plugged in. Plugging a display in while the VM runs opens its
+  window as the VM's start would, showing what the guest last set for that
+  display (its scanout's mode, its cursor and where it put it), and the guest
+  is told the display is connected; unplugging it tells the guest, then
+  closes the window without asking anything, as the VM's end does, and the
+  display keeps its mode while it is out. Display 0 is never unplugged.
+  `test: reims-vgpu::graphics::tests::displays::a_plug_opens_the_display_s_window_and_an_unplug_closes_it`,
+  `test: reims-vgpu-graphics::device::tests::connect::a_plug_and_an_unplug_are_told_with_display_changed`,
+  `manual` (a VM with four displays, display 1 plugged in and out)
 
 ## The picture
 

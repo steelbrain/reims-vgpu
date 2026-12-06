@@ -7,7 +7,7 @@
 //! the config's headless mode without a window, `GraphicsConfig::headless_mode` or the display's
 //! own of `GraphicsConfig::headless_modes`, 1920 × 1080 where it gives none, sized to the
 //! display's scanout room on a device of several displays: `reims-vgpu-graphics`'
-//! `display::offered_in_room`), placed and clipped as in a
+//! `display::offered_in`), placed and clipped as in a
 //! drawable of that size: a frame of the guest's smaller mode is drawn scaled over the whole
 //! texture (`sink`'s module doc, "Sizes"), as the window shows it. Where the
 //! guest has no scanout and presents no surface the display shows black, and so does the read,
@@ -31,9 +31,9 @@
 
 use std::sync::{Arc, OnceLock};
 
-use reims_vgpu_graphics::Screen;
-use reims_vgpu_graphics::display::offered_in_room;
+use reims_vgpu_graphics::display::offered_in;
 use reims_vgpu_graphics::region::Region;
+use reims_vgpu_graphics::{ScanoutRoom, Screen};
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::descriptor::TextureDescriptor as _;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
@@ -80,8 +80,8 @@ pub(crate) struct DisplayRead<P: ApiPlatform> {
     presented: Arc<Presented<P>>,
     /// The screen, whose mode a read has.
     screen: Arc<dyn Screen>,
-    /// How many displays the device has, whose rooms the mode is sized to.
-    displays: u32,
+    /// The display's scanout room, which the mode is sized to.
+    room: ScanoutRoom,
     /// The reads' draw, made at the first; `None` inside where the platform refused it.
     draw: OnceLock<Option<ScanoutDraw<P>>>,
     /// The last read's texture and its size: held through a read, so reads run one at a time.
@@ -89,7 +89,7 @@ pub(crate) struct DisplayRead<P: ApiPlatform> {
 }
 
 impl<P: ApiPlatform> DisplayRead<P> {
-    /// Reads of the display `screen` shows on a device of `displays` displays, over `region`, the
+    /// Reads of the display `screen` shows, whose scanout room is `room`, over `region`, the
     /// scanout `shown` keeps and the surfaces `presented` shows; nothing is made until the first
     /// read.
     pub(crate) fn new(
@@ -98,7 +98,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
         shown: &Arc<Shown>,
         presented: &Arc<Presented<P>>,
         screen: Arc<dyn Screen>,
-        displays: u32,
+        room: ScanoutRoom,
     ) -> DisplayRead<P> {
         DisplayRead {
             platform: Arc::clone(platform),
@@ -106,7 +106,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
             shown: Arc::clone(shown),
             presented: Arc::clone(presented),
             screen,
-            displays,
+            room,
             draw: OnceLock::new(),
             texture: Mutex::new(None),
         }
@@ -122,7 +122,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
             &self.shown,
             &self.presented,
             screen,
-            self.displays,
+            self.room,
         )
     }
 
@@ -133,7 +133,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
     /// refuses the texture or the draw, a pass or a command of it among them (the module doc);
     /// [`Error::Gpu`] where the draw ended with an error. Waits for the draw on the GPU.
     pub(crate) fn read(&self, dst: &mut [u8]) -> ((u32, u32), Result<(), Error>) {
-        let mode = offered_in_room(self.screen.mode(), self.displays);
+        let mode = offered_in(self.screen.mode(), self.room);
         let size = (mode.width, mode.height);
         (size, self.read_at(size, dst))
     }

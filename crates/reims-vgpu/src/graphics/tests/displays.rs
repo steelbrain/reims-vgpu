@@ -275,7 +275,7 @@ fn a_one_display_window_s_pointer_asks_where_the_hidden_cursor_goes() {
         visible: 0,
     };
     carried(&device, &mut guest, hide.as_bytes().to_vec());
-    let window = device.windows[0].weak().upgrade().unwrap();
+    let window = device.window_of(0).unwrap();
     window.pointer_from_beyond(20, 30, 1920, 1080, 0);
     let look = RgfxPointerLook::read_from_bytes(&guest.event().expect("a POINTER_LOOK")).unwrap();
     assert_eq!(
@@ -440,7 +440,11 @@ fn side_by_side() -> SideBySide {
     let link = Arc::new(OnceLock::new());
     let _ = link.set(device.device.pointer_link());
     let desktop = crate::window::Desktop::new(link);
-    desktop.set_windows(device.windows.iter().map(|w| Some(w.weak())).collect());
+    desktop.set_windows(
+        (0..2)
+            .map(|display| device.window_of(display).map(|w| Arc::downgrade(&w)))
+            .collect(),
+    );
     let mut config = WindowConfig::default();
     desktop.give(&mut config, 0);
     let beyond = config.callbacks.beyond.unwrap();
@@ -466,7 +470,9 @@ fn a_captured_pointer_past_the_shared_edge_goes_on_through_the_other_display_s_w
         beyond,
         ..
     } = side_by_side();
-    let windows: Vec<_> = device.windows.iter().map(|w| w.weak()).collect();
+    let windows: Vec<_> = (0..2)
+        .map(|display| Arc::downgrade(&device.window_of(display).unwrap()))
+        .collect();
     let left = reims_vgpu_window::BUTTON_LEFT;
     let mode = (1920, 1080);
 
@@ -522,8 +528,9 @@ fn a_drag_s_end_past_the_shared_edge_puts_the_host_s_pointer_on_the_guest_s_curs
     } = side_by_side();
     let left = reims_vgpu_window::BUTTON_LEFT;
     let mode = (1920, 1080);
-    device.windows[0]
-        .window()
+    device
+        .window_of(0)
+        .unwrap()
         .pointer_from_beyond(1919, 500, 1920, 1080, left);
     assert!(beyond.leave((1919, 500), mode));
     assert_eq!(beyond.moved((2.0, 0.0), left), Landed::Elsewhere);
@@ -693,7 +700,7 @@ fn a_borderless_window_s_display_offers_the_rates_of_the_screen_it_fills() {
     // Titled: the screen it opened on, 60 Hz in the tests, alone.
     assert_eq!(listed_rates(&device, &mut guest), [60_000]);
     // Borderless on a laptop panel, which lists 120 and 60 Hz at 3840 × 2400.
-    let window = device.windows[0].window();
+    let window = device.window_of(0).unwrap();
     let panel = reims_vgpu_window::HostScreen {
         id: 1,
         pixels: (3840, 2400),
@@ -753,4 +760,182 @@ fn a_display_s_screen_passes_on_the_rate_set_for_it() {
         (shared.mode(), shared.rates(), shared.fixed_rate()),
         (Set.mode(), Set.rates(), Some(60_000))
     );
+}
+
+/// A device of `count` displays with a connected state, display `i` plugged in where bit `i` of
+/// `mask` is set, each with a window (none open on the testkit's platform, which draws no sink).
+fn plugged_of(count: u32, mask: u32) -> GraphicsDevice<FakePlatform> {
+    let config = GraphicsConfig {
+        display_count: count,
+        window: Some(WindowConfig::default()),
+        display_windows: (1..count).map(|_| WindowConfig::default()).collect(),
+        connected_displays: Some(mask),
+        ..GraphicsConfig::default()
+    };
+    GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap()
+}
+
+/// A connected state is made only for an x86-64 guest's device of two displays or more, with
+/// display 0 plugged in and no bit at or past the count; only such a device offers
+/// `DISPLAY_CONNECT` and has scanouts (BAR 5), right past its region. A device without one, an
+/// arm64 guest's among them, offers no bit, has no scanouts, and refuses a plug
+#[test]
+fn a_connected_state_is_made_only_for_an_x86_64_guest_of_several_displays() {
+    let refused = |count: u32, mask: u32, guest_arch: GuestArch| {
+        let config = GraphicsConfig {
+            display_count: count,
+            connected_displays: Some(mask),
+            guest_arch,
+            ..GraphicsConfig::default()
+        };
+        GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).err()
+    };
+    let x86 = GuestArch::X86_64;
+    assert_eq!(
+        refused(1, 0b1, x86),
+        Some(Error::InvalidArgument),
+        "one display"
+    );
+    assert_eq!(
+        refused(2, 0b10, x86),
+        Some(Error::InvalidArgument),
+        "display 0 out"
+    );
+    assert_eq!(
+        refused(2, 0b101, x86),
+        Some(Error::InvalidArgument),
+        "a bit past"
+    );
+    assert_eq!(
+        refused(4, 0b1, GuestArch::Arm64),
+        Some(Error::InvalidArgument),
+        "an arm64 guest"
+    );
+    let bit = RGFX_FEATURE_EXT_DISPLAY_CONNECT;
+    let device = plugged_of(4, 0b1001);
+    assert_eq!(device.mmio_read(RGFX_REG_FEATURES_EXT.into()) & bit, bit);
+    let (scanouts, length) = device.scanouts().expect("scanouts");
+    assert_eq!(length, RGFX_SCANOUTS_SPAN);
+    assert_eq!(
+        scanouts as usize - device.region_base() as usize,
+        device.region_size() as usize
+    );
+    for guest_arch in [GuestArch::X86_64, GuestArch::Arm64] {
+        let config = GraphicsConfig {
+            display_count: 4,
+            guest_arch,
+            ..GraphicsConfig::default()
+        };
+        let plain = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap();
+        assert_eq!(plain.mmio_read(RGFX_REG_FEATURES_EXT.into()) & bit, 0);
+        assert!(plain.scanouts().is_none());
+        assert_eq!(
+            plain.set_display_connected(1, true),
+            Err(Error::InvalidArgument)
+        );
+        plain.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), bit);
+        assert!(!plain.scanouts_open(), "{guest_arch:?}");
+    }
+}
+
+/// The scanouts read open the moment the guest's write that takes `DISPLAY_CONNECT` returns,
+/// and closed before it, once a write without the bit returns, and once a reset returns: the
+/// host maps BAR 5 by it after each
+#[test]
+fn the_scanouts_open_as_the_take_returns_and_close_at_a_reset() {
+    let device = plugged_of(2, 0b01);
+    let bit = RGFX_FEATURE_EXT_DISPLAY_CONNECT;
+    assert!(!device.scanouts_open());
+    device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), bit);
+    assert!(device.scanouts_open());
+    device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), 0);
+    assert!(!device.scanouts_open());
+    device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), bit);
+    assert!(device.scanouts_open());
+    device.reset();
+    assert!(!device.scanouts_open());
+    device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), bit);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    assert!(!device.scanouts_open(), "the guest's reset");
+}
+
+/// A window opens only for a display plugged in. A plug opens the display's window, which takes
+/// what the guest last told the display while it was unplugged (its scanout's mode, its cursor
+/// image and place), and the guest is told with `DISPLAY_CHANGED`; an unplug closes the window,
+/// and the display goes on with its mode, read back as before. Display 0 is never unplugged, a
+/// display past the count is refused, and an unplug of a display unplugged does nothing
+#[test]
+fn a_plug_opens_the_display_s_window_and_an_unplug_closes_it() {
+    let device = plugged_of(2, 0b01);
+    assert!(device.window_of(0).is_some());
+    assert!(device.window_of(1).is_none(), "unplugged at the start");
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_MULTI_DISPLAY >> 32) as u32,
+    );
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        RGFX_FEATURE_EXT_DISPLAY_CONNECT,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    // Display 1's scanout, 64 x 32, in its room of BAR 5, and its cursor, while it is unplugged.
+    let scanout = RgfxSetScanout {
+        header: RgfxMsgHeader {
+            r#type: RGFX_CMD_SET_SCANOUT,
+            size: 0,
+            seqno: 0,
+        },
+        display: 1,
+        width: 64,
+        height: 32,
+        stride: 256,
+        offset: RGFX_SCANOUTS_OFFSET,
+    };
+    assert_eq!(
+        answered(&device, &mut guest, scanout.as_bytes().to_vec()),
+        RGFX_STATUS_OK
+    );
+    let slot = device.region_size() - RGFX_CURSOR_SPAN;
+    // SAFETY: the slot lies in the device's region, mapped while the device lives.
+    unsafe {
+        guest.write(slot as usize, &[10, 20, 30, 255]);
+    }
+    assert_eq!(
+        answered(&device, &mut guest, set_cursor(1, slot)),
+        RGFX_STATUS_OK
+    );
+    carried(&device, &mut guest, move_cursor(1, 10, 20));
+
+    assert_eq!(device.set_display_connected(1, true), Ok(()));
+    let window = device.window_of(1).expect("display 1's window");
+    let changed = RgfxDisplayChanged::read_from_bytes(&guest.event().unwrap()).unwrap();
+    assert_eq!(
+        (changed.header.r#type, changed.display),
+        (RGFX_EVT_DISPLAY_CHANGED, 1)
+    );
+    assert_eq!(device.set_display_connected(1, true), Ok(()), "plugged in");
+    // The window took the replayed place as its first, so the next move is the guest's own.
+    carried(&device, &mut guest, move_cursor(1, 11, 20));
+    let drawn = window.drawn_cursor().expect("the guest's cursor, replayed");
+    assert_eq!((drawn.mode, drawn.at), ((64, 32), (11, 20)));
+    assert_eq!((drawn.glyph.width, drawn.glyph.height), (1, 1));
+
+    assert_eq!(device.set_display_connected(1, false), Ok(()));
+    assert!(window.is_closed());
+    assert!(device.window_of(1).is_none());
+    let changed = RgfxDisplayChanged::read_from_bytes(&guest.event().unwrap()).unwrap();
+    assert_eq!(changed.display, 1);
+    let mut dst = vec![0u8; 1920 * 1080 * 4];
+    assert_eq!(device.read_display_at(1, &mut dst), ((1920, 1080), Ok(())));
+    assert_eq!(device.set_display_connected(1, false), Ok(()), "unplugged");
+    assert_eq!(
+        device.set_display_connected(0, false),
+        Err(Error::InvalidArgument)
+    );
+    assert_eq!(
+        device.set_display_connected(2, true),
+        Err(Error::InvalidArgument)
+    );
+    assert!(device.window_of(0).is_some());
 }
