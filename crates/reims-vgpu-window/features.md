@@ -117,6 +117,19 @@ Unset or unparsable values give the defaults below.
   `test: reims-vgpu::graphics::tests::displays::a_plug_opens_the_display_s_window_and_an_unplug_closes_it`,
   `test: reims-vgpu-graphics::device::tests::connect::a_plug_and_an_unplug_are_told_with_display_changed`,
   `manual` (a VM with four displays, display 1 plugged in and out)
+- On such a device, a display after display 0 shows a window only once the
+  guest's driver has taken display changes, where a guest that does not
+  would never see it and its window would stay black. One plugged in at the
+  VM's start opens its window at the driver's take, not at the start, and
+  keeps it across the guest's restarts; display 0's opens at the start. A plug
+  while the VM runs, before macOS's driver starts or with drivers from before
+  display changes, is refused and opens no window; `reims-ctl displays` says
+  why in one line and exits non-zero.
+  `test: reims-vgpu::graphics::tests::displays::a_display_plugged_in_at_the_start_opens_its_window_at_the_guest_s_take`,
+  `test: reims-vgpu::graphics::tests::displays::a_plug_before_the_guest_s_take_opens_no_window`,
+  `test: reims-vgpu-graphics::device::tests::connect::a_plug_waits_for_the_guests_take_of_display_connect`,
+  `manual` (a VM of two displays whose kexts predate display changes: display
+  0's window alone, and a plug of display 1 refused)
 
 ## The picture
 
