@@ -1,0 +1,2 @@
+# The live system's user runs the installer, which needs root, with no password.
+liveuser ALL=(ALL:ALL) NOPASSWD: ALL

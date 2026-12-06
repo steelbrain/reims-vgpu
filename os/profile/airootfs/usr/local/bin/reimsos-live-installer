@@ -1,0 +1,85 @@
+#!/bin/bash
+# Runs in the live session (Hyprland's exec-once, sway's exec): starts the installer, CachyOS's
+# Calamares with its online settings, and reports on the serial console, for os/check-iso.sh,
+# each line starting REIMSOS:
+#   installer-window-shown session=S after_s=N   once the compositor lists the installer's window
+#   installer-window-missing session=S           where it lists none 10 minutes after the start
+#   MEM session=S phase=P ...                    the system's memory 60 s after the window shows
+#   MEM-TOP session=S phase=P pss_kib=N comm=C   the 12 processes with the most memory (PSS)
+# With reimsos.measure=1 on the kernel's command line it starts no installer, and reports the
+# session's memory 120 s after the session starts (phase=idle).
+#
+#   reimsos-live-installer hyprland|sway
+set -u
+session=${1:?usage: reimsos-live-installer hyprland|sway}
+measure=0
+read -ra args < /proc/cmdline
+for a in "${args[@]}"; do
+    [[ $a == reimsos.measure=1 ]] && measure=1
+done
+
+# A line on the serial console, through root: the serial getty that console=ttyS0 starts takes
+# the port as root:tty, 0620.
+say() {
+    printf 'REIMSOS %s\n' "$*" | sudo -n tee -a /dev/ttyS0 > /dev/null 2>&1 || true
+}
+
+compositor_pid() {
+    case $session in
+        sway) pgrep -xo sway ;;
+        *) pgrep -xo Hyprland ;;
+    esac
+}
+
+window_shown() {
+    case $session in
+        sway) swaymsg -t get_tree 2>/dev/null | grep -qi calamares ;;
+        *) hyprctl clients 2>/dev/null | grep -qi calamares ;;
+    esac
+}
+
+# MemTotal less MemAvailable is the memory the system uses: what it could not give a new
+# program without swapping. PSS shares each shared page among the processes that map it.
+memory() {
+    local phase=$1 total available shmem pid pss
+    total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+    available=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+    shmem=$(awk '/^Shmem:/ {print $2}' /proc/meminfo)
+    pid=$(compositor_pid)
+    pss=$(sudo -n awk '/^Pss:/ {print $2}' "/proc/$pid/smaps_rollup" 2>/dev/null)
+    say "MEM session=$session phase=$phase used_mib=$(((total - available) / 1024))" \
+        "total_kib=$total available_kib=$available shmem_kib=$shmem compositor_pss_kib=${pss:-?}"
+    # shellcheck disable=SC2016 # the root shell expands them
+    sudo -n bash -c '
+        for d in /proc/[0-9]*; do
+            p=$(awk "/^Pss:/ {print \$2}" "$d/smaps_rollup" 2>/dev/null) || continue
+            [[ -n $p ]] && printf "%s %s\n" "$p" "$(cat "$d/comm" 2>/dev/null)"
+        done' | sort -rn | head -n 12 | while read -r p c; do
+        say "MEM-TOP session=$session phase=$phase pss_kib=$p comm=$c"
+    done
+}
+
+say "session $session up"
+if ((measure)); then
+    sleep 120
+    memory idle
+    exit 0
+fi
+
+sudo -n install -Dm644 /usr/share/calamares/settings_online.conf /etc/calamares/settings.conf
+# The installer runs as root; its log is liveuser's.
+# shellcheck disable=SC2024
+sudo -n env QT_QPA_PLATFORM=wayland WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
+    XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" calamares -D6 > /tmp/calamares.log 2>&1 &
+start=$SECONDS
+until window_shown; do
+    if ((SECONDS - start > 600)); then
+        say "installer-window-missing session=$session"
+        tail -n 40 /tmp/calamares.log | while IFS= read -r line; do say "installer-log $line"; done
+        exit 1
+    fi
+    sleep 2
+done
+say "installer-window-shown session=$session after_s=$((SECONDS - start))"
+sleep 60
+memory installer

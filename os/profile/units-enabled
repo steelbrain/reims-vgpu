@@ -1,0 +1,6 @@
+# The systemd units the live system starts, each with the target whose wants directory
+# os/build-iso.sh links it into, as `systemctl enable` would. A unit in airootfs's
+# /etc/systemd/system is linked there, any other in /usr/lib/systemd/system.
+NetworkManager.service multi-user.target
+reimsos-pacman-init.service multi-user.target
+reimsos-live-user.service multi-user.target

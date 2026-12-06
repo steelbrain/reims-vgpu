@@ -1,0 +1,5 @@
+# linux-cachyos's mkinitcpio preset on the live system: one image, archiso's.
+PRESETS=('archiso')
+ALL_kver='/boot/vmlinuz-linux-cachyos'
+archiso_config='/etc/mkinitcpio.conf.d/archiso.conf'
+archiso_image="/boot/initramfs-linux-cachyos.img"

@@ -1,0 +1,63 @@
+# Reims OS's installer ISO, built by os/build-iso.sh on GitHub's runners and kept as this run's
+# artifact for 7 days: the ISO, its package list, SHA256SUMS, and the ISO's kernel, initramfs
+# and volume label, which os/check-iso.sh boots in the lab. It makes no release and no tag.
+#
+# It runs on pushes to steelbrain/reimsos that change os/ or this file, and only there: the job's
+# `if` holds a manual run on any other branch too.
+#
+# The job runs in Arch Linux's archlinux:base-devel container, privileged, as mkarchiso's
+# pacstrap mounts proc, sysfs and devtmpfs in the tree it fills. The image goes by its tag, not
+# a digest: the ISO is built from the repositories as they are on the day, and the image's tools
+# are upgraded to them first (build-iso.sh).
+#
+# What the job reaches: GitHub (this repository, the actions below, by commit), Docker Hub (the
+# image), Arch Linux's mirrors, CachyOS's mirror and keyserver.ubuntu.com (build-iso.sh).
+
+name: Reims OS ISO
+
+on:
+  push:
+    branches: [steelbrain/reimsos]
+    paths:
+      - os/**
+      - .github/workflows/reimsos-iso.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run a ref at a time; a newer push cancels the run in progress.
+concurrency:
+  group: reimsos-iso-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  iso:
+    name: Build the ISO
+    if: github.ref == 'refs/heads/steelbrain/reimsos'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    container:
+      image: archlinux:base-devel
+      options: --privileged
+    steps:
+      # git, for the checkout below to fetch only os/ (without it, the action downloads the
+      # whole tree as an archive).
+      - name: Install git
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: os
+      - name: Build the ISO
+        run: os/build-iso.sh --out "$GITHUB_WORKSPACE/out" --work /tmp/reimsos-work
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reimsos-iso
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

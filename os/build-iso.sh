@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+#
+# Builds Reims OS's installer ISO from os/profile with archiso's mkarchiso, on CachyOS's
+# repositories and Arch Linux's.
+#
+#   os/build-iso.sh [--out DIR] [--work DIR]
+#
+# It runs as root in an Arch Linux container that may mount (docker's or podman's --privileged,
+# as root): mkarchiso's pacstrap mounts proc, sysfs and devtmpfs in the tree it fills. In CI that
+# is .github/workflows/reimsos-iso.yml's job, in archlinux:base-devel. By hand:
+#
+#   docker run --rm --privileged -v "$PWD:/src" archlinux:base-devel /src/os/build-iso.sh --out /src/out
+#
+# Steps:
+#   1. trusts CachyOS's packaging key in the container's pacman keyring: received by its full
+#      fingerprint, which gpg checks the key it receives against, and signed locally, so pacman
+#      takes CachyOS's packages as it takes Arch Linux's;
+#   2. installs archiso from Arch Linux's repositories, after a full upgrade of the container;
+#   3. copies os/profile into the work directory and links the systemd units that
+#      os/profile/units-enabled names into its root file system (the tree holds no links);
+#   4. runs mkarchiso, which installs os/profile/packages.x86_64 from the repositories
+#      os/profile/pacman.conf names, as they are on the build's day: the ISO is not
+#      reproducible, and its package list, written beside it, records what it holds;
+#   5. writes into the out directory the ISO, reimsos-<date>-x86_64.iso, its package list
+#      (.pkgs.txt), SHA256SUMS, and for os/check-iso.sh the ISO's kernel and initramfs and the
+#      ISO's volume label (iso-label.txt), which its kernel finds the ISO by;
+#   6. fails where the ISO is 2 GiB or more, the most a GitHub release takes in one file.
+#
+# What it reaches: Arch Linux's mirrors (the container's mirrorlist), CachyOS's mirror (the
+# profile's pacman.conf) and keyserver.ubuntu.com, for CachyOS's key.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+profile=$here/profile
+out=$PWD/out
+work=/tmp/reimsos-work
+
+die() {
+    echo "build-iso: $*" >&2
+    exit 1
+}
+
+while (($#)); do
+    case $1 in
+        --out) out=${2:?--out takes a directory}; shift 2 ;;
+        --work) work=${2:?--work takes a directory}; shift 2 ;;
+        -h | --help) sed -n '2,32p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        *) die "unknown argument $1 (--out DIR, --work DIR)" ;;
+    esac
+done
+
+[[ $(id -u) == 0 ]] || die "run it as root, in an Arch Linux container (the header says how)"
+[[ -f /etc/arch-release ]] || die "run it in an Arch Linux container: mkarchiso is Arch Linux's"
+
+# CachyOS's packaging key: the one fingerprint cachyos-keyring's cachyos-trusted lists.
+cachyos_key=882DCFE48E2051D48E2562ABF3B607488DB35A47
+# The most bytes one file of a GitHub release takes: under 2 GiB.
+release_file_limit=$((2 * 1024 * 1024 * 1024))
+
+echo "build-iso: trusting CachyOS's packaging key $cachyos_key"
+if [[ ! -f /etc/pacman.d/gnupg/trustdb.gpg ]]; then
+    pacman-key --init
+fi
+pacman-key --populate archlinux
+pacman-key --recv-keys "$cachyos_key" --keyserver hkps://keyserver.ubuntu.com
+pacman-key --lsign-key "$cachyos_key"
+
+echo "build-iso: installing archiso"
+pacman -Syu --noconfirm --needed archiso
+
+echo "build-iso: assembling the profile in $work"
+rm -rf "$work"
+mkdir -p "$work"
+cp -a "$profile" "$work/profile"
+# Each unit os/profile/units-enabled names, linked as `systemctl enable` links it: into the
+# wants directory of the target its line names.
+while read -r unit target; do
+    [[ -z $unit || $unit == \#* ]] && continue
+    [[ -n $target ]] || die "units-enabled: $unit names no target"
+    from=/usr/lib/systemd/system/$unit
+    [[ -f $work/profile/airootfs/etc/systemd/system/$unit ]] && from=/etc/systemd/system/$unit
+    mkdir -p "$work/profile/airootfs/etc/systemd/system/$target.wants"
+    ln -sfn "$from" "$work/profile/airootfs/etc/systemd/system/$target.wants/$unit"
+done < "$profile/units-enabled"
+
+echo "build-iso: running mkarchiso"
+mkdir -p "$out"
+mkarchiso -v -w "$work/mkarchiso" -o "$work/iso-out" "$work/profile"
+
+shopt -s nullglob
+isos=("$work"/iso-out/*.iso)
+((${#isos[@]} == 1)) || die "mkarchiso wrote ${#isos[@]} ISOs, not one: ${isos[*]}"
+iso=${isos[0]}
+name=reimsos-$(date -u +%Y.%m.%d)-x86_64
+mv -f "$iso" "$out/$name.iso"
+cp "$work/mkarchiso/iso/arch/pkglist.x86_64.txt" "$out/$name.pkgs.txt"
+
+# For os/check-iso.sh, which boots the ISO's kernel directly to measure each session.
+boot=$work/mkarchiso/iso/arch/boot/x86_64
+cp "$boot/vmlinuz-linux-cachyos" "$boot/initramfs-linux-cachyos.img" "$out/"
+# profiledef.sh computes the label from the date; the ISO itself says which one it got.
+label=$(xorriso -indev "$out/$name.iso" -pvd_info 2>/dev/null | sed -n 's/^Volume Id *: *//p')
+[[ -n $label ]] || die "could not read the ISO's volume label"
+echo "$label" > "$out/iso-label.txt"
+
+(cd "$out" && sha256sum -- *.iso *.pkgs.txt vmlinuz-linux-cachyos initramfs-linux-cachyos.img > SHA256SUMS)
+
+size=$(stat -c %s "$out/$name.iso")
+echo "build-iso: $out/$name.iso: $size bytes ($((size / 1024 / 1024)) MiB), label $label"
+echo "build-iso: $(grep -c . "$out/$name.pkgs.txt") packages"
+((size < release_file_limit)) ||
+    die "the ISO is $size bytes: a GitHub release takes files under 2 GiB ($release_file_limit bytes)"

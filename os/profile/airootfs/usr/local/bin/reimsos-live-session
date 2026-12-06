@@ -1,0 +1,42 @@
+#!/bin/bash
+# The live system's graphical session on tty1 (profile.d/reimsos-live.sh starts it): Hyprland,
+# or sway where the kernel's command line holds reimsos.session=sway. Each starts
+# reimsos-live-installer, which starts the installer and reports to the serial console. Where
+# the compositor ends, its last log lines go to the serial console, and tty1 becomes a shell.
+set -u
+session=hyprland
+read -ra args < /proc/cmdline
+for a in "${args[@]}"; do
+    case $a in
+        reimsos.session=*) session=${a#reimsos.session=} ;;
+    esac
+done
+
+# A line on the serial console, through root: the serial getty that console=ttyS0 starts takes
+# the port as root:tty, 0620.
+say() {
+    printf 'REIMSOS %s\n' "$*" | sudo -n tee -a /dev/ttyS0 > /dev/null 2>&1 || true
+}
+
+log=/tmp/reimsos-session.log
+export XDG_SESSION_TYPE=wayland
+say "session $session starting"
+case $session in
+    hyprland)
+        Hyprland --config /usr/share/reimsos/live/hyprland.conf > "$log" 2>&1
+        ;;
+    sway)
+        # wlroots refuses a software renderer unless told: the lab's VM has no GPU, and Mesa's
+        # llvmpipe draws there. On a GPU this changes nothing.
+        WLR_RENDERER_ALLOW_SOFTWARE=1 sway --config /usr/share/reimsos/live/sway.conf > "$log" 2>&1
+        ;;
+    *)
+        echo "unknown session $session (hyprland or sway)" > "$log"
+        false
+        ;;
+esac
+status=$?
+say "session $session ended status=$status"
+tail -n 40 "$log" | while IFS= read -r line; do say "session-log $line"; done
+export REIMSOS_SESSION_DONE=1
+exec bash --login

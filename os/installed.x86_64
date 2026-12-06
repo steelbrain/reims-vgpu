@@ -1,0 +1,7 @@
+# The packages Reims OS adds to an installed system, beside those CachyOS's installer
+# installs (its pacstrap base, chwd's drivers and the kernels). Nothing reads this list yet:
+# the installer step of phase 3 installs it.
+
+# Intel's VA-API driver: chwd's profile for Intel GPUs installs Mesa's Vulkan driver and no
+# VA-API driver, and the reims-graphics device's video decodes on an Intel GPU run on it.
+intel-media-driver

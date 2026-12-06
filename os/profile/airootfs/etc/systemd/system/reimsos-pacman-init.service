@@ -1,0 +1,15 @@
+# The live system's pacman keyring, made at each boot from the keyring packages, which the
+# installer copies into the installed system.
+[Unit]
+Description=Initialize the live system's pacman keyring
+Before=multi-user.target
+ConditionPathExists=!/etc/pacman.d/gnupg/trustdb.gpg
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/pacman-key --init
+ExecStart=/usr/bin/pacman-key --populate archlinux cachyos
+
+[Install]
+WantedBy=multi-user.target

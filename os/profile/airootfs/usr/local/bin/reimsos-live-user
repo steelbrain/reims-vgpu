@@ -1,0 +1,7 @@
+#!/bin/bash
+# Adds the live system's user, liveuser, with no password: getty logs it in on tty1
+# (getty@tty1.service.d/autologin.conf), and sudoers.d/liveuser lets it run the installer.
+set -euo pipefail
+id liveuser >/dev/null 2>&1 && exit 0
+useradd --create-home --user-group --groups wheel,video,input --shell /bin/bash liveuser
+passwd --delete liveuser

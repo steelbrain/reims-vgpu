@@ -1,0 +1,11 @@
+[Unit]
+Description=Add the live system's user
+Before=systemd-user-sessions.service getty@tty1.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/reimsos-live-user
+
+[Install]
+WantedBy=multi-user.target
