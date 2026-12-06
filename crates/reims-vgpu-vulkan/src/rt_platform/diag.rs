@@ -3259,7 +3259,9 @@ mod tests {
     /// name stays its variant's alone, `IndirectCommandBuffers-CommandTypes`.
     #[test]
     fn a_refusal_s_key_names_its_command_types_and_its_attachment_format() {
-        use metal2vulkan::error::{Attachment, Error as Translator, Feature, Location, Unsupported};
+        use metal2vulkan::error::{
+            Attachment, Error as Translator, Feature, Location, Unsupported,
+        };
         let library = rt::Library::from_metallib(crate::gpu::shaders::METALLIB).expect("shaders");
         let f0 = library.function_at(0).expect("a function");
         let f1 = library.function_at(1).expect("a second function");

@@ -1615,7 +1615,9 @@ mod tests {
     /// rt's text alone.
     #[test]
     fn a_refusal_s_first_lines_name_its_typed_cause() {
-        use metal2vulkan::error::{Attachment, Error as Translator, Feature, Location, Unsupported};
+        use metal2vulkan::error::{
+            Attachment, Error as Translator, Feature, Location, Unsupported,
+        };
         let mesh = rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
             kind: rt::IndirectCommandsKind::CommandTypes {
                 types: rt::IndirectCommandType::DRAW_MESH_THREADGROUPS,
