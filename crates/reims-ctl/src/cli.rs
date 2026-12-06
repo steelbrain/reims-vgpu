@@ -473,6 +473,10 @@ fn create_examples_on(host: Host) -> String {
     # network off, its installer downloads no update as it installs
     reims-ctl create mac --macos 26.6.2 --offline --network false --start
 
+    # Forward a guest service to this host's network: the guest's file sharing
+    # answers on every interface of this host, at the forwarded port
+    reims-ctl create mac --forward tcp:0.0.0.0:1445-:445
+
     # An installer of your own, such as a recovery image (BaseSystem.dmg)
     reims-ctl create mac --installer {installer}
 
@@ -846,6 +850,11 @@ pub struct CreateArgs {
     /// Forward this port on 127.0.0.1 to the guest's SSH port; 0 for none
     #[arg(long)]
     pub ssh_port: Option<u16>,
+    /// Forward a host port into the guest over user networking, as QEMU spells it:
+    /// `tcp:127.0.0.1:2222-:22`, or on every host interface `tcp:0.0.0.0:1445-:445`
+    /// (repeatable)
+    #[arg(long = "forward")]
+    pub forwards: Vec<String>,
     /// Start it once made
     #[arg(long)]
     pub start: bool,
@@ -909,6 +918,10 @@ pub struct SetArgs {
     /// 0 for none
     #[arg(long)]
     pub ssh_port: Option<u16>,
+    /// Replace the forwarded host ports (repeatable, as create's --forward); `none`
+    /// for no forwards
+    #[arg(long = "forward")]
+    pub forwards: Vec<String>,
     /// The network card's MAC, such as 52:54:00:12:34:56
     #[arg(long)]
     pub mac: Option<String>,
@@ -1338,6 +1351,11 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
     s.audio = a.audio.unwrap_or(true);
     s.network = a.network.unwrap_or(true);
     s.ssh_port = a.ssh_port;
+    s.forwards = a
+        .forwards
+        .iter()
+        .map(|f| vm::Forward::parse(f))
+        .collect::<Result<Vec<_>>>()?;
     // A disk of another format than qcow2 or raw is converted to qcow2 (create::foreign_disk).
     let converts = match (&s.disk, host.default_profile()) {
         (Some(DiskSource::Existing { path, .. }), Some(p)) if !arm64 => create::is_foreign(path, p),
@@ -1650,10 +1668,21 @@ pub fn describe(vm: &Vm, host: Host, full: Option<&runtime::DiskFull>) -> Vec<(S
         if !c.network.enabled {
             "off".into()
         } else {
-            match c.network.ssh_port {
-                Some(p) => format!("user, mac {}, ssh on 127.0.0.1:{p}", c.network.mac),
-                None => format!("user, mac {}", c.network.mac),
+            let mut line = format!("user, mac {}", c.network.mac);
+            if let Some(p) = c.network.ssh_port {
+                line.push_str(&format!(", ssh on 127.0.0.1:{p}"));
             }
+            if !c.network.forwards.is_empty() {
+                let forwards = c
+                    .network
+                    .forwards
+                    .iter()
+                    .map(|f| f.hostfwd())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                line.push_str(&format!(", forwards {forwards}"));
+            }
+            line
         },
     );
     if !c.host_disks.is_empty() {
@@ -1857,6 +1886,18 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     }
     if let Some(p) = a.ssh_port {
         c.network.ssh_port = vm::ssh_port(p);
+    }
+    if a.forwards.iter().any(|f| f == "none") {
+        if a.forwards.len() != 1 {
+            bail!("--forward none takes no other --forward: it clears every forward");
+        }
+        c.network.forwards.clear();
+    } else if !a.forwards.is_empty() {
+        c.network.forwards = a
+            .forwards
+            .iter()
+            .map(|f| vm::Forward::parse(f))
+            .collect::<Result<Vec<_>>>()?;
     }
     if let Some(m) = &a.mac {
         c.network.mac = m.clone();

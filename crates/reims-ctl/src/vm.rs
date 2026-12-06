@@ -13,6 +13,7 @@ use crate::paths;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILE: &str = "vm.toml";
@@ -544,6 +545,12 @@ pub struct Network {
         deserialize_with = "saved_ssh_port"
     )]
     pub ssh_port: Option<u16>,
+    /// Host ports forwarded into the guest over user networking ([`Forward`]): a guest
+    /// service made reachable from the host, and where a forward binds every interface
+    /// ([`ForwardBind::All`]) from the host's network, with no change to the guest's own
+    /// networking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<Forward>,
 }
 
 /// The SSH forward from host port `p`: none for 0, wherever a port is given, as QEMU's
@@ -566,7 +573,200 @@ impl Default for Network {
             enabled: true,
             mac: random_mac(),
             ssh_port: None,
+            forwards: Vec::new(),
         }
+    }
+}
+
+impl Network {
+    /// Refuses forwards QEMU could not take: a port of 0, which forwards a port nobody
+    /// is told, as with [`ssh_port`]; and one host port (under one protocol) forwarded
+    /// twice, the SSH port's included, which
+    /// the second `hostfwd` could not bind. The same port under the other protocol is
+    /// another forward, and forwards held while networking is off are refused by
+    /// nothing: they are simply not made, and are made again when it is on.
+    pub fn check(&self) -> Result<()> {
+        for (i, f) in self.forwards.iter().enumerate() {
+            f.check()?;
+            if self.forwards[..i]
+                .iter()
+                .any(|o| o.protocol == f.protocol && o.host_port == f.host_port)
+            {
+                bail!(
+                    "host port {}:{} is forwarded twice",
+                    f.protocol.as_str(),
+                    f.host_port
+                );
+            }
+        }
+        if let Some(p) = self.ssh_port
+            && self
+                .forwards
+                .iter()
+                .any(|f| f.protocol == ForwardProtocol::Tcp && f.host_port == p)
+        {
+            bail!("host port tcp:{p} is forwarded twice, as the SSH port and as a forward");
+        }
+        Ok(())
+    }
+}
+
+/// The protocol a forwarded host port speaks, as QEMU's `hostfwd` spells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ForwardProtocol {
+    /// TCP, the default.
+    #[default]
+    Tcp,
+    /// UDP.
+    Udp,
+}
+
+impl ForwardProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ForwardProtocol::Tcp => "tcp",
+            ForwardProtocol::Udp => "udp",
+        }
+    }
+}
+
+/// The host address a forwarded port binds: this host alone, or every interface, so the
+/// guest's service is reachable from the host's network. It never names one interface:
+/// an address picked where the VM was made goes stale when the host's network changes,
+/// where binding every interface does not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ForwardBind {
+    /// 127.0.0.1: reachable from this host only. The default.
+    #[default]
+    Loopback,
+    /// 0.0.0.0: every host interface, the host's network included.
+    All,
+}
+
+impl ForwardBind {
+    pub fn addr(self) -> &'static str {
+        match self {
+            ForwardBind::Loopback => "127.0.0.1",
+            ForwardBind::All => "0.0.0.0",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "127.0.0.1" | "loopback" => Ok(ForwardBind::Loopback),
+            "0.0.0.0" | "all" => Ok(ForwardBind::All),
+            _ => bail!(
+                "a forward binds 127.0.0.1 (this host only) or 0.0.0.0 (every \
+                 interface), not {s:?}"
+            ),
+        }
+    }
+}
+
+/// One host port forwarded into the guest over user networking: QEMU's `hostfwd`, as
+/// `--forward` spells it (`tcp:0.0.0.0:1445-:445`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forward {
+    /// The protocol it speaks. TCP unless named.
+    #[serde(default)]
+    pub protocol: ForwardProtocol,
+    /// The host address it binds. This host alone unless it binds every interface.
+    #[serde(default)]
+    pub bind: ForwardBind,
+    /// The host port it listens on.
+    pub host_port: u16,
+    /// The guest address it forwards to, where one is named. None is user networking's
+    /// own guest address, as QEMU's empty guest address is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_addr: Option<Ipv4Addr>,
+    /// The guest port it forwards to.
+    pub guest_port: u16,
+}
+
+impl Forward {
+    /// A forward as `--forward` spells one, QEMU's own `hostfwd` spelling with its
+    /// protocol optional: `[tcp|udp:]<bind>:<host port>-<guest port>`, and
+    /// `[tcp|udp:]<bind>:<host port>-<guest addr>:<guest port>` where the guest address
+    /// is named. The bind is 127.0.0.1 or 0.0.0.0 (or `loopback` and `all`).
+    pub fn parse(s: &str) -> Result<Self> {
+        let (protocol, rest) = match s.split_once(':') {
+            Some((p, rest)) if p.eq_ignore_ascii_case("tcp") => (ForwardProtocol::Tcp, rest),
+            Some((p, rest)) if p.eq_ignore_ascii_case("udp") => (ForwardProtocol::Udp, rest),
+            _ => (ForwardProtocol::Tcp, s),
+        };
+        let parts: Vec<&str> = rest.split(':').collect();
+        let (bind_s, host_s, guest_s) = match parts.as_slice() {
+            [bind, host, guest] => (*bind, *host, *guest),
+            _ => bail!(
+                "a forward is [tcp|udp:]<bind>:<host port>-<guest port> (for example \
+                 tcp:0.0.0.0:1445-:445), not {s:?}"
+            ),
+        };
+        // The host port and the guest address share one part, as QEMU spells them:
+        // `2222-` (no address named) or `2222-10.0.2.15`.
+        let Some((host_s, addr_s)) = host_s.split_once('-') else {
+            bail!(
+                "a forward is [tcp|udp:]<bind>:<host port>-<guest port> (for example \
+                 tcp:0.0.0.0:1445-:445), not {s:?}"
+            );
+        };
+        let bind = ForwardBind::parse(bind_s).with_context(|| {
+            format!("a forward is [tcp|udp:]<bind>:<host port>-<guest port>, not {s:?}")
+        })?;
+        let host_port: u16 = host_s
+            .parse()
+            .with_context(|| format!("a forward's host port, in {s:?}"))?;
+        let guest_port: u16 = guest_s
+            .parse()
+            .with_context(|| format!("a forward's guest port, in {s:?}"))?;
+        let guest_addr = if addr_s.is_empty() {
+            None
+        } else {
+            Some(
+                addr_s
+                    .parse::<Ipv4Addr>()
+                    .with_context(|| format!("a forward's guest address, in {s:?}"))?,
+            )
+        };
+        let forward = Forward {
+            protocol,
+            bind,
+            host_port,
+            guest_addr,
+            guest_port,
+        };
+        forward.check()?;
+        Ok(forward)
+    }
+
+    /// Refuses a forward QEMU could not make: a port of 0, which forwards a port nobody
+    /// is told.
+    pub fn check(&self) -> Result<()> {
+        if self.host_port == 0 {
+            bail!("a forward's host port is 1 to 65535, not 0");
+        }
+        if self.guest_port == 0 {
+            bail!("a forward's guest port is 1 to 65535, not 0");
+        }
+        Ok(())
+    }
+
+    /// This forward as QEMU's `hostfwd` takes it: `tcp:0.0.0.0:1445-:445`, with the
+    /// guest address where one is named.
+    pub fn hostfwd(&self) -> String {
+        let guest = match &self.guest_addr {
+            Some(a) => format!("{a}:{}", self.guest_port),
+            None => format!(":{}", self.guest_port),
+        };
+        format!(
+            "{}:{}:{}-{}",
+            self.protocol.as_str(),
+            self.bind.addr(),
+            self.host_port,
+            guest
+        )
     }
 }
 
@@ -838,6 +1038,7 @@ impl VmConfig {
             check_env_name(k)?;
         }
         check_mac(&self.network.mac)?;
+        self.network.check().with_context(|| self.name.clone())?;
         self.check_usb()?;
         self.check_host_disks()?;
         match self.profile {
@@ -1713,6 +1914,7 @@ pub(crate) mod tests {
                 enabled: true,
                 mac: "52:54:00:01:02:03".into(),
                 ssh_port: Some(2222),
+                forwards: Vec::new(),
             },
             logs: Logs::default(),
             q35: Some(Q35 {
@@ -2409,6 +2611,176 @@ pub(crate) mod tests {
         c.network.ssh_port = None;
         let none = toml::to_string_pretty(&c).unwrap();
         assert_eq!(toml::from_str::<VmConfig>(&none).unwrap(), c);
+    }
+
+    /// A forward as `--forward` spells one reads as the forward it names, and goes back
+    /// to QEMU as the `hostfwd` it was given, protocol and guest address included; what
+    /// is not a forward (no `-` before the guest port, a port of 0, a bind that is
+    /// neither this host alone nor every interface) is refused.
+    #[test]
+    fn a_forward_parses_as_qemu_spells_it() {
+        let cases = [
+            (
+                "tcp:127.0.0.1:2222-:22",
+                Forward {
+                    protocol: ForwardProtocol::Tcp,
+                    bind: ForwardBind::Loopback,
+                    host_port: 2222,
+                    guest_addr: None,
+                    guest_port: 22,
+                },
+                "tcp:127.0.0.1:2222-:22",
+            ),
+            (
+                "tcp:0.0.0.0:1445-:445",
+                Forward {
+                    protocol: ForwardProtocol::Tcp,
+                    bind: ForwardBind::All,
+                    host_port: 1445,
+                    guest_addr: None,
+                    guest_port: 445,
+                },
+                "tcp:0.0.0.0:1445-:445",
+            ),
+            (
+                "udp:0.0.0.0:5353-:5353",
+                Forward {
+                    protocol: ForwardProtocol::Udp,
+                    bind: ForwardBind::All,
+                    host_port: 5353,
+                    guest_addr: None,
+                    guest_port: 5353,
+                },
+                "udp:0.0.0.0:5353-:5353",
+            ),
+            (
+                "127.0.0.1:5900-:5900",
+                Forward {
+                    protocol: ForwardProtocol::Tcp,
+                    bind: ForwardBind::Loopback,
+                    host_port: 5900,
+                    guest_addr: None,
+                    guest_port: 5900,
+                },
+                "tcp:127.0.0.1:5900-:5900",
+            ),
+            (
+                "tcp:loopback:2222-10.0.2.15:22",
+                Forward {
+                    protocol: ForwardProtocol::Tcp,
+                    bind: ForwardBind::Loopback,
+                    host_port: 2222,
+                    guest_addr: Some(Ipv4Addr::new(10, 0, 2, 15)),
+                    guest_port: 22,
+                },
+                "tcp:127.0.0.1:2222-10.0.2.15:22",
+            ),
+            (
+                "TCP:all:8080-:80",
+                Forward {
+                    protocol: ForwardProtocol::Tcp,
+                    bind: ForwardBind::All,
+                    host_port: 8080,
+                    guest_addr: None,
+                    guest_port: 80,
+                },
+                "tcp:0.0.0.0:8080-:80",
+            ),
+        ];
+        for (given, want, hostfwd) in cases {
+            let forward = Forward::parse(given).unwrap();
+            assert_eq!(forward, want, "{given}");
+            assert_eq!(forward.hostfwd(), hostfwd, "{given}");
+        }
+        for given in [
+            "",
+            "none",
+            "tcp:127.0.0.1:2222:22",
+            "tcp:127.0.0.1:2222-:0",
+            "tcp:127.0.0.1:0-:22",
+            "tcp:127.0.0.1:99999-:22",
+            "sctp:127.0.0.1:2222-:22",
+            "tcp:10.0.2.2:2222-:22",
+            "tcp:127.0.0.1:2222-not-an-ip:22",
+            "tcp:127.0.0.1-:22",
+        ] {
+            assert!(Forward::parse(given).is_err(), "{given}");
+        }
+    }
+
+    /// Forwards a VM was given are saved and read back; settings that hold none, as
+    /// every VM made before them does, read with none and save without any.
+    #[test]
+    fn forwards_round_trip_and_settings_without_any_have_none() {
+        let mut c = x86_64_config();
+        c.network.forwards = vec![
+            Forward::parse("tcp:0.0.0.0:1445-:445").unwrap(),
+            Forward::parse("udp:127.0.0.1:5353-10.0.2.15:5353").unwrap(),
+        ];
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("forwards"), "{text}");
+        assert_eq!(toml::from_str::<VmConfig>(&text).unwrap(), c);
+
+        let plain = x86_64_config();
+        let text = toml::to_string_pretty(&plain).unwrap();
+        assert!(!text.contains("forwards"), "{text}");
+        assert_eq!(toml::from_str::<VmConfig>(&text).unwrap(), plain);
+    }
+
+    /// A saved forward that leaves its protocol and bind out is TCP on this host alone,
+    /// as `--forward` without them is.
+    #[test]
+    fn a_saved_forward_may_leave_its_protocol_and_bind_to_the_defaults() {
+        let n: Network =
+            toml::from_str("forwards = [{ host_port = 1445, guest_port = 445 }]\n").unwrap();
+        assert_eq!(
+            n.forwards,
+            vec![Forward {
+                protocol: ForwardProtocol::Tcp,
+                bind: ForwardBind::Loopback,
+                host_port: 1445,
+                guest_addr: None,
+                guest_port: 445,
+            }]
+        );
+    }
+
+    /// One host port under one protocol forwarded twice — the SSH port's included — and
+    /// a port of 0 are refused, where the same port under the other protocol is another
+    /// forward, and forwards under a networking that is off are held, not refused.
+    #[test]
+    fn a_forward_given_twice_or_over_the_ssh_port_is_refused() {
+        let mut c = x86_64_config();
+        let smb = Forward::parse("tcp:0.0.0.0:1445-:445").unwrap();
+        c.network.forwards = vec![smb, smb];
+        assert!(c.check().is_err());
+
+        let same_port_this_host = Forward::parse("tcp:127.0.0.1:1445-:445").unwrap();
+        c.network.forwards = vec![smb, same_port_this_host];
+        assert!(c.check().is_err());
+
+        let udp = Forward::parse("udp:0.0.0.0:1445-:1445").unwrap();
+        c.network.forwards = vec![smb, udp];
+        c.check().unwrap();
+
+        // The fixture's SSH forward is tcp on 2222.
+        let ssh_again = Forward::parse("tcp:0.0.0.0:2222-:22").unwrap();
+        c.network.forwards = vec![ssh_again];
+        assert!(c.check().is_err());
+
+        c.network.forwards = vec![Forward {
+            protocol: ForwardProtocol::Tcp,
+            bind: ForwardBind::Loopback,
+            host_port: 0,
+            guest_addr: None,
+            guest_port: 22,
+        }];
+        assert!(c.check().is_err());
+
+        let mut off = x86_64_config();
+        off.network.enabled = false;
+        off.network.forwards = vec![Forward::parse("tcp:0.0.0.0:1445-:445").unwrap()];
+        off.check().unwrap();
     }
 
     /// A VM a reims-ctl from before its paths on Windows had `\` alone made there: the registry
