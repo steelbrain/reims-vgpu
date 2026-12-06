@@ -19,7 +19,9 @@
 //!   each by its role, its library's file, `<its SHA-256's first 16 hex digits>.metallib`, and its
 //!   index, never its name), and, of a `PartialThreadgroups`, the grid and the threadgroup it
 //!   asked for, or, of a `StorageElement`, the function's texture slot, the texture's pixel
-//!   format, rt's case and the texture's backing ([`RefusalKeys`], which gives the line's form):
+//!   format, rt's case and the texture's backing, or the typed cause rt's text leaves out
+//!   ([`TypedCause`]: an indirect command buffer's command types, or the pixel format of the
+//!   attachment a translator's refusal is tied to) ([`RefusalKeys`], which gives the line's form):
 //!   the 64 keys of the most refusals with their counts, and the rest in one tail. A log names
 //!   every function refused this way, where a first line names one a kind.
 //! - **Attachment reads through a texture.** Each draw rt refused as one
@@ -1071,7 +1073,7 @@ pub fn refusal_name(error: &rt::Error) -> Option<String> {
     Some(match error {
         rt::Error::Unsupported(rt::Gap::Draw { kind }) => format!("Draw-{kind:?}"),
         rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers { kind }) => {
-            format!("IndirectCommandBuffers-{kind:?}")
+            format!("IndirectCommandBuffers-{}", variant(&format!("{kind:?}")))
         }
         rt::Error::Unsupported(rt::Gap::StageIn { kind }) => format!("StageIn-{kind:?}"),
         rt::Error::Unsupported(rt::Gap::RenderPipeline {
@@ -1099,6 +1101,48 @@ pub fn refusal_name(error: &rt::Error) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+/// A typed field of rt's error that rt's text leaves out, which a refusal's lines name
+/// ([`TypedCause::of`]): the refusal-keys line in its key ([`RefusalKey`]), and the first lines
+/// of its kind and its name (`super::unbuilt`). No `NSError` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TypedCause {
+    /// An indirect command buffer's command types rt does not build
+    /// (`IndirectCommandsKind::CommandTypes`): the descriptor's `commandTypes`, Metal's bits.
+    CommandTypes(u64),
+    /// The pixel format, by its number, of the render pipeline attachment a refusal of the
+    /// translator's is tied to (`Unsupported::attachment_format`).
+    AttachmentFormat(u32),
+}
+
+impl TypedCause {
+    /// The typed cause of rt's `error`: the command types of an indirect command buffer's
+    /// `CommandTypes` gap, the attachment's pixel format of a translator's refusal that names
+    /// one; `None` for any other error.
+    pub(super) fn of(error: &rt::Error) -> Option<TypedCause> {
+        use metal2vulkan::error::Error as Translator;
+        match error {
+            rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
+                kind: rt::IndirectCommandsKind::CommandTypes { types },
+            }) => Some(TypedCause::CommandTypes(types.bits())),
+            rt::Error::Translation {
+                error: Translator::Unsupported(u),
+                ..
+            } => (u.attachment_format).map(|format| TypedCause::AttachmentFormat(format.as_raw())),
+            _ => None,
+        }
+    }
+}
+
+/// `command types <bits in hex>` or `attachment format <number>`.
+impl std::fmt::Display for TypedCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            TypedCause::CommandTypes(types) => write!(f, "command types {types:#x}"),
+            TypedCause::AttachmentFormat(format) => write!(f, "attachment format {format}"),
+        }
+    }
 }
 
 /// The variant `debug` names, the `{:?}` of an enum's value: up to its first character that is not
@@ -1144,7 +1188,7 @@ impl KeyFunction {
 /// The fields of rt's error a refusal's key holds where its kind carries them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum KeyFields {
-    /// None: every kind but the two below.
+    /// None: every kind but the three below.
     None,
     /// `Gap::PartialThreadgroups`: the grid and the threadgroup the dispatch asked for, in threads.
     Threads {
@@ -1160,6 +1204,10 @@ enum KeyFields {
         case: String,
         backing: String,
     },
+    /// The typed cause rt's text leaves out ([`TypedCause`]): an indirect command buffer's
+    /// command types (`IndirectCommandBuffers-CommandTypes`), or the attachment's pixel format of
+    /// a translator's refusal that names one.
+    Typed(TypedCause),
 }
 
 /// What the refusal-keys line counts a refusal of rt's under: its kind as [`refusal_name`] gives
@@ -1201,7 +1249,7 @@ impl RefusalKey {
                 case: variant(&format!("{case:?}")).to_owned(),
                 backing: variant(&format!("{backing:?}")).to_owned(),
             },
-            _ => KeyFields::None,
+            _ => TypedCause::of(error).map_or(KeyFields::None, KeyFields::Typed),
         };
         RefusalKey {
             kind,
@@ -1215,7 +1263,9 @@ impl RefusalKey {
 /// <library>.metallib #<index>`, the library's file as the first lines of each kind name it
 /// ([`function_name`], with no name); then ` grid <x>x<y>x<z> threadgroup <x>x<y>x<z>` of a
 /// `PartialThreadgroups`, or ` slot <n>` (` no slot` for a texture `useResource` declared written)
-/// and ` format <n> <case> <backing>` of a `StorageElement`.
+/// and ` format <n> <case> <backing>` of a `StorageElement`, or ` command types <bits in hex>` of
+/// an `IndirectCommandBuffers-CommandTypes`, or ` attachment format <n>` of a translator's refusal
+/// that names its attachment's pixel format ([`TypedCause`]).
 impl std::fmt::Display for RefusalKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.kind)?;
@@ -1241,6 +1291,7 @@ impl std::fmt::Display for RefusalKey {
                 }
                 write!(f, " format {format} {case} {backing}")
             }
+            KeyFields::Typed(cause) => write!(f, " {cause}"),
         }
     }
 }
@@ -3200,6 +3251,71 @@ mod tests {
             let name = f.info().name.to_string();
             assert!(!line.contains(&name), "{name} in {line}");
         }
+    }
+
+    /// The typed cause rt's text leaves out is in a refusal's key: an indirect command buffer's
+    /// command types rt does not build, in hex, and the pixel format of the attachment a
+    /// translator's refusal is tied to, by its number, where the refusal names one. The kind's
+    /// name stays its variant's alone, `IndirectCommandBuffers-CommandTypes`.
+    #[test]
+    fn a_refusal_s_key_names_its_command_types_and_its_attachment_format() {
+        use metal2vulkan::error::{Attachment, Error as Translator, Feature, Location, Unsupported};
+        let library = rt::Library::from_metallib(crate::gpu::shaders::METALLIB).expect("shaders");
+        let f0 = library.function_at(0).expect("a function");
+        let f1 = library.function_at(1).expect("a second function");
+        let file = air_file(&library);
+        let icb = |types| {
+            rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
+                kind: rt::IndirectCommandsKind::CommandTypes { types },
+            })
+        };
+        let mesh = icb(rt::IndirectCommandType::DRAW_MESH_THREADGROUPS);
+        let dispatch_and_draw =
+            icb(rt::IndirectCommandType::CONCURRENT_DISPATCH | rt::IndirectCommandType::DRAW);
+        let refused_format = |attachment_format| {
+            let at = Location::render_pipeline().with_attachment(Attachment::Color(0));
+            let mut refused = Unsupported::not_implemented(Feature::Format).at(at);
+            refused.attachment_format = attachment_format;
+            rt::Error::Translation {
+                error: Translator::Unsupported(refused),
+                functions: Box::default(),
+            }
+        };
+        let named = refused_format(Some(rt::PixelFormat::BGRA8Unorm));
+        let unnamed = refused_format(None);
+        let format = rt::PixelFormat::BGRA8Unorm.as_raw();
+        assert_eq!(format, 80);
+        for error in [&mesh, &dispatch_and_draw] {
+            let name = refusal_name(error);
+            assert_eq!(name.as_deref(), Some("IndirectCommandBuffers-CommandTypes"));
+        }
+        let key = |error: &rt::Error, functions| {
+            RefusalKey::of(refusal_name(error).expect("a name"), error, functions)
+        };
+        let (n0, n1) = (FunctionName::of(&f0), FunctionName::of(&f1));
+        let draw = vec![
+            KeyFunction::of("vertex", &n0),
+            KeyFunction::of("fragment", &n1),
+        ];
+        let mut keys = RefusalKeys::new();
+        for _ in 0..3 {
+            keys.add(key(&named, draw.clone()), KEYS_KEPT);
+        }
+        for _ in 0..2 {
+            keys.add(key(&mesh, Vec::new()), KEYS_KEPT);
+        }
+        keys.add(key(&dispatch_and_draw, Vec::new()), KEYS_KEPT);
+        keys.add(key(&unnamed, draw), KEYS_KEPT);
+        let line = keys.line(KEYS_SHOWN).expect("a line");
+        assert_eq!(
+            line,
+            format!(
+                "reims-vgpu: rt-diag refusal-keys: Translation-Format vertex {file} #0 fragment \
+                 {file} #1 attachment format 80: 3, IndirectCommandBuffers-CommandTypes command \
+                 types 0x80: 2, IndirectCommandBuffers-CommandTypes command types 0x21: 1, \
+                 Translation-Format vertex {file} #0 fragment {file} #1: 1"
+            )
+        );
     }
 
     /// The refusal-keys line names the 64 keys of the most refusals, and the rest in one tail of

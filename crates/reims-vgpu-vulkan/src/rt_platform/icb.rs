@@ -1,7 +1,7 @@
-//! The rt platform's indirect command buffers ([`RtIcb`]): rt's, of draw commands of one kind
-//! (plain, indexed, patch or indexed patch draws) that draw with the executing encoder's pipeline
-//! state and bind their own buffers, which a kernel or a vertex function encodes on the GPU
-//! through the buffer's `gpuResourceID`.
+//! The rt platform's indirect command buffers ([`RtIcb`]): rt's, of draw commands of one kind or
+//! several (plain, indexed, patch and indexed patch draws) that draw with the executing encoder's
+//! pipeline state and bind their own buffers, which a kernel or a vertex function encodes on the
+//! GPU through the buffer's `gpuResourceID`.
 //!
 //! - **Its make** (`newIndirectCommandBufferWithDescriptor:maxCommandCount:options:`, [`make`]) is
 //!   rt's, of the descriptor's command types, `inheritPipelineState`, `inheritBuffers` and vertex,
@@ -13,13 +13,15 @@
 //!   counted under its kind (`rt-refused-gap` for `Gap::IndirectCommandBuffers`, its kind named in
 //!   the boot diagnostics, `IndirectCommandBuffers-<kind>`, and in the first line of each kind):
 //!   `Extension` on a device without `VK_EXT_device_generated_commands` (an Intel Iris Xe, the UHD
-//!   630 on Windows, a Mac host's Vulkan), `CommandTypes` for types other than plain, indexed,
-//!   patch or indexed patch draws alone (two of them together included), `TessellationStages` for
-//!   patch draws of either kind on a device whose executions do not run the tessellation stages,
-//!   `CommandPipelines` for commands that set their own pipeline state, `InheritedBuffers`,
-//!   `BindCount` past 31 vertex or fragment buffers, and `Capacity` for no commands or more than
-//!   the device runs in one execution. A descriptor of a resource index (`setResourceIndex:`) is
-//!   unbuilt ([`Unbuilt::Icb`]): nil, counted.
+//!   630 on Windows, a Mac host's Vulkan), `CommandTypes` for no type or a type past the four
+//!   draws' (mesh draws, dispatches), its lines naming the descriptor's types in hex
+//!   (`command types 0x80`; `super::diag::TypedCause`), `TessellationStages` for patch draws
+//!   alone on a device whose executions do not run the tessellation stages (a buffer of other
+//!   draws too is refused at an execution of patches there), `CommandPipelines` for commands that
+//!   set their own pipeline state, `InheritedBuffers`, `BindCount` past 31 vertex or fragment
+//!   buffers, and `Capacity` for no commands or more than the device runs in one execution. A
+//!   descriptor of a resource index (`setResourceIndex:`) is unbuilt ([`Unbuilt::Icb`]): nil,
+//!   counted.
 //! - **Its answers.** `gpuResourceID` is rt's, the device address of the records' header: the
 //!   guest's argument encoder writes it into an argument buffer's `command_buffer` member, and a
 //!   shader's encodes reach the records through it. `size` is rt's, the command count asked;
