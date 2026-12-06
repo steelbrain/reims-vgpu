@@ -3,7 +3,8 @@
 // replaces the old one and takes every other task's hold of the scanout back, a closed connection
 // owns nothing, the VRAM range goes to the owner on its connection alone (never to IOFramebuffer's
 // own setup, for a new mode either), the scanout's room never reaches the accelerator's blocks,
-// and a task that is not the room's last owner first reads it zero.
+// and a task that is not the room's last owner first reads it zero, where the room may hold what an
+// owner drew (RgfxRoomWrites).
 #include "RgfxScanoutOwner.hpp"
 
 #include <cstdio>
@@ -211,6 +212,29 @@ int main()
 	// An 8K frame fits the room; a 16K-wide one, which the old room let through, does not.
 	check(30720ull * 4320 <= rgfxScanoutRoom(0x40000000, cursor), "an 8K frame fits");
 	check(65536ull * 4320 > rgfxScanoutRoom(0x40000000, cursor), "a 16K-wide one does not");
+
+	// A room of a device whose displays are plugged in and out: zeroed for a new owner only where
+	// its display was plugged in since its last zeros; without DISPLAY_CONNECT, always.
+	RgfxRoomWrites never;
+	never.listed(false);
+	check(!never.zeroes(true, true), "a room never plugged in is not zeroed for a new owner");
+	check(never.zeroes(true, false), "without DISPLAY_CONNECT a new owner's room is zeroed");
+	check(!never.zeroes(false, false) && !never.zeroes(false, true),
+	      "nor any room where the open asks for no zeros");
+	never.ownerMoved(false);
+	check(!never.zeroes(true, true), "nor after the owner moves with it still unplugged");
+	RgfxRoomWrites plugged;
+	plugged.listed(true);
+	plugged.listed(false);
+	check(plugged.zeroes(true, true), "a room plugged in, then unplugged, is zeroed for the next owner");
+	plugged.ownerMoved(false);
+	check(!plugged.zeroes(true, true), "and not again while its display stays unplugged");
+	plugged.listed(true);
+	plugged.ownerMoved(true);
+	check(plugged.zeroes(true, true), "a room still plugged in when the owner moves is zeroed at the next move");
+	RgfxRoomWrites always;
+	always.listed(true);
+	check(always.zeroes(true, true), "display 0, always plugged in, is zeroed as before");
 
 	std::printf("scanout_owner_test: OK (%d checks)\n", checks);
 	return 0;

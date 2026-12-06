@@ -847,6 +847,10 @@ private:
 	static void lookAtHiddenCursor(thread_call_param_t self, thread_call_param_t);
 	// This framebuffer's shared cursor state's place, as WindowServer last wrote it.
 	RgfxSharedCursorAt sharedCursorAt() const;
+	// Whether the scanout's room may hold what an owner drew, for a new owner's open to zero
+	// (RgfxScanoutOwner.hpp, newUserClient): marked by each listing that has the display plugged
+	// in (takeListing), under stateLock.
+	RgfxRoomWrites roomWrites;
 #endif
 	// The kext's VideoToolbox service (RgfxVtService.hpp), display 0's alone: whether the
 	// host took VT_MESSAGES, set at the start's features; the service, published once the

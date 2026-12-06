@@ -1534,6 +1534,9 @@ void ReimsGraphics::takeListing(const RgfxListedDisplay *listed, UInt32 n,
 	haveDisplay = true;
 	displayId = d.id;
 	connected = d.connected != 0;
+#if defined(__x86_64__)
+	roomWrites.listed(connected);
+#endif
 	const bool rescaled = d.scale != displayScale;
 	displayScale = d.scale;
 	const bool changed = modeSet.take(fresh, freshCount, freshPreferred) || rescaled;
@@ -1809,19 +1812,27 @@ IOReturn ReimsGraphics::newUserClient(task_t owningTask, void *securityID, UInt3
 	bool clear = false;
 	bool marked = scanoutOwner.beginOpen(owningTask, held && !held->isInactive(), &clear);
 	bool stale = modeConfig.serverOpens();
+	const bool zero = roomWrites.zeroes(clear, displayConnectTaken);
 	IOLockUnlock(stateLock);
 	if (clear) {
 		// A task that is not the scanout's last owner: the room holds what that owner left, which
 		// goes before this task owns it (RgfxScanoutOwner.hpp). Every other task's hold of the
 		// scanout goes first, so none of theirs lands after the zeros. A room the kernel will not
-		// map for the zeros fails the open, as a block's does its grant.
+		// map for the zeros fails the open, as a block's does its grant. A room whose display was
+		// not plugged in since its last zeros holds no owner's bytes, and is left unwritten, so
+		// the host commits none of its pages (RgfxRoomWrites).
 		scanoutOwnerMoved(owningTask);
-		const bool zeroed = zeroScanoutRoom();
+		const bool zeroed = zero ? zeroScanoutRoom() : true;
+		if (!zero)
+			IOLog("ReimsGraphics: display %u: the scanout's room kept for its new owner: not "
+			      "plugged in since its last zeros\n",
+			      displayId);
 		const void *oldTask = nullptr, *oldClient = nullptr;
 		IOLockLock(stateLock);
-		if (zeroed)
+		if (zeroed) {
 			scanoutOwner.endClear();
-		else
+			roomWrites.ownerMoved(connected);
+		} else
 			scanoutOwner.endOpen(owningTask, nullptr, marked, &oldTask, &oldClient);
 		IOLockUnlock(stateLock);
 		if (!zeroed)

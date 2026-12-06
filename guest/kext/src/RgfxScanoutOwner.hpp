@@ -158,6 +158,39 @@ struct RgfxScanoutOwner {
 	bool inSetup(const void *thread) const { return thread && thread == settingUp; }
 };
 
+// Whether a room may hold what an owner drew, on a device whose displays are plugged in and out
+// (DISPLAY_CONNECT taken), where each display past display 0 has a room of its own in BAR 5,
+// whose pages the host commits only as the guest writes them. Only a display plugged in is drawn
+// to, so a room is marked while its display is listed connected, and the mark after a new owner's
+// open is whether the display is still plugged in. A room never marked holds no task's bytes and
+// is not zeroed for a new owner, so the host never commits the room of a display not plugged in
+// during the run (measured on macOS 11.7.11: no page of the tail written after WindowServer drove
+// displays 1 and 2 plugged in). Without the bit every display is plugged in, and a new owner's
+// open zeroes the room as before.
+struct RgfxRoomWrites {
+	bool marked = false;
+
+	// The display is listed, `connected` whether it is plugged in.
+	void listed(bool connected)
+	{
+		if (connected)
+			marked = true;
+	}
+
+	// Whether a new owner's open that asks for the zeros (RgfxScanoutOwner::beginOpen's
+	// `*clear`) writes them: always without DISPLAY_CONNECT (`connectTaken`), else where the
+	// room is marked.
+	bool zeroes(bool clear, bool connectTaken) const
+	{
+		return clear && (!connectTaken || marked);
+	}
+
+	// A new owner's open asked for the zeros and they were written where `zeroes` said so: the
+	// room holds no former owner's bytes, and the new owner draws only while the display is
+	// `connected`.
+	void ownerMoved(bool connected) { marked = connected; }
+};
+
 // Whether a grant or a lock's mapping of the scanout that `holder` (its task) holds stays when
 // the scanout's owner moves to `owner`: only the owner's own.
 inline bool rgfxKeepsScanout(const void *holder, const void *owner)
