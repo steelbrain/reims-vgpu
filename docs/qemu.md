@@ -1972,6 +1972,22 @@ and 5 on SATA (IDs no host device has, so no device opened), and reading
   registers as 64-bit memory and which holds its MSI-X table and PBA; none
   has an I/O BAR. 18 controllers take 288 KiB of the guest's MMIO space.
 
+**Measured** on a Linux host (kernel 7.3.3) with a Radeon 780M, booting
+macOS 11.7.11 (20G1443) and 26.7.2 (25G332) guests on
+`reims-graphics-pci`, each given the same Bluetooth adapter with
+`reims-ctl usb VM --add 0e8d:7902` and started with `reims-ctl start`,
+so that the command had `xhci1` at slot 9 with nothing on it:
+- `ioreg` lists two AppleUSBXHCIPCI controllers, at 0:5:0 and 0:9:0, each
+  with 7 USB 3 and 7 USB 2 ports, and nothing under the second. The
+  keyboard and the tablet stay at 0x05800000 and 0x05900000, and the
+  adapter is at 0x05a00000, the first controller's third port, at 480 Mb/s.
+- `reims-ctl usb VM --remove` took the adapter from the guest within 2 s,
+  and the host's driver (`btusb`) took it again; `--add` while the VM ran
+  gave it back within 2 s on the first controller, at 0x05b00000.
+- `reims-ctl stop` shut each guest down at the keys (QEMU's
+  `qemu_system_shutdown_request reason=6`), and `btusb` had the adapter
+  again.
+
 **Measured** on a CachyOS host (kernel 7.3.1) with a macOS 26.7.2 (25G332)
 guest on reims-graphics-pci, given a USB stick the host's kernel makes
 (`dummy_hcd`'s bus, and `g_mass_storage` on a 64 MB FAT image: 0525:a4a5,
