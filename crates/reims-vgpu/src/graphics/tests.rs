@@ -1277,7 +1277,17 @@ fn a_command_buffer_submission_completes_on_the_ring() {
     ring.arm();
     ring.send(&device, command_buffer(obj(context, 1), 100));
     // The host decodes and commits asynchronously; complete the committed buffer on the GPU once
-    // it is there (a no-op before it is), until the handler posts onto the completion ring.
+    // it is there (a no-op before it is). The guest that armed takes nothing until the
+    // interrupt, which the device raises after it publishes the record it is for, on the thread
+    // that posts it: a record taken inside its post is one the guest took awake, and raises
+    // nothing.
+    assert!(
+        eventually(|| {
+            platform.world().complete_all(CompleteOn::Caller);
+            raised.load(Ordering::SeqCst) > 0
+        }),
+        "no interrupt"
+    );
     eventually(|| {
         platform.world().complete_all(CompleteOn::Caller);
         ring.has_event()
@@ -1653,7 +1663,16 @@ fn a_per_queue_ring_decodes_and_completes_a_command_buffer() {
     ring.send(&device, command_buffer(queue, 100));
 
     // The host decodes and commits asynchronously; complete the committed buffer on the GPU once it
-    // is there until the handler posts onto the queue's completion ring.
+    // is there until the handler posts onto the queue's completion ring. The guest that armed
+    // takes nothing until the interrupt
+    // (`a_command_buffer_submission_completes_on_the_ring`).
+    assert!(
+        eventually(|| {
+            platform.world().complete_all(CompleteOn::Caller);
+            !vectors.lock().is_empty()
+        }),
+        "no interrupt"
+    );
     eventually(|| {
         platform.world().complete_all(CompleteOn::Caller);
         ring.has_event()
@@ -1950,15 +1969,25 @@ fn a_doorbell_write_answers_a_command_buffer_on_its_thread() {
 /// runs of the package's graphics tests, the write left buffer 101).
 #[test]
 fn a_doorbell_s_answer_allocates_nothing() {
+    use std::cell::Cell;
     use std::sync::atomic::AtomicUsize;
 
+    thread_local! {
+        /// Set while this thread rings the doorbell.
+        static RINGING: Cell<bool> = const { Cell::new(false) };
+    }
+    // The raises on the ringing thread, inside its write: one there comes before the write
+    // returns, after the answer it is for. An answer of the queue's thread, which raises after it
+    // publishes, can be on the ring before its raise.
     let raised = Arc::new(AtomicUsize::new(0));
     let platform = Arc::new(FakePlatform::new());
     let count = Arc::clone(&raised);
     let config = GraphicsConfig {
         callbacks: GraphicsCallbacks {
             raise_interrupt: Some(Arc::new(move |_| {
-                count.fetch_add(1, Ordering::SeqCst);
+                if RINGING.with(Cell::get) {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
             })),
             ..GraphicsCallbacks::default()
         },
@@ -1999,13 +2028,12 @@ fn a_doorbell_s_answer_allocates_nothing() {
         ring.publish(asking(queue, cb));
         let raises = raised.load(Ordering::SeqCst);
         let ((), calls) = crate::counted::allocator_calls_in(|| {
+            RINGING.with(|r| r.set(true));
             device.mmio_write_taking(RGFX_REG_DOORBELL.into(), SUBMIT_OFF as u32);
+            RINGING.with(|r| r.set(false));
         });
-        if ring.has_event() {
-            assert!(
-                raised.load(Ordering::SeqCst) > raises,
-                "no raise in the write"
-            );
+        if raised.load(Ordering::SeqCst) > raises {
+            assert!(ring.has_event(), "raised with no answer");
             assert_eq!(
                 calls,
                 (0, 0),
@@ -14747,6 +14775,9 @@ fn a_foreign_commit_hands_a_decoder_buffer_s_records_to_its_queue_s_thread() {
         .unwrap();
     let (window, raised_inside) = window.join().unwrap();
 
+    // The guest that armed takes nothing until the interrupt
+    // (`a_command_buffer_submission_completes_on_the_ring`).
+    assert!(eventually(|| !raises.lock().is_empty()), "nothing raised");
     submitted_then_scheduled(&mut ring, 100);
     assert_eq!(raised_inside, 0, "raised inside the render thread's commit");
     let raises = raises.lock().clone();
@@ -14903,6 +14934,9 @@ fn a_commit_on_the_device_s_thread_posts_a_decoder_buffer_s_records_there() {
     ring.arm();
     platform.world().release_submissions_at_next_commit();
     ring.send(&device, command_buffer(obj(1, 1), 101));
+    // The guest that armed takes nothing until the interrupt
+    // (`a_command_buffer_submission_completes_on_the_ring`).
+    assert!(eventually(|| !raises.lock().is_empty()), "nothing raised");
     submitted_then_scheduled(&mut ring, 100);
     assert_eq!(device.handed_over(), 0, "a record was handed over");
     let raises = raises.lock().clone();
