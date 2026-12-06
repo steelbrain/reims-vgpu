@@ -40,7 +40,7 @@ pacman --sysroot "$root" --config "$work/pacman.conf" -Sy --noconfirm --needed r
 rm -f "$root"/var/lib/pacman/sync/reimsos.db "$root"/var/lib/pacman/sync/reimsos.files
 rm -rf "${root:?}$work"
 if ((status != 0)); then
-    echo "reimsos-install-packages: pacman could not install reimsos from this image (exit $status)" >&2
+    echo "reimsos-install-packages: pacman could not install reimsos (exit $status)" >&2
     exit "$status"
 fi
 pacman --sysroot "$root" -Q reimsos reimsos-settings reims-vgpu
