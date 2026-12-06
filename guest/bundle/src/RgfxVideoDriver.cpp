@@ -1543,7 +1543,7 @@ constexpr size_t kHevcPoc = 0x004, kHevcSource = 0x010, kHevcNalType = 0x33c, kH
 constexpr size_t kHevcSps = 0x320, kHevcSpsSubLayers = 0x004, kHevcSpsReorder = 0xf3c;
 // Two words the plug-in writes in each colour layer's command, 3 and 0x0101, and leaves 0 in an
 // HEVC-with-alpha stream's alpha layer's (hevcAlphaLayer); what they mean is not known.
-constexpr size_t kHevcAlphaMarkA = 0x3cc, kHevcAlphaMarkB = 0x42c;
+constexpr size_t kHevcField3cc = 0x3cc, kHevcField42c = 0x42c;
 
 // Whether the plug-in's HEVC stream codes frames out of display order, as the SPS an IRAP
 // picture's parameters `P` name says (kHevcSps): its highest sub-layer's reorder count above 0,
@@ -1619,8 +1619,8 @@ bool encodeHevcSettings(const uint8_t *P, IOSurfaceRef source, RgfxVideoEncodeSe
 // context's, the plug-in leaves unwritten in the alpha one's: 0 mostly, stale bytes now and then.)
 bool hevcAlphaLayer(const uint8_t *P, IOSurfaceRef source)
 {
-	return IOSurfaceGetPixelFormat(source) == '420f' && u32At(P, kHevcAlphaMarkA) == 0 &&
-	       u32At(P, kHevcAlphaMarkB) == 0;
+	return IOSurfaceGetPixelFormat(source) == '420f' && u32At(P, kHevcField3cc) == 0 &&
+	       u32At(P, kHevcField42c) == 0;
 }
 
 // Commits the HEVC encode of parameters `P` on `context`'s session: its work on the host, or null
