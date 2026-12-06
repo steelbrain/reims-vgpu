@@ -71,9 +71,11 @@ cachyos_key=882DCFE48E2051D48E2562ABF3B607488DB35A47
 release_file_limit=$((2 * 1024 * 1024 * 1024))
 
 echo "build-iso: trusting CachyOS's packaging key $cachyos_key"
-if [[ ! -f /etc/pacman.d/gnupg/trustdb.gpg ]]; then
-    pacman-key --init
-fi
+# --init makes the keyring's local secret key, which --lsign-key signs with, where it has none,
+# and changes nothing where it has one. archlinux:base-devel ships a keyring with a trust
+# database and no secret key, so it is the secret key, not the trust database, that says
+# whether the keyring is made.
+pacman-key --init
 pacman-key --populate archlinux
 pacman-key --recv-keys "$cachyos_key" --keyserver hkps://keyserver.ubuntu.com
 pacman-key --lsign-key "$cachyos_key"
