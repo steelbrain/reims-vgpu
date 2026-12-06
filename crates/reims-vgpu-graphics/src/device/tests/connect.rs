@@ -332,16 +332,43 @@ fn a_plug_and_an_unplug_are_told_with_display_changed() {
     assert_eq!(rig.device.connected(4), None);
 }
 
-/// A guest that did not take `DISPLAY_CONNECT` is told nothing of a plug: it sees display 0
-/// alone
+/// A plug while the guest has not taken `DISPLAY_CONNECT` is refused, as the guest would not see
+/// the display: before its driver's take, after a driver that does not take the bit, and after
+/// a reset clears the take; nothing is told. An unplug is carried out without the take.
 #[test]
-fn a_plug_tells_a_guest_without_display_connect_nothing() {
-    let mut rig = connected_rig(0b0001);
+fn a_plug_waits_for_the_guests_take_of_display_connect() {
+    let mut rig = connected_rig(0b0101);
+    assert_eq!(
+        rig.device.set_connected(1, true),
+        Err(ConnectRefusal::NotTaken),
+        "before any driver"
+    );
     take_multi_display(&rig);
     rig.start();
-    assert_eq!(rig.device.set_connected(2, true), Ok(true));
-    rig.device.shared.refresh(2, 99);
+    assert_eq!(
+        rig.device.set_connected(1, true),
+        Err(ConnectRefusal::NotTaken),
+        "a driver without the bit"
+    );
+    assert_eq!(rig.device.connected(1), Some(false));
+    assert_eq!(
+        rig.device.set_connected(2, true),
+        Ok(false),
+        "a display plugged in stays so"
+    );
+    rig.device.shared.refresh(1, 99);
     assert!(rig.quiet_for(300), "no event of another display");
+    assert_eq!(rig.device.set_connected(2, false), Ok(true), "an unplug");
+    assert_eq!(rig.device.connected(2), Some(false));
+    take_ext(&rig);
+    assert_eq!(rig.device.set_connected(1, true), Ok(true), "after the take");
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    assert_eq!(
+        rig.device.set_connected(3, true),
+        Err(ConnectRefusal::NotTaken),
+        "after a reset"
+    );
 }
 
 /// A display unplugged carries out what the guest sends it, as it may send it before it learns
@@ -370,6 +397,7 @@ fn an_unplugged_display_carries_out_its_commands() {
 #[test]
 fn a_reset_keeps_the_connected_state() {
     let rig = connected_rig(0b0011);
+    take_ext(&rig);
     assert_eq!(rig.device.set_connected(3, true), Ok(true));
     rig.device
         .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);

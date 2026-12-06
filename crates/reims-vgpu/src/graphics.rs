@@ -1673,7 +1673,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// of one unplugged, does nothing. Any thread, the host's lock held or not; waits for nothing
     /// (the window opens and closes on the windows' own thread) and calls back never.
     /// [`Error::InvalidArgument`] for a device without a connected state, a display at or past
-    /// the count, and an unplug of display 0.
+    /// the count, an unplug of display 0, and a plug while the guest has not taken
+    /// `RGFX_FEATURE_EXT_DISPLAY_CONNECT` ([`Self::scanouts_open`]): its driver has not started,
+    /// or does not take display changes, and would not see the display, so no window opens.
     pub fn set_display_connected(&self, display: u32, connected: bool) -> Result<(), Error> {
         entry::run(|_| {
             let plugs = &self.plugs;
@@ -1687,6 +1689,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             }
             if was == connected {
                 return Ok(());
+            }
+            if connected && !self.device.scanouts_open() {
+                return Err(Error::InvalidArgument);
             }
             let at = display as usize;
             // A plug opens the window before the guest is told, so the mode it then asks for is

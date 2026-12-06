@@ -859,6 +859,33 @@ fn the_scanouts_open_as_the_take_returns_and_close_at_a_reset() {
     assert!(!device.scanouts_open(), "the guest's reset");
 }
 
+/// A plug while the guest has not taken `DISPLAY_CONNECT` (before its driver's take, or with a
+/// driver that does not take the bit) is refused and opens no window, as the guest would not see
+/// the display; once the guest takes it, the same plug opens the window
+#[test]
+fn a_plug_before_the_guest_s_take_opens_no_window() {
+    let device = plugged_of(2, 0b01);
+    assert_eq!(
+        device.set_display_connected(1, true),
+        Err(Error::InvalidArgument),
+        "before any driver"
+    );
+    device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), 0);
+    assert_eq!(
+        device.set_display_connected(1, true),
+        Err(Error::InvalidArgument),
+        "a driver without the bit"
+    );
+    assert!(device.window_of(1).is_none());
+    assert_eq!(device.set_display_connected(1, false), Ok(()), "an unplug of one unplugged");
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        RGFX_FEATURE_EXT_DISPLAY_CONNECT,
+    );
+    assert_eq!(device.set_display_connected(1, true), Ok(()));
+    assert!(device.window_of(1).is_some());
+}
+
 /// A window opens only for a display plugged in. A plug opens the display's window, which takes
 /// what the guest last told the display while it was unplugged (its scanout's mode, its cursor
 /// image and place), and the guest is told with `DISPLAY_CHANGED`; an unplug closes the window,

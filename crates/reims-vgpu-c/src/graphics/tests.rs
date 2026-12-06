@@ -566,6 +566,12 @@ fn the_connected_displays_make_a_connected_state() {
         assert_eq!(rvg_graphics_device_scanouts_open(device), 1);
         rvg_graphics_device_reset(device);
         assert_eq!(rvg_graphics_device_scanouts_open(device), 0);
+        // A plug while the guest has not taken the bit, here since the reset, is refused.
+        assert_eq!(
+            rvg_graphics_device_set_display_connected(device, 2, 1),
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        rvg_graphics_device_mmio_write_taking(device, DRIVER_FEATURES_EXT, bit);
         assert_eq!(
             rvg_graphics_device_set_display_connected(device, 2, 1),
             RVG_OK

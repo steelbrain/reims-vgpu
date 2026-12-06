@@ -1074,6 +1074,9 @@ pub enum ConnectRefusal {
     NoSuchDisplay,
     /// Display 0 is always plugged in.
     DisplayZero,
+    /// A plug while the guest has not taken `DISPLAY_CONNECT`: its driver has not started yet,
+    /// or does not take display changes, and would not see the display.
+    NotTaken,
 }
 
 /// Where the guest writes a command queue's doorbell, which the host routes there
@@ -2199,8 +2202,10 @@ impl Device {
     /// guest that took [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`] with a `DISPLAY_CHANGED` of the
     /// display at its next refresh, once its new state is what `GET_DISPLAYS` answers. Waits for
     /// nothing; any thread. Refused: a device without a connected state
-    /// ([`ConnectRefusal::NoConnectedState`]), an `id` at or past the count, and display 0 out
-    /// ([`ConnectRefusal::NoSuchDisplay`], [`ConnectRefusal::DisplayZero`]).
+    /// ([`ConnectRefusal::NoConnectedState`]), an `id` at or past the count, display 0 out
+    /// ([`ConnectRefusal::NoSuchDisplay`], [`ConnectRefusal::DisplayZero`]), and a plug of a
+    /// display unplugged while the guest has not taken the bit ([`Self::scanouts_open`]), which
+    /// it could not be told of ([`ConnectRefusal::NotTaken`]).
     pub fn set_connected(&self, id: u32, connected: bool) -> Result<bool, ConnectRefusal> {
         let shared = &self.shared;
         if !shared.connect {
@@ -2215,6 +2220,9 @@ impl Device {
         }
         // Under the display's lock, so the refresh that posts the change sees the state it tells.
         let mut state = display.state.lock();
+        if connected && !display.connected.load(Ordering::Acquire) && !self.scanouts_open() {
+            return Err(ConnectRefusal::NotTaken);
+        }
         let was = display.connected.swap(connected, Ordering::AcqRel);
         if was == connected {
             return Ok(false);

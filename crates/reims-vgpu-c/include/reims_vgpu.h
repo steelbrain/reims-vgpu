@@ -909,9 +909,11 @@ uint32_t rvg_graphics_device_scanouts_open(const RvgGraphicsDevice *device);
 // (rvg_graphics_device_read_display_at). A plug of a display plugged in, or an unplug of one
 // unplugged, does nothing. QEMU calls it for its device's `connected` property. Refused
 // (RVG_ERR_INVALID_ARGUMENT): a device without a connected state, a display at or past the
-// device's count, an unplug of display 0, and a `connected` other than 0 or 1. On any thread, the
-// host's lock held or not: waits for nothing (the window opens and closes on the windows' own
-// thread). Calls back: never.
+// device's count, an unplug of display 0, a `connected` other than 0 or 1, and a plug while
+// the guest has not taken DISPLAY_CONNECT (rvg_graphics_device_scanouts_open answers 0): its
+// driver has not started, or does not take display changes, and would not see the display,
+// so no window opens. On any thread, the host's lock held or not: waits for nothing (the
+// window opens and closes on the windows' own thread). Calls back: never.
 //
 // # Safety
 // `device` is NULL or a live graphics device handle.

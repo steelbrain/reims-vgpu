@@ -312,7 +312,7 @@ static void check_displays(void) {
     CHECK(wait_for(&displays_destroyed, 1));
 
     /* With one, display 0 plugged in: DISPLAY_CONNECT offered, BAR 5's scanouts open from the
-     * guest's take, and displays 1 and up plugged in and out; display 0 never out. */
+     * guest's take, and displays 1 and up plugged in and out from then; display 0 never out. */
     c.connected_displays = 1;
     d = NULL;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
@@ -322,6 +322,8 @@ static void check_displays(void) {
         CHECK(rvg_graphics_device_scanouts(d, &scanouts_size) != NULL);
         CHECK(scanouts_size == 256u << 20);
         CHECK(rvg_graphics_device_scanouts_open(d) == 0);
+        /* No plug before the guest's take: it would not see the display. */
+        CHECK_STATUS(rvg_graphics_device_set_display_connected(d, 1, 1), RVG_ERR_INVALID_ARGUMENT);
         rvg_graphics_device_mmio_write_taking(d, 0x05c, 1u << 4); /* DRIVER_FEATURES_EXT */
         CHECK(rvg_graphics_device_scanouts_open(d) == 1);
         CHECK_STATUS(rvg_graphics_device_set_display_connected(d, 1, 1), RVG_OK);
@@ -331,6 +333,7 @@ static void check_displays(void) {
         CHECK_STATUS(rvg_graphics_device_set_display_connected(d, 1, 2), RVG_ERR_INVALID_ARGUMENT);
         rvg_graphics_device_reset(d);
         CHECK(rvg_graphics_device_scanouts_open(d) == 0);
+        CHECK_STATUS(rvg_graphics_device_set_display_connected(d, 1, 1), RVG_ERR_INVALID_ARGUMENT);
         rvg_graphics_device_release(d);
         CHECK(wait_for(&displays_destroyed, 2));
     }
