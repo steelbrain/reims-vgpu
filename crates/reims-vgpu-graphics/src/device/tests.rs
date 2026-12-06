@@ -477,6 +477,42 @@ impl Rig {
             .store(1, Ordering::SeqCst);
     }
 
+    /// Waits, [`PATIENCE`] polls at most, for the host to have counted `count` interrupts, and
+    /// fails where it never does or counts more (a rig whose host is the [`TestHost`]). The device
+    /// raises after it publishes the event, on the thread that posts it
+    /// ([`Host::raise_interrupt`]), so a guest that looks at the ring may find the event before
+    /// the raise: a guest that armed the ring waits for the interrupt, and takes the event only
+    /// then. One that takes it inside the post, between its publish and its look at `consumer`,
+    /// is a guest awake that took every record, for which the post arms the ring again and raises
+    /// nothing ([`crate::ring::rearm_or_raise`]).
+    fn interrupts_reach(&self, count: u32) {
+        let seen = || self.interrupts.load(Ordering::SeqCst);
+        assert!(
+            eventually(|| seen() >= count),
+            "the host counted {} interrupts, never {count}",
+            seen()
+        );
+        assert_eq!(
+            seen(),
+            count,
+            "the host counted more interrupts than {count}"
+        );
+    }
+
+    /// Whether the host's count of interrupts stays `count` over `polls` polls a millisecond's
+    /// sleep apart: what a check that the device raises nothing waits, a span of its own, as a
+    /// raise comes after the event it is for ([`Self::interrupts_reach`]).
+    fn interrupts_stay(&self, count: u32, polls: u32) -> bool {
+        let seen = || self.interrupts.load(Ordering::SeqCst);
+        for _ in 0..polls {
+            if seen() != count {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        seen() == count
+    }
+
     fn told(&self) -> Vec<Told> {
         std::mem::take(&mut *self.told.lock())
     }
@@ -938,11 +974,11 @@ fn get_displays_answers_the_screen_s_mode() {
             1, 0, 1, 0, 4, 1280, 800, n, 1120, 700, n, 992, 620, n, 960, 600, n, 0
         ]
     );
-    assert_eq!(rig.interrupts.load(Ordering::SeqCst), 0, "not armed");
+    assert!(rig.interrupts_stay(0, 200), "not armed: nothing raised");
     rig.arm();
     rig.send(get_displays());
+    rig.interrupts_reach(1);
     rig.event().unwrap();
-    assert_eq!(rig.interrupts.load(Ordering::SeqCst), 1);
     let armed = rig
         .region()
         .atomic_u32(RGFX_CONTROL_COMPLETE_OFFSET + 0xc0)
@@ -1019,16 +1055,16 @@ fn a_record_taken_before_the_clear_leaves_the_ring_armed() {
     };
     rig.send(get_displays());
     rig.event().unwrap();
-    assert_eq!(
-        rig.interrupts.load(Ordering::SeqCst),
-        0,
-        "taken: nothing raised"
-    );
+    // The post publishes the record, then clears `armed` and arms it again, all under the ring's
+    // lock: once the lock is free, the post is over.
+    drop(rig.device.shared.completion.lock());
     assert_eq!(armed(&rig), 1, "the guest's arm stands");
+    assert!(rig.interrupts_stay(0, 200), "taken: nothing raised");
     take.store(false, Ordering::SeqCst);
     rig.send(get_displays());
+    // The guest that armed and did not take waits for the interrupt (`Rig::interrupts_reach`).
+    rig.interrupts_reach(1);
     rig.event().unwrap();
-    assert_eq!(rig.interrupts.load(Ordering::SeqCst), 1);
     assert_eq!(armed(&rig), 0);
 }
 
@@ -2427,6 +2463,11 @@ fn a_command_queue_gets_its_own_ring_loop() {
         .store(1, Ordering::SeqCst);
     publish_command_buffer(&rig, QUEUE, 100, 55, true);
 
+    // The guest that armed waits for the interrupt, then takes the record
+    // (`Rig::interrupts_reach`).
+    seen.wait("no vector was raised", |seen| {
+        !seen.vectors.lock().is_empty()
+    });
     // The completion lands on the queue's completion ring, with the submission seqno.
     let done = first_queue_completion(&rig).expect("a CB_COMPLETE on the queue ring");
     assert_eq!(done.header.r#type, RGFX_EVT_CB_COMPLETE);
