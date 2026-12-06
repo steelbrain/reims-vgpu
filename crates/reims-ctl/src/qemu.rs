@@ -2981,10 +2981,15 @@ pub(crate) mod tests {
         let inv = invocation(&vm, &ctx).unwrap();
         assert!(has(&inv.args, &["-serial", "file:/vms/t/logs/serial.log"]));
         let script = inv.shell_script("hello");
-        assert!(
-            script.starts_with("#!/bin/sh\n# hello\nmkdir -p /vms/t/logs\nunset "),
-            "{script}"
+        // The logs directory as the host joins it: `/vms/t/logs`, and on Windows `/vms/t\logs`.
+        let want = format!(
+            "#!/bin/sh\n# hello\nmkdir -p {}\nunset ",
+            quote(&vm.logs_dir().to_string_lossy())
         );
+        assert!(script.starts_with(&want), "{script}");
+        if cfg!(unix) {
+            assert!(script.contains("\nmkdir -p /vms/t/logs\n"), "{script}");
+        }
         // A VM whose directory leaves no room for its socket's path has the socket in the
         // runtime directory (vm::qmp_socket_in).
         vm.dir = PathBuf::from(format!("/vms/{}", "t".repeat(100)));
