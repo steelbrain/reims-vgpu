@@ -23,8 +23,10 @@
 # OUT, new or empty, gets: steps.txt, each step's runner exit and state; manifest.txt, one line
 # a path of each of our packages' files, `d|f|l MODE OWNER SHA256|TARGET PATH`, with every file
 # in our directories that no package owns as `u PATH`, a gap a compare shows; state.txt, the
-# record, the queue and the failure notice; checks.txt, the units' states, pacman -Qkk and
-# reimsos-version. A repository is a directory with reimsos.db; where it has reimsos but no
+# record and the queue; checks.txt, the units' states, pacman -Qkk and
+# reimsos-version; and where reims-vgpu is installed, vgpu.txt: reims-ctl's version, the QEMU
+# doctor names, update's refusal, and the libraries its programs link, each a check that fails
+# the run. A repository is a directory with reimsos.db; where it has reimsos but no
 # reims-vgpu, the install assumes reims-vgpu at reimsos's version (a check of the other two).
 set -euo pipefail
 
@@ -142,6 +144,32 @@ finish() {
         done
     } > "$out/checks.txt"
     echo "check-pkgs: $(grep -c . "$out/manifest.txt") manifest lines, $(grep -c '^u ' "$out/manifest.txt" || true) unowned"
+    if pacman -Qq reims-vgpu > /dev/null 2>&1; then
+        vgpu_checks
+    fi
+}
+
+# reims-vgpu as its package installed it, through /usr/bin/reims-ctl: its version, the QEMU
+# beside it that doctor names, update's refusal with exit 1 (packaged.toml), and every library
+# its programs link found. Each line in OUT/vgpu.txt; exits 1 where one fails.
+vgpu_checks() {
+    local bad=0 qemu=/opt/reims-vgpu/qemu/bin/qemu-system-x86_64 rc lib
+    {
+        echo "reims-ctl --version: $(reims-ctl --version 2>&1 | head -n 1)"
+        echo "qemu --version: $("$qemu" --version 2>&1 | head -n 1)"
+        echo "doctor's QEMU line: $(reims-ctl doctor 2>&1 | grep -E '^(ok  |FAIL) qemu: ' | head -n 1)"
+        rc=0
+        reims-ctl update > /tmp/update.txt 2>&1 || rc=$?
+        echo "reims-ctl update: exit $rc: $(head -n 1 /tmp/update.txt)"
+        for lib in "$qemu" /opt/reims-vgpu/bin/reims-ctl /opt/reims-vgpu/bin/reims-util; do
+            echo "ldd $lib: $(ldd "$lib" 2>&1 | grep -c 'not found') not found"
+        done
+    } > "$out/vgpu.txt"
+    cat "$out/vgpu.txt"
+    grep -q "^doctor's QEMU line: ok   qemu: $qemu " "$out/vgpu.txt" || { echo "check-pkgs: doctor names another QEMU"; bad=1; }
+    grep -q '^reims-ctl update: exit 1: .*sudo pacman -Syu' "$out/vgpu.txt" || { echo "check-pkgs: update did not defer to pacman"; bad=1; }
+    grep -q '^ldd .*: [1-9][0-9]* not found' "$out/vgpu.txt" && { echo "check-pkgs: a library is missing"; bad=1; }
+    ((bad == 0)) || exit 1
 }
 
 mode=${1:-}
