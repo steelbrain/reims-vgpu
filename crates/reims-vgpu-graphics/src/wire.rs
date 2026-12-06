@@ -841,6 +841,7 @@ pub const RGFX_FEATURE_EXT_DISPLAY_RATE: u32 = 1 << 3;
 /// BAR 2's end. A reset clears the take. The x86-64 kext takes it where BAR 5 maps
 /// [`RGFX_SCANOUTS_SPAN`] bytes; the arm64e kext never does.
 pub const RGFX_FEATURE_EXT_DISPLAY_CONNECT: u32 = 1 << 4;
+
 /// `FEATURES_EXT` bit 5, feature bit 69, `STOP_REQUEST`, taken in
 /// [`RGFX_REG_DRIVER_FEATURES_EXT`]. Where the guest took it, the host may ask the guest to shut
 /// down with [`RGFX_EVT_STOP_REQUEST`] on the control completion ring. The guest's driver then
