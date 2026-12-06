@@ -104,14 +104,13 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_UNCHANGING_PAGES, RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN,
     RGFX_FEATURE_VT_MESSAGES, RGFX_RESOURCE_ID_CHUNK, RGFX_RESOURCE_ID_CHUNKS, RGFX_SCANOUTS_SPAN,
     RGFX_STATUS_CACHE, RGFX_STATUS_INVALID_ARGUMENT, RGFX_STATUS_NOT_FOUND, RGFX_STATUS_OK,
-    RGFX_STATUS_REFUSED,
-    RGFX_VIDEO_CAPS_CODECS, RGFX_VIDEO_CAPS_OFFSET, RGFX_VIDEO_CAPS_OUTPUT_CACHED,
-    RGFX_VIDEO_CAPS_VERSION, RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9,
-    RGFX_VIDEO_DECODE, RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN,
-    RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0,
-    RGFX_VIDEO_VP9_PROFILE_2, RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease,
-    RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry,
-    RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxFunctionPointerState,
+    RGFX_STATUS_REFUSED, RGFX_VIDEO_CAPS_CODECS, RGFX_VIDEO_CAPS_OFFSET,
+    RGFX_VIDEO_CAPS_OUTPUT_CACHED, RGFX_VIDEO_CAPS_VERSION, RGFX_VIDEO_CODEC_H264,
+    RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE, RGFX_VIDEO_H264_BASELINE,
+    RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN, RGFX_VIDEO_HEVC_MAIN_10,
+    RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2, RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant,
+    RgfxBlockRelease, RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted,
+    RgfxColorEntry, RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxFunctionPointerState,
     RgfxHeapOverPages, RgfxIcbState, RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun,
     RgfxPipelineAnswersQuery, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake,
     RgfxRateMapAnswer, RgfxRateMapState, RgfxSamplerState, RgfxScheduledAsk, RgfxSharedEventName,
@@ -2134,6 +2133,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
             let n_surface_pages = snap.surface_pages.len();
             let n_records = records.len();
+            let standalone_set: std::collections::HashSet<u64> =
+                snap.standalone_textures.into_iter().collect();
+            control.live_log.restore(
+                records,
+                snap.surface_pages,
+                standalone_set,
+                snap.presented_surfaces.clone(),
+            );
 
             // The replay's zeroing of new buffers ends first, then the saved bytes are written.
             control.device.wait_idle();

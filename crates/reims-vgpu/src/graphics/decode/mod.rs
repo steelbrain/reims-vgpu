@@ -260,11 +260,11 @@ use lane::{Lane, Turn};
 #[cfg(test)]
 pub(crate) use library::KEY_BESIDE_MIN as TEST_KEY_BESIDE_MIN;
 pub(crate) use library::LibraryKey;
-pub(crate) use library::whole_key as whole_library_key;
 #[cfg(test)]
 pub(crate) use library::tests::{metallib as test_metallib, sha as test_sha};
 #[cfg(test)]
 pub(crate) use library::verified_key as test_key;
+pub(crate) use library::whole_key as whole_library_key;
 #[cfg(test)]
 pub(crate) use library::whole_key as test_whole_key;
 use library::{Libraries, LibraryRef};
@@ -4023,20 +4023,6 @@ impl<P: Platform> GraphicsDecoder<P> {
                 Err("surface_pages replay failed")
             }
         }
-    }
-
-    /// What the guest holds here that no snapshot of this build carries: how many objects every
-    /// context's table holds (a refused create's stand-in among them), and whether any block's
-    /// IOSurface pages are registered. `GraphicsDevice::snapshot_save` refuses while it holds
-    /// either.
-    pub(crate) fn held_for_snapshot(&self) -> (usize, bool) {
-        let contexts: Vec<Arc<Context<P>>> =
-            self.shared.contexts.lock().values().cloned().collect();
-        let mut objects = 0;
-        for ctx in contexts {
-            ctx.for_each_live(|_, _| objects += 1);
-        }
-        (objects, self.shared.surface_views.lock().any_registered())
     }
 
     /// Exports live GPU values (Events, SharedEvents, standalone Buffers, and Textures over a block's

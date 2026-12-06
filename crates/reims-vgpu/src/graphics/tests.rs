@@ -16304,11 +16304,10 @@ fn a_snapshot_save_leaves_the_device_s_quiesce_as_it_found_it() {
     assert!(!device.device.is_quiesced());
 }
 
-/// A snapshot's save is refused, with one error line, while the guest holds a GPU object, none of
-/// which this build records, ahead of the pool's and the Private blocks' checks and of any
-/// readback; a device that holds none still saves
+/// A snapshot's save records the GPU objects the guest holds (the `LiveLog` recorder), so it
+/// saves a device whose guest holds one exactly as one that holds none, with no refusal line
 #[test]
-fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
+fn a_snapshot_save_succeeds_while_the_guest_holds_an_object() {
     use reims_vgpu_vulkan::core::logging;
 
     let lines = Arc::new(Mutex::new(Vec::new()));
@@ -16327,20 +16326,19 @@ fn a_snapshot_save_is_refused_while_the_guest_holds_an_object() {
     let held = device.snapshot_save();
     logging::clear_hook();
     assert!(empty.is_ok_and(|bytes| !bytes.is_empty()));
-    assert!(matches!(held, Err(Error::HostResources)));
+    assert!(held.is_ok_and(|bytes| !bytes.is_empty()));
     assert!(!device.device.is_quiesced());
     let lines = lines.lock().clone();
     let refused: Vec<&String> = (lines.iter())
         .filter(|line| line.contains("snapshot refused"))
         .collect();
-    assert_eq!(refused.len(), 1, "{lines:?}");
-    assert!(refused[0].contains("1 GPU object"), "{lines:?}");
+    assert_eq!(refused.len(), 0, "{lines:?}");
 }
 
-/// A snapshot's check gives the save's refusal of a device whose guest holds a GPU object, with
-/// the save's one error line, and passes one that holds none, each without stopping the device
+/// A snapshot's check passes a device whose guest holds a GPU object as one that holds none,
+/// recording being what a save exports, each without stopping the device and with no refusal line
 #[test]
-fn a_snapshot_check_is_refused_while_the_guest_holds_an_object_and_stops_nothing() {
+fn a_snapshot_check_passes_while_the_guest_holds_an_object_and_stops_nothing() {
     use reims_vgpu_vulkan::core::logging;
 
     let lines = Arc::new(Mutex::new(Vec::new()));
@@ -16361,12 +16359,11 @@ fn a_snapshot_check_is_refused_while_the_guest_holds_an_object_and_stops_nothing
     logging::clear_hook();
     assert_eq!(empty, Ok(()));
     assert!(!empty_quiesced);
-    assert_eq!(held, Err(Error::HostResources));
+    assert_eq!(held, Ok(()));
     assert!(!device.device.is_quiesced());
     let lines = lines.lock().clone();
     let refused: Vec<&String> = (lines.iter())
         .filter(|line| line.contains("snapshot refused"))
         .collect();
-    assert_eq!(refused.len(), 1, "{lines:?}");
-    assert!(refused[0].contains("1 GPU object"), "{lines:?}");
+    assert_eq!(refused.len(), 0, "{lines:?}");
 }
