@@ -2562,6 +2562,26 @@ vCPU `vmx` with `vmx=on` and with `vmx=on,+ssse3`, and none with
 
 **Unknown**: a VM run inside the guest.
 
+**Host cryptographic extensions.** When an x86-64 VM stays on
+`reims-ctl`'s default `Skylake-Client-noTSX-IBRS` model, `reims-ctl` checks
+CPUID leaf 7 (`host::host_crypto_features`) and passes `sha-ni=on`, `vaes=on`
+(where `aes` and `avx` are also present), and `vpclmulqdq=on` (where
+`pclmulqdq` and `avx` are also present) as `name=value` properties before
+`model-id=` and the VM's `cpu_flags`. None of them adds XSAVE state (`sha-ni`
+uses XMM; VEX 256-bit `vaes` and `vpclmulqdq` use YMM while AVX-512 stays off),
+hosts lacking them receive the exact same `-cpu` line byte for byte without
+`check` warnings, custom `cpu_model` values stay untouched, and a VM can turn
+any of them off with `<feature>=off` or `-<feature>` in `cpu_flags`.
+
+**Measured** on an AMD Ryzen 7 8845H host (Windows 11 WHPX, x86-64 macOS
+26.7.3 guest, OpenSSL 3.6.5 on 16 KiB blocks): `machdep.cpu.leaf7_features`
+lists `SHA VAES VPCLMULQDQ`, `sha256` rises from `0.715` to `2.298 GB/s` (1T,
+94.9% of host `2.421 GB/s`) and `4.282` to `16.929 GB/s` (8T, 91.3% of host
+8-process `18.533 GB/s`), while OpenSSL's EVEX `aes-256-gcm` path stays on
+128-bit AES-NI without AVX-512F+VL.
+
+**Unknown**: Linux KVM hosts and macOS releases older than 26.7.3 (11 to 15).
+
 ### x86-64 macOS guests: About This Mac
 
 About This Mac, Settings' About and System Information take an x86-64

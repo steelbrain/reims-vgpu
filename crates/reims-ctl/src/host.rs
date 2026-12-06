@@ -248,8 +248,31 @@ pub fn host_model_without_avx2() -> Option<HostModel> {
     model_without_avx2(&|f| f != "avx2" && cpuid_has(f))
 }
 
+/// Host cryptographic CPU features absent from [`crate::vm::default_cpu_model`] that add no
+/// XSAVE state (SHA-NI uses XMM; VEX 256-bit VAES and VPCLMULQDQ use YMM while AVX-512 stays
+/// off), selected in fixed order from the features `has` reports.
+pub fn crypto_features(has: &dyn Fn(&str) -> bool) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if has("sha-ni") {
+        out.push("sha-ni");
+    }
+    if has("vaes") && has("aes") && has("avx") {
+        out.push("vaes");
+    }
+    if has("vpclmulqdq") && has("pclmulqdq") && has("avx") {
+        out.push("vpclmulqdq");
+    }
+    out
+}
+
+/// [`crypto_features`] of this host's CPU, by CPUID; empty on hosts other than x86-64 or
+/// without those extensions.
+pub fn host_crypto_features() -> Vec<&'static str> {
+    crypto_features(&cpuid_has)
+}
+
 /// Whether CPUID gives this host's CPU `feature`, by QEMU's name: one of those
-/// [`model_without_avx2`] asks of a host; false for another.
+/// [`model_without_avx2`] or [`host_crypto_features`] asks of a host; false for another.
 #[cfg(target_arch = "x86_64")]
 fn cpuid_has(feature: &str) -> bool {
     use std::arch::x86_64::{__cpuid, __cpuid_count};
@@ -278,6 +301,9 @@ fn cpuid_has(feature: &str) -> bool {
         "rdseed" => (7, 0, 1, 18),
         "adx" => (7, 0, 1, 19),
         "smap" => (7, 0, 1, 20),
+        "sha-ni" => (7, 0, 1, 29),
+        "vaes" => (7, 0, 2, 9),
+        "vpclmulqdq" => (7, 0, 2, 10),
         "spec-ctrl" => (7, 0, 3, 26),
         "arat" => (6, 0, 0, 2),
         "xsaveopt" => (0xd, 1, 0, 0),
@@ -660,6 +686,31 @@ pub(crate) mod tests {
         assert_eq!(drop(&nehalem), "+avx,+aes,+xsave,+xsaveopt");
         let haswell = [&ivy_ep[..], &["avx2", "fma", "bmi1", "bmi2", "movbe"]].concat();
         assert_eq!(model_without_avx2(&|f| haswell.contains(&f)), None);
+    }
+
+    #[test]
+    fn crypto_features_follow_host_cpuid_and_prerequisites() {
+        let pick = |has: &[&str]| crypto_features(&|f| has.contains(&f));
+        assert!(pick(&[]).is_empty());
+        assert!(pick(&["avx", "aes", "pclmulqdq"]).is_empty());
+        assert_eq!(pick(&["sha-ni"]), ["sha-ni"]);
+        assert_eq!(
+            pick(&["avx", "aes", "pclmulqdq", "sha-ni", "vaes", "vpclmulqdq"]),
+            ["sha-ni", "vaes", "vpclmulqdq"]
+        );
+        assert!(pick(&["vaes", "aes"]).is_empty());
+        assert!(pick(&["vaes", "avx"]).is_empty());
+        assert!(pick(&["vpclmulqdq", "pclmulqdq"]).is_empty());
+        assert!(pick(&["vpclmulqdq", "avx"]).is_empty());
+
+        let live = host_crypto_features();
+        assert!(
+            live.iter()
+                .all(|f| ["sha-ni", "vaes", "vpclmulqdq"].contains(f))
+        );
+        if !cfg!(target_arch = "x86_64") {
+            assert!(live.is_empty());
+        }
     }
 
     /// Runs `f` with [`cpu_brand`] answering `brand` on this thread.
