@@ -2889,8 +2889,13 @@ impl App {
                 choice,
             }) => {
                 let rows = self.usb_rows(vm, devices);
-                let running = self.rows.iter().any(|r| &r.name == vm && r.pid.is_some());
-                draw_usb(f, area, vm, running, &rows, devices, *choice);
+                let row = self.rows.iter().find(|r| &r.name == vm);
+                let running = row.is_some_and(|r| r.pid.is_some());
+                let profile = row
+                    .and_then(|r| r.vm.as_ref().ok())
+                    .map_or(Profile::Q35X86_64, |v| v.config.profile);
+                let max = usb::devices_max(profile);
+                draw_usb(f, area, vm, max, running, &rows, devices, *choice);
             }
             Some(Overlay::Disks {
                 vm,
@@ -3782,12 +3787,14 @@ fn draw_confirm(
 }
 
 /// Draws the USB devices' view of the VM `vm`: each of `rows` with a box checked where the VM
-/// has the device, its name, IDs and notes, `choice` highlighted, and what lets QEMU open the
-/// devices this user can't.
+/// has the device, its name, IDs and notes, `choice` highlighted, what lets QEMU open the
+/// devices this user can't, and the most devices its machine takes, `max`.
+#[allow(clippy::too_many_arguments)]
 fn draw_usb(
     f: &mut Frame,
     area: Rect,
     vm: &str,
+    max: usize,
     running: bool,
     rows: &[usb::Row],
     devices: &[usb::HostDevice],
@@ -3858,8 +3865,7 @@ fn draw_usb(
     }
     lines.push(
         Line::from(format!(
-            "Space give or take back · r rescan · Esc close · up to {} devices a VM",
-            crate::vm::USB_DEVICES_MAX
+            "Space give or take back · r rescan · Esc close · up to {max} devices for {vm}"
         ))
         .dim(),
     );

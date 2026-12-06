@@ -1,6 +1,11 @@
 //! USB passthrough: the host's USB devices a VM's guest is given, through QEMU's `usb-host` on
-//! the VM's xHCI controller ([`bus`]), on Linux hosts, to x86-64 and arm64 VMs alike.
+//! the VM's xHCI controllers ([`start_buses`]), on Linux hosts, to x86-64 and arm64 VMs alike.
 //!
+//! - An x86-64 VM's first controller takes four devices beside the keyboard and the tablet, and
+//!   each further one six ([`controllers`]). A start of a VM given any device has the controllers
+//!   that hold them with [`FREE_AT_START`] ports to spare, at q35 slots no other device of the
+//!   machine's takes ([`MORE_XHCI_SLOTS`]): up to [`devices_max`] devices. An arm64 VM has the
+//!   machine's own controller alone, and takes four.
 //! - A chosen device is kept in the VM's settings ([`UsbDevice`], a `[[usb]]` table) by its
 //!   vendor and product IDs, which follow it from port to port. One chosen while the host has
 //!   another device with its IDs is kept by its port too (Linux's name for it, `3-2.1`), which
@@ -14,7 +19,8 @@
 //!   (hw/usb/host-libusb.c, `usb_host_auto_check`). One unplugged leaves the guest, and comes
 //!   back when it is plugged in again.
 //! - While the VM runs, a device chosen or taken back is attached or detached at once, with
-//!   QMP's `device_add` and `device_del`, and kept for the next start ([`apply`]).
+//!   QMP's `device_add` and `device_del`, and kept for the next start ([`apply`]): on an x86-64
+//!   VM, on its first controller with a free port; with none free, it joins at the next start.
 //! - QEMU resets the device itself (`libusb_reset_device`) at a port reset the guest asks for
 //!   and as it lets go of the device, except for Apple's iOS devices ([`never_reset`]): a reset
 //!   makes an iPhone leave the bus and come back as a new device, and either reset, on top of the
@@ -387,14 +393,146 @@ pub fn available(host: Host) -> Result<(), &'static str> {
     }
 }
 
-/// The USB bus of the VM's xHCI controller, which its host devices go on: on q35 the controller
-/// reims-ctl adds, `xhci`; on `vmapple` the machine's own, which has no id, so that its bus is
-/// named from its type (hw/core/bus.c, `qbus_init_internal`), the only USB bus there.
-pub fn bus(profile: Profile) -> &'static str {
+/// The q35 PCI slots of an x86-64 VM's xHCI controllers after its first (`xhci`, at slot 5), in
+/// the order a start adds them, `xhci1` first: the slots no device reims-ctl gives the machine
+/// takes (qemu.rs: 0 the host bridge, 1 the root port, 2 AHCI, 3 the network card, 4 the GPU,
+/// 5 `xhci`, 6 virtio-blk, 7 and 8 the sound devices, 10 NVMe), below the ones ICH9's functions
+/// hold or would (27 HDA, 28 its root ports, 29 its USB controllers, 30 its bridge, 31 LPC).
+pub const MORE_XHCI_SLOTS: [u8; 17] = [
+    0x09, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
+    0x1a,
+];
+
+/// The host devices an xHCI controller of reims-ctl's takes, each at its own speed: its seven
+/// ports, less the keyboard's and the tablet's on a VM's first, and one left free, where QEMU
+/// would chain a full-speed hub (qemu.rs's module doc).
+fn takes(controller: usize) -> usize {
+    if controller == 0 { 4 } else { 6 }
+}
+
+/// The ports an x86-64 VM given any USB device has free at each start, for devices given while
+/// it runs: a device given while every port is taken joins the guest at the next start
+/// ([`apply`]), which makes room for this many more again.
+pub const FREE_AT_START: usize = 4;
+
+/// The xHCI controllers a start of a VM given `n` USB devices has. An arm64 VM has the machine's
+/// own alone. An x86-64 VM given none has one, as before, with four ports free; given any, the
+/// fewest that hold them and [`FREE_AT_START`] more, so the second is there from the start.
+pub fn controllers(profile: Profile, n: usize) -> usize {
     match profile {
-        Profile::Q35X86_64 => "xhci.0",
-        Profile::VmappleArm64 => "usb-bus.0",
+        Profile::VmappleArm64 => 1,
+        Profile::Q35X86_64 if n == 0 => 1,
+        Profile::Q35X86_64 => {
+            let mut k = 2;
+            while (0..k).map(takes).sum::<usize>() < n + FREE_AT_START {
+                k += 1;
+            }
+            k
+        }
     }
+}
+
+/// The most USB devices a VM takes. An x86-64 VM, what its controllers at every slot of
+/// [`MORE_XHCI_SLOTS`] take, less the ports a start leaves free. An arm64 VM, what the
+/// machine's own controller takes: until arm64 passthrough can be checked on an arm64 Linux
+/// host, an arm64 VM has no controller of reims-ctl's (docs/qemu.md, "arm64 guests: USB
+/// passthrough").
+pub fn devices_max(profile: Profile) -> usize {
+    match profile {
+        Profile::Q35X86_64 => (0..=MORE_XHCI_SLOTS.len()).map(takes).sum::<usize>() - FREE_AT_START,
+        Profile::VmappleArm64 => takes(0),
+    }
+}
+
+/// The USB bus of a VM's xHCI controller `i`: on q35 the controllers reims-ctl adds, `xhci` and
+/// then `xhci1`, `xhci2`, ...; on `vmapple` the machine's own, which has no id, so that its bus
+/// is named from its type (hw/core/bus.c, `qbus_init_internal`), the only USB bus there.
+pub fn controller_bus(profile: Profile, i: usize) -> String {
+    match profile {
+        Profile::Q35X86_64 if i == 0 => "xhci.0".into(),
+        Profile::Q35X86_64 => format!("xhci{i}.0"),
+        Profile::VmappleArm64 => "usb-bus.0".into(),
+    }
+}
+
+/// The `-device` of an x86-64 VM's xHCI controller `i` after its first, at its slot of
+/// [`MORE_XHCI_SLOTS`], as the first is (qemu.rs): seven ports, each a USB 2 and a USB 3 one.
+pub fn more_controller_arg(i: usize) -> Result<String> {
+    let slot = MORE_XHCI_SLOTS
+        .get(i.wrapping_sub(1))
+        .with_context(|| format!("no PCI slot for USB controller {i}"))?;
+    Ok(format!(
+        "qemu-xhci,id=xhci{i},addr={slot:#x},conditional-intr-mapping=on,p2=7,p3=7"
+    ))
+}
+
+/// The bus each of a VM's `n` USB devices goes on at a start, in the settings' order: the first
+/// controller's share, then each next controller's ([`controllers`]). The first four are where
+/// they were before an x86-64 VM had more than one controller.
+pub fn start_buses(profile: Profile, n: usize) -> Vec<String> {
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    while out.len() < n {
+        let room = match profile {
+            Profile::VmappleArm64 => n,
+            Profile::Q35X86_64 => takes(i),
+        };
+        let bus = controller_bus(profile, i);
+        out.extend(std::iter::repeat_n(bus, room.min(n - out.len())));
+        i += 1;
+    }
+    out
+}
+
+/// The bus a device given while an x86-64 VM runs goes on: the first of its controllers, in
+/// order, with fewer of the host's devices on it than it takes. `used` is each controller's
+/// count, by index, as the running QEMU has them ([`running_usb`]). None where every one is
+/// full: the device joins the guest at the VM's next start.
+fn live_bus(used: &[usize]) -> Option<String> {
+    used.iter()
+        .enumerate()
+        .find(|&(i, &n)| n < takes(i))
+        .map(|(i, _)| controller_bus(Profile::Q35X86_64, i))
+}
+
+/// How many `usb-host` devices each of a running x86-64 VM's xHCI controllers has, by index, as
+/// its QEMU lists them over QMP: the controllers reims-ctl gave it (`xhci`, `xhciN`) and the
+/// host's devices among its devices with ids, each by the bus it is on (`parent_bus`, whose path
+/// ends in the bus's name).
+fn running_usb(q: &mut qmp::Qmp) -> Result<Vec<usize>> {
+    let listed = q.execute("qom-list", Some(json!({ "path": "/machine/peripheral" })))?;
+    let entries = listed.as_array().cloned().unwrap_or_default();
+    let of = |kind: &str| -> Vec<String> {
+        let t = format!("child<{kind}>");
+        entries
+            .iter()
+            .filter(|e| e["type"] == t.as_str())
+            .filter_map(|e| e["name"].as_str().map(String::from))
+            .collect()
+    };
+    let index = |name: &str| match name.strip_prefix("xhci")? {
+        "" => Some(0),
+        n => n.parse::<usize>().ok().filter(|&i| i > 0),
+    };
+    let n = of("qemu-xhci")
+        .iter()
+        .filter_map(|c| index(c.as_str()))
+        .max()
+        .map_or(0, |i| i + 1);
+    let mut used = vec![0; n];
+    for d in of("usb-host") {
+        let at = q.execute(
+            "qom-get",
+            Some(json!({ "path": format!("/machine/peripheral/{d}"), "property": "parent_bus" })),
+        )?;
+        let bus = at.as_str().and_then(|p| p.rsplit('/').next()).unwrap_or("");
+        if let Some(i) = bus.strip_suffix(".0").and_then(index)
+            && i < n
+        {
+            used[i] += 1;
+        }
+    }
+    Ok(used)
 }
 
 /// Whether QEMU never resets the device with IDs `v` and `p`: neither at the guest's port resets
@@ -414,7 +552,8 @@ pub fn never_reset(v: u16, p: u16) -> bool {
     v == 0x05ac && matches!(p, 0x1290..=0x12af | 0x1901..=0x1905 | 0x8600)
 }
 
-/// The `-device` that passes `u` through, on `bus`, the VM's xHCI controller's ([`bus`]).
+/// The `-device` that passes `u` through, on `bus`, one of the VM's xHCI controllers'
+/// ([`start_buses`]).
 pub fn device_arg(u: &UsbDevice, bus: &str) -> Result<String> {
     let (v, p) = u.ids()?;
     let mut a = format!(
@@ -508,7 +647,31 @@ pub fn apply(
     }
     for u in new {
         let plugged = devices.iter().find(|d| d.is(u));
-        match q.execute("device_add", Some(device_add(u, bus(now.config.profile))?)) {
+        // On an x86-64 VM, the first controller with a free port; on an arm64 VM, the machine's
+        // own, which has room for every device the VM takes.
+        let bus = match now.config.profile {
+            Profile::VmappleArm64 => controller_bus(Profile::VmappleArm64, 0),
+            Profile::Q35X86_64 => match running_usb(&mut q).map(|used| live_bus(&used)) {
+                Ok(Some(bus)) => bus,
+                Ok(None) => {
+                    said.push(format!(
+                        "{name}: {} is the guest's from its next start: every USB port the VM \
+                         has is taken until then",
+                        label(u)
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    said.push(format!(
+                        "{name}: {} is the guest's from its next start; attaching it now \
+                         failed: {e:#}",
+                        label(u)
+                    ));
+                    continue;
+                }
+            },
+        };
+        match q.execute("device_add", Some(device_add(u, &bus)?)) {
             Ok(_) => said.push(match plugged {
                 Some(d) if !d.usable() => {
                     format!("{name}: {} can't be the guest's: {}", label(u), unusable(d))
@@ -1084,12 +1247,16 @@ mod tests {
         let u = choice("1050:0407", None, "YubiKey");
         assert_eq!(qemu_id(&u), "usb-1050-0407");
         assert_eq!(
-            device_arg(&u, bus(Profile::Q35X86_64)).unwrap(),
+            device_arg(&u, &controller_bus(Profile::Q35X86_64, 0)).unwrap(),
             "usb-host,id=usb-1050-0407,bus=xhci.0,vendorid=0x1050,productid=0x0407"
+        );
+        assert_eq!(
+            device_arg(&u, &controller_bus(Profile::Q35X86_64, 2)).unwrap(),
+            "usb-host,id=usb-1050-0407,bus=xhci2.0,vendorid=0x1050,productid=0x0407"
         );
         // On vmapple, the machine's own controller's bus.
         assert_eq!(
-            device_arg(&u, bus(Profile::VmappleArm64)).unwrap(),
+            device_arg(&u, &controller_bus(Profile::VmappleArm64, 0)).unwrap(),
             "usb-host,id=usb-1050-0407,bus=usb-bus.0,vendorid=0x1050,productid=0x0407"
         );
         let u = choice("0403:6001", Some("3-2.1"), "FT232R");
@@ -1127,6 +1294,129 @@ mod tests {
         assert!(a["guest-reset"].is_null() && a["reset-on-close"].is_null());
         assert!(device_arg(&choice("1050:04070", None, ""), "xhci.0").is_err());
         assert!(device_arg(&choice("1050:0407", Some("3-2.1,x=y"), ""), "xhci.0").is_err());
+    }
+
+    /// An x86-64 VM given no USB device has its first controller alone, as before, with four
+    /// ports free; given any, the controllers that hold them with four ports to spare, the second
+    /// from the start: its first takes four devices beside the keyboard and the tablet, and each
+    /// next one six, in the settings' order, so the first four stay where they were. An arm64
+    /// VM has the machine's own controller alone, and takes four.
+    #[test]
+    fn an_x86_64_vm_given_usb_devices_has_controllers_with_four_ports_to_spare() {
+        let q = Profile::Q35X86_64;
+        let room = |k: usize| (0..k).map(takes).sum::<usize>();
+        for (n, k) in [
+            (0, 1),
+            (1, 2),
+            (3, 2),
+            (4, 2),
+            (5, 2),
+            (6, 2),
+            (7, 3),
+            (12, 3),
+            (13, 4),
+            (102, 18),
+        ] {
+            assert_eq!(controllers(q, n), k, "{n} devices");
+            assert!(room(k) >= n + 4, "{n}");
+            let buses = start_buses(q, n);
+            assert_eq!(buses.len(), n);
+            for (i, b) in buses.iter().enumerate() {
+                let want = match i {
+                    0..4 => "xhci.0".to_string(),
+                    _ => format!("xhci{}.0", 1 + (i - 4) / 6),
+                };
+                assert_eq!(*b, want, "device {i} of {n}");
+            }
+        }
+        assert_eq!(devices_max(q), 102);
+        assert_eq!(devices_max(Profile::VmappleArm64), 4);
+        assert_eq!(controllers(Profile::VmappleArm64, 4), 1);
+        assert_eq!(start_buses(Profile::VmappleArm64, 4), vec!["usb-bus.0"; 4]);
+        assert_eq!(
+            more_controller_arg(1).unwrap(),
+            "qemu-xhci,id=xhci1,addr=0x9,conditional-intr-mapping=on,p2=7,p3=7"
+        );
+        assert_eq!(
+            more_controller_arg(2).unwrap(),
+            "qemu-xhci,id=xhci2,addr=0xb,conditional-intr-mapping=on,p2=7,p3=7"
+        );
+        assert_eq!(
+            more_controller_arg(17).unwrap(),
+            "qemu-xhci,id=xhci17,addr=0x1a,conditional-intr-mapping=on,p2=7,p3=7"
+        );
+        assert!(more_controller_arg(0).is_err());
+        assert!(more_controller_arg(18).is_err());
+    }
+
+    /// A device given while an x86-64 VM runs goes on its first controller with a free port at
+    /// the device's own speed, never on a port where QEMU would chain a hub; with none free, on
+    /// none, and it joins at the next start.
+    #[test]
+    fn a_device_given_while_the_vm_runs_takes_the_first_free_port() {
+        assert_eq!(live_bus(&[0]), Some("xhci.0".into()));
+        assert_eq!(live_bus(&[3, 0]), Some("xhci.0".into()));
+        assert_eq!(live_bus(&[4, 5]), Some("xhci1.0".into()));
+        assert_eq!(live_bus(&[4, 6, 2]), Some("xhci2.0".into()));
+        // A port freed on the first is used before the next controller's.
+        assert_eq!(live_bus(&[2, 6]), Some("xhci.0".into()));
+        assert_eq!(live_bus(&[4]), None);
+        assert_eq!(live_bus(&[4, 6]), None);
+        assert_eq!(live_bus(&[]), None);
+    }
+
+    /// The running VM's controllers and the host's devices on each, as its QEMU lists them over
+    /// QMP: `qom-list` of its devices with ids, then each `usb-host` device's `parent_bus`; other
+    /// devices, and buses that are not a controller of reims-ctl's, are not counted.
+    #[test]
+    fn a_running_vms_usb_devices_are_counted_by_controller_over_qmp() {
+        use std::io::{BufRead, BufReader, Write};
+        let dir = crate::testenv::SocketDir::new("usb-qom");
+        let sock = dir.0.join("qmp.sock");
+        let listener = crate::os::UnixListener::bind(&sock).unwrap();
+        let on = |dev: &str| match dev {
+            "usb-1050-0407" | "usb-0403-6001" | "usb-046d-c52b" | "usb-05ac-12a8" => {
+                "/machine/peripheral/xhci/xhci.0"
+            }
+            "usb-0e8d-7902" | "usb-1d6b-0104" => "/machine/peripheral/xhci1/xhci1.0",
+            _ => "/machine/unattached/device[9]/usb-bus.0",
+        };
+        std::thread::spawn(move || {
+            let Some(Ok(mut conn)) = listener.incoming().next() else {
+                return;
+            };
+            let _ = conn.write_all(b"{\"QMP\": {}}\n");
+            let reader = BufReader::new(conn.try_clone().unwrap());
+            for line in reader.lines().map_while(Result::ok) {
+                let m: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let ret = match m["execute"].as_str().unwrap() {
+                    "qom-list" => json!([
+                        { "name": "type", "type": "string" },
+                        { "name": "xhci", "type": "child<qemu-xhci>" },
+                        { "name": "xhci1", "type": "child<qemu-xhci>" },
+                        { "name": "kbd", "type": "child<usb-kbd>" },
+                        { "name": "gfx", "type": "child<reims-graphics-pci>" },
+                        { "name": "usb-1050-0407", "type": "child<usb-host>" },
+                        { "name": "usb-0403-6001", "type": "child<usb-host>" },
+                        { "name": "usb-046d-c52b", "type": "child<usb-host>" },
+                        { "name": "usb-05ac-12a8", "type": "child<usb-host>" },
+                        { "name": "usb-0e8d-7902", "type": "child<usb-host>" },
+                        { "name": "usb-1d6b-0104", "type": "child<usb-host>" },
+                        { "name": "usb-ffff-0001", "type": "child<usb-host>" },
+                    ]),
+                    "qom-get" => {
+                        let path = m["arguments"]["path"].as_str().unwrap();
+                        json!(on(path.rsplit('/').next().unwrap()))
+                    }
+                    _ => json!({}),
+                };
+                let _ = conn.write_all(format!("{}\n", json!({ "return": ret })).as_bytes());
+            }
+        });
+        let mut q = qmp::Qmp::connect(&sock, Duration::from_secs(5)).unwrap();
+        let used = running_usb(&mut q).unwrap();
+        assert_eq!(used, vec![4, 2]);
+        assert_eq!(live_bus(&used), Some("xhci1.0".into()));
     }
 
     /// Apple's iOS devices, as usbmuxd's udev rule names them, and those alone are never reset:

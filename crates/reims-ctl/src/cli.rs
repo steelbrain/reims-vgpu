@@ -336,8 +336,11 @@ name; --add takes the ID of a device that isn't plugged in, too.
 A device a VM has is the guest's while the VM runs: QEMU takes it from this host's drivers, and \
 macOS in the guest drives it, as a Mac drives a device plugged into it. It comes back to this \
 host when the VM stops, or when you take it back. While the VM runs, --add and --remove attach \
-and detach it at once; either way the VM keeps it for its next start. A VM takes up to {max} \
-devices.
+and detach it at once; either way the VM keeps it for its next start.
+
+An x86-64 VM takes up to {x86} devices, and an arm64 VM up to {arm}. An x86-64 VM given any \
+device starts with room for at least {free} more, so you can add them while it runs; one you add \
+when there's no room left joins the guest at the VM's next start, which makes room again.
 
 A device is known by its vendor and product IDs, so the VM has it in any port. Where this host \
 has two devices with the same IDs, the one you give is known by its port too, and the VM has it \
@@ -352,7 +355,9 @@ USB devices other than hubs to the kvm group and to the user at this host's scre
 
 Over SSH, without a session at the screen, you need to be in the kvm group (sudo usermod -aG \
 kvm $USER, then log in again).",
-        max = vm::USB_DEVICES_MAX,
+        x86 = crate::usb::devices_max(Profile::Q35X86_64),
+        arm = crate::usb::devices_max(Profile::VmappleArm64),
+        free = crate::usb::FREE_AT_START,
         file = crate::usb::UDEV_RULE_FILE,
         rule = crate::usb::UDEV_RULE,
     )

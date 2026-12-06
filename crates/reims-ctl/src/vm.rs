@@ -744,11 +744,6 @@ pub struct UsbDevice {
     pub name: String,
 }
 
-/// The most USB devices a VM takes: its xHCI controller's seven ports, less the keyboard's and
-/// the tablet's, and one left free, where QEMU would chain a full-speed hub (`qemu`'s module
-/// doc).
-pub const USB_DEVICES_MAX: usize = 4;
-
 impl UsbDevice {
     /// Its vendor and product IDs.
     pub fn ids(&self) -> Result<(u16, u16)> {
@@ -841,13 +836,20 @@ impl VmConfig {
         Ok(())
     }
 
-    /// Refuses USB devices the VM cannot be given: more than [`USB_DEVICES_MAX`]; one named
-    /// twice, which QEMU would refuse by its id; and an ID or port that names no device.
+    /// Refuses USB devices the VM cannot be given: more than its machine takes
+    /// ([`crate::usb::devices_max`]), said with what the other machine takes; one named twice,
+    /// which QEMU would refuse by its id; and an ID or port that names no device.
     fn check_usb(&self) -> Result<()> {
-        if self.usb.len() > USB_DEVICES_MAX {
+        let max = |p| crate::usb::devices_max(p);
+        if self.usb.len() > max(self.profile) {
+            let (this, other, other_max) = match self.profile {
+                Profile::Q35X86_64 => ("an x86-64", "an arm64", max(Profile::VmappleArm64)),
+                Profile::VmappleArm64 => ("an arm64", "an x86-64", max(Profile::Q35X86_64)),
+            };
             bail!(
-                "{}: a VM takes {USB_DEVICES_MAX} USB devices at most, not {}",
+                "{}: {this} VM takes {} USB devices at most ({other} VM takes {other_max}), not {}",
                 self.name,
+                max(self.profile),
                 self.usb.len()
             );
         }
@@ -1559,7 +1561,7 @@ pub(crate) mod tests {
     }
 
     /// The USB devices a VM is given are kept as `[[usb]]` tables, checked as QEMU takes them:
-    /// an x86-64 VM's, at most four, each once, by IDs and a port that name a device.
+    /// at most what the VM's machine takes, each once, by IDs and a port that name a device.
     #[test]
     fn usb_devices_are_checked_as_qemu_takes_them() {
         let mut c = x86_64_config();
@@ -1588,14 +1590,38 @@ pub(crate) mod tests {
         assert!(text.ends_with("\n[[usb]]\nid = \"0403:6001\"\n"), "{text}");
         assert_eq!(toml::from_str::<VmConfig>(&text).unwrap(), c);
         let refused = |c: &VmConfig| format!("{:#}", c.check().unwrap_err());
-        c.usb = (1..=5).map(|i| u(&format!("1050:000{i}"), None)).collect();
-        assert!(
-            refused(&c).contains("4 USB devices at most"),
-            "{}",
-            refused(&c)
+        // An x86-64 VM takes 102, what 18 controllers hold less the 4 ports a start leaves free;
+        // an arm64 VM 4, on the machine's own controller. Each refusal says both.
+        let many = |n: usize| -> Vec<UsbDevice> {
+            (1..=n).map(|i| u(&format!("1050:{i:04x}"), None)).collect()
+        };
+        c.usb = many(103);
+        assert_eq!(
+            refused(&c),
+            format!(
+                "{}: an x86-64 VM takes 102 USB devices at most (an arm64 VM takes 4), not 103",
+                c.name
+            )
         );
         c.usb.pop();
         assert!(c.check().is_ok());
+        let mut a = x86_64_config();
+        a.profile = Profile::VmappleArm64;
+        a.q35 = None;
+        a.vmapple = Some(Vmapple {
+            aux: "aux.img".into(),
+            ecid: 0x9e35_f01e_dc0c_5536,
+        });
+        a.usb = many(5);
+        assert_eq!(
+            refused(&a),
+            format!(
+                "{}: an arm64 VM takes 4 USB devices at most (an x86-64 VM takes 102), not 5",
+                a.name
+            )
+        );
+        a.usb.pop();
+        assert!(a.check().is_ok());
         c.usb = vec![u("1050:0407", None), u("1050:0407", None)];
         assert!(refused(&c).contains("chosen twice"), "{}", refused(&c));
         // Two alike, each in its port, are two devices.

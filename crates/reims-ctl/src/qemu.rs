@@ -108,21 +108,28 @@
 //! and on Windows a pagefile-backed section, as the x86-64 machine's, committed whole as QEMU
 //! starts.
 //! On a Linux host it takes the host's USB devices as an x86-64 VM does, on that controller's
-//! bus ([`crate::usb::bus`]); it takes no host disk and no VMware SVGA. With audio on, under KVM,
+//! bus (usb.rs); it takes no host disk and no VMware SVGA. With audio on, under KVM,
 //! it has the same two virtio sound devices as an x86-64 VM, after the GPU, where QEMU puts them,
 //! and no HDA: arm64 macOS's AppleVirtIOSound drives them, on vendor/qemu's `virtio-sound-pci`
 //! whose capabilities vmapple links in address order, without which macOS 27's virtio transport
 //! never starts the device (docs/qemu.md, "arm64 guests: audio"). Under HVF and TCG, where no
 //! guest has booted with them yet, it has none.
 //!
-//! The x86-64 VM's xHCI controller, and on Linux the arm64 VM's, has seven ports (`p2=7,p3=7`),
-//! each taking a USB 2 and a USB 3 device:
-//! the keyboard, the tablet, and up to [`crate::vm::USB_DEVICES_MAX`] host devices, at their
-//! own speeds. Its 14 ports are within the 15 macOS numbers on one controller. QEMU's default of
-//! four would leave two: where a device takes the last free port, QEMU chains a full-speed hub
-//! there first (hw/usb/bus.c, `usb_claim_port`), on which a high-speed device does not attach,
-//! so one port stays free. With as many USB 2 ports as USB 3 ones no port is USB 2 alone: QEMU
-//! gives a device the first free port, and one freed goes to the back of the line.
+//! Each xHCI controller of a VM has seven ports (`p2=7,p3=7`), each taking a USB 2 and a USB 3
+//! device, so the host's devices run at their own speeds. Its 14 ports are within the 15 macOS
+//! numbers on one controller, and each controller numbers its own. QEMU's default of four would
+//! leave two beside the keyboard and the tablet: where a device takes the last free port, QEMU
+//! chains a full-speed hub there first (hw/usb/bus.c, `usb_claim_port`), on which a high-speed
+//! device does not attach, so one port of each controller stays free. With as many USB 2 ports as
+//! USB 3 ones no port is USB 2 alone: QEMU gives a device the first free port, and one freed goes
+//! to the back of the line.
+//!
+//! The x86-64 VM's first controller, `xhci`, has the keyboard, the tablet and four host devices.
+//! Given any host device, the VM has more controllers from its start, `xhci1` at slot 9 and on,
+//! six devices each, enough to leave [`crate::usb::FREE_AT_START`] ports free for devices given
+//! while it runs ([`crate::usb::controllers`]); given none, it has `xhci` alone, as before. On
+//! Linux the arm64 VM has the machine's own controller alone, with the same seven ports, the
+//! keyboard, the tablet and up to four host devices ([`crate::usb::devices_max`]).
 
 use crate::host::{Host, Os, Profile};
 use crate::vm::{DiskController, Graphics, Vm};
@@ -600,17 +607,20 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         "-device",
         "qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7",
     ]);
+    // With any USB device chosen, the controllers after the first that hold them and the ports
+    // a start leaves free (crate::usb::controllers).
+    for i in 1..crate::usb::controllers(c.profile, c.usb.len()) {
+        push(&["-device", &crate::usb::more_controller_arg(i)?]);
+    }
     push(&[
         "-device",
         "usb-kbd,id=kbd,bus=xhci.0",
         "-device",
         "usb-tablet,id=tablet,bus=xhci.0",
     ]);
-    for u in &c.usb {
-        push(&[
-            "-device",
-            &crate::usb::device_arg(u, crate::usb::bus(c.profile))?,
-        ]);
+    let buses = crate::usb::start_buses(c.profile, c.usb.len());
+    for (u, bus) in c.usb.iter().zip(&buses) {
+        push(&["-device", &crate::usb::device_arg(u, bus)?]);
     }
     if c.audio.enabled {
         let sound = virtio_sound(vm, ctx, Some(("0x7", "0x8")));
@@ -755,11 +765,9 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     // devices after them.
     if ctx.host.os == Os::Linux {
         push(&["-global", "qemu-xhci.p2=7", "-global", "qemu-xhci.p3=7"]);
-        for u in &c.usb {
-            push(&[
-                "-device",
-                &crate::usb::device_arg(u, crate::usb::bus(c.profile))?,
-            ]);
+        let buses = crate::usb::start_buses(c.profile, c.usb.len());
+        for (u, bus) in c.usb.iter().zip(&buses) {
+            push(&["-device", &crate::usb::device_arg(u, bus)?]);
         }
     }
     push(&[
@@ -1355,6 +1363,8 @@ pub(crate) mod tests {
                 "{a:?}"
             );
             assert!(!a.iter().any(|x| x.contains("xhci.0")), "{a:?}");
+            // The machine's own controller alone: arm64 VMs take four devices on it.
+            assert!(!a.iter().any(|x| x.starts_with("qemu-xhci,")), "{a:?}");
         }
     }
 
@@ -1608,7 +1618,8 @@ pub(crate) mod tests {
     }
 
     /// The host's USB devices a VM is given are on its xHCI controller after the keyboard and
-    /// the tablet, each by its IDs, and by its port where it was chosen beside a twin.
+    /// the tablet, each by its IDs, and by its port where it was chosen beside a twin; with any
+    /// given, a second controller is there from the start, at slot 9, idle.
     #[test]
     fn usb_devices_are_passed_through_after_the_keyboard_and_tablet() {
         let mut vm = q35_vm();
@@ -1639,9 +1650,92 @@ pub(crate) mod tests {
                  hostbus=3,hostport=2.1",
             ]
         );
-        // None chosen: none passed through, on the same controller.
+        assert!(
+            has(
+                &a,
+                &[
+                    "-device",
+                    "qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7",
+                    "-device",
+                    "qemu-xhci,id=xhci1,addr=0x9,conditional-intr-mapping=on,p2=7,p3=7",
+                    "-device",
+                    "usb-kbd,id=kbd,bus=xhci.0",
+                ]
+            ),
+            "{a:?}"
+        );
+        assert!(!a.iter().any(|x| x.contains("bus=xhci1.0")), "{a:?}");
+        // None chosen: none passed through, and the first controller alone, as before.
         let a = invocation(&q35_vm(), &ctx(linux())).unwrap().args;
         assert!(!a.iter().any(|x| x.starts_with("usb-host")), "{a:?}");
+        assert_eq!(a.iter().filter(|x| x.starts_with("qemu-xhci")).count(), 1);
+    }
+
+    /// An x86-64 VM's start has the xHCI controllers its USB devices need with four ports to
+    /// spare (usb::controllers), each after the first at its own slot from 9, below ICH9's, where
+    /// no other device of the machine is, whatever its settings; the first four devices stay on
+    /// the first controller and the rest go six to a controller, in the settings' order.
+    #[test]
+    fn more_usb_controllers_take_free_slots_and_six_devices_each() {
+        let device = |i: usize| UsbDevice {
+            id: format!("1050:{i:04x}"),
+            port: None,
+            name: String::new(),
+        };
+        for n in [5, 11, 102] {
+            let mut vm = q35_vm();
+            vm.config.usb = (1..=n).map(device).collect();
+            for (audio, disk) in [
+                (true, DiskController::Nvme),
+                (true, DiskController::Virtio),
+                (false, DiskController::Ahci),
+            ] {
+                vm.config.audio.enabled = audio;
+                vm.config.q35.as_mut().unwrap().disk_controller = Some(disk);
+                for g in [Graphics::ReimsVgpu, Graphics::VmwareSvga] {
+                    vm.config.graphics = Some(g);
+                    let a = invocation(&vm, &ctx(linux())).unwrap().args;
+                    let controllers: Vec<&String> =
+                        a.iter().filter(|x| x.starts_with("qemu-xhci,")).collect();
+                    let k = crate::usb::controllers(Profile::Q35X86_64, n);
+                    assert_eq!(controllers.len(), k, "{n}");
+                    for (i, c) in controllers.iter().enumerate().skip(1) {
+                        assert_eq!(**c, crate::usb::more_controller_arg(i).unwrap());
+                    }
+                    // Every slot a device names is a slot of one device.
+                    let mut slots: Vec<&str> = a
+                        .iter()
+                        .flat_map(|x| x.split(','))
+                        .filter_map(|o| o.strip_prefix("addr="))
+                        .filter(|s| s.starts_with("0x") && s.len() <= 4)
+                        .collect();
+                    let all = slots.len();
+                    slots.sort();
+                    slots.dedup();
+                    assert_eq!(slots.len(), all, "{n} {audio} {disk:?}: {slots:?}");
+                    for i in 0..n {
+                        let want = match i {
+                            0..4 => "xhci.0".to_string(),
+                            _ => format!("xhci{}.0", 1 + (i - 4) / 6),
+                        };
+                        let arg = format!(
+                            "usb-host,id=usb-1050-{:04x},bus={want},vendorid=0x1050,\
+                             productid={:#06x}",
+                            i + 1,
+                            i + 1
+                        );
+                        assert!(a.contains(&arg), "{arg} in {a:?}");
+                    }
+                }
+            }
+        }
+        let mut vm = q35_vm();
+        vm.config.usb = (1..=102).map(device).collect();
+        let a = invocation(&vm, &ctx(linux())).unwrap().args;
+        assert!(
+            a.iter()
+                .any(|x| x.starts_with("qemu-xhci,id=xhci17,addr=0x1a,"))
+        );
     }
 
     /// The host's disks a VM is given follow its own disks, each on a free AHCI port: a raw
