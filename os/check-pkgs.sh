@@ -112,7 +112,11 @@ manifest() {
         fi
     done < "$owned"
     printf '%s\n' "${runner_files[@]}" >> "$owned"
-    find "${dirs[@]}" -xdev \( -type f -o -type l \) 2> /dev/null | sort | while read -r path; do
+    for path in "${dirs[@]}"; do
+        if [[ -d $path ]]; then
+            find "$path" -xdev \( -type f -o -type l \)
+        fi
+    done | sort | while read -r path; do
         grep -qxF "$path" "$owned" || echo "u $path"
     done
     rm -f "$owned"
