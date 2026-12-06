@@ -32,8 +32,9 @@ if ((${#lts[@]})); then
 else
     echo "reimsos-kernels: no LTS kernel installed"
 fi
+# pacman -Ql prints each path under the root it was given (ROOT/usr/lib/...).
 mapfile -t kernels < <(pacman --sysroot "$root" -Ql | awk '
-    $2 ~ /^\/usr\/lib\/modules\/[^\/]+\/vmlinuz$/ && $1 !~ /^linux-cachyos-lts(-|$)/ {print $1}' |
+    $0 ~ /\/usr\/lib\/modules\/[^\/]+\/vmlinuz$/ && $1 !~ /^linux-cachyos-lts(-|$)/ {print $1}' |
     sort -u)
 if ((${#kernels[@]} == 0)); then
     echo "reimsos-kernels: no kernel is left installed: the system would not start" >&2
