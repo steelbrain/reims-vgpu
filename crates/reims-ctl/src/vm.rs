@@ -1129,14 +1129,30 @@ impl Vm {
         PathBuf::from(name)
     }
 
-    /// The QMP socket ([`qmp_socket_in`] the runtime directory).
+    /// The QMP socket a start makes the VM's QEMU listen on. On Windows it is
+    /// [`qmp_socket_outside`] the VM's directory, in the runtime directory, for every VM: Windows
+    /// makes a Unix socket a reparse point, which exFAT and FAT32 do not hold, so QEMU could not
+    /// listen in a VM's directory on such a drive. Elsewhere it is [`qmp_socket_in`] the VM's
+    /// directory where that path fits.
+    pub fn qmp_socket_made(&self) -> PathBuf {
+        let (runtime, short) = (paths::runtime_dir(), paths::short_runtime_dir());
+        if cfg!(windows) {
+            qmp_socket_outside(&self.dir, &runtime, &short)
+        } else {
+            qmp_socket_in(&self.dir, &self.config.name, &runtime, &short)
+        }
+    }
+
+    /// The QMP socket of the VM's QEMU: the one a start makes ([`Vm::qmp_socket_made`]), or
+    /// `qmp.sock` in the VM's directory where only that one is there ([`found_socket`]), which
+    /// reims-ctl before 2026-12-06 made QEMU listen on on Windows: a VM it started, still running
+    /// after an update, is reached there, and a stop shuts it down rather than powering it off.
+    /// That fallback is for those VMs alone, started before the update: it goes at the first
+    /// cleanup after a weekly release has carried the new path.
     pub fn qmp_socket(&self) -> PathBuf {
-        qmp_socket_in(
-            &self.dir,
-            &self.config.name,
-            &paths::runtime_dir(),
-            &paths::short_runtime_dir(),
-        )
+        found_socket(self.qmp_socket_made(), self.dir.join(OWN_QMP_SOCKET), |p| {
+            std::fs::symlink_metadata(p).is_ok()
+        })
     }
 }
 
@@ -1147,8 +1163,37 @@ pub fn pidfile_in(dir: &Path) -> PathBuf {
 
 /// The longest path a Unix socket of reims-ctl's takes: std refuses one of sun_path's size or
 /// more, which on macOS is 104 bytes (Linux's is 108), though macOS and QEMU take 104 (measured
-/// 2026-10-23, M3 Max).
-const SOCKET_PATH_MAX: usize = 103;
+/// 2026-10-23, M3 Max). Windows' sun_path is 108 bytes, which reims-ctl's own connection takes
+/// NUL-terminated (`os::windows::socket`), and QEMU's `-qmp unix:` takes a path of up to 108.
+const SOCKET_PATH_MAX: usize = if cfg!(windows) { 107 } else { 103 };
+
+/// Refuses `socket`, a QMP socket's path, where it is longer than a Unix socket's path can be
+/// ([`SOCKET_PATH_MAX`]), saying the path and its length, before QEMU runs: on Windows, a long
+/// `%TEMP%` (a long user name, or a profile kept elsewhere) leaves the runtime directory no room
+/// for [`qmp_socket_outside`]'s name. Elsewhere the short runtime directory always has room.
+pub fn check_socket_path(socket: &Path) -> Result<()> {
+    let len = socket.as_os_str().len();
+    if len > SOCKET_PATH_MAX {
+        bail!(
+            "the VM's QMP socket, {}, is {len} bytes long, past the {SOCKET_PATH_MAX} a Unix \
+             socket's path takes: point the user's TMP and TEMP variables, where Windows keeps \
+             the user's temporary files, at a shorter directory",
+            socket.display()
+        );
+    }
+    Ok(())
+}
+
+/// The name of a QMP socket in the VM's own directory.
+const OWN_QMP_SOCKET: &str = "qmp.sock";
+
+/// 16 hex digits of the FNV-1a hash of `bytes`, a socket's name in the runtime directory.
+fn hashed_name(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}.qmp")
+}
 
 /// The QMP socket of the VM named `name` in `dir`: `qmp.sock` in `dir` where that path is
 /// shorter than 100 bytes; else `<name>.qmp` in `runtime`, where that fits a socket; else, for
@@ -1157,7 +1202,7 @@ const SOCKET_PATH_MAX: usize = 103;
 /// socket stays where earlier reims-ctl put it wherever that path fits, so a VM it started is
 /// found.
 pub fn qmp_socket_in(dir: &Path, name: &str, runtime: &Path, short: &Path) -> PathBuf {
-    let own = dir.join("qmp.sock");
+    let own = dir.join(OWN_QMP_SOCKET);
     if own.as_os_str().len() < 100 {
         return own;
     }
@@ -1165,14 +1210,34 @@ pub fn qmp_socket_in(dir: &Path, name: &str, runtime: &Path, short: &Path) -> Pa
     if named.as_os_str().len() <= SOCKET_PATH_MAX {
         return named;
     }
-    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    });
-    let hashed = runtime.join(format!("{hash:016x}.qmp"));
+    let hashed = runtime.join(hashed_name(name.as_bytes()));
     if hashed.as_os_str().len() <= SOCKET_PATH_MAX {
         return hashed;
     }
-    short.join(format!("{hash:016x}.qmp"))
+    short.join(hashed_name(name.as_bytes()))
+}
+
+/// The QMP socket of the VM in `dir`, outside it whatever the file system `dir` is on:
+/// `<hash>.qmp` in `runtime`, 16 hex digits of the FNV-1a hash of `dir`'s path, or in `short`
+/// where `runtime` leaves no room for it. A directory holds one VM, so two VMs' sockets never
+/// meet, whatever their names, as same-named VMs of two lists of VMs (tests' among them) would.
+pub fn qmp_socket_outside(dir: &Path, runtime: &Path, short: &Path) -> PathBuf {
+    let name = hashed_name(dir.as_os_str().as_encoded_bytes());
+    let hashed = runtime.join(&name);
+    if hashed.as_os_str().len() <= SOCKET_PATH_MAX {
+        return hashed;
+    }
+    short.join(name)
+}
+
+/// `made`, the socket a start makes, unless `present` finds nothing there and finds `earlier`,
+/// where an earlier reims-ctl made one: then `earlier`.
+fn found_socket(made: PathBuf, earlier: PathBuf, present: impl Fn(&Path) -> bool) -> PathBuf {
+    if made != earlier && !present(&made) && present(&earlier) {
+        earlier
+    } else {
+        made
+    }
 }
 
 // ---------------------------------------------------------------- the registry
@@ -1436,7 +1501,8 @@ pub(crate) mod tests {
     #[test]
     fn a_long_runtime_dir_puts_the_qmp_socket_in_the_short_one() {
         let dir = Path::new("/Users/someone/VMs").join("d".repeat(80));
-        let runtime = Path::new("/Users/someone").join("t".repeat(84));
+        // 103 bytes: no name's socket fits there, on any host (SOCKET_PATH_MAX).
+        let runtime = Path::new("/Users/someone").join("t".repeat(88));
         let short = Path::new("/tmp/reims-ctl-4294967295");
         for n in 1..=64 {
             let s = qmp_socket_in(&dir, &"n".repeat(n), &runtime, short);
@@ -1456,6 +1522,114 @@ pub(crate) mod tests {
                 .len()
                 <= 46
         );
+    }
+
+    /// A VM's socket outside its directory is named for the directory: every VM's in the
+    /// runtime directory, whatever its directory's file system or length, two VMs' apart however
+    /// they are named (same-named VMs of two lists, or names apart by case alone, which Windows'
+    /// file systems take as one), and the same at every ask. A `%TEMP%` as Windows makes it for
+    /// the longest profile folder of its accounts' names (20 characters, then `.` and a
+    /// computer's or domain's name of 15) has room; one with no room for it puts it in the short
+    /// directory.
+    #[test]
+    fn a_socket_outside_the_vm_s_directory_is_named_for_the_directory() {
+        let runtime = Path::new(r"C:\Users\u\AppData\Local\Temp\reims-ctl");
+        let short = Path::new(r"C:\s");
+        let at = |d: &str| qmp_socket_outside(Path::new(d), runtime, short);
+        let dirs = [
+            r"E:\vms\mac",
+            r"E:\vms\Mac",
+            r"C:\Users\u\.local\share\reims-ctl\vms\mac",
+            r"E:\a",
+        ];
+        let socks: Vec<PathBuf> = dirs.into_iter().map(at).collect();
+        for (d, s) in dirs.iter().zip(&socks) {
+            assert_eq!(s.parent(), Some(runtime), "{d}");
+            assert_eq!(*s, at(d));
+            let name = s.file_name().unwrap().to_str().unwrap();
+            assert!(
+                name.len() == 20 && name.ends_with(".qmp") && !name.contains(char::is_uppercase),
+                "{name}"
+            );
+        }
+        for (i, a) in socks.iter().enumerate() {
+            for b in &socks[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        let long_dir = format!(r"E:\{}", "d".repeat(200));
+        assert_eq!(at(&long_dir).parent(), Some(runtime));
+        // The worst case of Windows' own layout: C:\Users\<profile>\AppData\Local\Temp.
+        let profile = format!("{}.{}", "u".repeat(20), "D".repeat(15));
+        let temp = Path::new(r"C:\Users")
+            .join(profile)
+            .join(r"AppData\Local\Temp\reims-ctl");
+        let s = qmp_socket_outside(Path::new(r"E:\vms\mac"), &temp, short);
+        assert_eq!(s.parent(), Some(temp.as_path()));
+        assert!(s.as_os_str().len() <= SOCKET_PATH_MAX, "{}", s.display());
+        check_socket_path(&s).unwrap();
+        // The room left: a runtime directory of SOCKET_PATH_MAX less 21 bytes fits, one byte
+        // more does not.
+        let mac = Path::new(r"E:\vms\mac");
+        let room = Path::new("/r").join("t".repeat(SOCKET_PATH_MAX - 21 - 3));
+        assert_eq!(room.as_os_str().len(), SOCKET_PATH_MAX - 21);
+        let s = qmp_socket_outside(mac, &room, short);
+        assert_eq!(s.parent(), Some(room.as_path()));
+        assert_eq!(s.as_os_str().len(), SOCKET_PATH_MAX);
+        let past = Path::new("/r").join("t".repeat(SOCKET_PATH_MAX - 21 - 2));
+        assert_eq!(qmp_socket_outside(mac, &past, short).parent(), Some(short));
+    }
+
+    /// The socket a reader asks is the one a start makes; where nothing is there and an earlier
+    /// reims-ctl's is, as a VM started before an update has it, that one; never one that is
+    /// there over the one a start made.
+    #[test]
+    fn a_reader_finds_a_socket_an_earlier_reims_ctl_made_where_alone() {
+        let (made, earlier) = (PathBuf::from("/run/m.qmp"), PathBuf::from("/vms/a/qmp.sock"));
+        let found = |there: &[&PathBuf]| {
+            found_socket(made.clone(), earlier.clone(), |p| there.iter().any(|t| t.as_path() == p))
+        };
+        assert_eq!(found(&[]), made);
+        assert_eq!(found(&[&made]), made);
+        assert_eq!(found(&[&made, &earlier]), made);
+        assert_eq!(found(&[&earlier]), earlier);
+        assert_eq!(found_socket(made.clone(), made.clone(), |_| false), made);
+        // A VM's own, with no socket where a start makes it: a directory too long for a socket
+        // of its own here, so that one is outside it on every host.
+        let id = std::process::id();
+        let dir = std::env::temp_dir().join(format!("reims-ctl-found-{id}-{}", "d".repeat(90)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = x86_64_config();
+        config.name = format!("found-{id}");
+        let vm = Vm { dir, config };
+        let made = vm.qmp_socket_made();
+        assert_ne!(made.parent(), Some(vm.dir.as_path()));
+        assert_eq!(vm.qmp_socket(), made);
+        let earlier = vm.dir.join(OWN_QMP_SOCKET);
+        std::fs::write(&earlier, "").unwrap();
+        let alone = vm.qmp_socket();
+        std::fs::remove_dir_all(&vm.dir).unwrap();
+        assert_eq!(alone, earlier);
+    }
+
+    /// On Windows a socket binds in the runtime directory, `%TEMP%\reims-ctl`, at a path of
+    /// SOCKET_PATH_MAX bytes, and a path a byte longer is refused before Winsock sees it.
+    #[cfg(windows)]
+    #[test]
+    fn a_socket_of_the_longest_path_binds_in_the_runtime_directory() {
+        let runtime = paths::runtime_dir();
+        std::fs::create_dir_all(&runtime).unwrap();
+        let tag = format!("{}-", std::process::id());
+        let pad = SOCKET_PATH_MAX - runtime.as_os_str().len() - 1 - tag.len() - 4;
+        let s = runtime.join(format!("{tag}{}.qmp", "x".repeat(pad)));
+        assert_eq!(s.as_os_str().len(), SOCKET_PATH_MAX);
+        let bound =
+            crate::os::UnixListener::bind(&s).and_then(|_l| crate::os::UnixStream::connect(&s));
+        let _ = std::fs::remove_file(&s);
+        bound.unwrap_or_else(|e| panic!("{}: {e}", s.display()));
+        let past = runtime.join(format!("{tag}{}.qmp", "x".repeat(pad + 1)));
+        assert!(crate::os::UnixListener::bind(&past).is_err());
+        let _ = std::fs::remove_file(&past);
     }
 
     pub(crate) fn x86_64_config() -> VmConfig {

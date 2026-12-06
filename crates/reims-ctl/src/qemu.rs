@@ -164,7 +164,7 @@ pub struct RunDir {
 
 /// The directories `vm`'s QEMU writes into that a start makes first: with its logs on, the logs
 /// directory, which its serial console's log goes in (`-serial file:`), and the QMP socket's
-/// where it is outside the VM's directory ([`crate::vm::qmp_socket_in`]). QEMU makes neither,
+/// where it is outside the VM's directory ([`Vm::qmp_socket_made`]). QEMU makes neither,
 /// and ends as it starts where one is missing.
 pub fn run_dirs(vm: &Vm) -> Vec<RunDir> {
     let mut dirs = Vec::new();
@@ -174,7 +174,7 @@ pub fn run_dirs(vm: &Vm) -> Vec<RunDir> {
             private: false,
         });
     }
-    let sock = vm.qmp_socket();
+    let sock = vm.qmp_socket_made();
     if let Some(d) = sock.parent().filter(|d| *d != vm.dir) {
         dirs.push(RunDir {
             path: d.to_path_buf(),
@@ -896,7 +896,7 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     push(&["-monitor", "none"]);
     push(&[
         "-qmp",
-        &format!("unix:{},server=on,wait=off", optp(&vm.qmp_socket())),
+        &format!("unix:{},server=on,wait=off", optp(&vm.qmp_socket_made())),
     ]);
     push(&["-trace", SHUTDOWN_TRACE]);
     push(&["-pidfile", &vm.pidfile().to_string_lossy()]);
@@ -1095,6 +1095,7 @@ pub(crate) mod tests {
     /// The arm64 command line after `head`, with the xHCI controller's ports where the host is
     /// Linux, which alone gives the VM USB devices.
     fn arm64_command_line(head: &[&str], linux: bool) -> Vec<String> {
+        let qmp = qmp_arg();
         let rest = [
             "-smp",
             "4",
@@ -1131,7 +1132,7 @@ pub(crate) mod tests {
             "-monitor",
             "none",
             "-qmp",
-            "unix:/vms/t/qmp.sock,server=on,wait=off",
+            qmp.as_str(),
             "-trace",
             "qemu_system_shutdown_request",
             "-pidfile",
@@ -1374,6 +1375,14 @@ pub(crate) mod tests {
             .any(|w| w.iter().zip(pair).all(|(a, b)| a == b))
     }
 
+    /// `-qmp`'s value for the VM these tests make, in `/vms/t`, as [`unix_paths`] gives it:
+    /// `unix:/vms/t/qmp.sock,server=on,wait=off`, and on Windows its socket in the runtime
+    /// directory, as every VM's is there (`vm::qmp_socket_outside`).
+    fn qmp_arg() -> String {
+        let socket = q35_vm().qmp_socket_made();
+        unix_paths(&[format!("unix:{},server=on,wait=off", optp(&socket))]).remove(0)
+    }
+
     /// `args` with the `/` these tests' paths have where Windows joins the VM's paths with `\`.
     fn unix_paths(args: &[String]) -> Vec<String> {
         args.iter()
@@ -1393,6 +1402,7 @@ pub(crate) mod tests {
     fn q35_on_linux_is_this_command_line() {
         let inv = invocation(&q35_vm(), &ctx(linux())).unwrap();
         let osk = format!("isa-applesmc,osk={OSK}");
+        let qmp = qmp_arg();
         let want = [
             "-name",
             "t",
@@ -1469,7 +1479,7 @@ pub(crate) mod tests {
             "-monitor",
             "none",
             "-qmp",
-            "unix:/vms/t/qmp.sock,server=on,wait=off",
+            qmp.as_str(),
             "-trace",
             "qemu_system_shutdown_request",
             "-pidfile",
@@ -1600,7 +1610,7 @@ pub(crate) mod tests {
             &["-device", "ich9-intel-hda,id=hda,addr=0x1b"],
             &["-device", "hda-output,bus=hda.0,audiodev=snd0"],
             &["-display", "none"],
-            &["-qmp", "unix:/vms/t/qmp.sock,server=on,wait=off"],
+            &["-qmp", &qmp_arg()],
             &["-trace", "qemu_system_shutdown_request"],
             &["-pidfile", "/vms/t/qemu.pid"],
         ] {
@@ -2969,21 +2979,33 @@ pub(crate) mod tests {
     /// The printed script makes the directories QEMU writes into before it runs QEMU, as a start
     /// does, so it runs as printed on a VM that has never started: with its logs on, the logs
     /// directory, which `-serial file:` names and QEMU does not make; and a QMP socket's outside
-    /// the VM's directory, the user's alone. With its logs off and the socket in the VM's
-    /// directory, it makes none.
+    /// the VM's directory, the user's alone, which on Windows every VM's is
+    /// (`vm::qmp_socket_outside`). With its logs off and the socket in the VM's directory, it
+    /// makes none.
     #[test]
     fn the_printed_script_makes_the_directories_qemu_writes_into() {
         let ctx = ctx(linux());
         let mut vm = q35_vm();
+        // The socket's directory's line, where it is outside the VM's directory.
+        let runtime = |vm: &Vm| {
+            let sock = vm.qmp_socket_made();
+            let d = sock.parent().unwrap().to_path_buf();
+            (d != vm.dir).then(|| format!("mkdir -p -m 700 {}\n", quote(&d.to_string_lossy())))
+        };
+        assert_eq!(runtime(&vm).is_some(), cfg!(windows));
         let script = invocation(&vm, &ctx).unwrap().shell_script("hello");
-        assert!(!script.contains("mkdir"), "{script}");
+        let rt = runtime(&vm).unwrap_or_default();
+        assert!(
+            script.starts_with(&format!("#!/bin/sh\n# hello\n{rt}unset ")),
+            "{script}"
+        );
         vm.config.logs.enabled = true;
         let inv = invocation(&vm, &ctx).unwrap();
         assert!(has(&inv.args, &["-serial", "file:/vms/t/logs/serial.log"]));
         let script = inv.shell_script("hello");
         // The logs directory as the host joins it: `/vms/t/logs`, and on Windows `/vms/t\logs`.
         let want = format!(
-            "#!/bin/sh\n# hello\nmkdir -p {}\nunset ",
+            "#!/bin/sh\n# hello\nmkdir -p {}\n{rt}unset ",
             quote(&vm.logs_dir().to_string_lossy())
         );
         assert!(script.starts_with(&want), "{script}");
@@ -2991,16 +3013,13 @@ pub(crate) mod tests {
             assert!(script.contains("\nmkdir -p /vms/t/logs\n"), "{script}");
         }
         // A VM whose directory leaves no room for its socket's path has the socket in the
-        // runtime directory (vm::qmp_socket_in).
+        // runtime directory (vm::qmp_socket_in), on every host.
         vm.dir = PathBuf::from(format!("/vms/{}", "t".repeat(100)));
-        let sock = vm.qmp_socket();
-        let runtime = sock.parent().unwrap();
-        assert_ne!(runtime, vm.dir);
+        let rt = runtime(&vm).expect("a socket outside the VM's directory");
         let script = invocation(&vm, &ctx).unwrap().shell_script("hello");
         let want = format!(
-            "\n# hello\nmkdir -p {}\nmkdir -p -m 700 {}\nunset ",
+            "\n# hello\nmkdir -p {}\n{rt}unset ",
             quote(&vm.logs_dir().to_string_lossy()),
-            quote(&runtime.to_string_lossy())
         );
         assert!(script.contains(&want), "{script}");
     }

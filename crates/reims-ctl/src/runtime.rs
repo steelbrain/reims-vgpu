@@ -1206,21 +1206,24 @@ pub fn other_using(
 }
 
 /// Readies the VM's directory for a run of QEMU: its logs rotated, and the QMP socket's
-/// directory made. Returns the socket.
+/// directory made, its path refused where it is too long for a socket
+/// ([`crate::vm::check_socket_path`]). Returns the socket.
 ///
 /// The pid file and the socket an earlier run left stay where they are. QEMU locks its pid file
 /// before it opens anything else, so a second QEMU of a VM that already runs, from a start
 /// racing this one, ends there, before it opens the VM's disks or replaces the first one's
-/// socket; and QEMU replaces a stale socket itself. Deleted here, the second QEMU would lock a
-/// new file and run on the disks the first one writes, which on macOS, where QEMU locks no
-/// image, nothing else stops.
+/// socket; and QEMU replaces a stale socket itself, at its own path alone, which is this VM's
+/// (`vm::qmp_socket_outside`), so another VM's socket in the runtime directory stays. Deleted
+/// here, the second QEMU would lock a new file and run on the disks the first one writes, which
+/// on macOS, where QEMU locks no image, nothing else stops.
 fn prepare_run(vm: &Vm) -> Result<std::path::PathBuf> {
+    let sock = vm.qmp_socket_made();
+    crate::vm::check_socket_path(&sock)?;
     std::fs::create_dir_all(vm.logs_dir())?;
     rotate(&vm.qemu_log());
     if vm.config.logs.enabled {
         rotate(&vm.serial_log());
     }
-    let sock = vm.qmp_socket();
     if let Some(d) = sock.parent().filter(|d| *d != vm.dir) {
         private_dir(d)?;
     }
@@ -3578,12 +3581,42 @@ mod tests {
         std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
         std::fs::write(&sock, "").unwrap();
         std::fs::write(vm.pidfile(), "1234\n").unwrap();
+        // Another VM's socket in the same directory, as the runtime directory holds every VM's
+        // on Windows, and same-named VMs' in two lists of VMs: a start leaves it too.
+        let other = Vm {
+            dir: d.join("other"),
+            config: vm.config.clone(),
+        };
+        let theirs = other.qmp_socket_made();
+        assert_ne!(theirs, sock);
+        std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        std::fs::write(&theirs, "").unwrap();
         assert_eq!(prepare_run(&vm).unwrap(), sock);
         assert_eq!(std::fs::read_to_string(vm.pidfile()).unwrap(), "1234\n");
         assert!(sock.exists());
+        assert!(theirs.exists());
         assert!(vm.logs_dir().is_dir());
         let _ = std::fs::remove_file(&sock);
+        let _ = std::fs::remove_file(&theirs);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A QMP socket's path too long for a socket, as a long `%TEMP%` makes it on Windows, is
+    /// refused, naming the path and its length, which a start does before QEMU runs
+    /// ([`prepare_run`]).
+    #[test]
+    fn a_qmp_socket_path_too_long_for_a_socket_is_refused_with_its_length() {
+        let long = Path::new(r"C:\Users").join("u".repeat(100)).join("socket.qmp");
+        let len = long.as_os_str().len();
+        let refused = crate::vm::check_socket_path(&long).unwrap_err().to_string();
+        assert!(
+            refused.starts_with(&format!(
+                "the VM's QMP socket, {}, is {len} bytes long, past the ",
+                long.display()
+            )),
+            "{refused}"
+        );
+        crate::vm::check_socket_path(&Path::new("/run").join("s.qmp")).unwrap();
     }
 
     /// A QMP server at `sock` that greets, answers every command, and records each command but
@@ -4207,6 +4240,8 @@ mod tests {
         };
         let qemu = || test_qemu(&vm.pidfile(), 10);
         let mut running = qemu();
+        // Outside the VM's directory on Windows, as every VM's (vm::qmp_socket_outside).
+        std::fs::create_dir_all(vm.qmp_socket().parent().unwrap()).unwrap();
         let asked = fake_qmp(&vm.qmp_socket());
         let (tx, rx) = std::sync::mpsc::channel();
         let stopping = {

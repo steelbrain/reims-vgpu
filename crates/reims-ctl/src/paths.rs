@@ -15,10 +15,11 @@
 //! `REIMS_CTL_CONFIG_DIR` and `REIMS_CTL_DATA_DIR` replace the first two (tests use them).
 //!
 //! On Windows the layout is the same, in the user's profile (`%USERPROFILE%`), and the runtime
-//! directory is `reims-ctl` in the user's own temporary directory (`%TEMP%`), short enough for
-//! any socket's name. Paths there are in Windows' own form, `\` between their parts: those
-//! reims-ctl makes, those a variable above or the user gives it ([`native`]), and those it
-//! prints with the home as `~` ([`tilde`]).
+//! directory is `reims-ctl` in the user's own temporary directory (`%TEMP%`), which holds every
+//! VM's QMP socket, whatever drive the VM is on (`vm::qmp_socket_outside`); a `%TEMP%` too long
+//! for a socket's path there is refused at a start (`vm::check_socket_path`). Paths there are
+//! in Windows' own form, `\` between their parts: those reims-ctl makes, those a variable above
+//! or the user gives it ([`native`]), and those it prints with the home as `~` ([`tilde`]).
 
 use std::path::{Path, PathBuf};
 
@@ -126,7 +127,7 @@ pub fn runtime_dir() -> PathBuf {
     std::env::temp_dir().join("reims-ctl")
 }
 
-/// The runtime directory, whose sockets' paths fit (`vm::qmp_socket_in`).
+/// The runtime directory: Windows has no shorter one of the user's own.
 #[cfg(windows)]
 pub fn short_runtime_dir() -> PathBuf {
     runtime_dir()
