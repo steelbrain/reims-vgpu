@@ -50,10 +50,9 @@ for n in "${names[@]}"; do
     [[ -f $here/pkg/$n/PKGBUILD ]] || die "no package $n in $here/pkg"
 done
 
-if [[ ! -f /etc/pacman.d/gnupg/trustdb.gpg ]]; then
-    pacman-key --init
-    pacman-key --populate archlinux
-fi
+# The keyring, with the local key archlinux-keyring's update signs with.
+pacman-key --init
+pacman-key --populate archlinux
 pacman -Syu --noconfirm --needed base-devel git
 
 # The commit's version, as .github/release.sh's `version` reads it, unless the environment
