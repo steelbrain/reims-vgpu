@@ -1,0 +1,30 @@
+# The installer's branding: Reims OS's names, which the welcome page, the window's title and the
+# last page show, its logo, and a slideshow of one page of plain text while it installs.
+# CachyOS's branding, which Calamares' settings named before, shows images in JPEG XL, which no
+# image plugin in this image reads: its slideshow stayed blank white.
+---
+componentName:  reimsos
+welcomeStyleCalamares:   false
+welcomeExpandingLogo:   false
+windowExpanding:    normal
+windowSize: 1100px,520px
+windowPlacement: center
+sidebar: widget
+navigation: widget
+strings:
+    productName:         Reims OS
+    shortProductName:    Reims OS
+    versionedName:       Reims OS
+    shortVersionedName:  Reims OS
+    bootloaderEntryName: Reims OS
+images:
+    productLogo:         "logo.svg"
+    productIcon:         "logo.svg"
+    productWelcome:      "logo.svg"
+style:
+   SidebarBackground:        "#1F2933"
+   SidebarText:              "#FFFFFF"
+   SidebarTextCurrent:       "#1F2933"
+   SidebarBackgroundCurrent: "#FFFFFF"
+slideshow:               "show.qml"
+slideshowAPI: 2

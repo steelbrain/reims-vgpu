@@ -1,0 +1,27 @@
+#!/bin/bash
+# Names Reims OS's entry in the installed system's Limine menu. CachyOS's installer writes the
+# system's entry in limine.conf under the name CachyOS, whatever the system (its bootloader
+# module's update_limine_config), and Limine's entry tool adds each kernel's entries under that
+# entry, which it finds by the machine-id comment the installer writes there, so the name it
+# is given here stays through kernel updates.
+#
+# The installer runs it right after its bootloader step (shellprocess@reimsos-boot-entries,
+# /etc/calamares/settings.conf), outside the installed system, with that system's root. limine.conf
+# is in the EFI system partition, at the ESP_PATH the installer wrote into /etc/default/limine;
+# where that file is missing, the system boots another boot loader, and it changes nothing.
+#
+#   reimsos-boot-entries ROOT
+set -euo pipefail
+root=${1:?usage: reimsos-boot-entries ROOT}
+if [[ ! -f $root/etc/default/limine ]]; then
+    echo "reimsos-boot-entries: no /etc/default/limine: not Limine, nothing to name"
+    exit 0
+fi
+esp=$(sed -n 's/^ESP_PATH="\(.*\)"$/\1/p' "$root/etc/default/limine")
+conf=$root$esp/limine.conf
+[[ -n $esp && -f $conf ]] || {
+    echo "reimsos-boot-entries: no limine.conf at ESP_PATH \"$esp\"" >&2
+    exit 1
+}
+sed -i 's|^/+CachyOS$|/+Reims OS|' "$conf"
+grep -n '^/+' "$conf"
