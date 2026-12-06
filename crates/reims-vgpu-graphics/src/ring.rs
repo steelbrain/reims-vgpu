@@ -559,7 +559,6 @@ impl Producer {
         self.between = Some(Between(Box::new(between)));
     }
 
-    /// Back to a ring nothing has passed through ([`RingAt::initialize`]), `consumer_idle` 0.
     /// Returns the host's published byte count.
     pub(crate) fn produced(&self) -> u64 {
         self.count
@@ -570,6 +569,7 @@ impl Producer {
         self.count = count;
     }
 
+    /// Back to a ring nothing has passed through ([`RingAt::initialize`]), `consumer_idle` 0.
     pub(crate) fn reset(&mut self, region: &Region) {
         self.count = 0;
         self.at.initialize(region, false);

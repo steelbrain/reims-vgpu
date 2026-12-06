@@ -312,8 +312,6 @@ pub enum BlockError {
     NotHeld,
 }
 
-/// Where the pool's blocks come from (metal2vulkan-runtime's `Device::take_block` and
-/// `release_block`).
 /// Capture/replay address metadata for a pool or private block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockCapture {
@@ -355,6 +353,8 @@ pub struct PoolSnapshot {
     pub carves: Vec<PoolCarveSnapshot>,
 }
 
+/// Where the pool's blocks come from (metal2vulkan-runtime's `Device::take_block` and
+/// `release_block`).
 pub trait BlockSource: Send + Sync {
     /// A block of `class` at least `len` long ([`BlockInfo::len`]). Waits only when no block is
     /// ready.

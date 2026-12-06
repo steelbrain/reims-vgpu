@@ -3115,8 +3115,17 @@ fn texture_copy_plan(
     if desc.sample_count > 1 || desc.storage_mode == rt::StorageMode::Memoryless {
         return None;
     }
-    let raw_fmt = u64::from(desc.pixel_format.as_raw());
-    if (250..=262).contains(&raw_fmt) {
+    // Depth and stencil formats, which a standalone texture's read and write leave out.
+    if matches!(
+        desc.pixel_format,
+        rt::PixelFormat::Depth16Unorm
+            | rt::PixelFormat::Depth32Float
+            | rt::PixelFormat::Stencil8
+            | rt::PixelFormat::Depth24UnormStencil8
+            | rt::PixelFormat::Depth32FloatStencil8
+            | rt::PixelFormat::X32Stencil8
+            | rt::PixelFormat::X24Stencil8
+    ) {
         return None;
     }
     let info = rt.pixel_format_info(u64::from(desc.pixel_format.as_raw()));

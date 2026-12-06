@@ -138,7 +138,6 @@ pub(crate) struct HeldRef {
     serial: u64,
 }
 
-/// A context's block.
 /// Serializable snapshot of a single Private GPU-address block and its VRAM contents.
 #[derive(Clone, Debug)]
 pub(crate) struct PrivateBlockSnapshot {
@@ -157,6 +156,7 @@ pub(crate) struct PrivateBlocksSnapshot {
     pub(crate) blocks: Vec<PrivateBlockSnapshot>,
 }
 
+/// A context's block.
 #[derive(Debug)]
 struct Held {
     context: u32,
@@ -453,8 +453,6 @@ impl PrivateBlocks {
         }
     }
 
-    /// The device's reset: every take not yet answered ends unanswered, and every block is freed
-    /// at once, its objects already dropped.
     /// Waits until in-flight private take workers are idle, then exports all held Private blocks + VRAM.
     pub(crate) fn export_snapshot(&self) -> Result<PrivateBlocksSnapshot, super::Error> {
         let deadline = (self.inner.now)().saturating_add(Duration::from_secs(5));
@@ -612,6 +610,8 @@ impl PrivateBlocks {
         Ok(())
     }
 
+    /// The device's reset: every take not yet answered ends unanswered, and every block is freed
+    /// at once, its objects already dropped.
     pub(crate) fn reset(&self) {
         let (released, ended) = {
             let mut state = self.inner.state.lock();

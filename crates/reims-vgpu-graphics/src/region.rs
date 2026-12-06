@@ -59,7 +59,6 @@ pub struct Region {
     memory: Option<Box<dyn Send + Sync>>,
 }
 
-/// A block's size and who holds it.
 /// Serializable snapshot of a granted or shared BAR2 region block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionBlockSnapshot {
@@ -73,6 +72,7 @@ pub struct RegionBlockSnapshot {
     pub shared: bool,
 }
 
+/// A block's size and who holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Held {
     size: u64,
@@ -225,7 +225,6 @@ impl Region {
         shared
     }
 
-    /// No block is anyone's any more (the device's reset): the kext grants them again.
     /// Exports all currently granted/shared BAR2 blocks for checkpointing.
     pub fn export_blocks(&self) -> Vec<RegionBlockSnapshot> {
         let blocks = self.blocks.lock();
@@ -256,7 +255,7 @@ impl Region {
         }
     }
 
-    /// Revokes all active BAR2 region grants prior to snapshot restore.
+    /// No block is anyone's any more (the device's reset): the kext grants them again.
     pub fn revoke_all(&self) {
         self.blocks.lock().clear();
     }
