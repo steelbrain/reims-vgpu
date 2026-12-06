@@ -877,7 +877,11 @@ fn a_plug_before_the_guest_s_take_opens_no_window() {
         "a driver without the bit"
     );
     assert!(device.window_of(1).is_none());
-    assert_eq!(device.set_display_connected(1, false), Ok(()), "an unplug of one unplugged");
+    assert_eq!(
+        device.set_display_connected(1, false),
+        Ok(()),
+        "an unplug of one unplugged"
+    );
     device.mmio_write(
         RGFX_REG_DRIVER_FEATURES_EXT.into(),
         RGFX_FEATURE_EXT_DISPLAY_CONNECT,
@@ -902,7 +906,10 @@ fn a_display_plugged_in_at_the_start_opens_its_window_at_the_guest_s_take() {
         RGFX_FEATURE_EXT_DISPLAY_CONNECT,
     );
     assert!(device.window_of(1).is_some(), "at the take");
-    assert!(device.window_of(2).is_none() && device.window_of(3).is_none(), "unplugged");
+    assert!(
+        device.window_of(2).is_none() && device.window_of(3).is_none(),
+        "unplugged"
+    );
     device.reset();
     assert!(device.window_of(1).is_some(), "across a reset");
     device.mmio_write(
