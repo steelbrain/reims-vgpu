@@ -1,0 +1,1 @@
+COPYING.unicode is libidn2 2.3.8's own, from its release as Homebrew's libidn2 2.3.8 installs it; the Windows archive's libidn2 is MSYS2's mingw-w64-clang-x86_64-libidn2 2.3.8-5, the same libidn2 version.

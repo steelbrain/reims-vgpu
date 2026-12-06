@@ -85,16 +85,22 @@ deb_of() {
 
 # msys2_ours PACKAGE: reims-vgpu's copies of the licence texts of the MSYS2 package PACKAGE,
 # which installs none, a path below the checkout a line: the texts its licence (pacman -Qi's
-# Licenses) names, or the package's own notice where its licence asks for that. LGPL-3.0 is
-# GPL-3.0's terms with permissions added, so GPL-3.0's text goes with it.
+# Licenses) names, and the package's own notices, each beside a SOURCE naming where it came from.
+# LGPL-3.0 is GPL-3.0's terms with permissions added, so GPL-3.0's text goes with it.
 msys2_ours() {
   case ${1#mingw-w64-clang-x86_64-} in
     # gmp's LGPL3 or GPL: the LGPL version 3 or later, or the GPL version 2 or later (its README).
-    gmp | libidn2 | nettle)
+    gmp | nettle)
       printf '%s\n' LICENSES/LGPL-3.0-or-later.txt LICENSES/GPL-3.0-or-later.txt LICENSES/GPL-2.0-or-later.txt
       ;;
+    # And its own COPYING.unicode, the licence of the Unicode data files the library holds in
+    # static storage (its README).
+    libidn2)
+      printf '%s\n' LICENSES/LGPL-3.0-or-later.txt LICENSES/GPL-3.0-or-later.txt LICENSES/GPL-2.0-or-later.txt \
+        .github/third-party/libidn2/COPYING.unicode
+      ;;
     gnutls) printf '%s\n' LICENSES/LGPL-2.1-or-later.txt LICENSES/GPL-3.0-or-later.txt ;;
-    # BSD-3-Clause, whose terms are p11-kit's own COPYING, which names where it came from.
+    # BSD-3-Clause, whose terms are p11-kit's own COPYING.
     p11-kit) printf '%s\n' .github/third-party/p11-kit/COPYING ;;
   esac
 }
