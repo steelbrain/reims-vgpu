@@ -468,7 +468,10 @@ pub struct RvgGraphicsDeviceConfig {
     /// DISPLAY_CONNECT; display 0 keeps its scanout room, and displays 1 and up scan out in BAR 5
     /// (RVG_GRAPHICS_PCI_BAR_SCANOUTS, rvg_graphics_device_scanouts), each in a room of its own,
     /// whichever displays are plugged in. Each display offers the largest mode of its window's ratio
-    /// its room holds, and a window opens only for a display plugged in. Refused
+    /// its room holds, and a window opens only for a display plugged in: display 0's at the
+    /// creation, the others' once the guest has taken DISPLAY_CONNECT (the write that takes it
+    /// opens them before it returns), so a guest whose driver never takes it shows display 0's
+    /// window alone. Refused
     /// (RVG_ERR_INVALID_ARGUMENT): a mask without bit 0 (display 0 is always plugged in), with a bit
     /// at or past `display_count`, on a device of one display, or for an arm64 guest.
     pub connected_displays: u32,

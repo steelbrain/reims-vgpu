@@ -402,9 +402,10 @@ pub struct GraphicsConfig {
     /// the field has: every display plugged in from the device's start to its end. With one, the
     /// device offers the guest `RGFX_FEATURE_EXT_DISPLAY_CONNECT`, and the scanouts of displays 1
     /// and up lie in BAR 5 ([`GraphicsDevice::scanouts`]); a window opens only for a display
-    /// plugged in. [`Error::InvalidArgument`] for a mask without bit 0 (display 0 is always
-    /// plugged in), with a bit at or past the count, on a device of fewer than two displays, or
-    /// for an arm64 guest, whose processes count their displays once.
+    /// plugged in, display 0's at the start and the others' once the guest has taken the bit
+    /// ([`GraphicsDevice::mmio_write`]). [`Error::InvalidArgument`] for a mask without bit 0
+    /// (display 0 is always plugged in), with a bit at or past the count, on a device of fewer
+    /// than two displays, or for an arm64 guest, whose processes count their displays once.
     pub connected_displays: Option<u32>,
     /// For the tests: the refresh rate of each display where the device has no window, in
     /// thousandths of a hertz, in place of the headless modes' 60 Hz; `None` is 60 Hz. Each
@@ -1367,11 +1368,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 None => (0..count).map(|_| None).collect(),
             };
             let displays = u32::try_from(count).unwrap_or(u32::MAX);
-            let plugged_in = |display: usize| {
-                config
-                    .connected_displays
-                    .is_none_or(|mask| mask & (1 << display) != 0)
-            };
+            // A window opens at the device's start for each display of a device without a
+            // connected state, and for display 0 of one with it; that device opens the windows of
+            // the others plugged in at the guest's take of DISPLAY_CONNECT
+            // (`open_taken_windows`), so a guest that never takes it shows no window for a display
+            // it does not see.
+            let opens_at_start =
+                |display: usize| display == 0 || config.connected_displays.is_none();
             // Where each window's pointer tells the guest it moved the tablet, several displays'
             // windows tell the guest which one the pointer is over and carry a drag's pointer
             // past their edges, and each window's pointer drives the guest's mouse: the
@@ -1405,7 +1408,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     window_config
                 });
                 let screen: Arc<dyn Screen> = match &window_config {
-                    Some(window_config) if plugged_in(display) => {
+                    Some(window_config) if opens_at_start(display) => {
                         let (link, screen) = WindowScreen::open(
                             &platform,
                             &region,
@@ -1418,8 +1421,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         windows.push(Some(link));
                         Arc::new(screen)
                     }
-                    // A display unplugged at the start offers the mode its window would open
-                    // for, until a plug opens the window.
+                    // A display whose window waits for the guest's take, or a plug, offers the
+                    // mode its window would open for until then.
                     Some(window_config) => {
                         by_display.push(None);
                         windows.push(None);
@@ -1785,9 +1788,39 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     }
 
     /// A 32-bit write of BAR 0 at `offset`. A reset (`STATUS` 0) waits for the command the
-    /// device is taking, which waits for nothing of the host's.
+    /// device is taking, which waits for nothing of the host's. A `DRIVER_FEATURES_EXT` write
+    /// that takes `RGFX_FEATURE_EXT_DISPLAY_CONNECT` opens the windows of the displays after
+    /// display 0 plugged in, before it returns ([`Self::open_taken_windows`]).
     pub fn mmio_write(&self, offset: u64, value: u32) {
-        entry::run(|_| self.device.mmio_write(offset, value));
+        entry::run(|_| {
+            self.device.mmio_write(offset, value);
+            self.open_taken_windows(offset);
+        });
+    }
+
+    /// After a write to BAR 0 at `offset`: where it was `DRIVER_FEATURES_EXT` and the guest has
+    /// taken `RGFX_FEATURE_EXT_DISPLAY_CONNECT` ([`Self::scanouts_open`]), opens the window of
+    /// each display after display 0 that is plugged in and has none, as a plug would. A device
+    /// with a connected state opens them there, not at its start, so a guest whose driver
+    /// never takes the bit (one from before it) sees display 0 alone and shows no window for
+    /// the others. The windows open before the guest's next read, so the modes it asks for are
+    /// theirs; they stay open across a reset, as a plugged-in display's does. Waits for nothing:
+    /// the windows open on their own thread.
+    fn open_taken_windows(&self, offset: u64) {
+        if offset != u64::from(reims_vgpu_graphics::wire::RGFX_REG_DRIVER_FEATURES_EXT)
+            || !self.device.scanouts_open()
+        {
+            return;
+        }
+        let _one_at_a_time = self.plugs.lock.lock();
+        for at in 1..self.reads.len() {
+            let id = u32::try_from(at).unwrap_or(u32::MAX);
+            let plugged = self.device.connected(id) == Some(true);
+            let open = self.windows.lock().get(at).is_some_and(Option::is_some);
+            if plugged && !open {
+                self.open_window(at);
+            }
+        }
     }
 
     /// [`Self::mmio_write`], but a `DOORBELL` write of a command queue's ring may answer the
@@ -1799,7 +1832,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// ([`GraphicsControl::downloaded_at_doorbell`]), allocating nothing either. It waits for no
     /// lock but the queues' table, as `mmio_write`'s doorbell does.
     pub fn mmio_write_taking(&self, offset: u64, value: u32) {
-        entry::run(|_| self.device.mmio_write_taking(offset, value));
+        entry::run(|_| {
+            self.device.mmio_write_taking(offset, value);
+            self.open_taken_windows(offset);
+        });
     }
 
     /// A 32-bit write of BAR 4, the doorbell pages, at `offset`, where the host maps it

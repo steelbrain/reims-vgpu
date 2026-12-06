@@ -886,6 +886,36 @@ fn a_plug_before_the_guest_s_take_opens_no_window() {
     assert!(device.window_of(1).is_some());
 }
 
+/// On a device with a connected state, display 0's window opens at the start and those of the
+/// other displays plugged in at the guest's take of `DISPLAY_CONNECT`, before its write returns:
+/// a driver that writes the register without the bit, as one from before it does, opens none.
+/// A display unplugged stays without one, and the windows stay open across a reset
+#[test]
+fn a_display_plugged_in_at_the_start_opens_its_window_at_the_guest_s_take() {
+    let device = plugged_of(4, 0b0011);
+    assert!(device.window_of(0).is_some());
+    assert!(device.window_of(1).is_none(), "before the take");
+    device.mmio_write(RGFX_REG_DRIVER_FEATURES_EXT.into(), 0);
+    assert!(device.window_of(1).is_none(), "a driver without the bit");
+    device.mmio_write_taking(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        RGFX_FEATURE_EXT_DISPLAY_CONNECT,
+    );
+    assert!(device.window_of(1).is_some(), "at the take");
+    assert!(device.window_of(2).is_none() && device.window_of(3).is_none(), "unplugged");
+    device.reset();
+    assert!(device.window_of(1).is_some(), "across a reset");
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        RGFX_FEATURE_EXT_DISPLAY_CONNECT,
+    );
+    assert_eq!(
+        (0..4).filter(|&d| device.window_of(d).is_some()).count(),
+        2,
+        "a second take opens none again"
+    );
+}
+
 /// A window opens only for a display plugged in. A plug opens the display's window, which takes
 /// what the guest last told the display while it was unplugged (its scanout's mode, its cursor
 /// image and place), and the guest is told with `DISPLAY_CHANGED`; an unplug closes the window,
