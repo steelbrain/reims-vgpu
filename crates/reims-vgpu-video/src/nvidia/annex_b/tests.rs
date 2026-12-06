@@ -352,6 +352,10 @@ fn a_stream_started_at_a_p_picture_answers_picture_errors_until_its_idr_picture(
                     .err()
                     .expect("a P picture with no reference is refused");
                 assert!(error.is_picture_error(), "{codec:?} picture {n}: {error}");
+                assert!(
+                    matches!(error, Error::MissingReference(_)),
+                    "{codec:?} picture {n}: a missing reference: {error}"
+                );
                 continue;
             }
             let picture = decoded.expect("a decode").expect("a picture");

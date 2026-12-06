@@ -330,7 +330,11 @@ repeats the ones code cites.
     maps, answered malformed; `vt-message-unread`, a message a session could
     not read, carried out no further; `vt-decode-failed` and
     `vt-encode-failed`, a decode or an encode that failed, the guest
-    answered its status; `vt-decode-stall-held`, such a decode that failed
+    answered its status; `vt-decode-reference-missing`, a decode whose
+    picture predicts from a reference the decoder does not hold, the
+    guest answered `kVTVideoDecoderReferenceMissingErr` with the frame
+    dropped, no failure (docs/video/devices.md, "A picture whose reference
+    is missing"); `vt-decode-stall-held`, such a decode that failed
     while the hardware's work into the guest's surface ran past its
     deadline, its answer held until the device is done with the work;
     `vt-encoder-open-failed`, an encoder session the arm made no encoder

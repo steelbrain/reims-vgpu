@@ -1376,3 +1376,48 @@ pub(super) fn plane_rows(bytes: &mut [u8], pitch: u64, rows: u64, row_bytes: u64
         row_bytes: usize_of(row_bytes),
     }
 }
+
+/// What VideoToolbox's decoders see of the VA crate's errors (`video_error`): a picture that
+/// predicts from a reference the decoder does not hold, of each codec, and HEVC's after a picture
+/// that did not decode, before the next IRAP picture, a missing reference, which the guest is
+/// answered as `kVTVideoDecoderReferenceMissingErr` with the frame dropped; HEVC's RASL picture
+/// skipped, as NVDEC's arm answers it; any other error of the stream bad data, VP9's among them;
+/// what the driver cannot decode unsupported; and the rest the decoder's malfunction.
+#[test]
+fn a_missing_reference_of_each_codec_is_one_and_other_stream_errors_are_bad_data() {
+    use reims_vgpu_video::codec::{av1, h264, hevc, vp9};
+    use reims_vgpu_video::vaapi::Error;
+
+    let kind = |error: VideoError| match error {
+        VideoError::MissingReference(_) => "missing",
+        VideoError::SkippedLeadingPicture(_) => "skipped",
+        VideoError::BadData(_) => "bad data",
+        VideoError::Unsupported(_) => "unsupported",
+        VideoError::Malfunction(_) => "malfunction",
+    };
+    for (error, expected) in [
+        (Error::Bitstream(h264::Error::MissingReference), "missing"),
+        (
+            Error::HevcBitstream(hevc::Error::MissingReference),
+            "missing",
+        ),
+        (Error::HevcBitstream(hevc::Error::Unrecovered), "missing"),
+        (Error::Vp9Bitstream(vp9::Error::MissingReference), "missing"),
+        (Error::Av1Bitstream(av1::Error::MissingReference), "missing"),
+        (
+            Error::HevcBitstream(hevc::Error::SkippedLeadingPicture),
+            "skipped",
+        ),
+        (Error::Bitstream(h264::Error::Truncated), "bad data"),
+        (Error::HevcBitstream(hevc::Error::HvccVersion), "bad data"),
+        (Error::Vp9Bitstream(vp9::Error::BadReference), "bad data"),
+        (Error::Vp9Bitstream(vp9::Error::BadVpcc), "bad data"),
+        (Error::Av1Bitstream(av1::Error::Truncated), "bad data"),
+        (Error::Unsupported("4:2:2".to_owned()), "unsupported"),
+        (Error::OutOfSurfaces, "malfunction"),
+        (Error::Stalled("a decode".to_owned()), "malfunction"),
+    ] {
+        let said = error.to_string();
+        assert_eq!(kind(video_error(error)), expected, "{said}");
+    }
+}

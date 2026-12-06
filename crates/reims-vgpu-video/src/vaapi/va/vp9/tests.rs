@@ -209,6 +209,13 @@ fn a_stream_that_starts_after_its_key_frame_decodes_from_the_next_one() {
         .err()
         .expect("an inter frame with no reference");
     assert!(error.is_picture_error(), "{error}");
+    assert!(
+        matches!(
+            error,
+            Error::Vp9Bitstream(crate::codec::vp9::Error::MissingReference)
+        ),
+        "a missing reference: {error}"
+    );
     assert_eq!(
         decoder.decode(samples[0], 0).expect("the key frame").len(),
         1

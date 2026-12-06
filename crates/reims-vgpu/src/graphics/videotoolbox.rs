@@ -369,11 +369,14 @@ fn make_error(error: vt::VtError) -> VideoError {
 
 /// The error of a picture's decode, to the arm, as the host's VideoToolbox answered it, which the
 /// guest's then answers (`super::vt`): `kVTVideoDecoderBadDataErr` (-12909) bad data,
-/// `kVTVideoDecoderUnsupportedDataFormatErr` (-12910) a format it does not take, and anything
-/// else, `kVTVideoDecoderMalfunctionErr` (-12911) among them, its malfunction.
+/// `kVTVideoDecoderReferenceMissingErr` (-17694) a missing reference, which the guest is
+/// answered with the frame dropped, `kVTVideoDecoderUnsupportedDataFormatErr` (-12910) a format
+/// it does not take, and anything else, `kVTVideoDecoderMalfunctionErr` (-12911) among them, its
+/// malfunction.
 fn decode_error(error: vt::VtError) -> VideoError {
     match error.status {
         -12909 => VideoError::BadData(error.to_string()),
+        -17694 => VideoError::MissingReference(error.to_string()),
         -12910 => VideoError::Unsupported(error.to_string()),
         _ => VideoError::Malfunction(error.to_string()),
     }

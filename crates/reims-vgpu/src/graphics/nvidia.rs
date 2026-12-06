@@ -1707,7 +1707,8 @@ fn copy_rows(
     }
 }
 
-/// What a VideoToolbox decoder sees of `error`: a stream that does not decode, or whose picture
+/// What a VideoToolbox decoder sees of `error`: a picture that predicts from a reference the
+/// decoder does not hold as a missing reference; a stream that does not decode, or whose picture
 /// NVDEC failed, as bad data; one NVDEC cannot decode as unsupported; a leading picture the
 /// stream's random access skips as skipped; and the rest as the decoder's malfunction, a
 /// picture smaller than NVDEC decodes among them, as Apple's decoders answer a size they do not
@@ -1715,6 +1716,7 @@ fn copy_rows(
 fn video_error(error: reims_vgpu_video::nvidia::Error) -> VideoError {
     use reims_vgpu_video::nvidia::Error;
     match error {
+        Error::MissingReference(_) => VideoError::MissingReference(error.to_string()),
         Error::Bitstream(_) | Error::Picture(_) | Error::DecodeFailed(_) => {
             VideoError::BadData(error.to_string())
         }

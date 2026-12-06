@@ -1308,7 +1308,9 @@ fn a_gap_the_sps_allows_is_not_concealed() -> Result<(), Error> {
 }
 
 /// A stream that starts at a P picture, as a session started or a seek at one: each picture
-/// before an I picture is refused with one picture's error ([`Error::is_picture_error`]), and the
+/// before an I picture is refused with one picture's error ([`Error::is_picture_error`]), a
+/// missing reference ([`Error::MissingReference`], which VideoToolbox's paravirtual decoders
+/// answer the guest as `kVTVideoDecoderReferenceMissingErr` with the frame dropped), and the
 /// decoder decodes from the I picture on, as a Mac's hardware decoder answers each such picture
 /// alone and decodes on.
 #[test]
@@ -1323,11 +1325,42 @@ fn a_stream_started_at_a_p_picture_answers_picture_errors_until_an_i_picture() -
             .err()
             .expect("a P picture with no reference is refused");
         assert!(error.is_picture_error(), "{error:?}");
+        assert_eq!(error, Error::MissingReference, "picture {n}");
     }
     let units = [sps(&spec), pps(false), slice(&idr(), &spec)];
     assert_eq!(d.decode(&sample(&units), 4)?.len(), 1);
     assert_eq!(d.decode(&sample(&[slice(&p(1, 2), &spec)]), 5)?.len(), 1);
     Ok(())
+}
+
+/// [`a_stream_started_at_a_p_picture_answers_picture_errors_until_an_i_picture`]'s stream as a
+/// guest's decoder session gets it: its `avcC`, and its samples, each a NAL unit behind a
+/// four-byte length: two P pictures that predict from pictures the session never had, the IDR
+/// picture, and a P picture from it.
+pub(crate) fn session_started_at_a_p_picture() -> (Vec<u8>, Vec<Vec<u8>>) {
+    let spec = SpsSpec::default();
+    let record = crate::codec::encode::h264::avcc(&sps(&spec), &pps(false));
+    let samples = [p(1, 2), p(2, 4), idr(), p(1, 2)]
+        .iter()
+        .map(|picture| {
+            let unit = slice(picture, &spec);
+            let mut sample = (unit.len() as u32).to_be_bytes().to_vec();
+            sample.extend_from_slice(&unit);
+            sample
+        })
+        .collect();
+    (record, samples)
+}
+
+/// A decoder of these tests' in decode order, as an arm drives one: each decode Annex B, its
+/// answer how many pictures it put out.
+pub(crate) fn session_decoder() -> impl FnMut(&[u8]) -> Result<usize, Error> + Send {
+    let mut d = decoder(OutputOrder::Decode);
+    let mut id = 0;
+    move |bytes| {
+        id += 1;
+        d.decode(bytes, id).map(|out| out.len())
+    }
 }
 
 /// One picture's errors are a picture's of the stream: its data and its references. What the

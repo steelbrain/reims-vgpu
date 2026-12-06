@@ -262,6 +262,13 @@ pub enum BackendError {
     /// after it decode.
     #[error("skipped: {0}")]
     SkippedLeadingPicture(String),
+    /// A picture that predicts from a reference picture the decoder does not hold: one of a
+    /// stream's first pictures where the decoder started at a picture that is no random access
+    /// point, or, in an HEVC stream, one after a picture that did not decode, before the next
+    /// IRAP picture. The output got nothing; the decoder goes on, and decodes again from the next
+    /// random access point.
+    #[error("reference missing: {0}")]
+    MissingReference(String),
 }
 
 #[cfg(test)]

@@ -1985,14 +1985,28 @@ fn work_ended(error: &reims_vgpu_video::vaapi::Error, since: KeptMark) -> Failed
     }
 }
 
-/// What a VideoToolbox decoder sees of `error`: a stream that does not decode as bad data, one the
-/// driver cannot decode as unsupported, and the rest as the decoder's malfunction.
+/// What a VideoToolbox decoder sees of `error`: a picture that predicts from a reference the
+/// decoder does not hold, of any codec (and in an HEVC stream one after a picture that did not
+/// decode, before the next IRAP picture), as a missing reference; a leading picture the stream's
+/// random access skips as skipped; any other stream that does not decode as bad data; one the
+/// driver cannot decode as unsupported; and the rest as the decoder's malfunction.
 fn video_error(error: reims_vgpu_video::vaapi::Error) -> VideoError {
+    use reims_vgpu_video::codec::{av1, h264, hevc, vp9};
     use reims_vgpu_video::vaapi::Error;
     match error {
-        Error::Bitstream(_) | Error::HevcBitstream(_) | Error::Av1Bitstream(_) => {
-            VideoError::BadData(error.to_string())
+        Error::Bitstream(h264::Error::MissingReference)
+        | Error::HevcBitstream(hevc::Error::MissingReference | hevc::Error::Unrecovered)
+        | Error::Vp9Bitstream(vp9::Error::MissingReference)
+        | Error::Av1Bitstream(av1::Error::MissingReference) => {
+            VideoError::MissingReference(error.to_string())
         }
+        Error::HevcBitstream(hevc::Error::SkippedLeadingPicture) => {
+            VideoError::SkippedLeadingPicture(error.to_string())
+        }
+        Error::Bitstream(_)
+        | Error::HevcBitstream(_)
+        | Error::Vp9Bitstream(_)
+        | Error::Av1Bitstream(_) => VideoError::BadData(error.to_string()),
         Error::Unsupported(why) => VideoError::Unsupported(why),
         error => VideoError::Malfunction(error.to_string()),
     }

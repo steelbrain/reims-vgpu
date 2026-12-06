@@ -1137,9 +1137,12 @@ fn a_picture_the_hardware_failed_fails_each_after_it_until_an_irap_picture() -> 
 }
 
 /// A stream that starts at a P picture, as a session started or a seek at one: each picture
-/// before an IRAP picture is refused with one picture's error ([`Error::is_picture_error`]), and
-/// the decoder decodes from the IRAP picture on, as a Mac's hardware decoder answers each such
-/// picture alone and decodes on.
+/// before an IRAP picture is refused with one picture's error ([`Error::is_picture_error`]), a
+/// missing reference or, after one, the decoder's wait for an IRAP picture
+/// ([`Error::MissingReference`], [`Error::Unrecovered`]: VideoToolbox's paravirtual decoders
+/// answer either to the guest as `kVTVideoDecoderReferenceMissingErr` with the frame dropped),
+/// and the decoder decodes from the IRAP picture on, as a Mac's hardware decoder answers each
+/// such picture alone and decodes on.
 #[test]
 fn a_stream_started_at_a_p_picture_answers_picture_errors_until_an_irap_picture()
 -> Result<(), Error> {
@@ -1159,12 +1162,55 @@ fn a_stream_started_at_a_p_picture_answers_picture_errors_until_an_irap_picture(
             .err()
             .expect("a P picture with no reference is refused");
         assert!(error.is_picture_error(), "{error:?}");
+        assert!(
+            matches!(error, Error::MissingReference | Error::Unrecovered),
+            "picture {id}: {error:?}"
+        );
     }
     let mut units = vec![sps(&spec), pps(&PpsSpec::default())];
     units.push(picture(&spec, nal_type::IDR_W_RADL, 2, 0, 0));
     assert_eq!(d.decode(&sample(&units), 4)?.len(), 1);
     assert_eq!(d.decode(&p(4), 5)?.len(), 1);
     Ok(())
+}
+
+/// [`a_stream_started_at_a_p_picture_answers_picture_errors_until_an_irap_picture`]'s stream as a
+/// guest's decoder session gets it: its `hvcC` (with a VPS the decoder passes over), and its
+/// samples, each a NAL unit behind a four-byte length: two P pictures that predict from pictures
+/// the session never had, the IDR picture, and a P picture from it.
+pub(crate) fn session_started_at_a_p_picture() -> (Vec<u8>, Vec<Vec<u8>>) {
+    let spec = SpsSpec {
+        sets: gop_sets(),
+        ..SpsSpec::default()
+    };
+    let vps = [0x40, 0x01, 0x0c];
+    let record = crate::codec::encode::hevc::hvcc(&vps, &sps(&spec), &pps(&PpsSpec::default()))
+        .expect("an hvcC");
+    let samples = [
+        picture(&spec, nal_type::TRAIL_R, 1, 4, 0),
+        picture(&spec, nal_type::TRAIL_R, 1, 8, 0),
+        picture(&spec, nal_type::IDR_W_RADL, 2, 0, 0),
+        picture(&spec, nal_type::TRAIL_R, 1, 4, 0),
+    ]
+    .iter()
+    .map(|unit| {
+        let mut sample = (unit.len() as u32).to_be_bytes().to_vec();
+        sample.extend_from_slice(unit);
+        sample
+    })
+    .collect();
+    (record, samples)
+}
+
+/// A decoder of these tests', as an arm drives one: each decode Annex B, its answer how many
+/// pictures it put out.
+pub(crate) fn session_decoder() -> impl FnMut(&[u8]) -> Result<usize, Error> + Send {
+    let mut d = decoder();
+    let mut id = 0;
+    move |bytes| {
+        id += 1;
+        d.decode(bytes, id).map(|out| out.len())
+    }
 }
 
 /// One picture's errors are a picture's of the stream: its data, its references, those after one

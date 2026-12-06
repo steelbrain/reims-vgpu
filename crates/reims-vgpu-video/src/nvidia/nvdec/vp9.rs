@@ -161,7 +161,9 @@ fn int(value: u32) -> c_int {
 fn reference(decoder: &Decoder, params: &FrameParams<'_, Picture>, slot: u8) -> Result<u8, Error> {
     let reference = (params.references.get(usize::from(slot)))
         .and_then(Option::as_ref)
-        .ok_or_else(|| Error::Picture(format!("VP9: reference slot {slot} holds no frame")))?;
+        .ok_or_else(|| {
+            Error::MissingReference(format!("VP9: reference slot {slot} holds no frame"))
+        })?;
     if !reference.picture.is_of(decoder) {
         return Err(Error::Picture(format!(
             "VP9 on NVDEC: a {}x{} frame that predicts from a {}x{} one, of another decoder",

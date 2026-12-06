@@ -76,6 +76,9 @@ pub(super) fn picture(n: u64, (width, height): (u32, u32)) -> Picture {
 /// The fake arm's video: one VP9 decoder whose pictures land in the surfaces the guest lends.
 struct FakeVideo {
     runtime: Arc<dyn Runtime>,
+    /// How many of each decoder's first decodes predict from a reference it does not hold, as a
+    /// session's that starts past its stream's key frame do: each answered a missing reference.
+    missing_first: u64,
     /// The device's GPU, where the arm lands its pictures in its copied mode.
     #[cfg(target_os = "linux")]
     copied: Option<Arc<copied::Gpu>>,
@@ -99,6 +102,7 @@ impl GraphicsVideo<FakePlatform> for FakeVideo {
             Box::new(FakeArm {
                 runtime: Arc::clone(&self.runtime),
                 decodes: 0,
+                missing: self.missing_first,
                 stalled: false,
                 #[cfg(target_os = "linux")]
                 copied: (self.copied.as_ref()).map(|gpu| copied::Arm::new(gpu, &self.runtime)),
@@ -116,6 +120,9 @@ struct FakeArm {
     runtime: Arc<dyn Runtime>,
     /// Its decodes so far: the next picture's number.
     decodes: u64,
+    /// Its next decodes that predict from a reference it does not hold
+    /// ([`FakeVideo::missing_first`]): none puts out a picture.
+    missing: u64,
     /// Whether a write of its ran past its wait, after which it fails each decode at once.
     stalled: bool,
     /// Its copied mode's copies, where it lands its pictures so.
@@ -183,6 +190,12 @@ impl GuestDecoder<FakePlatform> for FakeArm {
         if self.stalled {
             return Err(VideoError::Malfunction(
                 "a decoder whose device's write ran past its wait".to_owned(),
+            ));
+        }
+        if self.missing > 0 {
+            self.missing -= 1;
+            return Err(VideoError::MissingReference(
+                "a fake picture that predicts from one its decoder never had".to_owned(),
             ));
         }
         let n = self.decodes;
@@ -255,8 +268,15 @@ impl GuestBytes for FakeBytes {
 
 /// A rig on the fake platform and the fake arm (module doc), and what it keeps alive.
 fn rig() -> (Rig, Box<dyn Any>) {
+    rig_missing_first(0)
+}
+
+/// [`rig`], each of whose decoders answers its first `missing_first` decodes a missing reference
+/// ([`FakeVideo::missing_first`]).
+fn rig_missing_first(missing_first: u64) -> (Rig, Box<dyn Any>) {
     rig_of(|_, runtime| FakeVideo {
         runtime,
+        missing_first,
         #[cfg(target_os = "linux")]
         copied: None,
     })
@@ -553,4 +573,16 @@ fn the_session_s_end_line_counts_what_the_guest_was_told() {
         "{tallied}\n{lines:#?}\n{}",
         played.report()
     );
+}
+
+/// A session that starts past its stream's key frame, as a guest's second session of a stream
+/// may: each of the fake arm's decodes before the key frame answers a missing reference, which
+/// the guest is told as `kVTVideoDecoderReferenceMissingErr`, flagged dropped, with no picture,
+/// and which is counted (`vt-decode-reference-missing`), no decode failed; from the key frame on,
+/// each picture lands as the stream has it, and every rule is kept.
+#[test]
+fn a_session_started_past_its_key_frame_drops_each_picture_until_it() {
+    let (rig, _keep) = rig_missing_first(2);
+    let stream = stream().started_past_its_key_frame(2);
+    super::dropped_until_the_key_frame(|| run(&rig, &stream, None, Schedule::new()), 2);
 }

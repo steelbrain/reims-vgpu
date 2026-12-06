@@ -26,6 +26,10 @@ pub const VIDEO_DECODER_BAD_DATA: OsStatus = -12909;
 pub const VIDEO_DECODER_UNSUPPORTED_DATA_FORMAT: OsStatus = -12910;
 /// `kVTVideoDecoderMalfunctionErr`.
 pub const VIDEO_DECODER_MALFUNCTION: OsStatus = -12911;
+/// `kVTVideoDecoderReferenceMissingErr`: a frame that predicts from a reference picture the
+/// decoder does not hold, answered with the frame dropped and no buffer (`decoder`'s
+/// [`Decoded::ReferenceMissing`](super::Decoded::ReferenceMissing)).
+pub const VIDEO_DECODER_REFERENCE_MISSING: OsStatus = -17694;
 /// `kVTVideoEncoderMalfunctionErr`.
 pub const VIDEO_ENCODER_MALFUNCTION: OsStatus = -12912;
 /// `kVTUnimplementedErr`: a request the decoder does not carry out.

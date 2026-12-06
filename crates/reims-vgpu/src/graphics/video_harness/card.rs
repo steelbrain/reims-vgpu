@@ -26,8 +26,8 @@ use super::super::decode::surface_pages::costs::{RAM, guest_ram};
 use super::super::video_choice::tested_gpu::{Arm, check_rt};
 use super::super::vt::VtBackend;
 use super::{
-    CardBytes, RAM_BYTES, Rig, Run, Stream, Verdict, failed_decodes_said_once_a_kind, host_of, run,
-    seeds,
+    CardBytes, RAM_BYTES, Rig, Run, Stream, Verdict, dropped_until_the_key_frame,
+    failed_decodes_said_once_a_kind, host_of, run, seeds,
 };
 use crate::platform::ApiPlatform as _;
 
@@ -87,10 +87,21 @@ fn played(arm: Arm, frames: Option<usize>, schedule: Schedule) -> Run {
 
 /// [`played`], each surface's luma `luma_at` bytes into it ([`Rig::luma_at`](super::Rig)).
 fn played_at(arm: Arm, luma_at: u64, frames: Option<usize>, schedule: Schedule) -> Run {
+    played_of(arm, &Stream::vp9_profile_0(), luma_at, frames, schedule)
+}
+
+/// [`played_at`], the stream `stream`.
+fn played_of(
+    arm: Arm,
+    stream: &Stream,
+    luma_at: u64,
+    frames: Option<usize>,
+    schedule: Schedule,
+) -> Run {
     crate::entry::run(|_| {
         let (mut rig, keep) = rig(arm);
         rig.luma_at = luma_at;
-        let played = run(&rig, &Stream::vp9_profile_0(), frames, schedule);
+        let played = run(&rig, stream, frames, schedule);
         drop(rig);
         drop(keep);
         played
@@ -266,4 +277,28 @@ fn a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind_on_va_a
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind_on_nvdec() {
     a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind(Arm::Nvidia);
+}
+
+/// A session that starts past the stream's key frame on `arm`, as a guest's second session of a
+/// stream may: each frame before the key frame, which predicts from frames the session never
+/// decoded, is told the guest as `kVTVideoDecoderReferenceMissingErr`, flagged dropped, with no
+/// picture, and counted (`vt-decode-reference-missing`), no decode failed; from the key frame on,
+/// each picture lands as `vpxdec` decodes it, and every rule is kept.
+fn a_session_started_past_its_key_frame_drops_each_frame_until_it(arm: Arm) {
+    let stream = Stream::vp9_profile_0().started_past_its_key_frame(2);
+    dropped_until_the_key_frame(|| played_of(arm, &stream, 0, None, Schedule::new()), 2);
+}
+
+/// [`a_session_started_past_its_key_frame_drops_each_frame_until_it`] on VA-API.
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn a_session_started_past_its_key_frame_drops_each_frame_until_it_on_va_api() {
+    a_session_started_past_its_key_frame_drops_each_frame_until_it(Arm::VaApi);
+}
+
+/// [`a_session_started_past_its_key_frame_drops_each_frame_until_it`] on NVDEC.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_session_started_past_its_key_frame_drops_each_frame_until_it_on_nvdec() {
+    a_session_started_past_its_key_frame_drops_each_frame_until_it(Arm::Nvidia);
 }

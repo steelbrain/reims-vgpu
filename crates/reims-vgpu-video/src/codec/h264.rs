@@ -20,7 +20,7 @@ pub mod sei;
 pub mod slice;
 pub mod sps;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use decoder::ParameterSets;
 pub use decoder::{

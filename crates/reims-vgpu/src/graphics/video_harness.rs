@@ -160,6 +160,16 @@ impl Stream {
         }
     }
 
+    /// The same stream started past its key frame, as a guest's second session of a stream may
+    /// start: its samples 1 to `past` first, each predicting from a picture the session never
+    /// decoded (no MD5: none lands), then the stream whole from its key frame.
+    pub(super) fn started_past_its_key_frame(mut self, past: usize) -> Stream {
+        let first: Vec<Vec<u8>> = self.samples[1..=past].to_vec();
+        self.samples.splice(0..0, first);
+        self.md5s.splice(0..0, vec![String::new(); past]);
+        self
+    }
+
     /// The same stream, its pictures `picture`'s, as a fake arm lands them: their MD5s.
     pub(super) fn with_pictures(mut self, picture: impl Fn(u64) -> Picture) -> Stream {
         self.md5s = (0..self.samples.len() as u64)
@@ -483,6 +493,8 @@ pub(super) struct FrameOutcome {
     lent: Option<(u64, MonoTime)>,
     /// Its `Demt`'s status.
     pub(super) emitted: Option<OsStatus>,
+    /// Its `Demt`'s info flags (`kVTDecodeInfo_*`).
+    pub(super) info: Option<u32>,
     pub(super) verdict: Verdict,
     /// When its surface went back.
     rels: Option<MonoTime>,
@@ -697,6 +709,7 @@ impl<'a> Guest<'a> {
             frame,
             lent: None,
             emitted: None,
+            info: None,
             verdict: Verdict::None,
             rels: None,
             reply: None,
@@ -716,6 +729,7 @@ impl<'a> Guest<'a> {
                 b"Dbuf" => self.lend(&header, at, &mut out),
                 b"Demt" => {
                     out.emitted = status_of(&bytes);
+                    out.info = info_of(&bytes);
                     out.verdict = match out.emitted {
                         Some(0) => self.picture(&out, md5),
                         Some(status) => Verdict::Failed(status),
@@ -856,6 +870,7 @@ impl<'a> Guest<'a> {
                     frame: -1,
                     lent: None,
                     emitted: None,
+                    info: None,
                     verdict: Verdict::None,
                     rels: None,
                     reply: None,
@@ -889,6 +904,11 @@ fn rels_of(bytes: &[u8]) -> Option<Vec<u64>> {
 /// A message's `,err`.
 fn status_of(bytes: &[u8]) -> Option<i32> {
     Message::parse(bytes).ok()?.s32(names::ERROR).ok()?
+}
+
+/// The info flags of message `bytes`, where it says them.
+fn info_of(bytes: &[u8]) -> Option<u32> {
+    Message::parse(bytes).ok()?.u32(names::INFO_FLAGS).ok()?
 }
 
 /// The record of message `bytes`, which went `way` at `at`.
@@ -1152,4 +1172,49 @@ pub(super) fn failed_decodes_said_once_a_kind(play: impl FnOnce() -> Run) -> (Ru
     assert_eq!(once.len(), warned.len(), "one WARN a class: {lines:?}");
     assert_eq!(once, classes, "a WARN for each class: {lines:?}");
     (played, counted, classes.len())
+}
+
+/// `kVTDecodeInfo_FrameDropped`.
+const INFO_FRAME_DROPPED: u32 = 1 << 1;
+
+/// The run of a stream [`Stream::started_past_its_key_frame`] by `past` samples, read as the
+/// guest reads it, and the counts' moves in it: each of the first `past` frames emitted
+/// `kVTVideoDecoderReferenceMissingErr`, flagged dropped, with no picture, its `dfrm` answered
+/// noErr, each counted as `vt-decode-reference-missing`, and no decode failed
+/// (`vt-decode-failed` does not move); from the key frame on each picture as the stream has it;
+/// every rule kept.
+pub(super) fn dropped_until_the_key_frame(play: impl FnOnce() -> Run, past: usize) {
+    use super::vt::{VT_DECODE_FAILED, VT_DECODE_REFERENCE_MISSING};
+    use reims_vgpu_video::paravirt::status::VIDEO_DECODER_REFERENCE_MISSING;
+
+    let counted = crate::platform::counted;
+    let (missing, failed) = (
+        counted(VT_DECODE_REFERENCE_MISSING),
+        counted(VT_DECODE_FAILED),
+    );
+    let played = play();
+    played.assert_kept();
+    assert!(played.frames.len() > past + 1, "{}", played.report());
+    for frame in &played.frames {
+        assert_eq!(frame.reply, Some(0), "{}", played.report());
+        if (frame.frame as usize) < past {
+            let told = (frame.emitted, frame.info, &frame.verdict);
+            let dropped = Verdict::Failed(VIDEO_DECODER_REFERENCE_MISSING);
+            let want = (
+                Some(VIDEO_DECODER_REFERENCE_MISSING),
+                Some(INFO_FRAME_DROPPED),
+                &dropped,
+            );
+            assert_eq!(told, want, "frame {}: {}", frame.frame, played.report());
+        } else {
+            assert_eq!(frame.verdict, Verdict::Matches, "{}", played.report());
+        }
+    }
+    assert_eq!(
+        counted(VT_DECODE_REFERENCE_MISSING) - missing,
+        past as u64,
+        "{}",
+        played.report()
+    );
+    assert_eq!(counted(VT_DECODE_FAILED), failed, "{}", played.report());
 }

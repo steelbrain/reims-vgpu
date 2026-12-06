@@ -864,6 +864,9 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
                 match landed {
                     Ok(Decoded::Landed(_)) => {}
                     Ok(Decoded::Skipped) => continue,
+                    Ok(Decoded::ReferenceMissing) => {
+                        panic!("{name}: access unit {n}: an arm's answer is no missing reference")
+                    }
                     Err(error) => panic!("{name}: access unit {n}: {error:?}"),
                 }
                 let bytes = memory.pages.bytes();
@@ -1491,9 +1494,10 @@ fn vp9_s_caps_are_nvdec_s_answers_and_decline_what_they_lack() {
     }
 }
 
-/// A VideoToolbox decoder sees a stream that does not decode, or a picture NVDEC failed, as bad
-/// data; what NVDEC does not decode as unsupported; a skipped leading picture as skipped; and the
-/// rest, a picture too small among them, as its malfunction.
+/// A VideoToolbox decoder sees a picture whose reference the decoder does not hold as a missing
+/// reference; a stream that does not decode, or a picture NVDEC failed, as bad data; what NVDEC
+/// does not decode as unsupported; a skipped leading picture as skipped; and the rest, a picture
+/// too small among them, as its malfunction.
 #[test]
 fn nvidia_errors_reach_videotoolbox_as_their_kind() {
     use reims_vgpu_video::nvidia::Error;
@@ -1503,8 +1507,14 @@ fn nvidia_errors_reach_videotoolbox_as_their_kind() {
         VideoError::BadData("bad bitstream: a short slice".to_owned())
     );
     assert_eq!(
-        video_error(Error::Picture(said("a reference frame is missing"))),
-        VideoError::BadData("bad bitstream: a reference frame is missing".to_owned())
+        video_error(Error::MissingReference(said(
+            "a reference frame is missing"
+        ))),
+        VideoError::MissingReference("bad bitstream: a reference frame is missing".to_owned())
+    );
+    assert_eq!(
+        video_error(Error::Picture(said("a picture names too many references"))),
+        VideoError::BadData("bad bitstream: a picture names too many references".to_owned())
     );
     assert_eq!(
         video_error(Error::DecodeFailed(said("slice data"))),

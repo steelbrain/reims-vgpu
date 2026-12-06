@@ -978,6 +978,30 @@ fn a_stream_that_starts_without_a_key_frame_misses_its_references() {
     );
 }
 
+/// [`a_stream_that_starts_without_a_key_frame_misses_its_references`]'s stream as a guest's
+/// decoder session gets it, a frame a sample: two inter frames that predict from frames the
+/// session never had, the key frame, and an inter frame from it.
+pub(crate) fn session_started_past_its_key_frame() -> Vec<Vec<u8>> {
+    let inter = FrameSpec::inter(64, 64).write();
+    vec![
+        inter.clone(),
+        inter.clone(),
+        FrameSpec::key(64, 64).write(),
+        inter,
+    ]
+}
+
+/// A decoder of these tests', as an arm drives one: each decode a sample, its answer how many
+/// frames it put out.
+pub(crate) fn session_decoder() -> impl FnMut(&[u8]) -> Result<usize, Error> + Send {
+    let mut decoder = Decoder::new(Recording::default());
+    let mut id = 0;
+    move |bytes| {
+        id += 1;
+        decoder.decode(bytes, id).map(|out| out.len())
+    }
+}
+
 #[test]
 fn references_out_of_scale_or_format_are_refused() {
     let mut decoder = Decoder::new(Recording::default());

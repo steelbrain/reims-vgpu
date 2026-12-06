@@ -454,6 +454,17 @@ fn decoding_started_after_a_key_frame_resumes_at_the_next_key_frame() {
     }
 }
 
+/// A decoder of these tests', as an arm drives one: each decode a temporal unit, or the record's
+/// `configOBUs`, its answer how many frames it put out.
+pub(crate) fn session_decoder() -> impl FnMut(&[u8]) -> Result<usize, Error> + Send {
+    let mut decoder = Decoder::new(Recorder::new(LIMITS), LIMITS);
+    let mut id = 0;
+    move |bytes| {
+        id += 1;
+        decoder.decode(bytes, id).map(|out| out.len())
+    }
+}
+
 #[test]
 fn a_sample_cut_inside_its_first_frame_empties_every_slot() {
     let samples: Vec<_> = samples(stream("svt-main8").ivf)

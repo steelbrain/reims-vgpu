@@ -237,7 +237,8 @@ pub fn out_of_host_memory_count() -> u64 {
 /// path's host gives lends back (`vt-lends-given-back`) or drops them held
 /// (`vt-lends-dropped-held`), refuses a `VT_MESSAGE` (`vt-message-refused`), a session reads no
 /// message (`vt-message-unread`), a decode or an encode fails (`vt-decode-failed`,
-/// `vt-encode-failed`), such a decode's answer is held for a stalled write
+/// `vt-encode-failed`), a decode's picture predicts from a reference its decoder does not hold
+/// (`vt-decode-reference-missing`), such a failed decode's answer is held for a stalled write
 /// (`vt-decode-stall-held`), the arm makes no encoder (`vt-encoder-open-failed`) and a running
 /// encoder takes no property set (`vt-encoder-property-refused`); the rt platform's surfaces over
 /// Direct3D 11 textures on Windows, made (`rt-d3d11-surfaces`) and refused

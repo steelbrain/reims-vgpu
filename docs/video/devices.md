@@ -712,6 +712,46 @@ and `NVDEC decodes HEVC 4:2:0 from 144x144, not ...`, and the guest decoded each
 pictures in software, every one the same as a decode that allows no hardware decoder; H.264 and
 HEVC Main at 640x360 decoded in hardware, every picture the same.
 
+## A picture whose reference is missing
+
+A picture predicts from a reference the session's decoder does not hold where a VideoToolbox
+decoder session starts past its stream's random access point, as a guest's player may start a
+new session in the middle of a stream it plays: each H.264 or HEVC picture before the next IDR
+or IRAP picture, each VP9 or AV1 frame before the next key frame, and in HEVC each picture after
+one that did not decode, before the next IRAP picture. The video crate's codec modules refuse
+such a picture before any of it reaches the hardware (`Error::MissingReference`, and HEVC's
+`Error::Unrecovered`), and the arms answer it as one (`BackendError::MissingReference`: on
+VA-API and NVDEC for every codec; on a Mac host, where the host's VideoToolbox answers −17694
+itself).
+
+On an arm64 guest, every arm answers it the same way for every codec
+(`reims_vgpu_video::paravirt`'s `decoder`, `graphics/vt.rs`; **read**):
+- the session emits the frame (`Demt`) with `kVTVideoDecoderReferenceMissingErr` (−17694),
+  `kVTDecodeInfo_FrameDropped` set and no image, names the guest's buffer unused (`Dfub`), and
+  answers the frame's `dfrm` noErr;
+- the next decode is handed the record's parameter sets again, and from the random access point
+  on each picture lands;
+- each such picture is counted (`vt-decode-reference-missing`, logged at info once a boot) and
+  no decode failed (`vt-decode-failed` does not move), and the session's end line counts it
+  dropped with its status (`2 dropped with no picture decoded (2 with a status: -17694 x2)`).
+
+Before, the host failed such a frame: −12909 (`kVTVideoDecoderBadDataErr`), but VP9's on VA-API
+and a Mac host's −17694, which it failed −12911 (`kVTVideoDecoderMalfunctionErr`).
+
+A Mac's hardware decoders answer such a picture each their own way:
+- H.264: no error, and an image decoded against a reference of zeros, which shows green
+  (**measured**, "A Mac's picture of an H.264 stream started at a P picture", in "A decode"
+  above);
+- HEVC: −12909 or −17694, and no image (**measured**, "A picture the stream's random access
+  skips", in "A decode" above);
+- VP9 and AV1: not measured. Apple's VP9 decoder is supplemental, and the Mac of 2019 the
+  answers above were measured on has no AV1 decoder.
+
+So ours differs from a Mac's for H.264, which a Mac decodes against zeros, and for HEVC where a
+Mac answers −12909: an accepted difference ([bugs.md](bugs.md), D37). The x86-64 guests' route
+(AppleGVA's decoders over the device's decode ops) is unchanged: such a picture lands nothing,
+its command buffer completing as any ("A decode", above).
+
 ## HEVC's range extensions on arm64 guests
 
 VideoToolbox's paravirtual decoders, an arm64 guest's alone, take HEVC's range extensions where

@@ -33,14 +33,18 @@
 //! - **`dfrm`** decodes one sample: the host asks the guest for an output buffer (`Dbuf`, waiting
 //!   [`BUFFER_REPLY_WAIT`]), which lends the buffer's surface, and whose reply past the wait has
 //!   its buffer named unused (`Dfub`) and its surface let go of; the backend decodes the sample's
-//!   access unit into it and returns once the picture is there; the host emits the frame
-//!   (`Demt`, waiting [`EMIT_REPLY_WAIT`]) and lets go of the surface (`rels`). A frame that does
-//!   not decode is emitted with the backend's status and no buffer, and its buffer named unused
-//!   (`Dfub`). Frames come out in decode order, one a `dfrm`. A VP9 sample goes to the backend
-//!   whole, as the guest sent it: a frame, or a superframe of hidden frames and the one it shows,
-//!   which the backend splits itself (`crate::codec::vp9::superframe`). The `dfrm` reply says noErr, with
-//!   `kVTDecodeInfo_Asynchronous` for a frame sent with the asynchronous flag, whose reply goes
-//!   as soon as its buffer is in hand. With no decoder (before `dsta`, after one refused, after
+//!   access unit into it and returns once the picture is there; the host emits the frame (`Demt`,
+//!   waiting [`EMIT_REPLY_WAIT`]) and lets go of the surface (`rels`). A frame that does not decode
+//!   is emitted with the backend's status and no buffer, and its buffer named unused (`Dfub`); one
+//!   that predicts from a reference picture the decoder does not hold
+//!   ([`Decoded::ReferenceMissing`]) with `kVTVideoDecoderReferenceMissingErr`, flagged dropped
+//!   (`kVTDecodeInfo_FrameDropped`), and no buffer, its buffer named unused, as one the stream's
+//!   random access skips is with noErr ([`Decoded::Skipped`]). Frames come out in decode order, one
+//!   a `dfrm`. A VP9 sample goes to the backend whole, as the guest sent it: a frame, or a
+//!   superframe of hidden frames and the one it shows, which the backend splits itself
+//!   (`crate::codec::vp9::superframe`). The `dfrm` reply says noErr, with
+//!   `kVTDecodeInfo_Asynchronous` for a frame sent with the asynchronous flag, whose reply goes as
+//!   soon as its buffer is in hand. With no decoder (before `dsta`, after one refused, after
 //!   `dinv`, and after a reopen refused, for a sample with no description: below) it answers
 //!   [`NO_DECODER`] and sends nothing else.
 //! - A sample buffer whose format description carries another configuration record reopens the
@@ -82,7 +86,9 @@
 //! statuses and causes alone. Each frame is one of:
 //! - **landed**, emitted with the buffer its picture landed in, by what wrote it there
 //!   ([`LandedBy`]: the hardware, the device's GPU's copy or gather, or the CPU's copy);
-//! - **dropped**, emitted with no picture decoded (`kVTDecodeInfo_FrameDropped`);
+//! - **dropped**, emitted with no picture decoded (`kVTDecodeInfo_FrameDropped`), with noErr, or
+//!   with `kVTVideoDecoderReferenceMissingErr` for a picture whose reference the decoder lacks,
+//!   which the line counts by status;
 //! - **failed**, emitted with a status and no buffer, by its cause: no buffer lent in time (the
 //!   `Dbuf` unanswered within [`BUFFER_REPLY_WAIT`]), the guest's buffer refused (its status, or
 //!   a reply with no buffer), a sample that does not read, no decoder opened (a reopen the
@@ -286,6 +292,12 @@ pub enum Decoded {
     Landed(LandedBy),
     /// The stream's random access skips the picture, and the output got nothing.
     Skipped,
+    /// The picture predicts from a reference picture the decoder does not hold (a session that
+    /// starts at a picture that is no random access point, as a guest's second session of a
+    /// stream may), and the output got nothing: the frame is emitted with
+    /// `kVTVideoDecoderReferenceMissingErr`, flagged dropped, with no buffer, and the session
+    /// goes on.
+    ReferenceMissing,
 }
 
 /// What wrote a landed picture into the output surface, as the arm's decoder knows it at its
@@ -589,8 +601,10 @@ impl Failure {
 enum Outcome {
     /// The picture, in the buffer `uuid`, written there as `by` says.
     Landed(LandedBy, GuestUuid),
-    /// No picture decoded: noErr, flagged dropped, with no buffer.
-    Dropped,
+    /// No picture decoded: the status (noErr for a picture the stream's random access skips,
+    /// `kVTVideoDecoderReferenceMissingErr` for one whose reference the decoder lacks), flagged
+    /// dropped, with no buffer.
+    Dropped(OsStatus),
     /// The status, for the cause, with no buffer.
     Failed(Failure, OsStatus),
 }
@@ -604,6 +618,8 @@ struct Counts {
     landed: [u64; 3],
     /// Frames dropped with no picture decoded.
     dropped: u64,
+    /// Of them, those emitted with a status, by status (a reference the decoder lacks).
+    dropped_with: Statuses,
     /// Frames failed, by [`Failure`] (its index in [`Failure::ALL`]).
     failed: [Statuses; 5],
     /// Frames answered [`NO_DECODER`], with no `Demt`.
@@ -631,7 +647,12 @@ impl Counts {
                     *n += 1;
                 }
             }
-            Outcome::Dropped => self.dropped += 1,
+            Outcome::Dropped(status) => {
+                self.dropped += 1;
+                if status != status::NO_ERROR {
+                    self.dropped_with.note(status);
+                }
+            }
             Outcome::Failed(failure, status) => {
                 if let Some(statuses) = self.failed.get_mut(failure.index()) {
                     statuses.note(status);
@@ -678,6 +699,14 @@ impl Counts {
             true => format!("{failed} failed"),
             false => format!("{failed} failed ({})", causes.join(", ")),
         };
+        let dropped = match self.dropped_with.total() {
+            0 => format!("{} dropped with no picture decoded", self.dropped),
+            n => format!(
+                "{} dropped with no picture decoded ({n} with a status: {})",
+                self.dropped,
+                self.dropped_with.says()
+            ),
+        };
         let start = match self.start_refused {
             Some(status) => format!("; its start refused ({status})"),
             None => String::new(),
@@ -696,13 +725,11 @@ impl Counts {
         };
         Some(format!(
             "hardware video: a VideoToolbox decoder session of {} ended after {} frames: landed \
-             {}; {} dropped with no picture decoded; {failed}; {} answered with no decoder; {} \
-             emits the guest did not answer{start}{tiles}{unread}{}; no buffer without its \
-             picture handed the guest",
+             {}; {dropped}; {failed}; {} answered with no decoder; {} emits the guest did not \
+             answer{start}{tiles}{unread}{}; no buffer without its picture handed the guest",
             codec.name(),
             self.frames,
             ways(&self.landed),
-            self.dropped,
             self.no_decoder,
             self.unanswered,
             self.decodes.says("decoder"),
@@ -1166,16 +1193,18 @@ impl Worker {
             }
             Err(status) => Err(status),
         };
-        match decoded {
-            Ok(Decoded::Landed(by)) => Ok(by),
+        let status = match decoded {
+            Ok(Decoded::Landed(by)) => return Ok(by),
             // A tile is a picture of its own: one its decode skips landed nothing.
-            Ok(Decoded::Skipped) => Err(status::VIDEO_DECODER_BAD_DATA),
-            Err(status) => {
-                // The next tile gets the parameter sets this one did not land with.
-                tiles.parameter_sets = parameter_sets;
-                Err(status)
-            }
-        }
+            Ok(Decoded::Skipped) => return Err(status::VIDEO_DECODER_BAD_DATA),
+            // One whose reference the decoder lacks landed nothing either, and its `TDem` says
+            // why, as a frame's `Demt` does.
+            Ok(Decoded::ReferenceMissing) => status::VIDEO_DECODER_REFERENCE_MISSING,
+            Err(status) => status,
+        };
+        // The next tile gets the parameter sets this one did not land with.
+        tiles.parameter_sets = parameter_sets;
+        Err(status)
     }
 
     /// `TDem`: the tile's status, and its output buffer; the guest's answer is waited for and not
@@ -1238,7 +1267,7 @@ impl Worker {
                 decoded.map_err(|status| (Failure::Decoder, status))
             }
         };
-        if decoded.is_err() {
+        if matches!(decoded, Err(_) | Ok(Decoded::ReferenceMissing)) {
             // The next frame gets the parameter sets this one did not land with, as a tile does:
             // an arm that makes its decoder from them at the first decode makes it at the next.
             self.parameter_sets = parameter_sets;
@@ -1248,7 +1277,13 @@ impl Worker {
                 self.emit(frame, Outcome::Landed(by, buffer.uuid), reply.info);
             }
             Ok(Decoded::Skipped) => {
-                self.emit(frame, Outcome::Dropped, reply.info | INFO_FRAME_DROPPED);
+                let dropped = Outcome::Dropped(status::NO_ERROR);
+                self.emit(frame, dropped, reply.info | INFO_FRAME_DROPPED);
+                self.free_unused(buffer.uuid);
+            }
+            Ok(Decoded::ReferenceMissing) => {
+                let dropped = Outcome::Dropped(status::VIDEO_DECODER_REFERENCE_MISSING);
+                self.emit(frame, dropped, reply.info | INFO_FRAME_DROPPED);
                 self.free_unused(buffer.uuid);
             }
             Err((failure, status)) => {
@@ -1346,7 +1381,7 @@ impl Worker {
         self.counts.note(outcome);
         let (status, buffer, traced) = match outcome {
             Outcome::Landed(_, uuid) => (status::NO_ERROR, Some(uuid), 1),
-            Outcome::Dropped => (status::NO_ERROR, None, 2),
+            Outcome::Dropped(status) => (status, None, 2),
             Outcome::Failed(_, status) => (status, None, 3),
         };
         (self.shared).trace("vtdemt", &[frame.cast_unsigned(), traced]);

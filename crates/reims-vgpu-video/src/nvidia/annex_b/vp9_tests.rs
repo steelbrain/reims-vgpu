@@ -214,6 +214,10 @@ fn a_stream_that_starts_after_its_key_frame_decodes_from_the_key_frame() {
     let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::Vp9, &runtime);
     let error = decoder.decode(samples[1]).err().expect("no reference");
     assert!(error.is_picture_error(), "{error}");
+    assert!(
+        matches!(error, Error::MissingReference(_)),
+        "a missing reference: {error}"
+    );
     assert!(decoder.decode(samples[0]).expect("the key frame").is_some());
     assert!(decoder.decode(samples[1]).expect("the next").is_some());
     assert!(decoder.parameter_sets(&[]).is_ok());

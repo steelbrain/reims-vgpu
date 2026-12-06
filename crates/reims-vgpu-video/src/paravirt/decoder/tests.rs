@@ -358,7 +358,7 @@ impl Guest {
         codec: Codec,
         result: Result<Decoded, OsStatus>,
         tiles: Option<TileLimits>,
-        arm: fn(FakeBackend) -> Arc<dyn Backend>,
+        arm: impl FnOnce(FakeBackend) -> Arc<dyn Backend>,
         first_fails: Option<OsStatus>,
         gate: Option<Gate>,
     ) -> Self {
@@ -925,6 +925,77 @@ fn a_skipped_picture_is_emitted_dropped_and_its_buffer_unused() {
     guest.next_of(b"dfrm");
 }
 
+/// A frame whose picture predicts from a reference the decoder does not hold, as the first
+/// pictures of a guest's second session of a stream do where it starts at a picture that is no
+/// random access point, is emitted with `kVTVideoDecoderReferenceMissingErr`, flagged dropped,
+/// with no buffer, and its buffer named unused; its `dfrm` is answered noErr. It is no failure of
+/// the session's: the next frame gets the parameter sets again, the frames after it land, and the
+/// end line counts it dropped with its status, not failed.
+#[test]
+fn a_frame_whose_reference_is_missing_is_emitted_dropped_with_that_status() {
+    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
+    guest.start(&avcc(&SPS, 4));
+    guest.next_of(b"Dpba");
+    guest.next_of(b"dsta");
+    let shared = guest.host.session_shared(guest.uuid).expect("the session");
+    guest
+        .script
+        .lock()
+        .extend([Ok(Decoded::ReferenceMissing), Ok(Decoded::ReferenceMissing)]);
+    let buffer = GuestUuid([3; 16]);
+    let mut told = Vec::new();
+    for frame in 0..4 {
+        guest.frame(frame, 0, &one_sample(&SAMPLE, None, false));
+        let (dbuf, _) = guest.next_of(b"Dbuf");
+        guest.answer(&dbuf, 0, Some((buffer, 7)));
+        let (demt, emitted) = guest.next_of(b"Demt");
+        let lent = Message::parse(&emitted).unwrap();
+        let lent = lent.uuid(names::PIXEL_BUFFER_UUID).unwrap();
+        told.push((status_of(&emitted), info_of(&emitted), lent));
+        guest.answer(&demt, 0, None);
+        if frame < 2 {
+            let (_, unused) = guest.next_of(b"Dfub");
+            assert_eq!(
+                Message::parse(&unused)
+                    .unwrap()
+                    .uuid_array(names::PIXEL_BUFFER_UUIDS)
+                    .unwrap(),
+                Some(vec![buffer]),
+                "frame {frame}: its buffer named unused"
+            );
+        }
+        assert_eq!(guest.next(), surface_release(&[7]), "frame {frame}");
+        let (_, reply) = guest.next_of(b"dfrm");
+        assert_eq!(status_of(&reply), Some(0), "frame {frame}: the dfrm");
+    }
+    let missing = (
+        Some(status::VIDEO_DECODER_REFERENCE_MISSING),
+        Some(INFO_FRAME_DROPPED),
+        None,
+    );
+    let landed = (Some(0), Some(0), Some(buffer));
+    assert_eq!(
+        told,
+        [missing, missing, landed, landed],
+        "what the guest was told"
+    );
+    let calls = guest.calls.lock();
+    let sets: Vec<&[u8]> = calls.iter().map(|(sets, _, _)| sets.as_slice()).collect();
+    let all = annex_b_sets();
+    assert_eq!(
+        sets,
+        [&all[..], &all[..], &all[..], &[][..]],
+        "the sets again after each frame that did not land, and once one landed no more"
+    );
+    drop(calls);
+    guest.host.end_sessions();
+    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    let line = shared.end_line().expect("its end line");
+    let says = "ended after 4 frames: landed 2 (2 by the hardware); 2 dropped with no picture \
+                decoded (2 with a status: -17694 x2); 0 failed; ";
+    assert!(line.contains(says), "{line}");
+}
+
 /// A session counts each frame by what it came to, which its end line says: landed by what wrote
 /// it, dropped, failed by cause with its statuses, answered with no decoder; and its emits the
 /// guest did not answer, its start refused, its tiles, and its messages unread. A session sent
@@ -938,7 +1009,7 @@ fn a_sessions_frames_are_counted_by_what_they_came_to() {
     counts.note(Outcome::Landed(LandedBy::Hardware, buffer));
     counts.note(Outcome::Landed(LandedBy::Hardware, buffer));
     counts.note(Outcome::Landed(LandedBy::Cpu, buffer));
-    counts.note(Outcome::Dropped);
+    counts.note(Outcome::Dropped(status::NO_ERROR));
     counts.note(Outcome::Failed(
         Failure::BufferUnanswered,
         status::PARAMETER,
@@ -966,6 +1037,11 @@ fn a_sessions_frames_are_counted_by_what_they_came_to() {
          1 answered with no decoder; 2 emits the guest did not answer; no buffer without its \
          picture handed the guest"
     );
+    // A frame dropped for a reference the decoder lacks is counted dropped, with its status.
+    counts.note(Outcome::Dropped(status::VIDEO_DECODER_REFERENCE_MISSING));
+    let line = counts.line(Codec::Hevc).expect("its end line");
+    let says = "; 2 dropped with no picture decoded (1 with a status: -17694); 4 failed (";
+    assert!(line.contains(says), "{line}");
 
     counts.start_refused = Some(status::VIDEO_DECODER_UNSUPPORTED_DATA_FORMAT);
     counts.note_tile(Ok(LandedBy::Gpu));
@@ -2149,6 +2225,31 @@ fn a_tile_the_host_cannot_place_is_emitted_with_a_parameter_error_undecoded() {
     assert!(guest.calls.lock().is_empty());
 }
 
+/// A tile whose picture predicts from a reference the decoder does not hold lands nothing, and is
+/// emitted with `kVTVideoDecoderReferenceMissingErr`, as a frame is, the next getting the sets.
+#[test]
+fn a_tile_whose_reference_is_missing_is_emitted_with_that_status_and_the_next_gets_the_sets() {
+    let guest = Guest::with_tiles(Ok(Decoded::ReferenceMissing), Some(TILES));
+    guest.start_tiles(&avcc(&SPS, 4));
+    guest.next_of(b"TDrs");
+    guest.next_of(b"dsts");
+    let buffer = GuestUuid([0xc4; 16]);
+    for tile in 0..2 {
+        guest.tile(
+            tile,
+            ((0, 0), (64, 48), (0, 0)),
+            buffer,
+            35,
+            &one_sample(&SAMPLE, None, false),
+        );
+        let missing = status::VIDEO_DECODER_REFERENCE_MISSING;
+        guest.tile_emitted(tile, missing, buffer, 35);
+    }
+    let calls = guest.calls.lock();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|(sets, _, _)| *sets == annex_b_sets()));
+}
+
 #[test]
 fn a_tile_that_does_not_decode_is_emitted_with_its_status_and_the_next_gets_the_sets() {
     let guest = Guest::with_tiles(Err(status::VIDEO_DECODER_BAD_DATA), Some(TILES));
@@ -2280,3 +2381,4 @@ fn a_refused_vp9_stream_is_named_by_its_profile_chroma_depths_and_size() {
 }
 
 mod av1;
+mod missing;

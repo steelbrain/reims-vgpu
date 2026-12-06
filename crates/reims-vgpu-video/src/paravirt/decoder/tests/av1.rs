@@ -38,7 +38,7 @@ fn av1c(header: &SequenceHeader, config_obus: &[u8]) -> Vec<u8> {
 }
 
 /// The stream `name`'s `av1C`, its sequence header in `configOBUs`.
-fn record_of(name: &str) -> Vec<u8> {
+pub(super) fn record_of(name: &str) -> Vec<u8> {
     let (unit, header) = sequence_obu(name);
     av1c(&header, &unit)
 }

@@ -76,6 +76,12 @@ pub(super) const VT_DECODE_STALL_HELD: &str = "vt-decode-stall-held";
 /// degradation is logged once per boot, then counted").
 pub(super) const VT_DECODE_FAILED: &str = "vt-decode-failed";
 
+/// Counted at each VideoToolbox picture that predicts from a reference picture its session's
+/// decoder does not hold (a session that starts at a picture that is no random access point), the
+/// guest answered `kVTVideoDecoderReferenceMissingErr` with the frame dropped and no buffer: no
+/// failed decode, and not counted as one ([`reference_missing`]). Logged once a boot.
+pub(super) const VT_DECODE_REFERENCE_MISSING: &str = "vt-decode-reference-missing";
+
 /// Counted at each VideoToolbox encode that failed, as [`VT_DECODE_FAILED`] is
 /// ([`encode_failed`]).
 pub(super) const VT_ENCODE_FAILED: &str = "vt-encode-failed";
@@ -261,6 +267,24 @@ fn decode_failed(status: OsStatus, why: &str) -> OsStatus {
     status
 }
 
+/// The answer to a picture whose reference picture the decoder does not hold, for `why`: counted
+/// ([`VT_DECODE_REFERENCE_MISSING`]) and logged once a boot, and answered
+/// [`Decoded::ReferenceMissing`], which the session emits as `kVTVideoDecoderReferenceMissingErr`
+/// with the frame dropped and no buffer, as every arm's decoder answers it, for every codec. A
+/// Mac's hardware decoders answer such a picture each their own way (docs/video/devices.md, "A
+/// picture whose reference is missing").
+fn reference_missing(why: &str) -> Decoded {
+    reims_vgpu_vulkan::answer::count_kind(VT_DECODE_REFERENCE_MISSING);
+    log::info!(
+        target: "reims_vgpu::graphics::vt", kind:% = VT_DECODE_REFERENCE_MISSING;
+        "hardware video: a VideoToolbox picture predicts from a reference its decoder does not \
+         hold ({why}): answered {} with the frame dropped ({VT_DECODE_REFERENCE_MISSING}; the \
+         rest are counted)",
+        status::VIDEO_DECODER_REFERENCE_MISSING
+    );
+    Decoded::ReferenceMissing
+}
+
 impl<P: Platform> BackendDecoder for VtDecoder<P> {
     fn decode(
         &mut self,
@@ -373,6 +397,7 @@ impl<P: Platform> VtDecoder<P> {
         match decoded {
             Ok(decoded) => Ok(decoded),
             Err(VideoError::SkippedLeadingPicture(_)) => Ok(Decoded::Skipped),
+            Err(VideoError::MissingReference(why)) => Ok(reference_missing(&why)),
             Err(VideoError::BadData(why)) => {
                 Err(decode_failed(status::VIDEO_DECODER_BAD_DATA, &why))
             }
@@ -415,9 +440,9 @@ impl<P: Platform> VtEncoderBackend<P> {
 fn encoder_status(error: &VideoError) -> OsStatus {
     match error {
         VideoError::Unsupported(_) | VideoError::BadData(_) => status::PARAMETER,
-        VideoError::Malfunction(_) | VideoError::SkippedLeadingPicture(_) => {
-            status::VIDEO_ENCODER_MALFUNCTION
-        }
+        VideoError::Malfunction(_)
+        | VideoError::SkippedLeadingPicture(_)
+        | VideoError::MissingReference(_) => status::VIDEO_ENCODER_MALFUNCTION,
     }
 }
 
@@ -1058,13 +1083,18 @@ mod tests {
         }
     }
 
-    /// A session's decoder (`VtDecoder`) whose arm's write into the surface the guest lent stalls
-    /// answers the session only once the device is done with the write: `land` holds the arm's
-    /// error ([`answered_once_written`]) until then, the process living, the held stall counted,
-    /// and the session's `rels` of the surface comes only with the answer. The surface is mapped
-    /// through the decoder's views of guest RAM as a `VT_MESSAGE`'s lend is.
-    #[test]
-    fn a_session_s_stalled_decode_is_answered_once_the_device_is_done_with_its_write() {
+    /// A session's decoder (`VtDecoder`) over an arm's decoder, and an NV12 surface the guest lent
+    /// it, mapped through the decoder's views of guest RAM as a `VT_MESSAGE`'s lend is; with the
+    /// RAM and the device's decoder those views map it through.
+    struct Lent {
+        decoder: VtDecoder<FakePlatform>,
+        surface: GuestSurface,
+        _dec: super::super::decode::GraphicsDecoder<FakePlatform>,
+        _ram: reims_vgpu_vulkan::core::testkit::GuestRam,
+    }
+
+    /// [`Lent`] over `arm`, a stalled decode's answer held on `clock`.
+    fn lent(arm: Box<dyn GuestDecoder<FakePlatform>>, clock: Arc<dyn Runtime>) -> Lent {
         use reims_vgpu_graphics::region::Region;
         use reims_vgpu_vulkan::core::memory::descriptor::{
             GuestPhysicalRange, MemoryMapDescriptor,
@@ -1094,17 +1124,11 @@ mod tests {
             });
         }
         dec.set_guest_memory(MemoryMap::new(Arc::clone(&p), &desc).unwrap(), Arc::new(()));
-        let done = Arc::new(AtomicBool::new(false));
-        let decodes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let runtime = Arc::new(Counted::new(StdRuntime));
-        let mut decoder = VtDecoder {
-            decoder: Box::new(StallingArm {
-                done: Arc::clone(&done),
-                decodes: Arc::clone(&decodes),
-            }),
+        let decoder = VtDecoder {
+            decoder: arm,
             views: dec.lent_views(),
             device: p.device(),
-            clock: Arc::clone(&runtime) as Arc<dyn Runtime>,
+            clock,
             kept: VecDeque::new(),
             said: Vec::new(),
             tiles: None,
@@ -1115,6 +1139,33 @@ mod tests {
             runs: vec![(RAM, record.length.next_multiple_of(page))],
             table: false,
         });
+        Lent {
+            decoder,
+            surface,
+            _dec: dec,
+            _ram: ram,
+        }
+    }
+
+    /// A session's decoder (`VtDecoder`) whose arm's write into the surface the guest lent stalls
+    /// answers the session only once the device is done with the write: `land` holds the arm's
+    /// error ([`answered_once_written`]) until then, the process living, the held stall counted,
+    /// and the session's `rels` of the surface comes only with the answer. The surface is mapped
+    /// through the decoder's views of guest RAM as a `VT_MESSAGE`'s lend is.
+    #[test]
+    fn a_session_s_stalled_decode_is_answered_once_the_device_is_done_with_its_write() {
+        let done = Arc::new(AtomicBool::new(false));
+        let decodes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let runtime = Arc::new(Counted::new(StdRuntime));
+        let arm = Box::new(StallingArm {
+            done: Arc::clone(&done),
+            decodes: Arc::clone(&decodes),
+        });
+        let Lent {
+            mut decoder,
+            surface,
+            ..
+        } = lent(arm, Arc::clone(&runtime) as Arc<dyn Runtime>);
         let held = counted(VT_DECODE_STALL_HELD);
         let answer = done_while(&runtime, &done, || {
             catch_death(|| decoder.decode(&[], &[0, 0, 0, 1, 0x26, 0x01], &surface))
@@ -1127,6 +1178,63 @@ mod tests {
         assert_eq!(answer, Ok(Err(status::VIDEO_DECODER_MALFUNCTION)));
         assert_eq!(counted(VT_DECODE_STALL_HELD), held + 1);
         // The session lets go of it with its `rels`, which this test stands in for.
+        surface.letting_go();
+    }
+
+    /// An arm whose decoder holds no reference picture for any picture it is given, as a
+    /// session's that starts at a picture that is no random access point.
+    struct NoReferenceArm;
+
+    impl GuestDecoder<FakePlatform> for NoReferenceArm {
+        fn decode(
+            &mut self,
+            _parameter_sets: &[u8],
+            _au: &[u8],
+            _output: &GuestOutput<'_, FakePlatform>,
+        ) -> Result<Decoded, VideoError> {
+            Err(VideoError::MissingReference(
+                "a reference frame is missing".to_owned(),
+            ))
+        }
+    }
+
+    /// A picture that predicts from a reference the arm's decoder does not hold is answered
+    /// [`Decoded::ReferenceMissing`], which the session emits as
+    /// `kVTVideoDecoderReferenceMissingErr` with the frame dropped and no buffer: counted as its
+    /// own kind (`vt-decode-reference-missing`), its line logged once a boot, and no failed decode
+    /// (`vt-decode-failed` does not move).
+    #[test]
+    fn a_picture_whose_reference_is_missing_is_answered_dropped_not_failed() {
+        use reims_vgpu_vulkan::core::logging;
+        use reims_vgpu_vulkan::core::sync::Mutex;
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&lines);
+        assert!(logging::set_hook(
+            log::LevelFilter::Info,
+            Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
+        ));
+        let Lent {
+            mut decoder,
+            surface,
+            ..
+        } = lent(Box::new(NoReferenceArm), StdRuntime::shared());
+        let (missing, failed) = (
+            counted(VT_DECODE_REFERENCE_MISSING),
+            counted(VT_DECODE_FAILED),
+        );
+        for _ in 0..3 {
+            let answer = decoder.decode(&[], &[0, 0, 0, 1, 0x41, 0x9a], &surface);
+            assert_eq!(answer, Ok(Decoded::ReferenceMissing));
+        }
+        logging::clear_hook();
+        assert_eq!(counted(VT_DECODE_REFERENCE_MISSING), missing + 3);
+        assert_eq!(counted(VT_DECODE_FAILED), failed, "no decode failed");
+        let lines = lines.lock().clone();
+        let said = (lines.iter())
+            .filter(|line| line.contains("predicts from a reference its decoder does not hold"))
+            .count();
+        assert_eq!(said, 1, "{lines:?}");
         surface.letting_go();
     }
 

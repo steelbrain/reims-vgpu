@@ -303,6 +303,7 @@ fn copied_rig() -> (Rig, Box<dyn std::any::Any>, Arc<Gpu>) {
         made = Some(Arc::clone(&gpu));
         FakeVideo {
             runtime,
+            missing_first: 0,
             copied: Some(gpu),
         }
     });

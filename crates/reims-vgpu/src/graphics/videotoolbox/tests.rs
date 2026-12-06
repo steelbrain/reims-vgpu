@@ -410,8 +410,8 @@ fn each_frame_copied_by_the_cpu_is_counted_and_logged_once_a_kind() {
 
 /// A session's make that VideoToolbox refuses (-12906, -12910, -12911) is a stream the arm does
 /// not take; a picture's decode answers as the host's VideoToolbox did, which the guest's then
-/// answers: -12909 bad data, -12910 a format it does not take, and -12911, as any other status,
-/// a malfunction.
+/// answers: -12909 bad data, -17694 a missing reference (the guest's frame dropped), -12910 a
+/// format it does not take, and -12911, as any other status, a malfunction.
 #[test]
 fn a_make_and_a_decode_take_videotoolboxs_statuses_each_its_own_way() {
     use reims_vgpu_video::core::backend::BackendError;
@@ -422,6 +422,7 @@ fn a_make_and_a_decode_take_videotoolboxs_statuses_each_its_own_way() {
         BackendError::Unsupported(_) => "unsupported",
         BackendError::Malfunction(_) => "malfunction",
         BackendError::SkippedLeadingPicture(_) => "skipped",
+        BackendError::MissingReference(_) => "missing reference",
     };
     let error = |status| VtError {
         call: "a call",
@@ -429,6 +430,7 @@ fn a_make_and_a_decode_take_videotoolboxs_statuses_each_its_own_way() {
     };
     for (status, make, decode) in [
         (-12909, "bad data", "bad data"),
+        (-17694, "malfunction", "missing reference"),
         (-12906, "unsupported", "malfunction"),
         (-12910, "unsupported", "unsupported"),
         (-12911, "unsupported", "malfunction"),
