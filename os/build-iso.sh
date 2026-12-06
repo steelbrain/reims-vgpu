@@ -18,7 +18,8 @@
 #   2. installs archiso from Arch Linux's repositories, after a full upgrade of the container;
 #   3. copies os/profile into the work directory and links the systemd units that
 #      os/profile/units-enabled names into its root file system, and masks those
-#      os/profile/units-masked names (the tree holds no links);
+#      os/profile/units-masked names (the tree holds no links), and copies reimsos-settings'
+#      plymouth theme, the boot splash, into it;
 #   3a. checks that the repositories below have every package the installer's packages step
 #      installs from them (airootfs/etc/calamares/modules/reimsos-packages-online.conf);
 #   3b. with --repo, os/build-pkgs.sh's repository of Reims OS's own packages, carries them in
@@ -102,6 +103,11 @@ while read -r unit target; do
     mkdir -p "$work/profile/airootfs/etc/systemd/system/$target.wants"
     ln -sfn "$from" "$work/profile/airootfs/etc/systemd/system/$target.wants/$unit"
 done < "$profile/units-enabled"
+# The boot splash, reimsos-settings' plymouth theme, as the installed system has it: the live
+# system's /etc/plymouth/plymouthd.conf names it, and mkinitcpio's plymouth hook puts it in the
+# initramfs.
+mkdir -p "$work/profile/airootfs/usr/share/plymouth/themes/reimsos"
+cp "$here"/pkg/reimsos-settings/plymouth/* "$work/profile/airootfs/usr/share/plymouth/themes/reimsos/"
 # Each unit os/profile/units-masked names, masked as `systemctl mask` masks it.
 while read -r unit; do
     [[ -z $unit || $unit == \#* ]] && continue

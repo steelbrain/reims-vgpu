@@ -10,6 +10,9 @@ amd-ucode
 mkinitcpio
 mkinitcpio-archiso
 syslinux
+# The boot splash: reimsos-settings' theme, which os/build-iso.sh copies into the live system
+# (/etc/plymouth/plymouthd.conf names it, and the initramfs carries it).
+plymouth
 sudo
 less
 

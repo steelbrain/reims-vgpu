@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Reims OS
+Description=reims-vgpu's mark on black, and the questions the boot asks, such as a disk's passphrase
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/reimsos
+ScriptFile=/usr/share/plymouth/themes/reimsos/reimsos.script
