@@ -1488,6 +1488,7 @@ pub fn launched(inv: Invocation, name: &str, launch: &Launch) -> Invocation {
         args,
         env: inv.env,
         unset: inv.unset,
+        dirs: inv.dirs,
     }
 }
 
@@ -3085,6 +3086,7 @@ mod tests {
                 .to_vec(),
             env: vec![("REIMS_VGPU_LOG".to_owned(), "info".to_owned())],
             unset: vec!["REIMS_VGPU_WINDOW".to_owned()],
+            dirs: vec![],
         }
     }
 

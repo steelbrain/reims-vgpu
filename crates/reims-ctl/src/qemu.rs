@@ -140,6 +140,41 @@ pub struct Invocation {
     pub env: Vec<(String, String)>,
     /// Variables removed from QEMU's environment.
     pub unset: Vec<String>,
+    /// Directories QEMU writes into that a start makes first, and so a VM that has never started
+    /// may lack ([`run_dirs`]); the printed script makes them too ([`Invocation::shell_script`]).
+    pub dirs: Vec<RunDir>,
+}
+
+/// A directory QEMU writes into, which a start makes before it runs QEMU (`runtime::start`'s
+/// `prepare_run`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunDir {
+    pub path: PathBuf,
+    /// Made the user's alone (0700), as a start makes the QMP socket's directory outside the VM's
+    /// ([`crate::os::private_dir`]).
+    pub private: bool,
+}
+
+/// The directories `vm`'s QEMU writes into that a start makes first: with its logs on, the logs
+/// directory, which its serial console's log goes in (`-serial file:`), and the QMP socket's
+/// where it is outside the VM's directory ([`crate::vm::qmp_socket_in`]). QEMU makes neither,
+/// and ends as it starts where one is missing.
+pub fn run_dirs(vm: &Vm) -> Vec<RunDir> {
+    let mut dirs = Vec::new();
+    if vm.config.logs.enabled {
+        dirs.push(RunDir {
+            path: vm.logs_dir(),
+            private: false,
+        });
+    }
+    let sock = vm.qmp_socket();
+    if let Some(d) = sock.parent().filter(|d| *d != vm.dir) {
+        dirs.push(RunDir {
+            path: d.to_path_buf(),
+            private: true,
+        });
+    }
+    dirs
 }
 
 pub struct Ctx {
@@ -307,6 +342,7 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
         args: a,
         env,
         unset,
+        dirs: run_dirs(vm),
     })
 }
 
@@ -880,13 +916,20 @@ impl Invocation {
         cmd
     }
 
-    /// A POSIX shell script that runs it, an option and its value to a line.
+    /// A POSIX shell script that runs it, an option and its value to a line, after making the
+    /// directories it writes into ([`Invocation::dirs`]), so it runs as printed on a VM that has
+    /// never started.
     pub fn shell_script(&self, comment: &str) -> String {
         let mut s = String::from("#!/bin/sh\n");
         for line in comment.lines() {
             s.push_str("# ");
             s.push_str(line);
             s.push('\n');
+        }
+        for d in &self.dirs {
+            let mode = if d.private { "-m 700 " } else { "" };
+            let path = quote(&d.path.to_string_lossy());
+            s.push_str(&format!("mkdir -p {mode}{path}\n"));
         }
         for k in &self.unset {
             s.push_str(&format!("unset {k}\n"));
@@ -2768,11 +2811,56 @@ pub(crate) mod tests {
             ],
             env: vec![("X".into(), "1 2".into())],
             unset: vec!["Y".into()],
+            dirs: vec![
+                RunDir {
+                    path: "/v/a b/logs".into(),
+                    private: false,
+                },
+                RunDir {
+                    path: "/run/r".into(),
+                    private: true,
+                },
+            ],
         };
         let s = inv.shell_script("hello");
         assert_eq!(
             s,
-            "#!/bin/sh\n# hello\nunset Y\nexport X='1 2'\nexec /q/qemu \\\n  -name 'a b' \\\n  -S \\\n  -m 8G\n"
+            "#!/bin/sh\n# hello\nmkdir -p '/v/a b/logs'\nmkdir -p -m 700 /run/r\nunset Y\n\
+             export X='1 2'\nexec /q/qemu \\\n  -name 'a b' \\\n  -S \\\n  -m 8G\n"
         );
+    }
+
+    /// The printed script makes the directories QEMU writes into before it runs QEMU, as a start
+    /// does, so it runs as printed on a VM that has never started: with its logs on, the logs
+    /// directory, which `-serial file:` names and QEMU does not make; and a QMP socket's outside
+    /// the VM's directory, the user's alone. With its logs off and the socket in the VM's
+    /// directory, it makes none.
+    #[test]
+    fn the_printed_script_makes_the_directories_qemu_writes_into() {
+        let ctx = ctx(linux());
+        let mut vm = q35_vm();
+        let script = invocation(&vm, &ctx).unwrap().shell_script("hello");
+        assert!(!script.contains("mkdir"), "{script}");
+        vm.config.logs.enabled = true;
+        let inv = invocation(&vm, &ctx).unwrap();
+        assert!(has(&inv.args, &["-serial", "file:/vms/t/logs/serial.log"]));
+        let script = inv.shell_script("hello");
+        assert!(
+            script.starts_with("#!/bin/sh\n# hello\nmkdir -p /vms/t/logs\nunset "),
+            "{script}"
+        );
+        // A VM whose directory leaves no room for its socket's path has the socket in the
+        // runtime directory (vm::qmp_socket_in).
+        vm.dir = PathBuf::from(format!("/vms/{}", "t".repeat(100)));
+        let sock = vm.qmp_socket();
+        let runtime = sock.parent().unwrap();
+        assert_ne!(runtime, vm.dir);
+        let script = invocation(&vm, &ctx).unwrap().shell_script("hello");
+        let want = format!(
+            "\n# hello\nmkdir -p {}\nmkdir -p -m 700 {}\nunset ",
+            quote(&vm.logs_dir().to_string_lossy()),
+            quote(&runtime.to_string_lossy())
+        );
+        assert!(script.contains(&want), "{script}");
     }
 }
