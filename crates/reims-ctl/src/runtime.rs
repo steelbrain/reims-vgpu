@@ -3195,7 +3195,10 @@ mod tests {
     #[test]
     fn a_start_waits_for_the_scope_of_a_qemu_that_just_ended() {
         use crate::os::{QEMU_EXIT_MEASURED, follows_the_measured_exit};
-        assert!(follows_the_measured_exit(SCOPE_END_WAIT, QEMU_EXIT_MEASURED));
+        assert!(follows_the_measured_exit(
+            SCOPE_END_WAIT,
+            QEMU_EXIT_MEASURED
+        ));
         let unit = scope_unit("kv-26");
         // A scope active for its first `n` looks.
         let looks = &std::cell::Cell::new(0);
