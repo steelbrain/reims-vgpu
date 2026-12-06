@@ -36,9 +36,9 @@
 //!   with it, and the process dies past it: no read of the caches comes before their acquire,
 //!   and none waits for them unbounded. Work the backend kept that writes nothing the landing
 //!   lent it (`Unfinished::writes_lent`: NVDEC's decode that ran past its deadline before its
-//!   copies were made, and a read back's NVDEC copies into the decoder's staging) is not waited
-//!   for, up to `UNHELD_MOST` kept at once: the picture fails at once, as one whose work
-//!   stopped, and the process lives. A picture the hardware answered
+//!   copies were made, a read back's copies into the backend's staging, a stalled VA-API pool's
+//!   own surfaces) is not waited for, up to `UNHELD_MOST` kept at once: the picture fails at
+//!   once, as one whose work stopped, and the process lives. A picture the hardware answered
 //!   failed that the backend lands all the same, as the hardware left it
 //!   ([`Landing::hardware_failed`]), is logged and counted apart, and lands as any other: a
 //!   Mac's hardware H.264 decoder hands such a picture on with no error (`super::nvidia`). A
@@ -2127,8 +2127,8 @@ const IN_PAGES: &str = "a picture's landing in its output";
 /// processing into their import, and the VA-API arm's GPU copy into the output's planes
 /// (`super::vaapi`'s `gpu_copy`). Work kept that writes nothing the landing lent
 /// (`Unfinished::writes_lent`) holds nothing: NVDEC's decode past its deadline before its
-/// copies, and a read back's NVDEC copies into the decoder's own staging; the picture fails at
-/// once. Counted ([`STALL_HELD_CODE`]) and logged once a boot
+/// copies, a read back's copies into the backend's own staging, a stalled VA-API pool's own
+/// surfaces; the picture fails at once. Counted ([`STALL_HELD_CODE`]) and logged once a boot
 /// for each kind of `error`, it waits on `clock` up to [`STALL_HOLD`], and the process dies past it
 /// ([`hold_while_kept`]), so the output's clear and the session's signal of its value, which
 /// completes the decode's command buffer and lets a reset's wait for that buffer end, come only

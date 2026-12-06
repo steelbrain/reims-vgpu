@@ -51,6 +51,8 @@ mod lazy;
 #[cfg(test)]
 #[cfg(windows)]
 mod shared;
+#[cfg(test)]
+mod stall;
 
 /// The most surfaces a pool makes. A DPB holds 16 frames at most (A.3.1),
 /// so the rest are the current picture and frames the caller holds; past
@@ -950,21 +952,33 @@ impl Surface {
     }
 
     /// Waits for the surface's decode to finish, until `deadline`: past it
-    /// the pool is stalled, and a stalled pool's surfaces fail at once.
+    /// the pool is stalled, and a stalled pool's surfaces fail at once. A
+    /// target's decode that may still be running is kept then
+    /// ([`keep_stalled_target`]).
     pub(crate) fn sync_by(&self, deadline: MonoTime) -> Result<(), Error> {
-        self.pool.stalled()?;
-        // A test's slow decode ([`Point::DecodeWait`]): none in any other build.
-        let decoding = video_delay::at(Point::DecodeWait);
-        let synced = wait::wait_for_delayed(
-            self.display(),
-            Work::Surface(self.id),
-            deadline,
-            "a decode in time",
-            decoding,
-        );
-        if let Err(Error::Stalled(what)) = &synced {
-            PoolInner::stall_delayed(&self.pool, what, decoding);
-        }
+        let (synced, decoding) = match self.pool.stalled() {
+            Err(error) => (Err(error), Delay::none()),
+            Ok(()) => {
+                // A test's slow decode ([`Point::DecodeWait`]): none in any other build.
+                let decoding = video_delay::at(Point::DecodeWait);
+                let synced = wait::wait_for_delayed(
+                    self.display(),
+                    Work::Surface(self.id),
+                    deadline,
+                    "a decode in time",
+                    decoding,
+                );
+                if let Err(Error::Stalled(what)) = &synced {
+                    PoolInner::stall_delayed(&self.pool, what, decoding);
+                }
+                (synced, decoding)
+            }
+        };
+        keep_stalled_target(self.target.is_some(), &synced, || {
+            let works = vec![Work::Surface(self.id)];
+            let what = "a stalled decode into a target";
+            wait::keep_delayed(self.display(), what, works, (), decoding);
+        });
         synced
     }
 
@@ -1129,17 +1143,34 @@ impl Unfinished for Kept {
         (self.pools.iter()).all(|pool| wait::all_done(&pool.display, &pool.works()))
     }
 
-    /// `true`, though the pools' own work writes only their surfaces ([`PoolInner::works`]): a
-    /// stalled pool is the one work kept for its frame where the video-processing runs into a
-    /// guest buffer's or a device cache's import, issued ahead of the decode's sync
-    /// (`super::zero_copy`'s `write_planes`), are not kept themselves: those are kept apart only
-    /// where a run's own wait answers [`Error::Stalled`], and a run the driver answers done or
-    /// failed while the decode behind it is pending may still write the import once the decode
-    /// finishes. So the pool stays held, and its landing's hold covers those runs, until each
-    /// route that issues a run or a decode into a target ahead of a pool surface's sync keeps
-    /// that work itself (`docs/video/bugs.md`, D38).
+    /// `false`: what the pools' work can still write is the pools' own surfaces
+    /// ([`PoolInner::works`]): those each pool made (`PoolState::all`, by `vaCreateSurfaces`, of
+    /// the driver's memory on Linux and of Direct3D 12 textures of ours on Windows,
+    /// `shared_surfaces`) and its staged copy back's surface, which the work keeps with the
+    /// pools, a stalled pool lending none again. Another device reads a surface only once its
+    /// decode's sync returned (`Frame::export`, `Frame::texture`), which a stall's did not. What
+    /// may write memory a caller lent is kept apart by the thread whose wait answered the stall,
+    /// answering `true`: a decode into a target over the caller's memory
+    /// ([`keep_stalled_target`]), and the video-processing runs into a guest buffer's or a device
+    /// cache's import issued behind the decode (`super::zero_copy`'s `keep_runs_behind`).
     fn writes_lent(&self) -> bool {
-        true
+        false
+    }
+}
+
+/// Keeps the decode into a surface, by `keep`, where the surface is a target (`target`) over a
+/// caller's memory, a device cache, and its sync answered [`Error::Stalled`]: past its own
+/// deadline, or at once where an earlier frame stalled its pool, behind a decode the driver may
+/// still be running. The decode may write the target once its picture failed, and the stalled
+/// pool's own work, which writes only its surfaces, holds nothing for it (`Kept::writes_lent`).
+/// The target is kept as it drops too (`Surface`'s drop), but its last holder may be the
+/// decoder's DPB, which stores every HEVC picture as a reference (H.265 C.5.2.3) until a later
+/// picture's reference picture set lets it go, so the drop can come on another thread, after
+/// the landing that waits for it failed. So the sync's own thread keeps the decode, holding
+/// nothing: the target's memory stays its surface's, kept again as that drops.
+fn keep_stalled_target(target: bool, synced: &Result<(), Error>, keep: impl FnOnce()) {
+    if target && matches!(synced, Err(Error::Stalled(_))) {
+        keep();
     }
 }
 

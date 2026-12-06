@@ -247,6 +247,63 @@ fn a_stalled_writes_surface_goes_back_only_once_the_write_is_done_on_nvdec() {
     a_stalled_writes_surface_goes_back_only_once_the_write_is_done(Arm::Nvidia);
 }
 
+/// On VA-API, a decode whose wait is answered done 6 s after it began, past the device's 5 s wait
+/// (`DEVICE_WAIT`), its picture's video-processing runs into the surface the guest lent issued
+/// right behind it: the GPU finishes both as usual, a delay of the run's own alone, so the runs'
+/// wait, asked once past the deadline, answers done. The runs are kept all the same (the VA
+/// crate's `keep_runs_behind`), and the decode's answer, with the surface's return to the guest,
+/// waits until they are let go (`vt-decode-stall-held`): within the hold, not at its end. The
+/// stalled pool's own work holds nothing; each picture after it fails too, the decoder stalled;
+/// and once the session ends, every work kept is let go. No GPU work is held: the GPU runs as it
+/// would, and the leg runs the test alone on its card, an ordinary run after it.
+#[test]
+#[ignore = "needs a VA-API GPU: run on the VA-API host"]
+fn a_stalled_decodes_runs_hold_its_answer_until_they_are_let_go_on_va_api() {
+    use reims_vgpu_video::core::device_wait::{DEVICE_WAIT, Lingering};
+
+    use super::super::video_host::STALL_HOLD;
+    use super::super::vt::VT_DECODE_STALL_HELD;
+
+    let held = crate::platform::counted(VT_DECODE_STALL_HELD);
+    let schedule = Schedule::new().with(Point::DecodeWait, 0, Duration::from_secs(6));
+    let played = played(Arm::VaApi, Some(3), schedule);
+    played.assert_kept();
+    assert!(
+        played.reached(Point::DecodeWait) > 0 && played.reached(Point::WriteWait) > 0,
+        "a decode's wait, with a hardware write behind it: {}",
+        played.report()
+    );
+    assert_eq!(played.frames.len(), 3, "{}", played.report());
+    for frame in &played.frames {
+        assert!(
+            frame.emitted.is_some_and(|status| status != 0),
+            "the stalled decode's picture fails, and each after it: {}",
+            played.report()
+        );
+    }
+    let first = &played.frames[0];
+    let ((_, lent), rels) = (first.lent.unwrap(), first.rels.unwrap());
+    let took = rels.saturating_duration_since(lent);
+    assert!(
+        took >= DEVICE_WAIT && took < STALL_HOLD,
+        "answered once the runs were let go, within the hold: {took:?}, {}",
+        played.report()
+    );
+    assert!(
+        crate::platform::counted(VT_DECODE_STALL_HELD) > held,
+        "the answer held for the runs behind the stalled decode: {}",
+        played.report()
+    );
+    let kept = || Lingering::made().map_or(0, Lingering::count);
+    for _ in 0..150 {
+        if kept() == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(kept(), 0, "every work kept let go once the session ended");
+}
+
 /// Audit 3406 on `arm`: each decode a stalled write fails, the hardware's write into the surface
 /// answered done 6 s after it began, is counted (`vt-decode-failed`), and said at WARN once for
 /// each class of its reason, the rest at debug.

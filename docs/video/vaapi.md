@@ -586,18 +586,24 @@ answers for its device, `rt_platform::HostGpu`). The arm
   (`video_host`'s `Landing::failed_in_caches`), once the driver answered:
   the device's reads see what the hardware left, as a Mac's reads of an
   IOSurface do. A stall's work, which may still write, is waited for first:
-  the landing waits for the work it kept (the stalled pool, the frame's
-  target, a stalled write into the cache) to be let go, up to
+  the landing waits for the work it kept (the frame's target, the runs
+  into the cache) to be let go, up to
   `video_host::STALL_HOLD` (10 s), and the process dies past it. A picture
   whose video processing into its output's pages, where they lie, stalled
   is held the same way before the session signals its failure
   (`video_host`'s `hold_stalled_landing`), so the guest's command buffer
   completes only once nothing of the host's writes the pages. The stalled
-  pool is held too, though its own work writes only the surfaces it made
-  (`Kept::writes_lent` in `surface.rs`): the runs into an import go to the
-  driver right behind the decode, ahead of its sync, and are kept apart only
-  where a run's own wait answers stalled, so the pool's hold is what covers
-  a run the driver answered while the decode behind it was pending
+  pool itself holds nothing: its work writes the surfaces the pool made and
+  its staged copy back's, its own (`Kept::writes_lent` in `surface.rs`).
+  What may write a caller's memory is kept apart, and held, by the thread
+  whose wait answered the stall, a pool an earlier frame stalled included:
+  the runs into an import, which go to the driver right behind the decode,
+  whatever their own wait answered (`keep_runs_behind` in `zero_copy.rs`),
+  and a decode into a target, which the decoder's DPB may hold past the
+  landing (`keep_stalled_target`). So a picture read back whose decode
+  stalled fails at once, and the process lives, up to
+  `device_wait::UNHELD_MOST` (2) such works kept at once, while one whose
+  runs or target decode were issued behind the stall is held as above
   ([bugs.md](bugs.md), D38).
 - **Surfaces.** A picture holds its decode surface until it lands, and
   the session holds no more pictures unlanded than the decoder's spare

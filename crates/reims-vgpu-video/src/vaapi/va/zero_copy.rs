@@ -97,7 +97,8 @@
 //! (`super::wait`). Runs past it may still write the guest's pages: the
 //! frame fails as a malfunction, never declined to the CPU's copy, which
 //! would write the buffer too, and the import is kept until the GPU is done
-//! with each strip. The frame's pool is stalled with it
+//! with each strip. So are runs behind a decode past it, whatever their own
+//! wait answered ([`keep_runs_behind`]). The frame's pool is stalled with it
 //! (`super::surface`). For the same reason, a frame whose run into a strip
 //! fails to issue is declined only once the runs into the strips before it
 //! are done, or fails with them past the deadline.
@@ -572,6 +573,24 @@ fn runs_behind_the_decode<T>(
     (decoded, ran)
 }
 
+/// Keeps a frame's runs into its import, by `keep`, once, where they may still write the buffer
+/// after the frame's write answers: where their own wait answered [`Error::Stalled`], and where
+/// the decode's did, whatever theirs answered. The decode's answer comes between the runs' issue
+/// and their wait ([`runs_behind_the_decode`]), and only once every run was issued
+/// ([`GuestImport::run`]), so a decode that answered stalled has runs behind it; they read what
+/// it writes, and the driver orders them after it. A run's wait made past the decode's deadline
+/// asks once (`super::wait`), and its answer, done or an error, says nothing of runs the driver
+/// may still start once the decode finishes: so they are kept as runs that stalled are, held
+/// until the driver answers each strip done. A pool an earlier frame stalled answers the decode's
+/// wait so at once (`Surface::sync_by`), keeping nothing for this frame's landing: its runs,
+/// issued behind a decode the driver may still be running, are kept here too.
+fn keep_runs_behind(decoded: &Result<(), Error>, ran: &Result<(), Error>, keep: impl FnOnce()) {
+    let stalled = |answer: &Result<(), Error>| matches!(answer, Err(Error::Stalled(_)));
+    if stalled(ran) || stalled(decoded) {
+        keep();
+    }
+}
+
 /// [`write()`] and [`write_packed`], once the buffer's format is the frame's.
 fn write_planes(
     frame: &Frame,
@@ -660,12 +679,12 @@ fn write_planes(
         },
         decoded_now,
     );
-    if let Err(Error::Stalled(_)) = &ran {
+    keep_runs_behind(&decoded, &ran, || {
         let works = import.works();
         let held = Arc::clone(&import);
         let what = "a stalled write into a guest buffer";
         wait::keep_delayed(display, what, works, held, delay);
-    }
+    });
     // The decode: a failure here is the frame's, as a read back's would be,
     // whatever the runs behind it wrote.
     decoded?;
@@ -1236,8 +1255,11 @@ impl Strip {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+    use crate::core::device_wait::{KeptMark, Lingering, Unfinished, poll_until};
+    use crate::core::runtime::{Runtime as _, StdRuntime};
 
     thread_local! {
         /// Set by a test: the issue of a strip's run, counted from 0 on its
@@ -1566,6 +1588,137 @@ mod tests {
         assert!(decoded.is_ok());
         assert_eq!(ran, 8);
         assert_eq!(*calls.borrow(), ["no run issued"]);
+    }
+
+    /// Work a test keeps in place of a frame's import ([`keep_runs_behind`]): done once its flag
+    /// is set, and, as the import's kept runs (`wait::keep_delayed`), work that may write what its
+    /// keeper was lent.
+    struct Runs(Arc<AtomicBool>);
+
+    impl Unfinished for Runs {
+        fn finished(&mut self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    /// Waits up to 5 s of real time for `ready`.
+    fn eventually(mut ready: impl FnMut() -> bool) -> bool {
+        let real = StdRuntime;
+        let deadline = real.deadline_in(std::time::Duration::from_secs(5));
+        poll_until(&real, deadline, || ready().then_some(())).is_some()
+    }
+
+    /// The error of a run's wait the driver answered failed, not stalled.
+    fn failed_wait() -> Result<(), Error> {
+        Err(Error::Va {
+            call: "vaSyncSurface2",
+            // `VA_STATUS_ERROR_OPERATION_FAILED`.
+            status: 0x01,
+            message: "operation failed".into(),
+        })
+    }
+
+    /// What a frame's write keeps on `lingering` of its runs, every one issued, under a mark taken
+    /// before it, as a landing's: its decode's wait answering `decoded`, and its runs' `ran`.
+    /// Answers the mark, how many times the runs were kept, and the flag that finishes them.
+    fn written(
+        lingering: &Lingering,
+        decoded: Result<(), Error>,
+        ran: Result<(), Error>,
+    ) -> (KeptMark, usize, Arc<AtomicBool>) {
+        let mark = KeptMark::here();
+        let done = Arc::new(AtomicBool::new(false));
+        let mut kept = 0;
+        let (decoded, ran) = runs_behind_the_decode(
+            || decoded,
+            |issued: &mut dyn FnMut()| {
+                issued();
+                ran
+            },
+            &mut || {},
+        );
+        keep_runs_behind(&decoded, &ran, || {
+            kept += 1;
+            let runs = Box::new(Runs(Arc::clone(&done)));
+            lingering.keep("a stalled write into a guest buffer", runs);
+        });
+        (mark, kept, done)
+    }
+
+    /// A frame's runs, issued behind a decode whose wait answered stalled, are kept once whatever
+    /// their own wait answered: done, a plain error, or stalled too ([`keep_runs_behind`]); the
+    /// landing's mark holds them until they are let go. A decode that answered, done or failed,
+    /// with its runs done, keeps nothing.
+    #[test]
+    fn runs_issued_behind_a_stalled_decode_are_kept_whatever_their_wait_answers() {
+        let runtime = StdRuntime::shared();
+        let lingering = Lingering::new(&runtime);
+        let answers = [
+            ("done", Ok(())),
+            ("a plain error", failed_wait()),
+            (
+                "stalled too",
+                Err(Error::Stalled("a write into a guest buffer in time".into())),
+            ),
+        ];
+        for (answered, ran) in answers {
+            let decoded = Err(Error::Stalled("a decode in time".into()));
+            let (mark, kept, done) = written(&lingering, decoded, ran);
+            assert_eq!(kept, 1, "runs that answered {answered}: kept once");
+            assert!(
+                lingering.holds_since(mark),
+                "runs that answered {answered}: held"
+            );
+            done.store(true, Ordering::SeqCst);
+            assert!(
+                eventually(|| !lingering.holds_since(mark)),
+                "runs that answered {answered}: let go once done"
+            );
+        }
+        for (case, decoded) in [
+            ("a decode done", Ok(())),
+            ("a failed decode", failed_wait()),
+        ] {
+            let (mark, kept, _) = written(&lingering, decoded, Ok(()));
+            assert_eq!(kept, 0, "{case}, its runs done: nothing kept");
+            assert!(!lingering.holds_since(mark), "{case}: nothing held");
+        }
+        assert!(eventually(|| lingering.count() == 0));
+    }
+
+    /// The mistake this pins: a frame whose pool an earlier frame had stalled answered its
+    /// decode's wait at once (`Surface::sync_by`), and its runs, issued behind a decode the driver
+    /// was given before the stall, were kept only where their own wait answered stalled. The pool
+    /// was kept by the earlier frame, before this frame's landing took its mark, so the landing
+    /// found nothing kept for it, held or not, and failed at once while those runs could still
+    /// write the guest's buffer. They are kept now whatever their wait answered, and the
+    /// landing's mark holds them until they are let go.
+    #[test]
+    fn runs_behind_a_decode_whose_pool_an_earlier_frame_stalled_are_kept() {
+        let runtime = StdRuntime::shared();
+        let lingering = Lingering::new(&runtime);
+        // The earlier frame's stall keeps the pool, before the later frame's mark: held here,
+        // so that only what the later frame keeps can hold its mark.
+        let pool_done = Arc::new(AtomicBool::new(false));
+        let pool = Box::new(Runs(Arc::clone(&pool_done)));
+        lingering.keep("a stalled decoder's NV12 1920x1088 surfaces", pool);
+        let earlier = "a decode in time, of an earlier frame of the pool";
+        for (answered, ran) in [("done", Ok(())), ("a plain error", failed_wait())] {
+            let decoded = Err(Error::Stalled(earlier.into()));
+            let (mark, kept, done) = written(&lingering, decoded, ran);
+            assert_eq!(kept, 1, "runs that answered {answered}: kept");
+            assert!(
+                lingering.holds_since(mark),
+                "runs that answered {answered}: the later frame's landing is held"
+            );
+            done.store(true, Ordering::SeqCst);
+            assert!(
+                eventually(|| !lingering.holds_since(mark)),
+                "runs that answered {answered}: let go once done"
+            );
+        }
+        pool_done.store(true, Ordering::SeqCst);
+        assert!(eventually(|| lingering.count() == 0));
     }
 
     /// A frame's runs, issued right behind its decode with no wait between them
