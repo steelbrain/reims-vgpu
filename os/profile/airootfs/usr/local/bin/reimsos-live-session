@@ -23,7 +23,7 @@ export XDG_SESSION_TYPE=wayland
 say "session $session starting"
 case $session in
     hyprland)
-        Hyprland --config /usr/share/reimsos/live/hyprland.conf > "$log" 2>&1
+        Hyprland --config /usr/share/reimsos/live/hyprland.lua > "$log" 2>&1
         ;;
     sway)
         # wlroots refuses a software renderer unless told: the lab's VM has no GPU, and Mesa's

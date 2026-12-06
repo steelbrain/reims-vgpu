@@ -1,7 +1,7 @@
 #!/bin/bash
-# Runs in the live session (Hyprland's exec-once, sway's exec): starts the installer, CachyOS's
-# Calamares with its online settings, and reports on the serial console, for os/check-iso.sh,
-# each line starting REIMSOS:
+# Runs in the live session (Hyprland's hyprland.start hook, sway's exec): starts the installer,
+# CachyOS's Calamares with its online settings, and reports on the serial console, for
+# os/check-iso.sh, each line starting REIMSOS:
 #   installer-window-shown session=S after_s=N   once the compositor lists the installer's window
 #   installer-window-missing session=S           where it lists none 10 minutes after the start
 #   MEM session=S phase=P ...                    the system's memory 60 s after the window shows
