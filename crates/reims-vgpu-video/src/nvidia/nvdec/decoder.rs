@@ -2227,7 +2227,11 @@ pub(crate) mod tests {
         for (size, surfaces) in [((400, 258), 8), ((1920, 1088), 5), ((3840, 2160), 20)] {
             let info = reconfiguration(size, surfaces);
             let what = format!("{size:?} with {surfaces} surfaces");
-            assert_eq!((info.ulWidth, info.ulHeight), size, "the coded size, {what}");
+            assert_eq!(
+                (info.ulWidth, info.ulHeight),
+                size,
+                "the coded size, {what}"
+            );
             assert_eq!(
                 (info.ulTargetWidth, info.ulTargetHeight),
                 size,
