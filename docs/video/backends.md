@@ -1,7 +1,7 @@
 # The host's video arms
 
-The reims-graphics device's video runs on one of the host's arms: NVDEC or VA-API on Linux,
-VA-API on Windows, and VideoToolbox's hardware decoders and encoders on a Mac host
+The reims-graphics device's video runs on one of the host's arms: NVDEC or VA-API on Linux and
+Windows, and VideoToolbox's hardware decoders and encoders on a Mac host
 ([devices.md](devices.md), "Which hardware"). This file is how they are put together: the
 crate, the traits between them, and how each is tested.
 
@@ -14,7 +14,7 @@ crate, the traits between them, and how each is tested.
 | `core` (`src/core.rs`) | What the arms share: the threads and clock the host gives them, their locks, a guest surface's memory as a device reaches it, and their bounded waits ([core.md](core.md)) |
 | `codec` (`src/codec.rs`) | The codecs above the hardware, in plain Rust: H.264's and HEVC's syntax, order counts and DPB over an `Accelerator` that decodes the slice data, AV1's OBUs, headers, tile groups and reference slots over one that decodes the tile data, VP9's superframes, frame headers and reference slots over one that decodes a frame's compressed header and tiles, and the encoders' portable half: settings, GOP, parameter sets, slice headers and configuration records |
 | `vaapi` (`src/vaapi.rs`, Linux and Windows) | VA-API through libva, loaded at run time: the decoders and encoders on the codec module, the import check and zero copy ([vaapi.md](vaapi.md)) |
-| `nvidia` (`src/nvidia.rs`, Linux) | NVDEC and NVENC over the CUDA driver API, loaded at run time: the decoder of whole access units and the encoder ([nvidia.md](nvidia.md)) |
+| `nvidia` (`src/nvidia.rs`, Linux and Windows) | NVDEC and NVENC over the CUDA driver API, loaded at run time: the decoder of whole access units and the encoder ([nvidia.md](nvidia.md)) |
 | `videotoolbox` (`src/videotoolbox.rs`, macOS) | VideoToolbox's hardware decoders and encoders on a Mac host, through hand-written bindings of VideoToolbox's, CoreMedia's, CoreVideo's, IOSurface's and CoreFoundation's C API: a session of an H.264 or HEVC stream that lands its pictures in IOSurfaces of VideoToolbox's pool laid out as the guest's buffer attributes ask, and the probe of what the host's hardware decodes (`hardware_offers`); a compression session of an H.264 or HEVC stream made with the properties the guest set, fed pixel buffers of its own pool, and the probe of what the host's hardware encodes (`encoder_offers`) |
 | `paravirt` (`src/paravirt.rs`) | VideoToolbox's paravirtual protocol, the host's side: the `vtpv` messages an arm64 guest's VideoToolbox sends through the device's `VT_MESSAGE` (the host lists an x86-64 guest no decoder or encoder: [devices.md](devices.md), "VideoToolbox's paravirtual path on x86-64 guests"), the decoder list and capabilities answered from the arm's decoders, the decoder sessions, each on a thread of its own over a backend that lands its pictures in the buffers the guest lends, and the encoder sessions, over a backend that encodes the source frames the guest lends (on VA-API, written by the GPU from a buffer over their pages into an input of the encoder's, memory of the runtime device's that the encoder's display imports, on NVENC into memory CUDA imported, which NVENC registers as input, on a Mac host into a pixel buffer of VideoToolbox's pool, else read through the host's view of the pages and uploaded or copied), whose samples the session emits ([design.md](../graphics-kext/design.md), "Decided", 17) |
 
@@ -54,9 +54,9 @@ reims-vgpu's `graphics` module holds the arms themselves: `graphics/nvidia.rs`,
 
 `graphics_video` (`graphics/video_choice.rs`) asks each arm in turn for the runtime device:
 NVIDIA's (NVDEC and NVENC), then VA-API. Each that declines says why in one line at info, and costs no more than
-asking: a GPU that is not NVIDIA's loads no CUDA. NVIDIA's is built on Linux alone, VA-API's on Linux
-and Windows. On macOS the one arm is VideoToolbox's, which declines where the host's hardware
-decodes none of the streams it would list; its encoders are those its hardware encodes a profile of.
+asking: a GPU that is not NVIDIA's loads no CUDA. Both are built on Linux and Windows. On macOS
+the one arm is VideoToolbox's, which declines where the host's hardware decodes none of the
+streams it would list; its encoders are those its hardware encodes a profile of.
 
 ## Tests
 

@@ -2,7 +2,8 @@
 //! ([`rt_graphics_video`]): the first that takes the platform device, in this order. Each that declines says why in one line at info, and costs no
 //! more than asking: a GPU that is not NVIDIA's loads no CUDA.
 //!
-//! 1. NVDEC, where the device is an NVIDIA GPU that CUDA opens (Linux: `super::nvidia`).
+//! 1. NVDEC, where the device is an NVIDIA GPU that CUDA opens (Linux and Windows:
+//!    `super::nvidia`).
 //! 2. VA-API, on the device's render node, whatever its vendor (Linux: `super::vaapi`), or on
 //!    Windows on its DXGI adapter, over Mesa's VA-on-D3D12 driver (`super::vaapi::open_on_rt`),
 //!    by the LUID Vulkan answers for the device, where each picture lands by the CPU's copy.
