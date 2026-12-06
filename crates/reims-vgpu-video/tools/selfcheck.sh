@@ -12,8 +12,14 @@
 # host's ffmpeg has an encoder of: H.264 High (libx264), HEVC Main and Main 10
 # (libx265), VP9 (libvpx-vp9) and AV1 (libsvtav1, else libaom-av1), each with
 # B-frames or their codec's reordering, a key frame every two seconds, at
-# SIZE (default 1920x1080), RATE (30) and FRAMES (1200: 40 s). A codec whose
-# encoder the host lacks is skipped, saying so. The streams are made from
+# SIZE (default 1920x1080), RATE (30) and FRAMES (1200: 40 s). H.264's and
+# HEVC's B pictures are fixed, three between references, and none is a
+# reference (no pyramid), so about three pictures in four are ones no later
+# picture predicts from: a play of them reaches both of the VA-API arm's ways
+# into a device cache, a picture decoded there and one its video processing
+# copies there (reims-vgpu's graphics/vaapi.rs). The encoders' own choice of
+# B-frames made none such of these pictures, measured on x264 and x265. A
+# codec whose encoder the host lacks is skipped, saying so. The streams are made from
 # scratch, by the crate's selfcheck-frames example, on our hosts; x264, x265,
 # libvpx, SVT-AV1, aom and ffmpeg are test oracles alone, and nothing they write
 # is committed. Each stream is tagged BT.709 (primaries, transfer and matrix) at
@@ -75,12 +81,14 @@ encode() {
   local name=$1 out=$2 size=$3 rate=$4 frames=$5
   local width=${size%x*} height=${size#*x} keyint=$((2 * rate)) args
   case $name in
-    h264) args=(-c:v libx264 -profile:v high -preset medium -crf 18 -bf 3
+    h264) args=(-c:v libx264 -profile:v high -preset medium -crf 18
+      -x264-params "bframes=3:b-adapt=0:b-pyramid=none"
       -g "$keyint" -pix_fmt yuv420p) ;;
     hevc) args=(-c:v libx265 -preset medium -crf 20 -tag:v hvc1 -pix_fmt yuv420p
-      -x265-params "keyint=$keyint:bframes=4:log-level=error") ;;
+      -x265-params "keyint=$keyint:bframes=3:b-adapt=0:b-pyramid=0:log-level=error") ;;
     hevc10) args=(-c:v libx265 -preset medium -crf 20 -tag:v hvc1
-      -pix_fmt yuv420p10le -x265-params "keyint=$keyint:bframes=4:log-level=error") ;;
+      -pix_fmt yuv420p10le
+      -x265-params "keyint=$keyint:bframes=3:b-adapt=0:b-pyramid=0:log-level=error") ;;
     vp9) args=(-c:v libvpx-vp9 -crf 24 -b:v 0 -g "$keyint" -row-mt 1 -pix_fmt yuv420p) ;;
     av1:libsvtav1) args=(-c:v libsvtav1 -crf 28 -preset 8 -g "$keyint" -pix_fmt yuv420p) ;;
     av1:libaom-av1) args=(-c:v libaom-av1 -crf 30 -b:v 0 -cpu-used 6 -g "$keyint"
