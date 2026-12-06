@@ -367,7 +367,12 @@ mod tests {
             start_multiple: 1,
             planes: &[],
         };
-        let format = |pixel_format| rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format });
+        let format = |pixel_format| {
+            rt::Error::Unsupported(rt::Gap::TextureFormat {
+                pixel_format,
+                cause: rt::TextureFormatCause::FormatQuery,
+            })
+        };
         refused_by_rt(&desc, &format(rt::PixelFormat::BGRA8Unorm));
         refused_by_rt(&desc, &format(rt::PixelFormat::Depth32Float));
         logging::clear_hook();

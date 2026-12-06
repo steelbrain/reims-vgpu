@@ -478,7 +478,12 @@ mod tests {
             Box::new(move |_, _, message| seen.lock().push(message.to_owned())),
         ));
         let before = counted(D3D11_SURFACE_REFUSED_CODE);
-        let format = |pixel_format| rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format });
+        let format = |pixel_format| {
+            rt::Error::Unsupported(rt::Gap::TextureFormat {
+                pixel_format,
+                cause: rt::TextureFormatCause::FormatQuery,
+            })
+        };
         refused_by_rt(&[], &format(rt::PixelFormat::BGRA8Unorm));
         refused_by_rt(&[], &format(rt::PixelFormat::Depth32Float));
         logging::clear_hook();

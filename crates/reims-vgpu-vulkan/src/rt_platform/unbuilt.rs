@@ -607,7 +607,7 @@ fn translator_structure(error: &metal2vulkan::error::Error) -> String {
 /// Metal places ([`metal_places`]), and its kind's code for any other.
 fn counted_code(error: &rt::Error) -> std::borrow::Cow<'static, str> {
     match *error {
-        rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format }) => {
+        rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format, .. }) => {
             format!("rt-refused-texture-format-{}", pixel_format.as_raw()).into()
         }
         rt::Error::Unsupported(rt::Gap::ImageblockLength) => IMAGEBLOCK_LENGTH.into(),
@@ -761,7 +761,7 @@ pub fn rt_refused_texture(sel: &'static str, error: &rt::Error) -> RtRefusal {
     if let Some(kind) = heap_texture_place(sel, error) {
         return kind;
     }
-    let rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format }) = error else {
+    let rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format, .. }) = error else {
         return rt_refused(sel, error);
     };
     let (code, first) = format_code(pixel_format.as_raw());
@@ -998,7 +998,12 @@ mod tests {
         use crate::core::logging;
         use ash::vk::Result as VkResult;
 
-        let format = |pixel_format| rt::Error::Unsupported(rt::Gap::TextureFormat { pixel_format });
+        let format = |pixel_format| {
+            rt::Error::Unsupported(rt::Gap::TextureFormat {
+                pixel_format,
+                cause: rt::TextureFormatCause::FormatQuery,
+            })
+        };
         let (a, b) = (
             format(rt::PixelFormat::BGRA8Unorm),
             format(rt::PixelFormat::Depth32Float),
@@ -1035,6 +1040,7 @@ mod tests {
     fn a_texture_s_format_refusal_is_counted_by_format() {
         let gap = rt::Error::Unsupported(rt::Gap::TextureFormat {
             pixel_format: rt::PixelFormat::GBGR422,
+            cause: rt::TextureFormatCause::FormatQuery,
         });
         let code = "rt-refused-texture-format-240";
         let (before, gaps) = (counted(code), counted(RtRefusal::Gap.code()));
@@ -1258,6 +1264,7 @@ mod tests {
         );
         let format = rt::Error::Unsupported(rt::Gap::TextureFormat {
             pixel_format: rt::PixelFormat::BGRA8Unorm,
+            cause: rt::TextureFormatCause::FormatQuery,
         });
         let line = detail_line("newTextureWithDescriptor:", &format, "TextureFormat", None);
         assert!(
@@ -1461,6 +1468,7 @@ mod tests {
     fn a_refusal_of_a_code_of_its_own_writes_its_name_s_line() {
         let format = rt::Error::Unsupported(rt::Gap::TextureFormat {
             pixel_format: rt::PixelFormat::BGRA8Unorm,
+            cause: rt::TextureFormatCause::FormatQuery,
         });
         rt_refused_texture("newTextureWithDescriptor:", &format);
         assert!(!first_named("TextureFormat".to_owned()));
