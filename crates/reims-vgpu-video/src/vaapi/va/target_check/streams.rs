@@ -2,6 +2,10 @@
 //! every decoded sample is known. Each starts with an IDR picture coded in PCM, every sample in
 //! the stream as it is decoded ([`sample`]); each later picture predicts all of itself from the
 //! one before, every block skipped, so it decodes to the same samples, read from the reference.
+//! After the third picture comes one that no later picture predicts from
+//! ([`Stream::non_reference`]), which predicts all of itself from the third the same way: the
+//! kind of picture a host decodes into a target over its own memory where it keeps references
+//! apart.
 //! Nothing filters a picture: H.264's deblocking is off in each slice, and HEVC's in the picture
 //! parameter set, with no SAO.
 //!
@@ -9,12 +13,16 @@
 //!   are `I_PCM`; each P picture is one `mb_skip_run` of every macroblock. One reference frame,
 //!   so each P picture's reference is the picture before it. A gap in `frame_num` where the
 //!   sequence allows none, before the last picture, has the decoder stand a copy of the picture
-//!   before in for the frame lost (8.2.5.2), which the last picture is then predicted from.
+//!   before in for the frame lost (8.2.5.2), which the last picture is then predicted from. The
+//!   picture no later one predicts from is a P picture of `nal_ref_idc` 0, of the `frame_num`
+//!   after its reference's (7.4.3), which leaves the gap as it was: a picture of `nal_ref_idc` 0
+//!   marks no frame as used (8.2.5).
 //! - **HEVC** (ITU-T H.265 09/2023): Main, or Main 10 at 10 bits, CABAC, 16x16 coding tree
 //!   blocks with 8x8 coding blocks the least, as many rows as leave the last row of blocks half
 //!   in the picture. The IDR picture's coding units are PCM (`pcm_flag`); each P picture's are
 //!   skipped (`cu_skip_flag`) with one merge candidate, which is the zero vector to the picture
-//!   before (no temporal candidate).
+//!   before (no temporal candidate). The picture no later one predicts from is a `TRAIL_N`
+//!   (a sub-layer non-reference picture, 7.4.2.2) of the one sub-layer the SPS has.
 
 use crate::codec::encode::bits::BitWriter;
 use crate::codec::encode::nal::{START_CODE, escape};
@@ -23,6 +31,9 @@ use crate::codec::encode::nal::{START_CODE, escape};
 /// a picture, and the pictures' size and bit depth.
 pub(crate) struct Stream {
     pub(crate) units: Vec<Vec<u8>>,
+    /// The index in `units` of the picture no later picture predicts from, the fourth: a decoder
+    /// that drops it decodes the others as it would with it.
+    pub(crate) non_reference: usize,
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) bit_depth: u32,
@@ -57,7 +68,7 @@ fn h264_unit(out: &mut Vec<u8>, nal_ref_idc: u8, nal_unit_type: u8, rbsp: BitWri
 }
 
 /// The check's H.264 stream (module docs) of `width` by `height` samples, each a multiple of 16:
-/// an IDR picture, two P pictures, then one after a gap in `frame_num`.
+/// an IDR picture, two P pictures, one of `nal_ref_idc` 0, then one after a gap in `frame_num`.
 pub(crate) fn h264(width: u32, height: u32) -> Stream {
     let (mbs_wide, mbs_high) = (width / 16, height / 16);
     let mut units = Vec::new();
@@ -143,8 +154,9 @@ pub(crate) fn h264(width: u32, height: u32) -> Stream {
     h264_unit(&mut idr, 3, 5, slice);
     units.push(idr);
 
-    // P slices, every macroblock skipped: frame_num 1 and 2, then 4, past a gap.
-    for frame_num in [1, 2, 4] {
+    // P slices, every macroblock skipped: frame_num 1 and 2; 3 of nal_ref_idc 0, the frame_num
+    // after its reference's; then 4, past a gap, as 3 marked no frame.
+    for (frame_num, nal_ref_idc) in [(1, 2), (2, 2), (3, 0), (4, 2)] {
         let mut slice = BitWriter::new();
         slice.ue(0); // first_mb_in_slice
         slice.ue(5); // slice_type: P, every slice of the picture
@@ -152,17 +164,20 @@ pub(crate) fn h264(width: u32, height: u32) -> Stream {
         slice.u(4, frame_num);
         slice.flag(false); // num_ref_idx_active_override_flag
         slice.flag(false); // ref_pic_list_modification_flag_l0
-        slice.flag(false); // adaptive_ref_pic_marking_mode_flag
+        if nal_ref_idc != 0 {
+            slice.flag(false); // dec_ref_pic_marking(): adaptive_ref_pic_marking_mode_flag
+        }
         slice.se(0); // slice_qp_delta
         slice.ue(1); // disable_deblocking_filter_idc: off
         slice.ue(mbs_wide * mbs_high); // mb_skip_run: every macroblock
         slice.trailing_bits();
         let mut unit = Vec::new();
-        h264_unit(&mut unit, 2, 1, slice);
+        h264_unit(&mut unit, nal_ref_idc, 1, slice);
         units.push(unit);
     }
     Stream {
         units,
+        non_reference: 3,
         width,
         height,
         bit_depth: 8,
@@ -196,7 +211,7 @@ fn profile_tier_level(w: &mut BitWriter, main10: bool) {
 }
 
 /// The check's HEVC stream (module docs) of `width` by `height` samples, each a multiple of 8, at
-/// `bit_depth` (8 or 10): an IDR picture, then two P pictures.
+/// `bit_depth` (8 or 10): an IDR picture, two P pictures, then one no later picture predicts from.
 pub(crate) fn hevc(width: u32, height: u32, bit_depth: u32) -> Stream {
     let main10 = bit_depth > 8;
     let mut units = Vec::new();
@@ -333,8 +348,9 @@ pub(crate) fn hevc(width: u32, height: u32, bit_depth: u32) -> Stream {
     hevc_unit(&mut idr, 19, data.finish());
     units.push(idr);
 
-    // TRAIL_R slice segments, every coding unit skipped, each referring to the picture before.
-    for poc in 1..3u32 {
+    // Slice segments of TRAIL_R, then one of TRAIL_N, every coding unit skipped, each referring to
+    // the picture before.
+    for (poc, nal_unit_type) in [(1u32, 1), (2, 1), (3, 0)] {
         let mut slice = BitWriter::new();
         slice.flag(true); // first_slice_segment_in_pic_flag
         slice.ue(0); // slice_pic_parameter_set_id
@@ -358,11 +374,12 @@ pub(crate) fn hevc(width: u32, height: u32, bit_depth: u32) -> Stream {
             cabac.decision(Ctx::CuSkip(inc), true);
         });
         let mut unit = Vec::new();
-        hevc_unit(&mut unit, 1, data.finish());
+        hevc_unit(&mut unit, nal_unit_type, data.finish());
         units.push(unit);
     }
     Stream {
         units,
+        non_reference: 3,
         width,
         height,
         bit_depth,
