@@ -264,19 +264,23 @@
 //! (`Metrics::attachment_loop_reads`, a count, no bytes). On a device without the loop, a colour
 //! read (`[[color(n)]]`) or a texture argument read only at the fragment's own pixel, of a colour
 //! the pass renders as its own input attachment, reads in place through that input attachment,
-//! with nothing copied (`Metrics::attachment_in_place_reads`, a count, no bytes); every other such
-//! read there, and on every device one of a surface plane or of a texture in place over a buffer
-//! whose linear image took no feedback usage, reads the image's shadow instead, which rt copies
-//! from the image first, copies Metal does not make (`Metrics::attachment_read_copies`, and their
-//! bytes, `attachment_read_copy_bytes`, which count in `bytes_copied` too). The counts line
-//! carries the loop's reads and the copies as amounts, [`ATTACHMENT_LOOP_READS_CODE`],
-//! [`ATTACHMENT_READ_COPIES_CODE`] and [`ATTACHMENT_READ_COPY_BYTES_CODE`], but not the in-place
-//! reads, so on a device without the loop a host's line shows those only as the copies it lacks,
-//! and the copies' bytes split two ways: by read, at the fragment's own pixel or of the whole
-//! texture ([`ATTACHMENT_READ_COPY_OWN_PIXEL_CODE`], [`ATTACHMENT_READ_COPY_WHOLE_TEXTURE_CODE`]),
-//! and by moment, the pass's first copy into a shadow, a copy of what a memory barrier left out of
-//! date in what it holds (where the draws before the barrier rendered, or all a draw reads where
-//! the barrier left it holding nothing), or one of what it did not hold yet
+//! with nothing copied (`Metrics::attachment_in_place_reads`, a count, no bytes), such a read
+//! after an earlier draw of the pass that Metal orders before it waiting on a by-region barrier
+//! inside the pass's subpass, which Metal does not record (`Metrics::in_pass_barriers`, which
+//! count in rt's barriers too); every other such read there, and on every device one of a surface
+//! plane or of a texture in place over a buffer whose linear image took no feedback usage, reads
+//! the image's shadow instead, which rt copies from the image first, copies Metal does not make
+//! (`Metrics::attachment_read_copies`, and their bytes, `attachment_read_copy_bytes`, which count
+//! in `bytes_copied` too). The counts line carries the loop's reads, the in-place reads, their
+//! in-pass barriers and the copies as amounts, [`ATTACHMENT_LOOP_READS_CODE`],
+//! [`ATTACHMENT_IN_PLACE_READS_CODE`], [`IN_PASS_BARRIERS_CODE`], [`ATTACHMENT_READ_COPIES_CODE`]
+//! and [`ATTACHMENT_READ_COPY_BYTES_CODE`], so a host's line says which route its draws took, with
+//! or without the loop, and the copies' bytes split two ways: by read, at the fragment's own pixel
+//! or of the whole texture ([`ATTACHMENT_READ_COPY_OWN_PIXEL_CODE`],
+//! [`ATTACHMENT_READ_COPY_WHOLE_TEXTURE_CODE`]), and by moment, the pass's first copy into a
+//! shadow, a copy of what a memory barrier left out of date in what it holds (where the draws
+//! before the barrier rendered, or all a draw reads where the barrier left it holding nothing), or
+//! one of what it did not hold yet
 //! ([`ATTACHMENT_READ_COPY_FIRST_IN_PASS_CODE`],
 //! [`ATTACHMENT_READ_COPY_AFTER_BARRIER_CODE`], [`ATTACHMENT_READ_COPY_BEYOND_HELD_CODE`]); each
 //! split sums to the bytes.
@@ -690,6 +694,17 @@ pub const HEAP_MOVES_CODE: &str = "rt-heap-moves";
 /// (`Metrics::attachment_loop_reads`), an amount on the counts line ([`fold_metrics`]).
 pub const ATTACHMENT_LOOP_READS_CODE: &str = "rt-attachment-loop-reads";
 
+/// The code of the draws that read a colour attachment of their own pass in place on a device
+/// without the attachment feedback loop, through the input attachment the pass renders it as, with
+/// nothing copied (`Metrics::attachment_in_place_reads`), an amount on the counts line
+/// ([`fold_metrics`]).
+pub const ATTACHMENT_IN_PLACE_READS_CODE: &str = "rt-attachment-in-place-reads";
+
+/// The code of the by-region barriers recorded inside a pass's subpass before such a read, after
+/// earlier draws of the pass that Metal orders before it (`Metrics::in_pass_barriers`), an amount
+/// on the counts line ([`fold_metrics`]).
+pub const IN_PASS_BARRIERS_CODE: &str = "rt-in-pass-barriers";
+
 /// The code of the copies into an image's shadow that a draw reading an attachment of its own
 /// pass takes first on a device without the attachment feedback loop
 /// (`Metrics::attachment_read_copies`), an amount on the counts line ([`fold_metrics`]).
@@ -828,7 +843,8 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// dispatches that wrote a view through its image's extended storage usage, the submissions that
 /// handed Direct3D 11 planes over, the dispatches and draws that pushed a storage texture's level
 /// fields, the heap textures moved out of the undefined
-/// layout, the draws that read an attachment of their own pass through the feedback loop, the
+/// layout, the draws that read an attachment of their own pass through the feedback loop, those
+/// that read one in place on a device without it and the in-pass barriers before such reads, the
 /// copies into attachments' shadows on a device without it, their bytes and those bytes by read
 /// and by moment, the draws of stencil
 /// output by bits, the main pipelines the states' finishes made and their nanoseconds, the
@@ -837,7 +853,7 @@ pub(super) const OVER_COPY_METRICS: usize = 4 + 2 * 14;
 /// that failed, and the restoring makes, their two waits' nanoseconds, the submissions their
 /// waits began behind, and those of them whose restore rode uploads of shared memory and their
 /// waits' nanoseconds.
-const FOLDED_METRICS: usize = OVER_COPY_METRICS + 59;
+const FOLDED_METRICS: usize = OVER_COPY_METRICS + 61;
 
 /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
 /// a device was made.
@@ -871,7 +887,8 @@ static OVER_COPY_KINDS_LOGGED: crate::core::sync::Mutex<Vec<rt::OverCopyKind>> =
 /// variant, its dispatches that wrote views through an extended usage, its submissions that handed
 /// Direct3D 11 planes over, its dispatches and draws that pushed level fields, its heap textures'
 /// moves out of the undefined layout, its draws' reads of their own attachments through the
-/// feedback loop and its copies into the attachments' shadows on a device without it, its draws of
+/// feedback loop, its draws' reads of them in place on a device without it and its in-pass barriers
+/// before those, and its copies into the attachments' shadows on a device without it, its draws of
 /// stencil output by bits, its states' finishes and their waits, its over-copies of a kind rt kept
 /// none of, its flushes and invalidates of Shared memory and its restoring makes and their waits
 /// rose by since the last fold
@@ -1080,8 +1097,10 @@ fn over_copy_kind_line(
 /// member ([`D3D11_PLANE_PARTS_CODE`]), the dispatches and draws that pushed a storage texture's
 /// level fields ([`LEVEL_FIELD_COMMANDS_CODE`]), the heap textures moved out of the undefined
 /// layout ([`HEAP_MOVES_CODE`]), the draws that read an attachment of their own pass through the
-/// feedback loop ([`ATTACHMENT_LOOP_READS_CODE`]), the copies into attachments' shadows on a device
-/// without it ([`ATTACHMENT_READ_COPIES_CODE`]) and their bytes
+/// feedback loop ([`ATTACHMENT_LOOP_READS_CODE`]), those that read one in place on a device
+/// without it ([`ATTACHMENT_IN_PLACE_READS_CODE`]) and the in-pass barriers before such reads
+/// ([`IN_PASS_BARRIERS_CODE`]), the copies into attachments' shadows on a device without it
+/// ([`ATTACHMENT_READ_COPIES_CODE`]) and their bytes
 /// ([`ATTACHMENT_READ_COPY_BYTES_CODE`]), the draws of stencil output by bits
 /// ([`STENCIL_BIT_DRAWS_CODE`]), the main pipelines the states' finishes made
 /// ([`FINISHED_PIPELINES_CODE`]) and their nanoseconds ([`FINISHED_PIPELINE_NS_CODE`]), the
@@ -1152,6 +1171,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
         (LEVEL_FIELD_COMMANDS_CODE, m.level_field_commands),
         (HEAP_MOVES_CODE, m.heap_moves),
         (ATTACHMENT_LOOP_READS_CODE, m.attachment_loop_reads),
+        (ATTACHMENT_IN_PLACE_READS_CODE, m.attachment_in_place_reads),
+        (IN_PASS_BARRIERS_CODE, m.in_pass_barriers),
         (ATTACHMENT_READ_COPIES_CODE, m.attachment_read_copies),
         (
             ATTACHMENT_READ_COPY_BYTES_CODE,
@@ -3355,8 +3376,10 @@ mod tests {
     /// partial-threadgroups variant, the dispatches that wrote a view through its image's extended
     /// storage usage, the submissions that handed Direct3D 11 planes over, the dispatches and draws
     /// that pushed a storage texture's level fields, the heap textures moved out of the undefined
-    /// layout, the draws that read an attachment of their own pass through the feedback loop, the
-    /// copies into attachments' shadows on a device without it and their bytes, the draws of
+    /// layout, the draws that read an attachment of their own pass through the feedback loop,
+    /// those that read one in place on a device without it and the in-pass barriers before such
+    /// reads, the copies into attachments' shadows on a device without it and their bytes, the
+    /// draws of
     /// stencil output by bits, the main pipelines the states' finishes made and their
     /// nanoseconds, the first-use waits for an unfinished main pipeline and their nanoseconds, the
     /// over-copies of a kind rt kept none of, the flushes and invalidates of Shared memory, their
@@ -3413,6 +3436,8 @@ mod tests {
             LEVEL_FIELD_COMMANDS_CODE,
             HEAP_MOVES_CODE,
             ATTACHMENT_LOOP_READS_CODE,
+            ATTACHMENT_IN_PLACE_READS_CODE,
+            IN_PASS_BARRIERS_CODE,
             ATTACHMENT_READ_COPIES_CODE,
             ATTACHMENT_READ_COPY_BYTES_CODE,
             ATTACHMENT_READ_COPY_OWN_PIXEL_CODE,
@@ -3483,6 +3508,8 @@ mod tests {
         m.level_field_commands = 5;
         m.heap_moves = 2;
         m.attachment_loop_reads = 7;
+        m.attachment_in_place_reads = 5;
+        m.in_pass_barriers = 3;
         m.attachment_read_copies = 1;
         m.attachment_read_copy_bytes = 1_048_576;
         m.attachment_read_copy_bytes_own_pixel = 786_432;
@@ -3549,6 +3576,8 @@ mod tests {
         m.level_field_commands = 8;
         m.heap_moves = 6;
         m.attachment_loop_reads = 7 + 12;
+        m.attachment_in_place_reads = 5 + 16;
+        m.in_pass_barriers = 3 + 14;
         m.attachment_read_copies = 3;
         m.attachment_read_copy_bytes = 3 * 1_048_576;
         m.attachment_read_copy_bytes_own_pixel = 3 * 786_432;
@@ -3582,9 +3611,9 @@ mod tests {
             [
                 3, 12288, 1, 4096, 1, 4096, 1, 4096, 1, 4096, 2, 8192, 5, 3, 98_304, 9, 4,
                 4_250_000, 6, 28_500_000, 3, 1, 2, 3, 9_000, 2, 3, 1, 7, 5, 11, 2, 10, 4,
-                14_745_600, 5, 41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 3, 3_145_728,
-                2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 5, 18_750_000, 3, 1_300_000,
-                4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000, 7, 2, 7_000_000
+                14_745_600, 5, 41_472_000, 3, 24_883_200, 13, 9, 4, 12, 5, 8, 6, 19, 21, 17, 3,
+                3_145_728, 2_359_296, 786_432, 1_572_864, 786_432, 786_432, 24, 5, 18_750_000, 3,
+                1_300_000, 4, 25, 102_400, 10, 20_480, 1, 5, 1_500_000, 10_000_000, 7, 2, 7_000_000
             ]
         );
         let named = over_copy_counts(&m).map(|(code, _)| code);
